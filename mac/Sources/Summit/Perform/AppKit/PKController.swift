@@ -5,7 +5,7 @@ import SummitUI
 // hosted straight in the shell's main area (no SwiftUI ancestor), kept alive and shown / hidden by the shell.
 // The model reactions the SwiftUI shell had (`.onChange`) are PKObservation here.
 
-@MainActor final class PerformViewController: NSViewController, ShellScreenController {
+@MainActor final class PerformViewController: NSViewController, ShellScreenController, ShellSlicedScreen {
     let app: AppModel
     let router: Router
     let model = PerformModel.shared
@@ -25,10 +25,17 @@ import SummitUI
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// [warmups] Built in slices (`ShellSlicedScreen`): the view's parts one per call, then the shell shows it.
+    private var sliced = false
+    func buildSlice() -> Bool {
+        if !isViewLoaded { sliced = true; _ = view; return true }
+        return screen.buildNext()
+    }
+
     override func loadView() {
         state.app = app
         state.router = router
-        let v = PKScreenView(model: model, browser: browser, ui: ui, state: state)
+        let v = PKScreenView(model: model, browser: browser, ui: ui, state: state, sliced: sliced)
         ui.screen = v
         screen = v
         view = v

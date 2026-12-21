@@ -129,12 +129,53 @@ struct KeptScreensHost: NSViewRepresentable {
             return r
         }
 
+        /// [warmups] Screens part-way through a sliced build (`buildSlice`), and those laid out after it.
+        private var slicing: [Screen: NSViewController] = [:]
+        private var slicedLaidOut: Set<Screen> = []
+        func isBuilt(_ s: Screen) -> Bool { hosts[s] != nil }
+        /// `s` is built in slices (ShellScreens.sliced) and isn't finished: `buildSlice(s)` until it returns false.
+        func canSlice(_ s: Screen) -> Bool {
+            guard ShellScreens.sliced.contains(s), s != current, window != nil else { return false }
+            return hosts[s] == nil || !slicedLaidOut.contains(s)
+        }
+        /// One slice of `s`'s first build: the controller's parts (`ShellSlicedScreen.buildSlice`), then the view put
+        /// in the container hidden under the shown screen, then its first layout at its size. False when done.
+        func buildSlice(_ s: Screen) -> Bool {
+            guard canSlice(s) else { return false }
+            if hosts[s] == nil {
+                if slicing[s] == nil { guard let vc = makeAppKit?(s) else { return false }; slicing[s] = vc; return true }
+                if let sl = slicing[s] as? ShellSlicedScreen, sl.buildSlice() { return true }
+                build(s, under: true)
+                return true
+            }
+            // Its first layout (35 ms in one pass for Perform): the screen's own frames, then each shown child's
+            // subtree, one per slice, then whatever is left.
+            guard let v = hosts[s]?.view else { return false }
+            if layoutQueue[s] == nil {
+                sizeInLayout(v, s)
+                v.layout()   // frames of its children only
+                layoutQueue[s] = v.subviews.filter { !$0.isHidden }
+                return true
+            }
+            if var q = layoutQueue[s], !q.isEmpty {
+                let c = q.removeFirst()
+                layoutQueue[s] = q
+                c.layoutSubtreeIfNeeded()
+                return true
+            }
+            v.layoutSubtreeIfNeeded()
+            layoutQueue[s] = nil
+            slicedLaidOut.insert(s)
+            return false
+        }
+        private var layoutQueue: [Screen: [NSView]] = [:]
+
         /// Builds a kept screen's view (not shown yet: `active` false). `under`: below every other screen.
         @discardableResult private func build(_ s: Screen, under: Bool = false) -> Bool {
             let state = KeptScreenState()
             state.active = false
             state.screen = s.rawValue
-            if let vc = makeAppKit?(s) {
+            if let vc = slicing.removeValue(forKey: s) ?? makeAppKit?(s) {   // [warmups] a sliced build's controller
                 // AppKit screen: its view straight in the container (no SwiftUI ancestor), shown / hidden by isHidden.
                 let v = vc.view
                 v.frame = rect(s)
@@ -311,6 +352,12 @@ struct ScreenFillLayout: Layout {
     func shellScreenDidHide()
 }
 
+/// [warmups] A screen whose first build can be done in slices (each a few ms) before it is shown: `buildSlice()`
+/// makes the next part and returns true while more is to do. The shell then puts the view in (hidden) and shows it.
+@MainActor protocol ShellSlicedScreen: AnyObject {
+    func buildSlice() -> Bool
+}
+
 /// [akshell] Screens written in AppKit register here; the shell then hosts the controller's view directly in its main
 /// area (no NSHostingView anywhere above it: an AppKit table under a SwiftUI parent made every scroll step a SwiftUI
 /// transaction). Built on the first visit, kept alive, switched by `isHidden` (`ShellScreenController` gets the
@@ -333,6 +380,8 @@ struct ScreenFillLayout: Layout {
     /// the SwiftUI kept screens. Owners add theirs in `registerDefaults`. A screen that warms itself (Playlists) isn't
     /// listed: it queues its own steps from `prewarmers`.
     static var ahead: [Screen] = []
+    /// [warmups] Screens whose first build is sliced (`ShellSlicedScreen`).
+    static var sliced: Set<Screen> = []
     /// [akplaylists] Ahead-of-time work that needs the shell's app / router / container: the shell queues each as one
     /// `Prewarm` idle step when it first shows a screen.
     static var prewarmers: [@MainActor (AppModel, Router, NSView) -> Void] = []
@@ -355,6 +404,8 @@ struct ScreenFillLayout: Layout {
         // (aklib), Search (aksearch), Playlists (akplaylists: its lists then grow in, `Prewarm` steps), Perform (when
         // launch shows another screen), Controllers (akdecks).
         ahead = [.lighting, .library, .search, .playlists, .perform, .controllers].filter { has($0) }
+        // [warmups] Built in slices (≤ 4 ms each) ahead, and behind the loading screen when it is the launch screen.
+        sliced = Set([.perform].filter { has($0) })
     }
 }
 

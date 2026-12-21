@@ -37,7 +37,10 @@ import SwiftUI
     private var deckCount = 2
     private var alertShown = false
 
-    init(model: PerformModel, browser: PerformBrowserState, ui: PerformScreenUI, state: PKScreenState) {
+    /// [warmups] `sliced`: only the header, alert and zoom buttons now; the rest (FX strip, browser pane, each deck +
+    /// lane, the rows) one `buildNext()` per call, so the shell can build Perform behind the loading screen in short
+    /// run-loop turns (the whole build was 24 ms in one block). Anything that needs the parts finishes them first.
+    init(model: PerformModel, browser: PerformBrowserState, ui: PerformScreenUI, state: PKScreenState, sliced: Bool = false) {
         self.model = model; self.browser = browser; self.ui = ui; self.state = state
         super.init(frame: .zero)
         layer?.backgroundColor = PKColor.bg.cgColor
@@ -48,6 +51,26 @@ import SwiftUI
         header = PKHeaderView(model: model, ui: ui, state: state)
         alert = PKAlertView(model: model)
         zoomButtons = PKZoomButtons(model: model, state: state)
+        // Same subview order as the one-block build: header, alert, FX, lower, lanes, zoom buttons, decks; rows below all.
+        for v in [header!, alert!, zoomButtons!] as [NSView] { addSubview(v) }
+        parts = [{ [unowned self] in self.makeFX() }, { [unowned self] in self.makeLower() }]
+        // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing.
+        for d in 0..<PerformModel.maxDecks { parts.append { [unowned self] in self.show(self.deck(d), false); self.show(self.lane(d), false) } }
+        // Mixers are made when their row shows (a hidden one's SwiftUI fidelity line would still report its anchor).
+        parts.append { [unowned self] in for p in 0..<(PerformModel.maxDecks + 1) / 2 { _ = self.row(p) } }
+        if !sliced { finishBuild() }
+    }
+    private var parts: [() -> Void] = []
+    /// The next part of a sliced build; false when every part is made.
+    @discardableResult func buildNext() -> Bool {
+        guard !parts.isEmpty else { return false }
+        parts.removeFirst()()
+        return !parts.isEmpty
+    }
+    var isBuilt: Bool { parts.isEmpty }
+    func finishBuild() { while buildNext() {} }
+
+    private func makeFX() {
         // [aklower] the FX strip is AppKit (PerformFXStripView); open / why line set from here.
         let fx: NSView
         if PerformFXStrip.legacy {
@@ -65,14 +88,17 @@ import SwiftUI
             fxHeight = { [weak self] in self?.fxStripHeight ?? 0 }
             fx = v
         }
-        for v in [header!, alert!] as [NSView] { addSubview(v) }
+        addSubview(fx, positioned: .below, relativeTo: zoomButtons)   // before the didSet: it then adds nothing
         fxSlot = fx
+    }
+    private func makeLower() {
         // [aklower] the browser area is AppKit (PerformBrowserPaneView: playlists · header · table · footer, and the
         // Controller panel, a SwiftUI island made only while it's open).
+        let lower: NSView
         if PerformSidebar.legacy {
-            let lower = state.island(PerformLowerArea(model: model, browser: browser, ui: ui))
-            lower.sizingOptions = []    // placed by frame: a 2 ⇄ 4 switch only resizes it
-            lowerSlot = lower
+            let l = state.island(PerformLowerArea(model: model, browser: browser, ui: ui))
+            l.sizingOptions = []    // placed by frame: a 2 ⇄ 4 switch only resizes it
+            lower = l
         } else {
             let pane = PerformBrowserPaneView(model: model, state: browser)
             pane.launchLabel = "perform pane"
@@ -90,20 +116,16 @@ import SwiftUI
                 i.sizingOptions = []
                 return i
             }
-            lowerSlot = pane
+            lower = pane
         }
-        addSubview(fx)          // (didSet doesn't run in init)
-        addSubview(lowerSlot)
-        addSubview(zoomButtons)
-        // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing.
-        for d in 0..<PerformModel.maxDecks { show(deck(d), false); show(lane(d), false) }
-        // Mixers are made when their row shows (a hidden one's SwiftUI fidelity line would still report its anchor).
-        for p in 0..<(PerformModel.maxDecks + 1) / 2 { _ = row(p) }
+        addSubview(lower, positioned: .below, relativeTo: zoomButtons)
+        lowerSlot = lower
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil { finishBuild() }
         if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
         displayHost.follow()
     }
@@ -111,6 +133,7 @@ import SwiftUI
     /// Shown / hidden (KeepAlive): the frame driver and every frame sink of this screen, the islands' included. No
     /// observed state changes (the islands' `screenActive` stays true: see PKScreenState), so nothing re-renders.
     func setActive(_ on: Bool) {
+        finishBuild()
         if UIAnchors.enabled, state.anchorsOff == on { state.anchorsOff = !on }
         if state.shown != on { state.shown = on }
         fxStrip?.active = on
@@ -261,6 +284,7 @@ import SwiftUI
 
     override func layout() {
         super.layout()
+        finishBuild()
         let t0 = CACurrentMediaTime()
         defer { PKScreenView.lastLayoutMs = (CACurrentMediaTime() - t0) * 1000 }
         let W = bounds.width, H = bounds.height

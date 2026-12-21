@@ -415,7 +415,13 @@ final class SidebarDividerView: NSView {
         for p in ShellScreens.prewarmers { Prewarm.idle("prewarmer") { [weak self] in if let self { p(model, router, self.kept) }; return false } }
         var order = ShellScreens.ahead.map(KeepAlive.slot)
         for s in Screen.sidebarOrder.map(KeepAlive.slot) where KeepAlive.screens.contains(s) && !ShellScreens.has(s) && !order.contains(s) { order.append(s) }
-        for s in order { Prewarm.idle("screen \(s.rawValue)") { [weak self] in self?.kept.buildAhead(s); return false } }
+        for s in order {
+            if ShellScreens.sliced.contains(s) {   // [warmups] one slice per idle step
+                Prewarm.idle("screen \(s.rawValue)") { [weak self] in self?.kept.buildSlice(s) ?? false }
+            } else {
+                Prewarm.idle("screen \(s.rawValue)") { [weak self] in self?.kept.buildAhead(s); return false }
+            }
+        }
     }
 
     override func viewDidMoveToWindow() {
@@ -438,6 +444,22 @@ final class SidebarDividerView: NSView {
         if !other.isHidden, other.frame != otherRect { other.frame = otherRect }
     }
 
+    /// [warmups] The first build of a sliced screen (Perform as the launch screen: 24 ms + 7 ms in one block) goes on
+    /// behind the loading screen, one slice per run-loop turn; it shows when built. Only while the loading screen is
+    /// (or nothing is) up: a visit from another screen builds what is left at once, as before.
+    private func sliceBehindGate(_ k: Screen) -> Bool {
+        guard Prewarm.enabled, !detached, shown == .gate || shown == nil, kept.window != nil, kept.canSlice(k) else { return false }
+        if slicingShown != k { slicingShown = k; sliceThenShow(k) }
+        return true
+    }
+    private var slicingShown: Screen?
+    private func sliceThenShow(_ s: Screen) {
+        ShellRunLoop.next { [weak self] in
+            guard let self else { return }
+            if Prewarm.timedValue("screen \(s.rawValue) slice", { self.kept.buildSlice(s) }) { self.sliceThenShow(s) } else { self.slicingShown = nil; self.update() }
+        }
+    }
+
     func update() {
         guard let model, let router else { return }
         if kept.make == nil {
@@ -449,7 +471,8 @@ final class SidebarDividerView: NSView {
         var keptSlot: Screen?
         if !detached, let e = ShellWindows.shared?.entry(slot: s) {
             next = .elsewhere(e.id)
-        } else if model.library.state.isLoaded || s == .controllers || s == .settings {
+        } else if model.library.state.isLoaded || s == .controllers || s == .settings,
+                  !sliceBehindGate(KeepAlive.slot(s)) {
             let slot = KeepAlive.slot(s)
             // AppKit screens (ShellScreens) are always kept; SwiftUI ones per KeepAlive.
             if KeepAlive.screens.contains(slot) || ShellScreens.has(slot) { keptSlot = slot; next = .none } else { next = .screen(s) }
