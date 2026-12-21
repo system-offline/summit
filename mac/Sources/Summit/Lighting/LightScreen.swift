@@ -464,14 +464,37 @@ struct LightFpsLabel: View {
     }
 }
 
-/// [perf] The render time readout (its own observation scope).
+/// [perf] The render time readout. [perfwave] An AppKit label set from the frame loop (PerformLiveLabel) in a fixed
+/// width, never a SwiftUI update: its 4 Hz changes ("10 µs" ↔ "11 µs") made SwiftUI lay out the whole Lighting
+/// window, 20-30 ms (debug) each with every pop-up button re-measuring (LightingBudgetTests' worst stalls).
 struct LightRenderMicrosLabel: View {
+    static let font: NSFont = {
+        guard let base = NSFont(name: "Inter", size: 10.5) else { return .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular) }
+        let d = base.fontDescriptor.addingAttributes([.featureSettings: [[NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+                                                                          NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]])
+        return NSFont(descriptor: d, size: 10.5) ?? base
+    }()
+    /// Room for three digits ("999 µs").
+    static let width: CGFloat = ceil(("000 µs" as NSString).size(withAttributes: [.font: font]).width) + 2
+
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        Text(String(format: "%.0f µs", LightModel.shared.renderMicros)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
-            .fixedSize()
+        LightMicrosRep()
+            .frame(width: Self.width, height: ceil(Self.font.ascender - Self.font.descender + Self.font.leading) + 1)
             .uiFitAnchor("light.status.us")
             .help(L("light.us.help", en: "Render + send time per frame"))
+    }
+}
+
+private struct LightMicrosRep: NSViewRepresentable {
+    func makeNSView(context: Context) -> PerformLiveLabel {
+        let l = PerformLiveLabel(font: LightRenderMicrosLabel.font, align: .right)
+        l.model = PerformModel.shared
+        l.provider = { _ in (String(format: "%.0f µs", LightModel.shared.renderMicros), NSColor(Tokens.faint)) }
+        return l
+    }
+    func updateNSView(_ l: PerformLiveLabel, context: Context) {
+        PerformModel.shared.setSink(l, suspended: !context.environment.screenActive)
     }
 }
 
