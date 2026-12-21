@@ -236,7 +236,7 @@ public struct TrackTable: NSViewRepresentable {
         onPairDrop != nil && NSEvent.modifierFlags.contains(.option) && TrackDrag.ids(from: info.draggingPasteboard).count == 1
     }
 
-    public func makeNSView(context: Context) -> NSScrollView {
+    public func makeNSView(context: Context) -> DetachedHostView {
         let table = IceTableView()
         table.coordinator = context.coordinator
         table.style = .plain
@@ -289,16 +289,16 @@ public struct TrackTable: NSViewRepresentable {
         scroll.appearance = NSAppearance(named: .darkAqua)
         context.coordinator.table = table
         context.coordinator.update(self, force: true)
-        return scroll
+        return DetachedHostView(scroll)   // [aklists] the table lives outside SwiftUI's hierarchy (see DetachedHostView)
     }
 
     /// [aklists] Takes whatever SwiftUI offers: without this SwiftUI asks Auto Layout for the scroll view's fitting
     /// size, which loads the constraints of every visible cell into a temporary engine (most of a frame at speed).
-    public func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+    public func sizeThatFits(_ proposal: ProposedViewSize, nsView: DetachedHostView, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: CGSize(width: 400, height: 300))
     }
 
-    public func updateNSView(_ scroll: NSScrollView, context: Context) {
+    public func updateNSView(_ scroll: DetachedHostView, context: Context) {
         context.coordinator.update(self, force: false)
     }
 

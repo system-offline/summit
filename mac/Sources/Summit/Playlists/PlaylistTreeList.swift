@@ -25,7 +25,7 @@ struct PlaylistTreeList: NSViewRepresentable {
 
     func makeCoordinator() -> PLTreeCoordinator { PLTreeCoordinator() }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> DetachedHostView {
         let c = context.coordinator
         let table = PLTreeTable()
         table.coordinator = c
@@ -69,17 +69,20 @@ struct PlaylistTreeList: NSViewRepresentable {
         c.table = table
         c.update(self, first: true)
         PlaylistRowMenuProbe.menu = { [weak c] id in c?.menuForPlaylist(id) }
-        return scroll
+        return DetachedHostView(scroll)   // outside SwiftUI's hierarchy (see DetachedHostView)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DetachedHostView, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: CGSize(width: 280, height: 300))
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ scroll: DetachedHostView, context: Context) {
         context.coordinator.update(self, first: false)
     }
 }
+
+/// [aklists] Track tables and the Playlists list live in the kept screens' AppKit container, not under SwiftUI.
+extension KeptScreensHost.Container: DetachedContentContainer {}
 
 /// [aklists] Tests reach the Playlists list's row menu through this (playlist id → its menu, built as on open).
 @MainActor enum PlaylistRowMenuProbe {

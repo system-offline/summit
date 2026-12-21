@@ -140,7 +140,7 @@ final class ZLRun {
     /// The AppKit rewrites remove their entries as they pass. Filled from the baseline run (mac/perf/zerolag/).
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",
+        "downloads switch", "downloads typing", "library context menu", "library switch",
         "library typing", "lighting idle", "lighting switch", "lighting typing", "liked context menu",
         "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
         "perform pop-up menu", "perform scroll", "perform switch", "perform typing", "playlists context menu",
