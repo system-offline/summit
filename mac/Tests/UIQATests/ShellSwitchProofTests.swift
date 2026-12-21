@@ -363,6 +363,94 @@ extension UIQA {
     /// Auto Layout in the shell window, per screen shown: constraints installed anywhere in the window (translated
     /// autoresizing ones separately) and the views that take part. The shell lays out by frame; a screen that needs
     /// constraints keeps them inside its own boundary view.
+    /// [akshell] The window's layout walk with every kept screen built: `layoutSubtreeIfNeeded` on a window without a
+    /// permanent Auto Layout engine walks the whole tree (`_findAnySubviewNeedingAutoLayoutEngine`, hidden screens
+    /// too). Times one leaf layout + the Playlists switch as is, with a permanent engine (one constraint in the
+    /// window) and with the hidden screens out of the window.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG"] != nil)) func windowLayoutWalk() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+        UIQAEnv.setUp()
+        KeepAlive.screens = KeepAlive.defaultScreens
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        UIAnchors.enabled = false
+        defer { UIAnchors.enabled = true }
+        h.pump(0.6)
+        for s in Screen.sidebarOrder { app.router.go(s); _ = ScreenRevisitTests.settle(h); h.pump(0.3) }
+        app.router.go(.playlists); _ = ScreenRevisitTests.settle(h); h.pump(0.5)
+        @MainActor func find(_ v: NSView) -> KeptScreensHost.Container? {
+            if let c = v as? KeptScreensHost.Container { return c }
+            for s in v.subviews { if let c = find(s) { return c } }
+            return nil
+        }
+        let root = h.window.contentView!
+        guard let box = find(root) else { Issue.record("no container"); return }
+        @MainActor func median(_ xs: [Double]) -> Double { xs.sorted()[xs.count / 2] * 1000 }
+        @MainActor func measure(_ label: String) -> String {
+            let leaf = box.subviews.last { !$0.isHidden }!
+            var walk: [Double] = [], win: [Double] = []
+            for _ in 0..<40 {
+                leaf.needsLayout = true
+                var t = CACurrentMediaTime(); h.host.layoutSubtreeIfNeeded(); walk.append(CACurrentMediaTime() - t)
+                leaf.needsLayout = true
+                t = CACurrentMediaTime(); h.window.layoutIfNeeded(); win.append(CACurrentMediaTime() - t)
+            }
+            var sw: [Double] = []
+            for _ in 0..<4 {
+                app.router.go(.settings); _ = ScreenRevisitTests.settle(h); h.pump(0.1)
+                app.router.go(.playlists); sw.append(ScreenRevisitTests.settle(h)); h.pump(0.1)
+            }
+            var n = 0
+            @MainActor func c(_ v: NSView) { n += 1; v.subviews.forEach(c) }
+            c(root.superview ?? root)
+            return String(format: "%@: views in window %d, leaf layoutSubtreeIfNeeded %.3f ms, window.layoutIfNeeded %.3f ms, playlists switch median %.1f worst %.1f ms",
+                          label, n, median(walk), median(win), median(sw), (sw.max() ?? 0) * 1000)
+        }
+        var rows = [measure("as is")]
+        let pin = NSView(frame: .zero)
+        pin.isHidden = true
+        pin.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(pin)
+        pin.widthAnchor.constraint(equalToConstant: 0).isActive = true
+        root.layoutSubtreeIfNeeded()
+        rows.append(measure("permanent engine (one constraint)"))
+        pin.removeFromSuperview()
+        root.layoutSubtreeIfNeeded()
+        rows.append(measure("as is again"))
+        // Hidden screens out of the window (what the container would do on hide), timed.
+        let hidden = box.subviews.filter { $0.isHidden }
+        var t = CACurrentMediaTime()
+        for v in hidden { v.removeFromSuperview() }
+        let out = (CACurrentMediaTime() - t) * 1000
+        do {   // switch measures would re-add them: leaf only
+            let leaf = box.subviews.last { !$0.isHidden }!
+            var walk: [Double] = []
+            for _ in 0..<40 { leaf.needsLayout = true; let t = CACurrentMediaTime(); h.host.layoutSubtreeIfNeeded(); walk.append(CACurrentMediaTime() - t) }
+            var n = 0
+            @MainActor func c(_ v: NSView) { n += 1; v.subviews.forEach(c) }
+            c(root.superview ?? root)
+            rows.append(String(format: "hidden screens out (%d views): views in window %d, leaf layoutSubtreeIfNeeded %.3f ms", hidden.count, n, median(walk)))
+        }
+        t = CACurrentMediaTime()
+        for v in hidden { box.addSubview(v, positioned: .below, relativeTo: nil) }
+        let back = (CACurrentMediaTime() - t) * 1000
+        rows.append(String(format: "remove %.2f ms, re-add %.2f ms (all hidden screens)", out, back))
+        for v in hidden {
+            t = CACurrentMediaTime(); v.removeFromSuperview(); let o = (CACurrentMediaTime() - t) * 1000
+            t = CACurrentMediaTime(); box.addSubview(v, positioned: .below, relativeTo: nil); let a = (CACurrentMediaTime() - t) * 1000
+            var n = 0
+            @MainActor func c(_ v: NSView) { n += 1; v.subviews.forEach(c) }
+            c(v)
+            rows.append(String(format: "  %@ (%d views): remove %.2f ms, re-add %.2f ms", String(describing: type(of: v)), n, o, a))
+        }
+        print("[shell] window layout walk (playlists shown):\n" + rows.joined(separator: "\n"))
+        }
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG"] != nil)) func constraintsPerScreen() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
@@ -395,6 +483,19 @@ extension UIQA {
             rows.append("\(s.rawValue): views \(c.views), constraints \(c.constraints) + autoresizing \(c.autoresizing) (translating views \(c.translating)); most in: \(top)")
         }
         print("[shell] constraints per screen (all kept screens built as visited):\n" + rows.joined(separator: "\n"))
+        // SHELL_SWITCH_DIAG_DUMP=<type name part>: print the constraints those views own (who made them).
+        if let want = ProcessInfo.processInfo.environment["SHELL_SWITCH_DIAG_DUMP"] {
+            var seen = 0
+            @MainActor func dump(_ v: NSView) {
+                if seen < 3, String(describing: type(of: v)).contains(want), v.constraints.contains(where: { !NSStringFromClass(type(of: $0)).contains("Autoresizing") }) {
+                    seen += 1
+                    print("[shell] \(type(of: v)) \(v.frame) subviews \(v.subviews.map { "\(type(of: $0)) tamic \($0.translatesAutoresizingMaskIntoConstraints)" })")
+                    for k in v.constraints where !NSStringFromClass(type(of: k)).contains("Autoresizing") { print("[shell]   \(k)") }
+                }
+                for s in v.subviews { dump(s) }
+            }
+            dump(h.window.contentView!.superview ?? h.window.contentView!)
+        }
         // [akshell] Dec 2026 experiment (kept revisits, optimized): taking 1,658 frame-laid views out of the engine
         // (translatesAutoresizingMaskIntoConstraints = false) left switches unchanged (playlists 7.3 → 7.5 ms, library
         // 8.8 → 9.2, perform 14.8 → 16.8) and moved 58 frames (views that relied on their autoresizing masks): not done.
