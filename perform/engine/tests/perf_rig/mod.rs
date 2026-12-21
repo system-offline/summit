@@ -153,6 +153,12 @@ impl Rig {
     pub fn with(decks: usize, l: Load) -> Rig {
         let max = perform_engine::command::DECKS;
         let cores = if decks <= max { vec![loaded_core(decks, 1, l)] } else { vec![loaded_core(max, 1, l), loaded_core(decks - max, 101, l)] };
+        // [zerocopy] every core publishes its resolved frame like the app's (FFI) region does, so the
+        // alloc / budget tests cover the publisher on the audio thread
+        for (_, h) in &cores {
+            let r = std::sync::Arc::new(perform_engine::seqlock::SeqLock::new(perform_engine::state::Frame::default()));
+            h.frame_pub.set_hook(Box::new(move |f: &perform_engine::state::Frame| r.write(*f)));
+        }
         Rig { cores, decks, tick: 0, twiddle: l.twiddle, fx: l.fx, stems: l.stems }
     }
     /// Moving controls (a DJ riding every channel at once), sent before the callback: every

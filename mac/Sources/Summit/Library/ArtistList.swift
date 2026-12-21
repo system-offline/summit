@@ -204,23 +204,7 @@ struct ArtistList: NSViewRepresentable {
             for i in items { menu.addItem(Self.nsItem(i)) }
         }
 
-        static func nsItem(_ item: TrackMenuItem) -> NSMenuItem {
-            switch item {
-            case .divider: return .separator()
-            case let .action(title, symbol, _, enabled, run):
-                let m = ClosureMenuItem(title: title, action: run)
-                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-                m.isEnabled = enabled
-                return m
-            case let .submenu(title, symbol, items):
-                let m = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-                let sub = NSMenu(); sub.autoenablesItems = false
-                for i in items { sub.addItem(nsItem(i)) }
-                m.submenu = sub
-                return m
-            }
-        }
+        static func nsItem(_ item: TrackMenuItem) -> NSMenuItem { TrackMenuItem.nsMenuItem(item) }   // [menus] lazy submenus, cached symbols
     }
 }
 

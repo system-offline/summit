@@ -619,6 +619,11 @@ impl AzShared {
         s
     }
 
+    /// [zerocopy] Whether `take_events` would return anything (a held lock counts as "maybe": the caller drains).
+    pub fn has_events(&self) -> bool {
+        self.mapper.try_lock().map(|m| !m.events.is_empty()).unwrap_or(true)
+    }
+
     pub fn take_events(&self) -> Vec<CtlEvent> {
         // The AZ thread acts on instant doubles under the same lock as `feed`, so every event
         // here has been seen.

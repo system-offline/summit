@@ -107,6 +107,9 @@ pub struct Core {
     garbage: Producer<Garbage>,
     snap_in: triple_buffer::Input<Snapshot>,
     snap_seq: Arc<crate::seqlock::SeqLock<Snapshot>>,
+    /// [zerocopy] Resolved-frame publisher (hook installed by the FFI) and the last load metadata it saw.
+    frame_pub: Arc<crate::frame_pub::FramePub>,
+    pub_meta: crate::frame_pub::MetaArr,
     /// [perf] Host time (s) of this callback's buffer, from the device (`set_host_time`), else
     /// read at render start.
     host_now: Option<f64>,
@@ -175,6 +178,8 @@ pub struct CoreHandle {
     pub snap: triple_buffer::Output<Snapshot>,
     /// [perf] The same snapshot through a seqlock: any thread reads it without a lock.
     pub snap_shared: Arc<crate::seqlock::SeqLock<Snapshot>>,
+    /// [zerocopy] The audio thread's resolved-frame publisher (see `frame_pub`).
+    pub frame_pub: Arc<crate::frame_pub::FramePub>,
     /// [rec] The recording tap's shared side.
     pub rec: Arc<crate::record::TapShared>,
 }
@@ -219,6 +224,7 @@ impl Core {
         let (gtx, grx) = RingBuffer::new(64);
         let (snap_in, snap_out) = triple_buffer::triple_buffer(&Snapshot::default());
         let snap_seq = Arc::new(crate::seqlock::SeqLock::new(Snapshot::default()));
+        let frame_pub = Arc::new(crate::frame_pub::FramePub::default());
         let sr = sample_rate as f32;
         let (xa, xb) = crossfader_gains(0.5);
         let _ = crate::state::host_seconds(0); // [perf] timebase cached off the audio thread
@@ -246,6 +252,8 @@ impl Core {
             garbage: gtx,
             snap_in,
             snap_seq: snap_seq.clone(),
+            frame_pub: frame_pub.clone(),
+            pub_meta: Default::default(),
             host_now: None,
             ev: [None; EV_CAP],
             n_ev: 0,
@@ -277,7 +285,7 @@ impl Core {
         }
         core.publish();
         let rec = core.rec.shared();
-        (core, CoreHandle { tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, rec })
+        (core, CoreHandle { tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, frame_pub, rec })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -1220,6 +1228,14 @@ impl Core {
         };
         self.snap_seq.write(snap);
         self.snap_in.write(snap);
+        // [zerocopy] the resolved frame into the UI's shared region: one seqlock attempt for the load
+        // metadata (keep the last on overlap), a pure resolve, the hook's fixed-size write. No alloc, no lock.
+        if let Some(h) = self.frame_pub.hook() {
+            if let Some(m) = self.frame_pub.meta.try_read() {
+                self.pub_meta = m;
+            }
+            h(&crate::frame_pub::resolve(snap, &self.pub_meta, self.sr));
+        }
     }
 }
 
