@@ -492,6 +492,13 @@ public struct TagSnapshot: Sendable {
 
     public func group(_ id: String, in category: Int) -> TagGroup { group(of: confirmed[id] ?? [], in: category) }
 
+    /// The name of a track's first tag in display order (TagStore.display), nil when untagged.
+    public func firstDisplayName(_ id: String) -> String? {
+        guard let set = confirmed[id], !set.isEmpty else { return nil }
+        let pos = { (c: Int) in categories.first { $0.id == c }?.position ?? 99 }
+        return set.compactMap { byID[$0] }.min { a, b in (pos(a.category), a.position, a.id) < (pos(b.category), b.position, b.id) }?.name
+    }
+
     func group(of set: Set<Int>, in category: Int) -> TagGroup {
         let ts = set.compactMap { byID[$0] }.filter { $0.category == category }.sorted { ($0.position, $0.id) < ($1.position, $1.id) }
         return TagGroup(names: ts.map(\.name), order: ts.map(\.position))

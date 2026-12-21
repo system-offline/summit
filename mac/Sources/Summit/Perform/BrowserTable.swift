@@ -142,7 +142,17 @@ struct PerformBrowserTable: NSViewRepresentable {
         func trackID(at row: Int) -> String? { rows.indices.contains(row) ? rows[row].id : nil }
         var p: PerformBrowserTable
         weak var table: NSTableView?
-        var rows: [Track] = []
+        var rows: [Track] = [] { didSet { rowOfCache = nil } }
+        /// [perf100k] Rows of each id (a playlist may hold a track twice), built when a selection needs it (not a
+        /// scan of every row per update).
+        private var rowOfCache: [String: [Int]]?
+        var rowsOf: [String: [Int]] {
+            if let m = rowOfCache { return m }
+            var m = [String: [Int]](minimumCapacity: rows.count)
+            for (k, t) in rows.enumerated() { m[t.id, default: []].append(k) }
+            rowOfCache = m
+            return m
+        }
         private var lastMatch: PerformMatchRef?
         private var lastDeck: [String?] = [nil, nil]
         private var loadDecks = 2
@@ -244,7 +254,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             let want: [NSSortDescriptor] = np.sort.column.map { [NSSortDescriptor(key: $0, ascending: np.sort.ascending)] } ?? []
             if table.sortDescriptors != want { applying = true; table.sortDescriptors = want; applying = false }
             // Selection.
-            let sel = IndexSet(rows.indices.filter { np.selection.contains(rows[$0].id) })
+            let sel = np.selection.isEmpty ? IndexSet() : IndexSet(np.selection.flatMap { rowsOf[$0] ?? [] })
             if sel != table.selectedRowIndexes { applying = true; table.selectRowIndexes(sel, byExtendingSelection: false); applying = false }
             ready = true
         }

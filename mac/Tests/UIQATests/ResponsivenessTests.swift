@@ -35,6 +35,7 @@ extension UIQA {
         "bpm filter", "tag panel", "songs tab", "artists", "more like this",
         "filter type “d”", "filter delete → “”",   // the first / last keystroke hides / shows the A–Z strip (view list)
         "select",                                   // the selection bar / tag panel appear (~65 ms debug SwiftUI update)
+        "perform browser", "lighting again", "library last",   // Perform / Lighting / Library screen re-render (perfwave, perflight)
     ]
     static func isKnown(_ step: String, n: Int) -> Bool {
         // At 50k the walk is report-only: what grows with the library is gated at 100k against 4k
@@ -161,7 +162,7 @@ extension UIQA {
         let install = big.map(\.applyMainCPU).min() ?? 0
         print(String(format: "perf100k: index install on main %.1f ms (4k %.1f ms)", install, small.map(\.applyMainCPU).min() ?? 0))
         if install > Self.scaleBudgetMs { problems.append("library install (index off main) took \(Int(install)) ms on main") }
-        for s in big[0].steps where !s.first {
+        for s in big[0].steps {   // first visits too (the 4k walk runs first and pays the process warm-up)
             let cpu = at100k[s.name] ?? s.cpu
             let extra = cpu - (base[s.name] ?? 0)
             if ProcessInfo.processInfo.environment["SUMMIT_PERF_REPORT"] != nil {
@@ -185,13 +186,14 @@ extension UIQA {
     /// Library-size-dependent code: the list / search / sort / tag functions and the table's row install.
     static func isLibraryWork(_ frame: String) -> Bool {
         ["BrowseModel.", "LibraryStore.", "TagStore.", "TagSnapshot.", "TrackSort.", "TrackTable.Coordinator.install",
-         "TrackTable.Coordinator.rowMap"].contains { frame.contains($0) }
+         "TrackTable.Coordinator.rowMap", "PerformBrowserJob.", "PerformBrowserState.rows"].contains { frame.contains($0) }
     }
     /// Extra main-thread CPU an interaction may take at 100k tracks over 4k.
     static let scaleBudgetMs = 50.0
-    /// Screens whose construction belongs to other perf agents (Perform, Lighting, Controllers): not library work.
+    /// Screens whose construction belongs to other perf agents and doesn't touch the library (Controllers).
+    /// [perf100k round 2] Perform (its browser) and Lighting (SoundSwitch keys) are gated now.
     static func otherOwners(_ step: String) -> Bool {
-        ["screen perform", "screen lighting", "screen controllers"].contains { step.hasPrefix($0) }
+        ["screen controllers"].contains { step.hasPrefix($0) }
     }
 
     struct WalkResult { var steps: [Step]; var stalls: [MainHangWatchdog.Stall]; var applyMainCPU: Double }
@@ -289,6 +291,27 @@ extension UIQA {
                 r.step("playlists") { app.router.go(.playlists, "1") }
                 r.step("library again") { app.router.go(.library, "songs") }
 
+                // [perf100k] Perform's browser (the DJ's live list): header sorts, filter keystrokes, crate switches.
+                r.step("perform browser") { app.router.go(.perform) }
+                if let st = PerformBrowserState.current {
+                    for c in ["title", "key", "bpm", "time", "genre", "artist"] {
+                        r.step("perform browser sort \(c)") { st.sort = PerformBrowserSort(column: c) }
+                    }
+                    var q = ""
+                    for c in "drive 12" {
+                        q.append(c)
+                        r.step("perform browser filter “\(q)”", settle: 0.03) { st.query = q; st.appliedQuery = q }
+                    }
+                    r.step("perform browser filter clear") { st.query = ""; st.appliedQuery = "" }
+                    r.step("perform browser crate liked") { st.source = .liked }
+                    r.step("perform browser crate playlist") { st.source = .playlist(1) }
+                    r.step("perform browser crate all") { st.source = .all }
+                    r.step("perform browser select 1000") { st.selection = Set((0..<min(1000, n)).map { "t\($0)" }) }
+                    r.step("perform browser select none") { st.selection = [] }
+                } else { Issue.record("n=\(n): no Perform browser") }
+                r.step("lighting again") { app.router.go(.lighting) }
+                r.step("library last") { app.router.go(.library, "songs") }
+
                 dog.stop()
                 let report = r.steps.map { String(format: "  %7.1f ms (cpu %6.1f)  %@%@", $0.ms, $0.cpu, $0.name, $0.first ? " [first visit]" : "") }.joined(separator: "\n")
                 if ProcessInfo.processInfo.environment["SUMMIT_PERF_REPORT"] != nil || !dog.stalls.isEmpty {
@@ -347,6 +370,43 @@ extension UIQA {
         #expect(worst.0 < Self.sortBudgetMs, "50k header sort by \(worst.1): \(Int(worst.0)) ms (budget \(Int(Self.sortBudgetMs)))")
     }
     static let sortBudgetMs = 400.0
+
+    /// [perf100k] Perform's browser: the precomputed-key sort (`PerformBrowserJob.sorted`, run off the main thread)
+    /// gives exactly the order of the original per-comparison comparator, and 100,000 rows sort within budget.
+    @Test func performBrowserSortSameOrderAndFast() throws {
+        let small = try Self.payload(3_000).tracks
+        let genres = Dictionary(uniqueKeysWithValues: small.enumerated().filter { $0.offset % 3 != 0 }.map { ($0.element.id, ["House", "Techno", "Disco", "acid"][$0.offset % 4]) })
+        func reference(_ c: String, _ t: [Track]) -> [Track] {
+            func cmp(_ a: Track, _ b: Track) -> Bool {
+                switch c {
+                case "title": return a.title.localizedStandardCompare(b.title) == .orderedAscending
+                case "artist":
+                    let r = a.artist.localizedStandardCompare(b.artist)
+                    return r == .orderedSame ? a.title.localizedStandardCompare(b.title) == .orderedAscending : r == .orderedAscending
+                case "bpm": return (a.bpm ?? 0, a.index) < (b.bpm ?? 0, b.index)
+                case "key": return (PerformCamelot.sortKey(a.key), a.index) < (PerformCamelot.sortKey(b.key), b.index)
+                case "genre": return (genres[a.id] ?? "~").localizedStandardCompare(genres[b.id] ?? "~") == .orderedAscending
+                case "time": return (a.dur, a.index) < (b.dur, b.index)
+                default: return a.index < b.index
+                }
+            }
+            return t.sorted(by: cmp)
+        }
+        let shuffled = small.reversed().map { $0 }   // not in index order
+        for c in ["title", "artist", "bpm", "key", "genre", "time", "other"] {
+            #expect(PerformBrowserJob.sorted(shuffled, by: c, genres: genres, tags: nil).map(\.id) == reference(c, shuffled).map(\.id), "\(c)")
+        }
+        let big = try Self.payload(100_000).tracks
+        var worst = (0.0, "")
+        for c in ["title", "artist", "bpm", "key", "time"] {
+            let t0 = Self.threadCPU()
+            _ = PerformBrowserJob.sorted(big, by: c, genres: [:], tags: nil)
+            let ms = (Self.threadCPU() - t0) * 1000
+            print(String(format: "perf100k browser sort 100k by %@: %.1f ms (off the main thread in the app)", c, ms))
+            if ms > worst.0 { worst = (ms, c) }
+        }
+        #expect(worst.0 < Self.sortBudgetMs * 3, "100k browser sort by \(worst.1): \(Int(worst.0)) ms (budget \(Int(Self.sortBudgetMs * 3)))")
+    }
 
     /// The detector itself: a deliberate 120 ms block on the main thread is caught, with its stack.
     @Test func watchdogCatchesAStall() async throws {
