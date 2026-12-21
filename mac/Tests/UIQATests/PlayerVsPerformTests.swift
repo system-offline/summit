@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 @testable import SummitKit
 import SwiftUI
 import Testing
@@ -47,6 +48,22 @@ extension UIQA {
         repeat { try? await Task.sleep(for: .milliseconds(20)); r.h.pump(0.005) } while Date() < end
     }
 
+    /// Whether this process has the audio hardware running for output right now (CoreAudio's own process object).
+    static func processIsRunningOutput() -> Bool {
+        var pid = getpid()
+        var obj = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, UInt32(MemoryLayout<pid_t>.size), &pid, &size, &obj) == noErr,
+              obj != kAudioObjectUnknown else { return false }
+        var running: UInt32 = 0
+        size = UInt32(MemoryLayout<UInt32>.size)
+        addr.mSelector = kAudioProcessPropertyIsRunningOutput
+        guard AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &running) == noErr else { return false }
+        return running != 0
+    }
+
     @Test func normalPlayerPlaysEverywhereWhilePerformAudioIsOff() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
@@ -62,6 +79,7 @@ extension UIQA {
             r.app.toasts.dismiss()
             #expect(await Self.playsAndStays(r), "\(screen): the normal player was paused with Perform's audio off")
             #expect(r.app.toasts.current?.message != PerfS.playerPaused, "\(screen): showed \"\(PerfS.playerPaused)\" with Perform's audio off")
+            #expect(!Self.processIsRunningOutput(), "\(screen): a UI test started the real audio output (it can pop on the user's speakers)")
             r.app.player.pause()
             r.h.pump(0.2)
         }
@@ -85,6 +103,7 @@ extension UIQA {
         await Self.wait(2.0, r)
         #expect(r.app.player.source != nil, "the player never loaded: this check would pass vacuously")
         #expect(!r.app.player.isPlaying, "the normal player played over live decks")
+        #expect(!Self.processIsRunningOutput(), "Perform's audio under UI tests must be the null engine, never the real output")
         }
         }
     }
