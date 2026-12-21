@@ -25,6 +25,9 @@ struct LNativePopUp: NSViewRepresentable {
     /// A bordered pop-up (what SwiftUI's default `Picker` is), at this control size.
     var bordered = false
     var controlSize: NSControl.ControlSize = .regular
+    /// What the items depend on: given, the items are built ahead (in an idle pass after it changes) and kept until it
+    /// changes, so opening the menu builds nothing.
+    var itemsKey: AnyHashable? = nil
     let items: @MainActor () -> [NSMenuItem]
 
     func makeNSView(context: Context) -> LPopUpButton {
@@ -43,6 +46,7 @@ struct LNativePopUp: NSViewRepresentable {
 
     private func update(_ b: LPopUpButton) {
         b.build = items
+        b.setItemsKey(itemsKey)
         (b.cell as? NSPopUpButtonCell)?.arrowPosition = indicator ? .arrowAtBottom : .noArrow
         if !bordered { b.contentTintColor = color }
         b.set(title: title, font: font, color: color, sizedFor: sizedFor, symbol: symbol)
@@ -86,10 +90,32 @@ final class LPopUpButton: NSPopUpButton, NSMenuDelegate {
 
     override var intrinsicContentSize: NSSize { fixed ?? super.intrinsicContentSize }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
+    private var itemsKey: AnyHashable?
+    private var builtKey: AnyHashable?
+    private var prebuildPending = false
+
+    func setItemsKey(_ k: AnyHashable?) {
+        itemsKey = k
+        guard k != nil, k != builtKey, !prebuildPending else { return }
+        prebuildPending = true
+        ShellRunLoop.after(0.3) { [weak self] in
+            guard let self else { return }
+            self.prebuildPending = false
+            guard self.window != nil, self.itemsKey != nil, self.itemsKey != self.builtKey, let m = self.menu else { return }
+            self.fill(m)
+        }
+    }
+
+    private func fill(_ menu: NSMenu) {
         guard let build else { return }
         while menu.items.count > 1 { menu.removeItem(at: 1) }
         for i in build() { menu.addItem(i) }
+        builtKey = itemsKey
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if itemsKey != nil, itemsKey == builtKey, menu.items.count > 1 { return }   // built ahead, still current
+        fill(menu)
     }
 }
 

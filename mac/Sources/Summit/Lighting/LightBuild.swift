@@ -488,6 +488,16 @@ struct LightOffOverlay: View {
         let _ = BodyProbe.hit(#fileID, #line)
         ZStack {
             Color.black.opacity(0.55)
+            LightOffCard()
+        }
+    }
+}
+
+/// [aklight] The off overlay's message and button (the AppKit stage places it over its own dimming layer).
+struct LightOffCard: View {
+    private var m: LightModel { LightModel.shared }
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
             VStack(spacing: Tokens.s3) {
                 Image(systemName: "lightbulb.slash").font(.system(size: 26, weight: .light)).foregroundStyle(Tokens.muted)
                 Text(L("light.offOverlay", en: "Lighting is off · this is a demo preview"))
@@ -500,6 +510,5 @@ struct LightOffOverlay: View {
                     .disabled(m.starting)
             }
             .padding(Tokens.s4)
-        }
     }
 }

@@ -1,0 +1,80 @@
+import SummitKit
+import SummitUI
+import SwiftUI
+
+/// Track browser: playlist menu + Perform's browser (search, Matches, A/B load buttons, drag to a deck,
+/// double-click loads the free deck and plays it if nothing is playing).
+struct LightBrowser: View {
+    @State private var state = PerformBrowserState()
+    private var model: PerformModel { PerformModel.shared }
+
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        VStack(spacing: 0) {
+            LBrowserHeader(state: state)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 32)
+            Hairline(color: Tokens.lineSoft)
+            PerformBrowserPane(model: model, state: state, playOnActivate: true, showTitle: false)   // [fixperf] the menu above names the list
+        }
+    }
+}
+
+/// [aklight] The browser's playlist menu (its own leaf in the AppKit panel: a fixed size, never re-laid out by the
+/// panel's width).
+struct LBrowserHeader: View {
+    let state: PerformBrowserState
+    @Environment(PlaylistStore.self) private var playlists
+
+    var body: some View {
+        let _ = BodyProbe.hit(#fileID, #line)
+        HStack(spacing: Tokens.s2) {
+            Image(systemName: "music.note.list").font(.system(size: 11)).foregroundStyle(Tokens.muted)
+            // [aklight] native pull-down; the playlists are listed (and sorted) ahead, once per change
+            LNativePopUp(title: sourceTitle, help: L("light.br.src.help", en: "Browse a playlist"),
+                         itemsKey: AnyHashable([LightBrowserPlaylists.key(playlists), sourceTitle.hashValue]), items: {
+                let st = state
+                return [LMenu.item(L("light.br.all", en: "All tracks")) { st.source = .all },
+                        LMenu.item(L("light.br.liked", en: "Liked")) { st.source = .liked }, LMenu.divider]
+                    + sortedPlaylists.map { p, label in LMenu.item(label) { st.source = .playlist(p.id) } }
+            })
+            .fixedSize()
+        }
+        .padding(.horizontal, Tokens.s3)
+        .fixedSize()
+    }
+
+    private var sortedPlaylists: [(Playlist, String)] { LightBrowserPlaylists.sorted(playlists) }
+
+    private var sourceTitle: String {
+        switch state.source {
+        case .all: L("light.br.all", en: "All tracks")
+        case .liked: L("light.br.liked", en: "Liked")
+        case .playlist(let id): playlists.playlist(id)?.name ?? "?"
+        case .rekordbox(let k): k
+        }
+    }
+}
+
+/// [aklight] The browser menu's playlists, sorted by path, cached until the playlists or folders change.
+@MainActor enum LightBrowserPlaylists {
+    private static var builtKey: Int?
+    private static var cache: [(Playlist, String)] = []
+    /// What the sorted list depends on.
+    static func key(_ store: PlaylistStore) -> Int {
+        var h = Hasher()
+        h.combine(store.playlists.count); h.combine(store.folders.count)
+        for p in store.playlists { h.combine(p.id); h.combine(p.name); h.combine(p.folder); h.combine(p.kind) }
+        for f in store.folders { h.combine(f.id); h.combine(f.name); h.combine(f.parent) }
+        return h.finalize()
+    }
+    static func sorted(_ store: PlaylistStore) -> [(Playlist, String)] {
+        let k = key(store)
+        if k == builtKey { return cache }
+        cache = store.playlists.filter { $0.kind == "playlist" }
+            .map { p in (p, (store.path(of: p.folder) + [p.name]).joined(separator: " › ")) }
+            .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+        builtKey = k
+        return cache
+    }
+}
