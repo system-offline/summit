@@ -2,6 +2,14 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 29 · 2026-12-21 · cec84d6
+- **Native, lag-free UI:** the screens you use most (Perform, Library, Liked, Playlists, Search, Map, Lighting, Controllers and the app shell) are now built on AppKit with native menus and native text fields; the look is unchanged. A proof suite measures 95 scenarios (switching screens, scrolling long lists and menus, typing in every search field, opening context menus) against the display's real refresh: 0 of 95 drop a frame.
+- **Instant screen switches:** screens stay ready behind the scenes instead of being rebuilt or resized, so switching between them takes about 6–10 ms instead of 15–30. Lists keep their rows while hidden, and the work to get each screen ready is done in small slices after launch (window up in about 145 ms).
+- **Smooth scrolling everywhere:** library, playlist and browser rows are drawn in one pass; a 300-playlist list and 100,000-track libraries scroll without dropped frames.
+- **Downloads page removed.**
+- **Accessibility:** screens you aren't looking at no longer leak into VoiceOver or keyboard focus.
+- **Silent, sturdier tests:** test runs can't reach the audio hardware or play the "invalid" sound, and a test that used to end the whole run early now finishes.
+
 ## Release 28 · 2026-12-21 · a5315aa
 - **Choose where sound goes:** click the output name in Perform's top bar (or Settings › Audio output) to pick a device. "Headphone mix" plays master and cue together on one pair (headphones or speakers on the Mac); "Controller" puts master on one pair and your headphone cue on another, so headphones plugged into a controller work. The DDJ-FLX10 is recognized and set to master 1–2, phones 3–4; other 4+ channel devices get pair pickers.
 - **Plug in and play:** a known controller is picked automatically when you plug it in (with Undo; switch it off in Settings). If the chosen device is unplugged, the decks keep playing on the Mac and Summit says so, then returns to the device when it's back.
