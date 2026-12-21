@@ -14,7 +14,7 @@ struct FlatBar: View {
     var height: CGFloat = 4
     var indeterminate = false
     @State private var phase: CGFloat = -0.3
-    @Environment(\.screenActive) private var active
+    @ScreenActive private var active
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {

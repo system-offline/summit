@@ -64,6 +64,8 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
     private var paused = true
     /// [aksearch] Map kept alive behind another screen: no frames until shown again (a playing track pulses at 30 Hz).
     private var suspended = false
+    /// [aksearch] Tests: the Metal loop is paused (screen away).
+    var isSuspended: Bool { lock.lock(); defer { lock.unlock() }; return suspended }
     func setSuspended(_ on: Bool) {
         lock.lock(); suspended = on; lock.unlock()
         if on { detach() } else { kick() }

@@ -40,8 +40,10 @@ enum UIAnchors {
 
 private struct UIAnchorModifier: ViewModifier {
     let id: String
-    @Environment(\.uiAnchorsOff) private var off
+    @Environment(\.uiAnchorsOff) private var offStored
+    @Environment(\.keptScreen) private var kept   // [aksearch] off while its kept screen is away (read here: only anchors update)
     func body(content: Content) -> some View {
+        let off = offStored || !(kept?.active ?? true)
         // Same structure either way (an if / else around `content` would rebuild the anchored subtree on a toggle).
         content.background { if !off { GeometryReader { g in UIAnchorProbe(id: id, f: g.frame(in: .global)) } } }
     }

@@ -240,7 +240,7 @@ enum LightBuildLook {
 
 /// Over the stage while a build runs: progress and the beats to the drop.
 struct LightBuildCountdown: View {
-    @Environment(\.screenActive) private var active   // [fixedlayout] no 30 Hz timeline behind another screen
+    @ScreenActive private var active   // [fixedlayout] no 30 Hz timeline behind another screen
     private var m: LightModel { LightModel.shared }
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)

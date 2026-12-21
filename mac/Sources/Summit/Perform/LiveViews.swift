@@ -160,7 +160,7 @@ struct PerformLevelMeter: NSViewRepresentable {
 /// [perfui] The frame driver's host, off while Perform is hidden behind another screen (KeepAlive).
 struct PerformActiveDisplayHost: View {
     let model: PerformModel
-    @Environment(\.screenActive) private var active
+    @ScreenActive private var active
     var body: some View { PerformDisplayLinkHost(model: model, active: active) }
 }
 
