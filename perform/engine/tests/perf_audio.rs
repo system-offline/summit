@@ -17,6 +17,7 @@ use std::cell::Cell;
 mod perf_rig;
 use perf_rig::*;
 use common::SR;
+use perf_rig::RIG_SR;
 use perform_engine::fx::FxKind;
 use perform_engine::Command;
 
@@ -288,4 +289,119 @@ fn idle_decks_cost_nothing() {
         (mean - four.mean) / 4.0
     );
     assert!((mean - four.mean) / 4.0 < 5.0, "an idle loaded deck costs {:.1} µs per callback", (mean - four.mean) / 4.0);
+}
+
+/// Denormals: a loud burst into silence through reverb (master) + echo (channel) + colour
+/// Space, rendering the decaying tails for 30 s at 64-frame callbacks; worst and mean block CPU
+/// with flush-to-zero on (engine default) vs off.
+#[test]
+fn denormal_tail_with_and_without_flush_to_zero() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    use perform_engine::fx::{ColourKind, FxKind, MASTER};
+    let run = |ftz: bool| -> (f64, f64, f64) {
+        let (mut core, mut h) = common::core();
+        common::unity_mixer(&mut h);
+        core.set_flush_to_zero(ftz);
+        let n = common::secs(31.0);
+        let mut x = vec![0f32; 2 * n];
+        let mut r = 0x1234_5678u32;
+        for i in 0..2 * common::secs(0.5) {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            x[i] = 0.8 * ((r as f32 / u32::MAX as f32) * 2.0 - 1.0);
+        }
+        common::load(&mut h, 0, x, Some(126.0));
+        common::render(&mut core, 256);
+        for c in [
+            Command::FxSelect { unit: 0, kind: FxKind::Reverb },
+            Command::FxChannel { unit: 0, channel: MASTER },
+            Command::FxDepth { unit: 0, value: 1.0 },
+            Command::FxOn { unit: 0, on: true },
+            Command::FxSelect { unit: 1, kind: FxKind::Echo },
+            Command::FxChannel { unit: 1, channel: 0 },
+            Command::FxDepth { unit: 1, value: 1.0 },
+            Command::FxOn { unit: 1, on: true },
+            Command::ColourSelect { kind: ColourKind::Space },
+            Command::Colour { deck: 0, value: 0.9 },
+            Command::Play { deck: 0 },
+        ] {
+            h.command(c).unwrap();
+        }
+        let mut out = vec![0f32; 2 * 64];
+        let blocks = common::secs(30.0) / 64;
+        let (mut worst, mut sum, mut late_sum) = (0f64, 0f64, 0f64);
+        for b in 0..blocks {
+            let c0 = cpu_us();
+            core.render(&mut out);
+            let dt = cpu_us() - c0;
+            worst = worst.max(dt);
+            sum += dt;
+            if b > blocks / 2 {
+                late_sum += dt; // the last 15 s: deep in the tails
+            }
+        }
+        (sum / blocks as f64, late_sum / (blocks - blocks / 2 - 1) as f64, worst)
+    };
+    let (m_on, l_on, w_on) = run(true);
+    let (m_off, l_off, w_off) = run(false);
+    println!(
+        "[perf] denormal tails, 64-frame blocks: FTZ on mean {m_on:.1} µs (last 15 s {l_on:.1}) worst {w_on:.1}; off mean {m_off:.1} (last 15 s {l_off:.1}) worst {w_off:.1}"
+    );
+    // Budget: tails into silence cost no more than the start of the tail (no subnormal blow-up).
+    assert!(l_on < 1.5 * m_on + 5.0, "tail blocks {l_on:.1} µs vs mean {m_on:.1}");
+}
+
+/// Flush-to-zero is on inside the render and restored after it.
+#[test]
+fn flush_to_zero_scoped_to_the_render() {
+    let before = perform_engine::dsp::ftz::is_on();
+    let (mut core, _h) = common::core();
+    let mut out = vec![0f32; 128];
+    core.render(&mut out);
+    assert_eq!(perform_engine::dsp::ftz::is_on(), before, "FPCR restored after the render");
+    let p = perform_engine::dsp::ftz::enter();
+    assert!(perform_engine::dsp::ftz::is_on());
+    perform_engine::dsp::ftz::leave(p);
+    assert_eq!(perform_engine::dsp::ftz::is_on(), before);
+}
+
+/// The matrix: µs and ns/sample per callback at 32/64/256/512 frames × 44.1/48/96 kHz, 4 and 8
+/// decks, full worst-case load (thread CPU time). Budget at 64 frames / 48 kHz, 8 decks.
+#[test]
+fn audio_matrix_frames_rates_decks() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let mut at64 = None;
+    for &sr in &[44100u32, 48000, 96000] {
+        RIG_SR.store(sr, std::sync::atomic::Ordering::Relaxed);
+        for &decks in &[4usize, 8] {
+            for &frames in &[32usize, 64, 256, 512] {
+                let s = measure(decks, frames, 3.0);
+                let b = frames as f64 / sr as f64 * 1e6;
+                println!(
+                    "[perf] matrix {sr:>5} Hz {decks} decks {frames:>3} fr: mean {:7.1} µs ({:5.1} ns/sample-frame) p99 {:7.1} max {:7.1} = mean {:4.1} % / p99 {:4.1} % / max {:4.1} % of {:.0} µs",
+                    s.mean,
+                    1e3 * s.mean / frames as f64,
+                    s.p99,
+                    s.max,
+                    100.0 * s.mean / b,
+                    100.0 * s.p99 / b,
+                    100.0 * s.max / b,
+                    b
+                );
+                if sr == 48000 && decks == 8 && frames == 64 {
+                    at64 = Some((s.mean, s.p99, b));
+                }
+            }
+        }
+    }
+    RIG_SR.store(48000, std::sync::atomic::Ordering::Relaxed);
+    let (mean, p99, b) = at64.unwrap();
+    // 64 frames is 1.33 ms: one key-lock burst (~190 µs) is 14 % of it on its own.
+    assert!(mean < 0.30 * b, "8 decks @64/48k: mean {mean:.1} µs = {:.1} %", 100.0 * mean / b);
+    assert!(p99 < 0.60 * b, "8 decks @64/48k: p99 {p99:.1} µs = {:.1} %", 100.0 * p99 / b);
 }
