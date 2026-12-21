@@ -262,10 +262,27 @@ import SwiftUI
 
     func setActive(_ on: Bool) {
         active = on
+        if on, Self.trace { print("[pl] views at show " + Self.viewCount(self)) }
         // A revisit with nothing changed while hidden (same model, same param) does no work: no refresh, no layout.
         guard on else { return }
         let p = router.screen == .playlists ? router.route.param : PlaylistsScreen.lastParam
         if dirty || lastParam == nil || lastParam! != p { refresh() }
+    }
+
+    /// UI QA / trace: views in the screen, total and by area (what a show lays out).
+    static func viewCount(_ root: NSView) -> String {
+        func n(_ v: NSView) -> Int { 1 + v.subviews.reduce(0) { $0 + n($1) } }
+        var parts: [String] = []
+        if let r = root as? PlaylistsRootView {
+            parts.append("tree \(n(r.treePane))")
+            let d = r.detail
+            parts.append("header \(n(d.header))")
+            if let t = d.tableBox?.view { parts.append("table \(n(t))") }
+            for (name, v) in [("smart", d.smartHost as NSView?), ("drawer", d.buildHost), ("tag", d.tagHost), ("empty", d.empty), ("drop", d.drop), ("selbar", d.selectionBar)] {
+                if let v { parts.append("\(name) \(n(v))") }
+            }
+        }
+        return "\(n(root)): " + parts.joined(separator: ", ")
     }
 
     /// The route's playlist param, remembered while another screen shows.
