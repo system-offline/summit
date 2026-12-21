@@ -82,6 +82,8 @@ import SwiftUI
     private var barBuilt = false
     /// UI QA: each region's build + first layout on the first visit (ms).
     static var buildMs: [(String, Double)] = []
+    /// The last screen built was built hidden ahead of its first visit (`ShellScreens.prewarm`).
+    static var prewarmed = false
     /// UI QA diagnostics: when set, each relayout lays the regions out at once and records the slowest (ms).
     static var trace = false
     static var regionMs: [String: Double] = [:]
@@ -199,11 +201,19 @@ import SwiftUI
             ShellRunLoop.next { [weak self] in
                 guard let self else { return }
                 let t0 = CACurrentMediaTime()
+                // Built ahead of the first visit (prewarm), the screen is hidden: a hidden hosting view doesn't lay out,
+                // so each part gets its first layout here with the screen unhidden for the pass (it ends hidden: never
+                // drawn), and the first visit only shows it.
+                let hidden = self.isHidden
+                if hidden { self.isHidden = false }
                 let h = steps[i].1(self)
                 self.key = nil   // place the new region
                 self.relayout()
                 h?.layoutSubtreeIfNeeded()   // its first layout in this pass (it would be at this pass' commit anyway)
-                Self.buildMs.append((steps[i].0, (CACurrentMediaTime() - t0) * 1000))
+                if hidden && i == steps.count - 1 { self.layoutSubtreeIfNeeded() }   // the stage and the rest, once
+                if hidden { self.isHidden = true }
+                Self.buildMs.append(((hidden ? "prewarm " : "") + steps[i].0, (CACurrentMediaTime() - t0) * 1000))
+                if i == steps.count - 1 { Self.prewarmed = hidden }
                 run(i + 1)
             }
         }

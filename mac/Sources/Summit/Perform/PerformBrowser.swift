@@ -27,33 +27,33 @@ enum PerformBrowserSource: Hashable {
 /// their inputs changes (never per frame).
 @MainActor @Observable
 final class PerformBrowserState {
-    var source: PerformBrowserSource = PerformBrowserSource(key: UserDefaults.standard.string(forKey: "perform.src") ?? "all") {
-        didSet { UserDefaults.standard.set(source.key, forKey: "perform.src"); selection = [] }
+    var source: PerformBrowserSource = PerformBrowserSource(key: FastPrefs.read("perform.src") as String? ?? "all") {
+        didSet { FastPrefs.store.set(source.key, forKey: "perform.src"); selection = [] }   // [aklower] FastPrefs
     }
     var query = ""
     var appliedQuery = ""
-    var onlyMatches = UserDefaults.standard.bool(forKey: "perform.matches") {
-        didSet { UserDefaults.standard.set(onlyMatches, forKey: "perform.matches"); if onlyMatches { onlyShift = false } }
+    var onlyMatches = FastPrefs.read("perform.matches") as Bool? ?? false {
+        didSet { FastPrefs.store.set(onlyMatches, forKey: "perform.matches"); if onlyMatches { onlyShift = false } }
     }
     /// [shift-match] Only tracks that fit when played at the deck's tempo with keylock off (PerformShiftMatch.swift).
-    var onlyShift = UserDefaults.standard.bool(forKey: "perform.shift")
+    var onlyShift = (FastPrefs.read("perform.shift") as Bool? ?? false)
         || (PerformShiftStore.demoRequested && ProcessInfo.processInfo.environment["SUMMIT_SHIFT_DEMO"] != "list") {
         didSet {
-            if !PerformModel.isSnapshot { UserDefaults.standard.set(onlyShift, forKey: "perform.shift") }
+            if !PerformModel.isSnapshot { FastPrefs.store.set(onlyShift, forKey: "perform.shift") }
             if onlyShift { onlyMatches = false }
         }
     }
     var sorts: [String: PerformBrowserSort] = {
-        guard let d = UserDefaults.standard.data(forKey: "perform.sorts"),
+        guard let d = FastPrefs.read("perform.sorts") as Data?,
               let s = try? JSONDecoder().decode([String: PerformBrowserSort].self, from: d) else { return [:] }
         return s
     }() {
-        didSet { if let d = try? JSONEncoder().encode(sorts) { UserDefaults.standard.set(d, forKey: "perform.sorts") } }
+        didSet { if let d = try? JSONEncoder().encode(sorts) { FastPrefs.store.set(d, forKey: "perform.sorts") } }
     }
     var selection: Set<String> = []
     /// [library] Only tracks paired with a loaded track (PairsUI.swift).
-    var onlyPairs = UserDefaults.standard.bool(forKey: "perform.pairs") {
-        didSet { if !PerformModel.isSnapshot { UserDefaults.standard.set(onlyPairs, forKey: "perform.pairs") } }
+    var onlyPairs = FastPrefs.read("perform.pairs") as Bool? ?? false {
+        didSet { if !PerformModel.isSnapshot { FastPrefs.store.set(onlyPairs, forKey: "perform.pairs") } }
     }
     /// [library] The partners of the loaded tracks and a key that changes with them.
     @ObservationIgnored var pairPartners: () -> (key: AnyHashable, ids: Set<String>) = {
@@ -133,7 +133,9 @@ final class PerformBrowserState {
         case .rekordbox(let k): srcVersion = AnyHashable(pl.rbPlaylists.first { $0.key == k }?.ids ?? [])
         case .all: break
         }
-        let key: [AnyHashable] = [source.key, srcVersion, appliedQuery, onlyMatches, sort.column ?? "", sort.ascending,
+        // [aklower] The library itself is part of the key: `recent` is shared by every browser, and two libraries
+        // (tests, a reloaded store) can be at the same revision; their rows were served for each other.
+        let key: [AnyHashable] = [ObjectIdentifier(lib), source.key, srcVersion, appliedQuery, onlyMatches, sort.column ?? "", sort.ascending,
                                   lib.revision, genres.count, onlyMatches ? AnyHashable(match?.bpm) : 0,
                                   onlyMatches ? AnyHashable(match?.key) : 0,
                                   onlyShift, onlyShift ? shift.table.version : 0,   // [shift-match]

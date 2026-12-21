@@ -375,6 +375,29 @@ final class SidebarDividerView: NSView {
     /// mouse event doesn't fit a 120 Hz frame (SwiftUI screens 35-45 ms; AppKit Perform 24 ms optimized, Dec 2026).
     /// Live content (waveforms, meters) keeps running meanwhile.
     var frozen = false { didSet { if !frozen, oldValue { needsLayout = true } } }
+    /// [aklight] `ShellScreens.prewarm`: once the library is in, each listed screen is built hidden at the next moment
+    /// with no user input for `ShellScreens.prewarmIdle` s (checked every 0.5 s).
+    private var prewarmScheduled = false
+    private func schedulePrewarm() {
+        guard !prewarmScheduled, !ShellScreens.prewarm.isEmpty else { return }
+        prewarmScheduled = true
+        var lastInput = ProcessInfo.processInfo.systemUptime
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .mouseMoved]) { e in
+            lastInput = ProcessInfo.processInfo.systemUptime; return e
+        }
+        var left = ShellScreens.prewarm
+        func tick() {
+            ShellRunLoop.after(0.5) { [weak self] in
+                guard let self, self.window != nil, !left.isEmpty else { if let monitor { NSEvent.removeMonitor(monitor) }; return }
+                if ProcessInfo.processInfo.systemUptime - lastInput >= ShellScreens.prewarmIdle {
+                    let s = left.removeFirst()
+                    self.kept.prewarm(s)
+                }
+                tick()
+            }
+        }
+        tick()
+    }
 
     override func layout() {
         super.layout()
@@ -406,6 +429,7 @@ final class SidebarDividerView: NSView {
             prebuilt = true
             kept.prebuild(Screen.sidebarOrder.map(KeepAlive.slot).filter { KeepAlive.screens.contains($0) || ShellScreens.has($0) })
         }
+        if keptSlot != nil || next == .screen(s) { schedulePrewarm() }
         guard next != shown else { return }
         shown = next
         let env = ShellEnvironment(model: model, router: router)

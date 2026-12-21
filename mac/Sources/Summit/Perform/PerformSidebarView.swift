@@ -350,6 +350,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
         renamingRow = -1
         if !cancelled, !n.isEmpty, n != playlists?.playlist(id)?.name { playlists?.rename(id, to: n) }
         f.isEditable = false
+        f.isSelectable = false   // a label again (a selectable one answers a right-click with the text menu)
         refresh()
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
@@ -412,6 +413,7 @@ final class SidebarTable: NSTableView {
     var menuRow = -1
     override func menu(for event: NSEvent) -> NSMenu? {
         menuRow = row(at: convert(event.locationInWindow, from: nil))
+        ContextRing.show(self, row: menuRow, menu: menu)
         return menu
     }
     private var area: NSTrackingArea?

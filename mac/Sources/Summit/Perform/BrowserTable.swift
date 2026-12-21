@@ -248,9 +248,19 @@ struct PerformBrowserTable: NSViewRepresentable {
                 loadDecks = np.decks
                 if let tc = table.tableColumn(withIdentifier: .init(PerformBrowserColumn.load.rawValue)) {
                     let w = PerformLoadButtonsCell.width(np.decks)
-                    (tc.minWidth, tc.maxWidth) = (w, w); tc.width = w
+                    // [aklower] Widen the max first (a min above the max was clamped to it: the column stayed at its
+                    // 2-deck width and the D button overlapped Title), then the min, then the width.
+                    if w > tc.maxWidth { tc.maxWidth = w; tc.minWidth = w } else { tc.minWidth = w; tc.maxWidth = w }
+                    tc.width = w
+                    // Only the LOAD cells change: re-made for the visible rows, no full reload.
+                    // Every row view the table holds (visible or not: a hidden screen keeps them for its return).
+                    if !rowsChanged, let col = table.tableColumns.firstIndex(of: tc) {
+                        var held = IndexSet()
+                        table.enumerateAvailableRowViews { _, row in if row >= 0, row < rows.count { held.insert(row) } }
+                        if !held.isEmpty { table.reloadData(forRowIndexes: held, columnIndexes: IndexSet(integer: col)) }
+                    }
+                    (table.enclosingScrollView as? PerformFitScrollView)?.needsLayout = true   // re-fit the other columns
                 }
-                if !rowsChanged { table.reloadData() }
             }
             // Sort indicator.
             let want: [NSSortDescriptor] = np.sort.column.map { [NSSortDescriptor(key: $0, ascending: np.sort.ascending)] } ?? []
@@ -470,6 +480,9 @@ struct PerformBrowserTable: NSViewRepresentable {
             } else if clicked < 0 {   // [tagui] menu without a clicked row (keyboard / ⌃-click on the selection): the selection
                 ids = table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil }
             }
+            // The table's selection can lag the state's for a moment (rows landing from the background job re-apply
+            // it): the state's selection, in row order, is the same thing.
+            if ids.isEmpty, clicked < 0, !p.selection.isEmpty { ids = rows.map(\.id).filter { p.selection.contains($0) } }
             guard !ids.isEmpty else { return [] }
             return p.menu(ids)
         }
@@ -501,8 +514,12 @@ final class PerformBrowserNSTable: NSTableView {
     /// [aklower] The right-clicked row (-1: none / keyboard). NSTableView's own `menu(for:)` draws the contextual
     /// highlight ring, which re-displays the table (one dropped frame per right-click on a 100k list); skipped.
     var menuRow = -1
+    /// Screenshots only: AppKit's own right-click path (to compare the ring).
+    nonisolated(unsafe) static var nativeRing = false
     override func menu(for event: NSEvent) -> NSMenu? {
         menuRow = row(at: convert(event.locationInWindow, from: nil))
+        if Self.nativeRing { return super.menu(for: event) }
+        ContextRing.show(self, row: menuRow, menu: menu)
         return menu
     }
 

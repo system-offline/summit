@@ -272,6 +272,8 @@ final class PerformBrowserPaneView: RailBox {
     var app: AppModel? { didSet { if app !== oldValue { sidebar.toasts = app?.toasts; sidebar.undo = app?.undoManager; scheduleRefresh() } } }
     /// The playlists list and its width (PerformScreen decides: hidden on narrow windows with the Controller panel).
     var sidebarShown = true { didSet { if sidebarShown != oldValue { needsLayout = true } } }
+    /// [aklight] The header's list title (Lighting's Tracks tab hides it: its playlist menu above names the list).
+    var showsTitle = true { didSet { if showsTitle != oldValue { title.isHidden = !showsTitle; layoutHeader(); needsLayout = true } } }
     var sidebarWidth: CGFloat = 200 { didSet { if sidebarWidth != oldValue { needsLayout = true } } }
     var playOnActivate = false
     /// [aklower] In PKScreenView's lower slot the pane is the whole browser area: it follows the screen's width, the
@@ -281,7 +283,6 @@ final class PerformBrowserPaneView: RailBox {
     private var panel: NSView?
     private let panelLine = RailHairline()
     private var panelWidth: CGFloat = 0
-    private var defaultsObserver: NSObjectProtocol?
 
     static weak var current: PerformBrowserPaneView?
     /// Tests: refreshes applied, and header re-layouts (a tempo sweep must cause none).
@@ -313,7 +314,9 @@ final class PerformBrowserPaneView: RailBox {
     let footLeft = RailLabel(), footNote = RailLabel(), footHint = RailLabel()
     private let newFrom = FlatKey(), tagSel = FlatKey(), clearSel = FlatKey()
 
-    init(model: PerformModel, state: PerformBrowserState) {
+    /// Another screen's browser (Lighting's tab): `sidebarShown = false`, no `ui` (no Controller panel), and it
+    /// doesn't take `current` (Perform's tests drive that one).
+    init(model: PerformModel, state: PerformBrowserState, registerAsCurrent: Bool = true) {
         self.model = model
         self.state = state
         sidebar = PerformSidebarView(state: state, model: model)
@@ -359,7 +362,7 @@ final class PerformBrowserPaneView: RailBox {
         matches.uiAnchor("br.matches"); shiftBox.uiAnchor("br.shift"); pairs.uiAnchor("br.pairs")
         tags.uiAnchor("perf.tagFilter"); pair.uiAnchor("br.pair"); legend.uiAnchor("br.legend")
         scroll.uiAnchor("br.table")
-        Self.current = self
+        if registerAsCurrent { Self.current = self }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -369,10 +372,6 @@ final class PerformBrowserPaneView: RailBox {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
-        if defaultsObserver == nil {
-            defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard,
-                                                                      queue: nil) { [weak self] _ in onMainLoop { self?.scheduleRefresh() } }
-        }
         refresh()
         installHook()
         prewarmSearch()
@@ -469,7 +468,7 @@ final class PerformBrowserPaneView: RailBox {
         if let ui {   // the browser area's own choices (PerformLowerArea's)
             let narrow = ui.width < 1000
             let panelOpen = ui.panelOpen(model)
-            let side = UserDefaults.standard.object(forKey: "perform.side") as? Bool ?? true
+            let side = PKPrefs.shared.side
             sidebarShown = side && !(narrow && panelOpen)
             sidebarWidth = narrow ? 170 : 200
             let pw: CGFloat = panelOpen ? (narrow ? 230 : 270) : 0
@@ -588,7 +587,8 @@ final class PerformBrowserPaneView: RailBox {
         guard let hs = headerShown else { return }
         headerLayouts += 1
         let avail = header.bounds.width - 2 * Tokens.s3
-        let titleW = min(RailText.width(hs.title, RailText.body(13, .semibold)), 220)
+        let titleW = showsTitle ? min(RailText.width(hs.title, RailText.body(13, .semibold)), 220) : 0
+        func tsp(_ sp: CGFloat) -> CGFloat { showsTitle ? sp : 0 }   // the gap after the title (none without it)
         let legendW = hs.legend.isEmpty ? 0 : RailText.width(hs.legend, RailText.body(11))
         func keys(_ labels: Bool) -> (w: CGFloat, items: [(NSView, CGFloat, CGFloat)]) {
             for k in [matches, shiftKey, pairs, pair] {
@@ -609,11 +609,11 @@ final class PerformBrowserPaneView: RailBox {
             let labels = m < 2, legendOn = m == 0, short = m == 3
             let sp = labels ? Tokens.s3 : Tokens.s2
             let k = keys(labels)
-            var need = titleW + sp + promptW(short) + sp + k.w
+            var need = titleW + tsp(sp) + promptW(short) + sp + k.w
             if legendOn && legendW > 0 { need += sp + legendW }
             if need <= avail { mode = m; break }
         }
-        if mode == 5 && titleW + Tokens.s2 + promptW(false) <= avail { mode = 4 }
+        if mode == 5 && titleW + tsp(Tokens.s2) + promptW(false) <= avail { mode = 4 }
         let labels = mode < 2, legendOn = mode == 0 && legendW > 0, short = mode == 3 || mode == 5
         labelsMode = labels
         let k = keys(labels)
@@ -628,14 +628,14 @@ final class PerformBrowserPaneView: RailBox {
         var titleSlot = titleW
         if mode < 4 {
             let sp0 = labels ? Tokens.s3 : Tokens.s2
-            let used = titleW + sp0 + promptW(short) + sp0 + k.w + (legendOn ? sp0 + legendW : 0)
-            titleSlot = titleW + max(0, min(220 - titleW, avail - used))   // the title's frame grows to 220 first
+            let used = titleW + tsp(sp0) + promptW(short) + sp0 + k.w + (legendOn ? sp0 + legendW : 0)
+            titleSlot = showsTitle ? titleW + max(0, min(220 - titleW, avail - used)) : 0   // the title's frame grows to 220 first
         }
         var x = Tokens.s3
         if mode < 4 {
             headerHeight = 38
             let mid: CGFloat = 19
-            title.frame = CGRect(x: x - 2, y: (mid - titleH / 2).rounded(), width: titleSlot + 4, height: titleH); x += titleSlot + sp
+            title.frame = CGRect(x: x - 2, y: (mid - titleH / 2).rounded(), width: titleSlot + 4, height: titleH); x += titleSlot + tsp(sp)
             let fixed = k.w + (legendOn ? sp + legendW : 0)
             _ = fixed
             let sw = promptW(short)   // CachedFit keeps the field at its measured (ideal) width; the Spacer takes the rest
@@ -646,7 +646,7 @@ final class PerformBrowserPaneView: RailBox {
         } else {
             headerHeight = 6 + 28 + 6 + 25 + 6
             let mid1: CGFloat = 6 + 14
-            title.frame = CGRect(x: x - 2, y: (mid1 - titleH / 2).rounded(), width: titleW + 4, height: titleH); x += titleW + Tokens.s2
+            title.frame = CGRect(x: x - 2, y: (mid1 - titleH / 2).rounded(), width: titleW + 4, height: titleH); x += titleW + tsp(Tokens.s2)
             let sw = min(300, max(promptW(short), avail - (x - Tokens.s3)))
             search.frame = CGRect(x: x, y: 6, width: sw, height: 28)
             x = Tokens.s3

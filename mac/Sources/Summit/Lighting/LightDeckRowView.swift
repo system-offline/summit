@@ -184,7 +184,23 @@ import SwiftUI
     private let grid = PKKey()
     private let left = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: 11, weight: .medium), align: .left)
     private let tempoLabel = PKLabel(L("light.deck.tempo", en: "Tempo").uppercased(), font: PKFont.label(8.5), color: PKColor.muted, kern: 1.4)
-    private let tempo = LightSlider.make(tint: PKColor.tube)
+    /// Made the first time the deck shows it (the 4-deck row never does: an NSSlider costs ~0.5 ms to make).
+    private var tempo: PerformLiveSliderView?
+    private var tempoHelp = ""
+    private func makeTempo() -> PerformLiveSliderView {
+        if let t = tempo { return t }
+        let d = self.d
+        let t = LightSlider.make(tint: PKColor.tube)
+        t.get = { PerformModel.shared.decks.knobs(d).peek(.pitch) }
+        t.set = { PerformModel.shared.setPitch(d, $0) }
+        t.minValue = -1; t.maxValue = 1
+        t.defaultValue = 0
+        t.setAccessibilityLabel(L("light.deck.tempo", en: "Tempo"))
+        t.toolTip = tempoHelp
+        addSubview(t)
+        tempo = t
+        return t
+    }
     private let volLabel = PKLabel(L("light.deck.vol", en: "Vol").uppercased(), font: PKFont.label(8.5), color: PKColor.muted, kern: 1.4)
     private let vol: PerformLiveSliderView
     private let dropBG = CALayer()
@@ -243,16 +259,11 @@ import SwiftUI
             let left = (dk.duration - m.playhead[d]) / max(dk.rate, 0.01)
             return ("-" + PerformTimeText.short(dk.loaded ? left : 0), dk.playing && left < 30 ? NSColor(Tokens.danger) : NSTokens.muted)
         }
-        tempo.get = { PerformModel.shared.decks.knobs(d).peek(.pitch) }
-        tempo.set = { PerformModel.shared.setPitch(d, $0) }
-        tempo.minValue = -1; tempo.maxValue = 1
-        tempo.defaultValue = 0
-        tempo.setAccessibilityLabel(L("light.deck.tempo", en: "Tempo"))
         vol.get = { PerformModel.shared.decks.knobs(d).peek(.volume) }
         vol.set = { PerformModel.shared.setVolume(d, $0) }
         vol.toolTip = L("light.deck.vol.help", en: "Channel volume (also weights this deck's lights)")
         vol.setAccessibilityLabel(L("light.deck.vol", en: "Vol"))
-        for v in [letter, title, artist, titleHit, bpm, strip, overview, cue, play, sync, grid, left, tempoLabel, tempo, volLabel, vol] as [NSView] { addSubview(v) }
+        for v in [letter, title, artist, titleHit, bpm, strip, overview, cue, play, sync, grid, left, tempoLabel, volLabel, vol] as [NSView] { addSubview(v) }
         registerForDraggedTypes([TrackDrag.pasteboardType])
         uiAnchor("light.deck.\(d)")
     }
@@ -304,7 +315,8 @@ import SwiftUI
         grid.face = g
         grid.reason = gridReason
         grid.help = (poor.map { PerfS.gridStaticPoor($0, showing: !dynamic) + "\n" } ?? "") + PerfS.gridHelp + (dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : "")
-        tempo.toolTip = L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ["r": Int(deck.pitchRange)])
+        tempoHelp = L("light.deck.tempo.help", en: "Tempo ±{r}% (double-click the Perform fader to reset)", ["r": Int(deck.pitchRange)])
+        if let tempo, tempo.toolTip != tempoHelp { tempo.toolTip = tempoHelp }
         titleHit.toolTip = id == nil ? nil : titleText
     }
 
@@ -370,7 +382,8 @@ import SwiftUI
         let vl = CGSize(width: volLabel.trackedWidth, height: volLabel.ideal.height), tl = CGSize(width: tempoLabel.trackedWidth, height: tempoLabel.ideal.height)
         var avail = x0 + w - x - 2 - 6   // the spacer's minimum and its spacing
         avail -= vl.width + 6 + 6
-        show(tempoLabel, !compact); show(tempo, !compact)
+        show(tempoLabel, !compact)
+        if let tempo { show(tempo, !compact) }
         var tw2: CGFloat = 0, vw: CGFloat = 0
         if compact {
             vw = min(80, max(44, avail))
@@ -384,7 +397,7 @@ import SwiftUI
         volLabel.place(in: CGRect(x: rx, y: cy(vl.height), width: vl.width, height: vl.height))
         if !compact {
             rx -= 6 + tw2
-            placeAligned(tempo, CGRect(x: rx, y: cy(sh), width: tw2, height: sh))
+            placeAligned(makeTempo(), CGRect(x: rx, y: cy(sh), width: tw2, height: sh))
             rx -= 6 + tl.width
             tempoLabel.place(in: CGRect(x: rx, y: cy(tl.height), width: tl.width, height: tl.height))
         }

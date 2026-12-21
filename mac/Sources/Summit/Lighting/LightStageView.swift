@@ -300,12 +300,22 @@ struct LStageStripControls: View {
             .help(L("viz.plan.help", en: "Flat plan view for programming (P)"))
             Hairline(.vertical).frame(height: 16)
             if compact {
-                // [aklight] native pull-down (was a SwiftUI Menu)
-                LNativePopUp(title: L("viz.haze", en: "Haze") + " · " + controls.haze.title,
-                             help: L("viz.haze.help", en: "Haze in the room (changes the preview only)")) { [controls] in
+                // [aklight] the SwiftUI Menu's look (outline + chevron); the menu itself is native, built on click
+                LMenuButton(items: { [controls] in
                     VizHaze.allCases.map { h in LMenu.item(h.title, checked: h == controls.haze) { controls.haze = h } }
+                }) {
+                    // [fixlight] Looks like a control, not a caption (QA lighting.md 7): outline + chevron.
+                    HStack(spacing: 4) {
+                        Text(L("viz.haze", en: "Haze") + " · " + controls.haze.title).labelStyle(10)
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Tokens.muted)
+                    }
+                    .padding(.horizontal, 8).frame(height: 22)
+                    .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.tube.opacity(0.32), lineWidth: 1))
+                    .contentShape(Rectangle())
                 }
                 .fixedSize()
+                .help(L("viz.haze.help", en: "Haze in the room (changes the preview only)"))
+                .accessibilityLabel(L("viz.haze", en: "Haze"))
             } else {
                 Text(L("viz.haze", en: "Haze")).labelStyle(10).fixedSize()
                 Segmented(selection: $controls.haze, options: VizHaze.allCases.map { ($0, $0.title) }, compact: true).fixedSize()

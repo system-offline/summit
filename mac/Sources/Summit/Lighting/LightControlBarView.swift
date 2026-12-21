@@ -421,8 +421,9 @@ extension PKLabel {
         let top: CGFloat = 40 + px
         if let fit = LightControlBar.fit(rowWidth: x1 - x0) {
             pads.fit = fit; mix.fit = fit
-            place(pads, CGRect(x: x0, y: top, width: x1 - x0, height: 36))
             let mw = mix.idealWidth
+            // the pads reach up to the mix half (their live labels grow into the 56 pt gap), never under it
+            place(pads, CGRect(x: x0, y: top, width: max(pads.idleWidth, x1 - mw - x0), height: 36))
             place(mix, CGRect(x: x1 - mw, y: top, width: mw, height: 36))
         } else {
             pads.fit = .tight; mix.fit = .tight
@@ -437,6 +438,7 @@ extension PKLabel {
         pads.fit = fit; mix.fit = fit
         return pads.idleWidth + 56 + mix.idealWidth
     }
+    func rowReport(_ fit: LightControlBar.Fit) -> String { pads.fit = fit; mix.fit = fit; return "pads \(pads.idleWidth) mix \(mix.widthReport)" }
 }
 
 /// A bar group: reports width changes to the bar.
@@ -468,6 +470,7 @@ extension PKLabel {
         seg.onPick = { LightEnergy.shared.set(Self.levels[$0]) }
         toolTip = L("light.energy.help",
                     en: "The lighting level for the whole mix. Off: nothing runs (no thread, no output). Low: every show's low-energy version (same colours and structure; lower levels, no strobe or white hits, slower moves) for earlier in the night. High: the full show. Low and High start Perform's engine; switching between them crossfades over two beats.")
+        refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -497,6 +500,7 @@ extension PKLabel {
         seg.toolTip = SVPS.tabHelp
         seg.setAccessibilityLabel(SVPS.tab)
         seg.onPick = { k in UserDefaults.standard.set(k == 0 ? "stage" : "videos", forKey: "light.view") }
+        refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
@@ -543,6 +547,7 @@ extension PKLabel {
         popup.uiAnchor("light.top.colorset")
         themes.uiAnchor("light.top.themes")
         LColorSets.shared.ensureLoaded()
+        refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -753,6 +758,7 @@ extension LPopUp {
         c1Icon.image = PKFont.symbol("cable.connector", 10, .regular)
         c1Icon.imageScaling = .scaleNone
         LightModel.shared.refreshDevices()
+        refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -887,6 +893,7 @@ extension LPopUp {
         scheme.toolTip = L("ls.live.help", en: "Switch every fixture to a colour scheme now: the show keeps its patterns, levels and strobes; only the colours change. Choose again to go back.")
         scheme.items = { [weak self] in self?.schemeItems() ?? [] }
         refreshFaces()
+        refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1243,6 +1250,7 @@ extension LPopUp {
         chips.onResize = { [weak self] in self?.resized() }
         more.setAccessibilityLabel(L("light.autoloop.section", en: "Tracks without a show"))
         more.items = { [LMenu.header(L("light.autoloop.section", en: "Tracks without a show"))] + LMixBox.autoloopItems() }
+        refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1277,6 +1285,8 @@ extension LPopUp {
     private var masterW: CGFloat { masterLabel.trackedWidth + Tokens.s2 + sliderW + Tokens.s2 + 34 }
     private var followW: CGFloat { (fit == .full ? followLabel.trackedWidth + Tokens.s2 : 0) + follow.idealWidth }
     private var tailW: CGFloat { fit == .full ? LPopUp.size(autoloop).width : LMoreButton.size.width }
+    /// UI QA: the pieces of `idealWidth`.
+    var widthReport: String { "master \(masterW) follow \(followW) chips \(chips.idealWidth) tail \(tailW)" }
     override var idealWidth: CGFloat {
         let px = PKHairline.px(self)
         return masterW + Tokens.s3 + px + Tokens.s3 + followW + Tokens.s3 + chips.idealWidth + Tokens.s3 + px + Tokens.s3 + tailW
@@ -1358,6 +1368,7 @@ extension LPopUp {
         hold.help = L("light.mix.hold.help", en: "Hold: keep the lights on the deck that leads now, whatever the mixer does. Press again to follow the mix.")
         hold.a11y = LightMixText.hold
         hold.action = { let m = LightModel.shared; m.setHold(m.mix.hold == nil ? m.mix.lead : nil) }
+        refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
     required init?(coder: NSCoder) { fatalError() }
