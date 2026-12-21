@@ -65,7 +65,8 @@ import SwiftUI
             guard gen == generation, let container, container.window != nil else { return }
             if ShellScreensBuilt.playlists(container) { return }   // already visited
             // The screen needs its data (rows) and a quiet moment: retry until both.
-            guard a.library.state.isLoaded, !PLGrower.decksPlaying else {
+            // [int] Not gated on decks playing (live use: they always play); the grower yields when a frame is due.
+            guard a.library.state.isLoaded else {
                 ShellRunLoop.after(0.25) { if gen == generation { schedule(app: a, router: router, container: container, after: 0) } }
                 return
             }
@@ -146,7 +147,6 @@ import SwiftUI
 
     private func step() {
         guard let root else { stop(); return }
-        if offscreen && Self.decksPlaying { last = CACurrentMediaTime(); return }   // off screen: wait for a quiet moment
         let t0 = CACurrentMediaTime()
         last = t0
         // Several steps while they're cheap (rows reused / already made), stopping at 3 ms.
