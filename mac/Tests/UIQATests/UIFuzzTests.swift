@@ -83,7 +83,7 @@ extension UIQA {
     @Test func whatsNewForceCloseThenMenuKeepsTheProcess() async throws {
         try await SharedStateGate.run {
             let (app, h) = try Self.makeApp()
-            defer { h.close(); UIHost.onScreen = false }
+            defer { UIFuzzGuards.currentStep = ""; h.close(); UIHost.onScreen = false }
             let f = UIFuzz(h: h, app: app, options: UIFuzz.Options())
             f.context = "what's new force-close"
             app.router.go(.settings); h.pump(0.3)
@@ -132,7 +132,7 @@ extension UIQA {
     @Test func everyControlOnEveryScreen() async throws {
         try await SharedStateGate.run {
             let (app, h) = try Self.makeApp()
-            defer { h.close(); UIHost.onScreen = false; PerformModel.shared.deckCount = 2; LightEnergy.shared.set(.off) }
+            defer { UIFuzzGuards.currentStep = ""; h.close(); UIHost.onScreen = false; PerformModel.shared.deckCount = 2; LightEnergy.shared.set(.off) }
             var opt = UIFuzz.Options()
             if !Self.full { opt.maxControlsPerScreen = 9; opt.maxMenuItems = 2; opt.settle = 0.06; opt.popupSettle = 0.2 }
             let f = UIFuzz(h: h, app: app, options: opt)
@@ -160,7 +160,7 @@ extension UIQA {
     @Test func generateSheetKeepsItsSize() async throws {
         try await SharedStateGate.run {
             let (app, h) = try Self.makeApp()
-            defer { h.close(); UIHost.onScreen = false }
+            defer { UIFuzzGuards.currentStep = ""; h.close(); UIHost.onScreen = false }
             let f = UIFuzz(h: h, app: app, options: UIFuzz.Options())
             f.dataStrings = Self.data
             f.context = "lighting generate sheet"
@@ -187,7 +187,7 @@ extension UIQA {
     @Test func seededRandomWalks() async throws {
         try await SharedStateGate.run {
             let (app, h) = try Self.makeApp()
-            defer { h.close(); UIHost.onScreen = false; PerformModel.shared.deckCount = 2; LightEnergy.shared.set(.off) }
+            defer { UIFuzzGuards.currentStep = ""; h.close(); UIHost.onScreen = false; PerformModel.shared.deckCount = 2; LightEnergy.shared.set(.off) }
             var opt = UIFuzz.Options()
             opt.maxMenuItems = 2; opt.settle = 0.05; opt.popupSettle = 0.2
             let f = UIFuzz(h: h, app: app, options: opt)

@@ -70,7 +70,8 @@ enum UIFuzzGuards {
         swap(NSApplication.self, "terminate:", "uifuzz_terminate:")
         swap(NSApplication.self, "stop:", "uifuzz_stop:")
         swap(NSPopover.self, "showRelativeToRect:ofView:preferredEdge:", "uifuzz_showRelativeToRect:ofView:preferredEdge:")
-        atexit { FileHandle.standardError.write("UIFUZZ process exiting during: \(UIFuzzGuards.currentStep)\n\(Thread.callStackSymbols.prefix(25).joined(separator: "\n"))\n".data(using: .utf8)!) }
+        atexit { guard !UIFuzzGuards.currentStep.isEmpty else { return }   // [int] a normal exit (no walk running) says nothing
+            FileHandle.standardError.write("UIFUZZ process exiting during: \(UIFuzzGuards.currentStep)\n\(Thread.callStackSymbols.prefix(25).joined(separator: "\n"))\n".data(using: .utf8)!) }
         swap(NSMenu.self, "popUpMenuPositioningItem:atLocation:inView:", "uifuzz_popUpMenuPositioningItem:atLocation:inView:")
         swap(NSMenu.self, "popUpContextMenu:withEvent:forView:", "uifuzz_popUpContextMenu:withEvent:forView:", meta: true)
         swap(NSMenu.self, "popUpContextMenu:withEvent:forView:withFont:", "uifuzz_popUpContextMenu:withEvent:forView:withFont:", meta: true)

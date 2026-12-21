@@ -80,6 +80,7 @@ enum UIQAEnv {
         Prewarm.enabled = false   // [int] on in the app; tests that measure as the app runs turn it on
         UIQAMenuWatchdog.install()   // [int] a menu that tracks with no change for 2 s is cancelled (no test hangs in a menu)
         AudioWatch.start()   // [int] before anything can start audio
+        UIQAEvents.installOuterLoopGuard()   // [int] (fuzzexit) no event post can stop swift-testing's main loop: every suite
         silenceBeeps()   // [int] hidden test windows must not play the "invalid" sound on the user's Mac
         print("uiqa: start, \(load)")   // [int] noisy (loaded-machine) runs are visible in every log
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-uiqa-\(getpid())", isDirectory: true)
