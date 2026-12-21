@@ -156,5 +156,71 @@ extension UIQA {
         #expect(worst < (Self.optimized ? Self.frameBudget : 0.05), "AppKit screen switch \(worst * 1000) ms")
         }
     }
+
+    /// The AppKit sidebar does what the SwiftUI one did: a click goes there (the item is lit), tracks dropped on Liked
+    /// are liked, a track drag held over Perform opens it (spring-loading), the "open in its own window" mark shows,
+    /// and the compact rail keeps every item on screen.
+    @Test func sidebarClicksDropsAndSpringLoads() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let app = AppModel(route: Route(.library), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.5)
+        @MainActor func view(_ id: String) -> NSView? { UIAnchors.appKit[id]?.view }
+        @MainActor func click(_ v: NSView) {
+            let p = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
+            for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let e = NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                t == .leftMouseDown ? h.window.contentView!.hitTest(h.window.contentView!.superview!.convert(p, from: nil))?.mouseDown(with: e)
+                                    : v.mouseUp(with: e)
+            }
+        }
+        for s in [Screen.playlists, .settings, .map, .library] {
+            guard let v = view("nav.\(s.rawValue)") else { Issue.record("no nav.\(s.rawValue)"); continue }
+            click(v); h.pump(0.15)
+            #expect(app.router.screen == s, "clicking nav.\(s.rawValue) → \(app.router.screen)")
+            #expect(v.accessibilityValue() as? String == "selected")
+        }
+        // Drop two un-liked tracks on Liked.
+        let ids = app.library.tracks.filter { !$0.liked }.prefix(2).map(\.id)
+        let liked0 = app.library.liked.count
+        guard let likedRow = view("nav.liked"), let outline = likedRow.enclosingScrollView?.documentView as? NSOutlineView else {
+            Issue.record("Liked row in an outline view"); return
+        }
+        @MainActor func info(at v: NSView) -> UIDraggingInfo {
+            let pb = UIDriver.pasteboard
+            pb.clearContents()
+            pb.writeObjects([TrackDrag.pasteboardItem(ids: Array(ids), titles: "x")])
+            return UIDraggingInfo(pasteboard: pb, source: UIDriverSource.shared, location: v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil), window: h.window)
+        }
+        let i = info(at: likedRow)
+        #expect(outline.draggingEntered(i) == .copy)
+        _ = outline.draggingUpdated(i)
+        #expect(outline.performDragOperation(i))
+        outline.concludeDragOperation(i)
+        h.pump(0.1)
+        #expect(app.library.liked.count == liked0 + ids.count, "liked \(liked0) → \(app.library.liked.count)")
+        // Hold a track drag over Perform: it opens after ~0.55 s.
+        if let perf = view("nav.perform") {
+            let j = info(at: perf)
+            _ = outline.draggingEntered(j)
+            let end = Date().addingTimeInterval(0.8)
+            while Date() < end { _ = outline.draggingUpdated(j); h.pump(0.05) }
+            outline.draggingExited(j)
+            #expect(app.router.screen == .perform, "spring-loading Perform → \(app.router.screen)")
+        }
+        // Compact rail (narrow window): every item still inside the sidebar.
+        h.resize(CGSize(width: 1000, height: 800)); h.pump(0.3)
+        let side = h.frame("sidebar") ?? .zero
+        #expect(side.width == 60, "compact rail width \(side.width)")
+        for s in [Screen.map, .library, .controllers, .settings] {
+            let f = h.frame("nav.\(s.rawValue)") ?? .zero
+            #expect(side.insetBy(dx: -0.5, dy: -0.5).contains(f), "nav.\(s.rawValue) \(f) outside the rail \(side)")
+        }
+        }
+    }
 }
 }

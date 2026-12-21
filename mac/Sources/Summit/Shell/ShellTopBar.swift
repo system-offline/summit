@@ -149,6 +149,15 @@ final class ShellFitHostingView: NSHostingView<AnyView> {
     var action: () -> Void = {}
     var help: String? { didSet { toolTip = help; setAccessibilityLabel(help) } }
     var isEnabled = true { didSet { if isEnabled != oldValue { tint(); setAccessibilityEnabled(isEnabled) } } }
+    /// Lit (sign blue), like a liked heart.
+    var active = false { didSet { if active != oldValue { tint() } } }
+    func setSymbol(_ name: String) {
+        guard name != symbolName else { return }
+        symbolName = name
+        image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: pointSize, weight: .medium))
+    }
+    private var symbolName = ""
+    private var pointSize: CGFloat = 12
     let side: CGSize
     private let image = NSImageView()
     private var hover = false { didSet { tint() } }
@@ -158,6 +167,8 @@ final class ShellFitHostingView: NSHostingView<AnyView> {
     init(symbol: String, size: CGFloat) {
         self.symbol = symbol
         side = CGSize(width: size + 16, height: size + 14)
+        symbolName = symbol
+        pointSize = size
         super.init(frame: NSRect(origin: .zero, size: side))
         wantsLayer = true
         layer?.cornerRadius = Tokens.radius
@@ -187,7 +198,7 @@ final class ShellFitHostingView: NSHostingView<AnyView> {
     }
     override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; action(); return true }
     private func tint() {
-        image.contentTintColor = !isEnabled ? NSTokens.muted.withAlphaComponent(0.16)   /* = SwiftUI: disabled plain button × 0.35 */ : hover ? NSTokens.hi : NSTokens.muted
+        image.contentTintColor = active ? NSTokens.sign : !isEnabled ? NSTokens.muted.withAlphaComponent(0.16)   /* = SwiftUI: disabled plain button × 0.35 */ : hover ? NSTokens.hi : NSTokens.muted
         layer?.backgroundColor = hover && isEnabled ? NSColor(Tokens.tint(0.06)).cgColor : NSColor.clear.cgColor
     }
 }

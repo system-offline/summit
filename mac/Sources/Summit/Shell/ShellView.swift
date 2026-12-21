@@ -17,14 +17,14 @@ import SwiftUI
     /// What the SwiftUI regions read from the shell (traffic lights, compact sidebar, collapsed).
     let state = ShellState()
 
-    private let sidebarHost: KeptHostingView
+    private let sidebarHost: ShellSidebar
     private let sidebarLine = ShellLine()
     private let divider = SidebarDividerView()
     private let topBarHost: ShellTopBar
     private let topLine = ShellLine()
     private let main = ShellMainView()
     private let bottomLine = ShellLine()
-    private let playerHost: KeptHostingView
+    private let playerHost: ShellPlayerArea
     private let toastHost: ToastHostingView
     private var loops: [ShellObservation] = []
     private var defaultsObserver: NSObjectProtocol?
@@ -39,9 +39,9 @@ import SwiftUI
         self.model = model
         ShellScreens.registerDefaults()
         let st = state
-        sidebarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { Sidebar(compact: st.compact) }.modifier(ShellEnvironment(model: model, router: model.router))))
+        sidebarHost = ShellSidebar(model: model, state: st)   // [akshell] AppKit
         topBarHost = ShellTopBar(model: model, state: st)   // [akshell] AppKit
-        playerHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { PlayerBar() }.modifier(ShellEnvironment(model: model, router: model.router))))
+        playerHost = ShellPlayerArea(model: model)   // [akshell] AppKit
         toastHost = ToastHostingView(rootView: AnyView(EmptyView()))
         sheetHost = KeptHostingView(rootView: AnyView(ShellSheet(model: model)))
         collapsedShown = ShellPrefs.collapsed
@@ -49,7 +49,7 @@ import SwiftUI
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
         toastHost.rootView = AnyView(ShellToasts(model: model, frameSink: { [weak toastHost] r in toastHost?.toastFrame = r }))
-        for h in [sidebarHost, playerHost, toastHost, sheetHost] as [NSHostingView<AnyView>] {
+        for h in [toastHost, sheetHost] as [NSHostingView<AnyView>] {
             h.sizingOptions = []
             h.autoresizingMask = []
             h.safeAreaRegions = []   // the shell places regions itself (full screen: below the safe area)
@@ -542,9 +542,10 @@ enum ShellRunLoop {
         CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated { body() } }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
-    static func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void) {
+    @discardableResult static func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void) -> Timer {
         let t = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated { body() } }
         RunLoop.main.add(t, forMode: .common)
+        return t
     }
 }
 
