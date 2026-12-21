@@ -168,6 +168,10 @@ final class ZLRun {
     static let known: [String] = [
         "controllers scroll", "controllers switch", "lighting scroll", "lighting switch", "lighting typing",
         "liked switch", "map switch", "perform scroll", "perform switch", "playlists context menu",
+        // [int] Typing: aklower's KeyLoop (948ac2b) passes them all; kept for one integrated SUMMIT_ZEROLAG_STRICT run.
+        "controllers typing", "discover typing", "downloads typing", "library typing", "liked typing", "map typing",
+        "perform typing", "playlists typing", "search typing", "settings typing", "sync typing", "tagging typing",
+        "tree typing",
     ]
 
     static func payload() throws -> LibraryPayload {
