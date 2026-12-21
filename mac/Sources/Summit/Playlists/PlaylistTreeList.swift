@@ -115,8 +115,18 @@ final class PLTreeTable: NSTableView {
         super.keyDown(with: e)
     }
     var clickedOrSelected: Int { clickedRow >= 0 ? clickedRow : selectedRow }
-    override func layout() {
-        super.layout()
+    private var tiledWidth: CGFloat = -1
+    override func tile() {
+        super.tile()
+        if abs(bounds.width - tiledWidth) > 0.5, let c = coordinator, let last = c.items.indices.last {
+            tiledWidth = bounds.width
+            let h = PLHintsCell.measure(folders: c.parent?.showFolderHint ?? false, width: bounds.width)
+            if abs(h - c.hintsHeight) > 0.5 { c.hintsHeight = h; noteHeightOfRows(withIndexesChanged: [last]) }
+        }
+        if coordinator?.pendingCenter != nil { DispatchQueue.main.async { [weak self] in self?.coordinator?.centerPending() } }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
         if coordinator?.pendingCenter != nil { DispatchQueue.main.async { [weak self] in self?.coordinator?.centerPending() } }
     }
 }
@@ -133,6 +143,8 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
     var lastStamp = -1
     var lastRenaming: RenameTarget?
     var hintsHeight: CGFloat = 60
+    /// Made (and its text laid out) with the list, not when a fast scroll first reaches the bottom.
+    let hintsCell: PLHintsCell = { let c = PLHintsCell(); c.frame = NSRect(x: 0, y: 0, width: 280, height: 60); return c }()
     /// Row to centre once the list has its size (the selected playlist on first show).
     var pendingCenter: Int?
     func centerPending() {
@@ -159,6 +171,9 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         new.append(.hints)
         playlistByID = Dictionary(store.playlists.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         folderByID = Dictionary(store.folders.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // The hints' height is measured here (and on resize), never while a row is being made mid-scroll.
+        hintsHeight = PLHintsCell.measure(folders: p.showFolderHint, width: table.bounds.width)
+        if first { hintsCell.configure(folders: p.showFolderHint, width: 280); hintsCell.layoutSubtreeIfNeeded(); hintsCell.display() }
         let structural = new != items
         let old = items
         items = new
@@ -261,13 +276,8 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
             let v = (tableView.makeView(withIdentifier: PLSeparatorCell.id, owner: nil) as? PLSeparatorCell) ?? PLSeparatorCell()
             return v
         case .hints:
-            let v = (tableView.makeView(withIdentifier: PLHintsCell.id, owner: nil) as? PLHintsCell) ?? PLHintsCell()
-            let h = v.configure(folders: parent?.showFolderHint ?? false, width: tableView.bounds.width)
-            if abs(h - hintsHeight) > 0.5 {
-                hintsHeight = h
-                DispatchQueue.main.async { tableView.noteHeightOfRows(withIndexesChanged: [row]) }
-            }
-            return v
+            hintsCell.configure(folders: parent?.showFolderHint ?? false, width: tableView.bounds.width)
+            return hintsCell
         }
     }
 
@@ -1021,15 +1031,21 @@ final class PLHintsCell: NSTableCellView {
         addSubview(label)
     }
     required init?(coder: NSCoder) { fatalError() }
-    /// Returns the height the row needs.
-    func configure(folders: Bool, width: CGFloat) -> CGFloat {
+    static func text(folders: Bool) -> NSAttributedString {
         let p = NSMutableParagraphStyle(); p.paragraphSpacing = Tokens.s2
         let text = (folders ? [L("dragToFolder"), L("exportHint")] : [L("exportHint")]).joined(separator: "\n")
-        label.attributedStringValue = NSAttributedString(string: text, attributes: [.font: Typo.nsBody(10.5), .foregroundColor: NSTokens.faint, .paragraphStyle: p])
+        return NSAttributedString(string: text, attributes: [.font: Typo.nsBody(10.5), .foregroundColor: NSTokens.faint, .paragraphStyle: p])
+    }
+    /// The height the row needs at this width.
+    static func measure(folders: Bool, width: CGFloat) -> CGFloat {
         let w = max(40, width - 2 * Tokens.s3)
-        label.preferredMaxLayoutWidth = w
-        let h = ceil(label.attributedStringValue.boundingRect(with: NSSize(width: w, height: 10_000), options: [.usesLineFragmentOrigin]).height)
+        let h = ceil(text(folders: folders).boundingRect(with: NSSize(width: w, height: 10_000), options: [.usesLineFragmentOrigin]).height)
         return h + Tokens.s4 + 2
+    }
+    @discardableResult func configure(folders: Bool, width: CGFloat) -> CGFloat {
+        label.attributedStringValue = Self.text(folders: folders)
+        label.preferredMaxLayoutWidth = max(40, width - 2 * Tokens.s3)
+        return 0
     }
     override func layout() {
         super.layout()
