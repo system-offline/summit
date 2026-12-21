@@ -46,6 +46,27 @@ extension ShellScreens {
             { [unowned self] in root.buildLink() },
             { [unowned self] in observe() },
             { CtlModel.shared.preload() },
+            // First draws: SF Symbols and glyphs are looked up on a view's first draw (24 ms of CoreUI on the first
+            // visit); each part is drawn once offscreen here, while hidden.
+            { [unowned self] in root.layoutSubtreeIfNeeded() },
+            { [unowned self] in Self.warm(root.mapHeader) },
+            { [unowned self] in Self.warm(root.monitor) },
+            { [unowned self] in Self.warm(root.functions, from: 0, to: 150) },
+            { [unowned self] in Self.warm(root.functions, from: 150, to: 400) },
+            { [unowned self] in Self.warm(root.functions, from: 400, to: 900) },
+            { [unowned self] in Self.warm(root.side, from: 0, to: 100) },
+            { [unowned self] in Self.warm(root.side, from: 100, to: 250) },
+            { [unowned self] in Self.warm(root.side, from: 250, to: 350) },
+            { [unowned self] in Self.warm(root.side, from: 350, to: 450) },
+            { [unowned self] in Self.warm(root.side, from: 450, to: 900) },
+            { [unowned self] in Self.warm(root.emptyView) },
+            { [unowned self] in Self.warm(root.link) },
+            // The real layers' contents too (the first show drew every glyph into new backing stores: 18 ms of
+            // CoreGraphics). Each part is shown for one commit under the screen that covers this one, then hidden.
+            { [unowned self] in reveal([root.mapHeader, root.monitor, root.tabsView]) },
+            { [unowned self] in reveal([root.functions]) },
+            { [unowned self] in reveal([root.side]) },
+            { [unowned self] in reveal([root.emptyView]) },
         ]
         ShellRunLoop.next { [weak self] in self?.idleStep() }
     }
@@ -59,6 +80,29 @@ extension ShellScreens {
         if !steps.isEmpty { ShellRunLoop.after(0.016) { [weak self] in self?.idleStep() } }
         else { root.needsLayout = true }
     }
+    /// Shows the hidden screen with only `parts` in it for one commit (drawn into their layers), while the screen
+    /// on top covers it entirely; hidden again at once. Skipped when nothing covers it.
+    private func reveal(_ parts: [NSView?]) {
+        let ps = parts.compactMap { $0 }
+        guard !shown, root.isHidden, let sup = root.superview, let top = sup.subviews.last, top !== root, !top.isHidden,
+              top.frame.contains(root.frame), sup.subviews.firstIndex(of: root)! < sup.subviews.firstIndex(of: top)! else { return }
+        let others = root.subviews.filter { v in !v.isHidden && !ps.contains { $0 === v } }
+        others.forEach { $0.isHidden = true }
+        root.isHidden = false
+        root.displayIfNeeded()
+        CATransaction.flush()
+        root.isHidden = true
+        others.forEach { $0.isHidden = false }
+    }
+
+    /// Draws a part once into an offscreen bitmap (a band of it, at most its top 900 pt).
+    static func warm(_ v: NSView?, from y0: CGFloat = 0, to y1: CGFloat = 900) {
+        guard let v, v.bounds.width > 0, v.bounds.height > y0 else { return }
+        let r = CGRect(x: 0, y: y0, width: v.bounds.width, height: min(v.bounds.height, y1) - y0)
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: r) else { return }
+        v.cacheDisplay(in: r, to: rep)
+    }
+
     /// Shown before the idle build finished: the rest now.
     private func finishBuild() {
         while !steps.isEmpty { steps.removeFirst()() }
@@ -144,6 +188,8 @@ extension ShellScreens {
     private let line2 = PKHairline(PKColor.line)
     private(set) var functions: CKFunctionsView?
     private var empty: CKAudioOffView?
+    var emptyView: NSView? { empty }
+    var tabsView: NSView? { tabs }
     // Pro DJ Link pane
     private(set) var link: CKLinkView?
     private var linkScroll: NSScrollView?

@@ -18,7 +18,9 @@ extension UIQA {
 
     @Test func prebuiltThenShown() async throws {
         try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
+            try await PerformLayoutTests.load(2)   // audio on: the map header, monitor and function table are shown
             ShellScreens.registerDefaults()
             CKViewController.stepMs = []
             let a = AppModel(route: Route(.library), snapshot: true)
@@ -39,12 +41,24 @@ extension UIQA {
             defer { BodyProbe.on = false }
             let t0 = CACurrentMediaTime()
             a.router.go(.controllers)
-            h.window.contentView?.layoutSubtreeIfNeeded()
-            h.window.displayIfNeeded()
-            let ms = (CACurrentMediaTime() - t0) * 1000
+            var parts: [String] = []
+            var t = CACurrentMediaTime()
+            func lap(_ n: String) { let x = CACurrentMediaTime(); parts.append("\(n) \(String(format: "%.1f", (x - t) * 1000))"); t = x }
+            var frames: [Double] = []
+            var f0 = t0
+            for _ in 0..<3 {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001)); lap("run")
+                h.window.contentView?.layoutSubtreeIfNeeded(); lap("layout")
+                h.window.displayIfNeeded(); lap("display")
+                CATransaction.flush(); lap("flush")
+                frames.append((CACurrentMediaTime() - f0) * 1000); f0 = CACurrentMediaTime()
+            }
+            // the worst main-thread turn (one frame's work) of the first show
+            let ms = frames.max() ?? 0
+            print("[ckshow] parts \(parts.joined(separator: ", "))")
             h.pump(0.5)
             let bodies = BodyProbe.counts.filter { $0.key.contains("Controllers") }
-            print("[ckshow] first show \(String(format: "%.2f", ms)) ms, controllers bodies \(bodies)")
+            print("[ckshow] first show, worst turn \(String(format: "%.2f", ms)) ms (turns \(frames.map { String(format: "%.1f", $0) })), controllers bodies \(bodies)")
             #expect(bodies.isEmpty)
             #if !DEBUG
             #expect(ms <= 16.7)
@@ -67,6 +81,7 @@ extension UIQA {
             #expect(rows() == all)
             a.router.go(.library)
             h.pump(0.2)
+        }
         }
     }
 }

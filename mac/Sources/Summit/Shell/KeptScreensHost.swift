@@ -46,7 +46,11 @@ struct KeptScreensHost: NSViewRepresentable {
             v.isHidden = true
             addSubview(v, positioned: .below, relativeTo: nil)
             v.layoutSubtreeIfNeeded()
-            hosts[s] = (v, KeptScreenState(), vc)
+            // [akdecks] not active: the first show announces itself (a default `active = true` made the next route
+            // change call this screen's shellScreenDidHide — Lighting's cost 70 ms on the first Controllers visit)
+            let st = KeptScreenState()
+            st.active = false
+            hosts[s] = (v, st, vc)
         }
 
         func show(_ s: Screen?) {
