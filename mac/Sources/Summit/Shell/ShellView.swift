@@ -37,6 +37,7 @@ import SwiftUI
 
     init(model: AppModel) {
         self.model = model
+        ShellScreens.registerDefaults()
         let st = state
         sidebarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { Sidebar(compact: st.compact) }.modifier(ShellEnvironment(model: model, router: model.router))))
         topBarHost = KeptHostingView(rootView: AnyView(ShellRegion(state: st) { TopBar(sidebarCollapsed: st.collapsed) }.modifier(ShellEnvironment(model: model, router: model.router))))
@@ -67,11 +68,11 @@ import SwiftUI
         divider.setLiveWidth = { [weak self] w in self?.setSidebarWidth(w, live: true) }
         divider.cap = { [weak self] in Double(RootView.sidebarCap(self?.bounds.width ?? 1512)) }
         state.collapsed = collapsedShown
-        sidebarHost.uiAnchor("sidebar")
+        sidebarHost.uiAnchor("sidebar", fit: false)
         divider.line.uiAnchor("sidebar.divider")
-        topBarHost.uiAnchor("shell.topbar")
-        main.uiAnchor("shell.main")
-        playerHost.uiAnchor("shell.player")
+        topBarHost.uiAnchor("shell.topbar", fit: false)
+        main.uiAnchor("shell.main", fit: false)
+        playerHost.uiAnchor("shell.player", fit: false)
         observe()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -242,7 +243,10 @@ import SwiftUI
 
     private var animating = false
     private func animateCollapse() {
-        guard window != nil else { needsLayout = true; return }
+        // No animation off screen (UI QA windows are transparent) or with Reduce Motion: the new frames at once.
+        guard let w = window, w.isVisible, w.alphaValue > 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            needsLayout = true; return
+        }
         let collapsing = collapsedShown
         sidebarHost.isHidden = false
         animating = true
@@ -414,8 +418,7 @@ final class SidebarDividerView: NSView {
         guard let model, let router else { return }
         if kept.make == nil {
             kept.make = { [model, router] s in AnyView(ScreenHost.screenView(s).modifier(ShellEnvironment(model: model, router: router))) }
-            // [aklight] Lighting is AppKit at its root: its regions are hosting views of their own, laid out by frames.
-            kept.makeView = { [model, router] s in s == .lighting ? LightScreenView(model: model, router: router) : nil }
+            kept.makeAppKit = { [model, router] s in ShellScreens.factories[s].map { $0(model, router) } }
         }
         let s = router.screen
         let next: Other
@@ -424,7 +427,8 @@ final class SidebarDividerView: NSView {
             next = .elsewhere(e.id)
         } else if model.library.state.isLoaded || s == .controllers || s == .settings {
             let slot = KeepAlive.slot(s)
-            if KeepAlive.screens.contains(slot) { keptSlot = slot; next = .none } else { next = .screen(s) }
+            // AppKit screens (ShellScreens) are always kept; SwiftUI ones per KeepAlive.
+            if KeepAlive.screens.contains(slot) || ShellScreens.has(slot) { keptSlot = slot; next = .none } else { next = .screen(s) }
         } else {
             next = .gate
         }

@@ -444,24 +444,21 @@ struct LightColoursPicker: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         HStack(spacing: 8) {
-            Menu {
-                Button(L("lc.auto", en: "Auto: chosen from the music")) { p.colours = "auto" }
+            LNativePopUp(title: label) { [p = $p, cat] in   // [aklight] native, built when it opens
+                var i = [LMenu.item(L("lc.auto", en: "Auto: chosen from the music"), checked: p.wrappedValue.colours == "auto") { p.wrappedValue.colours = "auto" }]
                 if let cat {
-                    Divider()
-                    Section(L("lc.schemes", en: "Colour schemes")) {
-                        ForEach(cat.schemes) { s in
-                            Button("\(LSchemeCatalog.name(s))  ·  \(LSchemeCatalog.kind(s.kind))") { p.colours = "scheme:" + s.id }
-                        }
+                    i += [LMenu.divider, LMenu.header(L("lc.schemes", en: "Colour schemes"))]
+                    i += cat.schemes.map { s in
+                        LMenu.item("\(LSchemeCatalog.name(s))  ·  \(LSchemeCatalog.kind(s.kind))", checked: p.wrappedValue.colours == "scheme:" + s.id) { p.wrappedValue.colours = "scheme:" + s.id }
                     }
                 }
-                Divider()
-                Section(L("lc.palettes", en: "Classic palettes")) {
-                    ForEach(LightGenParams.palettes.filter { $0 != "auto" }, id: \.self) { pal in
-                        Button(LightNames.palette(pal)) { p.colours = "palette:" + pal }
-                    }
+                i += [LMenu.divider, LMenu.header(L("lc.palettes", en: "Classic palettes"))]
+                i += LightGenParams.palettes.filter { $0 != "auto" }.map { pal in
+                    LMenu.item(LightNames.palette(pal), checked: p.wrappedValue.colours == "palette:" + pal) { p.wrappedValue.colours = "palette:" + pal }
                 }
-            } label: { Text(label).font(Typo.small) }
-            .menuStyle(.borderlessButton).fixedSize()
+                return i
+            }
+            .fixedSize()
             .uiAnchor("lsheet.colours")
             if p.colours.hasPrefix("scheme:"), let s = cat?.scheme(p.scheme) { LSchemeSwatches(scheme: s) }
         }

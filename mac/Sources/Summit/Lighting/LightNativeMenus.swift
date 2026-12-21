@@ -22,11 +22,15 @@ struct LNativePopUp: NSViewRepresentable {
     var accessibilityLabel: String?
     /// An SF Symbol instead of the title (icon-only rows); the title stays the accessibility label.
     var symbol: String?
+    /// A bordered pop-up (what SwiftUI's default `Picker` is), at this control size.
+    var bordered = false
+    var controlSize: NSControl.ControlSize = .regular
     let items: @MainActor () -> [NSMenuItem]
 
     func makeNSView(context: Context) -> LPopUpButton {
         let b = LPopUpButton(frame: .zero, pullsDown: true)
-        b.isBordered = false
+        b.isBordered = bordered
+        b.controlSize = controlSize
         b.focusRingType = .none
         b.appearance = NSAppearance(named: .darkAqua)
         b.setContentHuggingPriority(.required, for: .horizontal)
@@ -40,7 +44,7 @@ struct LNativePopUp: NSViewRepresentable {
     private func update(_ b: LPopUpButton) {
         b.build = items
         (b.cell as? NSPopUpButtonCell)?.arrowPosition = indicator ? .arrowAtBottom : .noArrow
-        b.contentTintColor = color
+        if !bordered { b.contentTintColor = color }
         b.set(title: title, font: font, color: color, sizedFor: sizedFor, symbol: symbol)
         if b.toolTip != help { b.toolTip = help }
         b.setAccessibilityLabel(accessibilityLabel ?? title)

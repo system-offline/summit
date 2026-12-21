@@ -433,10 +433,10 @@ struct LightBuildInspector: View {
                    isOn: Binding(get: { p.fog }, set: { p.fog = $0; commit() }))
             HStack {
                 Text(L("light.build.release", en: "At the drop")).font(Typo.small).foregroundStyle(Tokens.muted)
-                Picker("", selection: Binding(get: { p.release }, set: { p.release = $0; commit() })) {
-                    ForEach(Lighting.BuildRelease.allCases, id: \.self) { Text(Self.releaseName($0)).tag($0) }
+                LNativePopUp(title: Self.releaseName(p.release), font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: NSTokens.text, bordered: true, controlSize: .small) {   // [aklight] native
+                    Lighting.BuildRelease.allCases.map { r in LMenu.item(Self.releaseName(r), checked: r == p.release) { p.release = r; commit() } }
                 }
-                .labelsHidden().fixedSize()
+                .fixedSize()
             }
             Hairline(color: Tokens.lineSoft)
             HStack {

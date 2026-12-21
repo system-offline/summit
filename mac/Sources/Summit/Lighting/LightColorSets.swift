@@ -341,12 +341,14 @@ struct LColorSetPicker: View {
     }
 
     private var menu: some View {
-        Menu {
-            Button(L("cs.none", en: "None: each show's own colours")) { p.colorset = "" }
-            if !cs.sets.isEmpty { Divider() }
-            ForEach(cs.sets) { s in Button(s.name) { p.colorset = s.id } }
-        } label: { Text(chosen?.name ?? L("cs.noneS", en: "None")) }
-        .menuStyle(.borderlessButton).fixedSize()
+        LNativePopUp(title: chosen?.name ?? L("cs.noneS", en: "None")) { [p = $p, cs] in   // [aklight] native, built when it opens
+            let cur = p.wrappedValue.colorset
+            var i = [LMenu.item(L("cs.none", en: "None: each show's own colours"), checked: cur.isEmpty) { p.wrappedValue.colorset = "" }]
+            if !cs.sets.isEmpty { i.append(LMenu.divider) }
+            i += cs.sets.map { s in LMenu.item(s.name, checked: cur == s.id) { p.wrappedValue.colorset = s.id } }
+            return i
+        }
+        .fixedSize()
         .uiAnchor("light.sheet.colorset")
     }
 
@@ -564,13 +566,13 @@ struct LColorSetEditor: View {
             .frame(width: 300, alignment: .leading)
             rigPreview(t)
             Spacer(minLength: 0)
-            Menu {
-                Button(L("cs.ed.up", en: "Move up")) { update(s) { $0.themes.swapAt(ti, ti - 1) } }.disabled(ti == 0)
-                Button(L("cs.ed.down", en: "Move down")) { update(s) { $0.themes.swapAt(ti, ti + 1) } }.disabled(ti == s.themes.count - 1)
-                Divider()
-                Button(L("cs.ed.delTheme", en: "Delete theme")) { update(s) { $0.themes.remove(at: ti) } }.disabled(s.themes.count <= 1)
-            } label: { Image(systemName: "ellipsis") }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            LNativePopUp(title: L("cs.ed.more", en: "Theme"), indicator: false, symbol: "ellipsis") {   // [aklight] native
+                [LMenu.item(L("cs.ed.up", en: "Move up"), enabled: ti != 0) { update(s) { $0.themes.swapAt(ti, ti - 1) } },
+                 LMenu.item(L("cs.ed.down", en: "Move down"), enabled: ti != s.themes.count - 1) { update(s) { $0.themes.swapAt(ti, ti + 1) } },
+                 LMenu.divider,
+                 LMenu.item(L("cs.ed.delTheme", en: "Delete theme"), enabled: s.themes.count > 1) { update(s) { $0.themes.remove(at: ti) } }]
+            }
+            .fixedSize()
         }
         .frame(height: 40)
     }

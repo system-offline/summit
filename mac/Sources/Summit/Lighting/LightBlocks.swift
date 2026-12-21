@@ -211,11 +211,11 @@ struct LightBlocksSection: View {
                                          set: { set(id, s.key, .bool($0)) }))
                     .toggleStyle(.checkbox).labelsHidden()
             case "choice":
-                Picker("", selection: Binding(get: { if case .string(let v) = value(id, s.key) { return v }; return s.choices.first ?? "" },
-                                              set: { set(id, s.key, .string($0)) })) {
-                    ForEach(s.choices, id: \.self) { Text(LightBlockLook.choice($0)).tag($0) }
+                let cur: String = { if case .string(let v) = value(id, s.key) { return v }; return s.choices.first ?? "" }()
+                LNativePopUp(title: LightBlockLook.choice(cur), font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: NSTokens.text, bordered: true, controlSize: .small) {   // [aklight] native
+                    s.choices.map { c in LMenu.item(LightBlockLook.choice(c), checked: c == cur) { set(id, s.key, .string(c)) } }
                 }
-                .labelsHidden().controlSize(.small).frame(width: 160)
+                .frame(width: 160, alignment: .leading)
             default:
                 let lo = s.min ?? 0, hi = max(s.max ?? 1, lo + 0.001)
                 Slider(value: Binding(get: { min(hi, max(lo, num(id, s.key))) },

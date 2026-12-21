@@ -13,7 +13,22 @@ import SwiftUI
 ///
 /// `LightScreen` (SwiftUI) is the same regions composed by SwiftUI, for UI QA probes, snapshots and a screen in its
 /// own window.
-@MainActor final class LightScreenView: KeptAppKitScreen, LDetachHost {
+@MainActor final class LightViewController: NSViewController, ShellScreenController {
+    private let app: AppModel
+    private let router: Router
+    init(app: AppModel, router: Router) {
+        self.app = app
+        self.router = router
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func loadView() { view = LightScreenView(model: app, router: router) }
+    private var screen: LightScreenView? { view as? LightScreenView }
+    func shellScreenDidShow() { screen?.setScreenActive(true) }
+    func shellScreenDidHide() { screen?.setScreenActive(false) }
+}
+
+@MainActor final class LightScreenView: NSView, LDetachHost {
     private let model: AppModel
     private let router: Router
     private let state = LightRegionState()
@@ -59,6 +74,11 @@ import SwiftUI
     /// The panel width while the divider is dragged (nil = the stored one).
     private var livePanel: Double?
     private var overlayShown = false
+    /// UI QA: each region's build + first layout on the first visit (ms).
+    static var buildMs: [(String, Double)] = []
+    /// UI QA diagnostics: when set, each relayout lays the regions out at once and records the slowest (ms).
+    static var trace = false
+    static var regionMs: [String: Double] = [:]
 
     override var isFlipped: Bool { true }
 
@@ -113,7 +133,23 @@ import SwiftUI
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }
 
-    override func screenActiveChanged(_ on: Bool) { state.active = on }
+    private(set) var screenActive = false
+    /// Shown / hidden by the shell (an `isHidden` toggle). Leaving, the regions see "inactive" (their frame sinks,
+    /// display-link claim and timers stop) before the screen is hidden: a hidden hosting view runs no SwiftUI updates,
+    /// so the update is run here, in this pass, while the view is still in the hierarchy unhidden (not drawn: the
+    /// pass ends hidden).
+    func setScreenActive(_ on: Bool) {
+        screenActive = on
+        state.active = on
+        guard !on else { return }
+        let was = isHidden
+        isHidden = false
+        for h in [bar, decks, stage, timeline, status, panel, logic, videos] as [KeptHostingView?] {
+            guard let h, !h.isHidden else { continue }
+            h.layoutSubtreeIfNeeded()
+        }
+        isHidden = was
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -124,19 +160,22 @@ import SwiftUI
 
     /// Deck row, timeline, status line, side panel: one per main-thread pass after the first.
     private func buildRest() {
-        let steps: [@MainActor (LightScreenView) -> Void] = [
-            { s in s.decks = s.region(below: s.deckLine) },
-            { s in s.status = s.region(in: s.column) },
-            { s in s.timeline = s.region(in: s.column) },
-            { s in s.panel = s.region(below: s.divider) },
+        let steps: [(String, @MainActor (LightScreenView) -> KeptHostingView?)] = [
+            ("decks", { s in s.decks = s.region(below: s.deckLine); s.setRoot(s.decks); return s.decks }),
+            ("status", { s in s.status = s.region(in: s.column); s.setRoot(s.status); return s.status }),
+            ("timeline", { s in s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return s.timeline }),
+            ("panel", { s in s.panel = s.region(below: s.divider); s.setRoot(s.panel); return s.panel }),
         ]
         func run(_ i: Int) {
             guard i < steps.count else { return }
             ShellRunLoop.next { [weak self] in
                 guard let self else { return }
-                steps[i](self)
-                self.sizeClass = nil   // give the new region its root
+                let t0 = CACurrentMediaTime()
+                let h = steps[i].1(self)
+                self.key = nil   // place the new region
                 self.relayout()
+                h?.layoutSubtreeIfNeeded()   // its first layout in this pass (it would be at this pass' commit anyway)
+                Self.buildMs.append((steps[i].0, (CACurrentMediaTime() - t0) * 1000))
                 run(i + 1)
             }
         }
@@ -174,6 +213,23 @@ import SwiftUI
         relayout()
     }
 
+    /// A region's root for the current size class.
+    private func setRoot(_ h: KeptHostingView?) {
+        guard let h, let c = sizeClass else { return }
+        let narrow = c.narrow, short = c.short
+        if h === bar { h.rootView = wrap(LightControlBar(narrow: narrow, width: c.width)) }
+        else if h === decks { h.rootView = wrap(LightDeckRow(compact: short).uiAnchor("light.deckRow")) }
+        else if h === timeline {
+            h.rootView = wrap(LightTimeline(compact: short)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .uiAnchor("light.timeline"))
+        } else if h === status {
+            h.rootView = wrap(LightStatusLine(narrow: narrow)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
+                .uiAnchor("light.status"))
+        } else if h === panel { h.rootView = wrap(LightSidePanel(narrow: narrow).uiAnchor("light.panel")) }
+    }
+
     /// Frames from the size class and the few observed inputs; new region roots only when the size class changes.
     private func relayout() {
         let size = bounds.size
@@ -188,15 +244,7 @@ import SwiftUI
         let narrow = size.width < 1000, short = size.height < 640
         if sizeClass == nil || sizeClass! != (narrow, short, size.width) {
             sizeClass = (narrow, short, size.width)
-            bar.rootView = wrap(LightControlBar(narrow: narrow, width: size.width))
-            decks?.rootView = wrap(LightDeckRow(compact: short).uiAnchor("light.deckRow"))
-            timeline?.rootView = wrap(LightTimeline(compact: short)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .uiAnchor("light.timeline"))
-            status?.rootView = wrap(LightStatusLine(narrow: narrow)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
-                .uiAnchor("light.status"))
-            panel?.rootView = wrap(LightSidePanel(narrow: narrow).uiAnchor("light.panel"))
+            for h in [bar, decks, timeline, status, panel] { setRoot(h) }
         }
         if k.error != old?.error || k.size.width != old?.size.width {
             if let e = k.error {
@@ -258,6 +306,14 @@ import SwiftUI
         set(timeline, CGRect(x: 0, y: hStage + 1, width: colW, height: ht))
         set(timelineLine, CGRect(x: 0, y: hStage + 1 + ht, width: colW, height: 1))
         set(status, CGRect(x: 0, y: hStage + 2 + ht, width: colW, height: hs))
+        if Self.trace {
+            for (n, v) in [("bar", bar), ("decks", decks), ("stage", stage), ("timeline", timeline), ("status", status), ("panel", panel), ("detached", detached)] as [(String, NSView?)] {
+                guard let v else { continue }
+                let t0 = CACurrentMediaTime()
+                v.layoutSubtreeIfNeeded()
+                Self.regionMs[n] = max(Self.regionMs[n] ?? 0, (CACurrentMediaTime() - t0) * 1000)
+            }
+        }
     }
 
     private func syncOverlay() {

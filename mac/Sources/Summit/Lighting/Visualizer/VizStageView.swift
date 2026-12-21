@@ -179,7 +179,11 @@ final class VizStageView: NSView {
         }
     }
 
+    /// UI QA diagnostics: the slowest `updateSize` (ms).
+    nonisolated(unsafe) static var updateSizeMaxMs = 0.0
     private func updateSize() {
+        let t0 = CACurrentMediaTime()
+        defer { Self.updateSizeMaxMs = max(Self.updateSizeMaxMs, (CACurrentMediaTime() - t0) * 1000) }
         let sc = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         if let l = metalLayer {
             CATransaction.begin(); CATransaction.setDisableActions(true)

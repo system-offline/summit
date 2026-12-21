@@ -27,7 +27,7 @@ extension UIQA {
     /// Late frames allowed per phase (a busy machine: other agents build while this runs). Target 0.
     static let lateBudget = 2
     static let stallBudgetMs = 8.0
-    static let revisitBudgetMs = 30.0
+    static let revisitBudgetMs = 16.7
     static let firstVisitBudgetMs = 100.0
     /// Lagging today, printed not failed until fixed (the Lighting screen's SwiftUI structure: deck row, control bar,
     /// browser; ~780 ms first layout, ~50 ms revisit, ~65 ms per divider step). Remove an entry when its fix lands.
@@ -55,9 +55,22 @@ extension UIQA {
             }
             CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
             obs = o
+            // The display asleep (no display-link ticks): the input still comes at 120 Hz from a timer, so the
+            // main-thread passes are measured; frames aren't (the report says "0 frames").
+            let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if CACurrentMediaTime() - self.lastTick > 0.05 { self.onTick?() }
+                }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            fallback = t
         }
-        @objc func tick(_ l: CADisplayLink) { ticks.append(l.timestamp); onTick?() }
+        private var lastTick = 0.0
+        private var fallback: Timer?
+        @objc func tick(_ l: CADisplayLink) { lastTick = CACurrentMediaTime(); ticks.append(l.timestamp); onTick?() }
         func stop() {
+            fallback?.invalidate(); fallback = nil
             link?.invalidate(); link = nil
             if let o = obs { CFRunLoopRemoveObserver(CFRunLoopGetMain(), o, .commonModes) }
         }
@@ -189,7 +202,8 @@ extension UIQA {
         let p = Probe(view: h.host)
         defer { p.stop() }
         var report: [String] = [String(format: "first visit (Tracks tab): %.1f ms; Light shows tab opened: %.1f ms", firstMs, showsMs),
-                                "first visit, 1.5 s of frames: \(firstFrames)"]
+                                "first visit, 1.5 s of frames: \(firstFrames)",
+                                "first visit, regions built on the next passes: " + LightScreenView.buildMs.map { String(format: "%@ %.1f ms", $0.0, $0.1) }.joined(separator: ", ")]
         var fails: [String] = []
         if firstFrames.worstFrame > Self.firstVisitBudgetMs { fails.append(String(format: "first visit: a frame %.0f ms (budget %.0f)", firstFrames.worstFrame, Self.firstVisitBudgetMs)) }
         if firstMs > Self.firstVisitBudgetMs { fails.append(String(format: "first visit %.1f ms (budget %.0f)", firstMs, Self.firstVisitBudgetMs)) }
@@ -269,13 +283,36 @@ extension UIQA {
             if n != 0 { fails.append("hover / drag redrew the lane image \(n)×") }
         }
 
-        // 4. the panel divider dragged 280 → 600 → 280 pt (one step per frame)
-        var pw = 280.0, pstep = 8.0
-        phase("panel divider drag", 2) {
-            pw += pstep
-            if pw > 600 || pw < 280 { pstep = -pstep }
-            UserDefaults.standard.set(pw, forKey: "light.panelWidth")
+        // 4. the panel divider dragged by the mouse (AppKit divider, events through the window), one step per frame
+        func findDivider(_ v: NSView) -> NSView? {
+            if v is LightPanelDividerView, !v.isHiddenOrHasHiddenAncestor { return v }
+            for c in v.subviews { if let d = findDivider(c) { return d } }
+            return nil
         }
+        if let dv = findDivider(h.window.contentView ?? h.host) {
+            let w = h.window
+            let r = dv.convert(dv.bounds, to: nil)
+            let y = r.midY, x0 = r.midX
+            @MainActor func send(_ type: NSEvent.EventType, _ x: CGFloat) {
+                if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                    w.sendEvent(e)
+                }
+            }
+            var dx: CGFloat = 0, dstep: CGFloat = -8   // left: the panel grows (420 → 600 → 280)
+            LightScreenView.trace = diag; LightScreenView.regionMs = [:]; VizStageView.updateSizeMaxMs = 0
+            defer {
+                if diag { print("[zerolag-diag] divider: slowest region layouts " + LightScreenView.regionMs.sorted { $0.value > $1.value }.map { String(format: "%@ %.1f ms", $0.key, $0.value) }.joined(separator: ", ") + String(format: "; stage view updateSize max %.1f ms", VizStageView.updateSizeMaxMs)) }
+                LightScreenView.trace = false
+            }
+            send(.leftMouseDown, x0)
+            phase("panel divider drag", 2) {
+                dx += dstep
+                if dx < -180 || dx > 140 { dstep = -dstep }
+                send(.leftMouseDragged, x0 + dx)
+            }
+            send(.leftMouseUp, x0 + dx)
+        } else { fails.append("no panel divider") }
         UserDefaults.standard.set(0.0, forKey: "light.panelWidth")
         h.pump(0.5)
 
