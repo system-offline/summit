@@ -224,10 +224,23 @@ final class ZLRun {
             .filter { s in T.env["SUMMIT_ZEROLAG_SIZES"].map { $0.contains(String(Int(s.height))) } ?? (visible || s.height == 982) }
         size = sizes[0]
         let app = self.app
+        // [aklight] As the app runs: screens in ShellScreens.prewarm are built hidden after 1 s with no input (each
+        // part one main-thread pass); measured after it finished. SUMMIT_NO_PREWARM=1 measures cold first visits.
+        ShellScreens.prewarmInTests = true
+        LightLaunchWarm.run()   // as the app does before its window shows
+        LightScreenView.prewarmed = false
+        LightScreenView.buildMs = []
         h = UIHost(size: size) { RootView().environment(app) }
         h.window.makeKeyAndOrderFront(nil)
         if visible { NSApp.activate(ignoringOtherApps: true) }   // first clicks and typing reach the window like in the app in front
         h.pump(1.0)
+        if !ShellScreens.prewarm.isEmpty {
+            for _ in 0..<100 where !LightScreenView.prewarmed { h.pump(0.05) }
+            let worst = LightScreenView.buildMs.map(\.1).max() ?? 0
+            ShellScreens.prewarmInTests = false
+            print("zerolag: launch warm-up " + LightLaunchWarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + " ms; bar atoms worst " + String(format: "%.1f", LightPrewarm.log.map(\.1).max() ?? 0))
+            print("zerolag: prewarm \(LightScreenView.prewarmed ? "done" : "NOT DONE"), passes " + LightScreenView.buildMs.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + String(format: " ms (worst %.1f)", worst))
+        }
         if visible { print("zerolag: app active \(NSApp.isActive), window key \(h.window.isKeyWindow), on \(h.window.screen?.localizedName ?? "-") at \(h.window.frame)") }
         for d in 0..<4 { m.send(.play(deck: d)); m.send(.keylock(deck: d, on: true)) }
         for d in 1..<4 { m.send(.sync(deck: d)) }

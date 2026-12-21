@@ -229,13 +229,16 @@ struct ScreenFillLayout: Layout {
     static var prewarm: [Screen] = []
     static let prewarmIdle: TimeInterval = 1.0
     static var prewarmInTests = false
+    static var prewarmWanted: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["SUMMIT_NO_PREWARM"] == nil && (env["SUMMIT_UIQA"] == nil || prewarmInTests)
+    }
 
     /// Every AppKit screen's registration (the screen owners add their line here).
     static func registerDefaults() {
         ShellScreens.register(.lighting) { LightViewController(app: $0, router: $1) }   // [aklight]
         // [aklight] UI QA builds a window per test with synthetic input: prewarm only where a test asks (`prewarmInTests`).
-        let env = ProcessInfo.processInfo.environment
-        prewarm = env["SUMMIT_NO_PREWARM"] == nil && (env["SUMMIT_UIQA"] == nil || prewarmInTests) ? [.lighting] : []
+        prewarm = prewarmWanted ? [.lighting] : []
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_SWIFTUI"] == nil {   // [akdecks] the SwiftUI shell for comparisons
             ShellScreens.register(.perform) { PerformViewController(app: $0, router: $1) }
         }

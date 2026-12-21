@@ -340,36 +340,72 @@ extension PKLabel {
 /// per size class); `videos` = Lighting › Videos (the top row only).
 @MainActor final class LightControlBarView: PKView {
     private let ctx: LightRegionContext
+    /// UI QA: what each piece of the last build cost (ms), in build order.
+    static var buildLog: [(String, Double)] = []
+    static func timed<T>(_ name: String, _ f: () -> T) -> T {
+        let t0 = CACurrentMediaTime(); let v = f(); buildLog.append((name, (CACurrentMediaTime() - t0) * 1000)); return v
+    }
     var videos = false { didSet { if videos != oldValue { needsLayout = true; secondShown() } } }
 
     // top row
-    private let energy = LEnergyBox()
+    // (each group made by `buildStep`: all at once from `init(ctx:)`, or one per main-thread pass when staged)
+    private var energy: LEnergyBox!
     private let status = PKLabel("", font: PKFont.body(11), color: PKColor.faint)
-    private let view = LViewSwitch()
-    private let colours = LColourSetBox()
+    private var view: LViewSwitch!
+    private var colours: LColourSetBox!
     private let topLine = PKHairline()
-    private let output = LOutputBox()
+    private var output: LOutputBox!
     // second row
     private let rowLine = PKHairline(PKColor.lineSoft)
-    private let pads = LPadsBox()
-    private let mix = LMixBox()
+    private var pads: LPadsBox!
+    private var mix: LMixBox!
 
     private var obs: PKObservation?
     static var refreshes = 0
+    private var stage = 0
+    /// Every group made (layout and refresh wait for it).
+    private(set) var complete = false
+    private var wantsActive = true
 
-    init(ctx: LightRegionContext) {
+    /// `staged`: make nothing yet; the caller calls `buildStep()` once per pass until it returns false (the screen's
+    /// hidden prewarm: no pass over a few ms).
+    init(ctx: LightRegionContext, staged: Bool = false) {
         self.ctx = ctx
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .never
-        for v in [energy, status, view, colours, topLine, output, rowLine, pads, mix] as [NSView] { addSubview(v) }
-        for g in [energy, view, colours, output, pads, mix] as [LGroup] { g.onResize = { [weak self] in self?.needsLayout = true } }
-        energy.uiAnchor("light.top.energy")
-        view.uiAnchor("light.top.view")
-        output.uiAnchor("light.top.output")
-        pads.uiAnchor("light.tb.pads")
+        for v in [status, topLine, rowLine] as [NSView] { addSubview(v) }
         uiAnchor("light.toolbar")
-        refresh()
-        obs = PKObservation { [weak self] in self?.refresh() }
+        if !staged { while buildStep() {} }
+    }
+
+    private func adopt<G: LGroup>(_ g: G, _ anchor: String?) -> G {
+        addSubview(g)
+        g.onResize = { [weak self] in self?.needsLayout = true }
+        if let anchor { g.uiAnchor(anchor) }
+        return g
+    }
+
+    /// Makes the next group; false when the bar is complete.
+    @discardableResult func buildStep() -> Bool {
+        guard !complete else { return false }
+        switch stage {
+        case 0: energy = Self.timed("energy") { adopt(LEnergyBox(), "light.top.energy") }
+        case 1: view = Self.timed("view") { adopt(LViewSwitch(), "light.top.view") }
+        case 2: colours = Self.timed("colours") { adopt(LColourSetBox(), nil) }
+        case 3: output = Self.timed("output") { adopt(LOutputBox(), "light.top.output") }
+        case 4: pads = Self.timed("pads") { adopt(LPadsBox(), "light.tb.pads") }
+        case 5: mix = Self.timed("mix") { adopt(LMixBox(), nil) }
+        default:
+            complete = true
+            Self.timed("refresh") { refresh() }
+            obs = PKObservation { [weak self] in self?.refresh() }
+            secondShown()
+            if !wantsActive { setActive(false) }
+            needsLayout = true
+            return false
+        }
+        stage += 1
+        return true
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -381,10 +417,12 @@ extension PKLabel {
         if text != status.text { status.set(text, color: c); needsLayout = true } else { status.set(text, color: c) }
     }
 
-    private func secondShown() { for v in [rowLine, pads, mix] as [NSView] { show(v, !videos) } }
+    private func secondShown() { guard complete else { return }; for v in [rowLine, pads, mix] as [NSView] { show(v, !videos) } }
 
     /// Shown / hidden with the screen: polls and frame sinks stop while hidden.
     func setActive(_ on: Bool) {
+        wantsActive = on
+        guard complete else { return }
         pads.active = on
         colours.active = on
         LightSinks.suspend(self, !on)
@@ -395,6 +433,7 @@ extension PKLabel {
 
     override func layout() {
         super.layout()
+        guard complete else { return }
         let b = bounds
         let px = PKHairline.px(self)
         let x0 = Tokens.s4, x1 = b.width - Tokens.s4
@@ -546,7 +585,7 @@ extension PKLabel {
         addSubview(label); addSubview(popup); addSubview(themes)
         popup.uiAnchor("light.top.colorset")
         themes.uiAnchor("light.top.themes")
-        LColorSets.shared.ensureLoaded()
+        if !LightPrewarm.running { LColorSets.shared.ensureLoaded() }
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
@@ -757,7 +796,7 @@ extension LPopUp {
         layer?.masksToBounds = false
         c1Icon.image = PKFont.symbol("cable.connector", 10, .regular)
         c1Icon.imageScaling = .scaleNone
-        LightModel.shared.refreshDevices()
+        if !LightPrewarm.running { LightModel.shared.refreshDevices() }
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
@@ -1260,6 +1299,9 @@ extension LPopUp {
         return [LMenu.item(L("light.autoloop.off", en: "Dark") + (m.autoloop == nil ? "  ✓" : "")) { m.setAutoloop(nil) }, LMenu.divider]
             + m.autoloops.map { a in LMenu.item(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) { m.setAutoloop(a) } }
     }
+    /// The pop-up is as wide as its widest built-in choice (the engine's own list can add names later in a session:
+    /// the row's width, and the variant thresholds measured from it, don't depend on what has loaded).
+    private static let sizing = ([nil, "dynamic", "upbeat", "smooth", "random"] as [String?]).map(title)
     private static func title(_ a: String?) -> String {
         L("light.autoloop", en: "Without a show: {a}", ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
     }
@@ -1272,7 +1314,7 @@ extension LPopUp {
         chips.isAutoMode = auto
         let t = Self.title(m.autoloop)
         if fit == .full {
-            LPopUp.update(autoloop, title: t, sizedFor: ([nil] + m.autoloops.map(Optional.some)).map(Self.title),
+            LPopUp.update(autoloop, title: t, sizedFor: Self.sizing,
                           help: L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark")) { LMixBox.autoloopItems() }
         }
         more.toolTip = t
@@ -1438,5 +1480,82 @@ extension LPopUp {
             }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+
+// MARK: - prewarm
+
+/// [aklight2] The first Lighting build in a process paid ~300 ms for the bar and ~100 ms for the deck row: not their
+/// own work (a rebuild is ~7 ms) but what they touch first (fonts, SF Symbols, NSSlider / NSPopUpButton, text
+/// measuring, view classes). The screen's hidden prewarm (`ShellScreens.prewarm`) runs these atoms one per
+/// main-thread pass before it builds the bar and the deck row in stages, so no pass is long. No engine work: the
+/// colour sets aren't loaded and USB devices aren't scanned while the bar is built hidden.
+@MainActor enum LightPrewarm {
+    /// True while the screen builds hidden (its bar skips engine calls; the visit does them).
+    static var running = false
+    /// UI QA: what each atom cost (ms).
+    static var log: [(String, Double)] = []
+    private static var next = 0
+    private static var warmPopUp: LPopUpButton?
+
+    private static let atoms: [(String, @MainActor () -> Void)] = {
+        var a: [(String, @MainActor () -> Void)] = []
+        a.append(("models", { _ = LightModel.shared; _ = LightEnergy.shared }))
+        a.append(("colour sets", { _ = LColorSets.shared }))
+        for sz: CGFloat in [8, 8.5, 9, 10, 10.5, 11] { a.append(("label \(sz)", { _ = PKFont.label(sz); _ = PKFont.width("ABC", PKFont.label(sz), kern: 1) })) }
+        for sz: CGFloat in [11, 12] { a.append(("body \(sz)", { _ = PKFont.width("Abc", PKFont.body(sz)); _ = PKFont.width("Abc", PKFont.body(sz, .semibold)) })) }
+        a.append(("display", { _ = PKFont.width("A", PKFont.display(13)) }))
+        a.append(("mono", { _ = PKFont.liveWidth("120.0", LiveFont.mono(12)); _ = PKFont.liveWidth("100%", LiveFont.mono(10.5)) }))
+        a.append(("system", { _ = ("Set clock" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]) }))
+        for n in ["moon.fill", "chart.line.uptrend.xyaxis", "lamp.ceiling", "pause.rectangle", "pin", "pin.fill", "ellipsis.circle",
+                  "chevron.down", "light.beacon.max.fill", "cable.connector", "clock", "play.fill", "pause.fill"] {
+            a.append(("symbol \(n)", { _ = PKFont.symbol(n, 10, .regular); _ = PKFont.symbol(n, 10) }))
+        }
+        a.append(("slider", { _ = LightSlider.make(tint: .white) }))
+        a.append(("appearance", { _ = NSAppearance(named: .darkAqua) }))
+        a.append(("pop-up cell", { _ = NSPopUpButtonCell(textCell: "", pullsDown: true) }))
+        a.append(("pop-up make", { warmPopUp = LPopUp.make() }))
+        a.append(("pop-up menu", { warmPopUp?.menu?.addItem(NSMenuItem()) }))
+        a.append(("pop-up title", { if let p = warmPopUp { LPopUp.update(p, title: "None") { [] } } }))
+        a.append(("pop-up size", { if let p = warmPopUp { _ = LPopUp.size(p) } }))
+        a.append(("pop-up draw", {
+            guard let p = warmPopUp else { return }
+            p.frame = CGRect(origin: .zero, size: LPopUp.size(p))
+            if let r = p.bitmapImageRepForCachingDisplay(in: p.bounds) { p.cacheDisplay(in: p.bounds, to: r) }
+            warmPopUp = nil
+        }))
+        a.append(("pop-up width", { _ = LPopUp.width(title: "Set clock"); _ = LPopUp.width(symbol: "clock") }))
+        a.append(("segmented", { _ = LSegmented(["Off", "Low", "High"]).idealWidth }))
+        a.append(("menu label", { let l = LMenuLabel(); l.title = "Scheme"; _ = l.idealWidth }))
+        a.append(("live label", { _ = PerformLiveLabel(font: LiveFont.mono(12), align: .left) }))
+        a.append(("key", { _ = PKKey() }))
+        a.append(("wave", { _ = PerformWaveView(kind: .overview, deck: 0) }))
+        a.append(("rig strip", { _ = LightRigStripView(frame: .zero) }))
+        a.append(("menu", { _ = LMenu.item("x") {}; _ = NSMenu() }))
+        a.append(("drag types", { NSView().registerForDraggedTypes([TrackDrag.pasteboardType]) }))
+        a.append(("fader draw", { draw(LightSlider.make(tint: .white), CGSize(width: 80, height: 15)) }))
+        a.append(("key draw", { let k = PKKey(); var f = k.face; f.title = "CUE"; f.heroKey = true; k.face = f; draw(k, CGSize(width: 36, height: 22)) }))
+        a.append(("live label draw", { let l = PerformLiveLabel(font: LiveFont.mono(12), align: .left); l.stringValue = "120.0"; draw(l, CGSize(width: 40, height: 16)) }))
+        a.append(("label draw", { draw(PKLabel("TEMPO", font: PKFont.label(8.5), color: PKColor.muted, kern: 1.4), CGSize(width: 40, height: 12)) }))
+        a.append(("role tag", { draw(LightRoleTagView(deck: 0), CGSize(width: 30, height: 12)) }))
+        a.append(("strip button", { draw(LightStripButton(), CGSize(width: 60, height: 12)) }))
+        a.append(("title hit", { _ = LightTitleHit() }))
+        return a
+    }()
+
+    private static func draw(_ v: NSView, _ size: CGSize) {
+        v.frame = CGRect(origin: .zero, size: size)
+        v.layoutSubtreeIfNeeded()
+        if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r) }
+    }
+    /// Runs the next atom; false when all have run.
+    static func step() -> Bool {
+        guard next < atoms.count else { return false }
+        let t0 = CACurrentMediaTime()
+        atoms[next].1()
+        log.append((atoms[next].0, (CACurrentMediaTime() - t0) * 1000))
+        next += 1
+        return true
     }
 }
