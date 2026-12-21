@@ -133,6 +133,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         scroll.appearance = NSAppearance(named: .darkAqua)
         c.table = table
         c.update(p, force: true)
+        FastRowPrefetch.attach(table) { [weak c] row in c?.cells(row) ?? [] }   // [aklower] rows ahead, prepared while idle
         if ProcessInfo.processInfo.environment["SUMMIT_PERFORM_AUTOSCROLL"] != nil { c.startAutoScroll(scroll) }
         return scroll
     }
@@ -192,7 +193,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             self.p = p
             super.init()
             NotificationCenter.default.addObserver(forName: TrackBadges.changed, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.table?.reloadData() }   // Lighting: show badges changed
+                MainActor.assumeIsolated { self?.reconfigureRows() }   // Lighting: show badges changed
             }
             NotificationCenter.default.addObserver(forName: TrackTagChips.changed, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reloadTags() }   // [tagui]
@@ -233,12 +234,12 @@ struct PerformBrowserTable: NSViewRepresentable {
                 table.reloadData()
             } else if np.match != lastMatch || np.onDeck != lastDeck || old.genres.count != np.genres.count || old.shift != np.shift
                         || old.pairsRev != np.pairsRev {
-                table.reloadData(forRowIndexes: IndexSet(integersIn: table.rows(in: table.visibleRect).lowerBound..<min(table.rows(in: table.visibleRect).upperBound + 1, rows.count)),
-                                 columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
-                if np.match != lastMatch || old.shift != np.shift {
-                    table.enumerateAvailableRowViews { rv, row in
-                        if let rv = rv as? PerformBrowserRowView, row < rows.count { configure(rv, row) }   // [shift-match]
-                        rv.needsDisplay = true
+                // [aklower] Text is drawn by the row views: re-configure them; only the Shift cells are views.
+                reconfigureRows()
+                if old.shift != np.shift, let sc = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "shift" }) {
+                    let vis = table.rows(in: table.visibleRect)
+                    if vis.length > 0 {
+                        table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length + 1, rows.count)), columnIndexes: [sc])
                     }
                 }
             }
@@ -331,30 +332,53 @@ struct PerformBrowserTable: NSViewRepresentable {
                 v.configure(decks: p.decks) { [weak self] d in self?.p.onLoad(t, d) }
                 return v
             }
-            let id = NSUserInterfaceItemIdentifier("text")
-            let cell = (tv.makeView(withIdentifier: id, owner: nil) as? PerformBrowserTextCell) ?? PerformBrowserTextCell()
-            cell.identifier = id
-            var color = NSTokens.text
-            var text = ""
-            var badge: (String, NSColor)?
-            switch col {
-            case .index: text = "\(row + 1)"; color = NSTokens.faint
-            case .title:
-                text = artistMerged && !t.artist.isEmpty ? "\(t.title)  ·  \(t.artist)" : t.title
-                if let d = p.onDeck.firstIndex(of: t.id) { badge = (performDeckLetter(d), NSColor(performDeckColor(d))) }
-            case .artist: text = t.artist; color = NSTokens.muted
-            case .bpm: text = t.bpm.map(String.init) ?? "—"; color = bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted
-            case .key: text = t.key ?? "—"; color = keyOK(t) ? NSColor(Tokens.green) : shiftHit(t) != nil ? PerformShiftColor.ns : NSTokens.muted
-            case .genre: text = p.genres[t.id] ?? ""; color = NSTokens.faint
-            case .time: text = t.durationText; color = NSTokens.faint
-            case .load, .shift, .tags: break
+            return nil   // [aklower] text columns: drawn by the row view (FastRowView), no cell view
+        }
+
+        /// [aklower] The row's text columns, drawn in one pass by its row view.
+        static let numFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        static let textFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        static let titleFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        func cells(_ row: Int) -> [FastRowView.Cell] {
+            guard row < rows.count else { return [] }
+            let t = rows[row]
+            var out: [FastRowView.Cell] = []
+            out.reserveCapacity(7)
+            func add(_ col: PerformBrowserColumn, _ text: String, _ color: NSColor, badge: FastRowView.Cell.Badge? = nil,
+                     trailing: [NSImage] = [], tip: String? = nil) {
+                out.append(.init(column: .init(col.rawValue), text: text, font: col.numeric ? Self.numFont : col == .title ? Self.titleFont : Self.textFont,
+                                 color: color, right: col.numeric, badge: badge, trailing: trailing, tip: tip))
             }
-            cell.set(text, color: color, right: col.numeric, badge: badge, bold: col == .title)
-            cell.toolTip = col == .key ? shiftTip(t) : col == .title ? text : nil   // [shift-match]; a cut-off title shows in full on hover
-            if col == .title, TrackBadges.hasLights(t.id) { cell.appendLights() }   // Lighting: has a light show
-            if col == .title, let b = TrackBadges.stems(t.id) { cell.appendStems(b) }   // Stems: cached / preparing
-            if col == .title, let b = TrackBadges.pair(t.id) { cell.appendPair(b) }   // [library] pairs with a loaded track
-            return cell
+            if p.showIndex { add(.index, "\(row + 1)", NSTokens.faint) }
+            let title = artistMerged && !t.artist.isEmpty ? "\(t.title)  ·  \(t.artist)" : t.title
+            var badge: FastRowView.Cell.Badge?
+            if let d = p.onDeck.firstIndex(of: t.id) { badge = .init(text: performDeckLetter(d), fill: NSColor(performDeckColor(d)), ink: NSColor(Tokens.ink)) }
+            var marks: [NSImage] = []
+            if TrackBadges.hasLights(t.id) { marks += Self.mark("lights") { TrackBadges.lightsSuffix() } }   // Lighting: has a light show
+            if let b = TrackBadges.stems(t.id) { marks += Self.mark("stems \(b)") { TrackBadges.stemsSuffix(b) } }   // Stems: cached / preparing
+            if let b = TrackBadges.pair(t.id) { marks += Self.mark("pair \(b)") { TrackBadges.pairSuffix(b) } }   // [library] pairs with a loaded track
+            add(.title, title, NSTokens.text, badge: badge, trailing: marks, tip: title)   // a cut-off title shows in full on hover
+            if !artistMerged { add(.artist, t.artist, NSTokens.muted) }
+            add(.bpm, t.bpm.map(String.init) ?? "—", bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted)
+            add(.key, t.key ?? "—", keyOK(t) ? NSColor(Tokens.green) : shiftHit(t) != nil ? PerformShiftColor.ns : NSTokens.muted, tip: shiftTip(t))
+            if !p.shiftColumn {
+                add(.genre, p.genres[t.id] ?? "", NSTokens.faint)
+                add(.time, t.durationText, NSTokens.faint)
+            }
+            return out
+        }
+        /// The marks' symbol images, made once per kind (not per row).
+        private static var marks: [String: [NSImage]] = [:]
+        static func mark(_ key: String, _ make: () -> NSAttributedString) -> [NSImage] {
+            if let m = marks[key] { return m }
+            let m = images(make()); marks[key] = m; return m
+        }
+        static func images(_ a: NSAttributedString) -> [NSImage] {
+            var out: [NSImage] = []
+            a.enumerateAttribute(.attachment, in: NSRange(location: 0, length: a.length)) { v, _, _ in
+                if let img = (v as? NSTextAttachment)?.image { out.append(img) }
+            }
+            return out
         }
 
         func tableView(_ tv: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -368,7 +392,14 @@ struct PerformBrowserTable: NSViewRepresentable {
             v.match = row < rows.count && bpmOK(rows[row]) && keyOK(rows[row])
             // [shift-match] Lilac when it fits once shifted (and isn't already a plain match); the tooltip says why.
             v.shift = !v.match && row < rows.count && shiftHit(rows[row]) != nil
-            v.toolTip = row < rows.count ? shiftTip(rows[row]) : nil
+            v.rowTip = row < rows.count ? shiftTip(rows[row]) : nil
+            v.cells = cells(row)
+        }
+        /// Every row view the table holds, re-configured (deck match, badges, genres changed: no reload).
+        func reconfigureRows() {
+            table?.enumerateAvailableRowViews { rv, row in
+                if let rv = rv as? PerformBrowserRowView, row >= 0, row < rows.count { configure(rv, row) }
+            }
         }
 
         func tableView(_ tv: NSTableView, typeSelectStringFor tc: NSTableColumn?, row: Int) -> String? {
@@ -533,13 +564,22 @@ final class PerformBrowserNSTable: NSTableView {
 
     override func cancelOperation(_ sender: Any?) { deselectAll(nil) }
 
+    /// [aklower] Columns resized / hidden / moved: the row views re-lay their text (no reload).
+    private var columnsKey: [CGFloat] = []
+    override func tile() {
+        super.tile()
+        var k: [CGFloat] = []
+        for c in tableColumns where !c.isHidden { k.append(CGFloat(c.identifier.rawValue.hashValue % 9973)); k.append(c.width) }
+        if k != columnsKey { columnsKey = k; FastRowView.invalidate(self) }
+    }
+
     override func drawBackground(inClipRect clipRect: NSRect) {
         NSTokens.bg.setFill()
         clipRect.fill()
     }
 }
 
-final class PerformBrowserRowView: NSTableRowView {
+final class PerformBrowserRowView: FastRowView {
     var match = false { didSet { if match != oldValue { needsDisplay = true } } }
     var shift = false { didSet { if shift != oldValue { needsDisplay = true } } }   // [shift-match]
     override func drawBackground(in dirtyRect: NSRect) {
@@ -625,47 +665,92 @@ final class PerformBrowserTextCell: NSTableCellView {
 }
 
 /// "A" / "B" (and "C" / "D" with 4 decks) load buttons in each row.
+/// [aklower] One view drawing its buttons (no NSButton + layer per letter: 4 views and 4 layers fewer per row a
+/// scroll brings on screen); a click on a letter loads, each letter has its tooltip.
 final class PerformLoadButtonsCell: NSTableCellView {
-    private var buttons: [NSButton] = []
     private var onLoad: ((Int) -> Void)?
+    private var decks = 2
+    private var pressed = -1
+    static let font = NSFont.systemFont(ofSize: 10, weight: .bold)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for d in 0..<PerformModel.maxDecks {   // [perfui] not a literal 4
-            let b = NSButton(title: performDeckLetter(d), target: nil, action: nil)
-            b.isBordered = false
-            b.font = .systemFont(ofSize: 10, weight: .bold)
-            b.contentTintColor = NSColor(performDeckColor(d))
-            b.attributedTitle = NSAttributedString(string: performDeckLetter(d), attributes: [
-                .foregroundColor: NSColor(performDeckColor(d)), .font: NSFont.systemFont(ofSize: 10, weight: .bold)])
-            b.wantsLayer = true
-            b.layer?.borderWidth = 1
-            b.layer?.borderColor = NSColor(performDeckColor(d)).withAlphaComponent(0.4).cgColor
-            b.layer?.cornerRadius = 3
-            b.tag = d
-            b.target = self
-            b.action = #selector(tap(_:))
-            MainActor.assumeIsolated { b.toolTip = PerfS.loadOnHelp(d) }
-            addSubview(b)
-            buttons.append(b)
-        }
+        setAccessibilityRole(.group)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(decks: Int, _ load: @escaping (Int) -> Void) {
         onLoad = load
-        for (d, b) in buttons.enumerated() { b.isHidden = d >= decks }
+        if decks != self.decks { self.decks = decks; needsDisplay = true; tipsFor = .zero; needsLayout = true }
     }
 
     static func width(_ decks: Int) -> CGFloat { 6 + CGFloat(decks) * 24 + 8 }
 
-    @objc private func tap(_ b: NSButton) { onLoad?(b.tag) }
+    func buttonRect(_ k: Int) -> NSRect { NSRect(x: 6 + CGFloat(k) * 24, y: ((bounds.height - 18) / 2).rounded(.down), width: 20, height: 18) }
 
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        for k in 0..<min(decks, PerformModel.maxDecks) {
+            let r = buttonRect(k)
+            let c = NSColor(performDeckColor(k))
+            if k == pressed {
+                c.withAlphaComponent(0.25).setFill()
+                NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).fill()
+            }
+            // As a layer border: 1 pt inside the 20 × 18 box, corner radius 3.
+            ctx.setFillColor(c.withAlphaComponent(0.4).cgColor)
+            ctx.addPath(CGPath(roundedRect: r, cornerWidth: 3, cornerHeight: 3, transform: nil))
+            ctx.addPath(CGPath(roundedRect: r.insetBy(dx: 1, dy: 1), cornerWidth: 2, cornerHeight: 2, transform: nil))
+            ctx.fillPath(using: .evenOdd)
+            let line = RowTextCache.shared.line(performDeckLetter(k), font: Self.font, color: c.cgColor, width: nil)
+            let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            let x = r.minX + (r.width - w) / 2
+            let base = r.minY + Self.baseline
+            ctx.saveGState()
+            ctx.textMatrix = .identity
+            ctx.translateBy(x: x, y: base)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.textPosition = .zero
+            CTLineDraw(line, ctx)
+            ctx.restoreGState()
+        }
+    }
+    /// The letter's baseline from the button's top (NSButton's centred title).
+    nonisolated(unsafe) static var baseline: CGFloat = 12.5
+
+    private func hit(_ e: NSEvent) -> Int {
+        let p = convert(e.locationInWindow, from: nil)
+        for k in 0..<decks where buttonRect(k).contains(p) { return k }
+        return -1
+    }
+    override func mouseDown(with e: NSEvent) {
+        let k = hit(e)
+        guard k >= 0 else { super.mouseDown(with: e); return }
+        pressed = k; needsDisplay = true
+    }
+    override func mouseUp(with e: NSEvent) {
+        let k = pressed
+        pressed = -1; needsDisplay = true
+        if k >= 0, hit(e) == k { onLoad?(k) }
+    }
+
+    private var tipsFor: CGSize = .zero
     override func layout() {
         super.layout()
-        for (k, b) in buttons.enumerated() {
-            b.frame = NSRect(x: 6 + CGFloat(k) * 24, y: (bounds.height - 18) / 2, width: 20, height: 18)
+        if tipsFor != bounds.size {
+            tipsFor = bounds.size
+            removeAllToolTips()
+            for k in 0..<decks { addToolTip(buttonRect(k), owner: self, userData: nil) }
         }
+    }
+}
+
+extension PerformLoadButtonsCell: NSViewToolTipOwner {
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        for k in 0..<decks where buttonRect(k).contains(point) { return MainActor.assumeIsolated { PerfS.loadOnHelp(k) } }
+        return ""
     }
 }
 
