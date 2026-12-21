@@ -135,7 +135,26 @@ import SwiftUI
     var liveTree: Double?
 
     // Detail
-    let detail: PLDetailView
+    /// The right pane, made on first use: a screen built ahead (`ShellScreens.ahead`) makes it in an idle step of its
+    /// own after the build step, which then only holds the tree pane.
+    private var detailView: PLDetailView?
+    var detail: PLDetailView {
+        if let d = detailView { return d }
+        let t0 = CACurrentMediaTime()
+        let d = PLDetailView(app: app, router: router)
+        d.root = self
+        detailView = d
+        addSubview(d)
+        needsLayout = true
+        if Self.trace { print(String(format: "[pl] detail view made %.1f ms", (CACurrentMediaTime() - t0) * 1000)) }
+        return d
+    }
+    /// Bumped by each model change while hidden: an idle fill that saw one leaves `dirty` set (the show refreshes).
+    private var hiddenChanges = 0
+    /// Set while the first fill runs in idle steps: the detail's layout leaves the tag panel and drawer to their steps.
+    private(set) var filling = false
+    /// Built ahead: the tree pane's layout waits for the first idle step (the build step only makes the views).
+    private var holdTree = false
 
     private var observation: ShellObservation?
     private var playingObservation: ShellObservation?
@@ -177,14 +196,40 @@ import SwiftUI
             if Prewarm.enabled, isHiddenOrVeiled || !active {
                 // Built ahead: filled in short idle steps (the tree, then the detail), not in the build step. A visit
                 // before they ran refreshes on show (`dirty` is still set).
-                Prewarm.next("playlists tree") { [weak self] in
-                    guard let self, self.dirty, !self.active else { return }
-                    self.refreshTree()
-                    Prewarm.next("playlists detail") { [weak self] in
+                // Each step at most ~4 ms, laid out in the step (not in the next frame's layout pass): the tree, the
+                // detail view, its header, the tag panel, the track table, the rest of the body, the Build drawer (made,
+                // then shown). A visit before they all ran refreshes on show (`dirty` is still set).
+                let changes = hiddenChanges
+                holdTree = true
+                let steps: [(String, (PlaylistsRootView) -> Void)] = [
+                    ("playlists tree", { r in r.holdTree = false; r.needsLayout = true; r.refreshTree() }),
+                    ("playlists detail view", { _ = $0.detail }),
+                    ("playlists header", { r in r.filling = true; r.detail.showHeader(r.lastSel.flatMap(r.shown), noPlaylists: r.noPlaylists) }),
+                    ("playlists tag panel", { $0.detail.makeTagPanel(); $0.detail.needsLayout = true }),
+                    ("playlists table", { $0.detail.configureTable() }),
+                    ("playlists rest", { $0.detail.configureRest() }),
+                    ("playlists drawer view", { r in
+                        if let s = r.detail.shown, s.editable, r.detail.ui.buildOpen, s.summit != nil { r.detail.makeDrawer() }
+                    }),
+                    ("playlists drawer", { r in
+                        r.filling = false
+                        r.detail.configureBuild()
+                        r.detail.needsLayout = true
+                        if r.hiddenChanges == changes { r.dirty = false }   // else the show refreshes
+                    }),
+                ]
+                func run(_ i: Int) {
+                    guard i < steps.count else { return }
+                    Prewarm.next(steps[i].0) { [weak self] in
                         guard let self, self.dirty, !self.active else { return }
-                        self.refresh()
+                        let t0 = CACurrentMediaTime()
+                        steps[i].1(self)
+                        self.layoutSubtreeIfNeeded()
+                        if Self.trace { print(String(format: "[pl] step %@ %.1f ms", steps[i].0, (CACurrentMediaTime() - t0) * 1000)) }
+                        run(i + 1)
                     }
                 }
+                run(0)
             } else {
                 refresh()
             }
@@ -200,11 +245,11 @@ import SwiftUI
         self.app = app
         self.router = router
         self.owner = owner
-        detail = PLDetailView(app: app, router: router)
+        let tInit = CACurrentMediaTime()
         super.init(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        defer { if Self.trace { print(String(format: "[pl] init %.1f ms", (CACurrentMediaTime() - tInit) * 1000)) } }
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
-        detail.root = self
         growLimit = PLGrower.step   // the lists grow in (see `growLimit`), on screen or in the prewarm
 
         treePane.wantsLayer = true
@@ -235,19 +280,18 @@ import SwiftUI
         divider.commit = { [weak self] w in self?.liveTree = nil; PLPrefs.treeWidth = w; self?.needsLayout = true }
         divider.setAccessibilityLabel(L("playlists"))
         addSubview(divider)
-        addSubview(detail)
 
         observation = ShellObservation(read: { [weak self] in self?.readModel() }, apply: { [weak self] in self?.modelChanged() })
         // The route apart: a switch to another screen and back doesn't make this screen refresh (only a new param does).
         routeObservation = ShellObservation(read: { [weak self] in _ = self?.router.screen; _ = self?.router.route },
                                             apply: { [weak self] in self?.routeChanged() })
         playingObservation = ShellObservation(read: { [weak self] in _ = self?.app.player.currentID },
-                                              apply: { [weak self] in self?.detail.playingChanged() })
+                                              apply: { [weak self] in self?.detailView?.playingChanged() })
         // The tag panel's open / width (@AppStorage elsewhere: ⌥⌘T, the Library) and the table's Tags column.
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
             // A store saving off the main thread posts there: hop (aklower's FX strip trapped on that).
-            if Thread.isMainThread { MainActor.assumeIsolated { self?.detail.defaultsChanged() } }
-            else { ShellRunLoop.next { self?.detail.defaultsChanged() } }
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.detailView?.defaultsChanged() } }
+            else { ShellRunLoop.next { self?.detailView?.defaultsChanged() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -266,7 +310,7 @@ import SwiftUI
     }
 
     private func modelChanged() {
-        guard active else { dirty = true; return }
+        guard active else { dirty = true; hiddenChanges += 1; return }
         refresh()
     }
 
@@ -278,6 +322,7 @@ import SwiftUI
 
     func setActive(_ on: Bool) {
         active = on
+        if on { filling = false; if holdTree { holdTree = false; needsLayout = true } }
         if on, Self.trace { print("[pl] views at show " + Self.viewCount(self)) }
         // A revisit with nothing changed while hidden (same model, same param) does no work: no refresh, no layout.
         guard on else { return }
@@ -291,10 +336,10 @@ import SwiftUI
         var parts: [String] = []
         if let r = root as? PlaylistsRootView {
             parts.append("tree \(n(r.treePane))")
-            let d = r.detail
+            guard let d = r.detailView else { return "\(n(root)): " + parts.joined(separator: ", ") }
             parts.append("header \(n(d.header))")
             if let t = d.tableBox?.view { parts.append("table \(n(t))") }
-            for (name, v) in [("smart", d.smartHost as NSView?), ("drawer", d.buildHost), ("tag", d.tagHost), ("empty", d.empty), ("drop", d.drop), ("selbar", d.selectionBar)] {
+            for (name, v) in [("smart", d.smartHost as NSView?), ("drawer", d.buildHost), ("tag", d.tagHost), ("empty", d.emptyView), ("drop", d.dropView), ("selbar", d.selectionBar)] {
                 if let v { parts.append("\(name) \(n(v))") }
             }
         }
@@ -323,6 +368,8 @@ import SwiftUI
         treeCoordinator.update(treeValue(selected: sel), first: firstTree)
     }
 
+    private var noPlaylists: Bool { store.playlists.isEmpty && store.rbPlaylists.isEmpty }
+
     func refresh() {
         dirty = false
         let t0 = CFAbsoluteTimeGetCurrent()
@@ -335,7 +382,7 @@ import SwiftUI
         treeShown = true
         treeCoordinator.update(treeValue(selected: sel), first: firstTree)
         if Self.trace { print("[pl]  tree \(Self.ms(t0)) ms") }
-        detail.show(sel.flatMap(shown), noPlaylists: store.playlists.isEmpty && store.rbPlaylists.isEmpty)
+        detail.show(sel.flatMap(shown), noPlaylists: noPlaylists)
         if Self.trace { print("[pl]  detail \(Self.ms(t0)) ms") }
         needsLayout = true
     }
@@ -427,8 +474,8 @@ import SwiftUI
         let tw = PLPrefs.shownTree(liveTree ?? PLPrefs.treeWidth)
         treePane.frame = NSRect(x: 0, y: 0, width: tw, height: b.height)
         divider.frame = NSRect(x: tw - 3, y: 0, width: 7, height: b.height)
-        detail.frame = NSRect(x: tw + 1, y: 0, width: max(0, b.width - tw - 1), height: b.height)
-        layoutTree(tw, b.height)
+        detailView?.frame = NSRect(x: tw + 1, y: 0, width: max(0, b.width - tw - 1), height: b.height)
+        if !holdTree { layoutTree(tw, b.height) }
     }
 
     private func layoutTree(_ w: CGFloat, _ h: CGFloat) {
@@ -499,8 +546,32 @@ import SwiftUI
     let selectionBar = PLSelectionBar()
     let footerLine = ShellLine(color: NSTokens.lineSoft)
     let footer = PLText.body("", 10.5, color: NSTokens.faint)
-    let empty = PLEmptyView()
-    let drop = PLDropZone()
+    /// The empty state and the drop zone: made the first time a playlist needs one (most never do).
+    private(set) var emptyView: PLEmptyView?
+    private(set) var dropView: PLDropZone?
+    var empty: PLEmptyView {
+        if let v = emptyView { return v }
+        let v = PLEmptyView()
+        emptyView = v
+        addSubview(v, positioned: .below, relativeTo: buildLine)
+        needsLayout = true
+        return v
+    }
+    var drop: PLDropZone {
+        if let v = dropView { return v }
+        let v = PLDropZone()
+        dropView = v
+        addSubview(v, positioned: .below, relativeTo: buildLine)   // above the empty state, as before
+        v.accepts = { [weak self] in self?.shown?.editable == true }
+        v.perform = { [weak self] ids in
+            guard let self, let pid = self.shown?.summit?.id else { return }
+            PlaylistActions.add(ids, to: pid, store: self.store, toasts: self.app.toasts)
+        }
+        v.libraryButton.handler = { [weak self] in self?.router.go(.library) }
+        v.treeButton.handler = { [weak self] in self?.router.go(.tree) }
+        needsLayout = true
+        return v
+    }
     // Hosted SwiftUI (low frequency)
     var smartHost: PLSmartEditorView?   // [akplaylists] AppKit rule editor
     /// [akplaylists] The track selection as the tag panel sees it (read only by `PLTagPanelLeaf`).
@@ -548,8 +619,6 @@ import SwiftUI
         addSubview(selectionBar)
         addSubview(footerLine)
         addSubview(footer)
-        addSubview(empty)
-        addSubview(drop)
         addSubview(buildLine)
         tagDivider.leftPane = false
         tagDivider.range = TagPanelPrefs.widthRange
@@ -561,7 +630,6 @@ import SwiftUI
         tagDivider.uiAnchor("tagpanel.divider")
         addSubview(tagDivider)
         selectionBar.isHidden = true
-        drop.isHidden = true; empty.isHidden = true
         selectionBar.clear.handler = { [weak self] in self?.setSelection([]) }
         selectionBar.remove.handler = { [weak self] in
             guard let self, let pid = self.shown?.summit?.id, self.shown?.editable == true else { return }
@@ -573,13 +641,6 @@ import SwiftUI
             guard case let .submenu(_, _, items) = PlaylistMenus.addTo(ids, model: self.app, exclude: self.shown?.summit?.id) else { return }
             SummitMenu.popUp(items, in: self.selectionBar.add)
         }
-        drop.accepts = { [weak self] in self?.shown?.editable == true }
-        drop.perform = { [weak self] ids in
-            guard let self, let pid = self.shown?.summit?.id else { return }
-            PlaylistActions.add(ids, to: pid, store: self.store, toasts: self.app.toasts)
-        }
-        drop.libraryButton.handler = { [weak self] in self?.router.go(.library) }
-        drop.treeButton.handler = { [weak self] in self?.router.go(.tree) }
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
@@ -592,6 +653,14 @@ import SwiftUI
     // MARK: state
 
     func show(_ s: ShownPlaylist?, noPlaylists: Bool) {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        showHeader(s, noPlaylists: noPlaylists)
+        configureBody()
+        if PlaylistsRootView.trace { print("[pl]   body \(PlaylistsRootView.ms(t0)) ms") }
+    }
+
+    /// The state and the header (`show` without the body): the first step of a fill in idle steps.
+    func showHeader(_ s: ShownPlaylist?, noPlaylists: Bool) {
         let keyChanged = s?.key != lastKey
         shown = s
         self.noPlaylists = noPlaylists
@@ -620,8 +689,6 @@ import SwiftUI
         let t0 = CFAbsoluteTimeGetCurrent()
         configureHeader()
         if PlaylistsRootView.trace { print("[pl]   header \(PlaylistsRootView.ms(t0)) ms (\(tracks.count) tracks)") }
-        configureBody()
-        if PlaylistsRootView.trace { print("[pl]   body \(PlaylistsRootView.ms(t0)) ms") }
         needsLayout = true
     }
 
@@ -848,6 +915,33 @@ import SwiftUI
     // MARK: body
 
     private func configureBody() {
+        configureTable()
+        configureRest()
+    }
+
+    /// The track table (made on the first playlist shown).
+    func configureTable() {
+        if mode == .playlist {
+            if tableBox == nil {
+                let box = TrackTableController(makeTable())
+                tableBox = box
+                addSubview(box.view, positioned: .below, relativeTo: selectionBar)
+            } else { updateTable() }
+            tableBox?.view.isHidden = false
+        } else {
+            tableBox?.view.isHidden = true
+        }
+    }
+
+    /// The tag panel's host, made once (the selection reaches it through `tagSelection`). Open or not, as the prefs say.
+    func makeTagPanel() {
+        guard tagOpen, shown != nil, tagHost == nil else { return }
+        let h = PLHostingView(); tagHost = h; addSubview(h); h.uiAnchor("tagpanel", fit: false)
+        h.rootView = AnyView(PLTagPanelLeaf(sel: tagSelection).modifier(env))
+    }
+
+    /// The body around the table: hints or the smart editor, the selection bar, footer, empty states, the Build drawer.
+    func configureRest() {
         let isList = mode == .playlist
         // Hints or the smart editor
         if editingSmart {
@@ -860,17 +954,6 @@ import SwiftUI
             hints.isHidden = hints.lines.isEmpty || shown == nil
         }
         line1.isHidden = shown == nil
-        // Table
-        if isList {
-            if tableBox == nil {
-                let box = TrackTableController(makeTable())
-                tableBox = box
-                addSubview(box.view, positioned: .below, relativeTo: selectionBar)
-            } else { updateTable() }
-            tableBox?.view.isHidden = false
-        } else {
-            tableBox?.view.isHidden = true
-        }
         configureSelectionBar()
         footer.isHidden = !isList; footerLine.isHidden = !isList
         if let s = shown { footer.stringValue = s.editable ? PLS.footerHint : PLS.footerHintRO }
@@ -888,11 +971,11 @@ import SwiftUI
             empty.set(L("plPick"), symbol: "sidebar.left", message: PLS.newPlaylistDropTip, action: nil, run: nil)
         default: break
         }
-        empty.isHidden = ![.smartEmpty, .noPlaylists, .pick].contains(mode)
+        emptyView?.isHidden = ![.smartEmpty, .noPlaylists, .pick].contains(mode)
         if mode == .emptyDrop, let s = shown { drop.configure(editable: s.editable) }
-        drop.isHidden = mode != .emptyDrop
-        // Build drawer
-        configureBuild()
+        dropView?.isHidden = mode != .emptyDrop
+        // Build drawer (its own idle step in a fill ahead)
+        if root?.filling != true { configureBuild() }
     }
 
     private var hintLines: [String] {
@@ -913,11 +996,20 @@ import SwiftUI
 
     private var short: Bool { bounds.height < 620 }
 
-    private func configureBuild() {
+    /// The Build drawer, made hidden (a fill ahead makes it in an idle step of its own, then shows it in the next).
+    func makeDrawer() {
+        guard buildHost == nil else { return }
+        let h = PLBuildDrawerView(app: app)   // [akplaylists] AppKit drawer
+        h.isHidden = true
+        buildHost = h
+        addSubview(h)
+    }
+
+    func configureBuild() {
         guard let s = shown, s.editable, ui.buildOpen, let p = s.summit else {
             buildHost?.isHidden = true; buildLine.isHidden = true; return
         }
-        if buildHost == nil { let h = PLBuildDrawerView(app: app); buildHost = h; addSubview(h) }   // [akplaylists] AppKit drawer
+        makeDrawer()   // [akplaylists] AppKit drawer
         buildHost?.compact = short
         buildHost?.show(p)
         buildHost?.isHidden = false; buildLine.isHidden = false
@@ -998,13 +1090,11 @@ import SwiftUI
         let line = 1 / (window?.backingScaleFactor ?? 2)
         // Tag panel on the right
         var w = b.width
-        if tagOpen && shown != nil {
+        let filling = root?.filling == true   // made in steps of their own: the tag panel, the Build drawer
+        if tagOpen && shown != nil && !(filling && tagHost == nil) {
             let tw = tagPanelWidth
             w = b.width - tw - 1
-            if tagHost == nil {   // made once; the selection reaches it through `tagSelection`
-                let h = PLHostingView(); tagHost = h; addSubview(h); h.uiAnchor("tagpanel", fit: false)
-                h.rootView = AnyView(PLTagPanelLeaf(sel: tagSelection).modifier(env))
-            }
+            makeTagPanel()
             tagHost?.isHidden = false
             tagHost?.frame = NSRect(x: w + 1, y: 0, width: tw, height: b.height)
             tagDivider.isHidden = false
@@ -1032,7 +1122,7 @@ import SwiftUI
             y += line
         }
         // Build drawer at the bottom (compact cards in short windows)
-        if shown != nil { configureBuild() }
+        if shown != nil && !filling { configureBuild() }
         var bottom = b.height
         if let bh = buildHost, !bh.isHidden {
             let h = short ? 150 : min(214, b.height / 3)
@@ -1042,8 +1132,8 @@ import SwiftUI
             bottom -= line
         }
         let body = NSRect(x: 0, y: y, width: w, height: max(0, bottom - y))
-        empty.frame = body
-        drop.frame = body
+        emptyView?.frame = body
+        dropView?.frame = body
         if mode == .playlist, let s = tableBox?.view {
             var tb = bottom
             tb -= 24
