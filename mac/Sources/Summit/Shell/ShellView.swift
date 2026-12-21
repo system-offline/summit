@@ -59,7 +59,8 @@ import SwiftUI
         main.router = model.router
         addSubview(sheetHost)
         sheetHost.frame = .zero
-        for v in [sidebarHost, sidebarLine, topBarHost, topLine, main, bottomLine, playerHost, toastHost, divider] as [NSView] {
+        // The screen first: the sidebar slides over it while the divider is dragged (`ShellMainView.frozen`).
+        for v in [main, sidebarHost, sidebarLine, topBarHost, topLine, bottomLine, playerHost, toastHost, divider] as [NSView] {
             addSubview(v)
         }
         divider.width = { [weak self] in self?.storedSidebarWidth ?? Double(Tokens.sidebarWidth) }
@@ -120,9 +121,8 @@ import SwiftUI
     /// The sidebar width from the divider: `live` while dragging (frames only), else saved.
     func setSidebarWidth(_ w: Double, live: Bool) {
         if live {
-            // A SwiftUI screen keeps its size while the divider moves (it slides, clipped / revealing the background)
-            // and is laid out once on release: a SwiftUI layout of a whole screen per mouse event can't fit a frame.
-            if !main.frozen, main.showsSwiftUI { main.frozen = true }
+            // The screen stays put until release (`ShellMainView.frozen`).
+            main.frozen = true
             liveWidth = w; needsLayout = true; return
         }
         liveWidth = nil
@@ -236,7 +236,7 @@ import SwiftUI
             if v.frame != r { if animated { v.animator().frame = r } else { v.frame = r } }
         }
         set(sidebarHost, f.sidebar); set(sidebarLine, f.sidebarLine); set(topBarHost, f.topBar); set(topLine, f.topLine)
-        if let snap = main.snapshot { set(snap, f.main) } else { set(main, f.main) }
+        if !main.frozen { set(main, f.main) }
         set(bottomLine, f.bottomLine); set(playerHost, f.player); set(toastHost, f.toasts)
         set(divider, f.divider)
         divider.isHidden = collapsedShown || state.compact
@@ -409,35 +409,12 @@ final class SidebarDividerView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// [akshell] While the sidebar divider is dragged over a SwiftUI screen, the screen is replaced by a picture of
-    /// itself (stretched to the new width) and the live views neither move nor resize: a SwiftUI screen re-evaluates
-    /// on any move of its window position (and the kept ones with it), which can't fit in a frame per mouse event.
-    /// The shell frames the picture (`snapshot`, a sibling) instead of this view; on release the screen comes back
-    /// at its new size.
-    var frozen = false { didSet { if frozen != oldValue { frozen ? freeze() : thaw() } } }
-    private(set) var snapshot: NSImageView?
-    /// The screen shown is a SwiftUI one (not a registered AppKit screen).
-    var showsSwiftUI: Bool { router.map { !ShellScreens.has($0.screen) } ?? true }
-
-    private func freeze() {
-        guard let sv = superview, let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return }
-        cacheDisplay(in: bounds, to: rep)
-        let img = NSImage(size: bounds.size)
-        img.addRepresentation(rep)
-        let v = NSImageView(frame: frame)
-        v.image = img
-        v.imageScaling = .scaleAxesIndependently
-        v.wantsLayer = true
-        sv.addSubview(v, positioned: .above, relativeTo: self)
-        snapshot = v
-        isHidden = true
-    }
-    private func thaw() {
-        snapshot?.removeFromSuperview()
-        snapshot = nil
-        isHidden = false
-        needsLayout = true
-    }
+    /// [akshell] While the sidebar divider is dragged the screen neither moves nor resizes (the sidebar slides over
+    /// it, or the background shows between them) and it is laid out once, at its new size, on release. A SwiftUI screen
+    /// re-evaluates on any move of its window position (the hidden kept ones with it), and a whole-screen layout per
+    /// mouse event doesn't fit a 120 Hz frame (SwiftUI screens 35-45 ms; AppKit Perform 24 ms optimized, Dec 2026).
+    /// Live content (waveforms, meters) keeps running meanwhile.
+    var frozen = false { didSet { if !frozen, oldValue { needsLayout = true } } }
 
     override func layout() {
         super.layout()

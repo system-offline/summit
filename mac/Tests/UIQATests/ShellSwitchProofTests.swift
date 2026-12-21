@@ -104,8 +104,8 @@ extension UIQA {
         print("[shell] sidebar drag per step ms: \(dragReport.joined(separator: "; "))")
         let dragMedian = drag.sorted()[drag.count / 2]
         #expect(UICountingHost.own - own1 == 0)
-        // A SwiftUI screen under a moving divider is a stretched picture of itself until release (ShellMainView.frozen):
-        // a step re-frames the shell's AppKit regions only. 120 Hz budget (8.3 ms) on the optimized build.
+        // The screen under a moving divider stays put until release (ShellMainView.frozen): a step re-frames the
+        // shell's AppKit regions only. 120 Hz budget (8.3 ms) on the optimized build.
         #expect(dragMedian < (Self.optimized ? 1.0 / 120 : 0.05), "sidebar drag median \(dragMedian * 1000) ms")
         app.router.go(.settings)
 
@@ -166,8 +166,8 @@ extension UIQA {
         let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
         defer { h.close() }
         h.pump(1.0)
-        func find(_ v: NSView) -> ShellSearchTextField? {
-            if let f = v as? ShellSearchTextField { return f }
+        func find(_ v: NSView) -> FlatSearchTextField? {
+            if let f = v as? FlatSearchTextField { return f }
             for s in v.subviews { if let f = find(s) { return f } }
             return nil
         }

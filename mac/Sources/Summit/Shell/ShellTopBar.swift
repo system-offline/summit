@@ -14,7 +14,8 @@ import SwiftUI
     private let back = ShellIconButton(symbol: "chevron.left", size: 12)
     private let forward = ShellIconButton(symbol: "chevron.right", size: 12)
     private let title = ShellTitleLabel()
-    private let search: ShellSearchBox
+    private let search: FlatSearchBox   // aksearch's shared AppKit search field
+    private var lastQuery = ""
     private let tools: ShellFitHostingView
     private let options: ShellFitHostingView
     private var loop: ShellObservation?
@@ -25,7 +26,7 @@ import SwiftUI
     init(model: AppModel, state: ShellState) {
         self.model = model
         self.state = state
-        search = ShellSearchBox(prompt: L("shell.searchPh", en: "Search a vibe or a name"))
+        search = FlatSearchBox(prompt: L("shell.searchPh", en: "Search a vibe or a name"))
         let env = ShellEnvironment(model: model, router: model.router)
         tools = ShellFitHostingView(content: HStack(spacing: Tokens.s2) { StemsActivityButton(); ToolsButton() }.modifier(env))
         options = ShellFitHostingView(content: SearchOptionsButton().modifier(env))
@@ -42,9 +43,11 @@ import SwiftUI
         search.toolTip = L("searchTip", en: "Search by title, artist, or describe a sound: “rainy late night”, “acid”, “Daphni”") + "  (⌘F)"
         search.onSubmit = { r.search($0) }
         search.onEscape = { r.searchQuery = "" }
-        search.field.stringValue = r.searchQuery
-        search.lastQuery = r.searchQuery
-        search.refresh()
+        search.debounce = 0   // nothing reads the text before Return
+        search.escapePassesThrough = false
+        search.setText(r.searchQuery)
+        search.uiAnchor("shell.search")
+        lastQuery = r.searchQuery
         for h in [tools, options] { h.onFitChange = { [weak self] in self?.needsLayout = true } }
         [toggle, back, forward, title, tools, search, options].forEach(addSubview)
         lastToken = r.focusSearchToken
@@ -65,13 +68,13 @@ import SwiftUI
         toggle.help = state.collapsed ? L("shell.showSidebar", en: "Show the sidebar (⌃⌘S)") : L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)")
         let onSearch = r.screen == .search   // the Search screen has its own big field: one search box per screen
         if search.isHidden != onSearch { search.isHidden = onSearch; needsLayout = true }
-        if r.searchQuery != search.lastQuery {
-            search.lastQuery = r.searchQuery
-            if search.field.currentEditor() == nil { search.field.stringValue = r.searchQuery; search.refresh() }
+        if r.searchQuery != lastQuery {
+            lastQuery = r.searchQuery
+            if search.field.currentEditor() == nil { search.setText(r.searchQuery) }
         }
         if r.focusSearchToken != lastToken {
             lastToken = r.focusSearchToken
-            if !onSearch { window?.makeFirstResponder(search.field) }
+            if !onSearch { search.focus() }
         }
         needsLayout = true
     }
