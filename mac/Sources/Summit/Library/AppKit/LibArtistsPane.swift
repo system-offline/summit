@@ -142,6 +142,8 @@ final class LibArtistsPane: LKView {
         LKWarm.table(list)
         if showDetail { LKWarm.table(table.view) }
     }
+    /// [aklight] The tables `warm` fills, for a few rows per Prewarm step (LibraryViewController).
+    var warmScrolls: [NSScrollView] { [list] + (showDetail ? [table.view] : []) }
 
     static let displayFont: NSFont = NSFont(name: "Michroma", size: 20) ?? .systemFont(ofSize: 20)
 

@@ -18,7 +18,7 @@ import SwiftUI
     private lazy var browserState = PerformBrowserState()
     private lazy var shows = LightShowsTableController()
 
-    private var tabs: LLeafHost?
+    private var tabs: LSegmented?
     private var badge: LLeafHost?
     /// Built one part per main-thread pass (`buildSteps`, run by LightScreenView): the shown tab waits until the last.
     private var staging = true
@@ -108,7 +108,7 @@ import SwiftUI
     private func step(_ n: String, _ f: @escaping @MainActor (LightPanelView) -> Void) -> Step { (n, f) }
     var buildSteps: [Step] {
         var a: [Step] = [
-            step("panel tabs", { p in p.tabs = p.leaf(LightSideTabs(), in: p); p.needsLayout = true }),
+            step("panel tabs", { p in p.buildTabs() }),
             step("panel badge", { p in
                 p.badge = p.leaf(LightJobsBadge { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set("shows", forKey: "light.side") }, in: p)
                 p.needsLayout = true
@@ -125,6 +125,15 @@ import SwiftUI
         }
         a.append(("panel tab", { p in p.staging = false; p.shownSide = nil; p.sideChanged() }))
         return a
+    }
+
+    /// [aklight] The Tracks / Light shows / Pixel bars tabs (`LightSideTabs` in AppKit: the compact segmented control).
+    static let sides = ["tracks", "shows", "pixels"]   // [pixels]
+    private func buildTabs() {
+        let t = LSegmented([L("light.side.tracks", en: "Tracks"), L("light.side.shows", en: "Light shows"), L("light.side.pixels", en: "Pixel bars")])
+        t.selected = Self.sides.firstIndex(of: side) ?? 0
+        t.onPick = { k in LightModel.shared.snapshotSide = nil; UserDefaults.standard.set(Self.sides[k], forKey: "light.side") }
+        addSubview(t); tabs = t; needsLayout = true
     }
 
     private func paneStep(_ k: Int) {
@@ -163,6 +172,7 @@ import SwiftUI
 
     private func sideChanged() {
         let s = side
+        tabs?.selected = Self.sides.firstIndex(of: s) ?? 0
         guard !staging, s != shownSide else { return }
         shownSide = s
         // Built on the first visit of the tab, kept (hidden) after.
@@ -197,7 +207,7 @@ import SwiftUI
 
         // Tabs row: the tabs at the left; the badge at the right only when it fits beside them.
         let th = LightScreenLayout.tabsHeight
-        let ts = tabs?.intrinsicContentSize ?? .zero, bs = badge?.intrinsicContentSize ?? .zero
+        let ts = tabs.map { CGSize(width: $0.idealWidth, height: 22) } ?? .zero, bs = badge?.intrinsicContentSize ?? .zero
         set(tabs, CGRect(x: Tokens.s3, y: ((th - ts.height) / 2).rounded(), width: ts.width, height: ts.height))
         let fits = bs.width > 0 && ts.width + Tokens.s2 + bs.width <= W - 2 * Tokens.s3
         badge?.isHidden = !fits

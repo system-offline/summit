@@ -514,4 +514,35 @@ private struct LKIslandRoot: View {
         }
         tv.headerView?.layer?.displayIfNeeded()
     }
+    /// [aklight] `table` a few rows per call (each call a Prewarm step under 4 ms), for a table built ahead veiled (soft
+    /// hide): visible, so the rows it makes stay. The scroll view is grown to its full height `full` a few rows at a time (a visible table makes every row in its
+    /// visible rect at its next layout): start it at height 0 (`shrink`).
+    static func shrink(_ scroll: NSScrollView) -> CGFloat {
+        let h = scroll.frame.height
+        scroll.setFrameSize(NSSize(width: scroll.frame.width, height: 0))
+        return h
+    }
+    /// Rows from `from`, at most `count`; the next row, or nil when the visible rows are all made (full height back).
+    static func tableRows(_ scroll: NSScrollView, full: CGFloat, from: Int, count: Int = 4) -> Int? {
+        guard let tv = scroll.documentView as? NSTableView, !scroll.isHidden else { scroll.setFrameSize(NSSize(width: scroll.frame.width, height: full)); return nil }
+        let top = (scroll.contentInsets.top + (tv.headerView?.frame.height ?? 0))
+        let rowsH = from + count < tv.numberOfRows ? tv.rect(ofRow: from + count - 1).maxY : .greatestFiniteMagnitude
+        let h = min(full, top + rowsH)
+        if scroll.frame.height < h { scroll.setFrameSize(NSSize(width: scroll.frame.width, height: h)) }   // only grows (a relayout may have given it its height)
+        scroll.layoutSubtreeIfNeeded()
+        let vis = tv.rows(in: tv.visibleRect)
+        let end = vis.location + vis.length
+        let start = max(from, vis.location)
+        guard start < end else { scroll.setFrameSize(NSSize(width: scroll.frame.width, height: full)); tv.headerView?.layer?.displayIfNeeded(); return nil }
+        for r in start..<min(end, start + count) {
+            let rv = tv.rowView(atRow: r, makeIfNecessary: true)
+            for c in 0..<tv.numberOfColumns { _ = tv.view(atColumn: c, row: r, makeIfNecessary: true) }
+            rv?.layoutSubtreeIfNeeded()
+            rv?.layer?.setNeedsDisplay()
+            rv?.layer?.displayIfNeeded()
+        }
+        if scroll.frame.height < full { return start + count }
+        tv.headerView?.layer?.displayIfNeeded()
+        return start + count < end ? start + count : nil
+    }
 }
