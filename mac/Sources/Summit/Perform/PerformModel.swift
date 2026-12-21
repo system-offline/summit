@@ -759,6 +759,32 @@ final class PerformModel {
         return PerformCues(cuePoint: r(c.cuePoint), hotcues: Array(h.prefix(8)), memory: c.memory.map { $0.compactMap(r) })
     }
 
+    /// [gridcues] The Grid & Cues editor saved this track's cues: every deck holding it takes the pads and memory
+    /// cues (nothing reloads, the position stays), and they count as saved so the deck never writes its older copy back.
+    func applyEditedCues(uid: String, hot: [Double?], memory: [Double]) {
+        guard let engine else { return }
+        for d in 0..<PerformModel.maxDecks where trackIDs[d] == uid && decks[d].loaded && loadingIDs[d] == nil {
+            for i in 0..<8 {
+                let want = i < hot.count ? hot[i] : nil
+                let have = decks[d].hotcues[i]
+                if let want {
+                    if have.map({ abs($0 - want) > 0.0005 }) ?? true { engine.trySend(.hotcue(deck: d, index: i, action: .set, seconds: want)) }
+                } else if have != nil {
+                    engine.trySend(.hotcue(deck: d, index: i, action: .clear))
+                }
+            }
+            let old = decks[d].memoryCues
+            for t in old where !memory.contains(where: { abs($0 - t) < 0.02 }) {
+                try? engine.send(json: #"{"type":"memory_cue","deck":\#(d),"action":"delete","seconds":\#(t)}"#)
+            }
+            for t in memory where !old.contains(where: { abs($0 - t) < 0.02 }) {
+                try? engine.send(json: #"{"type":"memory_cue","deck":\#(d),"action":"set","seconds":\#(t)}"#)
+            }
+            cueSaveTask[d]?.cancel()
+            savedCues[d] = Self.rounded(PerformCues(cuePoint: decks[d].cuePoint, hotcues: hot, memory: memory))
+        }
+    }
+
     private func currentCues(_ d: Int) -> PerformCues {
         Self.rounded(PerformCues(cuePoint: decks[d].cuePoint, hotcues: decks[d].hotcues.array, memory: decks[d].memoryCues))
     }
@@ -779,7 +805,10 @@ final class PerformModel {
         guard cur != saved else { return }
         savedCues[d] = cur
         Task { [weak self] in
-            do { try await api.savePerformCues(id, cur) } catch {
+            do {
+                try await api.savePerformCues(id, cur)
+                NotificationCenter.default.post(name: .summitDeckCuesSaved, object: nil, userInfo: ["uid": id])   // [gridcues] an open editor re-reads
+            } catch {
                 self?.toasts?.error(PerfS.cuesNotSaved(self?.plain(error) ?? error.localizedDescription))
             }
         }

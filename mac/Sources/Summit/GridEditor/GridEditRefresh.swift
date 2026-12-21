@@ -29,20 +29,36 @@ final class GridEditRefresh {
             guard let uid = info["uid"] as? String else { return }
             let bpm = info["bpm"] as? Double
             let key = info["key"] as? String
+            let cues = info["cues"] as? [CoreCue]
             // posted on the main thread by the editor (synchronously, so the library is patched when post returns)
             if Thread.isMainThread {
-                MainActor.assumeIsolated { GridEditRefresh.shared.refresh(uid: uid, bpm: bpm, key: key) }
+                MainActor.assumeIsolated { GridEditRefresh.shared.refresh(uid: uid, bpm: bpm, key: key, cues: cues) }
             } else {
-                Task { @MainActor in GridEditRefresh.shared.refresh(uid: uid, bpm: bpm, key: key) }
+                Task { @MainActor in GridEditRefresh.shared.refresh(uid: uid, bpm: bpm, key: key, cues: cues) }
             }
         }
     }
 
-    func refresh(uid: String, bpm: Double?, key: String?) {
+    func refresh(uid: String, bpm: Double?, key: String?, cues: [CoreCue]? = nil) {
         let pm = PerformModel.shared
         let keyChanged = pm.library?.track(id: uid).map { $0.key != key } ?? false
         pm.library?.patchTrack(id: uid, bpm: bpm, key: key)
         lastRefresh[uid] = pm.regrid(uid: uid, keyChanged: keyChanged)
+        // [gridcues] one set of cues: decks holding the track take the editor's pads and memory cues
+        if let cues {
+            let (hot, memory) = Self.deckCues(cues)
+            pm.applyEditedCues(uid: uid, hot: hot, memory: memory)
+        }
+    }
+
+    /// The editor's cues as a deck holds them: pads 1–8 (seconds) and plain memory cues (seconds, sorted).
+    nonisolated static func deckCues(_ cues: [CoreCue]) -> (hot: [Double?], memory: [Double]) {
+        var hot = [Double?](repeating: nil, count: 8)
+        for c in cues where c.kind == "hot" && c.endMs == nil {
+            if let s = c.slot, (0..<8).contains(s) { hot[s] = c.startMs / 1000 }
+        }
+        let memory = cues.filter { $0.kind == "memory" && $0.endMs == nil }.map { $0.startMs / 1000 }.sorted()
+        return (hot, memory)
     }
 }
 
