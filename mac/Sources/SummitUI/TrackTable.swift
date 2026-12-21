@@ -393,6 +393,7 @@ public struct TrackTable: NSViewRepresentable {
         /// [perflib] Show these rows, then put the selection / reveal / playing state back on them.
         func install(_ newRows: [Track]) {
             guard let table else { return }
+            let previous = rows
             rows = newRows
             rowOfCache = nil
             typeIndexCache = nil
@@ -410,9 +411,41 @@ public struct TrackTable: NSViewRepresentable {
                     self.typeIndexCache = ix
                 }
             }
-            table.reloadData()
+            Self.reload(table, from: previous, to: rows)
             lastPlaying = parent.playingID
             syncSelectionAndReveal(parent)
+        }
+
+        /// [aklists] Reload only what changed: same ids in the same order (a like, an edit, a tag) reloads the changed
+        /// rows; a few rows in or out (an unlike in Liked, a track added to a playlist) are removed / inserted in place.
+        /// Anything else (a new filter, a sort) is a full reload. No animation: the list doesn't move under the mouse.
+        static func reload(_ table: NSTableView, from old: [Track], to new: [Track]) {
+            DiffProbe.last = .full
+            guard !old.isEmpty, !new.isEmpty, table.numberOfRows == old.count else { table.reloadData(); return }
+            let cols = IndexSet(integersIn: 0..<table.numberOfColumns)
+            if old.count == new.count {
+                var changed = IndexSet()
+                for i in 0..<old.count {
+                    if old[i].id != new[i].id { table.reloadData(); return }
+                    if old[i] != new[i] { changed.insert(i) }
+                }
+                DiffProbe.last = .rows(changed.count)
+                if !changed.isEmpty { table.reloadData(forRowIndexes: changed, columnIndexes: cols) }
+                return
+            }
+            guard abs(old.count - new.count) <= 40, max(old.count, new.count) <= 20_000 else { table.reloadData(); return }
+            let d = new.map(\.id).difference(from: old.map(\.id))
+            guard d.count <= 40 else { table.reloadData(); return }
+            var removed = IndexSet(), inserted = IndexSet()
+            for c in d { switch c { case .remove(let o, _, _): removed.insert(o); case .insert(let o, _, _): inserted.insert(o) } }
+            table.beginUpdates()
+            if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
+            if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
+            table.endUpdates()
+            DiffProbe.last = .moved(removed.count, inserted.count)
+            // Rows kept but changed (their index may have shifted): reload the visible ones.
+            let vis = table.rows(in: table.visibleRect)
+            if vis.length > 0 { table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(new.count, vis.location + vis.length)), columnIndexes: cols) }
         }
 
         func syncSelectionAndReveal(_ p: TrackTable) {
@@ -1003,4 +1036,10 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
             else { super.mouseDown(with: e) }
         }
     }
+}
+
+/// [aklists] What the last TrackTable reload did (tests).
+@MainActor public enum DiffProbe {
+    public enum Kind: Equatable { case none, full, rows(Int), moved(Int, Int) }
+    public static var last: Kind = .full
 }

@@ -185,7 +185,11 @@ extension UIQA {
                 var lines: [String] = []
                 var failures: [String] = []
                 func gate(_ ok: Bool, _ msg: String) { lines.append(msg); if !ok { failures.append(msg) } }
-                if let dir = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_SHOTS"] { h.savePNG(dir + "/library-1512x982.png") }
+                if let dir = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_SHOTS"] {
+                    h.savePNG(dir + "/library-1512x982.png")
+                    h.resize(CGSize(width: 1512, height: 945)); h.pump(0.4); h.savePNG(dir + "/library-1512x945.png")
+                    h.resize(CGSize(width: 1512, height: 982)); h.pump(0.4)
+                }
 
                 // 1. Library › Songs, 100k rows.
                 guard let lib = ResponsivenessTests.table(h), let libScroll = lib.enclosingScrollView else {
@@ -223,6 +227,16 @@ extension UIQA {
                     gate(worst < 2 * Self.scale && found == 8, String(format: "type-select over 100k worst %.2f ms per key (%d/8 found)", worst, found))
                 }
 
+                // 2c. A like on a 100k list: diffed reload (changed rows only), not a full reload.
+                if let c = lib.delegate as? TrackTable.Coordinator, let id = c.trackID(at: 7) {
+                    DiffProbe.last = .none
+                    let t = Self.ms { app.library.toggleLike(id); h.pump(0) }
+                    h.pump(0.2)
+                    let kind = "\(DiffProbe.last)"
+                    app.library.toggleLike(id); h.pump(0.2)
+                    gate(t < Self.frame * 2 * Self.scale, String(format: "like on 100k list → frame %.1f ms (reload: %@)", t, kind))
+                }
+
                 // 3. Filter typing: keystroke → next frame.
                 var worstKey = 0.0, typed = ""
                 for c in "drive 12" {
@@ -239,7 +253,11 @@ extension UIQA {
                 let tFirst = Self.ms { app.router.go(.playlists, "1"); h.pump(0) }
                 h.pump(0.8)
                 lines.append(String(format: "playlists first visit %.1f ms", tFirst))
-                if let dir = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_SHOTS"] { h.savePNG(dir + "/playlists-1512x982.png") }
+                if let dir = ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_SHOTS"] {
+                    h.savePNG(dir + "/playlists-1512x982.png")
+                    h.resize(CGSize(width: 1512, height: 945)); h.pump(0.4); h.savePNG(dir + "/playlists-1512x945.png")
+                    h.resize(CGSize(width: 1512, height: 982)); h.pump(0.4)
+                }
                 if let list = Self.scrollViews(h.host).first(where: { $0.documentView is PLTreeTable && !$0.isHiddenOrHasHiddenAncestor }) {
                     let r = Self.scrollAtSpeed("playlists list (300) scroll", list, h, step: 120)
                     gate(r.name.contains("timer-paced") || (r.dropped <= 1 && r.p99Work < Self.frame * Self.scale), r.description)   // paced (display asleep): reported only
