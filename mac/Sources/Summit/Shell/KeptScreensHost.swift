@@ -60,7 +60,10 @@ struct KeptScreensHost: NSViewRepresentable {
             subviews.contains { NSView.isVeiled($0) && v.isDescendant(of: $0) }
         }
         private func focusChanged(_ w: NSWindow) {
-            guard !refocusing, let fr = w.firstResponder as? NSView, inVeiledScreen(fr) else { return }
+            // A text field's focus is its field editor (an NSTextView inside it): walk the loop from the field itself.
+            let r = w.firstResponder
+            let field = (r as? NSText).flatMap { $0.isFieldEditor ? $0.delegate as? NSView : nil }
+            guard !refocusing, let fr = field ?? (r as? NSView), inVeiledScreen(fr) else { return }
             let e = NSApp.currentEvent
             let back = e?.type == .keyDown && e?.keyCode == 48 && e?.modifierFlags.contains(.shift) == true
             var v: NSView? = fr
