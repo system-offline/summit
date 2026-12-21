@@ -151,15 +151,18 @@ final class ZLRun {
     /// [aklower] The "… scroll" entries for NSTableView lists (library, liked, playlists, perform, lighting) are
     /// the driven flick (see the scroll walk): synthetic wheel events never moved those lists in the hidden window,
     /// so they had never been measured; driven, they drop frames (row views drawn as they come on screen).
+    // [int] 2026-12-21 integrated run (agent/int 367d2ea, invisible optimized): removed perform deck switch / knob
+    // drag / pop-up menu, library context menu, tagging switch, lighting idle (≤ 10.7 ms, 0 dropped). search switch,
+    // tree typing, downloads switch, liked context menu passed at 11.0-11.8 ms: kept one more run.
     static let known: [String] = [
         "controllers scroll", "controllers switch", "controllers typing", "discover switch", "discover typing",
-        "downloads switch", "downloads typing", "library context menu", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
-        "library typing", "lighting idle", "lighting scroll", "lighting switch", "lighting typing",
-        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", "perform deck switch", "perform knob drag",
-        "perform pop-up menu", "perform scroll", "perform switch", "perform typing", "playlists context menu",
+        "downloads switch", "downloads typing", "library scroll", "library switch",   // [aklib] context menu 12.3-16.2 ms (no table redraw now; one frame over on a loaded machine)
+        "library typing", "lighting scroll", "lighting switch", "lighting typing",
+        "liked scroll", "liked switch", "liked typing", "map switch", "map typing", 
+        "perform scroll", "perform switch", "perform typing", "playlists context menu",
         "liked context menu",   // [int] union (HEAD kept it; aklib dropped it)
         "playlists scroll", "playlists switch", "playlists typing", "search switch", "settings pop-up menu",
-        "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", "tagging switch",
+        "settings scroll", "settings switch", "settings typing", "sync switch", "sync typing", 
         "tagging typing", "tree switch", "tree typing",   // [aksearch] tree typing: 12.4-12.5 ms vs the 12.3 gate (was 32), one frame
         // [aksearch] Search is AppKit now: its songs table's context menu is measured (16 ms build, like Library's).
         "search context menu",
