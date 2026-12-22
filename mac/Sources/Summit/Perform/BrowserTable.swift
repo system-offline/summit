@@ -369,7 +369,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             if let b = TrackBadges.pair(t.id) { marks += Self.mark("pair \(b)") { TrackBadges.pairSuffix(b) } }   // [library] pairs with a loaded track
             let played = PerformPlayed.shared.at[t.id] != nil   // [swperf] heard tonight: dimmed, with a tick
             if played { marks.insert(contentsOf: Self.playedMark, at: 0) }
-            add(.title, title, played ? NSTokens.faint : NSTokens.text, badge: badge, trailing: marks, tip: ([title] + [PerformPlayed.shared.tip(t.id), nextWhy(t)].compactMap { $0 }).joined(separator: "\n"))   // a cut-off title shows in full on hover
+            add(.title, title, played ? NSTokens.muted : NSTokens.text, badge: badge, trailing: marks, tip: ([title] + [PerformPlayed.shared.tip(t.id), nextWhy(t)].compactMap { $0 }).joined(separator: "\n"))   // a cut-off title shows in full on hover
             if !artistMerged { add(.artist, t.artist, NSTokens.muted) }
             add(.bpm, t.bpm.map(String.init) ?? "—", bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted)
             add(.key, t.key ?? "—", keyOK(t) ? NSColor(Tokens.green) : shiftHit(t) != nil ? PerformShiftColor.ns : NSTokens.muted, tip: shiftTip(t))
@@ -393,7 +393,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             return PerformNextRank.fit(t, q, PerformNextRank.ref(q.refID, q.tags)).map(PerfNextS.why)
         }
         static let playedMark: [NSImage] = {
-            let c = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold).applying(.init(paletteColors: [NSTokens.faint]))
+            let c = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold).applying(.init(paletteColors: [NSTokens.muted]))
             return [NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Played tonight")?.withSymbolConfiguration(c)].compactMap { $0 }
         }()
         /// The marks' symbol images, made once per kind (not per row).
