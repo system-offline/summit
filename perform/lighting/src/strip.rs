@@ -41,7 +41,7 @@ pub fn render_strip(show: &Show, venue: &Venue, fps: f64) -> Strip {
     let samples = ((dur - start_s) * fps).ceil().max(1.0) as usize;
     let ps = Arc::new(r.prepare(show.clone()));
     r.decks[0] = Some(DeckShow { show: ps, gen: Some(1) });
-    let settings = Settings { autoloop: None, ..Default::default() };
+    let settings = Settings { autoloop: None, flash_limit: 0, ..Default::default() } /* the show as written */;
     let n = venue.fixtures.len();
     let mut rgb = vec![0u8; n * samples * 3];
     let mut now = 1000.0;

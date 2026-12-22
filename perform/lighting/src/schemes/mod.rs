@@ -66,7 +66,7 @@ pub mod sw {
     sw!(ORANGE, "orange", "Orange", "オレンジ", c3(255, 60, 0), c6(255, 18, 0, 0, 150, 0), c3(255, 55, 0));
     sw!(AMBER, "amber", "Amber", "アンバー", c3(255, 150, 10), c6(110, 30, 0, 0, 255, 0), c3(255, 125, 0));
     sw!(EMBER, "ember", "Ember", "残り火", c3(180, 45, 0), c6(180, 0, 0, 0, 120, 0), c3(180, 35, 0));
-    sw!(GOLD, "gold", "Gold", "ゴールド", c3(255, 190, 0), c6(255, 120, 0, 0, 200, 0), c3(255, 180, 0));
+    sw!(GOLD, "gold", "Gold", "ゴールド", c3(255, 190, 0), c6(255, 85, 0, 0, 230, 0), c3(255, 135, 0)); // (more green than this turns olive on the bars when dim)
     sw!(WARM_WHITE, "warm_white", "Warm white 2700 K", "電球色 2700 K", c3(255, 190, 120), c6(0, 0, 0, 200, 210, 0), c3(255, 170, 90));
     sw!(WHITE, "white", "White", "白", c3(255, 255, 255), c6(255, 255, 255, 255, 0, 0), c3(255, 255, 255));
     sw!(COOL_WHITE, "cool_white", "Cool white 6500 K", "昼光色 6500 K", c3(215, 230, 255), c6(0, 20, 90, 255, 0, 0), c3(210, 225, 255));

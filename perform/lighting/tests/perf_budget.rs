@@ -207,6 +207,43 @@ fn render_never_allocates_in_steady_state() {
     }
 }
 
+/// [flash] The flash limit runs on every frame of every show: what it adds, with a live strobe it has to hold back.
+#[test]
+fn the_flash_limit_is_cheap_and_never_allocates() {
+    let _serial = serial();
+    let run = |limit: u8| {
+        let mut r = Renderer::new(rig());
+        r.decks[0] = Some(DeckShow { show: Arc::new(r.prepare(shows()[0].clone())), gen: Some(1) });
+        let bpm = shows()[0].meta.bpm;
+        let s = Settings { flash_limit: limit, ..Default::default() };
+        let mut ov = Override::new("s", serde_json::from_str::<OverrideKind>(r#"{"type":"strobe","hz":10.0}"#).unwrap());
+        ov.latched = true;
+        r.command(LiveCmd::Press(ov), 0.0);
+        let (mut us, mut held, mut a0) = (vec![0.0; 1500], 0, 0);
+        for k in 0..1700usize {
+            let mut m = MixInput { decks: std::array::from_fn(|_| DeckInput::default()), crossfader: 0.5, published_at: 0.0 };
+            m.decks[0] = deck(60.0 + k as f64 / 44.0, bpm, 1);
+            if k == 200 {
+                a0 = ALLOCS.load(Ordering::Relaxed);
+            }
+            let t = Instant::now();
+            WATCH.with(|w| w.set(true));
+            r.render(&m, 100.0 + k as f64 / 44.0, &s);
+            WATCH.with(|w| w.set(false));
+            if k >= 200 {
+                us[k - 200] = t.elapsed().as_secs_f64() * 1e6;
+                held += r.flash.status().limiting as usize;
+            }
+        }
+        (pct(&mut us, 0.5), pct(&mut us, 0.99), ALLOCS.load(Ordering::Relaxed) - a0, held)
+    };
+    let (off, on) = (run(0), run(3));
+    println!("flash limit: p50 {:.2} -> {:.2} us a frame, p99 {:.1} -> {:.1}, held {} of 1500 frames, allocs {}", off.0, on.0, off.1, on.1, on.3, on.2);
+    assert!(on.3 > 1000, "the strobe is held back for this to mean anything: {}", on.3);
+    assert_eq!(on.2, 0, "allocations on the render path");
+    assert!(on.0 - off.0 < 25.0, "the limit costs {:.1} us a frame", on.0 - off.0);
+}
+
 // ---- the real render thread: publish step, jitter under load ----
 
 struct Src {

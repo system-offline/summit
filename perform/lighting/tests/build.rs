@@ -101,7 +101,7 @@ impl Rig {
         let mut r = Renderer::new(venue_with_mover());
         let ps = Arc::new(r.prepare(show));
         r.decks[0] = Some(DeckShow { show: ps, gen: Some(1) });
-        Rig { r, t: 10.0, pos: 0.0, s: Settings { autoloop: None, ..Default::default() } }
+        Rig { r, t: 10.0, pos: 0.0, s: Settings { autoloop: None, flash_limit: 0, ..Default::default() } }
     }
     fn step(&mut self, dt: f64) {
         self.t += dt;

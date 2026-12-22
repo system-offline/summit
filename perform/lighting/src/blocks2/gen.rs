@@ -501,9 +501,12 @@ pub fn emotional_colour(c: Color, v: f32, tension: f32, e: f32) -> Color {
         let m = |x: u8, y: u8| ((x as f32) + (y as f32 * val - x as f32) * (0.6 * e * v.abs())).round().clamp(0.0, 255.0) as u8;
         return Color { r: m(c.r, kc.r), g: m(c.g, kc.g), b: m(c.b, kc.b), ..c };
     }
-    let h2 = hue_towards(h, if v >= 0.0 { warm_h } else { cool_h }, 0.45 * e * v.abs());
-    let s2 = (s * (1.0 + e * (0.15 * v - 0.45 * tension.max(0.0) - 0.25 * (-v).max(0.0)))).clamp(0.05, 1.0);
-    let v2 = (val * (1.0 + 0.12 * e * v)).clamp(0.0, 1.0);
+    // never greyer: a greyed red is pink. Minor is cooler and a little dimmer, tension dimmer; and a red stays red
+    // (on its way to blue it would pass through pink)
+    let red = s > 0.7 && !(0.045..=0.955).contains(&h);
+    let h2 = if red && v < 0.0 { h } else { hue_towards(h, if v >= 0.0 { warm_h } else { cool_h }, 0.45 * e * v.abs()) };
+    let s2 = (s * (1.0 + 0.15 * e * v.max(0.0))).clamp(0.05, 1.0);
+    let v2 = (val * (1.0 + e * (0.12 * v - 0.12 * tension.max(0.0)))).clamp(0.0, 1.0);
     let mut o = hsv_rgb(h2, s2, v2);
     o.w = c.w;
     o.a = c.a;
@@ -545,12 +548,12 @@ fn emotional_temperature(cx: &mut Ctx, show: &mut Show) {
         let dir = if v > 0.15 {
             "warmer, richer"
         } else if v < -0.15 {
-            "cooler, desaturated"
+            "cooler, a little dimmer"
         } else {
             "neutral"
         };
         let borrowed = if src != si { " (no clear key: neighbour's mood)" } else { "" };
-        let tense = if t.tension > 0.5 { ", tense → greyer" } else { "" };
+        let tense = if t.tension > 0.5 { ", tense → dimmer" } else { "" };
         let text = format!("emotional temperature: {mood}, key clarity {:.0} %{borrowed} → {dir}{tense}", t.key_clarity * 100.0);
         why(show, si, text.clone());
         lane(show, "emotional_temperature", a0, a1, text);

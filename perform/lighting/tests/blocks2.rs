@@ -190,9 +190,11 @@ fn emotion_cools_minor_and_warms_major() {
     let d = |a: f32, b: f32| ((a - b + std::f32::consts::PI).rem_euclid(2.0 * std::f32::consts::PI) - std::f32::consts::PI).abs();
     assert!(d(hue(emotional_colour(orange, -1.0, 0.0, 1.0)), blue_h) < d(hue(orange), blue_h), "minor → cooler");
     assert!(d(hue(emotional_colour(blue, 1.0, 0.0, 1.0)), amber_h) < d(hue(blue), amber_h), "major → warmer");
-    // tension and minor desaturate; whites go warm / cool
-    let sat = |c: Color| c.r.max(c.g).max(c.b) as f32 - c.r.min(c.g).min(c.b) as f32;
-    assert!(sat(emotional_colour(orange, -1.0, 1.0, 1.0)) < sat(orange));
+    // tension and minor dim, they never grey a color (a greyed red is pink); whites go warm / cool
+    let sat = |c: Color| 1.0 - c.r.min(c.g).min(c.b) as f32 / c.r.max(c.g).max(c.b) as f32;
+    assert!(sat(emotional_colour(orange, -1.0, 1.0, 1.0)) >= sat(orange) - 0.01, "minor and tense: dimmer, never greyer");
+    let red = emotional_colour(Color::rgb(255, 0, 0), -1.0, 1.0, 1.0);
+    assert!(red.r > 180 && red.g == 0 && red.b == 0, "a red stays red: {red:?}");
     let w = Color::rgb(255, 255, 255);
     let warm = emotional_colour(w, 1.0, 0.0, 1.0);
     let cool = emotional_colour(w, -1.0, 0.0, 1.0);

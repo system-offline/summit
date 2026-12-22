@@ -667,6 +667,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     };
     // [motion] the track's kit of moves across wedges + bars (None = Motion off: the motif alone)
     let director = motif.as_ref().and_then(|(m, _, prof)| crate::motion::gen::Director::new(a, p, m, prof));
+    // [breakdown] what changes on which bar, and how the tension runs
+    let bd = summit_analysis::breakdown::breakdown(a);
+    // [looks] the moves the section before used: neighbours do not wear the same one
+    let (mut before_moves, mut moves_here): (Vec<crate::motion::gen::Move>, Vec<crate::motion::gen::Move>) = Default::default();
     let mut motion_lanes: Vec<crate::blocks::BlockSpan> = vec![];
     let mut motion_bars: Vec<Cue> = vec![];
     let strobe = p.strobe.clamp(0.0, 1.0) * enp.strobe; // [energy] ×1 at High
@@ -706,6 +710,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         } else {
             (base_pal + kind_slot(sec.kind) + (occ - 1) * if p.colour_variety >= 0.4 { 1 } else { 0 }) % nfam
         };
+        before_moves = std::mem::take(&mut moves_here);
         let mut why = vec![sec.reason.clone()];
         let mut looks_used: Vec<&'static str> = vec![];
 
@@ -808,8 +813,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 // [motion] a move across wedges + bars for this phrase (None = the motif's own look)
                 let thin = breath == Some(ci);
                 let follow = |lvl: f32| if thin { BREATH * follow(lvl) } else { follow(lvl) };
-                let moved = director.as_ref().and_then(|d| d.phrase(&crate::motion::gen::PhraseIn { si, ci, n: chunks.len(), kind: sec.kind, var: v, start: cs, end: cend, pal, has_kick, energy: en }));
+                let moved = director.as_ref().and_then(|d| d.phrase(&crate::motion::gen::PhraseIn { si, ci, n: chunks.len(), kind: sec.kind, var: v, start: cs, end: cend, pal, has_kick, energy: en, before: &before_moves }));
                 let is_moved = moved.is_some();
+                moves_here.extend(moved.as_ref().map(|m| m.mv));
                 let mut bars_free = false;
                 if let Some(ph) = moved {
                     for mut w in ph.wedges {
@@ -1093,6 +1099,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     fog: false,
                     colors: vec![palc[0], palc[1]],
                     hit_beats: 0.0,
+                    ramp: crate::moments::ramp(a, &bd, st, drop_b),
                     user: false,
                 };
                 let mut c = cue(st, drop_b, palc[0], master);
@@ -1135,6 +1142,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     fog: false,
                     colors: vec![palc[0], palc[1]],
                     hit_beats: 0.0,
+                    ramp: crate::moments::ramp(a, &bd, st, e_beat),
                     user: false,
                 };
                 let mut c = cue(st, e_beat, palc[0], master);
@@ -1219,6 +1227,11 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // [blocks] compose the enabled building blocks (no-op for the classic styles)
     let before = if motif.is_some() && iplan.is_some() { show.tracks.clone() } else { vec![] };
     crate::blocks::compose::apply(a, p, &mut show);
+    // [breakdown] (Low has no hits and keeps its rig even; Big moments off means none)
+    if enp.hits && motif.is_some() && !crate::rows::off(p, crate::rows::Row::Moments) {
+        let main = |si: usize| splan.as_ref().map(|sp| sp.palette(si, 0)[0]).unwrap_or(family[base_pal][0]);
+        crate::moments::apply(a, &bd, [&p.primary_group, &p.secondary_group], master, strobe, !crate::rows::off(p, crate::rows::Row::Blackout), &main, &mut show);
+    }
     keep_whites(&mut show);
     // [blocks2] batch-2 blocks (no-op when none is on)
     crate::blocks2::gen::apply(a, p, &mut show);

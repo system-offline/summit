@@ -383,3 +383,50 @@ fn themed_builds_do_not_wash_to_white() {
     let d = derive(&s, &set, &theme, Some(&main_venue()));
     assert!(builds(&d).iter().all(|d| *d == 0.0));
 }
+
+// ------------------------------------------------------------------ [looks] the color journey
+
+#[test]
+fn the_last_peak_earns_a_new_color_and_says_why() {
+    let hue_of = |s: &Show, sec: &Section| {
+        let sp = s.schemes.iter().find(|x| x.start <= sec.start + 1e-6 && sec.start < x.end).unwrap();
+        by_id(&sp.scheme).unwrap()
+    };
+    let peaks = |s: &Show| s.sections.iter().filter(|x| matches!(x.kind, SectionKind::Drop | SectionKind::Chorus)).cloned().collect::<Vec<_>>();
+    let (_, s) = with("club", |p| p.scheme = "auto".into());
+    let p = peaks(&s);
+    let (first, last) = (hue_of(&s, &p[0]), hue_of(&s, p.last().unwrap()));
+    assert!(schemes::hue_deg(first.base.target, last.base.target) >= 60.0, "{} then {}", first.name, last.name);
+    assert!(p.last().unwrap().why.contains("the last peak earns a new color"), "{}", p.last().unwrap().why);
+    // a chosen scheme, and a style that asks for restraint, keep to theirs
+    for s in [with("club", |p| p.scheme = "congo".into()).1, with("chill", |_| {}).1, with("restraint", |_| {}).1] {
+        assert!(!s.sections.iter().any(|x| x.why.contains("earns a new color")));
+    }
+}
+
+#[test]
+fn dim_gold_on_the_bars_is_amber_not_olive() {
+    assert!(LIBRARY.iter().any(|s| s.base.id == "gold"), "a scheme with gold in it");
+    for s in LIBRARY.iter().flat_map(|s| [&s.base, &s.contrast, &s.accent]).filter(|w| w.id == "gold") {
+        assert!((s.bar.g as f32) < 0.6 * s.bar.r as f32, "{} {}", s.bar.r, s.bar.g);
+    }
+}
+
+/// A voice alone gets the center spotlight, and says so; with Big moments off it does not.
+#[test]
+fn a_voice_alone_gets_the_center_light() {
+    let mut a = story().clone();
+    let i = a.sections.iter().position(|s| s.kind == perform_lighting::analysis::SectionKind::Break).expect("a break");
+    a.sections[i].reason = "break: sung (voice on 100% of its bars) at 40% energy".into();
+    (a.sections[i].low, a.sections[i].energy) = (0.1, 0.4);
+    let on = |a: &Analysis, off: bool| {
+        let mut p = GenParams::preset("club");
+        p.ideas.mode = "auto".into();
+        if off {
+            p.rows = Some(serde_json::from_str(r#"{"moments":"off"}"#).unwrap());
+        }
+        generate_with(a, &p).blocks.iter().any(|b| b.why.contains("a voice alone"))
+    };
+    assert!(on(&a, false));
+    assert!(!on(&a, true) && !on(story(), false));
+}

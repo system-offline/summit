@@ -321,7 +321,7 @@ fn main_venue() -> Venue {
 
 fn render_at(r: &mut Renderer, show: &Show, ms: f64) {
     let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: ms / 1000.0, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, beat_offset: show.meta.beat_offset_ms / 1000.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
-    r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }, 0.0, &Settings::default());
+    r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }, 0.0, &Settings { flash_limit: 0, ..Default::default() }); // (single moments, not a run)
 }
 
 /// DMX of one pixel bar's 16 cells (R, G, B).

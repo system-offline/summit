@@ -56,6 +56,9 @@ pub struct BuildParams {
     /// holds build + hit. 0 = build only (the hit is elsewhere or none).
     #[serde(skip_serializing_if = "is_zero")]
     pub hit_beats: f32,
+    /// [breakdown] Progress at evenly spaced points of the build (0 … 1): it climbs with the riser. Empty = with time.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ramp: Vec<f32>,
     /// Inserted by the user in the timeline editor: "regenerate this section" keeps it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub user: bool,
@@ -67,7 +70,7 @@ fn is_zero(x: &f32) -> bool {
 
 impl Default for BuildParams {
     fn default() -> Self {
-        BuildParams { intensity: one(), strobe: 0.6, movement: 0.6, tension: false, desaturate: 0.8, release: BuildRelease::Hit, fog: true, colors: vec![], hit_beats: 0.0, user: false }
+        BuildParams { intensity: one(), strobe: 0.6, movement: 0.6, tension: false, desaturate: 0.8, release: BuildRelease::Hit, fog: true, colors: vec![], hit_beats: 0.0, ramp: vec![], user: false }
     }
 }
 
@@ -221,6 +224,16 @@ pub enum CuePhase {
     Hit(f32),
 }
 
+/// Progress `x` (time) read off the build's ramp.
+fn along(ramp: &[f32], x: f32) -> f32 {
+    if ramp.len() < 2 {
+        return x;
+    }
+    let k = x * (ramp.len() - 1) as f32;
+    let i = (k as usize).min(ramp.len() - 2);
+    ramp[i] + (ramp[i + 1] - ramp[i]) * (k - i as f32)
+}
+
 pub fn cue_phase(bp: &BuildParams, start_ms: f64, end_ms: f64, t_ms: f64, mpb: f64) -> CuePhase {
     let hit_ms = (bp.hit_beats.max(0.0) as f64 * mpb).min((end_ms - start_ms) * 0.5);
     let build_end = end_ms - hit_ms;
@@ -228,7 +241,7 @@ pub fn cue_phase(bp: &BuildParams, start_ms: f64, end_ms: f64, t_ms: f64, mpb: f
         return CuePhase::Hit((((t_ms - build_end) / hit_ms) as f32).clamp(0.0, 1.0));
     }
     let len = (build_end - start_ms).max(1e-9);
-    CuePhase::Build { p: (((t_ms - start_ms) / len) as f32).clamp(0.0, 1.0), beats_left: (build_end - t_ms) / mpb.max(1.0) }
+    CuePhase::Build { p: along(&bp.ramp, (((t_ms - start_ms) / len) as f32).clamp(0.0, 1.0)), beats_left: (build_end - t_ms) / mpb.max(1.0) }
 }
 
 /// The drop hit look (x = 0..1 through it).

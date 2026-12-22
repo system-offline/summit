@@ -73,7 +73,8 @@ pub struct PELightFrame {
     /// Per deck position (s) the lights were rendered at.
     pub positions: [f64; PE_LIGHT_DECKS],
     pub jobs_running: u32,
-    pub _pad2: u32,
+    /// [flash] 1 = the flash limit is holding the rig back right now.
+    pub flash_limiting: u32,
     /// [mixlight] Per deck: role now (0 off, 1 lead, 2 second primary, 3 layer), kind (1 = layer,
     /// inferred or chosen, audible or not), the user's choice (0 auto, 1 primary, 2 layer, 3 off).
     pub roles: [u8; PE_LIGHT_DECKS],
@@ -623,6 +624,14 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
                     return PE_ERR_ARG;
                 }
             },
+            // [flash] {"type":"flash_limit","per_s":0|3|5}: 0 = no limit
+            "flash_limit" => match j["per_s"].as_u64().map(|v| v as u8).filter(|v| perform_lighting::flash::LIMITS.contains(v)) {
+                Some(v) => Box::new(move |s| s.flash_limit = v),
+                None => {
+                    set_error("flash_limit: per_s must be 0, 3 or 5");
+                    return PE_ERR_ARG;
+                }
+            },
             "follow_master" => {
                 let on = j["on"].as_bool().unwrap_or(true);
                 // legacy switch: on = loudest deck only, off = blend by the faders
@@ -899,7 +908,7 @@ pub unsafe extern "C" fn pe_light_status_json(h: *const PEEngine) -> *mut c_char
             // [zerocopy] no "fps" here: it moves every poll (the app reads it from PELightFrame), so the status
             // stays byte-identical while nothing changed and the app decodes it only on a change
             "settings": {"master": settings.master, "blackout": settings.blackout,
-                         "follow_master": settings.follow == perform_lighting::FollowMode::Loudest, "follow": settings.follow.name(), "hold": settings.hold, "autoloop": settings.autoloop},
+                         "follow_master": settings.follow == perform_lighting::FollowMode::Loudest, "follow": settings.follow.name(), "hold": settings.hold, "autoloop": settings.autoloop, "flash_limit": settings.flash_limit},
             "styles": perform_lighting::generate::STYLES,
             "autoloops": perform_lighting::autoloop::NAMES,
             "jobs_running": l.jobs.running(),
@@ -1017,6 +1026,7 @@ fn frame_from(st: &perform_lighting::system::Status, fixtures: usize, jobs: u32)
         layer: st.mix.layer.map(|l| l as u8),
         weights: st.weights,
         positions: st.positions,
+        flash_limiting: st.flash.limiting as u32,
         ..Default::default()
     };
     f.blackout = settings.blackout;

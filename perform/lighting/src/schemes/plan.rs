@@ -421,12 +421,41 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
             }
         }
     }
+    // [looks] the journey: when every peak so far wore the same hue, the last one earns another. The song has
+    // said its color by then; a new one on the biggest moment says "this is it". The outro goes back home.
+    let mut earned: Option<(usize, String)> = None;
+    if p.scheme_params.max_schemes == 0 && p.colour_variety >= 0.4 && !earn {
+        // a peak = a run of drops / choruses with something else (or 32 bars) since the last one
+        let starts: Vec<usize> = (0..n).filter(|&i| is_drop(&feats[i]) && (i == 0 || !is_drop(&feats[i - 1]))).collect();
+        let hue = |c: usize| cands[c].base.target;
+        let apart = |a: usize, b: usize| super::hue_deg(hue(a), hue(b));
+        let sat = |c: usize| super::hue_family(&hue(c).to_f()).is_some_and(|f| f < 12);
+        if let (true, Some(&at)) = (starts.len() >= 2, starts.last()) {
+            let now = chosen[at];
+            if sat(now) && starts.iter().all(|&i| apart(chosen[i], now) < 45.0) {
+                let end = last_drop.unwrap_or(at);
+                let on = |f: &Feat| (at..=end).any(|i| std::ptr::eq(f, &feats[i]));
+                let fit = |c: usize| { let (s, w) = total(c, &on); s / w.max(1.0) };
+                // far enough to be news, near enough in fit to be right for the music
+                let next = (0..cands.len()).filter(|&c| sat(c) && !used.contains(&c) && apart(c, now) >= 60.0 && cands[c].kind != SchemeKind::Whites).max_by(|&x, &y| fit(x).total_cmp(&fit(y)));
+                if let Some(c) = next.filter(|&c| fit(c) >= fit(now) - 0.3) {
+                    let why = format!("the last peak earns a new color: {} after {}", cands[c].name, cands[now].name);
+                    chosen[at..=end].fill(c);
+                    used.push(c);
+                    notes.push(format!("{why} ({:.2} vs {:.2} there)", fit(c), fit(now)));
+                    earned = Some((at, why));
+                }
+            }
+        }
+    }
     notes.insert(0, format!("home scheme {} (fit {:.2})", cands[home].name, home_score));
     let sections = (0..n)
         .map(|i| {
             let c = chosen[i];
             let s = cands[c];
-            let tag = if c == home {
+            let tag = if let Some((_, why)) = earned.as_ref().filter(|e| i >= e.0 && Some(i) <= last_drop) {
+                why.as_str()
+            } else if c == home {
                 "home scheme"
             } else if first_drop == Some(i) {
                 "changes at the drop"

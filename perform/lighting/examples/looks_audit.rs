@@ -93,6 +93,15 @@ fn main() {
                 same.push(dot(&peaks[i], &peaks[j]) / (dot(&peaks[i], &peaks[i]) * dot(&peaks[j], &peaks[j])).sqrt().max(1e-6));
             }
         }
+        // [looks] how alike each section is to the one before: correlation of their fixture pictures (what moves,
+        // not how bright), mean over the track
+        let shape = |t: f64| { let mut v = pic(t); let m = v.iter().sum::<f32>() / v.len() as f32; v.iter_mut().for_each(|x| *x -= m); v };
+        let looks: Vec<Vec<f32>> = sec_t.iter().filter(|x| x.1 - x.0 >= 18.0 * spb).map(|x| shape(x.0)).filter(|v| v.iter().any(|x| x.abs() > 0.02)).collect();
+        let near: Vec<f32> = looks.windows(2).map(|w| { let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>(); (dot(&w[0], &w[1]) / (dot(&w[0], &w[0]) * dot(&w[1], &w[1])).sqrt().max(1e-6)).max(0.0) }).collect();
+        println!("next {:.3}", m(&near));
+        if std::env::var("FLASH").is_ok() {
+            flash(&show, &venue);
+        }
         println!(
             "{:16} {:5.2} {:5.2} {:5.2} {:5.2} {:6.2} {:6.2} {:6.2} {:3}/{:<3} {:5.2} {:5.1}",
             an.track_id, avg(&[K::Drop, K::Chorus]), avg(&[K::Verse, K::Other, K::Bridge]), avg(&[K::Break]), avg(&[K::Build]), m(&dp), m(&ramp), past / tot.max(1e-6), worst, strobed, m(&same), gen_ms
@@ -150,5 +159,57 @@ fn main() {
             out.extend(img);
             std::fs::write(format!("{}/{}.ppm", a[2], an.track_id), out).unwrap();
         }
+    }
+}
+
+/// The show on a deck through the whole renderer, with no flash limit and with 3 a second: the most rig-wide rises
+/// (a tenth of the mean level) in a second, and how much of the light the limit changed. SPLIT=dir writes twelve
+/// seconds from the last peak's start on as a picture, unlimited over limited.
+fn flash(show: &perform_lighting::Show, venue: &Venue) {
+    use perform_lighting::{render::{pad2, DeckShow}, DeckInput, MixInput, Renderer, Settings};
+    let (mut worst, mut changed, mut n) = ([0usize; 2], 0.0f64, 0usize);
+    let from = show.sections.iter().rev().find(|x| matches!(x.kind, K::Drop | K::Chorus)).map(|x| show.to_ms(x.start) / 1e3).unwrap_or(0.0);
+    let (w, nf) = ((12.0 * FPS) as usize, venue.fixtures.len());
+    let mut img = vec![40u8; w * 3 * (2 * nf * 12 + 12)];
+    for (i, limit) in [0u8, 3].into_iter().enumerate() {
+        let mut r = Renderer::new(venue.clone());
+        r.decks[0] = Some(DeckShow { show: std::sync::Arc::new(r.prepare(show.clone())), gen: None });
+        let s = Settings { autoloop: None, flash_limit: limit, ..Default::default() };
+        let (mut ext, mut high, mut at) = (0.0f32, false, Vec::<usize>::new());
+        for k in 0..(show.meta.duration_ms / 1e3 * FPS) as usize {
+            let t = k as f64 / FPS;
+            let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+            r.render(&MixInput { decks: pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: t }, t, &s);
+            let x = r.looks.iter().map(|l| l.intensity * l.color.iter().copied().fold(0.0, f32::max) / 255.0).sum::<f32>() / nf as f32;
+            if high {
+                if x > ext { ext = x } else if x <= ext - 0.1 { (high, ext) = (false, x) }
+            } else if x >= ext + 0.1 {
+                (high, ext) = (true, x);
+                at.push(k);
+            } else {
+                ext = ext.min(x)
+            }
+            if limit == 3 {
+                n += 1;
+                changed += r.flash.changed as f64;
+            }
+            let col = k as i64 - (from * FPS) as i64;
+            if (0..w as i64).contains(&col) {
+                for (f, l) in r.looks.iter().enumerate() {
+                    let c = perform_lighting::schemes::appearance(&l.color);
+                    for y in 0..11 {
+                        let o = ((i * (nf * 12 + 12) + f * 12 + y) * w + col as usize) * 3;
+                        (0..3).for_each(|j| img[o + j] = (c[j].min(255.0) * l.intensity.clamp(0.0, 1.0)) as u8);
+                    }
+                }
+            }
+        }
+        worst[i] = at.iter().map(|a| at.iter().filter(|b| **b >= *a && **b < *a + FPS as usize).count()).max().unwrap_or(0);
+    }
+    println!("limit worst {} -> {} light changed {:.1} %", worst[0], worst[1], 100.0 * changed / n.max(1) as f64);
+    if let Ok(d) = std::env::var("SPLIT") {
+        let mut out = format!("P6 {w} {} 255\n", 2 * nf * 12 + 12).into_bytes();
+        out.extend(img);
+        std::fs::write(format!("{d}/{}-limit.ppm", show.meta.track_id), out).unwrap();
     }
 }

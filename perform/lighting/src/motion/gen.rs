@@ -100,6 +100,18 @@ impl Move {
     }
 
     /// (EN, JA).
+    /// [looks] What it looks like from the floor: chevrons, diagonals, blocks of light or alternating halves.
+    pub fn picture(self) -> u8 {
+        match self {
+            Move::CentreOut | Move::OutsideIn | Move::Mirror | Move::Wave => 0,
+            Move::PingPong | Move::Comet => 1,
+            Move::Fill | Move::ColourSweep => 2,
+            Move::Bounce => 3,
+            Move::Answer => 4,
+            Move::Groove => 5,
+            Move::Roll => 6,
+        }
+    }
     pub fn name(self) -> (&'static str, &'static str) {
         match self {
             Move::PingPong => ("Ping-pong sweep", "往復スイープ"),
@@ -175,6 +187,8 @@ pub struct PhraseIn<'a> {
     pub has_kick: bool,
     /// 0..1 loudness of the phrase within the track.
     pub energy: f32,
+    /// [looks] The moves of the section before.
+    pub before: &'a [Move],
 }
 
 /// What a phrase gets: cues for the wedges and the bars (their `intensity` / `intensity_to` are
@@ -223,6 +237,8 @@ pub struct Director {
     whole_bars: bool,
     /// The track's low-end strikes and its other onsets, one flag per 16th from show beat 0.
     low: Vec<bool>,
+    /// [flash] 16ths between two strikes of one light, so none of them flashes over three times a second.
+    gap: i32,
     high: Vec<bool>,
 }
 
@@ -352,6 +368,7 @@ impl Director {
         Some(Director {
             whole_bars: p.spatial.pixel_fx == "off",
             low: sixteenths(a, &a.kicks, lag),
+            gap: (0.35 * a.bpm.max(1.0) as f32 / 15.0).ceil() as i32,
             high: sixteenths(a, &a.onsets, lag),
             en,
             kit,
@@ -368,13 +385,13 @@ impl Director {
 
     /// A director without a track (close-ups, the gallery): every move on, a bar per cycle.
     pub fn demo(shape: crate::motif::Shape) -> Director {
-        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH, whole_bars: false, low: vec![], high: vec![] }
+        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH, whole_bars: false, low: vec![], high: vec![], gap: 3 }
     }
 
     /// One move over [start, end) as (wedge cue, bar cue), the way a section of `kind` plays it.
     pub fn demo_cues(&self, mv: Move, kind: VarKind, pal: [Color; 3], start: f64, end: f64, rev: bool) -> (Vec<Cue>, Vec<Cue>, String) {
         let var = crate::motif::demo_variation(kind);
-        let x = PhraseIn { si: 0, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start, end, pal, has_kick: true, energy: 1.0 };
+        let x = PhraseIn { si: 0, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start, end, pal, has_kick: true, energy: 1.0, before: &[] };
         let ph = self.build(mv, kind == VarKind::Escalated, rev, &x);
         (ph.wedges, ph.bars, ph.why)
     }
@@ -404,6 +421,13 @@ impl Director {
                     0x4444 & !l
                 }
             })
+            .collect();
+        // the wedges: every beat (the middle ones), and between them what the outer ones can play without a flicker
+        let mut last = -16i32;
+        let low = low
+            .iter()
+            .enumerate()
+            .map(|(b, &m)| (0..16).filter(|k| m >> k & 1 == 1).filter(|k| k % 4 == 0 || { let i = b as i32 * 16 + k; i - last >= self.gap && { last = i; true } }).fold(0u16, |a, k| a | 1 << k))
             .collect();
         (low, answer)
     }
@@ -535,6 +559,8 @@ impl Director {
         } else {
             pickd
         };
+        // [looks] a section never wears its neighbour's picture: the same family of move gives way to another
+        let pickd = pickd.map(|(m, fast, rev, free)| (self.unlike(m, x), fast, rev, free));
         // Movement: fewer phrases move at low settings (a section's first phrase always states its move)
         let (m, fast, rev, free) = pickd?;
         let first = x.ci == 0 && matches!(v.kind, VarKind::Statement | VarKind::Escalated | VarKind::Develop);
@@ -542,6 +568,23 @@ impl Director {
             return None;
         }
         Some((m, fast, rev, free))
+    }
+
+    /// `m`, or, when the section before was full of moves that look like it, one that does not.
+    fn unlike(&self, m: Move, x: &PhraseIn) -> Move {
+        if matches!(m, Move::Groove | Move::Roll) || !x.before.iter().any(|b| b.picture() == m.picture()) {
+            return m;
+        }
+        let pool: &[Move] = match x.var.kind {
+            VarKind::Statement | VarKind::Escalated => &[Move::PingPong, Move::Comet, Move::OutsideIn, Move::CentreOut, Move::Answer],
+            _ => &[Move::PingPong, Move::Fill, Move::Wave, Move::Mirror, Move::Answer],
+        };
+        let key = x.var.repeats.unwrap_or(x.si) as u64;
+        pool.iter()
+            .copied()
+            .filter(|c| self.has(*c) && !x.before.iter().any(|b| b.picture() == c.picture()))
+            .max_by(|p, q| h01(self.seed, 0x300 + key, *p as u64).total_cmp(&h01(self.seed, 0x300 + key, *q as u64)))
+            .unwrap_or(m)
     }
 
     /// The cues of a phrase (None = keep the motif's own look).
@@ -931,5 +974,47 @@ mod fill_tests {
         assert_eq!(d.fill(pal, 0.0).unwrap().shape, Shape::PingPong);
         d.on.retain(|m| !matches!(m, Move::PingPong | Move::CentreOut));
         assert!(d.fill(pal, 0.0).is_none(), "no stand-in left: the motif's own fill plays");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [looks] Whatever the section before played, the next one looks different (Groove lock and a build's roll are
+    /// the track's own, they stay).
+    #[test]
+    fn a_section_never_wears_its_neighbours_picture() {
+        let mut d = Director::demo(crate::motif::Shape::CentreOut);
+        for kind in [VarKind::Statement, VarKind::Groove, VarKind::Sparse] {
+            let var = crate::motif::demo_variation(kind);
+            for before in Move::ALL {
+                let b = [before];
+                for m in Move::ALL.into_iter().filter(|m| !matches!(m, Move::Groove | Move::Roll)) {
+                    let x = PhraseIn { si: 3, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start: 0.0, end: 32.0, pal: [Color::WHITE; 3], has_kick: true, energy: 1.0, before: &b };
+                    let got = d.unlike(m, &x);
+                    assert_ne!(got.picture(), before.picture(), "{kind:?}: {m:?} after {before:?} became {got:?}");
+                    if m.picture() != before.picture() {
+                        assert_eq!(got, m, "a different one is left alone");
+                    }
+                }
+            }
+        }
+        // only one move switched on: it is played, alike or not
+        d.on = vec![Move::Mirror];
+        let var = crate::motif::demo_variation(VarKind::Groove);
+        let x = PhraseIn { si: 3, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start: 0.0, end: 32.0, pal: [Color::WHITE; 3], has_kick: true, energy: 1.0, before: &[Move::Mirror] };
+        assert_eq!(d.unlike(Move::Mirror, &x), Move::Mirror);
+    }
+
+    /// [flash] However busy the low end, no light of Groove lock strikes over three times a second.
+    #[test]
+    fn groove_lock_never_flickers() {
+        let mut d = Director::demo(crate::motif::Shape::CentreOut);
+        (d.low, d.high, d.gap) = (vec![true; 128], vec![false; 128], 3); // every 16th, 126 BPM
+        let (low, _) = d.rhythm(0.0, 32.0);
+        let off: Vec<i32> = (0..128).filter(|k| k % 4 != 0 && low[*k as usize / 16] >> (k % 16) & 1 == 1).collect();
+        assert!(off.len() > 16 && off.windows(2).all(|w| w[1] - w[0] >= 3), "{off:?}");
+        assert!(low.iter().all(|m| m & 0x1111 == 0x1111), "every beat stays");
     }
 }

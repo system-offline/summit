@@ -1270,6 +1270,7 @@ extension LPopUp {
     private let masterLabel = PKLabel(L("light.master", en: "Master").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
     private let master = LightSlider.make(tint: PKColor.sign, size: .small)
     private let pct = PerformLiveLabel(font: LiveFont.mono(10.5), align: .right)
+    private let flash = LFlatButton()   // [flash] the photosensitivity limit
     private let line1 = PKHairline()
     private let followBox = PKView()
     private let followLabel = PKLabel(L("light.follow", en: "Follow").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
@@ -1285,7 +1286,7 @@ extension LPopUp {
         super.init(frame: frame)
         for v in [masterLabel, master, pct] as [NSView] { masterBox.addSubview(v) }
         for v in [followLabel, follow] as [NSView] { followBox.addSubview(v) }
-        for v in [masterBox, line1, followBox, chips, line2, autoloop, more] as [NSView] { addSubview(v) }
+        for v in [masterBox, flash, line1, followBox, chips, line2, autoloop, more] as [NSView] { addSubview(v) }
         masterBox.toolTip = L("light.master.help", en: "Master dimmer for every fixture")
         masterBox.uiAnchor("light.tb.master")
         master.get = { LightModel.shared.master }
@@ -1293,6 +1294,14 @@ extension LPopUp {
         master.setAccessibilityLabel(L("light.master", en: "Master"))
         pct.model = PerformModel.shared
         pct.provider = { _ in ("\(Int((LightModel.shared.master * 100).rounded()))%", NSTokens.muted) }
+        flash.uiAnchor("light.tb.flash")
+        flash.a11y = L("light.flash.a11y", en: "Flash limit")
+        flash.action = { [weak self] in
+            guard let f = self?.flash else { return }
+            let menu = NSMenu(); menu.autoenablesItems = false
+            for i in LightFlashLimit.shared.items() { menu.addItem(i) }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: f.bounds.height + 2), in: f)
+        }
         followBox.uiAnchor("light.tb.follow")
         follow.toolTip = L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.")
         follow.setAccessibilityLabel(L("light.follow", en: "Follow"))
@@ -1321,6 +1330,9 @@ extension LPopUp {
 
     private func refresh() {
         let m = LightModel.shared
+        let fl = LightFlashLimit.shared
+        flash.face = .init(title: fl.face, icon: "bolt.fill", kind: fl.perSecond == 0 ? .danger : .outline, active: fl.limiting || fl.perSecond == 0)
+        flash.help = fl.help
         let auto = m.followMode == .auto
         follow.selected = auto ? 0 : 1
         chips.alphaValue = auto ? 1 : 0
@@ -1338,13 +1350,15 @@ extension LPopUp {
 
     private var sliderW: CGFloat { fit == .full ? 140 : fit == .tight ? 72 : 100 }
     private var masterW: CGFloat { masterLabel.ideal.width + Tokens.s2 + sliderW + Tokens.s2 + 34 }
+    /// [flash] Room for its widest face, so nothing moves when the choice changes.
+    private var flashW: CGFloat { ["3/s", "5/s", LightFlashLimit.shared.face, L("light.flash.off", en: "Any")].map { LFlatButton.width(.init(title: $0, icon: "bolt.fill")) }.max() ?? 0 }
     private var followW: CGFloat { (fit == .full ? followLabel.trackedWidth + Tokens.s2 : 0) + follow.idealWidth }
     private var tailW: CGFloat { fit == .full ? LPopUp.size(autoloop).width : LMoreButton.size.width }
     /// UI QA: the pieces of `idealWidth`.
     var widthReport: String { "master \(masterW) follow \(followW) chips \(chips.idealWidth) tail \(tailW)" }
     override var idealWidth: CGFloat {
         let px = PKHairline.px(self)
-        return masterW + Tokens.s3 + px + Tokens.s3 + followW + Tokens.s3 + chips.idealWidth + Tokens.s3 + px + Tokens.s3 + tailW
+        return masterW + Tokens.s2 + flashW + Tokens.s3 + px + Tokens.s3 + followW + Tokens.s3 + chips.idealWidth + Tokens.s3 + px + Tokens.s3 + tailW
     }
 
     override func layout() {
@@ -1361,7 +1375,8 @@ extension LPopUp {
         placeAligned(master, CGRect(x: masterLabel.ideal.width + Tokens.s2, y: ((mh - sh) / 2).rounded(), width: sliderW, height: sh))
         let th = PKFont.lineHeight(LiveFont.mono(10.5))
         place(pct, CGRect(x: masterW - 34 - 2, y: ((mh - th) / 2).rounded(.toNearestOrEven) - 2, width: 34 + 4, height: th))
-        x += masterW + Tokens.s3
+        x += masterW + Tokens.s2
+        place(flash, CGRect(x: x, y: cy(22), width: flashW, height: 22)); x += flashW + Tokens.s3
         place(line1, CGRect(x: x, y: cy(16), width: px, height: 16)); x += px + Tokens.s3
         // follow
         place(followBox, CGRect(x: x, y: cy(22), width: followW, height: 22))
