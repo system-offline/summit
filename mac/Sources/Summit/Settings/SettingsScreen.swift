@@ -10,7 +10,6 @@ struct SettingsScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(Router.self) private var router
     @State private var index = SettingsIndexModel()
-    private enum IndexRoom { case margin, beside, none }
 
     private func index(_ proxy: ScrollViewProxy) -> some View {
         SettingsIndexView(m: index) { e in
@@ -23,11 +22,10 @@ struct SettingsScreen: View {
     var body: some View {
         let m = SyncModel.shared(api: app.api, toasts: app.toasts)
         GeometryReader { g in
-            // The index sits in the free margin left of the centred column; without that margin, beside it.
-            let room: IndexRoom = g.size.width >= 960 + 2 * SettingsIndexView.width ? .margin : g.size.width >= 820 ? .beside : .none
+            // The index sits in the free margin left of the centred column (full screen); a narrower window has none:
+            // beside the column it pushed the column off centre.
+            let room = g.size.width >= 960 + 2 * SettingsIndexView.width
             ScrollViewReader { proxy in
-                HStack(spacing: 0) {
-                if room == .beside { index(proxy) }
                 ScrollView {
                     // [aksearch] Lazy: a show (unhide) lays out only the sections on screen, not all eight.
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -50,8 +48,7 @@ struct SettingsScreen: View {
                 .coordinateSpace(name: "settings")
                 .onScreenShown { scroll(proxy, router.route.param) }   // [fixedlayout] kept alive: every revisit
                 .onChange(of: router.route.param) { _, p in scroll(proxy, p) }
-                }
-                .overlay(alignment: .topLeading) { if room == .margin { index(proxy) } }
+                .overlay(alignment: .topLeading) { if room { index(proxy) } }
             }
         }
         .background(Tokens.bg)

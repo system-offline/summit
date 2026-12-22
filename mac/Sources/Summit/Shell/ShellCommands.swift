@@ -164,6 +164,8 @@ struct ShellCommand: Identifiable {
     private(set) var rows: [ShellCommand] = []
     /// Rows made so far (the build ahead makes a few at a time).
     @ObservationIgnored var limit = Int.max { didSet { if limit != oldValue { refilter() } } }
+    /// How much of the view exists (the build ahead adds a part at a time): 0 frame, 1 icon, 2 field, 3 hint, 4 list.
+    var stage = 4
     /// Counts openings (the view focuses its field on each).
     var opened = 0
     /// Empty query, no commands: ready to be filled.
@@ -263,7 +265,7 @@ struct ShellCommand: Identifiable {
     /// The next part of the build: the window, the view, the view in the window.
     private func buildPart() {
         guard spare == nil else { return }
-        if half == nil { half = (nil, nil, ShellPaletteModel()); half!.panel = ShellPanelHost.window(size: ShellPaletteView.size); return }
+        if half == nil { half = (nil, nil, ShellPaletteModel()); half!.m.stage = 0; half!.panel = ShellPanelHost.window(size: ShellPaletteView.size); return }
         if half!.view == nil {
             let v = NSHostingView(rootView: ShellPaletteView(m: half!.m, run: { [weak self] in self?.run($0) }))
             v.sizingOptions = []
@@ -278,21 +280,30 @@ struct ShellCommand: Identifiable {
         while spare == nil { buildPart() }
         return spare!
     }
-    /// One idle step at a time (`Prewarm`): the parts, then the commands, then the rows two at a time. False: done.
+    /// One idle step at a time (`Prewarm`): the parts, the menus, then the rows. False: done.
     private var warmed = 0
     func warmStep(_ app: AppModel) -> Bool {
         guard !host.isOpen else { return false }
         guard let s = spare else { buildPart(); return true }
         warmed += 1
-        if warmed == 1 { s.m.limit = 0; Self.fill(s.m, app) }
-        s.m.limit = warmed * 2 - 2
+        let menus = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+        switch warmed {
+        case 1: break   // the first layout alone
+        case 2...4: s.m.stage = warmed - 1
+        case 5: s.m.limit = 0; s.m.stage = 4
+        // Reading a menu the first time is what costs (7 ms for the whole bar at once): one a step.
+        case 6..<(6 + menus.count): _ = ShellCommands.fromMenu(menus[warmed - 6])
+        case 6 + menus.count: s.m.recent = []; s.m.all = ShellCommands.fromMenu(NSApp.mainMenu)
+        default: s.m.limit = warmed - 6 - menus.count   // a row a step
+        }
         s.panel.contentView?.layoutSubtreeIfNeeded()
-        return warmed < 9
+        return warmed < 19 + menus.count
     }
 
     func open(_ app: AppModel, over window: NSWindow? = nil) {
         let (p, m) = ready()
         Self.fill(m, app)
+        m.stage = 4
         m.limit = .max
         m.opened += 1
         model = m
@@ -344,19 +355,19 @@ struct ShellPaletteView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s3) {
-                Image(systemName: "command").font(.system(size: 13, weight: .medium)).foregroundStyle(Tokens.sign)
-                TextField(ShellPaletteS.prompt, text: $m.query).textFieldStyle(.plain).font(Typo.body(15)).foregroundStyle(Tokens.hi).focused($focus)
+                if m.stage > 0 { Image(systemName: "command").font(.system(size: 13, weight: .medium)).foregroundStyle(Tokens.sign) }
+                if m.stage > 1 { TextField(ShellPaletteS.prompt, text: $m.query).textFieldStyle(.plain).font(Typo.body(15)).foregroundStyle(Tokens.hi).focused($focus) } else { Spacer() }
             }
             .padding(.horizontal, Tokens.s4).frame(height: 48)
             Hairline()
-            ScrollViewReader { proxy in
+            if m.stage > 3 { ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) { ForEach(Array(m.rows.enumerated()), id: \.element.id) { i, c in row(c, i) } }.padding(.vertical, Tokens.s1)
                 }
                 .onChange(of: m.cursor) { _, i in if m.rows.indices.contains(i) { proxy.scrollTo(m.rows[i].id) } }
-            }
+            } } else { Spacer() }
             Hairline()
-            Text(ShellPaletteS.hint).font(Typo.small).foregroundStyle(Tokens.faint)
+            Text(m.stage > 2 ? ShellPaletteS.hint : "").font(Typo.small).foregroundStyle(Tokens.faint)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Tokens.s4).frame(height: 28)
         }
         .frame(width: Self.size.width, height: Self.height(rows: m.rows.count))
