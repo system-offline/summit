@@ -161,6 +161,18 @@ extension UIQA {
         }
     }
 
+    /// Stop audio while a track is loading: the load must not mark a deck of the stopped audio as loaded.
+    @Test func stoppingAudioDropsALoadUnderWay() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let m = PerformModel.shared
+            m.startAudio()
+            let before = m.loadToken(0)
+            m.stopAudio()
+            #expect(m.loadToken(0) > before, "a load under way still counts as current")
+            m.startAudio()
+        }
+    }
 }
 }
 

@@ -302,6 +302,8 @@ final class PerformModel {
     @ObservationIgnored private var savedCues: [PerformCues?] = Array(repeating: nil, count: PerformModel.maxDecks)
     @ObservationIgnored private var cueSaveTask: [Task<Void, Never>?] = Array(repeating: nil, count: PerformModel.maxDecks)
     @ObservationIgnored private var loadTokens = Array(repeating: 0, count: PerformModel.maxDecks)
+    /// Which load of deck `d` counts (tests).
+    func loadToken(_ d: Int) -> Int { loadTokens[d] }
     @ObservationIgnored private var midiLogSeq = 0
     @ObservationIgnored private var lastMidiKey = ""
     @ObservationIgnored private var lastPortsCheck = 0.0
@@ -453,6 +455,7 @@ final class PerformModel {
         savedCues = Array(repeating: nil, count: n); waveforms = Array(repeating: nil, count: n)
         waveGen = Array(repeating: 0, count: n)
         for d in decks.indices { decks[d] = PerformDeckUI() }
+        for d in loadTokens.indices { loadTokens[d] += 1 }   // [sw-bugs] a load still under way must not fill a deck of the stopped audio
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
         renderSinks()
@@ -746,8 +749,11 @@ final class PerformModel {
             let ports = wantPorts ? engine.midiPorts() : nil
             let az = wantAz ? engine.xdjAzState() : nil
             await MainActor.run { [weak self] in
-                self?.applySlow(st, ports: ports)
-                if let az, self?.az != az { self?.az = az }
+                guard let self else { return }
+                // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
+                guard self.engine === engine else { self.slowBusy = false; return }
+                self.applySlow(st, ports: ports)
+                if let az, self.az != az { self.az = az }
             }
         }
     }
