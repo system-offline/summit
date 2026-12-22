@@ -53,18 +53,25 @@ import SwiftUI
         zoomButtons = PKZoomButtons(model: model, state: state)
         // Same subview order as the one-block build: header, alert, FX, lower, lanes, zoom buttons, decks; rows below all.
         for v in [header!, alert!, zoomButtons!] as [NSView] { addSubview(v) }
-        parts = [{ [unowned self] in self.makeFX() }, { [unowned self] in self.makeLower(sliced: sliced) },
-                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.prepareTable() },
-                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.makeTable() },
-                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable(force: false) },
-                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable() }]
-        // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing. One slice each
-        // for a deck and its lane (the first deck: 3 ms, its lane 2 ms, cold).
+        parts = [{ [unowned self] in self.makeFX() }, { [unowned self] in self.makeLower(sliced: sliced) }]
+        if sliced {
+            // The pane's table in slices of its own (see PerformBrowserPaneView.makeTable).
+            parts += [{ [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.prepareTable() },
+                      { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.makeTable() },
+                      { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable(force: false) },
+                      { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable() }]
+        }
+        // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing. Sliced: one slice
+        // each for a deck's overview, the deck, putting it in, and its lane (the first deck: 5 ms cold).
         for d in 0..<PerformModel.maxDecks {
-            parts.append { [unowned self] in self.overviews[d] = PerformWaveView(kind: .overview, deck: d) }   // its overview first
-            parts.append { [unowned self] in self.premade[d] = PKDeckView(d: d, model: self.model, state: self.state, overview: self.overviews.removeValue(forKey: d)) }   // made, then put in
-            parts.append { [unowned self] in self.show(self.deck(d), false) }
-            parts.append { [unowned self] in self.show(self.lane(d), false) }
+            if sliced {
+                parts.append { [unowned self] in self.overviews[d] = PerformWaveView(kind: .overview, deck: d) }
+                parts.append { [unowned self] in self.premade[d] = PKDeckView(d: d, model: self.model, state: self.state, overview: self.overviews.removeValue(forKey: d)) }
+                parts.append { [unowned self] in self.show(self.deck(d), false) }
+                parts.append { [unowned self] in self.show(self.lane(d), false) }
+            } else {   // the one-block build, exactly as before
+                parts.append { [unowned self] in self.show(self.deck(d), false); self.show(self.lane(d), false) }
+            }
         }
         // Mixers are made when their row shows (a hidden one's SwiftUI fidelity line would still report its anchor).
         parts.append { [unowned self] in for p in 0..<(PerformModel.maxDecks + 1) / 2 { _ = self.row(p) } }
