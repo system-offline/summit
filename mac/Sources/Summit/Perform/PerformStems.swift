@@ -66,6 +66,7 @@ final class PerformStemsModel {
     func start() {
         guard timer == nil else { return }
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        t.tolerance = 0.05   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }

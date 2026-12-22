@@ -487,6 +487,7 @@ final class PerformModel {
         driver = nil
         guard let engine, let view = displayView, !Self.isSnapshot else { return }
         let d = FrameDriver(engine: engine, view: view) { [weak self] f, t in self?.onFrame(f, t) }
+        d.onShown = { [weak self] in self?.wake() }
         driver = d
         resetStats()
         d.start()
@@ -531,6 +532,7 @@ final class PerformModel {
 
     private func onFrame(_ f: EngineFrame, _ t: Double) {
         let t0 = CACurrentMediaTime()
+        lastFrameAt = t0
         frame = f
         time = t
         for d in 0..<Self.maxDecks { playhead[d] = smoothers[d].position(f.deck(d), at: t) }
@@ -546,14 +548,22 @@ final class PerformModel {
     // MARK: idle frame rate [uifix]
 
     @ObservationIgnored private var activeUntil = 0.0
+    /// [swcpu] `sync` published a deck or mixer change since the last `updateIdle`.
+    @ObservationIgnored private var discreteChanged = false
+    @ObservationIgnored private var lastFrameAt = 0.0
     @ObservationIgnored private var lastPositions = Array(repeating: Double.nan, count: PerformModel.maxDecks)
 
     /// Something moved or the user touched a moving part (waveform scrub / zoom, a deck command): full frame rate now,
     /// for at least 1.5 s.
     func wake() {
         activeUntil = max(activeUntil, CACurrentMediaTime() + 1.5)
-        if driver?.idle == true { driver?.idle = false }
+        if let driver, driver.rate != .full { driver.rate = .full }
     }
+
+    /// [swcpu] Tests: the window can't be seen (what the driver does on an occlusion change in the app).
+    func setWindowHiddenForTesting(_ on: Bool) { driver?.setHidden(on) }
+    /// The frame loop's rate now (tests).
+    var frameRate: FrameDriver.Rate? { driver?.rate }
 
     /// Is the frame driver in its idle rate (tests)?
     var isIdleRate: Bool { driver?.idle == true }
@@ -572,10 +582,11 @@ final class PerformModel {
         }
         let lv = f.masterLevel, cl = f.cueLevel
         if max(lv.left, lv.right, cl.left, cl.right) > 0.0005 { moving = true }
-        if LightModel.shared.isOn { moving = true }   // the rig strips show live light
+        if discreteChanged { moving = true; discreteChanged = false }   // [swcpu] a knob or fader turned on the controller
         if moving { activeUntil = now + 1.5 }
-        let idle = now > activeUntil
-        if driver?.idle != idle { driver?.idle = idle }
+        // [swcpu] Lights over paused decks: only the rig strips move, at 30 Hz (this held the whole loop at 120).
+        let rate: FrameDriver.Rate = now <= activeUntil ? .full : LightModel.shared.isOn ? .ambient : .idle
+        if let driver, driver.rate != rate { driver.rate = rate }
     }
 
     /// One frame on demand (snapshots, or when the engine is stopped).
@@ -672,6 +683,7 @@ final class PerformModel {
             n.memoryCues = old.memoryCues   // from the 4 Hz state (applySlow)
             if n != old {
                 decks[d] = n
+                discreteChanged = true
                 deckChanged(d, old: old, new: n)
             }
         }
@@ -683,7 +695,7 @@ final class PerformModel {
         m.phones = held("phones") ? mixerNow.phones : f.headphoneVolume
         m.cueMix = held("cuemix") ? mixerNow.cueMix : f.cueMix
         m.mode = f.headphoneMode
-        if m != mixerNow { publishMixer(m); updateReference() }
+        if m != mixerNow { publishMixer(m); updateReference(); discreteChanged = true }
     }
 
     private func deckChanged(_ d: Int, old: PerformDeckUI, new: PerformDeckUI) {
@@ -728,13 +740,17 @@ final class PerformModel {
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.slowTick() }
         }
+        t.tolerance = 0.05   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         slowTimer = t
     }
 
     private func slowTick() {
         guard let engine, !slowBusy else { return }
-        if driver?.isRunning != true { renderSinksIfIdle() }
+        // [swcpu] No frames are coming (another screen, or the window can't be seen: a paused display link still counts as
+        // running): keep the decks' discrete state and the controller's requests going from here. Before, LOAD pressed
+        // on the controller waited until Perform was shown again, then loaded.
+        if CACurrentMediaTime() - lastFrameAt > 0.3 { renderSinksIfIdle(); if !Self.isSnapshot { pollControllerEvents() } }
         slowBusy = true
         let wantPorts = controllerPanelVisible && !midi.connected && CACurrentMediaTime() - lastPortsCheck > 3
         if wantPorts { lastPortsCheck = CACurrentMediaTime() }
