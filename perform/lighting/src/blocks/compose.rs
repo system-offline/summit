@@ -518,20 +518,26 @@ fn note_lights(pass: &mut Pass, show: &mut Show, tr: &Tracks, si: usize, sec: &S
 
 /// A sung part with next to nothing under it. The analysis hears voices in the full mix, so it takes both: a voice
 /// in nearly every bar and no low end (or a lead the analysis found exposed). Not with Big moments off.
-fn lone_voice(pass: &Pass, si: usize, sec: &Sec) -> bool {
+fn lone_voice(pass: &Pass, si: usize, sec: &Sec) -> Option<&'static str> {
     if pass.p.ideas.mode != "auto" || crate::rows::off(pass.p, crate::rows::Row::Moments) || matches!(sec.seg.kind, SectionKind::Drop | SectionKind::Chorus | SectionKind::Build) {
-        return false;
+        return None;
     }
     let sung = sec.seg.reason.split("voice on ").nth(1).and_then(|r| r.split('%').next()).and_then(|n| n.trim().parse::<f32>().ok()).unwrap_or(0.0);
     let exposed = pass.a.traits.get(si).is_some_and(|t| t.lead_alone);
-    sec.seg.bars >= 4 && (exposed || sung >= 80.0 && sec.seg.low < 0.3 && sec.seg.energy < 0.55)
+    if sec.seg.bars < 4 {
+        None
+    } else if sung >= 80.0 && sec.seg.low < 0.3 && sec.seg.energy < 0.55 {
+        Some("a voice alone, ")
+    } else {
+        exposed.then_some("a lead alone, ")
+    }
 }
 
 fn single_source(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, si: usize, sec: &Sec) -> bool {
     let ss = &pass.p.blocks.single_source;
     // [looks] a voice alone (or another exposed lead) in the quiet part of a song gets the center light too
     let lone = lone_voice(pass, si, sec);
-    if !lone && (!ss.on || !matches!(sec.seg.kind, SectionKind::Intro | SectionKind::Break) || !sec.kick_absent || sec.seg.energy >= 0.35) {
+    if lone.is_none() && (!ss.on || !matches!(sec.seg.kind, SectionKind::Intro | SectionKind::Break) || !sec.kick_absent || sec.seg.energy >= 0.35) {
         return false;
     }
     let (s, e) = (sec.s, sec.e);
@@ -579,7 +585,7 @@ fn single_source(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, si: usize, s
         e,
         format!(
             "Single Source: {}{} with no kick at energy {:.2} → one warm {:.0} K centre glow at {:.0} %, breathing ±{:.0} %{}",
-            if lone { "a voice alone, " } else { "" },
+            lone.unwrap_or(""),
             kind_name(sec.seg.kind),
             sec.seg.energy,
             ss.kelvin,

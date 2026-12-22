@@ -33,7 +33,7 @@ pub fn ramp(a: &Analysis, bd: &Breakdown, st: f64, en: f64) -> Vec<f32> {
         top = top.max(((x - lo) / (hi - lo)).clamp(0.0, 1.0));
         let clock = (i + 1) as f32 / n;
         // (never far ahead of the clock: a bright start must not strobe for the whole build)
-        out.push((0.5 * clock + 0.5 * top).min(clock + 0.1));
+        out.push((0.5 * clock + 0.5 * top).min(clock + 0.05));
     }
     *out.last_mut().unwrap() = 1.0;
     out

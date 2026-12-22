@@ -54,9 +54,11 @@ pub fn render_strip(show: &Show, venue: &Venue, fps: f64) -> Strip {
             let i = l.intensity.clamp(0.0, 1.0);
             // white / amber / UV emitters show as white / amber / dim violet on screen
             let c = crate::schemes::appearance(&l.color);
+            // (white + amber add up past full: scaled, not clipped, or warm white turns olive)
+            let i = i * 255.0 / c[0].max(c[1]).max(c[2]).max(255.0);
             let o = (f * samples + k) * 3;
             for j in 0..3 {
-                rgb[o + j] = (c[j].min(255.0) * i).round() as u8;
+                rgb[o + j] = (c[j] * i).round() as u8;
             }
         }
     }

@@ -197,9 +197,10 @@ fn flash(show: &perform_lighting::Show, venue: &Venue) {
             if (0..w as i64).contains(&col) {
                 for (f, l) in r.looks.iter().enumerate() {
                     let c = perform_lighting::schemes::appearance(&l.color);
+                    let g = l.intensity.clamp(0.0, 1.0) * 255.0 / c[0].max(c[1]).max(c[2]).max(255.0);
                     for y in 0..11 {
                         let o = ((i * (nf * 12 + 12) + f * 12 + y) * w + col as usize) * 3;
-                        (0..3).for_each(|j| img[o + j] = (c[j].min(255.0) * l.intensity.clamp(0.0, 1.0)) as u8);
+                        (0..3).for_each(|j| img[o + j] = (c[j] * g) as u8);
                     }
                 }
             }

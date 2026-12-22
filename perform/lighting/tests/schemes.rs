@@ -428,5 +428,6 @@ fn a_voice_alone_gets_the_center_light() {
         generate_with(a, &p).blocks.iter().any(|b| b.why.contains("a voice alone"))
     };
     assert!(on(&a, false));
-    assert!(!on(&a, true) && !on(story(), false));
+    assert!(!on(&a, true), "Big moments off");
+    assert!(!on(story(), false), "nobody sings there");
 }
