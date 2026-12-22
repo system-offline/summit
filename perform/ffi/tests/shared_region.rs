@@ -32,10 +32,10 @@ fn layout_matches_the_header() {
     assert_eq!(size_of::<PEFxUnit>(), 48);
     assert_eq!(size_of::<PEFxFrame>(), 224);
     assert_eq!(offset_of!(PEFxFrame, colour_value), 160);
-    assert_eq!(size_of::<PEFrame>(), 2072);
-    assert_eq!(size_of::<PESharedData>(), 2072 + 224 + 8);
-    assert_eq!(offset_of!(PESharedData, ctl_gen), 2072 + 224);
-    assert_eq!(size_of::<Region>(), 8 + 2072 + 224 + 8);
+    assert_eq!(size_of::<PEFrame>(), 2264);
+    assert_eq!(size_of::<PESharedData>(), 2264 + 224 + 8);
+    assert_eq!(offset_of!(PESharedData, ctl_gen), 2264 + 224);
+    assert_eq!(size_of::<Region>(), 8 + 2264 + 224 + 8);
     let r = Region::new(PESharedData::default());
     assert_eq!(r.data_ptr() as usize - &r as *const _ as usize, 8, "seq first, data at 8");
 }

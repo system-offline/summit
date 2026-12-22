@@ -104,6 +104,11 @@ public struct DeckFrame: Sendable {
         switch band { case .low: raw.eq.0; case .mid: raw.eq.1; case .high: raw.eq.2 }
     }
     public var filter: Double { raw.filter }
+    /// Gain on the track in dB (automatic plus trim), and the trim alone.
+    public var gainDb: Double { raw.gain_db }
+    public var trimDb: Double { raw.trim_db }
+    /// How fast `position` moves right now: `rate`, one output latency ago.
+    public var heardRate: Double { raw.heard_rate }
     /// Last decode + analysis time in ms.
     public var loadMs: Double? { raw.load_ms.isNaN ? nil : raw.load_ms }
 
@@ -130,7 +135,7 @@ public struct DeckFrame: Sendable {
         var p = raw.position
         guard raw.playing, !raw.scratching, raw.status == PE_STATUS_READY, hostTime > 0 else { return p }
         let dt = min(max(t - hostTime, 0), 0.1)
-        p += raw.rate * dt
+        p += raw.heard_rate * dt   // (0 for the output's latency after PLAY)
         if raw.loop_active, raw.loop_end > raw.loop_start, p >= raw.loop_end {
             p = raw.loop_start + (p - raw.loop_start).truncatingRemainder(dividingBy: raw.loop_end - raw.loop_start)
         }
@@ -159,7 +164,7 @@ public struct PlayheadSmoother: Sendable {
             pos = target
             return pos
         }
-        var p = pos + d.rate * (t - lastT)
+        var p = pos + d.heardRate * (t - lastT)
         let err = target - p
         if abs(err) > 0.05 { p = target } else { p += err * 0.15 }
         pos = min(max(p, 0), d.duration)

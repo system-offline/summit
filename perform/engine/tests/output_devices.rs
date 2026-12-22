@@ -256,3 +256,47 @@ fn changes_while_the_output_is_stopped() {
     assert!(rig.log().starts_with(&[close(MAC), open(MAC)]), "{:?}", rig.log());
     assert!(sounds(&rig, MAC));
 }
+
+/// Pictures and lights follow what is heard: the device's latency behind the engine, a new latency glided
+/// to, no shift while it isn't known; the audio's own position never changes.
+#[test]
+fn the_picture_follows_the_devices_latency() {
+    let rig = FakeRig::new(vec![mac()]);
+    let e = engine(&rig);
+    wait(&e, "on the Mac", 3, on(MAC));
+    play(&e);
+    let limiter = 0.0019;
+    let behind = |e: &Engine| {
+        let d = e.frame().snap.decks[0];
+        (d.position - d.heard, d.heard_rate)
+    };
+    let (b, r) = behind(&e);
+    assert!((b - limiter).abs() < 2e-4 && r == 1.0, "unknown latency: only the limiter's delay: {b}");
+    rig.set_latency(MAC, Duration::from_millis(180));
+    let (t0, mut last, mut steepest) = (Instant::now(), e.frame().snap, 0f64);
+    while t0.elapsed() < Duration::from_millis(3000) {
+        std::thread::sleep(Duration::from_millis(2));
+        let s = e.frame().snap;
+        let (dh, dp) = (s.decks[0].heard - last.decks[0].heard, s.decks[0].position - last.decks[0].position);
+        assert!(dh >= -1e-9, "never backwards: {dh}");
+        steepest = steepest.max((dh - dp).abs() / dp.max(0.005));
+        last = s;
+    }
+    println!("[latency] gliding to 180 ms: at most {:.0} % off the music's speed", 100.0 * steepest);
+    assert!(steepest < 0.15, "{steepest}");
+    let (b, _) = behind(&e);
+    let want = 0.180 + 256.0 / 48000.0 + limiter;
+    assert!((b - want).abs() < 1e-3, "{b} against {want}");
+    // A jump is seen when it is heard, not before.
+    let p = e.frame().snap.decks[0].position;
+    e.command(Command::Seek { deck: 0, seconds: 30.0 }).unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    let d = e.frame().snap.decks[0];
+    assert!(d.position > 29.0 && d.heard < p + 0.2, "{} {}", d.position, d.heard);
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(e.frame().snap.decks[0].heard > 29.0);
+    e.command(Command::Pause { deck: 0 }).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let d = e.frame().snap.decks[0];
+    assert!((d.position - d.heard).abs() < 1e-3 && d.heard_rate == 0.0, "stopped: {} {}", d.position, d.heard);
+}
