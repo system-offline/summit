@@ -148,6 +148,8 @@ pub struct Core {
     mbuf: Vec<f32>,
     /// [perf] Engine output frame at the start of the block being rendered (decks' clock).
     block_clock: u64,
+    /// [perf] Stretcher primings left in this callback, shared by the decks (see `Deck::primes_left`).
+    primes_left: u32,
     /// [perf] Flush denormals to zero during the render (A/B switch; on by default).
     ftz: bool,
 }
@@ -278,6 +280,7 @@ impl Core {
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
             block_clock: 0,
+            primes_left: u32::MAX,
             ftz: true,
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
@@ -968,6 +971,7 @@ impl Core {
     fn render_inner(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>, mut master: Option<&mut [f32]>) {
         let t0 = if self.measure { Some(Instant::now()) } else { None };
         let total = out.len() / 2;
+        self.primes_left = primes_per_callback(total, self.sr);
         self.drain(total);
         let mut done = 0;
         let mut k = 0;
@@ -1051,7 +1055,9 @@ impl Core {
                 let deck = &mut self.decks[d];
                 live[d] = d < 2 || deck.loaded() || deck.is_running();
                 if live[d] {
+                    deck.primes_left = self.primes_left;
                     deck.render_fx(&mut self.buf[d][..2 * n], n, &mut hook);
+                    self.primes_left = deck.primes_left;
                 }
             }
         }
@@ -1271,6 +1277,12 @@ impl Core {
     }
 }
 
+
+/// [perf] Key-lock stretchers that may be primed (≈ one FFT burst each) in one callback: two per
+/// 64 frames at 48 kHz, about a third of the time the callback has, at any size and rate.
+pub fn primes_per_callback(frames: usize, sr: u32) -> u32 {
+    ((frames as f64 * 48_000.0 / (32.0 * sr.max(1) as f64)).round() as u32).max(1)
+}
 
 /// [sync] What the beat phase is measured modulo (follower beats): `beat` (1, or ½ for a half-time
 /// match), or a shorter loop's length while one plays. None when a loop isn't a whole multiple of it.

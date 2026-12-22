@@ -250,7 +250,16 @@ pub struct Deck {
     /// [perf] Engine frame at which the stretcher's next call is due if it runs every chunk
     /// since priming (its burst phase holds only then).
     st_next: u64,
+    /// [perf] Stretcher primings this deck may still start in this callback (the core shares one
+    /// budget among the decks): priming costs a full FFT burst, and eight decks jumping together
+    /// used to do eight of them in one callback.
+    pub primes_left: u32,
+    /// Waiting (silent) for its turn to prime.
+    prime_wait: bool,
 }
+
+/// [perf] `st_next` of a stretcher that must be primed before it plays.
+const PRIME_DUE: u64 = u64::MAX;
 
 /// [perf] Key-lock burst slots per stretcher interval (30 ms at 48 kHz → 180 frames apart, more
 /// than a 128-frame callback, so at most one deck's FFT burst per callback).
@@ -383,6 +392,8 @@ impl Deck {
             stagger: true,
             stagger_out: vec![0f32; 2 * CTRL],
             st_next: 0,
+            primes_left: u32::MAX,
+            prime_wait: false,
         }
     }
 
@@ -413,7 +424,11 @@ impl Deck {
             if self.running {
                 if self.using_stretch {
                     self.render_stretch(chunk, m, lanes, fx);
-                    self.apply_fade(chunk, m, false);
+                    if self.prime_wait {
+                        self.fade = 0.0; // (silent chunk: fade in from the first one with sound)
+                    } else {
+                        self.apply_fade(chunk, m, false);
+                    }
                 } else {
                     self.render_vari(chunk, m, lanes);
                     self.apply_fade(chunk, m, lanes);
@@ -632,7 +647,13 @@ impl Deck {
         if self.pending_resync {
             self.pending_resync = false;
             if self.using_stretch {
-                self.prime_stretch();
+                if self.stagger {
+                    // [perf] Primed by the first chunk that plays (`render_stretch`): cueing or
+                    // jogging a stopped deck costs nothing.
+                    self.st_next = PRIME_DUE;
+                } else {
+                    self.prime_stretch();
+                }
             }
         }
     }
@@ -1687,12 +1708,40 @@ impl Deck {
         }
     }
 
+    /// [perf] No priming left in this callback: one silent chunk, time (and the lanes' FX) moving on,
+    /// so the deck comes in a callback later at the position it would have reached.
+    #[cfg(feature = "keylock")]
+    fn wait_for_prime<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
+        self.prime_wait = true;
+        self.st_next = PRIME_DUE;
+        chunk.fill(0.0);
+        if lanes {
+            for b in self.lane_buf.iter_mut() {
+                b[..2 * m].fill(0.0);
+            }
+            self.run_lanes(chunk, m, fx, false);
+        }
+        let mut p = self.pos + m as f64 * self.tempo();
+        if let Some((ls, le)) = self.loop_ {
+            if self.pos < le && p >= le {
+                p = wrap_into(p, ls, le);
+            }
+        }
+        self.pos = p.min(self.frames());
+    }
+
     #[cfg(feature = "keylock")]
     fn render_stretch<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
         // [perf] The stretcher skipped chunks since it was primed (primed on a chunk the deck
         // didn't play, or resumed from a pause): its bursts left this deck's slot. Prime again
         // here (same position, as a seek does) to put them back.
+        self.prime_wait = false;
         if self.stagger && self.st_next != self.clock_now {
+            if self.primes_left == 0 {
+                self.wait_for_prime(chunk, m, lanes, fx);
+                return;
+            }
+            self.primes_left -= 1;
             self.prime_stretch();
         }
         self.st_next = self.clock_now + m as u64;
