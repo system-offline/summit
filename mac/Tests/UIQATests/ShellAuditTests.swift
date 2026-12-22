@@ -8,6 +8,11 @@ import Testing
 /// standard-defaults write per screen switch, a stale sync tooltip, snapshot size.
 extension UIQA {
 @MainActor @Suite(.serialized) struct ShellAuditTests {
+    /// Draws itself (a view with only a layer colour isn't in cacheDisplay's picture when a parent's layer is hidden).
+    private final class Paint: NSView {
+        override func draw(_ r: NSRect) { NSColor.systemPink.setFill(); bounds.fill() }
+    }
+
     private func host(_ s: Screen) throws -> (AppModel, UIHost) {
         UIQAEnv.setUp()
         KeepAlive.screens = KeepAlive.defaultScreens
@@ -112,7 +117,50 @@ extension UIQA {
             for q in ["l", "li", "lig", "a", "playlist new", "zz"] { let t = CACurrentMediaTime(); m.query = q; worst = max(worst, (CACurrentMediaTime() - t) * 1000) }
             print(String(format: "palette: open first %.1f ms, then %.1f ms; worst keystroke %.2f ms (%d commands)", ms[0], ms[1...].max()!, worst, all.count))
             #expect(worst < 8, "filtering must fit a frame")
+            #if DEBUG
             #expect(ms[1...].min()! < 50, "opening \(ms)")
+            #else
+            #expect(ms[1...].sorted()[2] < 8.3, "opening must fit one 120 Hz frame: \(ms)")
+            #endif
+        }
+    }
+
+    /// A screen built ahead (never shown) stays out of the picture: its layer is hidden, also after AppKit put it in the window.
+    @Test func screensBuiltAheadAreReallyHidden() async throws {
+        try await SharedStateGate.run {
+            let (_, h) = try host(.library)
+            defer { h.close() }
+            await wait(0.8, h)
+            func find(_ v: NSView) -> KeptScreensHost.Container? { (v as? KeptScreensHost.Container) ?? v.subviews.lazy.compactMap(find).first }
+            let c = try #require(h.window.contentView.flatMap(find))
+            for s in [Screen.perform, .lighting, .playlists] {
+                guard c.buildAhead(s) else { continue }
+                await wait(0.8, h)
+            }
+            let v = NSView.veiledViews.filter { $0.superview === c }
+            #expect(!v.isEmpty)
+            for x in v { #expect(x.layer?.isHidden == true, "\(type(of: x)) is drawn under the shown screen") }
+        }
+    }
+
+    /// What each kept screen holds on to once visited (this process, the test's small library).
+    @Test func keptScreensMemory() async throws {
+        try await SharedStateGate.run {
+            func mb() -> Double {
+                var i = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+                let r = withUnsafeMutablePointer(to: &i) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+                return r == KERN_SUCCESS ? Double(i.phys_footprint) / 1_048_576 : 0
+            }
+            let (app, h) = try host(.search)
+            defer { h.close() }
+            await wait(2, h)
+            var last = mb(), total = 0.0, line = String(format: "kept screens: start %.0f MB", last)
+            for s in [Screen.library, .playlists, .discover, .map, .tree, .tagging, .settings, .sync, .controllers, .perform, .lighting] {
+                app.router.go(s); await wait(1.5, h)
+                let now = mb(); line += String(format: " · %@ %+.0f", s.rawValue, now - last); total += now - last; last = now
+            }
+            print(line + String(format: " · all %+.0f MB", total))
+            #expect(total < 700, "\(line)")
         }
     }
 
@@ -120,8 +168,11 @@ extension UIQA {
     /// through the line above the player bar. The line's pixels must not depend on what is hidden.
     @Test func nothingShowsThroughTheLineAboveThePlayer() async throws {
         try await SharedStateGate.run {
-            let (app, h) = try host(.perform)
+            let (app, h) = try host(.library)
             defer { h.close() }
+            await wait(0.8, h)
+            func find(_ v: NSView) -> KeptScreensHost.Container? { (v as? KeptScreensHost.Container) ?? v.subviews.lazy.compactMap(find).first }
+            _ = h.window.contentView.flatMap(find)?.buildAhead(.perform)
             await wait(0.8, h)
             for s in [Screen.library, .map, .settings, .search] {
                 app.router.go(s); await wait(1.0, h)
@@ -133,6 +184,11 @@ extension UIQA {
                     let y = rep.pixelsHigh - 1   // the hairline: the last pixel row above the bar
                     return (0..<rep.pixelsWide).map { x in rep.colorAt(x: x, y: y).map { UInt32($0.redComponent * 255) << 16 | UInt32($0.greenComponent * 255) << 8 | UInt32($0.blueComponent * 255) } ?? 0 }
                 }
+                // Something bright all over the hidden screens: whatever shows through is seen, wherever it lies.
+                let paint = NSView.veiledViews.filter { !$0.isHidden && $0.isDescendant(of: v) }.map { k -> NSView in
+                    let p = Paint(); p.frame = k.bounds; k.addSubview(p); return p
+                }
+                defer { paint.forEach { $0.removeFromSuperview() } }
                 let with = try row()
                 let kept = NSView.veiledViews.filter { !$0.isHidden && $0.isDescendant(of: v) }
                 #expect(!kept.isEmpty, "\(s): no kept screen behind it (nothing tested)")

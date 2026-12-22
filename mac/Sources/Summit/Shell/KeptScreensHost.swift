@@ -211,6 +211,7 @@ struct KeptScreensHost: NSViewRepresentable {
                 if under {
                     if Self.softHide { setVeiled(v, true) } else { v.isHidden = true }
                     addSubview(v, positioned: .below, relativeTo: nil)
+                    if Self.softHide { NSView.veiled(v, true) }   // again: joining the window can give it another layer
                 } else { addSubview(v) }
                 hosts[s] = (v, state, vc)   // the show loop announces the first show
                 return true
@@ -457,6 +458,7 @@ extension NSView {
     /// [akshell] Weak: a set of ObjectIdentifiers outlived its views, and a new view at a freed one's address (a closed
     /// window's screen) read as veiled (UI QA "no nav.settings": the new sidebar's row inside a "veiled" view).
     private static let veils = NSHashTable<NSView>.weakObjects()
+    private static let veilWatch = NSMapTable<NSView, NSKeyValueObservation>.weakToStrongObjects()
     /// [aklight] The views veiled now (screens, and kept panes inside screens).
     static var veiledViews: [NSView] { veils.allObjects }
     /// [aklight] A kept screen hidden by alpha (SUMMIT_SOFT_HIDE): not drawn by the render server (opacity 0), out of
@@ -470,6 +472,21 @@ extension NSView {
             CATransaction.begin(); CATransaction.setDisableActions(true)
             v.layer?.isHidden = on
             CATransaction.commit()
+            // [swshell] AppKit gives a view's layer its own `isHidden` (false) back some time after the view joins a
+            // window: a screen built ahead was composited under the shown one until the next switch (and a row of it
+            // showed above the player bar). Put back at once, as long as it is veiled.
+            veilWatch.removeObject(forKey: v)
+            if on, let l = v.layer {
+                veilWatch.setObject(l.observe(\.isHidden, options: [.new]) { [weak v] l, c in
+                    guard c.newValue == false else { return }
+                    MainActor.assumeIsolated {
+                        guard let v, isVeiled(v), v.layer === l else { return }
+                        CATransaction.begin(); CATransaction.setDisableActions(true)
+                        l.isHidden = true
+                        CATransaction.commit()
+                    }
+                }, forKey: v)
+            }
         }
         v.setAccessibilityElement(false)
         v.setAccessibilityHidden(on)

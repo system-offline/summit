@@ -13,10 +13,15 @@ import Testing
         e.resize(sizePt: CGSize(width: 400, height: 400), scale: 2)
         e.fit(animate: false)
         e.centerOn(0, zoom: zoom, animate: false)
-        let img = try #require(e.renderImage()), rep = NSBitmapImageRep(cgImage: img)
-        let y = img.height / 2
-        let v = (img.width / 2..<img.width).map { Double(rep.colorAt(x: $0, y: y)?.greenComponent ?? 0) }
-        let top = 0.9, low = v.last ?? 0
+        // Outwards from the star's middle. The first frame can come before the data is in place: until the star is there.
+        var v: [Double] = []
+        for _ in 0..<40 {
+            let img = try #require(e.renderImage()), rep = NSBitmapImageRep(cgImage: img)
+            v = (img.width / 2..<img.width).map { Double(rep.colorAt(x: $0, y: img.height / 2)?.greenComponent ?? 0) }
+            if v[0] > 0.85 { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let low = v.last ?? 0, top = 0.9
         let a = v.firstIndex { $0 < low + (top - low) * 0.85 } ?? 0, b = v.firstIndex { $0 < low + (top - low) * 0.35 } ?? 0
         return (a, b - a)
     }
