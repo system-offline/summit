@@ -205,6 +205,13 @@ fn pixel_for(lang: &str, v: Var, inward: bool) -> (PixelFx, &'static str) {
     (f, why)
 }
 
+/// [flash] The same picture with no segment lit more than once a beat (the flash limit's pace).
+fn once_a_beat(f: &mut PixelFx) {
+    let heads = if f.pattern == Pattern::Cascade { 1.0 + (2.0 * f.density.clamp(0.0, 1.0)).round() } else { 1.0 };
+    f.speed_beats = f.speed_beats.max(heads);
+    f.gravity = 0.0;
+}
+
 fn idea_name(id: &str) -> &'static str {
     match id {
         "pixel_waterfall" => "waterfall & rise",
@@ -354,6 +361,9 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
         // ---- bars
         if let Some(lang) = lang {
             let (mut fx, why) = pixel_for(lang, var, inward);
+            if var != Var::Build && p.once_a_beat(a.bpm) {
+                once_a_beat(&mut fx);
+            }
             let bcols = colours_in(show, &bg, s, e);
             let mut pal: Vec<Color> = vec![];
             for c in [Some(c0), c1, bcols.first().copied()].into_iter().flatten() {

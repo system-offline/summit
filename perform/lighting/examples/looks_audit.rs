@@ -99,6 +99,22 @@ fn main() {
         let looks: Vec<Vec<f32>> = sec_t.iter().filter(|x| x.1 - x.0 >= 18.0 * spb).map(|x| shape(x.0)).filter(|v| v.iter().any(|x| x.abs() > 0.02)).collect();
         let near: Vec<f32> = looks.windows(2).map(|w| { let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>(); (dot(&w[0], &w[1]) / (dot(&w[0], &w[0]) * dot(&w[1], &w[1])).sqrt().max(1e-6)).max(0.0) }).collect();
         println!("next {:.3}", m(&near));
+        // [looks] the hue most of the light has: over the song, on its first and on its last peak
+        let lead = |t0: f64, t1: f64| {
+            let mut w = [0.0f32; 9];
+            for k in (((t0 * FPS) as usize)..((t1 * FPS) as usize).min(s.samples)).step_by(3) {
+                for fx in 0..nf {
+                    let c = px(fx, k);
+                    let (h, sat, v) = perform_lighting::schemes::hsv(c);
+                    let i = if sat < 0.35 { 8 } else { [15.0, 50.0, 70.0, 155.0, 200.0, 252.0, 290.0, 345.0].iter().position(|e| h * 360.0 < *e).unwrap_or(0) };
+                    w[i] += v;
+                }
+            }
+            let i = (0..9).max_by(|a, b| w[*a].total_cmp(&w[*b])).unwrap();
+            ["red", "amber", "yellow", "green", "cyan", "blue", "violet", "magenta", "white"][i]
+        };
+        let pk: Vec<&(f64, f64, K)> = sec_t.iter().filter(|x| matches!(x.2, K::Drop | K::Chorus)).collect();
+        println!("hue {} {}", lead(0.0, 1e9), if pk.len() > 1 { format!("{}>{}", lead(pk[0].0, pk[0].1), lead(pk[pk.len() - 1].0, pk[pk.len() - 1].1)) } else { "one-peak".into() });
         // [breakdown] what the song offered and what the show took up
         let bd = summit_analysis::breakdown::breakdown(&an);
         for k in &bd.moments {
@@ -203,6 +219,16 @@ fn flash(show: &perform_lighting::Show, venue: &Venue) {
             if limit == 3 {
                 n += 1;
                 changed += r.flash.changed as f64;
+                if r.flash.changed > 0.0 && std::env::var("BY").is_ok() {
+                    let b = t * show.meta.bpm / 60.0;
+                    let kind = show.sections.iter().find(|x| b >= x.start && b < x.end).map(|x| x.kind);
+                    let top = |g: &str| show.tracks.iter().rev().filter(|t| t.group == g).flat_map(|t| &t.cues).find(|c| c.start <= b && c.end > b).map(|c| {
+                        let e = serde_json::to_value(&c.effect).unwrap();
+                        let g = |k: &str| e.get(k).map(|v| v.to_string()).unwrap_or_default();
+                        format!("{}{}{}/{}{}{}{}", g("type"), g("shape"), g("pattern"), g("period"), g("step_beats"), g("speed_beats"), if e.get("pump").is_some() { " pump" } else { "" })
+                    }).unwrap_or_default();
+                    println!("by {:.4} {:?} W {} B {} A {}", r.flash.changed, kind, top("wedges"), top("bars"), top("all"));
+                }
             }
             let col = k as i64 - (from * FPS) as i64;
             if (0..w as i64).contains(&col) {

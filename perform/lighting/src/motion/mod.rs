@@ -208,6 +208,10 @@ pub struct MotionFx {
     /// the whole rig hits with the kick under the moving light. No kick in the music, no jump.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pump: f32,
+    /// [flash] Every light rises once a beat at most: the move walks with the kick (it stands for a beat, falls, and
+    /// stands somewhere else on the next), and Groove's notes between the beats go to one side at a time.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub walk: bool,
 }
 
 impl MotionFx {
@@ -234,6 +238,7 @@ impl MotionFx {
             slot: Slot::All,
             steps: vec![],
             pump: 0.0,
+            walk: false,
         }
     }
 
@@ -373,10 +378,20 @@ fn groove_zone(fx: &MotionFx, i: i64, x: f32) -> f32 {
     let u = (2.0 * x - 1.0).abs();
     if fx.slot == Slot::Second {
         let hop = i.div_euclid(2).rem_euclid(3) as f32 * 0.5; // 0 = the centre bar, ½ = the inner pair, 1 = the outer
+        if fx.walk {
+            // one bar at a time, side to side: small enough not to be a flash of the rig between two kicks
+            let at = [0.5, 0.0, 0.75, 0.25, 1.0][i.div_euclid(2).rem_euclid(5) as usize];
+            return yes((x - at).abs() < 0.13);
+        }
         return yes((u - hop).abs() < 0.26);
     }
     if i.rem_euclid(4) == 0 {
-        return if u < 0.67 { 1.0 } else { 0.3 }; // the outer pairs only breathe with the beat
+        return if u < 0.67 { 1.0 } else if fx.walk { 0.0 } else { 0.3 }; // the outer pairs only breathe with the beat
+    }
+    if fx.walk {
+        // … one of the outer four, a side at a time
+        let seat = 2 * i64::from(x >= 0.5) + i64::from(u > 0.89);
+        return if u >= 0.67 && seat == [1, 3, 0, 2][i.div_euclid(4).rem_euclid(4) as usize] { 0.85 } else { 0.0 };
     }
     yes(u >= 0.67 && (fx.mirror || (x < 0.5) == ((i.div_euclid(2) + i.div_euclid(16)).rem_euclid(2) == 0)))
 }
@@ -409,6 +424,10 @@ fn groove(fx: &MotionFx, tb: f64, x: f32) -> (f32, i64) {
                 best = (lv, i64::from(i % 4 != 0));
             }
         }
+    }
+    // walking: the outer ones hold a steady glow under their strikes (light that stays is weight, not a flash)
+    if fx.walk && fx.slot != Slot::Second && (2.0 * x - 1.0).abs() >= 0.67 {
+        best.0 = best.0.max(0.45);
     }
     best
 }
@@ -530,6 +549,10 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
         x.clamp(0.0, 1.0)
     };
     let tb = beat - fx.origin - fx.delay as f64;
+    let beats = tb;
+    // walking: the picture stands still from kick to kick, and falls with it
+    let walks = fx.walk && fx.shape != Shape::Groove;
+    let tb = if walks { tb.floor() + 0.5 } else { tb };
     let (lv, ci) = match y {
         Some(y) => cell(fx, tb, x, y),
         None if fx.bars == BarMode::Across => row(fx, tb - 0.5 * fx.lag as f64, x),
@@ -547,12 +570,13 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
             ((sum / 4.0 * 1.6).min(1.0), ci)
         }
     };
+    let lv = if walks { lv * (1.0 - 0.8 * (beats - beats.floor()) as f32) } else { lv };
     let n = fx.colors.len();
     let heads = if fx.wash && n > 1 { n - 1 } else { n };
     let hc = if heads == 0 { base } else { fx.colors[ci.rem_euclid(heads as i64) as usize].to_f() };
     let mut floor = fx.floor.clamp(0.0, 1.0);
     if fx.pump > 0.0 && fx.shape != Shape::Groove {
-        floor = (floor + fx.pump * kick(fx, tb)).min(1.0);
+        floor = (floor + fx.pump * kick(fx, beats)).min(1.0);
     }
     if floor <= 0.0 {
         return (hc, lv);

@@ -136,6 +136,12 @@ struct LightGenParams: Codable, Equatable, Sendable {
         return "{\"bulk\":true," + json.dropFirst()
     }
 
+    /// [flash] … marked with the output's flash limit: a show made while it is 5 or off may hit faster than once a beat.
+    static func limited(_ json: String, perSecond: Int) -> String {
+        guard perSecond != 3, json.hasPrefix("{"), json.count > 2 else { return json }
+        return "{\"flash_limit\":\(perSecond)," + json.dropFirst()
+    }
+
     /// Equal to its style's preset (seed aside)?
     var isPreset: Bool {
         var a = self, b = Self.preset(style)
@@ -1149,7 +1155,8 @@ final class LightModel {
                     await Task.detached(priority: .userInitiated) { LightSyncBridge.sync(id: id, core: core, lighting: wl, anchors: anchors) }.value
                     let started = Date()
                     // [fuse] a batch never separates stems for the section model (prepared stems only): `"bulk": true`
-                    let style = batch ? LightGenParams.bulk(pj.json) : pj.json
+                    let made = LightGenParams.limited(pj.json, perSecond: LightFlashLimit.shared.perSecond)
+                    let style = batch ? LightGenParams.bulk(made) : made
                     let job = try await worker.lighting.generateJob(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
                                                                     duration: dur, style: style) { pr, stage in
                         Task { @MainActor in
@@ -1265,7 +1272,7 @@ final class LightModel {
             await Task.detached(priority: .utility) { LightSyncBridge.sync(id: id, core: core, lighting: wl, anchors: anchors) }.value
             let started = Date()
             let job = try await worker.lighting.generateJob(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
-                                                            duration: app.library.track(id: id).map { Double($0.dur) }, style: pj.json) { p, stage in
+                                                            duration: app.library.track(id: id).map { Double($0.dur) }, style: LightGenParams.limited(pj.json, perSecond: LightFlashLimit.shared.perSecond)) { p, stage in
                 Task { @MainActor in
                     let m = LightModel.shared
                     if m.jobs[id] != nil { m.jobs[id] = LightJobUI(progress: Double(max(0.02, p)), label: LightJobUI.label(stage: stage)) }

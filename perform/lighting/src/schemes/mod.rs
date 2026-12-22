@@ -84,9 +84,11 @@ pub mod sw {
     sw!(TEAL, "teal", "Teal", "ティール", c3(0, 210, 170), c6(0, 210, 150, 0, 0, 0), c3(0, 210, 160));
     sw!(DEEP_TEAL, "deep_teal", "Deep teal", "深いティール", c3(0, 110, 100), c6(0, 110, 90, 0, 0, 0), c3(0, 110, 95));
     sw!(CYAN, "cyan", "Ice cyan", "アイスシアン", c3(0, 190, 255), c6(0, 160, 255, 40, 0, 0), c3(0, 180, 255));
+    sw!(GREEN, "green", "Green", "グリーン", c3(0, 255, 40), c6(0, 255, 20, 0, 0, 0), c3(0, 255, 30));
     sw!(LIME, "lime", "Acid lime", "アシッドライム", c3(150, 255, 0), c6(110, 255, 0, 0, 0, 0), c3(150, 255, 0));
 
-    pub const ALL: [Swatch; 26] = [
+    pub const ALL: [Swatch; 27] = [
+        GREEN,
         RED, DEEP_RED, CRIMSON, SODIUM, ORANGE, AMBER, EMBER, GOLD, WARM_WHITE, WHITE, COOL_WHITE, STEEL, CONGO, DEEP_BLUE, NAVY, UV, PURPLE,
         MAGENTA, ROSE, LAVENDER, PEACH, MINT, TEAL, DEEP_TEAL, CYAN, LIME,
     ];
@@ -200,9 +202,9 @@ macro_rules! scheme {
     };
 }
 
-/// The library (28 schemes; each maps to a reference-board archetype: [`archetype`]). Order = the picker's order: focus monochromes, contrast pairs,
+/// The library (30 schemes; each maps to a reference-board archetype: [`archetype`]). Order = the picker's order: focus monochromes, contrast pairs,
 /// gradients, whites, then party schemes.
-pub const LIBRARY: [Scheme; 28] = [
+pub const LIBRARY: [Scheme; 30] = [
     // ---- focus: one saturated hue, all variation in intensity
     scheme!("sodium", "Single-source sodium", "ナトリウム単色",
         "One intense orange from the wedges' amber die, like a sodium street lamp; white only as a rare punch. Focus, warmth, grit.",
@@ -377,6 +379,19 @@ pub const LIBRARY: [Scheme; 28] = [
         Complementary, [PURPLE, AMBER, CONGO, WARM_WHITE], strobe_base: false, hues: 2, sat: 0.95, temp: 0.0,
         energy: (0.3, 0.9), valence: 0.2, tension: 0.5, styles: &[("club", 0.6), ("chill", 0.4), ("party", 0.4)],
         genres: &["house", "deep house", "garage", "breaks", "disco"]),
+    // [looks] the hues no scheme led with: green and cyan (the last peak's new color can be any)
+    scheme!("laser_green", "Laser green", "レーザーグリーン",
+        "Green on every fixture with teal in the dips and white cuts: the laser room. Bright, raw, a jolt after reds and blues.",
+        "全灯グリーン、落ちる所はティール、白で切る。レーザーの部屋。",
+        Monochrome, [GREEN, TEAL, DEEP_TEAL, WHITE], strobe_base: false, hues: 2, sat: 1.0, temp: 0.3,
+        energy: (0.4, 1.0), valence: 0.1, tension: 0.7, styles: &[("club", 0.6), ("party", 0.5), ("big_room", 0.5)],
+        genres: &["acid", "rave", "trance", "garage", "jungle", "electro"]),
+    scheme!("ice_cyan", "Ice cyan", "アイスシアン",
+        "Ice cyan over deep blue, white on the hits: cold, open and very bright. A lift where violet and blue have been the room.",
+        "深い青の上のアイスシアン、ヒットは白。冷たく、開けて、とても明るい。",
+        Analogous, [CYAN, DEEP_BLUE, TEAL, WHITE], strobe_base: false, hues: 2, sat: 0.95, temp: 0.9,
+        energy: (0.4, 1.0), valence: 0.4, tension: 0.4, styles: &[("club", 0.6), ("big_room", 0.7), ("party", 0.5)],
+        genres: &["trance", "progressive", "melodic", "future", "house", "liquid"]),
 ];
 
 pub fn by_id(id: &str) -> Option<&'static Scheme> {
@@ -443,11 +458,11 @@ impl Archetype {
 /// Which archetype a library scheme realises.
 pub fn archetype(s: &Scheme) -> Archetype {
     match s.id {
-        "blood_red" | "congo" | "mono_teal" | "mono_magenta" | "sodium" | "ganzfeld" => Archetype::MonochromeFlood,
+        "blood_red" | "congo" | "mono_teal" | "mono_magenta" | "laser_green" | "sodium" | "ganzfeld" => Archetype::MonochromeFlood,
         "noir" | "daylight_steel" | "earned" => Archetype::WhiteArchitecture,
         "techno_rw" | "uv_punch" | "gold_white" => Archetype::HueWhiteKey,
         "fire" | "crimson_gold" | "sunset" => Archetype::AnalogousFire,
-        "deep_cool" | "deep_ocean" | "rose_violet" => Archetype::DeepCool,
+        "deep_cool" | "deep_ocean" | "ice_cyan" | "rose_violet" => Archetype::DeepCool,
         "ember" | "tungsten" | "pastel_drift" => Archetype::SingleSource,
         "festival" | "acid_uv" => Archetype::FullSpectrum,
         _ => Archetype::SignatureContrast, // ice_fire, red_blue, magenta_cyan, split_amber_teal, purple_amber

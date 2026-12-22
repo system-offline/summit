@@ -239,6 +239,8 @@ pub struct Director {
     low: Vec<bool>,
     /// [flash] 16ths between two strikes of one light, so none of them flashes over three times a second.
     gap: i32,
+    /// [flash] One hit a beat is all the flash limit lets through at this tempo.
+    once: bool,
     high: Vec<bool>,
 }
 
@@ -368,7 +370,8 @@ impl Director {
         Some(Director {
             whole_bars: p.spatial.pixel_fx == "off",
             low: sixteenths(a, &a.kicks, lag),
-            gap: (0.35 * a.bpm.max(1.0) as f32 / 15.0).ceil() as i32,
+            gap: if p.once_a_beat(a.bpm) { 4 } else { (0.35 * a.bpm.max(1.0) as f32 / 15.0).ceil() as i32 },
+            once: p.once_a_beat(a.bpm),
             high: sixteenths(a, &a.onsets, lag),
             en,
             kit,
@@ -385,7 +388,7 @@ impl Director {
 
     /// A director without a track (close-ups, the gallery): every move on, a bar per cycle.
     pub fn demo(shape: crate::motif::Shape) -> Director {
-        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH, whole_bars: false, low: vec![], high: vec![], gap: 3 }
+        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH, whole_bars: false, low: vec![], high: vec![], gap: 3, once: false }
     }
 
     /// One move over [start, end) as (wedge cue, bar cue), the way a section of `kind` plays it.
@@ -827,6 +830,11 @@ impl Director {
                 (wfx.steps, bfx.steps) = self.rhythm(a0, a1);
                 wfx.floor = 0.06 + self.en.floor;
                 bfx.slot = Slot::Second;
+                if self.once {
+                    (wfx.walk, bfx.walk) = (true, true);
+                    wfx.floor += 0.16;
+                    bfx.floor = 0.25;
+                }
                 // the notes between the beats take the neighbour hue, never white (white is for the hits)
                 wfx.colors = match second.filter(|c| two && *c != Color::WHITE) {
                     Some(s) => vec![main, s],
@@ -845,6 +853,25 @@ impl Director {
             if k != Color::BLACK && k != main && mv != Move::Groove {
                 wfx.colors.push(k);
                 wfx.wash = true;
+            }
+        }
+        // [flash] a kick under a light that also passes between the kicks is two hits a beat. Inside the limit the move
+        // walks with the kick in one phrase and glides over a steady floor in the next
+        let mut text = text;
+        let mut lagk = lagk;
+        if self.once && wfx.pump > 0.0 {
+            if x.ci % 2 == 0 {
+                let p = (wfx.period * 4.0).clamp(4.0, 8.0);
+                for f in [&mut wfx, &mut bfx] {
+                    (f.walk, f.period, f.tail, f.duty) = (true, p, 1.0, 1.0);
+                }
+                lagk = 0.0;
+                text.push_str(", a step on every kick");
+            } else {
+                wfx.floor += 0.6 * wfx.pump;
+                wfx.pump = 0.0;
+                wfx.steps.clear();
+                text.push_str(", over a steady floor");
             }
         }
         let (mode, lagk) = if self.whole_bars && mode != BarMode::Across { (BarMode::Across, 0.0) } else { (mode, lagk) };
@@ -873,7 +900,7 @@ impl Director {
         };
         let shape = prefs.iter().find(|(m, _)| self.on.contains(m)).map(|x| x.1)?;
         let mut f = MotionFx::preset(shape);
-        f.period = self.quant(1.0, 0.5);
+        f.period = self.quant(1.0, if self.once { 1.0 } else { 0.5 });
         f.duty = 1.0;
         f.tail = 0.3;
         f.reverse = self.shape == S::Linear;

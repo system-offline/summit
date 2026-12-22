@@ -1352,7 +1352,7 @@ extension LPopUp {
     private func refresh() {
         let m = LightModel.shared
         let fl = LightFlashLimit.shared
-        flash.face = .init(title: fl.face, icon: "bolt.fill", kind: fl.perSecond == 0 ? .danger : .outline, active: fl.limiting || fl.perSecond == 0)
+        flash.face = .init(title: fit == .tight ? fl.shortFace : fl.face, icon: fit == .tight ? "bolt.fill" : nil, kind: fl.perSecond == 0 ? .danger : .outline, active: fl.limiting || fl.perSecond == 0)
         flash.help = fl.help
         let auto = m.followMode == .auto
         follow.selected = auto ? 0 : 1
@@ -1369,10 +1369,14 @@ extension LPopUp {
         needsLayout = true
     }
 
-    private var sliderW: CGFloat { fit == .full ? 140 : fit == .tight ? 72 : 100 }
+    private var sliderW: CGFloat { fit == .full ? 120 : fit == .tight ? 72 : 100 }
     private var masterW: CGFloat { masterLabel.ideal.width + Tokens.s2 + sliderW + Tokens.s2 + 34 }
     /// [flash] Room for its widest face, so nothing moves when the choice changes.
-    private var flashW: CGFloat { ["3/s", "5/s", LightFlashLimit.shared.face, L("light.flash.off", en: "Any")].map { LFlatButton.width(.init(title: $0, icon: "bolt.fill")) }.max() ?? 0 }
+    private var flashW: CGFloat {
+        fit == .tight ? Self.flashShortW : Self.flashWideW
+    }
+    private static var flashWideW: CGFloat { LightFlashLimit.choices.map { LFlatButton.width(.init(title: LightFlashLimit.face($0))) }.max() ?? 0 }
+    private static var flashShortW: CGFloat { LightFlashLimit.choices.map { LFlatButton.width(.init(title: LightFlashLimit.shortFace($0), icon: "bolt.fill")) }.max() ?? 0 }
     private var followW: CGFloat { (fit == .full ? followLabel.trackedWidth + Tokens.s2 : 0) + follow.idealWidth }
     private var tailW: CGFloat { fit == .full ? LPopUp.size(autoloop).width : LMoreButton.size.width }
     /// UI QA: the pieces of `idealWidth`.

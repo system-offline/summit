@@ -2845,7 +2845,7 @@ Mid-show: switch every fixture to a scheme; patterns, levels and strobes stay.
 
 ### Monochrome flood
 
-Scheme archetype: blood_red, congo, mono_teal, mono_magenta, sodium, ganzfeld.
+Scheme archetype: blood_red, congo, mono_teal, mono_magenta, laser_green, sodium, ganzfeld.
 
 **On the rig.** Wedges get true amber / UV / white emitters; bars their nearest RGB.
 
@@ -2929,7 +2929,7 @@ Scheme archetype: fire, crimson_gold, sunset.
 
 ### Deep cool
 
-Scheme archetype: deep_cool, deep_ocean, rose_violet.
+Scheme archetype: deep_cool, deep_ocean, ice_cyan, rose_violet.
 
 **On the rig.** Wedges get true amber / UV / white emitters; bars their nearest RGB.
 

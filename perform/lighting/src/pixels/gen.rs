@@ -261,7 +261,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             if mvar.is_some_and(|m| m.2 == crate::motif::VarKind::Escalated) {
                 fx.mirror = true;
                 // [flash] twice as fast, but never faster than the eye may be flashed at (three a second)
-                fx.speed_beats = (fx.speed_beats / 2.0).max(fx.speed_beats.min(if a.bpm > 90.0 { 0.5 } else { 0.25 }));
+                fx.speed_beats = (fx.speed_beats / 2.0).max(fx.speed_beats.min(if p.once_a_beat(a.bpm) { 1.0 } else { 0.25 }));
             }
             // the show's palette for this phrase (wedges main, bars, white)
             let mid = cs + (ce - cs) / 2.0;

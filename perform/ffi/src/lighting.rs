@@ -761,6 +761,13 @@ fn set_source(p: &PEEngine, name: &str) -> i32 {
 
 // ------------------------------------------------------------------ state
 
+/// For tests: run `f` while this thread holds the lighting mutex (`tests/light_shared.rs`).
+#[doc(hidden)]
+pub unsafe fn with_light_lock<R>(h: *const PEEngine, f: impl FnOnce() -> R) -> R {
+    let _l = (*h).light.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
 /// Per-frame lighting status (cheap struct copy; zeroed with enabled = false when off).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_frame(h: *const PEEngine, out: *mut PELightFrame) -> i32 {
