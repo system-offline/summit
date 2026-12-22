@@ -1781,6 +1781,7 @@ Near darkness: one warm centre glow that breathes, with a rare dim room reminder
 **What triggers it**
 
 - Needs an intro or break with no kick under 35 % energy
+- Also a voice alone: a quiet part that is sung in at least 80 % of its bars with almost no low end, or an exposed lead (off with Big moments)
 - Score 0.45, +0.15 when ≥ 16 bars
 - Style: Chill and Restraint +0.12; Party and Big Room −0.25
 - Intensity 0.4: score penalised below Boldness ≈ 8 % (−1.2 × the shortfall)

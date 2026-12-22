@@ -297,6 +297,9 @@ Every choice writes a why. Examples:
 
 - "Blood red focus: sparse, minor-key break; strobes read best on saturated monochrome: one colour, then white or
   black (home scheme)".
+- **The journey** (color variety 0.4 and up): when every peak so far wore the same hue, the last drop / chorus earns
+  another scheme, at least 60° away and close in fit; the outro goes home. The section says "the last peak earns a new
+  color: B after A". Not with a chosen scheme, `max_schemes`, or Earned Colour.
 - Show notes: "home scheme Techno red / white (fit 0.71)" and "scheme change at the drop: …".
 
 **Earned Colour:**

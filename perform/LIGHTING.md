@@ -59,6 +59,25 @@ Exact signatures: see "Lighting engine (as built)" below.
   the user turns Lighting on and picks a real output in the UI.
 - SoundSwitch files are read-only. The music library is read-only.
 
+### Flash limit (`perform/lighting/src/flash.rs`)
+
+The last step before DMX, whatever the decks, pads, Control One or pixel patterns ask for. Default 3 a second; 3 / 5 /
+no limit beside Master on the Lighting screen (`{"type":"flash_limit","per_s":3}`, 0 = off).
+
+- A flash = a light rising by a tenth of its range out of a dip as deep (brightness = the strongest emitter). It counts
+  when a quarter of the rig does it together (within 80 ms), or when the rig's mean level does. Saturated red counts by
+  itself at half the rise and half the area. Window 1.025 s.
+- Over the limit, the lights that are too fast become a pulse on the beat (or the slowest musical step that fits),
+  holding the brightest look asked for and falling to 30 %. The others play on, unless the whole rig is over.
+- It lowers the risk for photosensitive people; it cannot rule it out, and it has not been measured on the real rig.
+
+### Breakdown moments (`perform/lighting/src/moments.rs`)
+
+`summit_analysis::breakdown` (BREAKDOWN.md) is computed from the analysis while generating (no job). Builds climb half
+with the clock, half with the riser. Bass out narrows the lit width by the size of the change and hits when it returns;
+low-end moments under 0.45 are ignored. Stops go black, fills run along the bars, second hits land in drops and
+choruses. No breakdown = the show as before. Big moments off = none of it, Blackout off = no black stops.
+
 ## Show schema v1 (as built, `perform/lighting/src/show.rs`)
 
 Stored as `~/summit/data/lighting/shows/<track_id>.json` (`Show::save` / `Show::load`, atomic write).
