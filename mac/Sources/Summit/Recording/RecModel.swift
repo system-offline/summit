@@ -66,17 +66,32 @@ final class RecModel {
 
     /// Status 10×/s while recording or the list is open, health 1×/s while the engine runs; nothing otherwise.
     func ensurePolling() {
-        guard timer == nil else { return }
-        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        // [swcpu] 10 Hz only while something fast shows; otherwise the health check's own 1 Hz (the 10 Hz timer used to
+        // run for as long as the decks' audio was on, 9 of 10 ticks doing nothing).
+        let every = wantsFastTick ? 0.1 : 1.0
+        if let timer, timer.timeInterval == every { return }
+        timer?.invalidate()
+        let t = Timer(timeInterval: every, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        t.tolerance = every * 0.2
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
+    private var wantsFastTick: Bool {
+        status.recording || status.stopping || playingPath != nil || CACurrentMediaTime() < fastUntil
+    }
+    /// The poll's interval now, seconds (tests).
+    var pollInterval: Double? { timer?.timeInterval }
 
-    func wantFast(seconds: Double = 2) { fastUntil = max(fastUntil, CACurrentMediaTime() + seconds); ensurePolling() }
+    func wantFast(seconds: Double = 2) {
+        // [swcpu] 0 = the list closed: back to the slow rate (max() kept the hour the open list had asked for).
+        fastUntil = seconds <= 0 ? 0 : max(fastUntil, CACurrentMediaTime() + seconds)
+        ensurePolling()
+    }
 
     @ObservationIgnored private var tickN = 0
     private func tick() {
         tickN += 1
+        defer { if timer != nil { ensurePolling() } }   // [swcpu] fast ⇄ slow
         guard let e = engine else {
             if status.recording { status = .idle }
             if health != nil { health = nil }
@@ -90,7 +105,7 @@ final class RecModel {
             if s.maxPeak >= 0.999 && !warnedClip { warnedClip = true; toasts?.show(RecS.clipping) }
             if let err = s.error, err != lastError { lastError = err; toasts?.error(RecS.writeError(err)) }
         }
-        if tickN % 10 == 0 { pollHealth(e) }
+        if tickN % 10 == 0 || (timer?.timeInterval ?? 0) >= 1 { pollHealth(e) }
         if let p = player, playingPath != nil {
             let v = p.duration > 0 ? p.currentTime / p.duration : 0
             if abs(v - playProgress) > 0.0005 { playProgress = v }

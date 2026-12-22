@@ -38,29 +38,63 @@ public final class FrameDriver: NSObject {
         super.init()
     }
 
-    public var isRunning: Bool { link != nil || timer != nil }
+    public var isRunning: Bool { link != nil || timer != nil || (started && hidden) }
 
     /// [uifix] Idle rate: with nothing moving (no deck playing, no scrub, meters at rest) the caller sets `idle`, and
     /// frames come `idleHz` times a second instead of 60–120, so a paused Perform screen costs next to nothing.
     /// Setting it back to false takes effect on the next display refresh.
     public static let idleHz: Float = 8
-    public var idle = false {
+    /// [swcpu] Lights running over paused decks: the rig strips redraw at most 30 times a second, so the loop does too.
+    public static let ambientHz: Float = 30
+    public enum Rate: Sendable { case idle, ambient, full }
+    public var rate = Rate.full {
         didSet {
-            guard idle != oldValue else { return }
+            guard rate != oldValue else { return }
             applyRate()
             if Self.useTimer, timer != nil { restartTimer() }
+        }
+    }
+    public var idle: Bool { rate == .idle }
+    private var fixedHz: Float? {
+        switch rate { case .idle: Self.idleHz; case .ambient: Self.ambientHz; case .full: nil }
+    }
+
+    /// [swcpu] The window can't be seen (another Space, covered, app hidden): no frames at all, whatever plays. The owner
+    /// keeps its discrete state fresh from a slow timer meanwhile.
+    public private(set) var hidden = false
+    public func setHidden(_ on: Bool) {
+        guard on != hidden else { return }
+        hidden = on
+        link?.isPaused = on
+        if on { timer?.invalidate(); timer = nil } else if Self.useTimer, started { restartTimer() }
+        if !on { onShown?() }
+    }
+    /// Called when the window can be seen again.
+    public var onShown: (@MainActor () -> Void)?
+    private var occlusion: NSObjectProtocol?
+    private var started = false
+
+    private func watchOcclusion() {
+        // Test windows are invisible by design (`useTimer`): they call `setHidden` themselves.
+        guard occlusion == nil, !Self.useTimer, view != nil else { return }
+        occlusion = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] n in
+            nonisolated(unsafe) let n = n
+            MainActor.assumeIsolated {
+                guard let self, let w = self.view?.window, n.object as? NSWindow === w else { return }
+                self.setHidden(!w.occlusionState.contains(.visible))
+            }
         }
     }
 
     private func applyRate() {
         guard let link else { return }
-        link.preferredFrameRateRange = idle ? CAFrameRateRange(minimum: Self.idleHz, maximum: Self.idleHz, preferred: Self.idleHz)
-                                            : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = fixedHz.map { CAFrameRateRange(minimum: $0, maximum: $0, preferred: $0) }
+            ?? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
     }
 
     private func restartTimer() {
         timer?.invalidate()
-        let t = Timer(timeInterval: idle ? 1.0 / Double(Self.idleHz) : 1.0 / 60, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 1.0 / Double(fixedHz ?? 60), repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.timerTick() }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -74,6 +108,7 @@ public final class FrameDriver: NSObject {
 
     public func start() {
         guard link == nil, timer == nil else { return }
+        started = true
         if Self.useTimer {
             restartTimer()
             frameCount = 0
@@ -88,11 +123,16 @@ public final class FrameDriver: NSObject {
         guard let l else { return }
         l.add(to: .main, forMode: .common)
         link = l
+        l.isPaused = hidden
+        watchOcclusion()
         applyRate()
         frameCount = 0
     }
 
     public func stop() {
+        started = false
+        if let occlusion { NotificationCenter.default.removeObserver(occlusion) }
+        occlusion = nil
         link?.invalidate()
         link = nil
         timer?.invalidate()
@@ -103,7 +143,7 @@ public final class FrameDriver: NSObject {
         let f = engine.snapshot()
         lastSeq = f.seq
         frameCount += 1
-        frameInterval = idle ? 1.0 / Double(Self.idleHz) : 1.0 / 60
+        frameInterval = 1.0 / Double(fixedHz ?? 60)
         onFrame(f, CACurrentMediaTime() + frameInterval)
     }
 

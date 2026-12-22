@@ -26,6 +26,7 @@ final class PerformFXModel {
         guard timer == nil else { return }
         poll()
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        t.tolerance = 0.02   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }

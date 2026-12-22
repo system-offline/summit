@@ -51,6 +51,7 @@ struct LightDisplayLinkHost: NSViewRepresentable {
             if window != nil && active {
                 claimIfFree()
                 let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.claimIfFree() } }
+                t.tolerance = 0.05   // [swcpu] wake with the other pollers
                 RunLoop.main.add(t, forMode: .common)
                 timer = t
             } else if attached {
