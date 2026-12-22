@@ -27,6 +27,8 @@ import SwiftUI
     var fxHeight: (() -> CGFloat)?
 
     private var lanes: [PKZoomLane] = []
+    /// [swcpu] Draws every zoomed lane, under them, in one Metal layer.
+    let waves: PerformWaveLanesView
     private var decks: [PKDeckView] = []
     private var mixers: [PKMixerView] = []
     private var rows: [PKView] = []
@@ -42,12 +44,14 @@ import SwiftUI
     /// run-loop turns (the whole build was 24 ms in one block). Anything that needs the parts finishes them first.
     init(model: PerformModel, browser: PerformBrowserState, ui: PerformScreenUI, state: PKScreenState, sliced: Bool = false) {
         self.model = model; self.browser = browser; self.ui = ui; self.state = state
+        waves = PerformWaveLanesView(model: model)
         super.init(frame: .zero)
         layer?.backgroundColor = PKColor.bg.cgColor
         layerContentsRedrawPolicy = .never
         displayHost.model = model
         displayHost.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(displayHost)
+        addSubview(waves)
         header = PKHeaderView(model: model, ui: ui, state: state)
         alert = PKAlertView(model: model)
         zoomButtons = PKZoomButtons(model: model, state: state)
@@ -351,7 +355,8 @@ import SwiftUI
         }
         let zb = zoomButtons.ideal
         place(zoomButtons, CGRect(x: W - zb.width, y: y - zb.height, width: zb.width, height: zb.height))
-        _ = z0
+        place(waves, CGRect(x: PKZoomLane.letterWidth, y: z0, width: max(W - PKZoomLane.letterWidth, 0), height: y - z0))
+        waves.set(lanes.prefix(n).map { ($0.wave, $0.frame.minY - z0, $0.frame.height) })
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         // deck rows
         let pairs = (n + 1) / 2
@@ -416,6 +421,7 @@ import SwiftUI
 /// A zoomed waveform lane: deck letter, the Metal lane, its message (audio off / loading / error / empty / drop) and
 /// the drop target.
 @MainActor final class PKZoomLane: PKView {
+    static let letterWidth: CGFloat = 22
     let d: Int
     let model: PerformModel
     let ui: PerformScreenUI
@@ -488,7 +494,7 @@ import SwiftUI
         let H = bounds.height
         let l = letter.ideal
         letter.place(in: CGRect(x: ((22 - l.width) / 2).rounded(), y: ((H - l.height) / 2).rounded(), width: l.width, height: l.height))
-        let wr = CGRect(x: 22, y: 0, width: max(bounds.width - 22, 0), height: H)
+        let wr = CGRect(x: Self.letterWidth, y: 0, width: max(bounds.width - Self.letterWidth, 0), height: H)
         place(wave, wr)
         show(message, msgKind != 0)
         if msgKind == 3 { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }

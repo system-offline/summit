@@ -46,6 +46,7 @@ extension UIQA {
     static func load(_ decks: Int) async throws {
         let m = PerformModel.shared
         let wav = TestAudio.wav()
+        m.renderSinks()   // [swcpu] the engine's decks as they are now, not as the last window saw them
         // A deck an earlier suite left loaded without a BPM (UIFuzz presses Stop / Start Audio, ejects, …) is reloaded:
         // every caller expects the 120 BPM test track.
         for d in 0..<decks where !m.decks[d].loaded || m.decks[d].effectiveBPM == nil {

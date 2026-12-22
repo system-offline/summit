@@ -13,11 +13,12 @@ import QuartzCore
 /// frame on the glass for 2–3 refreshes and shifted the presentation latency, which is the stutter. Off the main thread
 /// a busy main thread no longer costs a waveform frame.
 ///
-/// The main thread still owns what to draw (cues, loops, grid, zoom, colours): each of its frames `post`s the lane's
-/// input (cheap: a struct copy); the clock only fills in the playhead. A lane is drawn here while its deck plays (not
-/// scratching) and the main thread fed it within `staleAfter` (a hidden or closed Perform stops feeding, so it stops
-/// drawing within a second, while a long main-thread stall doesn't); otherwise the main thread draws it as before. Not used in the hidden-window test harness
-/// (`FrameDriver.useTimer`) or snapshots.
+/// The main thread still owns what to draw (cues, loops, grid, zoom, colours): it `post`s the lanes when that changes, and
+/// otherwise a few times a second; the clock only fills in the playheads. [swcpu] All zoomed lanes are one picture
+/// (`PerformWaveLanesView`): one drawable, command buffer and present per refresh. The clock draws while any deck plays
+/// (not scratching) and the main thread fed it within `staleAfter` (a hidden or closed Perform stops feeding, so it stops
+/// drawing within a second, while a long main-thread stall doesn't); otherwise the main thread draws. Not used in the
+/// hidden-window test harness (`FrameDriver.useTimer`) or snapshots.
 final class PerformWaveClock: NSObject, @unchecked Sendable {
     static let shared = PerformWaveClock()
     static let staleAfter = 1.0
@@ -26,17 +27,18 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
     static let off = ProcessInfo.processInfo.environment["SUMMIT_WAVECLOCK"] == "0"
     @MainActor var enabled: Bool { !Self.off && !FrameDriver.useTimer && !PerformModel.isSnapshot && PerformWaveRenderer.shared != nil }
 
-    private struct Lane {
+    /// The picture: its lanes, top to bottom; `live` ones get their playhead here.
+    struct Picture {
         weak var engine: Engine?
         var layer: CAMetalLayer
         var state: WaveRenderState
-        var input: WaveInput
+        var lanes: [WaveLane]
         var size: CGSize
-        var fedAt: Double
+        var fedAt = 0.0
     }
 
     private let lock = NSLock()
-    private var lanes: [ObjectIdentifier: Lane] = [:]
+    private var picture: Picture?
     private var link: CADisplayLink?          // main thread (created there, runs on the clock thread)
     @MainActor private weak var linkView: NSView?
     private var paused = false                // under `lock`
@@ -44,7 +46,7 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
     private let ready = DispatchSemaphore(value: 0)
     // Clock thread only.
     private var smoothers = Array(repeating: PlayheadSmoother(), count: 8)
-    private var work: [Lane] = []
+    private var work: [WaveLane] = []
     /// Frames drawn by the clock (tests).
     private(set) var frames = 0
 
@@ -63,12 +65,13 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
         ready.wait()
     }
 
-    /// Main thread, once per frame per playing zoomed lane: what to draw (the playhead is filled in by the clock).
+    /// Main thread: what to draw (the playheads are filled in by the clock).
     @MainActor
-    func post(id: ObjectIdentifier, view: NSView, engine: Engine, layer: CAMetalLayer, state: WaveRenderState, input: WaveInput, size: CGSize) {
-        let now = CACurrentMediaTime()
+    func post(view: NSView, _ p: Picture) {
+        var p = p
+        p.fedAt = CACurrentMediaTime()
         lock.lock()
-        lanes[id] = Lane(engine: engine, layer: layer, state: state, input: input, size: size, fedAt: now)
+        picture = p
         let wake = paused
         paused = false
         lock.unlock()
@@ -92,11 +95,19 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
         CFRunLoopWakeUp(runLoop)
     }
 
-    /// Main thread: the lane is drawn by the main thread again (stopped, scratching) or left the window.
+    /// Main thread: nothing new to draw, still showing.
     @MainActor
-    func release(_ id: ObjectIdentifier) {
+    func keepAlive() {
         lock.lock()
-        lanes[id] = nil
+        picture?.fedAt = CACurrentMediaTime()
+        lock.unlock()
+    }
+
+    /// Main thread: the main thread draws again (nothing plays, a scratch) or the lanes left the window.
+    @MainActor
+    func release() {
+        lock.lock()
+        picture = nil
         lock.unlock()
     }
 
@@ -104,40 +115,39 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
         let t = l.targetTimestamp
         let now = CACurrentMediaTime()
         lock.lock()
-        work.removeAll(keepingCapacity: true)
-        for (_, lane) in lanes where now - lane.fedAt < Self.staleAfter { work.append(lane) }
+        let p = picture
         lock.unlock()
-        guard let r = PerformWaveRenderer.shared, let e = work.first?.engine else {
+        guard let r = PerformWaveRenderer.shared, let p, now - p.fedAt < Self.staleAfter, let e = p.engine else {
             // Nothing to draw: no wake-ups until the main thread posts again (it unpauses on the clock thread).
             lock.lock()
-            if lanes.values.allSatisfy({ now - $0.fedAt >= Self.staleAfter }) { paused = true; l.isPaused = true }
+            if picture.map({ now - $0.fedAt >= Self.staleAfter || $0.engine == nil }) ?? true { paused = true; l.isPaused = true }
             lock.unlock()
             return
         }
         let f = e.snapshot()
-        let trace = PerformWaveTrace.active
-        let stats = PerformWaveStats.active
-        var done: UInt64 = 0   // decks whose smoother already advanced this tick (bit mask)
-        var pos = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-        for lane in work {
+        let trace = PerformWaveTrace.active, stats = PerformWaveStats.active
+        work.removeAll(keepingCapacity: true)
+        var moving = false
+        for var lane in p.lanes {
             let d = lane.input.deck
-            guard d >= 0, d < smoothers.count else { continue }
-            let df = f.deck(d)
-            guard df.isPlaying, !df.scratching else { continue }
-            let p: Double
-            if done & (1 << d) != 0 {
-                p = withUnsafeBytes(of: &pos) { $0.load(fromByteOffset: d * 8, as: Double.self) }
-            } else {
-                p = smoothers[d].position(df, at: t)
-                withUnsafeMutableBytes(of: &pos) { $0.storeBytes(of: p, toByteOffset: d * 8, as: Double.self) }
-                done |= 1 << d
+            if d >= 0, d < smoothers.count {
+                let df = f.deck(d)
+                if df.isPlaying, !df.scratching {
+                    lane.input.ph = smoothers[d].position(df, at: t)
+                    lane.version = 0
+                    moving = true
+                }
             }
-            if lane.state.inflight.wait(timeout: .now()) == .timedOut { stats?.skip(); trace?.skip(d); continue }
-            var inp = lane.input
-            inp.ph = p
-            frames += 1
-            PerformWaveView.submit(r, layer: lane.layer, state: lane.state, input: inp, size: lane.size, target: t,
-                                   raw: trace == nil ? 0 : df.position(at: t), stats: stats, trace: trace)
+            work.append(lane)
         }
+        guard moving else { return }
+        if p.state.inflight.wait(timeout: .now()) == .timedOut {
+            stats?.skip()
+            if let trace { for l in work where l.version == 0 { trace.skip(l.input.deck) } }
+            return
+        }
+        frames += 1
+        PerformWaveLanesView.submit(r, layer: p.layer, state: p.state, lanes: work, size: p.size, target: t,
+                                    raw: trace == nil ? [] : work.map { f.deck($0.input.deck).position(at: t) }, stats: stats, trace: trace)
     }
 }

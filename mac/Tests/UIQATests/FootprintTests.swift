@@ -257,20 +257,12 @@ extension UIQA {
     /// One waveform frame drawn offscreen: BGRA bytes.
     static func wave(_ kind: PerformWaveView.Kind, ph: Double, zoom: Double, w: Int, h: Int) throws -> [UInt8] {
         let r = try #require(PerformWaveRenderer.shared), m = PerformModel.shared
-        let st = WaveRenderState()
-        st.rectBuffers = [try #require(r.device.makeBuffer(length: MemoryLayout<PerformGPURect>.stride * PerformWaveView.maxRects, options: .storageModeShared))]
-        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: PerformWaveRenderer.pixelFormat, width: w, height: h, mipmapped: false)
-        td.usage = [.renderTarget, .shaderRead]; td.storageMode = .shared
-        let tex = try #require(r.device.makeTexture(descriptor: td)), cb = try #require(r.queue.makeCommandBuffer())
         var d = m.decks[0]
         d.hotcues[0] = 8.5; d.cuePoint = 7
         var inp = WaveInput(kind: kind, deck: 0, d: d, ph: ph, zoom: zoom, beatOffset: m.frame?.deck(0).beatOffset ?? 0, loop: nil,
                             gen: m.waveGen[0], wave: m.waveforms[0], hover: false, hoverX: nil, scale: 2)
         inp.offscreen = true
-        PerformWaveView.encode(r, inp, st, cb: cb, target: tex, size: CGSize(width: w, height: h))
-        cb.commit(); cb.waitUntilCompleted()
-        var b = [UInt8](repeating: 0, count: w * h * 4)
-        tex.getBytes(&b, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        let b = [UInt8](try #require(PerformWaveView.pixels(r, [WaveLane(input: inp, y: 0, height: Float(h))], width: w, height: h)))
         return b
     }
 
