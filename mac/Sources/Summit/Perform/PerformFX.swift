@@ -26,6 +26,7 @@ final class PerformFXModel {
         guard timer == nil else { return }
         poll()
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        t.tolerance = 0.02   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -135,7 +136,7 @@ enum PerformFXS {
         case "filter": return t("filterWhy", "Filter sweeps a resonant low-pass up and down on the beat. LEVEL/DEPTH sets the resonance.")
         case "roll": return t("rollWhy", "Roll loops the last beat value of audio on the grid while it is on; the track keeps playing underneath (slip). Drum fills.")
         case "trans": return t("transWhy", "Trans chops the sound on and off in time with the beat. Stutters and gated breaks.")
-        case "pitch": return t("pitchWhy", "Pitch shifts the sound up or down (±12 semitones) without changing the tempo. Knob centre = no change.")
+        case "pitch": return t("pitchWhy", "Pitch shifts the sound up or down (±12 semitones) without changing the tempo. Knob center = no change.")
         case "vinyl_brake": return t("vinylBrakeWhy", "Vinyl brake slows the sound to a stop over the beat value, like hitting stop on a turntable. A hard ending.")
         case "helix": return t("helixWhy", "Helix catches the current beat value and holds it as a repeating loop that rises in pitch; let go to release it.")
         case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.")
@@ -159,26 +160,26 @@ enum PerformFXS {
 
     static func colourWhy(_ k: String) -> String {
         switch k {
-        case "filter": return t("cFilterWhy", "Colour filter: turn a channel's knob left for low-pass, right for high-pass; centre is off.")
-        case "sweep": return t("cSweepWhy", "Sweep: left cuts a notch, right keeps a narrow band; centre is off.")
+        case "filter": return t("cFilterWhy", "Color filter: turn a channel's knob left for low-pass, right for high-pass; center is off.")
+        case "sweep": return t("cSweepWhy", "Sweep: left cuts a notch, right keeps a narrow band; center is off.")
         case "space": return t("cSpaceWhy", "Space sends the channel into a reverb (left darker, right brighter); the tail rings when you turn back.")
         case "dub_echo": return t("cDubEchoWhy", "Dub echo: a 3/4-beat echo, darker left, thinner right; repeats keep going when you turn back.")
         case "noise": return t("cNoiseWhy", "Noise adds filtered noise: left low, right high.")
         case "crush": return t("cCrushWhy", "Crush: left lowers the bit depth, right lowers the sample rate.")
         case "pitch": return t("cPitchWhy", "Pitch: left lowers, right raises the pitch (up to an octave).")
-        default: return t("cOffWhy", "Colour FX are off. Pick a type: each channel then gets one knob for it.")
+        default: return t("cOffWhy", "Color FX are off. Pick a type: each channel then gets one knob for it.")
         }
     }
 
     static var beatFX: String { t("title", "BEAT FX") }
-    static var colourFX: String { t("colour", "COLOUR") }
+    static var colourFX: String { t("colour", "COLOR") }
     static var on: String { t("on", "ON") }
     static var master: String { t("master", "M") }
     static var all: String { t("all", "ALL") }
     static var depth: String { t("depth", "LEVEL") }
     static var ms: String { t("ms", "MS") }
     static var collapse: String { t("collapse", "Hide the FX strip (the decks keep their size)") }
-    static var expand: String { t("expand", "Show the FX strip: beat FX, stem FX and colour FX") }
+    static var expand: String { t("expand", "Show the FX strip: beat FX, stem FX and color FX") }
     static var prepare: String { t("prepare", "PREPARE STEMS") }
     static var preparing: String { t("preparing", "PREPARING…") }
     static var pad: String { t("pad", "PAD") }
@@ -197,10 +198,12 @@ enum PerformFXS {
     static var partMasterReason: String { t("partMaster", "Stem FX work on one deck: choose A–D first (the master has no stems)") }
     static func needsStems(_ d: String) -> String { t("needsStems", "Stem FX need stems: deck {d} has none yet, so the effect is held (never put on the whole mix). Prepare stems first.", ["d": d]) }
     static func noTrack(_ d: String) -> String { t("noTrack", "Deck {d} is empty: load a track to use stem FX", ["d": d]) }
-    static var colourPick: String { t("colourPick", "Colour FX type (one for all channels); pick the lit one again to turn colour FX off") }
-    static func colourKnob(_ d: String) -> String { t("colourKnob", "Colour FX on channel {d}: centre is off (double-click to centre)", ["d": d]) }
+    static var colourPick: String { t("colourPick", "Color FX type (one for all channels); pick the lit one again to turn color FX off") }
+    static func colourKnob(_ d: String) -> String { t("colourKnob", "Color FX on channel {d}: center is off (double-click to center)", ["d": d]) }
     static func clock(_ bpm: Double, _ ms: Double, _ locked: Bool) -> String {
-        locked ? t("clock", "{b} BPM · {ms} ms", ["b": String(format: "%.1f", bpm), "ms": Int(ms.rounded())])
+        // [swperf] The engine times a unit only while it runs: an unlit one read "free 0 ms (no beat grid)" over a gridded track.
+        if !locked && ms <= 0 { return t("clockOff", "off (takes the beat when you turn it on)") }
+        return locked ? t("clock", "{b} BPM · {ms} ms", ["b": String(format: "%.1f", bpm), "ms": Int(ms.rounded())])
                : t("clockFree", "free {ms} ms (no beat grid)", ["ms": Int(ms.rounded())])
     }
     static func beatLabel(_ b: Double) -> String {
@@ -443,7 +446,7 @@ struct PerformFXStripLegacy: View {
             }
             // Click the value: beats ⇄ free ms.
             Button {
-                if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) }
+                if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, PerformFXModel.freeMs(s)) }
             } label: {
                 Text(value).font(Typo.mono(10.5)).foregroundStyle(msMode ? PerformDeckInk.caution : s.on ? Tokens.hi : Tokens.text)
                     .frame(width: 38, height: 24).contentShape(Rectangle())
@@ -455,7 +458,7 @@ struct PerformFXStripLegacy: View {
             }
             if !compact {
                 PerformDeckButton(title: PerformFXS.ms, lit: msMode, role: .toggle, help: PerformFXS.msHelp, width: 28, height: 24) {
-                    if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) }
+                    if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, PerformFXModel.freeMs(s)) }
                 }
             }
         }
@@ -583,4 +586,15 @@ struct PerformFXStripLegacy: View {
     private func channelLabel(_ c: Int) -> String { !FXChannel.isDeck(c) ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
     private func partsShort(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map(\.1).joined(separator: "·") }
     private func partsLong(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map { fxPartName($0.0) }.joined(separator: " + ") }
+}
+
+extension PerformFXModel {
+    /// [swperf] Beats → free ms keeps the length: the running time, or (unit off: the engine reports 0, and a click set
+    /// 1 ms) the beats at the unit's tempo, else the tempo of the deck you're hearing, else 120.
+    static func freeMs(_ s: FXUnitState) -> Double { freeMs(s, heard: PerformModel.shared.matchReference?.bpm) }
+    static func freeMs(_ s: FXUnitState, heard: Double?) -> Double {
+        if s.time_ms >= 1 { return s.time_ms.rounded() }
+        let bpm = s.bpm > 0 ? s.bpm : (heard ?? 120)
+        return min(max((s.beats * 60_000 / max(bpm, 1)).rounded(), 1), 4000)
+    }
 }

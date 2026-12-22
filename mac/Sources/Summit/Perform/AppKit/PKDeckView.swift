@@ -45,6 +45,10 @@ import SwiftUI
     private let remaining = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium), align: .left)
     private let status = PKLabel("", font: PKFont.label(9.5), color: PKColor.cyan, kern: 1)
     private let rate = PerformLiveLabel(font: PKFont.mono(11), align: .right)
+    /// [swperf] "BREAK · DROP in 8 bars" and the song's sections under the overview.
+    let section = PerformLiveLabel(font: PKFont.label(11), align: .right)
+    let countdown = PerformSectionCountdown()
+    let ribbon = PKSectionRibbon()
 
     // transport
     private let cueKey = PKKey()
@@ -110,6 +114,7 @@ import SwiftUI
         var loopBeats: Double?
         var pitchRange = 8.0
         var dynamic = false
+        var gridCheck: String?   // [onebar]
         var more = true
         var jump = 4
         var lightShown = false
@@ -129,7 +134,7 @@ import SwiftUI
         gridIcon = PKIconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) {
             if let id = me?.model.trackIDs[d] { GridEditorWindows.shared.open(uid: id) }
         }
-        eject = PKIconButton("eject", size: 11, help: PerfS.ejectHelp) { me?.model.eject(d) }
+        eject = PKIconButton("eject", size: 11, help: PerfS.ejectHelp) { me?.model.ejectButton(d) }
         overflow = PKIconButton("ellipsis", size: 11, help: PerfS.moreDeckHelp) { me?.toggleOverflow() }
         moreButton = PKIconButton("chevron.up", size: 10, help: PerfS.lessHelp) {
             PKPrefs.shared.more.toggle()   // every deck follows (PKObservation)
@@ -194,7 +199,11 @@ import SwiftUI
             return (String(format: "%+.2f%%", (r - 1) * 100), abs(r - 1) < 0.0001 ? NSTokens.faint : NSTokens.tube)
         }
         rate.toolTip = PerfS.tempoReadoutHelp
-        for v in [elapsed, remaining, status, rate] as [NSView] { addSubview(v) }
+        section.model = m
+        section.provider = { [countdown] m in countdown.text(at: m.playhead[d], bpm: m.decks[d].bpm, looping: m.decks[d].loopBeats != nil) }
+        section.toolTip = PerfSectionS.help
+        section.uiAnchor("perf.section.\(d)")
+        for v in [elapsed, remaining, status, section, rate, ribbon] as [NSView] { addSubview(v) }
 
         // transport
         cueKey.face = PKKey.Face(color: PKColor.cue, heroKey: true)
@@ -387,7 +396,7 @@ import SwiftUI
         n.loaded = deck.loaded; n.hasID = id != nil; n.playing = deck.playing; n.synced = deck.synced; n.master = deck.master
         n.bpmKnown = deck.bpm != nil; n.keylock = deck.keylock; n.pfl = deck.pfl; n.slip = deck.slip; n.quantize = deck.quantize
         n.memory = deck.memoryCues.count; n.loopBeats = deck.loopBeats; n.pitchRange = deck.pitchRange
-        n.dynamic = deck.gridDynamic && deck.hasDynamicGrid; n.more = more; n.audioOn = audioOn
+        n.dynamic = deck.gridDynamic && deck.hasDynamicGrid; n.gridCheck = deck.loaded && d < m.gridCheck.count ? m.gridCheck[d] : nil; n.more = more; n.audioOn = audioOn
         n.masterShown = deck.master && deck.loaded && (0..<PerformModel.maxDecks).contains { $0 != d && m.decks[$0].loaded }
         n.jump = PerformModel.jumpSizes.contains(m.jumpBeats[d]) ? Int(m.jumpBeats[d]) : 4
 
@@ -432,6 +441,10 @@ import SwiftUI
         let statusText = loading ? PerfS.loading : deck.loopBeats.map { PerfS.looping($0) } ?? (deck.synced ? PerfS.synced : "")
         status.set(statusText, color: deck.synced ? PKColor.green : PKColor.cyan)
 
+        let tl = deck.loaded ? PerformSectionStore.shared.timeline(deck: d, uid: id, gen: deck.loadGen, core: app?.core.core) : nil
+        countdown.timeline = tl
+        ribbon.set(tl, duration: deck.duration)
+
         // transport
         let h: CGFloat = four ? 22 : 26
         cueKey.reason = reason
@@ -471,14 +484,14 @@ import SwiftUI
         // grid toggle (PerformGridToggle)
         let gridReason: String? = !deck.loaded ? L("light.deck.loadFirst", en: "Load a track first") : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)
         let poor: Double? = deck.loaded && d < m.poorStaticFit.count ? m.poorStaticFit[d] : nil
-        let gridHelp = (poor.map { PerfS.gridStaticPoor($0, showing: !n.dynamic) + "\n" } ?? "") + PerfS.gridHelp + (n.dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : "")
+        let gridHelp = (n.gridCheck.map { PerfS.gridNotChecked($0) + "\n" } ?? "") + (poor.map { PerfS.gridStaticPoor($0, showing: !n.dynamic) + "\n" } ?? "") + PerfS.gridHelp + (n.dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : "")
         for (g, short, gh) in [(tGrid, true, h), (fGrid, false, CGFloat(22))] {
-            var f = PKKey.Face(title: short ? "" : (n.dynamic ? PerfS.gridDynamic : PerfS.gridStatic),
-                               icon: short ? (n.dynamic ? "waveform.path" : "minus") : nil, lit: n.dynamic,
+            var f = PKKey.Face(title: short ? "" : (n.dynamic ? PerfS.gridDynamic : PerfS.gridStatic) + (n.gridCheck == nil ? "" : "?"),
+                               icon: short ? (n.gridCheck != nil ? "questionmark" : n.dynamic ? "waveform.path" : "minus") : nil, lit: n.dynamic,
                                color: n.dynamic && deck.gridUnsure ? PKColor.violet : PKColor.cyan, height: gh, dimmed: poor != nil && !n.dynamic)
             f.enabled = gridReason == nil
             g.face = f
-            g.reason = gridReason
+            g.reason = gridReason.map { r in (n.gridCheck.map { PerfS.gridNotChecked($0) + "\n" } ?? "") + r }   // [onebar]
             g.help = gridHelp
         }
         rangePicker.range = deck.pitchRange
@@ -561,6 +574,7 @@ import SwiftUI
         y += hh + gap
         let oh: CGFloat = four ? 22 : compact ? 30 : 38
         place(overview, CGRect(x: cx0, y: y, width: cw, height: oh))
+        place(ribbon, CGRect(x: cx0, y: y + oh + 1, width: cw, height: 3))   // in the gap under the overview: moves nothing
         y += oh + gap
         y += layoutTime(x: cx0, y: y, w: cw) + gap
         y += layoutTransport(x: cx0, y: y, w: cw) + gap
@@ -729,6 +743,11 @@ import SwiftUI
         let rx = x + w - rw
         status.place(in: CGRect(x: sx, y: cy(st.height), width: max(min(st.width, rx - sx - Tokens.s2), 0), height: st.height))
         place(rate, CGRect(x: rx - 2, y: cy(rh) - 2, width: rw + 4, height: rh))
+        // The countdown takes the room between the status and the tempo change; hidden where it can't fit whole.
+        let secFont = PKFont.label(11), secH = PKFont.box(secFont)
+        let from = sx + (st.width > 0 ? st.width + Tokens.s2 : 0), room = rx - Tokens.s2 - from
+        show(section, room >= PKFont.width("CHORUS · CHORUS in 128 bars", secFont) + 4)
+        if !section.isHidden { place(section, CGRect(x: from, y: cy(secH), width: room, height: secH)) }
         return h
     }
 
@@ -789,8 +808,8 @@ import SwiftUI
         func setup(short: Bool) -> CGFloat {
             var f = fMaster.face; f.title = short ? "" : PerfS.masterTitle; f.icon = short ? "crown" : nil; fMaster.face = f
             var g = fGrid.face
-            g.title = short ? "" : (s.dynamic ? PerfS.gridDynamic : PerfS.gridStatic)
-            g.icon = short ? (s.dynamic ? "waveform.path" : "minus") : nil
+            g.title = short ? "" : (s.dynamic ? PerfS.gridDynamic : PerfS.gridStatic) + (s.gridCheck == nil ? "" : "?")
+            g.icon = short ? (s.gridCheck != nil ? "questionmark" : s.dynamic ? "waveform.path" : "minus") : nil
             fGrid.face = g
             var items = [fRail.idealWidth, fGrid.idealWidth, memRail.idealWidth]
             if !short && s.memory > 0 { items.append(memCount.ideal.width) }

@@ -423,6 +423,7 @@ import SwiftUI
         PKColor.railDivider.setFill(); CGRect(x: 0, y: 0, width: 1, height: b.height).fill()
         let nf = PKFont.label(10)
         let num = "\(i + 1)"
+        let on = PKContrast.on(c, alpha: 0.82)   // [swperf] ink on the blue pad was 2.5:1
         let nw = PKFont.width(num, nf)
         var total = nw
         var time: String?
@@ -432,11 +433,11 @@ import SwiftUI
             if nw + 3 + tw <= b.width { time = t; total = nw + 3 + tw }
         }
         var x = (b.midX - total / 2).rounded(.toNearestOrEven)
-        PKDraw.text(num, nf, color: set ? PKColor.ink : c, x: x, midY: b.midY)
+        PKDraw.text(num, nf, color: set ? on : c, x: x, midY: b.midY)
         x += nw + 3
-        if let time { PKDraw.text(time, PKFont.mono(9), color: PKColor.ink.withAlphaComponent(0.75), x: x, midY: b.midY) }
+        if let time { PKDraw.text(time, PKFont.mono(9), color: on, x: x, midY: b.midY) }
         if hover, set, !compact {
-            PKDraw.symbol("xmark", 7, .bold, color: PKColor.ink, center: CGPoint(x: xRect.midX - 0.5, y: xRect.midY))
+            PKDraw.symbol("xmark", 7, .bold, color: on, center: CGPoint(x: xRect.midX - 0.5, y: xRect.midY))
         }
     }
 

@@ -51,6 +51,7 @@ extension UIQA {
     /// Track tables on screen (TrackTable and the Perform browser).
     static func trackTables(in v: NSView) -> [NSTableView] {
         var out: [NSTableView] = []
+        if NSView.isVeiled(v) { return [] }   // [sw-bugs] a kept screen built at idle, not the one shown
         if let t = v as? NSTableView, t.delegate is TrackRowsProviding, t.numberOfRows > 0, t.visibleRect.width > 0 { out.append(t) }
         for sub in v.subviews { out += trackTables(in: sub) }
         return out
@@ -293,7 +294,8 @@ extension UIQA {
             #expect(h.frame("perf.tagFilter") != nil, "the Perform browser has the tag filter")
             let st = PerformBrowserState()
             st.tagFilter = TrackFilter(include: [12])
-            let r = st.rows(app.library, app.playlists, genres: [:], match: nil)
+            var r = st.rows(app.library, app.playlists, genres: [:], match: nil)
+            if st.isComputing { h.pump(0.5); r = st.rows(app.library, app.playlists, genres: [:], match: nil) }   // [sw-bugs] off main in the app
             #expect(r.count == 20 && r.allSatisfy { Int($0.id.dropFirst())! % 3 == 2 })
             st.tagFilter = TrackFilter()
         }

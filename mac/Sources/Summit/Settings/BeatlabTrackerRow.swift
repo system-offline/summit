@@ -29,9 +29,10 @@ struct BeatlabTrackerRow: View {
                 if let note = BeatlabTrackerText.note(st) { SyncNote(text: note, kind: .warn).padding(.bottom, Tokens.s2) }
             }
         }
-        .task {
+        .screenTask {   // [swshell] only while Settings is shown: it is kept alive, a plain .task went on behind every screen
             while !Task.isCancelled {
-                let next = try? core?.beatTracker()
+                let next = await Task.detached(priority: .utility) { [core] in try? core?.beatTracker() }.value   // off main
+                SettingsPolls.hit("beatTracker")
                 if next != st { st = next }
                 try? await Task.sleep(for: .seconds(3))
             }

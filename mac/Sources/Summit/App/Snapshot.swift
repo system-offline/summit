@@ -45,6 +45,7 @@ enum SnapshotRunner {
         window.ignoresMouseEvents = true   // invisible but on screen: never take the user's real clicks (Map agent)
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
         window.orderFrontRegardless()
+        window.makeFirstResponder(nil)   // as at launch
         await model.start()
         let loaded = Date()
         try? await Task.sleep(for: .seconds(o.wait))
@@ -106,6 +107,38 @@ enum SnapshotRunner {
                 m.changed()
             }
             try? await Task.sleep(for: .seconds(1.2))
+        }
+        // [swshell] SUMMIT_SNAPSHOT_PALETTE=<query> / SUMMIT_SNAPSHOT_GIG=1: the ⌘K list / the pre-gig check over the screen
+        // (their panels are windows of their own, which cacheDisplay can't capture: same views, same place).
+        func over<V: View>(_ v: V, _ s: CGSize) {
+            let c = window.contentView!, h = NSHostingView(rootView: v)
+            h.sizingOptions = []
+            h.frame = CGRect(x: ((c.bounds.width - s.width) / 2).rounded(), y: c.isFlipped ? 120 : c.bounds.height - 120 - s.height, width: s.width, height: s.height)
+            c.addSubview(h)
+        }
+        if let q = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_PALETTE"] {
+            let m = ShellPalette.makeModel(model); m.query = q
+            over(ShellPaletteView(m: m, run: { _ in }), ShellPaletteView.size)
+            try? await Task.sleep(for: .seconds(0.5))
+        } else if ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_GIG"] != nil {
+            let m = GigCheckModel(model); await m.read()
+            over(GigCheckView(m: m, close: {}), GigCheckView.size)
+            try? await Task.sleep(for: .seconds(0.5))
+        }
+        // [swlib] SUMMIT_SNAPSHOT_SETCHECK=list|bridge: Playlists with the Set check's content where its popover opens
+        // (a popover is a window of its own, which a snapshot can't hold); bridge = the first tempo jump's songs.
+        if let v = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_SETCHECK"], let c = window.contentView,
+           let p = (o.param.flatMap(Int.init)).flatMap(model.playlists.playlist) ?? model.playlists.playlists.first(where: { $0.ids.count > 10 }) {
+            let tracks = model.library.tracks(ids: p.ids)
+            let jump = SetCheck.items(tracks, PLSetCheckPrefs.options).first { if case .tempo = $0.note { return true }; return false }
+            let t0 = CACurrentMediaTime()
+            let s = PLSetCheckView(app: model, tracks: tracks, playlist: p.id, bridge: v == "bridge" ? jump?.row : nil)
+            while v == "bridge", jump != nil, s.found.isEmpty, CACurrentMediaTime() - t0 < 8 { try? await Task.sleep(for: .milliseconds(5)) }
+            print(String(format: "set check: %d tracks, %d notes, ready in %.0f ms", tracks.count, s.items.count, (CACurrentMediaTime() - t0) * 1000))
+            s.wantsLayer = true
+            s.layer?.backgroundColor = NSTokens.panel.cgColor
+            s.setFrameOrigin(NSPoint(x: 900, y: c.isFlipped ? 200 : c.bounds.height - 200 - s.frame.height))
+            c.addSubview(s)
         }
         let view = window.contentView!.superview ?? window.contentView!
         if o.bench == "scroll" { benchScroll(view, model: model); ProcessExit.leave(0) }

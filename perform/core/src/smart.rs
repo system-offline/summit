@@ -183,7 +183,11 @@ impl Compiler<'_> {
                 }
             }
             "genre" | "artist" | "title" | "album" | "label" | "comment" => self.text(&format!("t.{field}"), n),
-            "bpm" => self.range("t.bpm", n),
+            "bpm" => {
+                // [swlib] Lists show whole BPM: whole bounds compare what is shown (127.98 is 128), exact ones the tempo.
+                let whole = ["min", "max"].iter().filter_map(|k| num(n, k)).all(|x| x.fract() == 0.0);
+                self.range(if whole { "ROUND(t.bpm)" } else { "t.bpm" }, n)
+            }
             "year" => self.range("t.year", n),
             "plays" => {
                 let col = "(SELECT COUNT(*) FROM plays p WHERE p.track_id = t.id AND p.context <> 'preview')";

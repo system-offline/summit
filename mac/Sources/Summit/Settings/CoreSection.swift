@@ -28,10 +28,12 @@ struct CoreSection: View {
                 ready(core)
             }
         }
-        .task {
+        .screenTask {   // [swshell] only while Settings is shown: it is kept alive, a plain .task went on behind every screen
             await app.core.refresh()
             while !Task.isCancelled {
+                SettingsPolls.hit("core")
                 try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { break }
                 await app.core.refresh(light: !(showWhy || showImport))
             }
         }

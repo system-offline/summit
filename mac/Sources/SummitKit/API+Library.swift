@@ -20,7 +20,11 @@ public enum SearchMode: String, Codable, Sendable, CaseIterable {
 
 public struct OK: Codable, Sendable { public var ok: Bool? }
 public struct Created: Codable, Sendable { public var id: Int; public var version: Int? }
-public struct LikeReply: Codable, Sendable { public var id: String; public var liked: Bool }
+public struct LikeReply: Codable, Sendable {
+    public var id: String; public var liked: Bool
+    /// When it had been liked (reply to an unlike).
+    public var at: Double?
+}
 public struct VersionInfo: Codable, Sendable { public var version: String }
 
 public struct TrackFile: Codable, Sendable, Hashable {
@@ -63,8 +67,10 @@ public extension APIClient {
     func trackInfo(index: Int) async throws -> TrackInfo { try await get("/api/track/info", query: ["i": String(index)]) }
 
     @discardableResult
-    func setLiked(_ id: String, _ liked: Bool) async throws -> LikeReply {
-        try await post("/api/likes", ["id": .string(id), "liked": .bool(liked)])
+    func setLiked(_ id: String, _ liked: Bool, at: Double? = nil) async throws -> LikeReply {
+        var b: [String: JSONValue] = ["id": .string(id), "liked": .bool(liked)]
+        if let at { b["at"] = .number(at) }
+        return try await post("/api/likes", .object(b))
     }
 
     /// A real listen (30 s heard, or half a short track).

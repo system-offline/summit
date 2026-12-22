@@ -146,6 +146,8 @@ struct GridEditorView: View {
                 FlatButton(GES.analyseNow, icon: "waveform.badge.magnifyingglass", compact: true) { model.analyse() }
                     .help(GES.analyseHelp).fixedSize()
             }
+            FlatButton(Beat1S.open, icon: "1.circle", compact: true) { Beat1Window.shared.open(core: model.core) }
+                .help(Beat1S.openHelp).fixedSize().uiAnchor("ge.beat1")   // [onebar]
             IconButton("arrow.uturn.backward", help: GES.undo) { model.undo() }
                 .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command)
             IconButton("arrow.uturn.forward", help: GES.redo) { model.redo() }
@@ -162,6 +164,7 @@ struct GridEditorView: View {
         if let b = model.bpm { parts.append(String(format: "%.2f BPM", b)) }
         if let k = model.state.key { parts.append(k) }
         if model.state.grid != nil { parts.append(gridSourceText) }
+        if model.gridPlayed?.check == true { parts.append(Beat1S.notChecked) }
         if model.state.gridLocked { parts.append(GES.locked) }
         return parts.joined(separator: " · ")
     }
@@ -354,9 +357,9 @@ struct GridEditorView: View {
                 .help(GES.lockHelp).fixedSize()
             Menu {
                 Button(GES.revertAnalysed) { model.resetGrid() }
-                    .disabled(model.analyzedGrid == nil || model.state.grid?.source == "analyzed")
+                    .disabled(model.analyzedGrid == nil || model.state.activeSource == "analyzed")
                 Button(GES.revertImported(model.importedGrid?.importedFrom)) { model.revertToImported() }
-                    .disabled(model.importedGrid == nil || model.state.grid?.source == "imported")
+                    .disabled(model.importedGrid == nil || model.state.activeSource == "imported")
             } label: {
                 Label(GES.revertGrid, systemImage: "arrow.counterclockwise").font(Typo.label(10)).textCase(.uppercase)
             }
@@ -550,18 +553,18 @@ struct GridEditorView: View {
 enum GES {
     static var noTrack: String { L("ge.noTrack", en: "This track isn't in Summit's library database.") }
     static var untitled: String { L("ge.untitled", en: "Untitled") }
-    static var analysing: String { L("ge.analysing", en: "Analysing…") }
+    static var analysing: String { L("ge.analysing", en: "Analyzing…") }
     static var placing: String { L("ge.placing", en: "Placing auto cues…") }
     static var noGridTitle: String { L("ge.noGridTitle", en: "No beatgrid yet") }
-    static var noGridBody: String { L("ge.noGridBody", en: "Summit analyses tracks in the background. Analyse this one now to see its beats, sections and auto cues.") }
-    static var analyseNow: String { L("ge.analyseNow", en: "Analyse now") }
+    static var noGridBody: String { L("ge.noGridBody", en: "Summit analyzes tracks in the background. Analyze this one now to see its beats, sections and auto cues.") }
+    static var analyseNow: String { L("ge.analyseNow", en: "Analyze now") }
     static var undo: String { L("ge.undo", en: "Undo (⌘Z)") }
     static var redo: String { L("ge.redo", en: "Redo (⇧⌘Z)") }
     static var playHelp: String { L("ge.playHelp", en: "Play from the playhead (Space)") }
     static var metronome: String { L("ge.metronome", en: "Click") }
     static var metronomeHelp: String { L("ge.metronomeHelp", en: "Metronome click on the grid over the track: if it flams, the grid is off") }
     static var gridYours: String { L("ge.gridYours", en: "your grid") }
-    static var gridAnalysed: String { L("ge.gridAnalysed", en: "analysed grid") }
+    static var gridAnalysed: String { L("ge.gridAnalysed", en: "analyzed grid") }
     static var gridImported: String { L("ge.gridImported", en: "imported grid") }
     static var locked: String { L("ge.locked", en: "Locked") }
     static var lock: String { L("ge.lock", en: "Lock") }
@@ -583,11 +586,11 @@ enum GES {
     static var lockHelp: String { L("ge.lockHelp", en: "Locked grids are never replaced by re-analysis") }
     static var reset: String { L("ge.reset", en: "Reset") }
     static var gridRekordbox: String { L("ge.gridRekordbox", en: "rekordbox grid") }
-    static var resetHelp: String { L("ge.resetHelp2", en: "Go back to Summit's analysed grid or the grid imported from rekordbox (⌘Z brings the current one back)") }
+    static var resetHelp: String { L("ge.resetHelp2", en: "Go back to Summit's analyzed grid or the grid imported from rekordbox (⌘Z brings the current one back)") }
     static var revertGrid: String { L("ge.revertGrid", en: "Revert grid") }
-    static var revertAnalysed: String { L("ge.revertAnalysed", en: "Summit's analysed grid") }
+    static var revertAnalysed: String { L("ge.revertAnalysed", en: "Summit's analyzed grid") }
     static func revertImported(_ from: String?) -> String {
-        from == "rekordbox" ? L("ge.revertRekordbox", en: "rekordbox grid (as imported)") : L("ge.revertImported", en: "Imported grid")
+        from == "rekordbox" ? L("ge.revertRekordbox", en: "rekordbox's BPM (beats from Summit's analysis)") : L("ge.revertImported", en: "The imported BPM (beats from Summit's analysis)")
     }
     static var zoomIn: String { L("ge.zoomIn2", en: "Zoom in (=)") }
     static var zoomOut: String { L("ge.zoomOut2", en: "Zoom out (−)") }
@@ -631,10 +634,10 @@ enum GES {
     static var key: String { L("ge.key", en: "Key") }
     static var keyYours: String { L("ge.keyYours", en: "Your key (re-analysis keeps it)") }
     static var keyImported: String { L("ge.keyImported", en: "Imported key") }
-    static func keyAnalysed(_ k: String?) -> String { L("ge.keyAnalysed", en: "Analysed key; the dashed one is Summit's analysis") }
+    static func keyAnalysed(_ k: String?) -> String { L("ge.keyAnalysed", en: "Analyzed key; the dashed one is Summit's analysis") }
     static var keyLockHelp: String { L("ge.keyLockHelp", en: "Locked keys are never replaced by re-analysis") }
-    static var useAnalysed: String { L("ge.useAnalysed", en: "Use analysed") }
-    static var keyResetHelp: String { L("ge.keyResetHelp", en: "Back to Summit's analysed key") }
+    static var useAnalysed: String { L("ge.useAnalysed", en: "Use analyzed") }
+    static var keyResetHelp: String { L("ge.keyResetHelp", en: "Back to Summit's analyzed key") }
     static func keyName(_ camelot: String) -> String {
         let names = ["1A": "A♭m", "2A": "E♭m", "3A": "B♭m", "4A": "Fm", "5A": "Cm", "6A": "Gm", "7A": "Dm", "8A": "Am", "9A": "Em", "10A": "Bm", "11A": "F♯m", "12A": "D♭m",
                      "1B": "B", "2B": "F♯", "3B": "D♭", "4B": "A♭", "5B": "E♭", "6B": "B♭", "7B": "F", "8B": "C", "9B": "G", "10B": "D", "11B": "A", "12B": "E"]
@@ -660,7 +663,7 @@ enum GES {
 
     // [gridcues]
     static var keysHelp: String { L("ge.keysHelp", en: "Keys: Space play · ←/→ one beat (⇧ one bar) · 1–8 hot cue pads (set when empty, jump when set) · M memory cue · −/= zoom · ⌘Z undo. Opening this window never changes the track.") }
-    static var analyseHelp: String { L("ge.analyseHelp", en: "Some analysis is missing for this track (grid, waveform or sections). Analyse it now; your grid, key and cues stay (undo brings back anything that changed).") }
+    static var analyseHelp: String { L("ge.analyseHelp", en: "Some analysis is missing for this track (grid, waveform or sections). Analyze it now; your grid, key and cues stay (undo brings back anything that changed).") }
     static func barBeat(_ bar: Int, _ beat: Int) -> String { L("ge.barBeat", en: "bar {b} · beat {n}", ["b": bar, "n": beat]) }
     static var quantize: String { L("ge.quantize", en: "Quantize") }
     static var quantizeHelp: String { L("ge.quantizeHelp", en: "On: new and moved cues land on the nearest beat of the grid. Off: exactly where the playhead is.") }
@@ -670,7 +673,7 @@ enum GES {
     static var hotCues: String { L("ge.hotCues", en: "Hot cues") }
     static func hotCount(_ n: Int) -> String { L("ge.hotCount", en: "{n} of 8", ["n": n]) }
     static var padsEmptyHint: String { L("ge.padsEmpty", en: "No hot cues yet: click a pad (or press 1–8) to save the playhead there. Right-click the waveform to place one anywhere.") }
-    static var padsHint: String { L("ge.padsHint", en: "Click a set pad to jump there, an empty one to save the playhead · right-click to rename, recolour or delete · ⇧-click deletes") }
+    static var padsHint: String { L("ge.padsHint", en: "Click a set pad to jump there, an empty one to save the playhead · right-click to rename, recolor or delete · ⇧-click deletes") }
     static func rbSlot(_ i: Int) -> String { String(UnicodeScalar(UInt8(65 + max(0, min(i, 7))))) }
     static var padEmpty: String { L("ge.padEmpty", en: "empty") }
     static func padSetHelp(_ i: Int, _ at: String, auto: Bool) -> String {
@@ -684,7 +687,7 @@ enum GES {
     static var jumpHelp: String { L("ge.jumpHelp", en: "Click to jump here") }
     static var moveToPlayhead: String { L("ge.moveToPlayhead", en: "Move to the playhead") }
     static var rename: String { L("ge.rename", en: "Rename…") }
-    static var colour: String { L("ge.colour", en: "Colour") }
+    static var colour: String { L("ge.colour", en: "Color") }
     static func deletePad(_ i: Int) -> String { L("ge.deletePad", en: "Delete hot cue {n}", ["n": i + 1]) }
     static func setPadHere(_ i: Int) -> String { L("ge.setPadHere", en: "Set hot cue {n} at the playhead", ["n": i + 1]) }
     static func setPadAt(_ i: Int, _ old: String?) -> String {

@@ -564,6 +564,7 @@ final class LightModel {
     private func startPolling() {
         guard poll == nil else { return }
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+        t.tolerance = 0.05   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         poll = t
     }

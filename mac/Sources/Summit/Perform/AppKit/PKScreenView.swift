@@ -182,6 +182,7 @@ import SwiftUI
         if islandSinks == nil { islandSinks = collectIslandSinks() }
         model.holdSinks(islandSinks ?? [], suspended: !on)
         if on {
+            (lowerSlot as? PerformBrowserPaneView)?.takeController()   // [sw-bugs]
             Prewarm.idle("perform island sinks") { [weak self] in
                 guard let self, self.state.shown else { return false }
                 let fresh = self.collectIslandSinks()

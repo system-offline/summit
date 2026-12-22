@@ -94,7 +94,7 @@ public final class TagStore {
     public private(set) var revision = 0
     public private(set) var loaded = false
     /// Most recently used tag ids, newest first (the menus list them first).
-    public private(set) var recent: [Int] = (UserDefaults.standard.array(forKey: "tags.recent") as? [Int]) ?? []
+    public private(set) var recent: [Int] = (PlayerStore.prefs.array(forKey: "tags.recent") ?? UserDefaults.standard.array(forKey: "tags.recent")) as? [Int] ?? []
 
     @ObservationIgnored public private(set) var confirmed: [String: Set<Int>] = [:]
     @ObservationIgnored private var byID: [Int: TagInfo] = [:]
@@ -161,6 +161,18 @@ public final class TagStore {
         counts = n
     }
 
+    /// [swlib] Set one track's tags and keep the counts right (no recount over the whole library per tag applied).
+    @discardableResult private func put(_ id: String, _ new: Set<Int>) -> Bool {
+        let old = confirmed[id] ?? []
+        guard new != old else { return false }
+        for t in old where !new.contains(t) { counts[t, default: 1] -= 1 }
+        for t in new where !old.contains(t) { counts[t, default: 0] += 1 }
+        confirmed[id] = new.isEmpty ? nil : new
+        return true
+    }
+    /// [swlib] Bumped by every local tag edit: a write's answer only touches the local state while it is the newest.
+    @ObservationIgnored private var edits = 0
+
     private func changed() {
         revision += 1
         for f in onChange { f() }
@@ -219,6 +231,7 @@ public final class TagStore {
     public func batch(_ ids: [String], add: [Int], remove: [Int], actionName: String? = nil) -> Int {
         let ids = Array(NSOrderedSet(array: ids)) as? [String] ?? ids
         var n = 0
+        var before: [String: Set<Int>] = [:]
         for id in ids {
             var c = confirmed[id] ?? []
             let old = c
@@ -229,14 +242,12 @@ public final class TagStore {
                 c.insert(t)
             }
             for t in remove { c.remove(t) }
-            if c != old {
-                n += 1
-                confirmed[id] = c.isEmpty ? nil : c
-            }
+            if put(id, c) { n += 1; before[id] = old }
         }
         guard n > 0 else { return 0 }
         for t in add { touchRecent(t) }
-        recount()
+        edits += 1
+        let edit = edits
         changed()
         let body: JSONValue = ["uids": JSONValue(ids), "add": JSONValue(add), "remove": JSONValue(remove)]
         let api = api
@@ -246,13 +257,29 @@ public final class TagStore {
             do { return try await api.post("/api/tags/apply", body) as Applied } catch { self?.onError?(error); return nil }
         }
         last = Task { _ = await write.value }
-        Task { @MainActor [weak self] in if let r = await write.value { self?.applyLocal(r.after) } }
+        Task { @MainActor [weak self] in
+            let r = await write.value
+            guard let self else { return }
+            if let r {
+                // Older answers are dropped: a quick add → remove must not show the tag again in between.
+                if self.edits == edit { self.applyLocal(r.after) }
+            } else if self.edits == edit {
+                // Refused: the tracks go back to what they were, so nothing looks tagged that isn't.
+                var any = false
+                for (id, old) in before where self.put(id, old) { any = true }
+                if any { self.changed() }
+            } else {
+                await self.last?.value
+                await self.load()   // newer edits on top: take the core's state
+            }
+        }
         register { s in s.undoBatch(write) }
         if let actionName { undoManager?.setActionName(actionName) }
         return n
     }
 
     private func undoBatch(_ write: Task<Applied?, Never>) {
+        edits += 1
         later { [weak self] in
             guard let self, let r = await write.value else { return }
             self.applyLocal(r.before)
@@ -262,6 +289,7 @@ public final class TagStore {
     }
 
     private func redoBatch(_ write: Task<Applied?, Never>) {
+        edits += 1
         later { [weak self] in
             guard let self, let r = await write.value else { return }
             self.applyLocal(r.after)
@@ -277,14 +305,13 @@ public final class TagStore {
 
     /// Put rows in the local maps exactly as the core has them.
     private func applyLocal(_ rows: [RowState]) {
-        guard !rows.isEmpty else { return }
+        var any = false
         for r in rows {
             var c = confirmed[r.uid] ?? []
             if r.row?.status == "confirmed" { c.insert(r.tag) } else { c.remove(r.tag) }
-            confirmed[r.uid] = c.isEmpty ? nil : c
+            if put(r.uid, c) { any = true }
         }
-        recount()
-        changed()
+        if any { changed() }   // [swlib] usually nothing: the lists don't recompute twice per tag
     }
 
     /// Wait for every core write so far (tests, before reading the database).
@@ -294,7 +321,8 @@ public final class TagStore {
         recent.removeAll { $0 == t }
         recent.insert(t, at: 0)
         if recent.count > 8 { recent.removeLast(recent.count - 8) }
-        UserDefaults.standard.set(recent, forKey: "tags.recent")
+        // [swlib] FastPrefs: a standard write re-evaluates every @AppStorage view, once per tag applied.
+        PlayerStore.prefs.set(recent, forKey: "tags.recent")
     }
 
     // MARK: management (each one undoable; the inverse is registered synchronously so redo works)
@@ -457,6 +485,9 @@ public struct TagSnapshot: Sendable {
     public var confirmed: [String: Set<Int>]
     var byID: [Int: TagInfo]
     var categories: [TagCategory]
+    public init(confirmed: [String: Set<Int>], byID: [Int: TagInfo], categories: [TagCategory]) {
+        self.confirmed = confirmed; self.byID = byID; self.categories = categories
+    }
 
     public func matches(_ t: Track, _ f: TrackFilter) -> Bool {
         if let b = f.bpm, !b.contains(t.bpm) { return false }
@@ -551,5 +582,18 @@ public struct TagSnapshot: Sendable {
             scored.append((Double(shared) / Double(mine.union(theirs).count), t))
         }
         return scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1.index < $1.1.index }.prefix(limit).map(\.1)
+    }
+}
+
+extension TagSnapshot {
+    /// [swperf] A track's tags in the categories with these lower-case names (Perform's Next).
+    public func tagIDs(_ id: String, in names: Set<String>) -> Set<Int> {
+        guard let set = confirmed[id], !set.isEmpty else { return [] }
+        let cats = Set(categories.filter { names.contains($0.name.lowercased()) }.map(\.id))
+        return set.filter { byID[$0].map { cats.contains($0.category) } ?? false }
+    }
+    /// [swperf] Tag names in catalogue order.
+    public func names(_ ids: Set<Int>) -> [String] {
+        ids.compactMap { byID[$0] }.sorted { ($0.category, $0.position, $0.id) < ($1.category, $1.position, $1.id) }.map(\.name)
     }
 }

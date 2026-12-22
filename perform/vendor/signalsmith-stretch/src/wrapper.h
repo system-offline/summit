@@ -21,6 +21,7 @@ void signalsmith_stretch_destroy(signalsmith_stretch_t *handle);
 
 // Resets the instance.
 void signalsmith_stretch_reset(signalsmith_stretch_t *handle);
+void signalsmith_stretch_reset_weight(signalsmith_stretch_t *handle, float product_weight);
 
 // Gets the current input latency in frames.
 size_t signalsmith_stretch_input_latency(signalsmith_stretch_t *handle);

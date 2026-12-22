@@ -29,7 +29,10 @@ struct GESegment: Decodable, Hashable {
 
 /// What undo / redo restore.
 struct GEState: Equatable {
+    /// The grid the decks play ([onebar] `CorePlayedGrid`), which is what the editor shows and edits.
     var grid: CoreBeatgrid?
+    /// Which stored grid is the active one: undo puts it back (an imported BPM can be active while `grid` is analysed).
+    var activeSource: String?
     var gridLocked: Bool
     var key: String?
     var keySource: String?
@@ -53,10 +56,14 @@ final class GridEditorModel {
     private(set) var artist = ""
     private(set) var path: String?
     private(set) var duration: Double = 0
-    private(set) var state = GEState(grid: nil, gridLocked: false, key: nil, keySource: nil, keyLocked: false, cues: [])
+    private(set) var state = GEState(grid: nil, activeSource: nil, gridLocked: false, key: nil, keySource: nil, keyLocked: false, cues: [])
     private(set) var analyzedGrid: CoreBeatgrid?
     /// [gridcues] The grid imported from rekordbox (or another app), kept next to the others: "Revert" can go back to it.
     private(set) var importedGrid: CoreBeatgrid?
+    /// [onebar] Why the shown grid is the one, and whether it still needs checking.
+    private(set) var gridPlayed: CorePlayedGrid?
+    /// The BPM the library shows (the active row's; the played grid can be measured a hair apart).
+    @ObservationIgnored private var libraryBPM: Double?
     private(set) var analyzedKey: String?
     private(set) var beats: [GEBeat] = []
     private(set) var markers: [GEMarker] = []
@@ -97,8 +104,11 @@ final class GridEditorModel {
     var selectedCue: Int64?
     var metronome = true
 
-    @ObservationIgnored private var undoStack: [GEState] = []
-    @ObservationIgnored private var redoStack: [GEState] = []
+    /// [swperf] A step keeps both sides: undo takes back only what the step changed. Writing the whole old state back
+    /// deleted pads and memory cues a deck had saved since (nudge the grid, set a hot cue on the deck, ⌘Z).
+    private struct Step { var before: GEState; var after: GEState }
+    @ObservationIgnored private var undoStack: [Step] = []
+    @ObservationIgnored private var redoStack: [Step] = []
     private(set) var canUndo = false
     private(set) var canRedo = false
     @ObservationIgnored private var taps: [Double] = []
@@ -123,11 +133,12 @@ final class GridEditorModel {
             detail = core.waveform(trackID: t.id, resolution: "detail").map { GEWave(bps: $0.binsPerSecond, bytes: [UInt8]($0.data)) }
             overview = core.waveform(trackID: t.id, resolution: "overview").map { GEWave(bps: $0.binsPerSecond, bytes: [UInt8]($0.data)) }
         }
-        let active = t.grids.first { $0.isActive }
+        gridPlayed = t.played
+        libraryBPM = t.bpm
         analyzedGrid = t.grids.first { $0.source == "analyzed" }
         importedGrid = t.grids.first { $0.source == "imported" }
         analyzedKey = t.keys.first { $0.source == "analyzed" }?.key
-        state = GEState(grid: active, gridLocked: t.gridLocked, key: t.key, keySource: t.keySource, keyLocked: t.keyLocked,
+        state = GEState(grid: t.played?.grid, activeSource: t.grids.first { $0.isActive }?.source, gridLocked: t.gridLocked, key: t.key, keySource: t.keySource, keyLocked: t.keyLocked,
                         cues: t.cues.sorted(by: GridEditorModel.cueOrder))
         segments = (try? core.call("segments.list", ["id": CoreJSON.int(t.id)], as: [GESegment].self)) ?? []
         sectionsWhy = core.sectionsWhy(uid: uid)   // [fuse]
@@ -238,7 +249,7 @@ final class GridEditorModel {
         let before = state
         guard next != before else { return }
         write(next, from: before)
-        undoStack.append(before)
+        undoStack.append(Step(before: before, after: next))
         if undoStack.count > 200 { undoStack.removeFirst() }
         redoStack.removeAll()
         syncUndo()
@@ -246,26 +257,44 @@ final class GridEditorModel {
     }
 
     func undo() {
-        guard let prev = undoStack.popLast() else { return }
-        redoStack.append(state)
-        write(prev, from: state)
+        guard let step = undoStack.popLast() else { return }
+        redoStack.append(step)
+        let now = cueBase
+        write(Self.moved(now, from: step.after, to: step.before), from: now)
         syncUndo()
         reloadAfterWrite()
     }
 
     func redo() {
-        guard let next = redoStack.popLast() else { return }
-        undoStack.append(state)
-        write(next, from: state)
+        guard let step = redoStack.popLast() else { return }
+        undoStack.append(step)
+        let now = cueBase
+        write(Self.moved(now, from: step.before, to: step.after), from: now)
         syncUndo()
         reloadAfterWrite()
     }
 
     /// Record a change made by an API call (accept / clear / regenerate): undo writes `before` back.
     private func recorded(_ before: GEState) {
-        undoStack.append(before)
+        undoStack.append(Step(before: before, after: state))
         redoStack.removeAll()
         syncUndo()
+    }
+
+    /// `now` with the change `a` → `b` applied: fields the step left alone, and cues it didn't touch, stay as they are.
+    /// A pad set since the step keeps its newer cue.
+    static func moved(_ now: GEState, from a: GEState, to b: GEState) -> GEState {
+        var s = now
+        if a.grid != b.grid || a.gridLocked != b.gridLocked { s.grid = b.grid; s.gridLocked = b.gridLocked }
+        if a.key != b.key || a.keySource != b.keySource || a.keyLocked != b.keyLocked { s.key = b.key; s.keySource = b.keySource; s.keyLocked = b.keyLocked }
+        if a.cues != b.cues {
+            func same(_ x: CoreCue, _ y: CoreCue) -> Bool { x.kind == y.kind && x.slot == y.slot && abs(x.startMs - y.startMs) < 0.5 && x.endMs == y.endMs }
+            let gone = a.cues.filter { !b.cues.contains($0) }, back = b.cues.filter { !a.cues.contains($0) }
+            s.cues.removeAll { c in gone.contains { same($0, c) } }
+            for c in back where !s.cues.contains(where: { same($0, c) || (c.kind == "hot" && $0.kind == "hot" && $0.slot == c.slot) || (c.kind == "load" && $0.kind == "load") }) { s.cues.append(c) }
+            s.cues.sort(by: cueOrder)
+        }
+        return s
     }
 
     private func syncUndo() {
@@ -282,7 +311,7 @@ final class GridEditorModel {
     /// Tell decks, the library and lighting (GridEditRefresh) what the track's grid and key are now.
     private func postEdited() {
         var info: [String: Any] = ["uid": uid]
-        if let b = state.grid?.bpm { info["bpm"] = b }
+        if let b = libraryBPM ?? state.grid?.bpm { info["bpm"] = b }
         if let k = state.key { info["key"] = k }
         info["cues"] = state.cues   // [gridcues] decks holding the track take the editor's pads and memory cues
         NotificationCenter.default.post(name: .summitGridEdited, object: nil, userInfo: info)
@@ -291,13 +320,13 @@ final class GridEditorModel {
     private func write(_ s: GEState, from old: GEState) {
         do {
             let id = trackID
-            if s.grid != old.grid || s.gridLocked != old.gridLocked, let g = s.grid {
+            if s.grid != old.grid || s.activeSource != old.activeSource || s.gridLocked != old.gridLocked, let g = s.grid {
                 if g.source == "user" {
                     try core.setGrid(trackID: id, g)
                     if !s.gridLocked { try core.lockGrid(trackID: id, false) }
                 } else {
                     try core.lockGrid(trackID: id, false)
-                    try core.activateGrid(trackID: id, source: g.source)
+                    try core.activateGrid(trackID: id, source: s.activeSource ?? g.source)
                     if s.gridLocked { try core.lockGrid(trackID: id, true) }
                 }
             }
@@ -329,11 +358,13 @@ final class GridEditorModel {
         guard let g = state.grid, let r = edit(g, op, extra) else { return }
         var s = state
         s.grid = r.grid
+        s.activeSource = "user"
         s.gridLocked = true
         commit(s)
     }
 
     func nudge(ms: Double) { gridOp("shift", ["seconds": .double(ms / 1000)]) }
+    static func isDrag(_ dx: CGFloat) -> Bool { abs(dx) >= 3 }
     func commitDrag() {
         let d = dragShift
         dragShift = 0
@@ -370,7 +401,7 @@ final class GridEditorModel {
     func setGridLocked(_ on: Bool) {
         var s = state
         s.gridLocked = on
-        if on, var g = s.grid, g.source != "user" { g.source = "user"; s.grid = g }
+        if on, var g = s.grid, g.source != "user" { g.source = "user"; s.grid = g; s.activeSource = "user" }
         commit(s)
     }
 
@@ -379,6 +410,7 @@ final class GridEditorModel {
         guard let a = analyzedGrid else { return }
         var s = state
         s.grid = a
+        s.activeSource = a.source
         s.gridLocked = false
         commit(s)
     }
@@ -388,6 +420,7 @@ final class GridEditorModel {
         guard let g = importedGrid else { return }
         var s = state
         s.grid = g
+        s.activeSource = g.source
         s.gridLocked = false
         commit(s)
     }
@@ -492,6 +525,7 @@ final class GridEditorModel {
         var s = cueBase
         guard let i = s.cues.firstIndex(where: { $0.kind == c.kind && $0.slot == c.slot && abs($0.startMs - c.startMs) < 0.5 }) else { return }
         s.cues[i].color = hex
+        s.cues[i].source = "user"   // [swperf] like a rename: placing the auto cues again threw the colour away
         commit(s)
     }
 
@@ -577,6 +611,7 @@ final class GridEditorModel {
                 self.detail = nil
                 self.load()
                 if self.state != before { self.recorded(before) }
+                PerformModel.shared.analysisChanged(core: core)   // [swperf] decks holding the track show the new sections
                 if self.state.grid != before.grid || self.state.key != before.key { self.postEdited() }
                 self.audition.updateBeats(self.beats, metronome: self.metronome)
             }
@@ -612,6 +647,7 @@ final class GridEditorModel {
     func tick() {
         guard audition.playing else { return }
         playhead = audition.position
+        if duration > 0, playhead >= duration { audition.stop(); playhead = duration; return }   // [swperf] it ran on past the end for ever
         if playhead > viewStart + span * 0.8 || playhead < viewStart { viewStart = max(0, playhead - span * 0.25) }
     }
 

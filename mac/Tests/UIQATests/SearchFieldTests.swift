@@ -171,7 +171,7 @@ extension UIQA {
             for legacy in [true, false] {
                 SearchViewController.legacy = legacy; ShellScreens.registerSearch()
                 for size in [CGSize(width: 1512, height: 982), CGSize(width: 1512, height: 945)] {
-                    for (name, route) in [("empty", Route(.search)), ("query", Route(.search, "q:Test track")), ("similar", Route(.search, "similar:3"))] {
+                    for (name, route) in [("empty", Route(.search)), ("query", Route(.search, "q:Test track")), ("similar", Route(.search, "similar:t3"))] {
                         let app = try LibraryShellLayoutTests.app(route)
                         if name != "empty" { app.router.searchQuery = name == "query" ? "Test track" : "" }
                         let h = UIHost(size: size) { RootView().environment(app) }

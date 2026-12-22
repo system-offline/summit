@@ -412,6 +412,15 @@ pub unsafe extern "C" fn pe_sample_rate(h: *const PEEngine) -> u32 {
 /// `PEFrame.decks[deck].load_gen == gen` and its status is ready (2) or error (3).
 #[no_mangle]
 pub unsafe extern "C" fn pe_load(h: *const PEEngine, deck: i32, path: *const c_char, bpm: f64, out_gen: *mut u64) -> i32 {
+    guard(|| pe_load_levelled(h, deck, path, bpm, f64::NAN, f64::NAN, out_gen))
+}
+
+/// `pe_load` with the track's measured loudness (LUFS) and true peak (dBTP), NaN = unknown: the deck
+/// plays it at the common level (automatic gain, perform/engine/src/limiter.rs).
+#[no_mangle]
+pub unsafe extern "C" fn pe_load_levelled(h: *const PEEngine, deck: i32, path: *const c_char, bpm: f64,
+    lufs: f64,
+    true_peak_db: f64, out_gen: *mut u64) -> i32 {
     let Some(e) = engine(h) else { return PE_ERR_NULL };
     let path = match cstr(path, "path") {
         Ok(p) => p,
@@ -424,8 +433,9 @@ pub unsafe extern "C" fn pe_load(h: *const PEEngine, deck: i32, path: *const c_c
         set_error(format!("deck must be 0..{}, got {deck}", PE_DECKS - 1));
         return PE_ERR_ARG;
     }
+    let known = |x: f64| x.is_finite().then_some(x);
     let bpm = if bpm.is_finite() && bpm > 0.0 { Some(bpm) } else { None };
-    guard(|| match e.load_with_gen(deck as u8, path, bpm) {
+    guard(|| match e.load_levelled(deck as u8, path, bpm, perform_engine::limiter::auto_gain_db(known(lufs), known(true_peak_db))) {
         Ok(gen) => {
             if !out_gen.is_null() {
                 *out_gen = gen;

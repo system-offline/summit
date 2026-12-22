@@ -29,6 +29,17 @@ impl Smooth {
         }
         self.value
     }
+    /// [perf] The next `out.len()` values (exactly what `next` returns, one by one).
+    #[inline]
+    pub fn fill(&mut self, out: &mut [f32]) {
+        if self.settled() {
+            out.fill(self.value);
+        } else {
+            for o in out {
+                *o = self.next();
+            }
+        }
+    }
     #[inline]
     pub fn settled(&self) -> bool {
         self.value == self.target

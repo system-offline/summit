@@ -185,6 +185,7 @@ import SwiftUI
     private let button = PKKey()
     private let progress = NSProgressIndicator()
     private var obs: PKObservation?
+    private var shown: PKObservation?
     private weak var popover: NSPopover?
     private var mode = 0   // 0 pads, 1 text only, 2 progress + text, 3 text + button, 4 button + hint
     static let colors: [NSColor] = PerformStemPads.colors.map { NSColor($0) }
@@ -228,6 +229,12 @@ import SwiftUI
         if window != nil, obs == nil {
             PerformStemsModel.shared.start()
             obs = PKObservation { [weak self] in self?.refresh() }
+            // [swperf] Without this nothing asked for the stems' state while Perform was up: the pads never turned ready and
+            // never lit (only the "…" popover's copy registered itself).
+            shown = PKObservation { [weak self] in
+                guard let self else { return }
+                PerformStemsModel.shared.setShown(self.d, self.state.shown, in: .row)
+            }
         }
     }
 

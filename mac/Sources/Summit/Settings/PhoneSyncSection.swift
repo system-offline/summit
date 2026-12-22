@@ -22,8 +22,9 @@ struct PhoneSyncSection: View {
                 SyncNote(text: L("ps.noCore", en: "Needs Summit's library database (Settings › Library database)."))
             }
         }
-        .task {
+        .screenTask {   // [swshell] only while Settings is shown: it is kept alive, a plain .task went on behind every screen
             while !Task.isCancelled {
+                SettingsPolls.hit("phoneSync")
                 await app.core.services?.refresh()
                 try? await Task.sleep(for: .seconds(5))
             }

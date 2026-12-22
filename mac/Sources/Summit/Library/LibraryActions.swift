@@ -43,7 +43,7 @@ struct LibraryActions {
     /// The track on the Map (shared convention "track:<index>").
     func showOnMap(_ id: String) { if let i = library.index(of: id) { router.go(.map, "track:\(i)") } }
     /// Search › Similar songs for this track.
-    func similar(_ id: String) { if let i = library.index(of: id) { router.go(.search, SearchRoute.similar(i)) } }
+    func similar(_ id: String) { if library.index(of: id) != nil { router.go(.search, SearchRoute.similar(id)) } }
 
     // MARK: playlists
 
@@ -84,10 +84,12 @@ enum LibraryRoute {
     }
 }
 
-/// Search route params: "q:<query>", "similar:<track index>" (shared convention, Shell/TrackMenu.swift).
+/// Search route params: "q:<query>", "similar:<track id>" (shared convention, Shell/TrackMenu.swift).
 enum SearchRoute {
     static func query(_ q: String) -> String { "q:" + q }
-    static func similar(_ index: Int) -> String { "similar:\(index)" }
+    /// [swlib] By track id: a row number names another song once the library reloads.
+    static func similar(_ id: String) -> String { "similar:" + id }
+    static func seed(_ param: String?) -> String? { param.flatMap { $0.hasPrefix("similar:") ? String($0.dropFirst(8)) : nil } }
 }
 
 /// A small native name prompt (sheet on the key window; plain modal otherwise).

@@ -89,7 +89,8 @@ final class LibSongsPane: LKView {
         let filtering = !filter.isEmpty
         tracks = listed.tracks
         // Summary.
-        summary.set(NSAttributedString(string: L("nTracks", ["n": tracks.count.formatted()]) + " · " + Track.format(seconds: Double(listed.seconds)),
+        let spelled = listed.spelled.map { L("lib.spelled", en: "Nothing matches as typed. Showing “{x}”", ["x": $0]) + " · " } ?? ""
+        summary.set(NSAttributedString(string: spelled + L("nTracks", ["n": tracks.count.formatted()]) + " · " + Track.format(seconds: Double(listed.seconds)),
                                        attributes: [.font: LibSongsPane.summaryFont, .foregroundColor: NSTokens.muted]))
         if tab == .songs { sort.selection = browse.songSort }
         // Group strip.

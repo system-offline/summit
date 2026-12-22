@@ -49,9 +49,6 @@ final class MapCanvasView: NSView, NSDraggingSource {
         lassoLayer.lineWidth = 1.5
         lassoLayer.lineDashPattern = [6, 4]
         lassoLayer.lineJoin = .round
-        let ants = CABasicAnimation(keyPath: "lineDashPhase")
-        ants.fromValue = 0; ants.toValue = -20; ants.duration = 0.6; ants.repeatCount = .infinity
-        lassoLayer.add(ants, forKey: "ants")
         lassoLayer.isHidden = true
         engine.onViewChange = { [weak self] in self?.viewMoved() }
         if snapshotMode {   // async state (neighbour rings, labels) lands after the first render
@@ -267,6 +264,7 @@ final class MapCanvasView: NSView, NSDraggingSource {
         switch g {
         case .lasso(let pts)?:
             lassoLayer.isHidden = true
+            lassoLayer.removeAnimation(forKey: "ants")
             if pts.count > 3 {
                 let poly = pts.map { SIMD2(Float($0.x), Float($0.y)) }
                 delegate?.canvasLasso(MapGeometry.lasso(engine.projected(), poly), add: e.modifierFlags.contains(.shift))
@@ -303,6 +301,11 @@ final class MapCanvasView: NSView, NSDraggingSource {
         path.closeSubpath()
         CATransaction.begin(); CATransaction.setDisableActions(true)
         lassoLayer.isHidden = false
+        if lassoLayer.animation(forKey: "ants") == nil {   // [swshell] only while a lasso is drawn (it ran for ever, hidden)
+            let ants = CABasicAnimation(keyPath: "lineDashPhase")
+            ants.fromValue = 0; ants.toValue = -20; ants.duration = 0.6; ants.repeatCount = .infinity
+            lassoLayer.add(ants, forKey: "ants")
+        }
         lassoLayer.path = path
         CATransaction.commit()
     }
