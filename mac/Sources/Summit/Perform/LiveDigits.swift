@@ -39,7 +39,7 @@ final class LiveDigits {
     private static var glyphs: [GlyphKey: CGImage] = [:]
 
     /// Work done (tests): shapes laid out, whole lines drawn, digit pictures swapped.
-    static private(set) var layouts = 0, wholeDraws = 0, swaps = 0
+    static private(set) var layouts = 0, wholeDraws = 0, swaps = 0, triesMade = 0
 
     private var style: Style?
     private var shape: Shape?
@@ -87,7 +87,7 @@ final class LiveDigits {
         switch known {
         case .digits(let sh):
             shape = sh; template = t
-            put(base, sh.base, CGRect(origin: .zero, size: st.size))
+            put(base, sh.base, Self.box(st))
             while cells.count < sh.cells.count {
                 let l = CALayer(); l.actions = base.actions; l.anchorPoint = .zero
                 cells.append(l); root.addSublayer(l)
@@ -102,7 +102,7 @@ final class LiveDigits {
             shape = nil; template = []
             for l in cells { l.isHidden = true }
             Self.wholeDraws += 1
-            put(base, Self.image(st, space) { _ in draw(s) }, CGRect(origin: .zero, size: st.size))
+            put(base, Self.image(st, space) { _ in draw(s) }, Self.box(st))
         }
     }
 
@@ -114,6 +114,11 @@ final class LiveDigits {
         guard w > 0, h > 0 else { return nil }
         return CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    }
+
+    /// The picture's frame: whole pixels, so a box of half a point isn't resampled.
+    private static func box(_ st: Style) -> CGRect {
+        CGRect(x: 0, y: 0, width: (st.size.width * st.scale).rounded() / st.scale, height: (st.size.height * st.scale).rounded() / st.scale)
     }
 
     /// A picture of the whole box, `body` drawing in points from the top left as in a flipped view.
@@ -184,7 +189,9 @@ final class LiveDigits {
         guard let full = image(st, space, { _ in draw(text) }).flatMap(bytes) else { return .whole }
         // The baseline: tried a pixel at a time around the font's own place until the pieces equal the full drawing.
         let mid = (st.size.height + st.font.ascender + st.font.descender) / 2 * st.scale   // from the top
-        let tries = (0...(2 * Int(8 * st.scale))).map { k in Int(mid.rounded()) + (k % 2 == 0 ? k / 2 : -(k + 1) / 2) }
+        // (Lines of one font sit the same way in boxes of one height: later shapes start with the baseline found before.)
+        let place = BaselineKey(font: st.font, height: st.size.height, scale: st.scale)
+        let tries = (baselines[place].map { [$0] } ?? []) + (0...(2 * Int(8 * st.scale))).map { k in Int(mid.rounded()) + (k % 2 == 0 ? k / 2 : -(k + 1) / 2) }
         for top in tries {
             let by = CGFloat(H - top)
             let fixed = image(st, space) { c in
@@ -211,12 +218,24 @@ final class LiveDigits {
             if let fixed { c.draw(fixed, in: CGRect(x: 0, y: 0, width: W, height: H)) }
             c.interpolationQuality = .none
             for cell in cells { if let p = picture(cell, 0, st, space) { c.draw(p, in: CGRect(x: cell.x, y: H - cell.y - cell.h, width: cell.w, height: cell.h)) } }
-            if let got = c.makeImage().flatMap(bytes), zip(got, full).allSatisfy({ abs(Int($0) - Int($1)) <= 2 }) {
+            triesMade += 1
+            if let got = c.makeImage().flatMap(bytes), same(got, full) {
+                baselines[place] = top
                 return .digits(Shape(base: fixed, cells: cells))
             }
         }
         return .whole
     }
 
+    private struct BaselineKey: Hashable { var font: NSFont; var height, scale: CGFloat }
+    private static var baselines: [BaselineKey: Int] = [:]
+
+    private static func same(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        guard a.count == b.count else { return false }
+        return a.withUnsafeBufferPointer { p in b.withUnsafeBufferPointer { q in
+            for i in 0..<p.count where abs(Int(p[i]) - Int(q[i])) > 2 { return false }
+            return true
+        } }
+    }
     private static func bytes(_ i: CGImage) -> [UInt8]? { i.dataProvider?.data.map { [UInt8]($0 as Data) } }
 }

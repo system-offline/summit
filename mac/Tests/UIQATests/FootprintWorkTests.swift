@@ -58,7 +58,7 @@ extension UIQA {
                 show(.perform); let r = Self.read(h, seconds: 3)
                 await Task.yield()
                 // Measured 2-3 % and 5-9 %; a view that re-runs itself for ever is 100 %.
-                #expect((r.instr - base.instr) / r.frames < 4_500_000, "a playing frame takes \((r.instr - base.instr) / r.frames / 1e6) M instructions (measured 2.3-2.5, was 3.2)")
+                #expect((r.instr - base.instr) / r.frames < 2_500_000, "a playing frame takes \((r.instr - base.instr) / r.frames / 1e6) M instructions (measured 1.4-1.75, was 3.2)")
                 #expect(base.cpu < 25, "4 decks playing behind the Library take \(base.cpu) % of a core")
                 #expect(r.cpu < 40, "4 decks playing on Perform take \(r.cpu) % of a core")
                 print(String(format: "[work] round %d ui_kinstr_per_frame %.1f ui_kcycles_per_frame %.1f engine_minstr_s %.1f ui_minstr_s %.1f wave_frames_s %.0f driver_hz %.0f wakeups_s %.0f base_wakeups_s %.0f engine_mcycles_s %.0f engine_cpu %.2f all_cpu %.2f",

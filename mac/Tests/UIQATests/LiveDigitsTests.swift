@@ -16,7 +16,7 @@ extension UIQA {
         return l
     }
     static func context(_ size: CGSize, _ scale: CGFloat, _ space: CGColorSpace) -> CGContext {
-        CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: Int(size.width * scale) * 4,
+        CGContext(data: nil, width: Int((size.width * scale).rounded()), height: Int((size.height * scale).rounded()), bitsPerComponent: 8, bytesPerRow: Int((size.width * scale).rounded()) * 4,
                   space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
     }
     static func bytes(_ c: CGContext) -> [UInt8] { [UInt8](UnsafeRawBufferPointer(start: c.data, count: c.bytesPerRow * c.height)) }
@@ -78,6 +78,33 @@ extension UIQA {
         }
     }
 
+    /// The mixer's master line (its own drawing, not a text field's), at both sizes and in between points.
+    @Test(arguments: [2.0, 1.0]) func masterLineLooksTheSame(scale: CGFloat) async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let space = CGColorSpace(name: CGColorSpace.sRGB)!, c = NSTokens.muted
+            for (f, h) in [(PKFont.mono(10), 16.0), (PKFont.mono(9), 13.0)] {
+                for x in [80.0, 80.37, 81.5] {
+                    let l = LiveDigits(), size = CGSize(width: 420, height: h), whole = LiveDigits.wholeDraws
+                    for t in ["−8.4 dBTP · −11.9 LUFS-S", "−1.0 dBTP · −9.3 LUFS-S · limiter −2.7 dB", "−1.1 dBTP · −8.6 LUFS-S · limiter −0.4 dB"] {
+                        let cg = Self.context(size, scale, space)
+                        cg.translateBy(x: 0, y: h * scale); cg.scaleBy(x: scale, y: -scale)
+                        NSGraphicsContext.saveGraphicsState()
+                        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+                        PKDraw.text(t, f, color: c, x: x, midY: h / 2)
+                        NSGraphicsContext.restoreGraphicsState()
+                        l.show(t, .init(font: f, color: c.cgColor, size: size, scale: scale, place: "x\(x)"), space: space, left: { _ in CGFloat(x) },
+                               draw: { s in PKDraw.text(s, f, color: c, x: x, midY: h / 2) })
+                        let d = Self.worst(Self.render(l.root, size, scale, space), Self.bytes(cg))
+                        #expect(d <= 2, "“\(t)” at \(Int(scale))x, x \(x): up to \(d)/255 off")
+                    }
+                    // At an x between pixels on a 1x screen the text system moves glyphs its own way: drawn whole is right there.
+                    if scale == 2 || x == x.rounded() { #expect(LiveDigits.wholeDraws == whole, "drawn whole at x \(x), \(Int(scale))x") }
+                }
+            }
+        }
+    }
+
     /// The label in a window next to the plain text field it replaces.
     @Test func labelInAWindowLooksLikeATextField() async throws {
         try await SharedStateGate.run {
@@ -99,10 +126,14 @@ extension UIQA {
                     var worst = 0, ink = 0
                     for y in 0..<rep.pixelsHigh { for x in 0..<(200 * s) {
                         let a = rep.colorAt(x: x, y: y)!, b = rep.colorAt(x: x + 200 * s, y: y)!
-                        for (p, q) in [(a.redComponent, b.redComponent), (a.greenComponent, b.greenComponent), (a.blueComponent, b.blueComponent), (a.alphaComponent, b.alphaComponent)] {
+                        let i = a.alphaComponent, j = b.alphaComponent   // what is added to the screen: colors times alpha
+                        for (p, q) in [(a.redComponent * i, b.redComponent * j), (a.greenComponent * i, b.greenComponent * j), (a.blueComponent * i, b.blueComponent * j), (i, j)] {
                             worst = max(worst, Int((abs(p - q) * 255).rounded())); if p > 0.2 { ink += 1 }
                         }
                     } }
+                    if let dir = ProcessInfo.processInfo.environment["DIGITS_DUMP"], t == k.texts.last {
+                        try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dir)/\(k.name).png"))
+                    }
                     #expect(ink > 0 && worst <= 3, "\(k.name) “\(t)” in a window: up to \(worst)/255 off (ink \(ink))")
                 }
                 #expect(new.accessibilityValue() == k.texts.last)
@@ -124,6 +155,27 @@ extension UIQA {
             #expect(b.2 > 100, "the times stand still")
             #expect(b.0 <= 4 && b.1 <= 8, "\(b.0) layouts and \(b.1) whole lines in 3 s of playing")
             m.deckCount = 2; h.pump(0.3)
+        }
+    }
+
+    /// A new shape (one more digit, a box of another width after a deck switch) is cheap to make.
+    @Test func aNewShapeIsCheap() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let space = CGColorSpace(name: CGColorSpace.sRGB)!, f = PKFont.mono(11), l = LiveDigits()
+            var ms: [Double] = [], tries = 0
+            for i in 0..<20 {
+                let size = CGSize(width: 90 + Double(i), height: 17), n = LiveDigits.triesMade, t = CACurrentMediaTime()
+                l.show("+\(i % 2 == 0 ? "1" : "")3.21%", .init(font: f, color: NSColor.white.cgColor, size: size, scale: 2, place: "l"), space: space, left: { _ in 2 },
+                       draw: { s in let g = Self.label(s, f, .left, .white, size); g.cell!.draw(withFrame: g.bounds, in: g) })
+                if i > 0 { ms.append((CACurrentMediaTime() - t) * 1000); tries = max(tries, LiveDigits.triesMade - n) }
+            }
+            ms.sort()
+            print(String(format: "[digits] a new shape: median %.2f ms, worst %.2f ms, %d baseline tried", ms[ms.count / 2], ms.last!, tries))
+            #expect(tries == 1)
+            #if !DEBUG   // a debug build's times say nothing
+            #expect(ms[ms.count / 2] < 1, "a new shape takes \(ms[ms.count / 2]) ms")
+            #endif
         }
     }
 
