@@ -119,6 +119,8 @@ import Testing
         #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0, fallback: nil) == "MacBook Pro Speakers")
         #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0, fallback: "DDJ-FLX10 isn't connected")?
             .contains("missing") == true)
+        #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0,
+                                        fallback: "DDJ-FLX10 won't open: playing on MacBook Pro Speakers until it does") == "MacBook Pro Speakers · picked device won't open")
         #expect(AudioOutputLogic.status(device: "null", masterPair: nil, phonesPair: nil, fallback: nil) == nil)
         #expect(AudioOutputLogic.pairs(channels: 4) == [0, 2] && AudioOutputLogic.pairs(channels: 2) == [0] && AudioOutputLogic.pairs(channels: 7) == [0, 2, 4])
     }
