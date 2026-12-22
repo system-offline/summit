@@ -182,6 +182,156 @@ extension UIQA {
         }
     }
 
+    // MARK: round 2
+
+    /// Stopping Perform's audio must not turn the lights off: they hold a look, and the next engine gets them back.
+    @Test func lightsHoldWhenTheAudioStops() async throws {
+        try await with { r in
+            let perf = PerformModel.shared
+            LightEnergy.shared.set(.high); r.m.runSnapshotScript("on"); r.m.refresh()
+            #expect(r.m.isOn)
+            var buf: [LightFixture] = []
+            @MainActor func lit() -> Int { let n = r.m.fixtures(into: &buf); return buf.prefix(n).filter { $0.intensity > 0.3 }.count }
+            weak var old = perf.engine
+            let frames = r.m.liveLighting?.frame().frames ?? 0
+            perf.stopAudio()
+            #expect(perf.engine == nil)
+            r.m.refresh()
+            try? await Task.sleep(for: .milliseconds(400))
+            #expect(r.m.isOn && r.m.holding, "the lights went off with the audio: \(r.m.lastError ?? "")")
+            #expect(lit() == r.m.venue?.fixtures.count, "the rig is dark: \(lit()) lit")
+            #expect((r.m.liveLighting?.frame().frames ?? 0) > frames, "the lighting thread was restarted")
+            #expect(old == nil, "the old engine (and the sound card) is still held")
+            // Steady: no motion or strobe while holding.
+            let a = buf.map(\.intensity)
+            try? await Task.sleep(for: .milliseconds(150)); _ = lit()
+            #expect(zip(a, buf.map(\.intensity)).allSatisfy { abs($0 - $1) < 0.02 })
+            r.m.refresh(); r.host.pump(0.2)
+            #expect(r.m.darkText?.contains("hold") == true, "nothing says why the lights stay on")
+
+            perf.startAudio(); r.m.refresh()
+            try? await Task.sleep(for: .milliseconds(200))
+            #expect(r.m.isOn && r.m.liveSource != nil && r.m.engineIsPerforms, "the new engine didn't get the lights")
+            #expect(lit() > 0, "dark between the audio coming back and the first track")
+            // Off while holding is off, and stays off.
+            perf.stopAudio(); r.m.refresh()
+            #expect(r.m.holding)
+            r.m.turnOff(); r.m.refresh()
+            #expect(!r.m.isOn && !r.m.holding && lit() == 0)
+        }
+    }
+
+    /// A pseudo-terminal stands in for the Enttec (a real serial device to the engine, no hardware).
+    private final class FakeEnttec: @unchecked Sendable {
+        let link = NSTemporaryDirectory() + "summit-fake-enttec-\(UUID().uuidString.prefix(8))"
+        private var master: Int32 = -1
+        private let lock = NSLock()
+        private var _bytes = 0
+        var bytes: Int { lock.lock(); defer { lock.unlock() }; return _bytes }
+        func plug() {
+            master = posix_openpt(O_RDWR | O_NOCTTY)
+            grantpt(master); unlockpt(master)
+            try? FileManager.default.removeItem(atPath: link)
+            try? FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: String(cString: ptsname(master)))
+            let fd = master
+            Thread.detachNewThread { [self] in
+                var b = [UInt8](repeating: 0, count: 4096)
+                while true { let n = read(fd, &b, 4096); if n <= 0 { return }; lock.lock(); _bytes += n; lock.unlock() }
+            }
+        }
+        func unplug() { try? FileManager.default.removeItem(atPath: link); close(master) }
+    }
+
+    @Test func aLostOutputSaysSoWhereTheUserLooks() async throws {
+        try await with { r in
+            let fake = FakeEnttec(); fake.plug()
+            LightEnergy.shared.set(.high); r.m.runSnapshotScript("on")
+            @MainActor func wait(_ s: Double = 4, _ ok: @MainActor () -> Bool) async -> Bool {
+                let t0 = Date()
+                while Date().timeIntervalSince(t0) < s { r.m.refresh(); r.host.pump(0.03); if ok() { return true }; try? await Task.sleep(for: .milliseconds(30)) }
+                return false
+            }
+            r.m.setOutput(.enttec(fake.link, universe: 0))
+            defer { r.m.setOutput(.none); fake.unplug() }
+            let sent = await wait { fake.bytes > 5000 && r.m.outputOK }
+            #expect(sent, "no DMX frames reached the simulated adapter: \(r.m.outputError ?? "")")
+            #expect(r.m.outputNotice == nil)
+            let before = ["light.toolbar", "light.deckRow", "light.stageColumn", "light.status"].map { r.host.frame($0) }
+            fake.unplug()
+            let lost = await wait { r.m.outputNotice != nil }
+            #expect(lost, "the lost output is only in the status line")
+            r.host.pump(0.1)
+            #expect(r.host.frame("light.notice") != nil, "the stage doesn't show it")
+            #expect(["light.toolbar", "light.deckRow", "light.stageColumn", "light.status"].map { r.host.frame($0) } == before, "the notice moved the screen")
+            if let d = ProcessInfo.processInfo.environment["STAGE_DUMP"] { r.host.savePNG(d + "/notice-lighting.png") }
+            r.m.outputNoticeDismissed = true
+            #expect(r.m.outputNotice == nil)
+            r.m.reopenOutput()   // still gone: asked for by the user, so it says so again
+            #expect(r.m.outputNotice != nil)
+            r.app.router.go(.perform); r.host.pump(0.6)
+            #expect(r.host.frame("perform.lightNotice") != nil, "Perform doesn't show it")
+            if let d = ProcessInfo.processInfo.environment["STAGE_DUMP"] { r.host.savePNG(d + "/notice-perform.png") }
+            fake.plug()
+            r.m.reopenOutput()
+            let back = await wait { r.m.outputError == nil && r.m.outputOK }
+            #expect(back && r.m.outputNotice == nil, "still lost after Reopen: \(r.m.outputError ?? "")")
+        }
+    }
+
+    @Test func everyRigCanGoBackToItsOriginal() async throws {
+        try await with { r in
+            guard let first = r.rig.doc?.fixtures.first else { print("LightingRigTests: no MAIN venue to copy; skipped"); return }
+            let file = LightRigFile.file("MAIN"), original = try Data(contentsOf: file)
+            try? FileManager.default.removeItem(at: LightRigFile.original("MAIN"))
+            defer { try? original.write(to: file); try? FileManager.default.removeItem(at: LightRigFile.original("MAIN")) }
+            #expect(!LightRigFile.canRestore("MAIN"))
+            r.rig.move(first.id, x: 1.5, z: 3); await r.rig.settle()
+            r.rig.move(first.id, x: 2.5, z: 3); await r.rig.settle()
+            #expect(try Data(contentsOf: LightRigFile.original("MAIN")) == original, "the first state is the one kept")
+            #expect(LightRigFile.canRestore("MAIN") && !LightRigFile.names().contains("originals"))
+            r.rig.restoreOriginal()
+            #expect(try Data(contentsOf: file) == original && r.rig.fixture(first.id)?.position == first.position)
+            r.app.undoManager.undo(); r.host.pump(0.05)
+            #expect(r.rig.fixture(first.id)?.position?.first == 2.5, "restoring can be undone")
+
+            // Rename and delete: not the rig in use, not MAIN; both undoable.
+            let a = await newRig(r)
+            #expect(!r.rig.rename(a, to: "x") && !r.rig.rename(a, to: nil), "the rig in use")
+            r.rig.choose("MAIN")
+            #expect(!r.rig.rename("MAIN", to: nil))
+            let b = a + " renamed"
+            #expect(r.rig.rename(a, to: b) && r.rig.names.contains(b) && !r.rig.names.contains(a) && LightRigFile.load(b)?.name == b)
+            r.host.pump(0.1)   // its own undo step, as two clicks are
+            #expect(r.rig.rename(b, to: nil) && !r.rig.names.contains(b))
+            r.app.undoManager.undo(); r.host.pump(0.05)
+            #expect(r.rig.names.contains(b), "undo brings a deleted rig back")
+            r.app.undoManager.undo(); r.host.pump(0.05)
+            #expect(r.rig.names.contains(a) && !r.rig.names.contains(b), "undo renames it back")
+        }
+    }
+
+    /// A build dragged past the start or the end stays in the track, whole, on the bar lines.
+    @Test func buildsStayInsideTheTrack() {
+        #expect(LightTimeline.inside(-6, 2, lo: -1, hi: 100, bar: 4) == (2, 10))
+        #expect(LightTimeline.inside(96, 106, lo: 0, hi: 100, bar: 4) == (88, 98))
+        #expect(LightTimeline.inside(8, 16, lo: 0, hi: 100, bar: 4) == (8, 16))
+        #expect(LightTimeline.inside(-4, 110, lo: 0, hi: 100, bar: 4) == (0, 114))
+    }
+
+    /// Blackout and master changed elsewhere (a control surface goes straight to the engine) show on the screen.
+    @Test func theScreenFollowsTheControlSurface() async throws {
+        try await with { r in
+            LightEnergy.shared.set(.high); r.m.runSnapshotScript("on"); r.m.refresh()
+            let was = r.m.master
+            defer { r.m.setBlackout(false); r.m.setMaster(was) }
+            r.m.setMaster(1)
+            try? await Task.sleep(for: .milliseconds(700)); r.m.refresh()
+            try r.m.liveLighting?.setMaster(0.4); try r.m.liveLighting?.setBlackout(true)
+            try? await Task.sleep(for: .milliseconds(150)); r.m.refresh()
+            #expect(r.m.blackout && abs(r.m.master - 0.4) < 0.01, "the screen says \(r.m.master), blackout \(r.m.blackout)")
+        }
+    }
+
     @Test func fourTabsFitTheNarrowestPanel() {
         let t = LSegmented(["Tracks", "Shows", "Pixel bars", "Rig"])
         #expect(t.idealWidth + 2 * Tokens.s3 <= LightScreen.panelMin, "tabs need \(t.idealWidth)")

@@ -41,6 +41,13 @@ public struct Lighting: @unchecked Sendable {
 
     public func disable() { _ = pe_light_disable(engine.h) }
 
+    /// [rig] Take over another engine's running lighting without a restart: the DMX output stays open and sending, the
+    /// venue, settings, holds and overrides stay. The lights then follow this engine's decks; load their shows again.
+    public func takeOver(from other: Engine) throws {
+        let r = pe_light_move(other.h, engine.h)
+        if r != PE_OK { throw EngineError.last(r) }
+    }
+
     public var isEnabled: Bool { pe_light_enabled(engine.h) }
 
     // MARK: shows

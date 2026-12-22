@@ -67,7 +67,7 @@ final class LightPixelModel {
 
     /// [spatial] Bar `id` is mounted upside down (segment 1 at the top): saved in the pixel venue.
     func setFlip(_ id: UInt32, _ on: Bool) {
-        do { try Lighting.pixelFlip(id: id, on) } catch { planError = error.localizedDescription; return }
+        do { try LightRigFile.keepOriginal(LightPixelPrefs.venueName); try Lighting.pixelFlip(id: id, on) } catch { planError = error.localizedDescription; return }
         plan = Lighting.pixelInfo()?.venue ?? plan
         select(selected)
         let m = LightModel.shared
@@ -126,7 +126,7 @@ struct LightPixelPanel: View {
             HStack(spacing: Tokens.s2) {
                 Text(L("px.rig", en: "Bars")).labelStyle(10)
                 Segmented(selection: Binding(get: { model.pixelBars }, set: { model.setPixelBars($0) }),
-                          options: [(false, L("px.rig.one", en: "One colour (8-ch)")),
+                          options: [(false, L("px.rig.one", en: "One color (8-ch)")),
                                     (true, L("px.rig.px", en: "Pixel bars (53-ch)"))],
                           compact: true)
                     .fixedSize()
@@ -134,7 +134,7 @@ struct LightPixelPanel: View {
             }
             Text(model.pixelBars
                  ? L("px.rig.px.msg", en: "Each bar is 16 cells: patterns run along and across the bars. The bars must be set to 53CH at the addresses below.")
-                 : L("px.rig.one.msg", en: "Each bar shows one colour, as with SoundSwitch. Pixel patterns are shown as the bar's average."))
+                 : L("px.rig.one.msg", en: "Each bar shows one color, as with SoundSwitch. Pixel patterns are shown as the bar's average."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Button { withAnimation(.easeOut(duration: 0.15)) { showSetup.toggle() } } label: {
                 Label(L("px.setup", en: "Set up the bars"), systemImage: showSetup ? "chevron.down" : "chevron.right")
@@ -217,7 +217,7 @@ struct LightPixelPanel: View {
             return t.map { "\($0.pattern) \(Int($0.progress * 100))%" }.joined(separator: " · ")
         }
         if (model.status?.pixel_fixtures ?? 0) == 0 {
-            return L("px.live.onecol", en: "Bars are one colour each: patterns show as their average.")
+            return L("px.live.onecol", en: "Bars are one color each: patterns show as their average.")
         }
         return L("px.live.idle", en: "Click to layer a pattern over the show for a few beats.")
     }

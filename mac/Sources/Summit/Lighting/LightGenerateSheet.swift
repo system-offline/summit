@@ -24,7 +24,9 @@ struct LightGenerateSheet: View {
     /// [rows] this show's Big moments: picked, and left out with why (single track with a show)
     @State private var ideasReport: LightIdeasReport?
     @State private var momentsOpen = false
-    @State private var contentH: CGFloat = 560
+    /// [rig] The settings' height when the sheet opened, kept until it closes: opening Fine tune, the moves or a banner
+    /// scrolls inside the sheet and never changes its size (nil = not measured yet).
+    @State private var contentH: CGFloat?
     private var m: LightModel { LightModel.shared }
 
     static let width: CGFloat = 660
@@ -37,6 +39,7 @@ struct LightGenerateSheet: View {
                 .help(title)
             LightRowsPreview(p: p).uiAnchor("lsheet.preview")
             Hairline()
+            ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     main.uiAnchor("lsheet.main")
@@ -47,12 +50,13 @@ struct LightGenerateSheet: View {
                 }
                 .padding(.trailing, 6)
                 .uiAnchor("light.sheet.content")   // [lightfit] the settings' own height (the sheet scrolls when capped)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentH = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if contentH == nil, $0 > 100 { contentH = $0 } }
             }
             .scrollIndicators(.automatic)
-            // as tall as the settings, up to the window: help lines have a fixed height, so dragging a slider never
-            // resizes the sheet (only opening Fine tune / Variation / the moves does, and then it scrolls if needed)
-            .frame(minHeight: 200, idealHeight: contentH, maxHeight: contentH)
+            .onChange(of: fineOpen) { _, on in if on { withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo("fine", anchor: .bottom) } } }
+            .onChange(of: variationOpen) { _, on in if on { withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo("variation", anchor: .bottom) } } }
+            }
+            .frame(minHeight: 200, idealHeight: contentH ?? 560, maxHeight: contentH ?? 560)
             .uiAnchor("lsheet.scroll")
             Hairline()
             footer.uiAnchor("lsheet.footer")
@@ -106,7 +110,7 @@ struct LightGenerateSheet: View {
                                 .font(Typo.small).foregroundStyle(Color.orange.opacity(0.9)).lineLimit(1).fixedSize()
                             Button(L("lsheet.reset", en: "Reset")) { p = resetToFeel() }
                                 .buttonStyle(.plain).font(Typo.small).foregroundStyle(Tokens.cyan).fixedSize()
-                                .help(L("lsheet.reset.h", en: "Every control back to the {f} feel, every effect on Auto (the colours and the variation stay)", ["f": LightNames.style(p.style)]))
+                                .help(L("lsheet.reset.h", en: "Every control back to the {f} feel, every effect on Auto (the colors and the variation stay)", ["f": LightNames.style(p.style)]))
                         }
                     }
                     .frame(height: 15, alignment: .leading)
@@ -116,7 +120,7 @@ struct LightGenerateSheet: View {
                   help: busyHelp, changed: p.feelChanges.contains("busy"), anchor: "lsheet.busy", tip: busyTip)
             scale(L("lsheet.flash", en: "Flash"), $p.strobe, lo: L("lsheet.none", en: "None"), hi: L("lsheet.every", en: "Every hit"),
                   help: flashHelp, changed: p.feelChanges.contains("flash"), anchor: "lsheet.flash")
-            row(L("lsheet.colours", en: "Colours")) {
+            row(L("lsheet.colours", en: "Colors")) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         LightColoursPicker(p: $p)
@@ -143,11 +147,11 @@ struct LightGenerateSheet: View {
 
     private var feelLine: String {
         switch p.style {
-        case "chill": L("lsheet.f.chill", en: "Chill: soft pulses and washes, no strobe, colours change slowly.")
-        case "party": L("lsheet.f.party", en: "Party: busy chases and runs, more strobe, colours change every phrase.")
+        case "chill": L("lsheet.f.chill", en: "Chill: soft pulses and washes, no strobe, colors change slowly.")
+        case "party": L("lsheet.f.party", en: "Party: busy chases and runs, more strobe, colors change every phrase.")
         case "big_room": L("lsheet.f.big", en: "Big room: big moves from the centre, strobe on every drop, long builds.")
-        case "restraint": L("lsheet.f.restraint", en: "Restraint: whites until colour is earned, slow sheets, one light in the quiet parts.")
-        default: L("lsheet.f.club", en: "Club: driving chases on the beat, strobe on drop hits, colours change per section.")
+        case "restraint": L("lsheet.f.restraint", en: "Restraint: whites until color is earned, slow sheets, one light in the quiet parts.")
+        default: L("lsheet.f.club", en: "Club: driving chases on the beat, strobe on drop hits, colors change per section.")
         }
     }
 
@@ -312,11 +316,12 @@ struct LightGenerateSheet: View {
                     .toggleStyle(.checkbox).font(Typo.small).padding(.leading, Self.labelW + 12)
                 }
                 .uiAnchor("lsheet.fineBody")
+                .id("fine")
             }
             fold(open: $variationOpen, L("lsheet.variation", en: "Variation {n}", ["n": String(p.seed)]),
                  p.locks.seed ? L("lsheet.locked", en: "Locked") : L("lsheet.varHelp", en: "same number + same settings = the same show"))
             if variationOpen {
-                LVariationRow(p: $p, ids: ids, stored: stored)
+                LVariationRow(p: $p, ids: ids, stored: stored).id("variation")
             }
             HelpHint(L("lsheet.hint", en: "Every light comes from one Effects row. On the show timeline, right-click a lane and choose Why is this here? to see which, and to leave it out."))
             Button { expert = true } label: {
@@ -359,7 +364,7 @@ struct LightGenerateSheet: View {
                 .buttonStyle(FlatButtonStyle(.outline))
                 .disabled(ids.isEmpty || (ids.count == 1 && p.locks.seed))
                 .help(ids.count == 1 && p.locks.seed ? L("lv.locked", en: "The variation is locked")
-                                                     : L("lsheet.another.h", en: "A new variation with these settings (Keep this look / colours stay)"))
+                                                     : L("lsheet.another.h", en: "A new variation with these settings (Keep this look / colors stay)"))
             Button { go(newVariation: false) } label: {
                 Text(ids.count <= 1 ? L("light.sheet.go", en: "Generate") : L("light.sheet.goN", en: "Generate {n}", ["n": ids.count]))
             }
@@ -447,7 +452,7 @@ struct LightColoursPicker: View {
             LNativePopUp(title: label) { [p = $p, cat] in   // [aklight] native, built when it opens
                 var i = [LMenu.item(L("lc.auto", en: "Auto: chosen from the music"), checked: p.wrappedValue.colours == "auto") { p.wrappedValue.colours = "auto" }]
                 if let cat {
-                    i += [LMenu.divider, LMenu.header(L("lc.schemes", en: "Colour schemes"))]
+                    i += [LMenu.divider, LMenu.header(L("lc.schemes", en: "Color schemes"))]
                     i += cat.schemes.map { s in
                         LMenu.item("\(LSchemeCatalog.name(s))  ·  \(LSchemeCatalog.kind(s.kind))", checked: p.wrappedValue.colours == "scheme:" + s.id) { p.wrappedValue.colours = "scheme:" + s.id }
                     }

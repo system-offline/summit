@@ -1,4 +1,5 @@
 import AppKit
+import PerformEngine
 import Metal
 import QuartzCore
 import simd
@@ -239,8 +240,22 @@ final class VizStageView: NSView {
     /// and several changes in one pass render once.
     private var snapshotStale = false
 
+    /// [rig] Snapshots only: the lights move without telling the view, and a clean layer is not drawn again for the shot
+    /// (it showed the first, dark frame). Marked dirty four times a second while shown, as the Map does.
+    private var snapshotTimer: Timer?
+    private func followSnapshot() {
+        guard offscreen, snapshotTimer == nil, source is VizEngineSource else { return }
+        snapshotTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil else { t.invalidate(); self?.snapshotTimer = nil; return }
+                self.refreshSnapshot()
+            }
+        }
+    }
+
     func refreshSnapshot() {
         guard offscreen, source != nil, bounds.width > 1 else { return }
+        followSnapshot()
         snapshotStale = true
         needsDisplay = true
     }

@@ -196,6 +196,14 @@ import SwiftUI
 
     // MARK: layout
 
+    /// [rig] "No signal to the lights": over the bottom of the picture, so nothing moves when it comes and goes.
+    private lazy var notice: LightOutputNotice = {
+        let n = LightOutputNotice(frame: .zero)
+        n.uiAnchor("light.notice", fit: false)
+        addSubview(n)
+        return n
+    }()
+
     static let stripHeight: CGFloat = 38
 
     override func layout() {
@@ -211,6 +219,7 @@ import SwiftUI
 
         set(stripView, strip.bounds)
         layoutOverlays(W, H)
+        set(notice, CGRect(x: 0, y: H - LightOutputNotice.height, width: W, height: LightOutputNotice.height))
     }
 
     private func layoutOverlays(_ W: CGFloat, _ H: CGFloat) {
@@ -452,7 +461,7 @@ struct LStageDarkText: View {
 @MainActor final class LOffCardView: PKView {
     static let width: CGFloat = 452
     private let titleText = L("light.offOverlay", en: "Lighting is off · this is a demo preview")
-    private let subText = L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colours follow the decks. Playing a track here turns it on too.")
+    private let subText = L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colors follow the decks. Playing a track here turns it on too.")
     private let buttonText = L("light.turnOn", en: "Turn Lighting On")
     private let titleFont = PKFont.body(15, .medium), subFont = PKFont.body(11), buttonFont = PKFont.label(11)
     private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }

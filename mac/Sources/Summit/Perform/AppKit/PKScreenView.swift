@@ -36,6 +36,14 @@ import SwiftUI
     private var obs: PKObservation?
     private var deckCount = 2
     private var alertShown = false
+    /// [rig] The lights lost their output: one line above the browser (the decks never move).
+    private lazy var lightNotice: LightOutputNotice = {
+        let n = LightOutputNotice(frame: .zero)
+        n.uiAnchor("perform.lightNotice", fit: false)
+        n.onChange = { [weak self] in self?.needsLayout = true }
+        addSubview(n)
+        return n
+    }()
 
     /// [warmups] `sliced`: only the header, alert and zoom buttons now; the rest (FX strip, browser pane, each deck +
     /// lane, the rows) one `buildNext()` per call, so the shell can build Perform behind the loading screen in short
@@ -401,6 +409,7 @@ import SwiftUI
         let oldLine = anim ? lineBelow?.frame.minY : nil, oldLower = anim ? lowerSlot.frame.minY : nil
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         // browser area
+        if lightNotice.shown { place(lightNotice, CGRect(x: 0, y: y, width: W, height: LightOutputNotice.height)); y += LightOutputNotice.height }
         place(lowerSlot, CGRect(x: 0, y: y, width: W, height: max(H - y, 0)))
         if anim {
             if let l = lineBelow { slide(l, fromTop: oldLine) }

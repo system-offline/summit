@@ -16,7 +16,7 @@ struct LightRigPanel: View {
     @FocusState private var nameFocus: Bool
     private var m: LightModel { LightModel.shared }
 
-    enum Naming { case new, copy }
+    enum Naming: Equatable { case new, copy, rename(String) }
     static let slotHeight: CGFloat = 132
 
     var body: some View {
@@ -56,6 +56,15 @@ struct LightRigPanel: View {
                 Divider()
                 Button(L("rig.new", en: "New rig…")) { begin(.new) }
                 Button(L("rig.copy", en: "Copy this rig…")) { begin(.copy) }.disabled(rig.doc == nil)
+                Divider()
+                Button(L("rig.restore", en: "Restore original")) { rig.restoreOriginal() }.disabled(!LightRigFile.canRestore(rig.name))
+                let others = rig.names.filter { $0 != rig.name && !LightRigFile.isBuiltIn($0) }
+                Menu(L("rig.rename", en: "Rename")) { ForEach(others, id: \.self) { n in Button(n + "…") { begin(.rename(n)) } } }.disabled(others.isEmpty)
+                Menu(L("rig.delete", en: "Delete")) {
+                    ForEach(others, id: \.self) { n in
+                        Button(n) { if rig.rename(n, to: nil) { m.app?.toasts.show(L("rig.deleted", en: "Deleted {n}", ["n": n]), undo: { m.app?.undoManager.undo() }) } }
+                    }
+                }.disabled(others.isEmpty)
             } label: {
                 HStack(spacing: 4) {
                     Text(rig.name).font(Typo.small).foregroundStyle(Tokens.sign).lineLimit(1).truncationMode(.middle)
@@ -80,7 +89,7 @@ struct LightRigPanel: View {
 
     private func begin(_ n: Naming) {
         naming = n
-        newName = n == .copy ? rig.name + " 2" : ""
+        newName = switch n { case .new: ""; case .copy: rig.name + " 2"; case .rename(let r): r }
         nameFocus = true
     }
 
@@ -90,14 +99,17 @@ struct LightRigPanel: View {
                 .textFieldStyle(.plain).font(Typo.small).focused($nameFocus)
                 .onSubmit(finishNaming)
                 .onExitCommand { naming = nil }
-            Button(naming == .copy ? L("rig.name.copy", en: "Copy") : L("rig.name.make", en: "Create"), action: finishNaming)
+            Button(naming == .copy ? L("rig.name.copy", en: "Copy") : naming == .new ? L("rig.name.make", en: "Create") : L("rig.rename", en: "Rename"), action: finishNaming)
                 .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
             Button(L("rig.name.cancel", en: "Cancel")) { naming = nil; rig.error = nil }.buttonStyle(.plain).font(Typo.small).foregroundStyle(Tokens.muted)
         }
         .padding(.horizontal, Tokens.s3).frame(height: 36)
     }
 
-    private func finishNaming() { if rig.create(newName, copy: naming == .copy) { naming = nil } }
+    private func finishNaming() {
+        if case .rename(let n) = naming { if rig.rename(n, to: newName) { naming = nil }; return }
+        if rig.create(newName, copy: naming == .copy) { naming = nil }
+    }
 
     // MARK: empty states
 
@@ -258,7 +270,7 @@ struct LightRigPanel: View {
                 Segmented(selection: Binding(get: { c.colour }, set: { rig.colour($0) }),
                           options: [(.white, L("rig.c.white", en: "White")), (.red, L("rig.c.red", en: "Red")), (.green, L("rig.c.green", en: "Green")), (.blue, L("rig.c.blue", en: "Blue"))], compact: true)
                     .fixedSize()
-                    .help(L("rig.c.colour.help", en: "Wrong colours mean the light is in another DMX mode than the rig says"))
+                    .help(L("rig.c.colour.help", en: "Wrong colors mean the light is in another DMX mode than the rig says"))
                 HStack(spacing: Tokens.s2) {
                     Button(L("rig.c.yes", en: "It works")) { rig.answer(true) }.buttonStyle(FlatButtonStyle(.primary, compact: true)).keyboardShortcut(.return, modifiers: [])
                     Button(L("rig.c.no", en: "Not lit")) { rig.answer(false) }.buttonStyle(FlatButtonStyle(.outline, compact: true))
@@ -267,8 +279,9 @@ struct LightRigPanel: View {
                         ForEach(c.order.filter { $0 != f.id }, id: \.self) { id in
                             if let o = rig.fixture(id) { Button("\(LightRigNames.short(o)) · \(LightRigNames.dmx(o))") { rig.swapCurrent(with: id) } }
                         }
-                    } label: { Text(L("rig.c.other", en: "Another lit")).font(Typo.small).foregroundStyle(Tokens.sign).lineLimit(1) }
-                        .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                    } label: { Text(L("rig.c.other", en: "Another lit")) }
+                        .menuStyle(.button).buttonStyle(FlatButtonStyle(.outline, compact: true)).menuIndicator(.hidden).fixedSize()
+                        .help(L("rig.c.other.h", en: "A different light came on: say which, and the two swap addresses"))
                     Spacer(minLength: 0)
                     Button { rig.goto(c.index - 1) } label: { Image(systemName: "chevron.left").font(.system(size: 11)) }
                         .buttonStyle(.plain).foregroundStyle(Tokens.muted).disabled(c.index == 0).help(L("rig.c.back", en: "Back to the light before"))

@@ -35,6 +35,30 @@ enum LightRigFile {
         (try? Data(contentsOf: file(name))).flatMap { try? JSONDecoder().decode(Doc.self, from: $0) }
     }
 
+    /// [rig] Each rig as it was before its first change in Summit, kept beside the rigs until the user deletes it.
+    static var originalsDir: URL { VizVenue.venuesDir.appendingPathComponent("originals", isDirectory: true) }
+    static func original(_ name: String) -> URL { originalsDir.appendingPathComponent(file(name).lastPathComponent) }
+
+    /// Before any change to a rig: keep the file as it is now, once. Throws rather than letting the change go ahead
+    /// without a way back.
+    static func keepOriginal(_ name: String) throws {
+        let from = file(name), to = original(name), fm = FileManager.default
+        guard fm.fileExists(atPath: from.path), !fm.fileExists(atPath: to.path) else { return }
+        try fm.createDirectory(at: originalsDir, withIntermediateDirectories: true)
+        try Data(contentsOf: from).write(to: to, options: .atomic)
+    }
+
+    /// The original differs from the rig now: there is something to restore.
+    static func canRestore(_ name: String) -> Bool {
+        guard let o = try? Data(contentsOf: original(name)), let n = try? Data(contentsOf: file(name)) else { return false }
+        if o == n { return false }
+        let a = try? JSONSerialization.jsonObject(with: o) as? NSDictionary, b = try? JSONSerialization.jsonObject(with: n) as? NSDictionary
+        return a != b
+    }
+
+    /// MAIN is the user's SoundSwitch rig and the pixel-bar rig comes from it: they keep their names.
+    static func isBuiltIn(_ name: String) -> Bool { name == "MAIN" || name == LightPixelPrefs.venueName }
+
     private struct NameOnly: Decodable { var name: String }
     /// Saved venues by their own names, MAIN first.
     static func names() -> [String] {
@@ -234,6 +258,7 @@ struct LightRigCheck: Equatable {
         let n = name
         error = nil
         run { l -> (Data?, [UInt32]) in
+            try LightRigFile.keepOriginal(n)
             let before = try? Data(contentsOf: LightRigFile.file(n))
             _ = try l.openVenue(n, reload: true)
             defer { try? l.closeVenueEditor(n, discard: true) }
@@ -265,6 +290,62 @@ struct LightRigCheck: Equatable {
                 do { try data.write(to: url, options: .atomic) } catch { m.error = error.localizedDescription; return }
                 m.changed(n)
                 if let now { m.registerUndo(n, now, what) }
+            }
+        }
+        undo.setActionName(what)
+    }
+
+    /// The rig as it was before its first change in Summit (undoable like any other change).
+    func restoreOriginal() {
+        let n = name
+        guard let o = try? Data(contentsOf: LightRigFile.original(n)), let now = try? Data(contentsOf: LightRigFile.file(n)) else { return }
+        stopCheck()
+        do { try o.write(to: LightRigFile.file(n), options: .atomic) } catch { self.error = error.localizedDescription; return }
+        selected = nil
+        changed(n)
+        registerUndo(n, now, L("rig.undo.restore", en: "Restore Original Rig"))
+    }
+
+    /// Rename or delete (`to` nil) a rig that isn't in use; its original goes with it. One undo step.
+    @discardableResult func rename(_ n: String, to raw: String?) -> Bool {
+        guard n != name, !LightRigFile.isBuiltIn(n) else { return false }
+        let new = raw?.trimmingCharacters(in: .whitespaces)
+        if let new { if new == n { return true }; if let p = LightRigFile.nameProblem(new) { error = p; return false } }
+        let files = [LightRigFile.file(n), LightRigFile.original(n)] + (new.map { [LightRigFile.file($0), LightRigFile.original($0)] } ?? [])
+        let before = files.map { ($0, try? Data(contentsOf: $0)) }
+        do {
+            guard let data = before[0].1 else { return false }
+            if let new {
+                for (from, to) in [(data, files[2]), (before[1].1, files[3])] as [(Data?, URL)] {
+                    guard let from, var o = try JSONSerialization.jsonObject(with: from) as? [String: Any] else { continue }
+                    o["name"] = new
+                    try JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys]).write(to: to, options: .atomic)
+                }
+            }
+            for f in files.prefix(2) where FileManager.default.fileExists(atPath: f.path) { try FileManager.default.removeItem(at: f) }
+        } catch { self.error = error.localizedDescription; put(before); return false }
+        error = nil
+        load()
+        undoFiles(before, new == nil ? L("rig.undo.delete", en: "Delete Rig") : L("rig.undo.rename", en: "Rename Rig"))
+        return true
+    }
+
+    private func put(_ files: [(URL, Data?)]) {
+        for (u, d) in files {
+            if let d { try? d.write(to: u, options: .atomic) } else { try? FileManager.default.removeItem(at: u) }
+        }
+        load()
+    }
+
+    private func undoFiles(_ files: [(URL, Data?)], _ what: String) {
+        guard let undo = light.app?.undoManager else { return }
+        undo.registerUndo(withTarget: self) { m in
+            MainActor.assumeIsolated {
+                let now = files.map { ($0.0, try? Data(contentsOf: $0.0)) }
+                // The renamed rig may be in use by now: the lights go to MAIN before its file goes.
+                if files.contains(where: { $0.0 == LightRigFile.file(m.name) && $0.1 == nil }) { m.choose("MAIN") }
+                m.put(files)
+                m.undoFiles(now, what)
             }
         }
         undo.setActionName(what)

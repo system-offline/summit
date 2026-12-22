@@ -154,7 +154,7 @@ struct LightJobUI: Equatable {
         case "stems": return L("light.job.stems", en: "Separating stems for the section model…")
         case "model": return L("light.job.model", en: "Section model listening…")
         case "show": return L("light.job.show", en: "Making the show…")
-        case "themes": return L("light.job.themes", en: "Making the colour set's themes…")
+        case "themes": return L("light.job.themes", en: "Making the color set's themes…")
         default: return L("light.job.analyse", en: "Analysing…")
         }
     }
@@ -211,6 +211,32 @@ final class LightModel {
     private(set) var output: LightOutputChoice = .none
     private(set) var outputName: String?
     private(set) var outputError: String?
+    /// [rig] The chosen output couldn't be opened (the engine then has none; kept until another choice or a Reopen).
+    @ObservationIgnored private var openError: String?
+    /// [rig] The output the engine really has.
+    @ObservationIgnored private var applied: LightOutputChoice = .none
+    /// [rig] What the engine last reported, and when the user last moved these on screen (its answer is a frame behind).
+    @ObservationIgnored private var seenSettings: (blackout: Bool, master: Float)?
+    @ObservationIgnored private var settingsTouched = Date.distantPast
+    /// [rig] The user closed the output notice; it comes back at the next loss.
+    var outputNoticeDismissed = false
+    /// [rig] What the notice on the stage and in Perform says (nil = nothing is wrong, or it was closed).
+    var outputNotice: String? {
+        guard isOn, output != .none, let e = outputError, !outputNoticeDismissed else { return nil }
+        return L("light.notice.output", en: "No signal to the lights ({o}): {e}", ["o": LightNames.output(output), "e": Self.plainError(e)])
+    }
+    /// [rig] "/dev/cu.usbserial-1: Input/output error (os error 5)" in words a DJ can act on; anything unknown stays as it is.
+    static func plainError(_ e: String) -> String {
+        for (code, text) in [("(os error 2)", L("light.err.gone", en: "it isn't plugged in")), ("(os error 5)", L("light.err.gone", en: "it isn't plugged in")),
+                             ("(os error 6)", L("light.err.gone", en: "it isn't plugged in")), ("(os error 16)", L("light.err.busy", en: "another app is using it"))]
+            where e.contains(code) { return text }
+        return e
+    }
+    /// [rig] Perform's audio is stopped and the lights hold a steady look on a silent engine of their own.
+    private(set) var holding = false
+    /// [rig] The colors last seen lit, per fixture: the look held when the audio stops in a dark moment.
+    @ObservationIgnored private var lastLook: [UInt32: Lighting.Color] = [:]
+    @ObservationIgnored private var holdIDs: [String] = []
     private(set) var outputOK = false
     /// [livelayer] Live readouts (4 Hz): read by frame-loop labels, never observed by SwiftUI.
     @ObservationIgnored private(set) var fps: Double = 0
@@ -430,11 +456,13 @@ final class LightModel {
             }
             else if part.hasPrefix("seek:"), let t = Double(part.dropFirst(5)) {
                 // after the load: park deck A at t (lighting renders the paused deck's position)
+                let playing = p.split(separator: ",").contains("play")
                 Task { @MainActor in
                     let p = PerformModel.shared
                     for _ in 0..<100 where !(p.decks[0].loaded) { try? await Task.sleep(for: .milliseconds(100)) }
                     try? await Task.sleep(for: .milliseconds(300))
                     p.send(.seek(deck: 0, seconds: t))
+                    if playing { p.send(.play(deck: 0)) }   // [rig] "play": a running show in the shot
                 }
             }
         }
@@ -491,6 +519,8 @@ final class LightModel {
     func turnOff() {
         guard isOn else { return }
         LightRigModel.shared.stopCheck()   // [rig]
+        holding = false; holdIDs = []; lastLook = [:]; openError = nil; applied = .none; outputNoticeDismissed = false   // [rig]
+        seenSettings = nil
         followKeys = [:]; gridFollow = [:]   // the next turn-on hands the decks' grids over again
         engine?.lighting.disable()
         engine = nil
@@ -554,20 +584,20 @@ final class LightModel {
 
     func refresh() {
         guard isOn else { return }
-        guard let e = engine, PerformModel.shared.engine === e else {
-            // Perform's audio was stopped: drop our reference so the engine (and lighting with it) goes away.
-            engine?.lighting.disable()
-            followKeys = [:]; gridFollow = [:]
-            engine = nil; liveSource = nil; isOn = false; building = false; buildHeld = false; sourceStatus = nil
-            lastError = L("light.err.audioStopped", en: "Lighting turned off because Perform's audio was stopped.")
-            poll?.invalidate(); poll = nil
-            return
-        }
+        if let now = PerformModel.shared.engine { if now !== engine { follow(now) } } else if !holding { holdLook() }   // [rig]
+        guard let e = engine else { return }
+        if holding, PerformModel.shared.decks.contains(where: { $0.playing }) { releaseHold() }
         let f = e.lighting.frame()
         let newFps = Double(f.fps).rounded()
         if newFps != fps { fps = newFps }
         let us = (Double(f.renderMicros) * 10).rounded() / 10
         if abs(us - renderMicros) > 0.5 { renderMicros = us }
+        // [rig] Blackout and the master moved on a control surface (Control One): the screen used to keep showing its own.
+        if let last = seenSettings, Date().timeIntervalSince(settingsTouched) > 0.5 {
+            if f.blackout != last.blackout, f.blackout != blackout { blackout = f.blackout }
+            if f.master != last.master, abs(Double(f.master) - master) > 0.004 { master = Double(f.master) }
+        }
+        seenSettings = (f.blackout, f.master)
         if f.outputOK != outputOK { outputOK = f.outputOK }
         let dl = (0..<Lighting.decks).map { f.deckLight($0) }
         let mx = snapshotMix ?? LightMixState(f)   // [mixlight] snapshot QA can pin a mix state ("mixstate")
@@ -581,7 +611,8 @@ final class LightModel {
             let now = Date().timeIntervalSince1970
             if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
         }
-        let dark = darkReason()   // [perf] the stage's "why dark" line, updated here (4 Hz) only when it changes
+        let dark = holding ? L("light.hold.audio", en: "Perform's audio is stopped: the lights hold this look until music plays or you turn them off")
+            : darkReason()   // [perf] the stage's "why dark" line, updated here (4 Hz) only when it changes
         if dark != darkText { darkText = dark }
         applyGridFollow()   // [dropsync]
         LightRigModel.shared.deckPlaying(perf.decks.contains { $0.playing })   // [rig]
@@ -592,10 +623,12 @@ final class LightModel {
         // status (autoloop names: static) only until they're known, or while the region has nothing (off / bypass)
         if let o = e.lighting.outputStatus(), !autoloops.isEmpty {
             if o.output != outputName { outputName = o.output }
-            if o.error != outputError { outputError = o.error }
+            let err = openError ?? o.error
+            if err != outputError { outputError = err }
+            if err == nil, outputNoticeDismissed { outputNoticeDismissed = false }
         } else if let s = e.lighting.status() {
             if s.output != outputName { outputName = s.output }
-            if s.output_error != outputError { outputError = s.output_error }
+            if (openError ?? s.output_error) != outputError { outputError = openError ?? s.output_error }
             if s.autoloops != autoloops, !s.autoloops.isEmpty { autoloops = s.autoloops }
         }
         if screenVisible, Int(Date().timeIntervalSince1970 * 4) % 8 == 0 { refreshDevices() }
@@ -635,23 +668,108 @@ final class LightModel {
 
     private func applyOutput(_ o: LightOutputChoice, announce: Bool) {
         guard let e = engine else { return }
-        if Self.outputLockedForTests, o != .none { return }
+        if Self.outputLockedForTests, o != .none, !Self.isSimulated(o) { return }
+        openError = nil
         do {
             try e.lighting.setOutput(o.engineOutput)
+            applied = o
             outputError = nil
+            if announce { outputNoticeDismissed = false }
         } catch {
+            // Reopening the output it already has: that one goes on trying by itself, and reports its own error.
+            if applied != o {
+                try? e.lighting.setOutput(.none)
+                applied = .none
+                openError = error.localizedDescription
+            }
             outputError = error.localizedDescription
-            app?.toasts.error(L("light.err.output", en: "Output didn't open: {e}", ["e": error.localizedDescription]))
+            if announce { outputNoticeDismissed = false }
+            if outputNotice == nil { app?.toasts.error(L("light.err.output", en: "Output didn't open: {e}", ["e": Self.plainError(error.localizedDescription)])) }   // [rig] the notice says it already
         }
         refresh()
     }
 
+    /// [rig] A pseudo-terminal in the temporary folder standing in for an Enttec (tests): never a device.
+    static func isSimulated(_ o: LightOutputChoice) -> Bool {
+        if case .enttec(let p, _) = o { return p.hasPrefix(NSTemporaryDirectory()) }
+        return false
+    }
+
+    /// UI QA: the lights run on Perform's own engine.
+    var engineIsPerforms: Bool { engine != nil && engine === PerformModel.shared.engine }
+
+    /// [rig] The notice's button: open the chosen output again now.
+    func reopenOutput() { if isOn { applyOutput(output, announce: true) } }
+
+    // MARK: [rig] Perform's audio stops and starts under running lights
+
+    /// The audio stopped (Stop audio, or its engine was replaced later): the rig must not go dark mid-set. The running
+    /// lights move to a silent engine without a restart and hold a steady look in the colors they had.
+    private func holdLook() {
+        guard let old = engine else { return }
+        do {
+            let quiet = try Engine(.null)
+            rememberLook()
+            try quiet.lighting.takeOver(from: old)
+            attached(quiet)
+        } catch {   // never keep the sound card from being let go
+            old.lighting.disable()
+            engine = nil; liveSource = nil; isOn = false; building = false; buildHeld = false; sourceStatus = nil
+            lastError = L("light.err.audioStopped", en: "Lighting turned off because Perform's audio was stopped.")
+            poll?.invalidate(); poll = nil
+            return
+        }
+        holding = true
+        guard source == .engine, let l = liveLighting, let v = venue else { return }   // Pro DJ Link plays on by itself
+        // At half level, one override per color; lights without a known color take the warm default.
+        var groups: [Lighting.Color: [String]] = [:]
+        for f in v.fixtures where f.kind != "fog" { groups[lastLook[f.id] ?? Self.warm, default: []].append("fixture:\(f.id)") }
+        for (i, g) in groups.sorted(by: { $0.value[0] < $1.value[0] }).enumerated() {
+            let id = "audio-hold-\(i)"
+            if (try? l.press(.init(id: id, kind: .intensity(level: 0.5, color: g.key), groups: g.value, priority: 5))) != nil { holdIDs.append(id) }
+        }
+    }
+    private static func color(_ f: LightFixture) -> Lighting.Color {
+        .init(r: Int(f.r), g: Int(f.g), b: Int(f.b), w: Int(f.w), a: Int(f.a), uv: Int(f.uv))
+    }
+    private static let warm = Lighting.Color(r: 255, g: 140, b: 40)
+
+    /// The audio is back (or a new engine): its decks lead the lights again; the held look stays until one plays.
+    private func follow(_ e: Engine) {
+        guard let old = engine else { return }
+        do { try e.lighting.takeOver(from: old) } catch { lastError = error.localizedDescription; return }
+        attached(e)
+        let perf = PerformModel.shared
+        for d in 0..<min(Lighting.decks, perf.trackIDs.count) { if let id = perf.trackIDs[d] { _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) } }
+    }
+
+    private func attached(_ e: Engine) {
+        engine = e
+        followKeys = [:]; gridFollow = [:]
+        liveSource = VizEngineSource(engine: e)
+    }
+
+    private func releaseHold() {
+        for id in holdIDs { try? liveLighting?.release(override: id) }
+        holdIDs = []; holding = false
+    }
+
+    private func rememberLook() {
+        if darkBuffer.isEmpty { darkBuffer = Array(repeating: LightFixture(), count: 32) }
+        let n = fixtures(into: &darkBuffer)
+        for f in darkBuffer.prefix(n) where f.intensity > 0.02 {
+            lastLook[f.id] = Self.color(f)
+        }
+    }
+
     func setBlackout(_ on: Bool) {
+        settingsTouched = Date()
         blackout = on
         try? engine?.lighting.setBlackout(on)
     }
 
     func setMaster(_ v: Double) {
+        settingsTouched = Date()
         master = max(0, min(1, v))
         UserDefaults.standard.set(master, forKey: "light.master")
         try? engine?.lighting.setMaster(master)
@@ -712,7 +830,12 @@ final class LightModel {
         guard isOn else { return nil }
         if darkBuffer.isEmpty { darkBuffer = Array(repeating: LightFixture(), count: 32) }
         let n = fixtures(into: &darkBuffer)
-        if n > 0, darkBuffer.prefix(n).contains(where: { $0.intensity > 0.02 }) { return nil }
+        var lit = false
+        for f in darkBuffer.prefix(n) where f.intensity > 0.02 {
+            lit = true
+            if !holding { lastLook[f.id] = Self.color(f) }   // [rig]
+        }
+        if lit { return nil }
         if blackout { return L("light.dark.blackout", en: "Blackout is on") }
         if master < 0.02 { return L("light.dark.master", en: "Master dimmer is at 0") }
         let perf = PerformModel.shared
