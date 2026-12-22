@@ -33,14 +33,21 @@ final class PerformBrowserState {
     var query = ""
     var appliedQuery = ""
     var onlyMatches = FastPrefs.read("perform.matches") as Bool? ?? false {
-        didSet { FastPrefs.store.set(onlyMatches, forKey: "perform.matches"); if onlyMatches { onlyShift = false } }
+        didSet { FastPrefs.store.set(onlyMatches, forKey: "perform.matches"); if onlyMatches { onlyShift = false; onlyNext = false } }
     }
     /// [shift-match] Only tracks that fit when played at the deck's tempo with keylock off (PerformShiftMatch.swift).
     var onlyShift = (FastPrefs.read("perform.shift") as Bool? ?? false)
         || (PerformShiftStore.demoRequested && ProcessInfo.processInfo.environment["SUMMIT_SHIFT_DEMO"] != "list") {
         didSet {
             if !PerformModel.isSnapshot { FastPrefs.store.set(onlyShift, forKey: "perform.shift") }
-            if onlyShift { onlyMatches = false }
+            if onlyShift { onlyMatches = false; onlyNext = false }
+        }
+    }
+    /// [swperf] "Next": tracks that feel like the deck you're hearing, best first (PerformNext.swift).
+    var onlyNext = FastPrefs.read("perform.next") as Bool? ?? false {
+        didSet {
+            if !PerformModel.isSnapshot { FastPrefs.store.set(onlyNext, forKey: "perform.next") }
+            if onlyNext { onlyMatches = false; onlyShift = false }
         }
     }
     var sorts: [String: PerformBrowserSort] = {
@@ -77,11 +84,11 @@ final class PerformBrowserState {
 
     /// Playlists default to their own order; other sources to artist.
     var sort: PerformBrowserSort {
-        get { sorts[sortKey] ?? (isPlaylist || onlyShift ? PerformBrowserSort(column: nil) : PerformBrowserSort(column: "artist")) }
+        get { sorts[sortKey] ?? (isPlaylist || onlyShift || onlyNext ? PerformBrowserSort(column: nil) : PerformBrowserSort(column: "artist")) }
         set { sorts[sortKey] = newValue }
     }
     /// [shift-match] Shift match has its own sort; "#" (no column) = best score first.
-    private var sortKey: String { onlyShift ? "shift" : isPlaylist ? "playlist" : source.key == "liked" ? "liked" : "all" }
+    private var sortKey: String { onlyNext ? "next" : onlyShift ? "shift" : isPlaylist ? "playlist" : source.key == "liked" ? "liked" : "all" }
     var isPlaylist: Bool { if case .playlist = source { return true }; if case .rekordbox = source { return true }; return false }
 
     func setQuery(_ q: String) {
@@ -141,7 +148,8 @@ final class PerformBrowserState {
                                   onlyMatches ? AnyHashable(match?.key) : 0,
                                   onlyShift, onlyShift ? shift.table.version : 0,   // [shift-match]
                                   onlyPairs, onlyPairs ? pairPartners().key : 0,   // [library]
-                                  tagFilter, tagFilter.isActive || sort.column == "tags" ? (TagsUI.shared.store?.revision ?? 0) : 0]   // [tagui]
+                                  onlyNext, onlyNext ? Self.nextKey(match) : 0,   // [swperf]
+                                  tagFilter, tagFilter.isActive || sort.column == "tags" || onlyNext ? (TagsUI.shared.store?.revision ?? 0) : 0]   // [tagui]
         if key == memoKey { return memoRows }
         if let hit = Self.recent.first(where: { $0.0 == key }) {
             job?.1.cancel(); job = nil; isComputing = false
@@ -200,6 +208,20 @@ final class PerformBrowserState {
         if Self.recent.count > 6 { Self.recent.removeLast() }
     }
 
+    /// [swperf] What Next ranks against (the deck you're hearing), and a key that changes with it.
+    static func nextQuery(_ match: PerformMatchRef?) -> PerformNextQuery? {
+        let m = PerformModel.shared
+        guard let d = m.reference, let id = m.trackIDs[d] else { return nil }
+        let decks = Set(m.trackIDs.compactMap { $0 })
+        return PerformNextQuery(refID: id, refTitle: m.library?.track(id: id)?.title ?? "", match: match, tags: TagsUI.shared.store?.snapshot,
+                                partners: PairsUI.shared.pairs?.partners(of: id) ?? [], skip: decks.union(PerformPlayed.shared.at.keys))
+    }
+    private static func nextKey(_ match: PerformMatchRef?) -> AnyHashable {
+        let m = PerformModel.shared
+        return AnyHashable([AnyHashable(m.reference.flatMap { m.trackIDs[$0] }), AnyHashable(m.trackIDs), AnyHashable(match?.bpm), AnyHashable(match?.key),
+                            AnyHashable(PairsUI.shared.pairs?.revision ?? 0), AnyHashable(PerformPlayed.shared.revision)])
+    }
+
     /// Everything a row computation reads, as values (copy-on-write: O(1) to take).
     private func makeJob(_ lib: LibraryStore, _ pl: PlaylistStore, genres: [String: String], match: PerformMatchRef?,
                          shift: PerformShiftStore) -> PerformBrowserJob {
@@ -216,7 +238,7 @@ final class PerformBrowserState {
                                  match: onlyMatches ? match : nil, tagFilter: tagFilter,
                                  tags: tagsNeeded ? TagsUI.shared.store?.snapshot : nil,
                                  partners: onlyPairs ? pairPartners().ids : nil,
-                                 shiftRank: onlyShift ? shift.rank : nil, sort: sort)
+                                 shiftRank: onlyShift ? shift.rank : nil, next: onlyNext, nextQuery: onlyNext ? Self.nextQuery(match) : nil, sort: sort)
     }
 }
 
@@ -235,6 +257,8 @@ struct PerformBrowserJob: Sendable {
     let tags: TagSnapshot?
     let partners: Set<String>?
     let shiftRank: [String: Int]?
+    var next = false
+    var nextQuery: PerformNextQuery?
     let sort: PerformBrowserSort
 
     struct Result: Sendable { var rows: [Track]; var hay: (hay: [String], rev: Int, genres: Int)? }
@@ -271,6 +295,7 @@ struct PerformBrowserJob: Sendable {
                 ts = Array(ts.indices).sorted { r[$0] < r[$1] }.map { ts[$0] }
             }
         }
+        if next { ts = nextQuery.map { PerformNextRank.rank(ts, $0) } ?? [] }   // [swperf] best first
         if Task.isCancelled { return nil }
         if let c = sort.column {
             ts = Self.sorted(ts, by: c, genres: genres, tags: tags)

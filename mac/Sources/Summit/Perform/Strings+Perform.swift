@@ -15,9 +15,9 @@ enum PerfS {
     static var pageHintHelp: String { t("hint", "Drag tracks from the list onto a deck to load them, onto a playlist on the left to add them, or onto “New playlist” to start one. Hover over anything to see what it does.") }
     static var stopAudio: String { t("stopAudio", "Stop audio") }
     static var startAudio: String { t("startAudio", "Start audio") }
-    static var stopAudioHelp: String { t("stopAudioHelp", "Stop audio: lets go of the sound card and empties both decks (Undo brings them back)") }
+    static var stopAudioHelp: String { t("stopAudioHelp", "Stop audio: lets go of the sound card and empties the decks (Undo brings them back). While a deck plays it asks first") }
     static var startAudioHelp: String { t("startAudioHelp", "Start the audio engine on the system output (headphones)") }
-    static var audioStopped: String { t("audioStopped", "Audio stopped; both decks emptied") }
+    static var audioStopped: String { t("audioStopped", "Audio stopped; the decks were emptied") }
     static var audioOffStatus: String { t("audioOffStatus", "Audio off: press Start audio") }
     static var audioOffHint: String { t("audioOffHint", "Audio is off: press Start audio first") }
     static var audioOffLane: String { t("audioOffLane", "Audio is off. Press Start audio (top right).") }
@@ -44,8 +44,16 @@ enum PerfS {
     static var sidebarHelp: String { t("sidebarHelp", "Show or hide the playlists") }
 
     // MARK: errors, refusals
-    static func deckPlaying(_ d: Int) -> String { t("deckPlaying", "Deck {d} is playing. Pause it first, or load onto deck {o}.", ["d": deck(d), "o": deck(1 - d)]) }
-    static var bothPlaying: String { t("bothPlaying", "Both decks are playing. Pause one, then load onto it.") }
+    /// [swperf] `free`: a deck on screen that isn't playing, if any.
+    static func deckPlaying(_ d: Int, free: Int?) -> String {
+        guard let free else { return t("deckPlayingAll", "Deck {d} is playing, and so is every other deck. Pause one, then load onto it.", ["d": deck(d)]) }
+        return t("deckPlaying", "Deck {d} is playing. Pause it first, or load onto deck {o}.", ["d": deck(d), "o": deck(free)])
+    }
+    static var bothPlaying: String { t("allPlaying", "Every deck is playing. Pause one, then load onto it.") }
+    static func ejectPlaying(_ d: Int) -> String { t("ejectPlaying", "Deck {d} is playing. Pause it first, then eject.", ["d": deck(d)]) }
+    static var stopAudioSure: String { t("stopAudioSure", "Stop the music?") }
+    static var stopAudioSureHelp: String { t("stopAudioSureHelp", "A deck is playing. Press again to stop all sound; wait a moment and nothing happens") }
+    static func memoryDeleted(_ at: String) -> String { t("memoryDeleted", "Memory cue at {at} deleted", ["at": at]) }
     static func loadFailed(_ title: String, _ d: Int, _ why: String) -> String { t("loadFailed", "Couldn't load “{t}” onto deck {d}. {why}", ["t": title, "d": deck(d), "why": why]) }
     static func fileMissing(_ p: String) -> String { t("fileMissing", "The file isn't where Summit last saw it ({p}). Reconnect the drive, or rescan the library.", ["p": p]) }
     static var notInLibrary: String { t("notInLibrary", "This track isn't in Summit's library any more.") }
@@ -79,9 +87,9 @@ enum PerfS {
     static func orig(_ b: String) -> String { t("orig", "orig {b}", ["b": b]) }
     static var noBPM: String { t("noBPM", "no BPM") }
     static var keyLabel: String { t("keyLabel", "KEY") }
-    static var keyHelp: String { t("keyHelp", "Key (PerformCamelot)") }
+    static var keyHelp: String { t("keyHelp", "Key (Camelot). Neighbours on the wheel mix cleanly: the same number, or one up or down with the same letter") }
     static func keyShiftHelp(_ n: Int) -> String { t("keyShift", "Key lock is off: the tempo change moves the key {n} semitones", ["n": String(format: "%+d", n)]) }
-    static var ejectHelp: String { t("ejectHelp", "Eject this track (Undo puts it back where it was)") }
+    static var ejectHelp: String { t("ejectHelp", "Eject this track (Undo puts it back where it was). A playing deck has to be paused first") }
     static var elapsedHelp: String { t("elapsedHelp", "Time played") }
     static var remainingHelp: String { t("remainingHelp", "Time left at the current tempo (turns red in the last 30 seconds)") }
     static var tempoReadoutHelp: String { t("tempoReadoutHelp", "Tempo change") }

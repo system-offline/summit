@@ -75,6 +75,9 @@ struct PerformBrowserTable: NSViewRepresentable {
     var shiftColumn = false
     /// [library] Pair marks changed (redraw the visible rows).
     var pairsRev = 0
+    /// [swperf] Played-tonight marks changed; what Next ranks against (the rows' "why" tooltip).
+    var playedRev = 0
+    var next: PerformNextQuery?
     /// [tagui] The Tags column (hidden in narrow panes and while Shift match shows).
     var showTags = true
 
@@ -238,7 +241,7 @@ struct PerformBrowserTable: NSViewRepresentable {
                 rows = np.rows
                 table.reloadData()
             } else if np.match != lastMatch || np.onDeck != lastDeck || old.genres.count != np.genres.count || old.shift != np.shift
-                        || old.pairsRev != np.pairsRev {
+                        || old.pairsRev != np.pairsRev || old.playedRev != np.playedRev || old.next?.refID != np.next?.refID {
                 // [aklower] Text is drawn by the row views: re-configure them; only the Shift cells are views.
                 reconfigureRows()
                 if old.shift != np.shift, let sc = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "shift" }) {
@@ -364,7 +367,9 @@ struct PerformBrowserTable: NSViewRepresentable {
             if TrackBadges.hasLights(t.id) { marks += Self.mark("lights") { TrackBadges.lightsSuffix() } }   // Lighting: has a light show
             if let b = TrackBadges.stems(t.id) { marks += Self.mark("stems \(b)") { TrackBadges.stemsSuffix(b) } }   // Stems: cached / preparing
             if let b = TrackBadges.pair(t.id) { marks += Self.mark("pair \(b)") { TrackBadges.pairSuffix(b) } }   // [library] pairs with a loaded track
-            add(.title, title, NSTokens.text, badge: badge, trailing: marks, tip: title)   // a cut-off title shows in full on hover
+            let played = PerformPlayed.shared.at[t.id] != nil   // [swperf] heard tonight: dimmed, with a tick
+            if played { marks.insert(contentsOf: Self.playedMark, at: 0) }
+            add(.title, title, played ? NSTokens.faint : NSTokens.text, badge: badge, trailing: marks, tip: ([title] + [PerformPlayed.shared.tip(t.id), nextWhy(t)].compactMap { $0 }).joined(separator: "\n"))   // a cut-off title shows in full on hover
             if !artistMerged { add(.artist, t.artist, NSTokens.muted) }
             add(.bpm, t.bpm.map(String.init) ?? "—", bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted)
             add(.key, t.key ?? "—", keyOK(t) ? NSColor(Tokens.green) : shiftHit(t) != nil ? PerformShiftColor.ns : NSTokens.muted, tip: shiftTip(t))
@@ -382,6 +387,15 @@ struct PerformBrowserTable: NSViewRepresentable {
             }
             return out
         }
+        /// [swperf] Why Next lists this track.
+        private func nextWhy(_ t: Track) -> String? {
+            guard let q = p.next else { return nil }
+            return PerformNextRank.fit(t, q, PerformNextRank.ref(q.refID, q.tags)).map(PerfNextS.why)
+        }
+        static let playedMark: [NSImage] = {
+            let c = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold).applying(.init(paletteColors: [NSTokens.faint]))
+            return [NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Played tonight")?.withSymbolConfiguration(c)].compactMap { $0 }
+        }()
         /// The marks' symbol images, made once per kind (not per row).
         private static var marks: [String: [NSImage]] = [:]
         static func mark(_ key: String, _ make: () -> NSAttributedString) -> [NSImage] {
