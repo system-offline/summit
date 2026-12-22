@@ -194,6 +194,35 @@ extension UIQA {
             #expect(!p.isPlaying && p.position == nil, "it started with an empty queue")
         }
     }
+
+    /// Esc while renaming a playlist in Perform's sidebar: the old name back, and the row is a label again.
+    @Test func escapeEndsASidebarRename() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.perform), snapshot: true)
+            let json = #"{"tracks":[],"spaces":{},"clusters":{},"families":{},"spaceList":[],"defaultSpace":"","playlists":[{"id":1,"name":"Warm-up","kind":"playlist","ids":[],"version":1}],"folders":[],"liked":[],"rbPlaylists":[],"rekordbox":{}}"#
+            app.library.apply(try JSONDecoder().decode(LibraryPayload.self, from: Data(json.utf8)))
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(1)
+            let pane = try #require(PerformBrowserPaneView.current)
+            let side = try #require(Self.find(pane, PerformSidebarView.self))
+            #expect(app.playlists.playlists.count == 1)
+            pane.state.renaming = 1
+            h.pump(0.3)
+            try await Task.sleep(for: .milliseconds(200))   // the edit starts in a main-queue block: not in a pump
+            let cell = try #require((0..<side.table.numberOfRows).lazy.compactMap {
+                side.table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? SidebarCell }.first { $0.name.isEditable })
+            let ed = try #require(cell.name.currentEditor() as? NSTextView)
+            ed.string = "Typed"
+            ed.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            h.pump(0.3)
+            #expect(!cell.name.isEditable && cell.name.stringValue == "Warm-up", "still a field: \(cell.name.stringValue)")
+            #expect(app.playlists.playlist(1)?.name == "Warm-up")
+        }
+        }
+    }
 }
 }
 
