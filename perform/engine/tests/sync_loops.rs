@@ -76,7 +76,7 @@ fn a_synced_followers_roll_stays_in_its_loop() {
             render(&mut c, secs(2.0));
             let f = flam(&mut h);
             println!("follower loop {beats} keylock {keylock}: {jumps} jumps, {outside} blocks outside, {f:.2} ms after");
-            if std::env::var("PROBE").is_err() { assert!(jumps == 0 && outside == 0 && f < 2.0, "follower loop {beats} keylock {keylock}: {jumps} jumps, {outside} outside, {f:.2} ms after"); }
+            assert!(jumps == 0 && outside == 0 && f < 2.0, "follower loop {beats} keylock {keylock}: {jumps} jumps, {outside} outside, {f:.2} ms after");
         }
     }
 }
@@ -92,7 +92,7 @@ fn a_masters_roll_does_not_drag_its_followers() {
             render(&mut c, secs(2.0));
             let f = flam(&mut h);
             println!("master loop {beats} keylock {keylock}: follower jumped {jumps} times, {f:.2} ms after");
-            if std::env::var("PROBE").is_err() { assert!(jumps == 0 && f < 2.0, "master loop {beats} keylock {keylock}: follower jumped {jumps} times, {f:.2} ms after"); }
+            assert!(jumps == 0 && f < 2.0, "master loop {beats} keylock {keylock}: follower jumped {jumps} times, {f:.2} ms after");
         }
     }
 }

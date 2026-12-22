@@ -56,9 +56,22 @@ fn an_empty_engine_stops_and_any_use_starts_it() {
     std::thread::sleep(Duration::from_millis(900));
     assert!(!e.output_suspended(), "a loaded deck keeps the output running");
 
-    // Eject, stop, then a recording starts it.
+    // Eject, stop, then a recording starts it, and keeps it running.
     e.command(Command::Eject { deck: 0 }).unwrap();
     wait_for("stops after the eject", Duration::from_secs(20), || e.output_suspended());
+    let e = std::sync::Arc::new(e);
+    let hub = perform_engine::record::RecordHub::new(&e);
+    let dir = std::env::temp_dir().join(format!("summit-idle-rec-{}", std::process::id()));
+    hub.start(perform_engine::record::RecordOptions { dir: dir.clone(), name: None, format: Default::default(), cue: false, source: Default::default() }).unwrap();
+    wait_for("a recording starts it", Duration::from_secs(2), || !e.output_suspended());
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(!e.output_suspended(), "still running while recording");
+    let info = hub.stop().unwrap();
+    assert!(info.seconds > 0.5, "recorded {} s", info.seconds);
+    let _ = std::fs::remove_dir_all(&dir);
+    wait_for("stops after the recording", Duration::from_secs(20), || e.output_suspended());
+    drop(hub);
+    let e = std::sync::Arc::into_inner(e).unwrap();
     let t0 = Instant::now();
     drop(e);
     assert!(t0.elapsed() < Duration::from_millis(500), "closing a stopped engine is quick: {:?}", t0.elapsed());

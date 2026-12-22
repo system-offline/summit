@@ -45,6 +45,8 @@ fn all_decks_jump_in_one_callback() {
     for (decks, sync) in [(1, false), (2, false), (4, false), (8, false), (4, true), (8, true)] {
         let w = jump_worst(decks, sync, 64, 2);
         println!("[perf] {decks} decks jump at once (sync {sync}), 64 frames: worst callback {w:.0} µs = {:.0} % of {b:.0} µs", 100.0 * w / b);
+        // Measured (M4 Pro, 2026-12-22): 8 decks 580 µs; 1996 µs (a dropout) before the shared priming budget.
+        assert!(w < 0.9 * b, "{decks} decks jumping at once (sync {sync}): {w:.0} µs of {b:.0}");
     }
 }
 
@@ -65,6 +67,24 @@ fn idle_us(loaded: usize) -> f64 {
     (cpu_us() - c0) / n as f64
 }
 
+/// Decks that jump together stay together, though they come back in a few callbacks apart.
+#[test]
+fn a_shared_jump_keeps_the_decks_in_step() {
+    let mut rig = Rig::with(8, Load { twiddle: false, fx: false, colour: false, ..FULL });
+    let mut out = vec![0f32; 128];
+    for _ in 0..3000 {
+        rig.callback(&mut out);
+    }
+    rig.cores[0].1.command(Command::BeatJump { deck: 0, beats: 4.25 }).unwrap();
+    for _ in 0..1500 {
+        rig.callback(&mut out);
+    }
+    let s = rig.cores[0].1.snapshot();
+    for d in 1..8 {
+        assert!(s.decks[d].sync_error_ms.abs() < 0.5, "deck {}: {} ms", d + 1, s.decks[d].sync_error_ms);
+    }
+}
+
 #[test]
 fn idle_costs_almost_nothing() {
     if cfg!(debug_assertions) {
@@ -73,5 +93,7 @@ fn idle_costs_almost_nothing() {
     for loaded in [0, 2, 4] {
         let us = (0..3).map(|_| idle_us(loaded)).fold(f64::MAX, f64::min);
         println!("[perf] idle, {loaded} loaded: {us:.2} µs per 256-frame callback = {:.3} % of a core", us * 187.5 / 1e4);
+        // Measured (M4 Pro, 2026-12-22): 4.1-5.9 µs; 10.6-13.4 µs before.
+        assert!(us < 9.5, "idle with {loaded} loaded: {us:.2} µs per callback");
     }
 }

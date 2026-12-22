@@ -576,7 +576,10 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         } else if wake.suspended() {
             wake.waker.wait(SUSPENDED_WAIT);
         } else {
-            if CAN_SUSPEND && idle.due(&wake, crate::wake::IDLE_AFTER) && wake.suspend() {
+            // Only on the plain system output: a mixer or controller may show (or click at) a stream
+            // that comes and goes, and it is there because someone is about to play.
+            let plain = CAN_SUSPEND && shared.route() == Route::Default && shared.pick().device.is_none();
+            if plain && idle.due(&wake, crate::wake::IDLE_AFTER) && wake.suspend() {
                 if let Some(live) = &current {
                     // A paused stream sends no callbacks: the watchdog must not call that a stall.
                     match stop_stream(&live.stream) {

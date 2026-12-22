@@ -151,6 +151,15 @@ impl DeckStems {
         self.set = Some(set);
     }
 
+    /// Instant double: the same stems, mutes and levels as `src`, at once. (The keeper holds the
+    /// set, so neither deck's reference is ever the last one.)
+    pub fn copy_from(&mut self, src: &DeckStems) {
+        self.set = src.set.clone();
+        self.on = src.on;
+        self.level = src.level;
+        self.cur = src.cur;
+    }
+
     fn reset_gains(&mut self) {
         self.on = [true; 4];
         self.level = [1.0; 4];
@@ -382,6 +391,9 @@ static KEEP: Mutex<Vec<Arc<StemSet>>> = Mutex::new(Vec::new());
 /// drops the last one.
 pub fn keep(set: &Arc<StemSet>) {
     if let Ok(mut k) = KEEP.lock() {
+        if k.iter().any(|s| Arc::ptr_eq(s, set)) {
+            return; // (held twice, a set would never look unused)
+        }
         k.push(set.clone());
     }
 }
@@ -415,6 +427,17 @@ pub fn kept() -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_kept_twice_is_still_freed() {
+        let set = Arc::new(StemSet::from_f32([&[0.0; 4], &[0.0; 4], &[0.0; 4]], 48000, "twice"));
+        let weak = Arc::downgrade(&set);
+        keep(&set);
+        keep(&set);
+        drop(set);
+        sweep_keep();
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn coefficients_reduce_to_the_mix() {

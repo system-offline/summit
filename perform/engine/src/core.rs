@@ -876,6 +876,7 @@ impl Core {
                         self.decks[d].load(track, gen); // silent deck: swapped in now
                         let [a, b] = self.decks.get_disjoint_mut([d, f]).unwrap();
                         a.copy_from(b);
+                        a.stems.copy_from(&b.stems); // before its first block: the double starts as the source sounds
                         self.sync_mult[d] = self.sync_mult[f];
                         self.decks[d].synced = self.decks[f].synced;
                         // Same track, same grids (the Arc is shared, not copied).
