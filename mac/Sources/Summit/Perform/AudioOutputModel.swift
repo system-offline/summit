@@ -59,7 +59,7 @@ enum AudioOutputLogic {
         var s = d
         if let m = masterPair { s += " · " + AudioOutS.masterPair(pairLabel(m)) }
         if let p = phonesPair, masterPair != nil { s += " · " + AudioOutS.phonesPair(pairLabel(p)) }
-        if fallback != nil { s += " · " + AudioOutS.fallbackShort }
+        if let fallback { s += " · " + (fallback.contains("won't open") ? AudioOutS.wontOpenShort : AudioOutS.fallbackShort) }
         return s
     }
 
@@ -239,6 +239,8 @@ enum AudioOutS {
     static var knownController: String { t("knownController", "controller") }
     static func notConnected(_ n: String) -> String { t("notConnected", "{n} (not connected)", ["n": n]) }
     static var fallbackShort: String { t("fallbackShort", "picked device missing") }
+    /// [sw-bugs] The engine: "X won't open: playing on Y until it does".
+    static var wontOpenShort: String { t("wontOpenShort", "picked device won't open") }
     static var autoSwitch: String { t("autoSwitch", "Switch to a controller when it's plugged in") }
     static func switched(_ n: String, _ s: String) -> String { t("switched", "{n} plugged in: playing on {s}", ["n": n, "s": s]) }
     static var playerTitle: String { t("playerTitle", "Normal player output") }
