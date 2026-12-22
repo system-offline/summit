@@ -21,6 +21,8 @@ pub enum OutputDevice {
     Default,
     /// No device: a thread renders at real-time pace and discards the audio.
     Null,
+    /// [sw-bugs] Tests: fake devices behind the real output thread; no hardware is opened.
+    Fake(Arc<crate::output_fake::FakeRig>),
 }
 
 #[derive(Clone, Debug)]

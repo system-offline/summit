@@ -456,7 +456,10 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         guard window != nil else { return }
         // [warmups] Put in hidden (a sliced / ahead build): the first refresh in a run-loop turn of its own.
         if Prewarm.enabled, isHiddenOrVeiled { scheduleRefresh() } else { refresh() }
-        installHook()
+        // [sw-bugs] A pane built ahead (hidden) must not take the controller's LOAD / browse from the list on screen:
+        // Lighting's, built at idle after launch, did. The shown one takes it (`takeController`).
+        // Until any list has been shown, Perform's (also when Lighting's was built first).
+        if !isHiddenOrVeiled { takeController() } else if !Self.controllerListShown, recordsLaunch || model.browserHook == nil { installHook() }
         prewarmSearch()
         if !started, let library {
             started = true
@@ -962,6 +965,14 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         popover(TrackFilterPopover(filter: Binding(get: { state.tagFilter }, set: { state.tagFilter = $0 }),
                                    referenceBPM: model.matchReference?.bpm), from: tags)
     }
+
+    /// [sw-bugs] The controller's LOAD, browse and TRACK SEARCH act on this list (its screen or tab was just shown).
+    func takeController() {
+        guard window != nil, !isHiddenOrVeiled else { return }
+        Self.controllerListShown = true
+        installHook()
+    }
+    private static var controllerListShown = false
 
     private func installHook() {
         PerformBrowserState.current = state

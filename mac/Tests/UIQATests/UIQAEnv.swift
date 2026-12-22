@@ -73,11 +73,17 @@ enum UIQAEnv {
         var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3)
         return String(format: "load avg %.1f / %.1f / %.1f (%d cores)", l[0], l[1], l[2], ProcessInfo.processInfo.activeProcessorCount)
     }
+    /// [sw-bugs] `uiqa.sh --app-path` and the release check's `app` shard: suites run the way the app does. Idle builds of
+    /// the screens not visited yet, Perform's rows computed off main, the engine made in the background, toasts and menus
+    /// warmed at idle. Everywhere else `Prewarm` is off, and bugs that need it (a hidden screen taking the controller)
+    /// were invisible. Audio stays null.
+    static let appPath = ProcessInfo.processInfo.environment["SUMMIT_UIQA_APP"] == "1"
     nonisolated(unsafe) private static var done = false
     @MainActor static func setUp() {
         guard !done else { return }
         done = true
-        Prewarm.enabled = false   // [int] on in the app; tests that measure as the app runs turn it on
+        Prewarm.enabled = appPath   // [int] on in the app; tests that measure as the app runs turn it on
+        if appPath { print("uiqa: app path (idle builds, rows off main, background engine start)") }
         UIQAMenuWatchdog.install()   // [int] a menu that tracks with no change for 2 s is cancelled (no test hangs in a menu)
         AudioWatch.start()   // [int] before anything can start audio
         UIQAEvents.installOuterLoopGuard()   // [int] (fuzzexit) no event post can stop swift-testing's main loop: every suite

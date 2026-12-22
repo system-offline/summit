@@ -89,11 +89,13 @@ final class MapModel {
 
     // MARK: lifetime
 
-    private static var models: [ObjectIdentifier: MapModel] = [:]
+    /// [sw-bugs] Held by its app model, not by a table of addresses: that kept every map ever made, and a new app model at
+    /// a freed one's address got the old map, whose `app` was gone (a crash in its idle warm-up).
+    nonisolated(unsafe) private static var key = 0
     static func shared(for app: AppModel) -> MapModel {
-        if let m = models[ObjectIdentifier(app)] { return m }
+        if let m = objc_getAssociatedObject(app, &key) as? MapModel { return m }
         let m = MapModel(app: app)
-        models[ObjectIdentifier(app)] = m
+        objc_setAssociatedObject(app, &key, m, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return m
     }
 

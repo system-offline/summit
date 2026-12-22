@@ -66,7 +66,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         } else {
             wantsLayer = true
             // [vocals] snapshots: redraw when vocal regions arrive
-            NotificationCenter.default.addObserver(forName: VocalRegionStore.changed, object: nil, queue: .main) { [weak self] _ in
+            NoteObservers.of(self).on(VocalRegionStore.changed, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.needsDisplay = true }
             }
         }
