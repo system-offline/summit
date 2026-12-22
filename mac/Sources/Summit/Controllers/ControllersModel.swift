@@ -80,6 +80,7 @@ final class CtlModel {
         if actions.isEmpty { loadInBackground() }
         preloading = true
         pollInBackground()
+        if !pollInFlight { preloading = false }   // [sw-bugs] nothing to read: left set, a later read landed in the hidden screen
     }
     private var preloading = false
 

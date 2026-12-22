@@ -1,6 +1,7 @@
 import AppKit
 import PerformEngine
 import SummitKit
+import SummitUI
 import Testing
 @testable import Summit
 
@@ -207,7 +208,7 @@ extension UIQA {
             defer { h.close() }
             h.pump(1)
             // The one on screen (`current` may be Lighting's, built at idle under it).
-            let pane = try #require(Self.shown(h.host, PerformBrowserPaneView.self))
+            let pane = try #require(PerformBrowserPaneView.onScreen)
             let side = try #require(Self.find(pane, PerformSidebarView.self))
             #expect(app.playlists.playlists.count == 1)
             pane.state.renaming = 1
@@ -253,13 +254,6 @@ extension UIQA {
             #expect(seen >= 4, "only \(seen) screens built ahead")
             #expect(drawn.isEmpty, "drawn while hidden: \(drawn.map { String(describing: type(of: $0)) })")
         }
-    }
-
-    static func shown<T: NSView>(_ v: NSView, _ t: T.Type) -> T? {
-        if v.isHidden || NSView.isVeiled(v) { return nil }
-        if let x = v as? T { return x }
-        for s in v.subviews { if let x = shown(s, t) { return x } }
-        return nil
     }
 
     /// Notification blocks end with the view they were made for (each list ever built kept its own for good).
@@ -345,11 +339,14 @@ extension UIQA {
             m.startAudio()
             let h = UIHost(size: UIHost.fullScreen1512) { NSViewHolder() }
             defer { h.close() }
+            Prewarm.enabled = false; Prewarm.reset()   // an idle build of Controllers reads while hidden, by design
+            defer { Prewarm.enabled = UIQAEnv.appPath }
             for _ in 0..<4 { c.disappear() }   // shown nowhere
             c.appear(); c.pollQueue.sync {}; h.pump(0.5)
             c.pollQueue.sync {}; h.pump(0.05)
             let seq = c.monitor.last?.seq ?? 0
             m.engine?.midiIn([0x96, 0x00, 0x7F])
+            Thread.sleep(forTimeInterval: 0.1)   // the engine's change counter has moved (main thread held: no poll between)
             c.pollInBackground(); c.pollQueue.sync {}   // read, not landed
             c.disappear()
             h.pump(0.1)
@@ -364,3 +361,16 @@ extension UIQA {
 
 import SwiftUI
 private struct NSViewHolder: View { var body: some View { Color.black } }
+
+extension PerformBrowserPaneView {
+    /// [sw-bugs] The browser pane the user sees (`current` is the last one made: Lighting's, once that is built at idle).
+    static var onScreen: PerformBrowserPaneView? {
+        func find(_ v: NSView) -> PerformBrowserPaneView? {
+            if v.isHidden || NSView.isVeiled(v) { return nil }
+            if let x = v as? PerformBrowserPaneView { return x }
+            for s in v.subviews { if let x = find(s) { return x } }
+            return nil
+        }
+        return NSApp.windows.lazy.filter(\.isVisible).compactMap { $0.contentView.flatMap(find) }.first ?? current
+    }
+}

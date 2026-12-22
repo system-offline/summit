@@ -50,7 +50,7 @@ extension UIQA {
             let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
             defer { h.close() }
             h.pump(1.0)
-            let pane = try #require(PerformBrowserPaneView.current)
+            let pane = try #require(PerformBrowserPaneView.onScreen)
             let st = pane.state
             let lib = app.library
             #expect(lib.tracks.count == Self.count)

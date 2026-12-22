@@ -50,7 +50,7 @@ extension UIQA {
         h.pump(1.0)
         for d in 0..<4 where !m.decks[d].playing { m.togglePlay(d) }
         h.pump(1.5)
-        guard let pane = PerformBrowserPaneView.current, let sv = pane.scroll as NSScrollView?, let t = sv.documentView as? NSTableView else { Issue.record("no pane"); return }
+        guard let pane = PerformBrowserPaneView.onScreen, let sv = pane.scroll as NSScrollView?, let t = sv.documentView as? NSTableView else { Issue.record("no pane"); return }
         print("[aklower] rows \(t.numberOfRows)")
         let clip = sv.contentView
         for variant in ["all", "no load", "no tags"] {
@@ -106,7 +106,7 @@ extension UIQA {
         for d in 0..<4 where !m.decks[d].playing { m.togglePlay(d) }
         Self.fxSetup()
         h.pump(1.5)
-        guard let pane = PerformBrowserPaneView.current, let sv = pane.scroll as NSScrollView? else { Issue.record("no pane"); return }
+        guard let pane = PerformBrowserPaneView.onScreen, let sv = pane.scroll as NSScrollView? else { Issue.record("no pane"); return }
         let clip = sv.contentView
         let secs = Double(ProcessInfo.processInfo.environment["AKLOWER_LIVE_SECS"] ?? "8") ?? 8
         let mode = ProcessInfo.processInfo.environment["AKLOWER_LIVE"] ?? "scroll"
@@ -408,7 +408,7 @@ extension UIQA {
         // [aklower] Browser header: a tempo + EQ sweep on every deck re-lays out nothing (0 header layouts, 0 window
         // layouts); typing in the AppKit search field costs < 8 ms per key (field → query; the rows follow after
         // the 120 ms debounce, computed off the main thread).
-        guard let pane = PerformBrowserPaneView.current, pane.window != nil else { Issue.record("no AppKit browser pane"); return }
+        guard let pane = PerformBrowserPaneView.onScreen, pane.window != nil else { Issue.record("no AppKit browser pane"); return }
         h.pump(0.3)
         // LOAD column follows the deck count (4 → 2 → 4) with no full reload; the D button stays inside it.
         if let t = pane.scroll.documentView as? NSTableView, let lc = t.tableColumn(withIdentifier: .init("load")) {
@@ -467,7 +467,7 @@ extension UIQA {
         print("[aklower] typing bodies:\n\(BodyProbe.report(limit: 12))")
         BodyProbe.on = false
         h.pump(0.4)
-        print("[aklower] search typing per key: \(Self.fmt(keys)) \(keys.map { String(format: "%.1f", $0) }); window layouts \(UICountingHost.layouts - wl1); query '\(PerformBrowserPaneView.current?.state.appliedQuery ?? "")'")
+        print("[aklower] search typing per key: \(Self.fmt(keys)) \(keys.map { String(format: "%.1f", $0) }); window layouts \(UICountingHost.layouts - wl1); query '\(PerformBrowserPaneView.onScreen?.state.appliedQuery ?? "")'")
         #expect(pane.state.appliedQuery == "deep house", "the query reached the rows")
         #expect((keys.max() ?? 0) < 8 * Self.slack, "typing per key \(Self.fmt(keys))")
         #expect(UICountingHost.layouts - wl1 <= 3 * keys.count, "typing laid out the window more than AppKit's text field does")
@@ -490,7 +490,7 @@ extension UIQA {
         ContextRing.asView = true
         defer { h.close(); PerformBrowserNSTable.nativeRing = false; ContextRing.hide(); ContextRing.asView = false }
         h.pump(1.0)
-        guard let pane = PerformBrowserPaneView.current, let t = pane.scroll.documentView as? PerformBrowserNSTable else { Issue.record("no pane"); return }
+        guard let pane = PerformBrowserPaneView.onScreen, let t = pane.scroll.documentView as? PerformBrowserNSTable else { Issue.record("no pane"); return }
         let rr = t.convert(t.rect(ofRow: 2), to: nil)
         let p = NSPoint(x: rr.minX + 300, y: rr.midY)
         for native in [false, true] {
@@ -635,7 +635,7 @@ extension UIQA {
         m.wake()
         h.pump(1.5)
         h.savePNG("\(dir)/tags-1512x982.png")
-        if let pane = PerformBrowserPaneView.current, let t = pane.scroll.documentView as? NSTableView {
+        if let pane = PerformBrowserPaneView.onScreen, let t = pane.scroll.documentView as? NSTableView {
             let tc = t.tableColumn(withIdentifier: .init("tags"))
             print("[aklower] tags column hidden \(tc?.isHidden ?? true) width \(tc?.width ?? 0)")
         }
@@ -664,7 +664,7 @@ extension UIQA {
                     h.pump(1.2)
                     let name = "perform-\(Int(size.width))x\(Int(size.height))-\(decks)decks-\(legacy ? "before" : "after")"
                     h.savePNG("\(dir)/\(name).png")
-                    if let p = PerformBrowserPaneView.current, !legacy {
+                    if let p = PerformBrowserPaneView.onScreen, !legacy {
                         let f = p.footLeft.attributedStringValue
                         print("[aklower] footer \(p.footer.frame) left \(p.footLeft.frame) '\(f.string)' font \(String(describing: f.length > 0 ? f.attribute(.font, at: 0, effectiveRange: nil) : nil)) hint hidden \(p.footHint.isHidden) \(p.footHint.frame)")
                     }
