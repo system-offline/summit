@@ -166,10 +166,10 @@ public final class Engine: @unchecked Sendable {
     @inline(__always)
     public func readShared<T>(_ body: (UnsafePointer<PESharedData>) -> T) -> T {
         let seq = UnsafeRawPointer(shared).assumingMemoryBound(to: UInt64.self)
-        let data = (UnsafeRawPointer(shared) + Engine.sharedDataOffset).assumingMemoryBound(to: PESharedData.self)
+        let slots = (UnsafeRawPointer(shared) + Engine.sharedDataOffset).assumingMemoryBound(to: PESharedData.self)
         while true {
             let v = pe_seq_begin(seq)
-            let r = body(data)
+            let r = body(slots + Int(v & 1))   // the latest complete slot: never waits for a write under way
             if pe_seq_valid(seq, v) { return r }
         }
     }
