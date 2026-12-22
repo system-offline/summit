@@ -124,3 +124,43 @@ fn vocals_are_lazy_stored_and_upgrade_to_the_stem() {
     assert_eq!(c.len(), 1, "{c:?}");
     assert!((c[0]["start_s"].as_f64().unwrap() - 3.0).abs() < 0.5 && (c[0]["end_s"].as_f64().unwrap() - 7.0).abs() < 0.6, "{c:?}");
 }
+
+/// [swcpu] The queue's workers are awake in the app: one of them may take the track between `vocals.get` queueing it and
+/// running it. That was answered "no vocal regions were produced", and the deck stayed without its vocal tint.
+#[test]
+fn a_worker_that_takes_the_track_first_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    write_wav_mono(&dir.path().join("m/Synth/Voice.wav"), &tone(64.0, (3.0, 9.0), 1.0));
+    let core = Core::open(dir.path().join("core.db")).unwrap();
+    let f = core.db.write(|c| library::add_watch_folder(c, dir.path().join("m").to_str().unwrap())).unwrap();
+    core.scanner.scan_folder(f).unwrap();
+    vocals_core::register_vocals(&core.analysis, None);
+    let id: i64 = core.db.read(|c| Ok(c.query_row("SELECT id FROM tracks", [], |r| r.get(0))?)).unwrap();
+    core.analysis.start(6);
+    let mut failed = 0;
+    for _ in 0..25 {
+        core.db
+            .write(|c| {
+                c.execute("DELETE FROM analysis_blobs", [])?;
+                c.execute("DELETE FROM analysis_state", [])?;
+                Ok(())
+            })
+            .unwrap();
+        // Several takers at once: all but one find the track taken.
+        let go = std::sync::Barrier::new(4);
+        failed += std::thread::scope(|sc| {
+            let asks: Vec<_> = (0..4)
+                .map(|_| {
+                    sc.spawn(|| {
+                        go.wait();
+                        let r = vocals_core::vocals_get(&core.db, &core.analysis, None, &json!({"id": id})).unwrap();
+                        r["vocals"].is_null() as u32
+                    })
+                })
+                .collect();
+            asks.into_iter().map(|a| a.join().unwrap()).sum::<u32>()
+        });
+    }
+    core.analysis.stop();
+    assert_eq!(failed, 0, "of 100 asks answered without the vocals");
+}
