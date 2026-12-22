@@ -414,6 +414,17 @@ fn claim_where(db: &Db, analyzers: &[Arc<dyn Analyzer>], only: Option<i64>) -> R
         return Ok(None);
     }
     let kinds_json = serde_json::to_string(&known)?;
+    // An idle worker asks every few seconds: a read (the queue's own partial index), so it never takes the write
+    // lock from the app when there is nothing to do.
+    let waiting: bool = db.read(|c| {
+        Ok(c.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM analysis_state a WHERE a.status = 'queued' AND a.kind IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR a.track_id = ?2))",
+        )?
+        .query_row(params![&kinds_json, only], |r| r.get(0))?)
+    })?;
+    if !waiting {
+        return Ok(None);
+    }
     db.write(|c| {
         let row: Option<(i64, String, Option<String>, Option<i64>, Option<f64>, Option<String>)> = c
             .query_row(
@@ -537,7 +548,23 @@ pub fn store(c: &rusqlite::Connection, track: i64, version: u32, out: &Output) -
         Output::Beatgrid(g) => {
             let mut g = g.clone();
             g.analyzer_version = Some(version as i64);
+            let old: Option<(f64, f64)> = c
+                .query_row("SELECT bpm, first_beat_ms FROM beatgrids WHERE track_id = ? AND source = 'analyzed'", [track], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
             library::put_grid(c, track, "analyzed", &g)?;
+            // Sections and cues sit on the grid's bar lines: when those move, finished ones are made again
+            // (last in the queue). In a run that has "structure" too it is 'running' here and comes next anyway.
+            let moved = old.is_some_and(|(bpm, first)| {
+                let bar = 60_000.0 * g.beats_per_bar.max(1) as f64 / g.bpm.max(1.0);
+                let d = (g.first_beat_ms - first).rem_euclid(bar);
+                (g.bpm / bpm - 1.0).abs() > 0.002 || d.min(bar - d) > 0.1 * bar
+            });
+            if moved {
+                c.execute(
+                    "UPDATE analysis_state SET status = 'queued', priority = -1, queued_at = ?2 WHERE track_id = ?1 AND kind = 'structure' AND status = 'done'",
+                    params![track, now],
+                )?;
+            }
         }
         Output::Key(k) => {
             let mut k = k.clone();

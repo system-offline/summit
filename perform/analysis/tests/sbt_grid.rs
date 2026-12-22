@@ -238,6 +238,38 @@ fn too_few_beats_and_errors_fall_back_and_cancel_is_prompt() {
     assert!(sbt_to_core(&Default::default()).is_none());
 }
 
+/// A tracker like the neural one: it works in chunks, asks before each whether to go on, and ends with an error
+/// when called off.
+struct Chunked {
+    chunks: AtomicUsize,
+}
+
+impl CoarseTracker for Chunked {
+    fn track(&self, mono: &[f32], sample_rate: u32) -> Result<Coarse, String> {
+        self.track_until(mono, sample_rate, &|| false)
+    }
+    fn track_until(&self, _: &[f32], _: u32, cancelled: &dyn Fn() -> bool) -> Result<Coarse, String> {
+        for _ in 0..12 {
+            if cancelled() {
+                return Err("cancelled".into());
+            }
+            self.chunks.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(Coarse::default())
+    }
+}
+
+/// A deck starts playing while the neural tracker runs: it stops at the next chunk instead of finishing the
+/// track beside the audio, and being called off is a cancellation, not a reason to run the DSP tracker instead.
+#[test]
+fn a_running_tracker_is_called_off_at_its_next_chunk() {
+    let x = clicks_at(&constant_times(128.0, 0.25, 20.0), 20.0);
+    let t = Chunked { chunks: AtomicUsize::new(0) };
+    let r = sbt_grid(mono_view(&x), &t, &|| t.chunks.load(Ordering::Relaxed) >= 3);
+    assert_eq!(r.unwrap_err(), SbtSkip::Cancelled);
+    assert_eq!(t.chunks.load(Ordering::Relaxed), 3);
+}
+
 // ------------------------------------------------------------------ through the job queue
 
 fn write_wav(path: &std::path::Path, mono: &[f32]) {
@@ -320,6 +352,7 @@ fn queue_stores_the_sbt_grid_and_requeues_old_grids() {
     assert!((k - k.round()).abs() * (60000.0 / 128.0) < 0.5 && (k.round() as i64) % 4 == 0, "first beat {} ms", g.first_beat_ms);
     let w = why(&core, t);
     assert_eq!((w["path"].as_str(), w["klass"].as_str()), (Some("sbt"), Some("machine_tight")), "{w}");
+    assert!(w["bar"]["doubtful"].is_boolean(), "how sure the bar line is, is stored: {w}");
     assert_eq!(core.analysis.enqueue(&[], &grids_only(), 0, false).unwrap(), 0, "done at the new version");
 }
 
@@ -427,4 +460,26 @@ fn parity_fixtures_map_to_rows() {
             d
         );
     }
+}
+
+/// The neural tracker runs once per audio: a grid made again (a newer grid stage) starts from its kept beats, and
+/// other audio under the same track does not get them.
+#[test]
+fn the_trackers_beats_are_kept_for_the_next_grid_version() {
+    let (dir, core, t, times) = setup();
+    let fake = Fake::new(&times);
+    core_adapter::register_all_with_coarse(&core.analysis, Default::default(), fake.clone());
+    let again = || {
+        core.analysis.enqueue(&[t], &grids_only(), 0, true).unwrap();
+        core.analysis.run_until_empty().unwrap();
+        analyzed(&core, t)
+    };
+    let first = again();
+    assert_eq!(fake.calls.load(Ordering::Relaxed), 1);
+    let second = again();
+    assert_eq!(fake.calls.load(Ordering::Relaxed), 1, "the kept beats were used");
+    assert_eq!((first.bpm, first.first_beat_ms, &first.markers), (second.bpm, second.first_beat_ms, &second.markers), "and give the same grid");
+    write_wav(&dir.path().join("m/Synth/Clicks.wav"), &clicks_at(&constant_times(128.0, 0.4, 64.0), 64.0));
+    again();
+    assert_eq!(fake.calls.load(Ordering::Relaxed), 2, "other audio: the tracker listens again");
 }

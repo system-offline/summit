@@ -17,8 +17,9 @@ extension Strings {
     static func libGoToArtist(_ a: String) -> String { L("library.goToArtist", en: "Go to {x}", ["x": a]) }
     static var libPlayTip: String { L("library.playTip", en: "Play this list from the top") }
     static var libShuffleTip: String { L("library.shuffleTip", en: "Play this list in random order") }
+    static var libFilterPrompt: String { L("library.filterPrompt", en: "Filter: words, 124-128, 8A") }
     static var libFilterTip: String {
-        L("library.filterTip", en: "Type to narrow the list: every word must appear in the title, artist or album. Esc clears.")
+        L("library.filterTip", en: "Type to narrow the list: every word must appear in the title, artist or album. 124-128 lists a tempo range, 8A a key. Esc clears.")
     }
     static var libFilterArtistsTip: String {
         L("library.filterArtistsTip", en: "Type to narrow the artist list. Esc clears.")
@@ -30,7 +31,7 @@ extension Strings {
     static var libNoLikedMsg: String {
         L("library.noLikedMsg", en: "Click the ♥ on any song (or press ⌘L while it plays) and it shows up here, newest first.")
     }
-    static var libNoMatchMsg: String { L("library.noMatchMsg", en: "Try fewer or shorter words, or clear the filter.") }
+    static var libNoMatchMsg: String { L("library.noMatchMsg", en: "Try fewer or shorter words, a tempo range (124-128) or a key (8A), or clear the filter.") }
     static var libClearFilter: String { L("library.clearFilter", en: "Clear filter") }
     static var libPickArtistMsg: String { L("library.pickArtistMsg", en: "Choose a name on the left to see their songs.") }
     static var libLoading: String { L("library.loading", en: "Indexing artists…") }

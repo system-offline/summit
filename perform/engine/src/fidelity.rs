@@ -102,7 +102,8 @@ pub enum Kind {
 /// Weights: how much a fully severe line of each kind costs (0..1). Judgement calls, in one place:
 /// - `RecordClip` 1.0: samples over full scale in a 16/24-bit recording are flat-topped for good.
 /// - `MasterOvers` 1.0: inter-sample overs on the master clip in every DAC, encoder and recording.
-/// - `Limiter` 0.9: the output soft clip (above −0.9 dBFS) is a waveshaper: harmonic distortion.
+/// - `Limiter` 0.9: gain reduction by the look-ahead limiter; with it off, the soft clip (above −0.9
+///   dBFS), a waveshaper: harmonic distortion.
 /// - `MasterHeadroom` 0.5: master within 1 dB of 0 dBTP: one hot transition from overs.
 /// - `OutputSrc` 0.8: the output resampler (device refuses the engine rate) is a 4-point Hermite:
 ///   images and aliasing at −40…−50 dB, on everything.
@@ -338,8 +339,10 @@ pub fn master_items(m: &crate::meter::MeterSnap, engine_rate: u32, device_rate: 
             v.push(item(Kind::MasterHeadroom, 0.5 + (tp + 1.0) / 2.0, tp));
         }
         if m.limiter_events_60s > 0 {
-            let sev = 0.3 + (m.limited_ms_60s as f64 / 500.0).min(0.7);
-            v.push(item(Kind::Limiter, sev, m.limiter_events_60s as f64).a(m.limited_ms_60s as f64));
+            // b = dB of gain reduction (the look-ahead limiter); 0 = the bare soft clip, which distorts.
+            let gr = m.gr_db_60s as f64;
+            let sev = if gr > 0.0 { (gr / 10.0).min(0.7) } else { 0.3 + (m.limited_ms_60s as f64 / 500.0).min(0.7) };
+            v.push(item(Kind::Limiter, sev, m.limiter_events_60s as f64).a(m.limited_ms_60s as f64).b(gr));
         }
         if let Some(r) = rec {
             if !r.float && !r.input && m.clip_events_60s > 0 {
@@ -379,6 +382,8 @@ pub struct DeckLedger {
     /// Channel true peak (pre-fader), dBTP, last 10 s / 60 s.
     pub tp_10s: f32,
     pub tp_60s: f32,
+    /// Automatic gain plus trim, dB.
+    pub gain_db: f64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -391,6 +396,9 @@ pub struct MasterLedger {
     pub lufs_m: f32,
     pub lufs_s: f32,
     pub limiter_events_60s: u32,
+    /// The limiter's gain reduction (dB), now and the most in 60 s.
+    pub gr_db: f32,
+    pub gr_db_60s: f32,
     pub engine_rate: u32,
     pub device_rate: Option<u32>,
     pub recording: Option<RecFacts>,
@@ -436,6 +444,7 @@ pub fn build(
                 file_rate: if loaded { file_rates[d] } else { 0 },
                 tp_10s: m.tp_10s[d],
                 tp_60s: m.tp_60s[d],
+                gain_db: s.gain_db,
             }
         })
         .collect();
@@ -453,6 +462,8 @@ pub fn build(
             lufs_m: m.lufs_m,
             lufs_s: m.lufs_s,
             limiter_events_60s: m.limiter_events_60s,
+            gr_db: m.gr_db,
+            gr_db_60s: m.gr_db_60s,
             engine_rate,
             device_rate,
             recording: rec,

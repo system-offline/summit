@@ -67,7 +67,7 @@ impl Rig {
         let mut r = Renderer::new(venue());
         let ps = Arc::new(r.prepare(red_show()));
         r.decks[0] = Some(DeckShow { show: ps, gen: Some(1) });
-        Rig { r, t: 100.0, s: Settings { autoloop: None, ..Default::default() }, pos: 10.0 }
+        Rig { r, t: 100.0, s: Settings { autoloop: None, flash_limit: 0, ..Default::default() }, pos: 10.0 }
     }
     /// Advance `dt` seconds (deck plays along) and render; returns universe 0.
     fn step(&mut self, dt: f64) -> [u8; 512] {
@@ -178,6 +178,23 @@ fn strobe_is_beat_synced_or_hz_and_master_applies_on_top() {
         max = max.max(g.wedge(0)[0]);
     }
     assert_eq!(max, 128, "master dimmer after overrides");
+}
+
+#[test]
+fn a_strobe_in_beats_never_outruns_the_rig() {
+    let mut g = Rig::new();
+    g.pos = 0.0;
+    g.step(0.0);
+    // 1/32 beat at 120 = 64 a second; the rig shows 44 frames
+    g.cmd(LiveCmd::Press(Override::new("s", OverrideKind::Strobe { hz: 0.0, every_beats: 0.03125, duty: 0.5, color: None })));
+    let (mut n, mut was) = (0, false);
+    for _ in 0..2000 {
+        g.step(0.001);
+        let on = g.wedge(0)[0] == 255;
+        n += (on && !was) as u32;
+        was = on;
+    }
+    assert!((12..=29).contains(&n), "{n} flashes in 2 s");
 }
 
 #[test]

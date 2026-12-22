@@ -66,7 +66,7 @@ pub mod sw {
     sw!(ORANGE, "orange", "Orange", "オレンジ", c3(255, 60, 0), c6(255, 18, 0, 0, 150, 0), c3(255, 55, 0));
     sw!(AMBER, "amber", "Amber", "アンバー", c3(255, 150, 10), c6(110, 30, 0, 0, 255, 0), c3(255, 125, 0));
     sw!(EMBER, "ember", "Ember", "残り火", c3(180, 45, 0), c6(180, 0, 0, 0, 120, 0), c3(180, 35, 0));
-    sw!(GOLD, "gold", "Gold", "ゴールド", c3(255, 190, 0), c6(255, 120, 0, 0, 200, 0), c3(255, 180, 0));
+    sw!(GOLD, "gold", "Gold", "ゴールド", c3(255, 190, 0), c6(255, 85, 0, 0, 230, 0), c3(255, 135, 0)); // (more green than this turns olive on the bars when dim)
     sw!(WARM_WHITE, "warm_white", "Warm white 2700 K", "電球色 2700 K", c3(255, 190, 120), c6(0, 0, 0, 200, 210, 0), c3(255, 170, 90));
     sw!(WHITE, "white", "White", "白", c3(255, 255, 255), c6(255, 255, 255, 255, 0, 0), c3(255, 255, 255));
     sw!(COOL_WHITE, "cool_white", "Cool white 6500 K", "昼光色 6500 K", c3(215, 230, 255), c6(0, 20, 90, 255, 0, 0), c3(210, 225, 255));
@@ -74,7 +74,7 @@ pub mod sw {
     sw!(CONGO, "congo", "Congo blue", "コンゴブルー", c3(60, 0, 255), c6(40, 0, 255, 0, 0, 200), c3(45, 0, 255));
     sw!(DEEP_BLUE, "deep_blue", "Deep blue", "深い青", c3(0, 30, 255), c6(0, 10, 255, 0, 0, 60), c3(0, 20, 255));
     sw!(NAVY, "navy", "Midnight", "ミッドナイト", c3(0, 10, 140), c6(0, 0, 140, 0, 0, 80), c3(0, 8, 140));
-    sw!(UV, "uv", "UV", "UV", c3(100, 0, 255), c6(0, 0, 40, 0, 0, 255), c3(70, 0, 230));
+    sw!(UV, "uv", "UV", "UV", c3(100, 0, 255), c6(45, 0, 160, 0, 0, 255), c3(70, 0, 230));
     sw!(PURPLE, "purple", "Purple", "紫", c3(130, 0, 255), c6(100, 0, 255, 0, 0, 140), c3(120, 0, 255));
     sw!(MAGENTA, "magenta", "Magenta", "マゼンタ", c3(255, 0, 180), c6(255, 0, 170, 0, 0, 60), c3(255, 0, 180));
     sw!(ROSE, "rose", "Rose", "ローズ", c3(255, 60, 130), c6(255, 25, 100, 50, 0, 0), c3(255, 55, 125));
@@ -84,9 +84,11 @@ pub mod sw {
     sw!(TEAL, "teal", "Teal", "ティール", c3(0, 210, 170), c6(0, 210, 150, 0, 0, 0), c3(0, 210, 160));
     sw!(DEEP_TEAL, "deep_teal", "Deep teal", "深いティール", c3(0, 110, 100), c6(0, 110, 90, 0, 0, 0), c3(0, 110, 95));
     sw!(CYAN, "cyan", "Ice cyan", "アイスシアン", c3(0, 190, 255), c6(0, 160, 255, 40, 0, 0), c3(0, 180, 255));
+    sw!(GREEN, "green", "Green", "グリーン", c3(0, 255, 40), c6(0, 255, 20, 0, 0, 0), c3(0, 255, 30));
     sw!(LIME, "lime", "Acid lime", "アシッドライム", c3(150, 255, 0), c6(110, 255, 0, 0, 0, 0), c3(150, 255, 0));
 
-    pub const ALL: [Swatch; 26] = [
+    pub const ALL: [Swatch; 27] = [
+        GREEN,
         RED, DEEP_RED, CRIMSON, SODIUM, ORANGE, AMBER, EMBER, GOLD, WARM_WHITE, WHITE, COOL_WHITE, STEEL, CONGO, DEEP_BLUE, NAVY, UV, PURPLE,
         MAGENTA, ROSE, LAVENDER, PEACH, MINT, TEAL, DEEP_TEAL, CYAN, LIME,
     ];
@@ -200,9 +202,9 @@ macro_rules! scheme {
     };
 }
 
-/// The library (28 schemes; each maps to a reference-board archetype: [`archetype`]). Order = the picker's order: focus monochromes, contrast pairs,
+/// The library (30 schemes; each maps to a reference-board archetype: [`archetype`]). Order = the picker's order: focus monochromes, contrast pairs,
 /// gradients, whites, then party schemes.
-pub const LIBRARY: [Scheme; 28] = [
+pub const LIBRARY: [Scheme; 30] = [
     // ---- focus: one saturated hue, all variation in intensity
     scheme!("sodium", "Single-source sodium", "ナトリウム単色",
         "One intense orange from the wedges' amber die, like a sodium street lamp; white only as a rare punch. Focus, warmth, grit.",
@@ -377,6 +379,19 @@ pub const LIBRARY: [Scheme; 28] = [
         Complementary, [PURPLE, AMBER, CONGO, WARM_WHITE], strobe_base: false, hues: 2, sat: 0.95, temp: 0.0,
         energy: (0.3, 0.9), valence: 0.2, tension: 0.5, styles: &[("club", 0.6), ("chill", 0.4), ("party", 0.4)],
         genres: &["house", "deep house", "garage", "breaks", "disco"]),
+    // [looks] the hues no scheme led with: green and cyan (the last peak's new color can be any)
+    scheme!("laser_green", "Laser green", "レーザーグリーン",
+        "Green on every fixture with teal in the dips and white cuts: the laser room. Bright, raw, a jolt after reds and blues.",
+        "全灯グリーン、落ちる所はティール、白で切る。レーザーの部屋。",
+        Monochrome, [GREEN, TEAL, DEEP_TEAL, WHITE], strobe_base: false, hues: 2, sat: 1.0, temp: 0.3,
+        energy: (0.4, 1.0), valence: 0.1, tension: 0.7, styles: &[("club", 0.6), ("party", 0.5), ("big_room", 0.5)],
+        genres: &["acid", "rave", "trance", "garage", "jungle", "electro"]),
+    scheme!("ice_cyan", "Ice cyan", "アイスシアン",
+        "Ice cyan over deep blue, white on the hits: cold, open and very bright. A lift where violet and blue have been the room.",
+        "深い青の上のアイスシアン、ヒットは白。冷たく、開けて、とても明るい。",
+        Analogous, [CYAN, DEEP_BLUE, TEAL, WHITE], strobe_base: false, hues: 2, sat: 0.95, temp: 0.9,
+        energy: (0.4, 1.0), valence: 0.4, tension: 0.4, styles: &[("club", 0.6), ("big_room", 0.7), ("party", 0.5)],
+        genres: &["trance", "progressive", "melodic", "future", "house", "liquid"]),
 ];
 
 pub fn by_id(id: &str) -> Option<&'static Scheme> {
@@ -443,11 +458,11 @@ impl Archetype {
 /// Which archetype a library scheme realises.
 pub fn archetype(s: &Scheme) -> Archetype {
     match s.id {
-        "blood_red" | "congo" | "mono_teal" | "mono_magenta" | "sodium" | "ganzfeld" => Archetype::MonochromeFlood,
+        "blood_red" | "congo" | "mono_teal" | "mono_magenta" | "laser_green" | "sodium" | "ganzfeld" => Archetype::MonochromeFlood,
         "noir" | "daylight_steel" | "earned" => Archetype::WhiteArchitecture,
         "techno_rw" | "uv_punch" | "gold_white" => Archetype::HueWhiteKey,
         "fire" | "crimson_gold" | "sunset" => Archetype::AnalogousFire,
-        "deep_cool" | "deep_ocean" | "rose_violet" => Archetype::DeepCool,
+        "deep_cool" | "deep_ocean" | "ice_cyan" | "rose_violet" => Archetype::DeepCool,
         "ember" | "tungsten" | "pastel_drift" => Archetype::SingleSource,
         "festival" | "acid_uv" => Archetype::FullSpectrum,
         _ => Archetype::SignatureContrast, // ice_fire, red_blue, magenta_cyan, split_amber_teal, purple_amber
@@ -499,7 +514,16 @@ impl SchemeParams {
             }
         }
         let t = self.temperature.clamp(-1.0, 1.0);
-        if t < 0.0 {
+        // a saturated colour keeps its hue: cooling a red takes the orange out of it (blue would make it
+        // pink), warming a blue leans it to violet (amber would make it mud)
+        let warm = f[0] >= f[1].max(f[2]) && f[2] < 0.5 * f[0] && f[1] < 0.6 * f[0] && f[3] < 0.3 * f[0];
+        let cool = f[2] >= f[0].max(f[1]) && f[0].max(f[1]) < 0.6 * f[2] && f[3] < 0.3 * f[2];
+        if t > 0.0 && warm {
+            o[1] *= 1.0 - 0.6 * t;
+            o[4] *= 1.0 - 0.6 * t;
+        } else if t < 0.0 && cool {
+            o[0] = (o[0] - t * 40.0).min(255.0);
+        } else if t < 0.0 {
             o[4] = (o[4] + -t * 120.0).min(255.0);
             o[0] = (o[0] + -t * 40.0).min(255.0);
             o[2] *= 1.0 + 0.5 * t;
@@ -685,7 +709,7 @@ mod tests {
     #[test]
     fn real_emitters_for_the_hard_colours() {
         assert!(sw::SODIUM.wedge.a == 255 && sw::SODIUM.wedge.g < 40, "sodium from the amber die");
-        assert!(sw::UV.wedge.uv == 255 && sw::UV.wedge.r == 0, "UV from the U channel");
+        assert!(sw::UV.wedge.uv == 255 && sw::UV.wedge.b > 100, "UV from the U channel, over a violet the eye sees (the UV die alone is a dark wedge)");
         assert!(sw::CONGO.wedge.uv > 100, "congo: UV under the blue");
         assert!(sw::RED.wedge.a == 0 && sw::RED.wedge.g == 0, "true red: no amber");
         assert!(sw::WARM_WHITE.wedge.w > 0 && sw::WARM_WHITE.wedge.a > 0 && sw::WARM_WHITE.wedge.r == 0);

@@ -217,6 +217,7 @@ final class StemsQueue {
     private func start() {
         guard timer == nil, Self.demo == nil else { return }
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        t.tolerance = 0.1   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -379,7 +380,7 @@ struct StemsActivityPopover: View {
                 }
                 Divider().overlay(Tokens.lineSoft)
                 HStack {
-                    Text(StemsQS.hint).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+                    Text(StemsQS.hint).font(Typo.body(10.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: Tokens.s2)
                     FlatButton(StemsQS.cancelAll, kind: .ghost, compact: true) { q.cancelAll() }
                 }

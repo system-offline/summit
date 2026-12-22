@@ -110,6 +110,10 @@ pub struct GenParams {
     /// them: generated exactly as before. With rows, `movement` is the sheet's Busy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<crate::rows::EffectRows>,
+    /// [flash] The output's flash limit this show is written for (3 = the default, never stored; 5; 0 = none): inside it
+    /// the moves keep to one hit a beat, so the output has nothing to hold back. Over it they may be faster.
+    #[serde(skip_serializing_if = "is_three")]
+    pub flash_limit: u8,
     /// [colorsets] The colour set to make themed variants for ("" = none: never stored, so shows
     /// without a set are byte-identical). Generation makes one variant per theme (`colorsets/`).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -119,6 +123,10 @@ pub struct GenParams {
     pub theme: Option<crate::colorsets::ColorTheme>,
 }
 
+fn is_three(v: &u8) -> bool {
+    *v == 3
+}
+
 impl Default for GenParams {
     fn default() -> Self {
         GenParams::preset("club")
@@ -126,9 +134,15 @@ impl Default for GenParams {
 }
 
 impl GenParams {
+    /// [flash] Two hits a beat would be more than the flash limit lets through at this tempo.
+    pub fn once_a_beat(&self, bpm: f64) -> bool {
+        self.flash_limit != 0 && 2.0 * bpm / 60.0 > self.flash_limit as f64
+    }
+
     pub fn preset(style: &str) -> GenParams {
         let base = GenParams {
             style: "club".into(),
+            flash_limit: 3,
             seed: 1,
             intensity: 0.85,
             palette: "auto".into(),
@@ -368,6 +382,9 @@ impl LookKind {
         }
     }
 }
+
+/// [looks] Level of a long peak's pulled-back phrase.
+const BREATH: f32 = 0.45;
 
 struct Ctx<'a> {
     p: &'a GenParams,
@@ -664,6 +681,12 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     };
     // [motion] the track's kit of moves across wedges + bars (None = Motion off: the motif alone)
     let director = motif.as_ref().and_then(|(m, _, prof)| crate::motion::gen::Director::new(a, p, m, prof));
+    // [flash] two looks trading places every quarter beat are two hits a beat for each of them
+    let slowest = if p.once_a_beat(a.bpm) { 0.5 } else { 0.0 };
+    // [breakdown] what changes on which bar, and how the tension runs
+    let bd = summit_analysis::breakdown::breakdown(a);
+    // [looks] the moves the section before used: neighbours do not wear the same one
+    let (mut before_moves, mut moves_here): (Vec<crate::motion::gen::Move>, Vec<crate::motion::gen::Move>) = Default::default();
     let mut motion_lanes: Vec<crate::blocks::BlockSpan> = vec![];
     let mut motion_bars: Vec<Cue> = vec![];
     let strobe = p.strobe.clamp(0.0, 1.0) * enp.strobe; // [energy] ×1 at High
@@ -703,6 +726,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         } else {
             (base_pal + kind_slot(sec.kind) + (occ - 1) * if p.colour_variety >= 0.4 { 1 } else { 0 }) % nfam
         };
+        before_moves = std::mem::take(&mut moves_here);
         let mut why = vec![sec.reason.clone()];
         let mut looks_used: Vec<&'static str> = vec![];
 
@@ -747,6 +771,16 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 why.push(vars[si].label.clone());
             }
         }
+        // [looks] a long peak breathes once: its quietest inner phrase (the middle one when they are alike)
+        // pulls back to the bars and a thin line of wedges, and the next phrase hits again
+        let breath = (matches!(sec.kind, SectionKind::Drop | SectionKind::Chorus) && motif.is_some() && enp.hits && chunks.len() >= 5 && crate::motif::song_climax(a) != Some(si)).then(|| {
+            let mid = (chunks.len() - 1) as f32 / 2.0;
+            (2..chunks.len() - 1).min_by(|&x, &y| {
+                let f = |i: usize| ctx.energy(chunks[i].0, chunks[i].1) + 0.02 * (i as f32 - mid).abs();
+                f(x).total_cmp(&f(y))
+            })
+        });
+        let breath = breath.flatten();
         for (ci, &(cb, ce)) in chunks.iter().enumerate() {
             if silent {
                 break;
@@ -793,11 +827,17 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 let np = parts.len() as f32;
                 let odd = ci % 2 == 1;
                 // [motion] a move across wedges + bars for this phrase (None = the motif's own look)
-                let moved = director.as_ref().and_then(|d| d.phrase(&crate::motion::gen::PhraseIn { si, ci, n: chunks.len(), kind: sec.kind, var: v, start: cs, end: cend, pal, has_kick, energy: en }));
+                let thin = breath == Some(ci);
+                let follow = |lvl: f32| if thin { BREATH * follow(lvl) } else { follow(lvl) };
+                let moved = director.as_ref().and_then(|d| d.phrase(&crate::motion::gen::PhraseIn { si, ci, n: chunks.len(), kind: sec.kind, var: v, start: cs, end: cend, pal, has_kick, energy: en, before: &before_moves }));
                 let is_moved = moved.is_some();
+                moves_here.extend(moved.as_ref().map(|m| m.mv));
                 let mut bars_free = false;
                 if let Some(ph) = moved {
                     for mut w in ph.wedges {
+                        if let (true, Some(Effect::Motion(m))) = (thin, &mut w.effect) {
+                            (m.pump, m.floor) = (0.0, 0.0);
+                        }
                         w.intensity = follow(w.intensity);
                         w.intensity_to = w.intensity_to.map(follow);
                         ctx.wedges.push(w);
@@ -825,7 +865,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 for (k, &(a0, a1)) in parts.iter().enumerate().filter(|_| !is_moved || bars_free) {
                     let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
                     // [energy] Low: the motif never steps faster than the beat (no doubled drops)
-                    let quant = |b: f32| if enp.low { ctx.speed(b).max(1.0) } else { ctx.speed(b) };
+                    let quant = |b: f32| if enp.low { ctx.speed(b).max(1.0) } else { ctx.speed(b).max(slowest) };
                     let (pf, pl, mut bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
                     // [rows] Pulses off: an alternate motif's bars alternate too (instead of pulsing)
                     if bf.family == crate::motif::Family::Pulse && crate::rows::off(p, crate::rows::Row::Pulses) {
@@ -862,7 +902,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                             c.end = fs;
                         }
                     }
-                    let quant = |b: f32| ctx.speed(b);
+                    let quant = |b: f32| ctx.speed(b).max(slowest);
                     let fx = crate::motif::fill(mt, pal, &quant);
                     let mut w = cue(fs, cend, fx.colors[0], follow(if v.kind == VarKind::Groove { 0.8 } else { 1.0 }));
                     // [motion] a moving phrase ends on quick passes of the same kind of motion
@@ -1018,6 +1058,31 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
             }
         }
 
+        // [looks] the hit: every fixture in the section's colour, falling away over the first bar (half of it
+        // on the first drop, so later ones land harder), and again where a long peak comes back from its breath
+        if matches!(sec.kind, SectionKind::Drop | SectionKind::Chorus) && !silent && motif.is_some() && strobe > 0.0 && enp.hits {
+            let pal = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]);
+            let first = !show.sections.iter().any(|s| matches!(s.kind, SectionKind::Drop | SectionKind::Chorus));
+            let flash = if sec.kind == SectionKind::Drop { if strobe > 0.75 { 2.0 } else { 1.0 } } else { 0.0 };
+            // (a chorus that holds back for the last one hits a little lower; the climax rings for two bars)
+            let (hold, top) = motif.as_ref().map(|m| (m.1[si].intensity.0, m.1[si].level >= 3)).unwrap_or((1.0, false));
+            let slam = |at: f64, skip: f64, len: f64| {
+                let lv = master * hold;
+                let mut c = cue(at + skip, at + len, pal[0], lv);
+                c.intensity_to = Some(0.3 * lv);
+                c
+            };
+            if e_beat - s_beat >= 16.0 {
+                ctx.accents.push(slam(s_beat, flash, if first || hold < 1.0 { 2.0 } else if top { 8.0 } else { 4.0 } + flash));
+                why.push("the whole rig hits in one colour and falls away".into());
+            }
+            if let Some(b) = breath {
+                let at = ctx.sb(chunks[b].1);
+                ctx.accents.push(slam(at, 0.0, 4.0));
+                why.push(format!("pulls back for a phrase {} bars in, then hits again", (chunks[b].0 - sec.start_beat) / 4));
+            }
+        }
+
         // ---- accents ----
         let next = a.sections.get(si + 1);
         let into_drop = next.is_some_and(|n| matches!(n.kind, SectionKind::Drop)) && !silent;
@@ -1050,6 +1115,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     fog: false,
                     colors: vec![palc[0], palc[1]],
                     hit_beats: 0.0,
+                    ramp: crate::moments::ramp(a, &bd, st, drop_b),
                     user: false,
                 };
                 let mut c = cue(st, drop_b, palc[0], master);
@@ -1092,6 +1158,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     fog: false,
                     colors: vec![palc[0], palc[1]],
                     hit_beats: 0.0,
+                    ramp: crate::moments::ramp(a, &bd, st, e_beat),
                     user: false,
                 };
                 let mut c = cue(st, e_beat, palc[0], master);
@@ -1176,6 +1243,12 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // [blocks] compose the enabled building blocks (no-op for the classic styles)
     let before = if motif.is_some() && iplan.is_some() { show.tracks.clone() } else { vec![] };
     crate::blocks::compose::apply(a, p, &mut show);
+    // [breakdown] (Low has no hits and keeps its rig even; Big moments off means none)
+    if enp.hits && motif.is_some() && !crate::rows::off(p, crate::rows::Row::Moments) {
+        let main = |si: usize| splan.as_ref().map(|sp| sp.palette(si, 0)[0]).unwrap_or(family[base_pal][0]);
+        crate::moments::apply(a, &bd, [&p.primary_group, &p.secondary_group], master, strobe, !crate::rows::off(p, crate::rows::Row::Blackout), &main, &mut show);
+    }
+    keep_whites(&mut show);
     // [blocks2] batch-2 blocks (no-op when none is on)
     crate::blocks2::gen::apply(a, p, &mut show);
     // [motif] Auto ideas with a second movement language: one moment, at a structural peak
@@ -1222,6 +1295,37 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         show.meta.notes.push(crate::energy::soften::NOTE.into());
     }
     show
+}
+
+/// [looks] Earned Colour holds the track in whites until its drop, but the hits and builds sit above its mask:
+/// inside those spans they are white too (a violet build and hit spent the colour before it was earned).
+fn keep_whites(show: &mut Show) {
+    let spans: Vec<(f64, f64)> = show.tracks.iter().flat_map(|t| &t.cues).filter(|c| matches!(c.effect, Some(Effect::Whites(_)))).map(|c| (c.start, c.end)).collect();
+    if spans.is_empty() {
+        return;
+    }
+    for c in show.tracks.iter_mut().filter(|t| t.group == "all").flat_map(|t| &mut t.cues) {
+        if !spans.iter().any(|&(a, b)| c.start >= a - 1e-6 && c.start < b - 1e-6) {
+            continue;
+        }
+        match &mut c.effect {
+            None if c.color != Color::BLACK => {
+                c.color = WHITE;
+                if c.intensity_to.is_some_and(|x| x > c.intensity) {
+                    // a swell into the drop, not a hit
+                    c.intensity *= 0.5;
+                    c.intensity_to = c.intensity_to.map(|x| x * 0.5);
+                }
+            }
+            Some(Effect::Build(bp)) => {
+                c.color = WHITE;
+                bp.colors = vec![WHITE];
+                // (white is twice the light of a hue: a build must not outshine the drop it leads into)
+                bp.intensity *= 0.5;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn kind_label(k: SectionKind) -> &'static str {

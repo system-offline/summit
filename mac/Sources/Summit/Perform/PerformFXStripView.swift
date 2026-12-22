@@ -208,7 +208,7 @@ final class PerformFXStripView: RailBox {
             if whyLine {
                 let (text, caution) = whyText()
                 why.set(RailText.attr(text, RailText.labelRegular(10.5), caution ? NSColor(PerformDeckInk.caution) : NSTokens.muted))
-                show(why, CGRect(x: Tokens.s3 - 2, y: 7 + Self.rowHeight + 5, width: bounds.width - 2 * Tokens.s3 + 4, height: Self.whyTextHeight))
+                show(why, CGRect(x: Tokens.s3 - 2, y: 7 + Self.rowHeight + 5, width: bounds.width - 2 * Tokens.s3 + 4, height: Self.whyTextHeight + 4))   // [swperf] + 4 of the 5 below: the text cell cut the tails of g, p, y
             }
             toolTip = whyLine ? nil : whyText().0
         }
@@ -428,7 +428,7 @@ final class PerformFXStripView: RailBox {
                 fx.setMs(u, dir < 0 ? max(1, opt ? s.ms - 10 : s.ms / 2) : min(4000, opt ? s.ms + 10 : s.ms * 2))
             } else { fx.beatStep(u, dir) }
         }
-        private func toggleMs() { if s.ms > 0 { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) } }
+        private func toggleMs() { if s.ms > 0 { fx.setBeats(u, s.beats) } else { fx.setMs(u, PerformFXModel.freeMs(s)) } }
 
         private func buildPicker(_ m: NSMenu) {
             let kind = fx.unit(u).kind

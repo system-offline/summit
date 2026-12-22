@@ -102,6 +102,18 @@ public struct CoreBeatgrid: Codable, Sendable, Hashable {
     }
 }
 
+/// [onebar] Which grid the app counts beats and bars on: the user's, else the active one if it has a real first beat,
+/// else the analysed one. Never the plain active row: an imported BPM has no beat 1.
+public struct CorePlayedGrid: Codable, Sendable, Hashable {
+    public var grid: CoreBeatgrid
+    /// user | active | analyzed | octave | tempo | no_beat1
+    public var why: String
+    /// The user should confirm it.
+    public var check: Bool
+    /// The BPM known before (imported), when `grid` is another grid.
+    public var knownBpm: Double?
+}
+
 public struct CoreKey: Codable, Sendable, Hashable {
     public var source: String
     public var key: String
@@ -191,6 +203,8 @@ public struct CoreTrack: Codable, Sendable {
     public var analysis: [CoreAnalysisState]
     public var cues: [CoreCue]
     public var grids: [CoreBeatgrid]
+    /// [onebar] The grid decks play, and why (`library::played_grid`).
+    public var played: CorePlayedGrid?
     public var keys: [CoreKey]
     public var shows: [CoreShowInfo]
 }

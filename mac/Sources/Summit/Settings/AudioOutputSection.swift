@@ -18,6 +18,12 @@ struct AudioOutputSection: View {
             Toggle(AudioOutS.autoSwitch, isOn: Binding(get: { m.autoSwitch }, set: { m.autoSwitch = $0 }))
                 .toggleStyle(.checkbox).font(Typo.body(12.5))
                 .uiAnchor("settings.audioOutput.autoSwitch")
+            Toggle(AudioOutS.autoGain, isOn: Binding(get: { m.autoGain }, set: { m.autoGain = $0 }))
+                .toggleStyle(.checkbox).font(Typo.body(12.5)).help(AudioOutS.autoGainHelp)
+                .uiAnchor("settings.audioOutput.autoGain")
+            Toggle(AudioOutS.limiter, isOn: Binding(get: { m.limiter }, set: { m.limiter = $0 }))
+                .toggleStyle(.checkbox).font(Typo.body(12.5))
+                .uiAnchor("settings.audioOutput.limiter")
         }
         .onAppear { m.startListening() }
     }

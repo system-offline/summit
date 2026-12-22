@@ -59,6 +59,28 @@ Exact signatures: see "Lighting engine (as built)" below.
   the user turns Lighting on and picks a real output in the UI.
 - SoundSwitch files are read-only. The music library is read-only.
 
+### Flash limit (`perform/lighting/src/flash.rs`)
+
+The last step before DMX, whatever the decks, pads, Control One or pixel patterns ask for. Default 3 a second; 3 / 5 /
+no limit beside Master on the Lighting screen (`{"type":"flash_limit","per_s":3}`, 0 = off).
+
+- A flash = a light rising by a tenth of its range out of a dip as deep (brightness = the strongest emitter). It counts
+  when a quarter of the rig does it together (within 80 ms), or when the rig's mean level does. Saturated red counts by
+  itself at half the rise and half the area. Window 1.025 s.
+- Over the limit, the lights that are too fast become a pulse on the beat (or the slowest musical step that fits),
+  holding the brightest look asked for and falling to 30 %. The others play on, unless the whole rig is over.
+- Shows are written to stay inside it (`GenParams.flash_limit`): when two hits a beat would be over the limit, moves walk
+  with the kick (`MotionFx.walk`), Groove's notes between beats go to one light at a time, bar patterns light a segment
+  once a beat. Made while the limit is 5 or off, they may hit faster. Tests: `looks.rs`.
+- It lowers the risk for photosensitive people; it cannot rule it out, and it has not been measured on the real rig.
+
+### Breakdown moments (`perform/lighting/src/moments.rs`)
+
+`summit_analysis::breakdown` (BREAKDOWN.md) is computed from the analysis while generating (no job). Builds climb half
+with the clock, half with the riser. Bass out narrows the lit width by the size of the change and hits when it returns;
+low-end moments under 0.45 are ignored. Stops go black, fills run along the bars, second hits land in drops and
+choruses. No breakdown = the show as before. Big moments off = none of it, Blackout off = no black stops.
+
 ## Show schema v1 (as built, `perform/lighting/src/show.rs`)
 
 Stored as `~/summit/data/lighting/shows/<track_id>.json` (`Show::save` / `Show::load`, atomic write).
@@ -459,10 +481,10 @@ one.
 
 ### Build effect (`build.rs`)
 **Curves** (progress p from 0 to 1, beat-synced):
-- accelerating chase: 1 → ½ → ¼ → ⅛ beat by quarters, 1/16 at movement > 0.8;
+- accelerating chase: 1 → ½ → ¼ → ⅛ beat by quarters (each step sooner at movement > 0.8, never under ⅛: a step a DMX frame reads as flicker);
 - swell (30 % → 100 %), or tension (the room dims, only the chase pulses);
 - wash to white (`desaturate`);
-- strobe over the last 60 % × `strobe`, period ½ → 1/16 beat, depth ramping to full gating;
+- strobe over the last 60 % × `strobe`, period ½ → ⅙ beat (13 Hz at 128 BPM; the 44 Hz rig cannot show faster evenly), depth ramping to full gating;
 - pan/tilt sweeps widening and speeding up, plus derby/gobo `FunctionSpeed` spin, on fixtures with Pan/Tilt or of
   kind mover/effect;
 - last beat: black (`blackout_hit`) or held white (`hold_hit`);

@@ -36,7 +36,7 @@ fn d_house_level() -> f32 {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OverrideKind {
-    /// Flash on/off: beat-synced when `every_beats` > 0 (0.25 = 16ths), else `hz` (capped at 25 Hz).
+    /// Flash on/off: beat-synced when `every_beats` > 0 (0.25 = 16ths), else `hz` (capped at 25 Hz). In beats it slows by halves above 14.5 Hz.
     /// On = `color` (white if none) at full, off = dark.
     Strobe {
         #[serde(default)]
@@ -1027,7 +1027,7 @@ impl Live {
                 OverrideKind::Strobe { hz, every_beats, duty, color } => {
                     let duty = duty.clamp(0.05, 0.95);
                     let ph = if *every_beats > 0.0 {
-                        (clock.beat / *every_beats as f64).rem_euclid(1.0) as f32
+                        (clock.beat / strobe_beats(*every_beats, clock.bpm)).rem_euclid(1.0) as f32
                     } else {
                         ((now - a.t0) * hz.clamp(0.1, 25.0) as f64).rem_euclid(1.0) as f32
                     };
@@ -1223,6 +1223,11 @@ impl Live {
     }
 
     /// Fill `out` (reusing its allocations).
+    /// [flash] A blackout over the whole rig is held.
+    pub fn blacked_out(&self, fixtures: usize) -> bool {
+        self.overrides.iter().any(|a| !a.releasing && matches!(a.ov.kind, OverrideKind::Blackout) && a.fixtures.len() >= fixtures)
+    }
+
     /// [pixels] Progress of the running live Build (the pixel bars show it as a fill meter).
     pub fn build_level(&self) -> Option<f32> {
         self.overrides.iter().filter(|a| !a.releasing).find_map(|a| a.build.map(|b| b.p))
@@ -1338,6 +1343,18 @@ fn set_opt(dst: &mut Option<String>, src: Option<&str>) {
         (None, None) => {}
         _ => *dst = src.map(str::to_string),
     }
+}
+
+/// Fastest strobe (Hz) set in beats: three frames of a 44 Hz rig, so its on and off halves stay even.
+const MAX_STROBE_HZ: f64 = 14.5;
+
+/// Beats per flash of a strobe set in beats: doubled (still on the grid) until the rig can show it.
+fn strobe_beats(every: f32, bpm: f64) -> f64 {
+    let mut p = (every as f64).max(1.0 / 64.0);
+    while bpm.is_finite() && bpm > 0.0 && bpm / 60.0 / p > MAX_STROBE_HZ {
+        p *= 2.0;
+    }
+    p
 }
 
 /// Plain linear blend (strobe / flash: the target's colour shows even while the base is dark).

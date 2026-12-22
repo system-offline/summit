@@ -80,6 +80,12 @@ struct KeptScreensHost: NSViewRepresentable {
             defer { refocusing = false }
             w.makeFirstResponder(v.flatMap { inVeiledScreen($0) ? nil : $0 })
         }
+        /// [sw-bugs] Key equivalents reach the shown screen only (AppKit offers them to every subview, veiled ones too:
+        /// ⌘↩ on another screen saved and closed the smart playlist editor left open in Playlists).
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            for v in subviews where !v.isHidden && !NSView.isVeiled(v) { if v.performKeyEquivalent(with: event) { return true } }
+            return false
+        }
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard Self.softHide else { return super.hitTest(point) }
             guard !isHidden, frame.contains(point) else { return nil }
@@ -211,7 +217,6 @@ struct KeptScreensHost: NSViewRepresentable {
                 if under {
                     if Self.softHide { setVeiled(v, true) } else { v.isHidden = true }
                     addSubview(v, positioned: .below, relativeTo: nil)
-                    if Self.softHide { NSView.veiled(v, true) }   // again: joining the window can give it another layer
                 } else { addSubview(v) }
                 hosts[s] = (v, state, vc)   // the show loop announces the first show
                 return true
@@ -251,6 +256,9 @@ struct KeptScreensHost: NSViewRepresentable {
             if let s, hosts[s] == nil { build(s) }
             if let s, let q = reinsert.removeValue(forKey: s), let v = hosts[s]?.view { q.forEach { v.addSubview($0) } }   // [margins] a sliced build cut short
             if let s, let q = layoutQueue.removeValue(forKey: s) { for c in q { if let sl = c as? ShellSlicedLayout { while sl.layoutSlice() {} } } }
+            // [sw-bugs] Visited before its idle slices were done: laid out by this show. Without this the slices went on
+            // after leaving and laid the used screen out again from the start (its table cut down to the first rows).
+            if let s, ShellScreens.sliced.contains(s), hosts[s] != nil { slicedLaidOut.insert(s) }
             current = s
             for (k, e) in hosts {
                 let on = k == s
@@ -458,7 +466,6 @@ extension NSView {
     /// [akshell] Weak: a set of ObjectIdentifiers outlived its views, and a new view at a freed one's address (a closed
     /// window's screen) read as veiled (UI QA "no nav.settings": the new sidebar's row inside a "veiled" view).
     private static let veils = NSHashTable<NSView>.weakObjects()
-    private static let veilWatch = NSMapTable<NSView, NSKeyValueObservation>.weakToStrongObjects()
     /// [aklight] The views veiled now (screens, and kept panes inside screens).
     static var veiledViews: [NSView] { veils.allObjects }
     /// [aklight] A kept screen hidden by alpha (SUMMIT_SOFT_HIDE): not drawn by the render server (opacity 0), out of
@@ -469,27 +476,33 @@ extension NSView {
             // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
             // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).
             v.wantsLayer = true
+            if !on { hold(v, false) }
             CATransaction.begin(); CATransaction.setDisableActions(true)
             v.layer?.isHidden = on
             CATransaction.commit()
-            // [swshell] AppKit gives a view's layer its own `isHidden` (false) back some time after the view joins a
-            // window: a screen built ahead was composited under the shown one until the next switch (and a row of it
-            // showed above the player bar). Put back at once, as long as it is veiled.
-            veilWatch.removeObject(forKey: v)
-            if on, let l = v.layer {
-                veilWatch.setObject(l.observe(\.isHidden, options: [.new]) { [weak v] l, c in
-                    guard c.newValue == false else { return }
-                    MainActor.assumeIsolated {
-                        guard let v, isVeiled(v), v.layer === l else { return }
-                        CATransaction.begin(); CATransaction.setDisableActions(true)
-                        l.isHidden = true
-                        CATransaction.commit()
-                    }
-                }, forKey: v)
-            }
+            if on { hold(v, true) }
         }
         v.setAccessibilityElement(false)
         v.setAccessibilityHidden(on)
+    }
+    nonisolated(unsafe) private static var holdKey = 0
+    /// [sw-bugs] Keeps a veiled view's layer hidden. AppKit writes its own idea of isHidden into the layer whenever the
+    /// view enters a window or a view around it is unhidden (every screen built at idle does both): the screen was then
+    /// drawn under the shown one, all of it, on every frame until the next switch.
+    private static func hold(_ v: NSView, _ on: Bool) {
+        var o: NSKeyValueObservation?
+        if on, let l = v.layer {
+            o = l.observe(\.isHidden, options: [.new]) { [weak v] l, _ in
+                guard !l.isHidden else { return }
+                MainActor.assumeIsolated {
+                    guard let v, isVeiled(v), v.layer === l else { return }
+                    CATransaction.begin(); CATransaction.setDisableActions(true)
+                    l.isHidden = true
+                    CATransaction.commit()
+                }
+            }
+        }
+        objc_setAssociatedObject(v, &holdKey, o, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     /// SUMMIT_VEIL=alpha: the first form (alpha 0), for A/B.
     static let veilByAlpha = ProcessInfo.processInfo.environment["SUMMIT_VEIL"] == "alpha"

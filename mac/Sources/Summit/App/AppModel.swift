@@ -71,7 +71,7 @@ final class AppModel {
             DispatchQueue.main.async { if let library { BrowseModel.shared.prewarm(library) } }
         }
         Prewarm.idle("track rows") { TrackCellPool.prewarmStep() }   // [aklib] track-list rows made at idle, not on a first visit's frame
-        Prewarm.idle("command list") { [weak self] in self.map { ShellPalette.shared.warmStep($0) } ?? false }   // [swshell] ⌘K opens within a frame
+        ShellPalette.shared.warm(self)   // [swshell] ⌘K opens within a frame
         Prewarm.idle("menu symbols") { MenuSymbols.warmStep() }   // [aklib] the track menu's symbols looked up + drawn once
         PLTreeCellPool.prewarm()   // [akplaylists] the Playlists list's rows, likewise
         PLTextWarm.start()   // [akplaylists] its CoreText shaping, off the main thread
@@ -109,6 +109,7 @@ final class AppModel {
         }
         guard core.backend != nil else { return }
         core.onLibraryChanged = { [weak self] in Task { await self?.loadLibrary() } }
+        core.onAnalysisChanged = { PerformModel.shared.analysisChanged(core: $0) }   // [swperf] new sections on loaded decks
         if core.importedThisLaunch {
             toasts.show(L("core.imported", en: "Summit now runs on its own library database. Your library was imported; details in Settings › Library database."))
         }

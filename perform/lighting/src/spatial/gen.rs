@@ -205,6 +205,13 @@ fn pixel_for(lang: &str, v: Var, inward: bool) -> (PixelFx, &'static str) {
     (f, why)
 }
 
+/// [flash] The same picture with no segment lit more than once a beat (the flash limit's pace).
+fn once_a_beat(f: &mut PixelFx) {
+    let heads = if f.pattern == Pattern::Cascade { 1.0 + (2.0 * f.density.clamp(0.0, 1.0)).round() } else { 1.0 };
+    f.speed_beats = f.speed_beats.max(heads);
+    f.gravity = 0.0;
+}
+
 fn idea_name(id: &str) -> &'static str {
     match id {
         "pixel_waterfall" => "waterfall & rise",
@@ -272,6 +279,20 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             None => vec![],
         };
         let last = si + 1 == nsec;
+        // [looks] a peak of two phrases or more trades: the sweeps and the pixel language take every second
+        // phrase, the track's own moves the others (one look for 40 bars is wallpaper); a phrase the peak pulls
+        // back in stays pulled back
+        let spans: Vec<(f64, f64)> = if matches!(var, Var::Drop | Var::Escalated) && e - s >= 64.0 && show.motif.is_some() {
+            let top = wl.map(|x| x.1).unwrap_or(0.0).max(look_at(show, &wg, s + 2.0).map(|x| x.1).unwrap_or(0.0));
+            let n = ((e - s) / 32.0).round() as usize;
+            (0..n)
+                .filter(|k| k % 2 == 1)
+                .map(|k| (s + 32.0 * k as f64, if k + 1 == n { e } else { s + 32.0 * (k + 1) as f64 }))
+                .filter(|x| look_at(show, &wg, x.0 + 2.0).is_none_or(|l| l.1 > 0.6 * top))
+                .collect()
+        } else {
+            vec![(s, e)]
+        };
         let mut whys: Vec<String> = vec![];
         // ---- wedges
         if sp.pair_sweeps {
@@ -330,14 +351,19 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 _ => None,
             };
             if let Some(c) = cue {
-                replace(show, &wg, s, e, vec![c]);
-                lanes.push(BlockSpan { block: "pair_sweeps".into(), start: s, end: e, why: whys.last().cloned().unwrap_or_default() });
+                for &(s, e) in &spans {
+                    replace(show, &wg, s, e, vec![Cue { start: s, end: e, ..c.clone() }]);
+                    lanes.push(BlockSpan { block: "pair_sweeps".into(), start: s, end: e, why: whys.last().cloned().unwrap_or_default() });
+                }
                 count.0 += 1;
             }
         }
         // ---- bars
         if let Some(lang) = lang {
             let (mut fx, why) = pixel_for(lang, var, inward);
+            if var != Var::Build && p.once_a_beat(a.bpm) {
+                once_a_beat(&mut fx);
+            }
             let bcols = colours_in(show, &bg, s, e);
             let mut pal: Vec<Color> = vec![];
             for c in [Some(c0), c1, bcols.first().copied()].into_iter().flatten() {
@@ -348,7 +374,6 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             fx.colors = pal;
             fx.seed = (seed as u32).wrapping_mul(97).wrapping_add(si as u32);
             fx.speed_beats = (fx.speed_beats / p.chase_speed.clamp(0.25, 4.0)).max(0.125);
-            fx.events = Some(events(a, s, e));
             let level = match var {
                 Var::Drop | Var::Escalated => 1.0,
                 Var::Build => 0.9,
@@ -356,13 +381,16 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 Var::Statement => 0.55,
             } * (0.6 + 0.4 * sec.energy)
                 * master;
-            let mut c = Cue { start: s, end: e, color: c0, intensity: level.min(1.0), effect: Some(Effect::Pixel(Box::new(fx))), ..Default::default() };
-            if last && var == Var::Statement {
-                c.intensity_to = Some(0.0);
-            }
-            replace(show, &bg, s, e, vec![c]);
             let text = format!("pixel bars ({}): {why}", idea_name(lang));
-            lanes.push(BlockSpan { block: lang.into(), start: s, end: e, why: text.clone() });
+            for &(s, e) in &spans {
+                let fx = PixelFx { events: Some(events(a, s, e)), ..fx.clone() };
+                let mut c = Cue { start: s, end: e, color: c0, intensity: level.min(1.0), effect: Some(Effect::Pixel(Box::new(fx))), ..Default::default() };
+                if last && var == Var::Statement {
+                    c.intensity_to = Some(0.0);
+                }
+                replace(show, &bg, s, e, vec![c]);
+                lanes.push(BlockSpan { block: lang.into(), start: s, end: e, why: text.clone() });
+            }
             whys.push(text);
             count.1 += 1;
         }

@@ -114,7 +114,7 @@ The colours that matter for accuracy, and how the wedges make them:
 | Primary red | 255 0 0 | 255 0 0 | true red: no amber, no green |
 | Congo blue | 40 0 255 · 0 · 0 · 200 | 45 0 255 | **UV under the blue** reaches the violet-blue (Lee 181) |
 | Deep blue | 0 10 255 · 0 · 0 · 60 | 0 20 255 | a touch of UV for depth |
-| UV | 0 0 40 · 0 · 0 · 255 | 70 0 230 | the **U channel**; the bars' best violet |
+| UV | 45 0 160 · 0 · 0 · 255 | 70 0 230 | the **U channel** with a violet the eye can see under it (UV alone is near black in a drop); the bars' best violet |
 | Warm white 2700 K | 0 0 0 · 200 · 210 · 0 | 255 170 90 | W + A dies, not RGB |
 | White (punctuation) | 255 255 255 · 255 · 0 · 0 | 255 255 255 | the brightest the wedge can do |
 
@@ -176,6 +176,8 @@ the reference stats: white is about 14 % of lit pixels, not a role in every look
 | `purple_amber` | Purple & amber | complementary | purple · amber · congo · warm white | house, garage |
 | `fire` | Analogous fire | analogous | red · sodium orange · deep red · white | the warm club peak (Printworks, Peggy Gou) |
 | `deep_cool` | Deep cool | analogous | deep blue · UV · congo · cool white | the cool counterpart: long grooves, breakdowns (Four Tet, Daft Punk) |
+| `laser_green` | Laser green | monochrome | green · teal · deep teal · white | acid, rave, garage; often what a song's last peak earns |
+| `ice_cyan` | Ice cyan | analogous | cyan · deep blue · teal · white | trance, progressive, big rooms |
 
 `pastel_drift` and `ganzfeld` are explicit-only now. The reference board has no pastels ("full or nothing").
 
@@ -186,11 +188,11 @@ The targets come from `data/lighting-refs/REFERENCES.md` › "Targets for Summit
 
 | archetype | schemes | how the planner uses it |
 |---|---|---|
-| Monochrome flood | blood red, congo, mono teal, mono magenta, sodium, (ganzfeld) | default |
+| Monochrome flood | blood red, congo, mono teal, mono magenta, laser green, sodium, (ganzfeld) | default |
 | White architecture | noir, daylight steel, (earned) | × 0.95 |
 | Hue + white key | techno red/white, UV punch, gold & white | default; white on every other drop phrase |
 | Analogous fire | **fire**, crimson & gold, sunset | default (warm) |
-| Deep cool | **deep cool**, deep ocean, rose & violet | default (cool) |
+| Deep cool | **deep cool**, deep ocean, ice cyan, rose & violet | default (cool) |
 | Signature contrast | ice & fire, red & blue, magenta/cyan, amber/teal, purple/amber | × 0.7 off the drops, × 0.9 on them: in practice a drop scheme |
 | Single source / near dark | ember, tungsten, (pastel drift) | × 0.85 above energy 0.4 |
 | Full spectrum | festival, acid UV | × 0.5 off the drops, × 0.8 on them: rare |
@@ -290,13 +292,18 @@ effects and blocks:
      bar RGB plus the wedge's W/A/UV on `all`;
    - `Show.schemes` (spans + why) and each section's why are written.
 7. **Emotional Temperature with a scheme:** the harmony shifts the scheme's temperature and saturation per section
-   ("…→ cooler, desaturated (within the scheme)"). Its lane stays. It does not recolour hues, because that would
+   ("…→ cooler (within the scheme)"; it never desaturates: a greyed red is pink). Its lane stays. It does not recolour hues, because that would
    break the fixture recipes and the scheme.
 
 Every choice writes a why. Examples:
 
 - "Blood red focus: sparse, minor-key break; strobes read best on saturated monochrome: one colour, then white or
   black (home scheme)".
+- **The journey** (color variety 0.4 and up): when every peak so far wore the same hue, the last drop / chorus earns
+  another scheme, at least 60° away (or white) and close in fit; the outro goes home. Which one comes from the song's
+  key (one step around the circle of fifths per 30°: C red, G orange, D yellow, A and E green, F sharp cyan, A flat
+  blue, E flat violet; a minor key takes its relative major's), turned by how bright the mix is. Without a clear key a bright song may go white. The section says "the last
+  peak earns a new color: B after A, from F minor and a dark mix". Not with a chosen scheme, `max_schemes`, or Earned Colour.
 - Show notes: "home scheme Techno red / white (fit 0.71)" and "scheme change at the drop: …".
 
 **Earned Colour:**

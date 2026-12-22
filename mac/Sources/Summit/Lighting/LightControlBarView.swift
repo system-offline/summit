@@ -835,9 +835,19 @@ extension LPopUp {
 
     private static func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t + (on ? "  ✓" : ""), run) }
     /// What the Output menu shows (its items are rebuilt only when this changes).
+    /// The DMX lines (venue universes, from 0) the rig uses.
+    private static func dmxLines() -> [Int] {
+        let f = LightModel.shared.venue?.fixtures ?? []
+        return Set(f.map(\.universe)).sorted()
+    }
+
     private static func itemsKey() -> AnyHashable {
         let m = LightModel.shared
-        return AnyHashable([LightNames.output(m.output), "\(m.output)"] + m.controlOnes.map { "\($0.model)|\($0.serial ?? "")" } + ["|"] + m.serialPorts)
+        var k: [String] = [LightNames.output(m.output), "\(m.output)"]
+        k += m.controlOnes.map { d in "\(d.model)|\(d.serial ?? "")" }
+        k.append("|"); k += m.serialPorts
+        k.append("|"); k += dmxLines().map { String($0) }
+        return AnyHashable(k)
     }
 
     private static func items() -> [NSMenuItem] {
@@ -854,7 +864,13 @@ extension LPopUp {
         }
         r.append(LMenu.header(L("light.out.enttec", en: "Enttec DMX USB Pro")))
         if m.serialPorts.isEmpty { r.append(LMenu.note(L("light.out.enttec.none", en: "No USB-DMX adapter found"))) }
-        for p in m.serialPorts { r.append(item(p, m.output == .enttec(p)) { m.setOutput(.enttec(p)) }) }
+        // [rig] The adapter carries one DMX line: one entry per line the rig uses (MAIN's wedges are on DMX 2).
+        let lines = dmxLines()
+        for p in m.serialPorts {
+            for u in lines.isEmpty ? [0] : lines {
+                r.append(item(lines.count > 1 || u > 0 ? "\(p) · DMX \(u + 1)" : p, m.output == .enttec(p, universe: u)) { m.setOutput(.enttec(p, universe: u)) })
+            }
+        }
         return r
     }
 
@@ -928,7 +944,12 @@ extension LPopUp {
             guard let self else { return nil }
             let menu = NSMenu()
             for md in Lighting.FreezeFrameMode.allCases {
-                menu.addItem(LMenu.item(LightBlockLook.choice(md.rawValue) + (self.freezeMode == md ? "  ✓" : "")) { [weak self] in self?.freezeMode = md })
+                menu.addItem(LMenu.item(LightBlockLook.choice(md.rawValue) + (self.freezeMode == md ? "  ✓" : "")) { [weak self] in
+                    guard let self else { return }
+                    self.freezeMode = md
+                    if self.frozen { try? LightModel.shared.liveLighting?.pressFreezeFrame(mode: md) }   // [rig] held now: change it now
+                    self.refreshFaces()
+                })
             }
             return menu
         }
@@ -1270,6 +1291,7 @@ extension LPopUp {
     private let masterLabel = PKLabel(L("light.master", en: "Master").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
     private let master = LightSlider.make(tint: PKColor.sign, size: .small)
     private let pct = PerformLiveLabel(font: LiveFont.mono(10.5), align: .right)
+    private let flash = LFlatButton()   // [flash] the photosensitivity limit
     private let line1 = PKHairline()
     private let followBox = PKView()
     private let followLabel = PKLabel(L("light.follow", en: "Follow").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
@@ -1285,7 +1307,7 @@ extension LPopUp {
         super.init(frame: frame)
         for v in [masterLabel, master, pct] as [NSView] { masterBox.addSubview(v) }
         for v in [followLabel, follow] as [NSView] { followBox.addSubview(v) }
-        for v in [masterBox, line1, followBox, chips, line2, autoloop, more] as [NSView] { addSubview(v) }
+        for v in [masterBox, flash, line1, followBox, chips, line2, autoloop, more] as [NSView] { addSubview(v) }
         masterBox.toolTip = L("light.master.help", en: "Master dimmer for every fixture")
         masterBox.uiAnchor("light.tb.master")
         master.get = { LightModel.shared.master }
@@ -1293,6 +1315,14 @@ extension LPopUp {
         master.setAccessibilityLabel(L("light.master", en: "Master"))
         pct.model = PerformModel.shared
         pct.provider = { _ in ("\(Int((LightModel.shared.master * 100).rounded()))%", NSTokens.muted) }
+        flash.uiAnchor("light.tb.flash")
+        flash.a11y = L("light.flash.a11y", en: "Flash limit")
+        flash.action = { [weak self] in
+            guard let f = self?.flash else { return }
+            let menu = NSMenu(); menu.autoenablesItems = false
+            for i in LightFlashLimit.shared.items() { menu.addItem(i) }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: f.bounds.height + 2), in: f)
+        }
         followBox.uiAnchor("light.tb.follow")
         follow.toolTip = L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.")
         follow.setAccessibilityLabel(L("light.follow", en: "Follow"))
@@ -1321,6 +1351,9 @@ extension LPopUp {
 
     private func refresh() {
         let m = LightModel.shared
+        let fl = LightFlashLimit.shared
+        flash.face = .init(title: fit == .tight ? fl.shortFace : fl.face, icon: fit == .tight ? "bolt.fill" : nil, kind: fl.perSecond == 0 ? .danger : .outline, active: fl.limiting || fl.perSecond == 0)
+        flash.help = fl.help
         let auto = m.followMode == .auto
         follow.selected = auto ? 0 : 1
         chips.alphaValue = auto ? 1 : 0
@@ -1336,15 +1369,21 @@ extension LPopUp {
         needsLayout = true
     }
 
-    private var sliderW: CGFloat { fit == .full ? 140 : fit == .tight ? 72 : 100 }
+    private var sliderW: CGFloat { fit == .full ? 120 : fit == .tight ? 72 : 100 }
     private var masterW: CGFloat { masterLabel.ideal.width + Tokens.s2 + sliderW + Tokens.s2 + 34 }
+    /// [flash] Room for its widest face, so nothing moves when the choice changes.
+    private var flashW: CGFloat {
+        fit == .tight ? Self.flashShortW : Self.flashWideW
+    }
+    private static var flashWideW: CGFloat { LightFlashLimit.choices.map { LFlatButton.width(.init(title: LightFlashLimit.face($0))) }.max() ?? 0 }
+    private static var flashShortW: CGFloat { LightFlashLimit.choices.map { LFlatButton.width(.init(title: LightFlashLimit.shortFace($0), icon: "bolt.fill")) }.max() ?? 0 }
     private var followW: CGFloat { (fit == .full ? followLabel.trackedWidth + Tokens.s2 : 0) + follow.idealWidth }
     private var tailW: CGFloat { fit == .full ? LPopUp.size(autoloop).width : LMoreButton.size.width }
     /// UI QA: the pieces of `idealWidth`.
     var widthReport: String { "master \(masterW) follow \(followW) chips \(chips.idealWidth) tail \(tailW)" }
     override var idealWidth: CGFloat {
         let px = PKHairline.px(self)
-        return masterW + Tokens.s3 + px + Tokens.s3 + followW + Tokens.s3 + chips.idealWidth + Tokens.s3 + px + Tokens.s3 + tailW
+        return masterW + Tokens.s2 + flashW + Tokens.s3 + px + Tokens.s3 + followW + Tokens.s3 + chips.idealWidth + Tokens.s3 + px + Tokens.s3 + tailW
     }
 
     override func layout() {
@@ -1361,7 +1400,8 @@ extension LPopUp {
         placeAligned(master, CGRect(x: masterLabel.ideal.width + Tokens.s2, y: ((mh - sh) / 2).rounded(), width: sliderW, height: sh))
         let th = PKFont.lineHeight(LiveFont.mono(10.5))
         place(pct, CGRect(x: masterW - 34 - 2, y: ((mh - th) / 2).rounded(.toNearestOrEven) - 2, width: 34 + 4, height: th))
-        x += masterW + Tokens.s3
+        x += masterW + Tokens.s2
+        place(flash, CGRect(x: x, y: cy(22), width: flashW, height: 22)); x += flashW + Tokens.s3
         place(line1, CGRect(x: x, y: cy(16), width: px, height: 16)); x += px + Tokens.s3
         // follow
         place(followBox, CGRect(x: x, y: cy(22), width: followW, height: 22))

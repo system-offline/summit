@@ -280,24 +280,49 @@ struct ShellCommand: Identifiable {
         while spare == nil { buildPart() }
         return spare!
     }
-    /// One idle step at a time (`Prewarm`): the parts, the menus, then the rows. False: done.
-    private var warmed = 0
-    func warmStep(_ app: AppModel) -> Bool {
-        guard !host.isOpen else { return false }
-        guard let s = spare else { buildPart(); return true }
-        warmed += 1
-        let menus = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
-        switch warmed {
-        case 1: break   // the first layout alone
-        case 2...4: s.m.stage = warmed - 1
-        case 5: s.m.limit = 0; s.m.stage = 4
-        // Reading a menu the first time is what costs (7 ms for the whole bar at once): one a step.
-        case 6..<(6 + menus.count): _ = ShellCommands.fromMenu(menus[warmed - 6])
-        case 6 + menus.count: s.m.recent = []; s.m.all = ShellCommands.fromMenu(NSApp.mainMenu)
-        default: s.m.limit = warmed - 6 - menus.count   // a row a step
+    /// The build ahead, one named piece per `Prewarm` step (each under its 4 ms): the window, the view, its parts, the
+    /// menus, the commands, a row at a time, the field's editor.
+    func warmSteps(_ app: AppModel) -> [(String, @MainActor () -> Void)] {
+        guard spare == nil else { return [] }
+        func part(_ name: String, _ body: @escaping @MainActor (ShellPalette, ShellPaletteModel) -> Void) -> (String, @MainActor () -> Void) {
+            ("command list " + name, { [weak self] in
+                guard let self, !self.host.isOpen, let s = self.spare else { return }   // opened meanwhile: complete already
+                body(self, s.m)
+                s.panel.contentView?.layoutSubtreeIfNeeded()
+            })
         }
-        s.panel.contentView?.layoutSubtreeIfNeeded()
-        return warmed < 19 + menus.count
+        var out: [(String, @MainActor () -> Void)] = ["window", "view", "view in window"].map { n in
+            ("command list " + n, { [weak self] in if let self, !self.host.isOpen { self.buildPart() } })
+        }
+        out += [part("first layout") { _, _ in }, part("icon") { _, m in m.stage = 1 }, part("field") { _, m in m.stage = 2 },
+                part("hint") { _, m in m.stage = 3 }, part("list") { _, m in m.limit = 0; m.stage = 4 }]
+        // Reading a menu the first time is what costs (7 ms for the whole bar at once).
+        for i in NSApp.mainMenu?.items ?? [] {
+            guard let sub = i.submenu else { continue }
+            out.append(part("menu " + i.title) { _, _ in _ = ShellCommands.fromMenu(sub) })
+        }
+        out.append(part("commands") { _, m in Self.fill(m, app) })
+        for n in 1...14 { out.append(part("row \(n)") { _, m in m.limit = n }) }
+        out.append(part("field editor") { p, _ in p.warmField() })
+        return out
+    }
+    /// The field takes the focus once, unseen, so that the first opening finds its editor made.
+    private func warmField() {
+        func find(_ v: NSView) -> NSTextField? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(find).first }
+        guard let p = spare?.panel, let f = p.contentView.flatMap(find) else { return }
+        p.makeFirstResponder(f)
+        p.makeFirstResponder(nil)
+    }
+    /// Queues them, each queueing the next.
+    func warm(_ app: AppModel) {
+        Prewarm.idle("command list parts") { [weak self] in
+            if let self { Self.queue(self.warmSteps(app)[...]) }
+            return false
+        }
+    }
+    private static func queue(_ steps: ArraySlice<(String, @MainActor () -> Void)>) {
+        guard let (name, body) = steps.first else { return }
+        Prewarm.idle(name) { body(); queue(steps.dropFirst()); return false }
     }
 
     func open(_ app: AppModel, over window: NSWindow? = nil) {

@@ -26,6 +26,7 @@ final class PerformFXModel {
         guard timer == nil else { return }
         poll()
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        t.tolerance = 0.02   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -200,7 +201,9 @@ enum PerformFXS {
     static var colourPick: String { t("colourPick", "Color FX type (one for all channels); pick the lit one again to turn color FX off") }
     static func colourKnob(_ d: String) -> String { t("colourKnob", "Color FX on channel {d}: center is off (double-click to center)", ["d": d]) }
     static func clock(_ bpm: Double, _ ms: Double, _ locked: Bool) -> String {
-        locked ? t("clock", "{b} BPM · {ms} ms", ["b": String(format: "%.1f", bpm), "ms": Int(ms.rounded())])
+        // [swperf] The engine times a unit only while it runs: an unlit one read "free 0 ms (no beat grid)" over a gridded track.
+        if !locked && ms <= 0 { return t("clockOff", "off (takes the beat when you turn it on)") }
+        return locked ? t("clock", "{b} BPM · {ms} ms", ["b": String(format: "%.1f", bpm), "ms": Int(ms.rounded())])
                : t("clockFree", "free {ms} ms (no beat grid)", ["ms": Int(ms.rounded())])
     }
     static func beatLabel(_ b: Double) -> String {
@@ -443,7 +446,7 @@ struct PerformFXStripLegacy: View {
             }
             // Click the value: beats ⇄ free ms.
             Button {
-                if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) }
+                if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, PerformFXModel.freeMs(s)) }
             } label: {
                 Text(value).font(Typo.mono(10.5)).foregroundStyle(msMode ? PerformDeckInk.caution : s.on ? Tokens.hi : Tokens.text)
                     .frame(width: 38, height: 24).contentShape(Rectangle())
@@ -455,7 +458,7 @@ struct PerformFXStripLegacy: View {
             }
             if !compact {
                 PerformDeckButton(title: PerformFXS.ms, lit: msMode, role: .toggle, help: PerformFXS.msHelp, width: 28, height: 24) {
-                    if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) }
+                    if msMode { fx.setBeats(u, s.beats) } else { fx.setMs(u, PerformFXModel.freeMs(s)) }
                 }
             }
         }
@@ -583,4 +586,15 @@ struct PerformFXStripLegacy: View {
     private func channelLabel(_ c: Int) -> String { !FXChannel.isDeck(c) ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
     private func partsShort(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map(\.1).joined(separator: "·") }
     private func partsLong(_ p: Int) -> String { fxParts.filter { p & $0.0 != 0 }.map { fxPartName($0.0) }.joined(separator: " + ") }
+}
+
+extension PerformFXModel {
+    /// [swperf] Beats → free ms keeps the length: the running time, or (unit off: the engine reports 0, and a click set
+    /// 1 ms) the beats at the unit's tempo, else the tempo of the deck you're hearing, else 120.
+    static func freeMs(_ s: FXUnitState) -> Double { freeMs(s, heard: PerformModel.shared.matchReference?.bpm) }
+    static func freeMs(_ s: FXUnitState, heard: Double?) -> Double {
+        if s.time_ms >= 1 { return s.time_ms.rounded() }
+        let bpm = s.bpm > 0 ? s.bpm : (heard ?? 120)
+        return min(max((s.beats * 60_000 / max(bpm, 1)).rounded(), 1), 4000)
+    }
 }

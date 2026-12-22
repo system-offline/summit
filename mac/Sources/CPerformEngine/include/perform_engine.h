@@ -181,6 +181,8 @@ uint32_t pe_sample_rate(const PEEngine *h);
  * out_gen (may be NULL): the load is finished when frame.decks[deck].load_gen == gen and its
  * status is READY or ERROR (the error text is in pe_state_json). */
 int32_t pe_load(const PEEngine *h, int32_t deck, const char *path, double bpm, uint64_t *out_gen);
+/* pe_load with the track's measured loudness (LUFS) and true peak (dBTP), NaN = unknown: automatic gain. */
+int32_t pe_load_levelled(const PEEngine *h, int32_t deck, const char *path, double bpm, double lufs, double true_peak_db, uint64_t *out_gen);
 /* One command as JSON (DESIGN.md table), e.g. {"type":"play","deck":0}. */
 int32_t pe_command_json(const PEEngine *h, const char *json);
 /* One typed command (no JSON parsing; use it for faders, pitch, jog). */
@@ -361,7 +363,8 @@ typedef struct PELightFrame {
     float weights[PE_LIGHT_DECKS];      /* per-deck mix weight, 0 = not contributing */
     double positions[PE_LIGHT_DECKS];   /* seconds each deck was rendered at */
     uint32_t jobs_running;
-    uint32_t _pad2;
+    /* [flash] 1 = the flash limit is holding the rig back right now */
+    uint32_t flash_limiting;
     uint8_t roles[PE_LIGHT_DECKS];       /* [mixlight] now: 0 off, 1 lead, 2 second primary, 3 layer */
     uint8_t layer[PE_LIGHT_DECKS];       /* [mixlight] kind: 1 = layer (inferred or chosen) */
     uint8_t role_choice[PE_LIGHT_DECKS]; /* [mixlight] the user's choice: 0 auto, 1 primary, 2 layer, 3 off */
@@ -399,6 +402,8 @@ _Static_assert(sizeof(PELightJob) == 16, "PELightJob layout");
 int32_t pe_light_enable(const PEEngine *h, const char *venue);
 int32_t pe_light_disable(const PEEngine *h);
 bool pe_light_enabled(const PEEngine *h);
+// [rig] Hand `from`'s running lighting to `to` without a restart (output, venue, holds stay; load shows again).
+int32_t pe_light_move(const PEEngine *from, const PEEngine *to);
 
 /* Shows. A show loaded on a deck is bound to the track on the deck now; loading another track drops
  * it (the deck falls back to the autoloop). show_json NULL = clear. */

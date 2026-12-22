@@ -44,6 +44,7 @@ enum MainMenu {
             },
             .separator(),
             item("Reload Library", "r") { Task { await model.reload() } },
+            item(Beat1S.menu) { Beat1Window.shared.open(core: GridEditorWindows.shared.core) },   // [onebar]
             .separator(),
             std("Close Window", #selector(NSWindow.performClose(_:)), "w"),
         ])

@@ -80,22 +80,27 @@ struct RecHeaderControls: View {
     }
 
     private var recButton: some View {
-        let on = rec.isRecording
+        let on = rec.isRecording, asks = on && rec.stopArmed
         return Button { rec.toggle() } label: {
             HStack(spacing: 6) {
                 Image(systemName: on ? "stop.fill" : "record.circle")
                     .font(.system(size: on ? 9 : 11, weight: .semibold))
                     .foregroundStyle(Tokens.danger)
                 if on {
-                    Text(rec.status.stopping ? RecS.stopping : RecModel.duration(rec.status.seconds))
-                        .font(Typo.mono(11)).foregroundStyle(Tokens.text).lineLimit(1).fixedSize()
-                    RecLevel(peak: rec.status.peak)
+                    // [swperf] the question takes the time's and level's place, so the header doesn't move
+                    HStack(spacing: 6) {
+                        Text(rec.status.stopping ? RecS.stopping : RecModel.duration(rec.status.seconds))
+                            .font(Typo.mono(11)).foregroundStyle(Tokens.text).lineLimit(1).fixedSize()
+                        RecLevel(peak: rec.status.peak)
+                    }
+                    .opacity(asks ? 0 : 1)
+                    .overlay { if asks { Text(RecS.stopAsk).font(Typo.label(10.5)).foregroundStyle(Tokens.hi).lineLimit(1).fixedSize() } }
                 } else if !narrow {
                     Text(RecS.record)
                 }
             }
         }
-        .buttonStyle(FlatButtonStyle(.outline, active: on, compact: true))
+        .buttonStyle(FlatButtonStyle(asks ? .danger : .outline, active: on, compact: true))
         .disabled(rec.busy)
         .help(on ? RecS.recordingHelp(rec.status.path ?? "") : RecS.recordHelp)
         .accessibilityLabel(on ? RecS.recordingHelp(rec.status.path ?? "") : RecS.record)
@@ -196,6 +201,7 @@ struct LiveHealthPopover: View {
         .frame(width: 380)
         .background(Tokens.menuBg)
         .onAppear { rec.wantFast(seconds: 60) }
+        .onDisappear { rec.stopFast() }
     }
 
     private func row(_ k: String, _ v: String, warn: Bool) -> some View {
@@ -242,7 +248,7 @@ struct RecordingsPopover: View {
                 }
                 .frame(maxHeight: 420)
             }
-            Text(RecS.tracklistWhy).font(Typo.body(10.5)).foregroundStyle(Tokens.faint)
+            Text(RecS.tracklistWhy).font(Typo.body(10.5)).foregroundStyle(Tokens.muted)
                 .fixedSize(horizontal: false, vertical: true).padding(Tokens.s3)
         }
         .frame(width: 460)
@@ -252,7 +258,7 @@ struct RecordingsPopover: View {
             rec.wantFast(seconds: 3600)
             if open == nil { open = rec.recordings.first?.path }
         }
-        .onDisappear { rec.wantFast(seconds: 0) }
+        .onDisappear { rec.stopFast() }
     }
 
     private var settings: some View {
@@ -302,7 +308,7 @@ struct RecordingsPopover: View {
                 Text(RecModel.duration(rec.status.seconds)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
             }
             if rec.status.tracks.isEmpty {
-                Text(RecS.noTracks).font(Typo.small).foregroundStyle(Tokens.faint)
+                Text(RecS.noTracks).font(Typo.small).foregroundStyle(Tokens.muted)
             }
             ForEach(Array(rec.status.tracks.enumerated()), id: \.offset) { i, t in
                 RecEntryLine(i: i, e: t, onTap: nil)
@@ -318,7 +324,7 @@ struct RecEntryLine: View {
     var onTap: (() -> Void)?
     var body: some View {
         HStack(spacing: Tokens.s2) {
-            Text(String(format: "%2d", i + 1)).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+            Text(String(format: "%2d", i + 1)).font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
             Text(RecModel.duration(e.start)).font(Typo.mono(10.5)).foregroundStyle(Tokens.cyan).frame(width: 52, alignment: .leading)
             Text([e.artist, e.displayTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " – "))
                 .font(Typo.small).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail)
@@ -369,7 +375,7 @@ struct RecordingRow: View {
             }
             if open {
                 if r.tracks.isEmpty {
-                    Text(RecS.noTracks).font(Typo.small).foregroundStyle(Tokens.faint)
+                    Text(RecS.noTracks).font(Typo.small).foregroundStyle(Tokens.muted)
                 }
                 ForEach(Array(r.tracks.enumerated()), id: \.offset) { i, t in
                     RecEntryLine(i: i, e: t) { rec.seek(r, seconds: t.start) }

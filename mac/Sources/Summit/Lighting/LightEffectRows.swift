@@ -130,11 +130,11 @@ enum LightRow: String, CaseIterable, Identifiable, Sendable {
 enum LightMomentNames {
     static let plain: [String: String] = [
         "listening_dark": "Drop to darkness", "zoetrope": "Frozen flashes", "data_scroll": "Rhythm ticker",
-        "physics_body": "Kicked ball of light", "ganzfeld": "Slow colour drift", "earned_colour": "White until the drop",
+        "physics_body": "Kicked ball of light", "ganzfeld": "Slow color drift", "earned_colour": "White until the drop",
         "slow_sheet": "Slow sheet of light", "unfurl": "Lights switch on one by one", "compression": "Closing in",
         "single_source": "One light alone", "note_lights": "A light per note", "freeze": "Freeze frame",
         "pianissimo": "Hush before the drop", "timbre_light": "Light follows the sound's texture",
-        "contrast": "Colour against colour", "afterimage": "Afterimage", "leitmotif": "Colour theme per section",
+        "contrast": "Color against color", "afterimage": "Afterimage", "leitmotif": "Color theme per section",
         "emotional_temperature": "Warm and cool with the harmony", "pixel_patterns": "Bar patterns",
         "pixel_waterfall": "Waterfall", "pixel_sweeps": "Bar sweeps", "pixel_glitter": "Glitter",
         "pair_sweeps": "Mirror sweeps", "accent_punct": "Accents",

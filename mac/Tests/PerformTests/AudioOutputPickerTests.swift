@@ -28,6 +28,28 @@ import Testing
         return (m, t)
     }
 
+    /// Limiter and automatic gain: both on until turned off, separately, and remembered.
+    @Test func levelSettingsAreOnByDefaultAndRemembered() {
+        let prefs = Self.scratch()
+        let m = AudioOutputModel(prefs: prefs)
+        #expect(m.limiter && m.autoGain)
+        m.limiter = false
+        let again = AudioOutputModel(prefs: prefs)
+        #expect(!again.limiter && again.autoGain)
+    }
+
+    /// The master line names the limiter while it works, in dB.
+    @Test func masterLineShowsGainReduction() throws {
+        let j = #"{"level":"info","items":[],"tp_10s":-1.2,"tp_60s":-1.2,"overs_60s":0,"lufs_m":-9,"lufs_s":-9.5,"limiter_events_60s":3,"gr_db":2.34,"gr_db_60s":3.1,"engine_rate":48000,"meters_on":true}"#
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        var m = try d.decode(FidelityMaster.self, from: Data(j.utf8))
+        #expect(m.grDb60s == 3.1)
+        #expect(FidS.masterLine(m).contains("limiter −2.3 dB"))
+        m.grDb = 0
+        #expect(!FidS.masterLine(m).contains("limiter"))
+    }
+
     @Test func pickingAControllerPrefillsItsPairs() {
         let (m, _) = model()
         m.devicesChanged([Self.mac, Self.flx], initial: true)
@@ -97,6 +119,8 @@ import Testing
         #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0, fallback: nil) == "MacBook Pro Speakers")
         #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0, fallback: "DDJ-FLX10 isn't connected")?
             .contains("missing") == true)
+        #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0,
+                                        fallback: "DDJ-FLX10 won't open: playing on MacBook Pro Speakers until it does") == "MacBook Pro Speakers · picked device won't open")
         #expect(AudioOutputLogic.status(device: "null", masterPair: nil, phonesPair: nil, fallback: nil) == nil)
         #expect(AudioOutputLogic.pairs(channels: 4) == [0, 2] && AudioOutputLogic.pairs(channels: 2) == [0] && AudioOutputLogic.pairs(channels: 7) == [0, 2, 4])
     }
@@ -109,6 +133,30 @@ import Testing
         #expect(t.history.count == 1)
         m.outputChanged(o)
         #expect(t.history.count == 1)
+    }
+
+    /// [sw-bugs] The engine names a missing pick by its CoreAudio UID (it is handed the UID): the user sees the name.
+    @Test func fallbackNamesTheDeviceNotItsUID() {
+        let c = AudioOutputChoice.picking(Self.flx)
+        let raw = "\(Self.flx.uid) isn't connected: playing on MacBook Pro Speakers until it's back"
+        #expect(AudioOutputLogic.named(raw, choice: c) == "DDJ-FLX10 isn't connected: playing on MacBook Pro Speakers until it's back")
+        #expect(AudioOutputLogic.named(nil, choice: c) == nil && AudioOutputLogic.named("x", choice: AudioOutputChoice()) == "x")
+    }
+
+    /// [sw-bugs] The normal player's device unplugged: the system default until it's back (it kept a dead device).
+    @Test func normalPlayerLeavesAnUnpluggedDevice() {
+        let (m, _) = model()
+        let p = PlayerStore(api: APIClient(), library: LibraryStore(api: APIClient()))
+        m.player = p
+        m.autoSwitch = false
+        m.playerSetting = Self.flx.uid
+        #expect(p.outputDeviceUID == Self.flx.uid, "the list isn't read yet: the setting as it is")
+        m.devicesChanged([Self.mac, Self.flx], initial: true)
+        #expect(p.outputDeviceUID == Self.flx.uid)
+        m.devicesChanged([Self.mac])
+        #expect(p.outputDeviceUID == nil)
+        m.devicesChanged([Self.mac, Self.flx])
+        #expect(p.outputDeviceUID == Self.flx.uid && m.playerSetting == Self.flx.uid)
     }
 
     @Test func normalPlayerDevice() {

@@ -16,7 +16,7 @@ enum LightPixelPrefs {
         set { UserDefaults.standard.set(newValue, forKey: "light.pixelBars") }
     }
     /// The `enable(venue:)` argument: nil = MAIN.
-    static var venueArg: String? { on ? venueName : nil }
+    static var venueArg: String? { LightRigPrefs.custom ?? (on ? venueName : nil) }   // [rig]
 }
 
 @MainActor @Observable
@@ -60,18 +60,18 @@ final class LightPixelModel {
         }
         pixelBars = on
         LightPixelPrefs.on = on
-        // the running rig follows (a brief restart of the lighting thread; output keeps its target)
-        let m = LightModel.shared
-        if m.isOn { m.turnOff(); m.turnOn() }
+        LightRigPrefs.custom = nil   // [rig] the switch is about MAIN
+        LightModel.shared.useRig()   // the running rig follows, without a restart (the output stays open)
+        LightRigModel.shared.load()
     }
 
     /// [spatial] Bar `id` is mounted upside down (segment 1 at the top): saved in the pixel venue.
     func setFlip(_ id: UInt32, _ on: Bool) {
-        do { try Lighting.pixelFlip(id: id, on) } catch { planError = error.localizedDescription; return }
+        do { try LightRigFile.keepOriginal(LightPixelPrefs.venueName); try Lighting.pixelFlip(id: id, on) } catch { planError = error.localizedDescription; return }
         plan = Lighting.pixelInfo()?.venue ?? plan
         select(selected)
         let m = LightModel.shared
-        if pixelBars, m.isOn { m.turnOff(); m.turnOn() }
+        if pixelBars { m.useRig() }
     }
 
     var lighting: Lighting? {

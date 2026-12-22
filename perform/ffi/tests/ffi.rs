@@ -108,7 +108,8 @@ fn create_null_and_empty_frame() {
     assert!(f.seq > 0, "null clock renders");
     assert!(f.host_time > 0.0);
     let now = pe_host_time();
-    assert!(now >= f.host_time && now - f.host_time < 0.5, "host clock: now {now}, frame {}", f.host_time);
+    // (The time these positions are heard: up to the limiter's 2 ms after they were published.)
+    assert!(now + 0.0025 >= f.host_time && now - f.host_time < 0.5, "host clock: now {now}, frame {}", f.host_time);
     for d in &f.decks {
         assert_eq!(d.status, 0);
         assert!(!d.playing);

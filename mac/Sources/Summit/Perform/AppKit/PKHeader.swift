@@ -170,6 +170,10 @@ import SwiftUI
     let ui: PerformScreenUI
     private let hint = PKLabel(PerfS.pageHint, font: PKFont.body(11.5), color: PKColor.muted)
     private let rec: PKIsland
+    /// [swperf] The record controls' size as laid out: the island measured itself before the time and level were in, so the
+    /// recordings button slid onto the 2 | 4 switch while recording.
+    private(set) var recSize: CGSize? { didSet { if recSize != oldValue { needsLayout = true } } }
+    var recFrames: (rec: CGRect, decks: CGRect) { (rec.frame, decks.frame) }
     private let decks = PKSegmented(["2", "4"], compact: true)
     private let status = PKTipView()
     private let statusText = PKLabel("", font: PKFont.body(11), color: PKColor.muted)
@@ -186,12 +190,14 @@ import SwiftUI
 
     init(model: PerformModel, ui: PerformScreenUI, state: PKScreenState) {
         self.model = model; self.ui = ui
-        rec = state.island(PKRecSlot(ui: ui))
+        weak var me: PKHeaderView?
+        rec = state.island(PKRecSlot(ui: ui) { s in me?.recSize = s })
         ctl = PKFlatButton("", kind: .outline) { }
         sideIcon = PKIconButton("sidebar.left", size: 11, help: PerfS.sidebarHelp) { }
         sideFlat = PKFlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost) { }
         audio = PKFlatButton("", kind: .primary) { }
         super.init(frame: .zero)
+        me = self
         layer?.backgroundColor = PKColor.bg.cgColor
         layerContentsRedrawPolicy = .never
         hint.truncates = true
@@ -222,7 +228,8 @@ import SwiftUI
         sideIcon.action = side
         sideFlat.action = side
         sideFlat.help = PerfS.sidebarHelp
-        audio.action = { [weak model] in guard let model else { return }; if model.audioOn { model.stopAudio() } else { model.startAudio() } }
+        audio.action = { [weak self] in self?.audioPressed() }
+        audio.uiAnchor("perform.audio")
         for v in [hint, rec, decks, status, ctl, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
@@ -231,6 +238,24 @@ import SwiftUI
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
+    }
+
+    /// [swperf] One stray click must not silence a set: while a deck plays, Stop audio asks ("Stop the music?") and only a
+    /// second press within 3 s stops.
+    private(set) var stopArmed = false
+    private var disarm: Timer?
+    func audioPressed() {
+        guard model.audioOn else { arm(false); model.startAudio(); return }
+        if stopArmed || !(model.decks.contains(where: { $0.playing }) || RecModel.shared.isRecording) { arm(false); model.stopAudio() } else { arm(true) }
+    }
+    private func arm(_ on: Bool) {
+        disarm?.invalidate(); disarm = nil
+        if on {
+            let t = Timer(timeInterval: 3, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.arm(false) } }
+            RunLoop.main.add(t, forMode: .common)
+            disarm = t
+        }
+        if on != stopArmed { stopArmed = on; refresh() }
     }
 
     static var sideOpen: Bool { PKPrefs.shared.side }   // [aklower] FastPrefs (observable)
@@ -291,6 +316,7 @@ import SwiftUI
         audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
         audio.kind = audioOn ? .outline : .primary
         audio.help = audioOn ? PerfS.stopAudioHelp : PerfS.startAudioHelp
+        if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
         narrow = n; showSide = ss; showStatusText = st
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
         let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, audio.idealWidth, statusText.ideal.width]
@@ -326,7 +352,7 @@ import SwiftUI
         if showStatusText { statusText.place(in: CGRect(x: 13, y: 0, width: tw.width, height: tw.height)) }
         statusChevron.place(in: CGRect(x: sw - cw.width, y: ((sh - cw.height) / 2).rounded(), width: cw.width, height: cw.height))
         right(decks, decks.idealWidth, decks.idealHeight)
-        let rf = rec.fit
+        let rf = recSize ?? rec.fit
         right(rec, rf.width, rf.height)
         // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)
         let avail = max(x - Tokens.s2 - sp - Tokens.s3, 0)
@@ -346,9 +372,11 @@ import SwiftUI
 /// The record controls (Recording's area): an island, narrow below 1000 pt.
 struct PKRecSlot: View {
     let ui: PerformScreenUI
+    let onSize: (CGSize) -> Void
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         RecHeaderControls(narrow: ui.width < 1000)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { onSize($0) })
     }
 }
 

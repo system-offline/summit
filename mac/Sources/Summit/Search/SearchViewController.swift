@@ -56,6 +56,8 @@ extension ShellScreens {
     private var query = ""
     private var names: BrowseModel.NameHits = ([], [])
     private var namesFor = "\u{0}"
+    /// [swlib] Nothing matched as typed: `names` are the matches of this closest spelling.
+    private(set) var spelled: String?
     private var nameGen = 0
     private var vibe: [SearchHit] = []
     private var vibeBusy = false
@@ -63,7 +65,8 @@ extension ShellScreens {
     private var vibeOpts = ""
     private var vibeTask: Task<Void, Never>?
     private var seq = 0
-    private var sim: [Int] = []
+    private(set) var sim: [Int] = []
+    private var simIDs: [String] = []
     private var simBusy = false
     private var simWaiting = false
     private var simKey = ""
@@ -156,8 +159,8 @@ extension ShellScreens {
     // MARK: routing
 
     var seedIndex: Int? {
-        guard router.route.screen == .search, let p = router.route.param, p.hasPrefix("similar:") else { return nil }
-        return Int(p.dropFirst(8))
+        guard router.route.screen == .search else { return nil }
+        return SearchRoute.seed(router.route.param).flatMap { library.index(of: $0) }
     }
 
     private func routeChanged() {
@@ -215,15 +218,22 @@ extension ShellScreens {
     private func runNames() {
         nameGen &+= 1
         let gen = nameGen, q = query
-        guard !q.isEmpty, wantNames else { names = ([], []); namesFor = q; return }
+        guard !q.isEmpty, wantNames else { names = ([], []); namesFor = q; spelled = nil; return }
         let snap = library.snapshot
         // Off the main thread; the answer comes back as a run-loop source (common modes: also during tracking).
         DispatchQueue.global(qos: .userInitiated).async {
-            let r: BrowseModel.NameHits = (snap.searchArtists(q, limit: 8), snap.songs(q, limit: 500))
+            var r: BrowseModel.NameHits = (snap.searchArtists(q, limit: 8), snap.songs(q, limit: 500))
+            var fix: String?
+            if r.artists.isEmpty, r.songs.isEmpty, let c = snap.closest(q) {
+                r = (snap.searchArtists(c, limit: 8), snap.songs(c, limit: 500))
+                if !r.artists.isEmpty || !r.songs.isEmpty { fix = c }
+            }
+            let hits = r, spelled = fix
             RunLoop.main.perform(inModes: [.common]) {
                 MainActor.assumeIsolated { [weak self] in
                     guard let self, self.nameGen == gen else { return }   // a newer keystroke won
-                    self.names = r
+                    self.names = hits
+                    self.spelled = spelled
                     self.namesFor = q
                     self.render()
                 }
@@ -324,8 +334,9 @@ extension ShellScreens {
     private func similarInputsChanged() { if seedIndex != nil { render() } }
 
     private func loadSimilar(_ i: Int, space: String) {
-        let key = "\(i):\(browse.similarN):\(space)"
+        let key = "\(library.track(at: i)?.id ?? ""):\(browse.similarN):\(space):\(library.revision)"
         guard key != simKey else { return }
+        sim = simIDs.compactMap { library.index(of: $0) }   // [swlib] a reload moved the rows: the same songs until the answer
         simKey = key
         simTask?.cancel()
         simTask = Task { @MainActor [weak self] in await self?.runSimilar(i, space: space) }
@@ -344,6 +355,7 @@ extension ShellScreens {
                 let r = try await browse.neighbors(api: app.api, of: i, k: browse.similarN, space: space)
                 guard my == seq else { return }
                 sim = r
+                simIDs = library.tracks(indices: r).map(\.id)
                 simWaiting = false
                 break
             } catch {
@@ -352,7 +364,7 @@ extension ShellScreens {
                     app.toasts.error(error, prefix: L("ctx.similar"))
                     break
                 }
-                sim = []
+                sim = []; simIDs = []
                 simWaiting = true
                 simBusy = false
                 render()
@@ -567,7 +579,7 @@ extension ShellScreens {
         if hasArtists { artists.set(names.artists, library: lib) }
         let tracks = showSongs ? lib.tracks(indices: names.songs) : []
         songCount = tracks.count
-        songsHead.set(L("songs"), count: tracks.count)
+        songsHead.set(vc.spelled.map { L("search.spelled", en: "Closest spelling: {x}", ["x": $0]) } ?? L("songs"), count: tracks.count)
         pendingTracks = tracks
         songs?.update { $0.tracks = tracks }
         vibeHead.set(L("soundsLikeQ", ["x": query]), count: vibeBusy ? nil : vibe.count)

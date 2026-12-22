@@ -109,7 +109,11 @@ extension UIQA {
             var idle: [Double] = []
             for _ in 0..<5 { let t = CACurrentMediaTime(); turn(); idle.append((CACurrentMediaTime() - t) * 1000) }
             var warm: [Double] = []
-            while true { let t = CACurrentMediaTime(); let more = ShellPalette.shared.warmStep(app); turn(); warm.append((CACurrentMediaTime() - t) * 1000); h.pump(0.02); if !more { break } }
+            for (n, step) in ShellPalette.shared.warmSteps(app) {
+                let t = CACurrentMediaTime(); step(); turn(); let d = (CACurrentMediaTime() - t) * 1000
+                warm.append(d); if d > 1.5 { print(String(format: "palette built ahead: %@ %.1f ms", n, d)) }
+                h.pump(0.02)
+            }
             print(String(format: "palette: an empty turn %.1f ms", idle.max()!)); print("palette built ahead, ms a step: " + warm.map { String(format: "%.1f", $0) }.joined(separator: " "))
             for _ in 0..<5 {
                 let t = CACurrentMediaTime()
@@ -136,6 +140,7 @@ extension UIQA {
             #expect(ms[1...].min()! < 50, "opening \(ms)")
             #else
             #expect(ms[1...].sorted()[2] < 8.3, "opening must fit one 120 Hz frame: \(ms)")
+            #expect(ms[0] < 8.3, "so must the first one: \(ms[0])")
             #endif
         }
     }

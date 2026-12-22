@@ -10,7 +10,13 @@ final class GridEditorAudition {
     private(set) var engine: AVAudioEngine?
     /// [crashaudit] Tests: render offline (no audio device) instead of to the default output.
     /// [int] Offline (manual rendering: no audio hardware) in unit tests, and always under UI QA (SUMMIT_UIQA).
-    nonisolated(unsafe) static var offlineForTests = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
+    nonisolated(unsafe) static var offlineForTests = false
+    /// [swperf] Under UI QA nothing can turn it off: a unit test that set the flag back to false after itself let the next
+    /// test in the same process open the real output.
+    nonisolated static var offline: Bool { offlineForTests || uiqa }
+    /// [r31] Only the app itself may open the output: unit tests run in parallel, so one restoring the flag above could
+    /// have let another play aloud.
+    nonisolated private static let uiqa = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil || Bundle.main.bundleURL.pathExtension != "app"
     private var music: AVAudioPlayerNode?
     private var click: AVAudioPlayerNode?
     private var file: AVAudioFile?
@@ -40,7 +46,7 @@ final class GridEditorAudition {
             e.connect(m, to: e.mainMixerNode, format: f.processingFormat)
             let cf = AVAudioFormat(standardFormatWithSampleRate: f.processingFormat.sampleRate, channels: 2)!
             e.connect(c, to: e.mainMixerNode, format: cf)
-            if Self.offlineForTests { try e.enableManualRenderingMode(.offline, format: cf, maximumFrameCount: 4096) }
+            if Self.offline { try e.enableManualRenderingMode(.offline, format: cf, maximumFrameCount: 4096) }
             try e.start()
             engine = e; music = m; click = c; file = f; self.path = path
             start(at: t)
@@ -63,9 +69,8 @@ final class GridEditorAudition {
         guard startFrame < f.length else { return }
         m.stop(); c.stop()
         m.scheduleSegment(f, startingFrame: startFrame, frameCount: AVAudioFrameCount(f.length - startFrame), at: nil)
-        if metronome, let buf = clickBuffer(from: t, seconds: 90, sampleRate: sr) {
-            c.scheduleBuffer(buf, at: nil)
-        }
+        clicksTo = t; run += 1
+        if metronome { scheduleClicks(sr); scheduleClicks(sr) }
         startedAt = t
         // start both on the same render cycle, a few ms ahead
         let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.05))
@@ -75,6 +80,23 @@ final class GridEditorAudition {
         playing = true
     }
 
+    /// [swperf] 30 s of clicks at a time, two ahead: one 90 s buffer was all there was, and the metronome went quiet there.
+    static let clickSeconds = 30.0
+    private(set) var clicksTo = 0.0
+    private var run = 0
+    private func scheduleClicks(_ sr: Double) {
+        guard let c = click, let f = file, clicksTo < Double(f.length) / sr,
+              let buf = clickBuffer(from: clicksTo, seconds: Self.clickSeconds, sampleRate: sr) else { return }
+        clicksTo += Self.clickSeconds
+        let r = run
+        c.scheduleBuffer(buf, completionCallbackType: .dataConsumed) { _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.run == r, self.playing else { return }   // stopped or moved since
+                self.scheduleClicks(sr)
+            }
+        }
+    }
+
     /// New grid / metronome while playing: restart from where we are (inaudible jump).
     func updateBeats(_ beats: [GEBeat], metronome: Bool) {
         self.beats = beats
@@ -82,9 +104,13 @@ final class GridEditorAudition {
         if playing { start(at: position) }
     }
 
+    /// [onebar] Jump while playing without rebuilding the engine (the Beat 1 checks loop four bars).
+    func jump(to t: Double) { if playing { start(at: t) } }
+
     func stop() {
         music?.stop(); click?.stop(); engine?.stop()
         engine = nil; music = nil; click = nil; file = nil
+        run += 1
         playing = false
     }
 

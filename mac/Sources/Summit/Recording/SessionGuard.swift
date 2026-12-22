@@ -82,6 +82,7 @@ final class SessionGuard {
             await MainActor.run { if n > 0 { app.toasts.show(RecS.repaired(n)); RecModel.shared.refreshList() } }
         }
         let t = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { SessionGuard.shared.save() } }
+        t.tolerance = 0.4   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }

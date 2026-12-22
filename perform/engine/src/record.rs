@@ -94,6 +94,11 @@ impl Tap {
         self.shared.clone()
     }
 
+    /// The writer wants frames.
+    pub fn armed(&self) -> bool {
+        self.shared.armed()
+    }
+
     /// Start of a render block.
     #[inline]
     pub fn begin(&mut self) {
@@ -284,6 +289,9 @@ impl RecordHub {
             }
         }
         let rec = Recorder::start(self.tap.clone(), self.engine.clone(), self.labels.clone(), opts)?;
+        if let Some(e) = self.engine.upgrade() {
+            e.wake_output(); // [perf] a stopped output runs again now, not at its next look (250 ms)
+        }
         let path = rec.status.lock().unwrap_or_else(|e| e.into_inner()).path.clone().unwrap_or_default();
         *cur = Some(rec);
         Ok(path)

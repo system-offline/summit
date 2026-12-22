@@ -21,8 +21,11 @@ public struct PerformTrackInfo: Codable, Sendable {
     public var grids: JSONValue?
     /// [sync] "static" | "dynamic": this track's remembered choice, else the app default.
     public var syncGrid: String?
+    /// Measured loudness and true peak, for the engine's automatic gain; nil = not measured.
+    public var lufs: Double?
+    public var truePeakDb: Double?
 
-    enum CodingKeys: String, CodingKey { case id, path, exists, bpm, key, cuePoint = "cue_point", hotcues, memory, grids, syncGrid = "sync_grid" }
+    enum CodingKeys: String, CodingKey { case id, path, exists, bpm, key, cuePoint = "cue_point", hotcues, memory, grids, syncGrid = "sync_grid", lufs, truePeakDb = "true_peak_db" }
 }
 
 // [beatlab] How well one constant tempo fits a tempo-mapped track.
@@ -39,6 +42,10 @@ public extension PerformTrackInfo {
         guard let s = grids?["static"], s["source"]?.string?.hasSuffix("_static") == true else { return nil }
         return s["confidence"]?.double
     }
+
+    /// [onebar] Why the grid the deck got still needs the user's ear ("analyzed" = low confidence, "tempo", "octave",
+    /// "no_beat1"); nil = it is fine or the user's own.
+    var gridCheck: String? { grids?["check"]?.bool == true ? grids?["why"]?.string : nil }
 
     /// The fit, when it is poor enough to warn about; nil otherwise.
     var poorStaticGridFit: Double? { staticGridFit.flatMap { $0 < Self.poorStaticFit ? $0 : nil } }
