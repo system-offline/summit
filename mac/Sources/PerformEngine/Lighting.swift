@@ -385,6 +385,9 @@ public struct Lighting: @unchecked Sendable {
             public var beam_angle: Float?
             /// Colour cells (pixel bars: 16); nil / 1 = one colour. [pixels]
             public var cells: Int?
+            /// [rig] Beam direction at rest (unit vector) and "floor" | "truss" | "wall".
+            public var aim: [Float]?
+            public var mount: String?
         }
         public struct Group: Decodable, Sendable {
             public var name: String

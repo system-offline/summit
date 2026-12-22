@@ -24,7 +24,7 @@ enum LightShowState: Equatable, Sendable {
 enum LightOutputChoice: Equatable, Sendable {
     case none
     case artNet(String)          // "host[:port]"
-    case enttec(String)          // serial device
+    case enttec(String, universe: Int)   // serial device, and the DMX line (venue universe, from 0) it carries
     case controlOne(String?)     // serial
 
     var isHardware: Bool {
@@ -35,7 +35,7 @@ enum LightOutputChoice: Equatable, Sendable {
         switch self {
         case .none: .none
         case .artNet(let t): .artNet(target: t)
-        case .enttec(let p): .enttec(port: p, universe: 0)
+        case .enttec(let p, let u): .enttec(port: p, universe: u)
         case .controlOne(let s): .controlOne(serial: s)
         }
     }
@@ -356,6 +356,11 @@ final class LightModel {
             else if part.hasPrefix("sheetset:") { params.colorset = String(part.dropFirst(9)) }   // [colorsets] the Generate sheet with a set
             else if part == "shows" { snapshotSide = "shows" }
             else if part == "pixels" { snapshotSide = "pixels" }   // [pixels]
+            else if part == "rig" { snapshotSide = "rig" }   // [rig]
+            else if part.hasPrefix("rigcheck:") {   // [rig] snapshot QA: the light check at light <n>
+                snapshotSide = "rig"
+                LightRigModel.shared.load(); LightRigModel.shared.startCheck(); LightRigModel.shared.goto(Int(part.dropFirst(9)) ?? 0)
+            }
             else if part == "import" {
                 Task { @MainActor in
                     while !LightModel.shared.ssMatchDone { try? await Task.sleep(for: .milliseconds(100)) }
@@ -485,6 +490,8 @@ final class LightModel {
     /// Off: render thread joined, output blacked out and closed, shows freed. Nothing lighting-related runs after.
     func turnOff() {
         guard isOn else { return }
+        LightRigModel.shared.stopCheck()   // [rig]
+        followKeys = [:]; gridFollow = [:]   // the next turn-on hands the decks' grids over again
         engine?.lighting.disable()
         engine = nil
         liveSource = nil
@@ -495,6 +502,22 @@ final class LightModel {
         building = false; buildHeld = false; sourceStatus = nil
         stopPolling()
     }
+
+    /// [rig] The chosen rig changed (another venue, or its file): the running lights take it over without a restart
+    /// (the output, holds and overrides stay); the stage is rebuilt on it.
+    func useRig() {
+        rigRevision += 1
+        if let l = liveLighting, let e = engine {
+            do {
+                try l.useVenue(LightRigPrefs.name)
+                venue = l.venue() ?? venue
+                liveSource = VizEngineSource(engine: e)
+                return
+            } catch { lastError = L("light.err.rig", en: "The rig didn't change: {e}", ["e": error.localizedDescription]) }
+        } else { loadVenueFile() }
+    }
+    /// Bumped when the rig or its file changes (the stage's demo redraws on it).
+    private(set) var rigRevision = 0
 
     func toggle() { isOn ? turnOff() : turnOn() }
 
@@ -521,6 +544,7 @@ final class LightModel {
 
     func screenDisappeared() {
         screenVisible = false
+        LightRigModel.shared.stopCheck()   // [rig] a light check never outlives the screen
         if !isOn { poll?.invalidate(); poll = nil }
     }
 
@@ -533,6 +557,7 @@ final class LightModel {
         guard let e = engine, PerformModel.shared.engine === e else {
             // Perform's audio was stopped: drop our reference so the engine (and lighting with it) goes away.
             engine?.lighting.disable()
+            followKeys = [:]; gridFollow = [:]
             engine = nil; liveSource = nil; isOn = false; building = false; buildHeld = false; sourceStatus = nil
             lastError = L("light.err.audioStopped", en: "Lighting turned off because Perform's audio was stopped.")
             poll?.invalidate(); poll = nil
@@ -559,6 +584,7 @@ final class LightModel {
         let dark = darkReason()   // [perf] the stage's "why dark" line, updated here (4 Hz) only when it changes
         if dark != darkText { darkText = dark }
         applyGridFollow()   // [dropsync]
+        LightRigModel.shared.deckPlaying(perf.decks.contains { $0.playing })   // [rig]
         refreshLive(e.lighting)
         let w = (0..<Lighting.decks).map { (Double(f.weight($0)) * 20).rounded() / 20 }
         if w != deckWeight { deckWeight = w }
@@ -588,7 +614,7 @@ final class LightModel {
     }
 
     private func loadVenueFile() {
-        let url = Self.dataDir.appendingPathComponent("venues/MAIN.json")
+        let url = LightRigFile.file(LightRigPrefs.name)   // [rig] the chosen rig, not always MAIN
         guard let d = try? Data(contentsOf: url), let v = try? JSONDecoder().decode(Lighting.Venue.self, from: d) else { return }
         venue = v
         venueSource = v.source
@@ -721,7 +747,7 @@ final class LightModel {
     /// The grid deck `d` plays for `trackID` is the user's (a grid edit, or a track loaded with the user's grid):
     /// its show follows it from now on. Also called after every grid edit, to hand the engine the new beats.
     func followDeckGrid(_ d: Int, trackID: String) {
-        guard d < 2 else { return }
+        guard (0..<Lighting.decks).contains(d) else { return }
         userGridDecks[d] = trackID
         followKeys[d] = nil
         applyGridFollow()
@@ -746,7 +772,7 @@ final class LightModel {
         }
     }
     /// Decks whose grid is the user's (deck → track).
-    @ObservationIgnored private var userGridDecks: [Int: String] = [:]
+    @ObservationIgnored private(set) var userGridDecks: [Int: String] = [:]
     @ObservationIgnored private var followKeys: [Int: String] = [:]
     /// The engine's last answer per deck (following, beats, how far the grid moves the show) for the "why" / tests.
     @ObservationIgnored private(set) var gridFollow: [Int: Lighting.GridFollow] = [:]

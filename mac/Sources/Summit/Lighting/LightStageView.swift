@@ -18,7 +18,7 @@ import SwiftUI
     private var stage: VizStageView?
     private var stageKey: String?
     private lazy var demo = VizDemoSource(venue: .active)   // made with the canvas (its own pass)
-    private var demoBars = LightPixelModel.shared.pixelBars
+    private var demoRig = LightModel.shared.rigRevision
 
     // The strip's venue and controls (AppKit).
     private var stripView: LStageStripView?
@@ -90,7 +90,7 @@ import SwiftUI
         observation = ShellObservation(read: { [weak self] in
             guard let self else { return }
             _ = self.m.isOn; _ = self.m.liveSource
-            _ = LightPixelModel.shared.pixelBars
+            _ = self.m.rigRevision   // [rig]
             _ = ShellWindows.shared?.entry(kind: .visualizer)
             _ = self.controls.preset; _ = self.controls.haze
         }, apply: { [weak self] in
@@ -129,9 +129,9 @@ import SwiftUI
         lastSide = side
         let popped = ShellWindows.shared?.isOpen(.visualizer) == true
         let px = LightPixelModel.shared
-        if px.pixelBars != demoBars { demoBars = px.pixelBars; demo = VizDemoSource(venue: .active) }   // [spatial] demo on the rig's venue
+        if m.rigRevision != demoRig { demoRig = m.rigRevision; demo = VizDemoSource(venue: .active) }   // [spatial][rig] demo on the rig's venue
         let source: LightingFrameSource? = popped ? nil : (m.liveSource ?? (side == "pixels" ? px.stage : demo))
-        let key = m.isOn ? "live" : side == "pixels" ? "pixels" : "demo\(px.pixelBars)"
+        let key = m.isOn ? "live" : side == "pixels" ? "pixels" : "demo\(m.rigRevision)"
         let maxFPS: Float? = m.isOn || side == "pixels" ? nil : 12   // [uifix] lighting off: a slow demo, not 120 fps
 
         if let source {

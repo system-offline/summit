@@ -835,9 +835,19 @@ extension LPopUp {
 
     private static func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t + (on ? "  ✓" : ""), run) }
     /// What the Output menu shows (its items are rebuilt only when this changes).
+    /// The DMX lines (venue universes, from 0) the rig uses.
+    private static func dmxLines() -> [Int] {
+        let f = LightModel.shared.venue?.fixtures ?? []
+        return Set(f.map(\.universe)).sorted()
+    }
+
     private static func itemsKey() -> AnyHashable {
         let m = LightModel.shared
-        return AnyHashable([LightNames.output(m.output), "\(m.output)"] + m.controlOnes.map { "\($0.model)|\($0.serial ?? "")" } + ["|"] + m.serialPorts)
+        var k: [String] = [LightNames.output(m.output), "\(m.output)"]
+        k += m.controlOnes.map { d in "\(d.model)|\(d.serial ?? "")" }
+        k.append("|"); k += m.serialPorts
+        k.append("|"); k += dmxLines().map { String($0) }
+        return AnyHashable(k)
     }
 
     private static func items() -> [NSMenuItem] {
@@ -854,7 +864,13 @@ extension LPopUp {
         }
         r.append(LMenu.header(L("light.out.enttec", en: "Enttec DMX USB Pro")))
         if m.serialPorts.isEmpty { r.append(LMenu.note(L("light.out.enttec.none", en: "No USB-DMX adapter found"))) }
-        for p in m.serialPorts { r.append(item(p, m.output == .enttec(p)) { m.setOutput(.enttec(p)) }) }
+        // [rig] The adapter carries one DMX line: one entry per line the rig uses (MAIN's wedges are on DMX 2).
+        let lines = dmxLines()
+        for p in m.serialPorts {
+            for u in lines.isEmpty ? [0] : lines {
+                r.append(item(lines.count > 1 || u > 0 ? "\(p) · DMX \(u + 1)" : p, m.output == .enttec(p, universe: u)) { m.setOutput(.enttec(p, universe: u)) })
+            }
+        }
         return r
     }
 

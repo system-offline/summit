@@ -47,10 +47,26 @@ final class VizStageView: NSView {
         didSet { if oldValue != frameRateCap { applyFrameRate() } }
     }
 
-    private func applyFrameRate() {
-        guard let link else { return }
-        if let c = frameRateCap { link.preferredFrameRateRange = CAFrameRateRange(minimum: c, maximum: c, preferred: c) }
-        else { link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
+    /// [rig] The lights change 44 times a second: 60 frames show every change at half the GPU work of 120. The camera
+    /// (a drag, a scroll, a preset flight) gets the display's full rate while it moves.
+    nonisolated static func rate(cap: Float?, cameraMoving: Bool) -> CAFrameRateRange {
+        if let c = cap { return CAFrameRateRange(minimum: c, maximum: c, preferred: c) }
+        return cameraMoving ? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) : CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+    }
+    private(set) var cameraMoving = false
+    private var cameraRest: Timer?
+    private func applyFrameRate() { link?.preferredFrameRateRange = Self.rate(cap: frameRateCap, cameraMoving: cameraMoving) }
+
+    /// Full rate now, back to 60 one second after the last camera input.
+    private func cameraMoved() {
+        guard !offscreen else { return }
+        if !cameraMoving { cameraMoving = true; applyFrameRate() }
+        if let t = cameraRest, t.isValid { t.fireDate = Date(timeIntervalSinceNow: 1); return }
+        let t = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cameraMoving = false; self?.applyFrameRate() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        cameraRest = t
     }
 
     init(source: LightingFrameSource?, offscreen: Bool = false) {
@@ -151,7 +167,7 @@ final class VizStageView: NSView {
                 let d = VizLinkDriver(renderer: r)
                 driver = d
                 dl.delegate = d
-                dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                dl.preferredFrameRateRange = Self.rate(cap: frameRateCap, cameraMoving: cameraMoving)
                 dl.preferredFrameLatency = 2
                 dl.add(to: VizRenderThread.shared.runLoop, forMode: .default)
                 link = dl
@@ -201,6 +217,7 @@ final class VizStageView: NSView {
 
     func setPreset(_ p: VizCameraPose, animated: Bool = true) {
         preset = p
+        if animated { cameraMoved() }
         renderer?.setCamera(p, tau: animated ? 0.28 : 0)
         lastLabelPose = nil
         if offscreen { refreshSnapshot() }
@@ -341,6 +358,7 @@ final class VizStageView: NSView {
     }
 
     override func mouseDragged(with e: NSEvent) {
+        cameraMoved()
         let dx = Float(e.deltaX), dy = Float(e.deltaY), h = Float(bounds.height)
         if dragMode == 1 {
             renderer?.updateCamera { $0.pan(dx: dx, dy: dy, viewHeight: h) }
@@ -353,12 +371,14 @@ final class VizStageView: NSView {
 
     override func rightMouseDown(with e: NSEvent) { NSCursor.closedHand.push() }
     override func rightMouseDragged(with e: NSEvent) {
+        cameraMoved()
         let dx = Float(e.deltaX), dy = Float(e.deltaY), h = Float(bounds.height)
         renderer?.updateCamera { $0.pan(dx: dx, dy: dy, viewHeight: h) }
     }
     override func rightMouseUp(with e: NSEvent) { NSCursor.pop() }
 
     override func scrollWheel(with e: NSEvent) {
+        cameraMoved()
         if e.hasPreciseScrollingDeltas && !e.modifierFlags.contains(.command) {
             let dx = Float(e.scrollingDeltaX), dy = Float(e.scrollingDeltaY), h = Float(bounds.height)
             if e.modifierFlags.contains(.option) {
@@ -373,6 +393,7 @@ final class VizStageView: NSView {
     }
 
     override func magnify(with e: NSEvent) {
+        cameraMoved()
         let m = Float(e.magnification)
         renderer?.updateCamera { $0.zoom(exp(-m * 1.4)) }
     }

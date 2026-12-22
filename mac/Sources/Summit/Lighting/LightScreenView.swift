@@ -572,7 +572,7 @@ final class LightPanelDividerView: NSView {
     }
     override func mouseDragged(with e: NSEvent) {
         guard let s = start else { return }
-        let w = min(max(s.w - Double(e.locationInWindow.x - s.x), 280), max(280, maxWidth())).rounded()
+        let w = min(max(s.w - Double(e.locationInWindow.x - s.x), LightScreen.panelMin), max(LightScreen.panelMin, maxWidth())).rounded()
         if w != current { current = w; setLive(w) }
     }
     override func mouseUp(with e: NSEvent) {
