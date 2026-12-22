@@ -162,6 +162,12 @@ struct ShellCommand: Identifiable {
     var query = "" { didSet { if query != oldValue { cursor = 0; refilter() } } }
     var cursor = 0
     private(set) var rows: [ShellCommand] = []
+    /// Rows made so far (the build ahead makes a few at a time).
+    @ObservationIgnored var limit = Int.max { didSet { if limit != oldValue { refilter() } } }
+    /// Counts openings (the view focuses its field on each).
+    var opened = 0
+    /// Empty query, no commands: ready to be filled.
+    func reset() { all = []; if !query.isEmpty { query = "" }; cursor = 0 }
 
     private func refilter() {
         var r = ShellCommands.filter(all, query: query, recent: recent)
@@ -169,7 +175,7 @@ struct ShellCommand: Identifiable {
         if !q.isEmpty {   // always a way on: the same words as a music search
             r.append(ShellCommand(id: "search", title: ShellPaletteS.search(q), group: L("nav.search"), keys: "") { [searchMusic] in searchMusic(q) })
         }
-        rows = r
+        rows = limit < r.count ? Array(r.prefix(limit)) : r
     }
     /// ↑ ↓ (wraps).
     func move(_ d: Int) { if !rows.isEmpty { cursor = (cursor + d + rows.count) % rows.count } }
@@ -184,8 +190,18 @@ struct ShellCommand: Identifiable {
     var isOpen: Bool { panel != nil }
 
     func open<V: View>(_ v: V, size: CGSize, over window: NSWindow?, onKey: @escaping (UInt16) -> Bool = { _ in false }, onClose: @escaping () -> Void = {}) {
-        close()
-        key = onKey; closed = onClose
+        show(make(v, size: size), size: size, over: window, onKey: onKey, onClose: onClose)
+    }
+
+    /// The panel with its content, not shown.
+    func make<V: View>(_ v: V, size: CGSize) -> PalettePanel {
+        let p = Self.window(size: size)
+        let host = NSHostingView(rootView: v)
+        host.sizingOptions = []
+        p.contentView = host
+        return p
+    }
+    static func window(size: CGSize) -> PalettePanel {
         let p = PalettePanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         p.isFloatingPanel = true
         p.level = .floating
@@ -193,13 +209,17 @@ struct ShellCommand: Identifiable {
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = true
+        p.animationBehavior = .none
         p.appearance = NSAppearance(named: .darkAqua)
         p.isReleasedWhenClosed = false
+        return p
+    }
+
+    func show(_ p: PalettePanel, size: CGSize, over window: NSWindow?, onKey: @escaping (UInt16) -> Bool, onClose: @escaping () -> Void) {
+        close()
+        key = onKey; closed = onClose
         p.delegate = self
         p.onCancel = { [weak self] in self?.close() }
-        let host = NSHostingView(rootView: v)
-        host.sizingOptions = []
-        p.contentView = host
         p.alphaValue = window?.alphaValue ?? 1   // UI tests host windows invisibly: so is the panel
         if let f = window?.frame { p.setFrameOrigin(NSPoint(x: (f.midX - size.width / 2).rounded(), y: (f.maxY - 120 - size.height).rounded())) } else { p.center() }
         panel = p
@@ -234,10 +254,49 @@ struct ShellCommand: Identifiable {
 
     func toggle(_ app: AppModel) { host.isOpen ? host.close() : open(app) }
 
+    /// Built once (in small idle steps after launch, or by the first ⌘K) and kept: opening only fills it. A new window
+    /// and view each time took 10 ms, 41 ms the first time.
+    private var spare: (panel: PalettePanel, m: ShellPaletteModel)?
+
+    private var half: (panel: PalettePanel?, view: NSHostingView<ShellPaletteView>?, m: ShellPaletteModel)?
+
+    /// The next part of the build: the window, the view, the view in the window.
+    private func buildPart() {
+        guard spare == nil else { return }
+        if half == nil { half = (nil, nil, ShellPaletteModel()); half!.panel = ShellPanelHost.window(size: ShellPaletteView.size); return }
+        if half!.view == nil {
+            let v = NSHostingView(rootView: ShellPaletteView(m: half!.m, run: { [weak self] in self?.run($0) }))
+            v.sizingOptions = []
+            half!.view = v
+            return
+        }
+        half!.panel!.contentView = half!.view
+        spare = (half!.panel!, half!.m)
+        half = nil
+    }
+    private func ready() -> (panel: PalettePanel, m: ShellPaletteModel) {
+        while spare == nil { buildPart() }
+        return spare!
+    }
+    /// One idle step at a time (`Prewarm`): the parts, then the commands, then the rows two at a time. False: done.
+    private var warmed = 0
+    func warmStep(_ app: AppModel) -> Bool {
+        guard !host.isOpen else { return false }
+        guard let s = spare else { buildPart(); return true }
+        warmed += 1
+        if warmed == 1 { s.m.limit = 0; Self.fill(s.m, app) }
+        s.m.limit = warmed * 2 - 2
+        s.panel.contentView?.layoutSubtreeIfNeeded()
+        return warmed < 9
+    }
+
     func open(_ app: AppModel, over window: NSWindow? = nil) {
-        let m = Self.makeModel(app)
+        let (p, m) = ready()
+        Self.fill(m, app)
+        m.limit = .max
+        m.opened += 1
         model = m
-        host.open(ShellPaletteView(m: m, run: { [weak self] in self?.run($0) }), size: ShellPaletteView.size, over: window ?? NSApp.keyWindow ?? app.window,
+        host.show(p, size: ShellPaletteView.size, over: window ?? NSApp.keyWindow ?? app.window,
                   onKey: { [weak self, weak m] k in
                       guard let self, let m else { return false }
                       switch k {
@@ -252,10 +311,14 @@ struct ShellCommand: Identifiable {
 
     static func makeModel(_ app: AppModel) -> ShellPaletteModel {
         let m = ShellPaletteModel()
+        fill(m, app)
+        return m
+    }
+    private static func fill(_ m: ShellPaletteModel, _ app: AppModel) {
+        m.reset()
         m.recent = LibPrefs.object(recentKey) as? [String] ?? []
         m.searchMusic = { (ShellWindows.shared?.activeRouter ?? app.router).search($0) }
         m.all = ShellCommands.all(menu: NSApp.mainMenu, model: app)
-        return m
     }
 
     /// Closes first: the command then acts on the window that was in use, not on this panel.
@@ -301,6 +364,7 @@ struct ShellPaletteView: View {
         .overlay(RoundedRectangle(cornerRadius: Tokens.radiusLarge).strokeBorder(Tokens.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: Tokens.radiusLarge))
         .onAppear { focus = true }
+        .onChange(of: m.opened) { focus = true }
         .uiAnchor("cmd.palette")
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // the panel is see-through below it
     }

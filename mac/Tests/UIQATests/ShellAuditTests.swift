@@ -103,15 +103,30 @@ extension UIQA {
             #expect(all.contains { $0.title == "New Playlist" && $0.keys == "⌘N" })
             #expect(Set(all.map(\.id)).count == all.count, "ids must be unique")
             var ms: [Double] = []
+            // What SwiftUI leaves for the next turns counts too.
+            func turn() { for _ in 0..<3 { RunLoop.main.run(mode: .default, before: Date()) }; CATransaction.flush() }
+            h.pump(0.3)
+            var idle: [Double] = []
+            for _ in 0..<5 { let t = CACurrentMediaTime(); turn(); idle.append((CACurrentMediaTime() - t) * 1000) }
+            var warm: [Double] = []
+            while true { let t = CACurrentMediaTime(); let more = ShellPalette.shared.warmStep(app); turn(); warm.append((CACurrentMediaTime() - t) * 1000); h.pump(0.02); if !more { break } }
+            print(String(format: "palette: an empty turn %.1f ms", idle.max()!)); print("palette built ahead, ms a step: " + warm.map { String(format: "%.1f", $0) }.joined(separator: " "))
             for _ in 0..<5 {
                 let t = CACurrentMediaTime()
                 ShellPalette.shared.open(app, over: h.window)
                 ShellPalette.shared.host.panel?.contentView?.layoutSubtreeIfNeeded()
+                turn()
                 ms.append((CACurrentMediaTime() - t) * 1000)
                 h.pump(0.1)
                 #expect(ShellPalette.shared.host.isOpen)
                 #expect(ShellPalette.shared.host.handle(53) && !ShellPalette.shared.host.isOpen, "Esc closes")
             }
+            // Kept between openings, but always fresh: yesterday's query is gone and typing goes to the field.
+            ShellPalette.shared.model?.query = "old"
+            ShellPalette.shared.open(app, over: h.window); h.pump(0.1)
+            #expect(ShellPalette.shared.model?.query == "" && ShellPalette.shared.model?.cursor == 0)
+            #expect(ShellPalette.shared.host.panel?.firstResponder is NSText, "typing doesn't reach the field")
+            ShellPalette.shared.host.close()
             let m = ShellPalette.makeModel(app); m.all = all
             var worst = 0.0
             for q in ["l", "li", "lig", "a", "playlist new", "zz"] { let t = CACurrentMediaTime(); m.query = q; worst = max(worst, (CACurrentMediaTime() - t) * 1000) }
