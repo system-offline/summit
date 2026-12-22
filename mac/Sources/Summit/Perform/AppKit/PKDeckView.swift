@@ -46,8 +46,8 @@ import SwiftUI
     private let status = PKLabel("", font: PKFont.label(9.5), color: PKColor.cyan, kern: 1)
     private let rate = PerformLiveLabel(font: PKFont.mono(11), align: .right)
     /// [swperf] "BREAK · DROP in 8 bars" and the song's sections under the overview.
-    private let section = PerformLiveLabel(font: PKFont.label(11), align: .right)
-    private let countdown = PerformSectionCountdown()
+    let section = PerformLiveLabel(font: PKFont.label(11), align: .right)
+    let countdown = PerformSectionCountdown()
     let ribbon = PKSectionRibbon()
 
     // transport
@@ -199,7 +199,7 @@ import SwiftUI
         }
         rate.toolTip = PerfS.tempoReadoutHelp
         section.model = m
-        section.provider = { [countdown] m in countdown.text(at: m.playhead[d], bpm: m.decks[d].bpm) }
+        section.provider = { [countdown] m in countdown.text(at: m.playhead[d], bpm: m.decks[d].bpm, looping: m.decks[d].loopBeats != nil) }
         section.toolTip = PerfSectionS.help
         section.uiAnchor("perf.section.\(d)")
         for v in [elapsed, remaining, status, section, rate, ribbon] as [NSView] { addSubview(v) }

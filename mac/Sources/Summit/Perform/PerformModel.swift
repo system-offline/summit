@@ -441,7 +441,7 @@ final class PerformModel {
         for d in 0..<Self.maxDecks { saveCuesNow(d) }
         driver?.stop()
         driver = nil
-        _ = e
+        RecModel.shared.audioEnding(e)
         engine = nil
         frame = nil
         audioOn = false

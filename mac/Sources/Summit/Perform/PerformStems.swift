@@ -52,10 +52,16 @@ final class PerformStemsModel {
     func toggle(_ d: Int, _ k: StemKind) {
         if NSEvent.modifierFlags.contains(.option) { solo(d, k); return }
         engine?.stem(deck: d, k, action: "toggle")
-        poll()
+        pollSoon()
     }
-    func solo(_ d: Int, _ k: StemKind) { engine?.stem(deck: d, k, action: "solo"); poll() }
-    func reset(_ d: Int) { engine?.stem(deck: d, .vocals, action: "reset"); poll() }
+    func solo(_ d: Int, _ k: StemKind) { engine?.stem(deck: d, k, action: "solo"); pollSoon() }
+    func reset(_ d: Int) { engine?.stem(deck: d, .vocals, action: "reset"); pollSoon() }
+
+    /// [swperf] After a pad press: the engine applies it in its next audio block, so a poll at once still read the old
+    /// state (and one already under way skipped it), and the pad lit up to 250 ms late.
+    private func pollSoon() {
+        for ms in [15, 45, 90] { DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in self?.poll() } }
+    }
 
     /// [zerocopy] Deck stems rows currently on a shown screen.
      private var shownRows = Set<Int>()

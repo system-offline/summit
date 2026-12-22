@@ -32,6 +32,8 @@ struct PerformSectionTimeline: Equatable, Sendable {
         var kind: String
         var next: String?
         var beats: Int
+        /// The deck loops: the next section isn't coming, so nothing is counted.
+        var holding = false
     }
 
     func now(at t: Double, bpm: Double?) -> Now? {
@@ -51,10 +53,11 @@ struct PerformSectionTimeline: Equatable, Sendable {
         let far: String
         if n.beats <= 4 { far = n.beats == 1 ? L("perform.sec.beat", en: "1 beat") : L("perform.sec.beats", en: "{n} beats", ["n": n.beats]) }
         else { far = L("perform.sec.bars", en: "{n} bars", ["n": (n.beats + 3) / 4]) }
+        if n.holding { return here }
         guard let next = n.next else { return L("perform.sec.ends", en: "{k} · ends in {n}", ["k": here, "n": far]) }
         return L("perform.sec.next", en: "{k} · {x} in {n}", ["k": here, "x": LightNames.sectionKind(next).uppercased(), "n": far])
     }
-    static var help: String { L("perform.sec.help", en: "Where the song is and what comes next, in bars (Summit's own analysis; edit the grid if the count is off). It lights up for the last 8 bars.") }
+    static var help: String { L("perform.sec.help", en: "Where the song is and what comes next, in bars (Summit's own analysis; edit the grid if the count is off). It lights up for the last 8 bars. While the deck loops it shows only the section.") }
     static func ribbonHelp(_ t: PerformSectionTimeline) -> String {
         L("perform.sec.ribbon", en: "The song's sections") + "\n" + t.sections.map { "\(PerformTimeText.precise($0.start))  \(LightNames.sectionKind($0.kind))" }.joined(separator: "\n")
     }
@@ -107,16 +110,19 @@ struct PerformSectionTimeline: Equatable, Sendable {
     /// Strings built (tests: a steady playhead builds one a bar, not one a frame).
     private(set) var builds = 0
 
-    func text(at t: Double, bpm: Double?) -> (String, NSColor) {
+    /// The text on screen now (tests).
+    var current: String { shown.0 }
+
+    func text(at t: Double, bpm: Double?, looping: Bool = false) -> (String, NSColor) {
         guard let timeline, var n = timeline.now(at: t, bpm: bpm) else {
             if last != nil { last = nil; shown = ("", .clear) }
             return shown
         }
-        if n.beats > 4 { n.beats = (n.beats + 3) / 4 * 4 }   // whole bars: changes once a bar
+        if looping { n = .init(kind: n.kind, next: nil, beats: 0, holding: true) } else if n.beats > 4 { n.beats = (n.beats + 3) / 4 * 4 }   // whole bars: changes once a bar
         if n == last { return shown }
         last = n
         builds += 1
-        let soon = n.beats <= 32
+        let soon = !n.holding && n.beats <= 32
         shown = (PerfSectionS.text(n), soon ? Self.color(n.next) : PKColor.muted)
         return shown
     }

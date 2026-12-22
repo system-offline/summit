@@ -95,8 +95,11 @@ final class GridEditorModel {
     var selectedCue: Int64?
     var metronome = true
 
-    @ObservationIgnored private var undoStack: [GEState] = []
-    @ObservationIgnored private var redoStack: [GEState] = []
+    /// [swperf] A step keeps both sides: undo takes back only what the step changed. Writing the whole old state back
+    /// deleted pads and memory cues a deck had saved since (nudge the grid, set a hot cue on the deck, ⌘Z).
+    private struct Step { var before: GEState; var after: GEState }
+    @ObservationIgnored private var undoStack: [Step] = []
+    @ObservationIgnored private var redoStack: [Step] = []
     private(set) var canUndo = false
     private(set) var canRedo = false
     @ObservationIgnored private var taps: [Double] = []
@@ -231,7 +234,7 @@ final class GridEditorModel {
         let before = state
         guard next != before else { return }
         write(next, from: before)
-        undoStack.append(before)
+        undoStack.append(Step(before: before, after: next))
         if undoStack.count > 200 { undoStack.removeFirst() }
         redoStack.removeAll()
         syncUndo()
@@ -239,26 +242,44 @@ final class GridEditorModel {
     }
 
     func undo() {
-        guard let prev = undoStack.popLast() else { return }
-        redoStack.append(state)
-        write(prev, from: state)
+        guard let step = undoStack.popLast() else { return }
+        redoStack.append(step)
+        let now = cueBase
+        write(Self.moved(now, from: step.after, to: step.before), from: now)
         syncUndo()
         reloadAfterWrite()
     }
 
     func redo() {
-        guard let next = redoStack.popLast() else { return }
-        undoStack.append(state)
-        write(next, from: state)
+        guard let step = redoStack.popLast() else { return }
+        undoStack.append(step)
+        let now = cueBase
+        write(Self.moved(now, from: step.before, to: step.after), from: now)
         syncUndo()
         reloadAfterWrite()
     }
 
     /// Record a change made by an API call (accept / clear / regenerate): undo writes `before` back.
     private func recorded(_ before: GEState) {
-        undoStack.append(before)
+        undoStack.append(Step(before: before, after: state))
         redoStack.removeAll()
         syncUndo()
+    }
+
+    /// `now` with the change `a` → `b` applied: fields the step left alone, and cues it didn't touch, stay as they are.
+    /// A pad set since the step keeps its newer cue.
+    static func moved(_ now: GEState, from a: GEState, to b: GEState) -> GEState {
+        var s = now
+        if a.grid != b.grid || a.gridLocked != b.gridLocked { s.grid = b.grid; s.gridLocked = b.gridLocked }
+        if a.key != b.key || a.keySource != b.keySource || a.keyLocked != b.keyLocked { s.key = b.key; s.keySource = b.keySource; s.keyLocked = b.keyLocked }
+        if a.cues != b.cues {
+            func same(_ x: CoreCue, _ y: CoreCue) -> Bool { x.kind == y.kind && x.slot == y.slot && abs(x.startMs - y.startMs) < 0.5 && x.endMs == y.endMs }
+            let gone = a.cues.filter { !b.cues.contains($0) }, back = b.cues.filter { !a.cues.contains($0) }
+            s.cues.removeAll { c in gone.contains { same($0, c) } }
+            for c in back where !s.cues.contains(where: { same($0, c) || (c.kind == "hot" && $0.kind == "hot" && $0.slot == c.slot) || (c.kind == "load" && $0.kind == "load") }) { s.cues.append(c) }
+            s.cues.sort(by: cueOrder)
+        }
+        return s
     }
 
     private func syncUndo() {
@@ -327,6 +348,7 @@ final class GridEditorModel {
     }
 
     func nudge(ms: Double) { gridOp("shift", ["seconds": .double(ms / 1000)]) }
+    static func isDrag(_ dx: CGFloat) -> Bool { abs(dx) >= 3 }
     func commitDrag() {
         let d = dragShift
         dragShift = 0
@@ -485,6 +507,7 @@ final class GridEditorModel {
         var s = cueBase
         guard let i = s.cues.firstIndex(where: { $0.kind == c.kind && $0.slot == c.slot && abs($0.startMs - c.startMs) < 0.5 }) else { return }
         s.cues[i].color = hex
+        s.cues[i].source = "user"   // [swperf] like a rename: placing the auto cues again threw the colour away
         commit(s)
     }
 
@@ -605,6 +628,7 @@ final class GridEditorModel {
     func tick() {
         guard audition.playing else { return }
         playhead = audition.position
+        if duration > 0, playhead >= duration { audition.stop(); playhead = duration; return }   // [swperf] it ran on past the end for ever
         if playhead > viewStart + span * 0.8 || playhead < viewStart { viewStart = max(0, playhead - span * 0.25) }
     }
 

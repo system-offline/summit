@@ -74,11 +74,16 @@ final class RecModel {
 
     func wantFast(seconds: Double = 2) { fastUntil = max(fastUntil, CACurrentMediaTime() + seconds); ensurePolling() }
 
+    /// [swperf] The list or the health panel closed: `wantFast(0)` never shortened anything, so the engine's recording
+    /// status was read 10x a second for up to an hour after a look at the list.
+    func stopFast() { fastUntil = 0 }
+    var wantsFast: Bool { CACurrentMediaTime() < fastUntil }
+
     @ObservationIgnored private var tickN = 0
     private func tick() {
         tickN += 1
         guard let e = engine else {
-            if status.recording { status = .idle }
+            if status.recording, !busy { status = .idle }
             if health != nil { health = nil }
             if CACurrentMediaTime() > fastUntil && playingPath == nil { timer?.invalidate(); timer = nil }
             return
@@ -149,8 +154,13 @@ final class RecModel {
         }
     }
 
-    func stop() {
-        guard !busy, isRecording, let e = engine else { return }
+    /// [swperf] Stop audio under a recording: finish it as the REC button does (file, list, toast, set history). It used
+    /// to end without a word when the engine went away.
+    func audioEnding(_ e: Engine) { if isRecording { stop(e) } }
+
+    func stop() { if let e = engine { stop(e) } }
+    private func stop(_ e: Engine) {
+        guard !busy, isRecording else { return }
         busy = true
         Task.detached(priority: .userInitiated) {
             let r: Result<RecordingInfo, Error> = Result { try e.recStop() }

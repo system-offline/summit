@@ -64,6 +64,7 @@ struct GEZoomedWave: View {
     @State private var vocals = VocalRegionStore.shared   // [vocals]
     @State private var dragStartView: Double?
     @State private var markerDrag: (Int, Double)?
+    @State private var moving = false
     /// [gridcues] Where the pointer is over the waveform (track seconds): the right-click menu acts there.
     @State private var pointerT: Double?
 
@@ -130,6 +131,9 @@ struct GEZoomedWave: View {
                         markerDrag = (i, model.markers[i].t)
                         model.selectedMarker = i
                     }
+                    // [swperf] A click isn't a drag: one pixel of hand movement shifted the grid ~6 ms and locked the track.
+                    guard moving || GridEditorModel.isDrag(g.translation.width) else { return }
+                    moving = true
                     if let md = markerDrag {
                         // [crashaudit] the marker list can shrink mid-drag (⌘Z, a grid refresh): drop the drag
                         guard model.markers.indices.contains(md.0) else { markerDrag = nil; return }
@@ -139,6 +143,7 @@ struct GEZoomedWave: View {
                         model.dragShift = Double(g.translation.width) / pxPerSec
                     }
                 }.onEnded { _ in
+                    defer { moving = false }
                     if let md = markerDrag {
                         markerDrag = nil
                         if model.markers.indices.contains(md.0), abs(md.1 - model.markers[md.0].t) > 0.0005 { model.moveMarker(md.0, to: md.1) }

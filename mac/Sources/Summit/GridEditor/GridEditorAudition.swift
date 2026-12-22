@@ -63,9 +63,8 @@ final class GridEditorAudition {
         guard startFrame < f.length else { return }
         m.stop(); c.stop()
         m.scheduleSegment(f, startingFrame: startFrame, frameCount: AVAudioFrameCount(f.length - startFrame), at: nil)
-        if metronome, let buf = clickBuffer(from: t, seconds: 90, sampleRate: sr) {
-            c.scheduleBuffer(buf, at: nil)
-        }
+        clicksTo = t; run += 1
+        if metronome { scheduleClicks(sr); scheduleClicks(sr) }
         startedAt = t
         // start both on the same render cycle, a few ms ahead
         let when = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.05))
@@ -73,6 +72,23 @@ final class GridEditorAudition {
         c.play(at: when)
         _ = e
         playing = true
+    }
+
+    /// [swperf] 30 s of clicks at a time, two ahead: one 90 s buffer was all there was, and the metronome went quiet there.
+    static let clickSeconds = 30.0
+    private(set) var clicksTo = 0.0
+    private var run = 0
+    private func scheduleClicks(_ sr: Double) {
+        guard let c = click, let f = file, clicksTo < Double(f.length) / sr,
+              let buf = clickBuffer(from: clicksTo, seconds: Self.clickSeconds, sampleRate: sr) else { return }
+        clicksTo += Self.clickSeconds
+        let r = run
+        c.scheduleBuffer(buf, completionCallbackType: .dataConsumed) { _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.run == r, self.playing else { return }   // stopped or moved since
+                self.scheduleClicks(sr)
+            }
+        }
     }
 
     /// New grid / metronome while playing: restart from where we are (inaudible jump).
@@ -85,6 +101,7 @@ final class GridEditorAudition {
     func stop() {
         music?.stop(); click?.stop(); engine?.stop()
         engine = nil; music = nil; click = nil; file = nil
+        run += 1
         playing = false
     }
 

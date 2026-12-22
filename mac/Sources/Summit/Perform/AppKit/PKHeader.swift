@@ -240,7 +240,7 @@ import SwiftUI
     private var disarm: Timer?
     func audioPressed() {
         guard model.audioOn else { arm(false); model.startAudio(); return }
-        if stopArmed || !model.decks.contains(where: { $0.playing }) { arm(false); model.stopAudio() } else { arm(true) }
+        if stopArmed || !(model.decks.contains(where: { $0.playing }) || RecModel.shared.isRecording) { arm(false); model.stopAudio() } else { arm(true) }
     }
     private func arm(_ on: Bool) {
         disarm?.invalidate(); disarm = nil
@@ -310,7 +310,7 @@ import SwiftUI
         audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
         audio.kind = audioOn ? .outline : .primary
         audio.help = audioOn ? PerfS.stopAudioHelp : PerfS.startAudioHelp
-        if stopArmed && audioOn { audio.title = PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
+        if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
         narrow = n; showSide = ss; showStatusText = st
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
         let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, audio.idealWidth, statusText.ideal.width]

@@ -196,6 +196,7 @@ struct LiveHealthPopover: View {
         .frame(width: 380)
         .background(Tokens.menuBg)
         .onAppear { rec.wantFast(seconds: 60) }
+        .onDisappear { rec.stopFast() }
     }
 
     private func row(_ k: String, _ v: String, warn: Bool) -> some View {
@@ -252,7 +253,7 @@ struct RecordingsPopover: View {
             rec.wantFast(seconds: 3600)
             if open == nil { open = rec.recordings.first?.path }
         }
-        .onDisappear { rec.wantFast(seconds: 0) }
+        .onDisappear { rec.stopFast() }
     }
 
     private var settings: some View {
