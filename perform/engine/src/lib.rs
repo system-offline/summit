@@ -25,6 +25,7 @@ pub(crate) mod midi_io;
 pub mod state;
 pub mod stems;
 pub mod track;
+pub mod wake;
 pub mod xdjaz_map;
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub mod xdjaz;

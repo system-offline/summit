@@ -197,6 +197,8 @@ pub struct Deck {
     hp_wet: Smooth,
     lp_fc: f32,
     hp_fc: f32,
+    /// [perf] The filter knob position whose cutoffs `lp_fc` / `hp_fc` have fully reached.
+    fc_rest: Option<f64>,
     /// Filter gains (tan(π·fc/sr)) at the start and end of the current control block.
     lp_g: [f32; 2],
     hp_g: [f32; 2],
@@ -359,6 +361,7 @@ impl Deck {
             hp_wet: Smooth::new(0.0, sr, 15.0),
             lp_fc: 18000.0,
             hp_fc: 20.0,
+            fc_rest: None,
             lp_g: [Svf::g_for(18000.0, sr); 2],
             hp_g: [Svf::g_for(20.0, sr); 2],
             iso: Isolator::new(sr),
@@ -1314,7 +1317,12 @@ impl Deck {
             self.bend = 0.0;
         }
         self.update_speed(m);
+        // [perf] The cutoffs have arrived and the knob hasn't moved: nothing to compute.
+        if self.fc_rest == Some(self.filter) {
+            return;
+        }
         // Filter cutoffs, smoothed in the log domain per control block.
+        let was = (self.lp_fc, self.hp_fc);
         let (lpf, hpf, _, _) = filter_params(self.filter);
         let k = 1.0 - (-(m as f32) / (0.012 * self.sr as f32)).exp(); // ~12 ms glide
         self.lp_fc = (self.lp_fc.ln() + (lpf.ln() - self.lp_fc.ln()) * k).exp();
@@ -1322,6 +1330,8 @@ impl Deck {
         let sr = self.sr as f32;
         self.lp_g = [self.lp_g[1], Svf::g_for(self.lp_fc, sr)];
         self.hp_g = [self.hp_g[1], Svf::g_for(self.hp_fc, sr)];
+        let still = m == CTRL && was == (self.lp_fc, self.hp_fc) && self.lp_g[0] == self.lp_g[1] && self.hp_g[0] == self.hp_g[1];
+        self.fc_rest = still.then_some(self.filter);
     }
 
     /// Platter physics for one control block: sets `vel_prev` → `vel`.
