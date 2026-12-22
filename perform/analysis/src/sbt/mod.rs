@@ -210,6 +210,13 @@ pub trait CoarseTracker: Send + Sync {
     /// sample 0, as the tracker gives them (no conditioning). May be called from several worker
     /// threads at once.
     fn track(&self, mono: &[f32], sample_rate: u32) -> Result<Coarse, String>;
+
+    /// [`CoarseTracker::track`] that gives up (with any error) soon after `cancelled` turns true. The neural
+    /// tracker takes seconds a track on several threads: without this it ran on into a deck's playback.
+    fn track_until(&self, mono: &[f32], sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<Coarse, String> {
+        let _ = cancelled;
+        self.track(mono, sample_rate)
+    }
 }
 
 /// What the prototype's result dict carries (same JSON field names).

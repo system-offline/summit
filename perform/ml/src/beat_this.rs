@@ -72,14 +72,31 @@ pub fn track(mono: &[f32], sample_rate: u32) -> Result<BeatThisOut, String> {
     track_with(mono, sample_rate, ep, threads)
 }
 
+/// The error of a run that was called off.
+pub const CANCELLED: &str = "cancelled";
+
+/// As `track`; `cancelled` is asked between the stages and before each 30 s chunk of the model, so a deck that
+/// starts playing gets the CPU back within one chunk, not at the end of the track.
+pub fn track_until(mono: &[f32], sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<BeatThisOut, String> {
+    let (ep, threads) = models::resolve(DEFAULT_EP, DEFAULT_THREADS);
+    run(mono, sample_rate, ep, threads, cancelled)
+}
+
 /// As `track`, on a given execution provider and intra-op thread count (measurements, tests).
 pub fn track_with(mono: &[f32], sample_rate: u32, ep: Ep, threads: usize) -> Result<BeatThisOut, String> {
+    run(mono, sample_rate, ep, threads, &|| false)
+}
+
+fn run(mono: &[f32], sample_rate: u32, ep: Ep, threads: usize, cancelled: &dyn Fn() -> bool) -> Result<BeatThisOut, String> {
     if sample_rate == 0 {
         return Err("beat_this: sample rate 0".into());
     }
     let t0 = Instant::now();
     let model = models::beat_this(ep, threads.max(1))?; // before the front end: no work when the model is missing
     let load_ms = t0.elapsed().as_secs_f64() * 1e3;
+    if cancelled() {
+        return Err(CANCELLED.into());
+    }
     let t1 = Instant::now();
     let spect = if sample_rate == SAMPLE_RATE {
         log_mel(mono)
@@ -88,7 +105,7 @@ pub fn track_with(mono: &[f32], sample_rate: u32, ep: Ep, threads: usize) -> Res
     };
     let front_ms = t1.elapsed().as_secs_f64() * 1e3;
     let t2 = Instant::now();
-    let (beat, downbeat) = logits(&spect, &model)?;
+    let (beat, downbeat) = logits_until(&spect, &model, cancelled)?;
     let model_ms = t2.elapsed().as_secs_f64() * 1e3 + load_ms;
     let (beats, downbeats) = postprocess(&beat, &downbeat);
     Ok(BeatThisOut {
@@ -388,6 +405,11 @@ pub fn stitch(preds: &[Vec<f32>], starts: &[isize], n: usize, chunk: usize, bord
 
 /// Beat and downbeat logits per frame for a log-mel spectrogram ([frame][128]).
 pub fn logits(spect: &[f32], model: &Arc<models::Model>) -> Result<(Vec<f32>, Vec<f32>), String> {
+    logits_until(spect, model, &|| false)
+}
+
+/// [`logits`], giving up with [`CANCELLED`] before the next chunk (30 s of audio) once `cancelled` says so.
+pub fn logits_until(spect: &[f32], model: &Arc<models::Model>, cancelled: &dyn Fn() -> bool) -> Result<(Vec<f32>, Vec<f32>), String> {
     let n = spect.len() / N_MELS;
     if n == 0 {
         return Ok((Vec::new(), Vec::new()));
@@ -395,6 +417,9 @@ pub fn logits(spect: &[f32], model: &Arc<models::Model>) -> Result<(Vec<f32>, Ve
     let starts = chunk_starts(n, CHUNK, BORDER);
     let (mut pb, mut pd) = (Vec::with_capacity(starts.len()), Vec::with_capacity(starts.len()));
     for &s in &starts {
+        if cancelled() {
+            return Err(CANCELLED.into());
+        }
         let (b, d) = models::run_beat_this(model, &chunk_input(spect, N_MELS, s, CHUNK))?;
         pb.push(b);
         pd.push(d);

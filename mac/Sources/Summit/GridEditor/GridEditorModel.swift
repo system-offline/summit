@@ -29,7 +29,10 @@ struct GESegment: Decodable, Hashable {
 
 /// What undo / redo restore.
 struct GEState: Equatable {
+    /// The grid the decks play ([onebar] `CorePlayedGrid`), which is what the editor shows and edits.
     var grid: CoreBeatgrid?
+    /// Which stored grid is the active one: undo puts it back (an imported BPM can be active while `grid` is analysed).
+    var activeSource: String?
     var gridLocked: Bool
     var key: String?
     var keySource: String?
@@ -53,10 +56,14 @@ final class GridEditorModel {
     private(set) var artist = ""
     private(set) var path: String?
     private(set) var duration: Double = 0
-    private(set) var state = GEState(grid: nil, gridLocked: false, key: nil, keySource: nil, keyLocked: false, cues: [])
+    private(set) var state = GEState(grid: nil, activeSource: nil, gridLocked: false, key: nil, keySource: nil, keyLocked: false, cues: [])
     private(set) var analyzedGrid: CoreBeatgrid?
     /// [gridcues] The grid imported from rekordbox (or another app), kept next to the others: "Revert" can go back to it.
     private(set) var importedGrid: CoreBeatgrid?
+    /// [onebar] Why the shown grid is the one, and whether it still needs checking.
+    private(set) var gridPlayed: CorePlayedGrid?
+    /// The BPM the library shows (the active row's; the played grid can be measured a hair apart).
+    @ObservationIgnored private var libraryBPM: Double?
     private(set) var analyzedKey: String?
     private(set) var beats: [GEBeat] = []
     private(set) var markers: [GEMarker] = []
@@ -65,6 +72,8 @@ final class GridEditorModel {
     private(set) var gridWhy: BeatGridWhy?
     /// [accents] The track's accent markers (lane under the waveform, legend, signature line).
     let accents = AccentMarkersModel()
+    /// [breakdown] Tension per bar and what changes where (lane under the overview).
+    let breakdown = BreakdownModel()
     private(set) var detail: GEWave?
     private(set) var overview: GEWave?
     private(set) var busy: String?
@@ -124,11 +133,12 @@ final class GridEditorModel {
             detail = core.waveform(trackID: t.id, resolution: "detail").map { GEWave(bps: $0.binsPerSecond, bytes: [UInt8]($0.data)) }
             overview = core.waveform(trackID: t.id, resolution: "overview").map { GEWave(bps: $0.binsPerSecond, bytes: [UInt8]($0.data)) }
         }
-        let active = t.grids.first { $0.isActive }
+        gridPlayed = t.played
+        libraryBPM = t.bpm
         analyzedGrid = t.grids.first { $0.source == "analyzed" }
         importedGrid = t.grids.first { $0.source == "imported" }
         analyzedKey = t.keys.first { $0.source == "analyzed" }?.key
-        state = GEState(grid: active, gridLocked: t.gridLocked, key: t.key, keySource: t.keySource, keyLocked: t.keyLocked,
+        state = GEState(grid: t.played?.grid, activeSource: t.grids.first { $0.isActive }?.source, gridLocked: t.gridLocked, key: t.key, keySource: t.keySource, keyLocked: t.keyLocked,
                         cues: t.cues.sorted(by: GridEditorModel.cueOrder))
         segments = (try? core.call("segments.list", ["id": CoreJSON.int(t.id)], as: [GESegment].self)) ?? []
         sectionsWhy = core.sectionsWhy(uid: uid)   // [fuse]
@@ -141,13 +151,18 @@ final class GridEditorModel {
             // [gridcues] Opening the editor never writes: no analysis, no grid change. A track that's missing its
             // grid, waveform or sections shows "Analyse" (needsAnalysis) and the user decides.
         }
-        if busy == nil, accentsWanted { accents.load(core: core, trackID: trackID) }   // [accents] only when the analysis marks are shown
+        if busy == nil, accentsWanted { loadMarks() }   // [accents] [breakdown] only when the analysis marks are shown
     }
 
     /// [gridcues] The analysis marks (sections, accents, vocals, the grid's "why") are shown: only then are the
     /// accents read (their first read analyses the track).
     var accentsWanted = false {
-        didSet { if accentsWanted, !oldValue, loaded, busy == nil { accents.load(core: core, trackID: trackID) } }
+        didSet { if accentsWanted, !oldValue, loaded, busy == nil { loadMarks() } }
+    }
+
+    private func loadMarks() {
+        accents.load(core: core, trackID: trackID)
+        breakdown.load(core: core, trackID: trackID)
     }
 
     /// Something Summit's analysis would fill in is missing (grid, waveform, sections): the header offers "Analyse".
@@ -296,7 +311,7 @@ final class GridEditorModel {
     /// Tell decks, the library and lighting (GridEditRefresh) what the track's grid and key are now.
     private func postEdited() {
         var info: [String: Any] = ["uid": uid]
-        if let b = state.grid?.bpm { info["bpm"] = b }
+        if let b = libraryBPM ?? state.grid?.bpm { info["bpm"] = b }
         if let k = state.key { info["key"] = k }
         info["cues"] = state.cues   // [gridcues] decks holding the track take the editor's pads and memory cues
         NotificationCenter.default.post(name: .summitGridEdited, object: nil, userInfo: info)
@@ -305,13 +320,13 @@ final class GridEditorModel {
     private func write(_ s: GEState, from old: GEState) {
         do {
             let id = trackID
-            if s.grid != old.grid || s.gridLocked != old.gridLocked, let g = s.grid {
+            if s.grid != old.grid || s.activeSource != old.activeSource || s.gridLocked != old.gridLocked, let g = s.grid {
                 if g.source == "user" {
                     try core.setGrid(trackID: id, g)
                     if !s.gridLocked { try core.lockGrid(trackID: id, false) }
                 } else {
                     try core.lockGrid(trackID: id, false)
-                    try core.activateGrid(trackID: id, source: g.source)
+                    try core.activateGrid(trackID: id, source: s.activeSource ?? g.source)
                     if s.gridLocked { try core.lockGrid(trackID: id, true) }
                 }
             }
@@ -343,6 +358,7 @@ final class GridEditorModel {
         guard let g = state.grid, let r = edit(g, op, extra) else { return }
         var s = state
         s.grid = r.grid
+        s.activeSource = "user"
         s.gridLocked = true
         commit(s)
     }
@@ -385,7 +401,7 @@ final class GridEditorModel {
     func setGridLocked(_ on: Bool) {
         var s = state
         s.gridLocked = on
-        if on, var g = s.grid, g.source != "user" { g.source = "user"; s.grid = g }
+        if on, var g = s.grid, g.source != "user" { g.source = "user"; s.grid = g; s.activeSource = "user" }
         commit(s)
     }
 
@@ -394,6 +410,7 @@ final class GridEditorModel {
         guard let a = analyzedGrid else { return }
         var s = state
         s.grid = a
+        s.activeSource = a.source
         s.gridLocked = false
         commit(s)
     }
@@ -403,6 +420,7 @@ final class GridEditorModel {
         guard let g = importedGrid else { return }
         var s = state
         s.grid = g
+        s.activeSource = g.source
         s.gridLocked = false
         commit(s)
     }

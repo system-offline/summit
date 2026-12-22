@@ -580,3 +580,61 @@ fn workers_are_background_parallel_and_cache_once() {
     // cached once: nothing to queue at the same version
     assert_eq!(core.analysis.enqueue(&[], &[], 0, false).unwrap(), 0, "done tracks are not queued again");
 }
+
+/// An idle worker looks for work every few seconds. Looking must not need the write lock: with another connection
+/// in the middle of a write (an import, a tag edit), it returned only after waiting for that write.
+#[test]
+fn looking_for_work_does_not_take_the_write_lock() {
+    let (_d, core, _t) = setup();
+    core.analysis.register(Arc::new(Slow { runs: Default::default(), started: Default::default() }));
+    let other = rusqlite::Connection::open(core.db.path()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE; UPDATE tracks SET hidden = hidden;").unwrap();
+    let t0 = std::time::Instant::now();
+    assert_eq!(core.analysis.run_until_empty().unwrap(), 0);
+    assert!(t0.elapsed().as_millis() < 500, "waited {:?} for someone else's write", t0.elapsed());
+    other.execute_batch("COMMIT").unwrap();
+}
+
+struct FixedGrid(Arc<std::sync::Mutex<f64>>);
+impl Analyzer for FixedGrid {
+    fn kind(&self) -> &str {
+        "beatgrid"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn run(&self, _: Input<'_>, _: &Context<'_>) -> Result<Output, String> {
+        let first = *self.0.lock().unwrap();
+        Ok(Output::Beatgrid(serde_json::from_value(serde_json::json!({"bpm": 120.0, "first_beat_ms": first})).unwrap()))
+    }
+}
+
+/// Sections and cues sit on the grid's bar lines. A new analysis that moved the bar line left them on the old one
+/// for good; now they are queued again. The same grid again (or the same bar line named a bar later) is not a move.
+#[test]
+fn sections_are_made_again_when_the_analysed_bar_line_moves() {
+    let (_d, core, t) = setup();
+    let first = Arc::new(std::sync::Mutex::new(100.0));
+    core.analysis.register(Arc::new(FixedGrid(first.clone())));
+    let kinds = vec!["beatgrid".to_string()];
+    let structure = |set: Option<&str>| -> String {
+        core.db
+            .write(|c| {
+                if let Some(s) = set {
+                    c.execute("INSERT OR REPLACE INTO analysis_state (track_id, kind, version, status, priority, queued_at) VALUES (?1, 'structure', 1, ?2, 0, 0)", rusqlite::params![t, s])?;
+                }
+                Ok(c.query_row("SELECT status FROM analysis_state WHERE track_id = ?1 AND kind = 'structure'", [t], |r| r.get(0))?)
+            })
+            .unwrap()
+    };
+    core.analysis.run_now(t, &kinds).unwrap();
+    structure(Some("done"));
+    for same in [100.0, 104.0, 2100.0] {
+        *first.lock().unwrap() = same;
+        core.analysis.run_now(t, &kinds).unwrap();
+        assert_eq!(structure(None), "done", "first beat {same} ms");
+    }
+    *first.lock().unwrap() = 1100.0; // half a bar
+    core.analysis.run_now(t, &kinds).unwrap();
+    assert_eq!(structure(None), "queued");
+}

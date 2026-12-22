@@ -625,17 +625,20 @@ pub fn perform_track(c: &Connection, uid: &str) -> Result<Value> {
 }
 
 /// [sync] The engine's `set_grids` JSON for a track (perform/engine/src/grid.rs `GridsSpec`):
-/// - dynamic = the active grid when it has markers (a user's or imported tempo map wins); else
-///   the analysed dynamic grid, unless the active grid is the user's (then there is none);
-/// - static = the active grid when it has no markers; else its stored static grid (analysed
-///   rows carry one); else null (the engine fits one to the dynamic grid);
+/// - both come from [`crate::library::played_grid`] ("the grid" below), so the two modes count the same bars;
+/// - dynamic = the grid when it has markers; else the analysed dynamic grid, unless the grid is the user's (then
+///   there is none);
+/// - static = the grid when it has no markers; else its stored static grid (analysed rows carry one); else null
+///   (the engine fits one to the dynamic grid);
+/// - why / check / known_bpm = which grid that is and whether the user should look at it (the engine ignores them);
 /// - mode = the track's remembered choice, else setting `perform.sync_grid`, else "static".
 ///
 /// Returns (grids JSON, mode, whether the mode was remembered for this track).
 pub fn perform_grids(c: &Connection, track: i64) -> Result<(Value, String, bool)> {
     use crate::library::{grids, Beatgrid};
     let all = grids(c, track)?;
-    let active = all.iter().find(|g| g.is_active);
+    let played = crate::library::played_grid(&all);
+    let active = played.as_ref().map(|p| &p.grid);
     let analyzed = all.iter().find(|g| g.source == "analyzed");
     let spec = |g: &Beatgrid, markers: bool| {
         let ms: Vec<Value> = if markers {
@@ -669,7 +672,10 @@ pub fn perform_grids(c: &Connection, track: i64) -> Result<(Value, String, bool)
         .filter(|m| m == "static" || m == "dynamic")
         .unwrap_or_else(|| "static".into());
     let has_any = dynamic.is_some() || static_.is_some();
-    let grids = if has_any { json!({"static": static_, "dynamic": dynamic, "mode": mode}) } else { Value::Null };
+    let grids = match &played {
+        Some(p) if has_any => json!({"static": static_, "dynamic": dynamic, "mode": mode, "why": p.why, "check": p.check, "known_bpm": p.known_bpm}),
+        _ => Value::Null,
+    };
     Ok((grids, mode, remembered.is_some()))
 }
 

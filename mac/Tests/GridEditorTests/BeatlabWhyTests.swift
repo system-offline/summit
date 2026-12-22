@@ -35,6 +35,14 @@ private func why(_ json: String) throws -> BeatGridWhy {
     #expect(u.map(\.text) == ["Summit Beat Tracker", "unsure", "static grid fits poorly (0.06)"])
     #expect(u[1].warn && u[1].help.contains("few onsets"))
 
+    // a bar line that was a close call says so; a clear one adds nothing
+    let split = try why(#"{"path":"sbt","klass":"machine_tight","unsure_markers":0,"static":null,"bar":{"by":"audio","doubtful":true}}"#)
+    let b = BeatlabGridWhyText.parts(split)
+    #expect(b.map(\.text) == ["Summit Beat Tracker", "machine-tight", "check beat 1", "one constant tempo"])
+    #expect(b[2].warn)
+    let sure = try why(#"{"path":"sbt","klass":"machine_tight","unsure_markers":0,"static":null,"bar":{"by":"neural","doubtful":false}}"#)
+    #expect(!BeatlabGridWhyText.parts(sure).contains { $0.warn })
+
     // fallback: says so, with the reason
     let dsp = try why(#"{"path":"dsp","fallback":"coarse tracker: model not loaded","bpm":128,"markers":0}"#)
     let f = BeatlabGridWhyText.parts(dsp)

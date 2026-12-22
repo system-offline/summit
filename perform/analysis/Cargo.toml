@@ -20,3 +20,8 @@ summit_codec = { path = "../codec" }
 # float_roundtrip: the parity example must read the fixtures' beats exactly as Python does
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"
+
+[[example]]
+name = "beat1_score"
+required-features = ["core"]
+test = true

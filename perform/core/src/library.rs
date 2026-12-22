@@ -440,6 +440,101 @@ pub fn active_grid(c: &Connection, track: i64) -> Result<Option<Beatgrid>> {
     Ok(grids(c, track)?.into_iter().find(|g| g.is_active))
 }
 
+/// [onebar] An imported tempo without a beat 1: a BPM from a tag or another app stored with first beat 0 and no
+/// markers. Its "beats" start at 0:00 whatever the audio does, so nothing may count beats or bars on it.
+pub fn phaseless(g: &Beatgrid) -> bool {
+    g.source == "imported" && g.first_beat_ms <= 0.0 && g.markers.is_empty()
+}
+
+/// [onebar] Analysed grids at or below this confidence are shown as "not checked".
+pub const GRID_UNSURE: f64 = 0.3;
+/// [onebar] Two tempos further apart than this are different tempos, not the same one measured twice.
+pub const TEMPO_SAME: f64 = 0.01;
+
+/// [onebar] The grid the app counts on for a track, and why it is that one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlayedGrid {
+    pub grid: Beatgrid,
+    /// - "user": the user's own grid; "active": the active grid, which has a real first beat;
+    /// - "analyzed": the active grid is a BPM without a beat 1, the analysis measured the beats;
+    /// - "octave": the same, and the analysis counts at double or half the known BPM: its beats, at the known BPM's
+    ///   speed;
+    /// - "tempo": the same, and the two tempos disagree: the analysed grid is used (beats measured on the audio);
+    /// - "no_beat1": only a BPM is known; its beats start at 0:00.
+    pub why: &'static str,
+    /// The user should look at it: low confidence, two different tempos, or no beat 1 at all.
+    pub check: bool,
+    /// The active grid's BPM when `grid` is another one.
+    pub known_bpm: Option<f64>,
+}
+
+/// [onebar] The one rule for "which beats and bars": the user's grid; else the active grid if it has a real first
+/// beat; else the analysed grid. Decks, export, the lighting reference and the editor all use this. Decided when
+/// read: no row changes, and the tempo and the beats always come from the same grid.
+pub fn played_grid(gs: &[Beatgrid]) -> Option<PlayedGrid> {
+    let active = gs.iter().find(|g| g.is_active);
+    if let Some(a) = active.filter(|a| !phaseless(a)) {
+        let user = a.source == "user";
+        let unsure = !user && a.confidence.is_some_and(|c| c <= GRID_UNSURE);
+        return Some(PlayedGrid { grid: a.clone(), why: if user { "user" } else { "active" }, check: unsure, known_bpm: None });
+    }
+    // a grid the user made and then left is not used again on its own
+    let measured = gs.iter().find(|g| g.source == "analyzed").or_else(|| gs.iter().find(|g| !phaseless(g)));
+    let Some(m) = measured else {
+        return active.or(gs.first()).map(|a| PlayedGrid { grid: a.clone(), why: "no_beat1", check: true, known_bpm: None });
+    };
+    let known = active.map(|a| a.bpm).filter(|b| *b > 0.0);
+    let unsure = m.confidence.is_some_and(|c| c <= GRID_UNSURE);
+    let near = |r: f64| known.is_some_and(|k| (m.bpm * r / k - 1.0).abs() <= TEMPO_SAME);
+    let (grid, why, check) = if known.is_none() || near(1.0) {
+        (m.clone(), "analyzed", unsure)
+    } else if near(2.0) {
+        (at_octave(m, true), "octave", true)
+    } else if near(0.5) {
+        (at_octave(m, false), "octave", true)
+    } else {
+        (m.clone(), "tempo", true)
+    };
+    Some(PlayedGrid { grid, why, check, known_bpm: known })
+}
+
+/// [onebar] The same beats counted at double (`up`) or half speed; the first beat stays a downbeat. Going to half
+/// speed, a marker that falls between two of the slower beats moves on to the next one.
+fn at_octave(g: &Beatgrid, up: bool) -> Beatgrid {
+    let r = if up { 2.0 } else { 0.5 };
+    let bpb = g.beats_per_bar.max(1);
+    let mut out = g.clone();
+    out.bpm *= r;
+    if let Some(s) = &mut out.static_grid {
+        s.bpm *= r;
+    }
+    out.markers.clear();
+    let mut beat = 0i64; // the marker's beat number, counted at the grid's own speed from the first marker's bar
+    for (i, m) in g.markers.iter().enumerate() {
+        if i == 0 {
+            beat = m.beat_in_bar.max(1) as i64 - 1;
+        } else {
+            let p = &g.markers[i - 1];
+            beat += ((m.position_ms - p.position_ms) * p.bpm as f64 / 60_000.0).round() as i64;
+        }
+        let mut x = m.clone();
+        x.bpm = (m.bpm as f64 * r) as _;
+        let n = if up {
+            beat * 2
+        } else {
+            if beat.rem_euclid(2) == 1 {
+                x.position_ms += 60_000.0 / m.bpm as f64;
+            }
+            (beat + 1).div_euclid(2)
+        };
+        x.beat_in_bar = (n.rem_euclid(bpb) + 1) as u8;
+        if out.markers.last().is_none_or(|l: &TempoMarker| x.position_ms - l.position_ms > 1.0) {
+            out.markers.push(x);
+        }
+    }
+    out
+}
+
 /// Store a grid for `source` (replacing that source's previous one). Activation rules:
 /// - `user`: always activated, and the track's grid is locked (re-analysis can't replace it).
 /// - `analyzed`: activated unless the track's grid is locked or a user grid is active.
@@ -566,20 +661,10 @@ pub fn reset_grid(c: &Connection, track: i64, discard_user: bool) -> Result<()> 
 /// with source `user`), so later re-analysis, which only ever rewrites the `analyzed` row, can't move it.
 pub fn set_grid_locked(c: &Connection, track: i64, locked: bool) -> Result<()> {
     if locked {
-        let active = active_grid(c, track)?;
-        if let Some(g) = active.filter(|g| g.source != "user") {
-            c.execute(
-                "DELETE FROM beatgrids WHERE track_id = ? AND source = 'user'",
-                [track],
-            )?;
-            let now = now_ms();
-            c.execute(
-                "INSERT INTO beatgrids (track_id, source, imported_from, analyzer_version, is_active, bpm, first_beat_ms, beats_per_bar, markers, confidence, created_at, updated_at,
-                   static_bpm, static_first_beat_ms, static_confidence)
-                 SELECT track_id, 'user', imported_from, analyzer_version, 0, bpm, first_beat_ms, beats_per_bar, markers, confidence, ?, ?,
-                   static_bpm, static_first_beat_ms, static_confidence FROM beatgrids WHERE id = ?",
-                params![now, now, g.id],
-            )?;
+        // [onebar] what the user sees and calls right is the played grid, not an imported BPM without a beat 1
+        if let Some(p) = played_grid(&grids(c, track)?).filter(|p| p.grid.source != "user") {
+            c.execute("DELETE FROM beatgrids WHERE track_id = ? AND source = 'user'", [track])?;
+            put_grid(c, track, "user", &p.grid)?;
             activate_grid(c, track, "user")?;
         }
     }
