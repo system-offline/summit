@@ -155,6 +155,35 @@ extension UIQA {
         }
     }
 
+    /// 2 ↔ 4 decks while playing: the first frame at the new lane heights is drawn by the layout itself, so the screen never
+    /// shows the old picture stretched over the new lanes.
+    @Test func deckCountSwitchDrawsTheNewLanesAtOnce() async throws {
+        try await PerformSetTests.onScreen { h, _, m in
+            let zoom = PerformWaveZoom.seconds
+            PerformWaveZoom.seconds = 8; defer { PerformWaveZoom.seconds = zoom }
+            let lanes = try #require(PerformSetTests.find(h.window.contentView, PerformWaveLanesView.self).first)
+            let layer = try #require(lanes.layer as? CAMetalLayer)
+            m.togglePlay(0); h.pump(0.5)
+            for n in [4, 2, 4, 2] {
+                let k = lanes.layoutFrames, old = lanes.frame.height
+                m.deckCount = n
+                var took = 0.0
+                for _ in 0..<50 where lanes.frame.height == old {   // the layout pass, before anything else can draw
+                    RunLoop.main.run(mode: .default, before: Date())
+                    let t = CACurrentMediaTime(); h.host.layoutSubtreeIfNeeded(); took = CACurrentMediaTime() - t
+                }
+                #expect(lanes.frame.height != old, "the lanes didn't change for \(n) decks")
+                #expect(lanes.layoutFrames == k + 1 && lanes.layoutFrameSize == layer.drawableSize, "\(n) decks: the layout drew \(lanes.layoutFrames - k) frames, the last at \(lanes.layoutFrameSize), the layer is \(layer.drawableSize)")
+                h.pump(0.3)
+                #expect(!layer.presentsWithTransaction, "later frames still wait for the main thread")
+                let stats = PerformWaveStats(); PerformWaveStats.active = stats
+                h.pump(0.5); PerformWaveStats.active = nil
+                #expect(stats.read().frames.count > 10, "\(n) decks: the waveforms stopped")
+                print(String(format: "[lanes] to %d decks: layout with its frame %.1f ms", n, took * 1000))
+            }
+        }
+    }
+
     // MARK: state between suites
 
     /// The release gate's flaky failure: a suite left four decks loaded, `reset` ejected them, but `decks` went on showing

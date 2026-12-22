@@ -365,8 +365,8 @@ import SwiftUI
         }
         let zb = zoomButtons.ideal
         place(zoomButtons, CGRect(x: W - zb.width, y: y - zb.height, width: zb.width, height: zb.height))
-        place(waves, CGRect(x: PKZoomLane.letterWidth, y: z0, width: max(W - PKZoomLane.letterWidth, 0), height: y - z0))
-        waves.set(lanes.prefix(n).map { ($0.wave, $0.frame.minY - z0, $0.frame.height) })
+        waves.set(lanes.prefix(n).map { ($0.wave, $0.frame.minY - z0, $0.frame.height) },
+                  frame: CGRect(x: PKZoomLane.letterWidth, y: z0, width: max(W - PKZoomLane.letterWidth, 0), height: y - z0))
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         // deck rows
         let pairs = (n + 1) / 2

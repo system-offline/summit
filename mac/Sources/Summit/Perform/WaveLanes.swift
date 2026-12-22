@@ -72,18 +72,62 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
     override var isOpaque: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }   // the lanes above take the mouse
 
-    /// The lanes on screen, top to bottom, in this view's coordinates.
-    func set(_ lanes: [(view: PerformWaveView, y: CGFloat, height: CGFloat)]) {
-        if slots.count == lanes.count, zip(slots, lanes).allSatisfy({ $0.view === $1.view && $0.y == $1.y && $0.height == $1.height }) { return }
-        slots = lanes.map { Slot(view: $0.view, y: $0.y, height: $0.height) }
-        redraw()
+    /// The lanes on screen, top to bottom, in this view's coordinates, and where this view goes.
+    func set(_ lanes: [(view: PerformWaveView, y: CGFloat, height: CGFloat)], frame f: CGRect) {
+        let same = slots.count == lanes.count && zip(slots, lanes).allSatisfy { $0.view === $1.view && $0.y == $1.y && $0.height == $1.height }
+        if same, f == frame { return }
+        let restack = !same && !slots.isEmpty   // 2 ↔ 4 decks, a taller or shorter lane
+        arranging = true
+        if frame != f { frame = f }
+        if !same { slots = lanes.map { Slot(view: $0.view, y: $0.y, height: $0.height) } }
+        arranging = false
+        updateScale()
+        redraw(withLayout: restack)
+    }
+    private var arranging = false
+
+    /// Frames drawn together with a layout (tests), and the size of the last one.
+    private(set) var layoutFrames = 0, layoutFrameSize = CGSize.zero
+
+    /// The lanes moved: draw them now and show that frame in the same screen update as the layout. (Drawn a moment later,
+    /// the old picture was stretched over the new lanes for a frame.) Waits for the frames under way, once per change.
+    private func drawWithLayout(_ m: PerformModel) -> Bool {
+        guard let r = renderer, let l = metalLayer, let state, let w = window, w.isVisible, !isHiddenOrHasHiddenAncestor,
+              bounds.width > 1, bounds.height > 1 else { return false }
+        PerformWaveClock.shared.release()
+        _ = update(m, clocked: false)
+        let all = lanes(), size = l.drawableSize
+        nonisolated(unsafe) let layer = l
+        l.presentsWithTransaction = true
+        withTransaction = CACurrentMediaTime()
+        CATransaction.setCompletionBlock { [weak self] in MainActor.assumeIsolated { self?.endLayoutFrame() } }
+        let drawn: Bool = state.queue.sync {
+            guard let d = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { return false }
+            PerformWaveView.encode(r, all, state, cb: cb, target: d.texture, size: size)
+            cb.commit()
+            cb.waitUntilScheduled()
+            d.present()
+            return true
+        }
+        if drawn { layoutFrames += 1; layoutFrameSize = size } else { endLayoutFrame() }
+        return drawn
+    }
+    private var withTransaction = 0.0
+    private func endLayoutFrame() {
+        withTransaction = 0
+        metalLayer?.presentsWithTransaction = false
+        dirty = true
     }
 
     /// Everything again, now (size, lanes, screen).
-    private func redraw() {
+    private func redraw(withLayout: Bool = false) {
+        guard !arranging else { return }
         dirty = true
         for i in slots.indices { slots[i].shown = nil }
-        if offscreen { needsDisplay = true } else { model.map(render) }
+        if offscreen { needsDisplay = true; return }
+        guard let m = model else { return }
+        if withLayout, drawWithLayout(m) { return }
+        render(m)
     }
 
     override func viewDidMoveToWindow() {
@@ -101,7 +145,7 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
     override func setFrameSize(_ s: NSSize) {
         let old = frame.size
         super.setFrameSize(s)
-        guard s != old else { return }
+        guard s != old, !arranging else { return }
         updateScale()
         redraw()
     }
@@ -119,6 +163,10 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
     func render(_ m: PerformModel) {
         if offscreen { needsDisplay = true; return }
         guard let r = renderer, let l = metalLayer, let state, bounds.width > 1, bounds.height > 1, !slots.isEmpty, window != nil else { return }
+        if withTransaction > 0 {   // the frame that goes with a layout is waiting for it (0.1 s: never stuck)
+            if CACurrentMediaTime() - withTransaction < 0.1 { return }
+            endLayoutFrame()
+        }
         let clock = PerformWaveClock.shared
         let clocked = clock.enabled && slots.contains { s in m.frame.map { let f = $0.deck(s.view.deck); return f.isPlaying && !f.scratching } ?? false }
         let changed = update(m, clocked: clocked)
