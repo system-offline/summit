@@ -63,6 +63,8 @@ enum MainMenu {
             item(TagPanelS.menuItem, "t", [.command, .option]) { TagPanelPrefs.toggle() },   // [tagpanel] ⌥⌘T
         ])
         var view: [NSMenuItem] = [
+            item(ShellPaletteS.menu, "k") { ShellPalette.shared.toggle(model) },   // [swshell] ⌘K
+            .separator(),
             item("Toggle Sidebar", "s", [.command, .control]) {
                 ShellPrefs.toggleCollapsed()   // [akshell] FastPrefs suite
             },
@@ -83,6 +85,8 @@ enum MainMenu {
             .separator(),
             item("Volume Up", String(UnicodeScalar(NSUpArrowFunctionKey)!)) { p.volume = min(1, p.volume + 0.1) },
             item("Volume Down", String(UnicodeScalar(NSDownArrowFunctionKey)!)) { p.volume = max(0, p.volume - 0.1) },
+            .separator(),
+            item(GigCheckPanel.menu, "g", [.command, .shift]) { GigCheckPanel.shared.open(model) },   // [swshell]
             .separator(),
             item("Like Current Track", "l") { if let id = p.currentID { model.library.toggleLike(id) } },
             .separator(),

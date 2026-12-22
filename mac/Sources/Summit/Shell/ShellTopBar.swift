@@ -13,6 +13,8 @@ import SwiftUI
     private let toggle = ShellIconButton(symbol: "sidebar.left", size: 12)
     private let back = ShellIconButton(symbol: "chevron.left", size: 12)
     private let forward = ShellIconButton(symbol: "chevron.right", size: 12)
+    /// [swshell] All commands (⌘K).
+    private let commands = ShellIconButton(symbol: "command", size: 12)
     private let title = ShellTitleLabel()
     private let search: FlatSearchBox   // aksearch's shared AppKit search field
     private var lastQuery = ""
@@ -39,6 +41,9 @@ import SwiftUI
         back.uiAnchor("topbar.back")
         forward.action = { r.forward() }
         forward.help = L("fwdTip")
+        commands.action = { ShellPalette.shared.toggle(model) }
+        commands.help = L("cmd.tip", en: "Every command in one list: type what you want to do  (⌘K)")
+        commands.uiAnchor("topbar.commands")
         title.uiAnchor("topbar.title")
         search.toolTip = L("searchTip", en: "Search by title, artist, or describe a sound: “rainy late night”, “acid”, “Daphni”") + "  (⌘F)"
         search.onSubmit = { r.search($0) }
@@ -49,7 +54,7 @@ import SwiftUI
         search.uiAnchor("shell.search")
         lastQuery = r.searchQuery
         for h in [tools, options] { h.onFitChange = { [weak self] in self?.needsLayout = true } }
-        [toggle, back, forward, title, tools, search, options].forEach(addSubview)
+        [toggle, back, forward, title, tools, search, options, commands].forEach(addSubview)
         lastToken = r.focusSearchToken
         loop = ShellObservation(read: {
             _ = r.screen; _ = r.canGoBack; _ = r.canGoForward; _ = r.searchQuery; _ = r.focusSearchToken
@@ -100,6 +105,7 @@ import SwiftUI
             if v.frame != r { v.frame = r }
             rx -= s2
         }
+        placeRight(commands, commands.side.width, commands.side.height)
         placeRight(options, options.fit.width, options.fit.height)
         if !search.isHidden {
             // min 160, ideal 320, max 360: what's left after the title (≥ 16 pt gap) decides.

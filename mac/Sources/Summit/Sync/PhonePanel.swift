@@ -26,7 +26,7 @@ struct PhonePanel: View {
                 SyncNote(text: SyncText.localOnlyMessage(app.api.hostLabel))
             }
         }
-        .task {
+        .screenTask {   // [swshell] Sync is kept alive: not while another screen shows
             // Streaming job progress: refresh every 2 s while this panel is open (5 s when idle).
             while !Task.isCancelled {
                 await m.loadPhone()
