@@ -246,6 +246,10 @@ pub struct OutputShared {
     opens: AtomicU64,
     /// Recording & Reliability: dropout counters and the watchdog's loss/recovery events.
     pub health: Arc<crate::health::Health>,
+    /// [perf] Ends the output thread's wait (reopen requests, stop, a queued command while the device is stopped).
+    pub wake: std::sync::OnceLock<Arc<crate::wake::OutputWake>>,
+    /// Test hook: let the null output stop while nothing is loaded, after this long.
+    test_idle: Mutex<Option<Duration>>,
 }
 
 /// Test hooks (no hardware needed to exercise the recovery paths).
@@ -258,6 +262,8 @@ pub enum OutputTestEvent {
     /// Pretend the system default output is now the device with this id (as when AirPods
     /// connect); exercises the default-device poll.
     FakeDefault(&'static str),
+    /// Let the null output stop when nothing has been loaded for this long (as the Mac's device does).
+    IdleAfter(Duration),
 }
 
 impl OutputShared {
@@ -303,11 +309,29 @@ impl OutputShared {
             *r = Some(why.to_string());
         }
         self.reopen.store(true, Ordering::SeqCst);
+        self.wake_thread();
+    }
+    /// [perf] Something is about to be loaded or played: start the device if it is stopped.
+    pub fn poke(&self) {
+        if let Some(w) = self.wake.get() {
+            w.poke();
+        }
+    }
+    /// [perf] End the output thread's wait now.
+    pub fn wake_thread(&self) {
+        if let Some(w) = self.wake.get() {
+            w.waker.notify();
+        }
+    }
+    /// The device is stopped because nothing is loaded (any command, load or recording starts it).
+    pub fn suspended(&self) -> bool {
+        self.wake.get().is_some_and(|w| w.suspended())
     }
     pub fn test_event(&self, e: OutputTestEvent) {
         match e {
             OutputTestEvent::StreamError => self.request_reopen("stream error: device not available (test)"),
             OutputTestEvent::FakeDefault(id) => *self.test_default.lock().unwrap_or_else(|e| e.into_inner()) = Some(id),
+            OutputTestEvent::IdleAfter(d) => *self.test_idle.lock().unwrap_or_else(|e| e.into_inner()) = Some(d),
             OutputTestEvent::NoDevice(on) => {
                 self.test_no_device.store(on, Ordering::SeqCst);
                 if on {
@@ -401,8 +425,16 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     let follow = cfg.device == OutputDevice::Default;
     // Engine rate: the default device's rate at start-up (the null rate otherwise). Fixed for the
     // engine's life: tracks are decoded at it.
-    let sr = if follow { probe_rate().unwrap_or(cfg.sample_rate.unwrap_or(48000)) } else { cfg.sample_rate.unwrap_or(48000) };
+    let sr = if follow {
+        engine_rate(probe_rate(&shared.pick()).unwrap_or(cfg.sample_rate.unwrap_or(48000)))
+    } else {
+        cfg.sample_rate.unwrap_or(48000)
+    };
     let (core, handle) = Core::new(sr);
+    let wake = handle.wake.clone();
+    let rec = handle.rec.clone();
+    let _ = shared.wake.set(wake.clone());
+    let mut idle = IdleGate::default();
     let core: SharedCore = Arc::new(CoreSlot::new(core));
     let mut ready = Some((ready, handle));
     let send_ready = |ready: &mut Option<(Ready, CoreHandle)>| -> bool {
@@ -424,8 +456,22 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             return;
         }
         while !shared.stop.load(Ordering::SeqCst) {
+            if wake.suspended() {
+                if wake.take_poke() || rec.armed() {
+                    wake.resume();
+                    clock.reset();
+                } else {
+                    wake.waker.wait(SUSPENDED_WAIT);
+                }
+                continue;
+            }
             clock.tick(&core, &shared.health);
-            std::thread::sleep(Duration::from_millis(2));
+            let after = *shared.test_idle.lock().unwrap_or_else(|e| e.into_inner());
+            if after.is_some_and(|a| idle.due(&wake, a)) {
+                wake.suspend();
+                continue;
+            }
+            std::thread::sleep(clock.until_next());
         }
         return;
     }
@@ -439,6 +485,18 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         if shared.reopen.swap(false, Ordering::SeqCst) {
             why = shared.reason.lock().ok().and_then(|mut r| r.take()).or(Some("stream error".into()));
         }
+        // [perf] Nothing loaded: the device is stopped (no callbacks, no CoreAudio I/O, the Mac may
+        // sleep). Started again by whatever comes first: a command, a load, a recording.
+        if wake.suspended() && (why.is_some() || wake.take_poke() || rec.armed()) {
+            wake.resume();
+            idle = IdleGate::default();
+            if let (Some(live), None) = (&current, &why) {
+                shared.health.stream_opened();
+                if let Err(e) = start_stream(&live.stream) {
+                    why = Some(format!("the audio device didn't start again: {e}"));
+                }
+            }
+        }
         // [rec] watchdog: a stream that stopped calling back (device gone without an error) is reopened.
         if current.is_some() && why.is_none() && shared.health.stalled(crate::health::STALL_AFTER) {
             why = Some("watchdog: the audio device stopped responding".into());
@@ -450,7 +508,9 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             && why.is_none()
             && shared.route() == Route::Default
             && pick.device.is_some()
-            && last_pick_poll.elapsed() >= Duration::from_millis(1000)
+            // [perf] A vanished device reports itself (cpal's alive listener): polling is only the backstop
+            // there, and the way to notice that a missing one is back.
+            && last_pick_poll.elapsed() >= Duration::from_millis(if current.as_ref().is_some_and(|l| l.fallback) { 1000 } else { 5000 })
         {
             last_pick_poll = Instant::now();
             if let Some(live) = &current {
@@ -517,9 +577,24 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         if current.is_none() {
             // No device: keep time moving silently so the decks stay live.
             clock.tick(&core, &shared.health);
-            std::thread::sleep(Duration::from_millis(2));
+            wake.waker.wait(clock.until_next());
+        } else if wake.suspended() {
+            wake.waker.wait(SUSPENDED_WAIT);
         } else {
-            std::thread::sleep(Duration::from_millis(10));
+            // Only on the plain system output: a mixer or controller may show (or click at) a stream
+            // that comes and goes, and it is there because someone is about to play.
+            let plain = CAN_SUSPEND && shared.route() == Route::Default && shared.pick().device.is_none();
+            if plain && idle.due(&wake, crate::wake::IDLE_AFTER) && wake.suspend() {
+                if let Some(live) = &current {
+                    // A paused stream sends no callbacks: the watchdog must not call that a stall.
+                    match stop_stream(&live.stream) {
+                        Ok(()) => shared.health.stream_paused(),
+                        Err(_) => wake.resume(), // keeps running, as before
+                    }
+                }
+                continue;
+            }
+            wake.waker.wait(Duration::from_millis(100));
         }
     }
     drop(current);
@@ -539,6 +614,10 @@ impl SilentClock {
     }
     fn reset(&mut self) {
         self.next = Instant::now();
+    }
+    /// [perf] How long to sleep: until the next block is due (it was a 2 ms poll).
+    fn until_next(&self) -> Duration {
+        self.next.saturating_duration_since(Instant::now()).clamp(Duration::from_micros(200), Duration::from_millis(20))
     }
     fn tick(&mut self, core: &SharedCore, health: &crate::health::Health) {
         let period = Duration::from_secs_f64(self.block as f64 / self.sr as f64);
@@ -560,6 +639,34 @@ impl SilentClock {
             }
             self.next += period;
         }
+    }
+}
+
+/// Whether the device may be stopped while nothing is loaded.
+const CAN_SUSPEND: bool = cfg!(target_os = "macos");
+/// While stopped, the thread only looks for a recording being armed and for a new default device.
+const SUSPENDED_WAIT: Duration = Duration::from_millis(250);
+
+fn start_stream(s: &cpal::Stream) -> Result<(), String> {
+    cpal::traits::StreamTrait::play(s).map_err(|e| e.to_string())
+}
+fn stop_stream(s: &cpal::Stream) -> Result<(), String> {
+    cpal::traits::StreamTrait::pause(s).map_err(|e| e.to_string())
+}
+
+/// [perf] How long nothing has been loaded, sounding or queued.
+#[derive(Default)]
+struct IdleGate {
+    since: Option<Instant>,
+}
+
+impl IdleGate {
+    fn due(&mut self, w: &crate::wake::OutputWake, after: Duration) -> bool {
+        if w.take_poke() || !w.empty.load(Ordering::SeqCst) {
+            self.since = None;
+            return false;
+        }
+        self.since.get_or_insert_with(Instant::now).elapsed() >= after
     }
 }
 
@@ -596,9 +703,29 @@ fn keyed(shared: &OutputShared, d: &cpal::Device) -> Option<String> {
     device_key(d)
 }
 
-fn probe_rate() -> Option<u32> {
+/// The engine's rate for a device running at `device` Hz. It lasts for the engine's life and every
+/// track is decoded at it, so a passing low rate must not stick: AirPods in a call report 16 or
+/// 24 kHz, and starting then used to leave the whole set at telephone quality. Above 96 kHz the
+/// engine runs at half the rate (the same clock family): four times the work for nothing audible.
+pub fn engine_rate(device: u32) -> u32 {
+    match device {
+        0..=44_099 => 48_000,
+        44_100..=96_000 => device,
+        _ if device % 44_100 == 0 => 88_200,
+        _ => 96_000,
+    }
+}
+
+/// The current rate of the device the engine is about to open: the picked one if it is there.
+fn probe_rate(pick: &OutputPick) -> Option<u32> {
     use cpal::traits::{DeviceTrait, HostTrait};
-    let d = cpal::default_host().default_output_device()?;
+    let host = cpal::default_host();
+    let picked = pick.device.is_some().then(|| {
+        let list = list_devices();
+        let uid = find_device(pick, &list)?.uid.clone();
+        host.output_devices().ok()?.find(|d| d.id().ok().is_some_and(|i| i.id() == uid))
+    });
+    let d = picked.flatten().or_else(|| host.default_output_device())?;
     d.default_output_config().ok().map(|c| c.sample_rate())
 }
 

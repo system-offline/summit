@@ -278,6 +278,10 @@ pub struct Meters {
     limiting: bool,
     clipping: bool,
     frames_since_over: u64,
+    /// [perf] Over the finished buckets of the window (recomputed when a second ends, not on every
+    /// snapshot): per meter (peak of the last 9, peak of the last 59, overs), and the master's sums.
+    past: [(f32, f32, u32); METERS],
+    m_past: MasterBucket,
     // LUFS: 100 ms sub-blocks of K-weighted energy
     k1: Bq,
     k2: Bq,
@@ -306,6 +310,8 @@ impl Meters {
             limiting: false,
             clipping: false,
             frames_since_over: u64::MAX / 2,
+            past: [(0.0, 0.0, 0); METERS],
+            m_past: MasterBucket::default(),
             k1,
             k2,
             sub_acc: 0.0,
@@ -419,37 +425,48 @@ impl Meters {
             self.m_cur = MasterBucket::default();
             self.idx = (self.idx + 1) % BUCKETS;
             self.filled = (self.filled + 1).min(BUCKETS);
+            self.roll_past();
         }
     }
 
-    /// Summaries (per published snapshot: ~300 reads).
+    fn roll_past(&mut self) {
+        let recent = |k: usize| (self.idx + BUCKETS - 1 - k) % BUCKETS; // k-th most recent finished bucket
+        let n = self.filled.min(BUCKETS - 1);
+        for (p, c) in self.past.iter_mut().zip(&self.ch) {
+            *p = (0.0, 0.0, 0);
+            for k in 0..n {
+                let b = c.ring[recent(k)];
+                if k < 9 {
+                    p.0 = p.0.max(b.tp);
+                }
+                p.1 = p.1.max(b.tp);
+                p.2 += b.overs;
+            }
+        }
+        self.m_past = MasterBucket::default();
+        for k in 0..n {
+            let b = self.m_ring[recent(k)];
+            self.m_past.limited_frames += b.limited_frames;
+            self.m_past.limiter_events += b.limiter_events;
+            self.m_past.clip_events += b.clip_events;
+        }
+    }
+
+    /// Summaries, for every published snapshot.
     pub fn snap(&self) -> MeterSnap {
         let mut s = MeterSnap { on: self.on, ..Default::default() };
         if !self.on {
             return s;
         }
-        let recent = |k: usize| (self.idx + BUCKETS - 1 - k) % BUCKETS; // k-th most recent finished bucket
-        for (m, c) in self.ch.iter().enumerate() {
-            let (mut t10, mut t60, mut o60) = (c.cur.tp, c.cur.tp, c.cur.overs);
-            for k in 0..self.filled.min(BUCKETS - 1) {
-                let b = c.ring[recent(k)];
-                if k < 9 {
-                    t10 = t10.max(b.tp);
-                }
-                t60 = t60.max(b.tp);
-                o60 += b.overs;
-            }
-            s.tp_10s[m] = dbf(t10);
-            s.tp_60s[m] = dbf(t60);
-            s.overs_60s[m] = o60;
+        for (m, (c, p)) in self.ch.iter().zip(&self.past).enumerate() {
+            s.tp_10s[m] = dbf(p.0.max(c.cur.tp));
+            s.tp_60s[m] = dbf(p.1.max(c.cur.tp));
+            s.overs_60s[m] = p.2 + c.cur.overs;
         }
         let mut mb = self.m_cur;
-        for k in 0..self.filled.min(BUCKETS - 1) {
-            let b = self.m_ring[recent(k)];
-            mb.limited_frames += b.limited_frames;
-            mb.limiter_events += b.limiter_events;
-            mb.clip_events += b.clip_events;
-        }
+        mb.limited_frames += self.m_past.limited_frames;
+        mb.limiter_events += self.m_past.limiter_events;
+        mb.clip_events += self.m_past.clip_events;
         s.limiter_events_60s = mb.limiter_events;
         s.limited_ms_60s = mb.limited_frames as f32 * 1000.0 / self.sr;
         s.clip_events_60s = mb.clip_events;

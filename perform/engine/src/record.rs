@@ -94,6 +94,11 @@ impl Tap {
         self.shared.clone()
     }
 
+    /// The writer wants frames.
+    pub fn armed(&self) -> bool {
+        self.shared.armed()
+    }
+
     /// Start of a render block.
     #[inline]
     pub fn begin(&mut self) {

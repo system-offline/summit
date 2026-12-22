@@ -197,6 +197,8 @@ pub struct Deck {
     hp_wet: Smooth,
     lp_fc: f32,
     hp_fc: f32,
+    /// [perf] The filter knob position whose cutoffs `lp_fc` / `hp_fc` have fully reached.
+    fc_rest: Option<f64>,
     /// Filter gains (tan(π·fc/sr)) at the start and end of the current control block.
     lp_g: [f32; 2],
     hp_g: [f32; 2],
@@ -250,7 +252,20 @@ pub struct Deck {
     /// [perf] Engine frame at which the stretcher's next call is due if it runs every chunk
     /// since priming (its burst phase holds only then).
     st_next: u64,
+    /// [perf] Stretcher primings this deck may still start in this callback (the core shares one
+    /// budget among the decks): priming costs a full FFT burst, and eight decks jumping together
+    /// used to do eight of them in one callback.
+    pub primes_left: u32,
+    /// Loop seams on the key-lock path: the read position the head came from (it plays on under a
+    /// short crossfade, as on the varispeed path) and the frames left of it.
+    head_xf_pos: f64,
+    head_xf_left: usize,
+    /// Waiting (silent) for its turn to prime.
+    prime_wait: bool,
 }
+
+/// [perf] `st_next` of a stretcher that must be primed before it plays.
+const PRIME_DUE: u64 = u64::MAX;
 
 /// [perf] Key-lock burst slots per stretcher interval (30 ms at 48 kHz → 180 frames apart, more
 /// than a 128-frame callback, so at most one deck's FFT burst per callback).
@@ -350,6 +365,7 @@ impl Deck {
             hp_wet: Smooth::new(0.0, sr, 15.0),
             lp_fc: 18000.0,
             hp_fc: 20.0,
+            fc_rest: None,
             lp_g: [Svf::g_for(18000.0, sr); 2],
             hp_g: [Svf::g_for(20.0, sr); 2],
             iso: Isolator::new(sr),
@@ -383,6 +399,10 @@ impl Deck {
             stagger: true,
             stagger_out: vec![0f32; 2 * CTRL],
             st_next: 0,
+            primes_left: u32::MAX,
+            head_xf_pos: 0.0,
+            head_xf_left: 0,
+            prime_wait: false,
         }
     }
 
@@ -413,7 +433,11 @@ impl Deck {
             if self.running {
                 if self.using_stretch {
                     self.render_stretch(chunk, m, lanes, fx);
-                    self.apply_fade(chunk, m, false);
+                    if self.prime_wait {
+                        self.fade = 0.0; // (silent chunk: fade in from the first one with sound)
+                    } else {
+                        self.apply_fade(chunk, m, false);
+                    }
                 } else {
                     self.render_vari(chunk, m, lanes);
                     self.apply_fade(chunk, m, lanes);
@@ -632,7 +656,13 @@ impl Deck {
         if self.pending_resync {
             self.pending_resync = false;
             if self.using_stretch {
-                self.prime_stretch();
+                if self.stagger {
+                    // [perf] Primed by the first chunk that plays (`render_stretch`): cueing or
+                    // jogging a stopped deck costs nothing.
+                    self.st_next = PRIME_DUE;
+                } else {
+                    self.prime_stretch();
+                }
             }
         }
     }
@@ -929,9 +959,20 @@ impl Deck {
         if p >= e || p < s {
             self.jump(wrap_into(p, s, e));
         }
+        self.wrap_head(s, e);
+    }
+
+    /// A new loop end behind the stretcher's read head: bring the head back into the loop.
+    fn wrap_head(&mut self, s: f64, e: f64) {
         if self.using_stretch && self.read_head >= e {
+            self.start_head_xfade(self.read_head);
             self.read_head = wrap_into(self.read_head, s, e);
         }
+    }
+
+    fn start_head_xfade(&mut self, from: f64) {
+        self.head_xf_pos = from;
+        self.head_xf_left = self.xf_len;
     }
 
     /// Exit the active loop, or re-enter the last loop from its start.
@@ -1189,9 +1230,7 @@ impl Deck {
             if p >= e {
                 self.jump(wrap_into(p, s, e));
             }
-            if self.using_stretch && self.read_head >= e {
-                self.read_head = wrap_into(self.read_head, s, e);
-            }
+            self.wrap_head(s, e);
         }
     }
 
@@ -1293,7 +1332,12 @@ impl Deck {
             self.bend = 0.0;
         }
         self.update_speed(m);
+        // [perf] The cutoffs have arrived and the knob hasn't moved: nothing to compute.
+        if self.fc_rest == Some(self.filter) {
+            return;
+        }
         // Filter cutoffs, smoothed in the log domain per control block.
+        let was = (self.lp_fc, self.hp_fc);
         let (lpf, hpf, _, _) = filter_params(self.filter);
         let k = 1.0 - (-(m as f32) / (0.012 * self.sr as f32)).exp(); // ~12 ms glide
         self.lp_fc = (self.lp_fc.ln() + (lpf.ln() - self.lp_fc.ln()) * k).exp();
@@ -1301,6 +1345,8 @@ impl Deck {
         let sr = self.sr as f32;
         self.lp_g = [self.lp_g[1], Svf::g_for(self.lp_fc, sr)];
         self.hp_g = [self.hp_g[1], Svf::g_for(self.hp_fc, sr)];
+        let still = m == CTRL && was == (self.lp_fc, self.hp_fc) && self.lp_g[0] == self.lp_g[1] && self.hp_g[0] == self.hp_g[1];
+        self.fc_rest = still.then_some(self.filter);
     }
 
     /// Platter physics for one control block: sets `vel_prev` → `vel`.
@@ -1624,6 +1670,7 @@ impl Deck {
         let lat = self.stretch_latency(tempo);
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         st.reset();
+        self.head_xf_left = 0;
         self.lat_n = 0;
         self.lat_tempo = tempo;
         let head = (self.pos + lat).round().max(0.0);
@@ -1687,12 +1734,40 @@ impl Deck {
         }
     }
 
+    /// [perf] No priming left in this callback: one silent chunk, time (and the lanes' FX) moving on,
+    /// so the deck comes in a callback later at the position it would have reached.
+    #[cfg(feature = "keylock")]
+    fn wait_for_prime<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
+        self.prime_wait = true;
+        self.st_next = PRIME_DUE;
+        chunk.fill(0.0);
+        if lanes {
+            for b in self.lane_buf.iter_mut() {
+                b[..2 * m].fill(0.0);
+            }
+            self.run_lanes(chunk, m, fx, false);
+        }
+        let mut p = self.pos + m as f64 * self.tempo();
+        if let Some((ls, le)) = self.loop_ {
+            if self.pos < le && p >= le {
+                p = wrap_into(p, ls, le);
+            }
+        }
+        self.pos = p.min(self.frames());
+    }
+
     #[cfg(feature = "keylock")]
     fn render_stretch<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
         // [perf] The stretcher skipped chunks since it was primed (primed on a chunk the deck
         // didn't play, or resumed from a pause): its bursts left this deck's slot. Prime again
         // here (same position, as a seek does) to put them back.
+        self.prime_wait = false;
         if self.stagger && self.st_next != self.clock_now {
+            if self.primes_left == 0 {
+                self.wait_for_prime(chunk, m, lanes, fx);
+                return;
+            }
+            self.primes_left -= 1;
             self.prime_stretch();
         }
         self.st_next = self.clock_now + m as u64;
@@ -1721,15 +1796,34 @@ impl Deck {
         for f in 0..in_n {
             if let Some((ls, le)) = self.loop_ {
                 if h >= le {
+                    self.head_xf_pos = h;
+                    self.head_xf_left = self.xf_len;
                     h -= le - ls;
                 }
             }
+            // The seam: what the head was playing fades out under what it plays now (a hard splice
+            // went into the stretcher as a click and came out as a smeared one, every pass).
+            let xf = if self.head_xf_left > 0 && !self.legacy_latency {
+                let g = 1.0 - self.head_xf_left as f32 / self.xf_len as f32;
+                let old = self.head_xf_pos as usize;
+                self.head_xf_pos += 1.0;
+                self.head_xf_left -= 1;
+                Some((old, 0.5 - 0.5 * (std::f32::consts::PI * g).cos()))
+            } else {
+                None
+            };
             let i = h as usize;
             if let (true, Some(st)) = (h >= 0.0 && i < track.frames, &lset) {
                 // [fx] Stem lanes before the stretcher, in source frames.
                 let co = self.stems.advance();
                 let g = self.stems.gains();
-                let raw = crate::stems::frame_raw(&track.samples, st, i);
+                let mut raw = crate::stems::frame_raw(&track.samples, st, i);
+                if let Some((o, gx)) = xf {
+                    let old = if o < track.frames { crate::stems::frame_raw(&track.samples, st, o) } else { [[0.0; 2]; 4] };
+                    for (r, q) in raw.iter_mut().flatten().zip(old.iter().flatten()) {
+                        *r = q + (*r - q) * gx;
+                    }
+                }
                 let mut y = crate::stems::combine(&co, &raw);
                 for k in 0..crate::fx::LANES {
                     let mask = self.lane_mask[k];
@@ -1745,15 +1839,19 @@ impl Deck {
                 self.in_buf[2 * f] = y[0];
                 self.in_buf[2 * f + 1] = y[1];
             } else if h >= 0.0 && i < track.frames {
-                if let Some(st) = &stems {
-                    let co = self.stems.advance();
-                    let y = crate::stems::frame(&track.samples, st, &co, i);
-                    self.in_buf[2 * f] = y[0];
-                    self.in_buf[2 * f + 1] = y[1];
-                } else {
-                    self.in_buf[2 * f] = track.samples[2 * i];
-                    self.in_buf[2 * f + 1] = track.samples[2 * i + 1];
+                let co = if stems.is_some() { self.stems.advance() } else { [1.0, 0.0, 0.0, 0.0] };
+                let at = |i: usize| match &stems {
+                    _ if i >= track.frames => [0.0, 0.0],
+                    Some(st) => crate::stems::frame(&track.samples, st, &co, i),
+                    None => [track.samples[2 * i], track.samples[2 * i + 1]],
+                };
+                let mut y = at(i);
+                if let Some((o, gx)) = xf {
+                    let old = at(o);
+                    y = [old[0] + (y[0] - old[0]) * gx, old[1] + (y[1] - old[1]) * gx];
                 }
+                self.in_buf[2 * f] = y[0];
+                self.in_buf[2 * f + 1] = y[1];
             } else {
                 self.in_buf[2 * f] = 0.0;
                 self.in_buf[2 * f + 1] = 0.0;
@@ -1783,7 +1881,8 @@ impl Deck {
         let mut p = self.read_head - if self.legacy_latency { self.stretch_latency(tempo) } else { self.stretch_latency_hist(self.lat_tempo) };
         if let Some((ls, le)) = self.loop_ {
             if p < ls && self.read_head >= ls && self.read_head < le {
-                p += le - ls;
+                // The stretcher's latency can span several passes of a short loop.
+                p = wrap_into(p, ls, le);
             }
         }
         self.pos = p.max(0.0);
@@ -1916,7 +2015,7 @@ impl Deck {
 const MIN_LOOP_FRAMES: f64 = 64.0;
 
 /// `x` wrapped into the loop [s, e) in one step (no subtraction loop that a zero or denormal length can hang).
-fn wrap_into(x: f64, s: f64, e: f64) -> f64 {
+pub(crate) fn wrap_into(x: f64, s: f64, e: f64) -> f64 {
     let l = e - s;
     if !(l > 0.0 && l.is_finite() && x.is_finite()) {
         return s;
