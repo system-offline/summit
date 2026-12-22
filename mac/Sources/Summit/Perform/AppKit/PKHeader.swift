@@ -170,6 +170,10 @@ import SwiftUI
     let ui: PerformScreenUI
     private let hint = PKLabel(PerfS.pageHint, font: PKFont.body(11.5), color: PKColor.muted)
     private let rec: PKIsland
+    /// [swperf] The record controls' size as laid out: the island measured itself before the time and level were in, so the
+    /// recordings button slid onto the 2 | 4 switch while recording.
+    private(set) var recSize: CGSize? { didSet { if recSize != oldValue { needsLayout = true } } }
+    var recFrames: (rec: CGRect, decks: CGRect) { (rec.frame, decks.frame) }
     private let decks = PKSegmented(["2", "4"], compact: true)
     private let status = PKTipView()
     private let statusText = PKLabel("", font: PKFont.body(11), color: PKColor.muted)
@@ -186,12 +190,14 @@ import SwiftUI
 
     init(model: PerformModel, ui: PerformScreenUI, state: PKScreenState) {
         self.model = model; self.ui = ui
-        rec = state.island(PKRecSlot(ui: ui))
+        weak var me: PKHeaderView?
+        rec = state.island(PKRecSlot(ui: ui) { s in me?.recSize = s })
         ctl = PKFlatButton("", kind: .outline) { }
         sideIcon = PKIconButton("sidebar.left", size: 11, help: PerfS.sidebarHelp) { }
         sideFlat = PKFlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost) { }
         audio = PKFlatButton("", kind: .primary) { }
         super.init(frame: .zero)
+        me = self
         layer?.backgroundColor = PKColor.bg.cgColor
         layerContentsRedrawPolicy = .never
         hint.truncates = true
@@ -346,7 +352,7 @@ import SwiftUI
         if showStatusText { statusText.place(in: CGRect(x: 13, y: 0, width: tw.width, height: tw.height)) }
         statusChevron.place(in: CGRect(x: sw - cw.width, y: ((sh - cw.height) / 2).rounded(), width: cw.width, height: cw.height))
         right(decks, decks.idealWidth, decks.idealHeight)
-        let rf = rec.fit
+        let rf = recSize ?? rec.fit
         right(rec, rf.width, rf.height)
         // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)
         let avail = max(x - Tokens.s2 - sp - Tokens.s3, 0)
@@ -366,9 +372,11 @@ import SwiftUI
 /// The record controls (Recording's area): an island, narrow below 1000 pt.
 struct PKRecSlot: View {
     let ui: PerformScreenUI
+    let onSize: (CGSize) -> Void
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         RecHeaderControls(narrow: ui.width < 1000)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { onSize($0) })
     }
 }
 

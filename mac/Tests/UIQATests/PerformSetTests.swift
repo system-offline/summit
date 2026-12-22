@@ -257,6 +257,8 @@ extension UIQA {
     }
 
     @Test func metronomeClicksPastNinetySeconds() async throws {
+        GridEditorAudition.offlineForTests = false   // what an earlier test may have left: still no audio hardware here
+        guard GridEditorAudition.offline else { Issue.record("would open the real output"); return }
         let a = GridEditorAudition()
         a.play(path: TestAudio.wav(seconds: 150, bpm: 120), from: 0, beats: (0..<300).map { GEBeat(t: Double($0) / 2, b: $0 % 4 + 1) }, metronome: true)
         defer { a.stop() }
@@ -363,6 +365,9 @@ extension UIQA {
             for _ in 0..<40 where !r.isRecording { try await Task.sleep(for: .milliseconds(50)) }
             #expect(r.isRecording, "starting takes one click")
             h.pump(0.5); Self.shot(h, "rec-running")
+            let head = try #require(Self.find(h.window.contentView, PKHeaderView.self).first)
+            #expect(head.recSize != nil && head.recFrames.rec.size == head.recSize && head.recFrames.rec.maxX + 8 <= head.recFrames.decks.minX,
+                    "the record controls overlap: \(head.recFrames) for \(String(describing: head.recSize))")
             let t = ProcessInfo.processInfo.systemUptime
             r.toggle(now: t); h.pump(0.3); Self.shot(h, "rec-asks")
             #expect(r.isRecording && r.stopArmed, "one click ended the recording")
