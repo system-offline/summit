@@ -746,11 +746,12 @@ final class PerformModel {
     }
 
     private func slowTick() {
-        guard let engine, !slowBusy else { return }
+        guard let engine else { return }
         // [swcpu] No frames are coming (another screen, or the window can't be seen: a paused display link still counts as
         // running): keep the decks' discrete state and the controller's requests going from here. Before, LOAD pressed
         // on the controller waited until Perform was shown again, then loaded.
         if CACurrentMediaTime() - lastFrameAt > 0.3 { renderSinksIfIdle(); if !Self.isSnapshot { pollControllerEvents() } }
+        guard !slowBusy else { return }   // the status read below is still under way
         slowBusy = true
         let wantPorts = controllerPanelVisible && !midi.connected && CACurrentMediaTime() - lastPortsCheck > 3
         if wantPorts { lastPortsCheck = CACurrentMediaTime() }

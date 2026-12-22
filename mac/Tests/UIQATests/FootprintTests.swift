@@ -116,7 +116,7 @@ extension UIQA {
             show(.library)
             await take("library, 4 playing")
             show(.perform)
-            for d in 0..<4 { m.togglePlay(d); m.send(.seek(deck: d, seconds: 0)) }   // the next suite plays them again
+            for d in 0..<4 { m.togglePlay(d); m.eject(d) }   // the next suite loads its own
             h.pump(0.3)
             // Budgets: 3-5x the measured values (busy machine).
             for (k, r) in out where k.contains("idle") || k.contains("paused") {
@@ -163,7 +163,7 @@ extension UIQA {
             m.setWindowHiddenForTesting(false)
             h.pump(0.5)
             #expect(Footprint.measure(h, seconds: 1).driverHz > 50, "frames come back at once when the window shows")
-            for d in 0..<4 { if m.decks[d].playing { m.togglePlay(d) }; m.send(.seek(deck: d, seconds: 0)) }
+            for d in 0..<4 { m.eject(d) }
             h.pump(0.3)
         }
         }
