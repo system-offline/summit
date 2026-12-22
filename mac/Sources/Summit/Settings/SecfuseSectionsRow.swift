@@ -33,9 +33,10 @@ struct SecfuseSectionsRow: View {
                 if let note = SecfuseSectionsText.note(st) { SyncNote(text: note, kind: .warn).padding(.bottom, Tokens.s2) }
             }
         }
-        .task {
+        .screenTask {   // [swshell] only while Settings is shown: it is kept alive, a plain .task went on behind every screen
             while !Task.isCancelled {
-                let next = try? core?.sectionModel()
+                let next = await Task.detached(priority: .utility) { [core] in try? core?.sectionModel() }.value   // off main
+                SettingsPolls.hit("sectionModel")
                 if next != st { st = next }
                 try? await Task.sleep(for: .seconds(3))
             }

@@ -323,6 +323,13 @@ private struct AboutSection: View {
     }
 }
 
+/// [swshell] Test probe: polls made by the Settings sections (`on` only while a test reads it).
+@MainActor enum SettingsPolls {
+    static var on = false
+    static var counts: [String: Int] = [:]
+    static func hit(_ what: String) { if on { counts[what, default: 0] += 1 } }
+}
+
 /// "0.1.22 (499af4f-dirty)" → "0.1.22": the build hash only in tooltips ("dirty" reads like an error; QA P3-36).
 enum SettingsVersion {
     static func short(_ v: String) -> String {

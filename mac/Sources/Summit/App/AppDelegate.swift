@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Task { await SnapshotRunner.run(s, window: window, model: model) }
         } else {
             window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(nil)   // [swshell] AppKit focuses the search box: Space typed into it instead of playing
             Self.enterFullScreenAtLaunch(window)   // [uifix] Summit is used full screen: every launch starts there
             windows.restore()   // detached screen windows open at the last quit, where they were
             NSApp.activate(ignoringOtherApps: true)
@@ -106,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window = SummitWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
+        (window as? SummitWindow)?.exactSize = snapshot != nil
         window.title = "Summit"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -141,7 +143,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// ⇧← / ⇧→ previous / next track. Mouse side buttons go back / forward.
     func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .otherMouseDown]) { [weak self] e in
-            guard let self, self.windows.owns(NSApp.keyWindow) else { return e }
+            guard let self else { return e }
+            guard self.windows.owns(NSApp.keyWindow) else {   // a palette, sheet or tool window: only the text rule
+                if let t = NSApp.keyWindow?.firstResponder as? NSText,
+                   Self.textKey(e, e.modifierFlags.intersection([.command, .option, .control, .shift]), t) { return nil }
+                return e
+            }
             return self.handleKey(e)
         }
     }
@@ -165,8 +172,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.model.toasts.show(HelpLayer.shared.isOn ? L("helpOn") : L("helpOff"))
                 return nil
             }
-            if win.firstResponder is NSText { return e }   // typing in a field / text view
-            let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+            if let text = win.firstResponder as? NSText {   // typing in a field / text view
+                return Self.textKey(e, mods0, text) ? nil : e
+            }
+            let mods = mods0
+            // [swshell] Like Space below: on the mix screens (here, or in their own window) no key starts the player.
+            let mixing = r.screen == .perform || r.screen == .lighting || windows?.entry(slot: .perform) != nil || windows?.entry(slot: .lighting) != nil
             switch (e.keyCode, mods) {
             case (53, []) where self.model.toasts.current != nil: self.model.toasts.dismiss()   // Esc: dismiss the toast
             case (49, []) where r.screen == .lighting && SVPQueue.shared.handleSpace(): break   // [video] Space plays the selected show video
@@ -176,12 +187,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case (49, []): p.toggle()                    // Space
             case (123, [.option]): r.back()              // ⌥←
             case (124, [.option]): r.forward()           // ⌥→
+            case (123, [.shift]) where mixing, (124, [.shift]) where mixing,
+                 (123, [.command]) where mixing, (124, [.command]) where mixing: break
             case (123, [.shift]): p.previous()           // ⇧←
             case (124, [.shift]): p.next()               // ⇧→
             default: return e
             }
             return nil
         }
+    }
+
+    /// [swshell] ⌘← ⌘→ ⌘↑ ⌘↓ (with or without ⇧) while typing move the insertion point, as everywhere on the Mac. The
+    /// Controls menu has the same keys (previous / next track, volume) and menus are asked before the text: ⌘→ at the end
+    /// of a search skipped the playing track. True = the text took it.
+    static func textKey(_ e: NSEvent, _ mods: NSEvent.ModifierFlags, _ text: NSText) -> Bool {
+        guard e.type == .keyDown, (123...126).contains(e.keyCode), mods == [.command] || mods == [.command, .shift],
+              text.isEditable else { return false }
+        text.keyDown(with: e)
+        return true
     }
 
     func windowDidBecomeKey(_ n: Notification) {
@@ -198,4 +221,8 @@ final class SummitWindow: NSWindow {
     override var isKeyWindow: Bool { uitestKey || super.isKeyWindow }
     override var isMainWindow: Bool { uitestKey || super.isMainWindow }
     override var canBecomeKey: Bool { true }
+    /// [swshell] A snapshot keeps the size it was asked for: AppKit cut a 1512x982 window to the display's visible height
+    /// (869 pt below the menu bar and above the Dock), so "full-screen" snapshots showed a layout nobody uses.
+    var exactSize = false
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { exactSize ? r : super.constrainFrameRect(r, to: screen) }
 }
