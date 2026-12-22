@@ -4,6 +4,9 @@
 //! audio device is opened.
 //!
 //!   cargo run --release -p perform_ffi --features core --example grid_align -- /scratch/core.db [--n 200] [--pairs 40] [--why tempo] [--seed 1]
+//!     [--disagree beats|bar|tempo|none --like <copy before>] [--dynamic]   imported tracks by what our analysis said;
+//!                                  "old" = what the deck had before (its DYNAMIC grid with --dynamic)
+//!     [--like /scratch/other.db]   pick the tracks by the other copy (the same ones before and after a change)
 use perform_engine::core::{Core, CoreHandle, Msg};
 use perform_engine::grid::{GridMode, GridSet};
 use perform_engine::{Command, Track};
@@ -75,7 +78,7 @@ fn detector_lag() -> f64 {
 /// within 30 ms, median signed ms). Off-beat bass does not count: only the strongest place in the beat does.
 fn fit(r: &[f64], grids: &str, secs: f64, lag: f64) -> Option<(f64, f64, f64)> {
     let set = GridSet::from_json(grids, SR).ok()?;
-    let beats: Vec<f64> = set.get(GridMode::Static).or(set.get(GridMode::Dynamic))?.beats_between(0.0, secs).iter().map(|b| b.0).collect();
+    let beats: Vec<f64> = set.get(set.mode.unwrap_or(GridMode::Static))?.beats_between(0.0, secs).iter().map(|b| b.0).collect();
     let mut d = vec![];
     for w in beats.chunks(17).filter(|w| w.len() == 17) {
         const N: usize = 100;
@@ -177,16 +180,37 @@ fn main() {
         rows.swap(i, (rng % (i as u64 + 1)) as usize);
     }
     let n = num("--n", 200);
+    let like = opt("--like").map(|p| summit_core::Core::open(p).unwrap());
     let mut ts: Vec<T> = vec![];
     for (uid, title) in rows {
-        let p = summit_core::api::call(&core, "app.perform_track", &serde_json::json!({"id": uid})).unwrap();
+        let get = |c: &summit_core::Core| summit_core::api::call(c, "app.perform_track", &serde_json::json!({"id": uid})).unwrap();
+        let p = get(like.as_ref().unwrap_or(&core));
+        if let Some(want) = opt("--disagree") {
+            let d: Option<Option<String>> = core.db.read(|c| Ok(c.prepare("SELECT json_extract(CAST(b.data AS TEXT), '$.disagree') FROM analysis_blobs b JOIN tracks t ON t.id = b.track_id WHERE t.uid = ? AND b.kind = 'grid_import'")?.query_map([&uid], |r| r.get(0))?.next().transpose()?)).unwrap();
+            if d.map(|d| d.unwrap_or("none".into())) != Some(want) || p["exists"] != true {
+                continue;
+            }
+            let mut old = p["grids"].clone();
+            if args.iter().any(|a| a == "--dynamic") {
+                if old["dynamic"].is_null() {
+                    continue;
+                }
+                old["static"] = serde_json::Value::Null;
+                old["mode"] = "dynamic".into();
+            }
+            ts.push(T { title, path: p["path"].as_str().unwrap_or("").into(), bpm: p["bpm"].as_f64().unwrap_or(0.0), old: old.to_string(), new: get(&core)["grids"].to_string() });
+            if ts.len() == n {
+                break;
+            }
+            continue;
+        }
         let (g, bpm) = (&p["grids"], p["bpm"].as_f64().unwrap_or(0.0));
         // "tempo", "octave": every such track; "analyzed": the confident ones
         if p["exists"] != true || g["why"] != why.as_str() || (why == "analyzed" && g["check"] == true) || g["static"].is_null() || bpm <= 0.0 {
             continue;
         }
         let old = serde_json::json!({"static": {"bpm": bpm, "first_beat": 0.0, "beats_per_bar": 4, "markers": []}, "mode": "static"}).to_string();
-        ts.push(T { title, path: p["path"].as_str().unwrap_or("").into(), bpm, old, new: g.to_string() });
+        ts.push(T { title, path: p["path"].as_str().unwrap_or("").into(), bpm, old, new: if like.is_some() { get(&core)["grids"].to_string() } else { g.to_string() } });
         if ts.len() == n {
             break;
         }

@@ -12,14 +12,7 @@ use perform_ffi::*;
 
 /// The header's `pe_seq_begin` / `pe_seq_valid`, in Rust (same orderings).
 fn seq_begin(p: *const u64) -> u64 {
-    let a = unsafe { &*(p as *const AtomicU64) };
-    loop {
-        let v = a.load(Ordering::Acquire);
-        if v & 1 == 0 {
-            return v;
-        }
-        std::hint::spin_loop();
-    }
+    unsafe { &*(p as *const AtomicU64) }.load(Ordering::Acquire)
 }
 fn seq_valid(p: *const u64, v: u64) -> bool {
     fence(Ordering::Acquire);
@@ -35,9 +28,10 @@ fn layout_matches_the_header() {
     assert_eq!(size_of::<PEFrame>(), 2264);
     assert_eq!(size_of::<PESharedData>(), 2264 + 224 + 8);
     assert_eq!(offset_of!(PESharedData, ctl_gen), 2264 + 224);
-    assert_eq!(size_of::<Region>(), 8 + 2264 + 224 + 8);
+    assert_eq!(size_of::<Region>(), 8 + 2 * (2264 + 224 + 8));
     let r = Region::new(PESharedData::default());
-    assert_eq!(r.data_ptr() as usize - &r as *const _ as usize, 8, "seq first, data at 8");
+    let at = |v| r.slot_ptr(v) as usize - &r as *const _ as usize;
+    assert_eq!((at(0), at(1), at(2)), (8, 8 + 2264 + 224 + 8, 8), "seq first, then the two slots");
 }
 
 #[test]
@@ -48,9 +42,10 @@ fn region_follows_the_engine() {
     let s = unsafe { pe_shared(h) };
     assert!(!s.is_null());
     let seqp = s as *const u64;
-    let data = unsafe { (*s).data_ptr() };
+    let slot = |v| unsafe { (*s).slot_ptr(v) };
     let read_seq = || {
         let v = seq_begin(seqp);
+        let data = slot(v);
         let x = unsafe { std::ptr::read_volatile(&(*data).frame.seq) };
         seq_valid(seqp, v).then_some(x)
     };
@@ -66,6 +61,7 @@ fn region_follows_the_engine() {
     let t0 = Instant::now();
     loop {
         let v = seq_begin(seqp);
+        let data = slot(v);
         let (vol, xf) = unsafe { (std::ptr::read_volatile(&(*data).frame.decks[1].volume), std::ptr::read_volatile(&(*data).frame.crossfader)) };
         if seq_valid(seqp, v) && vol == 0.25 && xf == { let mut f = PEFrame::default(); unsafe { pe_frame(h, &mut f) }; f.crossfader } {
             break;
@@ -74,7 +70,7 @@ fn region_follows_the_engine() {
         std::thread::sleep(Duration::from_millis(1));
     }
     // FX names resolve
-    let fx = unsafe { std::ptr::read_volatile(&(*data).fx) };
+    let fx = unsafe { (*s).read() }.fx;
     let n = pe_fx_kind_name(fx.units[0].kind as u32);
     assert!(!n.is_null());
     assert!(!pe_fx_colour_name(fx.colour_kind as u32).is_null());
@@ -87,6 +83,7 @@ fn region_follows_the_engine() {
     for _ in 0..n {
         loop {
             let v = seq_begin(seqp);
+            let data = slot(v);
             let mut a = 0.0;
             unsafe {
                 for d in 0..PE_DECKS {
@@ -147,11 +144,11 @@ fn in_place_reads_never_torn() {
             let r = r.clone();
             std::thread::spawn(move || {
                 let seqp = &*r as *const Region as *const u64;
-                let data = r.data_ptr();
                 let (mut ok, mut retries, mut last) = (0u64, 0u64, 0u64);
                 let t0 = Instant::now();
                 while t0.elapsed() < Duration::from_millis(1500) {
                     let v = seq_begin(seqp);
+                    let data = r.slot_ptr(v);
                     let (a, b, c, e) = unsafe {
                         (
                             std::ptr::read_volatile(&(*data).frame.seq),
@@ -186,6 +183,23 @@ fn in_place_reads_never_torn() {
     let _ = SeqLock::<u8>::new(0); // the region is the engine's SeqLock (repr(C))
 }
 
+/// The audio thread is stopped in the middle of publishing: in-place readers go on with the frame before it.
+#[test]
+fn in_place_reads_go_on_while_the_writer_is_stopped() {
+    let (mut old, mut new) = (PESharedData::default(), PESharedData::default());
+    (old.frame.seq, old.ctl_gen, new.frame.seq, new.ctl_gen) = (1, 1, 2, 2);
+    let r = Region::new(old);
+    let seqp = &r as *const Region as *const u64;
+    let one = || {
+        let v = seq_begin(seqp);
+        let d = r.slot_ptr(v);
+        let x = unsafe { (std::ptr::read_volatile(&(*d).frame.seq), std::ptr::read_volatile(&(*d).ctl_gen)) };
+        seq_valid(seqp, v).then_some(x)
+    };
+    r.write_stopped(new, || assert!((0..10_000).all(|_| one() == Some((1, 1)))));
+    assert_eq!(one(), Some((2, 2)));
+}
+
 /// [akdecks] The Controllers change counter moves after an edit through the controller API, read from the region
 /// with no call into the engine.
 #[test]
@@ -195,9 +209,10 @@ fn controller_gen_moves_on_an_edit() {
     assert!(!h.is_null());
     let s = unsafe { pe_shared(h) };
     let seqp = s as *const u64;
-    let data = unsafe { (*s).data_ptr() };
+    let slot = |v| unsafe { (*s).slot_ptr(v) };
     let read = || loop {
         let v = seq_begin(seqp);
+        let data = slot(v);
         let x = unsafe { std::ptr::read_volatile(&(*data).ctl_gen) };
         if seq_valid(seqp, v) {
             return x;

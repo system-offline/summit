@@ -29,7 +29,7 @@ struct LightSyncReport: Decodable, Sendable, Equatable {
         var cue_off_ms: Double?
         var cue_off_beats: Double?
     }
-    struct GridRef: Decodable, Sendable, Equatable { var source: String; var bpm: Double; var first_beat_ms: Double; var dynamic: Bool }
+    struct GridRef: Decodable, Sendable, Equatable { var source: String; var bpm: Double; var first_beat_ms: Double; var dynamic: Bool; var unsure: Bool? }
     struct Grid: Decodable, Sendable, Equatable {
         var show_bpm: Double
         var show_beat0_ms: Double
@@ -38,6 +38,8 @@ struct LightSyncReport: Decodable, Sendable, Equatable {
         var bar_beats: Int
         var drift_beats: Double
         var changed: Bool?
+        /// [onebar] The show counts a confirmed grid's beats, the analysis' drops lie between them.
+        var show_right: Bool?
     }
     var track_id: String
     var status: String
@@ -172,6 +174,12 @@ final class LightSyncModel {
         }
     }
 
+    /// [onebar] Many grids changed at once: check every show again.
+    func rescan() {
+        scanKey = ""
+        scanAll()
+    }
+
     /// The overview waveform for the lane (read once per track).
     func loadWave(_ id: String) async {
         guard waves[id] == nil, let core else { return }
@@ -241,6 +249,19 @@ enum LightSyncBridge {
 // MARK: - wording
 
 enum LightSyncWords {
+    /// [onebar] What to do about a grid that differs, in plain words; nil = nothing differs enough to matter.
+    @MainActor static func gridAdvice(_ r: LightSyncReport) -> String? {
+        guard let g = r.grid else { return nil }
+        if g.show_right == true {
+            return L("lsync.g.right", en: "Leave this show as it is. It is on the beats your deck counts; the analysis' drop marks lie between those beats.")
+        }
+        guard r.status == "grid" else { return nil }
+        if g.grid.unsure == true {
+            return L("lsync.g.first", en: "Leave the show for now. Summit isn't sure of this track's beats: answer it in File › Beat 1 Checks first.")
+        }
+        return L("lsync.g.listen", en: "Play a drop with the lights on. If they hit with the music, leave the show. If they are early or late, generate it again and it follows the deck's beats.")
+    }
+
     @MainActor static func time(_ ms: Double) -> String {
         let s = ms / 1000
         return String(format: "%d:%05.2f", Int(s) / 60, s - Double(Int(s) / 60 * 60))
@@ -407,6 +428,9 @@ struct LightSyncWhy: View {
             }
             if let g = report.grid {
                 Hairline(color: Tokens.lineSoft)
+                if let todo = LightSyncWords.gridAdvice(report) {   // [onebar]
+                    Text(todo).font(Typo.body(12)).foregroundStyle(Tokens.text).fixedSize(horizontal: false, vertical: true)
+                }
                 Text(gridLine(g)).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }
             if report.anchors.contains(where: \.used) {

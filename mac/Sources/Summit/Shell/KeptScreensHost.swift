@@ -139,6 +139,8 @@ struct KeptScreensHost: NSViewRepresentable {
         private var slicing: [Screen: NSViewController] = [:]
         private var slicedLaidOut: Set<Screen> = []
         func isBuilt(_ s: Screen) -> Bool { hosts[s] != nil }
+        /// [sw-bugs] UI QA: no screen but the shown one is unhidden (one built at idle stays so, covered, for 0.3 s).
+        var onlyShownIsVisible: Bool { hosts.allSatisfy { $0.key == current || $0.value.view.isHidden || NSView.isVeiled($0.value.view) } }
         /// `s` is built in slices (ShellScreens.sliced) and isn't finished: `buildSlice(s)` until it returns false.
         func canSlice(_ s: Screen) -> Bool {
             guard ShellScreens.sliced.contains(s), s != current, window != nil else { return false }

@@ -91,8 +91,21 @@ struct UILintMatrixTests {
         defaultsState("lighting side: shows", ["light.side": "shows"], only: [.lighting]),
         defaultsState("lighting side: pixels", ["light.side": "pixels"], only: [.lighting]),
         defaultsState("lighting view: videos", ["light.view": "videos"], only: [.lighting]),
+        songInTree,
         defaultsState("lighting panel wide", ["light.panelWidth": 600.0], only: [.lighting]),
     ]
+
+    /// [sw-bugs] The Tree with a song (empty, its key hint is invisible, and so was a cut-off one).
+    static let songInTree = LintState(name: "song in the tree", applies: { $0 == .tree }, apply: { _ in
+        var s = TreeState()
+        _ = s.plant(index: 0, tid: "t0")   // no neighbours: cards past the canvas's edge are cut on purpose
+        TreeModel.shared.state = s
+        // Both side panes dragged wide: the least room for the bar under the tree.
+        UserDefaults.standard.set(520.0, forKey: "summit.tree.outline"); UserDefaults.standard.set(640.0, forKey: "summit.tree.pl")
+    }, undo: { _ in
+        TreeModel.shared.state = TreeState()
+        for k in ["summit.tree.outline", "summit.tree.pl"] { UserDefaults.standard.removeObject(forKey: k) }
+    })
 
     /// A state that is only remembered settings (`@AppStorage`).
     static func defaultsState(_ name: String, _ values: [String: any Sendable], only: Set<Screen>) -> LintState {
@@ -198,7 +211,7 @@ struct UILintMatrixTests {
         r.checkTime += Date().timeIntervalSince(c0)
         r.runs += 1
         r.violations += v
-        if !v.isEmpty, let dir = ProcessInfo.processInfo.environment["SUMMIT_UILINT_SHOTS"] {
+        if !v.isEmpty || state.name == songInTree.name, let dir = ProcessInfo.processInfo.environment["SUMMIT_UILINT_SHOTS"] {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             let n = "\(page.name)-\(state.name)-\(Int(h.size.width))x\(Int(h.size.height))".replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: "›", with: "-")
             h.savePNG("\(dir)/\(n).png")
@@ -227,6 +240,13 @@ struct UILintMatrixTests {
             walk(top)
             return out
         }
+        // [sw-bugs] Screens built at idle sit unhidden under the shown one for a moment, which covers them: not a layout.
+        func container(_ v: NSView) -> KeptScreensHost.Container? {
+            if let c = v as? KeptScreensHost.Container { return c }
+            for s in v.subviews { if let c = container(s) { return c } }
+            return nil
+        }
+        if let c = container(h.host) { for _ in 0..<40 where !c.onlyShownIsVisible { h.pump(0.05) } }
         var last = signature()
         for _ in 0..<20 {
             h.pump(0.08)
@@ -293,12 +313,12 @@ struct UILintMatrixTests {
 
     /// 37 pt shorter: the states that change what fits vertically (the rest only change widths, checked at 982).
     @Test func everyScreenTallStatesAt1512x945() async throws {
-        let tall: Set<String> = ["default", "help on", "toast", "4 decks playing", "lighting side: shows", "lighting side: pixels"]
+        let tall: Set<String> = ["default", "help on", "toast", "4 decks playing", "lighting side: shows", "lighting side: pixels", "song in the tree"]
         try await Self.run(sizes: [Self.fullSizes[1]], states: Self.states.filter { tall.contains($0.name) }, payload: try Self.payload(), label: "1512×945")
     }
 
     @Test func everyScreenAtTheOtherFullScreenSizes() async throws {
-        try await Self.run(sizes: Self.otherSizes, states: [Self.states[0]], payload: try Self.payload(), label: "other sizes")
+        try await Self.run(sizes: Self.otherSizes, states: [Self.states[0], Self.songInTree], payload: try Self.payload(), label: "other sizes")
     }
 
     @Test func everyScreenWithAnEmptyLibrary() async throws {

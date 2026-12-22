@@ -225,6 +225,10 @@ pub struct XTrack {
     pub name: String,
     pub location: String,
     pub bpm: f64,
+    /// Length in whole seconds, 0 = not given.
+    pub total_s: f64,
+    /// Beats per bar when every TEMPO has the same `Metro` over 4, else None.
+    pub meter: Option<i64>,
     pub tonality: String,
     pub has_rating: bool,
     pub has_colour: bool,
@@ -300,6 +304,7 @@ pub fn read(text: &str) -> Result<XDoc, String> {
                     name: f("Name"),
                     location: f("Location"),
                     bpm: num("AverageBpm"),
+                    total_s: num("TotalTime"),
                     tonality: f("Tonality"),
                     has_rating: a.contains_key("Rating"),
                     has_colour: a.contains_key("Colour"),
@@ -313,6 +318,8 @@ pub fn read(text: &str) -> Result<XDoc, String> {
             }
             b"TEMPO" => {
                 if let Some(t) = cur.as_mut() {
+                    let m = f("Metro").strip_suffix("/4").and_then(|n| n.parse().ok()).filter(|n| (1..=16).contains(n));
+                    t.meter = if t.tempos.is_empty() { m } else { t.meter.filter(|x| Some(*x) == m) };
                     t.tempos.push((num("Inizio"), num("Bpm"), num("Battito") as i64));
                 }
             }

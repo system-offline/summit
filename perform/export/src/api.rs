@@ -9,6 +9,8 @@
 //! - `export.start {target, playlists?, options?}` → starts; `export.progress` → Progress; `export.cancel`.
 //! - `export.why {playlists? | tracks?}` → per-track issues, grid source, MP3 timing, file state.
 //!
+//! - `export.grids.*` → rekordbox's beat grids from its collection export (`rbgrid.rs`).
+//!
 //! `target`: `{"kind": "device_usb", "location": "/Volumes/NAME"}` or `{"kind": "rekordbox_xml", "location":
 //! "/path/file.xml"}`. `options`: `usb::UsbOptions` (device_library, one_library, replace_foreign, mp3_adjust_ms,
 //! reference_xml, device_name, verify).
@@ -35,6 +37,10 @@ pub const METHODS: &[&str] = &[
     "export.progress",
     "export.cancel",
     "export.why",
+    "export.grids.preview",
+    "export.grids.start",
+    "export.grids.undo",
+    "export.grids.state",
 ];
 
 struct Job {
@@ -162,6 +168,7 @@ pub fn call(db: &Arc<Db>, method: &str, p: &Value) -> Result<Value, String> {
             }
             json!(true)
         }
+        m if m.starts_with("export.grids.") => crate::rbgrid::call(db, m, p)?,
         _ => return Err(format!("unknown method {method}")),
     })
 }
