@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 5; // 5: PEDeckFrame gain_db, trim_db, heard_rate. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen
+pub const PE_ABI_VERSION: u32 = 6; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;

@@ -100,7 +100,7 @@ else
   shardB='LightingLayoutTests|LightingPanelTests|LightingListenBarTests|LightingShots|FullScreenLayoutTests'
   shardC='PerformLayoutTests|ScreenStressTests'
   # Timing / CPU budgets run alone after the shards, on an otherwise idle machine.
-  alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests|WaveFrameBudgetTests|ZeroLagProofTests|FootprintTests|FootprintWorkTests'
+  alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests|WaveFrameBudgetTests|ZeroLagProofTests|ListsZeroLagTests|FootprintTests|FootprintWorkTests'
   lint='UILint|UIFuzz'   # both turn accessibility on process-wide
   # [sw-bugs] The suites where hidden screens, prewarmed views and late results meet, again as the app runs them:
   # idle builds on, rows off main, engine started in the background (UIQAEnv.appPath). Null audio like the rest.

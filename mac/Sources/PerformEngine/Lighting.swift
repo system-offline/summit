@@ -317,10 +317,10 @@ public struct Lighting: @unchecked Sendable {
     @inline(__always)
     static func read<T>(_ s: UnsafePointer<PELightShared>, _ body: (UnsafePointer<PELightSharedData>) -> T) -> T {
         let seq = UnsafeRawPointer(s).assumingMemoryBound(to: UInt64.self)
-        let d = (UnsafeRawPointer(s) + MemoryLayout<PELightShared>.offset(of: \PELightShared.d)!).assumingMemoryBound(to: PELightSharedData.self)
+        let slots = (UnsafeRawPointer(s) + MemoryLayout<PELightShared>.offset(of: \PELightShared.d)!).assumingMemoryBound(to: PELightSharedData.self)
         while true {
             let v = pe_seq_begin(seq)
-            let r = body(d)
+            let r = body(slots + Int(v & 1))
             if pe_seq_valid(seq, v) { return r }
         }
     }

@@ -86,3 +86,49 @@ private func importedBPM(_ m: GridEditorModel, _ core: SummitCore, bpm: Double, 
     #expect(try activeSource(m, core) == "imported")
     b.close()
 }
+
+/// rekordbox's collection export: counted first, applied on one click, taken back by one Undo, also from a new sheet.
+@MainActor
+@Test func rekordboxGridsPreviewApplyUndo() async throws {
+    let was = GridEditorAudition.offlineForTests
+    GridEditorAudition.offlineForTests = true
+    defer { GridEditorAudition.offlineForTests = was }
+    let (m, core, dir) = try makeEditor()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let t = try #require(try core.track(uid: m.uid)), was0 = try core.grids(trackID: t.id)
+    let a = try #require(m.analyzedGrid)
+    // the same beats, beat 1 one beat later than the analysis has it
+    let one = a.firstBeatMs / 1000 + 60 / a.bpm
+    let url = URL(fileURLWithPath: try #require(t.path)).absoluteString.replacingOccurrences(of: "file:///", with: "file://localhost/")
+    let xml = dir.appendingPathComponent("rekordbox.xml")
+    try """
+    <?xml version="1.0" encoding="UTF-8"?><DJ_PLAYLISTS Version="1.0.0"><COLLECTION Entries="1"><TRACK TrackID="1" Name="Track" \
+    TotalTime="\(Int((t.durationMs ?? 0) / 1000))" AverageBpm="\(String(format: "%.2f", a.bpm))" Location="\(url)">\
+    <TEMPO Inizio="\(String(format: "%.3f", one))" Bpm="\(String(format: "%.2f", a.bpm))" Metro="4/4" Battito="1"/></TRACK></COLLECTION></DJ_PLAYLISTS>
+    """.write(to: xml, atomically: true, encoding: .utf8)
+
+    let r = RBGridModel(core: core)
+    await r.load(path: xml.path)
+    #expect(r.error == nil)
+    let p = try #require(r.preview)
+    #expect(p.matched == 1 && p.change == 1 && p.bar == 1 && p.held == 0 && p.skipped == 0)
+    #expect(try core.grids(trackID: t.id) == was0, "the preview saves nothing")
+    #expect(RBGridS.counts(p) == "1 tracks matched · 1 would change · 0 skipped")
+
+    await r.apply()
+    #expect(r.error == nil && !r.busy && r.changed && r.last?.tracks == 1)
+    m.load()
+    #expect(m.state.grid?.source == "imported" && abs((m.state.grid?.firstBeatMs ?? 0) - one * 1000) < 1 && m.gridPlayed?.check == false)
+    let b = Beat1Model(core: core)
+    await b.load()
+    #expect(b.item?.reason == "rekordbox" && b.item?.that != nil, "both are marked in the checks")
+    b.close()
+
+    let again = RBGridModel(core: core)   // a new sheet, as after a relaunch
+    await again.load(path: xml.path)
+    #expect(again.last?.tracks == 1 && again.preview?.change == 0)
+    await again.undo()
+    #expect(again.last == nil)
+    #expect(try core.grids(trackID: t.id) == was0)
+    #expect(try core.track(uid: m.uid)?.bpm == t.bpm)
+}

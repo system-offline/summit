@@ -331,6 +331,24 @@ extension UIQA {
         }
     }
 
+    /// A window closed while it shows Controllers stops its 10 Hz read of the controller.
+    @Test func closingAWindowOnControllersStopsItsReads() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let c = CtlModel.shared, was = c.visible
+            autoreleasepool {
+                let app = AppModel(route: Route(.controllers), snapshot: true)
+                let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+                h.pump(0.6)
+                #expect(c.visible == was + 1)
+                h.close()
+            }
+            let end = Date().addingTimeInterval(2)
+            while c.visible != was, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(c.visible == was, "still reading after its window closed")
+        }
+    }
+
     /// Controllers left while a read was under way: the next show reads again at once (it waited up to 5 s).
     @Test func controllersReadAgainAfterAReadWasDropped() async throws {
         try await SharedStateGate.run {
@@ -341,7 +359,7 @@ extension UIQA {
             defer { h.close() }
             Prewarm.enabled = false; Prewarm.reset()   // an idle build of Controllers reads while hidden, by design
             defer { Prewarm.enabled = UIQAEnv.appPath }
-            for _ in 0..<4 { c.disappear() }   // shown nowhere
+            #expect(c.visible == 0, "a closed window still counts as showing Controllers")
             c.appear(); c.pollQueue.sync {}; h.pump(0.5)
             c.pollQueue.sync {}; h.pump(0.05)
             let seq = c.monitor.last?.seq ?? 0

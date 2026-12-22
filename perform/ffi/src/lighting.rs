@@ -300,6 +300,15 @@ pub unsafe extern "C" fn pe_light_move(from: *const PEEngine, to: *const PEEngin
             l.jobs = jobs;
             m
         };
+        // [r31] A system `to` already runs stops first: two threads publishing to one region could mix a frame.
+        let old = {
+            let mut l = b.light.lock().unwrap_or_else(|e| e.into_inner());
+            let jobs = std::mem::take(&mut l.jobs);
+            let old = std::mem::take(&mut *l);
+            l.jobs = jobs;
+            old
+        };
+        drop(old); // joins its thread, outside the lock
         moved.follow.engine_loads = Default::default();
         let src = crate::lighting_link::FollowSource::new(EngineSource(b.engine.clone()), &moved.follow);
         let ok = moved.system.as_ref().is_some_and(|s| s.attach(Box::new(src), light_hook(b.light_shared.clone())));

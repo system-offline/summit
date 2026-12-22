@@ -58,7 +58,7 @@ pub struct PESharedData {
     pub ctl_gen: u64,
 }
 
-/// The region: `SeqLock` is `repr(C)` (`seq` then the value), mapped by `PEShared` in the header.
+/// The region: `SeqLock` is `repr(C)` (`seq` then two slots of the value), mapped by `PEShared` in the header.
 pub type Region = SeqLock<PESharedData>;
 
 fn fx_unit(u: &FxSnap) -> PEFxUnit {

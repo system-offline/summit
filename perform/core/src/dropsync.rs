@@ -35,7 +35,11 @@ pub fn sync_refs(c: &Connection, uids: &[String]) -> Result<Value> {
             let g = p.grid;
             let m = if g.markers.is_empty() { vec![] } else { crate::library::pack_markers(&g.markers) };
             let hash = fnv(&[g.source.as_bytes(), &g.bpm.to_bits().to_le_bytes(), &g.first_beat_ms.to_bits().to_le_bytes(), &m]);
-            json!({"source": g.source, "bpm": g.bpm, "first_beat_ms": g.first_beat_ms, "dynamic": m.len() > 16, "hash": hash})
+            let mut j = json!({"source": g.source, "bpm": g.bpm, "first_beat_ms": g.first_beat_ms, "dynamic": m.len() > 16, "hash": hash});
+            if p.check {
+                j["unsure"] = json!(true); // still in the Beat 1 Checks
+            }
+            j
         });
         let mut st = c.prepare_cached("SELECT start_ms FROM segments WHERE track_id = ? AND level = 'section' AND kind = 'drop' ORDER BY start_ms")?;
         let drops: Vec<f64> = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
