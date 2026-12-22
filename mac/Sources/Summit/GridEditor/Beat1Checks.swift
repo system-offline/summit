@@ -66,8 +66,8 @@ final class Beat1Model {
     private struct Edit: Decodable { var grid: CoreJSON; var beats: [GEBeat]; var bpm: Double }
 
     func load() async {
-        let core = self.core
-        let r = await Task.detached { Result { try core.call("grid.checks", ["limit": CoreJSON.int(80)], as: Reply.self) } }.value
+        let core = self.core, limit = Int64(20 + skipped.count)   // skipped ones come back first in the list
+        let r = await Task.detached { Result { try core.call("grid.checks", ["limit": CoreJSON.int(limit)], as: Reply.self) } }.value
         switch r {
         case .success(let r):
             let have = Set(items.map(\.uid))
@@ -178,7 +178,7 @@ final class Beat1Model {
         items.removeFirst()
         show()
         if answered { changed(it.uid) }
-        if items.count < 10, left > items.count { Task { await load() } }
+        if items.count < 8, left > items.count { Task { await load() } }
     }
 
     func undo() {
@@ -381,7 +381,7 @@ final class Beat1Window: NSObject, NSWindowDelegate {
         w.minSize = NSSize(width: 1040, height: 412)
         w.collectionBehavior.insert(.fullScreenAuxiliary)   // over the full-screen app, not in a Space of its own
         w.isReleasedWhenClosed = false
-        w.contentView = NSHostingView(rootView: Beat1View(model: Beat1Model(core: core)).padding(.top, 22))
+        w.contentView = NSHostingView(rootView: Beat1View(model: Beat1Model(core: core)).padding(.top, 22).background(Tokens.bg))
         w.center()
         w.delegate = self
         window = w

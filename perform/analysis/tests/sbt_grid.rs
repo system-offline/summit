@@ -461,3 +461,25 @@ fn parity_fixtures_map_to_rows() {
         );
     }
 }
+
+/// The neural tracker runs once per audio: a grid made again (a newer grid stage) starts from its kept beats, and
+/// other audio under the same track does not get them.
+#[test]
+fn the_trackers_beats_are_kept_for_the_next_grid_version() {
+    let (dir, core, t, times) = setup();
+    let fake = Fake::new(&times);
+    core_adapter::register_all_with_coarse(&core.analysis, Default::default(), fake.clone());
+    let again = || {
+        core.analysis.enqueue(&[t], &grids_only(), 0, true).unwrap();
+        core.analysis.run_until_empty().unwrap();
+        analyzed(&core, t)
+    };
+    let first = again();
+    assert_eq!(fake.calls.load(Ordering::Relaxed), 1);
+    let second = again();
+    assert_eq!(fake.calls.load(Ordering::Relaxed), 1, "the kept beats were used");
+    assert_eq!((first.bpm, first.first_beat_ms, &first.markers), (second.bpm, second.first_beat_ms, &second.markers), "and give the same grid");
+    write_wav(&dir.path().join("m/Synth/Clicks.wav"), &clicks_at(&constant_times(128.0, 0.4, 64.0), 64.0));
+    again();
+    assert_eq!(fake.calls.load(Ordering::Relaxed), 2, "other audio: the tracker listens again");
+}

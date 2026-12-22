@@ -16,7 +16,7 @@ private func importedBPM(_ m: GridEditorModel, _ core: SummitCore, bpm: Double, 
     m.load()
 }
 
-private func activeSource(_ m: GridEditorModel, _ core: SummitCore) throws -> String? {
+@MainActor private func activeSource(_ m: GridEditorModel, _ core: SummitCore) throws -> String? {
     try core.grids(trackID: m.trackID).first { $0.isActive }?.source
 }
 

@@ -72,8 +72,8 @@ fn detector_lag() -> f64 {
 }
 
 /// Every 16 beats: how far the strongest repeating low hit is from the beat. (median |ms|, share of the windows
-/// within 30 ms). Off-beat bass does not count: only the strongest place in the beat does.
-fn fit(r: &[f64], grids: &str, secs: f64, lag: f64) -> Option<(f64, f64)> {
+/// within 30 ms, median signed ms). Off-beat bass does not count: only the strongest place in the beat does.
+fn fit(r: &[f64], grids: &str, secs: f64, lag: f64) -> Option<(f64, f64, f64)> {
     let set = GridSet::from_json(grids, SR).ok()?;
     let beats: Vec<f64> = set.get(GridMode::Static).or(set.get(GridMode::Dynamic))?.beats_between(0.0, secs).iter().map(|b| b.0).collect();
     let mut d = vec![];
@@ -87,10 +87,12 @@ fn fit(r: &[f64], grids: &str, secs: f64, lag: f64) -> Option<(f64, f64)> {
             }
         }
         if let Some(i) = spike(&fold) {
-            d.push(((i as f64 / N as f64 - 0.5) * (w[16] - w[0]) / 16.0 * 1000.0).abs());
+            d.push((i as f64 / N as f64 - 0.5) * (w[16] - w[0]) / 16.0 * 1000.0);
         }
     }
-    score(d, 4)
+    let side = median(&mut d.clone()); // + = the hits come after the beats
+    let (m, near) = score(d.iter().map(|x| x.abs()).collect(), 4)?;
+    Some((m, near, side))
 }
 
 fn score(mut d: Vec<f64>, least: usize) -> Option<(f64, f64)> {
@@ -211,8 +213,12 @@ fn main() {
     let mut r = out.into_inner().unwrap();
     r.sort_by_key(|x| x.0);
     println!("grid beats against kicks, {} tracks with enough kicks:", r.len());
-    summary("old", &r.iter().map(|x| x.1).collect::<Vec<_>>());
-    summary("new", &r.iter().map(|x| x.2).collect::<Vec<_>>());
+    summary("old", &r.iter().map(|x| (x.1 .0, x.1 .1)).collect::<Vec<_>>());
+    summary("new", &r.iter().map(|x| (x.2 .0, x.2 .1)).collect::<Vec<_>>());
+    let mut side: Vec<f64> = r.iter().filter(|x| x.2 .0 < 60.0).map(|x| x.2 .2).collect();
+    side.sort_by(f64::total_cmp);
+    let q = |p: f64| side.get((side.len() as f64 * p) as usize).copied().unwrap_or(f64::NAN);
+    println!("  new, tracks within 60 ms: hits after the beat by {:.0} / {:.0} / {:.0} ms (10th / 50th / 90th percentile)", q(0.1), q(0.5), q(0.9));
     println!("  better on {}, worse on {} (by more than 5 ms)", r.iter().filter(|x| x.2 .0 < x.1 .0 - 5.0).count(), r.iter().filter(|x| x.2 .0 > x.1 .0 + 5.0).count());
     if args.iter().any(|a| a == "--show") {
         for (i, a, b) in &r {
