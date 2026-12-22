@@ -425,7 +425,8 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     } else {
         cfg.sample_rate.unwrap_or(48000)
     };
-    let (core, handle) = Core::new(sr);
+    let (mut core, handle) = Core::new(sr);
+    core.set_output_limiter(true);
     let wake = handle.wake.clone();
     let rec = handle.rec.clone();
     let _ = shared.wake.set(wake.clone());

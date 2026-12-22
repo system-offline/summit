@@ -181,6 +181,8 @@ uint32_t pe_sample_rate(const PEEngine *h);
  * out_gen (may be NULL): the load is finished when frame.decks[deck].load_gen == gen and its
  * status is READY or ERROR (the error text is in pe_state_json). */
 int32_t pe_load(const PEEngine *h, int32_t deck, const char *path, double bpm, uint64_t *out_gen);
+/* pe_load with the track's measured loudness (LUFS) and true peak (dBTP), NaN = unknown: automatic gain. */
+int32_t pe_load_levelled(const PEEngine *h, int32_t deck, const char *path, double bpm, double lufs, double true_peak_db, uint64_t *out_gen);
 /* One command as JSON (DESIGN.md table), e.g. {"type":"play","deck":0}. */
 int32_t pe_command_json(const PEEngine *h, const char *json);
 /* One typed command (no JSON parsing; use it for faders, pitch, jog). */

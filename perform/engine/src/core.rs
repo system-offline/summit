@@ -146,6 +146,9 @@ pub struct Core {
     /// [fidelity] True-peak / LUFS meters and the master block they read.
     meters: crate::meter::Meters,
     mbuf: Vec<f32>,
+    /// Look-ahead limiters: master, cue. `limiting`: they are in the path (`set_output_limiter`).
+    limiting: bool,
+    lim: [crate::limiter::Limiter; 2],
     /// [perf] Engine output frame at the start of the block being rendered (decks' clock).
     block_clock: u64,
     /// [perf] Tells the output thread when nothing is loaded or sounding.
@@ -285,6 +288,8 @@ impl Core {
             tmp: vec![0.0; 2 * MAX_BLOCK],
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
+            limiting: false,
+            lim: [crate::limiter::Limiter::new(sr as u32), crate::limiter::Limiter::new(sr as u32)],
             block_clock: 0,
             wake: Default::default(),
             primes_left: u32::MAX,
@@ -321,6 +326,21 @@ impl Core {
     pub fn set_keylock_stagger(&mut self, on: bool) {
         for d in self.decks.iter_mut() {
             d.stagger = on;
+        }
+    }
+
+    /// The output limiter, for a real output (the engine turns it on; offline renders leave it out).
+    /// It delays everything by `output_delay` frames, limiting or not.
+    pub fn set_output_limiter(&mut self, on: bool) {
+        self.limiting = on;
+        self.lim.iter_mut().for_each(|l| l.reset());
+    }
+    /// Frames from a deck to the output.
+    pub fn output_delay(&self) -> usize {
+        if self.limiting && !self.decks[0].bypass_fx {
+            self.lim[0].delay()
+        } else {
+            0
         }
     }
 
@@ -385,6 +405,9 @@ impl Core {
                 self.xf_s[0].set(a);
                 self.xf_s[1].set(b);
             }
+            Trim { deck, db } => self.decks[deck as usize].set_trim(db),
+            AutoGain { on } => self.decks.iter_mut().for_each(|d| d.auto_gain = on),
+            Limiter { on } => self.lim.iter_mut().for_each(|l| l.on = on),
             MasterVolume { value } => {
                 self.master_volume = value.clamp(0.0, 1.0);
                 self.master_s.set(fader_gain(self.master_volume));
@@ -1194,16 +1217,26 @@ impl Core {
             }
         }
         let mut peaks = [[0f32; 2]; 2];
+        for f in 0..n {
+            for c in 0..2 {
+                self.mbuf[2 * f + c] = self.mixbus[2 * f + c] * self.mpar[f];
+            }
+        }
+        // The cue runs through its own limiter: the headphones get both, exactly as late as each other.
+        if self.output_delay() > 0 {
+            let g = self.lim[0].process(&mut self.mbuf[..2 * n]);
+            self.lim[1].process(&mut self.cuebus[..2 * n]);
+            self.meters.limiter(g);
+        }
         self.rec.begin(); // [rec]
         for f in 0..n {
-            let mg = self.mpar[f];
             let hg = self.mpar[mb + f];
             let cm = self.mpar[2 * mb + f];
             let sp = self.mpar[3 * mb + f];
             let mut master = [0f32; 2];
             let mut cue = [0f32; 2];
             for c in 0..2 {
-                master[c] = self.mixbus[2 * f + c] * mg;
+                master[c] = self.mbuf[2 * f + c];
                 cue[c] = self.cuebus[2 * f + c];
                 peaks[0][c] = peaks[0][c].max(master[c].abs());
                 peaks[1][c] = peaks[1][c].max(cue[c].abs());
@@ -1218,8 +1251,6 @@ impl Core {
                 out[2 * f + c] = soft_clip(y);
             }
             // [fidelity] master bus + what goes into the soft clip (the device output)
-            self.mbuf[2 * f] = master[0];
-            self.mbuf[2 * f + 1] = master[1];
             self.meters.master_frame(master, pre);
         }
         self.rec.end(n); // [rec]
@@ -1264,6 +1295,7 @@ impl Core {
         for d in self.decks.iter_mut() {
             d.bypass_fx = on;
         }
+        self.lim.iter_mut().for_each(|l| l.reset());
     }
 
     fn publish(&mut self) {
@@ -1282,7 +1314,7 @@ impl Core {
             time: self.frames_total as f64 / self.sr as f64,
             load: self.load,
             load_max: self.load_max,
-            host_ticks: crate::state::host_ticks(),
+            host_ticks: crate::state::host_ticks_after(crate::state::host_ticks(), self.output_delay() as f64 / self.sr as f64),
             fx: std::array::from_fn(|u| self.fx[u].snap()),
             colour: self.colour_snap(),
             meters: self.meters.snap(),

@@ -22,6 +22,8 @@ pub struct Track {
     pub grid: Option<crate::grid::Grid>,
     /// [fidelity] The file's own sample rate before conversion to `sample_rate`.
     pub source_rate: u32,
+    /// Automatic gain, dB (`limiter::auto_gain_db`; 0 until the loader sets it).
+    pub gain_db: f64,
 }
 
 fn est_grid(bpm: Option<f64>, offset: f64, sr: u32) -> Option<crate::grid::Grid> {
@@ -39,7 +41,7 @@ impl Track {
             let w = waveform(&samples, sample_rate);
             (w, grid.join().unwrap_or(0.0))
         });
-        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate }
+        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0 }
     }
 
     /// Build from decoded audio at its own rate: resampling (both channels in parallel) and the
@@ -59,7 +61,7 @@ impl Track {
             None => std::mem::take(&mut d.samples),
         };
         let frames = samples.len() / 2;
-        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src })
+        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0 })
     }
 
     pub fn duration(&self) -> f64 {

@@ -77,6 +77,47 @@ fn an_empty_engine_stops_and_any_use_starts_it() {
     assert!(t0.elapsed() < Duration::from_millis(500), "closing a stopped engine is quick: {:?}", t0.elapsed());
 }
 
+/// Stopped output, a track dropped on a deck and PLAY at once (from the app, then from a controller):
+/// it plays from its first sample, without a gap.
+#[test]
+fn a_track_started_from_stopped_loses_nothing() {
+    let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = std::sync::Arc::new(Engine::new(OutputConfig::null(48000)).unwrap());
+    let hub = perform_engine::record::RecordHub::new(&e);
+    for midi in [false, true] {
+        e.output_test_event(OutputTestEvent::IdleAfter(Duration::from_millis(50)));
+        wait_for("the output stops", Duration::from_secs(20), || e.output_suspended());
+        let tone: Vec<f32> = (0..48000 * 2 * 20).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.2).collect();
+        let t0 = Instant::now();
+        e.load_track(0, Track::from_samples(tone, 48000, Some(120.0)), "tone").unwrap();
+        if midi {
+            e.midi_in(&[0x91, 0x07, 0x7F]); // PLAY on the left deck
+        } else {
+            e.command(Command::Play { deck: 0 }).unwrap();
+        }
+        let t = wait_for("the deck plays", Duration::from_secs(2), || e.state().decks[0].position > 0.0);
+        let first = e.state().decks[0].position;
+        let late = t0.elapsed().as_secs_f64();
+        println!("[perf] stopped, load + play (controller: {midi}): playing after {:.1} ms, first seen at {:.1} ms of the track", t.as_secs_f64() * 1e3, first * 1e3);
+        assert!(first <= late + 0.02, "started part-way in: {first} s after {late} s");
+        std::thread::sleep(Duration::from_millis(500));
+        let (p, dt) = (e.state().decks[0].position, t0.elapsed().as_secs_f64());
+        assert!(p > dt - 0.25 && p < dt + 0.05, "{p} s played in {dt} s");
+        // Eject, and a recording of the next stopped spell has every second in it.
+        e.command(Command::Eject { deck: 0 }).unwrap();
+        wait_for("it stops again", Duration::from_secs(20), || e.output_suspended());
+    }
+    let dir = std::env::temp_dir().join(format!("summit-idle-rec2-{}", std::process::id()));
+    let t0 = Instant::now();
+    hub.start(perform_engine::record::RecordOptions { dir: dir.clone(), name: None, format: Default::default(), cue: false, source: Default::default() }).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    let info = hub.stop().unwrap();
+    let dt = t0.elapsed().as_secs_f64();
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("[perf] stopped, recording: {:.2} s recorded of {dt:.2} s", info.seconds);
+    assert!(info.seconds > dt - 0.15, "{} s of {dt} s", info.seconds);
+}
+
 /// Commands racing the moment the output stops are never stranded in the queue.
 #[test]
 fn no_command_is_lost_while_stopping() {

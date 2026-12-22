@@ -83,6 +83,9 @@ final class AudioOutputModel {
     private(set) var choice: AudioOutputChoice
     /// Switch to a known controller when it's plugged in (toast with Undo).
     var autoSwitch: Bool { didSet { prefs.set(autoSwitch, forKey: "autoSwitch") } }
+    /// The master's look-ahead limiter, and tracks brought to one loudness as they load. Both on by default.
+    var limiter: Bool { didSet { prefs.set(limiter, forKey: "limiter"); sendLevels() } }
+    var autoGain: Bool { didSet { prefs.set(autoGain, forKey: "autoGain"); sendLevels() } }
     /// The normal player: "" = system default, "perform" = same as Perform, else a CoreAudio UID.
     var playerSetting: String { didSet { prefs.set(playerSetting, forKey: "player"); applyPlayer() } }
 
@@ -99,6 +102,8 @@ final class AudioOutputModel {
         let p = prefs ?? UserDefaults(suiteName: UITest.isRequested ? "summit.uitest.audioOutput" : "summit.audioOutput") ?? .standard
         self.prefs = p
         choice = (p.data(forKey: "choice")).flatMap { try? JSONDecoder().decode(AudioOutputChoice.self, from: $0) } ?? AudioOutputChoice()
+        limiter = p.object(forKey: "limiter") as? Bool ?? true
+        autoGain = p.object(forKey: "autoGain") as? Bool ?? true
         autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
         playerSetting = p.string(forKey: "player") ?? ""
     }
@@ -141,7 +146,13 @@ final class AudioOutputModel {
 
     func attach(engine: Engine) {
         self.engine = engine
+        sendLevels()
         apply()
+    }
+
+    private func sendLevels() {
+        try? engine?.send(json: #"{"type":"limiter","on":\#(limiter)}"#)
+        try? engine?.send(json: #"{"type":"auto_gain","on":\#(autoGain)}"#)
     }
 
     private func applyPlayer() {
@@ -223,6 +234,9 @@ enum AudioOutS {
     static func notConnected(_ n: String) -> String { t("notConnected", "{n} (not connected)", ["n": n]) }
     static var fallbackShort: String { t("fallbackShort", "picked device missing") }
     static var autoSwitch: String { t("autoSwitch", "Switch to a controller when it's plugged in") }
+    static var limiter: String { t("limiter", "Limit the master so loud mixes never clip") }
+    static var autoGain: String { t("autoGain", "Match track loudness on load") }
+    static var autoGainHelp: String { t("autoGainHelp", "Applies to the next track you load. A track already on a deck keeps its level.") }
     static func switched(_ n: String, _ s: String) -> String { t("switched", "{n} plugged in: playing on {s}", ["n": n, "s": s]) }
     static var playerTitle: String { t("playerTitle", "Normal player output") }
     static var playerSame: String { t("playerSame", "Same as Perform") }

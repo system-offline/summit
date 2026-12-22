@@ -28,6 +28,28 @@ import Testing
         return (m, t)
     }
 
+    /// Limiter and automatic gain: both on until turned off, separately, and remembered.
+    @Test func levelSettingsAreOnByDefaultAndRemembered() {
+        let prefs = Self.scratch()
+        let m = AudioOutputModel(prefs: prefs)
+        #expect(m.limiter && m.autoGain)
+        m.limiter = false
+        let again = AudioOutputModel(prefs: prefs)
+        #expect(!again.limiter && again.autoGain)
+    }
+
+    /// The master line names the limiter while it works, in dB.
+    @Test func masterLineShowsGainReduction() throws {
+        let j = #"{"level":"info","items":[],"tp_10s":-1.2,"tp_60s":-1.2,"overs_60s":0,"lufs_m":-9,"lufs_s":-9.5,"limiter_events_60s":3,"gr_db":2.34,"gr_db_60s":3.1,"engine_rate":48000,"meters_on":true}"#
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        var m = try d.decode(FidelityMaster.self, from: Data(j.utf8))
+        #expect(m.grDb60s == 3.1)
+        #expect(FidS.masterLine(m).contains("limiter −2.3 dB"))
+        m.grDb = 0
+        #expect(!FidS.masterLine(m).contains("limiter"))
+    }
+
     @Test func pickingAControllerPrefillsItsPairs() {
         let (m, _) = model()
         m.devicesChanged([Self.mac, Self.flx], initial: true)

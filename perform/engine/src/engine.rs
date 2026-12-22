@@ -370,8 +370,19 @@ impl Engine {
         self.load_with_gen(deck, path, bpm).map(|_| ())
     }
 
+    /// [perf] Start the output if it is stopped (nothing loaded).
+    pub fn wake_output(&self) {
+        self.inner.output.poke();
+    }
+
     /// `load`, returning the load generation (`Frame::load_gen`) this load will show when done.
     pub fn load_with_gen(&self, deck: u8, path: &str, bpm: Option<f64>) -> Result<u64, String> {
+        self.load_levelled(deck, path, bpm, 0.0)
+    }
+
+    /// `load_with_gen` with the track's automatic gain in dB (`limiter::auto_gain_db`), applied from
+    /// its first frame.
+    pub fn load_levelled(&self, deck: u8, path: &str, bpm: Option<f64>, gain_db: f64) -> Result<u64, String> {
         if deck as usize >= crate::command::DECKS {
             return Err(format!("deck must be 0..3, got {deck}"));
         }
@@ -406,7 +417,8 @@ impl Engine {
                     return; // superseded by a newer load
                 }
                 match res {
-                    Ok(t) => {
+                    Ok(mut t) => {
+                        t.gain_db = gain_db;
                         let t = Arc::new(t);
                         m.track = Some(t.clone());
                         m.status = "ready";

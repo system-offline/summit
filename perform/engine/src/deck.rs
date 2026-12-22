@@ -98,6 +98,11 @@ type Stretcher = signalsmith_stretch::Stretch;
 pub struct Deck {
     sr: f64,
     pub track: Option<Arc<Track>>,
+    /// Automatic gain for the next track, this track's (dB), the trim, and both as a gain.
+    pub auto_gain: bool,
+    auto_db: f64,
+    trim_db: f64,
+    gain_s: Smooth,
     pub gen: u64,
     /// Audible position, frames.
     pub pos: f64,
@@ -337,6 +342,10 @@ impl Deck {
         Deck {
             sr: sample_rate as f64,
             track: None,
+            auto_gain: true,
+            auto_db: 0.0,
+            trim_db: 0.0,
+            gain_s: Smooth::new(1.0, sr, 8.0),
             gen: 0,
             pos: 0.0,
             playing: false,
@@ -502,6 +511,19 @@ impl Deck {
                     self.run_lanes(chunk, m, fx, false);
                 }
             }
+            // Automatic gain and trim.
+            if self.gain_s.settled() {
+                let g = self.gain_s.value;
+                if g != 1.0 {
+                    chunk.iter_mut().for_each(|x| *x *= g);
+                }
+            } else {
+                for f in chunk.chunks_exact_mut(2) {
+                    let g = self.gain_s.next();
+                    f[0] *= g;
+                    f[1] *= g;
+                }
+            }
             if !self.bypass_fx {
                 self.fx(chunk, m);
             }
@@ -521,6 +543,15 @@ impl Deck {
                 *d += *x;
             }
         }
+    }
+
+    /// Gain on the track, dB: automatic plus trim.
+    pub fn gain_db(&self) -> f64 {
+        self.auto_db + self.trim_db
+    }
+    pub fn set_trim(&mut self, db: f64) {
+        self.trim_db = db;
+        self.gain_s.set(10f64.powf(self.gain_db() / 20.0) as f32);
     }
 
     pub fn loaded(&self) -> bool {
@@ -660,6 +691,10 @@ impl Deck {
 
     fn apply_pending(&mut self) {
         if let Some((t, gen)) = self.pending_load.take() {
+            // (Silent here: the deck faded out first.)
+            self.auto_db = if self.auto_gain { t.gain_db } else { 0.0 };
+            let g = 10f64.powf(self.gain_db() / 20.0) as f32;
+            (self.gain_s.value, self.gain_s.target) = (g, g);
             if let Some(old) = self.track.replace(t) {
                 self.push_garbage(old);
             }
@@ -1158,6 +1193,9 @@ impl Deck {
         self.range = src.range;
         self.keylock = src.keylock;
         self.key = src.key;
+        self.auto_db = src.auto_db;
+        self.trim_db = src.trim_db;
+        (self.gain_s.value, self.gain_s.target) = (src.gain_s.value, src.gain_s.target);
         self.key_shift = src.key_shift;
         self.quantize = src.quantize;
         self.vinyl = src.vinyl;
@@ -1766,8 +1804,9 @@ impl Deck {
         let k = if self.stagger && iv > 0 {
             let slot = self.index as u64 % STRETCH_SLOTS as u64 * iv / STRETCH_SLOTS as u64;
             // (At least `PRIME_LEAD_S`: past the edge of the stretcher's window, so the first beat after
-            // a jump has its attack.)
-            (((self.clock_now % iv + iv - slot) % iv) as usize).max((PRIME_LEAD_S * self.sr) as usize)
+            // a jump has its attack. A whole interval more, or the deck would leave its slot.)
+            let k = (self.clock_now % iv + iv - slot) % iv;
+            (if (k as f64) < PRIME_LEAD_S * self.sr { k + iv } else { k }) as usize
         } else {
             0
         };
@@ -2115,6 +2154,7 @@ impl Deck {
             hot[i] = h / sr;
         }
         DeckSnap {
+            gain_db: self.gain_db(),
             gen: self.gen,
             loaded: t.is_some(),
             position: self.target_pos() / sr,

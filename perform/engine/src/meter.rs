@@ -156,6 +156,8 @@ pub struct MasterBucket {
     pub limiter_events: u32,
     /// Master-bus samples above full scale (rising edges): clipped in a 16/24-bit recording.
     pub clip_events: u32,
+    /// The most the limiter turned the master down (1 - gain).
+    pub reduction: f32,
 }
 
 /// K-weighting biquad (direct form I, f32).
@@ -229,6 +231,9 @@ pub struct MeterSnap {
     pub master_last_over_s: f32,
     pub limiter_events_60s: u32,
     pub limited_ms_60s: f32,
+    /// The limiter's gain reduction, dB (0 = untouched): now (the last 1-2 s) and the most in 60 s.
+    pub gr_db: f32,
+    pub gr_db_60s: f32,
     pub clip_events_60s: u32,
     /// Master loudness: momentary (400 ms) and short-term (3 s), LUFS (−200 = silence).
     pub lufs_m: f32,
@@ -246,6 +251,8 @@ impl Default for MeterSnap {
             master_last_over_s: f32::INFINITY,
             limiter_events_60s: 0,
             limited_ms_60s: 0.0,
+            gr_db: 0.0,
+            gr_db_60s: 0.0,
             clip_events_60s: 0,
             lufs_m: -200.0,
             lufs_s: -200.0,
@@ -276,6 +283,7 @@ pub struct Meters {
     m_cur: MasterBucket,
     m_ring: [MasterBucket; BUCKETS],
     limiting: bool,
+    reducing: bool,
     clipping: bool,
     frames_since_over: u64,
     /// [perf] Over the finished buckets of the window (recomputed when a second ends, not on every
@@ -308,6 +316,7 @@ impl Meters {
             m_cur: MasterBucket::default(),
             m_ring: [MasterBucket::default(); BUCKETS],
             limiting: false,
+            reducing: false,
             clipping: false,
             frames_since_over: u64::MAX / 2,
             past: [(0.0, 0.0, 0); METERS],
@@ -368,6 +377,12 @@ impl Meters {
         c.cur.tp = pk.max(sp);
     }
 
+    /// The limiter's lowest gain in this block.
+    pub fn limiter(&mut self, gain: f32) {
+        self.reducing = gain < 0.998;
+        self.m_cur.reduction = self.m_cur.reduction.max(1.0 - gain);
+    }
+
     /// Master-only, per frame: the master bus (pre soft clip) and the value going into `soft_clip`.
     #[inline(always)]
     pub fn master_frame(&mut self, master: [f32; 2], pre_clip: [f32; 2]) {
@@ -379,7 +394,7 @@ impl Meters {
             self.m_cur.clip_events += 1;
         }
         self.clipping = over;
-        let lim = pre_clip[0].abs() > 0.9 || pre_clip[1].abs() > 0.9;
+        let lim = self.reducing || pre_clip[0].abs() > 0.9 || pre_clip[1].abs() > 0.9;
         if lim {
             self.m_cur.limited_frames += 1;
             if !self.limiting {
@@ -449,6 +464,7 @@ impl Meters {
             self.m_past.limited_frames += b.limited_frames;
             self.m_past.limiter_events += b.limiter_events;
             self.m_past.clip_events += b.clip_events;
+            self.m_past.reduction = self.m_past.reduction.max(b.reduction);
         }
     }
 
@@ -467,6 +483,9 @@ impl Meters {
         mb.limited_frames += self.m_past.limited_frames;
         mb.limiter_events += self.m_past.limiter_events;
         mb.clip_events += self.m_past.clip_events;
+        let gr = |r: f32| if r <= 0.0 { 0.0 } else { -20.0 * (1.0 - r).max(1e-5).log10() };
+        s.gr_db = gr(mb.reduction.max(self.m_ring[(self.idx + BUCKETS - 1) % BUCKETS].reduction));
+        s.gr_db_60s = gr(mb.reduction.max(self.m_past.reduction));
         s.limiter_events_60s = mb.limiter_events;
         s.limited_ms_60s = mb.limited_frames as f32 * 1000.0 / self.sr;
         s.clip_events_60s = mb.clip_events;
