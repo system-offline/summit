@@ -51,8 +51,10 @@ struct SignalsmithStretch {
 		return int(stft.synthesisLatency() + _splitComputation*stft.defaultInterval());
 	}
 	
-	void reset() {
-		stft.reset(0.1);
+	// [Summit] `productWeight`: how much of a full overlap the output is assumed to have already. The
+	// default fades the first ~50 ms in; a small value plays the first block at full level.
+	void reset(Sample productWeight=0.1) {
+		stft.reset(productWeight);
 		stashedInput = stft.input;
 		stashedOutput = stft.output;
 		

@@ -59,6 +59,12 @@ impl Stretch {
         unsafe { sys::signalsmith_stretch_reset(self.inner) }
     }
 
+    /// [Summit] `reset`, with the overlap the output is assumed to have already (0.1 = `reset`:
+    /// the first ~50 ms fade in; a small value plays the first block at full level).
+    pub fn reset_weight(&mut self, product_weight: f32) {
+        unsafe { sys::signalsmith_stretch_reset_weight(self.inner, product_weight) }
+    }
+
     /// Get the current input latency, in frames. This is the delay between
     /// samples passed to process and the center of the any pitch-shift or
     /// stretch effect.

@@ -74,6 +74,10 @@ void signalsmith_stretch_reset(signalsmith_stretch_t *handle) {
     return handle->instance.reset();
 }
 
+void signalsmith_stretch_reset_weight(signalsmith_stretch_t *handle, float product_weight) {
+    return handle->instance.reset(product_weight);
+}
+
 size_t signalsmith_stretch_input_latency(signalsmith_stretch_t *handle) {
     return static_cast<size_t>(handle->instance.inputLatency());
 }

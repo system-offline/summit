@@ -228,6 +228,12 @@ impl DeckStems {
         StemsSnap { ready: self.set.is_some(), active: self.active(), on: self.on, level: self.level }
     }
 
+    /// The priming buffer, for `frames` frames the caller fills.
+    pub fn scratch(&mut self, frames: usize) -> &mut [f32] {
+        let n = 2 * frames.min(self.prime.len() / 2);
+        &mut self.prime[..n]
+    }
+
     /// Fill the stretcher's priming buffer with mixed frames `start..end` (current gains) and
     /// return it. Real-time safe (preallocated; clipped to its capacity from the end).
     pub fn prime_buf(&mut self, mix: &[f32], start: usize, end: usize) -> &[f32] {
