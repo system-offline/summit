@@ -30,7 +30,7 @@ final class CtlModel {
     @ObservationIgnored private var lastSeq: UInt64 = 0
     @ObservationIgnored private var lastRevision: UInt64?
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var visible = 0
+    @ObservationIgnored private(set) var visible = 0
 
     var engine: Engine? { PerformModel.shared.engine }
     var audioOn: Bool { PerformModel.shared.audioOn }

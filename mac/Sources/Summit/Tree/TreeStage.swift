@@ -113,10 +113,14 @@ struct TreeStage: View {
     /// zoom · (narrow windows) the playlist column toggle.
     var controls: some View {
         HStack(spacing: Tokens.s2) {
-            Text(PLS.treeKeys).font(Typo.body(10)).foregroundStyle(Tokens.faint).lineLimit(1).truncationMode(.tail)
-                .opacity(tree.state.isEmpty ? 0 : 1)
-                .layoutPriority(-1)
-                .help(PLS.treeKeys)
+            // [sw-bugs] All of the hint, a shorter one, or none: never cut off in the middle (narrow windows).
+            ViewThatFits(in: .horizontal) {
+                keysHint(PLS.treeKeys)
+                keysHint(PLS.treeKeysShort)
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .opacity(tree.state.isEmpty ? 0 : 1)
+            .layoutPriority(-1)
             Spacer(minLength: Tokens.s2)
             HStack(spacing: Tokens.s2) {
                 Text(PLS.treeShow).font(Typo.body(11)).foregroundStyle(Tokens.muted)
@@ -142,6 +146,10 @@ struct TreeStage: View {
         .padding(.horizontal, Tokens.s3)
         .frame(height: 34)
         .background(Tokens.bg)
+    }
+
+    private func keysHint(_ s: String) -> some View {
+        Text(s).font(Typo.body(10)).foregroundStyle(Tokens.faint).lineLimit(1).fixedSize().help(PLS.treeKeys)
     }
 
     func zoomButton(_ f: Double) {
