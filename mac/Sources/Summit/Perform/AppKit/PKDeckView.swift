@@ -475,11 +475,11 @@ import SwiftUI
         let gridHelp = (n.gridCheck.map { PerfS.gridNotChecked($0) + "\n" } ?? "") + (poor.map { PerfS.gridStaticPoor($0, showing: !n.dynamic) + "\n" } ?? "") + PerfS.gridHelp + (n.dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : "")
         for (g, short, gh) in [(tGrid, true, h), (fGrid, false, CGFloat(22))] {
             var f = PKKey.Face(title: short ? "" : (n.dynamic ? PerfS.gridDynamic : PerfS.gridStatic) + (n.gridCheck == nil ? "" : "?"),
-                               icon: short ? (n.dynamic ? "waveform.path" : "minus") : nil, lit: n.dynamic,
+                               icon: short ? (n.gridCheck != nil ? "questionmark" : n.dynamic ? "waveform.path" : "minus") : nil, lit: n.dynamic,
                                color: n.dynamic && deck.gridUnsure ? PKColor.violet : PKColor.cyan, height: gh, dimmed: poor != nil && !n.dynamic)
             f.enabled = gridReason == nil
             g.face = f
-            g.reason = gridReason
+            g.reason = gridReason.map { r in (n.gridCheck.map { PerfS.gridNotChecked($0) + "\n" } ?? "") + r }   // [onebar]
             g.help = gridHelp
         }
         rangePicker.range = deck.pitchRange
@@ -791,7 +791,7 @@ import SwiftUI
             var f = fMaster.face; f.title = short ? "" : PerfS.masterTitle; f.icon = short ? "crown" : nil; fMaster.face = f
             var g = fGrid.face
             g.title = short ? "" : (s.dynamic ? PerfS.gridDynamic : PerfS.gridStatic) + (s.gridCheck == nil ? "" : "?")
-            g.icon = short ? (s.dynamic ? "waveform.path" : "minus") : nil
+            g.icon = short ? (s.gridCheck != nil ? "questionmark" : s.dynamic ? "waveform.path" : "minus") : nil
             fGrid.face = g
             var items = [fRail.idealWidth, fGrid.idealWidth, memRail.idealWidth]
             if !short && s.memory > 0 { items.append(memCount.ideal.width) }
