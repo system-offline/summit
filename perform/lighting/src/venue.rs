@@ -180,6 +180,50 @@ impl Venue {
         }
     }
 
+    /// [rig] Fixture indices for each of a show's group tracks. The rig's own groups and fixture ids win. A show
+    /// written for another rig (none of the names it needs exist here) is fitted instead of staying dark:
+    /// "wedges" = the washes (everything that isn't a bar), "bars" = the bars, both left to right; single-fixture
+    /// tracks (imported SoundSwitch scripts) are spread over this rig's lights in order, washes then bars.
+    pub fn resolve_show(&self, names: &[&str]) -> Vec<Vec<usize>> {
+        let mut out: Vec<Vec<usize>> = names.iter().map(|n| self.resolve_group(n)).collect();
+        if out.iter().all(|g| !g.is_empty()) {
+            return out;
+        }
+        let x = |i: usize| self.fixtures[i].position.map(|p| p[0]).unwrap_or(0.0);
+        let pick = |bars: bool| -> Vec<usize> {
+            let mut v: Vec<usize> = (0..self.fixtures.len())
+                .filter(|&i| {
+                    let f = &self.fixtures[i];
+                    (f.kind == "bar") == bars && f.kind != "fog" && !f.has(ChannelKind::Fog)
+                })
+                .collect();
+            v.sort_by(|a, b| x(*a).total_cmp(&x(*b)));
+            v
+        };
+        let (washes, bars) = (pick(false), pick(true));
+        let has_group = |n: &str| self.groups.iter().any(|g| g.name == n);
+        for (n, g) in names.iter().zip(out.iter_mut()) {
+            // a group the rig defines (even an empty one) is the user's say
+            if !g.is_empty() || has_group(n) {
+                continue;
+            }
+            match *n {
+                "wedges" => *g = if washes.is_empty() { bars.clone() } else { washes.clone() },
+                "bars" => *g = bars.clone(),
+                _ => {}
+            }
+        }
+        // Single-fixture tracks: only when the rig has none of them (a light removed from the show's own rig stays out).
+        let singles: Vec<usize> = (0..names.len()).filter(|&i| names[i].starts_with("fixture:")).collect();
+        if !singles.is_empty() && singles.iter().all(|&i| out[i].is_empty()) {
+            let lights: Vec<usize> = washes.iter().chain(&bars).copied().collect();
+            for (j, &fx) in lights.iter().enumerate() {
+                out[singles[j * singles.len() / lights.len()]].push(fx);
+            }
+        }
+        out
+    }
+
     /// Universes used (sorted).
     pub fn universes(&self) -> Vec<u16> {
         let mut u: Vec<u16> = self.fixtures.iter().map(|f| f.universe).collect();

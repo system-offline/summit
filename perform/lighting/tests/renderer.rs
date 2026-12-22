@@ -1,6 +1,7 @@
 //! Renderer: deck positions (loops, rate, extrapolation), crossfader mixing, follow-master,
 //! master dimmer / blackout, DMX layout; outputs: Art-Net packet format + localhost, Enttec mock.
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use perform_lighting::output::{artnet, enttec, DmxOutput};
 use perform_lighting::render::DeckShow;
@@ -219,6 +220,10 @@ fn enttec_usb_pro_framing_on_a_mock_port() {
     u1[0] = 255;
     u1[511] = 3;
     out.send(&[(0, [9u8; 512]), (1, u1)]).unwrap();
+    for _ in 0..500 {
+        if !mock.0.lock().unwrap().is_empty() { break; }
+        std::thread::sleep(Duration::from_millis(2)); // [rig] written on the port's own thread
+    }
     let w = mock.0.lock().unwrap();
     assert_eq!(w.len(), 1, "only the configured universe is sent");
     let f = &w[0];
@@ -227,4 +232,43 @@ fn enttec_usb_pro_framing_on_a_mock_port() {
     assert_eq!(f[5], 255);
     assert_eq!(f[516], 3);
     assert_eq!(f[517], 0xE7);
+}
+
+/// [rig] A port that hangs or is gone never holds up the render thread; it is reopened on its own thread, and the
+/// error clears once frames go out again.
+#[test]
+fn enttec_reconnects_off_the_render_thread() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Dead;
+    impl enttec::SerialIo for Dead {
+        fn write_all(&mut self, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::Error::other("unplugged"))
+        }
+    }
+    let mock = MockSerial::default();
+    let opens = Arc::new(AtomicUsize::new(0));
+    let (m, o) = (mock.clone(), opens.clone());
+    let me = std::thread::current().id();
+    let mut out = enttec::Enttec::with_opener("/dev/mock", 0, Some(Box::new(Dead)), Box::new(move || {
+        assert_ne!(std::thread::current().id(), me, "reopened on the sending thread");
+        std::thread::sleep(Duration::from_millis(300)); // a slow driver
+        o.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(m.clone()))
+    }));
+    let (t0, mut worst, mut failed, mut recovered) = (Instant::now(), Duration::ZERO, false, false);
+    while t0.elapsed() < Duration::from_secs(5) && !recovered {
+        let t = Instant::now();
+        let r = out.send(&[(0, [7u8; 512])]);
+        worst = worst.max(t.elapsed());
+        failed |= r.is_err();
+        recovered = failed && r.is_ok();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(failed && recovered, "failed {failed}, recovered {recovered}");
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+    assert!(worst < Duration::from_millis(100), "send waited {worst:?} for the port");
+    out.blackout(&[0]);
+    drop(out);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(mock.0.lock().unwrap().last().unwrap()[5], 0, "the rig is left dark");
 }

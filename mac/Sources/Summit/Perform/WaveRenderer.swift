@@ -213,74 +213,83 @@ final class PerformWaveRenderer: @unchecked Sendable {
 
     struct WaveU {
         float2 size;      // drawable px
-        float tStart;     // seconds at x = 0
-        float secPerPx;
-        float colDur;     // seconds per column
+        float x0;         // px of column firstCol's left edge
+        float colPx;      // column width px (>= 1)
+        int binsPerCol;
         int firstCol;
         int cols;
-        float bps;
         int binCount;
-        float playhead;
+        float playheadX;  // px
         float dim;        // brightness of the played part
         float gain;
         float top;        // lane top px
         float height;     // lane height px
     };
 
-    struct WOut { float4 pos [[position]]; float4 color; };
+    struct WOut { float4 pos [[position]]; float3 color [[flat]]; float dy; float h; float left [[flat]]; float playheadX [[flat]]; float played [[flat]]; };
     constant int MAXLEVEL = \(maxLevel);
 
     constant float3 bandColor[3] = { float3(0.184, 0.482, 1.0), float3(0.486, 0.784, 1.0), float3(0.949, 0.984, 1.0) };
     constant float bandScale[3] = { 1.0, 0.78, 0.55 };
 
+    // Half height (px) of column k in one band; -1 off the track.
+    static float waveHalf(int k, uint band, constant WaveU& u, const device uchar* bins) {
+        int b0 = clamp(k * u.binsPerCol, 0, u.binCount);
+        int b1 = clamp((k + 1) * u.binsPerCol, 0, u.binCount);
+        int n = b1 - b0;
+        if (n <= 0) return -1.0;
+        // [perfwave] zoom levels precomputed at load (maxTable): exact column max in two reads
+        int L = min(MAXLEVEL, 31 - int(clz(uint(n))));
+        int w = 1 << L;
+        const device uchar* t = bins + L * u.binCount * 3 + int(band);
+        float a = float(t[(b1 - w) * 3]);
+        for (int b = b0; b + w < b1; b += w) { a = max(a, float(t[b * 3])); }
+        return max(pow(a / 255.0, 0.85) * bandScale[band] * u.gain * u.height * 0.5, 0.5);
+    }
+
+    // [swcpu] One strip per column. A falling level slopes down to the next column (no stairs when zoomed in); a rising
+    // one jumps at the column's own edge, so an attack stays upright exactly on its beat. Edges are soft over one pixel:
+    // the outline from the fragment's distance to it, the left edge by its coverage. Each strip runs half a pixel under
+    // the next one, so the joints stay solid.
     vertex WOut waveVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                            constant WaveU& u [[buffer(0)]], const device uchar* bins [[buffer(1)]]) {
         uint band = iid / uint(u.cols);
-        uint col = iid % uint(u.cols);
-        int k = u.firstCol + int(col);
-        float t0 = float(k) * u.colDur;
-        float t1 = t0 + u.colDur;
-        int b0 = int(floor(t0 * u.bps));
-        int b1 = max(b0 + 1, int(floor(t1 * u.bps)));
-        b0 = clamp(b0, 0, u.binCount);
-        b1 = clamp(b1, 0, u.binCount);
-        int n = b1 - b0;
-        float a = 0.0;
-        if (n > 0) {
-            // [perfwave] zoom levels precomputed at load (maxTable): exact column max in two reads
-            int L = min(MAXLEVEL, 31 - int(clz(uint(n))));
-            int w = 1 << L;
-            const device uchar* t = bins + L * u.binCount * 3 + int(band);
-            a = float(t[(b1 - w) * 3]);
-            for (int b = b0; b + w < b1; b += w) { a = max(a, float(t[b * 3])); }
-        }
-        a = a / 255.0;
-        a = pow(a, 0.85) * bandScale[band] * u.gain;
-        float x0 = (t0 - u.tStart) / u.secPerPx;
-        float x1 = (t1 - u.tStart) / u.secPerPx;
+        int i = int(iid % uint(u.cols));
+        float h = waveHalf(u.firstCol + i, band, u, bins);
+        // Columns of a pixel or so (overview, zoomed out) keep their full height: a slope would only blunt the peaks.
+        if (vid & 1) { h = mix(h, min(h, waveHalf(u.firstCol + i + 1, band, u, bins)), saturate((u.colPx - 1.5) / 0.75)); }
         float mid = u.top + u.height * 0.5;
-        float h = max(a * u.height * 0.5, n > 0 ? 0.5 : 0.0);
-        float x = (vid & 1) ? x1 : x0;
-        float y = (vid & 2) ? mid + h : mid - h;
+        float dy = (h + 1.0) * ((vid & 2) ? 1.0 : -1.0);
+        float left = u.x0 + float(i) * u.colPx;
+        float x = (vid & 1) ? left + u.colPx + 0.5 : left - 0.5;
         WOut o;
-        o.pos = float4(x / u.size.x * 2.0 - 1.0, 1.0 - y / u.size.y * 2.0, 0, 1);
-        float3 c = bandColor[band];
-        float played = t1 <= u.playhead ? (band == 2 ? u.dim * 0.6 : u.dim) : 1.0;
-        o.color = float4(c * played, 1.0);
+        o.pos = float4(x / u.size.x * 2.0 - 1.0, 1.0 - (mid + dy) / u.size.y * 2.0, 0, 1);
+        o.color = bandColor[band];
+        o.dy = dy;
+        o.h = h;
+        o.left = left;
+        o.playheadX = u.playheadX;
+        o.played = band == 2 ? u.dim * 0.6 : u.dim;
         return o;
     }
 
-    fragment float4 waveFragment(WOut in [[stage_in]]) { return in.color; }
+    fragment float4 waveFragment(WOut in [[stage_in]]) {
+        float slope = dfdx(in.h);
+        float a = saturate((in.h - abs(in.dy)) / sqrt(1.0 + slope * slope) + 0.5) * saturate(in.pos.x + 0.5 - in.left);
+        return float4(in.color * mix(in.played, 1.0, saturate(in.pos.x - in.playheadX + 0.5)), a);
+    }
 
     struct Rect { float4 r; float4 color; float4 uv; float4 k; };
-    struct RU { float2 size; };
-    struct ROut { float4 pos [[position]]; float4 color; float2 uv; float2 local; float kind; float4 dash; };
+    struct RU { float2 size; float aa; float pad; };
+    struct ROut { float4 pos [[position]]; float4 color; float2 uv; float2 local; float kind; float4 dash; float2 edge [[flat]]; };
 
     vertex ROut rectVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                            constant RU& u [[buffer(0)]], const device Rect* rects [[buffer(1)]]) {
         Rect R = rects[iid];
         float2 l = float2((vid & 1) ? 1.0 : 0.0, (vid & 2) ? 1.0 : 0.0);
-        float x = mix(R.r.x, R.r.z, l.x);
+        // [swcpu] Solid rectangles in the scrolling lane: half a pixel wider each side, their x coverage in the fragment.
+        bool soft = u.aa > 0.5 && R.k.x < 0.5;
+        float x = soft ? mix(R.r.x - 0.5, R.r.z + 0.5, l.x) : mix(R.r.x, R.r.z, l.x);
         float y = mix(R.r.y, R.r.w, l.y);
         ROut o;
         o.pos = float4(x / u.size.x * 2.0 - 1.0, 1.0 - y / u.size.y * 2.0, 0, 1);
@@ -289,6 +298,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
         o.local = l;
         o.kind = R.k.x;
         o.dash = R.uv;
+        o.edge = soft ? float2(R.r.x, R.r.z) : float2(-1e9, 1e9);
         return o;
     }
 
@@ -298,14 +308,18 @@ final class PerformWaveRenderer: @unchecked Sendable {
             c.a *= atlas.sample(s, in.uv).r;
         } else if (in.kind > 1.5 && in.kind < 2.5) {   // triangle pointing down
             float w = 1.0 - in.local.y;
-            if (abs(in.local.x - 0.5) * 2.0 > w) discard_fragment();
+            float e = w - abs(in.local.x - 0.5) * 2.0;
+            c.a *= saturate(e / max(length(float2(dfdx(e), dfdy(e))), 1e-5) + 0.5);
         } else if (in.kind > 2.5 && in.kind < 3.5) {   // triangle pointing up
             float w = in.local.y;
-            if (abs(in.local.x - 0.5) * 2.0 > w) discard_fragment();
+            float e = w - abs(in.local.x - 0.5) * 2.0;
+            c.a *= saturate(e / max(length(float2(dfdx(e), dfdy(e))), 1e-5) + 0.5);
         } else if (in.kind > 3.5) {                     // [vocals] dashed along x (4) / y (5): period, x0, y0 in r.uv
             float p = max(in.dash.x, 2.0);
             float v = in.kind < 4.5 ? in.pos.x - in.dash.y : in.pos.y - in.dash.z;
             if (fmod(v, p) > p * 0.5) discard_fragment();
+        } else if (in.kind < 0.5) {
+            c.a *= saturate(min(in.pos.x + 0.5, in.edge.y) - max(in.pos.x - 0.5, in.edge.x));
         }
         return c;
     }
@@ -327,14 +341,13 @@ struct PerformGPURect {
 /// Matches `WaveU`.
 struct PerformWaveUniforms {
     var size: SIMD2<Float>
-    var tStart: Float
-    var secPerPx: Float
-    var colDur: Float
+    var x0: Float
+    var colPx: Float
+    var binsPerCol: Int32
     var firstCol: Int32
     var cols: Int32
-    var bps: Float
     var binCount: Int32
-    var playhead: Float
+    var playheadX: Float
     var dim: Float
     var gain: Float
     var top: Float

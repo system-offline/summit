@@ -305,8 +305,9 @@ extension FastRowView: NSViewToolTipOwner {
         clip.postsBoundsChangedNotifications = true
         let box = Box(table)
         box.cells = cells
-        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: nil) { _ in
-            MainActor.assumeIsolated { box.scrolled(); box.schedule() }
+        // [sw-bugs] The table owns the box and the observer: a strong box here kept both for good.
+        NoteObservers.of(table).on(NSView.boundsDidChangeNotification, object: clip) { [weak box] _ in
+            MainActor.assumeIsolated { box?.scrolled(); box?.schedule() }
         }
         box.schedule()
         objc_setAssociatedObject(table, &key, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)

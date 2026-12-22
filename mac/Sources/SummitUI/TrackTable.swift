@@ -296,7 +296,7 @@ public struct TrackTable: NSViewRepresentable {
         FastRowPrefetch.attach(table) { [weak coordinator] row in coordinator?.cells(row) ?? [] }   // [aklib]
         // [aklib] Column widths set by the fit (sizeToFit) / restore don't always pass through tile(): redraw the rows' text.
         for n in [NSTableView.columnDidResizeNotification, NSTableView.columnDidMoveNotification] {
-            NotificationCenter.default.addObserver(forName: n, object: table, queue: nil) { [weak table] _ in
+            NoteObservers.of(table).on(n, object: table) { [weak table] _ in
                 MainActor.assumeIsolated { if let table { FastRowView.invalidate(table) } }
             }
         }
@@ -1377,7 +1377,6 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
 @MainActor public enum TrackColumnPrefs {
     static let store = UserDefaults(suiteName: (Bundle.main.bundleIdentifier ?? "summit") + ".fastprefs") ?? .standard
     static var fitting = false
-    private static var observers: [ObjectIdentifier: [NSObjectProtocol]] = [:]
     static func key(_ name: String) -> String { "tracks.columns.\(name)" }
 
     static func attach(_ t: NSTableView, name: String) {
@@ -1390,14 +1389,12 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
         } else {
             restore(t, name)
         }
-        let nc = NotificationCenter.default
         let save: @Sendable (Notification) -> Void = { [weak t] _ in
             MainActor.assumeIsolated { if let t, !fitting, !restoring { TrackColumnPrefs.save(t, name) } }
         }
-        observers[ObjectIdentifier(t)] = [
-            nc.addObserver(forName: NSTableView.columnDidResizeNotification, object: t, queue: nil, using: save),
-            nc.addObserver(forName: NSTableView.columnDidMoveNotification, object: t, queue: nil, using: save),
-        ]
+        let notes = NoteObservers.of(t)   // [sw-bugs] freed with the table (a dictionary by address kept them all)
+        notes.on(NSTableView.columnDidResizeNotification, object: t, save)
+        notes.on(NSTableView.columnDidMoveNotification, object: t, save)
     }
     private static var restoring = false
     static func restore(_ t: NSTableView, _ name: String) {

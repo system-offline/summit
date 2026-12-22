@@ -189,6 +189,10 @@ enum FidS {
             return Line(title: t("headroom", "Master {tp} dBTP: under 1 dB of headroom", ["tp": db1(v)]),
                         why: t("headroomWhy", "One hot transition away from overs."),
                         fix: t("oversFix", "Pull the channel or master faders down 1–2 dB."))
+        case "limiter" where b > 0:
+            return Line(title: t("limiterGR", "Limiter: up to −{gr} dB, {n}× ({ms} ms) in the last minute", ["gr": String(format: "%.1f", b), "n": Int(v), "ms": Int(a.rounded())]),
+                        why: t("limiterGRWhy", "Loud tracks overlap: the peaks are turned down so nothing clips."),
+                        fix: t("limiterGRFix", "Over 3 dB you may hear it: lower the master or a channel fader."))
         case "limiter":
             return Line(title: t("limiter", "Output soft clip engaged {n}× ({ms} ms) in the last minute", ["n": Int(v), "ms": Int(a.rounded())]),
                         why: t("limiterWhy", "Above −0.9 dBFS the output waveshaper adds distortion."),
@@ -213,6 +217,7 @@ enum FidS {
     static func masterLine(_ m: FidelityMaster) -> String {
         var p = [t("mTP", "{tp} dBTP", ["tp": db1(Double(m.tp10s))])]
         p.append(t("mLUFS", "{l} LUFS-S", ["l": db1(Double(m.lufsS))]))
+        if let g = m.grDb, g >= 0.1 { p.append(t("mGR", "limiter −{g} dB", ["g": String(format: "%.1f", g)])) }
         if m.overs60s > 0 { p.append(t("mOvers", "{n} overs/min", ["n": m.overs60s])) }
         return p.joined(separator: " · ")
     }

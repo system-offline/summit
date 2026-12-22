@@ -71,6 +71,9 @@ public struct FidelityMaster: Decodable, Equatable, Sendable {
     public var lufsM: Float
     public var lufsS: Float
     public var limiterEvents60s: Int
+    /// The limiter's gain reduction (dB), now and the most in 60 s.
+    public var grDb: Float?
+    public var grDb60s: Float?
     public var engineRate: Int
     public var deviceRate: Int?
     public var recording: FidelityRec?
@@ -78,7 +81,7 @@ public struct FidelityMaster: Decodable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case level, items, tp10s = "tp10S", tp60s = "tp60S", overs60s = "overs60S", lufsM, lufsS
-        case limiterEvents60s = "limiterEvents60S", engineRate, deviceRate, recording, metersOn
+        case limiterEvents60s = "limiterEvents60S", grDb, grDb60s = "grDb60S", engineRate, deviceRate, recording, metersOn
     }
 }
 

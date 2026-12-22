@@ -397,6 +397,11 @@ fn fit_in(id: &str, a: &Analysis, p: &GenParams, secs: &[Sec]) -> Option<Fit> {
             if drops.len() < 2 {
                 return None;
             }
+            // a first drop at 12 % reads as a broken show anywhere but in the hold-back style: elsewhere it is
+            // the user's to add (+), never Auto's (it took the first drop of 35 in 112 tracks)
+            if p.style != "restraint" && !p.ideas.with.iter().any(|w| w == "pianissimo") {
+                return None;
+            }
             let (d1, d2) = (drops[0], drops[1]);
             let (e1, e2) = (secs[d1].energy, secs[d2].energy);
             if (e1 - e2).abs() > 0.2 || e1 > e2 + 0.05 {

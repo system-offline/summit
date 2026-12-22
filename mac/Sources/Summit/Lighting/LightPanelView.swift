@@ -36,6 +36,8 @@ import SwiftUI
     private var showsBottom: LLeafHost?
     // Pixel bars
     private var pixels: KeptHostingView?
+    // Rig
+    private var rig: KeptHostingView?
 
     var narrow = false { didSet { if narrow != oldValue { applied = nil; needsLayout = true } } }
     /// The divider is being dragged: width-dependent hosts wait (see the type's comment).
@@ -131,9 +133,9 @@ import SwiftUI
     }
 
     /// [aklight] The Tracks / Light shows / Pixel bars tabs (`LightSideTabs` in AppKit: the compact segmented control).
-    static let sides = ["tracks", "shows", "pixels"]   // [pixels]
+    static let sides = ["tracks", "shows", "pixels", "rig"]   // [pixels]
     private func buildTabs() {
-        let t = LSegmented([L("light.side.tracks", en: "Tracks"), L("light.side.shows", en: "Light shows"), L("light.side.pixels", en: "Pixel bars")])
+        let t = LSegmented([L("light.side.tracks", en: "Tracks"), L("light.side.shows", en: "Shows"), L("light.side.pixels", en: "Pixel bars"), L("light.side.rig", en: "Rig")])
         t.selected = Self.sides.firstIndex(of: side) ?? 0
         t.onPick = { k in LightModel.shared.snapshotSide = nil; UserDefaults.standard.set(Self.sides[k], forKey: "light.side") }
         t.trailing = -0.25   // as the stage strip's (same compact Segmented)
@@ -147,7 +149,7 @@ import SwiftUI
         steps[k]()
     }
 
-    private func isTracks(_ s: String) -> Bool { s != "shows" && s != "pixels" }
+    private func isTracks(_ s: String) -> Bool { s != "shows" && s != "pixels" && s != "rig" }
     private func buildHeader() {
         guard browserHeader == nil else { return }
         let hv = LBrowserHeaderView(state: browserState, playlists: app?.playlists)
@@ -199,10 +201,13 @@ import SwiftUI
             applied = nil
         } else if s == "pixels", pixels == nil {
             pixels = host(LightPixelPanel())
+        } else if s == "rig", rig == nil {
+            rig = host(LightRigPanel())
         } else if isTracks(s) {
             buildHeader(); buildPane()
         }
-        let isShows = s == "shows", isPixels = s == "pixels", isTracks = !isShows && !isPixels
+        let isShows = s == "shows", isPixels = s == "pixels", isRig = s == "rig", isTracks = self.isTracks(s)
+        if !isRig { LightRigModel.shared.stopCheck() }   // [rig] the check ends with its tab
         for v in [showsTop, showsBottom, showsBg] as [NSView?] { v?.isHidden = !isShows }
         // The list or its empty state (the empty state's button must take clicks: the table is not over it).
         let list = LightShowsListState.shared
@@ -210,9 +215,13 @@ import SwiftUI
         if showsTop != nil { shows.scroll.isHidden = !isShows || noRows }
         showsEmpty?.isHidden = !isShows || !noRows
         pixels?.isHidden = !isPixels
+        rig?.isHidden = !isRig
         for v in [browserHeader, browserLine, browserPane] as [NSView?] { v?.isHidden = !isTracks }
+        browserPane?.takeController()   // [sw-bugs] nothing while the tab or the screen is hidden
         needsLayout = true
     }
+    /// [sw-bugs] Lighting was shown: the controller browses its track list (when that tab is up).
+    func screenShown() { browserPane?.takeController() }
 
     override func layout() {
         super.layout()
@@ -261,6 +270,7 @@ import SwiftUI
             set(showsEmpty, CGRect(x: 0, y: tH, width: w, height: listR.height))
             set(bottom, CGRect(x: 0, y: ch - bH, width: w, height: bH))
         }
+        if let p = rig, !p.isHidden { set(p, CGRect(x: 0, y: 0, width: w, height: ch)) }
         if let p = pixels, !p.isHidden { set(p, CGRect(x: 0, y: 0, width: w, height: ch)) }
     }
 
@@ -279,8 +289,9 @@ struct LightSideTabs: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
-                                              ("shows", L("light.side.shows", en: "Light shows")),
-                                              ("pixels", L("light.side.pixels", en: "Pixel bars"))],   // [pixels]
+                                              ("shows", L("light.side.shows", en: "Shows")),
+                                              ("pixels", L("light.side.pixels", en: "Pixel bars")),
+                                              ("rig", L("light.side.rig", en: "Rig"))],   // [pixels]
                   compact: true)
             .fixedSize()
     }

@@ -58,28 +58,29 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
-/// (Re-pinned by redfix: scheme builds no longer wash to white.)
+/// (Re-pinned by redfix: scheme builds no longer wash to white. Re-pinned by [looks]: groove lock, the
+/// drop hit, the breath, strobe / chase caps, clean reds, per-track scheme lean.)
 /// Fingerprints of the High show on the synthetic story track, taken on main at 00a51b1 (before
 /// energy levels) with `cargo run --release -p perform_lighting --example energy_golden`:
 /// style, seed, Ideas manual, Ideas auto. If the generator is changed on purpose, re-pin them
 /// with that example; if this fails after touching `energy/`, the High show is no longer the
 /// show as it was.
 const GOLDEN: &[(&str, u64, u64, u64)] = &[
-    ("club", 1, 0x4bef8023d56a41e5, 0xa69a986d38fa231b),
-    ("club", 7, 0xe97dc5f8cb353ce5, 0x90db02e0a184a214),
-    ("club", 48213, 0x0a3f9e88731d19db, 0xb3e0429cb6f04331),
-    ("chill", 1, 0xf9467a0abe5a3612, 0x14c775f6d13ee693),
-    ("chill", 7, 0x8ddd3b9e4e5f528d, 0xc56db3acb691d6b4),
-    ("chill", 48213, 0x190ce530f1712a0e, 0xeec05a1aa01754a1),
-    ("party", 1, 0x0274ae2c2daa5b0c, 0x758cb558c34a04ce),
-    ("party", 7, 0x4a7992f9ac6daefa, 0x167af3daefb1f17b),
-    ("party", 48213, 0x071a2a7b0267d2a9, 0x81b2da7bf5ea58f1),
-    ("big_room", 1, 0x14ba842f4f015350, 0xe9985d4602aeb6c5),
-    ("big_room", 7, 0x72e2ba50982e4414, 0x46ba351bf720f20f),
-    ("big_room", 48213, 0x25ff1306ceca0d13, 0x26c78c9fad9e8969),
-    ("restraint", 1, 0x98896b50ff5eb6dc, 0x57ede18dde31f470),
-    ("restraint", 7, 0xe86514cfcc397429, 0x210f7137939c12dc),
-    ("restraint", 48213, 0x4bf4def125a28e6d, 0x32b8b0d5b6fd4c95),
+    ("club", 1, 0xbf7306d70d82d42f, 0xc5e17a9c8502637c),
+    ("club", 7, 0x3f0cd92bd57c6b2d, 0x414f25236377729f),
+    ("club", 48213, 0x8c3ac1b2016c7be9, 0xd6c3430caf8a5332),
+    ("chill", 1, 0x025c3a2475a4be9d, 0x6fe28e884c65cc26),
+    ("chill", 7, 0x1a5f9715b257725c, 0x03ad2f8b6847a882),
+    ("chill", 48213, 0xf5bdb199577f94ba, 0xc3152ed71aedd61e),
+    ("party", 1, 0x5307ee1ea4639434, 0x9174aeafec129d82),
+    ("party", 7, 0x7b0a9881060fa527, 0x36f0c22abafe2d71),
+    ("party", 48213, 0xd35369e0ece1b9e5, 0x98a326661e05e886),
+    ("big_room", 1, 0x02754148415dd399, 0x1abc11f92057edae),
+    ("big_room", 7, 0x7eb893642d87eb9a, 0x5acd488bc385c8e0),
+    ("big_room", 48213, 0xddb810b411b31cd4, 0xf2d62762ba11871d),
+    ("restraint", 1, 0x564fd26ce3af118e, 0x7a8e36500f10daf6),
+    ("restraint", 7, 0x8cce98832bd441bb, 0x03ad22b39df86625),
+    ("restraint", 48213, 0x308c4098eeabdebb, 0x990d9985baabfaee),
 ];
 
 #[test]

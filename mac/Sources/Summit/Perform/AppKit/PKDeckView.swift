@@ -45,6 +45,10 @@ import SwiftUI
     private let remaining = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium), align: .left)
     private let status = PKLabel("", font: PKFont.label(9.5), color: PKColor.cyan, kern: 1)
     private let rate = PerformLiveLabel(font: PKFont.mono(11), align: .right)
+    /// [swperf] "BREAK · DROP in 8 bars" and the song's sections under the overview.
+    let section = PerformLiveLabel(font: PKFont.label(11), align: .right)
+    let countdown = PerformSectionCountdown()
+    let ribbon = PKSectionRibbon()
 
     // transport
     private let cueKey = PKKey()
@@ -130,7 +134,7 @@ import SwiftUI
         gridIcon = PKIconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) {
             if let id = me?.model.trackIDs[d] { GridEditorWindows.shared.open(uid: id) }
         }
-        eject = PKIconButton("eject", size: 11, help: PerfS.ejectHelp) { me?.model.eject(d) }
+        eject = PKIconButton("eject", size: 11, help: PerfS.ejectHelp) { me?.model.ejectButton(d) }
         overflow = PKIconButton("ellipsis", size: 11, help: PerfS.moreDeckHelp) { me?.toggleOverflow() }
         moreButton = PKIconButton("chevron.up", size: 10, help: PerfS.lessHelp) {
             PKPrefs.shared.more.toggle()   // every deck follows (PKObservation)
@@ -195,7 +199,11 @@ import SwiftUI
             return (String(format: "%+.2f%%", (r - 1) * 100), abs(r - 1) < 0.0001 ? NSTokens.faint : NSTokens.tube)
         }
         rate.toolTip = PerfS.tempoReadoutHelp
-        for v in [elapsed, remaining, status, rate] as [NSView] { addSubview(v) }
+        section.model = m
+        section.provider = { [countdown] m in countdown.text(at: m.playhead[d], bpm: m.decks[d].bpm, looping: m.decks[d].loopBeats != nil) }
+        section.toolTip = PerfSectionS.help
+        section.uiAnchor("perf.section.\(d)")
+        for v in [elapsed, remaining, status, section, rate, ribbon] as [NSView] { addSubview(v) }
 
         // transport
         cueKey.face = PKKey.Face(color: PKColor.cue, heroKey: true)
@@ -433,6 +441,10 @@ import SwiftUI
         let statusText = loading ? PerfS.loading : deck.loopBeats.map { PerfS.looping($0) } ?? (deck.synced ? PerfS.synced : "")
         status.set(statusText, color: deck.synced ? PKColor.green : PKColor.cyan)
 
+        let tl = deck.loaded ? PerformSectionStore.shared.timeline(deck: d, uid: id, gen: deck.loadGen, core: app?.core.core) : nil
+        countdown.timeline = tl
+        ribbon.set(tl, duration: deck.duration)
+
         // transport
         let h: CGFloat = four ? 22 : 26
         cueKey.reason = reason
@@ -562,6 +574,7 @@ import SwiftUI
         y += hh + gap
         let oh: CGFloat = four ? 22 : compact ? 30 : 38
         place(overview, CGRect(x: cx0, y: y, width: cw, height: oh))
+        place(ribbon, CGRect(x: cx0, y: y + oh + 1, width: cw, height: 3))   // in the gap under the overview: moves nothing
         y += oh + gap
         y += layoutTime(x: cx0, y: y, w: cw) + gap
         y += layoutTransport(x: cx0, y: y, w: cw) + gap
@@ -730,6 +743,11 @@ import SwiftUI
         let rx = x + w - rw
         status.place(in: CGRect(x: sx, y: cy(st.height), width: max(min(st.width, rx - sx - Tokens.s2), 0), height: st.height))
         place(rate, CGRect(x: rx - 2, y: cy(rh) - 2, width: rw + 4, height: rh))
+        // The countdown takes the room between the status and the tempo change; hidden where it can't fit whole.
+        let secFont = PKFont.label(11), secH = PKFont.box(secFont)
+        let from = sx + (st.width > 0 ? st.width + Tokens.s2 : 0), room = rx - Tokens.s2 - from
+        show(section, room >= PKFont.width("CHORUS · CHORUS in 128 bars", secFont) + 4)
+        if !section.isHidden { place(section, CGRect(x: from, y: cy(secH), width: room, height: secH)) }
         return h
     }
 

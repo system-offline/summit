@@ -67,7 +67,7 @@ struct FidelityLineView: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(String(format: "%.2f", item.score)).font(Typo.mono(9.5)).foregroundStyle(Tokens.faint)
+            Text(String(format: "%.2f", item.score)).font(Typo.mono(9.5)).foregroundStyle(Tokens.muted)
                 .help(FidS.rankHelp)
         }
     }
@@ -104,7 +104,7 @@ struct FidelityDeckPopover: View {
             } else {
                 Text(FidS.empty).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }
-            Text(FidS.rankHelp).font(Typo.body(10)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+            Text(FidS.rankHelp).font(Typo.body(10)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
         .padding(Tokens.s3)
         .onExitCommand { NSApp.keyWindow?.performClose(nil) }
@@ -128,7 +128,7 @@ struct FidelityDeckPopover: View {
             Text(FidS.sourceBand(s)).font(Typo.mono(11)).foregroundStyle(Tokens.text)
             if let n = FidS.transcode(s) { Text(n).font(Typo.body(11)).foregroundStyle(FidColor.amber).fixedSize(horizontal: false, vertical: true) }
             Text(FidS.sourcePeaks(s)).font(Typo.mono(10.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
-            Text(fid.measuredMs[d].map(FidS.measuredIn) ?? FidS.fromLibrary).font(Typo.body(10)).foregroundStyle(Tokens.faint)
+            Text(fid.measuredMs[d].map(FidS.measuredIn) ?? FidS.fromLibrary).font(Typo.body(10)).foregroundStyle(Tokens.muted)
         } else if let e = fid.sourceError[d] {
             Text(e).font(Typo.body(11)).foregroundStyle(Tokens.danger).fixedSize(horizontal: false, vertical: true)
         }
@@ -154,7 +154,7 @@ struct FidelityMasterLine: View {
             HStack(spacing: 6) {
                 let m = fid.ledger?.master
                 Circle().fill(FidColor.of(m?.level ?? "info").opacity((m?.level ?? "info") == "info" ? 0.45 : 1)).frame(width: 6, height: 6)
-                Text(FidS.masterWord.uppercased()).font(Typo.label(8)).tracking(1).foregroundStyle(Tokens.faint)
+                Text(FidS.masterWord.uppercased()).font(Typo.label(8)).tracking(1).foregroundStyle(Tokens.muted)
                 Text(m.map(FidS.masterLine) ?? "— dBTP · — LUFS-S").font(Typo.mono(compact ? 9 : 10)).foregroundStyle(Tokens.muted)
                     .lineLimit(1).truncationMode(.tail)
             }
@@ -196,7 +196,7 @@ struct FidelityMasterPopover: View {
             } else {
                 Text(PerfS.audioOffHint).font(Typo.body(11.5)).foregroundStyle(Tokens.muted)
             }
-            Text(FidS.rankHelp).font(Typo.body(10)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+            Text(FidS.rankHelp).font(Typo.body(10)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
         .padding(Tokens.s3)
     }
@@ -215,7 +215,7 @@ struct FidelityReportView: View {
             if report.worst.isEmpty {
                 Text(FidS.reportClean).font(Typo.body(11)).foregroundStyle(Tokens.green)
             } else {
-                Text(FidS.reportWorst).font(Typo.body(10)).foregroundStyle(Tokens.faint)
+                Text(FidS.reportWorst).font(Typo.body(10)).foregroundStyle(Tokens.muted)
                 ForEach(report.worst, id: \.self) { m in
                     Button { seek?(m.t) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {

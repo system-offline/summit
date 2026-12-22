@@ -10,8 +10,9 @@ enum RecS {
 
     // record button
     static var record: String { t("record", "Rec") }
-    static var recordHelp: String { t("recordHelp", "Record the mix (the master output) to a file in Music › Summit Recordings, with an automatic tracklist. Click again to stop.") }
-    static func recordingHelp(_ path: String) -> String { t("recordingHelp", "Recording to {p}. Click to stop and save.", ["p": path]) }
+    static var recordHelp: String { t("recordHelp", "Record the mix (the master output) to a file in Music › Summit Recordings, with an automatic tracklist. To stop, click twice: the first click asks.") }
+    static func recordingHelp(_ path: String) -> String { t("recordingHelp", "Recording to {p}. Click to stop and save; it asks first, so one stray click can't end the recording.", ["p": path]) }
+    static var stopAsk: String { t("stopAsk", "Stop rec?") }
     static var stopping: String { t("stopping", "Saving…") }
     static func started(_ name: String) -> String { t("started", "Recording “{n}”", ["n": name]) }
     static func saved(_ name: String, _ n: Int, _ dur: String) -> String { t("saved", "Saved “{n}” · {d} · {c} tracks", ["n": name, "d": dur, "c": n]) }

@@ -9,11 +9,21 @@ import SwiftUI
 @MainActor
 enum PerformWaveZoom {
     static var seconds: Double = {
-        let v = UserDefaults.standard.double(forKey: "perform.zoom")
+        let v = (FastPrefs.read("perform.zoom") as Double?) ?? 0
         return v >= 2 && v <= 64 ? v : 8
     }() {
-        didSet { UserDefaults.standard.set(seconds, forKey: "perform.zoom"); PerformModel.shared.wake() }   // [uifix]
+        didSet {
+            guard seconds != oldValue else { return }
+            PerformModel.shared.wake()   // [uifix]
+            // [swcpu] Every scroll step wrote `UserDefaults.standard`, which re-evaluates every @AppStorage view in the
+            // app: FastPrefs, once the zooming pauses.
+            save?.invalidate()
+            save = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { _ in
+                MainActor.assumeIsolated { FastPrefs.store.set(seconds, forKey: "perform.zoom") }
+            }
+        }
     }
+    private static var save: Timer?
     static func zoom(by factor: Double) { seconds = min(max(seconds * factor, 2), 64) }
 }
 
@@ -66,7 +76,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         } else {
             wantsLayer = true
             // [vocals] snapshots: redraw when vocal regions arrive
-            NotificationCenter.default.addObserver(forName: VocalRegionStore.changed, object: nil, queue: .main) { [weak self] _ in
+            NoteObservers.of(self).on(VocalRegionStore.changed, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.needsDisplay = true }
             }
         }
@@ -198,18 +208,19 @@ final class PerformWaveView: NSView, PerformFrameSink {
         let q: Double
         switch kind {
         case .zoom: q = (ph / (PerformWaveZoom.seconds / max(px, 1)) * 4).rounded()  // quarter-pixel steps
-        case .overview: q = (ph / max(d.duration, 1) * px * 2).rounded()
+        case .overview: q = (ph / max(d.duration, 1) * px).rounded()   // drawn on whole pixels: the step that shows
         }
         var s: [Double] = [q, PerformWaveZoom.seconds, px, Double(bounds.height), Double(m.waveGen[deck]), d.duration, d.cuePoint,
                            Double(d.status.rawValue), d.playing ? 1 : 0, d.loopBeats ?? -1, d.bpm ?? 0, hover ? 1 : 0, d.slipPosition ?? -1,
                            m.waveforms[deck] == nil ? 0 : 1, vrGen, Double(PerformWaveRenderer.tablesReady)]
         for i in 0..<8 { s.append(d.hotcues[i] ?? -1) }
         if let l = m.frame?.deck(deck).loop { s.append(l.start); s.append(l.end) }
+        if let hoverX { s.append(Double(hoverX)) }   // [swcpu] the hover line follows the pointer over a paused deck too
         if kind == .zoom { s.append(Double(PerformAccentStore.shared.gen)) }   // [accents]
         return s
     }
 
-    nonisolated private static func encode(_ r: PerformWaveRenderer, _ inp: WaveInput, _ state: WaveRenderState, cb: MTLCommandBuffer, target: MTLTexture, size: CGSize) {
+    nonisolated static func encode(_ r: PerformWaveRenderer, _ inp: WaveInput, _ state: WaveRenderState, cb: MTLCommandBuffer, target: MTLTexture, size: CGSize) {
         let kind = inp.kind, deck = inp.deck
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -234,7 +245,11 @@ final class PerformWaveView: NSView, PerformFrameSink {
             secPerPx = dur / Double(W)
             tStart = 0
         }
-        func x(_ t: Double) -> Float { Float((t - tStart) / secPerPx) }
+        // [swcpu] The scrolling lane draws edges between pixels (`aa`: coverage in the shader), so lines move by the exact
+        // step of each frame instead of standing still and then jumping a pixel. The overview stands still: whole
+        // pixels, sharp.
+        let aa = kind == .zoom
+        func x(_ t: Double) -> Float { let v = Float((t - tStart) / secPerPx); return aa ? v : v.rounded() }
 
         var rects = state.rects
         rects.removeAll(keepingCapacity: true)
@@ -372,12 +387,12 @@ final class PerformWaveView: NSView, PerformFrameSink {
         rects.withUnsafeBytes { src in
             rb.contents().copyMemory(from: src.baseAddress!, byteCount: src.count)
         }
-        var ru = SIMD2<Float>(W, H)
+        var ru = SIMD4<Float>(W, H, aa ? 1 : 0, 0)
 
         // Rects under the waveform (loop, axis).
         if underCount > 0 {
             enc.setRenderPipelineState(r.rectPipeline)
-            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
             enc.setVertexBuffer(rb, offset: 0, index: 1)
             enc.setFragmentTexture(r.atlas, index: 0)
             enc.setFragmentSamplerState(r.sampler, index: 0)
@@ -389,9 +404,12 @@ final class PerformWaveView: NSView, PerformFrameSink {
             let colDur = max(1, (secPerPx * bins.bps).rounded(.up)) / bins.bps
             let first = Int((tStart / colDur).rounded(.down)) - 1
             let cols = Int((Double(W) * secPerPx / colDur).rounded(.up)) + 3
-            var u = PerformWaveUniforms(size: SIMD2(W, H), tStart: Float(tStart), secPerPx: Float(secPerPx), colDur: Float(colDur),
-                                 firstCol: Int32(first), cols: Int32(cols), bps: Float(bins.bps), binCount: Int32(bins.count),
-                                 playhead: Float(ph), dim: kind == .zoom ? 0.55 : 0.42, gain: kind == .zoom ? 0.96 : 0.92,
+            // x of the first column and the column width are worked out in doubles: seconds in a Float are 0.1 px
+            // coarse late in a long track at the closest zoom.
+            var u = PerformWaveUniforms(size: SIMD2(W, H), x0: Float((Double(first) * colDur - tStart) / secPerPx), colPx: Float(colDur / secPerPx),
+                                 binsPerCol: Int32((colDur * bins.bps).rounded()),
+                                 firstCol: Int32(first), cols: Int32(cols), binCount: Int32(bins.count),
+                                 playheadX: Float((ph - tStart) / secPerPx), dim: kind == .zoom ? 0.55 : 0.42, gain: kind == .zoom ? 0.96 : 0.92,
                                  top: laneTop, height: laneH)
             enc.setRenderPipelineState(r.wavePipeline)
             enc.setVertexBytes(&u, length: MemoryLayout<PerformWaveUniforms>.stride, index: 0)
@@ -402,7 +420,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         // Rects over the waveform (grid, markers, playhead).
         if count > underCount {
             enc.setRenderPipelineState(r.rectPipeline)
-            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
             enc.setVertexBuffer(rb, offset: underCount * MemoryLayout<PerformGPURect>.stride, index: 1)
             enc.setFragmentTexture(r.atlas, index: 0)
             enc.setFragmentSamplerState(r.sampler, index: 0)
@@ -465,8 +483,8 @@ final class PerformWaveView: NSView, PerformFrameSink {
     }
 
     override func mouseEntered(with e: NSEvent) { hover = true }
-    override func mouseExited(with e: NSEvent) { hover = false; hoverX = nil }
-    override func mouseMoved(with e: NSEvent) { hoverX = convert(e.locationInWindow, from: nil).x; model?.wake() }
+    override func mouseExited(with e: NSEvent) { hover = false; hoverX = nil; if kind == .overview { model?.wake() } }
+    override func mouseMoved(with e: NSEvent) { hoverX = kind == .overview ? convert(e.locationInWindow, from: nil).x : nil; if kind == .overview { model?.wake() } }
 
     private func time(atX px: CGFloat) -> Double? {
         guard let m = model, m.decks[deck].loaded else { return nil }
@@ -479,13 +497,33 @@ final class PerformWaveView: NSView, PerformFrameSink {
         }
     }
 
+    /// [swperf] Holding a playing deck's zoomed lane holds the music (`PerformWaveGrab`): from the first drag, or after
+    /// `holdDelay` without moving (a quick click still jumps).
+    static let holdDelay = 0.15
+    private(set) lazy var grab = PerformWaveGrab { [weak self] in self?.dragEnded() }
+    private var holdTimer: Timer?
+    private var grabX: CGFloat = 0
+    private var handCursor = false
+
     override func mouseDown(with e: NSEvent) {
         model?.wake()   // [uifix] full frame rate while you touch it
+        dragEnded()     // a mouse-up that never came
         let p = convert(e.locationInWindow, from: nil)
         downX = p.x
         dragging = false
         downTime = model?.playhead[deck] ?? 0
-        if kind == .zoom { NSCursor.closedHand.push() }
+        guard kind == .zoom else { return }
+        NSCursor.closedHand.push(); handCursor = true
+        guard let m = model, m.decks[deck].playing else { return }
+        let t = Timer(timeInterval: Self.holdDelay, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hold(at: p.x) } }
+        RunLoop.main.add(t, forMode: .common)
+        holdTimer = t
+    }
+
+    private func hold(at x: CGFloat) {
+        holdTimer?.invalidate(); holdTimer = nil
+        guard downX != nil, grab.deck == nil, let m = model, m.decks[deck].playing, let e = m.engine else { return }
+        if grab.begin(deck, engine: e) { grabX = x; dragging = true; m.wake() }
     }
 
     override func mouseDragged(with e: NSEvent) {
@@ -493,23 +531,39 @@ final class PerformWaveView: NSView, PerformFrameSink {
         guard let m = model, let x0 = downX else { return }
         let p = convert(e.locationInWindow, from: nil)
         if !dragging && abs(p.x - x0) < 4 { return }
-        dragging = true
         switch kind {
         case .zoom:
             // Grab the waveform: drag right pulls the music back.
-            m.scrub(deck, to: downTime - Double(p.x - x0) * PerformWaveZoom.seconds / Double(bounds.width))
+            if grab.deck == nil, m.decks[deck].playing { hold(at: x0) }
+            let perPoint = PerformWaveZoom.seconds / Double(max(bounds.width, 1))
+            if grab.deck != nil { grab.move(to: -Double(p.x - grabX) * perPoint) }
+            else if !m.decks[deck].playing { m.scrub(deck, to: downTime - Double(p.x - x0) * perPoint) }
         case .overview:
             if let t = time(atX: min(max(p.x, 0), bounds.width)) { m.scrub(deck, to: t) }
         }
+        dragging = true
     }
 
     override func mouseUp(with e: NSEvent) {
-        if kind == .zoom { NSCursor.pop() }
-        defer { downX = nil; dragging = false }
-        guard let m = model, !dragging else { return }
+        let click = downX != nil && !dragging
+        dragEnded()
+        guard click, let m = model else { return }
         let p = convert(e.locationInWindow, from: nil)
         if let t = time(atX: p.x) { m.jump(deck, to: t) }
     }
+
+    private func dragEnded() {
+        holdTimer?.invalidate(); holdTimer = nil
+        grab.end()
+        if handCursor { NSCursor.pop(); handCursor = false }
+        downX = nil; dragging = false
+    }
+
+    override func viewWillMove(toWindow w: NSWindow?) {
+        super.viewWillMove(toWindow: w)
+        if w == nil { dragEnded() }
+    }
+    override func viewDidHide() { super.viewDidHide(); dragEnded() }
 
     override func scrollWheel(with e: NSEvent) {
         model?.wake()   // [uifix] full frame rate while you touch it

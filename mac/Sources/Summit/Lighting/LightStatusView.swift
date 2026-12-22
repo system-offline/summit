@@ -103,7 +103,7 @@ import SwiftUI
             health.toolTip = nil
         } else if let e = m.outputError {
             hIcon = "exclamationmark.triangle.fill"
-            health.set(e, color: PKColor.danger)
+            health.set(L("light.health.lost", en: "No signal"), color: PKColor.danger)   // [rig] the reason is on the notice and in the tooltip: a long one ran over the menu
             health.toolTip = e
         } else {
             hIcon = m.outputOK ? "checkmark.circle.fill" : "clock"

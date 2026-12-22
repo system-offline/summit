@@ -1,5 +1,6 @@
 // [gridcues] The editor model: opening never writes, same-BPM entry is a no-op, pads set / jump, quantize, and the
 // cues as the decks take them (one source of truth: the cues table).
+import AVFoundation
 import Foundation
 import PerformEngine
 import SummitKit
@@ -88,4 +89,62 @@ import Testing
     let p = m.playhead
     m.step(1, bar: false)
     #expect(m.playhead > p)
+}
+
+/// [swperf] Undo takes back its own step only: ⌘Z on a grid nudge used to write the whole old state back, deleting a hot
+/// cue the deck had saved since.
+@MainActor
+@Test func undoKeepsWhatADeckSavedSince() throws {
+    let (m, core, dir) = try makeEditor()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    m.clearAuto()
+    m.quantize = false
+    let first = try #require(m.beats.first?.t)
+    m.nudge(ms: 7)
+    m.seek(12); m.setHotCue(1)
+    // the deck saves pad 4
+    let stored = try #require(try core.track(uid: m.uid)).cues
+    try core.setCues(trackID: m.trackID, stored + [CoreCue(kind: "hot", slot: 3, startMs: 9000)])
+    m.undo()   // pad 2
+    #expect(m.hotCue(1) == nil && m.hotCue(3) != nil, "undoing a cue removed the deck's")
+    m.undo()   // the nudge
+    #expect(abs((m.beats.first?.t ?? 0) - first) < 0.0005)
+    #expect(m.hotCue(3) != nil, "undoing the grid removed the deck's cue")
+    m.redo(); m.redo()
+    #expect(abs((m.beats.first?.t ?? 0) - first - 0.007) < 0.0005 && m.hotCue(1) != nil && m.hotCue(3) != nil)
+}
+
+@MainActor
+@Test func auditionStopsAtTheEnd() throws {
+    let (m, _, dir) = try makeEditor()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    GridEditorAudition.offlineForTests = true
+    defer { GridEditorAudition.offlineForTests = false }
+    m.seek(m.duration - 0.5)
+    m.togglePlay()
+    let e = try #require(m.audition.engine)
+    let buf = try #require(AVAudioPCMBuffer(pcmFormat: e.manualRenderingFormat, frameCapacity: 4096))
+    for _ in 0..<20 { _ = try e.renderOffline(4096, to: buf) }
+    m.tick()
+    #expect(!m.audition.playing && m.playhead == m.duration, "played on past the end: \(m.playhead) of \(m.duration)")
+}
+
+@MainActor
+@Test func aClickOnTheRulerIsNotADrag() {
+    #expect(!GridEditorModel.isDrag(1) && !GridEditorModel.isDrag(-2) && GridEditorModel.isDrag(3))
+}
+
+/// [swperf] A color the user gave an auto cue stays when the auto cues are placed again.
+@MainActor
+@Test func aRecoloredAutoCueKeepsItsColor() async throws {
+    let (m, core, dir) = try makeEditor()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let c = try #require(m.state.cues.first { $0.kind == "hot" && $0.source == "analyzed" })
+    m.recolorCue(c, "#DE44CF")
+    m.regenerate()
+    #expect(m.busy != nil)
+    for _ in 0..<600 where m.busy != nil { try await Task.sleep(for: .milliseconds(50)) }
+    let kept = { (cues: [CoreCue]) in cues.contains { $0.kind == "hot" && $0.color == "#DE44CF" && abs($0.startMs - c.startMs) < 0.5 } }
+    #expect(kept(m.state.cues), "placing the auto cues again threw the color away")
+    #expect(kept(try #require(try core.track(uid: m.uid)).cues), "not saved")
 }

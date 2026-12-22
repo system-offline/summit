@@ -78,13 +78,16 @@ pub struct Load {
     pub twiddle: bool,
     /// Key-lock stagger (engine default on; off = the A/B "before").
     pub stagger: bool,
+    /// The output limiter in the path, as in the app.
+    pub limiter: bool,
 }
-pub const FULL: Load = Load { keylock: true, fx: true, stems: true, sync: true, colour: true, meters: true, twiddle: true, stagger: true };
+pub const FULL: Load = Load { keylock: true, fx: true, stems: true, sync: true, colour: true, meters: true, twiddle: true, stagger: true, limiter: true };
 
 /// One core with `decks` (1..=DECKS) playing under `load`; the rest empty.
 pub fn loaded_core(decks: usize, seed: u32, load_: Load) -> (Core, CoreHandle) {
     let (mut core, mut h) = Core::new(rig_sr());
     core.set_measure(false);
+    core.set_output_limiter(load_.limiter);
     unity_mixer(&mut h);
     let mut tracks = Vec::new();
     for d in 0..decks {

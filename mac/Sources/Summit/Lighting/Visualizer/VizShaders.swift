@@ -28,7 +28,7 @@ struct VUniforms {
     float4 params;     // x plan 0..1, y haze density, z light count, w exposure
     float4 viewport;   // full w, h, half w, h
     float4 params2;    // x bloom strength, y frame index, z sprite plan, w unused
-    float4 ambient;    // rgb bounce light, w unused
+    float4 ambient;    // rgb bounce light, w how dark the stage is (1 = nothing lit … 0)
     float4 camRight;   // xyz
     float4 camUp;      // xyz
 };
@@ -130,10 +130,17 @@ fragment GBuf geoFrag(GOut in [[stage_in]],
     }
 
     float3 col = albedo * u.ambient.rgb;
+    // [rig] Fixtures are black boxes in a dark room: a faint cool fill and rim so an unlit rig can be read. It goes as
+    // the stage lights up, and never reaches the room itself.
+    if (mi == 4 || mi == 6 || mi == 8) {
+        float rim = 1.0 - saturate(dot(N, V));
+        col += float3(0.024, 0.027, 0.036) * (0.75 + 0.45 * N.y + 0.9 * rim * rim * rim) * u.ambient.w;
+    }
     int n = int(u.params.z);
+    float ceil = mi == 2 ? 0.3 : 1.0;   // [rig] a matt black ceiling: no bright disc floating above the faded beam
     for (int i = 0; i < n; i++) {
         VLight l = lights[i];
-        float sw = l.color.w;
+        float sw = l.color.w * ceil;
         if (sw <= 0.0) continue;
         float3 L = l.pos.xyz - P;
         float d2 = dot(L, L);
@@ -332,7 +339,10 @@ fragment half4 volFrag(FOut in [[stage_in]],
             float h = noise.sample(ns, x * 0.16 + drift).r;
             float hh = smoothstep(0.2, 0.85, h);
             float haze = 0.6 + 1.2 * hh * hh;
-            haze *= 0.75 + 0.35 * smoothstep(0.0, 3.5, x.y);
+            // [rig] Haze lies low and thins out under the ceiling, and swallows light on the way: a beam fades into the
+            // dark instead of ending in a disc where it meets the ceiling (or its 9 m range).
+            float up = saturate((x.y - 1.4) * (1.0 / 3.1));
+            haze *= (1.0 - up * up * (3.0 - 2.0 * up)) * saturate((9.0 - r) * 0.4);
             float cth = dot(rel / r, -v);
             float phase = 0.5 + 0.5 * (0.84 / pow(1.16 - 0.8 * cth, 1.5));
             sum += prof * haze * phase / (0.18 + r2);

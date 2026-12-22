@@ -40,3 +40,27 @@ private func calls() -> [(file: String, line: Int, en: String)] {
         .map { "\($0.file):\($0.line) \($0.en.prefix(80))" }
     #expect(bad.isEmpty, "UK spelling (use analyze / color): \(bad)")
 }
+
+/// [swperf] Perform, the Grid & Cue editor and Recording too, whatever helper a string goes through (`t("key", "…")`):
+/// every literal on a code line, without its interpolations and without keys / engine words.
+@Test func performAndGridEditorStringsUseUSSpelling() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/Summit").standardized
+    let uk = try NSRegularExpression(pattern: #"\b(analys(e|ed|es|ing)|re-?analys(e|ed|es|ing)|\w*colour\w*|centred?|centres|gr[e]y|neighbours?|behaviours?|favourites?|cancelled|\w+(ognis|ormalis|ronis)\w+)\b"#, options: [.caseInsensitive])
+    let literal = try NSRegularExpression(pattern: lit), inter = #"\\\([^()]*(\([^()]*(\([^()]*\)[^()]*)*\)[^()]*)*\)"#
+    var bad: [String] = [], n = 0
+    for a in ["Perform", "GridEditor", "Recording"] {
+        for case let u as URL in FileManager.default.enumerator(at: root.appendingPathComponent(a), includingPropertiesForKeys: nil) ?? .init() where u.pathExtension == "swift" {
+            for (i, raw) in try String(contentsOf: u, encoding: .utf8).components(separatedBy: "\n").enumerated() where !raw.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                let line = raw.replacingOccurrences(of: inter, with: "", options: .regularExpression)
+                for m in literal.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
+                    let s = (line as NSString).substring(with: m.range)
+                    n += 1
+                    if s.range(of: #"^"[a-z][A-Za-z0-9._]*"$"#, options: .regularExpression) != nil { continue }
+                    if uk.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil { bad.append("\(u.lastPathComponent):\(i + 1) \(s.prefix(90))") }
+                }
+            }
+        }
+    }
+    #expect(n > 1000)
+    #expect(bad.isEmpty, "UK spelling: \(bad)")
+}

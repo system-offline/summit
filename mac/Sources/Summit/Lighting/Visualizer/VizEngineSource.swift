@@ -25,7 +25,8 @@ final class VizEngineSource: LightingFrameSource, @unchecked Sendable {
         venue = VizVenue(name: v.name, source: v.source, fixtures: v.fixtures.map {
             VizFixture(id: $0.id, name: $0.name, kind: $0.kind, profile: $0.profile, mode: $0.mode,
                        channels: $0.channels.map { VizChannel(offset: $0.offset, kind: $0.kind) },
-                       cells: $0.cells ?? 1, position: $0.position, beam_angle: $0.beam_angle)
+                       cells: $0.cells ?? 1, position: $0.position, beam_angle: $0.beam_angle,
+                       aim: $0.aim, mount: $0.mount)
         }, groups: v.groups.map { VizGroup(name: $0.name, fixtures: $0.fixtures) })
         buffer = Array(repeating: PELightFixture(), count: v.fixtures.count)
         Self.revisions += 1

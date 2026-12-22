@@ -116,6 +116,8 @@ fn pick_finds_by_uid_then_name_and_falls_back_and_returns() {
     // Live on the controller, it vanishes → reopen (onto the default, as a fallback).
     let r = pick_poll(&by_uid, &only_mac, Some(&ctl.uid), false);
     assert!(r.as_deref().is_some_and(|s| s.contains("disconnected")), "{r:?}");
+    // [sw-bugs] An empty list is a failed enumeration, not an unplug: the live stream plays on.
+    assert_eq!(pick_poll(&by_uid, &[], Some(&ctl.uid), false), None);
     // On the fallback and still missing → stay put.
     assert_eq!(pick_poll(&by_uid, &only_mac, Some(&mac.uid), true), None);
     // On the fallback, it's back → reopen onto it.

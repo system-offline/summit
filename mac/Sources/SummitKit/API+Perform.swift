@@ -21,8 +21,11 @@ public struct PerformTrackInfo: Codable, Sendable {
     public var grids: JSONValue?
     /// [sync] "static" | "dynamic": this track's remembered choice, else the app default.
     public var syncGrid: String?
+    /// Measured loudness and true peak, for the engine's automatic gain; nil = not measured.
+    public var lufs: Double?
+    public var truePeakDb: Double?
 
-    enum CodingKeys: String, CodingKey { case id, path, exists, bpm, key, cuePoint = "cue_point", hotcues, memory, grids, syncGrid = "sync_grid" }
+    enum CodingKeys: String, CodingKey { case id, path, exists, bpm, key, cuePoint = "cue_point", hotcues, memory, grids, syncGrid = "sync_grid", lufs, truePeakDb = "true_peak_db" }
 }
 
 // [beatlab] How well one constant tempo fits a tempo-mapped track.

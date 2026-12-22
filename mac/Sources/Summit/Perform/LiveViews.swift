@@ -74,6 +74,13 @@ final class PerformLevelMeterView: NSView, PerformFrameSink {
     private var shown: [Double] = [0, 0]
     private var peakHold: [Double] = [0, 0]
     private var peakAt: [Double] = [0, 0]
+    private var lastAt = 0.0
+    /// What the layers show, in device pixels: bar and peak per channel (-1 = redraw). A meter at rest, or moving less
+    /// than a pixel, commits nothing.
+    private var drawn: [Int] = [-1, -1, -1, -1]
+    /// Layer updates made (tests).
+    private(set) var draws = 0
+    static let fallPerSecond = 2.16
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -115,6 +122,8 @@ final class PerformLevelMeterView: NSView, PerformFrameSink {
             bars[k].frame = r
         }
         CATransaction.commit()
+        drawn = [-1, -1, -1, -1]
+        model.map(render)
     }
 
     static func frac(_ level: Float) -> Double {
@@ -127,13 +136,22 @@ final class PerformLevelMeterView: NSView, PerformFrameSink {
         guard let f = m.frame else { return }
         let lv = cue ? f.cueLevel : f.masterLevel
         let now = m.time
-        let target = [Self.frac(lv.left), Self.frac(lv.right)]
+        // Fast attack, smooth fall: by the clock, so it falls as fast at 60 Hz as at 120 (it was a step per frame).
+        let fall = Self.fallPerSecond * min(max(now - lastAt, 0), 0.25)
+        lastAt = now
+        let h = bounds.height, px = Double(h * (window?.backingScaleFactor ?? 2))
+        var next = drawn
+        for k in 0..<2 {
+            let target = Self.frac(k == 0 ? lv.left : lv.right)
+            shown[k] = target >= shown[k] ? target : max(target, shown[k] - fall)
+            if shown[k] >= peakHold[k] || now - peakAt[k] > 1.2 { peakHold[k] = shown[k]; peakAt[k] = now }
+            next[k] = Int((shown[k] * px).rounded()); next[2 + k] = Int((peakHold[k] * px).rounded())
+        }
+        guard next != drawn else { return }
+        drawn = next
+        draws += 1
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for k in 0..<2 {
-            // Fast attack, smooth fall.
-            shown[k] = target[k] >= shown[k] ? target[k] : max(target[k], shown[k] - 0.018)
-            if shown[k] >= peakHold[k] || now - peakAt[k] > 1.2 { peakHold[k] = shown[k]; peakAt[k] = now }
-            let h = bounds.height
             masks[k].frame = CGRect(x: 0, y: 0, width: bars[k].bounds.width, height: h * shown[k])
             let py = h * peakHold[k]
             peaks[k].frame = CGRect(x: tracks[k].frame.minX, y: max(py - 1, 0), width: tracks[k].frame.width, height: peakHold[k] > 0.01 ? 1.5 : 0)

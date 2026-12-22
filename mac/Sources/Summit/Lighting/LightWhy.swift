@@ -54,11 +54,11 @@ struct LightWhyTarget: Equatable, Identifiable, Sendable {
         case .sections:
             guard let s = sec else { return nil }
             return LightWhyTarget(title: secName, what: L("lw.sec", en: "A section of the track: its level and looks follow the music."),
-                                  why: s.why ?? "", from: [L("lw.feel", en: "Feel and Colours (the whole show)")],
+                                  why: s.why ?? "", from: [L("lw.feel", en: "Feel and Colors (the whole show)")],
                                   leaveOut: nil, leaveOutName: "", at: u)
         case .builds:
             return LightWhyTarget(title: L("lw.build", en: "Build · {s}", ["s": secName]),
-                                  what: L("lw.build.what", en: "The chase speeds up into the drop, the strobe ramps and the colours wash towards white."),
+                                  what: L("lw.build.what", en: "The chase speeds up into the drop, the strobe ramps and the colors wash towards white."),
                                   why: sec?.why ?? "", from: [path(.builds)],
                                   leaveOut: .row(.builds), leaveOutName: LightRow.builds.name, at: u)
         case .blocks:
@@ -66,7 +66,7 @@ struct LightWhyTarget: Equatable, Identifiable, Sendable {
             let row = LightRow.of(lane: b.block)
             let name = LightMotionMoves.name(b.block) ?? LightSpatialNames.name(b.block) ?? LightMomentNames.name(b.block, research: research(doc, b.block))
             let about = LightMotionMoves.about(b.block) ?? research(doc, b.block).map { L("lw.research", en: "In the effects guide: {n}", ["n": $0]) } ?? ""
-            var from = [row.map { path($0, name) } ?? L("lw.colours", en: "Colours (Auto from the music)")]
+            var from = [row.map { path($0, name) } ?? L("lw.colours", en: "Colors (Auto from the music)")]
             if row == .moves { from.append(path(.bars) + " " + L("lw.barPart", en: "(the bar part)")) }
             let change: LightWhyChange? = b.block.hasPrefix("motion_") ? .move(String(b.block.dropFirst(7)))
                 : row == .moments ? .idea(b.block) : row.map { .row($0) }
@@ -101,8 +101,8 @@ struct LightWhyTarget: Equatable, Identifiable, Sendable {
             if g == "all", (c.intensity ?? 1) <= 0 {
                 return t(L("lw.black", en: "Blackout"), L("lw.black.what", en: "One dark beat, then the drop."), [.blackout], .row(.blackout), LightRow.blackout.name)
             }
-            return LightWhyTarget(title: L("lw.wash", en: "Wash · {s}", ["s": sec]), what: L("lw.wash.what", en: "Plain colour under everything."),
-                                  why: why, from: [L("lw.feelColours", en: "Feel and Colours")], leaveOut: nil, leaveOutName: "", at: u)
+            return LightWhyTarget(title: L("lw.wash", en: "Wash · {s}", ["s": sec]), what: L("lw.wash.what", en: "Plain color under everything."),
+                                  why: why, from: [L("lw.feelColours", en: "Feel and Colors")], leaveOut: nil, leaveOutName: "", at: u)
         }
         switch e.type {
         case "motif":
@@ -110,7 +110,7 @@ struct LightWhyTarget: Equatable, Identifiable, Sendable {
             let wash = e.family == "wash"
             if wash {
                 return LightWhyTarget(title: L("lw.motifWash", en: "The motif, as a wash · {s}", ["s": sec]), what: doc.motif?.name ?? "",
-                                      why: doc.motif?.why ?? why, from: [L("lw.feelColours", en: "Feel and Colours")], leaveOut: nil, leaveOutName: "", at: u)
+                                      why: doc.motif?.why ?? why, from: [L("lw.feelColours", en: "Feel and Colors")], leaveOut: nil, leaveOutName: "", at: u)
             }
             let r: LightRow = pulse ? .pulses : .chases
             return LightWhyTarget(title: "\(doc.motif?.name ?? r.name) · \(sec)", what: r.about, why: doc.motif?.why ?? why,
