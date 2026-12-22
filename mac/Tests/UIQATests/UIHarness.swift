@@ -61,7 +61,24 @@ enum UIQAEvents {
             print("uiqa: no -[NSEvent _postAtStart:]: the outer-loop guard is off"); return
         }
         method_exchangeImplementations(m1, m2)
+        holdOuterLoop()
     }
+
+    /// The post guard covers one caller of `CFRunLoopStop`. With the screen unlocked, others can stop the outer loop
+    /// too while a test awaits (window-server events), and `swift_task_asyncMainDrainQueue` then calls `exit(0)`.
+    /// This block runs in the outer loop at the test's next await and keeps running the loop inside it, so a stop
+    /// from anywhere only ends one turn. The main queue (main-actor jobs) is served by the inner runs; swift-testing
+    /// ends the process itself with `exit` when the run is over.
+    private static func holdOuterLoop() {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+            while true {
+                if CFRunLoopRunInMode(.defaultMode, 3600, false) == .stopped { outerStops += 1 }
+            }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+    /// Stops the held outer loop has survived.
+    nonisolated(unsafe) static var outerStops = 0
 }
 
 extension NSEvent {
