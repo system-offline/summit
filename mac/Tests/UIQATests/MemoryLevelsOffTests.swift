@@ -9,11 +9,28 @@ import SummitKit
 /// bytes in live malloc blocks must level off (the footprint is printed too, but it moves with the allocator).
 extension UIQA {
 @MainActor @Suite(.serialized) struct MemoryLevelsOffTests {
+    /// Bytes in blocks the app holds, walked zone by zone. Not `size_in_use`: that counts freed blocks malloc parks for
+    /// reuse (it said 75 MB for 13 MB held, moving with every engine's 5.9 MB recording buffer).
     static func liveMB() -> Double {
-        var s = malloc_statistics_t()
-        malloc_zone_pressure_relief(nil, 0)
-        malloc_zone_statistics(nil, &s)
-        return Double(s.size_in_use) / 1_048_576
+        var zones: UnsafeMutablePointer<vm_address_t>?
+        var n: UInt32 = 0
+        guard malloc_get_all_zones(mach_task_self_, nil, &zones, &n) == KERN_SUCCESS, let zones else { return 0 }
+        var sum = 0
+        for i in 0..<Int(n) {
+            guard let z = UnsafeMutablePointer<malloc_zone_t>(bitPattern: UInt(zones[i])), let intro = z.pointee.introspect,
+                  let walk = intro.pointee.enumerator else { continue }
+            withUnsafeMutablePointer(to: &sum) { sp in
+                intro.pointee.force_lock?(z)   // nothing here may allocate until the unlock
+                _ = walk(mach_task_self_, sp, UInt32(MALLOC_PTR_IN_USE_RANGE_TYPE), zones[i],
+                         { _, at, _, out in out?.pointee = UnsafeMutableRawPointer(bitPattern: UInt(at)); return KERN_SUCCESS }) { _, ctx, _, r, count in
+                    guard let ctx, let r else { return }
+                    let sp = ctx.assumingMemoryBound(to: Int.self)
+                    for k in 0..<Int(count) { sp.pointee += Int(r[k].size) }
+                }
+                intro.pointee.force_unlock?(z)
+            }
+        }
+        return Double(sum) / 1_048_576
     }
     static func footprintMB() -> Double {
         var info = task_vm_info_data_t()
@@ -63,7 +80,7 @@ extension UIQA {
             let mb = try await Self.growth("every screen", warm: 4, rounds: 8) {
                 for s in Screen.allCases { app.router.go(s); h.pump(0.12); await Task.yield() }
             }
-            #expect(mb < 0.35, "every screen once keeps \(mb) MB")
+            #expect(mb < 0.15, "every screen once keeps \(mb) MB")
         }
     }
 
@@ -88,7 +105,7 @@ extension UIQA {
                 for d in 0..<2 { m.togglePlay(d); m.eject(d) }
                 h.pump(0.1)
             }
-            #expect(mb < 0.35, "two loads and ejects keep \(mb) MB")
+            #expect(mb < 0.15, "two loads and ejects keep \(mb) MB")
         }
     }
 
@@ -121,9 +138,7 @@ extension UIQA {
             print(String(format: "[mem] engines held: %d at once, %d after 1.5 s (of %d); threads %+d; live %.1f → %.1f MB", now, kept, engines.count, threads, live, Self.liveMB()))
             #expect(kept == 0, "\(kept) stopped engines are still held")
             #expect(threads <= 4, "\(threads) threads left by \(engines.count) restarts")
-            // Open: live memory moves in 5.8 MB blocks here and rose about 0.8 MB a restart over 40 (footprint flat): printed
-            // above, not judged, until the block's owner is found.
-            _ = mb
+            #expect(mb < 0.15, "a restart keeps \(mb) MB")
         }
     }
 

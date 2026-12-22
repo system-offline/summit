@@ -153,6 +153,7 @@ enum PLS {
     static func treeNbFail() -> String { L("tree.nbFail", en: "Couldn't find similar songs") }
     static var treeNoResults: String { L("tree.noResults", en: "No songs match") }
     static var treeInTree: String { L("tree.inTree", en: "In the tree") }
+    static var treeKeysShort: String { L("tree.keysShort", en: "↑↓ → ← move · Return add · P play") }
     static var treeKeys: String {
         L("tree.keys", en: "↑↓ siblings · → open · ← close · Return add · P play")
     }
