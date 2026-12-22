@@ -227,7 +227,9 @@ import SwiftUI
                 let steps: [(String, (PlaylistsRootView) -> Void)] = [
                     ("playlists tree", { r in r.holdTree = false; r.needsLayout = true; r.refreshTree() }),
                     ("playlists detail view", { _ = $0.detail }),
+                    ("playlists detail layout", { _ in }),   // [swshell] made, then laid out: 4 ms and more in one
                     ("playlists header", { r in r.filling = true; r.detail.showHeader(r.lastSel.flatMap(r.shown), noPlaylists: r.noPlaylists) }),
+                    ("playlists header layout", { _ in }),
                     ("playlists tag panel", { $0.detail.makeTagPanel(); $0.detail.needsLayout = true }),
                     ("playlists table", { $0.detail.configureTable() }),
                     ("playlists rest", { $0.detail.configureRest() }),
@@ -247,7 +249,7 @@ import SwiftUI
                         guard let self, self.dirty, !self.active else { return }
                         let t0 = CACurrentMediaTime()
                         steps[i].1(self)
-                        self.layoutSubtreeIfNeeded()
+                        if !(i + 1 < steps.count && steps[i + 1].0.hasSuffix(" layout")) { self.layoutSubtreeIfNeeded() }
                         if Self.trace { print(String(format: "[pl] step %@ %.1f ms", steps[i].0, (CACurrentMediaTime() - t0) * 1000)) }
                         run(i + 1)
                     }

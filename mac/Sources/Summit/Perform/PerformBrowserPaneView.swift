@@ -491,7 +491,12 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         }
         MenuSymbols.names += Self.menuSymbols.filter { !MenuSymbols.names.contains($0) }
         Prewarm.idle("\(launchLabel) warm menu") { [weak self] in self?.warmMenu(); return false }
-        Prewarm.idle("\(launchLabel) warm field") { [weak self] in self?.warmField(); return false }
+        // [swshell] A piece per step (all at once took 5 ms of CPU).
+        var piece = 0
+        Prewarm.idle("\(launchLabel) warm field") { [weak self] in
+            defer { piece += 1 }
+            return self?.warmField(piece: piece) ?? false
+        }
     }
     /// The pane's own track-menu items' symbols (MenuSymbols warms the shared track menu's).
     private static let menuSymbols = ["a.square", "b.square", "c.square", "d.square", "plus.rectangle.on.rectangle"]
@@ -502,30 +507,40 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         menuWarm = true
         _ = SummitMenu.make(menuItems([id], editable: nil))
     }
-    func warmField() {
-        guard let w = window, !isHiddenOrVeiled, !Self.warmWindows.contains(w) else { return }
-        let prev = w.firstResponder
-        if prev is NSText {   // someone is typing: leave it
+    func warmField() { var i = 0; while warmField(piece: i) { i += 1 } }
+    /// One piece: the clear symbol, the editor, its typesetting, the focus there and back. True: more.
+    private func warmField(piece: Int) -> Bool {
+        guard let w = window, !isHiddenOrVeiled else { return false }
+        let r = w.firstResponder
+        if r is NSText {   // someone is typing: leave it
             if Prewarm.traceLaunch { FileHandle.standardError.write(Data("[prewarm] \(launchLabel) warm field skipped (a text field is being edited)\n".utf8)) }
-            return
+            return false
         }
-        Self.warmWindows.add(w)
-        search.prewarm()
         // The field's own editor typesets once with the field's font (the first key would otherwise pay it).
-        if let ed = search.field.cell?.fieldEditor(for: search.field) {
-            ed.font = search.field.font
-            if ed.delegate == nil {   // not editing: typing into it reaches nobody
+        let ed = piece == 0 ? nil : search.field.cell?.fieldEditor(for: search.field)
+        switch piece {
+        case 0:
+            guard !Self.warmWindows.contains(w) else { return false }
+            Self.warmWindows.add(w)
+            search.prewarm()
+        case 1: ed?.font = search.field.font
+        case 2:
+            if let ed, ed.delegate == nil {   // not editing: typing into it reaches nobody
                 ed.insertText("deep house 12", replacementRange: NSRange(location: 0, length: 0))
                 if let lm = ed.layoutManager, let tc = ed.textContainer { lm.ensureLayout(for: tc) }
                 ed.string = ""
                 ed.undoManager?.removeAllActions(withTarget: ed.textStorage as Any)
             }
+        default:
+            // Focus there and back in one step: a key pressed in between must not land in the field.
+            if w.makeFirstResponder(search.field) {
+                search.field.currentEditor()?.selectedRange = NSRange(location: 0, length: 0)
+                search.layoutSubtreeIfNeeded()   // the field and its editor only (not the window: Lighting's is big)
+                w.makeFirstResponder(r)
+            }
+            return false
         }
-        if w.makeFirstResponder(search.field) {
-            search.field.currentEditor()?.selectedRange = NSRange(location: 0, length: 0)
-            search.layoutSubtreeIfNeeded()   // the field and its editor only (not the window: Lighting's is big)
-            w.makeFirstResponder(prev)
-        }
+        return true
     }
 
     private var recordsLaunch = false

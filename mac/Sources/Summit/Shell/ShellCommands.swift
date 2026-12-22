@@ -34,11 +34,24 @@ struct ShellCommand: Identifiable {
 
     private static let editing: Set<Selector> = [#selector(NSText.cut(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:)), #selector(NSText.selectAll(_:))]
 
+    /// Validation, as when the menu opens. The Edit menu's by hand: AppKit asks the pasteboard server for Paste (5 ms of
+    /// waiting on the main thread), and the text commands aren't in the list anyway.
+    static func validate(_ m: NSMenu) {
+        guard m.autoenablesItems, m.delegate == nil, m.items.contains(where: { $0.action.map(editing.contains) ?? false }) else { m.update(); return }
+        for i in m.items { if let a = i.action, !editing.contains(a) { i.isEnabled = allowed(i, a) } }
+    }
+    private static func allowed(_ i: NSMenuItem, _ a: Selector) -> Bool {
+        guard let t = NSApp.target(forAction: a, to: i.target, from: i) as AnyObject? else { return false }
+        if let v = t as? NSMenuItemValidation { return v.validateMenuItem(i) }
+        if let v = t as? NSUserInterfaceValidations { return v.validateUserInterfaceItem(i) }
+        return true
+    }
+
     /// Every item of the menu bar, once: title, menu name, shortcut, enabled as the menu would show it.
     static func fromMenu(_ menu: NSMenu?) -> [ShellCommand] {
         var out: [ShellCommand] = [], seen: Set<String> = []
         func walk(_ m: NSMenu, _ path: String) {
-            m.update()   // validation, as when the menu opens
+            validate(m)
             for i in m.items where !i.isSeparatorItem && !i.isHidden {
                 if let sub = i.submenu {
                     if sub !== NSApp?.servicesMenu { walk(sub, path.isEmpty ? i.title : path + " › " + i.title) }
@@ -303,13 +316,15 @@ struct ShellCommand: Identifiable {
         }
         out.append(part("commands") { _, m in Self.fill(m, app) })
         for n in 1...14 { out.append(part("row \(n)") { _, m in m.limit = n }) }
-        out.append(part("field editor") { p, _ in p.warmField() })
+        out.append(part("field editor") { p, _ in p.warmField(focus: false) })
+        out.append(part("field focus") { p, _ in p.warmField(focus: true) })
         return out
     }
     /// The field takes the focus once, unseen, so that the first opening finds its editor made.
-    private func warmField() {
+    private func warmField(focus: Bool) {
         func find(_ v: NSView) -> NSTextField? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(find).first }
         guard let p = spare?.panel, let f = p.contentView.flatMap(find) else { return }
+        guard focus else { _ = p.fieldEditor(true, for: f); return }
         p.makeFirstResponder(f)
         p.makeFirstResponder(nil)
     }

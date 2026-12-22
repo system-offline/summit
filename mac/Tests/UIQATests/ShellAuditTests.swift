@@ -102,6 +102,14 @@ extension UIQA {
             for s in Screen.sidebarOrder { #expect(all.contains { $0.title == s.title }, "\(s) isn't in the list") }
             #expect(all.contains { $0.title == "New Playlist" && $0.keys == "⌘N" })
             #expect(Set(all.map(\.id)).count == all.count, "ids must be unique")
+            // The Edit menu is validated without the pasteboard: same answer as AppKit's.
+            func states(_ m: NSMenu) -> [String] { m.items.compactMap { i in i.submenu != nil || i.action == nil || i.title.isEmpty ? nil : "\(i.title) \(i.isEnabled)" } }
+            for sub in menu.items.compactMap(\.submenu) {
+                ShellCommands.validate(sub); let own = states(sub)
+                sub.update(); let appKit = states(sub)
+                let text = ["Cut", "Copy", "Paste", "Select All"]
+                #expect(own.filter { s in !text.contains { s.hasPrefix($0) } } == appKit.filter { s in !text.contains { s.hasPrefix($0) } }, "\(sub.title)")
+            }
             var ms: [Double] = []
             // What SwiftUI leaves for the next turns counts too.
             func turn() { for _ in 0..<3 { RunLoop.main.run(mode: .default, before: Date()) }; CATransaction.flush() }
