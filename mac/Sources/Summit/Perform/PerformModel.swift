@@ -745,7 +745,7 @@ final class PerformModel {
         slowTimer = t
     }
 
-    private func slowTick() {
+    func slowTick() {
         guard let engine, !slowBusy else { return }
         if driver?.isRunning != true { renderSinksIfIdle() }
         slowBusy = true
