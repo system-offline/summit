@@ -64,13 +64,24 @@ enum AudioOutputLogic {
     }
 
     /// The normal player's CoreAudio UID for a player setting: "" = system default (nil),
-    /// "perform" = Perform's device, else a UID.
-    static func playerUID(setting: String, choice: AudioOutputChoice) -> String? {
+    /// "perform" = Perform's device, else a UID. [sw-bugs] A device that isn't in `devices` is unplugged: nil (the
+    /// system default) until it's back, as the decks do. An empty list (not read yet) counts as "don't know".
+    static func playerUID(setting: String, choice: AudioOutputChoice, devices: [OutputDeviceEntry] = []) -> String? {
+        let uid: String?
         switch setting {
-        case "": return nil
-        case AudioOutputModel.playerFollowsPerform: return choice.uid
-        default: return setting
+        case "": uid = nil
+        case AudioOutputModel.playerFollowsPerform: uid = choice.uid
+        default: uid = setting
         }
+        guard let uid, !devices.isEmpty, !devices.contains(where: { $0.uid == uid }) else { return uid }
+        return nil
+    }
+
+    /// [sw-bugs] The engine knows the pick by its CoreAudio UID and says so in its messages
+    /// ("AppleUSBAudioEngine:… isn't connected"): the device's name instead.
+    static func named(_ message: String?, choice: AudioOutputChoice) -> String? {
+        guard let message, let uid = choice.uid, let name = choice.name else { return message }
+        return message.replacingOccurrences(of: uid, with: name)
     }
 }
 
@@ -90,6 +101,8 @@ final class AudioOutputModel {
     var playerSetting: String { didSet { prefs.set(playerSetting, forKey: "player"); applyPlayer() } }
 
     @ObservationIgnored weak var engine: Engine?
+    /// The last choice an engine was handed (tests).
+    @ObservationIgnored private(set) var handedToEngine: AudioOutputChoice?
     @ObservationIgnored weak var toasts: ToastCenter?
     @ObservationIgnored weak var player: PlayerStore?
     @ObservationIgnored private let prefs: UserDefaults
@@ -140,7 +153,10 @@ final class AudioOutputModel {
 
     /// Hand the choice to the engine (returns at once; the output thread reopens) and the player.
     func apply() {
-        engine?.setOutputPick(device: choice.uid, pairs: choice.pairs)
+        if let engine {
+            engine.setOutputPick(device: choice.uid, pairs: choice.pairs)
+            handedToEngine = choice
+        }
         applyPlayer()
     }
 
@@ -156,7 +172,7 @@ final class AudioOutputModel {
     }
 
     private func applyPlayer() {
-        player?.setOutputDevice(uid: AudioOutputLogic.playerUID(setting: playerSetting, choice: choice))
+        player?.setOutputDevice(uid: AudioOutputLogic.playerUID(setting: playerSetting, choice: choice, devices: devices))
     }
 
     /// The engine's live output changed: tell the user once when the pick went missing.
@@ -203,6 +219,7 @@ final class AudioOutputModel {
         let old = devices
         guard list != old else { return }
         devices = list
+        applyPlayer()   // [sw-bugs] its device may have gone (or come back)
         guard autoSwitch, !initial, let target = AudioOutputLogic.autoSwitchTarget(old: old, new: list, choice: choice) else { return }
         let before = choice
         choose(target)

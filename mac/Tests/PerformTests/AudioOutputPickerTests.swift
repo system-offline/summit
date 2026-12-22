@@ -133,6 +133,30 @@ import Testing
         #expect(t.history.count == 1)
     }
 
+    /// [sw-bugs] The engine names a missing pick by its CoreAudio UID (it is handed the UID): the user sees the name.
+    @Test func fallbackNamesTheDeviceNotItsUID() {
+        let c = AudioOutputChoice.picking(Self.flx)
+        let raw = "\(Self.flx.uid) isn't connected: playing on MacBook Pro Speakers until it's back"
+        #expect(AudioOutputLogic.named(raw, choice: c) == "DDJ-FLX10 isn't connected: playing on MacBook Pro Speakers until it's back")
+        #expect(AudioOutputLogic.named(nil, choice: c) == nil && AudioOutputLogic.named("x", choice: AudioOutputChoice()) == "x")
+    }
+
+    /// [sw-bugs] The normal player's device unplugged: the system default until it's back (it kept a dead device).
+    @Test func normalPlayerLeavesAnUnpluggedDevice() {
+        let (m, _) = model()
+        let p = PlayerStore(api: APIClient(), library: LibraryStore(api: APIClient()))
+        m.player = p
+        m.autoSwitch = false
+        m.playerSetting = Self.flx.uid
+        #expect(p.outputDeviceUID == Self.flx.uid, "the list isn't read yet: the setting as it is")
+        m.devicesChanged([Self.mac, Self.flx], initial: true)
+        #expect(p.outputDeviceUID == Self.flx.uid)
+        m.devicesChanged([Self.mac])
+        #expect(p.outputDeviceUID == nil)
+        m.devicesChanged([Self.mac, Self.flx])
+        #expect(p.outputDeviceUID == Self.flx.uid && m.playerSetting == Self.flx.uid)
+    }
+
     @Test func normalPlayerDevice() {
         var c = AudioOutputChoice.picking(Self.flx)
         #expect(AudioOutputLogic.playerUID(setting: "", choice: c) == nil)

@@ -170,6 +170,7 @@ final class CtlModel {
     /// What one background poll read (applied on main by `apply`).
     private struct PollRead: Sendable {
         var linkEpoch = 0
+        var readEpoch = 0
         var hadEngine = false
         var state: ControllerEngineState?
         var map: ControllerMapDoc??
@@ -178,9 +179,9 @@ final class CtlModel {
         var linkFailed = false
         var error: String?
     }
-    @ObservationIgnored private let pollQueue = DispatchQueue(label: "summit.controllers.poll", qos: .userInitiated)
+    @ObservationIgnored let pollQueue = DispatchQueue(label: "summit.controllers.poll", qos: .userInitiated)
     @ObservationIgnored private var pollInFlight = false
-    @ObservationIgnored private var lastGen: UInt64 = 0
+    @ObservationIgnored private var lastGen: UInt64?   // nil: read at the next tick whatever the counter says
     @ObservationIgnored private var lastFullRead = 0.0
     /// When the stopped / failing Pro DJ Link state is read next, and the back-off after failures.
     @ObservationIgnored private(set) var linkNextProbe = 0.0
@@ -188,9 +189,27 @@ final class CtlModel {
     /// Bumped by start / stop: a background read from before it can't put the old state back.
     @ObservationIgnored private var linkEpoch = 0
 
+    /// [sw-bugs] Bumped by every read on main (`poll`, after an edit) and by a new engine: a background read taken before
+    /// it is older than what's shown (it put the map from before the edit back, and saved that to disk).
+    @ObservationIgnored private var readEpoch = 0
+    @ObservationIgnored private weak var polledEngine: Engine?
+    /// [sw-bugs] Audio was stopped and started: the new engine counts its revisions and monitor entries from 0 (the
+    /// monitor stayed silent until it had passed the old engine's count).
+    private func noteEngine(_ e: Engine) {
+        guard e !== polledEngine else { return }
+        polledEngine = e
+        readEpoch += 1
+        lastSeq = 0; lastRevision = nil; lastGen = nil
+        if !monitor.isEmpty { monitor = [] }
+    }
+
+    /// The next `pollInBackground` reads whatever the engine's counter says (tests).
+    func forgetPoll() { lastGen = nil; pollInFlight = false }
+
     /// The timer's poll: the engine calls run on a background queue; at most one in flight.
     func pollInBackground() {
         guard !pollInFlight else { return }
+        if let e = engine { noteEngine(e) }
         let e = engine, since = lastSeq, rev = lastRevision, mapID = map?.id
         let now = CACurrentMediaTime()
         // [akdecks] Pro DJ Link: read every tick only while it runs; stopped or unknown, a probe now and then (2 s),
@@ -207,10 +226,11 @@ final class CtlModel {
         }
         lastFullRead = now
         pollInFlight = true
-        let epoch = linkEpoch
+        let epoch = linkEpoch, mainReads = readEpoch
         pollQueue.async {
             var r = PollRead()
             r.linkEpoch = epoch
+            r.readEpoch = mainReads
             if let e {
                 r.hadEngine = true
                 do {
@@ -232,9 +252,11 @@ final class CtlModel {
 
     private func apply(_ r: PollRead) {
         pollInFlight = false
-        guard timer != nil || preloading else { return }   // hidden meanwhile
+        guard timer != nil || preloading else { lastGen = nil; return }   // hidden meanwhile: read again on the next show
         preloading = false
-        if r.hadEngine, engine != nil {
+        if r.hadEngine, r.readEpoch != readEpoch {
+            lastGen = nil   // [sw-bugs] older than what's shown: read again
+        } else if r.hadEngine, engine != nil {
             if let e = r.error, e != error { error = e }
             if let st = r.state {
                 if st != state { state = st }
@@ -273,7 +295,9 @@ final class CtlModel {
 
     /// Reads now on main (after a user action, so the screen shows its result at once).
     func poll() {
+        readEpoch += 1
         if let e = engine {
+            noteEngine(e)
             do {
                 let st = try ControllerAPI.call(e, "state", as: ControllerEngineState.self)
                 if st != state { state = st }

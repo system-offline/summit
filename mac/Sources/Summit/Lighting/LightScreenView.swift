@@ -201,6 +201,7 @@ import SwiftUI
         mark("status")
         decks?.setActive(on)
         stage?.setActive(on)
+        if on { panel?.screenShown() }   // [sw-bugs]
         mark("decks")
         if Self.diag { FileHandle.standardError.write(Data(("[light] active \(on): " + parts.joined(separator: ", ") + "\n").utf8)) }
         guard !on else { return }

@@ -356,8 +356,11 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         if sel == #selector(NSResponder.cancelOperation(_:)) {
             state.renaming = nil
+            renamingRow = -1
             (control as? NSTextField)?.abortEditing()
             control.isEnabled = true
+            // [sw-bugs] A label again, with the old name: it stayed an editable field showing what was typed.
+            (control.superview as? SidebarCell)?.cancelEditing()
             refresh()
             return true
         }
@@ -614,6 +617,12 @@ final class SidebarCell: NSTableCellView {
         layoutSubtreeIfNeeded()
         window?.makeFirstResponder(name)
         name.currentEditor()?.selectAll(nil)
+    }
+    func cancelEditing() {
+        name.isEditable = false
+        name.isSelectable = false
+        name.stringValue = face.name
+        restyle()
     }
 }
 

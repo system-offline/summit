@@ -211,8 +211,11 @@ import SwiftUI
         showsEmpty?.isHidden = !isShows || !noRows
         pixels?.isHidden = !isPixels
         for v in [browserHeader, browserLine, browserPane] as [NSView?] { v?.isHidden = !isTracks }
+        browserPane?.takeController()   // [sw-bugs] nothing while the tab or the screen is hidden
         needsLayout = true
     }
+    /// [sw-bugs] Lighting was shown: the controller browses its track list (when that tab is up).
+    func screenShown() { browserPane?.takeController() }
 
     override func layout() {
         super.layout()
