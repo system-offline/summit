@@ -64,7 +64,14 @@ func makeLegacy(_ path: String) {
         let (dir, m, api) = try setup()
         defer { m.stop(); try? FileManager.default.removeItem(at: dir) }
         await m.start(api: api)
-        await m.refresh(light: true)
+        // The first scan and its counts have settled: the same twice, 0.3 s apart, nothing running.
+        var before: CoreStatus?
+        for _ in 0..<40 {
+            await m.refresh(light: true)
+            if let now = m.status, now == before, !now.scan.running, !now.analysis.running { break }
+            before = m.status
+            try await Task.sleep(for: .milliseconds(300))
+        }
         let st = try #require(m.status)
         let hits = Hits()
         withObservationTracking { _ = m.status } onChange: { hits.n += 1 }
