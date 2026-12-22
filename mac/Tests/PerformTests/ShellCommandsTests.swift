@@ -30,7 +30,7 @@ import Testing
         var ran = 0
         let i = ClosureMenuItem(title: "Next", key: String(UnicodeScalar(NSRightArrowFunctionKey)!)) { ran += 1 }
         i.keyEquivalentModifierMask = [.command, .option]
-        m.addItem(i); m.addItem(.separator()); top.submenu = m; main.addItem(top)
+        m.addItem(i); m.addItem(.separator()); m.addItem(NSMenuItem(title: "Close All", action: Selector(("closeAll:")), keyEquivalent: "w")); top.submenu = m; main.addItem(top)
         let c = ShellCommands.fromMenu(main)
         #expect(c.map(\.title) == ["Next"] && c.first?.keys == "⌥⌘→" && c.first?.group == "View")
     }

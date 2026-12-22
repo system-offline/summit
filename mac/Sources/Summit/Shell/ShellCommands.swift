@@ -23,6 +23,9 @@ struct ShellCommand: Identifiable {
 @MainActor enum ShellCommands {
     static var liveGroup: String { L("cmd.g.live", en: "Live") }
 
+    /// Items macOS adds to the menus by itself: not Summit's, and "Close All" one Return away is no good mid-set.
+    static let systemAdded: Set<String> = ["closeAll:", "startDictation:", "orderFrontCharacterPalette:"]
+
     // MARK: the list
 
     static func all(menu: NSMenu?, model: AppModel) -> [ShellCommand] {
@@ -41,7 +44,7 @@ struct ShellCommand: Identifiable {
                     if sub !== NSApp?.servicesMenu { walk(sub, path.isEmpty ? i.title : path + " › " + i.title) }
                     continue
                 }
-                guard let action = i.action, !editing.contains(action), i.title != ShellPaletteS.menu, i.title != GigCheckPanel.menu,
+                guard let action = i.action, !editing.contains(action), i.title != ShellPaletteS.menu, i.title != GigCheckPanel.menu, !systemAdded.contains(i.action.map(NSStringFromSelector) ?? ""),
                       action != #selector(NSWindow.makeKeyAndOrderFront(_:)) else { continue }
                 let title = i.title.split(separator: "\t").first.map(String.init) ?? i.title
                 let id = path + "/" + title

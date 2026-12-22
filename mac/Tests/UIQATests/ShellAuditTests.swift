@@ -141,8 +141,11 @@ extension UIQA {
     @Test func mapAtRestAnimatesNoLasso() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
-            let app = AppModel(route: Route(.library), snapshot: true)
-            let v = try #require(MapModel(app: app).canvas)
+            let v = MapCanvasView(engine: try #require(MapEngine()), snapshot: false)   // (the snapshot canvas has no lasso layer)
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = v
+            defer { w.contentView = nil; w.close() }
             func keys(_ l: CALayer) -> [String] { (l.animationKeys() ?? []) + (l.sublayers ?? []).flatMap(keys) }
             #expect(v.layer?.sublayers?.isEmpty == false)
             #expect(v.layer.map(keys)?.contains("ants") == false)
@@ -152,10 +155,13 @@ extension UIQA {
     @Test func snapshotWindowKeepsItsSize() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
-            let w = SummitWindow(contentRect: NSRect(x: 0, y: 0, width: 1512, height: 982), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true)
+            let screen = try #require(NSScreen.main)
+            let w = SummitWindow(contentRect: NSRect(x: 0, y: 0, width: 1512, height: 982), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             w.isReleasedWhenClosed = false
+            let big = NSRect(x: 0, y: 0, width: 1512, height: screen.frame.height + 500)
+            #expect(w.constrainFrameRect(big, to: screen) != big, "AppKit no longer limits the window: exactSize isn't needed")
             w.exactSize = true
-            #expect(w.constrainFrameRect(NSRect(x: 0, y: 0, width: 1512, height: 2000), to: NSScreen.main).height == 2000)
+            #expect(w.constrainFrameRect(big, to: screen) == big)
         }
     }
 }
