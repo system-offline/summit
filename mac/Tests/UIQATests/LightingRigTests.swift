@@ -260,6 +260,10 @@ extension UIQA {
             fake.unplug()
             let lost = await wait { r.m.outputNotice != nil }
             #expect(lost, "the lost output is only in the status line")
+            let f0 = r.m.liveLighting?.frame().frames ?? 0
+            try? await Task.sleep(for: .milliseconds(1000))
+            let ran = (r.m.liveLighting?.frame().frames ?? 0) - f0
+            #expect(ran >= 40, "the show stalls while the adapter is gone: \(ran) frames in a second")
             r.host.pump(0.1)
             #expect(r.host.frame("light.notice") != nil, "the stage doesn't show it")
             #expect(["light.toolbar", "light.deckRow", "light.stageColumn", "light.status"].map { r.host.frame($0) } == before, "the notice moved the screen")
