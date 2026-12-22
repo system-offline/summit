@@ -79,7 +79,12 @@ final class FidelityModel {
         }
     }
 
+    /// Tests: a fixed ledger, polling off; nil = back to normal.
+    func setLedgerForTesting(_ l: FidelityLedger?) { fixed = l != nil; ledger = l }
+    @ObservationIgnored private var fixed = false
+
     func poll() {
+        guard !fixed else { return }
         guard !busy, let engine else {
             if self.engine == nil, ledger != nil { ledger = nil }
             return
@@ -90,7 +95,7 @@ final class FidelityModel {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.busy = false
-                if let l, l != self.ledger { self.ledger = l }
+                if let l, !self.fixed, l != self.ledger { self.ledger = l }
             }
         }
     }

@@ -70,6 +70,10 @@ final class PerformKnobView: NSView, PerformFrameSink {
     /// draws its glyphs than an NSTextField in the same box.
     static var knobTextH: CGFloat { LiveFont.textHeight(10) }
     static let knobTextDY: CGFloat = -1.5
+    /// Something else the readout shows (the automatic gain): a change of it draws again.
+    var extra: () -> Double = { 0 }
+    /// The readout beside the dial (lower half) instead of under it, for a row that is only as high as the dial.
+    var beside = false { didSet { if beside != oldValue { text.alignment = beside ? .left : .center; drawn = nil; redraw() } } }
     var textDY: CGFloat = 0 { didSet { if textDY != oldValue { drawn = nil; redraw() } } }
     /// `Typo.mono(10)`: Inter with monospaced digits, or (like SwiftUI) the system font when Inter isn't installed.
     static let font: NSFont = Typo.nsMono(10)
@@ -105,7 +109,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
     private let track = CAShapeLayer(), arc = CAShapeLayer(), tick = CAShapeLayer()
     /// The readout: an AppKit label (same text rendering as SwiftUI's; a CATextLayer drew it thinner), no intrinsic size.
     private let text = PerformKnobLabel(labelWithString: "")
-    private var drawn: (v: Double, lit: Bool, w: CGFloat, color: NSColor)?
+    private var drawn: (v: Double, x: Double, lit: Bool, w: CGFloat, color: NSColor)?
     private var hover = false { didSet { if hover != oldValue { redraw() } } }
     private var dragStart: (frac: Double, y: CGFloat)?
 
@@ -172,12 +176,12 @@ final class PerformKnobView: NSView, PerformFrameSink {
     private var frac: Double { min(max(value, 0), 1) }
 
     private func redraw() {
-        let v = value, lit = hover || dragStart != nil
-        if let d = drawn, d.v == v, d.lit == lit, d.w == bounds.width, d.color == color { return }
-        drawn = (v, lit, bounds.width, color)
+        let v = value, lit = hover || dragStart != nil, x = extra()
+        if let d = drawn, d.v == v, d.x == x, d.lit == lit, d.w == bounds.width, d.color == color { return }
+        drawn = (v, x, lit, bounds.width, color)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         // Dial: Knob.draw's geometry (y down, 135° start, 270° sweep).
-        let c = CGPoint(x: bounds.width / 2, y: size / 2)
+        let c = CGPoint(x: beside ? size / 2 : bounds.width / 2, y: size / 2)
         let r = size / 2 - 3
         let start = 135.0 * .pi / 180, sweep = 270.0 * .pi / 180
         func path(_ a: Double, _ b: Double) -> CGPath {
@@ -198,19 +202,20 @@ final class PerformKnobView: NSView, PerformFrameSink {
         tick.strokeColor = (lit ? NSTokens.hi : NSTokens.tube).cgColor
         var s = format(v)
         // Too wide even at the smallest size: drop the unit (the HI/MID/LOW label says it's dB) before shrinking more.
-        let room = bounds.width + 2 * Self.overhang
+        let room = beside ? bounds.width - size - 2 : bounds.width + 2 * Self.overhang
         // (the knob's label says what the number is: dB on HI/MID/LOW, percent on FILTER).
         if (s as NSString).size(withAttributes: [.font: Self.font]).width * 0.8 + 5 > room {
             if s.hasSuffix(" dB") { s = String(s.dropLast(3)) } else if s.hasSuffix("%") { s = String(s.dropLast()) }
         }
         if text.stringValue != s || text.frame.width != bounds.width {
             text.stringValue = s
-            let f = Self.font(fitting: s, in: bounds.width + 2 * Self.overhang)
+            let f = Self.font(fitting: s, in: room)
             if text.font != f { text.font = f }
         }
         let tc = lit ? NSTokens.hi : NSTokens.muted
         if text.textColor != tc { text.textColor = tc }
-        let tf = CGRect(x: -Self.overhang, y: size + 3 + textDY, width: bounds.width + 2 * Self.overhang, height: Self.textH)
+        let tf = beside ? CGRect(x: size + 2, y: size - Self.textH, width: room, height: Self.textH)
+            : CGRect(x: -Self.overhang, y: size + 3 + textDY, width: bounds.width + 2 * Self.overhang, height: Self.textH)
         if text.frame != tf { text.frame = tf }
         CATransaction.commit()
         setAccessibilityValue(s)
@@ -223,7 +228,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard knobEnabled else { return nil }
         let p = convert(point, from: superview)
-        let c = CGPoint(x: bounds.width / 2, y: size / 2)
+        let c = CGPoint(x: beside ? size / 2 : bounds.width / 2, y: size / 2)
         return hypot(p.x - c.x, p.y - c.y) <= size / 2 ? self : nil   // the dial only (contentShape(Circle()))
     }
 

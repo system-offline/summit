@@ -6,8 +6,13 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeckSnap {
     pub gen: u64,
-    /// Automatic gain plus trim, dB.
+    /// Automatic gain plus trim, and the trim alone, dB.
     pub gain_db: f64,
+    pub trim_db: f64,
+    /// Where the track is heard right now (s) and how fast it moves there: `position` as it was one
+    /// output latency ago (crate::heard). For pictures and lights; the engine itself uses `position`.
+    pub heard: f64,
+    pub heard_rate: f64,
     pub loaded: bool,
     pub position: f64,
     pub duration: f64,
@@ -89,8 +94,7 @@ pub struct Snapshot {
     pub load: f32,
     pub load_max: f32,
     /// Host clock when this snapshot was published (`host_ticks()`; mach_absolute_time on Apple),
-    /// so a UI can extrapolate positions to its display time. Additive (FFI fast path). Includes the
-    /// limiter's delay: it is when these positions come out of `render`.
+    /// so a UI can extrapolate positions to its display time. Additive (FFI fast path).
     pub host_ticks: u64,
     /// [fx] Beat FX units and colour FX. Additive.
     pub fx: [crate::fx::FxSnap; crate::fx::FX_UNITS],
@@ -146,12 +150,6 @@ mod host_clock {
 }
 
 /// Host clock ticks. On Apple platforms this is `mach_absolute_time()`, the clock behind
-/// `ticks`, `seconds` later.
-pub fn host_ticks_after(ticks: u64, seconds: f64) -> u64 {
-    let per_tick = host_seconds(1 << 32) / (1u64 << 32) as f64;
-    ticks + (seconds / per_tick) as u64
-}
-
 /// `CACurrentMediaTime()` and display-link timestamps.
 pub fn host_ticks() -> u64 {
     host_clock::ticks()

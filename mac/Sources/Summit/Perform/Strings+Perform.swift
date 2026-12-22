@@ -155,6 +155,13 @@ enum PerfS {
         return String(format: db < 0 ? "−%.0f dB" : "+%.1f dB", abs(db))
     }
     static func filterHelp(_ d: Int) -> String { t("filterHelp", "Deck {d} filter: left = low-pass, right = high-pass, middle = off. Controller: FILTER knob", ["d": deck(d)]) }
+    static var trim: String { t("trim", "Trim") }
+    static func trimHelp(_ d: Int) -> String { t("trimHelp", "Deck {d} gain: chosen automatically so every track is equally loud. Drag to change it for this track; double-click goes back to automatic. Controller: TRIM or GAIN knob", ["d": deck(d)]) }
+    /// The track's whole gain: the automatic part plus the knob's.
+    nonisolated static func gainDB(_ db: Double) -> String {
+        let r = (db * 10).rounded() / 10
+        return r == 0 ? "0 dB" : String(format: r < 0 ? "−%.1f dB" : "+%.1f dB", abs(r))
+    }
     static var filterOff: String { t("filterOff", "off") }
     nonisolated static func filterText(_ v: Double, off: String = "off") -> String {
         if abs(v - 0.5) < 0.02 { return off }

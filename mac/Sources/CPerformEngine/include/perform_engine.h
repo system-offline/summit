@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 4 /* [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen */
+#define PE_ABI_VERSION 5 /* 5: PEDeckFrame gain_db, trim_db, heard_rate. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -66,7 +66,7 @@ typedef struct PEDeckFrame {
     bool reverse;
     uint8_t grid;            /* [sync] 1 = dynamic grid in use, 2 = dynamic grid exists, 4 = low confidence here */
     uint64_t load_gen;       /* changes on every load / eject: refetch the waveform when it does */
-    double position;         /* seconds (latency-compensated) */
+    double position;         /* seconds: where the track is heard now (output latency included) */
     double duration;         /* seconds */
     double rate;             /* playback rate, 1 = normal */
     double pitch;            /* fader −1..1 (may sit outside after sync) */
@@ -85,6 +85,9 @@ typedef struct PEDeckFrame {
     double load_ms;          /* last decode + analysis time, NaN = none */
     double slip_position;    /* slip mode's shadow playhead (seconds) during a slip action, NaN otherwise */
     double key_shift;        /* semitones */
+    double gain_db;          /* gain on the track: automatic plus trim */
+    double trim_db;          /* the trim alone (0 = automatic) */
+    double heard_rate;       /* how fast `position` moves now; behind `rate` by the output's latency */
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
@@ -111,8 +114,8 @@ typedef struct PEFrame {
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
-_Static_assert(sizeof(PEDeckFrame) == 248, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 2072, "PEFrame layout");
+_Static_assert(sizeof(PEDeckFrame) == 272, "PEDeckFrame layout");
+_Static_assert(sizeof(PEFrame) == 2264, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */
@@ -141,6 +144,7 @@ enum {
     PE_CMD_HOTCUE = 21,          /* deck, arg = index 0..7, arg2 = PE_HOTCUE_*, value = seconds for set (NaN = play position) */
     PE_CMD_LOOP = 22,            /* deck, value = beats (0 = exit) */
     PE_CMD_EJECT = 23,           /* deck */
+    PE_CMD_TRIM = 24,            /* deck, value = dB on top of the automatic gain, for this track */
 };
 
 enum { PE_JOG_SCRATCH = 0, PE_JOG_NUDGE = 1, PE_JOG_SEEK = 2 };

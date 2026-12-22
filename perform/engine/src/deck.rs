@@ -102,6 +102,7 @@ pub struct Deck {
     pub auto_gain: bool,
     auto_db: f64,
     trim_db: f64,
+    trim_knob: bool,
     gain_s: Smooth,
     pub gen: u64,
     /// Audible position, frames.
@@ -261,6 +262,7 @@ pub struct Deck {
     /// budget among the decks): priming costs a full FFT burst, and eight decks jumping together
     /// used to do eight of them in one callback.
     pub primes_left: u32,
+    pub primes_full: u32,
     /// Loop seams on the key-lock path: the read position the head came from (it plays on under a
     /// short crossfade, as on the varispeed path) and the frames left of it.
     head_xf_pos: f64,
@@ -345,6 +347,7 @@ impl Deck {
             auto_gain: true,
             auto_db: 0.0,
             trim_db: 0.0,
+            trim_knob: false,
             gain_s: Smooth::new(1.0, sr, 8.0),
             gen: 0,
             pos: 0.0,
@@ -450,6 +453,7 @@ impl Deck {
             stagger_out: vec![0f32; 2 * CTRL],
             st_next: 0,
             primes_left: u32::MAX,
+            primes_full: u32::MAX,
             head_xf_pos: 0.0,
             head_xf_left: 0,
             tail: vec![0f32; 2 * (((SEAM_XFADE_MS * 0.001 * sample_rate as f64) as usize).max(1) + CTRL)],
@@ -549,8 +553,15 @@ impl Deck {
     pub fn gain_db(&self) -> f64 {
         self.auto_db + self.trim_db
     }
-    pub fn set_trim(&mut self, db: f64) {
+    /// The trim part of it.
+    pub fn trim_db(&self) -> f64 {
+        self.trim_db
+    }
+    /// `knob`: set by a controller's own knob, which stays where it is when the next track comes; a trim
+    /// from the screen was for this track only.
+    pub fn set_trim(&mut self, db: f64, knob: bool) {
         self.trim_db = db;
+        self.trim_knob = knob;
         self.gain_s.set(10f64.powf(self.gain_db() / 20.0) as f32);
     }
 
@@ -693,6 +704,9 @@ impl Deck {
         if let Some((t, gen)) = self.pending_load.take() {
             // (Silent here: the deck faded out first.)
             self.auto_db = if self.auto_gain { t.gain_db } else { 0.0 };
+            if !self.trim_knob {
+                self.trim_db = 0.0;
+            }
             let g = 10f64.powf(self.gain_db() / 20.0) as f32;
             (self.gain_s.value, self.gain_s.target) = (g, g);
             if let Some(old) = self.track.replace(t) {
@@ -1195,6 +1209,7 @@ impl Deck {
         self.key = src.key;
         self.auto_db = src.auto_db;
         self.trim_db = src.trim_db;
+        self.trim_knob = src.trim_knob;
         (self.gain_s.value, self.gain_s.target) = (src.gain_s.value, src.gain_s.target);
         self.key_shift = src.key_shift;
         self.quantize = src.quantize;
@@ -1387,7 +1402,7 @@ impl Deck {
             && self.want_stretch()
             && self.want_running()
         {
-            if self.primes_left > 0 {
+            if self.may_prime(1) {
                 self.apply_pending();
                 self.tail_due = true;
             } else if let Some(p) = self.pending_jump {
@@ -1790,6 +1805,7 @@ impl Deck {
     fn prime_stretch(&mut self) {
         let tempo = self.tempo().max(0.01);
         let lat = self.stretch_latency(tempo);
+        let lead = self.prime_lead();
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         st.reset_weight(PRIME_WEIGHT);
         self.head_xf_left = 0;
@@ -1800,16 +1816,7 @@ impl Deck {
         // before the head, output discarded), so its interval bursts land in this deck's slot
         // of the engine clock. The audible position and the latency history are unchanged in
         // meaning: it is as if the deck had been playing k frames longer.
-        let iv = self.stretch_iv as u64;
-        let k = if self.stagger && iv > 0 {
-            let slot = self.index as u64 % STRETCH_SLOTS as u64 * iv / STRETCH_SLOTS as u64;
-            // (At least `PRIME_LEAD_S`: past the edge of the stretcher's window, so the first beat after
-            // a jump has its attack. A whole interval more, or the deck would leave its slot.)
-            let k = (self.clock_now % iv + iv - slot) % iv;
-            (if (k as f64) < PRIME_LEAD_S * self.sr { k + iv } else { k }) as usize
-        } else {
-            0
-        };
+        let k = lead;
         self.st_next = self.clock_now;
         let k_in = (k as f64 * tempo).round();
         let k = if head - k_in >= 0.0 && k_in < head { k } else { 0 };
@@ -1922,6 +1929,33 @@ impl Deck {
         self.tail_left = n;
     }
 
+    /// [perf] Output frames a stretcher primed now runs ahead, so its bursts land in this deck's slot.
+    #[cfg(feature = "keylock")]
+    fn prime_lead(&self) -> usize {
+        let iv = self.stretch_iv as u64;
+        if !self.stagger || iv == 0 {
+            return 0;
+        }
+        let slot = self.index as u64 % STRETCH_SLOTS as u64 * iv / STRETCH_SLOTS as u64;
+        // (At least `PRIME_LEAD_S`: past the edge of the stretcher's window, so the first beat after
+        // a jump has its attack. A whole interval more, or the deck would leave its slot.)
+        let k = (self.clock_now % iv + iv - slot) % iv;
+        (if (k as f64) < PRIME_LEAD_S * self.sr { k + iv } else { k }) as usize
+    }
+
+    /// [perf] FFT bursts priming now takes.
+    fn prime_bursts(&self) -> u32 {
+        #[cfg(feature = "keylock")]
+        return (self.prime_lead().div_ceil(self.stretch_iv.max(1) as usize) as u32).max(1);
+        #[cfg(not(feature = "keylock"))]
+        0
+    }
+
+    /// [perf] Whether this callback has room for a priming (and `more` bursts): the first always goes.
+    fn may_prime(&self, more: u32) -> bool {
+        self.primes_left == self.primes_full || self.prime_bursts() + more <= self.primes_left
+    }
+
     /// [perf] No priming left in this callback: one silent chunk, time (and the lanes' FX) moving on,
     /// so the deck comes in a callback later at the position it would have reached.
     #[cfg(feature = "keylock")]
@@ -1951,11 +1985,11 @@ impl Deck {
         // here (same position, as a seek does) to put them back.
         self.prime_wait = false;
         if self.stagger && self.st_next != self.clock_now {
-            if self.primes_left == 0 {
+            if !self.may_prime(self.tail_due as u32) {
                 self.wait_for_prime(chunk, m, lanes, fx);
                 return;
             }
-            self.primes_left -= 1;
+            self.primes_left = self.primes_left.saturating_sub(self.prime_bursts() + self.tail_due as u32);
             if std::mem::take(&mut self.tail_due) {
                 self.take_tail();
             } else {
@@ -2155,6 +2189,9 @@ impl Deck {
         }
         DeckSnap {
             gain_db: self.gain_db(),
+            trim_db: self.trim_db,
+            heard: 0.0, // (filled in by the core)
+            heard_rate: 0.0,
             gen: self.gen,
             loaded: t.is_some(),
             position: self.target_pos() / sr,

@@ -59,7 +59,7 @@ extension UIQA {
         for d in 0..<4 {
             let b = m.decks.knobs(d)
             let reads: [(String, () -> Double)] = [("vol", { b.volume }), ("hi", { b.eqHigh }), ("mid", { b.eqMid }),
-                                                    ("low", { b.eqLow }), ("flt", { b.filter }), ("pitch", { b.pitch })]
+                                                    ("low", { b.eqLow }), ("flt", { b.filter }), ("trim", { b.trim }), ("pitch", { b.pitch })]
             for (n, r) in reads {
                 withObservationTracking { _ = r() } onChange: { fired.names.insert("\(n)\(d)") }
             }
@@ -72,18 +72,20 @@ extension UIQA {
             m.send(.eq(deck: d, band: .mid, value: mids[d]))
             m.send(.eq(deck: d, band: .low, value: lows[d]))
             m.send(.filter(deck: d, value: filters[d]))
+            m.send(.trim(deck: d, db: Double(d) - 5))
             m.send(.pitch(deck: d, value: pitches[d]))
         }
         m.wake()
         h.pump(1.0)
         for d in 0..<4 {
             let b = m.decks.knobs(d), x = m.decks[d]
-            for n in ["vol", "hi", "mid", "low", "flt", "pitch", "deck"] {
+            for n in ["vol", "hi", "mid", "low", "flt", "trim", "pitch", "deck"] {
                 #expect(fired.names.contains("\(n)\(d)"), "deck \(d): readers of \(n) were not told")
             }
             #expect(abs(b.volume - vols[d]) < 1e-6 && abs(x.volume - vols[d]) < 1e-6, "deck \(d) volume")
             #expect(abs(b.eqHigh - his[d]) < 1e-6 && abs(b.eqMid - mids[d]) < 1e-6 && abs(b.eqLow - lows[d]) < 1e-6, "deck \(d) EQ")
             #expect(abs(b.filter - filters[d]) < 1e-6 && abs(x.filter - filters[d]) < 1e-6, "deck \(d) filter")
+            #expect(abs(b.trim - ((Double(d) - 5) / 24 + 0.5)) < 1e-5, "deck \(d) trim \(b.trim)")
             #expect(abs(b.pitch - pitches[d]) < 1e-5 && abs(x.pitch - pitches[d]) < 1e-5, "deck \(d) pitch \(b.pitch)")
             #expect(x.effectiveBPM != bpm0[d], "deck \(d) BPM didn't follow the pitch: \(String(describing: x.effectiveBPM))")
         }
@@ -100,7 +102,7 @@ extension UIQA {
         print("[perfwave] AX sliders on Lighting: \(sliders)")
         #expect(sliders.contains("0.66"), "Lighting's deck A volume slider on screen: \(sliders)")
         #expect(sliders.contains("0.22"), "Lighting's deck B volume slider on screen: \(sliders)")
-        for d in 0..<4 { m.send(.volume(deck: d, value: 0.8)); m.send(.pitch(deck: d, value: 0)) }
+        for d in 0..<4 { m.send(.volume(deck: d, value: 0.8)); m.send(.pitch(deck: d, value: 0)); m.send(.trim(deck: d, db: 0)) }
         }
         }
     }

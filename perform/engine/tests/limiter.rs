@@ -292,7 +292,7 @@ fn tracks_come_in_at_one_level() {
         let (mut c, mut h) = core();
         unity_mixer(&mut h);
         h.command(Command::AutoGain { on }).unwrap();
-        h.command(Command::Trim { deck: 0, db: trim }).unwrap();
+        h.command(Command::Trim { deck: 0, db: trim, knob: true }).unwrap();
         let mut t = perform_engine::Track::from_samples(sine(440.0, 4.0, 0.25), SR, None);
         t.gain_db = gain;
         h.send(perform_engine::core::Msg::Load { deck: 0, track: std::sync::Arc::new(t), gen: 1 }).unwrap();
@@ -307,6 +307,96 @@ fn tracks_come_in_at_one_level() {
     let (trimmed, _) = level(-6.0, true, 4.0);
     assert!((cut - plain + 6.0).abs() < 0.05 && shown == -6.0, "{plain} {cut} {shown}");
     assert!((trimmed - plain + 2.0).abs() < 0.05, "{trimmed}");
+}
+
+/// Jumping about in hot music, limiter in the path: no worse corners than the same jumps without it.
+#[test]
+fn seeking_through_the_limiter_does_not_click() {
+    let tone = |f: f64| (0..secs(20.0)).flat_map(|i| [0.8 * (2.0 * std::f64::consts::PI * f * i as f64 / SR as f64).sin() as f32; 2]).collect::<Vec<f32>>();
+    let run = |seek: bool, keylock: bool, limiter: bool| {
+        let (mut c, mut h) = core();
+        c.set_output_limiter(limiter);
+        unity_mixer(&mut h);
+        for deck in 0..2 {
+            load(&mut h, deck, tone(100.0), None);
+        }
+        render(&mut c, 256);
+        for deck in 0..2 {
+            h.command(Command::Keylock { deck, on: keylock }).unwrap();
+            h.command(Command::Play { deck }).unwrap();
+        }
+        let mut v = render(&mut c, secs(1.5));
+        for k in 0..16usize {
+            if seek {
+                h.command(Command::Seek { deck: (k % 2) as u8, seconds: 3.0 + 0.7131 * k as f64 }).unwrap();
+            }
+            v.extend(render(&mut c, secs(0.25) + 37 * k));
+        }
+        let x = left(&v);
+        let x = &x[secs(1.0)..];
+        // (Relative to the loudness: without the limiter it is louder.)
+        x.windows(4).map(|w| (w[3] - 3.0 * w[2] + 3.0 * w[1] - w[0]).abs()).fold(0f32, f32::max) / x.iter().fold(0f32, |m, y| m.max(y.abs()))
+    };
+    for keylock in [false, true] {
+        let (still, plain, limited) = (run(false, keylock, true), run(true, keylock, false), run(true, keylock, true));
+        println!("[limiter] seeking, key lock {keylock}: sharpest corner {limited:.5} limited, {plain:.5} without a limiter, {still:.5} not seeking");
+        assert!(limited < 1.25 * plain + 0.002, "{limited} against {plain}");
+        assert!(limited < 0.02, "{limited}");
+    }
+}
+
+/// An external mixer gets the decks at one level, with the trim, without a limiter's delay, and without
+/// a sample over full scale.
+#[test]
+fn an_external_mixer_gets_the_automatic_gain() {
+    let run = |gain: f64, on: bool, trim: f64| {
+        let (mut c, mut h) = core();
+        c.set_output_limiter(true);
+        c.set_bypass_fx(true);
+        h.command(Command::AutoGain { on }).unwrap();
+        let mut t = perform_engine::Track::from_samples(sine(440.0, 4.0, 0.89), SR, None);
+        t.gain_db = gain;
+        h.send(perform_engine::core::Msg::Load { deck: 1, track: std::sync::Arc::new(t), gen: 1 }).unwrap();
+        render(&mut c, 256);
+        h.command(Command::Trim { deck: 1, db: trim, knob: false }).unwrap();
+        h.command(Command::Play { deck: 1 }).unwrap();
+        let mut stems = vec![vec![0f32; 512]; perform_engine::command::DECKS];
+        let mut out = vec![0f32; 512];
+        let mut v = vec![];
+        for _ in 0..200 {
+            let mut refs: Vec<&mut [f32]> = stems.iter_mut().map(|b| &mut b[..]).collect();
+            c.render_with_stems(&mut out, Some(&mut refs));
+            v.extend_from_slice(&stems[1]);
+        }
+        assert_eq!(c.output_delay(), 0);
+        (20.0 * rms(&v[v.len() / 2..]).log10() as f64, v.iter().fold(0f32, |m, x| m.max(x.abs())))
+    };
+    let (plain, _) = run(-6.0, false, 0.0);
+    let (cut, _) = run(-6.0, true, 0.0);
+    let (up, _) = run(-6.0, true, 3.0);
+    let (_, hot) = run(0.0, true, 12.0);
+    println!("[limiter] external mixer: {plain:.2} dB as it is, {cut:.2} at -6 dB, {up:.2} with +3 dB trim; +12 dB trim peaks at {hot:.3}");
+    assert!((cut - plain + 6.0).abs() < 0.05 && (up - plain + 3.0).abs() < 0.05);
+    assert!(hot <= 1.0, "{hot}");
+}
+
+/// A trim from the screen is for one track; a knob's stays where the knob is.
+#[test]
+fn a_new_track_starts_at_the_automatic_gain() {
+    for (knob, after) in [(false, 0.0), (true, -4.0)] {
+        let (mut c, mut h) = core();
+        for gen in 1..3u64 {
+            let mut t = perform_engine::Track::from_samples(sine(440.0, 1.0, 0.25), SR, None);
+            t.gain_db = -2.0;
+            h.send(perform_engine::core::Msg::Load { deck: 0, track: std::sync::Arc::new(t), gen }).unwrap();
+            render(&mut c, secs(0.1));
+            let s = h.snapshot().decks[0];
+            let want = if gen == 1 { 0.0 } else { after };
+            assert_eq!((s.gen, s.trim_db, s.gain_db), (gen, want, want - 2.0), "knob {knob}");
+            h.command(Command::Trim { deck: 0, db: -4.0, knob }).unwrap();
+            render(&mut c, 256);
+        }
+    }
 }
 
 fn wav(path: &std::path::Path, v: &[f32]) {

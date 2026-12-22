@@ -26,6 +26,14 @@ const PITCH_RANGES: [f64; 3] = [8.0, 16.0, 50.0];
 /// Most Summit decks a map can address (the engine's snapshot may have fewer).
 pub const MAX_DECKS: usize = 4;
 
+/// A trim knob's travel (0..1) in dB: -12 to +12, 0 in the middle.
+pub fn trim_from_knob(v: f64) -> f64 {
+    (v.clamp(0.0, 1.0) - 0.5) * 24.0
+}
+pub fn trim_to_knob(db: f64) -> f64 {
+    (db / 24.0 + 0.5).clamp(0.0, 1.0)
+}
+
 #[derive(Default, Clone, Copy, Debug)]
 struct Takeover {
     last_hw: Option<f64>,
@@ -220,6 +228,7 @@ impl Runner {
                 deck,
             ),
             Command::Filter { deck, .. } => deck_tkey("deck.filter", deck),
+            Command::Trim { deck, .. } => deck_tkey("deck.trim", deck),
             Command::Colour { deck, .. } => deck_tkey("colour.param", deck),
             Command::FxDepth { unit, .. } => format!("fx.depth/{unit}"),
             Command::Crossfader { .. } => "crossfader".into(),
@@ -766,6 +775,13 @@ impl Runner {
         let (c, engine, key) = match action {
             "deck.pitch" => (Command::Pitch { deck: d, value: v }, ds.pitch, deck_tkey(action, d)),
             "deck.volume" => (Command::Volume { deck: d, value: v }, ds.volume, deck_tkey(action, d)),
+            // The knob's middle is the automatic gain alone. Wherever the knob stands when it is first
+            // touched, it takes over only once it passes the trim in use: loudness never jumps.
+            "deck.trim" => {
+                self.takeover.entry(deck_tkey(action, d)).or_insert(Takeover { last_hw: None, needs_pickup: true });
+                let v = if (v - 0.5).abs() < 0.012 { 0.5 } else { v };
+                (Command::Trim { deck: d, db: trim_from_knob(v), knob: true }, trim_to_knob(ds.trim_db), deck_tkey(action, d))
+            }
             "deck.eq_low" => (Command::Eq { deck: d, band: EqBand::Low, value: v }, ds.eq[0], deck_tkey(action, d)),
             "deck.eq_mid" => (Command::Eq { deck: d, band: EqBand::Mid, value: v }, ds.eq[1], deck_tkey(action, d)),
             "deck.eq_high" => (Command::Eq { deck: d, band: EqBand::High, value: v }, ds.eq[2], deck_tkey(action, d)),
@@ -782,7 +798,7 @@ impl Runner {
             _ => return (None, Some(format!("unhandled action {action}"))),
         };
         let thr = if pitch { self.map.options.pitch_takeover } else { self.map.options.takeover };
-        match self.absolute(key, v, engine, thr, b.takeover.unwrap_or(true)) {
+        match self.absolute(key, v, engine, thr, b.takeover.unwrap_or(true) || action == "deck.trim") {
             Ok(()) => (Some(c), b.note.clone()),
             Err(n) => (None, Some(n)),
         }

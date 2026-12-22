@@ -20,6 +20,7 @@ import SwiftUI
     /// The padded content (SwiftUI's VStack), centred vertically in the row like the HStack placed it.
     private let inner = PKView()
     private var knobs: [[PKKnobCell]] = []    // [side][4]
+    private var trims: [PKKnobCell] = []
     private var faders: [PKChannelFader] = []
     private let meters = PKMeters()
     private let xfader = PerformLiveFaderView(frame: .zero)
@@ -53,6 +54,15 @@ import SwiftUI
             cells[0].uiAnchor("perf.hi.\(d)")
             for c in cells { top.addSubview(c) }
             knobs.append(cells)
+            // The track's gain: what the automatic gain chose, plus the knob.
+            // (C's and D's stand one above the other, so they say whose they are.)
+            let t = PKKnobCell(label: pair == 1 ? "\(PerfS.trim) \(performDeckLetter(d))" : PerfS.trim, get: { m.decks.knobs(d).peek(.trim) }, set: { m.setTrim(d, $0) }, def: 0.5,
+                               color: PKColor.deck(d), help: PerfS.trimHelp(d),
+                               format: { PerfS.gainDB(m.decks.knobs(d).peekAutoGain() + ($0 - 0.5) * 24) }, titleColor: PKColor.faint,
+                               extra: { m.decks.knobs(d).peekAutoGain() })
+            t.uiAnchor("perf.trim.\(d)")
+            inner.addSubview(t)
+            trims.append(t)
             let f = PKChannelFader(d: d, model: m)
             top.addSubview(f)
             faders.append(f)
@@ -126,6 +136,7 @@ import SwiftUI
     private func configure() {
         let size: CGFloat = compact ? 22 : 30
         for side in knobs { for k in side { k.size = size } }
+        for t in trims { t.size = 22; t.beside = !compact }
         for f in faders { f.length = compact ? 70 : 112 }
         for k in outKnobs { k.size = compact ? 20 : 24 }
     }
@@ -180,7 +191,9 @@ import SwiftUI
         var y = padV
         // top row (aligned top)
         let tw = topWidth
-        let th = max(gridH(0), gridH(1), faders[0].idealHeight, pair == 0 ? meters.idealHeight(compact) : 0)
+        let gh = max(gridH(0), gridH(1)), tr = trims[0].idealHeight
+        // 2 decks: TRIM in the space under each knob grid, beside the taller faders.
+        let th = max(compact ? gh : gh + 2 + tr, faders[0].idealHeight, pair == 0 ? meters.idealHeight(compact) : 0)
         inner.place(top, CGRect(x: ((W - tw) / 2).rounded(), y: y, width: tw, height: th))
         var x: CGFloat = 0
         func grid(_ side: Int) {
@@ -205,6 +218,20 @@ import SwiftUI
         x += middleW + topSpacing
         top.place(faders[1], CGRect(x: x, y: 0, width: faders[1].idealWidth, height: faders[1].idealHeight)); x += faders[1].idealWidth + topSpacing
         grid(1)
+        let topX = top.frame.minX
+        if !compact {
+            for side in 0..<2 {
+                let w = trims[side].idealWidth, gx = side == 0 ? 0 : tw - gridW(1)
+                inner.place(trims[side], CGRect(x: topX + gx + ((gridW(side) - w) / 2).rounded(), y: y + th - tr, width: w, height: tr))
+            }
+        } else if pair == 1 {
+            // C and D: one above the other between their faders (that pair has no meters).
+            let mx = topX + gridW(0) + faders[0].idealWidth + 2 * topSpacing
+            for side in 0..<2 {
+                let w = trims[side].idealWidth
+                inner.place(trims[side], CGRect(x: mx + ((middleW - w) / 2).rounded(), y: y + CGFloat(side) * (th - tr), width: w, height: tr))
+            }
+        }
         y += th
 
         // crossfader (A/B pair only)
@@ -215,14 +242,23 @@ import SwiftUI
             let len: CGFloat = compact ? 130 : 190
             let a = xA.ideal, b = xB.ideal
             let rowW = a.width + 6 + len + 6 + b.width
+            // 4 decks: A's and B's TRIM at the two ends of this row, under their knobs.
+            let rowH = compact ? tr : 20, xy = y + ((rowH - 20) / 2).rounded()
+            if compact {
+                for side in 0..<2 {
+                    let w = trims[side].idealWidth
+                    let end = (bounds.width / 2 - 4).rounded(.down)
+                    inner.place(trims[side], CGRect(x: side == 0 ? (W / 2 - end).rounded() : (W / 2 + end).rounded() - w, y: y, width: w, height: tr))
+                }
+            }
             var cx = ((W - rowW) / 2).rounded()
-            xA.place(in: CGRect(x: cx, y: y + ((20 - a.height) / 2).rounded(), width: a.width, height: a.height)); cx += a.width + 6
-            inner.place(xfader, CGRect(x: cx, y: y, width: len, height: 20)); cx += len + 6
-            xB.place(in: CGRect(x: cx, y: y + ((20 - b.height) / 2).rounded(), width: b.width, height: b.height))
+            xA.place(in: CGRect(x: cx, y: xy + ((20 - a.height) / 2).rounded(), width: a.width, height: a.height)); cx += a.width + 6
+            inner.place(xfader, CGRect(x: cx, y: xy, width: len, height: 20)); cx += len + 6
+            xB.place(in: CGRect(x: cx, y: xy + ((20 - b.height) / 2).rounded(), width: b.width, height: b.height))
             // the readout overlays the row's top, 9 pt up
             let rw = PKFont.liveWidth("A 100%", LiveFont.mono(8.5)), rh = LiveFont.textHeight(8.5)
-            inner.place(xReadout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: y - 9 - 2, width: rw + 4, height: rh))
-            y += 20
+            inner.place(xReadout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: xy - 9 - 2, width: rw + 4, height: rh))
+            y += rowH
         }
 
         // master / phones / cue mix / phones mode
@@ -271,14 +307,17 @@ import SwiftUI
     private let color: NSColor
     private let format: (Double) -> String
     let knobMetrics: Bool
+    /// Label and readout beside the dial instead of above and below.
+    var beside = false { didSet { if beside != oldValue { knob.beside = beside; needsLayout = true } } }
     var size: CGFloat = 30 { didSet { if size != oldValue { configureKnob(); needsLayout = true } } }
 
     init(label: String, get: @escaping () -> Double, set: @escaping (Double) -> Void, def: Double, color: NSColor, help: String,
-         format: @escaping (Double) -> String, knobMetrics: Bool = false) {
+         format: @escaping (Double) -> String, knobMetrics: Bool = false, titleColor: NSColor = PKColor.muted, extra: (() -> Double)? = nil) {
         labelText = label; self.get = get; self.set = set; self.def = def; self.color = color; self.format = format; self.knobMetrics = knobMetrics
-        title = PKLabel(label.uppercased(), font: PKFont.label(9), color: PKColor.muted, kern: 1)
+        title = PKLabel(label.uppercased(), font: PKFont.label(9), color: titleColor, kern: 1)
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .never
+        if let extra { knob.extra = extra }
         addSubview(title)
         addSubview(knob)
         toolTip = help
@@ -301,11 +340,17 @@ import SwiftUI
         return w
     }
     private var knobH: CGFloat { size + 3 + (knobMetrics ? PerformKnobView.knobTextH : PerformKnobView.textH) }
-    var idealWidth: CGFloat { max(labelText.isEmpty ? 0 : title.ideal.width, knobW) }
-    var idealHeight: CGFloat { (labelText.isEmpty ? 0 : title.ideal.height + 3) + knobH }
+    private static let besideW: CGFloat = 46   // "−12.1 dB"
+    var idealWidth: CGFloat { beside ? size + 2 + Self.besideW : max(labelText.isEmpty ? 0 : title.ideal.width, knobW) }
+    var idealHeight: CGFloat { beside ? size : (labelText.isEmpty ? 0 : title.ideal.height + 3) + knobH }
 
     override func layout() {
         super.layout()
+        if beside {
+            title.place(in: CGRect(x: size + 4, y: -1, width: title.ideal.width, height: title.ideal.height))
+            place(knob, bounds)
+            return
+        }
         var y: CGFloat = 0
         if !labelText.isEmpty {
             let t = title.ideal
