@@ -102,8 +102,8 @@ extension UIQA {
             for s in Screen.sidebarOrder { #expect(all.contains { $0.title == s.title }, "\(s) isn't in the list") }
             #expect(all.contains { $0.title == "New Playlist" && $0.keys == "⌘N" })
             #expect(Set(all.map(\.id)).count == all.count, "ids must be unique")
-            // The Edit menu is validated without the pasteboard: same answer as AppKit's.
-            func states(_ m: NSMenu) -> [String] { m.items.compactMap { i in i.submenu != nil || i.action == nil || i.title.isEmpty ? nil : "\(i.title) \(i.isEnabled)" } }
+            // The Edit menu is validated without waiting for Dictation: same answer as AppKit's.
+            func states(_ m: NSMenu) -> [String] { m.items.compactMap { i in i.submenu != nil || i.action == nil || i.title.isEmpty || ShellCommands.systemAdded.contains(NSStringFromSelector(i.action!)) ? nil : "\(i.title) \(i.isEnabled)" } }
             for sub in menu.items.compactMap(\.submenu) {
                 ShellCommands.validate(sub); let own = states(sub)
                 sub.update(); let appKit = states(sub)

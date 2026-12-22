@@ -34,11 +34,14 @@ struct ShellCommand: Identifiable {
 
     private static let editing: Set<Selector> = [#selector(NSText.cut(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:)), #selector(NSText.selectAll(_:))]
 
-    /// Validation, as when the menu opens. The Edit menu's by hand: AppKit asks the pasteboard server for Paste (5 ms of
-    /// waiting on the main thread), and the text commands aren't in the list anyway.
+    /// Validation, as when the menu opens. The Edit menu's by hand: macOS's own "Start Dictation…" in it waits 5 ms on
+    /// the main thread, and neither it nor the text commands are in the list.
     static func validate(_ m: NSMenu) {
         guard m.autoenablesItems, m.delegate == nil, m.items.contains(where: { $0.action.map(editing.contains) ?? false }) else { m.update(); return }
-        for i in m.items { if let a = i.action, !editing.contains(a) { i.isEnabled = allowed(i, a) } }
+        for i in m.items {
+            guard let a = i.action, !editing.contains(a), !systemAdded.contains(NSStringFromSelector(a)) else { continue }
+            i.isEnabled = allowed(i, a)
+        }
     }
     private static func allowed(_ i: NSMenuItem, _ a: Selector) -> Bool {
         guard let t = NSApp.target(forAction: a, to: i.target, from: i) as AnyObject? else { return false }
