@@ -188,7 +188,7 @@ public final class Engine: @unchecked Sendable {
             let raw = UnsafeRawPointer(d)
             let dk = raw + Engine.decksOffset + i * MemoryLayout<PEDeckFrame>.stride
             return (dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.position)!, as: Double.self),
-                    dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.rate)!, as: Double.self),
+                    dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.heard_rate)!, as: Double.self),
                     dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.playing)!, as: Bool.self),
                     raw.load(fromByteOffset: Engine.hostTimeOffset, as: Double.self))
         }

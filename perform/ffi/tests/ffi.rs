@@ -92,8 +92,8 @@ fn cmd(h: *mut PEEngine, kind: i32, deck: i32, arg: i32, arg2: i32, value: f64) 
 #[test]
 fn layout_matches_header() {
     // perform_engine.h has _Static_assert on these.
-    assert_eq!(std::mem::size_of::<PEDeckFrame>(), 248);
-    assert_eq!(std::mem::size_of::<PEFrame>(), 2072);
+    assert_eq!(std::mem::size_of::<PEDeckFrame>(), 272);
+    assert_eq!(std::mem::size_of::<PEFrame>(), 2264);
     assert_eq!(std::mem::size_of::<PECommand>(), 24);
     assert_eq!(std::mem::size_of::<PEConfig>(), 16);
 }
@@ -108,8 +108,7 @@ fn create_null_and_empty_frame() {
     assert!(f.seq > 0, "null clock renders");
     assert!(f.host_time > 0.0);
     let now = pe_host_time();
-    // (The time these positions are heard: up to the limiter's 2 ms after they were published.)
-    assert!(now + 0.0025 >= f.host_time && now - f.host_time < 0.5, "host clock: now {now}, frame {}", f.host_time);
+    assert!(now >= f.host_time && now - f.host_time < 0.5, "host clock: now {now}, frame {}", f.host_time);
     for d in &f.decks {
         assert_eq!(d.status, 0);
         assert!(!d.playing);

@@ -30,7 +30,7 @@ fn the_render_is_bit_identical() {
     let cases = [
         ("1 deck", 1, plain, 0xb8897ba2d4cf03e6u64),
         ("4 decks", 4, plain, 0xe3aefcbbfeeb29ef),
-        ("8 decks", 8, plain, 0xf183f6759fd2ddc6),
+        ("8 decks", 8, plain, 0x80e5eaa406ede0f0),
         ("4 decks, no key lock", 4, Load { keylock: false, ..plain }, 0x837b1a17ff77417c),
         ("2 decks, nothing moving, no FX", 2, Load { twiddle: false, fx: false, ..plain }, 0x1439ee4bf530cebd),
         ("4 decks through the limiter", 4, FULL, 0x4ca9479a34cee1b1),

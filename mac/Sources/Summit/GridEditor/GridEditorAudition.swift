@@ -10,7 +10,13 @@ final class GridEditorAudition {
     private(set) var engine: AVAudioEngine?
     /// [crashaudit] Tests: render offline (no audio device) instead of to the default output.
     /// [int] Offline (manual rendering: no audio hardware) in unit tests, and always under UI QA (SUMMIT_UIQA).
-    nonisolated(unsafe) static var offlineForTests = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
+    nonisolated(unsafe) static var offlineForTests = false
+    /// [swperf] Under UI QA nothing can turn it off: a unit test that set the flag back to false after itself let the next
+    /// test in the same process open the real output.
+    nonisolated static var offline: Bool { offlineForTests || uiqa }
+    /// [r31] Only the app itself may open the output: unit tests run in parallel, so one restoring the flag above could
+    /// have let another play aloud.
+    nonisolated private static let uiqa = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil || Bundle.main.bundleURL.pathExtension != "app"
     private var music: AVAudioPlayerNode?
     private var click: AVAudioPlayerNode?
     private var file: AVAudioFile?
@@ -40,7 +46,7 @@ final class GridEditorAudition {
             e.connect(m, to: e.mainMixerNode, format: f.processingFormat)
             let cf = AVAudioFormat(standardFormatWithSampleRate: f.processingFormat.sampleRate, channels: 2)!
             e.connect(c, to: e.mainMixerNode, format: cf)
-            if Self.offlineForTests { try e.enableManualRenderingMode(.offline, format: cf, maximumFrameCount: 4096) }
+            if Self.offline { try e.enableManualRenderingMode(.offline, format: cf, maximumFrameCount: 4096) }
             try e.start()
             engine = e; music = m; click = c; file = f; self.path = path
             start(at: t)

@@ -8,6 +8,10 @@
 //! Release follows the programme: a lone peak is let go in ~60 ms; under sustained limiting a slow
 //! average of the reduction takes over, so the level settles instead of breathing with every kick.
 //!
+//! Limit of the method: full-band white noise driven 12 dB over reaches -0.21 dBTP (measured), 0.8 dB past
+//! the ceiling, as a 4x detector reads the very top octave low. Never full scale: the last clamp still
+//! holds every sample. Music, 6 dB over, stays under -1.1 dBTP.
+//!
 //! Below the ceiling the output is the input, bit for bit, `delay()` frames later. Real-time safe:
 //! everything preallocated, no locks, constant work per frame.
 

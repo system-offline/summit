@@ -113,6 +113,9 @@ pub struct Core {
     /// [perf] Host time (s) of this callback's buffer, from the device (`set_host_time`), else
     /// read at render start.
     host_now: Option<f64>,
+    /// The device's latency (s) and where each deck is heard with it.
+    latency: Option<f64>,
+    heard: crate::heard::Heard,
     /// [perf] Timed commands for later in the current render: (frame offset, command), in
     /// offset order, at most `MAX_SPLITS` distinct offsets.
     ev: [Option<(u32, Command)>; EV_CAP],
@@ -155,6 +158,7 @@ pub struct Core {
     wake: Arc<crate::wake::OutputWake>,
     /// [perf] Stretcher primings left in this callback, shared by the decks (see `Deck::primes_left`).
     primes_left: u32,
+    primes_full: u32,
     /// [perf] Flush denormals to zero during the render (A/B switch; on by default).
     ftz: bool,
 }
@@ -293,12 +297,15 @@ impl Core {
             block_clock: 0,
             wake: Default::default(),
             primes_left: u32::MAX,
+            primes_full: u32::MAX,
+            heard: crate::heard::Heard::new(sr as u32),
+            latency: None,
             ftz: true,
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
             deck.index = d;
         }
-        core.publish();
+        core.publish(0);
         let rec = core.rec.shared();
         let wake = core.wake.clone();
         (core, CoreHandle { wake, tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, frame_pub, rec })
@@ -405,7 +412,7 @@ impl Core {
                 self.xf_s[0].set(a);
                 self.xf_s[1].set(b);
             }
-            Trim { deck, db } => self.decks[deck as usize].set_trim(db),
+            Trim { deck, db, knob } => self.decks[deck as usize].set_trim(db, knob),
             AutoGain { on } => self.decks.iter_mut().for_each(|d| d.auto_gain = on),
             Limiter { on } => self.lim.iter_mut().for_each(|l| l.on = on),
             MasterVolume { value } => {
@@ -840,6 +847,11 @@ impl Core {
         }
     }
 
+    /// How long after its callback the device plays a buffer's first sample (s); None = not known.
+    pub fn set_device_latency(&mut self, seconds: Option<f64>) {
+        self.latency = seconds.filter(|s| s.is_finite() && *s >= 0.0).map(|s| s.min(crate::heard::MAX_LATENCY_S));
+    }
+
     /// [perf] The device's host time (seconds) for the buffer about to be rendered.
     pub fn set_host_time(&mut self, host_s: f64) {
         self.host_now = Some(host_s);
@@ -1003,7 +1015,8 @@ impl Core {
     fn render_inner(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>, mut master: Option<&mut [f32]>) {
         let t0 = if self.measure { Some(Instant::now()) } else { None };
         let total = out.len() / 2;
-        self.primes_left = primes_per_callback(total, self.sr);
+        self.primes_full = primes_per_callback(total, self.sr);
+        self.primes_left = self.primes_full;
         self.drain(total);
         let mut done = 0;
         let mut k = 0;
@@ -1021,7 +1034,13 @@ impl Core {
             self.render_block(&mut out[2 * done..2 * (done + n)], n);
             if let Some(st) = stems.as_mut() {
                 for (d, s) in st.iter_mut().enumerate().take(DECKS) {
-                    s[2 * done..2 * (done + n)].copy_from_slice(&self.buf[d][..2 * n]);
+                    let s = &mut s[2 * done..2 * (done + n)];
+                    s.copy_from_slice(&self.buf[d][..2 * n]);
+                    // An external mixer has no limiter behind it: a track turned up past full scale is
+                    // rounded off, not chopped (untouched below 0.9, which is all the automatic gain reaches).
+                    if self.decks[d].bypass_fx && self.decks[d].gain_db() > 0.0 {
+                        s.iter_mut().for_each(|x| *x = soft_clip(*x));
+                    }
                 }
             }
             if let Some(m) = master.as_deref_mut() {
@@ -1049,7 +1068,7 @@ impl Core {
                 self.load_max = (self.load_max * 0.999).max(l);
             }
         }
-        self.publish();
+        self.publish(total);
         self.wake.empty.store(self.nothing_to_play(), std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -1101,6 +1120,7 @@ impl Core {
                 live[d] = d < 2 || deck.loaded() || deck.is_running();
                 if live[d] {
                     deck.primes_left = self.primes_left;
+                    deck.primes_full = self.primes_full;
                     deck.render_fx(&mut self.buf[d][..2 * n], n, &mut hook);
                     self.primes_left = deck.primes_left;
                 }
@@ -1298,10 +1318,14 @@ impl Core {
         self.lim.iter_mut().for_each(|l| l.reset());
     }
 
-    fn publish(&mut self) {
+    fn publish(&mut self, rendered: usize) {
         self.seq += 1;
+        let mut decks: [_; DECKS] = std::array::from_fn(|d| self.snap_deck(d));
+        // (The snapshot's positions are the end of this buffer; the device plays its start in `latency`.)
+        let lag = self.latency.map(|s| s * self.sr as f64 + rendered as f64);
+        self.heard.update(self.frames_total, rendered, lag, self.output_delay(), &mut decks);
         let snap = Snapshot {
-            decks: std::array::from_fn(|d| self.snap_deck(d)),
+            decks,
             master: self.master.map(|m| m as i8).unwrap_or(-1),
             crossfader: self.crossfader,
             master_volume: self.master_volume,
@@ -1314,7 +1338,7 @@ impl Core {
             time: self.frames_total as f64 / self.sr as f64,
             load: self.load,
             load_max: self.load_max,
-            host_ticks: crate::state::host_ticks_after(crate::state::host_ticks(), self.output_delay() as f64 / self.sr as f64),
+            host_ticks: crate::state::host_ticks(),
             fx: std::array::from_fn(|u| self.fx[u].snap()),
             colour: self.colour_snap(),
             meters: self.meters.snap(),
@@ -1333,10 +1357,10 @@ impl Core {
 }
 
 
-/// [perf] Key-lock stretchers that may be primed (≈ one FFT burst each) in one callback: two per
-/// 64 frames at 48 kHz, about a third of the time the callback has, at any size and rate.
+/// [perf] FFT bursts for priming key-lock stretchers in one callback (a priming takes 1 to 3): three per
+/// 64 frames at 48 kHz, under half the time the callback has, at any size and rate.
 pub fn primes_per_callback(frames: usize, sr: u32) -> u32 {
-    ((frames as f64 * 48_000.0 / (32.0 * sr.max(1) as f64)).round() as u32).max(1)
+    ((frames as f64 * 3.0 * 48_000.0 / (64.0 * sr.max(1) as f64)).round() as u32).max(1)
 }
 
 /// [sync] What the beat phase is measured modulo (follower beats): `beat` (1, or ½ for a half-time
