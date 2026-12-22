@@ -156,7 +156,15 @@ fn any_show_is_derived_into_the_theme() {
             let again = colorsets::derive(&v, &set, t, None);
             assert_eq!(again.tracks, v.tracks);
             // the show's most used colour became the theme's first
-            assert_eq!(lead_family(&v), perform_lighting::schemes::hue_family(&Palette::of(t).chroma[0].wedge.to_f()), "{}", t.name);
+            // (cue by cue: a rainbow's eleven hues fold onto the theme's few, so another of them may add up to more)
+            let fam = |c: &Color| perform_lighting::schemes::hue_family(&c.to_f());
+            let (from, to) = (lead_family(show), fam(&Palette::of(t).chroma[0].wedge));
+            let mut n = 0;
+            for (x, y) in show.tracks.iter().zip(&v.tracks).flat_map(|(x, y)| x.cues.iter().zip(&y.cues)).filter(|(x, _)| fam(&x.color) == from) {
+                assert_eq!(fam(&y.color), to, "{}: {:?}", t.name, x.color);
+                n += 1;
+            }
+            assert!(n > 0);
             // and the Low of it is in the theme too
             let low = perform_lighting::energy::soften::derive(&v);
             assert!(colorsets::outside(&low, t).is_empty());

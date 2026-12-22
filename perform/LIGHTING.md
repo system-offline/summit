@@ -459,10 +459,10 @@ one.
 
 ### Build effect (`build.rs`)
 **Curves** (progress p from 0 to 1, beat-synced):
-- accelerating chase: 1 → ½ → ¼ → ⅛ beat by quarters, 1/16 at movement > 0.8;
+- accelerating chase: 1 → ½ → ¼ → ⅛ beat by quarters (each step sooner at movement > 0.8, never under ⅛: a step a DMX frame reads as flicker);
 - swell (30 % → 100 %), or tension (the room dims, only the chase pulses);
 - wash to white (`desaturate`);
-- strobe over the last 60 % × `strobe`, period ½ → 1/16 beat, depth ramping to full gating;
+- strobe over the last 60 % × `strobe`, period ½ → ⅙ beat (13 Hz at 128 BPM; the 44 Hz rig cannot show faster evenly), depth ramping to full gating;
 - pan/tilt sweeps widening and speeding up, plus derby/gobo `FunctionSpeed` spin, on fixtures with Pan/Tilt or of
   kind mover/effect;
 - last beat: black (`blackout_hit`) or held white (`hold_hit`);

@@ -22,7 +22,7 @@ const RED: Color = Color::rgb(255, 0, 0);
 #[test]
 fn curves() {
     assert_eq!([chase_step(0.1, 0.5), chase_step(0.3, 0.5), chase_step(0.6, 0.5), chase_step(0.9, 0.5)], [1.0, 0.5, 0.25, 0.125]);
-    assert_eq!(chase_step(0.9, 1.0), 0.0625, "busier at full movement");
+    assert_eq!([chase_step(0.6, 1.0), chase_step(0.9, 1.0)], [0.125, 0.125], "sooner at full movement, never a step a DMX frame");
     assert_eq!(end_beat(0.0, 4), 16.0);
     assert_eq!(end_beat(0.5, 4), 16.0, "just after a bar line: ends on the bar line");
     assert_eq!(end_beat(3.0, 4), 20.0, "late in a bar: the next one");

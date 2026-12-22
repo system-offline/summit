@@ -63,7 +63,17 @@ x (waves). Venues whose bars are one cell each get the same move per bar.
 
 `ping_pong`, `bounce`, `comet`, `centre_out`, `outside_in`, `wave`, `mirror` ("Pincer sweep": two mirrored
 heads between the edges and the centre), `fill`, `answer` (wedges sweep,
-bars answer), `roll` (builds: 1 bar → ⅛, the lit width opening), `colour_sweep`.
+bars answer), `roll` (builds: 1 bar → ⅛, the lit width opening), `colour_sweep`, `groove`.
+
+**Groove lock** (`groove`) plays the track's own low end: `steps` holds one 16-step mask a bar (what most bars of the
+phrase share, from the kick and bass onsets; every fourth bar keeps its own). The six middle wedges hit on the beats,
+the outer pairs on the notes between, the bars strike in the gaps, and a bar without low end is dark. Other drop moves
+over a kick get `pump`: the floor under the moving light jumps on each kick (0.5, up to 0.75 in the biggest drop).
+Both only read stored numbers at render time; nothing is analysed live.
+
+**The shape of a peak** (`generate.rs`): on the drop the whole rig hits in one colour and falls away (2 beats on the
+first, 4 later, 8 on the climax); a peak of five or more phrases pulls back to 45 % in its quietest inner phrase and
+hits again; from 64 beats Mirror sweeps and the pixel languages play every second phrase.
 
 ## The director (`motion::gen::Director`)
 

@@ -187,13 +187,13 @@ fn a_signature_group_gets_one_treatment_every_time() {
         assert!(g.why.contains(&format!("×{}", g.treated)) && g.why.contains("from "), "{}", g.why);
     }
     assert!(rep.groups[0].why.starts_with("off-beat synth stab"), "{}", rep.groups[0].why);
-    // a recurring sound that didn't make it isn't lit at random
+    // a recurring sound that didn't make it isn't lit at random (one of its marks falls in a drop's hit)
     let mut p1 = p.clone();
     p1.ideas.boldness = 0.3;
     let one = generate_with(a, &p1);
     let r1 = one.accents.as_ref().unwrap();
     assert_eq!(r1.groups.len(), 1);
-    assert!(r1.marks.iter().filter(|m| m.group == 1).all(|m| m.how.is_empty() && m.skip == "not_signature"));
+    assert!(r1.marks.iter().filter(|m| m.group == 1).all(|m| m.how.is_empty() && (m.skip == "not_signature" || m.skip == "marked")), "{:?}", r1.marks.iter().filter(|m| m.group == 1).map(|m| (&m.how, &m.skip)).collect::<Vec<_>>());
 }
 
 #[test]

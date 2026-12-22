@@ -52,9 +52,8 @@ pub fn render_strip(show: &Show, venue: &Venue, fps: f64) -> Strip {
         r.render(&MixInput { decks: crate::render::pad2([d, DeckInput::default()]), crossfader: 0.0, published_at: 0.0 }, now, &settings);
         for (f, l) in r.looks.iter().enumerate().take(n) {
             let i = l.intensity.clamp(0.0, 1.0);
-            // white / amber emitters show as white / amber on screen
-            let (w, a) = (l.color[3], l.color[4]);
-            let c = [l.color[0] + w + a, l.color[1] + w + a * 0.75, l.color[2] + w];
+            // white / amber / UV emitters show as white / amber / dim violet on screen
+            let c = crate::schemes::appearance(&l.color);
             let o = (f * samples + k) * 3;
             for j in 0..3 {
                 rgb[o + j] = (c[j].min(255.0) * i).round() as u8;

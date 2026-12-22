@@ -62,7 +62,8 @@ pub(crate) fn eval_tracks(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Caps
                     if fi >= out.len() {
                         continue;
                     }
-                    out[fi] = apply_mask(cs, c, e, out[fi], t, beat, j, n, caps.get(fi).copied().unwrap_or_default(), mask);
+                    let bare = out[fi].intensity <= 0.001 && !covered(cs, groups, ti, fi, t);
+                    out[fi] = apply_mask(cs, c, e, out[fi], bare, t, beat, j, n, caps.get(fi).copied().unwrap_or_default(), mask);
                 }
             }
             _ => {
@@ -83,8 +84,13 @@ pub(crate) fn eval_tracks(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Caps
     }
 }
 
+/// Does any track under `upto` have a look (not a mask) on fixture `fi` right now, lit or not?
+fn covered(cs: &CompiledShow, groups: &[Vec<usize>], upto: usize, fi: usize, t: f64) -> bool {
+    (0..upto.min(groups.len())).any(|ti| groups[ti].contains(&fi) && cs.active(ti, t).is_some_and(|c| !c.cue.effect.as_ref().is_some_and(|e| e.is_mask() || matches!(e, Effect::Accent(_)))))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn apply_mask(cs: &CompiledShow, c: &crate::show::CCue, e: &Effect, under: Look, t: f64, beat: f64, j: usize, n: usize, caps: Caps, mask: LayerMask) -> Look {
+fn apply_mask(cs: &CompiledShow, c: &crate::show::CCue, e: &Effect, under: Look, bare: bool, t: f64, beat: f64, j: usize, n: usize, caps: Caps, mask: LayerMask) -> Look {
     let _ = cs;
     match e {
         Effect::Whites(w) => {
@@ -108,9 +114,10 @@ fn apply_mask(cs: &CompiledShow, c: &crate::show::CCue, e: &Effect, under: Look,
             crate::blocks2::envelope_mask(ep, under, own.intensity, t, (t - c.bo) / c.mpb.max(1e-9), j, caps)
         }
         _ => {
-            // reveal / aperture: scale what's underneath, or show the cue's own colour if dark
+            // reveal / aperture: scale what's underneath, or show the cue's own colour where no cue is (a
+            // dark moment of the look underneath stays dark: it flashed the mask's white between the moves)
             let own = eval_cue_masked(c, t, beat, j, n, mask);
-            if under.intensity > 0.001 {
+            if !bare {
                 let x = ((t - c.start) / (c.end - c.start).max(1e-9)).clamp(0.0, 1.0) as f32;
                 let (m, g) = match e {
                     Effect::Reveal(r) => (super::reveal_level(r, x, j, n), 1.0),
@@ -137,7 +144,7 @@ pub(crate) fn eval_fixture(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Cap
         match &c.cue.effect {
             Some(Effect::Freeze(_)) => {} // nested freezes: keep what's underneath
             Some(Effect::Accent(fx)) => out = crate::accents::fx::apply(fx, &c.cue, out, ((t - c.start) / (c.end - c.start).max(1e-9)) as f32, beat, j, n, None), // [accents]
-            Some(e) if e.is_mask() => out = apply_mask(cs, c, e, out, t, beat, j, n, caps.get(fi).copied().unwrap_or_default(), mask),
+            Some(e) if e.is_mask() => out = apply_mask(cs, c, e, out, out.intensity <= 0.001 && !covered(cs, groups, ti, fi, t), t, beat, j, n, caps.get(fi).copied().unwrap_or_default(), mask),
             _ => out = eval_cue_masked(c, t, beat, j, n, mask),
         }
     }
