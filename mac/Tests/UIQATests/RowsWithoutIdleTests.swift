@@ -185,7 +185,16 @@ extension UIQA {
             // Text every one of a good part of the rows has, taken from a real row (so the list never runs empty).
             let track = try #require(app.library.track(id: all[all.count / 2]))
             let text = String("\(track.title) \(track.artist)".lowercased().prefix(12))
-            st.selection = [track.id]; h.pump(0.2)
+            var worstSelect = 0.0, seenRefresh = pane.refreshes
+            st.selection = [track.id]
+            for _ in 0..<40 {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+                if pane.refreshes != seenRefresh { seenRefresh = pane.refreshes; worstSelect = max(worstSelect, pane.lastRefreshMs) }
+            }
+            print(String(format: "[ptype] selecting a song among %d: %.2f ms", all.count, worstSelect))
+            #if !DEBUG
+            #expect(worstSelect > 0 && worstSelect < 4, "selecting a song: \(worstSelect) ms on the main thread")
+            #endif
             h.window.makeFirstResponder(pane.search.field)
             let ed = try #require(pane.search.field.currentEditor() as? NSTextView)
             @MainActor func idle() -> [Double] {   // turns with nothing typed: the playing decks' own work

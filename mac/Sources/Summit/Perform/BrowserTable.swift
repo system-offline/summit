@@ -167,6 +167,12 @@ struct PerformBrowserTable: NSViewRepresentable {
             rowOfCache = m
             return m
         }
+        /// [swlib] The rows of a few ids: compared straight through a long list (well under 1 ms at 100,000 songs), where making
+        /// `rowsOf` for one selected song took 14 ms and dropping it 3 ms.
+        private func find(_ ids: Set<String>) -> [Int] {
+            guard rowOfCache == nil, rows.count > 2_000, ids.count <= 4 else { return ids.flatMap { rowsOf[$0] ?? [] } }
+            return ids.flatMap { id in rows.indices.filter { rows[$0].id == id } }
+        }
         private var lastMatch: PerformMatchRef?
         private var lastDeck: [String?] = [nil, nil]
         private var loadDecks = 2
@@ -279,7 +285,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             // Selection.
             // [swlib] Where they are came with the rows (`selectionRows`): `rowsOf` walks every row, on the main thread.
             let sel = np.selection.isEmpty ? IndexSet() : np.selectionRows.flatMap { $0.ids == np.selection ? IndexSet($0.rows) : nil }
-                ?? IndexSet(np.selection.flatMap { rowsOf[$0] ?? [] })
+                ?? IndexSet(find(np.selection))
             if sel != table.selectedRowIndexes { applying = true; table.selectRowIndexes(sel, byExtendingSelection: false); applying = false }
             ready = true
         }
