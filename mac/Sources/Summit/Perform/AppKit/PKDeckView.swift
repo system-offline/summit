@@ -141,6 +141,15 @@ import SwiftUI
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// [margins] One of each of a deck's part classes, made and dropped: their first-use costs (class set-up, fonts,
+    /// symbols) in a slice of their own ahead of the first deck (the first deck alone was 3.6 ms; a later one ~1.3).
+    static func warmParts() {
+        _ = (PKArtView(size: 38), PKTitleHit(), PKKey(), PKRail(), PKView(), PKRangeButton(), PerformLiveFaderView(frame: .zero),
+             PerformLiveLabel(font: PKFont.mono(17), align: .right), PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium), align: .left),
+             PKLabel("", font: PKFont.body(13, .semibold), color: PKColor.hi), PKLabel("", font: PKFont.mono(9.5), color: PKColor.faint),
+             PKLabel("", font: PKFont.label(9.5), color: PKColor.cyan, kern: 1), PKSymbolView("repeat", size: 10, color: PKColor.faint))
+    }
+
     // MARK: build
 
     private func build() {

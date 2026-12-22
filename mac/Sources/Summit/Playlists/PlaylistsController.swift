@@ -98,7 +98,15 @@ import SwiftUI
         last = t0
         // Several steps while they are cheap (rows reused / already made), stopping after 2 ms.
         var done = root.growStep()
-        while !done && CACurrentMediaTime() - t0 < 0.002 { done = root.growStep() }   // one step can take ~2 ms: stays ≤ 4
+        // [margins] Another only when it fits too: one more like the slowest so far still under 2 ms (it was "while
+        // under 2 ms", 3.5 ms steps).
+        var one = CACurrentMediaTime() - t0
+        while !done {
+            let t = CACurrentMediaTime()
+            guard t - t0 + one < 0.002 else { break }
+            done = root.growStep()
+            one = max(one, CACurrentMediaTime() - t)
+        }
         let ms = (CACurrentMediaTime() - t0) * 1000
         Self.steps += 1; Self.worstStepMs = max(Self.worstStepMs, ms)
         if PlaylistsRootView.trace { print(String(format: "[pl] grow step %d %.1f ms%@", Self.steps, ms, offscreen ? " (off screen)" : "")) }

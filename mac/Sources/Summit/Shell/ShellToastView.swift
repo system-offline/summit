@@ -49,14 +49,23 @@ import SwiftUI
             }
             return
         }
-        for t in texts { Prewarm.idle("toast warm panel") { [weak self] in if let self, self.panel == nil { self.warmPanel(t.0, t.1) }; return false } }
+        // [margins] Made and laid out in one step, drawn in the next (together 2.5-3.4 ms).
+        for t in texts {
+            var made: ToastPanel?
+            Prewarm.idle("toast warm panel") { [weak self] in if let self, self.panel == nil { made = self.makeWarmPanel(t.0, t.1) }; return false }
+            Prewarm.idle("toast warm draw") { if let p = made { _ = p.bitmapImageRepForCachingDisplay(in: p.bounds).map { p.cacheDisplay(in: p.bounds, to: $0) } }; made = nil; return false }
+        }
         Prewarm.idle("toast spares") { [weak self] in self?.topUpSpares(); return false }
     }
     private func warmPanel(_ message: String, _ undo: Bool) {
+        let p = makeWarmPanel(message, undo)
+        _ = p.bitmapImageRepForCachingDisplay(in: p.bounds).map { p.cacheDisplay(in: p.bounds, to: $0) }
+    }
+    private func makeWarmPanel(_ message: String, _ undo: Bool) -> ToastPanel {
         let p = ToastPanel(message: message, isError: !undo, action: undo ? "Undo" : nil, shortcut: "⌘Z", center: center)
         p.frame.size = p.fit(maxWidth: 560)
         p.layoutSubtreeIfNeeded()
-        _ = p.bitmapImageRepForCachingDisplay(in: p.bounds).map { p.cacheDisplay(in: p.bounds, to: $0) }
+        return p
     }
     private static var warmed = false
 

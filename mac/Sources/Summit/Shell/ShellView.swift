@@ -419,7 +419,14 @@ final class SidebarDividerView: NSView {
             if ShellScreens.sliced.contains(s) {   // [warmups] one slice per idle step
                 Prewarm.idle("screen \(s.rawValue)") { [weak self] in self?.kept.buildSlice(s) ?? false }
             } else {
-                Prewarm.idle("screen \(s.rawValue)") { [weak self] in self?.kept.buildAhead(s); return false }
+                // [margins] Made and put in, then its first layout in a step of its own (together 3-4.3 ms: Library).
+                var built = false
+                Prewarm.idle("screen \(s.rawValue)") { [weak self] in
+                    guard let self else { return false }
+                    if !built { built = true; return self.kept.buildAhead(s, layout: false) }
+                    self.kept.layoutAhead(s)
+                    return false
+                }
             }
         }
     }
@@ -456,7 +463,7 @@ final class SidebarDividerView: NSView {
     private func sliceThenShow(_ s: Screen, _ n: Int = 0) {
         ShellRunLoop.next { [weak self] in
             guard let self else { return }
-            if Prewarm.timedValue("screen \(s.rawValue) slice \(n)", { self.kept.buildSlice(s) }) { self.sliceThenShow(s, n + 1) } else { self.slicingShown = nil; self.update() }
+            if Prewarm.timedValue("screen \(s.rawValue) slice \(n) \(KeptScreensHost.Container.sliceLabel)", { self.kept.buildSlice(s) }) { self.sliceThenShow(s, n + 1) } else { self.slicingShown = nil; self.update() }
         }
     }
 

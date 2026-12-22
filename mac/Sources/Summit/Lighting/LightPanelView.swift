@@ -122,7 +122,7 @@ import SwiftUI
             step("panel pane make", { p in if p.isTracks(p.side) { p.makePane(); p.noLayoutOnce = true } }),
             step("panel pane", { p in if p.isTracks(p.side) { p.buildPane(); p.noLayoutOnce = true } }),
         ]
-        for k in 0..<5 {
+        for k in 0..<PerformBrowserPaneView.buildStepCount {
             let f: @MainActor (LightPanelView) -> Void = { p in p.paneStep(k) }
             a.append(("panel pane \(k + 1)", f))
         }
@@ -143,7 +143,7 @@ import SwiftUI
     private func paneStep(_ k: Int) {
         guard browserPane != nil, let steps = paneSteps, k < steps.count else { return }
         // The panel's layout (the pane's frame) with the pane's own (its rows), then the rows drawn alone.
-        if k == steps.count - 2 { layoutSubtreeIfNeeded() } else { noLayoutOnce = true }
+        if k == PerformBrowserPaneView.buildLayoutStep { layoutSubtreeIfNeeded() } else { noLayoutOnce = true }
         steps[k]()
     }
 

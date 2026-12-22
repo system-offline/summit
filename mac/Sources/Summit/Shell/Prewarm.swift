@@ -232,7 +232,7 @@ import QuartzCore
                 (CACurrentMediaTime() - started) * 1000, idle.count, idle.map(\.1).max() ?? 0, overruns.count, stepBudgetMs,
                 overruns.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")).utf8))
             // [warmups] The slowest steps and the named warm-ups, for the report.
-            let top = idle.sorted { $0.1 > $1.1 }.prefix(8) + idle.filter { $0.0.contains("warm") }
+            let top = idle.sorted { $0.1 > $1.1 }.prefix(24).filter { $0.1 > 2.0 } + idle.filter { $0.0.contains("warm") }
             FileHandle.standardError.write(Data(("[prewarm] slowest: " + top.map { String(format: "%@ %.2f", $0.0, $0.1) }.joined(separator: ", ") + "\n").utf8))
         }
         // Room left before the frame: another step in the next run-loop turn (never two in one turn).

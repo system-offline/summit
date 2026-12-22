@@ -28,9 +28,12 @@ import SummitUI
     /// [warmups] Built in slices (`ShellSlicedScreen`): the view's parts one per call, then the shell shows it.
     private var sliced = false
     func buildSlice() -> Bool {
-        if !isViewLoaded { sliced = true; _ = view; return true }
-        return screen.buildNext()
+        if !isViewLoaded { sliced = true; _ = view; sliceName = "view"; return true }
+        let more = screen.buildNext()
+        sliceName = screen.lastPart
+        return more
     }
+    private(set) var sliceName = ""
 
     override func loadView() {
         state.app = app

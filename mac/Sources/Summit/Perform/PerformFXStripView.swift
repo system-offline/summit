@@ -75,6 +75,8 @@ final class PerformFXStripView: RailBox {
     private var collapsed: [(dot: CALayer, label: RailLabel, target: RailLabel)] = []
 
     override init(frame: NSRect) {
+        unitsLater = Self.nextUnitsLater
+        Self.nextUnitsLater = false
         super.init(frame: frame)
         layer?.masksToBounds = true
         toggle.action = { [weak self] in self?.onToggleOpen() }
@@ -86,8 +88,8 @@ final class PerformFXStripView: RailBox {
             k.help = PerformFXS.tabHelp(u)
         }
         addSubview(tabs)
-        for u in 0..<2 { let v = FXUnitViews(u, in: self); units.append(v) }
         addSubview(colourLabel)
+        if !unitsLater { while addUnit() {} }
         colourMenu.help = PerformFXS.colourPick
         colourMenu.build = { [weak self] m in self?.buildColourMenu(m) }
         addSubview(colourMenu)
@@ -117,13 +119,23 @@ final class PerformFXStripView: RailBox {
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
         Self.current = self
     }
+    /// [margins] A sliced build (Perform's) makes the two Beat FX units in slices of their own (2.4 ms of the
+    /// strip's 3.6): set before `init`; `addUnit()` until false. Anything that needs them makes the rest first.
+    static var nextUnitsLater = false
+    private let unitsLater: Bool
+    @discardableResult func addUnit() -> Bool {
+        guard units.count < 2 else { return false }
+        units.append(FXUnitViews(units.count, in: self))
+        return units.count < 2
+    }
+    private func ensureUnits() { while addUnit() {} }
     required init?(coder: NSCoder) { fatalError() }
 
     private var shownTab = -1
     /// Posted on whatever thread wrote the defaults (some stores save off the main thread).
     @objc nonisolated private func defaultsChanged() {
         let apply: @Sendable () -> Void = { [weak self] in
-            MainActor.assumeIsolated { guard let self else { return }; PerformFXTab.adoptStandard(); if self.tab != self.shownTab { self.refresh() } }
+            MainActor.assumeIsolated { guard let self else { return }; PerformFXTab.adoptStandard(); if self.tab != self.shownTab, self.window != nil || self.shownTab >= 0 { self.refresh() } }   // [margins] its first refresh: when it is in a window (a defaults write elsewhere was 5 ms here)
         }
         if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
@@ -135,6 +147,7 @@ final class PerformFXStripView: RailBox {
 
     private var laidWidth: CGFloat = -1
     override func layout() {
+        ensureUnits()
         super.layout()
         if bounds.width != laidWidth { refresh() }
     }
@@ -148,6 +161,7 @@ final class PerformFXStripView: RailBox {
 
     /// Applies the model to the views, tracking what it read: any change schedules the next refresh.
     func refresh() {
+        ensureUnits()
         scheduled = false
         withObservationTracking { apply() } onChange: { [weak self] in
             onMainLoop { self?.scheduleRefresh() }
@@ -374,7 +388,11 @@ final class PerformFXStripView: RailBox {
 
         init(_ u: Int, in strip: PerformFXStripView) {
             self.u = u
-            for v in [label, picker, beat, knob, on, channels, parts, partsMenu, prep, prepX] as [NSView] { strip.addSubview(v) }
+            // Below the colour label: the order the strip's init had (its units, then the colour row), also when a
+            // unit comes later ([margins] sliced build).
+            for v in [label, picker, beat, knob, on, channels, parts, partsMenu, prep, prepX] as [NSView] {
+                if strip.colourLabel.superview === strip { strip.addSubview(v, positioned: .below, relativeTo: strip.colourLabel) } else { strip.addSubview(v) }
+            }
             picker.help = PerformFXS.pickHelp
             picker.build = { [weak self] m in self?.buildPicker(m) }
             beat.setCount(4)

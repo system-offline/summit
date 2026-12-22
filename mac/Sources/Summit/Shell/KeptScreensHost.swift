@@ -143,10 +143,24 @@ struct KeptScreensHost: NSViewRepresentable {
         func buildSlice(_ s: Screen) -> Bool {
             guard canSlice(s) else { return false }
             if hosts[s] == nil {
-                if slicing[s] == nil { guard let vc = makeAppKit?(s) else { return false }; slicing[s] = vc; return true }
-                if let sl = slicing[s] as? ShellSlicedScreen, sl.buildSlice() { return true }
+                if slicing[s] == nil { guard let vc = makeAppKit?(s) else { return false }; slicing[s] = vc; Self.sliceLabel = "controller"; return true }
+                if let sl = slicing[s] as? ShellSlicedScreen, sl.buildSlice() { Self.sliceLabel = "part \(sl.sliceName)"; return true }
+                // [margins] Into the window without its children, then they go back one per slice (in their order):
+                // each child's first move into a window is its own slice (all together: 4.3 ms).
+                if let v = slicing[s]?.view { let c = v.subviews; c.forEach { $0.removeFromSuperview() }; reinsert[s] = c }
                 build(s, under: true)
+                Self.sliceLabel = "insert"
                 return true
+            }
+            if var q = reinsert[s], let v = hosts[s]?.view {
+                if q.isEmpty { reinsert[s] = nil } else {
+                    let c = q.removeFirst()
+                    reinsert[s] = q
+                    v.addSubview(c)
+                    c.updateConstraintsForSubtreeIfNeeded()   // its part of the first layout's constraints pass (else 4-5 ms at once)
+                    Self.sliceLabel = "insert \(type(of: c))"
+                    return true
+                }
             }
             // Its first layout (35 ms in one pass for Perform): the screen's own frames, then each shown child's
             // subtree, one per slice, then whatever is left.
@@ -155,20 +169,34 @@ struct KeptScreensHost: NSViewRepresentable {
                 sizeInLayout(v, s)
                 v.layout()   // frames of its children only
                 layoutQueue[s] = v.subviews.filter { !$0.isHidden }
+                Self.sliceLabel = "layout frames"
                 return true
             }
             if var q = layoutQueue[s], !q.isEmpty {
-                let c = q.removeFirst()
+                let c = q.first!
+                // [margins] A child that lays itself out in slices of its own (a table's rows a few at a time).
+                if let sl = c as? ShellSlicedLayout {
+                    if sl.layoutSlice() { Self.sliceLabel = "layout \(type(of: c)) part"; return true }
+                    q.removeFirst(); layoutQueue[s] = q
+                    Self.sliceLabel = "layout \(type(of: c)) end"
+                    return true
+                }
+                q.removeFirst()
                 layoutQueue[s] = q
                 c.layoutSubtreeIfNeeded()
+                Self.sliceLabel = "layout \(type(of: c))"
                 return true
             }
+            Self.sliceLabel = "layout rest"
             v.layoutSubtreeIfNeeded()
             layoutQueue[s] = nil
             slicedLaidOut.insert(s)
             return false
         }
         private var layoutQueue: [Screen: [NSView]] = [:]
+        private var reinsert: [Screen: [NSView]] = [:]
+        /// What the last `buildSlice` did (launch log names).
+        static var sliceLabel = ""
 
         /// Builds a kept screen's view (not shown yet: `active` false). `under`: below every other screen.
         @discardableResult private func build(_ s: Screen, under: Bool = false) -> Bool {
@@ -202,18 +230,26 @@ struct KeptScreensHost: NSViewRepresentable {
         /// screen; the shell queues them): the first visit then costs what a revisit does. An AppKit screen is laid
         /// out at the container's size (its controller may queue its own `Prewarm` steps for its parts: Lighting);
         /// a SwiftUI one renders once there (covered, `screenActive` false), then hides. False: already built / shown.
-        @discardableResult func buildAhead(_ s: Screen) -> Bool {
+        /// `layout` false: an AppKit screen's first layout is left to `layoutAhead` (a step of its own).
+        @discardableResult func buildAhead(_ s: Screen, layout: Bool = true) -> Bool {
             guard window != nil, hosts[s] == nil, s != current, build(s, under: true), let e = hosts[s] else { return false }
             if e.controller != nil {
-                e.view.layoutSubtreeIfNeeded()
+                if layout { e.view.layoutSubtreeIfNeeded() } else { return true }
             } else {
                 ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(s) }
             }
             return true
         }
 
+        func layoutAhead(_ s: Screen) {
+            guard s != current, let e = hosts[s], e.controller != nil else { return }
+            e.view.layoutSubtreeIfNeeded()
+        }
+
         func show(_ s: Screen?) {
             if let s, hosts[s] == nil { build(s) }
+            if let s, let q = reinsert.removeValue(forKey: s), let v = hosts[s]?.view { q.forEach { v.addSubview($0) } }   // [margins] a sliced build cut short
+            if let s, let q = layoutQueue.removeValue(forKey: s) { for c in q { if let sl = c as? ShellSlicedLayout { while sl.layoutSlice() {} } } }
             current = s
             for (k, e) in hosts {
                 let on = k == s
@@ -354,8 +390,15 @@ struct ScreenFillLayout: Layout {
 
 /// [warmups] A screen whose first build can be done in slices (each a few ms) before it is shown: `buildSlice()`
 /// makes the next part and returns true while more is to do. The shell then puts the view in (hidden) and shows it.
+/// [margins] A view whose first layout in a sliced screen build goes in slices of its own: `layoutSlice()` until false.
+@MainActor protocol ShellSlicedLayout: AnyObject {
+    func layoutSlice() -> Bool
+}
+
 @MainActor protocol ShellSlicedScreen: AnyObject {
     func buildSlice() -> Bool
+    /// The part the last `buildSlice()` made (launch log).
+    var sliceName: String { get }
 }
 
 /// [akshell] Screens written in AppKit register here; the shell then hosts the controller's view directly in its main

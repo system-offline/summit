@@ -514,7 +514,7 @@ private struct LKIslandRoot: View {
         return h
     }
     /// Rows from `from`, at most `count`; the next row, or nil when the visible rows are all made (full height back).
-    static func tableRows(_ scroll: NSScrollView, full: CGFloat, from: Int, count: Int = 4) -> Int? {
+    static func tableRows(_ scroll: NSScrollView, full: CGFloat, from: Int, count: Int = 2) -> Int? {   // [margins] 2 (4 rows: ~3 ms)
         guard let tv = scroll.documentView as? NSTableView, !scroll.isHidden else { scroll.setFrameSize(NSSize(width: scroll.frame.width, height: full)); return nil }
         let top = (scroll.contentInsets.top + (tv.headerView?.frame.height ?? 0))
         let rowsH = from + count < tv.numberOfRows ? tv.rect(ofRow: from + count - 1).maxY : .greatestFiniteMagnitude

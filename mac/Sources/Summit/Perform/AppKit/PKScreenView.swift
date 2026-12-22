@@ -53,13 +53,18 @@ import SwiftUI
         zoomButtons = PKZoomButtons(model: model, state: state)
         // Same subview order as the one-block build: header, alert, FX, lower, lanes, zoom buttons, decks; rows below all.
         for v in [header!, alert!, zoomButtons!] as [NSView] { addSubview(v) }
-        parts = [{ [unowned self] in self.makeFX() }, { [unowned self] in self.makeLower(sliced: sliced) }]
+        parts = [{ [unowned self] in self.makeFX(sliced: sliced) }]
+        if sliced { parts += [{ [unowned self] in self.fxStrip?.addUnit() }, { [unowned self] in self.fxStrip?.addUnit() },
+                            { [unowned self] in self.fxStrip?.refresh() }] }   // [margins] its units, then its first refresh (4 ms cold), not on insert
+        parts.append { [unowned self] in self.makeLower(sliced: sliced) }
         if sliced {
             // The pane's table in slices of its own (see PerformBrowserPaneView.makeTable).
             parts += [{ [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.prepareTable() },
                       { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.makeTable() },
                       { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable(force: false) },
-                      { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable() }]
+                      { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable() },
+                { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.refresh() },   // [margins] its first refresh's cold costs (header, footer) ahead of the window's (2.7-4.1 ms)
+                { PKDeckView.warmParts() }]   // [margins]
         }
         // Every deck the engine has, made once (hidden until shown): a 2 → 4 switch builds nothing. Sliced: one slice
         // each for a deck's overview, the deck, putting it in, and its lane (the first deck: 5 ms cold).
@@ -78,18 +83,23 @@ import SwiftUI
         if !sliced { finishBuild() }
     }
     private var parts: [() -> Void] = []
+
+    private var partIndex = 0
+    /// The part `buildNext` made last (launch log): its number in the build order (see init).
+    var lastPart: String { "\(partIndex)" }
     private var premade: [Int: PKDeckView] = [:]
     private var overviews: [Int: PerformWaveView] = [:]
     /// The next part of a sliced build; false when there was none left.
     @discardableResult func buildNext() -> Bool {
         guard !parts.isEmpty else { return false }
+        partIndex += 1
         parts.removeFirst()()
         return true
     }
     var isBuilt: Bool { parts.isEmpty }
     func finishBuild() { while buildNext() {} }
 
-    private func makeFX() {
+    private func makeFX(sliced: Bool) {
         // [aklower] the FX strip is AppKit (PerformFXStripView); open / why line set from here.
         let fx: NSView
         if PerformFXStrip.legacy {
@@ -98,6 +108,7 @@ import SwiftUI
             fxHeight = { [weak i] in i?.fit.height ?? 0 }
             fx = i
         } else {
+            PerformFXStripView.nextUnitsLater = sliced
             let v = PerformFXStripView()
             v.uiAnchor("perf.fx")
             v.onToggleOpen = { [weak ui] in

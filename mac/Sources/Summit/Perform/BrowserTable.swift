@@ -191,7 +191,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             let merge = artistMerged ? width < need + 32 : width < need + 8   // margin: never flush at the edge
             guard merge != artistMerged else { return }
             artistMerged = merge
-            table.tableColumn(withIdentifier: .init("artist"))?.isHidden = merge
+            if let c = table.tableColumn(withIdentifier: .init("artist")), c.isHidden != merge { c.isHidden = merge }   // [margins]
             if !p.shiftColumn { table.tableColumn(withIdentifier: .init("title"))?.minWidth = merge ? Self.mergedTitleMin : PerformBrowserColumn.title.width.1 }
             table.reloadData()
         }
@@ -214,12 +214,15 @@ struct PerformBrowserTable: NSViewRepresentable {
             let old = p
             p = np
             guard let table else { return }
-            table.tableColumn(withIdentifier: .init("index"))?.isHidden = !np.showIndex
-            table.tableColumn(withIdentifier: .init("shift"))?.isHidden = !np.shiftColumn   // [shift-match]
-            table.tableColumn(withIdentifier: .init("genre"))?.isHidden = np.shiftColumn   // room for Shift
-            table.tableColumn(withIdentifier: .init("time"))?.isHidden = np.shiftColumn
+            // [margins] Only what changes: setting a column's isHidden re-tiles the table even when unchanged (the
+            // Artist line alone was 4 ms in Perform's first update).
+            func hide(_ id: String, _ h: Bool) { if let c = table.tableColumn(withIdentifier: .init(id)), c.isHidden != h { c.isHidden = h } }
+            hide("index", !np.showIndex)
+            hide("shift", !np.shiftColumn)   // [shift-match]
+            hide("genre", np.shiftColumn)    // room for Shift
+            hide("time", np.shiftColumn)
             (table.enclosingScrollView as? PerformFitScrollView)?.tagsWanted = np.showTags && !np.shiftColumn   // [tagui]
-            table.tableColumn(withIdentifier: .init("artist"))?.isHidden = artistMerged   // [fixperf] only when it's in Title
+            hide("artist", artistMerged)     // [fixperf] only when it's in Title
             if np.shiftColumn { DispatchQueue.main.async { [weak self] in self?.fitShiftColumn() } }
             else {
                 for col in [PerformBrowserColumn.title, .artist] {
@@ -852,7 +855,9 @@ final class PerformFitScrollView: NSScrollView {
         super.layout()
         guard let t = documentView as? NSTableView else { return }
         let w = contentView.bounds.width
-        t.tableColumn(withIdentifier: .init(PerformBrowserColumn.tags.rawValue))?.isHidden = !tagsWanted || w < 860   // [tagui] Tags go first
+        if let tc = t.tableColumn(withIdentifier: .init(PerformBrowserColumn.tags.rawValue)), tc.isHidden != (!tagsWanted || w < 860) {
+            tc.isHidden = !tagsWanted || w < 860   // [tagui] Tags go first ([margins] only when it changes: a set re-tiles)
+        }
         let c = MainActor.assumeIsolated { (t as? PerformBrowserNSTable)?.coordinator }
         MainActor.assumeIsolated { c?.fitColumns(width: w) }   // [fixperf]
         let visible = t.tableColumns.filter { !$0.isHidden }

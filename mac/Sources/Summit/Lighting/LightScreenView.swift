@@ -294,7 +294,7 @@ import SwiftUI
         guard !pending.isEmpty else { return }
         // [int] Built hidden ahead of the first visit: each pass is a Prewarm step (frame-paced, one per run-loop turn).
         // On a visit: the next run-loop turn, as before.
-        let schedule: (@escaping @MainActor () -> Void) -> Void = (isHidden || NSView.isVeiled(self)) && Prewarm.enabled ? { Prewarm.next("lighting part", $0) } : { ShellRunLoop.next($0) }
+        let schedule: (@escaping @MainActor () -> Void) -> Void = (isHidden || NSView.isVeiled(self)) && Prewarm.enabled ? { [weak self] f in Prewarm.next("lighting part \(self?.pending.first?.0 ?? "")", f) } : { ShellRunLoop.next($0) }
         schedule { [weak self] in
             guard let self, !self.pending.isEmpty else { return }
             let (name, step) = self.pending.removeFirst()

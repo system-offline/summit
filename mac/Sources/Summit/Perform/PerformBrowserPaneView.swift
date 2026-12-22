@@ -264,7 +264,7 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
 
 /// The browser pane.
 @MainActor
-final class PerformBrowserPaneView: RailBox {
+final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     let model: PerformModel
     let state: PerformBrowserState
     var library: LibraryStore? { didSet { if library !== oldValue { sidebar.library = library; scheduleRefresh() } } }
@@ -405,11 +405,46 @@ final class PerformBrowserPaneView: RailBox {
             { [weak self] in self?.refreshIfInWindow() },   // model → views; starts the rows job (off main)
             { [weak self] in self?.warmMenu() },
             { [weak self] in self?.warmField() },
-            // The first rows: tile + row views, then drawn in the next pass ([trims] together 4.1-4.7 ms once the rows
-            // are in by then).
-            { [weak self] in self?.layoutSubtreeIfNeeded() },
-            { [weak self] in (self?.scroll.documentView as? NSTableView)?.displayIfNeeded() },
+            // [margins] Its frames with the table hidden (no rows), then the rows a few per pass (the frames and
+            // every visible row in one pass: 3.6-4 ms), then drawn.
+            { [weak self] in self?.scroll.isHidden = true },
+            { [weak self] in self?.layoutWithoutRows() },
+        ] + (0..<Self.rowSteps).map { _ in { [weak self] in self?.growRows() } } + [
+            { [weak self] in self?.endRows(); (self?.scroll.documentView as? NSTableView)?.displayIfNeeded() },
         ]
+    }
+    /// The step of `buildSteps` that lays the pane out (its owner lays itself out with it).
+    static let buildLayoutStep = 4
+    static var buildStepCount: Int { 6 + rowSteps }
+    private static let rowSteps = 8
+    private var warmFull: CGFloat?
+    private var warmRow = 0
+    /// Its frames with the table hidden (no rows made), then the table back at height 0 for `growRows`.
+    private func layoutWithoutRows() {
+        if !scroll.isHidden { scroll.isHidden = true }
+        layoutSubtreeIfNeeded()
+        scroll.isHidden = false
+        warmFull = LKWarm.shrink(scroll); warmRow = 0
+    }
+    /// False when the rows are all made (the table at its full height).
+    @discardableResult private func growRows() -> Bool {
+        guard let f = warmFull else { return false }
+        if let n = LKWarm.tableRows(scroll, full: f, from: warmRow, count: 3) { warmRow = n; return true }
+        warmFull = nil
+        return false
+    }
+    /// [margins] Perform's sliced build: the first layout in slices (with the first rows in by then, its rows made in
+    /// the same layout were 9.7 ms).
+    private var slicedLayoutStarted = false
+    func layoutSlice() -> Bool {
+        if !slicedLayoutStarted { slicedLayoutStarted = true; layoutWithoutRows(); return true }
+        if growRows() { return true }
+        endRows()
+        return false
+    }
+    private func endRows() {
+        if let f = warmFull, scroll.frame.height < f { scroll.setFrameSize(NSSize(width: scroll.frame.width, height: f)); needsLayout = true }
+        warmFull = nil
     }
     private func refreshIfInWindow() { if window != nil { refresh() } }
 
