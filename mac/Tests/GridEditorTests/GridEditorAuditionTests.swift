@@ -13,8 +13,9 @@ import Testing
     defer { try? FileManager.default.removeItem(at: dir) }
     let wav = dir.appendingPathComponent("t.wav")
     try writeSynthWAV(wav)
+    let was = GridEditorAudition.offlineForTests
     GridEditorAudition.offlineForTests = true
-    defer { GridEditorAudition.offlineForTests = false }
+    defer { GridEditorAudition.offlineForTests = was }
     let a = GridEditorAudition()
     let beats = (0..<64).map { GEBeat(t: 0.25 + Double($0) * 60 / 128, b: $0 % 4 + 1) }
     a.play(path: wav.path, from: 1, beats: beats, metronome: true)
@@ -26,4 +27,12 @@ import Testing
     a.updateBeats(beats, metronome: true)
     a.stop()
     #expect(!a.playing)
+}
+
+/// [r31] No test process may ever play aloud, whatever a parallel test does with the flag.
+@MainActor @Test func testsNeverOpenTheRealOutput() {
+    let was = GridEditorAudition.offlineForTests
+    GridEditorAudition.offlineForTests = false
+    defer { GridEditorAudition.offlineForTests = was }
+    #expect(GridEditorAudition.offline)
 }

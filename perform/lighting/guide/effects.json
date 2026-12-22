@@ -1086,7 +1086,7 @@
     "kind": "scheme",
     "key": "monochrome_flood"
    },
-   "summary": "Scheme archetype: blood_red, congo, mono_teal, mono_magenta, sodium, ganzfeld.",
+   "summary": "Scheme archetype: blood_red, congo, mono_teal, mono_magenta, laser_green, sodium, ganzfeld.",
    "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
    "triggers": [
     "The default archetype: one saturated hue, room dark; full score.",
@@ -1182,7 +1182,7 @@
     "kind": "scheme",
     "key": "deep_cool"
    },
-   "summary": "Scheme archetype: deep_cool, deep_ocean, rose_violet.",
+   "summary": "Scheme archetype: deep_cool, deep_ocean, ice_cyan, rose_violet.",
    "looks": "Wedges get true amber / UV / white emitters; bars their nearest RGB.",
    "triggers": [
     "Blues, UV, teal; full score.",

@@ -257,6 +257,8 @@ extension UIQA {
     }
 
     @Test func metronomeClicksPastNinetySeconds() async throws {
+        GridEditorAudition.offlineForTests = false   // what an earlier test may have left: still no audio hardware here
+        guard GridEditorAudition.offline else { Issue.record("would open the real output"); return }
         let a = GridEditorAudition()
         a.play(path: TestAudio.wav(seconds: 150, bpm: 120), from: 0, beats: (0..<300).map { GEBeat(t: Double($0) / 2, b: $0 % 4 + 1) }, metronome: true)
         defer { a.stop() }
@@ -363,6 +365,9 @@ extension UIQA {
             for _ in 0..<40 where !r.isRecording { try await Task.sleep(for: .milliseconds(50)) }
             #expect(r.isRecording, "starting takes one click")
             h.pump(0.5); Self.shot(h, "rec-running")
+            let head = try #require(Self.find(h.window.contentView, PKHeaderView.self).first)
+            #expect(head.recSize != nil && head.recFrames.rec.size == head.recSize && head.recFrames.rec.maxX + 8 <= head.recFrames.decks.minX,
+                    "the record controls overlap: \(head.recFrames) for \(String(describing: head.recSize))")
             let t = ProcessInfo.processInfo.systemUptime
             r.toggle(now: t); h.pump(0.3); Self.shot(h, "rec-asks")
             #expect(r.isRecording && r.stopArmed, "one click ended the recording")
@@ -416,6 +421,8 @@ extension UIQA {
     @Test func stemPadsLightPromptly() async throws {
         try await Self.onScreen { h, _, m in
             let s = PerformStemsModel.shared
+            let calls = s.shownCalls; h.pump(1)
+            #expect(s.shownCalls - calls < 4, "the row's observation fires itself: \(s.shownCalls - calls) times in 1 s")
             guard !s.autoPrepare else { Issue.record("would separate stems"); return }
             let gen = try #require(m.engine).snapshot().deck(0).loadGen
             s.deckLoaded(0, path: TestAudio.wav(), gen: gen)   // what a real load does; nothing else asks for the row's state
@@ -432,6 +439,15 @@ extension UIQA {
             print(String(format: "stem pad lights after %.0f ms on average, %.0f ms at worst", ms.reduce(0, +) / Double(ms.count), ms.max()!))
             #expect(ms.max()! < 120, "\(ms.map { Int($0) }) ms")
         }
+    }
+
+    /// UILint failed on this label only when the render time happened to have the wrong three digits.
+    @Test func renderTimeFitsWhateverTheDigits() {
+        let f = NSTextField(labelWithString: "")
+        f.font = LightRenderMicrosLabel.font
+        let worst = (0..<1000).map { n -> (Int, CGFloat) in f.stringValue = "\(n) µs"; return (n, f.cell!.cellSize.width) }.max { $0.1 < $1.1 }!
+        print("widest render time: \(worst.0) µs, \(worst.1) pt of \(LightRenderMicrosLabel.width)")
+        #expect(worst.1 <= LightRenderMicrosLabel.width)
     }
 
     @Test func smallTextIsReadable() {

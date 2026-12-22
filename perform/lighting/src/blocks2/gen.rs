@@ -913,7 +913,7 @@ fn scroll_and_body(cx: &mut Ctx, show: &mut Show) {
         let percussive = t.key_clarity < 0.5 || matches!(s.kind, SectionKind::Intro | SectionKind::Outro);
         if want_scroll && density_ok && percussive && s.energy < 0.8 && t.kick_density >= 0.5 {
             let ds = cx.p.blocks2.data_scroll.clone();
-            let step = scroll_step(bpm);
+            let step = if cx.p.once_a_beat(bpm) { 1.0 } else { scroll_step(bpm) }; // [flash]
             let len_steps = ((a1 - a0) / step as f64).ceil() as usize;
             let (s0, s1) = (s.start, s.end);
             let kicks: Vec<f64> = cx.a.kicks.iter().cloned().filter(|&k| k >= s0 && k < s1).collect();

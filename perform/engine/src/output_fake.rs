@@ -24,11 +24,13 @@ pub struct FakeDevice {
     pub channels: u16,
     pub rate: u32,
     pub open: FakeOpen,
+    /// Callback to ear, as the device reports it (zero = it doesn't say).
+    pub latency: Duration,
 }
 
 impl FakeDevice {
     pub fn new(uid: &str, name: &str, channels: u16) -> Self {
-        FakeDevice { uid: uid.into(), name: name.into(), channels, rate: 48_000, open: FakeOpen::Works }
+        FakeDevice { uid: uid.into(), name: name.into(), channels, rate: 48_000, open: FakeOpen::Works, latency: Duration::ZERO }
     }
 }
 
@@ -99,6 +101,12 @@ impl FakeRig {
     pub fn set_rate(&self, uid: &str, rate: u32) {
         if let Some(d) = self.st().devices.iter_mut().find(|d| d.uid == uid) {
             d.rate = rate;
+        }
+    }
+    /// The device reports another latency from now on.
+    pub fn set_latency(&self, uid: &str, latency: Duration) {
+        if let Some(d) = self.st().devices.iter_mut().find(|d| d.uid == uid) {
+            d.latency = latency;
         }
     }
     /// The enumeration fails (an empty list).
@@ -197,7 +205,11 @@ impl FakeStream {
                     }
                     clk.begin(&shared.health, None, frames);
                     match core.take() {
-                        Some(mut c) => c.render_split(&mut ph, &mut ms),
+                        Some(mut c) => {
+                            let l = r.device(&d.uid).map(|d| d.latency).unwrap_or_default();
+                            c.set_device_latency((!l.is_zero()).then_some(l.as_secs_f64()));
+                            c.render_split(&mut ph, &mut ms)
+                        }
                         None => clk.starved(&shared.health),
                     }
                     let mut peak = 0f32;

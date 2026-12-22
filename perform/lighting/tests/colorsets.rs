@@ -161,7 +161,8 @@ fn any_show_is_derived_into_the_theme() {
             let (from, to) = (lead_family(show), fam(&Palette::of(t).chroma[0].wedge));
             let mut n = 0;
             for (x, y) in show.tracks.iter().zip(&v.tracks).flat_map(|(x, y)| x.cues.iter().zip(&y.cues)).filter(|(x, _)| fam(&x.color) == from) {
-                assert_eq!(fam(&y.color), to, "{}: {:?}", t.name, x.color);
+                // (a color that already is one of the theme's stays: `Mapping::map`)
+                assert!(fam(&y.color) == to || y.color == x.color, "{}: {:?} became {:?}", t.name, x.color, y.color);
                 n += 1;
             }
             assert!(n > 0);
@@ -268,7 +269,8 @@ fn a_change_of_theme_crossfades_over_two_bars_and_never_goes_dark() {
     let drop = high.sections.iter().find(|s| s.kind == SectionKind::Drop).unwrap();
     let t0 = (high.meta.beat_offset_ms + (drop.start + 4.0) * 60000.0 / bpm) / 1000.0;
     let venue = rig();
-    let s = Settings { autoloop: None, ..Default::default() };
+    // (no flash limit: what it holds back depends on the frames before, and these renderers saw different ones)
+    let s = Settings { autoloop: None, flash_limit: 0, ..Default::default() };
     let make = |show: &Show, theme: Option<&ColorTheme>| {
         let mut r = Renderer::new(venue.clone());
         r.energy.inline = true;

@@ -731,6 +731,7 @@ impl SilentClock {
             // [crashproof] the silent clock keeps the decks moving while the device is gone: a panic here would
             // end the output thread (and the watchdog with it), so catch it and count it like the callback does
             let mut c = core.take_blocking();
+            c.set_device_latency(None);
             // [perf] Timed controller events map against this block's scheduled time, not the
             // (bursty, 2 ms) moment the silent clock gets round to it.
             let late = Instant::now().saturating_duration_since(self.next).as_secs_f64();
@@ -742,6 +743,14 @@ impl SilentClock {
             self.next += period;
         }
     }
+}
+
+/// Callback to ear, as CoreAudio reports it: the device's buffer, latency and safety offset.
+#[inline]
+fn latency_of(info: &cpal::OutputCallbackInfo) -> Option<f64> {
+    let t = info.timestamp();
+    let ns = t.playback.as_nanos() as f64 - t.callback.as_nanos() as f64;
+    (ns > 0.0).then_some(ns * 1e-9)
 }
 
 /// Whether the device may be stopped while nothing is loaded.
@@ -1231,6 +1240,9 @@ where
                 // try_lock: uncontended except for an instant during a device switch, and never
                 // blocks the audio thread. On contention we output one buffer of silence.
                 let mut guard = try_core(&core);
+                if let Some(c) = guard.as_deref_mut() {
+                    c.set_device_latency(latency_of(info));
+                }
                 if guard.is_none() {
                     clk.starved(&health); // [rec]
                 }
@@ -1337,6 +1349,9 @@ where
                 let frames = data.len() / ch.max(1);
                 clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
                 let mut guard = try_core(&core);
+                if let Some(c) = guard.as_deref_mut() {
+                    c.set_device_latency(latency_of(info));
+                }
                 if guard.is_none() {
                     clk.starved(&health); // [rec]
                 }
@@ -1444,6 +1459,9 @@ where
                 let frames = data.len() / ch.max(1);
                 clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
                 let mut guard = try_core(&core);
+                if let Some(c) = guard.as_deref_mut() {
+                    c.set_device_latency(latency_of(info));
+                }
                 if guard.is_none() {
                     clk.starved(&health); // [rec]
                 }

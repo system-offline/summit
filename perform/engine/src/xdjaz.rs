@@ -262,7 +262,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     if s.shown[d].is_none() {
                         continue;
                     }
-                    let pos = if ds.running { (ds.position + ds.speed * age).clamp(0.0, ds.duration) } else { ds.position };
+                    let pos = if ds.running { (ds.heard + ds.heard_rate * age).clamp(0.0, ds.duration) } else { ds.heard };
                     s.az.set_position(d as u8 + 1, (pos * 1000.0).round() as i64);
                     if ds.bpm > 0.0 {
                         // [sync] The tempo playing now (dynamic grids: the local tempo).

@@ -135,8 +135,8 @@ impl DeckSource for EngineSource {
                 loaded: f.status[i] == DeckStatus::Ready,
                 load_gen: f.load_gen[i],
                 playing: d.playing,
-                position: d.position,
-                rate: d.rate,
+                position: d.heard,
+                rate: d.heard_rate,
                 volume: d.volume,
                 bpm: d.bpm,
                 beat_offset: d.beat_offset,
@@ -760,6 +760,13 @@ fn set_source(p: &PEEngine, name: &str) -> i32 {
 }
 
 // ------------------------------------------------------------------ state
+
+/// For tests: run `f` while this thread holds the lighting mutex (`tests/light_shared.rs`).
+#[doc(hidden)]
+pub unsafe fn with_light_lock<R>(h: *const PEEngine, f: impl FnOnce() -> R) -> R {
+    let _l = (*h).light.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
 
 /// Per-frame lighting status (cheap struct copy; zeroed with enabled = false when off).
 #[no_mangle]
