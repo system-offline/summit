@@ -52,6 +52,10 @@ pub const METHODS: &[&str] = &[
     "grid.activate",
     "grid.reset",
     "grid.lock",
+    "grid.checks", // [onebar] beat1.rs
+    "grid.answer",
+    "grid.unanswer",
+    "grid.truth",
     "key.list",
     "key.set",
     "key.activate",
@@ -168,7 +172,9 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             let mut v = json!(t);
             if v.is_object() {
                 v["cues"] = json!(db.read(|c| library::cues(c, id))?);
-                v["grids"] = json!(db.read(|c| library::grids(c, id))?);
+                let grids = db.read(|c| library::grids(c, id))?;
+                v["played"] = json!(library::played_grid(&grids)); // [onebar] the grid decks play, and why
+                v["grids"] = json!(grids);
                 v["keys"] = json!(db.read(|c| library::keys(c, id))?);
                 v["shows"] = json!(db.read(|c| library::shows(c, id))?);
             }
@@ -224,6 +230,17 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             db.write(|c| library::set_grid_locked(c, id, locked))?;
             json!(true)
         }
+        // [onebar] the Beat 1 checks (beat1.rs)
+        "grid.checks" => db.read(|c| crate::beat1::checks(c, opt(p, "limit").ok().flatten().unwrap_or(50)))?,
+        "grid.answer" => {
+            let id = track_id(core, p)?;
+            db.write(|c| crate::beat1::answer(c, id, p))?
+        }
+        "grid.unanswer" => {
+            let id = track_id(core, p)?;
+            db.write(|c| crate::beat1::unanswer(c, id))?
+        }
+        "grid.truth" => db.read(crate::beat1::truth)?,
         "key.list" => {
             let id = track_id(core, p)?;
             json!(db.read(|c| library::keys(c, id))?)

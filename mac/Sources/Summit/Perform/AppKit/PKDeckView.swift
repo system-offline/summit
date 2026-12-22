@@ -110,6 +110,7 @@ import SwiftUI
         var loopBeats: Double?
         var pitchRange = 8.0
         var dynamic = false
+        var gridCheck: String?   // [onebar]
         var more = true
         var jump = 4
         var lightShown = false
@@ -387,7 +388,7 @@ import SwiftUI
         n.loaded = deck.loaded; n.hasID = id != nil; n.playing = deck.playing; n.synced = deck.synced; n.master = deck.master
         n.bpmKnown = deck.bpm != nil; n.keylock = deck.keylock; n.pfl = deck.pfl; n.slip = deck.slip; n.quantize = deck.quantize
         n.memory = deck.memoryCues.count; n.loopBeats = deck.loopBeats; n.pitchRange = deck.pitchRange
-        n.dynamic = deck.gridDynamic && deck.hasDynamicGrid; n.more = more; n.audioOn = audioOn
+        n.dynamic = deck.gridDynamic && deck.hasDynamicGrid; n.gridCheck = deck.loaded && d < m.gridCheck.count ? m.gridCheck[d] : nil; n.more = more; n.audioOn = audioOn
         n.masterShown = deck.master && deck.loaded && (0..<PerformModel.maxDecks).contains { $0 != d && m.decks[$0].loaded }
         n.jump = PerformModel.jumpSizes.contains(m.jumpBeats[d]) ? Int(m.jumpBeats[d]) : 4
 
@@ -471,9 +472,9 @@ import SwiftUI
         // grid toggle (PerformGridToggle)
         let gridReason: String? = !deck.loaded ? L("light.deck.loadFirst", en: "Load a track first") : (deck.hasDynamicGrid || deck.gridDynamic ? nil : PerfS.gridNoDynamic)
         let poor: Double? = deck.loaded && d < m.poorStaticFit.count ? m.poorStaticFit[d] : nil
-        let gridHelp = (poor.map { PerfS.gridStaticPoor($0, showing: !n.dynamic) + "\n" } ?? "") + PerfS.gridHelp + (n.dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : "")
+        let gridHelp = (n.gridCheck.map { PerfS.gridNotChecked($0) + "\n" } ?? "") + (poor.map { PerfS.gridStaticPoor($0, showing: !n.dynamic) + "\n" } ?? "") + PerfS.gridHelp + (n.dynamic && deck.gridUnsure ? "\n" + PerfS.gridUnsureHelp : "")
         for (g, short, gh) in [(tGrid, true, h), (fGrid, false, CGFloat(22))] {
-            var f = PKKey.Face(title: short ? "" : (n.dynamic ? PerfS.gridDynamic : PerfS.gridStatic),
+            var f = PKKey.Face(title: short ? "" : (n.dynamic ? PerfS.gridDynamic : PerfS.gridStatic) + (n.gridCheck == nil ? "" : "?"),
                                icon: short ? (n.dynamic ? "waveform.path" : "minus") : nil, lit: n.dynamic,
                                color: n.dynamic && deck.gridUnsure ? PKColor.violet : PKColor.cyan, height: gh, dimmed: poor != nil && !n.dynamic)
             f.enabled = gridReason == nil
@@ -789,7 +790,7 @@ import SwiftUI
         func setup(short: Bool) -> CGFloat {
             var f = fMaster.face; f.title = short ? "" : PerfS.masterTitle; f.icon = short ? "crown" : nil; fMaster.face = f
             var g = fGrid.face
-            g.title = short ? "" : (s.dynamic ? PerfS.gridDynamic : PerfS.gridStatic)
+            g.title = short ? "" : (s.dynamic ? PerfS.gridDynamic : PerfS.gridStatic) + (s.gridCheck == nil ? "" : "?")
             g.icon = short ? (s.dynamic ? "waveform.path" : "minus") : nil
             fGrid.face = g
             var items = [fRail.idealWidth, fGrid.idealWidth, memRail.idealWidth]

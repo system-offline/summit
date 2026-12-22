@@ -40,6 +40,10 @@ public extension PerformTrackInfo {
         return s["confidence"]?.double
     }
 
+    /// [onebar] Why the grid the deck got still needs the user's ear ("analyzed" = low confidence, "tempo", "octave",
+    /// "no_beat1"); nil = it is fine or the user's own.
+    var gridCheck: String? { grids?["check"]?.bool == true ? grids?["why"]?.string : nil }
+
     /// The fit, when it is poor enough to warn about; nil otherwise.
     var poorStaticGridFit: Double? { staticGridFit.flatMap { $0 < Self.poorStaticFit ? $0 : nil } }
 }

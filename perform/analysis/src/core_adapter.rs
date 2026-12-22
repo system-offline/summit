@@ -607,17 +607,14 @@ impl Analyzer for StructureAnalyzer {
             .map_err(|e| e.to_string())?;
         let seg_vocals: Option<crate::vocals::Vocals> = seg_vocals.and_then(|d| serde_json::from_slice(&d).ok());
         let seg = sections::segment::Options { algo: seg_algo.as_deref().and_then(sections::segment::Algo::parse), vocals: seg_vocals.as_ref().map(|v| v.spans.as_slice()), ..Default::default() };
-        let pick = stored
-            .iter()
-            .find(|g| g.is_active && g.source == "user")
-            .or_else(|| stored.iter().find(|g| g.source == "analyzed"));
+        let pick = accents_grid(&stored);
         let existing = existing_from_core(&existing);
         let opts = self.cues.clone();
         let grid_opts = self.opts.clone();
         let file = cx.track.path.clone();
         let (segs, auto, ml_report) = with_pcm(input, |p| {
             let grid = match pick {
-                Some(g) => Some(from_core(g, locked)),
+                Some(g) => Some(from_core(&g, locked)),
                 None => crate::analyze_grid(p, &grid_opts),
             };
             grid.map(|g| structure_outputs_for(Some(std::path::Path::new(&file)), p, &g, &existing, &opts, &seg))
@@ -677,10 +674,10 @@ pub struct AccentsAnalyzer {
     pub stems: Option<StemsProvider>,
 }
 
-/// The grid the accents' beat phase refers to — the same pick as the structure analyzer: the
-/// user's grid if it is the active one, else Summit's analysed grid.
-fn accents_grid(stored: &[CoreGrid]) -> Option<&CoreGrid> {
-    stored.iter().find(|g| g.is_active && g.source == "user").or_else(|| stored.iter().find(|g| g.source == "analyzed"))
+/// The grid everything here counts bars on: the one the decks play (`library::played_grid`). None when only a BPM
+/// without a beat 1 is known: then the analysis finds the beats itself.
+fn accents_grid(stored: &[CoreGrid]) -> Option<CoreGrid> {
+    summit_core::library::played_grid(stored).filter(|p| p.why != "no_beat1").map(|p| p.grid)
 }
 
 /// Beat times (s), the index of a downbeat, and the grid's description, for `duration` seconds.
@@ -722,7 +719,7 @@ impl Analyzer for AccentsAnalyzer {
                 Ok((grids, locked, summit_core::library::segments(c, id)?))
             })
             .map_err(|e| e.to_string())?;
-        let pick = accents_grid(&stored).map(|g| from_core(g, locked));
+        let pick = accents_grid(&stored).map(|g| from_core(&g, locked));
         let sections = section_spans(&segs);
         let stems = self.stems.as_ref().and_then(|f| f(&cx.track.path));
         let grid_opts = self.opts.clone();
@@ -817,7 +814,7 @@ pub fn accents_get(db: &summit_core::db::Db, queue: &summit_core::jobs::Queue, p
             Ok((grids, locked, summit_core::library::segments(c, id)?))
         })
         .map_err(|e| e.to_string())?;
-    if let Some(g) = accents_grid(&stored).map(|g| from_core(g, locked)) {
+    if let Some(g) = accents_grid(&stored).map(|g| from_core(&g, locked)) {
         let (beats, downbeat, info) = accents_beats(Some(&g), acc.duration_ms / 1000.0 + 1.0, "active");
         let b = crate::accents::Beats { t: &beats, downbeat, bpb: info.beats_per_bar.max(1) as usize };
         crate::accents::derive(&mut acc.accents, &b, &section_spans(&segs));
@@ -872,7 +869,7 @@ fn grid_and_segments(db: &summit_core::db::Db, id: i64) -> Result<(Option<CoreGr
     db.read(|c| {
         let grids = summit_core::library::grids(c, id)?;
         let locked: bool = c.query_row("SELECT grid_locked FROM tracks WHERE id = ?", [id], |r| r.get(0)).unwrap_or(false);
-        Ok((accents_grid(&grids).cloned(), locked, summit_core::library::segments(c, id)?))
+        Ok((accents_grid(&grids), locked, summit_core::library::segments(c, id)?))
     })
     .map_err(|e| e.to_string())
 }

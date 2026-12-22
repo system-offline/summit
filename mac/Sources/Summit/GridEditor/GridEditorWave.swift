@@ -25,7 +25,7 @@ enum GEColors {
 }
 
 /// Bands of an rgb3band waveform drawn into `rect` for track time [t0, t1).
-private func drawWave(_ ctx: inout GraphicsContext, _ w: GEWave, _ rect: CGRect, _ t0: Double, _ t1: Double, dim: Bool = false) {
+func drawWave(_ ctx: inout GraphicsContext, _ w: GEWave, _ rect: CGRect, _ t0: Double, _ t1: Double, dim: Bool = false) {
     guard w.bins > 0, w.bps > 0, t1 > t0 else { return }
     let cols = max(1, Int(rect.width))
     let mid = rect.midY
