@@ -526,7 +526,8 @@ import SwiftUI
     private var widest: CGFloat = 0
     private func remeasure() {
         let sample = PKFont.liveWidth("-00.0 dBTP · -00.0 LUFS-S · limiter −0.0 dB", mono)   // (the mixer keeps its width when the limiter starts working)
-        widest = max(compact == lastCompact ? widest : 0, textW, sample)
+        let clipping = PKFont.liveWidth("-00.0 dBTP · -00.0 LUFS-S · 000 overs/min", mono)
+        widest = max(compact == lastCompact ? widest : 0, textW, sample, clipping)
         lastCompact = compact
         let h = max(6, PKFont.box(Self.wordFont), PKFont.box(mono))
         let f = CGSize(width: 6 + 6 + PKFont.width(word, Self.wordFont, kern: 1) + 6 + widest, height: h)

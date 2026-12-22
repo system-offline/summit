@@ -382,7 +382,7 @@ import SwiftUI
             mx.compact = compact || four
             mx.deckCount = n
             show(mx, true)
-            let mw = four ? 250 : mx.idealWidth
+            let mw = four ? PKMixerView.fourDeckWidth : mx.idealWidth
             let dw = ((W - mw - 2 * px) / 2).rounded(.down)
             let a = deck(2 * p)
             a.compact = compact || four; a.four = four; a.features = !tight
