@@ -10,6 +10,7 @@ pub mod dsp;
 pub mod engine;
 pub mod fx; // [fx] beat FX, stem FX, colour FX
 pub mod fidelity; // [fidelity] the fidelity ledger (what costs quality now)
+pub mod limiter;
 pub mod meter; // [fidelity] real-time true-peak / LUFS meters
 pub mod grid; // [sync] static/dynamic beat grids
 pub mod health; // [rec] Recording & Reliability
@@ -25,6 +26,7 @@ pub(crate) mod midi_io;
 pub mod state;
 pub mod stems;
 pub mod track;
+pub mod wake;
 pub mod xdjaz_map;
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub mod xdjaz;

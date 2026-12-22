@@ -631,8 +631,14 @@ pub fn perform_track(c: &Connection, uid: &str) -> Result<Value> {
     let exists = !path.is_empty() && std::fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false);
     let cues = perform_cues(c, uid)?;
     let (grids, mode, remembered) = perform_grids(c, id)?;
+    // For the engine's automatic gain (null = not measured yet).
+    let (lufs, peak): (Option<f64>, Option<f64>) = c
+        .query_row("SELECT integrated_lufs, true_peak_db FROM loudness WHERE track_id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .unwrap_or_default();
     Ok(json!({"id": uid, "path": path, "exists": exists, "bpm": bpm.filter(|b| *b > 0.0), "key": key,
               "cue_point": cues["cue_point"], "hotcues": cues["hotcues"], "memory": cues["memory"],
+              "lufs": lufs, "true_peak_db": peak,
               "grids": grids, "sync_grid": mode, "sync_grid_remembered": remembered}))
 }
 

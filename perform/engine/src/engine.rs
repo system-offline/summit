@@ -163,6 +163,8 @@ pub(crate) struct Inner {
     pub(crate) force_leds: AtomicBool,
     #[cfg(all(feature = "midi", not(target_os = "android")))]
     pub(crate) midi: Mutex<crate::midi_io::MidiIo>,
+    /// [perf] Ends the housekeeping thread's wait (the engine is closing).
+    hk_wake: crate::wake::Waker,
     /// [fidelity] Source analysis per deck, for the load generation it was sent for.
     fid_src: Mutex<[Option<(u64, crate::fidelity::SourceFacts)>; crate::command::DECKS]>,
 }
@@ -334,6 +336,7 @@ impl Engine {
             #[cfg(all(feature = "midi", not(target_os = "android")))]
             midi: Mutex::new(crate::midi_io::MidiIo::new(config.midi_autoconnect)),
             az: Arc::new(crate::xdjaz_map::AzShared::new(config.midi_autoconnect)),
+            hk_wake: Default::default(),
             fid_src: Mutex::new(Default::default()),
         });
 
@@ -343,21 +346,8 @@ impl Engine {
             .spawn(move || housekeeping(hk_inner))
             .map_err(|e| e.to_string())?;
 
-        // The output thread stops when the engine's stop flag is set; bridge the two flags.
-        let bridge_inner = inner.clone();
-        let bridge = std::thread::Builder::new()
-            .name("perform-output-watch".into())
-            .spawn(move || {
-                while !bridge_inner.stop.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                bridge_inner.output.stop.store(true, Ordering::SeqCst);
-                let _ = out_thread.join();
-            })
-            .map_err(|e| e.to_string())?;
-
         #[allow(unused_mut)]
-        let mut threads = vec![hk, bridge];
+        let mut threads = vec![hk, out_thread];
         #[cfg(all(feature = "xdjaz", target_os = "macos"))]
         if config.midi_autoconnect {
             let az_inner = inner.clone();
@@ -380,8 +370,19 @@ impl Engine {
         self.load_with_gen(deck, path, bpm).map(|_| ())
     }
 
+    /// [perf] Start the output if it is stopped (nothing loaded).
+    pub fn wake_output(&self) {
+        self.inner.output.poke();
+    }
+
     /// `load`, returning the load generation (`Frame::load_gen`) this load will show when done.
     pub fn load_with_gen(&self, deck: u8, path: &str, bpm: Option<f64>) -> Result<u64, String> {
+        self.load_levelled(deck, path, bpm, 0.0)
+    }
+
+    /// `load_with_gen` with the track's automatic gain in dB (`limiter::auto_gain_db`), applied from
+    /// its first frame.
+    pub fn load_levelled(&self, deck: u8, path: &str, bpm: Option<f64>, gain_db: f64) -> Result<u64, String> {
         if deck as usize >= crate::command::DECKS {
             return Err(format!("deck must be 0..3, got {deck}"));
         }
@@ -401,6 +402,7 @@ impl Engine {
             drop(meta);
             drop(old); // [perf] the previous track is freed outside the lock
         }
+        self.inner.output.poke(); // [perf] a stopped device is running again before the decode is done
         let inner = self.inner.clone();
         let path = PathBuf::from(path);
         std::thread::Builder::new()
@@ -415,7 +417,8 @@ impl Engine {
                     return; // superseded by a newer load
                 }
                 match res {
-                    Ok(t) => {
+                    Ok(mut t) => {
+                        t.gain_db = gain_db;
                         let t = Arc::new(t);
                         m.track = Some(t.clone());
                         m.status = "ready";
@@ -600,6 +603,11 @@ impl Engine {
 
     pub fn output_pick(&self) -> crate::output::OutputPick {
         self.inner.output.pick()
+    }
+
+    /// [perf] The device is stopped because nothing is loaded; any command, load or recording starts it.
+    pub fn output_suspended(&self) -> bool {
+        self.inner.output.suspended()
     }
 
     pub fn output_route(&self) -> crate::output::Route {
@@ -862,6 +870,9 @@ impl Drop for Engine {
             drop(conns);
         }
         self.inner.stop.store(true, Ordering::SeqCst);
+        self.inner.output.stop.store(true, Ordering::SeqCst);
+        self.inner.output.wake_thread();
+        self.inner.hk_wake.notify();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -881,21 +892,25 @@ fn housekeeping(inner: Arc<Inner>) {
         let g = inner.core.lock().unwrap_or_else(|e| e.into_inner()).take_garbage();
         drop(g);
         crate::stems::sweep_keep(); // stems: free sets no deck holds any more
+        #[allow(unused_mut, unused_assignments)]
+        let mut leds = false;
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
             if last_scan.elapsed() >= Duration::from_secs(1) {
                 last_scan = Instant::now();
                 let weak = Arc::downgrade(&inner);
+                // [perf] One look at the ports per second for everything below (each one makes a CoreMIDI client).
+                let ports = crate::midi_io::list_ports();
                 let (dropped, connected_now) = {
                     let mut m = inner.midi.lock().unwrap_or_else(|e| e.into_inner());
-                    let dropped = m.check_alive();
-                    let connected_now = if !m.connected() && m.auto() { m.try_connect(weak).is_ok() } else { false };
+                    let dropped = m.check_alive(&ports);
+                    let there = ports.iter().any(|p| m.matches(p));
+                    let connected_now = if there && !m.connected() && m.auto() { m.try_connect(weak).is_ok() } else { false };
                     (dropped, connected_now)
                 };
                 let lost = dropped.any();
                 drop(dropped); // close vanished connections outside the lock
                 // [akdecks] the Controllers screen follows plug / unplug through ctl_gen
-                let ports = crate::midi_io::list_ports();
                 if ports != last_ports || lost || connected_now {
                     last_ports = ports;
                     inner.ctl_changed();
@@ -906,6 +921,7 @@ fn housekeeping(inner: Arc<Inner>) {
                 }
             }
             let has_out = inner.midi.lock().unwrap_or_else(|e| e.into_inner()).has_output();
+            leds = has_out;
             if has_out {
                 let bytes = inner.led_updates();
                 if !bytes.is_empty() {
@@ -917,7 +933,8 @@ fn housekeeping(inner: Arc<Inner>) {
         {
             let _ = &mut last_scan;
         }
-        std::thread::sleep(Duration::from_millis(15));
+        // [perf] 15 ms while a controller's LEDs follow the decks, else only garbage and hot-plugs.
+        inner.hk_wake.wait(Duration::from_millis(if leds { 15 } else { 100 }));
     }
 }
 

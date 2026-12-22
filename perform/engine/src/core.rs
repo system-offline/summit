@@ -146,8 +146,15 @@ pub struct Core {
     /// [fidelity] True-peak / LUFS meters and the master block they read.
     meters: crate::meter::Meters,
     mbuf: Vec<f32>,
+    /// Look-ahead limiters: master, cue. `limiting`: they are in the path (`set_output_limiter`).
+    limiting: bool,
+    lim: [crate::limiter::Limiter; 2],
     /// [perf] Engine output frame at the start of the block being rendered (decks' clock).
     block_clock: u64,
+    /// [perf] Tells the output thread when nothing is loaded or sounding.
+    wake: Arc<crate::wake::OutputWake>,
+    /// [perf] Stretcher primings left in this callback, shared by the decks (see `Deck::primes_left`).
+    primes_left: u32,
     /// [perf] Flush denormals to zero during the render (A/B switch; on by default).
     ftz: bool,
 }
@@ -182,11 +189,15 @@ pub struct CoreHandle {
     pub frame_pub: Arc<crate::frame_pub::FramePub>,
     /// [rec] The recording tap's shared side.
     pub rec: Arc<crate::record::TapShared>,
+    /// [perf] Wakes the output when it has stopped the device (nothing loaded).
+    pub wake: Arc<crate::wake::OutputWake>,
 }
 
 impl CoreHandle {
     pub fn send(&mut self, m: Msg) -> Result<(), String> {
-        self.tx.push(m).map_err(|_| "command queue full".to_string())
+        let r = self.tx.push(m).map_err(|_| "command queue full".to_string());
+        self.wake.poke();
+        r
     }
     pub fn command(&mut self, c: Command) -> Result<(), String> {
         c.validate()?;
@@ -277,7 +288,11 @@ impl Core {
             tmp: vec![0.0; 2 * MAX_BLOCK],
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
+            limiting: false,
+            lim: [crate::limiter::Limiter::new(sr as u32), crate::limiter::Limiter::new(sr as u32)],
             block_clock: 0,
+            wake: Default::default(),
+            primes_left: u32::MAX,
             ftz: true,
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
@@ -285,7 +300,8 @@ impl Core {
         }
         core.publish();
         let rec = core.rec.shared();
-        (core, CoreHandle { tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, frame_pub, rec })
+        let wake = core.wake.clone();
+        (core, CoreHandle { wake, tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, frame_pub, rec })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -310,6 +326,21 @@ impl Core {
     pub fn set_keylock_stagger(&mut self, on: bool) {
         for d in self.decks.iter_mut() {
             d.stagger = on;
+        }
+    }
+
+    /// The output limiter, for a real output (the engine turns it on; offline renders leave it out).
+    /// It delays everything by `output_delay` frames, limiting or not.
+    pub fn set_output_limiter(&mut self, on: bool) {
+        self.limiting = on;
+        self.lim.iter_mut().for_each(|l| l.reset());
+    }
+    /// Frames from a deck to the output.
+    pub fn output_delay(&self) -> usize {
+        if self.limiting && !self.decks[0].bypass_fx {
+            self.lim[0].delay()
+        } else {
+            0
         }
     }
 
@@ -374,6 +405,9 @@ impl Core {
                 self.xf_s[0].set(a);
                 self.xf_s[1].set(b);
             }
+            Trim { deck, db } => self.decks[deck as usize].set_trim(db),
+            AutoGain { on } => self.decks.iter_mut().for_each(|d| d.auto_gain = on),
+            Limiter { on } => self.lim.iter_mut().for_each(|l| l.on = on),
             MasterVolume { value } => {
                 self.master_volume = value.clamp(0.0, 1.0);
                 self.master_s.set(fader_gain(self.master_volume));
@@ -610,8 +644,20 @@ impl Core {
         let unsure = gf.unsure_at(pf) || gm.unsure_at(pm);
         let bpb = gf.beats_per_bar().max(1) as f64;
         let bend = me.bend();
-        let w = if m < 1.0 { m } else { 1.0 };
+        // Phase means "modulo a beat", or modulo the loop while either deck rolls inside one.
+        let loop_beats = |dk: &Deck, g: &crate::grid::Grid| dk.loop_.map(|(s, e)| g.beat_at(e) - g.beat_at(s));
+        let w = sync_modulus(if m < 1.0 { m } else { 1.0 }, [loop_beats(me, gf), loop_beats(lead, gm).map(|b| m * b)]);
+        let my_loop = me.loop_.filter(|&(s, e)| pf >= s && pf < e);
         let l = &mut self.lock[d];
+        let Some(w) = w else {
+            // A loop with no common phase (3/4 beat, a free manual loop): keep the master's tempo and
+            // let it roll; the phase is taken up again when the loop ends.
+            l.integ = 0.0;
+            l.ff = 0.0;
+            l.err = f64::NAN;
+            self.decks[d].set_rate(v_ff);
+            return;
+        };
         let raw = bf - m * bm - l.offset;
         let e_b = raw - w * (raw / w).round();
         let v = v_ff.max(0.05);
@@ -639,7 +685,10 @@ impl Core {
             l.integ = 0.0;
             l.ff = v_ff;
             l.err = 0.0;
-            let to = gf.frame_at(bf - e_b);
+            let mut to = gf.frame_at(bf - e_b);
+            if let Some((s, e)) = my_loop {
+                to = crate::deck::wrap_into(to, s, e); // (the same phase: the loop is whole multiples of `w`)
+            }
             let deck = &mut self.decks[d];
             if (to - pf).abs() > 1e-6 {
                 deck.shift_frames(to - pf);
@@ -850,6 +899,7 @@ impl Core {
                         self.decks[d].load(track, gen); // silent deck: swapped in now
                         let [a, b] = self.decks.get_disjoint_mut([d, f]).unwrap();
                         a.copy_from(b);
+                        a.stems.copy_from(&b.stems); // before its first block: the double starts as the source sounds
                         self.sync_mult[d] = self.sync_mult[f];
                         self.decks[d].synced = self.decks[f].synced;
                         // Same track, same grids (the Arc is shared, not copied).
@@ -953,6 +1003,7 @@ impl Core {
     fn render_inner(&mut self, out: &mut [f32], mut stems: Option<&mut [&mut [f32]]>, mut master: Option<&mut [f32]>) {
         let t0 = if self.measure { Some(Instant::now()) } else { None };
         let total = out.len() / 2;
+        self.primes_left = primes_per_callback(total, self.sr);
         self.drain(total);
         let mut done = 0;
         let mut k = 0;
@@ -999,6 +1050,19 @@ impl Core {
             }
         }
         self.publish();
+        self.wake.empty.store(self.nothing_to_play(), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// [perf] Every deck empty and silent, no FX tail, meters down, nothing recording or queued: the
+    /// device can stop without anyone noticing.
+    pub fn nothing_to_play(&self) -> bool {
+        self.decks.iter().all(|d| !d.loaded() && !d.is_running() && d.pending_load_gen().is_none())
+            && self.rx.is_empty()
+            && self.n_carry == 0
+            && !self.rec.armed()
+            && self.levels.iter().flatten().all(|&l| l < 1e-5)
+            && self.fx.iter().all(|u| !u.audible())
+            && self.colour.iter().all(|c| !c.active())
     }
 
     fn render_block(&mut self, out: &mut [f32], n: usize) {
@@ -1036,7 +1100,9 @@ impl Core {
                 let deck = &mut self.decks[d];
                 live[d] = d < 2 || deck.loaded() || deck.is_running();
                 if live[d] {
+                    deck.primes_left = self.primes_left;
                     deck.render_fx(&mut self.buf[d][..2 * n], n, &mut hook);
+                    self.primes_left = deck.primes_left;
                 }
             }
         }
@@ -1063,29 +1129,27 @@ impl Core {
         }
         // Per-frame gains (the smoothers advance exactly as before).
         let mb = MAX_BLOCK;
-        for f in 0..n {
-            let xa = self.xf_s[0].next();
-            let xb = self.xf_s[1].next();
+        // [perf] A control at rest is one value for the whole block; only moving ones run per frame.
+        {
+            let (xa, xb) = self.tmp.split_at_mut(mb);
+            self.xf_s[0].fill(&mut xa[..n]);
+            self.xf_s[1].fill(&mut xb[..n]);
             for d in 0..DECKS {
-                let v = self.decks[d].vol_s.next();
-                let p = self.decks[d].pfl_s.next();
-                let (mut g, mut q) = (0f32, 0f32);
-                if live[d] {
-                    let x = match self.xf_assign[d] {
-                        XfSide::A => xa,
-                        XfSide::Thru => 1.0,
-                        XfSide::B => xb,
-                    };
-                    g = v * x;
-                    q = p;
+                let g = &mut self.gbuf[d * mb..d * mb + n];
+                self.decks[d].vol_s.fill(g);
+                self.decks[d].pfl_s.fill(&mut self.pbuf[d * mb..d * mb + n]);
+                let x: &[f32] = match self.xf_assign[d] {
+                    XfSide::A => &xa[..n],
+                    XfSide::Thru => continue,
+                    XfSide::B => &xb[..n],
+                };
+                for (g, x) in g.iter_mut().zip(x) {
+                    *g *= x;
                 }
-                self.gbuf[d * mb + f] = g;
-                self.pbuf[d * mb + f] = q;
             }
-            self.mpar[f] = self.master_s.next();
-            self.mpar[mb + f] = self.hp_s.next();
-            self.mpar[2 * mb + f] = self.cue_mix_s.next();
-            self.mpar[3 * mb + f] = self.split_s.next();
+        }
+        for (k, s) in [&mut self.master_s, &mut self.hp_s, &mut self.cue_mix_s, &mut self.split_s].into_iter().enumerate() {
+            s.fill(&mut self.mpar[k * mb..k * mb + n]);
         }
         // Buses, deck by deck in order (same arithmetic as summing per frame).
         self.mixbus[..2 * n].fill(0.0);
@@ -1129,6 +1193,9 @@ impl Core {
                     self.mixbus[2 * f + 1] += src[2 * f + 1] * g;
                 }
             }
+            if self.pbuf[d * mb..d * mb + n].iter().all(|&q| q == 0.0) {
+                continue; // not in the headphones
+            }
             for f in 0..n {
                 let q = self.pbuf[d * mb + f];
                 self.cuebus[2 * f] += src[2 * f] * q;
@@ -1150,16 +1217,26 @@ impl Core {
             }
         }
         let mut peaks = [[0f32; 2]; 2];
+        for f in 0..n {
+            for c in 0..2 {
+                self.mbuf[2 * f + c] = self.mixbus[2 * f + c] * self.mpar[f];
+            }
+        }
+        // The cue runs through its own limiter: the headphones get both, exactly as late as each other.
+        if self.output_delay() > 0 {
+            let g = self.lim[0].process(&mut self.mbuf[..2 * n]);
+            self.lim[1].process(&mut self.cuebus[..2 * n]);
+            self.meters.limiter(g);
+        }
         self.rec.begin(); // [rec]
         for f in 0..n {
-            let mg = self.mpar[f];
             let hg = self.mpar[mb + f];
             let cm = self.mpar[2 * mb + f];
             let sp = self.mpar[3 * mb + f];
             let mut master = [0f32; 2];
             let mut cue = [0f32; 2];
             for c in 0..2 {
-                master[c] = self.mixbus[2 * f + c] * mg;
+                master[c] = self.mbuf[2 * f + c];
                 cue[c] = self.cuebus[2 * f + c];
                 peaks[0][c] = peaks[0][c].max(master[c].abs());
                 peaks[1][c] = peaks[1][c].max(cue[c].abs());
@@ -1174,8 +1251,6 @@ impl Core {
                 out[2 * f + c] = soft_clip(y);
             }
             // [fidelity] master bus + what goes into the soft clip (the device output)
-            self.mbuf[2 * f] = master[0];
-            self.mbuf[2 * f + 1] = master[1];
             self.meters.master_frame(master, pre);
         }
         self.rec.end(n); // [rec]
@@ -1220,6 +1295,7 @@ impl Core {
         for d in self.decks.iter_mut() {
             d.bypass_fx = on;
         }
+        self.lim.iter_mut().for_each(|l| l.reset());
     }
 
     fn publish(&mut self) {
@@ -1238,7 +1314,7 @@ impl Core {
             time: self.frames_total as f64 / self.sr as f64,
             load: self.load,
             load_max: self.load_max,
-            host_ticks: crate::state::host_ticks(),
+            host_ticks: crate::state::host_ticks_after(crate::state::host_ticks(), self.output_delay() as f64 / self.sr as f64),
             fx: std::array::from_fn(|u| self.fx[u].snap()),
             colour: self.colour_snap(),
             meters: self.meters.snap(),
@@ -1256,6 +1332,27 @@ impl Core {
     }
 }
 
+
+/// [perf] Key-lock stretchers that may be primed (≈ one FFT burst each) in one callback: two per
+/// 64 frames at 48 kHz, about a third of the time the callback has, at any size and rate.
+pub fn primes_per_callback(frames: usize, sr: u32) -> u32 {
+    ((frames as f64 * 48_000.0 / (32.0 * sr.max(1) as f64)).round() as u32).max(1)
+}
+
+/// [sync] What the beat phase is measured modulo (follower beats): `beat` (1, or ½ for a half-time
+/// match), or a shorter loop's length while one plays. None when a loop isn't a whole multiple of it.
+/// Without this a synced roll was "out of phase" on every pass and got thrown out of its own loop.
+pub fn sync_modulus(beat: f64, loops: [Option<f64>; 2]) -> Option<f64> {
+    let mut w = beat;
+    for l in loops.into_iter().flatten() {
+        w = w.min(l);
+    }
+    if !(w > 1e-3) {
+        return None;
+    }
+    let whole = |x: f64| ((x / w) - (x / w).round()).abs() < 0.01 / (x / w).max(1.0) + 1e-3;
+    (whole(beat) && loops.into_iter().flatten().all(whole)).then_some(w)
+}
 
 /// Key as a pitch class on the Camelot wheel's shared axis: minor keys map to their relative
 /// major (A minor ↔ C major), so "same Camelot number" means "shift 0".

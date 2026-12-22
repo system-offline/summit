@@ -22,6 +22,8 @@ pub struct Track {
     pub grid: Option<crate::grid::Grid>,
     /// [fidelity] The file's own sample rate before conversion to `sample_rate`.
     pub source_rate: u32,
+    /// Automatic gain, dB (`limiter::auto_gain_db`; 0 until the loader sets it).
+    pub gain_db: f64,
 }
 
 fn est_grid(bpm: Option<f64>, offset: f64, sr: u32) -> Option<crate::grid::Grid> {
@@ -39,23 +41,27 @@ impl Track {
             let w = waveform(&samples, sample_rate);
             (w, grid.join().unwrap_or(0.0))
         });
-        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate }
+        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0 }
     }
 
     /// Build from decoded audio at its own rate: resampling (both channels in parallel) and the
     /// analyses (on the native-rate audio; both are rate-independent) all run side by side.
-    pub fn from_decoded(d: Decoded, sample_rate: u32, bpm: Option<f64>) -> Result<Track, String> {
+    pub fn from_decoded(mut d: Decoded, sample_rate: u32, bpm: Option<f64>) -> Result<Track, String> {
         let bpm = bpm.filter(|b| b.is_finite() && *b > 20.0 && *b < 400.0);
         let src = d.sample_rate;
         let (samples, waveform, beat_offset) = std::thread::scope(|sc| {
             let grid = sc.spawn(|| bpm.map(|b| estimate_beat_offset(&d.samples, src, b)).unwrap_or(0.0));
             let wave = sc.spawn(|| waveform(&d.samples, src));
-            let samples = resample_stereo_parallel(&d.samples, src, sample_rate);
+            // [perf] Already at the engine rate: keep the decoded buffer (no 100 MB copy per track).
+            let samples = (src != sample_rate).then(|| resample_stereo_parallel(&d.samples, src, sample_rate));
             (samples, wave.join().unwrap_or_default(), grid.join().unwrap_or(0.0))
         });
-        let samples = samples?;
+        let samples = match samples {
+            Some(s) => s?,
+            None => std::mem::take(&mut d.samples),
+        };
         let frames = samples.len() / 2;
-        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src })
+        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0 })
     }
 
     pub fn duration(&self) -> f64 {

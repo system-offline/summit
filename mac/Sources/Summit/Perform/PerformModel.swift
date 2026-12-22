@@ -826,7 +826,7 @@ final class PerformModel {
                 guard info.exists else { throw LoadError.missing(info.path) }
                 self.trackIDs[d] = id
                 self.savedCues[d] = nil
-                let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
+                let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm, lufs: info.lufs, truePeakDb: info.truePeakDb)
                 Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
                 self.poorStaticFit[d] = info.poorStaticGridFit   // [beatlab]
                 RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist

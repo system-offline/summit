@@ -150,6 +150,7 @@ fn likes_plays_cues_info_genres() {
     assert_eq!(c["cue_point"], 1.5);
     assert_eq!(c["hotcues"][1], 10.0);
     let p = call(&core, "app.perform_track", json!({"id": "t0"}));
+    assert_eq!((p["lufs"].as_f64(), p["true_peak_db"].as_f64()), (Some(-9.0), Some(-0.5))); // for the automatic gain
     assert_eq!(p["bpm"], 124.5);
     assert_eq!(p["exists"], false);
     assert_eq!(p["hotcues"][1], 10.0);
