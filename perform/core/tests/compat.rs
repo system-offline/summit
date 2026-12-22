@@ -150,6 +150,7 @@ fn likes_plays_cues_info_genres() {
     assert_eq!(c["cue_point"], 1.5);
     assert_eq!(c["hotcues"][1], 10.0);
     let p = call(&core, "app.perform_track", json!({"id": "t0"}));
+    assert_eq!((p["lufs"].as_f64(), p["true_peak_db"].as_f64()), (Some(-9.0), Some(-0.5))); // for the automatic gain
     assert_eq!(p["bpm"], 124.5);
     assert_eq!(p["exists"], false);
     assert_eq!(p["hotcues"][1], 10.0);
@@ -235,6 +236,38 @@ fn perform_track_gives_static_and_dynamic_grids() {
     let p = call(&core, "app.perform_track", json!({"id": "t0"}));
     assert!(p["grids"]["dynamic"].is_null());
     assert_eq!(p["grids"]["static"]["source"], "user");
+}
+
+/// [swlib] Undoing an unlike sends the old time back: the song keeps its place in Liked.
+#[test]
+fn undone_unlike_keeps_its_place() {
+    let (_d, core) = setup();
+    let first = call(&core, "app.library", json!({}))["liked"].clone();
+    for (id, at) in [("t0", 3000), ("t1", 2000), ("t3", 1000)] {
+        call(&core, "app.like", json!({"id": id, "liked": false}));
+        call(&core, "app.like", json!({"id": id, "liked": true, "at": at}));
+    }
+    let order = || call(&core, "app.library", json!({}))["liked"].clone();
+    let before = order();
+    let r = call(&core, "app.like", json!({"id": "t1", "liked": false}));
+    assert_eq!(r["at"], 2000, "{first}");
+    assert_ne!(order(), before);
+    call(&core, "app.like", json!({"id": "t1", "liked": true, "at": r["at"]}));
+    assert_eq!(order(), before);
+}
+
+/// [swlib] Undo of an edit to a playlist that follows rekordbox sends the mark for the version it makes: it follows again.
+#[test]
+fn undo_can_restore_a_rekordbox_mirror() {
+    let (_d, core) = setup();
+    let data = |v: i64| json!({"rekordbox": ["Micros"], "key": "k", "total": 1, "v": v});
+    let id = call(&core, "app.playlist.create", json!({"name": "Micros", "ids": ["t0"], "data": data(1)}))["id"].clone();
+    let get = || call(&core, "app.playlists", json!({})).as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(1), Some(1)));
+    call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0", "t1"], "base": 1}));
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(2), Some(1)), "edited by hand");
+    call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0"], "base": 2, "data": data(3)}));
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(3), Some(3)), "follows again");
 }
 
 /// [onebar] One rule for which beats and bars count: decks, the lighting reference and the lock all follow it, and

@@ -27,6 +27,7 @@ while [ $# -gt 0 ]; do
     --filter) sel+=("$1" "$2"); shift 2 ;;
     --skip) skips+=("$1" "$2"); shift 2 ;;   # applies to every shard (the release train skips known-flaky tests)
     --optimized) conf=(-c release -Xswiftc -enable-testing); shift ;;
+    --app-path) export SUMMIT_UIQA_APP=1; shift ;;   # [sw-bugs] with --filter: as the app runs (see UIQAEnv.appPath)
     --parallel|--no-parallel) shift ;;   # each process runs its suites one at a time anyway (UIQA is .serialized)
     *) extra+=("$1"); shift ;;
   esac
@@ -61,7 +62,7 @@ done
 run_shard() {
   local name="summit-uiqa-$$-$1"; shift
   ln -s "$helper" "$tmp/$name"
-  env ${LINT:+SUMMIT_UILINT=1} SUMMIT_UIQA=1 SUMMIT_PERFORM_OUTPUT=null SUMMIT_PERFORM_VOLUME=0 SUMMIT_UIQA_PRIVATE_PREFS=1 SUMMIT_REAL_HOME="$HOME" \
+  env ${LINT:+SUMMIT_UILINT=1} ${APPPATH:+SUMMIT_UIQA_APP=1} SUMMIT_UIQA=1 SUMMIT_PERFORM_OUTPUT=null SUMMIT_PERFORM_VOLUME=0 SUMMIT_UIQA_PRIVATE_PREFS=1 SUMMIT_REAL_HOME="$HOME" \
     "$tmp/$name" --test-bundle-path "$bin" "$@" "${skips[@]}" "${extra[@]}" "$bin" --testing-library swift-testing > "$tmp/${name#summit-uiqa-$$-}.log" 2>&1
   local rc=$? log="$tmp/${name#summit-uiqa-$$-}.log"
   # [int] A test process that exits early (a stray event quitting the app: exit 0 mid-run) must not read as passed:
@@ -101,14 +102,18 @@ else
   # Timing / CPU budgets run alone after the shards, on an otherwise idle machine.
   alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests|WaveFrameBudgetTests|ZeroLagProofTests|FootprintTests|FootprintWorkTests'
   lint='UILint|UIFuzz'   # both turn accessibility on process-wide
-  pids=(); shards=(a b c rest lint)
+  # [sw-bugs] The suites where hidden screens, prewarmed views and late results meet, again as the app runs them:
+  # idle builds on, rows off main, engine started in the background (UIQAEnv.appPath). Null audio like the rest.
+  appSuites='ReleaseBugsTests|MemoryLevelsOffTests|ControllersAppKitTests|PerformAppKitTests|PerformLowerTests|PerformLayoutTests|KeptScreenLifecycleTests|VeiledFocusTests|SearchFieldTests|PlayerVsPerformTests|LightingPanelTests|ScreenStressTests'
+  pids=(); shards=(a b c rest lint app)
   for s in "${shards[@]}"; do names+=("summit-uiqa-$$-$s"); done
   names+=("summit-uiqa-$$-idle")
   run_shard a --filter "($shardA)" & pids+=($!)
   run_shard b --filter "($shardB)" & pids+=($!)
   run_shard c --filter "($shardC)" & pids+=($!)
-  run_shard rest --filter UIQA --skip "($shardA|$shardB|$shardC|$alone|$lint)" & pids+=($!)
+  run_shard rest --filter UIQA --skip "($shardA|$shardB|$shardC|$alone|$lint|MemoryLevelsOffTests)" & pids+=($!)
   LINT=1 run_shard lint --filter "$lint" & pids+=($!)
+  APPPATH=1 run_shard app --filter "($appSuites)" & pids+=($!)
   for i in "${!pids[@]}"; do wait "${pids[$i]}" || { status=1; failed+=" ${shards[$i]}"; }; done
   # The CPU / frame-rate budgets: alone, on a machine the other shards no longer load.
   run_shard idle --filter "($alone)" || { status=1; failed+=" idle"; }

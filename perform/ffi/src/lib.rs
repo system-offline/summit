@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 4; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen
+pub const PE_ABI_VERSION: u32 = 5; // 5: PEDeckFrame gain_db, trim_db, heard_rate. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -149,6 +149,11 @@ pub struct PEDeckFrame {
     pub slip_position: f64,
     /// Key shift, semitones.
     pub key_shift: f64,
+    /// Gain on the track, dB: automatic plus trim, and the trim alone.
+    pub gain_db: f64,
+    pub trim_db: f64,
+    /// How fast `position` moves right now (× normal); behind `rate` by the output's latency.
+    pub heard_rate: f64,
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
@@ -206,6 +211,7 @@ pub mod kind {
     pub const HOTCUE: i32 = 21;
     pub const LOOP: i32 = 22;
     pub const EJECT: i32 = 23;
+    pub const TRIM: i32 = 24;
 }
 
 /// A typed command without JSON. Field use per kind is documented in the header.
@@ -412,6 +418,15 @@ pub unsafe extern "C" fn pe_sample_rate(h: *const PEEngine) -> u32 {
 /// `PEFrame.decks[deck].load_gen == gen` and its status is ready (2) or error (3).
 #[no_mangle]
 pub unsafe extern "C" fn pe_load(h: *const PEEngine, deck: i32, path: *const c_char, bpm: f64, out_gen: *mut u64) -> i32 {
+    guard(|| pe_load_levelled(h, deck, path, bpm, f64::NAN, f64::NAN, out_gen))
+}
+
+/// `pe_load` with the track's measured loudness (LUFS) and true peak (dBTP), NaN = unknown: the deck
+/// plays it at the common level (automatic gain, perform/engine/src/limiter.rs).
+#[no_mangle]
+pub unsafe extern "C" fn pe_load_levelled(h: *const PEEngine, deck: i32, path: *const c_char, bpm: f64,
+    lufs: f64,
+    true_peak_db: f64, out_gen: *mut u64) -> i32 {
     let Some(e) = engine(h) else { return PE_ERR_NULL };
     let path = match cstr(path, "path") {
         Ok(p) => p,
@@ -424,8 +439,9 @@ pub unsafe extern "C" fn pe_load(h: *const PEEngine, deck: i32, path: *const c_c
         set_error(format!("deck must be 0..{}, got {deck}", PE_DECKS - 1));
         return PE_ERR_ARG;
     }
+    let known = |x: f64| x.is_finite().then_some(x);
     let bpm = if bpm.is_finite() && bpm > 0.0 { Some(bpm) } else { None };
-    guard(|| match e.load_with_gen(deck as u8, path, bpm) {
+    guard(|| match e.load_levelled(deck as u8, path, bpm, perform_engine::limiter::auto_gain_db(known(lufs), known(true_peak_db))) {
         Ok(gen) => {
             if !out_gen.is_null() {
                 *out_gen = gen;
@@ -532,6 +548,7 @@ pub fn to_command(c: &PECommand) -> Result<Command, String> {
         },
         LOOP => Command::Loop { deck: d()?, beats: v },
         EJECT => Command::Eject { deck: d()? },
+        TRIM => Command::Trim { deck: d()?, db: v, knob: false },
         k => return Err(format!("unknown command kind {k}")),
     })
 }
@@ -590,7 +607,7 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             reverse: d.reverse,
             grid: (d.grid_mode == 1) as u8 | (d.has_dynamic as u8) << 1 | (d.grid_unsure as u8) << 2,
             load_gen: f.load_gen[i],
-            position: d.position,
+            position: d.heard,
             duration: d.duration,
             rate: d.rate,
             pitch: d.pitch,
@@ -609,6 +626,9 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             load_ms: f.load_ms[i],
             slip_position: d.slip_position,
             key_shift: d.key_shift,
+            gain_db: d.gain_db,
+            trim_db: d.trim_db,
+            heard_rate: d.heard_rate,
         }
     };
     PEFrame {

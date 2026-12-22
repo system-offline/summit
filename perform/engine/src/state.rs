@@ -6,6 +6,13 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeckSnap {
     pub gen: u64,
+    /// Automatic gain plus trim, and the trim alone, dB.
+    pub gain_db: f64,
+    pub trim_db: f64,
+    /// Where the track is heard right now (s) and how fast it moves there: `position` as it was one
+    /// output latency ago (crate::heard). For pictures and lights; the engine itself uses `position`.
+    pub heard: f64,
+    pub heard_rate: f64,
     pub loaded: bool,
     pub position: f64,
     pub duration: f64,

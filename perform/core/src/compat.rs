@@ -461,12 +461,24 @@ pub fn delete_folder(c: &Connection, id: i64) -> Result<Value> {
     Ok(json!({"ok": true}))
 }
 
-/// `POST /api/likes` {id, liked}.
+/// `POST /api/likes` {id, liked, at?}. An unlike answers with `at`, when it had been liked; an undo sends it back, so
+/// the song returns to its place in Liked.
 pub fn like(c: &Connection, p: &Value) -> Result<Value> {
     let uid = p.get("id").and_then(Value::as_str).unwrap_or_default();
     let liked = p.get("liked").and_then(Value::as_bool).unwrap_or(true);
-    crate::library::set_like(c, tid(c, uid)?, liked)?;
-    Ok(json!({"id": uid, "liked": liked}))
+    let t = tid(c, uid)?;
+    if liked {
+        match p.get("at").and_then(Value::as_f64) {
+            Some(at) => {
+                c.execute("INSERT OR IGNORE INTO likes VALUES (?, ?)", params![t, (at as i64).clamp(0, now_ms())])?;
+            }
+            None => crate::library::set_like(c, t, true)?,
+        }
+        return Ok(json!({"id": uid, "liked": true}));
+    }
+    let at: Option<i64> = c.query_row("SELECT created_at FROM likes WHERE track_id = ?", [t], |r| r.get(0)).optional()?;
+    crate::library::set_like(c, t, false)?;
+    Ok(json!({"id": uid, "liked": false, "at": at}))
 }
 
 /// `POST /api/plays` {id, client, secs}.
@@ -619,8 +631,14 @@ pub fn perform_track(c: &Connection, uid: &str) -> Result<Value> {
     let exists = !path.is_empty() && std::fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false);
     let cues = perform_cues(c, uid)?;
     let (grids, mode, remembered) = perform_grids(c, id)?;
+    // For the engine's automatic gain (null = not measured yet).
+    let (lufs, peak): (Option<f64>, Option<f64>) = c
+        .query_row("SELECT integrated_lufs, true_peak_db FROM loudness WHERE track_id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .unwrap_or_default();
     Ok(json!({"id": uid, "path": path, "exists": exists, "bpm": bpm.filter(|b| *b > 0.0), "key": key,
               "cue_point": cues["cue_point"], "hotcues": cues["hotcues"], "memory": cues["memory"],
+              "lufs": lufs, "true_peak_db": peak,
               "grids": grids, "sync_grid": mode, "sync_grid_remembered": remembered}))
 }
 

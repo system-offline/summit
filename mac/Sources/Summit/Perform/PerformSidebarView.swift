@@ -167,6 +167,9 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
         // Removed playlist shown: back to All tracks.
         if case .playlist(let id) = state.source, playlists.playlist(id) == nil { DispatchQueue.main.async { [state] in state.source = .all } }
         guard s != shown else { return }
+        // [sw-bugs] A name is being typed: a count or a badge changing (a download landing, a like) used to put the old
+        // name back over it. The rows catch up when the edit ends (it refreshes).
+        if let id = state.renaming, editing(id) { return }
         let rowsChanged = shown?.rows != r
         shown = s
         rows = r
@@ -335,6 +338,11 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     // MARK: rename (inline NSTextField)
 
     private var renamingRow = -1
+    private func editing(_ id: Int) -> Bool {
+        guard renamingRow >= 0, renamingRow < rows.count, case .playlist(id, _) = rows[renamingRow],
+              let c = table.view(atColumn: 0, row: renamingRow, makeIfNecessary: false) as? SidebarCell else { return false }
+        return c.name.currentEditor() != nil
+    }
     private func beginRename(row i: Int) {
         guard i < rows.count, case let .playlist(id, _) = rows[i], state.renaming == id,
               let c = table.view(atColumn: 0, row: i, makeIfNecessary: true) as? SidebarCell else { return }
@@ -356,8 +364,11 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         if sel == #selector(NSResponder.cancelOperation(_:)) {
             state.renaming = nil
+            renamingRow = -1
             (control as? NSTextField)?.abortEditing()
             control.isEnabled = true
+            // [sw-bugs] A label again, with the old name: it stayed an editable field showing what was typed.
+            (control.superview as? SidebarCell)?.cancelEditing()
             refresh()
             return true
         }
@@ -614,6 +625,12 @@ final class SidebarCell: NSTableCellView {
         layoutSubtreeIfNeeded()
         window?.makeFirstResponder(name)
         name.currentEditor()?.selectAll(nil)
+    }
+    func cancelEditing() {
+        name.isEditable = false
+        name.isSelectable = false
+        name.stringValue = face.name
+        restyle()
     }
 }
 

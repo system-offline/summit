@@ -14,7 +14,9 @@ final class GridEditorAudition {
     /// [swperf] Under UI QA nothing can turn it off: a unit test that set the flag back to false after itself let the next
     /// test in the same process open the real output.
     nonisolated static var offline: Bool { offlineForTests || uiqa }
-    nonisolated private static let uiqa = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
+    /// [r31] Only the app itself may open the output: unit tests run in parallel, so one restoring the flag above could
+    /// have let another play aloud.
+    nonisolated private static let uiqa = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil || Bundle.main.bundleURL.pathExtension != "app"
     private var music: AVAudioPlayerNode?
     private var click: AVAudioPlayerNode?
     private var file: AVAudioFile?

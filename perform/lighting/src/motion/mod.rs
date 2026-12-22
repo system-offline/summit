@@ -56,10 +56,13 @@ pub enum Shape {
     Fill,
     /// Everything lit; each period the next colour wipes over the last (there, then back).
     ColourSweep,
+    /// The track's own rhythm: strikes on listed 16ths (`steps`). The wedges play the low end (the beat in
+    /// the middle, off-beat notes on the outer pairs, left and right in turn), the bars answer in its gaps.
+    Groove,
 }
 
 impl Shape {
-    pub const ALL: [Shape; 8] = [Shape::PingPong, Shape::Bounce, Shape::Comet, Shape::CentreOut, Shape::OutsideIn, Shape::Wave, Shape::Fill, Shape::ColourSweep];
+    pub const ALL: [Shape; 9] = [Shape::PingPong, Shape::Bounce, Shape::Comet, Shape::CentreOut, Shape::OutsideIn, Shape::Wave, Shape::Fill, Shape::ColourSweep, Shape::Groove];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -71,6 +74,7 @@ impl Shape {
             Shape::Wave => "wave",
             Shape::Fill => "fill",
             Shape::ColourSweep => "colour_sweep",
+            Shape::Groove => "groove",
         }
     }
 
@@ -196,6 +200,18 @@ pub struct MotionFx {
     pub delay: f32,
     #[serde(default, skip_serializing_if = "is_default")]
     pub slot: Slot,
+    /// Groove: one mask per bar from `origin`, bit k = a strike on 16th k (the last bar repeats).
+    /// Other shapes: the beats the floor jumps on (`pump`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<u16>,
+    /// The floor jumps this much higher on every beat that `steps` lists, and falls back before the next:
+    /// the whole rig hits with the kick under the moving light. No kick in the music, no jump.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pump: f32,
+    /// [flash] Every light rises once a beat at most: the move walks with the kick (it stands for a beat, falls, and
+    /// stands somewhere else on the next), and Groove's notes between the beats go to one side at a time.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub walk: bool,
 }
 
 impl MotionFx {
@@ -220,6 +236,9 @@ impl MotionFx {
             lag: 0.0,
             delay: 0.0,
             slot: Slot::All,
+            steps: vec![],
+            pump: 0.0,
+            walk: false,
         }
     }
 
@@ -257,6 +276,10 @@ impl MotionFx {
             Shape::ColourSweep => {
                 f.period = 4.0;
                 f.duty = 0.75;
+            }
+            Shape::Groove => {
+                f.tail = 0.75;
+                f.steps = vec![0x1111];
             }
         }
         f
@@ -345,6 +368,68 @@ fn coord(fx: &MotionFx, v: f32) -> f32 {
     } else {
         s
     }
+}
+
+/// Groove: is the strike on step `i` (16ths from the origin) this point's? The wedges' beats light the
+/// middle six of ten, the notes between them the outer pairs, one side then the other; a mirrored picture
+/// (and a bar row, `slot` = second: centre, inner pair, outer pair in turn) stays symmetric.
+fn groove_zone(fx: &MotionFx, i: i64, x: f32) -> f32 {
+    let yes = |b: bool| if b { 1.0 } else { 0.0 };
+    let u = (2.0 * x - 1.0).abs();
+    if fx.slot == Slot::Second {
+        let hop = i.div_euclid(2).rem_euclid(3) as f32 * 0.5; // 0 = the centre bar, ½ = the inner pair, 1 = the outer
+        if fx.walk {
+            // one bar at a time, side to side: small enough not to be a flash of the rig between two kicks
+            let at = [0.5, 0.0, 0.75, 0.25, 1.0][i.div_euclid(2).rem_euclid(5) as usize];
+            return yes((x - at).abs() < 0.13);
+        }
+        return yes((u - hop).abs() < 0.26);
+    }
+    if i.rem_euclid(4) == 0 {
+        return if u < 0.67 { 1.0 } else if fx.walk { 0.0 } else { 0.3 }; // the outer pairs only breathe with the beat
+    }
+    if fx.walk {
+        // … one of the outer four, a side at a time
+        let seat = 2 * i64::from(x >= 0.5) + i64::from(u > 0.89);
+        return if u >= 0.67 && seat == [1, 3, 0, 2][i.div_euclid(4).rem_euclid(4) as usize] { 0.85 } else { 0.0 };
+    }
+    yes(u >= 0.67 && (fx.mirror || (x < 0.5) == ((i.div_euclid(2) + i.div_euclid(16)).rem_euclid(2) == 0)))
+}
+
+/// Groove: beats a strike takes from the centre to the edge of the stage.
+const RIPPLE: f32 = 0.3;
+
+/// Groove: the glow of the last strike that was this point's, and whether it was a beat (0) or between (1).
+fn groove(fx: &MotionFx, tb: f64, x: f32) -> (f32, i64) {
+    let tail = fx.tail.max(0.05);
+    let (Some(&last), now) = (fx.steps.last(), (tb * 4.0).floor() as i64) else { return (0.0, 0) };
+    let mut best = (0.0f32, 0);
+    // never further back than the tail (≤ 16 steps)
+    for i in ((now - ((tail * 4.0).ceil() as i64).min(16)).max(0)..=now).rev() {
+        let mask = fx.steps.get((i / 16) as usize).copied().unwrap_or(last);
+        let z = if mask >> (i % 16) & 1 == 1 { groove_zone(fx, i, x) } else { 0.0 };
+        if z > 0.0 {
+            // the strike runs outwards: centre first, the outer fixtures a few frames later (a hit that travels,
+            // not two halves of the rig switching)
+            let u = (2.0 * x - 1.0).abs();
+            let late = RIPPLE * if fx.slot == Slot::Second { 0.0 } else if i % 4 != 0 { (u - 0.67).max(0.0) } else { u };
+            let age = tb as f32 - i as f32 * 0.25 - late;
+            if age < 0.0 {
+                continue; // not here yet: the strike before it still glows
+            }
+            let q = 1.0 - age / tail;
+            // held for an instant (two DMX frames at least), then falls
+            let lv = z * (1.15 * q).clamp(0.0, 1.0).powi(2);
+            if lv > best.0 {
+                best = (lv, i64::from(i % 4 != 0));
+            }
+        }
+    }
+    // walking: the outer ones hold a steady glow under their strikes (light that stays is weight, not a flash)
+    if fx.walk && fx.slot != Slot::Second && (2.0 * x - 1.0).abs() >= 0.67 {
+        best.0 = best.0.max(0.45);
+    }
+    best
 }
 
 /// Level (0..1, without the floor) and colour index of path coordinate `s` at `tb` beats after
@@ -442,6 +527,9 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
 
 /// The level of the row at stage position `x` (what a single-cell fixture there shows).
 fn row(fx: &MotionFx, tb: f64, x: f32) -> (f32, i64) {
+    if fx.shape == Shape::Groove {
+        return groove(fx, tb, x);
+    }
     field(fx, tb, coord(fx, x))
 }
 
@@ -461,6 +549,10 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
         x.clamp(0.0, 1.0)
     };
     let tb = beat - fx.origin - fx.delay as f64;
+    let beats = tb;
+    // walking: the picture stands still from kick to kick, and falls with it
+    let walks = fx.walk && fx.shape != Shape::Groove;
+    let tb = if walks { tb.floor() + 0.5 } else { tb };
     let (lv, ci) = match y {
         Some(y) => cell(fx, tb, x, y),
         None if fx.bars == BarMode::Across => row(fx, tb - 0.5 * fx.lag as f64, x),
@@ -478,20 +570,48 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
             ((sum / 4.0 * 1.6).min(1.0), ci)
         }
     };
+    let lv = if walks { lv * (1.0 - 0.8 * (beats - beats.floor()) as f32) } else { lv };
     let n = fx.colors.len();
     let heads = if fx.wash && n > 1 { n - 1 } else { n };
     let hc = if heads == 0 { base } else { fx.colors[ci.rem_euclid(heads as i64) as usize].to_f() };
-    let floor = fx.floor.clamp(0.0, 1.0);
+    let mut floor = fx.floor.clamp(0.0, 1.0);
+    if fx.pump > 0.0 && fx.shape != Shape::Groove {
+        floor = (floor + fx.pump * kick(fx, beats)).min(1.0);
+    }
     if floor <= 0.0 {
         return (hc, lv);
     }
     let fc = if fx.wash && n > 1 { fx.colors[n - 1].to_f() } else { hc };
     let (wf, wh) = (floor * (1.0 - lv), lv);
+    // white over a hue doesn't mix (red + white is pink): the brighter of the two shows
+    if whitish(&fc) != whitish(&hc) {
+        return (if wh >= wf { hc } else { fc }, (wf + wh).min(1.0));
+    }
     let mut col = [0.0; 6];
     for k in 0..6 {
         col[k] = (fc[k] * wf + hc[k] * wh) / (wf + wh).max(1e-6);
     }
     (col, (wf + wh).min(1.0))
+}
+
+/// The kick's envelope at `tb`: 1 on a listed beat, falling to 0 over ¾ of a beat.
+fn kick(fx: &MotionFx, tb: f64) -> f32 {
+    let b = tb.floor();
+    if b < 0.0 {
+        return 0.0;
+    }
+    let b = b as usize;
+    let Some(mask) = fx.steps.get(b / 4).or(fx.steps.last()) else { return 0.0 };
+    if mask >> (4 * (b % 4)) & 1 == 0 {
+        return 0.0;
+    }
+    (1.0 - (tb.fract() as f32) / 0.75).max(0.0).powi(2)
+}
+
+/// White, or a tint close to it (any white in the mix washes a hue out).
+fn whitish(c: &[f32; 6]) -> bool {
+    let mx = c[0].max(c[1]).max(c[2]).max(c[3]);
+    c[0].min(c[1]).min(c[2]) + c[3] > 0.45 * mx && mx > 0.0
 }
 
 /// One cell of a pixel bar at stage position `x`, height `y`.

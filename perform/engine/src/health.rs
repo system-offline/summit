@@ -57,6 +57,8 @@ pub struct Health {
     /// Device lost / reopen requested and not yet back: the host ticks of the loss (0 = fine).
     lost_at: AtomicU64,
     lost_flag: AtomicBool,
+    /// The stream was paused: the jump in its timestamps when it starts again is no dropout.
+    resumed: AtomicBool,
     /// Host ticks when the current stream was opened (0 = none).
     opened_at: AtomicU64,
     pub recoveries: AtomicU64,
@@ -114,6 +116,13 @@ impl Health {
     pub fn stream_opened(&self) {
         self.last_callback.store(0, Ordering::SeqCst);
         self.opened_at.store(host_ticks().max(1), Ordering::SeqCst);
+    }
+
+    /// [perf] The stream was stopped on purpose (nothing loaded): silence from it is not a stall.
+    pub fn stream_paused(&self) {
+        self.opened_at.store(0, Ordering::SeqCst);
+        self.last_callback.store(0, Ordering::SeqCst);
+        self.resumed.store(true, Ordering::SeqCst);
     }
 
     /// Called by the output thread: completes a pending recovery once the new stream runs.
@@ -235,6 +244,10 @@ impl CallbackClock {
     pub fn begin(&mut self, h: &Health, playback_ns: Option<u128>, frames: usize) {
         self.t0 = Some(Instant::now());
         self.frames = frames;
+        if h.resumed.load(Ordering::Relaxed) {
+            h.resumed.store(false, Ordering::Relaxed);
+            self.next_playback_ns = None;
+        }
         let dur_ns = (frames as f64 / self.rate * 1e9) as u128;
         if let (Some(expect), Some(at)) = (self.next_playback_ns, playback_ns) {
             // Late by more than half a buffer (and at least 1 ms): the device played a gap.
@@ -300,6 +313,20 @@ mod tests {
         c.begin(&h, Some(t), 256);
         assert_eq!(h.dropouts.load(Ordering::Relaxed), 1);
         assert_eq!(h.callbacks.load(Ordering::Relaxed), 102);
+    }
+
+    #[test]
+    fn a_pause_on_purpose_is_no_stall_and_no_dropout() {
+        let h = Health::default();
+        let mut c = CallbackClock::new(48000);
+        c.begin(&h, Some(1_000_000_000), 256);
+        h.stream_paused();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!h.stalled(Duration::from_millis(5)));
+        h.stream_opened();
+        c.begin(&h, Some(90_000_000_000), 256);
+        c.begin(&h, Some(90_005_333_333), 256);
+        assert_eq!(h.dropouts.load(Ordering::Relaxed), 0);
     }
 
     #[test]

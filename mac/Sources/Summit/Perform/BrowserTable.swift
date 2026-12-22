@@ -199,13 +199,14 @@ struct PerformBrowserTable: NSViewRepresentable {
             table.reloadData()
         }
 
+        private let notes = NoteObservers()   // [sw-bugs] gone with the list
         init(_ p: PerformBrowserTable) {
             self.p = p
             super.init()
-            NotificationCenter.default.addObserver(forName: TrackBadges.changed, object: nil, queue: .main) { [weak self] _ in
+            notes.on(TrackBadges.changed, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reconfigureRows() }   // Lighting: show badges changed
             }
-            NotificationCenter.default.addObserver(forName: TrackTagChips.changed, object: nil, queue: .main) { [weak self] _ in
+            notes.on(TrackTagChips.changed, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reloadTags() }   // [tagui]
             }
         }

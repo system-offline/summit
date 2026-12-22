@@ -319,6 +319,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("deck.beat_jump", Bt, true, "beats", "loops", "Beat jump", "ビートジャンプ"),
     a("deck.quantize_toggle", Bt, true, "", "loops", "Quantize", "クオンタイズ"),
     a("deck.volume", Ab, true, "", "mixer", "Channel fader", "チャンネルフェーダー"),
+    a("deck.trim", Ab, true, "", "mixer", "Trim (on top of the automatic gain)", "トリム"),
     a("deck.eq_high", Ab, true, "", "mixer", "EQ high", "EQ ハイ"),
     a("deck.eq_mid", Ab, true, "", "mixer", "EQ mid", "EQ ミッド"),
     a("deck.eq_low", Ab, true, "", "mixer", "EQ low", "EQ ロー"),

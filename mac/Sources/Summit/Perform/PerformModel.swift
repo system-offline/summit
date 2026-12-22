@@ -40,6 +40,7 @@ struct PerformDecks: RandomAccessCollection {
         var eqMid = 0.5
         var eqLow = 0.5
         var filter = 0.5
+        var trim = 0.5
         var pitch = 0.0
         /// [livelayer] The tempo readouts (BPM, pitch %): they drift with sync's phase correction and move with every
         /// tempo-fader step, so they are observed apart too (a deck panel isn't re-evaluated for them); live labels
@@ -66,14 +67,15 @@ struct PerformDecks: RandomAccessCollection {
         /// The full deck (tracks `value` only), knobs read without tracking.
         func read() -> PerformDeckUI {
             var v = value
-            v.volume = _volume; v.eqHigh = _eqHigh; v.eqMid = _eqMid; v.eqLow = _eqLow; v.filter = _filter; v.pitch = _pitch
+            v.volume = _volume; v.eqHigh = _eqHigh; v.eqMid = _eqMid; v.eqLow = _eqLow; v.filter = _filter; v.trim = _trim; v.pitch = _pitch
             v.rate = _rate; v.effectiveBPM = _effectiveBPM
             return v
         }
         func peekRate() -> Double { _rate }
+        func peekAutoGain() -> Double { _value.autoGainDb }
         func peekBPM() -> Double? { _effectiveBPM }
 
-        enum Knob { case volume, eqHigh, eqMid, eqLow, filter, pitch }
+        enum Knob { case volume, eqHigh, eqMid, eqLow, filter, trim, pitch }
         /// [perfwave] A knob value read without observation, for frame sinks (PerformKnobView polls it every frame).
         /// A tracked read from inside a representable's update made SwiftUI observe the knob even through a nested
         /// `withObservationTracking` (Observation merges inner accesses into the outer scope): every sweep step was a
@@ -85,6 +87,7 @@ struct PerformDecks: RandomAccessCollection {
             case .eqMid: return _eqMid
             case .eqLow: return _eqLow
             case .filter: return _filter
+            case .trim: return _trim
             case .pitch: return _pitch
             }
         }
@@ -95,12 +98,13 @@ struct PerformDecks: RandomAccessCollection {
             if n.eqMid != _eqMid { eqMid = n.eqMid }
             if n.eqLow != _eqLow { eqLow = n.eqLow }
             if n.filter != _filter { filter = n.filter }
+            if n.trim != _trim { trim = n.trim }
             if n.pitch != _pitch { pitch = n.pitch }
             if n.rate != _rate { rate = n.rate; tempoMovedAt = nil }
             if n.effectiveBPM != _effectiveBPM { effectiveBPM = n.effectiveBPM; tempoMovedAt = nil }
             var core = n
             let d = PerformDeckUI()
-            core.volume = d.volume; core.eqHigh = d.eqHigh; core.eqMid = d.eqMid; core.eqLow = d.eqLow; core.filter = d.filter; core.pitch = d.pitch
+            core.volume = d.volume; core.eqHigh = d.eqHigh; core.eqMid = d.eqMid; core.eqLow = d.eqLow; core.filter = d.filter; core.trim = d.trim; core.pitch = d.pitch
             core.rate = d.rate; core.effectiveBPM = d.effectiveBPM
             if core != _value { value = core }
         }
@@ -137,6 +141,9 @@ struct PerformDeckUI: Equatable {
     var loopBeats: Double?
     var volume = 0.8
     var eqHigh = 0.5, eqMid = 0.5, eqLow = 0.5
+    /// The gain knob (0.5 = automatic gain alone) and the automatic part, dB.
+    var trim = 0.5
+    var autoGainDb = 0.0
     var filter = 0.5
     /// XDJ-AZ additions: tempo master, slip mode, quantize, memory cues (seconds).
     var master = false
@@ -306,6 +313,8 @@ final class PerformModel {
     @ObservationIgnored private var savedCues: [PerformCues?] = Array(repeating: nil, count: PerformModel.maxDecks)
     @ObservationIgnored private var cueSaveTask: [Task<Void, Never>?] = Array(repeating: nil, count: PerformModel.maxDecks)
     @ObservationIgnored private var loadTokens = Array(repeating: 0, count: PerformModel.maxDecks)
+    /// Which load of deck `d` counts (tests).
+    func loadToken(_ d: Int) -> Int { loadTokens[d] }
     @ObservationIgnored private var midiLogSeq = 0
     @ObservationIgnored private var lastMidiKey = ""
     @ObservationIgnored private var lastPortsCheck = 0.0
@@ -408,7 +417,8 @@ final class PerformModel {
             let e = try r.get()
             let out = AudioOutputModel.shared
             engine = e
-            out.engine = e
+            // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
+            out.attach(engine: e)
             audioOn = true
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
             engineError = nil
@@ -457,6 +467,7 @@ final class PerformModel {
         savedCues = Array(repeating: nil, count: n); waveforms = Array(repeating: nil, count: n)
         waveGen = Array(repeating: 0, count: n)
         for d in decks.indices { decks[d] = PerformDeckUI() }
+        for d in loadTokens.indices { loadTokens[d] += 1 }   // [sw-bugs] a load still under way must not fill a deck of the stopped audio
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
         renderSinks()
@@ -681,6 +692,8 @@ final class PerformModel {
             n.eqMid = held("mid\(d)") ? old.eqMid : x.eqMid
             n.eqLow = held("low\(d)") ? old.eqLow : x.eqLow
             n.filter = held("flt\(d)") ? old.filter : x.filter
+            n.trim = held("trim\(d)") ? old.trim : (min(max(x.trimDb / 24 + 0.5, 0), 1) * 1e6).rounded() / 1e6
+            n.autoGainDb = ((x.gainDb - x.trimDb) * 100).rounded() / 100
             n.master = x.isMaster
             n.slip = x.slip
             n.slipPosition = x.slip ? x.slipPosition : nil
@@ -762,7 +775,7 @@ final class PerformModel {
         }
     }
 
-    private func slowTick() {
+    func slowTick() {
         let now = CACurrentMediaTime()   // [swperf] tracks heard tonight
         if lastHeard > 0 { PerformPlayed.shared.tick(audibleDecks().compactMap { trackIDs[$0] }, seconds: now - lastHeard) }
         lastHeard = now
@@ -782,8 +795,11 @@ final class PerformModel {
             let ports = wantPorts ? engine.midiPorts() : nil
             let az = wantAz ? engine.xdjAzState() : nil
             await MainActor.run { [weak self] in
-                self?.applySlow(st, ports: ports)
-                if let az, self?.az != az { self?.az = az }
+                guard let self else { return }
+                // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
+                guard self.engine === engine else { self.slowBusy = false; return }
+                self.applySlow(st, ports: ports)
+                if let az, self.az != az { self.az = az }
             }
         }
     }
@@ -803,9 +819,9 @@ final class PerformModel {
         let o = st.output
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
-                             lastEvent: o.lastEvent, error: o.error, bufferNote: o.bufferNote,
+                             lastEvent: AudioOutputLogic.named(o.lastEvent, choice: AudioOutputModel.shared.choice), error: o.error, bufferNote: o.bufferNote,
                              load: ((frame?.load ?? 0) * 100).rounded() / 100, loadMax: ((frame?.loadMax ?? 0) * 100).rounded() / 100,   // [zerocopy] from the frame
-                             uid: o.uid, fallback: o.fallback, masterPair: o.masterPair, phonesPair: o.phonesPair)   // [audioout]
+                             uid: o.uid, fallback: AudioOutputLogic.named(o.fallback, choice: AudioOutputModel.shared.choice), masterPair: o.masterPair, phonesPair: o.phonesPair)   // [audioout]
         // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the
         // header (and with it the window) for nothing. A load change counts from 2 points.
         var same = out; same.load = output.load; same.loadMax = output.loadMax
@@ -863,7 +879,7 @@ final class PerformModel {
                 guard info.exists else { throw LoadError.missing(info.path) }
                 self.trackIDs[d] = id
                 self.savedCues[d] = nil
-                let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
+                let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm, lufs: info.lufs, truePeakDb: info.truePeakDb)
                 Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
                 self.poorStaticFit[d] = info.poorStaticGridFit   // [beatlab]
                 self.gridCheck[d] = info.gridCheck   // [onebar]
@@ -1217,6 +1233,12 @@ final class PerformModel {
         guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         let x = abs(v - 0.5) < 0.012 ? 0.5 : v
         decks[d].filter = x; hold("flt\(d)"); engine?.trySend(.filter(deck: d, value: x))
+    }
+    /// The gain knob: ±12 dB on top of the automatic gain; the middle is automatic.
+    func setTrim(_ d: Int, _ v: Double) {
+        guard Self.isDeck(d) else { return }
+        let x = abs(v - 0.5) < 0.012 ? 0.5 : v
+        decks[d].trim = x; hold("trim\(d)"); engine?.trySend(.trim(deck: d, db: (x - 0.5) * 24))
     }
     func setCrossfader(_ v: Double) {
         let x = abs(v - 0.5) < 0.012 ? 0.5 : v

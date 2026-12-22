@@ -67,7 +67,7 @@ impl MidiIo {
         self.output.is_some()
     }
 
-    fn matches(&self, name: &str) -> bool {
+    pub fn matches(&self, name: &str) -> bool {
         name == self.target || name.to_lowercase().contains(&self.target.to_lowercase())
     }
 
@@ -131,9 +131,9 @@ impl MidiIo {
     }
 
     /// Drop the connection if its port has gone. Returns what to close (outside the lock).
-    pub fn check_alive(&mut self) -> Closing {
+    pub fn check_alive(&mut self, ports: &[String]) -> Closing {
         let Some(port) = self.port.clone() else { return Closing(None, None) };
-        if self.input.is_some() && !list_ports().contains(&port) {
+        if self.input.is_some() && !ports.contains(&port) {
             self.port = None;
             return Closing(self.input.take(), self.output.take());
         }

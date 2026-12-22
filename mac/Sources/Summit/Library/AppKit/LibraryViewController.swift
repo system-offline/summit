@@ -481,7 +481,7 @@ final class LibHeaderView: LKView {
     let artistsTab = LKTab(L("artists"))
     let songsTab = LKTab(L("lib.songsTab", en: "Songs"))
     let likedTab = LKTab(L("tab.liked"))
-    let filter = LibFilterField(prompt: L("filterPh"))
+    let filter = LibFilterField(prompt: Strings.libFilterPrompt)
     let tagFilter = LKButton(TagFilterS.button, icon: "line.3.horizontal.decrease", compact: true)
     let tagsColumn = LKIconButton("tag", size: 12, help: TagS.columnHelp)
     let tagPanel = LKIconButton("tag.square", size: 12, help: TagPanelS.toggleHelp + "  (⌥⌘T)")

@@ -55,6 +55,12 @@ struct LightMotif: Decodable, Sendable, Equatable {
         return L("light.motif.var", en: sections[i].label)
     }
 
+    /// The first note, shown beside the motif, already names it (generated and saved shows alike).
+    static func inNotes(_ m: LightMotif?, _ notes: [String]?) -> Bool {
+        guard let m, let n = notes?.first else { return false }
+        return n.hasPrefix("Motif: " + m.name)
+    }
+
     /// The section's why without the variation label (shown on its own, localised).
     static func stripped(_ why: String, _ m: LightMotif?, _ i: Int?) -> String {
         guard let m, let i, m.sections.indices.contains(i) else { return why }

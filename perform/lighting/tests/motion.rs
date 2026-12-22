@@ -112,7 +112,7 @@ fn off_has_no_moves_and_auto_names_them() {
     let used = moves(&s);
     assert!(used.len() >= 3, "a kit of moves per track: {used:?}");
     let cat = catalog();
-    assert_eq!(cat.len(), 11);
+    assert_eq!(cat.len(), 12);
     for m in &used {
         let info = cat.iter().find(|i| i.id == m.as_str()).unwrap_or_else(|| panic!("{m} is in the catalog"));
         assert!(!info.name.is_empty() && !info.name_ja.is_empty() && !info.about.is_empty() && !info.about_ja.is_empty());

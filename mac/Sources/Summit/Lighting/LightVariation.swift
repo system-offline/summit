@@ -111,7 +111,7 @@ struct LVariationRow: View {
                     let names = Array(NSOrderedSet(array: s)).compactMap { $0 as? String }
                         .map { id in LSchemeCatalog.shared?.scheme(id).map(LSchemeCatalog.name) ?? id }
                     lock(on: !p.locks.schemes.isEmpty, L("lv.scheme", en: "Scheme: {n}", ["n": names.joined(separator: " / ")]),
-                         help: L("lv.scheme.h", en: "Lock: a new variation keeps these colour schemes")) {
+                         help: L("lv.scheme.h", en: "Lock: a new variation keeps these color schemes")) {
                         p.locks.schemes = p.locks.schemes.isEmpty ? s : []
                     }
                 }

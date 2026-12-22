@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 4 /* [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen */
+#define PE_ABI_VERSION 5 /* 5: PEDeckFrame gain_db, trim_db, heard_rate. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -66,7 +66,7 @@ typedef struct PEDeckFrame {
     bool reverse;
     uint8_t grid;            /* [sync] 1 = dynamic grid in use, 2 = dynamic grid exists, 4 = low confidence here */
     uint64_t load_gen;       /* changes on every load / eject: refetch the waveform when it does */
-    double position;         /* seconds (latency-compensated) */
+    double position;         /* seconds: where the track is heard now (output latency included) */
     double duration;         /* seconds */
     double rate;             /* playback rate, 1 = normal */
     double pitch;            /* fader −1..1 (may sit outside after sync) */
@@ -85,6 +85,9 @@ typedef struct PEDeckFrame {
     double load_ms;          /* last decode + analysis time, NaN = none */
     double slip_position;    /* slip mode's shadow playhead (seconds) during a slip action, NaN otherwise */
     double key_shift;        /* semitones */
+    double gain_db;          /* gain on the track: automatic plus trim */
+    double trim_db;          /* the trim alone (0 = automatic) */
+    double heard_rate;       /* how fast `position` moves now; behind `rate` by the output's latency */
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
@@ -111,8 +114,8 @@ typedef struct PEFrame {
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
-_Static_assert(sizeof(PEDeckFrame) == 248, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 2072, "PEFrame layout");
+_Static_assert(sizeof(PEDeckFrame) == 272, "PEDeckFrame layout");
+_Static_assert(sizeof(PEFrame) == 2264, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */
@@ -141,6 +144,7 @@ enum {
     PE_CMD_HOTCUE = 21,          /* deck, arg = index 0..7, arg2 = PE_HOTCUE_*, value = seconds for set (NaN = play position) */
     PE_CMD_LOOP = 22,            /* deck, value = beats (0 = exit) */
     PE_CMD_EJECT = 23,           /* deck */
+    PE_CMD_TRIM = 24,            /* deck, value = dB on top of the automatic gain, for this track */
 };
 
 enum { PE_JOG_SCRATCH = 0, PE_JOG_NUDGE = 1, PE_JOG_SEEK = 2 };
@@ -181,6 +185,8 @@ uint32_t pe_sample_rate(const PEEngine *h);
  * out_gen (may be NULL): the load is finished when frame.decks[deck].load_gen == gen and its
  * status is READY or ERROR (the error text is in pe_state_json). */
 int32_t pe_load(const PEEngine *h, int32_t deck, const char *path, double bpm, uint64_t *out_gen);
+/* pe_load with the track's measured loudness (LUFS) and true peak (dBTP), NaN = unknown: automatic gain. */
+int32_t pe_load_levelled(const PEEngine *h, int32_t deck, const char *path, double bpm, double lufs, double true_peak_db, uint64_t *out_gen);
 /* One command as JSON (DESIGN.md table), e.g. {"type":"play","deck":0}. */
 int32_t pe_command_json(const PEEngine *h, const char *json);
 /* One typed command (no JSON parsing; use it for faders, pitch, jog). */
@@ -361,7 +367,8 @@ typedef struct PELightFrame {
     float weights[PE_LIGHT_DECKS];      /* per-deck mix weight, 0 = not contributing */
     double positions[PE_LIGHT_DECKS];   /* seconds each deck was rendered at */
     uint32_t jobs_running;
-    uint32_t _pad2;
+    /* [flash] 1 = the flash limit is holding the rig back right now */
+    uint32_t flash_limiting;
     uint8_t roles[PE_LIGHT_DECKS];       /* [mixlight] now: 0 off, 1 lead, 2 second primary, 3 layer */
     uint8_t layer[PE_LIGHT_DECKS];       /* [mixlight] kind: 1 = layer (inferred or chosen) */
     uint8_t role_choice[PE_LIGHT_DECKS]; /* [mixlight] the user's choice: 0 auto, 1 primary, 2 layer, 3 off */
@@ -399,6 +406,8 @@ _Static_assert(sizeof(PELightJob) == 16, "PELightJob layout");
 int32_t pe_light_enable(const PEEngine *h, const char *venue);
 int32_t pe_light_disable(const PEEngine *h);
 bool pe_light_enabled(const PEEngine *h);
+// [rig] Hand `from`'s running lighting to `to` without a restart (output, venue, holds stay; load shows again).
+int32_t pe_light_move(const PEEngine *from, const PEEngine *to);
 
 /* Shows. A show loaded on a deck is bound to the track on the deck now; loading another track drops
  * it (the deck falls back to the autoloop). show_json NULL = clear. */

@@ -10,6 +10,8 @@ pub mod dsp;
 pub mod engine;
 pub mod fx; // [fx] beat FX, stem FX, colour FX
 pub mod fidelity; // [fidelity] the fidelity ledger (what costs quality now)
+pub mod heard;
+pub mod limiter;
 pub mod meter; // [fidelity] real-time true-peak / LUFS meters
 pub mod grid; // [sync] static/dynamic beat grids
 pub mod health; // [rec] Recording & Reliability
@@ -17,6 +19,7 @@ pub mod record; // [rec]
 pub mod interp;
 pub mod midi;
 pub mod output;
+pub mod output_fake; // [sw-bugs] fake output devices for tests
 pub mod script;
 pub mod seqlock; // [perf] lock-free state publication for UI reads
 pub mod frame_pub; // [zerocopy] the audio thread publishes the resolved frame for in-place UI reads
@@ -25,6 +28,7 @@ pub(crate) mod midi_io;
 pub mod state;
 pub mod stems;
 pub mod track;
+pub mod wake;
 pub mod xdjaz_map;
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub mod xdjaz;

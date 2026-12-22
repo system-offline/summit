@@ -187,13 +187,13 @@ fn a_signature_group_gets_one_treatment_every_time() {
         assert!(g.why.contains(&format!("×{}", g.treated)) && g.why.contains("from "), "{}", g.why);
     }
     assert!(rep.groups[0].why.starts_with("off-beat synth stab"), "{}", rep.groups[0].why);
-    // a recurring sound that didn't make it isn't lit at random
+    // a recurring sound that didn't make it isn't lit at random (one of its marks falls in a drop's hit)
     let mut p1 = p.clone();
     p1.ideas.boldness = 0.3;
     let one = generate_with(a, &p1);
     let r1 = one.accents.as_ref().unwrap();
     assert_eq!(r1.groups.len(), 1);
-    assert!(r1.marks.iter().filter(|m| m.group == 1).all(|m| m.how.is_empty() && m.skip == "not_signature"));
+    assert!(r1.marks.iter().filter(|m| m.group == 1).all(|m| m.how.is_empty() && (m.skip == "not_signature" || m.skip == "marked")), "{:?}", r1.marks.iter().filter(|m| m.group == 1).map(|m| (&m.how, &m.skip)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn main_venue() -> Venue {
 
 fn render_at(r: &mut Renderer, show: &Show, ms: f64) {
     let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: ms / 1000.0, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, beat_offset: show.meta.beat_offset_ms / 1000.0, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
-    r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }, 0.0, &Settings::default());
+    r.render(&MixInput { decks: perform_lighting::render::pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }, 0.0, &Settings { flash_limit: 0, ..Default::default() }); // (single moments, not a run)
 }
 
 /// DMX of one pixel bar's 16 cells (R, G, B).

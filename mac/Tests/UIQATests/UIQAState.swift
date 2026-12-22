@@ -29,6 +29,7 @@ enum UIQAState {
         if let f = UIQA.IdleBudgetTests.shared, f.host !== keeping { UIQA.IdleBudgetTests.shared = nil; f.host.close() }
         UIHost.closeAll(except: keeping)
         Prewarm.reset()   // [int] nothing queued ahead of time carries over (off unless a test turns it on)
+        Prewarm.enabled = UIQAEnv.appPath   // [sw-bugs] the app-path shard: on for every test
         // 2. Models (their didSets write defaults: clear the defaults after).
         let pm = PerformModel.shared
         pm.renderSinks()   // [swcpu] what the engine has now: without a window nothing else brings `decks` up to date

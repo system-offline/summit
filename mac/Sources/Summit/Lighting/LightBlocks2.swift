@@ -87,7 +87,7 @@ struct LB2GenerateSection: View {
                     Slider(value: $p.emotion, in: 0...1).controlSize(.small).tint(Tokens.sign).frame(width: 240)
                     Text("\(Int((p.emotion * 100).rounded()))%").font(Typo.mono(10.5)).foregroundStyle(Tokens.muted).frame(width: 44, alignment: .trailing)
                 }
-                Text(L("lb2.emotion.h", en: "Minor keys cool and grey the colours, major keys warm and enrich them (12)"))
+                Text(L("lb2.emotion.h", en: "Minor keys cool and gray the colors, major keys warm and enrich them (12)"))
                     .font(Typo.small).foregroundStyle(Tokens.faint)
             }
         }
@@ -231,7 +231,7 @@ struct LB2PerceptionTest: View {
                 }
             } else {
                 Text(m.isOn
-                     ? L("lb2.pt.hint", en: "Plays on the rig: stare at a colour, then judge the white; grey bars beside coloured wedges. Takes over from the show until Stop.")
+                     ? L("lb2.pt.hint", en: "Plays on the rig: stare at a color, then judge the white; gray bars beside colored wedges. Takes over from the show until Stop.")
                      : L("lb2.pt.off", en: "Turn lighting on to run the perception test."))
                     .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }

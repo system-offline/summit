@@ -1,4 +1,5 @@
 import AppKit
+import PerformEngine
 import SwiftUI
 import SummitUI
 import Testing
@@ -53,6 +54,13 @@ extension UIQA {
             try await m.loadFileForTesting(wav, deck: d, id: "t\(d)")
         }
         for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }
+    }
+
+    static func limitingLedger() throws -> FidelityLedger {
+        let j = #"{"decks":[],"master":{"level":"info","items":[],"tp_10s":-1.2,"tp_60s":-1.2,"overs_60s":0,"lufs_m":-9,"lufs_s":-9.5,"limiter_events_60s":3,"gr_db":2.34,"gr_db_60s":3.1,"engine_rate":48000,"meters_on":true}}"#
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return try d.decode(FidelityLedger.self, from: Data(j.utf8))
     }
 
     /// The browser's NSTableView in the window.
@@ -115,6 +123,10 @@ extension UIQA {
         defer { PerformModel.shared.deckCount = 2 }
         PerformModel.shared.deckCount = decks
         try await Self.load(decks)
+        for d in 0..<decks { PerformModel.shared.setTrim(d, [0.18, 0.5, 0.9, 0.0][d]) }   // the widest readouts
+        defer { for d in 0..<decks { PerformModel.shared.setTrim(d, 0.5) } }
+        FidelityModel.shared.setLedgerForTesting(try Self.limitingLedger())
+        defer { FidelityModel.shared.setLedgerForTesting(nil) }
         for size in UIHost.fullScreenSizes {
             let app = AppModel(route: Route(.perform), snapshot: true)
             app.library.apply(try UIQALibrary.payload())
@@ -142,6 +154,14 @@ extension UIQA {
             }
             let cut = h.truncated(prefix: "perfrow.")
             #expect(cut.isEmpty, "\(tag): deck hints truncated: \(cut)")
+            // [sw-audio] TRIM: on screen inside its mixer, clear of every other control there.
+            for d in 0..<decks {
+                guard let t = h.frame("perf.trim.\(d)"), let mix = h.frame("perfmix.panel.\(d / 2)") else { Issue.record("\(tag): TRIM \(d) is gone"); continue }
+                #expect(t.minY >= mix.minY - 0.5 && t.maxY <= mix.maxY + 0.5 && t.minX >= mix.minX - 0.5 && t.maxX <= mix.maxX + 0.5, "\(tag): TRIM \(d) \(t) leaves its mixer \(mix)")
+                for id in ["perf.hi.\(d)", "perf.fidelity.master", "perf.trim.\(d ^ 1)", "perf.deck.\(d)"] {
+                    if let o = h.frame(id) { #expect(!t.insetBy(dx: 0.5, dy: 0.5).intersects(o), "\(tag): TRIM \(d) \(t) covers \(id) \(o)") }
+                }
+            }
             for pair in 0..<(decks == 4 ? 2 : 1) {
                 if let row = h.frame("perfrow.decks.\(pair)"), let top = h.frame("perfmix.top.\(pair)"), let panel = h.frame("perfmix.panel.\(pair)") {
                     #expect(top.minY >= row.minY + 3, "\(tag): mixer \(pair) top row \(top.minY) hard against the strip above (\(row.minY))")

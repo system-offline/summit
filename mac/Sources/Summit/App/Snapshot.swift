@@ -125,6 +125,21 @@ enum SnapshotRunner {
             over(GigCheckView(m: m, close: {}), GigCheckView.size)
             try? await Task.sleep(for: .seconds(0.5))
         }
+        // [swlib] SUMMIT_SNAPSHOT_SETCHECK=list|bridge: Playlists with the Set check's content where its popover opens
+        // (a popover is a window of its own, which a snapshot can't hold); bridge = the first tempo jump's songs.
+        if let v = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_SETCHECK"], let c = window.contentView,
+           let p = (o.param.flatMap(Int.init)).flatMap(model.playlists.playlist) ?? model.playlists.playlists.first(where: { $0.ids.count > 10 }) {
+            let tracks = model.library.tracks(ids: p.ids)
+            let jump = SetCheck.items(tracks, PLSetCheckPrefs.options).first { if case .tempo = $0.note { return true }; return false }
+            let t0 = CACurrentMediaTime()
+            let s = PLSetCheckView(app: model, tracks: tracks, playlist: p.id, bridge: v == "bridge" ? jump?.row : nil)
+            while v == "bridge", jump != nil, s.found.isEmpty, CACurrentMediaTime() - t0 < 8 { try? await Task.sleep(for: .milliseconds(5)) }
+            print(String(format: "set check: %d tracks, %d notes, ready in %.0f ms", tracks.count, s.items.count, (CACurrentMediaTime() - t0) * 1000))
+            s.wantsLayer = true
+            s.layer?.backgroundColor = NSTokens.panel.cgColor
+            s.setFrameOrigin(NSPoint(x: 900, y: c.isFlipped ? 200 : c.bounds.height - 200 - s.frame.height))
+            c.addSubview(s)
+        }
         let view = window.contentView!.superview ?? window.contentView!
         if o.bench == "scroll" { benchScroll(view, model: model); ProcessExit.leave(0) }
         if SnapshotMenu.rows != nil { SnapshotMenu.select(view); try? await Task.sleep(for: .seconds(0.5)) }   // Stems menu agent
