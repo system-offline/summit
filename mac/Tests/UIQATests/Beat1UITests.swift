@@ -76,6 +76,70 @@ extension UIQA {
         }
     }
 
+    /// "Use rekordbox's beat grids": every row inside the sheet, before and after. The counts are the scratch copy's.
+    @Test func rekordboxSheetFits() async throws {
+        let env = ProcessInfo.processInfo.environment
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let real = env["B1_SHOT_DB"].flatMap { $0.contains("/summit/data/") ? nil : $0 }
+            let (made, _, dir) = try GridCuesTests.makeTrack(kinds: ["beatgrid"])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let m = RBGridModel(core: try real.map { try SummitCore(path: $0) } ?? made)
+            let xml = dir.appendingPathComponent("rekordbox.xml")
+            try "<?xml version=\"1.0\"?><DJ_PLAYLISTS Version=\"1.0.0\"><COLLECTION Entries=\"0\"></COLLECTION></DJ_PLAYLISTS>".write(to: xml, atomically: true, encoding: .utf8)
+            await m.load(path: real != nil ? env["B1_SHOT_XML"] : xml.path)
+            #expect(m.preview != nil && m.error == nil)
+            let size = CGSize(width: 620, height: 380)
+            @MainActor func look(_ name: String) {
+                let h = UIHost(size: size) { RBGridSheet(model: m, checks: {}) { _ in } }
+                defer { h.close() }
+                h.pump(0.6)
+                let f = h.frames(prefix: "rbg."), foot = f["rbg.footer"]
+                #expect(foot != nil && f["rbg.file"] != nil)
+                for (k, r) in f { #expect(r.minX >= -0.5 && r.maxX <= size.width + 0.5 && r.maxY <= size.height + 0.5 && (k == "rbg.footer" || r.maxY <= (foot?.minY ?? 0) + 0.5), "\(name) \(k) \(r)") }
+                if let out = env["B1_SHOT_OUT"] { h.savePNG("\(out)/rekordbox-\(name).png") }
+            }
+            look("preview")
+            guard real != nil else { return }
+            await m.apply()
+            #expect(m.last?.tracks ?? 0 > 0)
+            look("done")
+            let b = Beat1Model(core: m.core)
+            b.autoplay = false
+            await b.load()
+            for _ in 0..<60 where b.item?.reason != "rekordbox" { b.skip(); if b.items.count < 8 { await b.load() } }
+            let h = Self.host(b, CGSize(width: 1240, height: 412))
+            try? await Task.sleep(for: .seconds(1))
+            b.playhead = b.loop.lowerBound + 1
+            h.pump(0.6)
+            h.savePNG("\(env["B1_SHOT_OUT"] ?? dir.path)/beat1-rekordbox.png")
+            h.close()
+            await m.undo()
+            look("undone")
+        }
+    }
+
+    /// The playlists' footer: both buttons inside the tree column, not over each other.
+    @Test func playlistsFooterHasTheButton() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            SummitFonts.register()
+            for size in GridCuesTests.sizes {
+                let app = AppModel(route: Route(.playlists), snapshot: true)
+                app.library.apply(try UIQALibrary.payload())
+                let h = UIHost(size: size) { RootView().environment(app) }
+                defer { h.close() }
+                await Task.yield()
+                h.pump(1.0)
+                @MainActor func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                let c = try #require(all(h.window.contentView!).compactMap { $0 as? PLButton }.first { $0.title == RBGridS.openShort }), col = try #require(c.superview)
+                let e = try #require(col.subviews.compactMap { $0 as? PLButton }.first { $0 !== c && abs($0.frame.minY - c.frame.minY) < 1 })
+                #expect(c.frame.minX >= e.frame.maxX && c.frame.maxX <= col.bounds.maxX && !c.isHidden && c.showsLabel, "\(e.frame) \(c.frame) in \(col.bounds)")
+                if let out = ProcessInfo.processInfo.environment["B1_SHOT_OUT"] { h.savePNG("\(out)/playlists-\(Int(size.width))x\(Int(size.height)).png") }
+            }
+        }
+    }
+
     /// A deck whose grid isn't confirmed says so on the grid key, and the key stays inside its deck at every layout.
     @Test func deckSaysTheGridIsNotChecked() async throws {
         try await SharedStateGate.run {

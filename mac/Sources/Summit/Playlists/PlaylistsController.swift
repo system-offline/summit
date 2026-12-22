@@ -139,6 +139,8 @@ import SwiftUI
     let treeTopLine = ShellLine()
     let treeBottomLine = ShellLine()
     let exportButton = PLButton(title: L("exp.open", en: "CDJ / rekordbox"), icon: "externaldrive.badge.plus", kind: .ghost, label: false)
+    /// [onebar] Beat grids from rekordbox's collection export (GridEditor/RekordboxGrids.swift).
+    let gridsButton = PLButton(title: RBGridS.openShort, icon: "square.and.arrow.down", kind: .ghost, label: false)
     let treeCoordinator = PLTreeCoordinator()
     var treeScroll: NSScrollView!
     let divider = PLDividerView()
@@ -294,7 +296,7 @@ import SwiftUI
         treePane.wantsLayer = true
         treePane.layer?.backgroundColor = NSTokens.panel.cgColor
         addSubview(treePane)
-        for v in [treeTitle, newButton, smartButton, folderButton, treeTopLine, treeBottomLine, exportButton] as [NSView] { treePane.addSubview(v) }
+        for v in [treeTitle, newButton, smartButton, folderButton, treeTopLine, treeBottomLine, exportButton, gridsButton] as [NSView] { treePane.addSubview(v) }
         newButton.toolTip = PLS.newPlaylistTip
         newButton.setAccessibilityLabel(PLS.newPlaylistTip)
         newButton.handler = { [weak self] in guard let self else { return }; Task { await PlaylistActions.newPlaylist(self.app) } }
@@ -306,6 +308,8 @@ import SwiftUI
         folderButton.handler = { [weak self] in guard let self else { return }; Task { await PlaylistActions.newFolder(self.app) } }
         exportButton.toolTip = L("exp.openTip", en: "Put playlists on a USB stick for CDJ / XDJ players, or save a rekordbox XML")
         exportButton.handler = { [weak self] in self?.openExport() }
+        gridsButton.toolTip = RBGridS.openHelp
+        gridsButton.handler = { [weak self] in self?.openGrids() }
 
         // Empty until the first refresh (which loads it once, centred on the selection).
         treeScroll = PlaylistTreeList.makeScroll(treeCoordinator, PlaylistTreeList(rows: [], rbRows: [], selected: nil, select: { _ in }, model: app,
@@ -507,6 +511,18 @@ import SwiftUI
         owner.presentAsSheet(c)
     }
 
+    /// [onebar] "Beat grids": the preview of what rekordbox's collection export would change.
+    func openGrids() {
+        guard let owner, let core = app.core.core else { return }
+        var hc: NSViewController?
+        let sheet = RBGridSheet(model: RBGridModel(core: core), checks: { Beat1Window.shared.open(core: core) }) { [weak owner] _ in
+            if let owner, let hc { owner.dismiss(hc) }
+        }
+        let c = NSHostingController(rootView: AnyView(sheet))
+        hc = c
+        owner.presentAsSheet(c)
+    }
+
     // MARK: layout
 
     override func layout() {
@@ -537,6 +553,12 @@ import SwiftUI
         let eb = exportButton.intrinsicContentSize
         let footH = eb.height + 2 * s2
         exportButton.frame = NSRect(x: s3, y: h - footH + s2, width: eb.width, height: eb.height)
+        // beside it; its symbol alone when the column is narrow
+        gridsButton.showsLabel = true
+        let left = exportButton.frame.maxX + s2
+        if left + gridsButton.intrinsicContentSize.width > w - s2 { gridsButton.showsLabel = false }
+        let gb = gridsButton.intrinsicContentSize
+        gridsButton.frame = NSRect(x: left, y: exportButton.frame.minY, width: gb.width, height: gb.height)
         treeBottomLine.frame = NSRect(x: 0, y: h - footH - line, width: w, height: line)
         let listTop = 40 + line
         var lh = max(0, h - footH - line - listTop)

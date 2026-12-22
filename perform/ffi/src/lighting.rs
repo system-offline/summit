@@ -135,8 +135,8 @@ impl DeckSource for EngineSource {
                 loaded: f.status[i] == DeckStatus::Ready,
                 load_gen: f.load_gen[i],
                 playing: d.playing,
-                position: d.position,
-                rate: d.rate,
+                position: d.heard,
+                rate: d.heard_rate,
                 volume: d.volume,
                 bpm: d.bpm,
                 beat_offset: d.beat_offset,
@@ -300,6 +300,15 @@ pub unsafe extern "C" fn pe_light_move(from: *const PEEngine, to: *const PEEngin
             l.jobs = jobs;
             m
         };
+        // [r31] A system `to` already runs stops first: two threads publishing to one region could mix a frame.
+        let old = {
+            let mut l = b.light.lock().unwrap_or_else(|e| e.into_inner());
+            let jobs = std::mem::take(&mut l.jobs);
+            let old = std::mem::take(&mut *l);
+            l.jobs = jobs;
+            old
+        };
+        drop(old); // joins its thread, outside the lock
         moved.follow.engine_loads = Default::default();
         let src = crate::lighting_link::FollowSource::new(EngineSource(b.engine.clone()), &moved.follow);
         let ok = moved.system.as_ref().is_some_and(|s| s.attach(Box::new(src), light_hook(b.light_shared.clone())));
@@ -760,6 +769,13 @@ fn set_source(p: &PEEngine, name: &str) -> i32 {
 }
 
 // ------------------------------------------------------------------ state
+
+/// For tests: run `f` while this thread holds the lighting mutex (`tests/light_shared.rs`).
+#[doc(hidden)]
+pub unsafe fn with_light_lock<R>(h: *const PEEngine, f: impl FnOnce() -> R) -> R {
+    let _l = (*h).light.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
 
 /// Per-frame lighting status (cheap struct copy; zeroed with enabled = false when off).
 #[no_mangle]

@@ -118,8 +118,9 @@ import Testing
 @Test func auditionStopsAtTheEnd() throws {
     let (m, _, dir) = try makeEditor()
     defer { try? FileManager.default.removeItem(at: dir) }
+    let was = GridEditorAudition.offlineForTests
     GridEditorAudition.offlineForTests = true
-    defer { GridEditorAudition.offlineForTests = false }
+    defer { GridEditorAudition.offlineForTests = was }
     m.seek(m.duration - 0.5)
     m.togglePlay()
     let e = try #require(m.audition.engine)

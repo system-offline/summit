@@ -167,6 +167,7 @@ extension UIQA {
                                        + (0..<7).map { TagInfo(id: 200 + $0, category: 2, name: "G\($0)", position: $0) },
                                    confirmed: Dictionary(uniqueKeysWithValues: (0..<count).map { ("t\($0)", [100 + $0 % 10, 200 + $0 % 7]) }))
             TagsUI.shared.install(app, load: false)
+            defer { TagsUITests.reset() }
             let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
             defer { h.close() }
             h.pump(1.5)

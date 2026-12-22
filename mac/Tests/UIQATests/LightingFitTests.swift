@@ -120,6 +120,45 @@ extension UIQA {
         }
     }
 
+    /// [flash] The flash limit's button says what it is ("Flashes 3/s") in full at both full-screen sizes, whatever is
+    /// chosen, has a tooltip, and its menu offers every choice with the current one ticked.
+    @Test(arguments: [CGSize(width: 1512, height: 982), UIHost.fullScreen1512])
+    func flashLimitSaysWhatItIs(_ size: CGSize) async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let fl = LightFlashLimit.shared
+        SummitFonts.register()
+        let was = fl.perSecond, saved = UserDefaults.standard.object(forKey: LightFlashLimit.key)
+        defer { fl.set(was); if saved == nil { UserDefaults.standard.removeObject(forKey: LightFlashLimit.key) } }
+        let app = AppModel(route: Route(.lighting), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: size) { RootView().environment(app) }
+        defer { h.close() }
+        // a show is made for the limit in force (3 = the default, never written)
+        #expect(LightGenParams.limited("{\"seed\":1}", perSecond: 3) == "{\"seed\":1}")
+        #expect(LightGenParams.limited("{\"seed\":1}", perSecond: 0) == "{\"flash_limit\":0,\"seed\":1}")
+        for v in LightFlashLimit.choices {
+            fl.set(v)
+            h.pump(0.5)
+            guard let f = h.frame("light.tb.flash"),
+                  let b = LightFit.find(LFlatButton.self, in: h.host).first(where: { $0.a11y == "Flash limit" }) else { Issue.record("no flash button"); return }
+            #expect(b.face.title.hasPrefix("Flashes"), "the button reads \"\(b.face.title)\"")
+            #expect(f.width >= LFlatButton.width(b.face) - 0.5, "\"\(b.face.title)\" is cut: \(f.width) pt")
+            #expect(f.minX >= 0 && f.maxX <= size.width)
+            #expect(b.help?.contains("Flash limit") == true, "no tooltip")
+            let m = NSMenu(); fl.items().forEach { m.addItem($0) }
+            #expect(m.items.filter { $0.state == .on }.map(\.title) == [LightFlashLimit.title(v)])
+            if let dir = ProcessInfo.processInfo.environment["SUMMIT_LIGHTFIT_SHOTS"], v != 5 {
+                let base = h.host.bitmapImageRepForCachingDisplay(in: h.host.bounds)!
+                h.host.cacheDisplay(in: h.host.bounds, to: base)
+                let img = TagsShots.drawMenu(m)
+                let rep = TagsShots.composite(base, [(img, CGPoint(x: min(f.minX, size.width - img.size.width - 4), y: f.maxY + 4))])
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("flash-menu-\(v)-\(Int(size.height)).png"))
+            }
+        }
+        }
+    }
+
     /// The Tracks table's # column fits "999" (it showed "…" from row 10 up), even after an old saved width of 28 pt.
     @Test(arguments: [CGSize(width: 1512, height: 982), UIHost.fullScreen1512])
     func trackNumbersFit(_ size: CGSize) async throws {

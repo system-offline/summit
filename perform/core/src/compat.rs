@@ -672,7 +672,8 @@ pub fn perform_grids(c: &Connection, track: i64) -> Result<(Value, String, bool)
     };
     let dynamic = match active {
         Some(a) if a.markers.len() > 1 => Some(spec(a, true)),
-        Some(a) if a.source == "user" => None,
+        // rekordbox's grid has one tempo here: the analysis' own beats are not its dynamic version
+        Some(a) if a.source == "user" || played.as_ref().is_some_and(|p| p.why == "active" && a.source == "imported") => None,
         _ => analyzed.filter(|g| g.markers.len() > 1).map(|g| spec(g, true)),
     };
     let static_ = match active {

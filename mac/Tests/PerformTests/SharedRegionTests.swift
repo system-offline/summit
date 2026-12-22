@@ -22,15 +22,43 @@ import Testing
     @Test func layoutMatchesRust() {
         #expect(MemoryLayout<PEFxUnit>.size == 48)
         #expect(MemoryLayout<PEFxFrame>.size == 224)
-        #expect(MemoryLayout<PEFrame>.size == 2072)
+        #expect(MemoryLayout<PEFrame>.size == 2264)
         #expect(MemoryLayout<PEShared>.offset(of: \PEShared.d) == 8)
-        #expect(MemoryLayout<PEShared>.size == 8 + 2072 + 224 + 8)
-        #expect(MemoryLayout<PESharedData>.offset(of: \PESharedData.ctl_gen) == 2072 + 224)   // [akdecks] Controllers change counter
-        #expect(pe_abi_version() == 4)
+        #expect(MemoryLayout<PEShared>.size == 8 + 2 * (2264 + 224 + 8))
+        #expect(MemoryLayout<PESharedData>.offset(of: \PESharedData.ctl_gen) == 2264 + 224)   // [akdecks] Controllers change counter
+        #expect(pe_abi_version() == 6)
         // the lighting region (Rust `PELightShared` inside a repr(C) SeqLock)
         #expect(MemoryLayout<PELightShared>.offset(of: \PELightShared.d) == 8)
         #expect(MemoryLayout<PELightSharedData>.offset(of: \PELightSharedData.fixtures) == 472)
         #expect(MemoryLayout<PELightSharedData>.size == 472 + 512 * 24)
+    }
+
+    /// The writer stopped in the middle of a publish (half of the spare slot written): the header's readers and the
+    /// lighting read return the last complete values at once. A read that waited for the writer would never return here.
+    @Test func aStoppedWriterNeverHoldsAReader() {
+        let p = UnsafeMutablePointer<PEShared>.allocate(capacity: 1)
+        let l = UnsafeMutablePointer<PELightShared>.allocate(capacity: 1)
+        defer { p.deallocate(); l.deallocate() }
+        memset(p, 0, MemoryLayout<PEShared>.size); memset(l, 0, MemoryLayout<PELightShared>.size)
+        for v in [UInt64(6), 7] {
+            p.pointee.seq = v; l.pointee.seq = v
+            let good = Int(v & 1), spare = 1 - good
+            withUnsafeMutableBytes(of: &p.pointee.d) { b in
+                let d = b.bindMemory(to: PESharedData.self)
+                d[good].frame.seq = 42; d[good].fx.colour_kind = 3
+                d[spare].frame.seq = 43; d[spare].fx.colour_kind = 0
+            }
+            withUnsafeMutableBytes(of: &l.pointee.d) { b in
+                let d = b.bindMemory(to: PELightSharedData.self)
+                d[good].frame.frames = 42; d[good].fixture_count = 15
+                d[spare].frame.frames = 43; d[spare].fixture_count = 0
+            }
+            var f = PEFrame(), fx = PEFxFrame()
+            #expect(pe_shared_copy_frame(p, &f) == v && f.seq == 42)
+            #expect(pe_shared_copy_fx(p, &fx) == v && fx.colour_kind == 3)
+            let r = Lighting.read(l) { ($0.pointee.frame.frames, $0.pointee.fixture_count) }
+            #expect(r.0 == 42 && r.1 == 15)
+        }
     }
 
     /// The region equals what the old call returns, and FX state equals the JSON path's.

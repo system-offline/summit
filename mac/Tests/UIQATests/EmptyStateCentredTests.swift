@@ -51,5 +51,27 @@ extension UIQA {
             }
         }
     }
+
+    /// The real Playlists screen without a playlist, at both full-screen sizes. SUMMIT_EMPTY_SHOTS=<folder>: pictures.
+    @Test(arguments: [982.0, 945.0]) func playlistsScreenWithoutPlaylists(_ height: Double) async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.playlists), snapshot: true)
+            var p = try UIQALibrary.payload(count: 40)
+            p.playlists = []
+            app.library.apply(p); app.playlists.apply(p)
+            let h = UIHost(size: CGSize(width: 1512, height: height)) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(1)
+            let v = try #require(PlaylistRowsDrawnTests.root(h.host)?.detailView?.emptyView)
+            #expect(!v.isHiddenOrVeiled)
+            let off = try Self.offCentre(v)
+            #expect(off.count >= 4 && off.allSatisfy { abs($0) < 5 }, "off centre by \(off)")
+            if let dir = ProcessInfo.processInfo.environment["SUMMIT_EMPTY_SHOTS"], let rep = h.host.bitmapImageRepForCachingDisplay(in: h.host.bounds) {
+                h.host.cacheDisplay(in: h.host.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("playlists-empty-\(Int(height)).png"))
+            }
+        }
+    }
 }
 }

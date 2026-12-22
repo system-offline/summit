@@ -42,6 +42,8 @@ public enum EngineCommand: Sendable, Equatable {
     /// Beats (1, 2, 4, 8, ...); 0 exits the loop.
     case loop(deck: Int, beats: Double)
     case eject(deck: Int)
+    /// dB on top of the automatic gain, until the next track (0 = automatic).
+    case trim(deck: Int, db: Double)
 
     var cValue: PECommand {
         func c(_ kind: Int32, _ deck: Int = 0, arg: Int32 = 0, arg2: Int32 = 0, _ value: Double = 0) -> PECommand {
@@ -73,6 +75,7 @@ public enum EngineCommand: Sendable, Equatable {
             return c(k(PE_CMD_HOTCUE), d, arg: Int32(clamping: i), arg2: a.rawValue, s ?? .nan)
         case .loop(let d, let beats): return c(k(PE_CMD_LOOP), d, beats)
         case .eject(let d): return c(k(PE_CMD_EJECT), d)
+        case .trim(let d, let db): return c(k(PE_CMD_TRIM), d, db)
         }
     }
 
@@ -111,6 +114,7 @@ public enum EngineCommand: Sendable, Equatable {
             if let s { o["seconds"] = s }
         case .loop(let d, let beats): set("loop", d); o["beats"] = beats
         case .eject(let d): set("eject", d)
+        case .trim(let d, let db): set("trim", d); o["db"] = db
         }
         let data = (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])) ?? Data()
         return String(decoding: data, as: UTF8.self)

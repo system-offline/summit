@@ -18,7 +18,7 @@ struct Beat1Item: Decodable, Identifiable {
     var durationMs: Double
     var plays: Int
     var playlists: Int
-    /// tempo | octave | unsure | bar
+    /// tempo | octave | unsure | bar | rekordbox (its grid and a sure analysis disagree)
     var reason: String
     var knownBpm: Double?
     var startS: Double
@@ -26,6 +26,11 @@ struct Beat1Item: Decodable, Identifiable {
     var this: CoreJSON
     var that: CoreJSON?
     var id: String { uid }
+    /// The first answer (what the deck plays now) is rekordbox's grid; else the second is.
+    var rekordboxFirst: Bool {
+        if case .object(let o) = this, case .string("imported")? = o["source"] { return true }
+        return false
+    }
 }
 
 @MainActor @Observable
@@ -80,6 +85,16 @@ final class Beat1Model {
         let first = !loaded
         loaded = true
         if first { show() }
+    }
+
+    /// Every grid may have changed (rekordbox's were read, or taken back): the list from the start.
+    func reload() async {
+        items = []
+        done = []
+        canUndo = false
+        skipped = []
+        loaded = false
+        await load()
     }
 
     private func edit(_ grid: CoreJSON, _ op: String, at: Double? = nil) -> Edit? {
@@ -220,6 +235,7 @@ final class Beat1Model {
 struct Beat1View: View {
     @Bindable var model: Beat1Model
     @FocusState private var keys: Bool
+    @State private var importing = false
     static let thisColor = GEColors.downbeat
     static let thatColor = Color(hex: 0xFFD200)
 
@@ -254,6 +270,13 @@ struct Beat1View: View {
             }
         }
         .onDisappear { model.close() }
+        .sheet(isPresented: $importing) {
+            RBGridSheet(model: RBGridModel(core: model.core), checks: nil) { changed in
+                importing = false
+                keys = true
+                if changed { Task { await model.reload() } }
+            }
+        }
     }
 
     private func handle(_ p: KeyPress) -> KeyPress.Result {
@@ -347,6 +370,8 @@ struct Beat1View: View {
             if model.item != nil { Text(Beat1S.keys).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1) }
             FlatButton(Beat1S.undo, icon: "arrow.uturn.backward", compact: true) { model.undo(); keys = true }
                 .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command).fixedSize()
+            FlatButton(RBGridS.open, icon: "square.and.arrow.down", compact: true) { if model.playing { model.toggle() }; importing = true }
+                .help(RBGridS.openHelp).fixedSize()
             FlatButton(Beat1S.export, icon: "square.and.arrow.up", compact: true) { export() }
                 .disabled(model.answered == 0).help(Beat1S.exportHelp).fixedSize()
         }
@@ -407,11 +432,15 @@ enum Beat1S {
         switch i.reason {
         case "tempo": return L("b1.q.tempo", en: "Two tempos: {a} BPM measured, {b} BPM known until now. Which clicks fit?", ["a": bpm(a), "b": bpm(b)])
         case "octave": return L("b1.q.octave", en: "Do you count it at {a} or at {b} BPM?", ["a": bpm(a), "b": bpm(b)])
+        case "rekordbox":
+            return abs(a - b) > 0.01 * a
+                ? L("b1.q.rbTempo", en: "rekordbox says {a} BPM, Summit measured {b}. Which clicks fit?", ["a": bpm(i.rekordboxFirst ? a : b), "b": bpm(i.rekordboxFirst ? b : a)])
+                : L("b1.q.rb", en: "rekordbox and Summit put the beats in different places. Which clicks are right?")
         default: return L("b1.q.bar", en: "Where does the bar start? The high click is beat 1.")
         }
     }
-    static func this(_ i: Beat1Item, _ bpm: Double) -> String { label(i, bpm, L("b1.top", en: "Upper marks")) }
-    static func that(_ i: Beat1Item, _ bpm: Double) -> String { label(i, bpm, L("b1.bottom", en: "Lower marks")) }
+    static func this(_ i: Beat1Item, _ bpm: Double) -> String { i.reason == "rekordbox" ? (i.rekordboxFirst ? L("b1.rb", en: "rekordbox (upper)") : L("b1.summitUp", en: "Summit (upper)")) : label(i, bpm, L("b1.top", en: "Upper marks")) }
+    static func that(_ i: Beat1Item, _ bpm: Double) -> String { i.reason == "rekordbox" ? (i.rekordboxFirst ? L("b1.summit", en: "Summit (lower)") : L("b1.rbLow", en: "rekordbox (lower)")) : label(i, bpm, L("b1.bottom", en: "Lower marks")) }
     private static func label(_ i: Beat1Item, _ bpm: Double, _ bar: String) -> String {
         i.reason == "tempo" || i.reason == "octave" ? String(format: "%.2f BPM", bpm) : bar
     }
@@ -430,7 +459,7 @@ enum Beat1S {
     static var emptyTitle: String { L("b1.emptyTitle", en: "Nothing to check") }
     static func emptyBody(_ n: Int) -> String {
         n > 0 ? L("b1.emptyDone", en: "Summit is sure of the beats of every other track. You answered {n}.", ["n": n])
-            : L("b1.emptyBody", en: "Summit is sure of the beats of every analysed track. New ones it isn't sure of show up here.")
+            : L("b1.emptyBody", en: "Summit is sure of the beats of every analyzed track. New ones it isn't sure of show up here.")
     }
     static var export: String { L("b1.export", en: "Export answers…") }
     static var exportHelp: String { L("b1.exportHelp", en: "Save your answers as a file for scoring Summit's beat analysis. Music files and rekordbox are never changed") }

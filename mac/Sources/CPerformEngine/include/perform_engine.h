@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 4 /* [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen */
+#define PE_ABI_VERSION 6 /* [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -66,7 +66,7 @@ typedef struct PEDeckFrame {
     bool reverse;
     uint8_t grid;            /* [sync] 1 = dynamic grid in use, 2 = dynamic grid exists, 4 = low confidence here */
     uint64_t load_gen;       /* changes on every load / eject: refetch the waveform when it does */
-    double position;         /* seconds (latency-compensated) */
+    double position;         /* seconds: where the track is heard now (output latency included) */
     double duration;         /* seconds */
     double rate;             /* playback rate, 1 = normal */
     double pitch;            /* fader −1..1 (may sit outside after sync) */
@@ -85,6 +85,9 @@ typedef struct PEDeckFrame {
     double load_ms;          /* last decode + analysis time, NaN = none */
     double slip_position;    /* slip mode's shadow playhead (seconds) during a slip action, NaN otherwise */
     double key_shift;        /* semitones */
+    double gain_db;          /* gain on the track: automatic plus trim */
+    double trim_db;          /* the trim alone (0 = automatic) */
+    double heard_rate;       /* how fast `position` moves now; behind `rate` by the output's latency */
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
@@ -111,8 +114,8 @@ typedef struct PEFrame {
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
-_Static_assert(sizeof(PEDeckFrame) == 248, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 2072, "PEFrame layout");
+_Static_assert(sizeof(PEDeckFrame) == 272, "PEDeckFrame layout");
+_Static_assert(sizeof(PEFrame) == 2264, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */
@@ -141,6 +144,7 @@ enum {
     PE_CMD_HOTCUE = 21,          /* deck, arg = index 0..7, arg2 = PE_HOTCUE_*, value = seconds for set (NaN = play position) */
     PE_CMD_LOOP = 22,            /* deck, value = beats (0 = exit) */
     PE_CMD_EJECT = 23,           /* deck */
+    PE_CMD_TRIM = 24,            /* deck, value = dB on top of the automatic gain, for this track */
 };
 
 enum { PE_JOG_SCRATCH = 0, PE_JOG_NUDGE = 1, PE_JOG_SEEK = 2 };
@@ -206,11 +210,12 @@ char *pe_status_json(const PEEngine *h, bool recent);
  *
  *     const PEShared *s = pe_shared(h);          // once; valid until pe_destroy
  *     uint64_t v; double pos;
- *     do { v = pe_seq_begin(&s->seq); pos = s->d.frame.decks[0].position; } while (!pe_seq_valid(&s->seq, v));
+ *     do { v = pe_seq_begin(&s->seq); pos = s->d[v & 1].frame.decks[0].position; } while (!pe_seq_valid(&s->seq, v));
  *
- * Writer (audio thread): seq odd (relaxed); release fence; data; seq even (release). Reader: acquire
- * load until even; read; acquire fence; relaxed reload == v. Correct on arm64 (no locks, no waits on
- * the audio thread; a reader retries only if it overlapped a write of ~2 KB). */
+ * Two slots: `seq` counts publishes and the latest complete data is d[seq & 1]. Writer (audio thread): release
+ * fence; fill the spare slot; seq + 1 (release). Reader: acquire load; read that slot; acquire fence; relaxed
+ * reload == v. Correct on arm64. Nobody waits: a writer stopped in the middle of a write leaves the other slot
+ * complete, and a reader starts over only when a whole publish was finished while it read. */
 #define PE_FX_UNITS 3
 typedef struct {
     uint8_t kind; /* pe_fx_kind_name(kind) */
@@ -243,8 +248,8 @@ typedef struct {
 } PESharedData;
 
 typedef struct {
-    uint64_t seq; /* odd while a write is in progress; read only through pe_seq_begin / pe_seq_valid */
-    PESharedData d;
+    uint64_t seq; /* publishes so far; read only through pe_seq_begin / pe_seq_valid */
+    PESharedData d[2]; /* the latest complete one is d[seq & 1] */
 } PEShared;
 
 const PEShared *pe_shared(const PEEngine *h);
@@ -252,15 +257,9 @@ const PEShared *pe_shared(const PEEngine *h);
 const char *pe_fx_kind_name(uint32_t i);
 const char *pe_fx_colour_name(uint32_t i);
 
-/* Seqlock read helpers (inlined into the caller: no library call). */
+/* Seqlock read helpers (inlined into the caller: no library call). The data of version v is d[v & 1]. */
 static inline uint64_t pe_seq_begin(const uint64_t *seq) {
-    for (;;) {
-        uint64_t v = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
-        if ((v & 1) == 0) return v;
-#if defined(__aarch64__)
-        __asm__ __volatile__("yield");
-#endif
-    }
+    return __atomic_load_n(seq, __ATOMIC_ACQUIRE);
 }
 static inline bool pe_seq_valid(const uint64_t *seq, uint64_t v) {
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -271,7 +270,7 @@ static inline uint64_t pe_shared_copy(const PEShared *s, PESharedData *out) {
     uint64_t v;
     do {
         v = pe_seq_begin(&s->seq);
-        __builtin_memcpy(out, (const void *)&s->d, sizeof(PESharedData));
+        __builtin_memcpy(out, (const void *)&s->d[v & 1], sizeof(PESharedData));
     } while (!pe_seq_valid(&s->seq, v));
     return v;
 }
@@ -279,7 +278,7 @@ static inline uint64_t pe_shared_copy_frame(const PEShared *s, PEFrame *out) {
     uint64_t v;
     do {
         v = pe_seq_begin(&s->seq);
-        __builtin_memcpy(out, (const void *)&s->d.frame, sizeof(PEFrame));
+        __builtin_memcpy(out, (const void *)&s->d[v & 1].frame, sizeof(PEFrame));
     } while (!pe_seq_valid(&s->seq, v));
     return v;
 }
@@ -287,7 +286,7 @@ static inline uint64_t pe_shared_copy_fx(const PEShared *s, PEFxFrame *out) {
     uint64_t v;
     do {
         v = pe_seq_begin(&s->seq);
-        __builtin_memcpy(out, (const void *)&s->d.fx, sizeof(PEFxFrame));
+        __builtin_memcpy(out, (const void *)&s->d[v & 1].fx, sizeof(PEFxFrame));
     } while (!pe_seq_valid(&s->seq, v));
     return v;
 }
@@ -452,7 +451,7 @@ typedef struct {
 } PELightSharedData;
 typedef struct {
     uint64_t seq;
-    PELightSharedData d;
+    PELightSharedData d[2]; /* as in PEShared: d[seq & 1] */
 } PELightShared;
 const PELightShared *pe_light_shared(const PEEngine *h);
 /* The 512 slots last rendered for a venue universe (0-based) into out[512]. */

@@ -314,6 +314,7 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         "JogTouch" => Some("deck.jog_touch"),
         "TempoSlider" => Some("deck.pitch"),
         "ChannelFader" => Some("deck.volume"),
+        "Gain" => Some("deck.trim"),
         "EQHigh" => Some("deck.eq_high"),
         "EQMid" => Some("deck.eq_mid"),
         "EQLow" => Some("deck.eq_low"),

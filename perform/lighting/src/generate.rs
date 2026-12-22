@@ -110,6 +110,10 @@ pub struct GenParams {
     /// them: generated exactly as before. With rows, `movement` is the sheet's Busy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<crate::rows::EffectRows>,
+    /// [flash] The output's flash limit this show is written for (3 = the default, never stored; 5; 0 = none): inside it
+    /// the moves keep to one hit a beat, so the output has nothing to hold back. Over it they may be faster.
+    #[serde(skip_serializing_if = "is_three")]
+    pub flash_limit: u8,
     /// [colorsets] The colour set to make themed variants for ("" = none: never stored, so shows
     /// without a set are byte-identical). Generation makes one variant per theme (`colorsets/`).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -119,6 +123,10 @@ pub struct GenParams {
     pub theme: Option<crate::colorsets::ColorTheme>,
 }
 
+fn is_three(v: &u8) -> bool {
+    *v == 3
+}
+
 impl Default for GenParams {
     fn default() -> Self {
         GenParams::preset("club")
@@ -126,9 +134,15 @@ impl Default for GenParams {
 }
 
 impl GenParams {
+    /// [flash] Two hits a beat would be more than the flash limit lets through at this tempo.
+    pub fn once_a_beat(&self, bpm: f64) -> bool {
+        self.flash_limit != 0 && 2.0 * bpm / 60.0 > self.flash_limit as f64
+    }
+
     pub fn preset(style: &str) -> GenParams {
         let base = GenParams {
             style: "club".into(),
+            flash_limit: 3,
             seed: 1,
             intensity: 0.85,
             palette: "auto".into(),
@@ -667,6 +681,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     };
     // [motion] the track's kit of moves across wedges + bars (None = Motion off: the motif alone)
     let director = motif.as_ref().and_then(|(m, _, prof)| crate::motion::gen::Director::new(a, p, m, prof));
+    // [flash] two looks trading places every quarter beat are two hits a beat for each of them
+    let slowest = if p.once_a_beat(a.bpm) { 0.5 } else { 0.0 };
     // [breakdown] what changes on which bar, and how the tension runs
     let bd = summit_analysis::breakdown::breakdown(a);
     // [looks] the moves the section before used: neighbours do not wear the same one
@@ -849,7 +865,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 for (k, &(a0, a1)) in parts.iter().enumerate().filter(|_| !is_moved || bars_free) {
                     let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
                     // [energy] Low: the motif never steps faster than the beat (no doubled drops)
-                    let quant = |b: f32| if enp.low { ctx.speed(b).max(1.0) } else { ctx.speed(b) };
+                    let quant = |b: f32| if enp.low { ctx.speed(b).max(1.0) } else { ctx.speed(b).max(slowest) };
                     let (pf, pl, mut bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
                     // [rows] Pulses off: an alternate motif's bars alternate too (instead of pulsing)
                     if bf.family == crate::motif::Family::Pulse && crate::rows::off(p, crate::rows::Row::Pulses) {
@@ -886,7 +902,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                             c.end = fs;
                         }
                     }
-                    let quant = |b: f32| ctx.speed(b);
+                    let quant = |b: f32| ctx.speed(b).max(slowest);
                     let fx = crate::motif::fill(mt, pal, &quant);
                     let mut w = cue(fs, cend, fx.colors[0], follow(if v.kind == VarKind::Groove { 0.8 } else { 1.0 }));
                     // [motion] a moving phrase ends on quick passes of the same kind of motion

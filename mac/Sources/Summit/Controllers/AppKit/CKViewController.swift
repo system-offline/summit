@@ -23,6 +23,14 @@ extension ShellScreens {
     private var steps: [() -> Void] = []
     private var shown = false
     private var escMonitor: Any?
+    private var counted = false
+    /// [sw-bugs] A window closed on Controllers never hid it: the 10 Hz read of the controller ran on for good.
+    deinit {
+        MainActor.assumeIsolated {
+            if counted { CtlModel.shared.disappear() }
+            if let m = escMonitor { NSEvent.removeMonitor(m) }
+        }
+    }
     private var sheet: NSViewController?
     /// Each idle build step's duration (ms), for the prebuild test.
     /// The first show's parts (tests).
@@ -213,7 +221,7 @@ extension ShellScreens {
         func lap(_ n: String) { let x = CACurrentMediaTime(); if Self.showMs.count < 40 { Self.showMs.append("\(n) \(String(format: "%.2f", (x - t) * 1000))") }; t = x }
         finishBuild(); lap("finish")
         root.side?.finishRows()
-        model.appear(); lap("appear")
+        if !counted { counted = true; model.appear() }; lap("appear")
         root.syncTab(); lap("tab")
         root.active = true; lap("active")
         if Self.showDebug, let w = view.window {
@@ -235,7 +243,7 @@ extension ShellScreens {
 
     func shellScreenDidHide() {
         root.active = false
-        model.disappear()
+        if counted { counted = false; model.disappear() }
         if let m = escMonitor { NSEvent.removeMonitor(m); escMonitor = nil }
     }
 

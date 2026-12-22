@@ -166,10 +166,10 @@ public final class Engine: @unchecked Sendable {
     @inline(__always)
     public func readShared<T>(_ body: (UnsafePointer<PESharedData>) -> T) -> T {
         let seq = UnsafeRawPointer(shared).assumingMemoryBound(to: UInt64.self)
-        let data = (UnsafeRawPointer(shared) + Engine.sharedDataOffset).assumingMemoryBound(to: PESharedData.self)
+        let slots = (UnsafeRawPointer(shared) + Engine.sharedDataOffset).assumingMemoryBound(to: PESharedData.self)
         while true {
             let v = pe_seq_begin(seq)
-            let r = body(data)
+            let r = body(slots + Int(v & 1))   // the latest complete slot: never waits for a write under way
             if pe_seq_valid(seq, v) { return r }
         }
     }
@@ -188,7 +188,7 @@ public final class Engine: @unchecked Sendable {
             let raw = UnsafeRawPointer(d)
             let dk = raw + Engine.decksOffset + i * MemoryLayout<PEDeckFrame>.stride
             return (dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.position)!, as: Double.self),
-                    dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.rate)!, as: Double.self),
+                    dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.heard_rate)!, as: Double.self),
                     dk.load(fromByteOffset: MemoryLayout<PEDeckFrame>.offset(of: \PEDeckFrame.playing)!, as: Bool.self),
                     raw.load(fromByteOffset: Engine.hostTimeOffset, as: Double.self))
         }
