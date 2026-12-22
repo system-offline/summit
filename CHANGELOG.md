@@ -2,6 +2,10 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 31 · 2026-12-21 · 22324b3
+- **Launch steps trimmed further:** every step Summit does at startup now stays under the 4 ms limit (worst 3.0–3.9 ms over six launch checks; it was 4–5.5 ms). Perform's screen goes into the window piece by piece, the effects strip and the first deck are prepared in their own steps, and the undo popup, Library, Liked and Playlists warm up in smaller pieces.
+- **One hidden stall removed:** hiding a column in Perform's track list used to save the column layout, which woke the effects strip for a 5 ms refresh. It now saves only when a column actually changes.
+
 ## Release 30 · 2026-12-21 · d718871
 - **No hitch at launch:** Perform's track list used to sort the whole library on the main thread when it first appeared (11.6 ms, a dropped frame); its first rows are now worked out in the background (2.4–2.9 ms), and the launch check counts this step so it can't come back.
 - **Perform opens without a hitch:** when Summit launches on Perform, the screen used to be built in one 72 ms block. It is now built in short pieces behind the loading screen, and the audio engine, the output-device watcher and your saved controller maps start off the main thread, so showing the screen takes about 1 ms.
