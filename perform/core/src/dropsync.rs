@@ -3,7 +3,7 @@
 //!
 //! Per uid: `{"grid": {source, bpm, first_beat_ms, dynamic, hash} | null, "analysis_drops": [ms],
 //! "cues": [{ms, name, slot, source}]}` = `perform_lighting::dropsync::SyncRef`.
-//! - grid = the track's active beat grid (what a deck plays); `hash` identifies it (source, tempo,
+//! - grid = the beat grid a deck plays (`library::played_grid`); `hash` identifies it (source, tempo,
 //!   first beat, markers), so a show can tell whether the grid it was made against is still the one.
 //! - analysis_drops = stored `segments` rows, level `section`, kind `drop` (start ms).
 //! - cues = cues named "Drop…" (auto cues name them so), and the user's own hot cue D.
@@ -30,18 +30,13 @@ pub fn sync_refs(c: &Connection, uids: &[String]) -> Result<Value> {
     let mut out = Map::new();
     for uid in uids {
         let Some(id) = crate::library::track_id_by_uid(c, uid)? else { continue };
-        let grid: Option<Value> = c
-            .query_row(
-                "SELECT source, bpm, first_beat_ms, markers FROM beatgrids WHERE track_id = ? AND is_active = 1",
-                [id],
-                |r| {
-                    let (source, bpm, first, markers): (String, f64, f64, Option<Vec<u8>>) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
-                    let m = markers.unwrap_or_default();
-                    let hash = fnv(&[source.as_bytes(), &bpm.to_bits().to_le_bytes(), &first.to_bits().to_le_bytes(), &m]);
-                    Ok(json!({"source": source, "bpm": bpm, "first_beat_ms": first, "dynamic": m.len() > 16, "hash": hash}))
-                },
-            )
-            .ok();
+        // [onebar] the grid a deck plays, not the active row: that may be a BPM without a beat 1
+        let grid: Option<Value> = crate::library::played_grid(&crate::library::grids(c, id)?).map(|p| {
+            let g = p.grid;
+            let m = if g.markers.is_empty() { vec![] } else { crate::library::pack_markers(&g.markers) };
+            let hash = fnv(&[g.source.as_bytes(), &g.bpm.to_bits().to_le_bytes(), &g.first_beat_ms.to_bits().to_le_bytes(), &m]);
+            json!({"source": g.source, "bpm": g.bpm, "first_beat_ms": g.first_beat_ms, "dynamic": m.len() > 16, "hash": hash})
+        });
         let mut st = c.prepare_cached("SELECT start_ms FROM segments WHERE track_id = ? AND level = 'section' AND kind = 'drop' ORDER BY start_ms")?;
         let drops: Vec<f64> = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         let mut st = c.prepare_cached(

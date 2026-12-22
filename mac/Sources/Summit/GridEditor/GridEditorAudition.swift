@@ -98,6 +98,9 @@ final class GridEditorAudition {
         if playing { start(at: position) }
     }
 
+    /// [onebar] Jump while playing without rebuilding the engine (the Beat 1 checks loop four bars).
+    func jump(to t: Double) { if playing { start(at: t) } }
+
     func stop() {
         music?.stop(); click?.stop(); engine?.stop()
         engine = nil; music = nil; click = nil; file = nil

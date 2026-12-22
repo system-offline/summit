@@ -207,7 +207,9 @@ fn perform_track_gives_static_and_dynamic_grids() {
     assert_eq!(a.static_grid, g.static_grid, "static grid stored next to the dynamic one");
     let p = call(&core, "app.perform_track", json!({"id": "t0"}));
     assert_eq!(p["sync_grid"], "static");
-    assert_eq!(p["grids"]["static"]["bpm"], 124.5, "the active imported grid is the static grid");
+    assert_eq!(p["grids"]["static"]["bpm"], 124.4, "[onebar] the import is a BPM without a beat 1: the analysis' own static grid");
+    assert_eq!(p["grids"]["static"]["first_beat"], 0.098);
+    assert_eq!(p["bpm"], 124.5, "the shown BPM stays the one the user knows");
     assert_eq!(p["grids"]["dynamic"]["markers"].as_array().unwrap().len(), 2);
     assert_eq!(p["grids"]["dynamic"]["markers"][1]["flags"], 4);
     assert_eq!(p["grids"]["dynamic"]["markers"][1]["time"], 60.1);
@@ -266,4 +268,109 @@ fn undo_can_restore_a_rekordbox_mirror() {
     assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(2), Some(1)), "edited by hand");
     call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0"], "base": 2, "data": data(3)}));
     assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(3), Some(3)), "follows again");
+}
+
+/// [onebar] One rule for which beats and bars count: decks, the lighting reference and the lock all follow it, and
+/// no stored row changes.
+#[test]
+fn a_bpm_without_a_beat_1_never_counts_the_bars() {
+    let (_d, core) = setup();
+    let id = core.db.read(|c| library::track_id_by_uid(c, "t0")).unwrap().unwrap();
+    let grid = |bpm: f64, first: f64, conf: f64| library::Beatgrid {
+        id: 0, source: "analyzed".into(), imported_from: None, analyzer_version: Some(3), is_active: false, bpm, first_beat_ms: first,
+        beats_per_bar: 4, markers: vec![], confidence: Some(conf), static_grid: None,
+    };
+    let put = |g: &library::Beatgrid, src: &str| core.db.write(|c| library::put_grid(c, id, src, g)).unwrap();
+    let deck = || call(&core, "app.perform_track", json!({"id": "t0"}))["grids"].clone();
+    let light = || core.db.read(|c| summit_core::dropsync::sync_refs(c, &["t0".to_string()])).unwrap()["t0"]["grid"].clone();
+    let rows = || core.db.read(|c| library::grids(c, id)).unwrap();
+    // only the import's BPM: its beats start at 0:00, and the deck is told to say so
+    let g = deck();
+    assert_eq!((g["static"]["bpm"].as_f64(), g["static"]["first_beat"].as_f64()), (Some(124.5), Some(0.0)));
+    assert_eq!((g["why"].as_str(), g["check"].as_bool()), (Some("no_beat1"), Some(true)));
+    // measured beats: tempo and first beat both from the analysis; the import stays the active row, untouched
+    put(&grid(124.48, 210.0, 0.9), "analyzed");
+    let before = rows();
+    let g = deck();
+    assert_eq!((g["static"]["bpm"].as_f64(), g["static"]["first_beat"].as_f64()), (Some(124.48), Some(0.21)));
+    assert_eq!((g["why"].as_str(), g["check"].as_bool(), g["known_bpm"].as_f64()), (Some("analyzed"), Some(false), Some(124.5)));
+    assert_eq!(light()["first_beat_ms"], 210.0, "the lighting compares with the grid the deck plays");
+    assert_eq!(rows(), before);
+    assert!(before.iter().any(|r| r.source == "imported" && r.is_active));
+    // low confidence, and another tempo: used, but marked to be checked
+    put(&grid(124.48, 210.0, 0.2), "analyzed");
+    assert_eq!((deck()["why"].as_str(), deck()["check"].as_bool()), (Some("analyzed"), Some(true)));
+    put(&grid(140.0, 210.0, 0.9), "analyzed");
+    assert_eq!((deck()["why"].as_str(), deck()["check"].as_bool()), (Some("tempo"), Some(true)));
+    assert_eq!((deck()["static"]["bpm"].as_f64(), deck()["static"]["first_beat"].as_f64()), (Some(140.0), Some(0.21)));
+    // locking what the deck shows keeps what the deck shows
+    put(&grid(124.48, 210.0, 0.9), "analyzed");
+    core.db.write(|c| library::set_grid_locked(c, id, true)).unwrap();
+    let g = deck();
+    assert_eq!((g["static"]["source"].as_str(), g["static"]["first_beat"].as_f64(), g["why"].as_str()), (Some("user"), Some(0.21), Some("user")));
+    // the user's grid wins, wherever it starts
+    put(&grid(124.0, 0.0, 0.9), "user");
+    assert_eq!((deck()["static"]["first_beat"].as_f64(), deck()["why"].as_str(), deck()["check"].as_bool()), (Some(0.0), Some("user"), Some(false)));
+    assert_eq!(light()["source"], "user");
+}
+
+/// [onebar] An analysis at double or half the known BPM keeps the BPM the user knows and the measured beats.
+#[test]
+fn the_known_bpm_keeps_its_octave() {
+    let m = |t: f64, bpm: f32, b: u8| library::TempoMarker { position_ms: t, bpm, beat_in_bar: b, flags: 0 };
+    let row = |source: &str, active: bool, bpm: f64, first: f64, markers: Vec<library::TempoMarker>| library::Beatgrid {
+        id: 0, source: source.into(), imported_from: None, analyzer_version: None, is_active: active, bpm, first_beat_ms: first, beats_per_bar: 4,
+        static_grid: (!markers.is_empty()).then_some(library::StaticGrid { bpm, first_beat_ms: first, confidence: None }), markers, confidence: Some(0.9),
+    };
+    // analysed at 60 (beats every 1000 ms), known as 120: 500 ms beats, the downbeats stay downbeats
+    let up = library::played_grid(&[row("imported", true, 120.0, 0.0, vec![]), row("analyzed", false, 60.0, 100.0, vec![m(100.0, 60.0, 1), m(2100.0, 60.0, 3)])]).unwrap();
+    assert_eq!((up.why, up.check, up.grid.bpm, up.grid.first_beat_ms), ("octave", true, 120.0, 100.0));
+    assert_eq!(up.grid.static_grid.unwrap().bpm, 120.0);
+    assert_eq!(up.grid.markers, vec![m(100.0, 120.0, 1), m(2100.0, 120.0, 1)]);
+    // analysed at 160 (375 ms), known as 80: every other beat; a marker on an odd beat moves one on
+    let down = library::played_grid(&[row("imported", true, 80.0, 0.0, vec![]), row("analyzed", false, 160.0, 100.0, vec![m(100.0, 160.0, 1), m(1225.0, 160.0, 4), m(3100.0, 160.0, 1)])]).unwrap();
+    assert_eq!((down.why, down.grid.bpm), ("octave", 80.0));
+    assert_eq!(down.grid.markers, vec![m(100.0, 80.0, 1), m(1600.0, 80.0, 3), m(3100.0, 80.0, 1)]);
+}
+
+/// [onebar] The Beat 1 inbox: what is asked, the answer as the user's grid and a truth, and an exact undo.
+#[test]
+fn beat_1_answers_are_the_users_grid_and_undo_exactly() {
+    let (_d, core) = setup();
+    let ids: Vec<i64> = (0..6).map(|i| core.db.read(|c| library::track_id_by_uid(c, &format!("t{i}"))).unwrap().unwrap()).collect();
+    core.db.write(|c| { c.execute("UPDATE files SET status = 'ok'", [])?; Ok(()) }).unwrap();
+    let g = |bpm: f64, conf: f64| library::Beatgrid {
+        id: 0, source: "analyzed".into(), imported_from: None, analyzer_version: Some(3), is_active: false, bpm, first_beat_ms: 1300.0,
+        beats_per_bar: 4, markers: vec![], confidence: Some(conf), static_grid: None,
+    };
+    // t0 sure; t1 unsure and played; t2 another tempo; t3 unsure, never played
+    for (i, bpm, conf) in [(0, 124.5, 0.9), (1, 120.0, 0.2), (2, 90.0, 0.9), (3, 120.0, 0.2)] {
+        core.db.write(|c| library::put_grid(c, ids[i], "analyzed", &g(bpm, conf))).unwrap();
+    }
+    core.db.write(|c| { c.execute("INSERT INTO plays (track_id, at) VALUES (?, 1)", [ids[1]])?; Ok(()) }).unwrap();
+    let q = call(&core, "grid.checks", json!({}));
+    let order: Vec<_> = q["items"].as_array().unwrap().iter().map(|x| (x["uid"].as_str().unwrap().to_string(), x["reason"].as_str().unwrap().to_string())).collect();
+    let want: Vec<(String, String)> = [("t2", "tempo"), ("t1", "unsure"), ("t3", "unsure")].map(|(a, b)| (a.into(), b.into())).to_vec();
+    assert_eq!(order, want, "tempo first, then most played");
+    assert_eq!((q["total"].as_i64(), q["answered"].as_i64()), (Some(3), Some(0)));
+    let (tempo, bar) = (&q["items"][0], &q["items"][1]);
+    assert_eq!((tempo["this"]["bpm"].as_f64(), tempo["that"]["bpm"].as_f64()), (Some(90.0), Some(120.0)));
+    // the other answer to an unsure bar line: half a bar away
+    assert_eq!((bar["this"]["first_beat_ms"].as_f64(), bar["that"]["first_beat_ms"].as_f64()), (Some(1300.0), Some(300.0)));
+
+    let all = || core.db.read(|c| Ok((library::grids(c, ids[1])?, library::track(c, ids[1])?.map(|t| (t.grid_locked, t.row.bpm, t.bpm_source))))).unwrap();
+    let before = all();
+    call(&core, "grid.answer", json!({"uid": "t1", "grid": bar["that"], "how": "that", "reason": bar["reason"], "this": bar["this"], "that": bar["that"]}));
+    let deck = call(&core, "app.perform_track", json!({"id": "t1"}));
+    assert_eq!((deck["grids"]["static"]["first_beat"].as_f64(), deck["grids"]["static"]["source"].as_str()), (Some(0.3), Some("user")));
+    let q = call(&core, "grid.checks", json!({}));
+    assert_eq!((q["total"].as_i64(), q["answered"].as_i64()), (Some(2), Some(1)));
+    let t = call(&core, "grid.truth", json!({}));
+    assert_eq!(t["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!((t["tracks"][0]["truth"]["first_beat_ms"].as_f64(), t["tracks"][0]["was"]["first_beat_ms"].as_f64(), t["tracks"][0]["now"]["first_beat_ms"].as_f64()), (Some(300.0), Some(1300.0), Some(1300.0)));
+
+    call(&core, "grid.unanswer", json!({"uid": "t1"}));
+    assert_eq!(all(), before);
+    assert_eq!(call(&core, "grid.checks", json!({}))["total"], 3);
+    assert_eq!(call(&core, "grid.truth", json!({}))["tracks"], json!([]));
 }

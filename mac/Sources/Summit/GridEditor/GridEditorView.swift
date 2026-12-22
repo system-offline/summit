@@ -146,6 +146,8 @@ struct GridEditorView: View {
                 FlatButton(GES.analyseNow, icon: "waveform.badge.magnifyingglass", compact: true) { model.analyse() }
                     .help(GES.analyseHelp).fixedSize()
             }
+            FlatButton(Beat1S.open, icon: "1.circle", compact: true) { Beat1Window.shared.open(core: model.core) }
+                .help(Beat1S.openHelp).fixedSize().uiAnchor("ge.beat1")   // [onebar]
             IconButton("arrow.uturn.backward", help: GES.undo) { model.undo() }
                 .disabled(!model.canUndo).keyboardShortcut("z", modifiers: .command)
             IconButton("arrow.uturn.forward", help: GES.redo) { model.redo() }
@@ -162,6 +164,7 @@ struct GridEditorView: View {
         if let b = model.bpm { parts.append(String(format: "%.2f BPM", b)) }
         if let k = model.state.key { parts.append(k) }
         if model.state.grid != nil { parts.append(gridSourceText) }
+        if model.gridPlayed?.check == true { parts.append(Beat1S.notChecked) }
         if model.state.gridLocked { parts.append(GES.locked) }
         return parts.joined(separator: " · ")
     }
@@ -354,9 +357,9 @@ struct GridEditorView: View {
                 .help(GES.lockHelp).fixedSize()
             Menu {
                 Button(GES.revertAnalysed) { model.resetGrid() }
-                    .disabled(model.analyzedGrid == nil || model.state.grid?.source == "analyzed")
+                    .disabled(model.analyzedGrid == nil || model.state.activeSource == "analyzed")
                 Button(GES.revertImported(model.importedGrid?.importedFrom)) { model.revertToImported() }
-                    .disabled(model.importedGrid == nil || model.state.grid?.source == "imported")
+                    .disabled(model.importedGrid == nil || model.state.activeSource == "imported")
             } label: {
                 Label(GES.revertGrid, systemImage: "arrow.counterclockwise").font(Typo.label(10)).textCase(.uppercase)
             }
@@ -587,7 +590,7 @@ enum GES {
     static var revertGrid: String { L("ge.revertGrid", en: "Revert grid") }
     static var revertAnalysed: String { L("ge.revertAnalysed", en: "Summit's analyzed grid") }
     static func revertImported(_ from: String?) -> String {
-        from == "rekordbox" ? L("ge.revertRekordbox", en: "rekordbox grid (as imported)") : L("ge.revertImported", en: "Imported grid")
+        from == "rekordbox" ? L("ge.revertRekordbox", en: "rekordbox's BPM (beats from Summit's analysis)") : L("ge.revertImported", en: "The imported BPM (beats from Summit's analysis)")
     }
     static var zoomIn: String { L("ge.zoomIn2", en: "Zoom in (=)") }
     static var zoomOut: String { L("ge.zoomOut2", en: "Zoom out (−)") }

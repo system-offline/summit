@@ -327,6 +327,54 @@ fn sbt_why(g: &CoreGrid, r: &SbtResult) -> Output {
     }))
 }
 
+/// Kind of the blob with the tracker's raw beats. The neural tracker takes nearly all of a grid's analysis time and
+/// always answers the same for the same audio: with its beats kept, a later grid fix (a new [`BEATGRID_VERSION`]) only
+/// repeats the rest.
+pub const RAW_BEATS_BLOB: &str = "beat_raw";
+/// Raise when the neural tracker itself changes: kept beats of another version are not used.
+pub const RAW_BEATS_VERSION: u32 = 1;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct RawBeats {
+    version: u32,
+    /// Which audio they are of: [`audio_mark`].
+    audio: String,
+    beats: Vec<f64>,
+    downbeats: Vec<f64>,
+}
+
+/// Identifies decoded audio: rate, length and every 499th sample.
+fn audio_mark(mono: &[f32], rate: u32) -> String {
+    let mut h = 0xcbf29ce484222325u64 ^ mono.len() as u64;
+    for x in mono.iter().step_by(499) {
+        h = (h ^ x.to_bits() as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("{rate}-{}-{h:016x}", mono.len())
+}
+
+/// The tracker, or what it said about the same audio before.
+struct KeptBeats<'a> {
+    tracker: &'a dyn CoarseTracker,
+    stored: Option<RawBeats>,
+    /// Fresh beats to store (none when the stored ones were used).
+    fresh: std::sync::Mutex<Option<RawBeats>>,
+}
+
+impl CoarseTracker for KeptBeats<'_> {
+    fn track(&self, mono: &[f32], sample_rate: u32) -> Result<sbt::Coarse, String> {
+        self.track_until(mono, sample_rate, &|| false)
+    }
+    fn track_until(&self, mono: &[f32], sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<sbt::Coarse, String> {
+        let audio = audio_mark(mono, sample_rate);
+        if let Some(k) = self.stored.as_ref().filter(|k| k.version == RAW_BEATS_VERSION && k.audio == audio) {
+            return Ok(sbt::Coarse { beats: k.beats.clone(), downbeats: k.downbeats.clone() });
+        }
+        let c = self.tracker.track_until(mono, sample_rate, cancelled)?;
+        *self.fresh.lock().unwrap() = Some(RawBeats { version: RAW_BEATS_VERSION, audio, beats: c.beats.clone(), downbeats: c.downbeats.clone() });
+        Ok(c)
+    }
+}
+
 /// The beat-grid analyzer (kind "beatgrid"). With a coarse tracker: the Summit Beat Tracker
 /// ([`sbt_grid`]), version [`BEATGRID_VERSION`]; the DSP grid when the tracker fails or the result
 /// is not usable. Without one: the DSP grid, version [`ANALYSIS_VERSION`], as before.
@@ -363,8 +411,19 @@ impl Analyzer for GridAnalyzer {
         with_pcm(input, |p| {
             let mut fallback = None;
             if let Some(tracker) = &self.coarse {
-                match sbt_grid(p, tracker.as_ref(), &|| cx.cancelled()) {
-                    Ok((g, r)) => return Ok(Output::Many(vec![sbt_why(&g, &r), Output::Beatgrid(g)])),
+                let stored: Option<Vec<u8>> = cx
+                    .db
+                    .read(|c| Ok(c.query_row("SELECT data FROM analysis_blobs WHERE track_id = ?1 AND kind = ?2", (cx.track.id, RAW_BEATS_BLOB), |r| r.get(0)).ok()))
+                    .map_err(|e| e.to_string())?;
+                let kept = KeptBeats { tracker: tracker.as_ref(), stored: stored.and_then(|d| serde_json::from_slice(&d).ok()), fresh: Default::default() };
+                match sbt_grid(p, &kept, &|| cx.cancelled()) {
+                    Ok((g, r)) => {
+                        let mut out = vec![sbt_why(&g, &r), Output::Beatgrid(g)];
+                        if let Some(raw) = kept.fresh.into_inner().unwrap() {
+                            out.push(Output::Blob { kind: RAW_BEATS_BLOB.into(), format: "json".into(), data: serde_json::to_vec(&raw).map_err(|e| e.to_string())? });
+                        }
+                        return Ok(Output::Many(out));
+                    }
                     Err(SbtSkip::Cancelled) => return Err("cancelled".to_string()),
                     Err(SbtSkip::Fallback(why)) => fallback = Some(why),
                 }
@@ -607,17 +666,14 @@ impl Analyzer for StructureAnalyzer {
             .map_err(|e| e.to_string())?;
         let seg_vocals: Option<crate::vocals::Vocals> = seg_vocals.and_then(|d| serde_json::from_slice(&d).ok());
         let seg = sections::segment::Options { algo: seg_algo.as_deref().and_then(sections::segment::Algo::parse), vocals: seg_vocals.as_ref().map(|v| v.spans.as_slice()), ..Default::default() };
-        let pick = stored
-            .iter()
-            .find(|g| g.is_active && g.source == "user")
-            .or_else(|| stored.iter().find(|g| g.source == "analyzed"));
+        let pick = accents_grid(&stored);
         let existing = existing_from_core(&existing);
         let opts = self.cues.clone();
         let grid_opts = self.opts.clone();
         let file = cx.track.path.clone();
         let (segs, auto, ml_report) = with_pcm(input, |p| {
             let grid = match pick {
-                Some(g) => Some(from_core(g, locked)),
+                Some(g) => Some(from_core(&g, locked)),
                 None => crate::analyze_grid(p, &grid_opts),
             };
             grid.map(|g| structure_outputs_for(Some(std::path::Path::new(&file)), p, &g, &existing, &opts, &seg))
@@ -677,10 +733,10 @@ pub struct AccentsAnalyzer {
     pub stems: Option<StemsProvider>,
 }
 
-/// The grid the accents' beat phase refers to — the same pick as the structure analyzer: the
-/// user's grid if it is the active one, else Summit's analysed grid.
-fn accents_grid(stored: &[CoreGrid]) -> Option<&CoreGrid> {
-    stored.iter().find(|g| g.is_active && g.source == "user").or_else(|| stored.iter().find(|g| g.source == "analyzed"))
+/// The grid everything here counts bars on: the one the decks play (`library::played_grid`). None when only a BPM
+/// without a beat 1 is known: then the analysis finds the beats itself.
+fn accents_grid(stored: &[CoreGrid]) -> Option<CoreGrid> {
+    summit_core::library::played_grid(stored).filter(|p| p.why != "no_beat1").map(|p| p.grid)
 }
 
 /// Beat times (s), the index of a downbeat, and the grid's description, for `duration` seconds.
@@ -722,7 +778,7 @@ impl Analyzer for AccentsAnalyzer {
                 Ok((grids, locked, summit_core::library::segments(c, id)?))
             })
             .map_err(|e| e.to_string())?;
-        let pick = accents_grid(&stored).map(|g| from_core(g, locked));
+        let pick = accents_grid(&stored).map(|g| from_core(&g, locked));
         let sections = section_spans(&segs);
         let stems = self.stems.as_ref().and_then(|f| f(&cx.track.path));
         let grid_opts = self.opts.clone();
@@ -817,7 +873,7 @@ pub fn accents_get(db: &summit_core::db::Db, queue: &summit_core::jobs::Queue, p
             Ok((grids, locked, summit_core::library::segments(c, id)?))
         })
         .map_err(|e| e.to_string())?;
-    if let Some(g) = accents_grid(&stored).map(|g| from_core(g, locked)) {
+    if let Some(g) = accents_grid(&stored).map(|g| from_core(&g, locked)) {
         let (beats, downbeat, info) = accents_beats(Some(&g), acc.duration_ms / 1000.0 + 1.0, "active");
         let b = crate::accents::Beats { t: &beats, downbeat, bpb: info.beats_per_bar.max(1) as usize };
         crate::accents::derive(&mut acc.accents, &b, &section_spans(&segs));
@@ -872,7 +928,7 @@ fn grid_and_segments(db: &summit_core::db::Db, id: i64) -> Result<(Option<CoreGr
     db.read(|c| {
         let grids = summit_core::library::grids(c, id)?;
         let locked: bool = c.query_row("SELECT grid_locked FROM tracks WHERE id = ?", [id], |r| r.get(0)).unwrap_or(false);
-        Ok((accents_grid(&grids).cloned(), locked, summit_core::library::segments(c, id)?))
+        Ok((accents_grid(&grids), locked, summit_core::library::segments(c, id)?))
     })
     .map_err(|e| e.to_string())
 }
