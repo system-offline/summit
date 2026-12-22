@@ -49,6 +49,7 @@ struct GridEditorView: View {
                 transport
                 Hairline()
                 GEOverview(model: model).frame(height: 38).uiAnchor("ge.overview")
+                if showAnalysis { BDLane(model: model, breakdown: model.breakdown) }   // [breakdown] the whole song: tension and what changes where
                 Hairline()
                 GEZoomedWave(model: model, showAnalysis: showAnalysis)
                     .frame(height: Self.rulerHeight + Self.waveHeight + (showAnalysis ? Self.sectionsHeight : 0))

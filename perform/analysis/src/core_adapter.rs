@@ -268,18 +268,19 @@ pub enum SbtSkip {
 }
 
 /// The Summit Beat Tracker on decoded audio: mono mix at the file's rate → `tracker` →
-/// conditioning + fine stage → the database row. `cancelled` is asked between the stages (the
-/// stages themselves are not interruptible: the tracker is the app's, the rest takes well under a
-/// second per track).
+/// conditioning + fine stage → the database row. `cancelled` is asked between the stages and
+/// handed to the tracker, which takes most of the time (the rest is well under a second per track).
 pub fn sbt_grid(p: PcmView<'_>, tracker: &dyn CoarseTracker, cancelled: &dyn Fn() -> bool) -> Result<(CoreGrid, SbtResult), SbtSkip> {
     if cancelled() {
         return Err(SbtSkip::Cancelled);
     }
     let mono = crate::dsp::mono(p.samples, p.channels.max(1) as usize);
-    let raw = tracker.track(&mono, p.sample_rate).map_err(|e| SbtSkip::Fallback(format!("coarse tracker: {e}")))?;
+    let raw = tracker.track_until(&mono, p.sample_rate, cancelled);
+    // asked before the error is looked at: a tracker that was called off has not failed
     if cancelled() {
         return Err(SbtSkip::Cancelled);
     }
+    let raw = raw.map_err(|e| SbtSkip::Fallback(format!("coarse tracker: {e}")))?;
     if raw.beats.iter().chain(&raw.downbeats).any(|t| !t.is_finite()) || raw.beats.windows(2).any(|w| w[1] <= w[0]) {
         return Err(SbtSkip::Fallback("coarse tracker: beats not finite and increasing".into()));
     }
@@ -320,6 +321,9 @@ fn sbt_why(g: &CoreGrid, r: &SbtResult) -> Output {
         "coarse_fix": r.coarse_fix,
         "static": g.static_grid,
         "sections": r.confidence_sections,
+        "bar": r.bar_phase.as_ref().map(|b| serde_json::json!({
+            "by": b.by, "doubtful": b.doubtful(), "votes": b.votes, "audio": b.audio,
+        })),
     }))
 }
 
@@ -457,6 +461,23 @@ pub fn structure_outputs_with(p: PcmView<'_>, grid: &BeatGrid, existing: &[Exist
     (segs, cues)
 }
 
+/// The section analysis of a track on `grid`, with the structure model's frames when they are kept (see
+/// [`structure_outputs_for`]): what the stored sections, the cues and the breakdown are all made from.
+fn track_sections(file: Option<&std::path::Path>, p: PcmView<'_>, grid: &BeatGrid, seg: &sections::segment::Options<'_>) -> sections::Analysis {
+    let dur = p.duration();
+    let algo = seg.algo.unwrap_or_else(sections::segment::algo);
+    let fetched = if algo.fused() && seg.model.is_none() { Some(crate::sections_ml::fetch(algo, file, p)) } else { None };
+    // the deck's bar lines when the analysis runs on a constant grid of its own (a tempo-mapped or 3/4 grid)
+    let own_grid = !(grid.beats_per_bar == 4 && sections::grid_is_constant(grid, dur));
+    let downbeats: Vec<f64> = if own_grid && algo.fused() { grid.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect() } else { vec![] };
+    let seg = sections::segment::Options { model: seg.model.or(fetched.as_ref().and_then(|f| f.as_ref().ok())), bars: seg.bars.or((downbeats.len() >= 8).then_some(&downbeats[..])), ..*seg };
+    let mut a = sections::analyse_for_grid_with(p.samples, p.channels.max(1) as usize, p.sample_rate, grid, &seg);
+    if let (Some(rep), Some(Err(u))) = (a.fused.as_mut(), &fetched) {
+        rep.without_model(u);
+    }
+    a
+}
+
 /// [fuse] [`structure_outputs`] for a file: under "auto" / "model" the structure model's frames are fetched
 /// (`sections_ml::fetch`: prepared stems only, unless this thread may separate) and fused in. The third value
 /// is the fusion's report (stored as the `sections_why` blob); None for the development segmenters.
@@ -469,16 +490,7 @@ pub fn structure_outputs_for(
     seg: &sections::segment::Options<'_>,
 ) -> (Vec<SegmentOut>, Vec<AutoCue>, Option<sections::fuse::Report>) {
     let dur = p.duration();
-    let algo = seg.algo.unwrap_or_else(sections::segment::algo);
-    let fetched = if algo.fused() && seg.model.is_none() { Some(crate::sections_ml::fetch(algo, file, p)) } else { None };
-    // the deck's bar lines when the analysis runs on a constant grid of its own (a tempo-mapped or 3/4 grid)
-    let own_grid = !(grid.beats_per_bar == 4 && sections::grid_is_constant(grid, dur));
-    let downbeats: Vec<f64> = if own_grid && algo.fused() { grid.beats(dur).iter().filter(|b| b.in_bar == 1).map(|b| b.time).collect() } else { vec![] };
-    let seg = sections::segment::Options { model: seg.model.or(fetched.as_ref().and_then(|f| f.as_ref().ok())), bars: seg.bars.or((downbeats.len() >= 8).then_some(&downbeats[..])), ..*seg };
-    let mut a = sections::analyse_for_grid_with(p.samples, p.channels.max(1) as usize, p.sample_rate, grid, &seg);
-    if let (Some(rep), Some(Err(u))) = (a.fused.as_mut(), &fetched) {
-        rep.without_model(u);
-    }
+    let a = track_sections(file, p, grid, seg);
     let ml_report = a.fused.clone();
     let bars = cues::Bars::new(grid, dur, &a);
     let mut segs: Vec<SegmentOut> = vec![];
@@ -639,7 +651,9 @@ fn register(q: &summit_core::jobs::Queue, opts: AnalysisOptions, coarse: Option<
     q.register(Arc::new(LoudnessAnalyzer));
     q.register(Arc::new(WaveformAnalyzer));
     // [accents] accent markers: only ever run per track (accents.get / analysis.run_now), never queued in bulk
-    q.register(Arc::new(AccentsAnalyzer { opts, stems: None }));
+    q.register(Arc::new(AccentsAnalyzer { opts: opts.clone(), stems: None }));
+    // [breakdown] the same: only when a track's breakdown is asked for (breakdown.get)
+    q.register(Arc::new(BreakdownAnalyzer { opts }));
 }
 
 // ------------------------------------------------------------------ [accents] accent markers (perform/ACCENTS.md)
@@ -813,6 +827,128 @@ pub fn accents_get(db: &summit_core::db::Db, queue: &summit_core::jobs::Queue, p
     Ok(json!({"accents": acc, "status": status, "analyzer_version": version, "updated_at": updated}))
 }
 // ------------------------------------------------------------------ end [accents]
+
+// ------------------------------------------------------------------ [breakdown] song breakdown (perform/BREAKDOWN.md)
+
+/// The song breakdown, kind "breakdown": the `breakdown` blob (JSON, [`StoredBreakdown`]). Lazy like the accents:
+/// never queued in bulk, made when a track's breakdown is first asked for ([`breakdown_get`]).
+pub struct BreakdownAnalyzer {
+    pub opts: AnalysisOptions,
+}
+
+/// The blob: the breakdown and what it was made from.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredBreakdown {
+    /// [`breakdown_basis`] of the grid and the sections it was made on.
+    basis: String,
+    breakdown: crate::breakdown::Breakdown,
+}
+
+/// Identifies the grid and the section list a breakdown belongs to: a grid edit or new sections (a re-analysis,
+/// the structure model's listen) give another one, and the breakdown is made again when next asked for.
+fn breakdown_basis(grid: Option<&CoreGrid>, segs: &[summit_core::library::Segment]) -> String {
+    let mut h = 0xcbf29ce484222325u64; // FNV-1a
+    let mut eat = |b: &[u8]| b.iter().for_each(|&x| h = (h ^ x as u64).wrapping_mul(0x100000001b3));
+    if let Some(g) = grid {
+        eat(&g.bpm.to_le_bytes());
+        eat(&g.first_beat_ms.to_le_bytes());
+        eat(&g.beats_per_bar.to_le_bytes());
+        for m in &g.markers {
+            eat(&m.position_ms.to_le_bytes());
+            eat(&[m.beat_in_bar]);
+        }
+    }
+    let mut v: Vec<_> = segs.iter().filter(|s| s.level == "section").collect();
+    v.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+    for s in v {
+        eat(&s.start_ms.to_le_bytes());
+        eat(s.kind.as_deref().unwrap_or("").as_bytes());
+    }
+    format!("{h:016x}")
+}
+
+/// A track's active grid (as [`accents_grid`] picks it), lock flag and stored segments.
+fn grid_and_segments(db: &summit_core::db::Db, id: i64) -> Result<(Option<CoreGrid>, bool, Vec<summit_core::library::Segment>), String> {
+    db.read(|c| {
+        let grids = summit_core::library::grids(c, id)?;
+        let locked: bool = c.query_row("SELECT grid_locked FROM tracks WHERE id = ?", [id], |r| r.get(0)).unwrap_or(false);
+        Ok((accents_grid(&grids).cloned(), locked, summit_core::library::segments(c, id)?))
+    })
+    .map_err(|e| e.to_string())
+}
+
+impl Analyzer for BreakdownAnalyzer {
+    fn kind(&self) -> &str {
+        crate::breakdown::BREAKDOWN_KIND
+    }
+    fn version(&self) -> u32 {
+        crate::breakdown::BREAKDOWN_VERSION
+    }
+    fn run(&self, input: Input<'_>, cx: &Context<'_>) -> Result<Output, String> {
+        if cx.cancelled() {
+            return Err("cancelled".into());
+        }
+        let id = cx.track.id;
+        let (stored, locked, segs) = grid_and_segments(cx.db, id)?;
+        let (algo, vocals): (Option<String>, Option<Vec<u8>>) = cx
+            .db
+            .read(|c| {
+                Ok((
+                    c.query_row("SELECT value FROM settings WHERE key = 'sections_algo'", [], |r| r.get(0)).ok(),
+                    c.query_row("SELECT data FROM analysis_blobs WHERE track_id = ?1 AND kind = ?2", (id, crate::vocals::VOCALS_KIND), |r| r.get(0)).ok(),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let vocals: Option<crate::vocals::Vocals> = vocals.and_then(|d| serde_json::from_slice(&d).ok());
+        let seg = sections::segment::Options { algo: algo.as_deref().and_then(sections::segment::Algo::parse), vocals: vocals.as_ref().map(|v| v.spans.as_slice()), ..Default::default() };
+        let basis = breakdown_basis(stored.as_ref(), &segs);
+        let b = with_pcm(input, |p| {
+            let grid = stored.as_ref().map(|g| from_core(g, locked)).or_else(|| crate::analyze_grid(p, &self.opts))?;
+            Some(crate::breakdown::breakdown(&track_sections(Some(&cx.track.path), p, &grid, &seg)))
+        })?
+        .ok_or("no beatgrid")?;
+        let data = serde_json::to_vec(&StoredBreakdown { basis, breakdown: b }).map_err(|e| e.to_string())?;
+        Ok(Output::Blob { kind: crate::breakdown::BREAKDOWN_KIND.into(), format: "json".into(), data })
+    }
+}
+
+/// `breakdown.get {id | uid, compute?: bool = true}` → `{"breakdown": Breakdown | null, "status": "done" |
+/// "computed" | "missing" | "failed", "error"?}`. With `compute` a track without a breakdown, or with one made on
+/// another grid or other sections, is analysed now on the calling thread (decode + ~0.3 s) and stored.
+pub fn breakdown_get(db: &summit_core::db::Db, queue: &summit_core::jobs::Queue, p: &serde_json::Value) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let kind = crate::breakdown::BREAKDOWN_KIND;
+    let id = match p.get("id").and_then(serde_json::Value::as_i64) {
+        Some(id) => id,
+        None => {
+            let uid = p.get("uid").and_then(serde_json::Value::as_str).ok_or("id or uid: missing")?.to_string();
+            db.read(|c| summit_core::library::track_id_by_uid(c, &uid)).map_err(|e| e.to_string())?.ok_or_else(|| format!("no track {uid}"))?
+        }
+    };
+    let (grid, _, segs) = grid_and_segments(db, id)?;
+    let basis = breakdown_basis(grid.as_ref(), &segs);
+    let current = || -> Result<Option<crate::breakdown::Breakdown>, String> {
+        let row: Option<Vec<u8>> = db
+            .read(|c| Ok(c.query_row("SELECT data FROM analysis_blobs WHERE track_id = ?1 AND kind = ?2 AND analyzer_version = ?3", (id, kind, crate::breakdown::BREAKDOWN_VERSION), |r| r.get(0)).ok()))
+            .map_err(|e| e.to_string())?;
+        Ok(row.and_then(|d| serde_json::from_slice::<StoredBreakdown>(&d).ok()).filter(|s| s.basis == basis).map(|s| s.breakdown))
+    };
+    if let Some(b) = current()? {
+        return Ok(json!({"breakdown": b, "status": "done"}));
+    }
+    if !p.get("compute").and_then(serde_json::Value::as_bool).unwrap_or(true) {
+        return Ok(json!({"breakdown": null, "status": "missing"}));
+    }
+    queue.run_now(id, &[kind.to_string()]).map_err(|e| e.to_string())?;
+    if let Some(b) = current()? {
+        return Ok(json!({"breakdown": b, "status": "computed"}));
+    }
+    let err: Option<String> = db
+        .read(|c| Ok(c.query_row("SELECT error FROM analysis_state WHERE track_id = ?1 AND kind = ?2 AND status = 'failed'", (id, kind), |r| r.get(0)).ok()))
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"breakdown": null, "status": "failed", "error": err.unwrap_or_else(|| "no breakdown was made".into())}))
+}
+// ------------------------------------------------------------------ end [breakdown]
 
 /// Apply a hand edit to a stored grid: `edit` gets this crate's grid and returns the edited one,
 /// which comes back as a `user` row for `library::put_grid(track, "user", …)`.

@@ -157,6 +157,24 @@ fn neural_path(neural: &[bool], bpb: usize) -> Vec<usize> {
     out
 }
 
+/// An audio score this much above the chosen phase's contradicts it.
+const AGAINST: f32 = 0.5;
+
+impl FuseInfo {
+    /// Which beat starts the bar was a close call, worth a check by ear: the tracker's votes were split, or the
+    /// audio prefers another beat clearly, or the other half of the bar at all (the likeliest mix-up). It changes
+    /// nothing in the grid: neither side is right often enough to overrule the other.
+    pub fn doubtful(&self) -> bool {
+        let (v, a, p) = (&self.votes, &self.audio, self.phase);
+        if v.len() != a.len() || p >= a.len() {
+            return true;
+        }
+        let total: usize = v.iter().sum();
+        let best_other = (0..a.len()).filter(|&q| q != p).map(|q| a[q]).fold(f32::MIN, f32::max);
+        (v[p] as f64) < MAJORITY * total as f64 || best_other >= a[p] + AGAINST || (a.len() == 4 && a[(p + 2) % 4] > a[p])
+    }
+}
+
 /// The fused bar position (1..=bpb) of every beat.
 ///
 /// 1. The track's phase: the neural downbeats' winner when it has [`MAJORITY`] of the votes;
@@ -283,6 +301,16 @@ mod tests {
         assert_eq!(info.by, "audio");
         assert_eq!(info.phase, 2);
         assert!(phases(&ib).iter().all(|&p| p == 2));
+    }
+
+    #[test]
+    fn a_close_call_on_beat_one_is_doubtful() {
+        let info = |phase: usize, votes: [usize; 4], audio: [f32; 4]| FuseInfo { phase, votes: votes.to_vec(), audio: audio.to_vec(), ..Default::default() };
+        assert!(!info(0, [96, 0, 0, 0], [4.47, 0.44, 1.22, 1.23]).doubtful(), "votes and audio agree");
+        assert!(info(0, [61, 12, 17, 67], [3.44, 1.39, 1.37, 1.50]).doubtful(), "split votes");
+        assert!(info(2, [17, 5, 159, 0], [3.21, 1.24, 1.15, 2.48]).doubtful(), "every vote on 3, the audio on 1");
+        assert!(info(1, [1, 109, 1, 3], [2.11, 2.33, 0.71, 2.43]).doubtful(), "the audio leans to the other half");
+        assert!(FuseInfo::default().doubtful(), "nothing known");
     }
 
     #[test]

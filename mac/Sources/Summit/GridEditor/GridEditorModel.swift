@@ -65,6 +65,8 @@ final class GridEditorModel {
     private(set) var gridWhy: BeatGridWhy?
     /// [accents] The track's accent markers (lane under the waveform, legend, signature line).
     let accents = AccentMarkersModel()
+    /// [breakdown] Tension per bar and what changes where (lane under the overview).
+    let breakdown = BreakdownModel()
     private(set) var detail: GEWave?
     private(set) var overview: GEWave?
     private(set) var busy: String?
@@ -138,13 +140,18 @@ final class GridEditorModel {
             // [gridcues] Opening the editor never writes: no analysis, no grid change. A track that's missing its
             // grid, waveform or sections shows "Analyse" (needsAnalysis) and the user decides.
         }
-        if busy == nil, accentsWanted { accents.load(core: core, trackID: trackID) }   // [accents] only when the analysis marks are shown
+        if busy == nil, accentsWanted { loadMarks() }   // [accents] [breakdown] only when the analysis marks are shown
     }
 
     /// [gridcues] The analysis marks (sections, accents, vocals, the grid's "why") are shown: only then are the
     /// accents read (their first read analyses the track).
     var accentsWanted = false {
-        didSet { if accentsWanted, !oldValue, loaded, busy == nil { accents.load(core: core, trackID: trackID) } }
+        didSet { if accentsWanted, !oldValue, loaded, busy == nil { loadMarks() } }
+    }
+
+    private func loadMarks() {
+        accents.load(core: core, trackID: trackID)
+        breakdown.load(core: core, trackID: trackID)
     }
 
     /// Something Summit's analysis would fill in is missing (grid, waveform, sections): the header offers "Analyse".

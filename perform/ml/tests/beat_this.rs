@@ -72,3 +72,24 @@ fn default_provider_and_empty_input() {
     assert!(none.beats.is_empty() && none.downbeats.is_empty() && none.frames == 0);
     assert!(beat_this::track(&[0.0; 10], 0).is_err());
 }
+
+/// Called off (a deck started playing): the run ends before its next 30 s chunk, not at the end of the track.
+#[test]
+fn called_off_between_chunks() {
+    if !have_model() {
+        return;
+    }
+    let x = kicks(300.0); // eleven chunks
+    let whole = std::time::Instant::now();
+    beat_this::track(&x, 44_100).expect("track");
+    let whole = whole.elapsed();
+    let asked = std::cell::Cell::new(0);
+    let t = std::time::Instant::now();
+    let r = beat_this::track_until(&x, 44_100, &|| {
+        asked.set(asked.get() + 1);
+        asked.get() > 3 // before the front end, before chunk 1, before chunk 2, stop before chunk 3
+    });
+    assert_eq!(r.unwrap_err(), beat_this::CANCELLED);
+    assert_eq!(asked.get(), 4);
+    eprintln!("whole 5-minute track {whole:?}, called off before its third chunk {:?}", t.elapsed());
+}
