@@ -336,11 +336,15 @@ public final class CoreModel {
             let err = CoreModel.backup(paths: paths, backend: backend, force: force)
             await self?.backupDone(err)
         }
-        Task { [weak self] in
+        // [swshell] One next check: every call (each "Back up now" too) used to start another endless 6-hour chain.
+        backupTimer?.cancel()
+        backupTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(6 * 3600))
+            guard !Task.isCancelled else { return }
             self?.backupIfDue()
         }
     }
+    @ObservationIgnored private(set) var backupTimer: Task<Void, Never>?   // (read by tests)
 
     private func backupDone(_ err: String?) { lastBackupError = err; backups = listBackups() }
 

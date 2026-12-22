@@ -103,7 +103,7 @@ enum PerfS {
             ? t("gridStaticPoor", "Static grid fits poorly (confidence {c}): this track's tempo moves, so one tempo drifts off its beats. Click for DYNAMIC, which follows them.", ["c": c])
             : t("gridStaticPoorOther", "Static grid fits poorly (confidence {c}): this track's tempo moves, so DYNAMIC is the better choice here.", ["c": c])
     }
-    static var gridNoDynamic: String { t("gridNoDynamic", "This track has no dynamic grid yet: it appears once Summit has analysed the track's tempo changes") }
+    static var gridNoDynamic: String { t("gridNoDynamic", "This track has no dynamic grid yet: it appears once Summit has analyzed the track's tempo changes") }
     static var syncHelp: String { t("syncHelp2", "Sync: match this deck's tempo (and beats) to the master deck; press again to leave sync. While synced, the master's tempo fader leads. Controller: SYNC") }
     static var syncNoBPM: String { t("syncNoBPM", "This track has no BPM to sync with") }
     static var syncOtherEmpty: String { t("syncOtherEmpty", "Load a track on the other deck to sync to") }
@@ -129,7 +129,7 @@ enum PerfS {
     static func clearPad(_ n: Int) -> String { t("clearPad", "Clear hot cue {n}", ["n": n]) }
     static var clearPadHelp: String { t("clearPadHelp", "Clear this hot cue (Undo brings it back)") }
     static func padA11y(_ n: Int) -> String { t("padA11y", "Hot cue {n}", ["n": n]) }
-    static var overviewHelp: String { t("overviewHelp", "Whole track: click to jump (on the beat while playing), drag to scrub. Coloured flags are hot cues, the yellow triangle is the cue point.") }
+    static var overviewHelp: String { t("overviewHelp", "Whole track: click to jump (on the beat while playing), drag to scrub. Colored flags are hot cues, the yellow triangle is the cue point.") }
     static var zoomHelp: String { t("zoomHelp", "Click to jump there (on the beat while playing), drag to scrub, scroll to zoom. Controller: jog wheel") }
     static var zoomIn: String { t("zoomIn", "Zoom in") }
     static var zoomOut: String { t("zoomOut", "Zoom out") }
@@ -165,7 +165,7 @@ enum PerfS {
     static var cueMeterHelp: String { t("cueMeterHelp", "Cue level (what you hear in phones from cued decks)") }
     static var cueShort: String { t("cueShort2", "CUE") }
     static var mixShort: String { t("mixShort", "MIX") }
-    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = deck A, right = deck B, middle = both. Double-click centres it. Controller: crossfader") }
+    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = deck A, right = deck B, middle = both. Double-click centers it. Controller: crossfader") }
     static func crossfaderText(_ v: Double) -> String {
         if abs(v - 0.5) < 0.02 { return "A + B" }
         return v < 0.5 ? String(format: "A %.0f%%", (0.5 - v) * 200) : String(format: "B %.0f%%", (v - 0.5) * 200)
@@ -197,11 +197,11 @@ enum PerfS {
     static var searchShort: String { t("searchShort", "Search") }   // [fixperf] narrow browser
     static var searchPrompt: String { t("search", "Search title, artist, genre") }
     static var matchesTitle: String { t("matches", "Matches") }
-    static var matchesHelp: String { t("matchesHelp", "Show only tracks that fit the deck you're hearing (BPM within 6%, key the same or a neighbour)") }
+    static var matchesHelp: String { t("matchesHelp", "Show only tracks that fit the deck you're hearing (BPM within 6%, key the same or a neighbor)") }
     static var matchesNoDeck: String { t("matchesNoDeck", "Load a track onto a deck first: Matches compares with it") }
     static func greenFits(_ d: Int) -> String { t("greenFits", "Green = fits deck {d}", ["d": deck(d)]) }
     static func refDetail(_ bpm: Double?, _ key: String?) -> String {
-        t("refDetail", "(BPM {b} ±6%, key {k} or a neighbour)", ["b": bpm.map { String(format: "%.1f", $0) } ?? "—", "k": key ?? "—"])
+        t("refDetail", "(BPM {b} ±6%, key {k} or a neighbor)", ["b": bpm.map { String(format: "%.1f", $0) } ?? "—", "k": key ?? "—"])
     }
     static var matchRowHelp: String { t("matchRowHelp", "Green BPM / key fit the deck you're hearing; a green row fits both") }
     static func nSelected(_ n: Int) -> String { t("nSelected", "{n} selected: drag them together", ["n": n]) }

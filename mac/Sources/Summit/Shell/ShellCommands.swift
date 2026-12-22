@@ -44,7 +44,7 @@ struct ShellCommand: Identifiable {
                     if sub !== NSApp?.servicesMenu { walk(sub, path.isEmpty ? i.title : path + " › " + i.title) }
                     continue
                 }
-                guard let action = i.action, !editing.contains(action), i.title != ShellPaletteS.menu, i.title != GigCheckPanel.menu, !systemAdded.contains(i.action.map(NSStringFromSelector) ?? ""),
+                guard let action = i.action, !editing.contains(action), i.title != ShellPaletteS.menu, i.title != GigCheckPanel.menu, i.title != TonightPanel.menu, !systemAdded.contains(i.action.map(NSStringFromSelector) ?? ""),
                       action != #selector(NSWindow.makeKeyAndOrderFront(_:)) else { continue }
                 let title = i.title.split(separator: "\t").first.map(String.init) ?? i.title
                 let id = path + "/" + title
@@ -85,6 +85,7 @@ struct ShellCommand: Identifiable {
             ShellCommand(id: id, title: t, group: g, keys: keys, also: also, run: run)
         }
         var out = [
+            c("live.set", TonightPanel.menu, live, "prepare playlist stems shows analyze missing files ready") { TonightPanel.shared.open(model) },
             c("live.gig", GigCheckPanel.menu, live, keys: "⇧⌘G", "ready preflight sound controller power disk") { GigCheckPanel.shared.open(model) },
             c("live.audio", perf.audioOn ? L("cmd.audioOff", en: "Stop Perform's Audio") : L("cmd.audioOn", en: "Start Perform's Audio"), live, "sound engine decks") {
                 perf.audioOn ? perf.stopAudio() : perf.startAudio()
@@ -97,7 +98,7 @@ struct ShellCommand: Identifiable {
             c("lib.backup", L("cmd.backup", en: "Back Up the Library Database"), lib, "copy save") { model.core.backupIfDue(force: true) },
         ]
         for (p, t, also) in [("database", L("core.title", en: "Library database"), "analysis backup folder scan"),
-                             ("tags", L("cmd.set.tags", en: "Tags"), "categories colours colors rename merge"),
+                             ("tags", L("cmd.set.tags", en: "Tags"), "categories colors colors rename merge"),
                              ("sound", L("ml.title", en: "Sound features"), "vibe search map fingerprints"),
                              ("audio", AudioOutS.title, "sound device headphones speakers controller phones master"),
                              ("library", L("cmd.set.folder", en: "Music folder"), "library location"),
@@ -270,7 +271,9 @@ struct ShellCommand: Identifiable {
 }
 
 struct ShellPaletteView: View {
-    static let size = CGSize(width: 600, height: 480)
+    static let size = CGSize(width: 600, height: 480), rowH: CGFloat = 30, chrome: CGFloat = 48 + 28 + 2 + 2 * Tokens.s1
+    /// As tall as its rows, up to `size`.
+    static func height(rows: Int) -> CGFloat { min(size.height, chrome + CGFloat(max(1, rows)) * rowH) }
     @Bindable var m: ShellPaletteModel
     let run: (ShellCommand) -> Void
     @FocusState private var focus: Bool
@@ -293,12 +296,13 @@ struct ShellPaletteView: View {
             Text(ShellPaletteS.hint).font(Typo.small).foregroundStyle(Tokens.faint)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Tokens.s4).frame(height: 28)
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: Self.size.width, height: Self.height(rows: m.rows.count))
         .background(Tokens.menuBg).background(Tokens.bg)   // solid: nothing of the screen shows through the text
         .overlay(RoundedRectangle(cornerRadius: Tokens.radiusLarge).strokeBorder(Tokens.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: Tokens.radiusLarge))
         .onAppear { focus = true }
         .uiAnchor("cmd.palette")
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // the panel is see-through below it
     }
 
     private func row(_ c: ShellCommand, _ i: Int) -> some View {
@@ -308,7 +312,7 @@ struct ShellPaletteView: View {
             Spacer(minLength: Tokens.s2)
             Text(c.keys).font(Typo.mono(12)).foregroundStyle(Tokens.muted)
         }
-        .padding(.horizontal, Tokens.s4).frame(height: 30)
+        .padding(.horizontal, Tokens.s4).frame(height: Self.rowH)
         .background(i == m.cursor ? Tokens.selection : .clear)
         .contentShape(Rectangle())
         .onTapGesture { m.cursor = i; run(c) }

@@ -86,6 +86,7 @@ enum MainMenu {
             item("Volume Down", String(UnicodeScalar(NSDownArrowFunctionKey)!)) { p.volume = max(0, p.volume - 0.1) },
             .separator(),
             item(GigCheckPanel.menu, "g", [.command, .shift]) { GigCheckPanel.shared.open(model) },   // [swshell]
+            item(TonightPanel.menu, "") { TonightPanel.shared.open(model) },
             .separator(),
             item("Like Current Track", "l") { if let id = p.currentID { model.library.toggleLike(id) } },
             .separator(),

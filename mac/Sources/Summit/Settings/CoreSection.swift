@@ -41,14 +41,14 @@ struct CoreSection: View {
 
     @ViewBuilder func ready(_ core: CoreModel) -> some View {
         let r = core.report
-        Text(L("core.sub", en: "Summit keeps your library, playlists, likes, cues and analysis in its own database. The old summit.db is left as it was (a fallback); music files are only read."))
+        Text(L("core.sub", en: "Your library, playlists, likes, cues and analysis live in one file on this Mac. Your music files are only read, never changed."))
             .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
 
         SyncOption(L("core.file", en: "Database"),
-                   subtitle: L("core.fileSub", en: "{p} · {t} tracks · {pl} playlists · {l} liked",
-                                ["p": core.paths?.db.path ?? "", "t": n(r["present"]), "pl": n(r["playlists"]), "l": n(r["likes"])])) {
+                   subtitle: L("core.fileSub", en: "{t} tracks · {pl} playlists · {l} liked",
+                                ["t": n(r["present"]), "pl": n(r["playlists"]), "l": n(r["likes"])])) {
             HStack(spacing: Tokens.s2) {
-                FlatButton(L("core.import", en: "Import report"), active: showImport, compact: true) { showImport.toggle() }
+                FlatButton(L("core.why", en: "Details"), active: showImport, compact: true) { showImport.toggle() }
                 FlatButton(L("core.reveal", en: "Show in Finder"), compact: true) {
                     if let u = core.paths?.db { NSWorkspace.shared.activateFileViewerSelecting([u]) }
                 }
@@ -56,6 +56,7 @@ struct CoreSection: View {
         }
         if showImport { importReport(core) }
 
+        Color.clear.frame(height: 0).id("row.folder")
         ForEach(core.folders) { f in
             SyncOption(L("core.folder", en: "Watched folder (read only)"), subtitle: folderText(f, core)) {
                 HStack(spacing: Tokens.s2) {
@@ -68,7 +69,8 @@ struct CoreSection: View {
         }
 
         let a = core.analysis
-        SyncOption(L("core.analysis", en: "Analysis"), subtitle: analysisText(core)) {
+        Color.clear.frame(height: 0).id("row.analysis")
+        SyncOption(L("si.analysis", en: "Track analysis"), subtitle: analysisText(core)) {
             HStack(spacing: Tokens.s2) {
                 SyncLED(on: core.analysisRunning, busy: !(core.status?.analysis.current.isEmpty ?? true))
                 // Pause / Resume only when there is work to pause or resume (QA: RESUME showed with nothing to do).
@@ -82,9 +84,10 @@ struct CoreSection: View {
         }
         progressBar(core)
         if showWhy { why(core) }
-        BeatlabTrackerRow(core: core.core)   // [beatlab] which beat tracker makes the grids
-        SecfuseSectionsRow(core: core.core)    // [fuse] what makes the sections (auto / analysis / model)
+        BeatlabTrackerRow(core: core.core).id("row.grids")   // [beatlab] which beat tracker makes the grids
+        SecfuseSectionsRow(core: core.core).id("row.sections")    // [fuse] what makes the sections (auto / analysis / model)
 
+        Color.clear.frame(height: 0).id("row.backups")
         SyncOption(L("core.backups", en: "Backups"), subtitle: backupText(core)) {
             HStack(spacing: Tokens.s2) {
                 FlatButton(L("core.backupNow", en: "Back up now"), compact: true) { core.backupIfDue(force: true) }
@@ -117,7 +120,6 @@ struct CoreSection: View {
     /// Settings › Analysis, in tracks (AnalysisSummary: the same numbers as the top bar and Sound features).
     func analysisText(_ core: CoreModel) -> String {
         let a = core.analysis
-        let r = core.report, bpm = r["bpm_sources"] as? [String: Any] ?? [:], key = r["key_sources"] as? [String: Any] ?? [:]
         var s = a.tracks == 0 ? L("core.anNone", en: "Nothing queued.")
             : L("core.anTracks", en: "BPM, beat grid, key, waveform and sections: {d} of {a} tracks analyzed",
                 ["d": a.analysed.formatted(), "a": a.tracks.formatted()])
@@ -127,8 +129,6 @@ struct CoreSection: View {
         else if core.status?.analysis.paused == true, a.waiting > 0 {   // [crashproof]
             s += " · " + L("core.heldPlaying", en: "held while a deck plays (resumes 20 s after the music stops)")
         }
-        s += ". " + L("core.anKeep", en: "rekordbox's BPM ({b}) and key ({k}) stay in use; Summit's own results are kept next to them ({ab} BPM, {ak} keys so far) for when you switch a track over.",
-                      ["b": n(bpm["imported_rekordbox"]), "k": n(key["imported"]), "ab": n(bpm["analysis_stored"]), "ak": n(key["analysis_stored"])])
         return s
     }
 
@@ -148,6 +148,10 @@ struct CoreSection: View {
     @ViewBuilder func why(_ core: CoreModel) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             let counts = core.status?.analysis.counts ?? [:]
+            let r = core.report, bpm = r["bpm_sources"] as? [String: Any] ?? [:], key = r["key_sources"] as? [String: Any] ?? [:]
+            Text(L("core.anKeep", en: "rekordbox's BPM ({b}) and key ({k}) stay in use; Summit's own results are kept next to them ({ab} BPM, {ak} keys so far) for when you switch a track over.",
+                      ["b": n(bpm["imported_rekordbox"]), "k": n(key["imported"]), "ab": n(bpm["analysis_stored"]), "ak": n(key["analysis_stored"])]))
+                .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             ForEach(counts.keys.sorted(), id: \.self) { k in
                 let m = counts[k] ?? [:]
                 Text(L("core.whyKind", en: "{k}: {d} done · {q} waiting · {r} running · {f} failed",
@@ -179,6 +183,7 @@ struct CoreSection: View {
 
     @ViewBuilder func importReport(_ core: CoreModel) -> some View {
         VStack(alignment: .leading, spacing: 3) {
+            if let p = core.paths?.db.path { SelectableLabel(text: p, font: Typo.nsMono(11), color: NSTokens.muted) }
             if let at = core.importedAt {
                 Text(L("core.importedAt", en: "Imported {d} from a copy of summit.db in {ms} ms.",
                        ["d": at.formatted(date: .abbreviated, time: .shortened), "ms": core.importMS]))
@@ -199,9 +204,8 @@ struct CoreSection: View {
     }
 
     func backupText(_ core: CoreModel) -> String {
-        let dir = core.paths?.backups.path ?? ""
-        guard let last = core.backups.first else { return L("core.noBackup", en: "One copy a day, the last 7 kept, in {d}. None yet.", ["d": dir]) }
-        return L("core.backupText", en: "One copy a day, the last 7 kept, in {d}. Latest: {f} ({n} kept).",
-                 ["d": dir, "f": last.lastPathComponent, "n": core.backups.count])
+        guard let last = core.backups.first else { return L("core.noBackup2", en: "Summit keeps one copy a day, the last 7. None yet.") }
+        let day = GigCheck.backupDay(last.lastPathComponent)?.formatted(date: .abbreviated, time: .omitted) ?? last.lastPathComponent
+        return L("core.backupText2", en: "Summit keeps one copy a day, the last 7. Latest: {d}.", ["d": day])
     }
 }

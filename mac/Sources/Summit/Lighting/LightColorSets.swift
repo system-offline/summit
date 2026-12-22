@@ -153,7 +153,7 @@ final class LColorSets {
     /// A new set: three themes to start from (the user's own colours replace them).
     func newSet() -> Lighting.ColorSet {
         let n = sets.count + 1
-        return Lighting.ColorSet(name: n == 1 ? L("cs.new.first", en: "My colour set") : L("cs.new.n", en: "Colour set {n}", ["n": n]), themes: [
+        return Lighting.ColorSet(name: n == 1 ? L("cs.new.first", en: "My color set") : L("cs.new.n", en: "Color set {n}", ["n": n]), themes: [
             Lighting.ColorTheme(name: L("cs.t.green", en: "Green"), colors: [[0, 255, 60], [150, 255, 0], [0, 190, 255], [255, 255, 255]]),
             Lighting.ColorTheme(name: L("cs.t.blue", en: "Blue"), colors: [[0, 30, 255], [0, 190, 255], [130, 0, 255], [255, 255, 255]]),
             Lighting.ColorTheme(name: L("cs.t.red", en: "Red"), colors: [[255, 0, 0], [255, 60, 0], [255, 190, 0], [255, 255, 255]]),
@@ -169,7 +169,7 @@ final class LColorSets {
         switch s {
         case "stored": return L("cs.src.stored", en: "ready (made with the show, or earlier)")
         case "generated": return L("cs.src.generated", en: "generated now from the track's analysis")
-        case "derived": return L("cs.src.derived", en: "recoloured from the show's own colours")
+        case "derived": return L("cs.src.derived", en: "recolored from the show's own colors")
         case "pending": return L("cs.src.pending", en: "being made…")
         default: return L("cs.src.none", en: "no show")
         }
@@ -191,11 +191,11 @@ struct LColorThemeTag: View {
                 LColorStrip(colors: t.colors, size: 7)
                 Text(t.name).font(Typo.label(9)).foregroundStyle(Tokens.text).lineLimit(1)
                 if let w = why, w.key == key, w.source == "derived" {
-                    Text(L("cs.tag.derived", en: "recoloured")).font(Typo.label(8.5)).foregroundStyle(Tokens.faint).lineLimit(1)
+                    Text(L("cs.tag.derived", en: "recolored")).font(Typo.label(8.5)).foregroundStyle(Tokens.faint).lineLimit(1)
                 }
             }
             .fixedSize()
-            .help(why?.key == key ? why!.text : L("cs.tag.h", en: "Colour set {s} · theme {t}", ["s": s.name, "t": t.name]))
+            .help(why?.key == key ? why!.text : L("cs.tag.h", en: "Color set {s} · theme {t}", ["s": s.name, "t": t.name]))
             .task(id: key) {
                 guard !LightModel.isSnapshot || ProcessInfo.processInfo.environment["SUMMIT_LIGHTING_DIR"] != nil else { return }
                 let v = LColorSets.shared.variant(trackId: trackId, set: s.id, theme: t.id)
@@ -244,7 +244,7 @@ struct LColorSetPicker: View {
 
     private var line: some View {
         HStack(spacing: Tokens.s2) {
-            Text(L("cs.sheet.inline", en: "Colour set")).font(Typo.small).foregroundStyle(Tokens.muted)
+            Text(L("cs.sheet.inline", en: "Color set")).font(Typo.small).foregroundStyle(Tokens.muted)
             menu
             if let s = chosen {
                 ForEach(s.themes) { t in
@@ -262,7 +262,7 @@ struct LColorSetPicker: View {
     private var menu: some View {
         LNativePopUp(title: chosen?.name ?? L("cs.noneS", en: "None")) { [p = $p, cs] in   // [aklight] native, built when it opens
             let cur = p.wrappedValue.colorset
-            var i = [LMenu.item(L("cs.none", en: "None: each show's own colours"), checked: cur.isEmpty) { p.wrappedValue.colorset = "" }]
+            var i = [LMenu.item(L("cs.none", en: "None: each show's own colors"), checked: cur.isEmpty) { p.wrappedValue.colorset = "" }]
             if !cs.sets.isEmpty { i.append(LMenu.divider) }
             i += cs.sets.map { s in LMenu.item(s.name, checked: cur == s.id) { p.wrappedValue.colorset = s.id } }
             return i
@@ -273,7 +273,7 @@ struct LColorSetPicker: View {
 
     private var full: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            Text(L("cs.sheet.title", en: "Colour set")).labelStyle(10).frame(width: 110, alignment: .leading)
+            Text(L("cs.sheet.title", en: "Color set")).labelStyle(10).frame(width: 110, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: Tokens.s2) {
                     menu
@@ -295,12 +295,12 @@ struct LColorSetPicker: View {
 
     private var help: String {
         if let s = chosen {
-            return L("cs.sheet.h.on", en: "Generate with {s}: the same show is also made in each of its {n} themes (same plan, the theme's colours; about a millisecond each). Pick the theme on the Lighting toolbar.", ["s": s.name, "n": s.themes.count])
+            return L("cs.sheet.h.on", en: "Generate with {s}: the same show is also made in each of its {n} themes (same plan, the theme's colors; about a millisecond each). Pick the theme on the Lighting toolbar.", ["s": s.name, "n": s.themes.count])
         }
         if let a = cs.currentSet {
-            return L("cs.sheet.h.playing", en: "{s} is playing: shows made without it are recoloured into its themes the first time they play. Choose it here to make them with the show.", ["s": a.name])
+            return L("cs.sheet.h.playing", en: "{s} is playing: shows made without it are recolored into its themes the first time they play. Choose it here to make them with the show.", ["s": a.name])
         }
-        return L("cs.sheet.h.none", en: "None: the show in its own colours. A colour set makes it in each of the set's themes too.")
+        return L("cs.sheet.h.none", en: "None: the show in its own colors. A color set makes it in each of the set's themes too.")
     }
 }
 
@@ -319,7 +319,7 @@ struct LColorSetEditor: View {
         let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: Tokens.s3) {
             HStack(alignment: .firstTextBaseline) {
-                Text(L("cs.ed.title", en: "Colour sets")).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi)
+                Text(L("cs.ed.title", en: "Color sets")).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi)
                 Spacer()
                 Button { cs.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).disabled(!cs.canUndo)
@@ -330,9 +330,9 @@ struct LColorSetEditor: View {
                 Button { close() } label: { Image(systemName: "xmark") }
                     .buttonStyle(FlatButtonStyle(.ghost, compact: true)).help(L("cs.ed.close", en: "Close (Esc)"))
             }
-            Text(L("cs.ed.sub", en: "A set is the themes for one night; a theme is a few colours, the first leading. White is always allowed for strobes and hits. On the Lighting toolbar, choose the set and click a theme."))
+            Text(L("cs.ed.sub", en: "A set is the themes for one night; a theme is a few colors, the first leading. White is always allowed for strobes and hits. On the Lighting toolbar, choose the set and click a theme."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
-            HelpHint(L("cs.ed.hint", en: "Click a colour to change it; right-click to move or remove it. Renaming keeps the shows' variants; changing a colour makes new ones the next time a show plays."))
+            HelpHint(L("cs.ed.hint", en: "Click a color to change it; right-click to move or remove it. Renaming keeps the shows' variants; changing a color makes new ones the next time a show plays."))
             Hairline()
             HStack(alignment: .top, spacing: 0) {
                 setList.frame(width: 190)
@@ -397,8 +397,8 @@ struct LColorSetEditor: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
-            Text(L("cs.ed.empty", en: "No colour sets yet.")).font(Typo.body(13)).foregroundStyle(Tokens.text)
-            Text(L("cs.ed.empty2", en: "Make one for a night: e.g. a green theme for the first half hour, then blue, then red. Each theme is a few colours; the shows keep their patterns, levels and strobes."))
+            Text(L("cs.ed.empty", en: "No color sets yet.")).font(Typo.body(13)).foregroundStyle(Tokens.text)
+            Text(L("cs.ed.empty2", en: "Make one for a night: e.g. a green theme for the first half hour, then blue, then red. Each theme is a few colors; the shows keep their patterns, levels and strobes."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -431,7 +431,7 @@ struct LColorSetEditor: View {
             .onChange(of: selection) { _, _ in draftName = [:] }
             HStack(spacing: Tokens.s4) {
                 Text(L("cs.ed.theme", en: "Theme")).labelStyle(9).frame(width: 150, alignment: .leading)
-                Text(L("cs.ed.colours", en: "Colours (first leads)")).labelStyle(9).frame(width: 300, alignment: .leading)
+                Text(L("cs.ed.colours", en: "Colors (first leads)")).labelStyle(9).frame(width: 300, alignment: .leading)
                 Text(L("cs.ed.rig", en: "On the rig: wedges · bars")).labelStyle(9)
             }
             ForEach(Array(s.themes.enumerated()), id: \.element.id) { ti, t in
@@ -475,11 +475,11 @@ struct LColorSetEditor: View {
                             Divider()
                             Button(L("cs.ed.remove", en: "Remove")) { update(s) { $0.themes[ti].colors.remove(at: ci) } }.disabled(t.colors.count <= 1)
                         }
-                        .help(ci == 0 ? L("cs.ed.lead", en: "The leading colour (the room colour). Right-click to move or remove.") : L("cs.ed.col", en: "Right-click to move or remove"))
+                        .help(ci == 0 ? L("cs.ed.lead", en: "The leading color (the room color). Right-click to move or remove.") : L("cs.ed.col", en: "Right-click to move or remove"))
                 }
                 if t.colors.count < 6 {
                     Button { update(s) { $0.themes[ti].colors.append([255, 255, 255]) } } label: { Image(systemName: "plus").font(.system(size: 10, weight: .semibold)) }
-                        .buttonStyle(FlatButtonStyle(.ghost, compact: true)).help(L("cs.ed.addCol", en: "Add a colour"))
+                        .buttonStyle(FlatButtonStyle(.ghost, compact: true)).help(L("cs.ed.addCol", en: "Add a color"))
                 }
             }
             .frame(width: 300, alignment: .leading)

@@ -86,7 +86,9 @@ struct GigItem: Identifiable, Equatable {
         let dk = L("gig.disk", en: "Disk space")
         if let b = f.freeBytes {
             let gb = Double(b) / 1e9, hours = gb / max(f.recordGBPerHour, 0.01)
-            let x = L("gig.diskText", en: "{g} GB free: room to record about {h} hours.", ["g": gb < 10 ? String(format: "%.1f", gb) : String(Int(gb)), "h": Int(min(hours, 999))])
+            let g = gb < 10 ? String(format: "%.1f", gb) : String(Int(gb))
+            let x = hours >= 24 ? L("gig.diskPlenty", en: "{g} GB free, plenty for a night's recording.", ["g": g])
+                : L("gig.diskText", en: "{g} GB free: room to record about {h} hours.", ["g": g, "h": Int(hours)])
             out.append(i("disk", dk, gb < 5 ? .fail : hours < 6 ? .warn : .ok, x, gb < 5 || hours < 6 ? .recordings : nil, L("gig.showRecs", en: "Show Recordings")))
         } else { out.append(i("disk", dk, .info, L("gig.diskUnknown", en: "Couldn't read the free space."))) }
 

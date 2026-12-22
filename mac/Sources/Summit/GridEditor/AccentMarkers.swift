@@ -388,7 +388,7 @@ enum AMS {
     static func lineHelp(_ d: AMAccents?) -> String {
         guard let d else { return "" }
         var s = d.summary.signature.map { "\(group($0.group)): \(AMKinds.label($0.kind)) ×\($0.count)  \($0.barPattern)" }
-        s.append(L("am.meta", en: "{n} accents · analysed in {ms} ms · {stems}",
+        s.append(L("am.meta", en: "{n} accents · analyzed in {ms} ms · {stems}",
                    ["n": d.accents.count, "ms": Int(d.elapsedMs.rounded()),
                     "stems": d.stemsUsed ? L("am.stemsYes", en: "with stems") : L("am.stemsNo", en: "from the mix (no stems prepared)")]))
         return s.joined(separator: "\n")

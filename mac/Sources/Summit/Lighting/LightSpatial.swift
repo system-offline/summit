@@ -82,7 +82,7 @@ struct LSpatialPixelRow: View {
     /// "MAIN (pixel bars)" venue (MAIN itself is never changed); the bars themselves must be set to 53CH.
     private var eightChannel: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(L("sp.px.8ch", en: "Your bars run as one colour each (8-ch), so pixel effects show as a single colour per bar."))
+            Text(L("sp.px.8ch", en: "Your bars run as one color each (8-ch), so pixel effects show as a single color per bar."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Text(L("sp.px.8ch.how", en: "If the bars are set to 53CH (addresses 101 · 154 · 207 · 260 · 313), switch the rig:"))
                 .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
@@ -129,7 +129,7 @@ struct LSpatialBarsHint: View {
         if visible {
             HStack(spacing: Tokens.s2) {
                 Image(systemName: "rectangle.split.1x2").font(.system(size: 11)).foregroundStyle(Tokens.cyan)
-                Text(L("sp.hint.8ch", en: "Bars are in 8-ch mode: pixel effects show as one colour per bar"))
+                Text(L("sp.hint.8ch", en: "Bars are in 8-ch mode: pixel effects show as one color per bar"))
                     .font(Typo.small).foregroundStyle(Tokens.text).lineLimit(1)
                 Button(L("sp.hint.switch", en: "Switch to pixel bars…")) {
                     px.load()

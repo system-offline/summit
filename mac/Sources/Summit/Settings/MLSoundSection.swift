@@ -40,7 +40,7 @@ struct MLSoundSection: View {
     }
 
     @ViewBuilder var content: some View {
-                Text(L("ml.sub", en: "Search a vibe, similar tracks, Discover and the map run inside Summit (CLAP and Discogs-EffNet in ONNX Runtime). New tracks are analyzed in the background and placed on the map next to their closest matches; nothing already on the map moves."))
+                Text(L("ml.sub", en: "Summit listens to each track once, on this Mac, for vibe search, similar tracks, Discover and the map. New tracks join the map next to what they sound like."))
             .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
         if let error { SyncNote(text: error, kind: .error) }
         if !modelsPresent {

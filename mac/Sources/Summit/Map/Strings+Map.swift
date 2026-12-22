@@ -9,7 +9,7 @@ enum MapStr {
     static var panelTip: String { L("panelTip") }
     static var clickDot: String { L("map.clickStar", en: "Click a star on the map") }
     static var clickDotMore: String {
-        L("map.clickDotMore", en: "Every star is a track, placed by how it sounds: neighbours sound alike. Click one to play it and see what's near it.")
+        L("map.clickDotMore", en: "Every star is a track, placed by how it sounds: neighbors sound alike. Click one to play it and see what's near it.")
     }
     static var lassoOrSearch: String { L("lassoOrSearch") }
     static var lassoOrSearchMore: String {

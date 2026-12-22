@@ -11,24 +11,33 @@ import SwiftUI
 struct SecfuseSectionsRow: View {
     let core: SummitCore?
     @State private var st: SectionModelStatus?
+    @State private var details = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let st {
-                SyncOption(L("secfuse.title", en: "Sections"), subtitle: SecfuseSectionsText.line(st)) {
+                SyncOption(L("secfuse.title2", en: "Song sections"), subtitle: SecfuseSectionsText.plain(st)) {
                     HStack(spacing: Tokens.s2) {
-                        SyncLED(on: st.usesModel, busy: st.running)
-                        FlatButton(L("secfuse.auto", en: "Auto"), active: st.algo == "auto", compact: true) { set("auto") }
-                            .tip(L("secfuse.autoTip", en: "Summit's analysis and the structure model decide together, section by section. The model listens to a track once and remembers: when its stems are ready, when you load it on a deck, or when you make a show for it (a big batch makes all the shows first, then listens track by track)."))
-                        FlatButton(L("secfuse.analysis", en: "Analysis"), active: st.algo == "analysis", compact: true) { set("analysis") }
-                            .tip(L("secfuse.analysisTip", en: "Summit's own signal analysis only. Fast, no stems or model needed."))
-                        FlatButton(L("secfuse.model", en: "Model"), active: st.algo == "model", compact: true) { set("model") }
-                            .tip(L("secfuse.modelTip", en: "The structure model decides (verse, chorus, bridge…); the analysis only fills in where the model cannot run."))
-                        FlatButton(L("secfuse.reveal", en: "Folder"), compact: true) {
+                        SyncLED(on: st.usesModel || st.algo == "analysis", busy: st.running)
+                        FlatButton(L("secfuse.auto2", en: "Best"), active: st.algo == "auto", compact: true) { set("auto") }
+                            .tip(L("secfuse.auto2Tip", en: "Recommended. Summit measures the song and also listens to it, and uses the better answer for each part. It listens the first time you load a track or make its light show."))
+                        FlatButton(L("secfuse.analysis2", en: "Quick"), active: st.algo == "analysis", compact: true) { set("analysis") }
+                            .tip(L("secfuse.analysis2Tip", en: "Only measures the song. Fastest, and good for club tracks with clear drops."))
+                        FlatButton(L("secfuse.model2", en: "Listening"), active: st.algo == "model", compact: true) { set("model") }
+                            .tip(L("secfuse.model2Tip", en: "Goes by listening alone. Can be better for songs with verses and choruses."))
+                        FlatButton(L("core.why", en: "Details"), active: details, compact: true) { details.toggle() }
+                    }
+                }
+                if details {
+                    HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
+                        Text(SecfuseSectionsText.line(st)).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        FlatButton(L("beatlab.reveal", en: "Show model folder"), compact: true) {
                             NSWorkspace.shared.open(BeatlabTrackerText.existingFolder(URL(fileURLWithPath: st.modelPath)))
                         }
-                        .tip(L("secfuse.revealTip", en: "Show the model's folder: {p}", ["p": st.modelPath]))
+                        .tip(st.modelPath).fixedSize()
                     }
+                    .padding(.leading, Tokens.s3).padding(.bottom, Tokens.s3)
                 }
                 if let note = SecfuseSectionsText.note(st) { SyncNote(text: note, kind: .warn).padding(.bottom, Tokens.s2) }
             }
@@ -50,6 +59,14 @@ struct SecfuseSectionsRow: View {
 
 @MainActor
 enum SecfuseSectionsText {
+    /// [swshell] The row in plain words; `line` below is behind Details.
+    static func plain(_ st: SectionModelStatus) -> String {
+        var s = L("secfuse.plain", en: "Finds the verses, builds and drops in each song. The lights follow them.")
+        if st.running { s += " " + L("secfuse.plainRun", en: "Listening to a track now.") }
+        else if st.waiting > 0 { s += " " + L("secfuse.plainWait", en: "{n} tracks to listen to.", ["n": st.waiting]) + (st.held ? " " + L("secfuse.plainHeld", en: "Waiting until the decks stop.") : "") }
+        return s
+    }
+
     /// The one line that always shows: what decides the sections now, and what the model is doing.
     static func line(_ st: SectionModelStatus) -> String {
         var s: String

@@ -106,7 +106,7 @@ struct LightGenerateSheet: View {
                                 .font(Typo.small).foregroundStyle(Color.orange.opacity(0.9)).lineLimit(1).fixedSize()
                             Button(L("lsheet.reset", en: "Reset")) { p = resetToFeel() }
                                 .buttonStyle(.plain).font(Typo.small).foregroundStyle(Tokens.cyan).fixedSize()
-                                .help(L("lsheet.reset.h", en: "Every control back to the {f} feel, every effect on Auto (the colours and the variation stay)", ["f": LightNames.style(p.style)]))
+                                .help(L("lsheet.reset.h", en: "Every control back to the {f} feel, every effect on Auto (the colors and the variation stay)", ["f": LightNames.style(p.style)]))
                         }
                     }
                     .frame(height: 15, alignment: .leading)
@@ -116,7 +116,7 @@ struct LightGenerateSheet: View {
                   help: busyHelp, changed: p.feelChanges.contains("busy"), anchor: "lsheet.busy", tip: busyTip)
             scale(L("lsheet.flash", en: "Flash"), $p.strobe, lo: L("lsheet.none", en: "None"), hi: L("lsheet.every", en: "Every hit"),
                   help: flashHelp, changed: p.feelChanges.contains("flash"), anchor: "lsheet.flash")
-            row(L("lsheet.colours", en: "Colours")) {
+            row(L("lsheet.colours", en: "Colors")) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         LightColoursPicker(p: $p)
@@ -143,11 +143,11 @@ struct LightGenerateSheet: View {
 
     private var feelLine: String {
         switch p.style {
-        case "chill": L("lsheet.f.chill", en: "Chill: soft pulses and washes, no strobe, colours change slowly.")
-        case "party": L("lsheet.f.party", en: "Party: busy chases and runs, more strobe, colours change every phrase.")
-        case "big_room": L("lsheet.f.big", en: "Big room: big moves from the centre, strobe on every drop, long builds.")
-        case "restraint": L("lsheet.f.restraint", en: "Restraint: whites until colour is earned, slow sheets, one light in the quiet parts.")
-        default: L("lsheet.f.club", en: "Club: driving chases on the beat, strobe on drop hits, colours change per section.")
+        case "chill": L("lsheet.f.chill", en: "Chill: soft pulses and washes, no strobe, colors change slowly.")
+        case "party": L("lsheet.f.party", en: "Party: busy chases and runs, more strobe, colors change every phrase.")
+        case "big_room": L("lsheet.f.big", en: "Big room: big moves from the center, strobe on every drop, long builds.")
+        case "restraint": L("lsheet.f.restraint", en: "Restraint: whites until color is earned, slow sheets, one light in the quiet parts.")
+        default: L("lsheet.f.club", en: "Club: driving chases on the beat, strobe on drop hits, colors change per section.")
         }
     }
 
@@ -359,7 +359,7 @@ struct LightGenerateSheet: View {
                 .buttonStyle(FlatButtonStyle(.outline))
                 .disabled(ids.isEmpty || (ids.count == 1 && p.locks.seed))
                 .help(ids.count == 1 && p.locks.seed ? L("lv.locked", en: "The variation is locked")
-                                                     : L("lsheet.another.h", en: "A new variation with these settings (Keep this look / colours stay)"))
+                                                     : L("lsheet.another.h", en: "A new variation with these settings (Keep this look / colors stay)"))
             Button { go(newVariation: false) } label: {
                 Text(ids.count <= 1 ? L("light.sheet.go", en: "Generate") : L("light.sheet.goN", en: "Generate {n}", ["n": ids.count]))
             }
@@ -447,7 +447,7 @@ struct LightColoursPicker: View {
             LNativePopUp(title: label) { [p = $p, cat] in   // [aklight] native, built when it opens
                 var i = [LMenu.item(L("lc.auto", en: "Auto: chosen from the music"), checked: p.wrappedValue.colours == "auto") { p.wrappedValue.colours = "auto" }]
                 if let cat {
-                    i += [LMenu.divider, LMenu.header(L("lc.schemes", en: "Colour schemes"))]
+                    i += [LMenu.divider, LMenu.header(L("lc.schemes", en: "Color schemes"))]
                     i += cat.schemes.map { s in
                         LMenu.item("\(LSchemeCatalog.name(s))  ·  \(LSchemeCatalog.kind(s.kind))", checked: p.wrappedValue.colours == "scheme:" + s.id) { p.wrappedValue.colours = "scheme:" + s.id }
                     }

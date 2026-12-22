@@ -10,21 +10,30 @@ import SwiftUI
 struct BeatlabTrackerRow: View {
     let core: SummitCore?
     @State private var st: BeatTrackerStatus?
+    @State private var details = false
 
     var body: some View {
         // A stack, not a Group: it exists before the first answer, so its task runs.
         VStack(alignment: .leading, spacing: 0) {
             if let st {
-                SyncOption(L("beatlab.title", en: "Beat grids"), subtitle: BeatlabTrackerText.line(st)) {
+                SyncOption(L("beatlab.title", en: "Beat grids"), subtitle: BeatlabTrackerText.plain(st)) {
                     HStack(spacing: Tokens.s2) {
                         SyncLED(on: st.isSBT && st.modelPresent)
+                        FlatButton(L("core.why", en: "Details"), active: details, compact: true) { details.toggle() }
+                    }
+                }
+                if details {
+                    HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
+                        Text(BeatlabTrackerText.line(st)).font(Typo.small).foregroundStyle(Tokens.muted)
+                        Spacer()
                         FlatButton(L("beatlab.reveal", en: "Show model folder"), compact: true) {
                             let f = URL(fileURLWithPath: st.modelPath)
                             if st.modelPresent { NSWorkspace.shared.activateFileViewerSelecting([f]) }
                             else { NSWorkspace.shared.open(BeatlabTrackerText.existingFolder(f.deletingLastPathComponent())) }
                         }
-                        .tip(st.modelPath)
+                        .tip(st.modelPath).fixedSize()
                     }
+                    .padding(.leading, Tokens.s3).padding(.bottom, Tokens.s3)
                 }
                 if let note = BeatlabTrackerText.note(st) { SyncNote(text: note, kind: .warn).padding(.bottom, Tokens.s2) }
             }
@@ -42,6 +51,12 @@ struct BeatlabTrackerRow: View {
 
 @MainActor
 enum BeatlabTrackerText {
+    /// [swshell] The row in plain words; `line` (the tracker's name) is behind Details.
+    static func plain(_ st: BeatTrackerStatus) -> String {
+        st.isSBT ? L("beatlab.plain", en: "Finds every beat, so decks sync and loops land. Running at full accuracy.")
+            : L("beatlab.plainBasic", en: "Finds every beat, so decks sync and loops land. Running with less accuracy: a file is missing.")
+    }
+
     /// The one line that always shows: which tracker.
     static func line(_ st: BeatTrackerStatus) -> String {
         st.isSBT

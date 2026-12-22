@@ -154,8 +154,8 @@ struct LightJobUI: Equatable {
         case "stems": return L("light.job.stems", en: "Separating stems for the section model…")
         case "model": return L("light.job.model", en: "Section model listening…")
         case "show": return L("light.job.show", en: "Making the show…")
-        case "themes": return L("light.job.themes", en: "Making the colour set's themes…")
-        default: return L("light.job.analyse", en: "Analysing…")
+        case "themes": return L("light.job.themes", en: "Making the color set's themes…")
+        default: return L("light.job.analyse", en: "Analyzing…")
         }
     }
 }
@@ -960,7 +960,7 @@ final class LightModel {
             let batch = todo.count > Self.sectionsSeparateMax
             for (k, id) in todo.enumerated() {
                 if self.cancelGenerate { self.jobs[id] = nil; continue }
-                self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analysing…"))
+                self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analyzing…"))
                 do {
                     let info = try await app.api.performTrack(id)
                     guard info.exists else { throw LightError.missing(info.path) }

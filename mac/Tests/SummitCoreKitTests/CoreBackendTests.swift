@@ -46,6 +46,18 @@ func makeLegacy(_ path: String) {
 }
 
 @Suite(.serialized) @MainActor struct CoreBackendTests {
+    /// [swshell] "Back up now" replaces the waiting 6-hour check instead of adding one more endless chain.
+    @Test func oneBackupCheckWaitsHoweverOftenYouBackUp() async throws {
+        let (dir, m, api) = try setup()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await m.start(api: api)
+        m.backupIfDue(force: true)
+        let first = try #require(m.backupTimer)
+        m.backupIfDue(force: true)
+        #expect(first.isCancelled && m.backupTimer?.isCancelled == false)
+        m.backupTimer?.cancel()
+    }
+
     @Test func pathsNeverTheRealDatabaseInTests() {
         // Snapshot / UI-test mode without SUMMIT_CORE_DB: a temp copy of the real database, never the real one.
         #expect(CorePaths.resolve(env: ["SUMMIT_ROOT": "/nowhere-\(UUID().uuidString)"], testMode: true) == nil, "nothing to copy")

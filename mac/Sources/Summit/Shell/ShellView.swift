@@ -23,7 +23,9 @@ import SwiftUI
     private let topBarHost: ShellTopBar
     private let topLine = ShellLine()
     private let main = ShellMainView()
-    private let bottomLine = ShellLine()
+    /// [swshell] Solid: the screens' area runs on under the taller player bar (see `frames`), and a see-through line let
+    /// that one row of whatever is behind it show.
+    private let bottomLine = ShellLine(color: NSTokens.solidLine)
     private let playerHost: ShellPlayerArea
     private let toastHost: ShellToastView
     private var loops: [ShellObservation] = []

@@ -116,6 +116,66 @@ extension UIQA {
         }
     }
 
+    /// Perform's area is taller (its strip is lower than the player bar): hidden behind Library, one row of it showed
+    /// through the line above the player bar. The line's pixels must not depend on what is hidden.
+    @Test func nothingShowsThroughTheLineAboveThePlayer() async throws {
+        try await SharedStateGate.run {
+            let (app, h) = try host(.perform)
+            defer { h.close() }
+            await wait(0.8, h)
+            for s in [Screen.library, .map, .settings, .search] {
+                app.router.go(s); await wait(1.0, h)
+                let v = try #require(h.window.contentView), H = v.bounds.height
+                func row() throws -> [UInt32] {
+                    let r = NSRect(x: 0, y: v.isFlipped ? H - Tokens.playerBarHeight - 1 : Tokens.playerBarHeight, width: v.bounds.width, height: 1)
+                    let rep = try #require(v.bitmapImageRepForCachingDisplay(in: r))
+                    v.cacheDisplay(in: r, to: rep)
+                    let y = rep.pixelsHigh - 1   // the hairline: the last pixel row above the bar
+                    return (0..<rep.pixelsWide).map { x in rep.colorAt(x: x, y: y).map { UInt32($0.redComponent * 255) << 16 | UInt32($0.greenComponent * 255) << 8 | UInt32($0.blueComponent * 255) } ?? 0 }
+                }
+                let with = try row()
+                let kept = NSView.veiledViews.filter { !$0.isHidden && $0.isDescendant(of: v) }
+                #expect(!kept.isEmpty, "\(s): no kept screen behind it (nothing tested)")
+                kept.forEach { $0.isHidden = true }
+                let without = try row()
+                kept.forEach { $0.isHidden = false }
+                #expect(with == without, "\(s): \(zip(with, without).filter { $0 != $1 }.count) pixels of another screen show")
+                #expect(Set(with).count < 40, "\(s): the line isn't a line (\(Set(with).count) colours)")
+            }
+        }
+    }
+
+    /// The look-out runs only while asked, says a lost controller once (not on a single blip), and never opens a window.
+    @Test func gigWatchIsQuiet() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.perform), snapshot: true), w = GigWatch.shared
+            w.app = app
+            defer { w.liveChanged(false); w.app = nil }
+            w.controllerRead("X"); #expect(app.toasts.current == nil && !w.isRunning, "Live mode off: silent")
+            w.liveChanged(true)
+            #expect(w.isRunning)
+            w.controllerRead("DDJ-FLX10"); #expect(app.toasts.current == nil, "there from the start: nothing to say")
+            w.controllerRead(nil); #expect(app.toasts.current == nil, "one missed reading is a blip")
+            w.controllerRead(nil); #expect(app.toasts.current?.message.contains("DDJ-FLX10 is disconnected") == true)
+            #expect(app.toasts.current?.actionTitle != nil && !GigCheckPanel.shared.host.isOpen, "a message with a button, never a window")
+            w.controllerRead("DDJ-FLX10"); #expect(app.toasts.current?.message.contains("connected again") == true)
+            w.liveChanged(false); #expect(!w.isRunning)
+        }
+    }
+
+    /// The index: there, in the free margin, and a click on a section or a row inside one goes to it.
+    @Test func settingsIndexIsBesideTheColumn() async throws {
+        try await SharedStateGate.run {
+            let (_, h) = try host(.settings)
+            defer { h.close() }
+            await wait(1, h)
+            let i = try #require(h.frame("settings.index")), c = try #require(h.frame("settings.column"))
+            #expect(i.maxX <= c.minX + 1, "index \(i) over the column \(c)")
+            #expect(i.width > 100)
+        }
+    }
+
     /// ⇧/⌘ arrows are the player's keys; on the mix screens they do nothing (Space was guarded, these weren't).
     /// Handled = nil; `mixing` must swallow ⌘→, which elsewhere goes on to the menu.
     @Test func arrowsDoNothingOnTheMixScreens() async throws {

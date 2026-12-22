@@ -479,7 +479,7 @@ struct LightSyncWhy: View {
         let src: String = switch g.grid.source {
         case "user": L("lsync.g.user", en: "your grid")
         case "imported": L("lsync.g.imported", en: "the imported grid")
-        default: L("lsync.g.analysed", en: "the analysed grid")
+        default: L("lsync.g.analysed", en: "the analyzed grid")
         }
         var parts = [L("lsync.g.line", en: "Show clock {a} BPM from {b} ms; the deck plays {s}: {c} BPM from {d} ms.",
                        ["a": String(format: "%.2f", g.show_bpm), "b": String(format: "%.0f", g.show_beat0_ms), "s": src,
