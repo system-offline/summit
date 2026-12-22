@@ -238,7 +238,7 @@ pub struct ReferenceGrid {
 /// The analyzer's bias on MP3s (Summit beats sit this much later than rekordbox's once the timelines are aligned;
 /// median residual of 26 no-header MP3s on the Apple-exact decode, 2026-12-18). Used only to pick the class,
 /// never added to exported positions.
-const ANALYZER_MP3_BIAS_MS: f64 = 1.3;
+pub(crate) const ANALYZER_MP3_BIAS_MS: f64 = 1.3;
 
 /// Decide the offset for one file.
 /// `summit_grid`: Summit's (first beat ms, bpm) — needed only to measure against `reference`.

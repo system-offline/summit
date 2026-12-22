@@ -40,6 +40,9 @@ pub struct GridRef {
     /// Identity of the grid (source + numbers + markers); two grids with the same hash are the same.
     #[serde(default)]
     pub hash: String,
+    /// [onebar] The library isn't sure of this grid (it waits in the Beat 1 Checks).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
 }
 
 impl GridRef {
@@ -494,6 +497,9 @@ pub struct GridCheck {
     pub drift_beats: f64,
     /// The grid is not the one the show was made against (None = the show doesn't record one).
     pub changed: Option<bool>,
+    /// [onebar] The show counts the beats and bars of a grid with a confirmed beat 1 (the user's, or rekordbox's), and
+    /// the analysis' drops lie between those beats: the analysis is off, not the show.
+    pub show_right: bool,
 }
 
 /// The sync check of one show.
@@ -589,6 +595,7 @@ pub fn check(show: &Show, r: &SyncRef) -> SyncReport {
                 bar_beats: (whole as i64).rem_euclid(bpb),
                 drift_beats: (show.meta.bpm - g.bpm).abs() / g.bpm * (show.meta.duration_ms / mpb),
                 changed: show.sync.as_ref().and_then(|s| s.grid.as_ref()).map(|was| was.hash != g.hash),
+                show_right: false,
             });
         }
     }
@@ -599,7 +606,12 @@ pub fn check(show: &Show, r: &SyncRef) -> SyncReport {
     // A show whose drops were anchored on one reference is judged against that one (the other may
     // disagree with it: that is between the cues and the analysis, and a realign must not ping-pong).
     let anchored = rep.anchors.iter().find(|a| a.used).map(|a| a.from != "analysis");
-    let wa = worst(&|d| (d.analysis_off_beats, d.analysis_off_ms)).filter(|_| anchored != Some(true));
+    let between = |b: f64| (b - b.round()).abs() >= GRID_OFF_BEATS;
+    let show_right = rep.grid.as_ref().is_some_and(|g| {
+        matches!(g.grid.source.as_str(), "user" | "imported") && !g.grid.unsure && g.phase_beats.abs() < 0.1 && g.bar_beats == 0 && g.drift_beats < GRID_OFF_BEATS
+    }) && rep.drops.iter().any(|d| d.analysis_off_beats.is_some_and(|b| b.abs() >= IN_SYNC_BEATS && between(b)))
+        && rep.drops.iter().filter_map(|d| d.analysis_off_beats).all(|b| b.abs() < IN_SYNC_BEATS || between(b));
+    let wa = worst(&|d| (d.analysis_off_beats, d.analysis_off_ms)).filter(|_| anchored != Some(true) && !show_right);
     let wc = worst(&|d| (d.cue_off_beats, d.cue_off_ms)).filter(|_| anchored != Some(false));
     let has_ref = rep.drops.iter().any(|d| d.analysis_ms.is_some() || d.cue_ms.is_some());
     let grid_off = rep.grid.as_ref().is_some_and(|g| g.drift_beats >= GRID_OFF_BEATS || g.changed == Some(true) && g.phase_beats.abs() >= GRID_OFF_BEATS);
@@ -618,10 +630,16 @@ pub fn check(show: &Show, r: &SyncRef) -> SyncReport {
     } else if has_ref || rep.grid.is_some() {
         rep.status = "ok".into();
     }
+    if let Some(g) = rep.grid.as_mut() {
+        g.show_right = show_right;
+    }
     // what a realign would anchor on: every reference drop a show drop reaches (within anchor reach)
     let reach = ANCHOR_REACH_BEATS * mpb;
     let mut ta: Vec<f64> = rep.drops.iter().filter_map(|d| d.analysis_ms.filter(|_| d.analysis_off_ms.is_some_and(|o| o.abs() <= reach))).collect();
     ta.dedup();
+    if show_right {
+        ta.clear(); // nothing to realign to: the show has the better beats
+    }
     rep.to_analysis = ta.into_iter().map(|ms| DropAnchor { ms, from: "analysis".into() }).collect();
     let mut tc: Vec<(f64, bool)> = rep
         .drops

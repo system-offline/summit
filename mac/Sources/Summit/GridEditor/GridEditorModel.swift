@@ -285,7 +285,8 @@ final class GridEditorModel {
     /// A pad set since the step keeps its newer cue.
     static func moved(_ now: GEState, from a: GEState, to b: GEState) -> GEState {
         var s = now
-        if a.grid != b.grid || a.gridLocked != b.gridLocked { s.grid = b.grid; s.gridLocked = b.gridLocked }
+        // [onebar] the active row too: the grid shown can be the analysed one while the import is the active row
+        if a.grid != b.grid || a.gridLocked != b.gridLocked || a.activeSource != b.activeSource { s.grid = b.grid; s.gridLocked = b.gridLocked; s.activeSource = b.activeSource }
         if a.key != b.key || a.keySource != b.keySource || a.keyLocked != b.keyLocked { s.key = b.key; s.keySource = b.keySource; s.keyLocked = b.keyLocked }
         if a.cues != b.cues {
             func same(_ x: CoreCue, _ y: CoreCue) -> Bool { x.kind == y.kind && x.slot == y.slot && abs(x.startMs - y.startMs) < 0.5 && x.endMs == y.endMs }
