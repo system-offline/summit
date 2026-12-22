@@ -8,6 +8,7 @@
 //! - [`api`]: JSON method dispatch used by the C ABI (`perform/ffi`, feature `core`).
 
 pub mod api;
+pub mod beat1; // [onebar] which tracks need their beat 1 confirmed, the answers, the truth export
 pub mod compat;
 pub mod db;
 pub mod downloads; // [downloads] remote sources vs the library, staging, hand-off to Apple Music

@@ -316,7 +316,8 @@ struct LightRenderMicrosLabel: View {
     /// Room for three digits ("999 µs").
     /// [aklight] Its widest value (every digit pattern of "000 µs", with the kerning between mixed digits: "111 µs"
     /// needed 37 pt where "000 µs" measured 35).
-    static let width: CGFloat = LiveFont.width("000 µs", font)
+    /// [swperf] + 2: mixed digits ("358 µs") still needed 2 pt more; only seen on a busy Mac, where the time has three digits.
+    static let width: CGFloat = LiveFont.width("000 µs", font) + 2
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)

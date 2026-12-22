@@ -62,6 +62,10 @@ pub fn clap(pcm48: &[f32]) -> Result<ClapResult, String> {
 
 /// Mono 16 kHz → EffNet mean embedding (1280).
 pub fn effnet(pcm16: &[f32]) -> Result<(Vec<f32>, Timings), String> {
+    effnet_until(pcm16, &|| false)
+}
+
+fn effnet_until(pcm16: &[f32], cancelled: &(dyn Fn() -> bool + Sync)) -> Result<(Vec<f32>, Timings), String> {
     let t0 = std::time::Instant::now();
     let mel = dsp::effnet_mel(pcm16);
     let (b, patches) = dsp::effnet_patches(&mel);
@@ -72,6 +76,9 @@ pub fn effnet(pcm16: &[f32]) -> Result<(Vec<f32>, Timings), String> {
     let mut sum: Vec<f64> = Vec::new();
     let mut i = 0;
     while i < b {
+        if cancelled() {
+            return Err("cancelled".into());
+        }
         let n = (b - i).min(64);
         let out = models::run_effnet(&patches[i * per..(i + n) * per], n)?;
         if sum.is_empty() {
@@ -105,11 +112,20 @@ pub fn mono48_16(samples: &[f32], rate: u32, channels: u16) -> Result<(Vec<f32>,
 }
 
 pub fn track(samples: &[f32], rate: u32, channels: u16) -> Result<TrackEmbeddings, String> {
+    track_until(samples, rate, channels, &|| false)
+}
+
+/// [`track`], giving up with an error between its stages and model batches once `cancelled` says so (a deck
+/// started playing).
+pub fn track_until(samples: &[f32], rate: u32, channels: u16, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<TrackEmbeddings, String> {
     let t0 = std::time::Instant::now();
     let (x48, x16) = mono48_16(samples, rate, channels)?;
     let resample_ms = t0.elapsed().as_secs_f64() * 1e3;
+    if cancelled() {
+        return Err("cancelled".into());
+    }
     let (c, e) = std::thread::scope(|s| {
-        let h = s.spawn(|| effnet(&x16));
+        let h = s.spawn(|| effnet_until(&x16, cancelled));
         let c = clap(&x48);
         (c, h.join().unwrap_or_else(|_| Err("effnet panicked".into())))
     });

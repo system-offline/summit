@@ -75,8 +75,13 @@ extension PerformModel {
                 guard let info = try? await api.performTrack(uid) else { return }
                 guard let self, let engine = self.engine, self.trackIDs[d] == uid, engine.snapshot().deck(d).loadGen == gen else { return }
                 Self.sendGrids(engine, d, gen: gen, info.grids)
+                self.gridCheck[d] = info.gridCheck   // [onebar]
+                self.poorStaticFit[d] = info.poorStaticGridFit
                 if keyChanged { self.sendTrackInfo(d, id: uid, key: info.key) }
-                LightModel.shared.followDeckGrid(d, trackID: uid)
+                // [onebar] the show rides the user's grid only (or one it already follows, so an undo reaches it too)
+                if GridEditRefresh.gridsAreUsers(info.grids) || LightModel.shared.gridFollow[d]?.following == true {
+                    LightModel.shared.followDeckGrid(d, trackID: uid)
+                }
             }
         }
         return ds

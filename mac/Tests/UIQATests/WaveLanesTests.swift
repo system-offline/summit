@@ -125,6 +125,8 @@ extension UIQA {
     /// Four decks playing on the full Perform screen: what a frame costs in commits, encoders and bytes.
     @Test func aPlayingFrameIsOneCommit() async throws {
         try await PerformSetTests.onScreen { h, _, m in
+            let zoom = PerformWaveZoom.seconds   // an earlier suite may have left 64 s (more beat lines)
+            PerformWaveZoom.seconds = 8; defer { PerformWaveZoom.seconds = zoom }
             m.deckCount = 4
             try await PerformLayoutTests.load(4)
             h.pump(1.5)
@@ -166,6 +168,8 @@ extension UIQA {
             for d in 0..<4 { m.send(.play(deck: d)) }
             m.renderSinks()
             #expect((0..<4).allSatisfy { m.decks[$0].loaded })
+            // What a suite that pumps leaves: the 4 Hz tick waits for a status reply the held main queue can't deliver.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.7))
             let t0 = Date()
             UIQAState.reset()
             #expect(Date().timeIntervalSince(t0) < 1.5, "reset waited out its time limit")

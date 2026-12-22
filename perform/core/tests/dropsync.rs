@@ -28,19 +28,20 @@ fn sync_refs_grid_drops_and_cues() {
     let r = api::call(&core, "lighting.sync_refs", &json!({"uids": ["5753f02fe7cb4b52", "nope"]})).unwrap();
     assert!(r.get("nope").is_none());
     let t = &r["5753f02fe7cb4b52"];
-    assert_eq!(t["grid"]["source"], json!("imported"));
-    assert_eq!(t["grid"]["first_beat_ms"], json!(0.0));
+    // [onebar] the import is a BPM without a beat 1: the deck plays, and the lighting compares with, the analysed grid
+    assert_eq!(t["grid"]["source"], json!("analyzed"));
+    assert_eq!(t["grid"]["first_beat_ms"], json!(17.014));
     assert_eq!(t["grid"]["dynamic"], json!(false));
     let hash = t["grid"]["hash"].as_str().unwrap().to_string();
     assert_eq!(hash.len(), 16);
     assert_eq!(t["analysis_drops"], json!([45125.8, 115501.7]));
     assert_eq!(t["cues"], json!([{"ms": 43325.3, "name": "Drop 1", "slot": 3, "source": "analyzed"}, {"ms": 115505.7, "name": "Drop", "slot": null, "source": "analyzed"}]));
-    // another active grid = another hash; the user's unnamed hot cue D counts as a drop cue
+    // another grid on the deck = another hash; the user's unnamed hot cue D counts as a drop cue
     core.db
         .write(|c| {
             c.execute_batch(
                 "UPDATE beatgrids SET is_active = 0 WHERE track_id = 2035;
-                 UPDATE beatgrids SET is_active = 1 WHERE track_id = 2035 AND source = 'analyzed';
+                 INSERT INTO beatgrids (track_id, source, is_active, bpm, first_beat_ms, created_at, updated_at) VALUES (2035, 'user', 1, 133.0, 468.1, 0, 0);
                  UPDATE cues SET name = NULL, source = 'user', start_ms = 43308.3 WHERE track_id = 2035 AND slot = 3;",
             )?;
             Ok(())

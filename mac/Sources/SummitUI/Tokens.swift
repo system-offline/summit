@@ -41,6 +41,8 @@ public enum Tokens {
     public static let green = Color(hex: 0x6FFFE0)
     public static let violet = Color(hex: 0x6E8BFF)
     public static let danger = Color(hex: 0xFF5D7A)
+    /// Needs a look (amber): not an error, not fine.
+    public static let caution = Color(hex: 0xFFC46B)
     /// Text on a tube / light fill.
     public static let ink = Color(hex: 0x020814)
     /// Like heart (Ice Wire: the sign blue).

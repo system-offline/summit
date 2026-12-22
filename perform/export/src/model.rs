@@ -289,21 +289,9 @@ pub fn waveform_detail(c: &Connection, id: i64) -> summit_core::Result<Option<(f
     Ok(library::waveform(c, id, "detail")?.filter(|(f, _, d)| f == "rgb3band_u8" && !d.is_empty()).map(|(_, b, d)| (b, d)))
 }
 
-/// The grid to export: the active one, except a legacy import with no first beat (BPM only, unknown phase) yields to
-/// a user or analysed grid when there is one. Summit's own choice of active grid is not changed.
+/// The grid to export: the one Summit's decks play ([`library::played_grid`]).
 pub fn export_grid(gs: Vec<Beatgrid>) -> Option<Beatgrid> {
-    let phaseless = |g: &Beatgrid| g.source == "imported" && g.first_beat_ms <= 0.0 && g.markers.is_empty();
-    let active = gs.iter().find(|g| g.is_active).cloned();
-    match active {
-        Some(a) if phaseless(&a) => gs
-            .iter()
-            .filter(|g| !phaseless(g))
-            .min_by_key(|g| if g.source == "user" { 0 } else { 1 })
-            .cloned()
-            .or(Some(a)),
-        Some(a) => Some(a),
-        None => gs.into_iter().find(|g| !phaseless(g)),
-    }
+    library::played_grid(&gs).map(|p| p.grid)
 }
 
 /// Attach each track's timing. `reference`: rekordbox grids by lower-cased absolute path.

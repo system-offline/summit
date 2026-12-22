@@ -137,8 +137,12 @@ impl Service {
     /// Embed one decoded track and store it (embeddings, CLAP windows, preview point if none), then place it on the
     /// map. Called by the analyzer; also usable directly.
     pub fn embed_and_store(&self, track_id: i64, uid: &str, samples: &[f32], rate: u32, channels: u16) -> Result<LastJob, String> {
+        self.embed_and_store_until(track_id, uid, samples, rate, channels, &|| false)
+    }
+
+    fn embed_and_store_until(&self, track_id: i64, uid: &str, samples: &[f32], rate: u32, channels: u16, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<LastJob, String> {
         let t0 = Instant::now();
-        let r = embed::track(samples, rate, channels)?;
+        let r = embed::track_until(samples, rate, channels, cancelled)?;
         let now = now_ms();
         self.db
             .write(|c| {
@@ -304,7 +308,7 @@ impl Analyzer for EmbedAnalyzer {
             // samples / stingers and DJ mixes stay off the map (as in the Python app)
             return Ok(Output::Nothing);
         }
-        self.svc.embed_and_store(cx.track.id, &cx.track.uid, &p.samples, p.sample_rate, p.channels)?;
+        self.svc.embed_and_store_until(cx.track.id, &cx.track.uid, &p.samples, p.sample_rate, p.channels, &|| cx.cancelled())?;
         Ok(Output::Nothing)
     }
 }

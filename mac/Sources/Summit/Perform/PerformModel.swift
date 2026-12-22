@@ -252,6 +252,8 @@ final class PerformModel {
     /// [beatlab] Per deck: the loaded track's static-grid fit when it is poor (STATIC is dimmed, with the number in
     /// its tooltip); nil = fine, a constant track, or nothing loaded.
     var poorStaticFit: [Double?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    /// [onebar] Per deck: why the loaded track's grid still needs checking (`CorePlayedGrid.why`); nil = it doesn't.
+    var gridCheck: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
     /// Decks on screen: 2 or 4 (remembered).
     /// [akdecks] Remembered in `FastPrefs` (a write to `UserDefaults.standard` re-renders every `@AppStorage` view in
     /// the window: a 2 ⇄ 4 switch laid the whole window out twice); the old standard key is read once.
@@ -717,6 +719,7 @@ final class PerformModel {
             trackIDs[d] = nil
             savedCues[d] = nil
             poorStaticFit[d] = nil   // [beatlab]
+            gridCheck[d] = nil   // [onebar]
         }
         if new.hotcues != old.hotcues || new.cuePoint != old.cuePoint { scheduleCueSave(d) }
         if new.playing != old.playing || new.volume != old.volume || new.status != old.status { updateReference() }
@@ -863,6 +866,7 @@ final class PerformModel {
                 let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
                 Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
                 self.poorStaticFit[d] = info.poorStaticGridFit   // [beatlab]
+                self.gridCheck[d] = info.gridCheck   // [onebar]
                 RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
                 guard self.loadTokens[d] == token else { return }
                 self.sendTrackInfo(d, id: id, key: info.key)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
@@ -945,6 +949,7 @@ final class PerformModel {
         saveCuesNow(d)
         loadTokens[d] += 1
         poorStaticFit[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : poorStaticFit[$0] }   // [beatlab] the same track
+        gridCheck[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : gridCheck[$0] }
         trackIDs[d] = id
         loadingIDs[d] = nil
         deckErrors[d] = nil

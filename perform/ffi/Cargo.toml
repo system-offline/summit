@@ -53,6 +53,14 @@ name = "sections_ensure"
 required-features = ["core"]
 
 [[example]]
+name = "grid_align"
+required-features = ["core"]
+
+[[example]]
+name = "show_sync_count"
+required-features = ["core"]
+
+[[example]]
 name = "bulk_show"
 required-features = ["core"]
 

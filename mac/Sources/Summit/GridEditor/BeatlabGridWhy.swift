@@ -66,6 +66,11 @@ enum BeatlabGridWhyText {
                             warn: true))
         default: break
         }
+        if w.bar?.doubtful == true {
+            out.append(Part(text: L("ge.why.bar", en: "check beat 1"),
+                            help: L("ge.why.barHelp", en: "The beats are fine, but which one starts the bar was a close call. Check it by ear with Click, and move the downbeat if it is off."),
+                            warn: true))
+        }
         if let u = w.unsureMarkers, u > 0, w.klass != "unsure" {
             out.append(Part(text: L("ge.why.unsureBeats", en: u == 1 ? "1 unsure beat" : "{u} unsure beats", ["u": u]),
                             help: L("ge.why.unsureBeatsHelp", en: "Beats in passages without clear hits (breakdowns, intros): placed by carrying the tempo across. Shown gray in the deck's waveform.")))

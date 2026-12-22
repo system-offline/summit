@@ -107,6 +107,17 @@ enum PerfS {
     static var gridDynamic: String { t("gridDynamic", "DYNAMIC") }
     static var gridHelp: String { t("gridHelp", "Grid: STATIC = one tempo for the whole track; DYNAMIC = follows the track's tempo changes beat by beat. Sync, loops, beat jumps and quantize use the one shown. Click to switch; the track remembers it.") }
     static var gridUnsureHelp: String { t("gridUnsure", "The dynamic grid is unsure here (few clear hits): sync holds the tempo and corrects gently.") }
+    /// [onebar] The deck's grid was not confirmed (`PerformModel.gridCheck`).
+    static func gridNotChecked(_ why: String) -> String {
+        let r: String
+        switch why {
+        case "tempo": r = t("gridCheckTempo", "the measured tempo and the known BPM disagree; the measured one is playing")
+        case "octave": r = t("gridCheckOctave", "the analysis counts at double or half the known BPM; the beats play at the known BPM")
+        case "no_beat1": r = t("gridCheckNone", "only the BPM is known, so the beats simply start at 0:00")
+        default: r = t("gridCheckUnsure", "few clear beats to measure")
+        }
+        return t("gridCheckHead", "Grid not checked") + ": " + r + ". " + t("gridCheckDo", "File › Beat 1 Checks settles it in a few seconds.")
+    }
     // [beatlab] conf = share of the track's beats within 10 ms of the one-tempo grid
     static func gridStaticPoor(_ conf: Double, showing: Bool) -> String {
         let c = String(format: "%.2f", conf)

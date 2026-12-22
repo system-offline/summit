@@ -45,6 +45,7 @@ enum SnapshotRunner {
         window.ignoresMouseEvents = true   // invisible but on screen: never take the user's real clicks (Map agent)
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
         window.orderFrontRegardless()
+        window.makeFirstResponder(nil)   // as at launch
         await model.start()
         let loaded = Date()
         try? await Task.sleep(for: .seconds(o.wait))
@@ -106,6 +107,23 @@ enum SnapshotRunner {
                 m.changed()
             }
             try? await Task.sleep(for: .seconds(1.2))
+        }
+        // [swshell] SUMMIT_SNAPSHOT_PALETTE=<query> / SUMMIT_SNAPSHOT_GIG=1: the ⌘K list / the pre-gig check over the screen
+        // (their panels are windows of their own, which cacheDisplay can't capture: same views, same place).
+        func over<V: View>(_ v: V, _ s: CGSize) {
+            let c = window.contentView!, h = NSHostingView(rootView: v)
+            h.sizingOptions = []
+            h.frame = CGRect(x: ((c.bounds.width - s.width) / 2).rounded(), y: c.isFlipped ? 120 : c.bounds.height - 120 - s.height, width: s.width, height: s.height)
+            c.addSubview(h)
+        }
+        if let q = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_PALETTE"] {
+            let m = ShellPalette.makeModel(model); m.query = q
+            over(ShellPaletteView(m: m, run: { _ in }), ShellPaletteView.size)
+            try? await Task.sleep(for: .seconds(0.5))
+        } else if ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_GIG"] != nil {
+            let m = GigCheckModel(model); await m.read()
+            over(GigCheckView(m: m, close: {}), GigCheckView.size)
+            try? await Task.sleep(for: .seconds(0.5))
         }
         let view = window.contentView!.superview ?? window.contentView!
         if o.bench == "scroll" { benchScroll(view, model: model); ProcessExit.leave(0) }

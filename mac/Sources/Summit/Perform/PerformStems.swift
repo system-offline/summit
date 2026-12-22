@@ -66,11 +66,16 @@ final class PerformStemsModel {
     /// [zerocopy] Deck stems rows currently on a shown screen. [swperf] By place: the deck's own row and the "…" popover's
     /// copy (closing the popover must not stop the row's updates).
     enum Place: Int { case row = 0, popover = 100 }
-    /// [swcpu] Not observed, and the first read comes after the caller: the deck rows call `setShown` from inside a
-    /// `PKObservation`, which re-ran itself for ever on its own write (a whole core, on every screen).
+    /// Not observed, and written only on a change: the rows call this from their own observation (an observed write there
+    /// fired them again for ever, a whole core).
     @ObservationIgnored private var shownRows = Set<Int>()
+    /// Calls so far (tests: a resting screen makes none).
+    @ObservationIgnored private(set) var shownCalls = 0
     func setShown(_ d: Int, _ on: Bool, in place: Place = .popover) {
-        if on { if shownRows.insert(place.rawValue + d).inserted { DispatchQueue.main.async { [weak self] in self?.poll() } } } else { shownRows.remove(place.rawValue + d) }
+        shownCalls += 1
+        let k = place.rawValue + d
+        guard shownRows.contains(k) != on else { return }
+        if on { shownRows.insert(k); poll() } else { shownRows.remove(k) }
     }
 
     func start() {

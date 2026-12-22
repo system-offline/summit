@@ -13,6 +13,9 @@ extension UIQA {
 @MainActor @Suite(.serialized) struct FootprintWorkTests {
     struct Reading { var instr = 0.0, cycles = 0.0, cpu = 0.0, wake = 0.0, frames = 0.0, wave = 0.0 }
 
+    /// A/B runs: FOOTPRINT_ROUNDS=3 and more; the suite takes one round.
+    static let rounds = Int(ProcessInfo.processInfo.environment["FOOTPRINT_ROUNDS"] ?? "") ?? 1
+
     static func usage() -> rusage_info_v6 {
         var r = rusage_info_v6()
         withUnsafeMutablePointer(to: &r) { p in
@@ -49,12 +52,13 @@ extension UIQA {
             m.deckCount = 4
             try await PerformLayoutTests.load(4)
             @MainActor func show(_ s: Screen) { app.router.go(s); h.pump(1.5) }
-            for round in 0..<3 {
+            for round in 0..<Self.rounds {
                 for d in 0..<4 { m.send(.seek(deck: d, seconds: 0)); m.send(.play(deck: d)) }
                 show(.library); let base = Self.read(h, seconds: 3)
                 show(.perform); let r = Self.read(h, seconds: 3)
                 await Task.yield()
                 // Measured 2-3 % and 5-9 %; a view that re-runs itself for ever is 100 %.
+                #expect((r.instr - base.instr) / r.frames < 4_500_000, "a playing frame takes \((r.instr - base.instr) / r.frames / 1e6) M instructions (measured 2.3-2.5, was 3.2)")
                 #expect(base.cpu < 25, "4 decks playing behind the Library take \(base.cpu) % of a core")
                 #expect(r.cpu < 40, "4 decks playing on Perform take \(r.cpu) % of a core")
                 print(String(format: "[work] round %d ui_kinstr_per_frame %.1f ui_kcycles_per_frame %.1f engine_minstr_s %.1f ui_minstr_s %.1f wave_frames_s %.0f driver_hz %.0f wakeups_s %.0f base_wakeups_s %.0f engine_mcycles_s %.0f engine_cpu %.2f all_cpu %.2f",
@@ -130,7 +134,7 @@ extension UIQA {
             let threads = Self.named().filter { $0.0.hasPrefix("perform") }
             print("[wakes] engine threads: \(threads.map(\.0).sorted())")
             var all: [Double] = [], cut: [String: [Double]] = [:]
-            for _ in 0..<5 {
+            for _ in 0..<Self.rounds {
                 all.append(rate())
                 for (name, t) in threads {
                     thread_suspend(t)

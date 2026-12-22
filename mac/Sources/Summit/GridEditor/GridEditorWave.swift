@@ -25,7 +25,7 @@ enum GEColors {
 }
 
 /// Bands of an rgb3band waveform drawn into `rect` for track time [t0, t1).
-private func drawWave(_ ctx: inout GraphicsContext, _ w: GEWave, _ rect: CGRect, _ t0: Double, _ t1: Double, dim: Bool = false) {
+func drawWave(_ ctx: inout GraphicsContext, _ w: GEWave, _ rect: CGRect, _ t0: Double, _ t1: Double, dim: Bool = false) {
     guard w.bins > 0, w.bps > 0, t1 > t0 else { return }
     let cols = max(1, Int(rect.width))
     let mid = rect.midY
@@ -112,12 +112,16 @@ struct GEZoomedWave: View {
                         ctx.stroke(p, with: .color(Tokens.green), lineWidth: 1)
                     }
                     if model.markers.count > 1 {
+                        // [onebar] a grid that follows every beat has a marker per beat: small ticks, the BPM on the picked one only
+                        let everyBeat = model.markers.count * 2 > model.beats.count
                         for (i, m) in model.markers.enumerated() {
                             let t = (markerDrag?.0 == i ? markerDrag!.1 : m.t) + shift
                             guard t >= t0 - 1, t <= t1 + 1 else { continue }
+                            let small = everyBeat && model.selectedMarker != i, r: CGFloat = small ? 2.5 : 6
                             var p = Path()
-                            p.move(to: CGPoint(x: x(t) - 6, y: 2)); p.addLine(to: CGPoint(x: x(t) + 6, y: 2)); p.addLine(to: CGPoint(x: x(t), y: 12)); p.closeSubpath()
-                            ctx.fill(p, with: .color(model.selectedMarker == i ? Tokens.hi : Tokens.green))
+                            p.move(to: CGPoint(x: x(t) - r, y: 2)); p.addLine(to: CGPoint(x: x(t) + r, y: 2)); p.addLine(to: CGPoint(x: x(t), y: small ? 6 : 12)); p.closeSubpath()
+                            ctx.fill(p, with: .color(model.selectedMarker == i ? Tokens.hi : Tokens.green.opacity(small ? 0.6 : 1)))
+                            if small { continue }
                             ctx.draw(Text(String(format: "%.2f", m.bpm)).font(Typo.mono(9.5)).foregroundColor(Tokens.green), at: CGPoint(x: x(t) + 8, y: 7), anchor: .leading)
                         }
                     }
