@@ -301,7 +301,7 @@ fn generation_stays_fast() {
     let ms = t0.elapsed().as_secs_f64() * 1e3 / 5.0;
     eprintln!("club with auto scheme: {ms:.2} ms per show (debug build)");
     assert!(ms < 60.0, "{ms} ms (debug); release target < 5 ms");
-    assert_eq!(LIBRARY.len(), 28);
+    assert_eq!(LIBRARY.len(), 30);
 }
 
 // ------------------------------------------------------------------ [redfix] saturated stays saturated
@@ -430,4 +430,24 @@ fn a_voice_alone_gets_the_center_light() {
     assert!(on(&a, false));
     assert!(!on(&a, true), "Big moments off");
     assert!(!on(story(), false), "nobody sings there");
+}
+
+/// The last peak's new color comes from the song: the same track in twelve keys does not always end in one color.
+#[test]
+fn the_last_peaks_color_follows_the_key() {
+    let ends: std::collections::BTreeSet<Option<u8>> = (0..12)
+        .map(|k| {
+            let mut a = story().clone();
+            for t in &mut a.traits {
+                (t.tonic, t.mode, t.key_clarity) = (k, 1.0, 0.8);
+            }
+            let mut p = GenParams::preset("club");
+            p.scheme = "auto".into();
+            let s = generate_with(&a, &p);
+            let last = s.sections.iter().filter(|x| x.why.contains("earns a new color")).last().unwrap_or_else(|| panic!("key {k}: no new color"));
+            let sp = s.schemes.iter().find(|x| x.start <= last.start + 1e-6 && last.start < x.end).unwrap();
+            hue_family(&by_id(&sp.scheme).unwrap().base.target.to_f())
+        })
+        .collect();
+    assert!(ends.len() >= 4, "{ends:?}");
 }

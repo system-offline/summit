@@ -406,12 +406,12 @@ pub fn col_x(map: &PixelMap, fi: usize, j: usize, n: usize) -> f32 {
 /// A single-cell fixture's view of a pixel pattern: the mean of its column.
 pub fn column_mean(fx: &super::PixelFx, frame: &Frame, x: f32, j: usize, n: usize) -> [f32; 3] {
     let mut e = [0.0f32; 3];
-    let rows = [2usize, 6, 9, 13];
-    for &r in &rows {
+    // every row: with only a few of them a falling segment blinked on and off as it passed each one
+    for r in 0..VROWS {
         let px = Px { x, y: (r as f32 + 0.5) / VROWS as f32, col: j as u16, ncol: n as u16, row: r as u16, nrow: VROWS as u16 };
         let s = effects::sample(fx, frame, &px);
         for k in 0..3 {
-            e[k] += s[k] / rows.len() as f32;
+            e[k] += s[k] / VROWS as f32;
         }
     }
     // a column mean is dim compared with the brightest cell: lift it so wedges read

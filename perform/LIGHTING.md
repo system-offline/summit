@@ -69,6 +69,9 @@ no limit beside Master on the Lighting screen (`{"type":"flash_limit","per_s":3}
   itself at half the rise and half the area. Window 1.025 s.
 - Over the limit, the lights that are too fast become a pulse on the beat (or the slowest musical step that fits),
   holding the brightest look asked for and falling to 30 %. The others play on, unless the whole rig is over.
+- Shows are written to stay inside it (`GenParams.flash_limit`): when two hits a beat would be over the limit, moves walk
+  with the kick (`MotionFx.walk`), Groove's notes between beats go to one light at a time, bar patterns light a segment
+  once a beat. Made while the limit is 5 or off, they may hit faster. Tests: `looks.rs`.
 - It lowers the risk for photosensitive people; it cannot rule it out, and it has not been measured on the real rig.
 
 ### Breakdown moments (`perform/lighting/src/moments.rs`)

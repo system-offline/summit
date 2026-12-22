@@ -234,3 +234,53 @@ fn a_long_drop_is_not_one_sweep_from_end_to_end() {
     }
     assert!(seen > 0, "the drop has sweeps");
 }
+
+/// Mean share of the rig the output's flash limit (3 a second) has to change while `show` plays.
+fn held_back(show: &Show) -> f32 {
+    use perform_lighting::render::{pad2, DeckShow};
+    use perform_lighting::{DeckInput, MixInput, Renderer, Settings};
+    let mut r = Renderer::new(rig());
+    let s = Settings { autoloop: None, flash_limit: 3, ..Default::default() };
+    r.decks[0] = Some(DeckShow { show: std::sync::Arc::new(r.prepare(show.clone())), gen: Some(1) });
+    let n = (show.meta.duration_ms * 0.044) as usize;
+    let mut sum = 0.0;
+    for k in 0..n {
+        let t = k as f64 / 44.0;
+        let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: t, rate: 1.0, volume: 1.0, bpm: show.meta.bpm, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+        r.render(&MixInput { decks: pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: t }, t, &s);
+        sum += r.flash.changed;
+    }
+    sum / n as f32
+}
+
+/// [flash] Shows are written to one hit a beat, so the limit at the output has next to nothing to hold back; with the
+/// limit off they may hit faster, and then it would have.
+#[test]
+fn a_show_stays_inside_the_flash_limit_on_its_own() {
+    let mean = |limit: u8| {
+        (1..=6).map(|seed| {
+            let mut p = GenParams { seed, movement: 0.9, ideas: IdeaParams::auto(), flash_limit: limit, ..GenParams::preset("club") };
+            p.rows = Some(Default::default());
+            held_back(&generate_with(story(), &p))
+        }).sum::<f32>() / 6.0
+    };
+    let (kept, free) = (mean(3), mean(0));
+    println!("[flash] light changed by the limit: {:.1} % (written for 3 a second), {:.1} % (written without a limit)", kept * 100.0, free * 100.0);
+    assert!(kept < 0.05, "{kept}");
+    assert!(free > 1.5 * kept, "{free} against {kept}");
+}
+
+/// [flash] A move that walks with the kick lights no lamp twice within a beat; the same move without it does.
+#[test]
+fn a_walking_move_rises_once_a_beat() {
+    let rises = |fx: &MotionFx, x: f32, a: f64| {
+        let l: Vec<f32> = (0..=40).map(|k| look(fx, a + k as f64 / 40.0 * 0.99, x, None, [255.0, 0.0, 0.0, 0.0, 0.0, 0.0]).1).collect();
+        l.windows(2).filter(|w| w[1] > w[0] + 0.02).count()
+    };
+    let mut f = MotionFx::new(Shape::PingPong, 4.0);
+    (f.pump, f.floor) = (0.5, 0.1);
+    let within = |f: &MotionFx| (0..8).flat_map(|b| (0..10).map(move |i| (b, i))).map(|(b, i)| rises(f, i as f32 / 9.0, b as f64 + 0.001)).sum::<usize>();
+    assert!(within(&f) > 0, "gliding, light arrives between the kicks");
+    f.walk = true;
+    assert_eq!(within(&f), 0, "walking, it only arrives on them");
+}

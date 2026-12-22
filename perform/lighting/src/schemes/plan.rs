@@ -201,6 +201,55 @@ fn hash01(a: u64, b: u64) -> f32 {
 /// How far a track's own lean moves a scheme's score (0..1 scale).
 const TRACK_LEAN: f32 = 0.13;
 
+type SongHue = (f32, &'static str, f32, f32);
+
+/// The song's own place on the color wheel: its key, one step around the circle of fifths per 30° (C red, G orange,
+/// D yellow, A and E green, F sharp cyan, A flat blue, E flat violet, B flat magenta; a minor key takes its relative
+/// major's), turned by how bright it sounds: highs on top toward the next colors, a dark mix back the other way (nearly
+/// half of a real library shares one key). (hue 0..1, key, how sure 0..1, brightness); None when the harmony is unclear.
+fn song_hue(a: &Analysis) -> Option<SongHue> {
+    let (mut w, mut clear, mut tot, mut high) = ([0.0f32; 24], 0.0, 0.0, 0.0);
+    for (t, s) in a.traits.iter().zip(&a.sections) {
+        let b = s.end_beat.saturating_sub(s.start_beat) as f32;
+        tot += b;
+        high += b * s.high;
+        if t.key_clarity >= 0.35 {
+            w[(t.tonic % 12) as usize + if t.mode < 0.0 { 12 } else { 0 }] += b * t.key_clarity;
+            clear += b * t.key_clarity;
+        }
+    }
+    let (i, x) = w.iter().copied().enumerate().max_by(|x, y| x.1.total_cmp(&y.1))?;
+    if x <= 0.0 || tot <= 0.0 {
+        return None;
+    }
+    const NAMES: [&str; 24] = [
+        "C major", "D flat major", "D major", "E flat major", "E major", "F major", "F sharp major", "G major", "A flat major", "A major", "B flat major", "B major", "C minor", "C sharp minor", "D minor",
+        "E flat minor", "E minor", "F minor", "F sharp minor", "G minor", "A flat minor", "A minor", "B flat minor", "B minor",
+    ];
+    let major = if i >= 12 { (i - 12 + 3) % 12 } else { i };
+    // fifths from C: 0 = C, 1 = G … 11 = F
+    let fifth = (major * 7) % 12;
+    // (0.53 … 0.76 from the darkest to the brightest tenth of a 112-track library)
+    let bright = high / tot - 0.65;
+    let hue = (fifth as f32 / 12.0 + (2.2 * bright).clamp(-0.4, 0.4)).rem_euclid(1.0);
+    Some((hue, NAMES[i], (x / clear.max(1e-3)).min(1.0) * (clear / tot * 2.0).min(1.0), bright))
+}
+
+/// 0..1: how near a scheme's lead color is to the song's hue. Whites have no hue: they sit in the middle.
+fn near_song(s: &Scheme, song: Option<SongHue>) -> f32 {
+    let Some((h, _, sure, _)) = song else { return 0.5 };
+    let (sh, sat, _) = super::hsv(super::appearance(&s.base.target.to_f()));
+    if sat < 0.3 {
+        return 0.5;
+    }
+    let d = (sh - h).rem_euclid(1.0);
+    0.5 + sure * (0.5 - 2.0 * d.min(1.0 - d))
+}
+
+/// How far the song's key moves a scheme's score: a lean for the song, a real say in what its last peak earns.
+const KEY_LEAN: f32 = 0.08;
+const KEY_EARNS: f32 = 0.4;
+
 /// How well `s` suits section `f` (0..1) and the effect reason worth telling.
 fn score(track: u64, s: &Scheme, si: usize, f: &Feat, p: &GenParams, effects: &[(EffectKind, f32)]) -> (f32, Option<(EffectKind, &'static str)>) {
     let (lo, hi) = s.energy;
@@ -327,9 +376,16 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
     // with Earned Colour on, the whites are already the block's: the scheme is the colour it earns
     let earn = p.blocks.earned_colour.on;
     let cands: Vec<&'static Scheme> = LIBRARY.iter().filter(|s| !s.explicit_only && !(earn && s.kind == SchemeKind::Whites)).collect();
+    let song = song_hue(a);
     // S[c][i]
     let table: Vec<Vec<(f32, Option<(EffectKind, &'static str)>)>> =
-        cands.iter().map(|s| (0..n).map(|i| score(track, s, i, &feats[i], p, &effects[i])).collect()).collect();
+        cands
+            .iter()
+            .map(|s| {
+                let lean = KEY_LEAN * near_song(s, song);
+                (0..n).map(|i| { let x = score(track, s, i, &feats[i], p, &effects[i]); (x.0 + lean, x.1) }).collect()
+            })
+            .collect();
     let total = |c: usize, pick: &dyn Fn(&Feat) -> bool| -> (f32, f32) {
         let mut s = 0.0;
         let mut w = 0.0;
@@ -436,10 +492,19 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
                 let end = last_drop.unwrap_or(at);
                 let on = |f: &Feat| (at..=end).any(|i| std::ptr::eq(f, &feats[i]));
                 let fit = |c: usize| { let (s, w) = total(c, &on); s / w.max(1.0) };
-                // far enough to be news, near enough in fit to be right for the music
-                let next = (0..cands.len()).filter(|&c| sat(c) && !used.contains(&c) && apart(c, now) >= 60.0 && cands[c].kind != SchemeKind::Whites).max_by(|&x, &y| fit(x).total_cmp(&fit(y)));
-                if let Some(c) = next.filter(|&c| fit(c) >= fit(now) - 0.3) {
-                    let why = format!("the last peak earns a new color: {} after {}", cands[c].name, cands[now].name);
+                // far enough to be news (white after a color is), right for the music, and then the song's own: its key
+                // on the color wheel. Without a clear key a bright song may go white.
+                let bright = (at..=end).map(|i| feats[i].high).sum::<f32>() / (end + 1 - at) as f32;
+                // (a song that keeps changing key still has a main one: here it counts in full)
+                let song = song.filter(|s| s.2 >= 0.2).map(|s| (s.0, s.1, 1.0, s.3));
+                let own = |c: usize| {
+                    let white = if sat(c) { 0.0 } else { 0.25 * (bright - 0.5) + if song.is_none() { 0.05 } else { -0.05 } };
+                    0.4 * fit(c) + KEY_EARNS * near_song(cands[c], song) + white
+                };
+                let next = (0..cands.len()).filter(|&c| !used.contains(&c) && (!sat(c) || apart(c, now) >= 60.0) && fit(c) >= fit(now) - 0.3).max_by(|&x, &y| own(x).total_cmp(&own(y)));
+                if let Some(c) = next {
+                    let key = song.filter(|_| near_song(cands[c], song) > 0.65).map(|s| format!(", from {}{}", s.1, if s.3 > 0.05 { " and a bright mix" } else if s.3 < -0.05 { " and a dark mix" } else { "" })).unwrap_or_default();
+                    let why = format!("the last peak earns a new color: {} after {}{key}", cands[c].name, cands[now].name);
                     chosen[at..=end].fill(c);
                     used.push(c);
                     notes.push(format!("{why} ({:.2} vs {:.2} there)", fit(c), fit(now)));
