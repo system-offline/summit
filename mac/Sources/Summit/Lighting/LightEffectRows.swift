@@ -92,7 +92,7 @@ enum LightRow: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .chases: L("lr.chases.h", en: "lights stepping fixture to fixture on the beat")
         case .pulses: L("lr.pulses.h", en: "the whole rig hitting with the kick")
-        case .moves: L("lr.moves.h", en: "ping-pong, comet, centre out… across the rig, and the fills at phrase ends")
+        case .moves: L("lr.moves.h", en: "ping-pong, comet, center out… across the rig, and the fills at phrase ends")
         case .bars: L("lr.bars.h", en: "anything running up or down a bar. Off: each bar lights whole, one color")
         case .builds: L("lr.builds.h", en: "chase speeds up into the drop, strobe ramp, wash to white")
         case .blackout: L("lr.blackout.h", en: "one dark beat, then the drop")

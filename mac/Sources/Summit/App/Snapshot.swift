@@ -122,7 +122,12 @@ enum SnapshotRunner {
             try? await Task.sleep(for: .seconds(0.5))
         } else if ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_GIG"] != nil {
             let m = GigCheckModel(model); await m.read()
+            if let x = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_SET"] {   // [swshell] Tonight's Set: a playlist's name
+                let t = TonightModel(model); t.pick(model.playlists.playlists.first { $0.name == x }?.id, save: false); await t.read()
+                over(TonightView(m: t, close: {}), TonightView.size)
+            } else {
             over(GigCheckView(m: m, close: {}), GigCheckView.size)
+            }
             try? await Task.sleep(for: .seconds(0.5))
         }
         // [swlib] SUMMIT_SNAPSHOT_SETCHECK=list|bridge: Playlists with the Set check's content where its popover opens
@@ -161,6 +166,9 @@ enum SnapshotRunner {
         view.displayIfNeeded()
         let bounds = view.bounds
         guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { fail("no bitmap") }
+        // [swshell] cacheDisplay draws the views, also the kept screens hidden by their layer: the picture showed what
+        // the app doesn't. Hidden for the picture.
+        NSView.veiledViews.forEach { $0.isHidden = true }
         view.cacheDisplay(in: bounds, to: rep)
         // Composite onto the window background (cacheDisplay leaves transparent areas transparent).
         let w = Int(bounds.width * o.scale), h = Int(bounds.height * o.scale)

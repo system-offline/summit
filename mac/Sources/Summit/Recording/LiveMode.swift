@@ -36,6 +36,7 @@ final class LiveMode {
         isOn = on
         UserDefaults.standard.set(on, forKey: "live.on")
         if announce { toasts?.show(on ? RecS.liveOn : RecS.liveOff) }
+        GigWatch.shared.liveChanged(on)   // [swshell] the pre-gig check once, then power and controller while live
         SessionGuard.shared.saveSoon()
     }
 

@@ -83,14 +83,13 @@ final class RecModel {
     var pollInterval: Double? { timer?.timeInterval }
 
     func wantFast(seconds: Double = 2) {
-        // [swcpu] 0 = the list closed: back to the slow rate (max() kept the hour the open list had asked for).
-        fastUntil = seconds <= 0 ? 0 : max(fastUntil, CACurrentMediaTime() + seconds)
+        fastUntil = max(fastUntil, CACurrentMediaTime() + seconds)
         ensurePolling()
     }
 
     /// [swperf] The list or the health panel closed: `wantFast(0)` never shortened anything, so the engine's recording
     /// status was read 10x a second for up to an hour after a look at the list.
-    func stopFast() { fastUntil = 0 }
+    func stopFast() { fastUntil = 0; if timer != nil { ensurePolling() } }   // [swcpu] and back to 1 Hz at once
     var wantsFast: Bool { CACurrentMediaTime() < fastUntil }
 
     @ObservationIgnored private var tickN = 0

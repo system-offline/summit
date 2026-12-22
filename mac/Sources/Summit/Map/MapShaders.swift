@@ -72,6 +72,7 @@ struct PointOut {
     float size [[point_size]];
     float3 color;
     float alpha;
+    float px;          // drawn size in pixels (the edge stays about one pixel at any zoom)
 };
 
 vertex PointOut pointVert(uint vid [[vertex_id]],
@@ -90,6 +91,7 @@ vertex PointOut pointVert(uint vid [[vertex_id]],
     PointOut o;
     o.pos = u.viewProj * float4(p, 1.0);
     o.size = max(1.0, u.dotPx * sizes[vid] * u.zoom * persp * (halo > 0.5 ? 3.2 : 1.0));
+    o.px = o.size;
     o.color = s.rgb;
     o.alpha = s.a;
     return o;
@@ -97,7 +99,7 @@ vertex PointOut pointVert(uint vid [[vertex_id]],
 
 fragment float4 coreFrag(PointOut in [[stage_in]], float2 pc [[point_coord]]) {
     float r = length(pc - 0.5);
-    float a = smoothstep(0.5, 0.36, r);
+    float a = smoothstep(0.5, 0.5 - min(0.14, 1.4 / in.px), r);   // [swshell] was 14 % of the dot: soft when zoomed in
     if (a <= 0.0) discard_fragment();
     float3 c = mix(in.color, float3(1.0), smoothstep(0.26, 0.0, r) * 0.35);   // hot centre
     return float4(c, a * in.alpha);
@@ -274,10 +276,10 @@ fragment float4 labelFrag(LabelOut in [[stage_in]], texture2d<float> atlas [[tex
     constexpr sampler smp(filter::linear, address::clamp_to_edge);
     float2 g = atlas.sample(smp, in.uv).rg;
     float glyph = g.r;
-    float halo = min(1.0, g.g * 1.25) * 0.9 * (1.0 - glyph);
+    float halo = min(1.0, g.g * 2.2) * 0.94 * (1.0 - glyph);   // [swshell] nearly solid next to the letters: they sit on stars
     float3 bg = float3(2.0, 5.0, 14.0) / 255.0;
     float a = glyph + halo;
-    float3 rgb = mix(in.color, float3(1.0), 0.35) * glyph + bg * halo;
+    float3 rgb = mix(in.color, float3(1.0), 0.6) * glyph + bg * halo;
     return float4(rgb, a) * in.opacity;
 }
 """#

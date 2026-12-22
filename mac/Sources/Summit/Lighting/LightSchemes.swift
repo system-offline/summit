@@ -75,7 +75,7 @@ struct LSchemePicker: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         HStack(alignment: .firstTextBaseline, spacing: Tokens.s3) {
-            HStack(spacing: 4) { Text(L("ls.title", en: "Scheme")).labelStyle(10); EGLink("colour.scheme.auto") }.frame(width: 110, alignment: .leading)   // [guide]
+            HStack(spacing: 4) { Text(L("ls.title", en: "Scheme")).labelStyle(10); EGLink("color.scheme.auto") }.frame(width: 110, alignment: .leading)   // [guide]
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: Tokens.s2) {
                     LNativePopUp(title: label) { [p = $p, cat] in   // [aklight] native, built when it opens

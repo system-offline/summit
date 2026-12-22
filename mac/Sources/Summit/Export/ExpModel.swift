@@ -365,8 +365,8 @@ enum ExpText {
         switch code {
         case "no_file": return L("exp.i.noFile", en: "No audio file")
         case "file_missing": return L("exp.i.fileMissing", en: "File missing: not exported")
-        case "no_grid": return L("exp.i.noGrid", en: "No beat grid: players will analyse BPM themselves")
-        case "grid_unanalyzed": return L("exp.i.gridUnanalyzed", en: "Imported BPM without a first beat: analyse it for an in-phase grid")
+        case "no_grid": return L("exp.i.noGrid", en: "No beat grid: players will analyze BPM themselves")
+        case "grid_unanalyzed": return L("exp.i.gridUnanalyzed", en: "Imported BPM without a first beat: analyze it for an in-phase grid")
         case "no_key": return L("exp.i.noKey", en: "No key")
         case "no_waveform": return L("exp.i.noWaveform", en: "No waveform yet: the player shows a blank waveform")
         case "mp3_offset_assumed": return L("exp.i.mp3Assumed", en: "MP3 timing assumed (+1 frame): no rekordbox reference grid to measure it")

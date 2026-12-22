@@ -97,6 +97,12 @@ public enum NSTokens {
     public static let faint = NSColor(Tokens.faint)
     public static let hi = NSColor.white
     public static let line = NSColor(Tokens.line)
+    /// `line` as it looks on `bg`, without transparency (for a line with something behind it).
+    public static let solidLine: NSColor = {
+        let l = line.usingColorSpace(.sRGB)!, b = bg.usingColorSpace(.sRGB)!, a = l.alphaComponent
+        func m(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x * a + y * (1 - a) }
+        return NSColor(srgbRed: m(l.redComponent, b.redComponent), green: m(l.greenComponent, b.greenComponent), blue: m(l.blueComponent, b.blueComponent), alpha: 1)
+    }()
     public static let lineSoft = NSColor(Tokens.lineSoft)
     public static let sign = NSColor(Tokens.sign)
     public static let tube = NSColor(Tokens.tube)

@@ -159,7 +159,7 @@ enum PLS {
     }
     static var treeHelpPlain: String {
         L("tree.helpPlain",
-          en: "Click a song to play it; ＋ adds it to the playlist (added songs grey out); › opens its similar songs. Drag the background or scroll to pan, pinch or ⌘+scroll to zoom.")
+          en: "Click a song to play it; ＋ adds it to the playlist (added songs gray out); › opens its similar songs. Drag the background or scroll to pan, pinch or ⌘+scroll to zoom.")
     }
     static var treeCreated: String { L("tree.created", en: "Started a new playlist") }
     static var treeAddedTip: String { L("tree.addedTip", en: "In the playlist: click to remove") }

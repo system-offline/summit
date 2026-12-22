@@ -4,7 +4,8 @@
 import Foundation
 import Testing
 
-private let areas = ["Settings", "Sync", "Shell", "Library", "Playlists", "Search", "Discover", "Tree", "Map", "Tagging"]
+/// [swshell] Every screen (it was ten of them; Perform, Lighting and the grid editor still said "colour" and "Analyse").
+private let areas = (try? FileManager.default.contentsOfDirectory(atPath: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/Summit").standardized.path)) ?? []
 
 private func sources() -> [(String, String)] {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/Summit").standardized
@@ -21,7 +22,7 @@ private func sources() -> [(String, String)] {
 
 private let lit = #""(?:[^"\\]|\\.)*""#
 /// L("key", en: "…" [+ "…"]
-private let call = try! NSRegularExpression(pattern: #"L\(\s*"# + lit + #"\s*,\s*en:\s*("# + lit + #"(?:\s*\+\s*"# + lit + #")*)"#)
+private let call = try! NSRegularExpression(pattern: #"(?:\bL|(?<![\w.])[tT])\(\s*"# + lit + #"\s*,\s*(?:en:\s*)?("# + lit + #"(?:\s*\+\s*"# + lit + #")*)"#)
 
 private func calls() -> [(file: String, line: Int, en: String)] {
     sources().flatMap { file, s -> [(file: String, line: Int, en: String)] in
@@ -35,7 +36,7 @@ private func calls() -> [(file: String, line: Int, en: String)] {
 }
 
 @Test func libraryAndSettingsStringsUseUSSpelling() {
-    let uk = try! NSRegularExpression(pattern: #"\b(analys(e|ed|es|ing)|colour\w*)\b"#, options: [.caseInsensitive])
+    let uk = try! NSRegularExpression(pattern: #"\b(analys(e|ed|ing)|(re)?colour\w*|neighbour\w*|centre\w*|grey\w*|favourite\w*|behaviour\w*)\b"#, options: [.caseInsensitive])
     let bad = calls().filter { uk.firstMatch(in: $0.en, range: NSRange(location: 0, length: ($0.en as NSString).length)) != nil }
         .map { "\($0.file):\($0.line) \($0.en.prefix(80))" }
     #expect(bad.isEmpty, "UK spelling (use analyze / color): \(bad)")

@@ -34,17 +34,33 @@ struct ShellCommand: Identifiable {
 
     private static let editing: Set<Selector> = [#selector(NSText.cut(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:)), #selector(NSText.selectAll(_:))]
 
+    /// Validation, as when the menu opens. The Edit menu's by hand: macOS's own "Start Dictation…" in it waits 5 ms on
+    /// the main thread, and neither it nor the text commands are in the list.
+    static func validate(_ m: NSMenu) {
+        guard m.autoenablesItems, m.delegate == nil, m.items.contains(where: { $0.action.map(editing.contains) ?? false }) else { m.update(); return }
+        for i in m.items {
+            guard let a = i.action, !editing.contains(a), !systemAdded.contains(NSStringFromSelector(a)) else { continue }
+            i.isEnabled = allowed(i, a)
+        }
+    }
+    private static func allowed(_ i: NSMenuItem, _ a: Selector) -> Bool {
+        guard let t = NSApp.target(forAction: a, to: i.target, from: i) as AnyObject? else { return false }
+        if let v = t as? NSMenuItemValidation { return v.validateMenuItem(i) }
+        if let v = t as? NSUserInterfaceValidations { return v.validateUserInterfaceItem(i) }
+        return true
+    }
+
     /// Every item of the menu bar, once: title, menu name, shortcut, enabled as the menu would show it.
     static func fromMenu(_ menu: NSMenu?) -> [ShellCommand] {
         var out: [ShellCommand] = [], seen: Set<String> = []
         func walk(_ m: NSMenu, _ path: String) {
-            m.update()   // validation, as when the menu opens
+            validate(m)
             for i in m.items where !i.isSeparatorItem && !i.isHidden {
                 if let sub = i.submenu {
                     if sub !== NSApp?.servicesMenu { walk(sub, path.isEmpty ? i.title : path + " › " + i.title) }
                     continue
                 }
-                guard let action = i.action, !editing.contains(action), i.title != ShellPaletteS.menu, i.title != GigCheckPanel.menu, !systemAdded.contains(i.action.map(NSStringFromSelector) ?? ""),
+                guard let action = i.action, !editing.contains(action), i.title != ShellPaletteS.menu, i.title != GigCheckPanel.menu, i.title != TonightPanel.menu, !systemAdded.contains(i.action.map(NSStringFromSelector) ?? ""),
                       action != #selector(NSWindow.makeKeyAndOrderFront(_:)) else { continue }
                 let title = i.title.split(separator: "\t").first.map(String.init) ?? i.title
                 let id = path + "/" + title
@@ -85,6 +101,7 @@ struct ShellCommand: Identifiable {
             ShellCommand(id: id, title: t, group: g, keys: keys, also: also, run: run)
         }
         var out = [
+            c("live.set", TonightPanel.menu, live, "prepare playlist stems shows analyze missing files ready") { TonightPanel.shared.open(model) },
             c("live.gig", GigCheckPanel.menu, live, keys: "⇧⌘G", "ready preflight sound controller power disk") { GigCheckPanel.shared.open(model) },
             c("live.audio", perf.audioOn ? L("cmd.audioOff", en: "Stop Perform's Audio") : L("cmd.audioOn", en: "Start Perform's Audio"), live, "sound engine decks") {
                 perf.audioOn ? perf.stopAudio() : perf.startAudio()
@@ -97,7 +114,7 @@ struct ShellCommand: Identifiable {
             c("lib.backup", L("cmd.backup", en: "Back Up the Library Database"), lib, "copy save") { model.core.backupIfDue(force: true) },
         ]
         for (p, t, also) in [("database", L("core.title", en: "Library database"), "analysis backup folder scan"),
-                             ("tags", L("cmd.set.tags", en: "Tags"), "categories colours colors rename merge"),
+                             ("tags", L("cmd.set.tags", en: "Tags"), "categories colors colors rename merge"),
                              ("sound", L("ml.title", en: "Sound features"), "vibe search map fingerprints"),
                              ("audio", AudioOutS.title, "sound device headphones speakers controller phones master"),
                              ("library", L("cmd.set.folder", en: "Music folder"), "library location"),
@@ -161,6 +178,14 @@ struct ShellCommand: Identifiable {
     var query = "" { didSet { if query != oldValue { cursor = 0; refilter() } } }
     var cursor = 0
     private(set) var rows: [ShellCommand] = []
+    /// Rows made so far (the build ahead makes a few at a time).
+    @ObservationIgnored var limit = Int.max { didSet { if limit != oldValue { refilter() } } }
+    /// How much of the view exists (the build ahead adds a part at a time): 0 frame, 1 icon, 2 field, 3 hint, 4 list.
+    var stage = 4
+    /// Counts openings (the view focuses its field on each).
+    var opened = 0
+    /// Empty query, no commands: ready to be filled.
+    func reset() { all = []; if !query.isEmpty { query = "" }; cursor = 0 }
 
     private func refilter() {
         var r = ShellCommands.filter(all, query: query, recent: recent)
@@ -168,7 +193,7 @@ struct ShellCommand: Identifiable {
         if !q.isEmpty {   // always a way on: the same words as a music search
             r.append(ShellCommand(id: "search", title: ShellPaletteS.search(q), group: L("nav.search"), keys: "") { [searchMusic] in searchMusic(q) })
         }
-        rows = r
+        rows = limit < r.count ? Array(r.prefix(limit)) : r
     }
     /// ↑ ↓ (wraps).
     func move(_ d: Int) { if !rows.isEmpty { cursor = (cursor + d + rows.count) % rows.count } }
@@ -183,8 +208,18 @@ struct ShellCommand: Identifiable {
     var isOpen: Bool { panel != nil }
 
     func open<V: View>(_ v: V, size: CGSize, over window: NSWindow?, onKey: @escaping (UInt16) -> Bool = { _ in false }, onClose: @escaping () -> Void = {}) {
-        close()
-        key = onKey; closed = onClose
+        show(make(v, size: size), size: size, over: window, onKey: onKey, onClose: onClose)
+    }
+
+    /// The panel with its content, not shown.
+    func make<V: View>(_ v: V, size: CGSize) -> PalettePanel {
+        let p = Self.window(size: size)
+        let host = NSHostingView(rootView: v)
+        host.sizingOptions = []
+        p.contentView = host
+        return p
+    }
+    static func window(size: CGSize) -> PalettePanel {
         let p = PalettePanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         p.isFloatingPanel = true
         p.level = .floating
@@ -192,13 +227,17 @@ struct ShellCommand: Identifiable {
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = true
+        p.animationBehavior = .none
         p.appearance = NSAppearance(named: .darkAqua)
         p.isReleasedWhenClosed = false
+        return p
+    }
+
+    func show(_ p: PalettePanel, size: CGSize, over window: NSWindow?, onKey: @escaping (UInt16) -> Bool, onClose: @escaping () -> Void) {
+        close()
+        key = onKey; closed = onClose
         p.delegate = self
         p.onCancel = { [weak self] in self?.close() }
-        let host = NSHostingView(rootView: v)
-        host.sizingOptions = []
-        p.contentView = host
         p.alphaValue = window?.alphaValue ?? 1   // UI tests host windows invisibly: so is the panel
         if let f = window?.frame { p.setFrameOrigin(NSPoint(x: (f.midX - size.width / 2).rounded(), y: (f.maxY - 120 - size.height).rounded())) } else { p.center() }
         panel = p
@@ -233,10 +272,85 @@ struct ShellCommand: Identifiable {
 
     func toggle(_ app: AppModel) { host.isOpen ? host.close() : open(app) }
 
+    /// Built once (in small idle steps after launch, or by the first ⌘K) and kept: opening only fills it. A new window
+    /// and view each time took 10 ms, 41 ms the first time.
+    private var spare: (panel: PalettePanel, m: ShellPaletteModel)?
+
+    private var half: (panel: PalettePanel?, view: NSHostingView<ShellPaletteView>?, m: ShellPaletteModel)?
+
+    /// The next part of the build: the window, the view, the view in the window.
+    private func buildPart() {
+        guard spare == nil else { return }
+        if half == nil { half = (nil, nil, ShellPaletteModel()); half!.m.stage = 0; half!.panel = ShellPanelHost.window(size: ShellPaletteView.size); return }
+        if half!.view == nil {
+            let v = NSHostingView(rootView: ShellPaletteView(m: half!.m, run: { [weak self] in self?.run($0) }))
+            v.sizingOptions = []
+            half!.view = v
+            return
+        }
+        half!.panel!.contentView = half!.view
+        spare = (half!.panel!, half!.m)
+        half = nil
+    }
+    private func ready() -> (panel: PalettePanel, m: ShellPaletteModel) {
+        while spare == nil { buildPart() }
+        return spare!
+    }
+    /// The build ahead, one named piece per `Prewarm` step (each under its 4 ms): the window, the view, its parts, the
+    /// menus, the commands, a row at a time, the field's editor.
+    func warmSteps(_ app: AppModel) -> [(String, @MainActor () -> Void)] {
+        guard spare == nil else { return [] }
+        func part(_ name: String, _ body: @escaping @MainActor (ShellPalette, ShellPaletteModel) -> Void) -> (String, @MainActor () -> Void) {
+            ("command list " + name, { [weak self] in
+                guard let self, !self.host.isOpen, let s = self.spare else { return }   // opened meanwhile: complete already
+                body(self, s.m)
+                s.panel.contentView?.layoutSubtreeIfNeeded()
+            })
+        }
+        var out: [(String, @MainActor () -> Void)] = ["window", "view", "view in window"].map { n in
+            ("command list " + n, { [weak self] in if let self, !self.host.isOpen { self.buildPart() } })
+        }
+        out += [part("first layout") { _, _ in }, part("icon") { _, m in m.stage = 1 }, part("field") { _, m in m.stage = 2 },
+                part("hint") { _, m in m.stage = 3 }, part("list") { _, m in m.limit = 0; m.stage = 4 }]
+        // Reading a menu the first time is what costs (7 ms for the whole bar at once).
+        for i in NSApp.mainMenu?.items ?? [] {
+            guard let sub = i.submenu else { continue }
+            out.append(part("menu " + i.title) { _, _ in _ = ShellCommands.fromMenu(sub) })
+        }
+        out.append(part("commands") { _, m in Self.fill(m, app) })
+        for n in 1...14 { out.append(part("row \(n)") { _, m in m.limit = n }) }
+        out.append(part("field editor") { p, _ in p.warmField(focus: false) })
+        out.append(part("field focus") { p, _ in p.warmField(focus: true) })
+        return out
+    }
+    /// The field takes the focus once, unseen, so that the first opening finds its editor made.
+    private func warmField(focus: Bool) {
+        func find(_ v: NSView) -> NSTextField? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(find).first }
+        guard let p = spare?.panel, let f = p.contentView.flatMap(find) else { return }
+        guard focus else { _ = p.fieldEditor(true, for: f); return }
+        p.makeFirstResponder(f)
+        p.makeFirstResponder(nil)
+    }
+    /// Queues them, each queueing the next.
+    func warm(_ app: AppModel) {
+        Prewarm.idle("command list parts") { [weak self] in
+            if let self { Self.queue(self.warmSteps(app)[...]) }
+            return false
+        }
+    }
+    private static func queue(_ steps: ArraySlice<(String, @MainActor () -> Void)>) {
+        guard let (name, body) = steps.first else { return }
+        Prewarm.idle(name) { body(); queue(steps.dropFirst()); return false }
+    }
+
     func open(_ app: AppModel, over window: NSWindow? = nil) {
-        let m = Self.makeModel(app)
+        let (p, m) = ready()
+        Self.fill(m, app)
+        m.stage = 4
+        m.limit = .max
+        m.opened += 1
         model = m
-        host.open(ShellPaletteView(m: m, run: { [weak self] in self?.run($0) }), size: ShellPaletteView.size, over: window ?? NSApp.keyWindow ?? app.window,
+        host.show(p, size: ShellPaletteView.size, over: window ?? NSApp.keyWindow ?? app.window,
                   onKey: { [weak self, weak m] k in
                       guard let self, let m else { return false }
                       switch k {
@@ -251,10 +365,14 @@ struct ShellCommand: Identifiable {
 
     static func makeModel(_ app: AppModel) -> ShellPaletteModel {
         let m = ShellPaletteModel()
+        fill(m, app)
+        return m
+    }
+    private static func fill(_ m: ShellPaletteModel, _ app: AppModel) {
+        m.reset()
         m.recent = LibPrefs.object(recentKey) as? [String] ?? []
         m.searchMusic = { (ShellWindows.shared?.activeRouter ?? app.router).search($0) }
         m.all = ShellCommands.all(menu: NSApp.mainMenu, model: app)
-        return m
     }
 
     /// Closes first: the command then acts on the window that was in use, not on this panel.
@@ -270,7 +388,9 @@ struct ShellCommand: Identifiable {
 }
 
 struct ShellPaletteView: View {
-    static let size = CGSize(width: 600, height: 480)
+    static let size = CGSize(width: 600, height: 480), rowH: CGFloat = 30, chrome: CGFloat = 48 + 28 + 2 + 2 * Tokens.s1
+    /// As tall as its rows, up to `size`.
+    static func height(rows: Int) -> CGFloat { min(size.height, chrome + CGFloat(max(1, rows)) * rowH) }
     @Bindable var m: ShellPaletteModel
     let run: (ShellCommand) -> Void
     @FocusState private var focus: Bool
@@ -278,27 +398,29 @@ struct ShellPaletteView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Tokens.s3) {
-                Image(systemName: "command").font(.system(size: 13, weight: .medium)).foregroundStyle(Tokens.sign)
-                TextField(ShellPaletteS.prompt, text: $m.query).textFieldStyle(.plain).font(Typo.body(15)).foregroundStyle(Tokens.hi).focused($focus)
+                if m.stage > 0 { Image(systemName: "command").font(.system(size: 13, weight: .medium)).foregroundStyle(Tokens.sign) }
+                if m.stage > 1 { TextField(ShellPaletteS.prompt, text: $m.query).textFieldStyle(.plain).font(Typo.body(15)).foregroundStyle(Tokens.hi).focused($focus) } else { Spacer() }
             }
             .padding(.horizontal, Tokens.s4).frame(height: 48)
             Hairline()
-            ScrollViewReader { proxy in
+            if m.stage > 3 { ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) { ForEach(Array(m.rows.enumerated()), id: \.element.id) { i, c in row(c, i) } }.padding(.vertical, Tokens.s1)
                 }
                 .onChange(of: m.cursor) { _, i in if m.rows.indices.contains(i) { proxy.scrollTo(m.rows[i].id) } }
-            }
+            } } else { Spacer() }
             Hairline()
-            Text(ShellPaletteS.hint).font(Typo.small).foregroundStyle(Tokens.faint)
+            Text(m.stage > 2 ? ShellPaletteS.hint : "").font(Typo.small).foregroundStyle(Tokens.faint)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Tokens.s4).frame(height: 28)
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: Self.size.width, height: Self.height(rows: m.rows.count))
         .background(Tokens.menuBg).background(Tokens.bg)   // solid: nothing of the screen shows through the text
         .overlay(RoundedRectangle(cornerRadius: Tokens.radiusLarge).strokeBorder(Tokens.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: Tokens.radiusLarge))
         .onAppear { focus = true }
+        .onChange(of: m.opened) { focus = true }
         .uiAnchor("cmd.palette")
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // the panel is see-through below it
     }
 
     private func row(_ c: ShellCommand, _ i: Int) -> some View {
@@ -308,7 +430,7 @@ struct ShellPaletteView: View {
             Spacer(minLength: Tokens.s2)
             Text(c.keys).font(Typo.mono(12)).foregroundStyle(Tokens.muted)
         }
-        .padding(.horizontal, Tokens.s4).frame(height: 30)
+        .padding(.horizontal, Tokens.s4).frame(height: Self.rowH)
         .background(i == m.cursor ? Tokens.selection : .clear)
         .contentShape(Rectangle())
         .onTapGesture { m.cursor = i; run(c) }

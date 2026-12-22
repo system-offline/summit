@@ -214,10 +214,11 @@ enum FidS {
 
     // MARK: master line + recordings
 
+    /// Clipping, or else the limiter, never both: the mixer keeps one width for it (the click shows everything).
     static func masterLine(_ m: FidelityMaster) -> String {
         var p = [t("mTP", "{tp} dBTP", ["tp": db1(Double(m.tp10s))])]
         p.append(t("mLUFS", "{l} LUFS-S", ["l": db1(Double(m.lufsS))]))
-        if let g = m.grDb, g >= 0.1 { p.append(t("mGR", "limiter −{g} dB", ["g": String(format: "%.1f", g)])) }
+        if let g = m.grDb, g >= 0.1, m.overs60s == 0 { p.append(t("mGR", "limiter −{g} dB", ["g": String(format: "%.1f", g)])) }
         if m.overs60s > 0 { p.append(t("mOvers", "{n} overs/min", ["n": m.overs60s])) }
         return p.joined(separator: " · ")
     }

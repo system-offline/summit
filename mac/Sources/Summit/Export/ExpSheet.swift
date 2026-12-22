@@ -71,7 +71,11 @@ struct ExpSheet: View {
             await m.load()
             if let shot = Self.shot { m.applyShot(shot) }
         }
-        .onDisappear { m.stop() }
+        .onDisappear {
+            m.stop()
+            // [swshell] The export goes on without the sheet (reopening shows it again): say so.
+            if m.running { LiveMode.shared.toasts?.show(L("exp.goesOn", en: "The export goes on in the background. Open Export again to see how far it is; keep the stick plugged in.")) }
+        }
     }
 
     // MARK: playlists
@@ -223,7 +227,7 @@ struct ExpSheet: View {
             if let p = m.xmlPath {
                 Text(p).font(Typo.body(12)).lineLimit(1).truncationMode(.middle)
             } else {
-                Text(L("exp.xmlHint", en: "Pick where to save it, then import it in rekordbox (Preferences › Advanced › rekordbox xml). Ratings and colours are never written."))
+                Text(L("exp.xmlHint", en: "Pick where to save it, then import it in rekordbox (Preferences › Advanced › rekordbox xml). Ratings and colors are never written."))
                     .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
@@ -301,7 +305,7 @@ struct ExpSheet: View {
         } else {
             VStack(alignment: .leading, spacing: Tokens.s2) {
                 Text(L("exp.howTitle", en: "How it works")).font(Typo.label())
-                Text(L("exp.how", en: "Summit writes the stick itself: the music files, beat grids, waveforms (incl. 3-band colour), cues, loops and phrases from its own analysis, and both player databases. Next time only what changed is copied, and tracks you took out are removed. Nothing is written until you press Export; Preview shows what would change first."))
+                Text(L("exp.how", en: "Summit writes the stick itself: the music files, beat grids, waveforms (incl. 3-band color), cues, loops and phrases from its own analysis, and both player databases. Next time only what changed is copied, and tracks you took out are removed. Nothing is written until you press Export; Preview shows what would change first."))
                     .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(Tokens.s3)

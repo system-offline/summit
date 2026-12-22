@@ -194,9 +194,11 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapEngine.pixelFormat, width: 64, height: 64, mipmapped: false)
         d.usage = [.renderTarget]; d.storageMode = .private
         guard let tex = device.makeTexture(descriptor: d) else { return }
-        lock.lock(); let saved = (lastFrame, sizePt); if sizePt.x < 1 { sizePt = SIMD2(64, 64) }; lock.unlock()
+        // [swshell] No size yet: nothing to draw for. This used to set a stand-in size and put the old one back when done,
+        // over a real `resize` that came meanwhile (the map then opened at size 0, or fitted to 64×64).
+        lock.lock(); let saved = lastFrame; lock.unlock()
         encodeFrame(into: tex, drawable: nil, now: CACurrentMediaTime(), target: 0, wait: true)
-        lock.lock(); lastFrame = saved.0; sizePt = saved.1; lock.unlock()
+        lock.lock(); lastFrame = saved; lock.unlock()
     }
 
     /// Colours (rgb) and alpha (focus dimming) per point; changes cross-fade on the GPU (280 ms).

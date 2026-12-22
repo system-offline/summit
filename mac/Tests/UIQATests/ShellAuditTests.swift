@@ -8,6 +8,11 @@ import Testing
 /// standard-defaults write per screen switch, a stale sync tooltip, snapshot size.
 extension UIQA {
 @MainActor @Suite(.serialized) struct ShellAuditTests {
+    /// Draws itself (a view with only a layer colour isn't in cacheDisplay's picture when a parent's layer is hidden).
+    private final class Paint: NSView {
+        override func draw(_ r: NSRect) { NSColor.systemPink.setFill(); bounds.fill() }
+    }
+
     private func host(_ s: Screen) throws -> (AppModel, UIHost) {
         UIQAEnv.setUp()
         KeepAlive.screens = KeepAlive.defaultScreens
@@ -97,22 +102,161 @@ extension UIQA {
             for s in Screen.sidebarOrder { #expect(all.contains { $0.title == s.title }, "\(s) isn't in the list") }
             #expect(all.contains { $0.title == "New Playlist" && $0.keys == "⌘N" })
             #expect(Set(all.map(\.id)).count == all.count, "ids must be unique")
+            // The Edit menu is validated without waiting for Dictation: same answer as AppKit's.
+            func states(_ m: NSMenu) -> [String] { m.items.compactMap { i in i.submenu != nil || i.action == nil || i.title.isEmpty || ShellCommands.systemAdded.contains(NSStringFromSelector(i.action!)) ? nil : "\(i.title) \(i.isEnabled)" } }
+            for sub in menu.items.compactMap(\.submenu) {
+                ShellCommands.validate(sub); let own = states(sub)
+                sub.update(); let appKit = states(sub)
+                let text = ["Cut", "Copy", "Paste", "Select All"]
+                #expect(own.filter { s in !text.contains { s.hasPrefix($0) } } == appKit.filter { s in !text.contains { s.hasPrefix($0) } }, "\(sub.title)")
+            }
             var ms: [Double] = []
+            // What SwiftUI leaves for the next turns counts too.
+            func turn() { for _ in 0..<3 { RunLoop.main.run(mode: .default, before: Date()) }; CATransaction.flush() }
+            h.pump(0.3)
+            var idle: [Double] = []
+            for _ in 0..<5 { let t = CACurrentMediaTime(); turn(); idle.append((CACurrentMediaTime() - t) * 1000) }
+            var warm: [Double] = []
+            for (n, step) in ShellPalette.shared.warmSteps(app) {
+                let t = CACurrentMediaTime(); step(); turn(); let d = (CACurrentMediaTime() - t) * 1000
+                warm.append(d); if d > 1.5 { print(String(format: "palette built ahead: %@ %.1f ms", n, d)) }
+                h.pump(0.02)
+            }
+            print(String(format: "palette: an empty turn %.1f ms", idle.max()!)); print("palette built ahead, ms a step: " + warm.map { String(format: "%.1f", $0) }.joined(separator: " "))
             for _ in 0..<5 {
                 let t = CACurrentMediaTime()
                 ShellPalette.shared.open(app, over: h.window)
                 ShellPalette.shared.host.panel?.contentView?.layoutSubtreeIfNeeded()
+                turn()
                 ms.append((CACurrentMediaTime() - t) * 1000)
                 h.pump(0.1)
                 #expect(ShellPalette.shared.host.isOpen)
                 #expect(ShellPalette.shared.host.handle(53) && !ShellPalette.shared.host.isOpen, "Esc closes")
             }
+            // Kept between openings, but always fresh: yesterday's query is gone and typing goes to the field.
+            ShellPalette.shared.model?.query = "old"
+            ShellPalette.shared.open(app, over: h.window); h.pump(0.1)
+            #expect(ShellPalette.shared.model?.query == "" && ShellPalette.shared.model?.cursor == 0)
+            #expect(ShellPalette.shared.host.panel?.firstResponder is NSText, "typing doesn't reach the field")
+            ShellPalette.shared.host.close()
             let m = ShellPalette.makeModel(app); m.all = all
             var worst = 0.0
             for q in ["l", "li", "lig", "a", "playlist new", "zz"] { let t = CACurrentMediaTime(); m.query = q; worst = max(worst, (CACurrentMediaTime() - t) * 1000) }
             print(String(format: "palette: open first %.1f ms, then %.1f ms; worst keystroke %.2f ms (%d commands)", ms[0], ms[1...].max()!, worst, all.count))
             #expect(worst < 8, "filtering must fit a frame")
+            #if DEBUG
             #expect(ms[1...].min()! < 50, "opening \(ms)")
+            #else
+            #expect(ms[1...].sorted()[2] < 8.3, "opening must fit one 120 Hz frame: \(ms)")
+            #expect(ms[0] < 8.3, "so must the first one: \(ms[0])")
+            #endif
+        }
+    }
+
+    /// A screen built ahead (never shown) stays out of the picture: its layer is hidden, also after AppKit put it in the window.
+    @Test func screensBuiltAheadAreReallyHidden() async throws {
+        try await SharedStateGate.run {
+            let (_, h) = try host(.library)
+            defer { h.close() }
+            await wait(0.8, h)
+            func find(_ v: NSView) -> KeptScreensHost.Container? { (v as? KeptScreensHost.Container) ?? v.subviews.lazy.compactMap(find).first }
+            let c = try #require(h.window.contentView.flatMap(find))
+            for s in [Screen.perform, .lighting, .playlists] {
+                guard c.buildAhead(s) else { continue }
+                await wait(0.8, h)
+            }
+            let v = NSView.veiledViews.filter { $0.superview === c }
+            #expect(!v.isEmpty)
+            for x in v { #expect(x.layer?.isHidden == true, "\(type(of: x)) is drawn under the shown screen") }
+        }
+    }
+
+    /// What each kept screen holds on to once visited (this process, the test's small library).
+    @Test func keptScreensMemory() async throws {
+        try await SharedStateGate.run {
+            func mb() -> Double {
+                var i = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+                let r = withUnsafeMutablePointer(to: &i) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+                return r == KERN_SUCCESS ? Double(i.phys_footprint) / 1_048_576 : 0
+            }
+            let (app, h) = try host(.search)
+            defer { h.close() }
+            await wait(2, h)
+            var last = mb(), total = 0.0, line = String(format: "kept screens: start %.0f MB", last)
+            for s in [Screen.library, .playlists, .discover, .map, .tree, .tagging, .settings, .sync, .controllers, .perform, .lighting] {
+                app.router.go(s); await wait(1.5, h)
+                let now = mb(); line += String(format: " · %@ %+.0f", s.rawValue, now - last); total += now - last; last = now
+            }
+            print(line + String(format: " · all %+.0f MB", total))
+            #expect(total < 700, "\(line)")
+        }
+    }
+
+    /// Perform's area is taller (its strip is lower than the player bar): hidden behind Library, one row of it showed
+    /// through the line above the player bar. The line's pixels must not depend on what is hidden.
+    @Test func nothingShowsThroughTheLineAboveThePlayer() async throws {
+        try await SharedStateGate.run {
+            let (app, h) = try host(.library)
+            defer { h.close() }
+            await wait(0.8, h)
+            func find(_ v: NSView) -> KeptScreensHost.Container? { (v as? KeptScreensHost.Container) ?? v.subviews.lazy.compactMap(find).first }
+            _ = h.window.contentView.flatMap(find)?.buildAhead(.perform)
+            await wait(0.8, h)
+            for s in [Screen.library, .map, .settings, .search] {
+                app.router.go(s); await wait(1.0, h)
+                let v = try #require(h.window.contentView), H = v.bounds.height
+                func row() throws -> [UInt32] {
+                    let r = NSRect(x: 0, y: v.isFlipped ? H - Tokens.playerBarHeight - 1 : Tokens.playerBarHeight, width: v.bounds.width, height: 1)
+                    let rep = try #require(v.bitmapImageRepForCachingDisplay(in: r))
+                    v.cacheDisplay(in: r, to: rep)
+                    let y = rep.pixelsHigh - 1   // the hairline: the last pixel row above the bar
+                    return (0..<rep.pixelsWide).map { x in rep.colorAt(x: x, y: y).map { UInt32($0.redComponent * 255) << 16 | UInt32($0.greenComponent * 255) << 8 | UInt32($0.blueComponent * 255) } ?? 0 }
+                }
+                // Something bright all over the hidden screens: whatever shows through is seen, wherever it lies.
+                let paint = NSView.veiledViews.filter { !$0.isHidden && $0.isDescendant(of: v) }.map { k -> NSView in
+                    let p = Paint(); p.frame = k.bounds; k.addSubview(p); return p
+                }
+                defer { paint.forEach { $0.removeFromSuperview() } }
+                let with = try row()
+                let kept = NSView.veiledViews.filter { !$0.isHidden && $0.isDescendant(of: v) }
+                #expect(!kept.isEmpty, "\(s): no kept screen behind it (nothing tested)")
+                kept.forEach { $0.isHidden = true }
+                let without = try row()
+                kept.forEach { $0.isHidden = false }
+                #expect(with == without, "\(s): \(zip(with, without).filter { $0 != $1 }.count) pixels of another screen show")
+                #expect(Set(with).count < 40, "\(s): the line isn't a line (\(Set(with).count) colours)")
+            }
+        }
+    }
+
+    /// The look-out runs only while asked, says a lost controller once (not on a single blip), and never opens a window.
+    @Test func gigWatchIsQuiet() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.perform), snapshot: true), w = GigWatch.shared
+            w.app = app
+            defer { w.liveChanged(false); w.app = nil }
+            w.controllerRead("X"); #expect(app.toasts.current == nil && !w.isRunning, "Live mode off: silent")
+            w.liveChanged(true)
+            #expect(w.isRunning)
+            w.controllerRead("DDJ-FLX10"); #expect(app.toasts.current == nil, "there from the start: nothing to say")
+            w.controllerRead(nil); #expect(app.toasts.current == nil, "one missed reading is a blip")
+            w.controllerRead(nil); #expect(app.toasts.current?.message.contains("DDJ-FLX10 is disconnected") == true)
+            #expect(app.toasts.current?.actionTitle != nil && !GigCheckPanel.shared.host.isOpen, "a message with a button, never a window")
+            w.controllerRead("DDJ-FLX10"); #expect(app.toasts.current?.message.contains("connected again") == true)
+            w.liveChanged(false); #expect(!w.isRunning)
+        }
+    }
+
+    /// The index: there, in the free margin, and a click on a section or a row inside one goes to it.
+    @Test func settingsIndexIsBesideTheColumn() async throws {
+        try await SharedStateGate.run {
+            let (_, h) = try host(.settings)
+            defer { h.close() }
+            await wait(1, h)
+            let i = try #require(h.frame("settings.index")), c = try #require(h.frame("settings.column"))
+            #expect(i.maxX <= c.minX + 1, "index \(i) over the column \(c)")
+            #expect(i.width > 100)
         }
     }
 

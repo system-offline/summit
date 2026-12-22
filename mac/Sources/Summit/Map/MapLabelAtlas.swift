@@ -70,7 +70,7 @@ enum MapLabelAtlas {
         for c in [glyph, halo] { c.setFillColor(gray: 0, alpha: 1); c.fill(CGRect(x: 0, y: 0, width: W, height: H)); c.setShouldSmoothFonts(false) }
         halo.setShadow(offset: .zero, blur: 5 * s, color: white)
         halo.setStrokeColor(white)
-        halo.setLineWidth(3.2 * s)
+        halo.setLineWidth(5 * s)
         halo.setLineJoin(.round)
         halo.setTextDrawingMode(.fillStroke)
         for (k, it) in items.enumerated() {

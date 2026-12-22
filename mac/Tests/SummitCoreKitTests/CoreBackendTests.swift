@@ -1,3 +1,4 @@
+import Observation
 // The app's stores running on Summit's own database (CoreBackend), built from a synthetic copy of the old
 // summit.db in a temp directory. No server: every path is answered in-process (or is `notAvailable`).
 import Foundation
@@ -46,6 +47,46 @@ func makeLegacy(_ path: String) {
 }
 
 @Suite(.serialized) @MainActor struct CoreBackendTests {
+    /// [swshell] "Back up now" replaces the waiting 6-hour check instead of adding one more endless chain.
+    @Test func oneBackupCheckWaitsHoweverOftenYouBackUp() async throws {
+        let (dir, m, api) = try setup()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await m.start(api: api)
+        m.backupIfDue(force: true)
+        let first = try #require(m.backupTimer)
+        m.backupIfDue(force: true)
+        #expect(first.isCancelled && m.backupTimer?.isCancelled == false)
+        m.backupTimer?.cancel()
+    }
+
+    /// [swshell] The 3-second poll publishes nothing when the status is the same, and finds that out without JSON.
+    @Test func unchangedStatusIsNotPublished() async throws {
+        let (dir, m, api) = try setup()
+        defer { m.stop(); try? FileManager.default.removeItem(at: dir) }
+        await m.start(api: api)
+        // The first scan and its counts have settled: the same twice, 0.3 s apart, nothing running.
+        var before: CoreStatus?
+        for _ in 0..<40 {
+            await m.refresh(light: true)
+            if let now = m.status, now == before, !now.scan.running, !now.analysis.running { break }
+            before = m.status
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        let st = try #require(m.status)
+        let hits = Hits()
+        withObservationTracking { _ = m.status } onChange: { hits.n += 1 }
+        for _ in 0..<3 { await m.refresh(light: true) }
+        #expect(m.status == st && hits.n == 0, "an unchanged poll re-rendered Settings")
+        var other = st; other.counts.tracks += 1
+        #expect(other != st)
+        func ms(_ f: () -> Bool) -> Double { let t = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); for _ in 0..<200 { _ = f() }; return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t) / 200e6 }
+        let enc = JSONEncoder(); enc.outputFormatting = .sortedKeys
+        let old = ms { (try? enc.encode(st)) != (try? enc.encode(m.status)) }, new = ms { st != m.status }
+        print(String(format: "core status compare: JSON %.4f ms, values %.4f ms", old, new))
+        #expect(new < old / 5)
+    }
+    private final class Hits: @unchecked Sendable { var n = 0 }
+
     @Test func pathsNeverTheRealDatabaseInTests() {
         // Snapshot / UI-test mode without SUMMIT_CORE_DB: a temp copy of the real database, never the real one.
         #expect(CorePaths.resolve(env: ["SUMMIT_ROOT": "/nowhere-\(UUID().uuidString)"], testMode: true) == nil, "nothing to copy")

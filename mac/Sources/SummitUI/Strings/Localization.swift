@@ -28,7 +28,28 @@ public func L(_ key: String, en: String, _ vars: [String: CustomStringConvertibl
 func fill(_ s: String, _ vars: [String: CustomStringConvertible]) -> String {
     guard !vars.isEmpty else { return s }
     var out = s
+    // [swshell] "1 tracks" → "1 track", wherever a number stands right before its noun ("{n} tracks").
+    for (k, v) in vars where v.description == "1" { out = singular(out, after: "{\(k)}") }
     for (k, v) in vars { out = out.replacingOccurrences(of: "{\(k)}", with: v.description) }
+    return out
+}
+
+private let plurals: [String: String] = [
+    "tracks": "track", "songs": "song", "albums": "album", "artists": "artist", "playlists": "playlist", "shows": "show", "cues": "cue",
+    "files": "file", "days": "day", "hours": "hour", "minutes": "minute", "seconds": "second", "beats": "beat", "bars": "bar", "tags": "tag",
+    "folders": "folder", "sections": "section", "accents": "accent", "problems": "problem", "things": "thing", "changes": "change", "copies": "copy",
+    "loops": "loop", "times": "time", "devices": "device", "phones": "phone", "keys": "key", "lights": "light", "fixtures": "fixture", "matches": "match",
+]
+func singular(_ s: String, after token: String) -> String {
+    var out = s, from = out.startIndex
+    while let r = out.range(of: token + " ", range: from..<out.endIndex) {
+        let word = out[r.upperBound...].prefix { $0.isLetter }
+        if let one = plurals[String(word)] {
+            let at = out.distance(from: out.startIndex, to: r.upperBound)
+            out.replaceSubrange(word.startIndex..<word.endIndex, with: one)
+            from = out.index(out.startIndex, offsetBy: at)
+        } else { from = r.upperBound }
+    }
     return out
 }
 

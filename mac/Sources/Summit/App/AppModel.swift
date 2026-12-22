@@ -71,6 +71,7 @@ final class AppModel {
             DispatchQueue.main.async { if let library { BrowseModel.shared.prewarm(library) } }
         }
         Prewarm.idle("track rows") { TrackCellPool.prewarmStep() }   // [aklib] track-list rows made at idle, not on a first visit's frame
+        ShellPalette.shared.warm(self)   // [swshell] ⌘K opens within a frame
         Prewarm.idle("menu symbols") { MenuSymbols.warmStep() }   // [aklib] the track menu's symbols looked up + drawn once
         PLTreeCellPool.prewarm()   // [akplaylists] the Playlists list's rows, likewise
         PLTextWarm.start()   // [akplaylists] its CoreText shaping, off the main thread

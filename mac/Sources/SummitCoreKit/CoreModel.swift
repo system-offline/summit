@@ -250,8 +250,8 @@ public final class CoreModel {
              ((try? backend.json("ml.status")) as? [String: Any])?["counts"] as? [String: Int])
         }.value
         // [fixlib] Publish only changes: every Settings section reads these, an unchanged poll must not re-render.
-        let enc = JSONEncoder(); enc.outputFormatting = .sortedKeys
-        if (try? enc.encode(r.0)) != (try? enc.encode(status)) {
+        // [swshell] Compared as values: encoding both to JSON here ran on the main thread every 3 s.
+        if r.0 != status {
             let known = status != nil, before = status?.analysis
             status = r.0
             if known, let a = r.0?.analysis, a.counts != before?.counts || a.current != before?.current { onAnalysisChanged?(backend.core) }
@@ -345,11 +345,15 @@ public final class CoreModel {
             let err = CoreModel.backup(paths: paths, backend: backend, force: force)
             await self?.backupDone(err)
         }
-        Task { [weak self] in
+        // [swshell] One next check: every call (each "Back up now" too) used to start another endless 6-hour chain.
+        backupTimer?.cancel()
+        backupTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(6 * 3600))
+            guard !Task.isCancelled else { return }
             self?.backupIfDue()
         }
     }
+    @ObservationIgnored private(set) var backupTimer: Task<Void, Never>?   // (read by tests)
 
     private func backupDone(_ err: String?) { lastBackupError = err; backups = listBackups() }
 

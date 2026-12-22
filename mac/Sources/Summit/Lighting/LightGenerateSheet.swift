@@ -149,7 +149,7 @@ struct LightGenerateSheet: View {
         switch p.style {
         case "chill": L("lsheet.f.chill", en: "Chill: soft pulses and washes, no strobe, colors change slowly.")
         case "party": L("lsheet.f.party", en: "Party: busy chases and runs, more strobe, colors change every phrase.")
-        case "big_room": L("lsheet.f.big", en: "Big room: big moves from the centre, strobe on every drop, long builds.")
+        case "big_room": L("lsheet.f.big", en: "Big room: big moves from the center, strobe on every drop, long builds.")
         case "restraint": L("lsheet.f.restraint", en: "Restraint: whites until color is earned, slow sheets, one light in the quiet parts.")
         default: L("lsheet.f.club", en: "Club: driving chases on the beat, strobe on drop hits, colors change per section.")
         }

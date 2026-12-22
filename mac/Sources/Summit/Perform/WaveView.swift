@@ -27,9 +27,12 @@ enum PerformWaveZoom {
     static func zoom(by factor: Double) { seconds = min(max(seconds * factor, 2), 64) }
 }
 
-/// One Metal waveform: `.zoom` (scrolling, playhead centred, beat grid) or `.overview` (whole track). Drawn from the
-/// display-link callback (PerformFrameSink); skips the GPU entirely when nothing visible changed. Click jumps (on the beat
-/// while playing), drag scrubs, scroll zooms.
+/// One deck's waveform: `.zoom` (scrolling, playhead centred, beat grid) or `.overview` (whole track). Click jumps (on the
+/// beat while playing), drag scrubs, scroll zooms.
+/// [swcpu] It draws nothing with Metal per frame itself. The zoomed lanes are all drawn into one Metal layer by
+/// `PerformWaveLanesView` (one drawable, one command buffer and one present a frame, whatever the number of decks); this
+/// view says what its lane shows and takes the mouse. An overview is two still pictures (unplayed and played colours),
+/// made again only when the track, a cue or the loop changes; the playhead is a layer moved over them.
 @MainActor
 final class PerformWaveView: NSView, PerformFrameSink {
     enum Kind { case zoom, overview }
@@ -38,47 +41,28 @@ final class PerformWaveView: NSView, PerformFrameSink {
     weak var model: PerformModel?
 
     private let renderer = PerformWaveRenderer.shared
-    private var metalLayer: CAMetalLayer?
-    nonisolated private let state = WaveRenderState()
-    private var inflight: DispatchSemaphore { state.inflight }
-    private var lastSig: [Double] = []
     nonisolated static let maxRects = 640
-
-    // Snapshot mode: render offscreen and draw as an image (cacheDisplay can't see CAMetalLayer contents).
+    /// Snapshot mode: pictures are made right away, on the main thread, in sRGB.
     private let offscreen = PerformModel.isSnapshot
+
+    // Overview layers: the unplayed picture, the played one clipped at the playhead, slip shadow, playhead, hover line.
+    private var still: OverviewLayers?
+    private var stillSig: [Double] = []
+    private var stillGen = 0
+    nonisolated private let stillQueue = DispatchQueue(label: "perform.overview", qos: .userInitiated)
+    /// Overview pictures made (tests: a playing deck makes none).
+    private(set) var stillsMade = 0
 
     init(kind: Kind, deck: Int) {
         self.kind = kind
         self.deck = deck
         super.init(frame: .zero)
-        state.rects.reserveCapacity(Self.maxRects)
-        if let r = renderer {
-            for _ in 0..<3 {
-                if let b = r.device.makeBuffer(length: MemoryLayout<PerformGPURect>.stride * Self.maxRects, options: .storageModeShared) {
-                    state.rectBuffers.append(b)
-                }
-            }
-        }
-        if !offscreen, let r = renderer {
-            let l = CAMetalLayer()
-            l.device = r.device
-            l.pixelFormat = PerformWaveRenderer.pixelFormat
-            l.framebufferOnly = true
-            l.maximumDrawableCount = 3
-            l.isOpaque = true
-            l.displaySyncEnabled = true
-            l.presentsWithTransaction = false
-            l.needsDisplayOnBoundsChange = false
-            l.backgroundColor = NSColor(Color(hex: PerformColors.lane)).cgColor
-            layer = l
-            wantsLayer = true
-            metalLayer = l
-        } else {
-            wantsLayer = true
-            // [vocals] snapshots: redraw when vocal regions arrive
-            NoteObservers.of(self).on(VocalRegionStore.changed, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.needsDisplay = true }
-            }
+        wantsLayer = true
+        if kind == .overview {
+            let o = OverviewLayers(deck: deck)
+            still = o
+            layer?.addSublayer(o.root)
+            layer?.backgroundColor = NSColor(Color(hex: PerformColors.bg)).cgColor
         }
         layerContentsRedrawPolicy = .never
     }
@@ -86,100 +70,113 @@ final class PerformWaveView: NSView, PerformFrameSink {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
+    override var isOpaque: Bool { kind == .overview }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil {
-            model?.addSink(self)
-            updateScale()
-        } else {
-            model?.removeSink(self)
-            PerformWaveClock.shared.release(ObjectIdentifier(self))   // [wavesmooth]
-        }
+        guard kind == .overview else { return }   // the lanes view is the zoomed lanes' sink
+        if window != nil { model?.addSink(self); refreshNow() } else { model?.removeSink(self) }
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        updateScale()
+        if kind == .overview { refreshNow() }
     }
 
     override func setFrameSize(_ s: NSSize) {
+        let old = frame.size
         super.setFrameSize(s)
-        updateScale()
-        lastSig = []
-        if offscreen { needsDisplay = true } else { model.map(render) }
+        if kind == .overview, s != old { refreshNow() }
     }
+
+    private func refreshNow() { stillSig = []; still?.phPx = .min; model.map(render) }
 
     private var scale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
 
-    private func updateScale() {
-        guard let l = metalLayer else { return }
-        l.contentsScale = scale
-        let px = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
-        if l.drawableSize != px { l.drawableSize = px }
-    }
-
-    // MARK: per frame
+    // MARK: per frame (overview)
 
     func render(_ m: PerformModel) {
-        if offscreen { needsDisplay = true; return }
-        guard let r = renderer, let l = metalLayer, bounds.width > 1, bounds.height > 1 else { return }
-        // [wavesmooth] A playing zoomed lane scrolls on the waveform clock's own display link (off the main thread), so a
-        // busy main run-loop pass can't hold a frame on screen: here it only hands over what to draw.
-        let clock = PerformWaveClock.shared
-        if kind == .zoom, clock.enabled, let f = m.frame?.deck(deck), f.isPlaying, !f.scratching, let e = m.engineForGrid {
-            clock.post(id: ObjectIdentifier(self), view: self, engine: e, layer: l, state: state, input: input(m), size: l.drawableSize)
-            lastSig = []
+        guard kind == .overview, let r = renderer, let still, bounds.width > 1, bounds.height > 1 else { return }
+        let sig = stillSignature(m)
+        if sig != stillSig {
+            stillSig = sig
+            stillGen += 1
+            makeStills(r, m, still, gen: stillGen)
+        }
+        let d = m.decks[deck]
+        let px = Double(bounds.width * scale), per = px / max(d.duration, 0.001)
+        let slip = d.loaded ? d.slipPosition.flatMap { abs($0 - m.playhead[deck]) > 0.02 ? $0 * per : nil } : nil
+        still.move(playhead: d.status == .empty ? nil : m.playhead[deck] * per, slip: slip, hover: hover ? hoverX : nil, size: bounds.size, scale: scale)
+    }
+
+    /// Everything the two still pictures show.
+    private func stillSignature(_ m: PerformModel) -> [Double] {
+        let vr = VocalRegionStore.shared
+        if deck < PerformStemsModel.decks { vr.checkUpgrade(uid: m.trackIDs[deck], stemsReady: PerformStemsModel.shared.deck[deck].ready) }
+        let d = m.decks[deck]
+        var s: [Double] = [Double(bounds.width * scale), Double(bounds.height * scale), Double(m.waveGen[deck]), d.duration, d.cuePoint,
+                           Double(d.status.rawValue), m.waveforms[deck] == nil ? 0 : 1, Double(vr.gen), Double(PerformWaveRenderer.tablesReady)]
+        for i in 0..<8 { s.append(d.hotcues[i] ?? -1) }
+        if let l = m.frame?.deck(deck).loop { s.append(l.start); s.append(l.end) }
+        return s
+    }
+
+    private func makeStills(_ r: PerformWaveRenderer, _ m: PerformModel, _ still: OverviewLayers, gen: Int) {
+        stillsMade += 1
+        var inp = input(m)
+        inp.hover = false
+        let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
+        // The pictures carry the display's own colour space, so their colours reach the glass unconverted, as the Metal
+        // lanes' do.
+        let space = offscreen ? CGColorSpace(name: CGColorSpace.sRGB)! : (window?.screen ?? NSScreen.main)?.colorSpace?.cgColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        still.setColors(space)
+        if offscreen {
+            still.set(Self.picture(r, inp, .unplayed, size, space), Self.picture(r, inp, .played, size, space))
             return
         }
-        if kind == .zoom { clock.release(ObjectIdentifier(self)) }
-        let sig = signature(m)
-        if sig == lastSig { return }
-        let stats = PerformWaveStats.active   // [perfwave] nil in the app
-        let trace = kind == .zoom ? PerformWaveTrace.active : nil   // [wavesmooth] nil in the app
-        if inflight.wait(timeout: .now()) == .timedOut { stats?.skip(); trace?.skip(deck); return }
-        lastSig = sig
-        let tRaw = trace == nil ? 0 : (m.frame?.deck(deck).position(at: m.time) ?? 0)
-        nonisolated(unsafe) let layer = l
-        Self.submit(r, layer: layer, state: state, input: input(m), size: l.drawableSize, target: m.time, raw: tRaw, stats: stats, trace: trace)
-    }
-
-    /// Draw one frame on the lane's render queue (`state.inflight` already taken). Main thread or the waveform clock.
-    nonisolated static func submit(_ r: PerformWaveRenderer, layer: CAMetalLayer, state st: WaveRenderState, input inp: WaveInput,
-                                   size: CGSize, target tTarget: Double, raw tRaw: Double, stats: PerformWaveStats?, trace: PerformWaveTrace?) {
-        // Never block the main thread: drawing (nextDrawable + encode) happens on the render queue; if it's still
-        // busy with the previous frame of this view, the caller skipped this one.
-        let queued = stats == nil ? 0 : CACurrentMediaTime()
-        nonisolated(unsafe) let layer = layer
-        // [crashaudit] No view on the render queue: a strong view there could make it the last owner of this NSView
-        // when the deck leaves the window mid-frame, and NSView must not be deallocated off the main thread.
-        st.queue.async {
-            let started = stats == nil ? 0 : CACurrentMediaTime()
-            guard let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflightSignal(); return }
-            let got = stats == nil ? 0 : CACurrentMediaTime()
-            Self.encode(r, inp, st, cb: cb, target: drawable.texture, size: size)
-            if let trace {
-                let rec = PerformWaveTrace.Frame(deck: inp.deck, target: tTarget, ph: inp.ph, raw: tRaw,
-                                                 px: inp.ph / (inp.zoom / Double(size.width)), presented: 0)
-                drawable.addPresentedHandler { d in trace.add(rec, presented: d.presentedTime) }
-            }
-            cb.present(drawable)
-            if let stats {
-                let encoded = CACurrentMediaTime()
-                cb.addCompletedHandler { _ in
-                    stats.add(.init(queued: queued, started: started, drawable: got, encoded: encoded, done: CACurrentMediaTime()))
-                    st.inflightSignal()
+        nonisolated(unsafe) let s = space
+        stillQueue.async { [weak self] in
+            nonisolated(unsafe) let a = Self.picture(r, inp, .unplayed, size, s), b = Self.picture(r, inp, .played, size, s)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.stillGen == gen else { return }   // a newer one is on its way
+                    self.still?.set(a, b)
                 }
-            } else {
-                cb.addCompletedHandler { _ in st.inflightSignal() }
             }
-            cb.commit()
         }
     }
 
-    private func input(_ m: PerformModel) -> WaveInput {
+    /// One waveform drawn into a picture (an overview's stills, tests).
+    nonisolated static func picture(_ r: PerformWaveRenderer, _ inp: WaveInput, _ part: WaveInput.Part, _ size: CGSize, _ space: CGColorSpace) -> CGImage? {
+        var inp = inp
+        inp.part = part
+        let w = Int(size.width), h = Int(size.height)
+        guard w > 0, h > 0, let bytes = pixels(r, [WaveLane(input: inp, y: 0, height: Float(h))], width: w, height: h),
+              let provider = CGDataProvider(data: bytes as CFData) else { return nil }
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: space, bitmapInfo: info,
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    /// Lanes drawn offscreen: BGRA bytes.
+    nonisolated static func pixels(_ r: PerformWaveRenderer, _ lanes: [WaveLane], width w: Int, height h: Int) -> Data? {
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: PerformWaveRenderer.pixelFormat, width: w, height: h, mipmapped: false)
+        td.usage = [.renderTarget, .shaderRead]
+        td.storageMode = .shared
+        guard let st = WaveRenderState(r.device, lanes: lanes.count, buffers: 1), let tex = r.device.makeTexture(descriptor: td),
+              let cb = r.queue.makeCommandBuffer() else { return nil }
+        encode(r, lanes, st, cb: cb, target: tex, size: CGSize(width: w, height: h))
+        cb.commit()
+        cb.waitUntilCompleted()
+        var bytes = Data(count: w * h * 4)
+        bytes.withUnsafeMutableBytes { tex.getBytes($0.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0) }
+        return bytes
+    }
+
+    // MARK: what a lane shows
+
+    func input(_ m: PerformModel) -> WaveInput {
         let f = m.frame?.deck(deck)
         var inp = WaveInput(kind: kind, deck: deck, d: m.decks[deck], ph: m.playhead[deck], zoom: PerformWaveZoom.seconds,
                          beatOffset: f?.beatOffset ?? 0, loop: f?.loop.map { ($0.start, $0.end) },
@@ -196,63 +193,137 @@ final class PerformWaveView: NSView, PerformFrameSink {
         return inp
     }
 
-    /// Everything that changes the picture; equal → skip the frame.
-    private func signature(_ m: PerformModel) -> [Double] {
-        // [vocals] the regions' generation (toggle, loads); a deck whose stems just got ready upgrades its guess
-        let vr = VocalRegionStore.shared
-        if deck < PerformStemsModel.decks { vr.checkUpgrade(uid: m.trackIDs[deck], stemsReady: PerformStemsModel.shared.deck[deck].ready) }
-        let vrGen = Double(vr.gen)
-        let d = m.decks[deck]
-        let px = Double(bounds.width * scale)
-        let ph = m.playhead[deck]
-        let q: Double
-        switch kind {
-        case .zoom: q = (ph / (PerformWaveZoom.seconds / max(px, 1)) * 4).rounded()  // quarter-pixel steps
-        case .overview: q = (ph / max(d.duration, 1) * px).rounded()   // drawn on whole pixels: the step that shows
-        }
-        var s: [Double] = [q, PerformWaveZoom.seconds, px, Double(bounds.height), Double(m.waveGen[deck]), d.duration, d.cuePoint,
-                           Double(d.status.rawValue), d.playing ? 1 : 0, d.loopBeats ?? -1, d.bpm ?? 0, hover ? 1 : 0, d.slipPosition ?? -1,
-                           m.waveforms[deck] == nil ? 0 : 1, vrGen, Double(PerformWaveRenderer.tablesReady)]
-        for i in 0..<8 { s.append(d.hotcues[i] ?? -1) }
-        if let l = m.frame?.deck(deck).loop { s.append(l.start); s.append(l.end) }
-        if let hoverX { s.append(Double(hoverX)) }   // [swcpu] the hover line follows the pointer over a paused deck too
-        if kind == .zoom { s.append(Double(PerformAccentStore.shared.gen)) }   // [accents]
-        return s
+    /// What a zoomed lane's picture depends on besides the playhead: equal → the last `input` still holds (its beats
+    /// reach a whole lane's width to each side).
+    struct LaneState: Equatable {
+        var d: PerformDeckUI
+        var zoom, beatOffset, loopStart, loopEnd: Double
+        var waveGen: UInt64
+        var vocals, tables, accents: Int
+        var hasWave: Bool
     }
 
-    nonisolated static func encode(_ r: PerformWaveRenderer, _ inp: WaveInput, _ state: WaveRenderState, cb: MTLCommandBuffer, target: MTLTexture, size: CGSize) {
-        let kind = inp.kind, deck = inp.deck
+    func laneState(_ m: PerformModel) -> LaneState {
+        // [vocals] a deck whose stems just got ready upgrades its guess
+        let vr = VocalRegionStore.shared
+        if deck < PerformStemsModel.decks { vr.checkUpgrade(uid: m.trackIDs[deck], stemsReady: PerformStemsModel.shared.deck[deck].ready) }
+        let f = m.frame?.deck(deck), l = f?.loop
+        return LaneState(d: m.decks[deck], zoom: PerformWaveZoom.seconds, beatOffset: f?.beatOffset ?? 0, loopStart: l?.start ?? -1, loopEnd: l?.end ?? -1,
+                         waveGen: m.waveGen[deck], vocals: Int(vr.gen), tables: PerformWaveRenderer.tablesReady, accents: Int(PerformAccentStore.shared.gen),
+                         hasWave: m.waveforms[deck] != nil)
+    }
+
+    /// All lanes in one pass: everything under the waveforms, each lane's waveform, everything over them. Two pipeline
+    /// changes and 2 + lanes draws, whatever the number of decks.
+    nonisolated static func encode(_ r: PerformWaveRenderer, _ lanes: [WaveLane], _ state: WaveRenderState, cb: MTLCommandBuffer, target: MTLTexture, size: CGSize) {
+        guard let first = lanes.first else { return }
+        let zoomed = first.input.kind == .zoom
+        let W = Float(size.width), H = Float(size.height)
+        // Rectangles: lanes that didn't change since the last frame keep theirs.
+        if state.lanes.count != lanes.count { state.lanes = Array(repeating: WaveRenderState.Lane(), count: lanes.count) }
+        for i in lanes.indices {
+            let l = lanes[i], key = WaveRenderState.Key(version: l.version, deck: l.input.deck, y: l.y, height: l.height, width: W)
+            if l.version != 0, state.lanes[i].key == key { continue }
+            state.lanes[i].key = l.version == 0 ? nil : key
+            var u: [PerformGPURect] = [], o: [PerformGPURect] = []
+            swap(&u, &state.lanes[i].under); swap(&o, &state.lanes[i].over)   // reuse their storage
+            laneRects(l, width: W, under: &u, over: &o)
+            swap(&u, &state.lanes[i].under); swap(&o, &state.lanes[i].over)
+        }
+        let rb = state.rectBuffers[state.bufIndex]
+        state.bufIndex = (state.bufIndex + 1) % state.rectBuffers.count
+        let stride = MemoryLayout<PerformGPURect>.stride
+        let out = rb.contents()
+        var n = 0
+        func put(_ a: [PerformGPURect]) {
+            let k = min(a.count, state.capacity - n)
+            guard k > 0 else { return }
+            a.withUnsafeBytes { out.advanced(by: n * stride).copyMemory(from: $0.baseAddress!, byteCount: k * stride) }
+            n += k
+        }
+        // Between the lanes: the window's background.
+        let gapColor = SIMD4<Float>(hex: PerformColors.bg)
+        for (a, b) in zip(lanes, lanes.dropFirst()) where b.y > a.y + a.height { put([PerformGPURect(SIMD4(-1, a.y + a.height, W + 1, b.y), gapColor)]) }
+        for l in state.lanes { put(l.under) }
+        let under = n
+        for l in state.lanes { put(l.over) }
+        state.uploaded = n * stride
+
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        let bg = SIMD4<Float>(hex: kind == .zoom ? PerformColors.lane : PerformColors.bg)
+        let bg = SIMD4<Float>(hex: zoomed ? PerformColors.lane : PerformColors.bg)
         pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(bg.x), green: Double(bg.y), blue: Double(bg.z), alpha: 1)
         guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
-        let W = Float(size.width), H = Float(size.height), s = Float(inp.scale)
+        var ru = SIMD4<Float>(W, H, zoomed ? 1 : 0, 0)
+        func rects(_ from: Int, _ count: Int) {
+            guard count > 0 else { return }
+            enc.setRenderPipelineState(r.rectPipeline)
+            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+            enc.setVertexBuffer(rb, offset: from * stride, index: 1)
+            enc.setFragmentTexture(r.atlas, index: 0)
+            enc.setFragmentSamplerState(r.sampler, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+        }
+        rects(0, under)
+        var piped = false
+        for l in lanes {
+            let inp = l.input
+            guard let bins = r.binsBuffer(deck: inp.deck, gen: inp.gen, waveform: inp.wave, now: inp.offscreen) else { continue }
+            if !piped { enc.setRenderPipelineState(r.wavePipeline); piped = true }
+            let (secPerPx, tStart) = timing(inp, width: W)
+            let colDur = max(1, (secPerPx * bins.bps).rounded(.up)) / bins.bps
+            let first = Int((tStart / colDur).rounded(.down)) - 1
+            let cols = Int((Double(W) * secPerPx / colDur).rounded(.up)) + 3
+            let pad: Float = inp.kind == .zoom ? 0 : 2 * Float(inp.scale)
+            // x of the first column and the column width are worked out in doubles: seconds in a Float are 0.1 px
+            // coarse late in a long track at the closest zoom.
+            var u = PerformWaveUniforms(size: SIMD2(W, H), x0: Float((Double(first) * colDur - tStart) / secPerPx), colPx: Float(colDur / secPerPx),
+                                 binsPerCol: Int32((colDur * bins.bps).rounded()),
+                                 firstCol: Int32(first), cols: Int32(cols), binCount: Int32(bins.count),
+                                 playheadX: inp.part == .whole ? Float((inp.ph - tStart) / secPerPx) : inp.part == .played ? 1e9 : -1e9,
+                                 dim: inp.kind == .zoom ? 0.55 : 0.42, gain: inp.kind == .zoom ? 0.96 : 0.92,
+                                 top: l.y + pad, height: l.height - 2 * pad)
+            enc.setVertexBytes(&u, length: MemoryLayout<PerformWaveUniforms>.stride, index: 0)
+            enc.setVertexBuffer(bins.buffer, offset: 0, index: 1)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: cols * 3)
+        }
+        rects(under, n - under)
+        enc.endEncoding()
+    }
+
+    /// Time ↔ x of a lane: seconds per pixel, and the time at x = 0.
+    nonisolated private static func timing(_ inp: WaveInput, width W: Float) -> (secPerPx: Double, tStart: Double) {
+        switch inp.kind {
+        case .zoom:
+            let s = inp.zoom / Double(W)
+            return (s, inp.ph - Double(W) / 2 * s)
+        case .overview:
+            return (max(inp.d.duration, 0.001) / Double(W), 0)
+        }
+    }
+
+    /// A lane's rectangles in the whole picture's pixels: under its waveform (loop, axis, vocals) and over it (grid,
+    /// markers, playhead).
+    nonisolated private static func laneRects(_ lane: WaveLane, width W: Float, under: inout [PerformGPURect], over: inout [PerformGPURect]) {
+        let inp = lane.input, kind = inp.kind, deck = inp.deck
+        let H = lane.height, s = Float(inp.scale)
         let d = inp.d
         let ph = inp.ph
         let dur = max(d.duration, 0.001)
 
-        // Time ↔ x mapping.
-        let secPerPx: Double
-        let tStart: Double
-        switch kind {
-        case .zoom:
-            secPerPx = inp.zoom / Double(W)
-            tStart = ph - Double(W) / 2 * secPerPx
-        case .overview:
-            secPerPx = dur / Double(W)
-            tStart = 0
-        }
+        let (secPerPx, tStart) = timing(inp, width: W)
         // [swcpu] The scrolling lane draws edges between pixels (`aa`: coverage in the shader), so lines move by the exact
         // step of each frame instead of standing still and then jumping a pixel. The overview stands still: whole
         // pixels, sharp.
         let aa = kind == .zoom
         func x(_ t: Double) -> Float { let v = Float((t - tStart) / secPerPx); return aa ? v : v.rounded() }
 
-        var rects = state.rects
+        var rects: [PerformGPURect] = []
+        swap(&rects, &under)
         rects.removeAll(keepingCapacity: true)
+        over.removeAll(keepingCapacity: true)
         func add(_ x0: Float, _ y0: Float, _ x1: Float, _ y1: Float, _ c: SIMD4<Float>, kind: Float = 0, uv: SIMD4<Float> = .zero) {
             guard rects.count < PerformWaveView.maxRects, x1 >= -20, x0 <= W + 20 else { return }
             rects.append(PerformGPURect(SIMD4(x0, y0, x1, y1), c, kind: kind, uv: uv))
@@ -278,7 +349,8 @@ final class PerformWaveView: NSView, PerformFrameSink {
                 rects.append(r)
             }
         }
-        let underCount = rects.count
+        swap(&rects, &under)   // `under` is done; `rects` is empty
+        swap(&rects, &over)
 
         // Beat grid (zoomed only; hidden above 200 beats in view).
         if kind == .zoom, d.loaded, let beats = inp.beats {
@@ -361,7 +433,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
         // [xdjaz] Slip shadow playhead: where the deck lands when the scratch / loop / reverse ends. Dashed violet
         // line, drawn only while it has drifted away from the real playhead.
-        if d.loaded, let sp = d.slipPosition, abs(sp - ph) > 0.02 {
+        if inp.part == .whole, d.loaded, let sp = d.slipPosition, abs(sp - ph) > 0.02 {
             let sx = x(sp)
             let c = SIMD4<Float>(hex: 0xA48BFF)
             let dash: Float = 6 * s
@@ -372,90 +444,24 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
         // Playhead.
         let phx: Float = kind == .zoom ? W / 2 : x(ph)
-        if d.status != .empty {
+        if inp.part == .whole, d.status != .empty {
             add(phx - 5 * s, 0, phx + 5 * s, H, (kind == .zoom ? SIMD4<Float>(1, 1, 1, 0.10) : accent.alpha(0.18)))
             add(phx - 1 * s, 0, phx + 1 * s, H, kind == .zoom ? SIMD4<Float>(1, 1, 1, 0.95) : accent)
         }
-        if inp.hover && kind == .overview, let hx = inp.hoverX {
+        if inp.part == .whole, inp.hover, kind == .overview, let hx = inp.hoverX {
             add(Float(hx) * s - 0.5 * s, 0, Float(hx) * s + 0.5 * s, H, SIMD4(1, 1, 1, 0.35))
         }
 
-        let rb = state.rectBuffers[state.bufIndex]
-        state.bufIndex = (state.bufIndex + 1) % state.rectBuffers.count
-        state.rects = rects
-        let count = rects.count
-        rects.withUnsafeBytes { src in
-            rb.contents().copyMemory(from: src.baseAddress!, byteCount: src.count)
-        }
-        var ru = SIMD4<Float>(W, H, aa ? 1 : 0, 0)
-
-        // Rects under the waveform (loop, axis).
-        if underCount > 0 {
-            enc.setRenderPipelineState(r.rectPipeline)
-            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-            enc.setVertexBuffer(rb, offset: 0, index: 1)
-            enc.setFragmentTexture(r.atlas, index: 0)
-            enc.setFragmentSamplerState(r.sampler, index: 0)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: underCount)
-        }
-
-        // Waveform columns.
-        if let bins = r.binsBuffer(deck: deck, gen: inp.gen, waveform: inp.wave, now: inp.offscreen) {
-            let colDur = max(1, (secPerPx * bins.bps).rounded(.up)) / bins.bps
-            let first = Int((tStart / colDur).rounded(.down)) - 1
-            let cols = Int((Double(W) * secPerPx / colDur).rounded(.up)) + 3
-            // x of the first column and the column width are worked out in doubles: seconds in a Float are 0.1 px
-            // coarse late in a long track at the closest zoom.
-            var u = PerformWaveUniforms(size: SIMD2(W, H), x0: Float((Double(first) * colDur - tStart) / secPerPx), colPx: Float(colDur / secPerPx),
-                                 binsPerCol: Int32((colDur * bins.bps).rounded()),
-                                 firstCol: Int32(first), cols: Int32(cols), binCount: Int32(bins.count),
-                                 playheadX: Float((ph - tStart) / secPerPx), dim: kind == .zoom ? 0.55 : 0.42, gain: kind == .zoom ? 0.96 : 0.92,
-                                 top: laneTop, height: laneH)
-            enc.setRenderPipelineState(r.wavePipeline)
-            enc.setVertexBytes(&u, length: MemoryLayout<PerformWaveUniforms>.stride, index: 0)
-            enc.setVertexBuffer(bins.buffer, offset: 0, index: 1)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: cols * 3)
-        }
-
-        // Rects over the waveform (grid, markers, playhead).
-        if count > underCount {
-            enc.setRenderPipelineState(r.rectPipeline)
-            enc.setVertexBytes(&ru, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-            enc.setVertexBuffer(rb, offset: underCount * MemoryLayout<PerformGPURect>.stride, index: 1)
-            enc.setFragmentTexture(r.atlas, index: 0)
-            enc.setFragmentSamplerState(r.sampler, index: 0)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count - underCount)
-        }
-        enc.endEncoding()
+        over = rects
+        if lane.y != 0 { shift(&under, lane.y); shift(&over, lane.y) }
     }
 
-    // MARK: snapshot (offscreen)
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard offscreen, let r = renderer, let m = model, bounds.width > 1 else { return }
-        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: PerformWaveRenderer.pixelFormat, width: Int(size.width),
-                                                          height: Int(size.height), mipmapped: false)
-        td.usage = [.renderTarget, .shaderRead]
-        td.storageMode = .shared
-        guard let tex = r.device.makeTexture(descriptor: td), let cb = r.queue.makeCommandBuffer() else { return }
-        Self.encode(r, input(m), state, cb: cb, target: tex, size: size)
-        cb.commit()
-        cb.waitUntilCompleted()
-        let w = Int(size.width), h = Int(size.height)
-        var bytes = [UInt8](repeating: 0, count: w * h * 4)
-        tex.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
-              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info, provider: provider,
-                                decode: nil, shouldInterpolate: true, intent: .defaultIntent),
-              let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.saveGState()
-        ctx.translateBy(x: 0, y: bounds.height)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(img, in: bounds)
-        ctx.restoreGState()
+    /// Down by the lane's place in the picture (kind 5's dash phase too: it counts in picture pixels).
+    nonisolated private static func shift(_ a: inout [PerformGPURect], _ y: Float) {
+        for i in a.indices {
+            a[i].r.y += y; a[i].r.w += y
+            if a[i].k.x > 4.5 { a[i].uv.z += y }
+        }
     }
 
     // MARK: mouse
@@ -581,27 +587,6 @@ final class PerformWaveView: NSView, PerformFrameSink {
     }
 }
 
-/// SwiftUI wrapper.
-struct PerformWaveLane: NSViewRepresentable {
-    let kind: PerformWaveView.Kind
-    let deck: Int
-    let model: PerformModel
-    let help: String
-
-    func makeNSView(context: Context) -> PerformWaveView {
-        let v = PerformWaveView(kind: kind, deck: deck)
-        v.model = model
-        v.toolTip = help
-        return v
-    }
-
-    func updateNSView(_ v: PerformWaveView, context: Context) {
-        v.model = model
-        model.setSink(v, suspended: !context.environment.screenActive)   // [perfui] hidden kept-alive screen
-        if v.toolTip != help { v.toolTip = help }
-    }
-}
-
 /// What one waveform frame needs, copied on the main thread and drawn on the render queue.
 struct WaveInput: @unchecked Sendable {
     var kind: PerformWaveView.Kind
@@ -625,17 +610,41 @@ struct WaveInput: @unchecked Sendable {
     var offscreen = false
     /// [vocals] Vocal regions of the deck's track (nil = toggled off / not loaded yet).
     var vocals: [VRBand]? = nil
+    /// [swcpu] An overview's still pictures: all in the unplayed or the played colours, without playhead, slip shadow and
+    /// hover line (those are layers).
+    enum Part: Sendable { case whole, unplayed, played }
+    var part = Part.whole
 }
 
-/// Per-view GPU scratch, touched only on the render queue (or synchronously in snapshot mode).
+/// [swcpu] One lane of a picture: what it shows and where (pixels from the top).
+struct WaveLane: @unchecked Sendable {
+    var input: WaveInput
+    var y: Float
+    var height: Float
+    /// Same number = same picture as last frame (its rectangles are kept); 0 = it moves.
+    var version: UInt64 = 0
+}
+
+/// The lanes' GPU scratch, touched only on the render queue (or by one synchronous offscreen picture).
 final class WaveRenderState: @unchecked Sendable {
-    var rectBuffers: [MTLBuffer] = []
+    struct Key: Equatable { var version: UInt64; var deck: Int; var y, height, width: Float }
+    struct Lane { var key: Key?; var under: [PerformGPURect] = []; var over: [PerformGPURect] = [] }
+    var lanes: [Lane] = []
+    let rectBuffers: [MTLBuffer]
+    let capacity: Int
     var bufIndex = 0
-    var rects: [PerformGPURect] = []
+    /// Bytes written for the last frame (tests).
+    var uploaded = 0
     let inflight = DispatchSemaphore(value: 2)
-    /// [perfwave] This view's render queue (a drawable wait here never holds up another lane).
+    /// [perfwave] The render queue: drawable waits never hold up the main thread or the waveform clock.
     let queue = DispatchQueue(label: "perform.waveform", qos: .userInteractive)
-    func inflightSignal() { inflight.signal() }
+
+    init?(_ device: MTLDevice, lanes n: Int, buffers: Int) {
+        capacity = 2 * PerformWaveView.maxRects * max(n, 1) + 8
+        let len = MemoryLayout<PerformGPURect>.stride * capacity
+        rectBuffers = (0..<buffers).compactMap { _ in device.makeBuffer(length: len, options: .storageModeShared) }
+        guard rectBuffers.count == buffers else { return nil }
+    }
 }
 
 /// [wavesmooth] What each zoomed waveform frame showed and when it reached the glass (real-window smoothness tests;
@@ -664,6 +673,8 @@ final class PerformWaveStats: @unchecked Sendable {
     /// obtained (`nextDrawable`), encoded, done on the GPU.
     struct Frame: Sendable {
         var queued, started, drawable, encoded, done: Double
+        /// [swcpu] Lanes drawn, and bytes of rectangles written, in this frame (one drawable, encoder and commit).
+        var lanes = 1, bytes = 0
         var queueMs: Double { (started - queued) * 1000 }
         var drawableMs: Double { (drawable - started) * 1000 }
         var encodeMs: Double { (encoded - drawable) * 1000 }

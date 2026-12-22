@@ -2,9 +2,30 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
-## Release 31 · 2026-12-21 · 22324b3
-- **Launch steps trimmed further:** every step Summit does at startup now stays under the 4 ms limit (worst 3.0–3.9 ms over six launch checks; it was 4–5.5 ms). Perform's screen goes into the window piece by piece, the effects strip and the first deck are prepared in their own steps, and the undo popup, Library, Liked and Playlists warm up in smaller pieces.
-- **One hidden stall removed:** hiding a column in Perform's track list used to save the column layout, which woke the effects strip for a 5 ms refresh. It now saves only when a column actually changes.
+## Release 31 · 2026-12-22 · a604470
+- **Decks count from the real beat 1:** beat marks, sync, quantize and loops now start from the track's first beat instead of 0:00, so they line up with the music on many more tracks. One skipped beat in the analysis no longer throws off a whole song.
+- **Use rekordbox's beat grids:** Playlists › Beat grids takes the grids and first beats from your rekordbox collection export. You see what would change first, and one Undo takes it all back.
+- **Beat 1 Checks:** go through the tracks whose tempo or first beat is uncertain, or where rekordbox and Summit disagree, with one key per track. Decks show "STATIC?" until a grid is confirmed.
+- **Matched loudness and clean overlaps:** tracks load at matched loudness, and a look-ahead limiter keeps two loud tracks from distorting. Each deck has a TRIM knob that shows its gain (double-click for automatic). Both can be switched off in Settings › Audio output.
+- **On time with key lock:** rolls, loops and hot cues start and stop on time without a dip, rolls shorter than a beat work on synced decks, instant doubles keep muted stems muted, and many decks jumping at once no longer risks a dropout.
+- **What you see matches what you hear:** waveforms and lights allow for the output's delay (Bluetooth, for example).
+- **Perform tells you what's coming:** each deck shows its section and the bars until the next one. Next lists tracks that feel like the one playing, from your own tags and pairs, and tracks already played tonight are ticked and dimmed.
+- **Safer mid-set:** Stop audio and REC ask before they stop, the on-screen Eject refuses on a playing deck, and deleted memory cues can be undone. Hold a playing deck's waveform to hold the music; let go and it plays on.
+- **Controllers work from any screen:** browse and LOAD work while another screen is showing, and Summit says what it loaded and where.
+- **Sound output falls back:** if the output you picked won't open, Summit plays on the system output, tells you, and moves back when it opens. With no track loaded it lets go of the sound output.
+- **Less work while playing:** all waveforms are drawn in one pass and running numbers (time, tempo, loudness) are ready-made, so Perform does a little over half as much processor work per frame as before with 4 decks. The engine wakes up less than half as often, and Summit stops drawing when its window can't be seen. Waveforms scroll evenly between pixels.
+- **Vocal coloring always shows:** a deck could be missing its vocal tint until the next launch.
+- **No freeze on a busy Mac:** the screen never waits for the audio or lighting thread in the middle of an update.
+- **Lights hit harder:** the whole rig lands on the drop in one color, builds climb with the riser, lights go black on stops, and Groove lock plays the track's own kick and bass. There are more color schemes, including Laser green and Ice cyan. Saved shows keep their old look until you generate them again.
+- **Flash limit:** 3 or 5 flashes a second, or no limit, on the Lighting toolbar. It applies to saved shows right away. It lowers the risk for photosensitive people but can't rule it out.
+- **Your rig, your way:** the new Rig tab places and aims lights and fixes DMX addresses, Check lights steps through them one at a time, and "Restore original" brings back the rig you started with. Shows fit other rigs too.
+- **Lights stay on:** stopping Perform's audio holds a steady look instead of going dark, and Lighting and Perform say so when the lights lose their output, with a Reopen button.
+- **Find anything with ⌘K:** any command, setting or playlist, by typing a few letters. Settings has a section list and a find field.
+- **Ready for the gig:** Pre-Gig Check (⇧⌘G) looks at sound, controller, lights, power and disk. Tonight's Set checks a playlist and prepares what's missing. Live mode warns you quietly if power or the controller drops.
+- **Playlists and Library:** Set check finds tempo jumps and repeats, and suggests songs that bridge a jump. Type 124-128 or 8A in the Library filter for a tempo range or a key. Playlists fill right away, and "Play from here" plays the order you see.
+- **Sturdier undo:** undo keeps working after you delete a playlist and bring it back, after quick repeated ⌘Z, and in the grid editor without losing cues a deck saved meanwhile.
+- **Launch in smaller steps:** Perform's screen, the effects strip, the undo popup and the lists warm up piece by piece, so startup work doesn't hold up the screen.
+- **Easier to read:** small gray text, cue pad labels, map labels and the stage preview are clearer, and the mixer's level line no longer reaches into the decks.
 
 ## Release 30 · 2026-12-21 · d718871
 - **No hitch at launch:** Perform's track list used to sort the whole library on the main thread when it first appeared (11.6 ms, a dropped frame); its first rows are now worked out in the background (2.4–2.9 ms), and the launch check counts this step so it can't come back.

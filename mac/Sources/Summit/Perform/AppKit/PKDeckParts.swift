@@ -511,6 +511,7 @@ import SwiftUI
             FidelityModel.shared.start()
             obs = PKObservation { [weak self] in self?.refresh() }
         }
+        showText()
     }
     private func refresh() {
         let m = FidelityModel.shared.ledger?.master
@@ -519,18 +520,20 @@ import SwiftUI
         guard l != level || t != text else { return }
         level = l; text = t
         setAccessibilityLabel("\(FidS.masterWord) \(t)")
-        needsDisplay = true
         remeasure()
+        showText()
     }
     private var textW: CGFloat { PKFont.width(text, mono) }
     private var widest: CGFloat = 0
     private func remeasure() {
         let sample = PKFont.liveWidth("-00.0 dBTP · -00.0 LUFS-S · limiter −0.0 dB", mono)   // (the mixer keeps its width when the limiter starts working)
-        widest = max(compact == lastCompact ? widest : 0, textW, sample)
+        let clipping = PKFont.liveWidth("-00.0 dBTP · -00.0 LUFS-S · 000 overs/min", mono)
+        widest = max(compact == lastCompact ? widest : 0, textW, sample, clipping)
         lastCompact = compact
         let h = max(6, PKFont.box(Self.wordFont), PKFont.box(mono))
         let f = CGSize(width: 6 + 6 + PKFont.width(word, Self.wordFont, kern: 1) + 6 + widest, height: h)
         if f != fit { fit = f; onResize() }
+        showText()
     }
     private var lastCompact = false
 
@@ -545,7 +548,27 @@ import SwiftUI
         x += 12
         PKDraw.text(word, Self.wordFont, color: PKColor.faint, kern: 1, x: x, midY: mid)
         x += ww + 6
-        PKDraw.text(text, mono, color: PKColor.muted, x: x, midY: mid)
+        if digits.root.superlayer == nil { PKDraw.text(text, mono, color: PKColor.muted, x: x, midY: mid) }
+    }
+    // [swcpu] The readings swap ready-made digits; the dot and the word are drawn again only when they move.
+    private let digits = LiveDigits()
+    private var frameKey = ""
+    override func setFrameSize(_ s: NSSize) { let old = frame.size; super.setFrameSize(s); if s != old { showText() } }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); showText() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); frameKey = ""; showText() }
+    private func showText() {
+        guard window != nil, bounds.width > 0, bounds.height > 0 else { return }
+        if digits.root.superlayer == nil { layer?.addSublayer(digits.root) }
+        let ww = PKFont.width(word, Self.wordFont, kern: 1), tw = textW
+        let x0 = ((bounds.width - (6 + 6 + ww + 6 + tw)) / 2).rounded(), x = x0 + 12 + ww + 6
+        let k = "\(x0)|\(level)|\(bounds.size)|\(compact)"
+        if k != frameKey { frameKey = k; needsDisplay = true }
+        let mono = mono, mid = bounds.midY
+        var c = PKColor.muted.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { c = PKColor.muted.cgColor }
+        digits.show(text, .init(font: mono, color: c, size: bounds.size, scale: window?.backingScaleFactor ?? 2, place: "x\(x)"),
+                    space: window?.colorSpace?.cgColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!, left: { _ in x },
+                    draw: { s in self.effectiveAppearance.performAsCurrentDrawingAppearance { PKDraw.text(s, mono, color: PKColor.muted, x: x, midY: mid) } })
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {}

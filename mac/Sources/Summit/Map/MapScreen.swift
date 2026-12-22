@@ -96,7 +96,6 @@ private struct MapToolbar: View {
             }
             FlatButton(MapStr.lassoTool, icon: "lasso", active: m.lassoTool, compact: true) { m.lassoTool.toggle() }
                 .tip(MapStr.lassoToolTip, key: "⌃-drag")
-            IconButton("arrow.down.right.and.arrow.up.left", size: 12, help: MapStr.wholeMapTip) { m.fitAll() }
         }
         .padding(.horizontal, Tokens.s3)
         .frame(height: 40)

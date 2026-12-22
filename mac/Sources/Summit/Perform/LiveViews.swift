@@ -6,7 +6,9 @@ import SummitUI
 import SwiftUI
 
 /// Text that changes every frame (times): an AppKit label set from the display-link callback, only when the string
-/// changes, so SwiftUI never re-renders for it.
+/// changes, so SwiftUI never re-renders for it. [swcpu] Its picture is `LiveDigits`' (ready-made digits): the text system
+/// lays out and draws nothing while the numbers run. It stays a text field for everything else (accessibility reads the
+/// text when asked, tests and layout helpers read its font and string).
 @MainActor
 final class PerformLiveLabel: NSTextField, PerformFrameSink {
     weak var model: PerformModel?
@@ -24,7 +26,7 @@ final class PerformLiveLabel: NSTextField, PerformFrameSink {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { model?.addSink(self); model.map(render) } else { model?.removeSink(self) }
+        if window != nil { model?.addSink(self); model.map(render); restyle() } else { model?.removeSink(self) }
     }
 
     // [uifix] The SwiftUI side always gives this label a fixed frame. A text field's intrinsic size follows its string,
@@ -35,8 +37,57 @@ final class PerformLiveLabel: NSTextField, PerformFrameSink {
 
     func render(_ m: PerformModel) {
         guard let (s, c) = provider?(m) else { return }
-        if s != stringValue { stringValue = s }
-        if c != lastColor { textColor = c; lastColor = c }
+        if c !== lastColor, c != lastColor { textColor = c; lastColor = c; cgColor = nil }
+        if s != text { text = s; draw() } else if cgColor == nil { draw() }
+    }
+
+    // MARK: picture [swcpu]
+
+    private let digits = LiveDigits()
+    private var text = ""
+    /// The text color resolved for the current appearance; nil = something the picture depends on changed.
+    private var cgColor: CGColor?
+
+    override var stringValue: String {
+        get { text }
+        set { if newValue != text { text = newValue; draw() } }
+    }
+    override var font: NSFont? { didSet { if font != oldValue { restyle() } } }
+    override var alignment: NSTextAlignment { didSet { if alignment != oldValue { restyle() } } }
+    override func accessibilityValue() -> String? { text }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
+    override func makeBackingLayer() -> CALayer { CALayer() }
+    override func setFrameSize(_ s: NSSize) {
+        let old = frame.size
+        super.setFrameSize(s)
+        if s != old { restyle() }
+    }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); restyle() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); restyle() }
+
+    private func restyle() { cgColor = nil; draw() }
+
+    private func draw() {
+        guard let font, bounds.width > 0, bounds.height > 0, window != nil else { cgColor = nil; return }
+        if !wantsLayer { wantsLayer = true }
+        if digits.root.superlayer == nil { layerContentsRedrawPolicy = .never; layer?.addSublayer(digits.root) }
+        let space = window?.colorSpace?.cgColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        let color: CGColor
+        if let c = cgColor { color = c } else {
+            var c = NSColor.white.cgColor
+            effectiveAppearance.performAsCurrentDrawingAppearance { c = (self.textColor ?? .labelColor).cgColor }
+            cgColor = c; color = c
+        }
+        let w = bounds.width, align = alignment
+        let st = LiveDigits.Style(font: font, color: color, size: bounds.size, scale: window?.backingScaleFactor ?? 2, place: "\(align.rawValue)")
+        digits.show(text, st, space: space, left: { line in
+            align == .right ? w - 2 - line : align == .center ? (w - line) / 2 : 2
+        }, draw: { s in
+            super.stringValue = s
+            self.effectiveAppearance.performAsCurrentDrawingAppearance { self.cell?.draw(withFrame: self.bounds, in: self) }
+        })
     }
 }
 

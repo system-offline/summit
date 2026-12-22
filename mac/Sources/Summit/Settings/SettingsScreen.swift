@@ -9,31 +9,47 @@ import SwiftUI
 struct SettingsScreen: View {
     @Environment(AppModel.self) private var app
     @Environment(Router.self) private var router
+    @State private var index = SettingsIndexModel()
+
+    private func index(_ proxy: ScrollViewProxy) -> some View {
+        SettingsIndexView(m: index) { e in
+            DispatchQueue.main.async { withAnimation(Tokens.smooth) { proxy.scrollTo(e.section, anchor: .top) } }
+            // A row inside a section exists only once its section is on screen (lazy).
+            if let row = e.row { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { withAnimation(Tokens.smooth) { proxy.scrollTo(row, anchor: .top) } } }
+        }
+    }
 
     var body: some View {
         let m = SyncModel.shared(api: app.api, toasts: app.toasts)
-        ScrollViewReader { proxy in
-            ScrollView {
-                // [aksearch] Lazy: a show (unhide) lays out only the sections on screen, not all eight.
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(maxWidth: .infinity).frame(height: 1).uiAnchor("settings.column")   // the column's width (tests)
-                    section("database") { CoreSection() }
-                    section("tags") { TagsSettingsSection() }   // [tagui] rename / recolor / move / merge / delete
-                    section("sound") { MLSoundSection() }   // Native ML agent
-                    section("audio") { AudioOutputSection() }   // [audioout] output device, layout, normal player
-                    section("library") { DevicesSection(m: m) }
-                    section("phone") { PhoneSyncSection() }   // Native services agent
-                    section("wifi") { LanPairingSection(m: m) }
-                    section("about", last: true) { AboutSection() }
+        GeometryReader { g in
+            // The index sits in the free margin left of the centred column (full screen); a narrower window has none:
+            // beside the column it pushed the column off centre.
+            let room = g.size.width >= 960 + 2 * SettingsIndexView.width
+            ScrollViewReader { proxy in
+                ScrollView {
+                    // [aksearch] Lazy: a show (unhide) lays out only the sections on screen, not all eight.
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Color.clear.frame(maxWidth: .infinity).frame(height: 1).uiAnchor("settings.column")   // the column's width (tests)
+                        section("database") { CoreSection() }
+                        section("tags") { TagsSettingsSection() }   // [tagui] rename / recolor / move / merge / delete
+                        section("sound") { MLSoundSection() }   // Native ML agent
+                        section("audio") { AudioOutputSection() }   // [audioout] output device, layout, normal player
+                        section("library") { DevicesSection(m: m) }
+                        section("phone") { PhoneSyncSection() }   // Native services agent
+                        section("wifi") { LanPairingSection(m: m) }
+                        section("about", last: true) { AboutSection() }
+                    }
+                    // [fixlib] A centred column up to 960 pt (QA: a 720 pt strip on the left left most of a full screen
+                    // empty); wider than that, lines get too long to read.
+                    .frame(maxWidth: 960, alignment: .leading)
+                    .padding(.horizontal, Tokens.s8).padding(.vertical, Tokens.s6)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
-                // [fixlib] A centred column up to 960 pt (QA: a 720 pt strip on the left left most of a full screen
-                // empty); wider than that, lines get too long to read.
-                .frame(maxWidth: 960, alignment: .leading)
-                .padding(.horizontal, Tokens.s8).padding(.vertical, Tokens.s6)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .coordinateSpace(name: "settings")
+                .onScreenShown { scroll(proxy, router.route.param) }   // [fixedlayout] kept alive: every revisit
+                .onChange(of: router.route.param) { _, p in scroll(proxy, p) }
+                .overlay(alignment: .topLeading) { if room { index(proxy) } }
             }
-            .onScreenShown { scroll(proxy, router.route.param) }   // [fixedlayout] kept alive: every revisit
-            .onChange(of: router.route.param) { _, p in scroll(proxy, p) }
         }
         .background(Tokens.bg)
         .screenTask {   // [fixedlayout] only while shown (kept alive)
@@ -56,6 +72,11 @@ struct SettingsScreen: View {
 
     @ViewBuilder func section<C: View>(_ id: String, last: Bool = false, @ViewBuilder _ c: () -> C) -> some View {
         c().id(id).padding(.bottom, Tokens.s6)
+            // Which section is being read: says so only when its top crosses the reading line (not on every frame).
+            .background(GeometryReader { g in
+                let on = g.frame(in: .named("settings")).minY < 120
+                Color.clear.onChange(of: on, initial: true) { _, on in index.passed(id, on) }
+            })
         if !last { Hairline().padding(.bottom, Tokens.s6) }
     }
 }

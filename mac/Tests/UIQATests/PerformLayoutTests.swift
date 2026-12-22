@@ -47,6 +47,7 @@ extension UIQA {
     static func load(_ decks: Int) async throws {
         let m = PerformModel.shared
         let wav = TestAudio.wav()
+        m.renderSinks()   // [swcpu] the engine's decks as they are now, not as the last window saw them
         // A deck an earlier suite left loaded without a BPM (UIFuzz presses Stop / Start Audio, ejects, …) is reloaded:
         // every caller expects the 120 BPM test track.
         for d in 0..<decks where !m.decks[d].loaded || m.decks[d].effectiveBPM == nil {
@@ -55,8 +56,14 @@ extension UIQA {
         for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }
     }
 
-    static func limitingLedger() throws -> FidelityLedger {
-        let j = #"{"decks":[],"master":{"level":"info","items":[],"tp_10s":-1.2,"tp_60s":-1.2,"overs_60s":0,"lufs_m":-9,"lufs_s":-9.5,"limiter_events_60s":3,"gr_db":2.34,"gr_db_60s":3.1,"engine_rate":48000,"meters_on":true}}"#
+    /// `clipping`: the longest readings, with samples over full scale as well.
+    static func limitingLedger(clipping: Bool = false) throws -> FidelityLedger {
+        var j = #"{"decks":[],"master":{"level":"info","items":[],"tp_10s":-1.2,"tp_60s":-1.2,"overs_60s":0,"lufs_m":-9,"lufs_s":-9.5,"limiter_events_60s":3,"gr_db":2.34,"gr_db_60s":3.1,"engine_rate":48000,"meters_on":true}}"#
+        if clipping {
+            for (a, b) in [("\"tp_10s\":-1.2", "\"tp_10s\":-11.2"), ("\"overs_60s\":0", "\"overs_60s\":128"), ("\"lufs_s\":-9.5", "\"lufs_s\":-12.5")] {
+                j = j.replacingOccurrences(of: a, with: b)
+            }
+        }
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
         return try d.decode(FidelityLedger.self, from: Data(j.utf8))
@@ -119,6 +126,7 @@ extension UIQA {
         try await SharedStateGate.run {
         try await Self.withDefaults {
         UIQAEnv.setUp()
+        SummitFonts.register()   // widths are only true with the app's own fonts
         defer { PerformModel.shared.deckCount = 2 }
         PerformModel.shared.deckCount = decks
         try await Self.load(decks)
@@ -161,10 +169,19 @@ extension UIQA {
                     if let o = h.frame(id) { #expect(!t.insetBy(dx: 0.5, dy: 0.5).intersects(o), "\(tag): TRIM \(d) \(t) covers \(id) \(o)") }
                 }
             }
+            // The mixer with the master line's longest reading, too.
+            FidelityModel.shared.setLedgerForTesting(try Self.limitingLedger(clipping: true))
+            h.pump(0.3)
+            defer { FidelityModel.shared.setLedgerForTesting(try? Self.limitingLedger()) }
+            Self.shot(h, "perform-\(Int(size.width))x\(Int(size.height))-\(decks)decks-clipping")
             for pair in 0..<(decks == 4 ? 2 : 1) {
                 if let row = h.frame("perfrow.decks.\(pair)"), let top = h.frame("perfmix.top.\(pair)"), let panel = h.frame("perfmix.panel.\(pair)") {
                     #expect(top.minY >= row.minY + 3, "\(tag): mixer \(pair) top row \(top.minY) hard against the strip above (\(row.minY))")
                     #expect(panel.maxY <= row.maxY + 0.5, "\(tag): mixer \(pair) runs below its row: \(panel) / \(row)")
+                    // [r31] Content wider than the column spills over the decks beside it.
+                    if let l = h.frame("perf.deck.\(2 * pair)"), let r = h.frame("perf.deck.\(2 * pair + 1)") {
+                        #expect(panel.minX >= l.maxX - 0.5 && panel.maxX <= r.minX + 0.5, "\(tag): mixer \(pair) \(panel) spills over its decks \(l) / \(r)")
+                    }
                 } else {
                     Issue.record("\(tag): mixer \(pair) anchors missing")
                 }

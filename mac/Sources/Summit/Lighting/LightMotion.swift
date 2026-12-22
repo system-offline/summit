@@ -49,7 +49,7 @@ struct LightMotionParams: Codable, Equatable, Sendable {
         }
         @MainActor var about: String {
             switch self {
-            case .sweeps: return L("mo.f.sw.h", en: "Lights travelling across the rig: ping-pong, pincer, comet, centre out, outside in, call & response, the build roll, color sweeps")
+            case .sweeps: return L("mo.f.sw.h", en: "Lights traveling across the rig: ping-pong, pincer, comet, center out, outside in, call & response, the build roll, color sweeps")
             case .waves: return L("mo.f.wa.h", en: "Brightness rolling across the rig, and fill & drain")
             case .bounce: return L("mo.f.bo.h", en: "Two balls of light bouncing symmetrically, used now and then as an answer")
             case .beat: return L("mo.f.be.h", en: "Groove lock: drops where the rig plays the track's own kick and bass, and the bars answer in the gaps")
@@ -71,17 +71,17 @@ struct LightMotionParams: Codable, Equatable, Sendable {
             Move(id: "ping_pong", name: L("mo.pp", en: "Ping-pong"),
                  about: L("mo.pp.h", en: "A light sweeps across the wedges and back, easing into the turns; each bar lights as it passes, bottom to top"), color: Color(hex: 0xFFB37A)),
             Move(id: "bounce", name: L("mo.bo", en: "Bounce"),
-                 about: L("mo.bo.h2", en: "Two balls of light bounce symmetrically from the centre (or in from the edges), landing on the beat, each rebound lower; the bars show their height"), color: Color(hex: 0x9BE38C)),
+                 about: L("mo.bo.h2", en: "Two balls of light bounce symmetrically from the center (or in from the edges), landing on the beat, each rebound lower; the bars show their height"), color: Color(hex: 0x9BE38C)),
             Move(id: "comet", name: L("mo.co", en: "Comet"),
                  about: L("mo.co.h", en: "A light crosses the stage one way with a fading tail, wedges and bars together"), color: Color(hex: 0x8FD0FF)),
-            Move(id: "centre_out", name: L("mo.cx", en: "Centre out"),
-                 about: L("mo.cx.h", en: "Two lights burst from the centre wedges to the edges; every bar opens from its middle, the centre bar first"), color: Color(hex: 0xFFD66B)),
+            Move(id: "centre_out", name: L("mo.cx", en: "Center out"),
+                 about: L("mo.cx.h", en: "Two lights burst from the center wedges to the edges; every bar opens from its middle, the center bar first"), color: Color(hex: 0xFFD66B)),
             Move(id: "outside_in", name: L("mo.oi", en: "Outside in"),
-                 about: L("mo.oi.h", en: "Two lights close in from the outer wedges onto the centre; the bars close onto their middle"), color: Color(hex: 0xE2A8FF)),
+                 about: L("mo.oi.h", en: "Two lights close in from the outer wedges onto the center; the bars close onto their middle"), color: Color(hex: 0xE2A8FF)),
             Move(id: "wave", name: L("mo.wa", en: "Wave"),
                  about: L("mo.wa.h", en: "A wave of brightness rolls across the wedges; the bars draw it as rising and falling levels"), color: Color(hex: 0x7FE3D4)),
             Move(id: "mirror", name: L("mo.mi", en: "Pincer"),
-                 about: L("mo.mi.h", en: "Two mirrored lights sweep from the edges to the centre and back out; the bars follow"), color: Color(hex: 0xFF9E9E)),
+                 about: L("mo.mi.h", en: "Two mirrored lights sweep from the edges to the center and back out; the bars follow"), color: Color(hex: 0xFF9E9E)),
             Move(id: "fill", name: L("mo.fi", en: "Fill & drain"),
                  about: L("mo.fi.h", en: "The wedges fill up across the stage and drain again; the bars fill bottom to top with them"), color: Color(hex: 0xA9B8FF)),
             Move(id: "answer", name: L("mo.an", en: "Call & response"),
