@@ -32,21 +32,22 @@ final class PlaylistsUI {
     var rekordbox: RekordboxStatus?
     var job: Job?
     /// Suggestions drawer open (Build).
-    var buildOpen: Bool { didSet { UserDefaults.standard.set(buildOpen, forKey: "summit.pl.build") } }
+    var buildOpen: Bool { didSet { LibPrefs.set(buildOpen, "summit.pl.build") } }
 
     enum Job: Equatable { case export, importing, mirror, unmirror, follow }
 
     private init() {
-        let d = UserDefaults.standard
-        let raw = (d.array(forKey: "summit.closedFolders") ?? [])
+        // [swlib] In FastPrefs (LibPrefs reads the old standard value once): a standard write re-evaluates every @AppStorage
+        // view, and selecting a playlist wrote one.
+        let raw = (LibPrefs.object("summit.pl.closedFolders") ?? UserDefaults.standard.object(forKey: "summit.closedFolders")) as? [Any] ?? []
         closed = Set(raw.compactMap { $0 as? Int })
         closedRB = Set(raw.compactMap { $0 as? String })
-        buildOpen = d.object(forKey: "summit.pl.build") as? Bool ?? true
+        buildOpen = LibPrefs.object("summit.pl.build") as? Bool ?? true
     }
 
     private func save() {
         let all: [Any] = closed.sorted() + closedRB.sorted()
-        UserDefaults.standard.set(all, forKey: "summit.closedFolders")
+        LibPrefs.set(all, "summit.pl.closedFolders")
     }
 
     /// The mirror's state (nil when not mirroring), from the freshest status we have.
@@ -68,8 +69,8 @@ final class PlaylistsUI {
 
     /// Selected id as the route stores it: "12" or "rb:3".
     static var savedSelection: String? {
-        get { UserDefaults.standard.string(forKey: "summit.pl.sel") }
-        set { UserDefaults.standard.set(newValue, forKey: "summit.pl.sel") }
+        get { LibPrefs.string("summit.pl.sel") }
+        set { LibPrefs.set(newValue, "summit.pl.sel") }
     }
 
     /// SwiftUI drags have no "ended" callback: clear `dragging` once the mouse is up (dropped or cancelled).

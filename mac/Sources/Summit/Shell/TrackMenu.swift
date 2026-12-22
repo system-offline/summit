@@ -46,7 +46,7 @@ extension AppModel {
             .action(GES.menuItem, symbol: "metronome", enabled: n == 1) { GridEditorWindows.shared.open(uid: first) },   // Grid editor agent
             .action(L("tm.finder", en: "Show in Finder"), symbol: "folder") { [weak self] in self?.revealInFinder(ids) },
             .action(L("tm.copy", en: "Copy"), symbol: "doc.on.doc") { [weak self] in self?.copyTracks(ids) },
-            .action(L("tm.similar", en: "Similar Songs"), symbol: "waveform.path.ecg") { [router] in router.go(.search, "similar:\(t.index)") },
+            .action(L("tm.similar", en: "Similar Songs"), symbol: "waveform.path.ecg") { [router] in router.go(.search, SearchRoute.similar(t.id)) },
             // [shift-match] Tracks that fit this one when played at its tempo with keylock off (Perform browser).
             .action(PerfShiftS.find, symbol: "arrow.up.and.down.text.horizontal", enabled: n == 1 && t.key != nil) { [router] in
                 PerformShiftStore.shared.pin(first)

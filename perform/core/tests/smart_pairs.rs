@@ -390,3 +390,26 @@ fn rule_query_is_fast() {
     assert!(n[0] > 0 && n[1] == 4044);
     assert!(best[0] < 20.0 && best[1] < 40.0, "{best:?}");
 }
+
+/// [swlib] Lists show whole BPM, so a whole-number range matches what is shown; an exact one the exact tempo.
+#[test]
+fn bpm_ranges_match_the_shown_tempo() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path().join("c.db")).unwrap();
+    fixture(&db);
+    db.write(|c| {
+        c.execute("UPDATE tracks SET bpm = 127.98 WHERE uid = 't1'", [])?;
+        c.execute("UPDATE tracks SET bpm = 128.02 WHERE uid = 't2'", [])?;
+        c.execute("UPDATE tracks SET bpm = 128.6 WHERE uid = 't3'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let hits = |rule: Value| {
+        let mut v = db.read(|c| smart::evaluate_uids(c, &json!({"v": 1, "root": {"op": "and", "rules": [rule]}}), &ctx())).unwrap();
+        v.sort();
+        v
+    };
+    assert_eq!(hits(json!({"field": "bpm", "min": 128, "max": 128})), ["t1", "t2"]);
+    assert_eq!(hits(json!({"field": "bpm", "min": 128.01, "max": 128.5})), ["t2"]);
+    assert_eq!(hits(json!({"field": "bpm"})).len(), 5, "any tempo");
+}

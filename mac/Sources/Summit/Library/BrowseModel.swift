@@ -134,8 +134,12 @@ final class BrowseModel {
     /// A computed list: rows, their library indices and total length (the summary line).
     struct ListResult: Sendable { var indices: [Int]; var tracks: [Track]; var seconds: Int
         /// The A–Z strip's first row per letter, for the plain A–Z list (computed with the list, off the main thread).
-        var firsts: [(String, Int)]? = nil }
+        var firsts: [(String, Int)]? = nil
+        /// [swlib] Nothing matched the filter as typed: these match this closest spelling.
+        var spelled: String? = nil }
     @ObservationIgnored private var listCache: [Tab: (ListKey, ListResult)] = [:]
+    /// Another library altogether (tests: two apps in one process).
+    func forgetLists() { listJobs.values.forEach { $0.1.cancel() }; listJobs = [:]; listCache = [:] }
     /// [perf100k] Libraries with at least this many tracks compute their lists off the main thread: the last list
     /// stays up (and interactive) until the new one lands; a newer query cancels an older one (stale results are
     /// dropped). Smaller libraries compute in place (a few ms).
@@ -206,16 +210,22 @@ final class BrowseModel {
             let grouped = groupCat != nil
             // [perflib] Typing on (the query only grew, nothing else changed): every match of the longer query is a
             // match of the shorter one, so search only the last result (same order), not the whole library.
-            if let c = prev, !grouped, key.seed == nil, !c.0.filter.isEmpty, key.filter.hasPrefix(c.0.filter) {
+            if let c = prev, !grouped, key.seed == nil, c.1.spelled == nil, !c.1.indices.isEmpty,
+               !LibraryStore.hasFacts(key.filter), !LibraryStore.hasFacts(c.0.filter),   // [swlib] "8" → "8A": not a part of it
+               !c.0.filter.isEmpty, key.filter.hasPrefix(c.0.filter) {
                 var p = c.0; p.filter = key.filter
-                if p == key { return Self.result(lib.filter(key.filter, in: c.1.indices), lib) }
+                if p == key {
+                    let hits = lib.filter(key.filter, in: c.1.indices)
+                    if !hits.isEmpty { return Self.result(hits, lib) }   // none: look for the closest spelling below
+                }
             }
-            var idx: [Int]
-            if tab == .liked {
-                idx = lib.filter(key.filter, in: lib.liked.compactMap { lib.index(of: $0) })
-            } else {
-                let order = key.sort == .added ? lib.byAdded : key.sort == .bpm ? lib.byBPM : lib.byTitle
-                idx = lib.filter(key.filter, in: order)
+            let order = tab == .liked ? lib.liked.compactMap { lib.index(of: $0) }
+                : key.sort == .added ? lib.byAdded : key.sort == .bpm ? lib.byBPM : lib.byTitle
+            var idx = lib.filter(key.filter, in: order)
+            var spelled: String?
+            if idx.isEmpty, !key.filter.isEmpty, let c = lib.closest(key.filter) {
+                idx = lib.filter(c, in: order)
+                if !idx.isEmpty { spelled = c }
             }
             if Task.isCancelled { return nil }
             var tracks = lib.tracks(indices: idx)
@@ -229,7 +239,7 @@ final class BrowseModel {
                 if let c = groupCat { tracks = store.groupSort(tracks, in: c) }
                 idx = tracks.map(\.index)
             }
-            var r = ListResult(indices: idx, tracks: tracks, seconds: tracks.reduce(0) { $0 + $1.dur })
+            var r = ListResult(indices: idx, tracks: tracks, seconds: tracks.reduce(0) { $0 + $1.dur }, spelled: spelled)
             if tab == .songs, key.sort == .az, key.filter.isEmpty, !key.tf.isActive, key.seed == nil {
                 r.firsts = BrowseModel.letterFirsts(idx, tracks: lib.tracks)
             }
@@ -330,7 +340,8 @@ final class BrowseModel {
     // MARK: neighbours cache (space:i:k)
     @ObservationIgnored private var neighbours: [String: [Int]] = [:]
     func neighbors(api: APIClient, of i: Int, k: Int, space: String) async throws -> [Int] {
-        let key = "\(space):\(i):\(k)"
+        // [swlib] Rows move when the library reloads: answers are per load.
+        let key = "\(TagsUI.shared.model?.library.revision ?? 0):\(space):\(i):\(k)"
         if let hit = neighbours[key] { return hit }
         let r = try await api.neighbors(of: i, k: k, space: space)
         neighbours[key] = r
