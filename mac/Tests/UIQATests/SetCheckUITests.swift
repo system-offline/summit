@@ -165,6 +165,15 @@ extension UIQA {
             try await settled(2)
             #expect(Near.calls == 2, "asked again: the kept answer named other rows")
             #expect(app.library.tracks(indices: c.sim).map(\.id) == ["t5", "t6"])
+            // Only rows after the song move: its own row number is the same, the answer isn't.
+            Near.answer = "[7,8]"
+            q.tracks.insert(Track(id: "new2", artist: "N", title: "New 2", dur: 1, bpm: 100, key: "1A", index: 5), at: 5)
+            for i in q.tracks.indices { q.tracks[i].index = i }
+            app.library.apply(q)
+            #expect(c.seedIndex == 4)
+            try await settled(3)
+            #expect(Near.calls == 3, "the kept answer named other rows")
+            #expect(app.library.tracks(indices: c.sim).map(\.id) == ["t5", "t6"])
             c.shellScreenDidHide()
         }
     }
@@ -197,13 +206,17 @@ extension UIQA {
             var q = p
             q.playlists = try JSONDecoder().decode([Playlist].self, from: Data(list(#""t0""#).utf8))
             app.library.apply(q); app.playlists.apply(q)
-            Near.playlists = list(#""t0","t2""#)
+            Near.playlists = list(#""t0""#); Near.lists = 0
             let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
             defer { h.close() }
             h.pump(0.8)
             let d = try #require(Self.detail(h.window.contentView!))
             #expect(d.isSmart && d.tracks.map(\.id) == ["t0"])
+            // Selecting it asks once; that is over before the likes.
+            for _ in 0..<60 { h.pump(0.01); try await Task.sleep(for: .milliseconds(10)) }
+            #expect(Near.lists >= 1)
             let before = Near.lists
+            Near.playlists = list(#""t0","t2""#)
             app.library.setLiked("t2", true); app.library.setLiked("t3", true)
             for _ in 0..<40 where d.tracks.count < 2 { h.pump(0.05); try await Task.sleep(for: .milliseconds(10)) }
             #expect(d.tracks.map(\.id) == ["t0", "t2"], "the list follows")

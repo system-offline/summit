@@ -24,6 +24,7 @@ extension UIQA {
             let b = BrowseModel.shared, saved = b.trackFilter
             defer { TagsUITests.reset(); b.filter = ""; b.trackFilter = saved }
             b.trackFilter = TrackFilter(); b.likeSeed = nil; b.filter = ""
+            b.forgetLists()   // the other size's rows (its library had the same revision)
             let empty = ScreenRevisitTests.footprintMB()
             let app = AppModel(route: Route(.library, "songs"), snapshot: true)
             var p = try ResponsivenessTests.payload(n)
@@ -33,7 +34,8 @@ extension UIQA {
             let loaded = ScreenRevisitTests.footprintMB()
             let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
             defer { h.close() }
-            h.pump(1.5)
+            h.pump(1.0)
+            for _ in 0..<200 where ResponsivenessTests.table(h)?.numberOfRows != n { h.pump(0.02); try await Task.sleep(for: .milliseconds(20)) }
 
             // Scrolling: 40 pt per step, and a fling (600 pt per step: every row new).
             @MainActor func scroll(_ what: String) {

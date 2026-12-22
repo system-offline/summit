@@ -138,6 +138,8 @@ final class BrowseModel {
         /// [swlib] Nothing matched the filter as typed: these match this closest spelling.
         var spelled: String? = nil }
     @ObservationIgnored private var listCache: [Tab: (ListKey, ListResult)] = [:]
+    /// Another library altogether (tests: two apps in one process).
+    func forgetLists() { listJobs.values.forEach { $0.1.cancel() }; listJobs = [:]; listCache = [:] }
     /// [perf100k] Libraries with at least this many tracks compute their lists off the main thread: the last list
     /// stays up (and interactive) until the new one lands; a newer query cancels an older one (stale results are
     /// dropped). Smaller libraries compute in place (a few ms).
