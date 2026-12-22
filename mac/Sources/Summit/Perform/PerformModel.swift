@@ -767,9 +767,9 @@ final class PerformModel {
         let o = st.output
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
-                             lastEvent: o.lastEvent, error: o.error, bufferNote: o.bufferNote,
+                             lastEvent: AudioOutputLogic.named(o.lastEvent, choice: AudioOutputModel.shared.choice), error: o.error, bufferNote: o.bufferNote,
                              load: ((frame?.load ?? 0) * 100).rounded() / 100, loadMax: ((frame?.loadMax ?? 0) * 100).rounded() / 100,   // [zerocopy] from the frame
-                             uid: o.uid, fallback: o.fallback, masterPair: o.masterPair, phonesPair: o.phonesPair)   // [audioout]
+                             uid: o.uid, fallback: AudioOutputLogic.named(o.fallback, choice: AudioOutputModel.shared.choice), masterPair: o.masterPair, phonesPair: o.phonesPair)   // [audioout]
         // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the
         // header (and with it the window) for nothing. A load change counts from 2 points.
         var same = out; same.load = output.load; same.loadMax = output.loadMax
