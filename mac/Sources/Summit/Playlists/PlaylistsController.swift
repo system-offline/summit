@@ -66,7 +66,9 @@ import SwiftUI
         super.init()
         // [int] The one scheduler paces the steps (one per run-loop turn, none when a frame is due within 4 ms). Where it's
         // off (UI QA without prewarm), a visit that grows on screen still finishes: own display link + timer.
-        if Prewarm.enabled {
+        // [swlib] Only while off screen. On screen its steps waited behind every queued warm-up and for 0.5 s after each
+        // input, the click that opened the screen included: the lists stayed empty. There it runs on every frame.
+        if offscreen, Prewarm.enabled {
             Prewarm.idle(offscreen ? "playlists grow (off screen)" : "playlists grow") { [weak self] in
                 guard let self, !self.stopped else { return false }
                 self.step()
@@ -103,7 +105,7 @@ import SwiftUI
         var one = CACurrentMediaTime() - t0
         while !done {
             let t = CACurrentMediaTime()
-            guard t - t0 + one < 0.002 else { break }
+            guard t - t0 + one < (offscreen ? 0.002 : 0.004) else { break }
             done = root.growStep()
             one = max(one, CACurrentMediaTime() - t)
         }
@@ -145,7 +147,7 @@ import SwiftUI
     // Detail
     /// The right pane, made on first use: a screen built ahead (`ShellScreens.ahead`) makes it in an idle step of its
     /// own after the build step, which then only holds the tree pane.
-    private var detailView: PLDetailView?
+    private(set) var detailView: PLDetailView?
     var detail: PLDetailView {
         if let d = detailView { return d }
         let t0 = CACurrentMediaTime()
@@ -257,7 +259,7 @@ import SwiftUI
                 refresh()
             }
         }
-        if growLimit != nil, window != nil { startGrowing(clock: self, offscreen: isHiddenOrHasHiddenAncestor) }
+        if growLimit != nil, window != nil { startGrowing(clock: self, offscreen: !active || isHiddenOrVeiled) }
     }
     private var dirty = true
     private var lastParam: String??
@@ -353,6 +355,8 @@ import SwiftUI
         guard on else { return }
         let p = router.screen == .playlists ? router.route.param : PlaylistsScreen.lastParam
         if dirty || lastParam == nil || lastParam! != p { refresh() }
+        // Shown before the idle steps had filled the lists: the rest on screen, frame by frame.
+        if growLimit != nil, window != nil, grower?.offscreen != false { startGrowing(clock: self, offscreen: false) }
     }
 
     /// UI QA / trace: views in the screen, total and by area (what a show lays out).

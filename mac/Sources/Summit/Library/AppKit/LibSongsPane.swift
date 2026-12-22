@@ -90,7 +90,9 @@ final class LibSongsPane: LKView {
         tracks = listed.tracks
         // Summary.
         let spelled = listed.spelled.map { L("lib.spelled", en: "Nothing matches as typed. Showing “{x}”", ["x": $0]) + " · " } ?? ""
-        summary.set(NSAttributedString(string: spelled + L("nTracks", ["n": tracks.count.formatted()]) + " · " + Track.format(seconds: Double(listed.seconds)),
+        // [swlib] Before the library is there: no count and no "no matches", never a false 0.
+        let known = library.state.isLoaded
+        summary.set(NSAttributedString(string: !known ? "" : spelled + L("nTracks", ["n": tracks.count.formatted()]) + " · " + Track.format(seconds: Double(listed.seconds)),
                                        attributes: [.font: LibSongsPane.summaryFont, .foregroundColor: NSTokens.muted]))
         if tab == .songs { sort.selection = browse.songSort }
         // Group strip.
@@ -137,7 +139,7 @@ final class LibSongsPane: LKView {
                 }
             }
         }
-        empty.isHidden = !showEmpty
+        empty.isHidden = !showEmpty || !known
         tableNow?.view.isHidden = showEmpty || tablesHidden
         pushTable()
         updateLetters(listed.firsts)

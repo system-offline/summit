@@ -148,7 +148,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         shown = true
         islands.shown = true
         applyRoute(router.route)
-        if dirty { apply() }
+        if dirty || appliedRevision != library.revision { apply() }   // [swlib] loaded since: never a frame of the old rows
         syncTableVisibility()
     }
 
@@ -214,8 +214,10 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     // MARK: apply
 
+    private var appliedRevision = -1
     private func apply() {
         dirty = false
+        appliedRevision = library.revision
         _ = view
         let tab = tab
         header.update(self, tab: tab)

@@ -8,6 +8,8 @@ public enum SetCheck {
         case tempo(Double)
         /// The same artist again, this many songs after the last time (1 = the next song).
         case artist(String, Int)
+        /// Three or more songs in a row by one artist (the row is the first of them).
+        case run(String, Int)
         /// The same song again (title and artist): first at this row.
         case song(Int)
     }
@@ -33,21 +35,33 @@ public enum SetCheck {
 
     public static func items(_ tracks: [Track], _ o: Options = Options(), artistWithin: Int = 3) -> [Item] {
         var out: [Item] = []
+        /// Songs in a row per artist, and the line of the song before (its first song, its place in `out`).
+        var streak: [String: (start: Int, last: Int)] = [:], prev: (row: Int, start: Int, item: Int)?
         var lastArtist: [String: Int] = [:], firstSong: [String: Int] = [:]
         for (k, t) in tracks.enumerated() {
             if o.tempo, k > 0, let s = step(tracks[k - 1].bpm, t.bpm), abs(s) > o.limit + 0.001 { out.append(Item(row: k, note: .tempo(s))) }
             let song = TreeState.songKey(title: t.title, artist: t.artist)
             let again = t.title.isEmpty ? nil : firstSong[song]
             if let f = again { out.append(Item(row: k, note: .song(f))) } else { firstSong[song] = k }
-            var near: (String, Int)?
+            var near: (String, Int)?, best: (name: String, start: Int)?
             for a in LibraryStore.splitArtists(t.artist) {
                 let key = LibraryStore.fold(a)
                 if let l = lastArtist[key], l < k, k - l <= artistWithin, near == nil || k - l < near!.1 { near = (a, k - l) }
                 lastArtist[key] = k
+                let start = streak[key].map { $0.last >= k - 1 ? $0.start : k } ?? k
+                streak[key] = (start, k)
+                if start < best?.start ?? k { best = (a, start) }
             }
-            if o.artists, again == nil, let near { out.append(Item(row: k, note: .artist(near.0, near.1))) }
+            guard o.artists, again == nil, let near else { continue }
+            guard let best else { out.append(Item(row: k, note: .artist(near.0, near.1))); continue }
+            let n = k - best.start + 1
+            let item = n == 2 ? Item(row: k, note: .artist(best.name, 1)) : Item(row: best.start, note: .run(best.name, n))
+            // The line of the same songs grows instead of a second one.
+            if let p = prev, p.row == k - 1, p.start == best.start { out[p.item] = item; prev = (k, p.start, p.item) }
+            else { out.append(item); prev = (k, best.start, out.count - 1) }
         }
-        return out
+        // A run stands at its first song: back in row order.
+        return out.enumerated().sorted { ($0.element.row, $0.offset) < ($1.element.row, $1.offset) }.map(\.element)
     }
 
     /// A tempo as it counts next to `a`: 85 after 134 counts as 170.

@@ -90,6 +90,19 @@ private func T(_ i: Int, _ title: String, _ artist: String, _ bpm: Int? = 128) -
         #expect(SetCheck.items(t, .init(artists: false)).map(\.row) == [2, 4])
         #expect(SetCheck.items(t, .init(tempo: false, artists: false)).map(\.row) == [4])
     }
+    /// Three or more in a row are one line at the first of them; two stay "twice in a row"; a gap starts over.
+    @Test func songsInARowByOneArtistAreOneLine() {
+        func check(_ a: [String]) -> [SetCheck.Item] { SetCheck.items(a.enumerated().map { T($0, "Song \($0)", $1) }) }
+        #expect(check(["A", "X", "X & B", "C ft. X", "D"]) == [.init(row: 1, note: .run("X", 3))])
+        #expect(check(["X", "X"]) == [.init(row: 1, note: .artist("X", 1))])
+        #expect(check(["X", "X", "X", "X", "D", "X"]) == [.init(row: 0, note: .run("X", 4)), .init(row: 5, note: .artist("X", 2))])
+#expect(check(["B & X", "B & X", "X", "X"]) == [.init(row: 0, note: .run("X", 4))], "whoever is in all of them")
+        #expect(check(["X", "X", "X & Y", "Y", "Y"]) == [.init(row: 0, note: .run("X", 3)), .init(row: 2, note: .run("Y", 3))])
+        #expect(check(["X", "X", "Y", "Y", "Y"]) == [.init(row: 1, note: .artist("X", 1)), .init(row: 2, note: .run("Y", 3))])
+        // A tempo jump inside a run keeps its own line, in row order.
+        let t = [T(0, "a", "X", 100), T(1, "b", "X", 100), T(2, "c", "X", 120)]
+        #expect(SetCheck.items(t).map(\.row) == [0, 2] && SetCheck.items(t)[0].note == .run("X", 3))
+    }
     @Test func bridgesLieBetweenAndSoundLikeBoth() {
         let lib = [T(0, "A", "a", 120), T(1, "B", "b", 134), T(2, "Mid both", "c", 127), T(3, "Mid one", "d", 126), T(4, "Too fast", "e", 160),
                    T(5, "In the playlist", "f", 127), T(6, "No tempo", "g", nil), T(7, "mid BOTH", "C", 127), T(8, "Near A only", "h", 118)]

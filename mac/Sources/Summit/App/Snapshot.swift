@@ -126,6 +126,19 @@ enum SnapshotRunner {
         if o.bench == "scroll" { benchScroll(view, model: model); ProcessExit.leave(0) }
         if SnapshotMenu.rows != nil { SnapshotMenu.select(view); try? await Task.sleep(for: .seconds(0.5)) }   // Stems menu agent
         let shotMenu = SnapshotMenu.menu(view)
+        // [swlib] Lists still filling: wait for their rows. Kept screens and panes that are veiled (layer hidden) aren't on
+        // screen, but cacheDisplay draws them: hidden for the picture.
+        func find(_ v: NSView) -> PlaylistsRootView? {
+            if let p = v as? PlaylistsRootView { return p }
+            for s in v.subviews { if let p = find(s) { return p } }
+            return nil
+        }
+        if let p = find(view), p.active {
+            let t = Date()
+            while p.growLimit != nil, Date().timeIntervalSince(t) < 5 { try? await Task.sleep(for: .milliseconds(10)) }
+            if p.growLimit != nil { fail("the playlist lists didn't fill") }
+        }
+        for v in NSView.veiledViews { v.isHidden = true }
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
         let bounds = view.bounds

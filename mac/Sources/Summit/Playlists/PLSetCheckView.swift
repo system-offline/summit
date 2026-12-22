@@ -33,6 +33,7 @@ import SummitUI
             let a = t[i.row - 1].bpm, b = t[i.row].bpm
             return "\(a ?? 0) → \(b ?? 0) BPM\(counts(b, after: a, ": "))" + L("setcheck.percent", en: ", {p} %", ["p": String(format: "%+.0f", p).replacingOccurrences(of: "-", with: "−")])
         case .artist(let n, 1): return L("setcheck.artist1", en: "{x} twice in a row", ["x": n])
+        case .run(let n, let k): return L("setcheck.artistRun", en: "{x} {n} times in a row", ["x": n, "n": k])
         case .artist(let n, let k): return L("setcheck.artistN", en: "{x} again after {n} songs", ["x": n, "n": k - 1 == 1 ? "1" : String(k - 1)]).replacingOccurrences(of: "after 1 songs", with: "after 1 song")
         case .song(let f): return L("setcheck.song", en: "Same song as row {n}", ["n": f + 1])
         }
@@ -146,6 +147,7 @@ import SummitUI
         fill(items.map { i in
             let r = PLSetCheckRow(number: i.row + 1, title: SetCheckS.text(i, tracks), detail: line(for: i))
             var ids: Set<String> = [tracks[i.row].id]
+            if case .run(_, let n) = i.note { ids = Set(tracks[i.row..<i.row + n].map(\.id)) }
             if case .tempo = i.note {
                 ids.insert(tracks[i.row - 1].id)
                 let b = PLButton(title: SetCheckS.bridge, icon: "arrow.left.and.right", kind: .outline)
@@ -161,6 +163,7 @@ import SummitUI
     private func line(for i: SetCheck.Item) -> String {
         let t = tracks[i.row]
         if case .tempo = i.note { return tracks[i.row - 1].title + "  →  " + t.title }
+        if case .run(_, let n) = i.note { return tracks[i.row..<i.row + n].map(\.title).joined(separator: ", ") }
         return t.title + " · " + t.artist
     }
 
