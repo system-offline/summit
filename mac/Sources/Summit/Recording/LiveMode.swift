@@ -20,8 +20,6 @@ final class LiveMode {
 
     @ObservationIgnored private var assertion: IOPMAssertionID = 0
     @ObservationIgnored private var activity: NSObjectProtocol?
-    @ObservationIgnored private var wasAnalysing = false
-    @ObservationIgnored private var wasWatching = false
     @ObservationIgnored weak var core: CoreModel?
     @ObservationIgnored weak var toasts: ToastCenter?
 
@@ -55,12 +53,7 @@ final class LiveMode {
             reason: "Summit Live mode")
         // Library: folder watching and background analysis (perform/core).
         if let c = core?.core {
-            wasAnalysing = core?.analysisRunning ?? false
-            wasWatching = true
-            Task.detached(priority: .utility) {
-                try? c.stopAnalysis()
-                try? c.stopWatching()
-            }
+            core?.liveGate.hold(c)
             p.append("analysis")
             p.append("watch")
         }
@@ -74,12 +67,7 @@ final class LiveMode {
         if assertion != 0 { IOPMAssertionRelease(assertion); assertion = 0 }
         if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
         if let c = core?.core {
-            let analyse = wasAnalysing, watch = wasWatching
-            let workers = core?.analysisWorkers ?? 2
-            Task.detached(priority: .utility) {
-                if watch { try? c.startWatching() }
-                if analyse { try? c.startAnalysis(workers: workers) }
-            }
+            core?.liveGate.release(c, workers: core?.analysisWorkers ?? 2)
         }
         Stems.setPaused(false)
         paused = []

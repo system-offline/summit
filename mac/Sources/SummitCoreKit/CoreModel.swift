@@ -161,12 +161,16 @@ public final class CoreModel {
     public private(set) var importedThisLaunch = false
     /// Called when tracks were added / removed / changed by a scan (reload the library).
     @ObservationIgnored public var onLibraryChanged: (@MainActor () -> Void)?
+    /// [swperf] Analysis jobs ended (or the queue moved): what was read from the analysis may be out of date.
+    @ObservationIgnored public var onAnalysisChanged: (@MainActor (SummitCore) -> Void)?
     @ObservationIgnored private var lastTrackCount: Int?
     @ObservationIgnored private var lastScanAt: Int64?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
 
     public var isOn: Bool { backend != nil }
     public var analysisWorkers = 2
+    /// [swperf] What Live mode holds back and gives back.
+    public let liveGate = CoreLiveGate()
     /// `SUMMIT_CORE_ANALYSIS=0` (tests): don't start analysis workers.
     public var analysisEnabled = ProcessInfo.processInfo.environment["SUMMIT_CORE_ANALYSIS"] != "0"
 
@@ -207,20 +211,20 @@ public final class CoreModel {
             return
         }
         guard let core else { return }
-        let workers = analysisWorkers, analyse = analysisEnabled
+        let workers = analysisWorkers, analyse = analysisEnabled, gate = liveGate
         Task.detached(priority: .utility) {
             // A forced scan after the import re-reads every file's tags and art once (~3 s); later launches only
             // look for changes. Then watch, and queue what isn't analysed yet.
             let full = fresh || (try? core.callRaw("settings.get", #"{"key": "needs_full_scan"}"#)).map { String(decoding: $0, as: UTF8.self).contains("true") } == true
             try? core.scan(force: full)
             if full { _ = try? core.callRaw("settings.set", #"{"key": "needs_full_scan", "value": null}"#) }
-            try? core.startWatching()
+            gate.startWatching(core)   // [swperf] waits for the end of Live mode if that came back on first (after a crash)
             for _ in 0..<600 {
                 if let p = try? core.scanProgress(), !p.running { break }
                 try? await Task.sleep(for: .milliseconds(250))
             }
             _ = try? core.callRaw("analysis.queue_missing")
-            if analyse { try? core.startAnalysis(workers: workers) }
+            if analyse { gate.startAnalysis(core, workers: workers) }
         }
         await refresh()
         backupIfDue()
@@ -247,7 +251,11 @@ public final class CoreModel {
         }.value
         // [fixlib] Publish only changes: every Settings section reads these, an unchanged poll must not re-render.
         let enc = JSONEncoder(); enc.outputFormatting = .sortedKeys
-        if (try? enc.encode(r.0)) != (try? enc.encode(status)) { status = r.0 }
+        if (try? enc.encode(r.0)) != (try? enc.encode(status)) {
+            let known = status != nil, before = status?.analysis
+            status = r.0
+            if known, let a = r.0?.analysis, a.counts != before?.counts || a.current != before?.current { onAnalysisChanged?(backend.core) }
+        }
         if r.1 != folders { folders = r.1 }
         if let ml = r.2, ml != mlCounts { mlCounts = ml }
         // A scan changed the library: reload it (new files, moved, missing).
@@ -297,8 +305,9 @@ public final class CoreModel {
 
     public func setAnalysis(running: Bool) {
         guard let core else { return }
-        let w = analysisWorkers
+        let w = analysisWorkers, gate = liveGate
         Task.detached(priority: .utility) {
+            gate.choseAnalysis(running)
             if running { _ = try? core.callRaw("analysis.queue_missing"); try? core.startAnalysis(workers: w) } else { try? core.stopAnalysis() }
         }
         Task { try? await Task.sleep(for: .milliseconds(300)); await refresh() }

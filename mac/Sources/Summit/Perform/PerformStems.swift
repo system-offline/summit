@@ -52,15 +52,23 @@ final class PerformStemsModel {
     func toggle(_ d: Int, _ k: StemKind) {
         if NSEvent.modifierFlags.contains(.option) { solo(d, k); return }
         engine?.stem(deck: d, k, action: "toggle")
-        poll()
+        pollSoon()
     }
-    func solo(_ d: Int, _ k: StemKind) { engine?.stem(deck: d, k, action: "solo"); poll() }
-    func reset(_ d: Int) { engine?.stem(deck: d, .vocals, action: "reset"); poll() }
+    func solo(_ d: Int, _ k: StemKind) { engine?.stem(deck: d, k, action: "solo"); pollSoon() }
+    func reset(_ d: Int) { engine?.stem(deck: d, .vocals, action: "reset"); pollSoon() }
 
-    /// [zerocopy] Deck stems rows currently on a shown screen.
-     private var shownRows = Set<Int>()
-    func setShown(_ d: Int, _ on: Bool) {
-        if on { shownRows.insert(d); poll() } else { shownRows.remove(d) }
+    /// [swperf] After a pad press: the engine applies it in its next audio block, so a poll at once still read the old
+    /// state (and one already under way skipped it), and the pad lit up to 250 ms late.
+    private func pollSoon() {
+        for ms in [15, 45, 90] { DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in self?.poll() } }
+    }
+
+    /// [zerocopy] Deck stems rows currently on a shown screen. [swperf] By place: the deck's own row and the "…" popover's
+    /// copy (closing the popover must not stop the row's updates).
+    enum Place: Int { case row = 0, popover = 100 }
+    private var shownRows = Set<Int>()
+    func setShown(_ d: Int, _ on: Bool, in place: Place = .popover) {
+        if on { if shownRows.insert(place.rawValue + d).inserted { poll() } } else { shownRows.remove(place.rawValue + d) }
     }
 
     func start() {
@@ -86,7 +94,8 @@ final class PerformStemsModel {
         }
         // [zerocopy] poll only while a deck's stems row is on screen or a separation is under way (KeepAlive: a
         // hidden Perform keeps its views, so this is driven by the rows' screen-active hooks, not appear/disappear)
-        guard !shownRows.isEmpty || track.contains(where: { $0.state == "running" || $0.state == "queued" }) else { return }
+        // [swperf] and only with a track loaded somewhere (or something still to clear)
+        guard !shownRows.isEmpty && (paths.contains { $0 != nil } || track.contains { $0.state != StemsTrackStatus.none.state } || deck.contains { $0 != .empty }) || track.contains(where: { $0.state == "running" || $0.state == "queued" }) else { return }
         guard !busy else { return }
         busy = true
         let engine = engine

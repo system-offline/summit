@@ -25,7 +25,7 @@ extension UIQA {
 
     /// Keys this suite resets to "never touched" (restored afterwards).
     static let keys = ["perform.ctl", "perform.ctlPanel", "perform.fx.open", "perform.side", "perform.more", "perform.matches",
-                       "perform.shift", "perform.pairs", "perform.src", "light.panelWidth"]
+                       "perform.shift", "perform.next", "perform.pairs", "perform.src", "light.panelWidth"]
 
     static func withDefaults<T>(_ body: () async throws -> T) async rethrows -> T {
         let d = UserDefaults.standard
@@ -86,7 +86,7 @@ extension UIQA {
             Issue.record("\(tag): search field not found")
         }
         if let hd = h.frame("br.header") {
-            let items = ["br.title", "br.search", "br.matches", "br.shift", "br.pairs", "br.pair", "br.legend"]
+            let items = ["br.title", "br.search", "br.next", "br.matches", "br.shift", "br.pairs", "br.pair", "br.legend"]
             let fs = Dictionary(uniqueKeysWithValues: items.compactMap { id in h.frame(id).map { (id, $0) } })
             let out = UIGeometry.outside(fs, bounds: hd)
             #expect(out.isEmpty, "\(tag): header items outside the header: \(out)")

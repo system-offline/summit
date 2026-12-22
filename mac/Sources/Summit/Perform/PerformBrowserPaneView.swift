@@ -296,6 +296,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     private let title = FitLabel()
     let search = FlatSearchView()
     private let matches = RailKey()
+    private let nextKey = RailKey()   // [swperf]
     private let shiftKey = RailKey()
     private let shiftOptions = SidebarIconButton(symbol: "slider.horizontal.3")
     private let shiftBox = RailBox()
@@ -356,11 +357,13 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         addSubview(sidebar); addSubview(sideLine)
         // Header.
         addSubview(header)
-        for v in [title, search, matches, shiftBox, pairs, tags, pair, legend] as [NSView] { header.addSubview(v) }
+        for v in [title, search, nextKey, matches, shiftBox, pairs, tags, pair, legend] as [NSView] { header.addSubview(v) }
         shiftBox.addSubview(shiftKey); shiftBox.addSubview(shiftOptions)
         search.onChange = { [weak self] q in self?.state.setQuery(q) }
         matches.action = { [weak self] in self?.state.onlyMatches.toggle() }
         matches.onRefuse = { [weak self] in self?.refuse(self?.matches) }
+        nextKey.action = { [weak self] in self?.state.onlyNext.toggle() }
+        nextKey.onRefuse = { [weak self] in self?.refuse(self?.nextKey) }
         shiftKey.action = { [weak self] in self?.state.onlyShift.toggle() }
         shiftKey.onRefuse = { [weak self] in self?.refuse(self?.shiftKey) }
         shiftOptions.toolTip = PerfShiftS.options
@@ -389,7 +392,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         clearSel.action = { [weak self] in self?.state.selection = [] }
         // Anchors (UI tests).
         header.uiAnchor("br.header"); title.uiAnchor("br.title"); search.uiAnchor("br.search")
-        matches.uiAnchor("br.matches"); shiftBox.uiAnchor("br.shift"); pairs.uiAnchor("br.pairs")
+        nextKey.uiAnchor("br.next"); matches.uiAnchor("br.matches"); shiftBox.uiAnchor("br.shift"); pairs.uiAnchor("br.pairs")
         tags.uiAnchor("perf.tagFilter"); pair.uiAnchor("br.pair"); legend.uiAnchor("br.legend")
         if registerAsCurrent { Self.current = self }
         recordsLaunch = registerAsCurrent
@@ -581,6 +584,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     struct HeaderShown: Equatable {
         var title = "", legend = "", legendShift = false, legendHelp = ""
         var matchesLit = false, matchesReason: String?
+        var nextLit = false, nextReason: String?
         var shiftLit = false, shiftReason: String?
         var pairsLit = false, pairsReason: String?
         var tagCount = 0
@@ -615,7 +619,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         if !rowsLanded, !rows.isEmpty, !isHiddenOrVeiled { rowsLanded = true; rowsLandedNow = true }
         let editable = editablePlaylist
         let canReorder = editable != nil && !state.isComputing && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty
-            && !state.onlyMatches && !state.onlyShift
+            && !state.onlyMatches && !state.onlyShift && !state.onlyNext
         coordinator.update(tableConfig(rows: rows, match: match, editable: editable, canReorder: canReorder), force: false)
         // Shift matches: recompute when the reference, the options or the library change.
         let shiftRef = shift.reference(model, library)
@@ -635,11 +639,14 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         hs.title = sourceName
         if state.onlyShift, let r = shift.ref {
             hs.legend = PerfShiftS.legend(r); hs.legendShift = true; hs.legendHelp = PerfShiftS.legendHelp(r)
+        } else if state.onlyNext, let d = model.reference {
+            hs.legend = PerfNextS.legend(d); hs.legendHelp = PerfNextS.help
         } else if let m = model.matchReference {
             hs.legend = PerfS.greenFits(m.deck)
             hs.legendHelp = PerfS.greenFits(m.deck) + " " + PerfS.refDetail(m.bpm, m.key) + ". " + PerfS.matchRowHelp
         }
         hs.matchesLit = state.onlyMatches; hs.matchesReason = match == nil ? PerfS.matchesNoDeck : nil
+        hs.nextLit = state.onlyNext; hs.nextReason = model.reference == nil ? PerfNextS.noDeck : nil
         hs.shiftLit = state.onlyShift; hs.shiftReason = app.core.core == nil ? PerfShiftS.noCore : shiftRef == nil ? PerfShiftS.noDeck : nil
         let anyDeck = model.trackIDs.contains { $0 != nil }
         hs.pairsLit = state.onlyPairs; hs.pairsReason = anyDeck || state.onlyPairs ? nil : PairS.filterNoDeck
@@ -662,7 +669,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         if fk != footerShown { footerShown = fk; applyFooter(n: rows.count, selected: sel, editable: editable != nil, canReorder: canReorder) }
         // Empty state.
         let showEmpty = rows.isEmpty && !state.isComputing
-        let emptyKey = showEmpty ? "\(state.appliedQuery)|\(state.tagFilter.isActive)|\(state.onlyPairs)|\(state.onlyShift)|\(state.onlyMatches)|\(editable != nil)|\(state.source.key)" : ""
+        let emptyKey = showEmpty ? "\(state.appliedQuery)|\(state.tagFilter.isActive)|\(state.onlyPairs)|\(state.onlyShift)|\(state.onlyMatches)|\(state.onlyNext ? nextEmptyKey : "")|\(editable != nil)|\(state.source.key)" : ""
         if emptyKey != lastEmptyKey { lastEmptyKey = emptyKey; setEmpty(showEmpty ? emptyView(editable: editable) : nil) }
     }
     private var lastEmptyKey: String?
@@ -672,7 +679,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let playlists = self.playlists
         let shift = PerformShiftStore.shared
         return PerformBrowserTable(
-            rows: rows, showIndex: state.isPlaylist || state.onlyShift, reorderable: canReorder, acceptsDrops: editable != nil,
+            rows: rows, showIndex: state.isPlaylist || state.onlyShift || state.onlyNext, reorderable: canReorder, acceptsDrops: editable != nil,
             selection: Binding(get: { state.selection }, set: { state.selection = $0 }),
             sort: Binding(get: { state.sort }, set: { state.sort = $0 }),
             match: match, onDeck: model.trackIDs, genres: model.genres,
@@ -687,7 +694,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             onDelete: { ids in if let p = editable { playlists?.remove(trackIDs: ids, from: p.id) } },
             menu: { [weak self] ids in self?.menuItems(ids, editable: editable) ?? [] }, decks: model.deckCount,
             shift: shift.table, shiftColumn: state.onlyShift,
-            pairsRev: app?.pairs.revision ?? 0,
+            pairsRev: app?.pairs.revision ?? 0, playedRev: PerformPlayed.shared.revision,
+            next: state.onlyNext ? PerformBrowserState.nextQuery(match) : nil,
             showTags: BrowseModel.shared.showTags)
     }
 
@@ -698,6 +706,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         matches.face = RailKey.Face(title: PerfS.matchesTitle, icon: "checkmark.seal", lit: hs.matchesLit, color: NSColor(Tokens.green),
                                     enabled: hs.matchesReason == nil, height: 24)
         matches.help = hs.matchesReason.map { "\(PerfS.matchesHelp)\n\($0)" } ?? PerfS.matchesHelp
+        nextKey.face = RailKey.Face(title: PerfNextS.title, icon: "forward.end", lit: hs.nextLit, color: NSTokens.sign, enabled: hs.nextReason == nil, height: 24)
+        nextKey.help = hs.nextReason.map { "\(PerfNextS.help)\n\($0)" } ?? PerfNextS.help
         shiftKey.face = RailKey.Face(title: PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: hs.shiftLit, color: PerformShiftColor.ns,
                                      enabled: hs.shiftReason == nil, height: 24)
         shiftKey.help = hs.shiftReason.map { "\(PerfShiftS.help)\n\($0)" } ?? PerfShiftS.help
@@ -724,14 +734,14 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         func tsp(_ sp: CGFloat) -> CGFloat { showsTitle ? sp : 0 }   // the gap after the title (none without it)
         let legendW = hs.legend.isEmpty ? 0 : RailText.width(hs.legend, RailText.body(11))
         func keys(_ labels: Bool) -> (w: CGFloat, items: [(NSView, CGFloat, CGFloat)]) {
-            for k in [matches, shiftKey, pairs, pair] {
+            for k in [nextKey, matches, shiftKey, pairs, pair] {
                 var f = k.face
-                f.title = labels ? (k === matches ? PerfS.matchesTitle : k === shiftKey ? PerfShiftS.title : k === pairs ? PairS.filter : PairS.button) : ""
+                f.title = labels ? (k === nextKey ? PerfNextS.title : k === matches ? PerfS.matchesTitle : k === shiftKey ? PerfShiftS.title : k === pairs ? PairS.filter : PairS.button) : ""
                 k.face = f
             }
             tags.title = labels ? TagFilterS.button : ""
             let shiftW = shiftKey.keyWidth + 4 + 27
-            let items: [(NSView, CGFloat, CGFloat)] = [(matches, matches.keyWidth, 24), (shiftBox, shiftW, 25), (pairs, pairs.keyWidth, 24),
+            let items: [(NSView, CGFloat, CGFloat)] = [(nextKey, nextKey.keyWidth, 24), (matches, matches.keyWidth, 24), (shiftBox, shiftW, 25), (pairs, pairs.keyWidth, 24),
                                                        (tags, tags.width, 22), (pair, pair.keyWidth, 24)]
             let sp = labels ? Tokens.s3 : Tokens.s2
             return (items.reduce(0) { $0 + $1.1 } + CGFloat(items.count - 1) * sp, items)
@@ -746,7 +756,9 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             if legendOn && legendW > 0 { need += sp + legendW }
             if need <= avail { mode = m; break }
         }
-        if mode == 5 && titleW + tsp(Tokens.s2) + promptW(false) <= avail { mode = 4 }
+        // [swperf] A narrow panel's second row can't hold every key: Next goes up beside the search field.
+        let nextUp = mode == 5 && keys(false).w > avail ? nextKey.keyWidth + Tokens.s2 : 0
+        if mode == 5 && titleW + tsp(Tokens.s2) + promptW(false) + nextUp <= avail { mode = 4 }
         let labels = mode < 2, legendOn = mode == 0 && legendW > 0, short = mode == 3 || mode == 5
         labelsMode = labels
         let k = keys(labels)
@@ -780,11 +792,12 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             headerHeight = 6 + 28 + 6 + 25 + 6
             let mid1: CGFloat = 6 + 14
             title.frame = CGRect(x: x - 2, y: (mid1 - titleH / 2).rounded(), width: titleW + 4, height: titleH); x += titleW + tsp(Tokens.s2)
-            let sw = min(300, max(promptW(short), avail - (x - Tokens.s3)))
+            let sw = min(300, max(promptW(short), avail - (x - Tokens.s3) - nextUp))
             search.frame = CGRect(x: x, y: 6, width: sw, height: 28)
+            if nextUp > 0 { nextKey.frame = CGRect(x: x + sw + Tokens.s2, y: 8, width: nextKey.keyWidth, height: 24) }
             x = Tokens.s3
             let mid2: CGFloat = 6 + 28 + 6 + 12.5
-            for (v, w, h) in k.items { v.frame = CGRect(x: x, y: (mid2 - h / 2).rounded(), width: w, height: h); x += w + Tokens.s2 }
+            for (v, w, h) in k.items where nextUp == 0 || v !== nextKey { v.frame = CGRect(x: x, y: (mid2 - h / 2).rounded(), width: w, height: h); x += w + Tokens.s2 }
             legend.isHidden = true
         }
     }
@@ -864,6 +877,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         empty = h
     }
 
+    private var nextEmptyKey: String { "\(model.reference.flatMap { model.trackIDs[$0] } ?? "")|\(TagsUI.shared.store?.revision ?? 0)" }
+
     private func emptyView(editable: Playlist?) -> AnyView {
         let state = self.state, model = self.model
         let source = sourceName
@@ -881,6 +896,12 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             return AnyView(EmptyState(PerfShiftS.noFitsTitle, symbol: "arrow.up.and.down.text.horizontal",
                                       message: PerformShiftStore.shared.ref == nil ? PerfShiftS.noDeck : PerfShiftS.noFits,
                                       actionTitle: PerfShiftS.off) { state.onlyShift = false })
+        } else if state.onlyNext {
+            let q = PerformBrowserState.nextQuery(match)
+            let r = q.map { PerformNextRank.ref($0.refID, $0.tags) }
+            return AnyView(EmptyState(PerfNextS.noneTitle, symbol: "forward.end",
+                                      message: q.map { PerfNextS.none($0.refTitle, tagged: r.map { !$0.feeling.isEmpty || !$0.groove.isEmpty } ?? false) } ?? PerfNextS.noDeck,
+                                      actionTitle: PerfNextS.off) { state.onlyNext = false })
         } else if state.onlyMatches {
             return AnyView(EmptyState(PerfS.noFitsTitle, symbol: "checkmark.seal", message: PerfS.noFits, actionTitle: PerfS.matchesOff) { state.onlyMatches = false })
         } else if editable != nil {
@@ -984,7 +1005,15 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
                 return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
             },
             selection: { [state] in state.selection },
-            select: { [state] id in state.selection = [id] })
+            select: { [weak self, state] id in state.selection = [id]; self?.reveal(id) })
+    }
+
+    /// [swperf] Keeps a row picked from the controller on screen, with two rows of the list ahead of it.
+    func reveal(_ id: String) {
+        guard let t = scroll.documentView as? NSTableView, let r = coordinator.rowsOf[id]?.first, r < t.numberOfRows else { return }
+        let vis = t.rows(in: t.visibleRect)
+        t.scrollRowToVisible(r < vis.location + vis.length / 2 ? max(r - 2, 0) : min(r + 2, t.numberOfRows - 1))
+        t.scrollRowToVisible(r)
     }
 
     private func orderedSelection() -> [String] {
@@ -1004,6 +1033,15 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
                 extra.append(.action(PerfS.loadOn(3), symbol: "d.square") { model.load(first, deck: 3) })
             }
             extra.append(.action(PerfS.newFromSelection(ids.count), symbol: "plus.rectangle.on.rectangle") { [weak self] in self?.newPlaylist(ids) })
+        }
+        let played = PerformPlayed.shared   // [swperf]
+        if ids.contains(where: { played.at[$0] != nil }) {
+            extra.append(.action(PerformPlayed.forgetTitle, symbol: "arrow.uturn.backward.circle") { played.forget(ids) })
+            extra.append(.action(PerformPlayed.forgetAllTitle, symbol: "xmark.circle") { [weak self] in
+                let old = played.at
+                played.forgetAll()
+                self?.app?.toasts.show(PerformPlayed.cleared, undo: { played.restore(old) })
+            })
         }
         if let p = editable {
             let pl = playlists

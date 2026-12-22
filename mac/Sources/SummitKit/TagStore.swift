@@ -485,6 +485,9 @@ public struct TagSnapshot: Sendable {
     public var confirmed: [String: Set<Int>]
     var byID: [Int: TagInfo]
     var categories: [TagCategory]
+    public init(confirmed: [String: Set<Int>], byID: [Int: TagInfo], categories: [TagCategory]) {
+        self.confirmed = confirmed; self.byID = byID; self.categories = categories
+    }
 
     public func matches(_ t: Track, _ f: TrackFilter) -> Bool {
         if let b = f.bpm, !b.contains(t.bpm) { return false }
@@ -579,5 +582,18 @@ public struct TagSnapshot: Sendable {
             scored.append((Double(shared) / Double(mine.union(theirs).count), t))
         }
         return scored.sorted { $0.0 != $1.0 ? $0.0 > $1.0 : $0.1.index < $1.1.index }.prefix(limit).map(\.1)
+    }
+}
+
+extension TagSnapshot {
+    /// [swperf] A track's tags in the categories with these lower-case names (Perform's Next).
+    public func tagIDs(_ id: String, in names: Set<String>) -> Set<Int> {
+        guard let set = confirmed[id], !set.isEmpty else { return [] }
+        let cats = Set(categories.filter { names.contains($0.name.lowercased()) }.map(\.id))
+        return set.filter { byID[$0].map { cats.contains($0.category) } ?? false }
+    }
+    /// [swperf] Tag names in catalogue order.
+    public func names(_ ids: Set<Int>) -> [String] {
+        ids.compactMap { byID[$0] }.sorted { ($0.category, $0.position, $0.id) < ($1.category, $1.position, $1.id) }.map(\.name)
     }
 }

@@ -36,12 +36,12 @@ enum BeatlabGridWhyText {
     }
 
     static var headThis: String { L("ge.why.this", en: "THIS GRID") }
-    static var headAnalysed: String { L("ge.why.analysed", en: "ANALYSED GRID") }
+    static var headAnalysed: String { L("ge.why.analysed", en: "ANALYZED GRID") }
 
     static func parts(_ w: BeatGridWhy?) -> [Part] {
         guard let w, let path = w.path else {
-            return [Part(text: L("ge.why.none", en: "Basic tracker (analysed without the neural model)"),
-                         help: L("ge.why.noneHelp", en: "This grid has no stored explanation: it was analysed by the basic tracker, or before the Summit Beat Tracker existed. Settings › Library database › Beat grids shows which tracker runs now."))]
+            return [Part(text: L("ge.why.none", en: "Basic tracker (analyzed without the neural model)"),
+                         help: L("ge.why.noneHelp", en: "This grid has no stored explanation: it was analyzed by the basic tracker, or before the Summit Beat Tracker existed. Settings › Library database › Beat grids shows which tracker runs now."))]
         }
         if path != "sbt" {
             let reason = w.fallback ?? "?"
@@ -73,7 +73,7 @@ enum BeatlabGridWhyText {
         }
         if let u = w.unsureMarkers, u > 0, w.klass != "unsure" {
             out.append(Part(text: L("ge.why.unsureBeats", en: u == 1 ? "1 unsure beat" : "{u} unsure beats", ["u": u]),
-                            help: L("ge.why.unsureBeatsHelp", en: "Beats in passages without clear hits (breakdowns, intros): placed by carrying the tempo across. Shown grey in the deck's waveform.")))
+                            help: L("ge.why.unsureBeatsHelp", en: "Beats in passages without clear hits (breakdowns, intros): placed by carrying the tempo across. Shown gray in the deck's waveform.")))
         }
         if let c = w.static?.confidence {
             let poor = c < PerformTrackInfo.poorStaticFit

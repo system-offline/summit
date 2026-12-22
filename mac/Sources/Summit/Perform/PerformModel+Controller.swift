@@ -112,7 +112,13 @@ extension PerformModel {
     func makeMaster(_ d: Int) { sendJSON(#"{"type":"master","deck":\#(d)}"#) }
     func memoryCue(_ d: Int) { sendJSON(#"{"type":"memory_cue","deck":\#(d),"action":"set"}"#) }
     func deleteMemoryCue(_ d: Int, at t: Double) {
+        guard PerformModel.isDeck(d) else { return }
         sendJSON(#"{"type":"memory_cue","deck":\#(d),"action":"delete","seconds":\#(t)}"#)
+        let id = trackIDs[d]
+        toasts?.show(PerfS.memoryDeleted(PerformTimeText.precise(t)), undo: { [weak self] in   // [swperf] as hot cues do
+            guard let self, self.trackIDs[d] == id else { return }   // another track is on the deck now
+            self.sendJSON(#"{"type":"memory_cue","deck":\#(d),"action":"set","seconds":\#(t)}"#)
+        })
     }
     func callCue(_ d: Int, _ direction: Int) { sendJSON(#"{"type":"call_cue","deck":\#(d),"direction":\#(direction)}"#) }
 

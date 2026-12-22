@@ -85,6 +85,17 @@ struct PerformScreen: View {
         if flags.contains("fx") {   // [fx] snapshots: units and colour FX set up
             Task { try? await Task.sleep(for: .milliseconds(900)); PerformFXModel.shared.showcase(stemsReady: PerformStemsModel.shared.deck[0].ready) }
         }
+        if flags.contains("next") {   // [swperf] snapshots: Next for the most-tagged track
+            Task {
+                for _ in 0..<200 where TagsUI.shared.store?.loaded != true || !model.decks[1].loaded { try? await Task.sleep(for: .milliseconds(25)) }
+                let ok = Set(["mp3", "aiff", "aif", "wav", "m4a", "flac"]), snap = TagsUI.shared.store?.snapshot
+                let n = { (t: Track) in PerformNextRank.ref(t.id, snap).feeling.count }
+                guard let best = library.tracks.filter({ ok.contains($0.ext.lowercased()) }).max(by: { n($0) < n($1) }) else { return }
+                for d in 0..<2 where model.decks[d].playing { model.togglePlay(d) }
+                model.load(best.id, deck: 0, force: true, seekTo: 60, play: true, announce: false)
+                browser.onlyNext = true
+            }
+        }
         if flags.contains("sel") {
             browser.selection = Set(library.tracks.prefix(12).dropFirst(3).prefix(3).map(\.id))
         }
