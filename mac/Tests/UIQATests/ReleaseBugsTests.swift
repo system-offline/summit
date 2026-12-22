@@ -119,6 +119,48 @@ extension UIQA {
         }
     }
 
+    /// A background read of the controller's map taken before an edit lands after it: the edit stays (on screen and on
+    /// disk). And after audio stops and starts, the monitor shows the new engine's messages.
+    @Test func controllerEditsAndMonitorSurviveLateReads() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+            UIQAEnv.setUp()
+            let m = PerformModel.shared, c = CtlModel.shared
+            m.startAudio()
+            let h = UIHost(size: UIHost.fullScreen1512) { NSViewHolder() }
+            defer { h.close() }
+            c.appear(); h.pump(0.5); c.disappear()
+            c.pollQueue.sync {}; h.pump(0.1)
+            c.appear(); c.pollQueue.sync {}; h.pump(0.3)
+            let map = try #require(c.map)
+            let gone = try #require(map.inputs.first), other = try #require(map.inputs.last)
+            #expect(gone != other)
+            c.remove(gone)
+            c.pollQueue.sync {}; h.pump(0.3)
+            // A change the poll sees (a message in), read in the background but not landed yet; then an edit on main.
+            m.engine?.midiIn([0x96, 0x00, 0x7F])
+            _ = try ControllerAPI.call(try #require(m.engine), "map.set_inputs", key: "inputs", value: map.inputs, as: Bool.self)
+            c.forgetPoll()
+            c.pollInBackground(); c.pollQueue.sync {}
+            c.remove(other)
+            let edited = try #require(c.map).inputs
+            #expect(!edited.contains(other))
+            h.pump(0.05)
+            #expect(c.map?.inputs == edited, "a read from before the edit replaced it")
+            #expect(c.saved.first { $0.id == c.map?.id }?.inputs == edited, "and was saved to disk")
+
+            for _ in 0..<20 { m.engine?.midiIn([0x96, 0x00, 0x7F, 0x96, 0x00, 0x00]) }
+            c.poll()
+            #expect((c.monitor.last?.seq ?? 0) > 20)
+            m.stopAudio(); m.startAudio()
+            m.engine?.midiIn([0x96, 0x01, 0x7F])
+            c.poll()
+            #expect(c.monitor.count == 1, "the new engine's messages aren't shown (\(c.monitor.count))")
+            c.disappear()
+        }
+        }
+    }
+
 }
 }
 
