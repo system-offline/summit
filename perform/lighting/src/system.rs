@@ -134,6 +134,10 @@ struct Pending {
     energy: Option<crate::energy::EnergyLevel>,
     /// [colorsets] the night's theme, when it was changed (Some(None) = no colour set).
     theme: Option<Option<Arc<crate::colorsets::live::Active>>>,
+    /// [rig] Follow another engine's decks from the next frame on (`LightingSystem::attach`).
+    attach: Option<(Box<dyn DeckSource>, PublishHook)>,
+    /// [rig] The source it replaced, for the caller to free (it may hold the last reference to an engine).
+    detached: Option<Box<dyn DeckSource>>,
 }
 
 /// Something that turns MIDI from a control surface into live commands and LED feedback; runs in
@@ -203,6 +207,27 @@ impl LightingSystem {
     /// [zerocopy] Install the render thread's publish hook (once per system; false if one is set).
     pub fn set_publish_hook(&self, h: PublishHook) -> bool {
         self.hook.set(h).is_ok()
+    }
+
+    /// [rig] Follow another deck source (Perform's audio engine was stopped or started again) without a restart: the
+    /// output, holds, overrides, settings and venue stay; the decks' shows are dropped (they belong to the old
+    /// engine's loads). Returns once the render thread let the old source go; it is freed here, never over there.
+    pub fn attach(&self, source: Box<dyn DeckSource>, hook: PublishHook) -> bool {
+        {
+            let mut p = self.pending.lock().unwrap();
+            p.attach = Some((source, hook));
+            p.detached = None;
+        }
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(1) {
+            let old = self.pending.lock().unwrap().detached.take();
+            if let Some(old) = old {
+                drop(old);
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
     }
 
     pub fn venue(&self) -> Arc<Venue> {
@@ -412,6 +437,7 @@ fn run(
     let mut render_us = 0f32;
     let mut settings = Settings::default();
     let mut output_name = String::new();
+    let mut hook2: Option<PublishHook> = None; // [rig] the attached engine's region
     // [perf] the render thread is a real-time thread: 44 Hz DMX holds its cadence under CPU load
     raise_render_thread();
     loop {
@@ -447,6 +473,17 @@ fn run(
                 }
             }
             midi.clear();
+            // [rig] another engine's decks: before the new shows below, which are bound to its loads
+            if let Some((new, h)) = p.attach.take() {
+                p.detached = Some(std::mem::replace(&mut source, new));
+                hook2 = Some(h);
+                for i in 0..DECKS {
+                    if let Some(old) = r.decks[i].take() {
+                        r.theme.retire(old.show);
+                    }
+                    r.warps[i].set_grid(None);
+                }
+            }
             settings.clone_from(&p.settings); // [perf] no allocation per frame (autoloop name kept)
             if let Some(e) = p.energy.take() {
                 r.energy.target = e; // [energy]
@@ -560,7 +597,7 @@ fn run(
                 h.feedback(st);
                 last_status.clone_from(st);
             }
-            if let Some(h) = hook.get() {
+            if let Some(h) = hook2.as_ref().or_else(|| hook.get()) {
                 h(st, &r.venue, &r.looks, &r.motion); // [zerocopy] the lock-free region
             }
         }

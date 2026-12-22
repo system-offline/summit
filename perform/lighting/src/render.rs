@@ -145,11 +145,11 @@ impl PreparedShow {
     pub fn new(show: Show, venue: &Venue) -> PreparedShow {
         let compiled = CompiledShow::new(show);
         let autoloop = compiled.show.loop_beats.is_some();
-        let groups = compiled
-            .tracks
-            .iter()
-            .map(|(g, _)| {
-                let r = venue.resolve_group(g);
+        let names: Vec<&str> = compiled.tracks.iter().map(|(g, _)| g.as_str()).collect();
+        let groups = venue
+            .resolve_show(&names) // [rig] a show from another rig is fitted to this one
+            .into_iter()
+            .map(|r| {
                 if r.is_empty() && autoloop {
                     venue.resolve_group("all")
                 } else {

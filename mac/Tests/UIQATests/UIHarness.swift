@@ -53,6 +53,10 @@ enum UIQAEvents {
         guarded = true
         let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity([.entry, .exit]).rawValue, true, 0) { _, a in
             UIQAEvents.depth += a == .entry ? 1 : -1
+            if UIQAEvents.holdWaits, UIQAEvents.depth <= 0 {
+                UIQAEvents.holdWaits = false
+                MainActor.assumeIsolated { UIQAEvents.holdOuterLoop() }
+            }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
         let c: AnyClass = NSEvent.self
@@ -61,7 +65,30 @@ enum UIQAEvents {
             print("uiqa: no -[NSEvent _postAtStart:]: the outer-loop guard is off"); return
         }
         method_exchangeImplementations(m1, m2)
+        holdOuterLoop()
     }
+
+    /// The post guard covers one caller of `CFRunLoopStop`. With the screen unlocked, others can stop the outer loop
+    /// too while a test awaits (window-server events), and `swift_task_asyncMainDrainQueue` then calls `exit(0)`.
+    /// This block runs in the outer loop at the test's next await and keeps running the loop inside it, so a stop
+    /// from anywhere only ends one turn. The main queue (main-actor jobs) is served by the inner runs; swift-testing
+    /// ends the process itself with `exit` when the run is over.
+    ///
+    /// Only in the outer loop: the first test may pump before it really waits (`Task.yield()` doesn't return to the
+    /// loop), and the block then ran inside that pump, which never came back (a run that hung with no output). Met in
+    /// a nested run it is queued again when that run ends.
+    private static func holdOuterLoop() {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+            guard depth <= 0 else { holdWaits = true; return }
+            while true {
+                if CFRunLoopRunInMode(.defaultMode, 3600, false) == .stopped { outerStops += 1 }
+            }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+    nonisolated(unsafe) private static var holdWaits = false
+    /// Stops the held outer loop has survived.
+    nonisolated(unsafe) static var outerStops = 0
 }
 
 extension NSEvent {

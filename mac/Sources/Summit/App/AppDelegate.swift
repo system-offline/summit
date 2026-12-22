@@ -106,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window = SummitWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
+        (window as? SummitWindow)?.exactSize = snapshot != nil
         window.title = "Summit"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -198,4 +199,8 @@ final class SummitWindow: NSWindow {
     override var isKeyWindow: Bool { uitestKey || super.isKeyWindow }
     override var isMainWindow: Bool { uitestKey || super.isMainWindow }
     override var canBecomeKey: Bool { true }
+    /// [swshell] A snapshot keeps the size it was asked for: AppKit cut a 1512x982 window to the display's visible height
+    /// (869 pt below the menu bar and above the Dock), so "full-screen" snapshots showed a layout nobody uses.
+    var exactSize = false
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { exactSize ? r : super.constrainFrameRect(r, to: screen) }
 }

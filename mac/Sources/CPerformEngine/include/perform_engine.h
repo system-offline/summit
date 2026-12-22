@@ -400,6 +400,8 @@ _Static_assert(sizeof(PELightJob) == 16, "PELightJob layout");
 int32_t pe_light_enable(const PEEngine *h, const char *venue);
 int32_t pe_light_disable(const PEEngine *h);
 bool pe_light_enabled(const PEEngine *h);
+// [rig] Hand `from`'s running lighting to `to` without a restart (output, venue, holds stay; load shows again).
+int32_t pe_light_move(const PEEngine *from, const PEEngine *to);
 
 /* Shows. A show loaded on a deck is bound to the track on the deck now; loading another track drops
  * it (the deck falls back to the autoloop). show_json NULL = clear. */

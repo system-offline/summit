@@ -514,7 +514,7 @@ extension PKLabel {
         seg.setAccessibilityLabel(L("nav.lighting", en: "Lighting"))
         seg.onPick = { LightEnergy.shared.set(Self.levels[$0]) }
         toolTip = L("light.energy.help",
-                    en: "The lighting level for the whole mix. Off: nothing runs (no thread, no output). Low: every show's low-energy version (same colours and structure; lower levels, no strobe or white hits, slower moves) for earlier in the night. High: the full show. Low and High start Perform's engine; switching between them crossfades over two beats.")
+                    en: "The lighting level for the whole mix. Off: nothing runs (no thread, no output). Low: every show's low-energy version (same colors and structure; lower levels, no strobe or white hits, slower moves) for earlier in the night. High: the full show. Low and High start Perform's engine; switching between them crossfades over two beats.")
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
@@ -570,7 +570,7 @@ extension PKLabel {
 /// "COLOURS [set ▾]  [theme] [theme] …" (`LColorSetControl`): the widest arrangement that fits `room` (theme names,
 /// then shorter set name and one swatch, then no label), computed, not measured.
 @MainActor final class LColourSetBox: LGroup {
-    private let label = PKLabel(L("cs.colours", en: "Colours").uppercased(), font: PKFont.label(11), color: PKColor.muted, kern: 1.4)
+    private let label = PKLabel(L("cs.colours", en: "Colors").uppercased(), font: PKFont.label(11), color: PKColor.muted, kern: 1.4)
     private let popup = LPopUp.make()
     private let themes = PKView()
     private var chips: [LThemeChip] = []
@@ -640,14 +640,14 @@ extension PKLabel {
         variant = v
         let cs = LColorSets.shared
         let name = LColorSetControl.short(cs.currentSet?.name ?? L("cs.noneS", en: "None"), v.nameChars)
-        LPopUp.update(popup, title: name, a11y: L("cs.colours", en: "Colours"),
+        LPopUp.update(popup, title: name, a11y: L("cs.colours", en: "Colors"),
                       itemsKey: AnyHashable([cs.activeSet] + cs.sets.flatMap { [$0.id, $0.name] })) {
             let cs = LColorSets.shared
-            var r = [LMenu.item((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colours")) { cs.choose(nil) }]
+            var r = [LMenu.item((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colors")) { cs.choose(nil) }]
             if !cs.sets.isEmpty { r.append(LMenu.divider) }
             for s in cs.sets { r.append(LMenu.item((s.id == cs.activeSet ? "✓  " : "    ") + s.name) { cs.choose(s.id) }) }
             r.append(LMenu.divider)
-            r.append(LMenu.item(L("cs.edit", en: "Edit colour sets…")) { cs.editorSelection = cs.activeSet.isEmpty ? nil : cs.activeSet; cs.editorOpen = true })
+            r.append(LMenu.item(L("cs.edit", en: "Edit color sets…")) { cs.editorSelection = cs.activeSet.isEmpty ? nil : cs.activeSet; cs.editorOpen = true })
             return r
         }
         for c in chips { c.names = v.names; c.swatches = v.swatches }
@@ -681,9 +681,9 @@ extension PKLabel {
     private func help() -> String {
         let cs = LColorSets.shared
         guard let s = cs.currentSet, let t = cs.currentTheme else {
-            return L("cs.help.none", en: "Colour set: a few themes for the night (e.g. green, then blue, then red). Choose a set, then click a theme: every show plays in its colours, and a change crossfades over two bars. None: each show's own colours.")
+            return L("cs.help.none", en: "Color set: a few themes for the night (e.g. green, then blue, then red). Choose a set, then click a theme: every show plays in its colors, and a change crossfades over two bars. None: each show's own colors.")
         }
-        var lines = [L("cs.help.on", en: "{s} · theme {t}: every show plays in these colours.", ["s": s.name, "t": t.name])]
+        var lines = [L("cs.help.on", en: "{s} · theme {t}: every show plays in these colors.", ["s": s.name, "t": t.name])]
         for (i, d) in cs.decks.enumerated() where !d.source.isEmpty {
             lines.append(L("cs.help.deck", en: "Deck {n}: {why}", ["n": i + 1, "why": LColorSets.sourceText(d.source)]))
         }
@@ -726,7 +726,7 @@ extension LPopUp {
     private func update() {
         guard let t = theme else { return }
         setAccessibilityLabel(t.name)
-        toolTip = L("cs.chip.h", en: "{t}: play every show in these colours (crossfades over two bars). ⌥⌘{n}", ["t": t.name, "n": index + 1])
+        toolTip = L("cs.chip.h", en: "{t}: play every show in these colors (crossfades over two bars). ⌥⌘{n}", ["t": t.name, "n": index + 1])
     }
     private func text(names: Bool, swatches: Int) -> String? {
         guard let t = theme else { return nil }
@@ -835,9 +835,19 @@ extension LPopUp {
 
     private static func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t + (on ? "  ✓" : ""), run) }
     /// What the Output menu shows (its items are rebuilt only when this changes).
+    /// The DMX lines (venue universes, from 0) the rig uses.
+    private static func dmxLines() -> [Int] {
+        let f = LightModel.shared.venue?.fixtures ?? []
+        return Set(f.map(\.universe)).sorted()
+    }
+
     private static func itemsKey() -> AnyHashable {
         let m = LightModel.shared
-        return AnyHashable([LightNames.output(m.output), "\(m.output)"] + m.controlOnes.map { "\($0.model)|\($0.serial ?? "")" } + ["|"] + m.serialPorts)
+        var k: [String] = [LightNames.output(m.output), "\(m.output)"]
+        k += m.controlOnes.map { d in "\(d.model)|\(d.serial ?? "")" }
+        k.append("|"); k += m.serialPorts
+        k.append("|"); k += dmxLines().map { String($0) }
+        return AnyHashable(k)
     }
 
     private static func items() -> [NSMenuItem] {
@@ -854,7 +864,13 @@ extension LPopUp {
         }
         r.append(LMenu.header(L("light.out.enttec", en: "Enttec DMX USB Pro")))
         if m.serialPorts.isEmpty { r.append(LMenu.note(L("light.out.enttec.none", en: "No USB-DMX adapter found"))) }
-        for p in m.serialPorts { r.append(item(p, m.output == .enttec(p)) { m.setOutput(.enttec(p)) }) }
+        // [rig] The adapter carries one DMX line: one entry per line the rig uses (MAIN's wedges are on DMX 2).
+        let lines = dmxLines()
+        for p in m.serialPorts {
+            for u in lines.isEmpty ? [0] : lines {
+                r.append(item(lines.count > 1 || u > 0 ? "\(p) · DMX \(u + 1)" : p, m.output == .enttec(p, universe: u)) { m.setOutput(.enttec(p, universe: u)) })
+            }
+        }
         return r
     }
 
@@ -928,12 +944,17 @@ extension LPopUp {
             guard let self else { return nil }
             let menu = NSMenu()
             for md in Lighting.FreezeFrameMode.allCases {
-                menu.addItem(LMenu.item(LightBlockLook.choice(md.rawValue) + (self.freezeMode == md ? "  ✓" : "")) { [weak self] in self?.freezeMode = md })
+                menu.addItem(LMenu.item(LightBlockLook.choice(md.rawValue) + (self.freezeMode == md ? "  ✓" : "")) { [weak self] in
+                    guard let self else { return }
+                    self.freezeMode = md
+                    if self.frozen { try? LightModel.shared.liveLighting?.pressFreezeFrame(mode: md) }   // [rig] held now: change it now
+                    self.refreshFaces()
+                })
             }
             return menu
         }
-        clock.toolTip = L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and colour join at set times. Generated shows degrade to what's allowed so far.")
-        scheme.toolTip = L("ls.live.help", en: "Switch every fixture to a colour scheme now: the show keeps its patterns, levels and strobes; only the colours change. Choose again to go back.")
+        clock.toolTip = L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and color join at set times. Generated shows degrade to what's allowed so far.")
+        scheme.toolTip = L("ls.live.help", en: "Switch every fixture to a color scheme now: the show keeps its patterns, levels and strobes; only the colors change. Choose again to go back.")
         scheme.items = { [weak self] in self?.schemeItems() ?? [] }
         refreshFaces()
         refresh()   // laid out at its real size from the first pass
@@ -1039,7 +1060,7 @@ extension LPopUp {
         case "pulse": L("light.layer.pulse", en: "pulses")
         case "movement": L("light.layer.movement", en: "movement")
         case "strobe": L("light.layer.strobe", en: "strobe")
-        case "colour": L("light.layer.colour", en: "colour")
+        case "colour": L("light.layer.colour", en: "color")
         case "accent": L("light.layer.accent", en: "accents")
         default: l
         }
@@ -1061,7 +1082,7 @@ extension LPopUp {
     }
     private func schemeItems() -> [NSMenuItem] {
         var r: [NSMenuItem] = []
-        if activeScheme != nil { r += [LMenu.item(L("ls.live.off", en: "Back to the show's colours")) { [weak self] in self?.setScheme(nil) }, LMenu.divider] }
+        if activeScheme != nil { r += [LMenu.item(L("ls.live.off", en: "Back to the show's colors")) { [weak self] in self?.setScheme(nil) }, LMenu.divider] }
         for s in LSchemeCatalog.shared?.schemes ?? [] {
             r.append(LMenu.item(LSchemeCatalog.name(s) + (activeScheme == s.id ? "  ✓" : "")) { [weak self] in self?.setScheme(s.id) })
         }

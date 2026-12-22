@@ -784,9 +784,9 @@ import SwiftUI
     private func help(_ role: Lighting.MixRole) -> String {
         let what: String
         switch role {
-        case .lead: what = L("light.mix.help.lead", en: "This deck leads the lights: its colours, sections, builds and drops.")
+        case .lead: what = L("light.mix.help.lead", en: "This deck leads the lights: its colors, sections, builds and drops.")
         case .second: what = L("light.mix.help.second", en: "Blending in: its show is on part of the rig. It takes the lead when its bass takes over.")
-        case .layer: what = L("light.mix.help.layer", en: "Layer: adds pulses on top in the lead's colours, never takes the lead.")
+        case .layer: what = L("light.mix.help.layer", en: "Layer: adds pulses on top in the lead's colors, never takes the lead.")
         case .off: what = L("light.mix.help.off", en: "Not in the lights: you can't hear this deck (fader down, cut or stopped).")
         }
         return what + " " + L("light.mix.help.click", en: "Click to choose its role or hold the lights on it.")

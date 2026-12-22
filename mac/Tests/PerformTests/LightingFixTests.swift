@@ -53,3 +53,17 @@ extension LightingFixTests {
         }
     }
 }
+
+extension LightingFixTests {
+    /// [looks] The show panel's line under the timeline named the motif twice when the show had no Ideas: once by
+    /// itself, once as its first note. Saved shows are as they were; the line says it once.
+    @Test func theMotifIsSaidOnce() {
+        let m = LightMotif(name: "sweeping chase, green, on 8ths", why: "Motif: sweeping chase, green, on 8ths — straight four-on-the-floor (130 BPM)")
+        let line = { (notes: [String]?) in (LightMotif.inNotes(m, notes) ? "" : m.title + " · ") + (notes?.first ?? "") }
+        #expect(line([m.why]) == m.why)
+        #expect(line(["Sections: model"]) == m.title + " · Sections: model")
+        #expect(line(nil).hasPrefix(m.title))
+        #expect(!LightMotif.inNotes(nil, [m.why]))
+        #expect(m.explanation.components(separatedBy: "Motif: ").count == 2)
+    }
+}

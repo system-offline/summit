@@ -67,12 +67,14 @@ struct LightScreen: View {
     /// less than `stageMin`. (It used to allow 60 % whatever the stage needed: past that point the row overflowed the
     /// window, the whole screen re-centred, and the deck strip above slid right as you dragged the divider.)
     static let stageMin: Double = 520
-    static func panelMax(_ width: Double) -> Double { max(280, min(width * 0.6, width - stageMin - 1)) }
+    /// [rig] Room for the four tabs and their margins.
+    static let panelMin: Double = 300
+    static func panelMax(_ width: Double) -> Double { max(LightScreen.panelMin, min(width * 0.6, width - stageMin - 1)) }
     /// [fixlight] The panel's default: 420, or 300 in a narrow window. Double-click on the divider goes back to it
     /// (stored as 0), so "reset" always shows the default and a chosen 420 stays 420 (QA lighting.md 18).
     static func panelDefault(_ width: Double) -> Double { width < 1000 ? 300 : 420 }
     static func panelShown(_ stored: Double, _ width: Double) -> Double {
-        min(max(stored > 0 ? stored : panelDefault(width), 280), panelMax(width))
+        min(max(stored > 0 ? stored : panelDefault(width), LightScreen.panelMin), panelMax(width))
     }
 }
 
@@ -113,8 +115,9 @@ struct LightSidePanel: View {
     /// Tracks / Light shows / Pixel bars.
     private var sideTabs: some View {
         Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
-                                              ("shows", L("light.side.shows", en: "Light shows")),
-                                              ("pixels", L("light.side.pixels", en: "Pixel bars"))],   // [pixels]
+                                              ("shows", L("light.side.shows", en: "Shows")),
+                                              ("pixels", L("light.side.pixels", en: "Pixel bars")),
+                                              ("rig", L("light.side.rig", en: "Rig"))],   // [pixels]
                   compact: true)
             .fixedSize()
     }
@@ -136,6 +139,7 @@ struct LightSidePanel: View {
             Hairline(color: Tokens.lineSoft)
             if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) }
             else if (m.snapshotSide ?? side) == "pixels" { LightPixelPanel() }   // [pixels]
+            else if (m.snapshotSide ?? side) == "rig" { LightRigPanel() }   // [rig]
             else { LightBrowser() }
         }
     }
@@ -225,8 +229,8 @@ struct LightStageArea: View {
                            offscreen: LightModel.isSnapshot,
                            snapshotTime: LightModel.isSnapshot ? 12 : nil, showStats: m.isOn,
                            maxFPS: m.isOn || side == "pixels" ? nil : 12)   // [uifix] lighting off: a slow demo, not 120 fps
-                .id(m.isOn ? "live" : side == "pixels" ? "pixels" : "demo\(LightPixelModel.shared.pixelBars)")   // a new canvas when switching demo ↔ live ↔ [pixels] gallery ([spatial] or 8-ch ↔ pixel bars)
-                .onChange(of: LightPixelModel.shared.pixelBars) { demo = VizDemoSource(venue: .active) }   // [spatial] demo on the rig's venue
+                .id(m.isOn ? "live" : side == "pixels" ? "pixels" : "demo\(m.rigRevision)")   // a new canvas when switching demo ↔ live ↔ [pixels] gallery ([spatial] or 8-ch ↔ pixel bars)
+                .onChange(of: m.rigRevision) { demo = VizDemoSource(venue: .active) }   // [spatial] demo on the rig's venue
             if m.isOn {
                 // [perf] the 4 Hz poll keeps `darkText` (set only when it changes): no 2 Hz TimelineView re-rendering
                 if let why = m.darkText {
@@ -450,7 +454,7 @@ enum LightNames {
         switch o {
         case .none: L("light.out.none.short", en: "None")
         case .artNet(let t): LightModel.isLocalTarget(t) ? L("light.out.artnet.short", en: "Art-Net · this Mac") : "Art-Net · \(t)"
-        case .enttec(let p): "Enttec · " + (p as NSString).lastPathComponent
+        case .enttec(let p, let u): "Enttec · " + (p as NSString).lastPathComponent + (u > 0 ? " · DMX \(u + 1)" : "")
         case .controlOne: "Control One"
         }
     }
@@ -530,7 +534,7 @@ struct LightPanelDivider: View {
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { g in
                         if start == nil { start = shown }
-                        width = min(max((start ?? shown) - g.translation.width, 280), max(280, maxWidth))
+                        width = min(max((start ?? shown) - g.translation.width, LightScreen.panelMin), max(LightScreen.panelMin, maxWidth))
                     }
                     .onEnded { _ in start = nil; setCursor(hover) })
                 .onTapGesture(count: 2) { width = 0 })

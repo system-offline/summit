@@ -70,6 +70,28 @@ extension UIQA {
         }
     }
 
+    /// [rig] Opening Fine tune, Variation or the moves scrolls inside the sheet: its height never changes while open.
+    @Test(arguments: sizes)
+    func sizeStaysPutWhileFoldsOpen(_ size: CGSize) async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let d = UserDefaults.standard, keys = ["light.sheet.fine", "light.sheet.variation", "light.sheet.moves"]
+            let keep = keys.map { d.object(forKey: $0) }
+            defer { LightModel.shared.sheetStart = nil; for (k, v) in zip(keys, keep) { if let v { d.set(v, forKey: k) } else { d.removeObject(forKey: k) } } }
+            for k in keys { d.set(false, forKey: k) }
+            let (h, f) = host(size, LightGenParams.fresh())
+            defer { h.close() }
+            let first = try #require(f["lsheet"])
+            for k in keys {
+                d.set(true, forKey: k); h.pump(0.4)
+                #expect(h.frame("lsheet") == first, "\(k) resized the sheet: \(first) → \(String(describing: h.frame("lsheet")))")
+                if k == "light.sheet.fine", let b = h.frame("lsheet.fineBody"), let s = h.frame("lsheet.scroll") {
+                    #expect(b.minY < s.maxY - 20, "Fine tune opened out of sight: \(b) below \(s)")
+                }
+            }
+        }
+    }
+
     @Test func whyCardFits() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()

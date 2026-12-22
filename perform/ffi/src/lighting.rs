@@ -278,6 +278,41 @@ pub unsafe extern "C" fn pe_light_disable(h: *const PEEngine) -> i32 {
     })
 }
 
+/// [rig] Hand the running lighting system of `from` to `to` without a restart: the DMX output stays open and sending,
+/// the venue, settings, overrides and holds stay; the lights follow `to`'s decks (shows must be loaded again).
+/// `from` is left with lighting off and may be destroyed. PE_ERR_ENGINE when `from` has none; any system `to` had is
+/// replaced.
+#[no_mangle]
+pub unsafe extern "C" fn pe_light_move(from: *const PEEngine, to: *const PEEngine) -> i32 {
+    let (Some(a), Some(b)) = (state(from), state(to)) else { return PE_ERR_NULL };
+    if std::ptr::eq(a, b) {
+        return PE_OK;
+    }
+    guard(|| {
+        let mut moved = {
+            let mut l = a.light.lock().unwrap_or_else(|e| e.into_inner());
+            if l.system.is_none() {
+                set_error("lighting is off");
+                return PE_ERR_ENGINE;
+            }
+            let jobs = std::mem::take(&mut l.jobs); // generation goes on where it runs
+            let m = std::mem::take(&mut *l);
+            l.jobs = jobs;
+            m
+        };
+        moved.follow.engine_loads = Default::default();
+        let src = crate::lighting_link::FollowSource::new(EngineSource(b.engine.clone()), &moved.follow);
+        let ok = moved.system.as_ref().is_some_and(|s| s.attach(Box::new(src), light_hook(b.light_shared.clone())));
+        a.light_shared.write(PELightShared::default());
+        let mut l = b.light.lock().unwrap_or_else(|e| e.into_inner());
+        moved.jobs = std::mem::take(&mut l.jobs);
+        let old = std::mem::replace(&mut *l, moved);
+        drop(l);
+        drop(old);
+        if ok { PE_OK } else { set_error("the lighting thread didn't answer"); PE_ERR_ENGINE }
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_enabled(h: *const PEEngine) -> bool {
     state(h).map(|p| p.light.lock().map(|l| l.system.is_some()).unwrap_or(false)).unwrap_or(false)
