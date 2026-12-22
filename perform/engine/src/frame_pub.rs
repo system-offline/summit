@@ -62,6 +62,7 @@ pub fn resolve(mut snap: Snapshot, meta: &MetaArr, sample_rate: u32) -> Frame {
         if !live {
             s.duration = m.duration;
             s.position = 0.0;
+            (s.heard, s.heard_rate) = (0.0, 0.0);
             s.playing = false;
             s.running = false;
             s.cue_point = 0.0;

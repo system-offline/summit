@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 4; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen
+pub const PE_ABI_VERSION: u32 = 5; // 5: PEDeckFrame gain_db, trim_db, heard_rate. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -149,6 +149,11 @@ pub struct PEDeckFrame {
     pub slip_position: f64,
     /// Key shift, semitones.
     pub key_shift: f64,
+    /// Gain on the track, dB: automatic plus trim, and the trim alone.
+    pub gain_db: f64,
+    pub trim_db: f64,
+    /// How fast `position` moves right now (× normal); behind `rate` by the output's latency.
+    pub heard_rate: f64,
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
@@ -206,6 +211,7 @@ pub mod kind {
     pub const HOTCUE: i32 = 21;
     pub const LOOP: i32 = 22;
     pub const EJECT: i32 = 23;
+    pub const TRIM: i32 = 24;
 }
 
 /// A typed command without JSON. Field use per kind is documented in the header.
@@ -542,6 +548,7 @@ pub fn to_command(c: &PECommand) -> Result<Command, String> {
         },
         LOOP => Command::Loop { deck: d()?, beats: v },
         EJECT => Command::Eject { deck: d()? },
+        TRIM => Command::Trim { deck: d()?, db: v, knob: false },
         k => return Err(format!("unknown command kind {k}")),
     })
 }
@@ -600,7 +607,7 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             reverse: d.reverse,
             grid: (d.grid_mode == 1) as u8 | (d.has_dynamic as u8) << 1 | (d.grid_unsure as u8) << 2,
             load_gen: f.load_gen[i],
-            position: d.position,
+            position: d.heard,
             duration: d.duration,
             rate: d.rate,
             pitch: d.pitch,
@@ -619,6 +626,9 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             load_ms: f.load_ms[i],
             slip_position: d.slip_position,
             key_shift: d.key_shift,
+            gain_db: d.gain_db,
+            trim_db: d.trim_db,
+            heard_rate: d.heard_rate,
         }
     };
     PEFrame {

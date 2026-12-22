@@ -216,3 +216,32 @@ fn xdjaz_pad_fx_pads_are_momentary() {
     let (c, _) = m.map(&[0x99, 0x07, 0x7F], &s);
     assert_eq!(c, vec![Command::FxPad { unit: 2, deck: 0, kind: FxKind::Trans, beats: 1.0, part: 0, down: true }]);
 }
+
+/// TRIM on the hardware: wherever the knob stands, touching it never jumps the level.
+#[test]
+fn a_trim_knob_picks_the_level_up() {
+    use perform_engine::controller::runner::trim_from_knob;
+    let csv = "@file,1,TEST\n#name,function,type,input,deck1,deck2,deck3,deck4,output,deck1,deck2,deck3,deck4,option,comment\nGain,Gain,KnobSliderHiRes,B004,0,1,2,3,,,,,,Fast,Gain\n";
+    let map = import_csv(csv, "TEST.midi.csv").map;
+    assert!(map.inputs.iter().any(|b| b.midi == "B0 04" && b.action == "deck.trim" && b.lsb.as_deref() == Some("B0 24")), "{:?}", map.inputs);
+    let mut rig = Rig::new(map);
+    let trim = |r: &mut Rig| r.snap().decks[0].trim_db;
+    // The knob stands far to the right when it is first touched: nothing, until it passes the middle.
+    for v in [120u8, 110, 90, 75] {
+        assert!(rig.midi(&[0xB0, 0x04, v, 0xB0, 0x24, 0]).is_empty(), "at {v}");
+        assert_eq!(trim(&mut rig), 0.0);
+    }
+    rig.midi(&[0xB0, 0x04, 62, 0xB0, 0x24, 0]);
+    assert!((trim(&mut rig) + 0.4).abs() < 0.3, "{}", trim(&mut rig));
+    rig.midi(&[0xB0, 0x04, 32, 0xB0, 0x24, 0]);
+    let low = trim(&mut rig);
+    assert!((low + 6.0).abs() < 0.2, "{low}");
+    // Moved on the screen: the knob waits again.
+    let c = Command::Trim { deck: 0, db: 3.0, knob: false };
+    rig.r.note_external(&c);
+    rig.h.command(c).unwrap();
+    render(&mut rig.core, 256);
+    assert!(rig.midi(&[0xB0, 0x04, 30, 0xB0, 0x24, 0]).is_empty());
+    assert_eq!(trim(&mut rig), 3.0);
+    assert_eq!((trim_from_knob(0.0), trim_from_knob(0.5), trim_from_knob(1.0)), (-12.0, 0.0, 12.0));
+}
