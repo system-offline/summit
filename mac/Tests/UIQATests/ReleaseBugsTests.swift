@@ -104,6 +104,21 @@ extension UIQA {
         }
     }
 
+    /// The output picked while the engine is made in the background reaches that engine.
+    @Test func outputPickedDuringTheStartIsUsed() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let out = AudioOutputModel.shared, before = out.choice, m = PerformModel()
+            defer { out.set(before); m.stopAudio(); out.engine = PerformModel.shared.engine }
+            out.engine = nil
+            m.startAudioInBackground()
+            out.choose(OutputDeviceEntry(uid: "test-uid", name: "Test interface", channels: 4))
+            m.startAudio()   // takes the pending engine
+            #expect(m.engine != nil && out.engine === m.engine)
+            #expect(out.handedToEngine?.uid == "test-uid", "the engine still has the output from before")
+        }
+    }
+
 }
 }
 

@@ -98,6 +98,8 @@ final class AudioOutputModel {
     init(prefs: UserDefaults? = nil) {
         let p = prefs ?? UserDefaults(suiteName: UITest.isRequested ? "summit.uitest.audioOutput" : "summit.audioOutput") ?? .standard
         self.prefs = p
+    /// The last choice an engine was handed (tests).
+    @ObservationIgnored private(set) var handedToEngine: AudioOutputChoice?
         choice = (p.data(forKey: "choice")).flatMap { try? JSONDecoder().decode(AudioOutputChoice.self, from: $0) } ?? AudioOutputChoice()
         autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
         playerSetting = p.string(forKey: "player") ?? ""
@@ -135,7 +137,10 @@ final class AudioOutputModel {
 
     /// Hand the choice to the engine (returns at once; the output thread reopens) and the player.
     func apply() {
-        engine?.setOutputPick(device: choice.uid, pairs: choice.pairs)
+        if let engine {
+            engine.setOutputPick(device: choice.uid, pairs: choice.pairs)
+            handedToEngine = choice
+        }
         applyPlayer()
     }
 

@@ -404,7 +404,8 @@ final class PerformModel {
             let e = try r.get()
             let out = AudioOutputModel.shared
             engine = e
-            out.engine = e
+            // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
+            out.attach(engine: e)
             audioOn = true
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
             engineError = nil
