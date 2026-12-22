@@ -100,21 +100,15 @@ final class PerformBrowserState {
         // [aklower] A run-loop timer in the common modes (not a main-queue Task): it fires while a menu tracks or a
         // nested run loop spins too.
         searchTimer?.invalidate()
-        // [swlib] A pass for older text stops at once (it holds no work the next one needs: `PerformHay`, `base`).
-        if q != appliedQuery { job?.1.cancel(); job = nil }
         // [swlib] 0.12 s after the last key, but never more than 0.25 s behind while the typing goes on (a fast typist
-        // saw the old list until the first pause).
+        // saw the old list until the first pause). A running pass is dropped when the next one starts (`rows`), not on the
+        // next key: with 100,000 songs a pass outlasts the gap between two keys, and the list never moved while typing.
         let now = CACurrentMediaTime()
         let from = typingSince ?? now
         typingSince = from
         let wait = max(0, min(0.12, from + 0.25 - now))
         let t = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.typingSince = nil
-                // Typed back to the text already applied, its pass cancelled meanwhile: ask again.
-                if self.appliedQuery == q { if self.job == nil, self.isComputing { self.rowsToken &+= 1 } } else { self.appliedQuery = q }
-            }
+            MainActor.assumeIsolated { self?.typingSince = nil; self?.appliedQuery = q }
         }
         RunLoop.main.add(t, forMode: .common)
         searchTimer = t
@@ -340,7 +334,8 @@ struct PerformBrowserJob: Sendable {
                 if k & 1023 == 0, Task.isCancelled { return nil }
                 if t.index < h.count, words.allSatisfy({ h[t.index].contains($0) }) { kept.append(t) }
             }
-            ts = kept
+            // Every row still matches: the same array, or the table compares 100,000 songs one by one on the main thread.
+            if kept.count != ts.count { ts = kept }
         }
         if base != nil { return Task.isCancelled ? nil : result(ts, newHay) }
         if let m = match {

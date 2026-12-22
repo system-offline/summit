@@ -226,8 +226,8 @@ extension UIQA {
             #expect(st.selection == [track.id])
             let table = try #require(pane.scroll.documentView as? NSTableView)
             #expect(table.selectedRowIndexes.map { pane.shownRowIDs[$0] } == [track.id], "the selected row stays selected")
-            print(String(format: "[ptype] %d songs, Next %@: key press median %.2f max %.2f ms; refresh median %.2f max %.2f ms (%d); whole turn over idle max %.2f ms; list changed at %@ of %.0f ms, last after %.0f ms; idle turn %.2f",
-                         count, next ? "on" : "off", Self.median(keys), keys.max()!, refresh.isEmpty ? 0 : Self.median(refresh), refresh.max() ?? 0, refresh.count, turns.max() ?? 0,
+            print(String(format: "[ptype] %d songs, Next %@: key press median %.2f max %.2f ms; refresh median %.2f max %.2f ms (%d); whole turn over idle, slowest %@ ms; list changed at %@ of %.0f ms, last after %.0f ms; idle turn %.2f",
+                         count, next ? "on" : "off", Self.median(keys), keys.max()!, refresh.isEmpty ? 0 : Self.median(refresh), refresh.max() ?? 0, refresh.count, turns.sorted(by: >).prefix(4).map { String(format: "%.1f", $0) }.joined(separator: " "),
                          lands.map { String(format: "%.0f", $0) }.joined(separator: " "), typed, waited, base))
             #expect(lands.count >= 2, "the list follows the typing")
             #if !DEBUG
