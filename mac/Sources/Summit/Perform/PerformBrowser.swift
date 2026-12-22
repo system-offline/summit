@@ -1,4 +1,5 @@
 import Observation
+import QuartzCore
 import SummitKit
 import SummitUI
 import SwiftUI
@@ -81,6 +82,9 @@ final class PerformBrowserState {
     @ObservationIgnored private var hayRev = -1
     @ObservationIgnored private var hayGenres = -1
     @ObservationIgnored private var searchTimer: Timer?
+    @ObservationIgnored private var typingSince: Double?
+    /// [swlib] Where the selected ids are in the last computed rows, worked out with them off the main thread.
+    @ObservationIgnored private(set) var selectionRows: PerformBrowserJob.SelectionRows?
 
     /// Playlists default to their own order; other sources to artist.
     var sort: PerformBrowserSort {
@@ -96,7 +100,22 @@ final class PerformBrowserState {
         // [aklower] A run-loop timer in the common modes (not a main-queue Task): it fires while a menu tracks or a
         // nested run loop spins too.
         searchTimer?.invalidate()
-        let t = Timer(timeInterval: 0.12, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.appliedQuery = q } }
+        // [swlib] A pass for older text stops at once (it holds no work the next one needs: `PerformHay`, `base`).
+        if q != appliedQuery { job?.1.cancel(); job = nil }
+        // [swlib] 0.12 s after the last key, but never more than 0.25 s behind while the typing goes on (a fast typist
+        // saw the old list until the first pause).
+        let now = CACurrentMediaTime()
+        let from = typingSince ?? now
+        typingSince = from
+        let wait = max(0, min(0.12, from + 0.25 - now))
+        let t = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.typingSince = nil
+                // Typed back to the text already applied, its pass cancelled meanwhile: ask again.
+                if self.appliedQuery == q { if self.job == nil, self.isComputing { self.rowsToken &+= 1 } } else { self.appliedQuery = q }
+            }
+        }
         RunLoop.main.add(t, forMode: .common)
         searchTimer = t
     }
@@ -151,12 +170,19 @@ final class PerformBrowserState {
                                   onlyNext, onlyNext ? Self.nextKey(match) : 0,   // [swperf]
                                   tagFilter, tagFilter.isActive || sort.column == "tags" || onlyNext ? (TagsUI.shared.store?.revision ?? 0) : 0]   // [tagui]
         if key == memoKey { return memoRows }
-        if let hit = Self.recent.first(where: { $0.0 == key }) {
-            job?.1.cancel(); job = nil; isComputing = false
+        let hit = Self.recent.first { $0.0 == key }
+        // [swlib] A long list with a selection: finding the selected rows in it takes a pass off the main thread too.
+        if let hit, selection.isEmpty || hit.1.count < 2_000 || !Prewarm.enabled {
+            job?.1.cancel(); job = nil; isComputing = false; selectionRows = nil
             memoKey = key; memoRows = hit.1
             return hit.1
         }
-        let j = makeJob(lib, pl, genres: genres, match: match, shift: shift)
+        var j = makeJob(lib, pl, genres: genres, match: match, shift: shift)
+        // [swlib] More text on the same list only narrows it: filter the rows already there, in their order, instead of
+        // sorting / ranking the whole library again for every few letters.
+        if let hit { j.base = hit.1; j.query = "" }
+        else if key.count == memoKey.count, let old = memoKey[3].base as? String, Self.fold(appliedQuery).hasPrefix(Self.fold(old)),
+                key.indices.allSatisfy({ $0 == 3 || key[$0] == memoKey[$0] }) { j.base = memoRows }
         // [trims2] A browser's first rows in the app (Perform's pane at launch: sorting the whole library was most of
         // an 11 ms first refresh on main) are computed off the main thread at any size; the table fills when they
         // land a few ms later. UI QA (Prewarm off) keeps the synchronous first list its tests read at once.
@@ -171,7 +197,11 @@ final class PerformBrowserState {
                 isComputing = true
                 // The result lands through the main run loop (every common mode), not the main queue: it shows
                 // during menu tracking / a nested run loop too. A newer key drops it.
-                let task = Task.detached(priority: .userInitiated) { [weak self] in
+                let text = j.query.isEmpty ? nil : PerformHay.text(lib, genres)
+                let task = Task.detached(priority: .userInitiated) { [weak self, j] in
+                    var j = j
+                    if let text { j.hay = (await text.value, j.lib.revision, j.genres.count) }
+                    guard !Task.isCancelled else { return }
                     let r = j.run()
                     guard !Task.isCancelled, let r else { return }
                     onMainLoop {
@@ -202,6 +232,7 @@ final class PerformBrowserState {
     private func install(_ key: [AnyHashable], _ r: PerformBrowserJob.Result) {
         memoKey = key
         memoRows = r.rows
+        selectionRows = r.selection
         if let h = r.hay { hay = h.hay; hayRev = h.rev; hayGenres = h.genres }
         Self.recent.removeAll { $0.0 == key }
         Self.recent.insert((key, r.rows), at: 0)
@@ -238,7 +269,23 @@ final class PerformBrowserState {
                                  match: onlyMatches ? match : nil, tagFilter: tagFilter,
                                  tags: tagsNeeded ? TagsUI.shared.store?.snapshot : nil,
                                  partners: onlyPairs ? pairPartners().ids : nil,
-                                 shiftRank: onlyShift ? shift.rank : nil, next: onlyNext, nextQuery: onlyNext ? Self.nextQuery(match) : nil, sort: sort)
+                                 shiftRank: onlyShift ? shift.rank : nil, next: onlyNext, nextQuery: onlyNext ? Self.nextQuery(match) : nil, sort: sort, selection: selection)
+    }
+}
+
+/// [swlib] The text the search looks in (title, artist, album, genre; folded), one per library revision and shared by
+/// every browser. Built off the main thread in a task of its own: typing on cancels a pass, never this.
+@MainActor enum PerformHay {
+    private static var now: (key: [AnyHashable], text: Task<[String], Never>)?
+    static func text(_ lib: LibraryStore, _ genres: [String: String]) -> Task<[String], Never> {
+        let key: [AnyHashable] = [ObjectIdentifier(lib), lib.revision, genres.count]
+        if let n = now, n.key == key { return n.text }
+        let tracks = lib.snapshot.tracks
+        let t = Task.detached(priority: .userInitiated) {
+            tracks.map { PerformBrowserJob.fold("\($0.title) \($0.artist) \($0.album) \(genres[$0.id] ?? "")") }
+        }
+        now = (key, t)
+        return t
     }
 }
 
@@ -249,9 +296,9 @@ struct PerformBrowserJob: Sendable {
     let lib: LibraryStore.Snapshot
     /// The source's ids in order (nil = every track).
     let ids: [String]?
-    let query: String
+    var query: String
     let genres: [String: String]
-    let hay: (hay: [String], rev: Int, genres: Int)
+    var hay: (hay: [String], rev: Int, genres: Int)
     let match: PerformMatchRef?
     let tagFilter: TrackFilter
     let tags: TagSnapshot?
@@ -260,14 +307,25 @@ struct PerformBrowserJob: Sendable {
     var next = false
     var nextQuery: PerformNextQuery?
     let sort: PerformBrowserSort
+    /// [swlib] Rows already filtered and in order for a shorter text: only the words are left to check.
+    var base: [Track]?
+    var selection: Set<String> = []
 
-    struct Result: Sendable { var rows: [Track]; var hay: (hay: [String], rev: Int, genres: Int)? }
+    struct SelectionRows: Sendable { var ids: Set<String>; var rows: [Int] }
+    struct Result: Sendable { var rows: [Track]; var hay: (hay: [String], rev: Int, genres: Int)?; var selection: SelectionRows? }
+
+    /// `rows` with where the selected ones are.
+    private func result(_ ts: [Track], _ h: (hay: [String], rev: Int, genres: Int)?) -> Result {
+        var r = Result(rows: ts, hay: h)
+        if !selection.isEmpty { r.selection = SelectionRows(ids: selection, rows: ts.indices.filter { selection.contains(ts[$0].id) }) }
+        return r
+    }
 
     static func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: nil) }
 
     /// nil when cancelled.
     func run() -> Result? {
-        var ts = ids.map { $0.compactMap { lib.index(of: $0).map { lib.tracks[$0] } } } ?? lib.tracks
+        var ts = base ?? ids.map { $0.compactMap { lib.index(of: $0).map { lib.tracks[$0] } } } ?? lib.tracks
         var newHay: (hay: [String], rev: Int, genres: Int)? = nil
         let words = Self.fold(query).split(separator: " ").map(String.init)
         if !words.isEmpty {
@@ -277,8 +335,14 @@ struct PerformBrowserJob: Sendable {
                 newHay = (h, lib.revision, genres.count)
             }
             if Task.isCancelled { return nil }
-            ts = ts.filter { t in t.index < h.count && words.allSatisfy { h[t.index].contains($0) } }
+            var kept: [Track] = []
+            for (k, t) in ts.enumerated() {
+                if k & 1023 == 0, Task.isCancelled { return nil }
+                if t.index < h.count, words.allSatisfy({ h[t.index].contains($0) }) { kept.append(t) }
+            }
+            ts = kept
         }
+        if base != nil { return Task.isCancelled ? nil : result(ts, newHay) }
         if let m = match {
             ts = ts.filter { performBPMMatches($0.bpm.map(Double.init), m.bpm) && PerformCamelot.compatible($0.key, m.key) }
         }
@@ -303,7 +367,7 @@ struct PerformBrowserJob: Sendable {
         } else if !sort.ascending {
             ts.reverse()
         }
-        return Result(rows: ts, hay: newHay)
+        return result(ts, newHay)
     }
 
     /// Decorate-sort-undecorate with the browser's comparators.

@@ -147,8 +147,9 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         endLikedRows()
         shown = true
         islands.shown = true
+        let was = tab
         applyRoute(router.route)
-        if dirty || appliedRevision != library.revision { apply() }   // [swlib] loaded since: never a frame of the old rows
+        if dirty || appliedRevision != library.revision || tab != was { apply() }   // [swlib] loaded since, or Songs / Liked asked for while hidden: never the old rows
         syncTableVisibility()
     }
 

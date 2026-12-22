@@ -869,9 +869,17 @@ final class FitScrollView: NSScrollView {
         // Nothing changed → nothing to do.
         let doc = documentView?.frame.height ?? 0
         if let t = tiled, t.size == bounds.size, t.docHeight == doc, contentView.frame.width == t.clipWidth { return }
+        // [swlib] The clip view goes wide and back (the gutter) in here, and AppKit refitted the columns both times and saved
+        // them: two waits for the preferences daemon for every height step or resize frame. `layout` fits them, once.
+        let table = documentView as? NSTableView, style = table?.columnAutoresizingStyle
+        if let table { table.columnAutoresizingStyle = .noColumnAutoresizing }
         super.tile()
         let g = Self.rightGutter
-        defer { tiled = (bounds.size, doc, contentView.frame.width) }
+        defer {
+            if let table, let style { table.columnAutoresizingStyle = style }
+            tiled = (bounds.size, doc, contentView.frame.width)
+            if abs(contentView.bounds.width - lastWidth) > 0.5 { needsLayout = true }
+        }
         guard contentView.frame.width > g * 4 else { return }
         contentView.frame.size.width -= g
         if let header = (documentView as? NSTableView)?.headerView, let clip = header.superview as? NSClipView, clip !== contentView {
@@ -1407,7 +1415,10 @@ struct SummitContextMenuCatcher: NSViewRepresentable {
             if cur >= 0, cur != i { t.moveColumn(cur, toColumn: i) }
         }
     }
+    /// Layouts written (tests: a layout pass writes none).
+    static private(set) var saves = 0
     static func save(_ t: NSTableView, _ name: String) {
+        saves += 1
         let cols = t.tableColumns
         store.set(["order": cols.map(\.identifier.rawValue),
                    "widths": Dictionary(uniqueKeysWithValues: cols.map { ($0.identifier.rawValue, Double($0.width)) })], forKey: key(name))

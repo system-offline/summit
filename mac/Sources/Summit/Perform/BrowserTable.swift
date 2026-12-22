@@ -54,6 +54,7 @@ struct PerformMatchRef: Equatable {
 /// editable playlist, drops from elsewhere, Delete = remove from the playlist (undo).
 struct PerformBrowserTable: NSViewRepresentable {
     var rows: [Track]
+    var selectionRows: PerformBrowserJob.SelectionRows? = nil   // [swlib]
     var showIndex: Bool
     var reorderable: Bool
     var acceptsDrops: Bool
@@ -276,7 +277,9 @@ struct PerformBrowserTable: NSViewRepresentable {
             let want: [NSSortDescriptor] = np.sort.column.map { [NSSortDescriptor(key: $0, ascending: np.sort.ascending)] } ?? []
             if table.sortDescriptors != want { applying = true; table.sortDescriptors = want; applying = false }
             // Selection.
-            let sel = np.selection.isEmpty ? IndexSet() : IndexSet(np.selection.flatMap { rowsOf[$0] ?? [] })
+            // [swlib] Where they are came with the rows (`selectionRows`): `rowsOf` walks every row, on the main thread.
+            let sel = np.selection.isEmpty ? IndexSet() : np.selectionRows.flatMap { $0.ids == np.selection ? IndexSet($0.rows) : nil }
+                ?? IndexSet(np.selection.flatMap { rowsOf[$0] ?? [] })
             if sel != table.selectedRowIndexes { applying = true; table.selectRowIndexes(sel, byExtendingSelection: false); applying = false }
             ready = true
         }

@@ -157,7 +157,6 @@ extension Strings {
         "noLiked": "No liked songs yet: tap ♥ on any song",
         "noMatches": "Nothing matches",
         "noNameMatches": "No titles or artists match",
-        "noPlaylists": "No playlists yet: lasso a region and save it, or use ＋ on any track",
         "noTracks": "No analyzed tracks yet: run summit analyze",
         "nothingAbove": "Nothing above threshold",
         "panelTip": "Show / hide this panel",

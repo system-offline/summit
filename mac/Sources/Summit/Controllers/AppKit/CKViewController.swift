@@ -212,6 +212,7 @@ extension ShellScreens {
         var t = CACurrentMediaTime()
         func lap(_ n: String) { let x = CACurrentMediaTime(); if Self.showMs.count < 40 { Self.showMs.append("\(n) \(String(format: "%.2f", (x - t) * 1000))") }; t = x }
         finishBuild(); lap("finish")
+        root.side?.finishRows()
         model.appear(); lap("appear")
         root.syncTab(); lap("tab")
         root.active = true; lap("active")
@@ -528,6 +529,8 @@ extension ShellScreens {
         _ = model.rekordboxError
         relayout()
     }
+    /// [swlib] Shown before every rekordbox row was made: the rest now, not when the user next stops clicking.
+    func finishRows() { if files.count < model.rekordboxFiles.count { refresh() } }
     private func sync(_ rows: inout [CKMapRow], _ maps: [ControllerMapDoc], deletable: Bool, active: String?, audio: Bool) {
         while rows.count < maps.count { let r = CKMapRow(deletable: deletable); rows.append(r); addSubview(r) }
         for (i, r) in rows.enumerated() {

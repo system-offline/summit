@@ -529,6 +529,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     }
 
     private var recordsLaunch = false
+    private(set) var lastRefreshMs = 0.0   // [swlib] UI QA
     private var launchRecords = 0
     /// [trims2] The name its first refreshes go into Prewarm's log under (launch-gate prints them).
     var launchLabel = "browser pane"
@@ -547,6 +548,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let t0 = CACurrentMediaTime()
         defer {
             let ms = (CACurrentMediaTime() - t0) * 1000
+            lastRefreshMs = ms
             if Self.diag { print(String(format: "[aklower] pane refresh %.2f ms", ms)) }
             // [trims2] Perform's pane: its first refreshes (into the window at launch, the first rows landing) are
             // launch work outside Prewarm's queue; launch-gate counts them through the log.
@@ -679,7 +681,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let playlists = self.playlists
         let shift = PerformShiftStore.shared
         return PerformBrowserTable(
-            rows: rows, showIndex: state.isPlaylist || state.onlyShift || state.onlyNext, reorderable: canReorder, acceptsDrops: editable != nil,
+            rows: rows, selectionRows: state.selectionRows, showIndex: state.isPlaylist || state.onlyShift || state.onlyNext, reorderable: canReorder, acceptsDrops: editable != nil,
             selection: Binding(get: { state.selection }, set: { state.selection = $0 }),
             sort: Binding(get: { state.sort }, set: { state.sort = $0 }),
             match: match, onDeck: model.trackIDs, genres: model.genres,

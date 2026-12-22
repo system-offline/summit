@@ -189,6 +189,8 @@ import SwiftUI
     /// While set, the lists (tree, track table) are shown down to this y only: they grow a step at a time (`PLGrower`)
     /// instead of making every visible row on one frame. Nil = full.
     var growLimit: CGFloat?
+    /// The list's frame at full height (from the last layout).
+    private var treeListFrame: NSRect?
     var grower: PLGrower?
     func startGrowing(clock: NSView, offscreen: Bool) {
         grower?.stop()
@@ -199,6 +201,18 @@ import SwiftUI
         guard let g = growLimit else { return true }
         let n = g + PLGrower.step
         growLimit = n >= bounds.height ? nil : n
+        if !needsLayout, let d = detailView, !d.needsLayout, let tree = treeListFrame {
+            // [swlib] Only the two lists' heights: laying the whole screen out again for every row cost more than the row.
+            func grow(_ s: NSScrollView, _ full: NSRect) {
+                let h = min(full.height, max(0, n - full.minY))
+                guard h > s.frame.height else { return }
+                s.setFrameSize(NSSize(width: s.frame.width, height: growLimit == nil ? full.height : h))
+                s.layoutSubtreeIfNeeded()
+            }
+            grow(treeScroll, tree)
+            if d.mode == .playlist, let s = d.tableBox?.view as? NSScrollView, let f = d.tableFrame { grow(s, f) }
+            return growLimit == nil
+        }
         needsLayout = true
         detail.needsLayout = true   // its frame doesn't change, so it wouldn't lay out (the table's height is capped)
         layoutSubtreeIfNeeded()
@@ -526,6 +540,7 @@ import SwiftUI
         treeBottomLine.frame = NSRect(x: 0, y: h - footH - line, width: w, height: line)
         let listTop = 40 + line
         var lh = max(0, h - footH - line - listTop)
+        treeListFrame = NSRect(x: 0, y: listTop, width: w, height: lh)
         if let g = growLimit { lh = min(lh, max(0, g - listTop)) }
         treeScroll.frame = NSRect(x: 0, y: listTop, width: w, height: lh)
     }
@@ -572,6 +587,8 @@ import SwiftUI
     // Table
     let line1 = ShellLine()
     var tableBox: TrackTableController?
+    /// The table's frame at full height (from the last layout).
+    private(set) var tableFrame: NSRect?
     let selectionBar = PLSelectionBar()
     let footerLine = ShellLine(color: NSTokens.lineSoft)
     let footer = PLText.body("", 10.5, color: NSTokens.faint)
@@ -999,7 +1016,7 @@ import SwiftUI
                 guard let self, let p = self.shown?.summit else { return }; self.smart.open(p, app: self.app)
             }
         case .noPlaylists:
-            empty.set(PLS.noPlaylistsTitle, symbol: "music.note.list", message: PLS.noPlaylistsHow + "\n\n" + L("noPlaylists"),
+            empty.set(PLS.noPlaylistsTitle, symbol: "music.note.list", message: PLS.noPlaylistsHow,
                       action: L("newPlaylist")) { [weak self] in guard let self else { return }; Task { await PlaylistActions.newPlaylist(self.app) } }
         case .pick:
             empty.set(L("plPick"), symbol: "sidebar.left", message: PLS.newPlaylistDropTip, action: nil, run: nil)
@@ -1182,6 +1199,7 @@ import SwiftUI
                 tb -= 36 + line
             }
             var th = max(0, tb - y)
+            tableFrame = NSRect(x: 0, y: y, width: w, height: th)
             if let g = root?.growLimit { th = min(th, max(0, g - y)) }
             s.frame = NSRect(x: 0, y: y, width: w, height: th)
         }
@@ -1756,7 +1774,9 @@ final class PLRenameField: NSTextField {
         if !action.isHidden { total += Tokens.s3 + Tokens.s1 + ab.height }
         var y = b.minY + max(0, (b.height - total) / 2)
         icon.frame = NSRect(x: b.midX - iz.width / 2, y: y, width: iz.width, height: iz.height); y += iz.height + Tokens.s3
-        title.frame = NSRect(x: b.minX, y: y, width: b.width, height: th); y += th
+        // [swlib] Centred by its own width: an attributed text ignores the field's alignment (the title sat far left).
+        let tw = min(b.width, PLText.fit(title).width)
+        title.frame = NSRect(x: (b.midX - tw / 2).rounded(), y: y, width: tw, height: th); y += th
         if !message.isHidden { y += Tokens.s3; message.frame = NSRect(x: b.midX - mw / 2, y: y, width: mw, height: mh); y += mh }
         if !action.isHidden { y += Tokens.s3 + Tokens.s1; action.frame = NSRect(x: b.midX - ab.width / 2, y: y, width: ab.width, height: ab.height) }
     }

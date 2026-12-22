@@ -58,7 +58,7 @@ enum PLS {
     static var noPlaylistsTitle: String { L("playlists.noneTitle", en: "No playlists yet") }
     static var noPlaylistsHow: String {
         L("playlists.noneHow",
-          en: "Make one with ＋ New playlist, or drag songs onto it. Tree mode grows a playlist from one song.")
+          en: "Click New playlist, drop songs on it, or save songs you lasso on the Map.")
     }
     static var openTree: String { L("playlists.openTree", en: "Grow one in Tree") }
     static func selected(_ n: Int) -> String { L("playlists.selected", en: "{n} selected", ["n": n.formatted()]) }

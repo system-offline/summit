@@ -202,6 +202,9 @@ import SwiftUI
         decks?.setActive(on)
         stage?.setActive(on)
         if on { panel?.screenShown() }   // [sw-bugs]
+        // [swlib] Visited part-built: the next part waits in the idle queue, which stops for 0.5 s after each input. Go on
+        // at once, one part per run-loop turn (the queued one finds itself outdated).
+        if on, !pending.isEmpty { runNextStep() }
         mark("decks")
         if Self.diag { FileHandle.standardError.write(Data(("[light] active \(on): " + parts.joined(separator: ", ") + "\n").utf8)) }
         guard !on else { return }
@@ -291,13 +294,16 @@ import SwiftUI
     /// The build steps still to run (the panel adds its own after the "panel" step). [aklight2] A step returning
     /// `more` runs again on the next pass.
     private var pending: [(String, @MainActor (LightScreenView) -> (NSView?, Bool))] = []
+    private var stepTurn = 0
     private func runNextStep() {
         guard !pending.isEmpty else { return }
+        stepTurn += 1
+        let turn = stepTurn
         // [int] Built hidden ahead of the first visit: each pass is a Prewarm step (frame-paced, one per run-loop turn).
         // On a visit: the next run-loop turn, as before.
         let schedule: (@escaping @MainActor () -> Void) -> Void = (isHidden || NSView.isVeiled(self)) && Prewarm.enabled ? { [weak self] f in Prewarm.next("lighting part \(self?.pending.first?.0 ?? "")", f) } : { ShellRunLoop.next($0) }
         schedule { [weak self] in
-            guard let self, !self.pending.isEmpty else { return }
+            guard let self, turn == self.stepTurn, !self.pending.isEmpty else { return }
             let (name, step) = self.pending.removeFirst()
             let t0 = CACurrentMediaTime()
             // Built ahead of the first visit (prewarm), the screen is hidden: a hidden hosting view doesn't lay out,

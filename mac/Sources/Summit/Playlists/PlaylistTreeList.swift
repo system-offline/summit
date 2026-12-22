@@ -667,7 +667,13 @@ final class PLTreeCell: NSTableCellView {
     // only where a control is needed: the name field while renaming, the hover buttons while a folder shows them.
     // The fields below aren't subviews: they hold the text, font and colour that are drawn.
     let name = NSTextField(labelWithString: "")
-    let mark = NSTextField(labelWithString: "")
+    /// Made only for a flow playlist (a text field is a good part of what a row costs to make).
+    private lazy var mark: NSTextField = {
+        let f = NSTextField(labelWithString: "· flow")
+        f.font = Self.smallFont
+        f.textColor = NSTokens.faint
+        return f
+    }()
     let count = NSTextField(labelWithString: "")
     /// Hover buttons, 20 × 20, 2 apart (frames set here: no stack view and its constraints). A subview only when shown.
     let buttons = PLButtonRow()
@@ -712,14 +718,11 @@ final class PLTreeCell: NSTableCellView {
     init() {
         super.init(frame: .zero)
         identifier = Self.id
-        for f in [name, mark, count] { f.lineBreakMode = .byTruncatingTail; f.maximumNumberOfLines = 1; f.cell?.truncatesLastVisibleLine = true }
+        for f in [name, count] { f.lineBreakMode = .byTruncatingTail; f.maximumNumberOfLines = 1; f.cell?.truncatesLastVisibleLine = true }
         name.cell?.isScrollable = false
         name.translatesAutoresizingMaskIntoConstraints = true
         count.alignment = .right
         count.font = Self.monoFont
-        mark.font = Self.smallFont
-        mark.textColor = NSTokens.faint
-        mark.stringValue = "· flow"
         textField = name
     }
     required init?(coder: NSCoder) { fatalError() }

@@ -44,7 +44,7 @@ struct PlaylistsContent: View, Equatable {
         if let sel, let shown = shown(sel) {
             PlaylistDetail(shown: shown)
         } else if store.playlists.isEmpty && store.rbPlaylists.isEmpty {
-            EmptyState(PLS.noPlaylistsTitle, symbol: "music.note.list", message: PLS.noPlaylistsHow + "\n\n" + L("noPlaylists"),
+            EmptyState(PLS.noPlaylistsTitle, symbol: "music.note.list", message: PLS.noPlaylistsHow,
                        actionTitle: L("newPlaylist")) { Task { await PlaylistActions.newPlaylist(model) } }
         } else {
             EmptyState(L("plPick"), symbol: "sidebar.left", message: PLS.newPlaylistDropTip)
