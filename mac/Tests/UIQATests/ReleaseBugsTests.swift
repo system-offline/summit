@@ -1,0 +1,59 @@
+import AppKit
+import PerformEngine
+import SummitKit
+import Testing
+@testable import Summit
+
+/// [sw-bugs] One test per bug found in releases 24 to 31, run as the app runs (Prewarm on) where that matters: the
+/// first one was invisible to every other suite because tests keep the idle builds off.
+extension UIQA {
+@MainActor @Suite(.serialized) struct ReleaseBugsTests {
+    static func find<T: NSView>(_ v: NSView?, _ t: T.Type) -> T? {
+        guard let v else { return nil }
+        if let x = v as? T { return x }
+        for s in v.subviews { if let x = find(s, t) { return x } }
+        return nil
+    }
+    static func panes(_ v: NSView?) -> [PerformBrowserPaneView] {
+        guard let v else { return [] }
+        return ((v as? PerformBrowserPaneView).map { [$0] } ?? []) + v.subviews.flatMap { panes($0) }
+    }
+
+    /// Launched on Perform, Lighting's track list is built hidden at idle: the controller's LOAD and browse must stay
+    /// on Perform's list, and follow the shown screen after that.
+    @Test func controllerBrowsesTheShownList() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+            UIQAEnv.setUp()
+            try await PerformLayoutTests.load(2)
+            ShellScreens.registerDefaults()
+            Prewarm.reset(); Prewarm.enabled = true
+            defer { Prewarm.reset() }
+            let app = AppModel(route: Route(.perform), snapshot: true)
+            app.library.apply(try UIQALibrary.payload())
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(1)
+            let perform = try #require(Self.panes(h.window.contentView).first { !$0.isHiddenOrVeiled })
+            var tries = 0
+            while Self.panes(h.window.contentView).count < 2, tries < 30 { h.pump(0.5); tries += 1 }
+            let light = try #require(Self.panes(h.window.contentView).first { $0 !== perform }, "Lighting's list wasn't built ahead")
+            #expect(light.isHiddenOrVeiled)
+            @MainActor func picks(_ id: String) { perform.state.selection = []; light.state.selection = []; PerformModel.shared.browserHook?.select(id) }
+            picks("t3")
+            #expect(perform.state.selection == ["t3"] && light.state.selection.isEmpty, "the hidden list took the controller")
+            app.router.go(.lighting); h.pump(0.5)
+            picks("t4")
+            #expect(light.state.selection == ["t4"] && perform.state.selection.isEmpty, "Lighting shown: its list")
+            app.router.go(.perform); h.pump(0.5)
+            picks("t5")
+            #expect(perform.state.selection == ["t5"] && light.state.selection.isEmpty, "back on Perform: its list")
+        }
+        }
+    }
+
+}
+}
+
+import SwiftUI
+private struct NSViewHolder: View { var body: some View { Color.black } }
