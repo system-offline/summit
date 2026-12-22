@@ -28,3 +28,11 @@ import Testing
     a.stop()
     #expect(!a.playing)
 }
+
+/// [r31] No test process may ever play aloud, whatever a parallel test does with the flag.
+@MainActor @Test func testsNeverOpenTheRealOutput() {
+    let was = GridEditorAudition.offlineForTests
+    GridEditorAudition.offlineForTests = false
+    defer { GridEditorAudition.offlineForTests = was }
+    #expect(GridEditorAudition.offline)
+}
