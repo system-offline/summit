@@ -165,7 +165,9 @@ import SwiftUI
         outKnobs.reduce(0) { $0 + $1.idealWidth } + 3 * 4 + max(modeTitle.ideal.width, mode.idealWidth)
     }
     private var showOutput: Bool { pair == 1 || deckCount < 4 }
-    /// The width the mixer wants (2 decks: its ideal; 4 decks: the screen gives it 250).
+    /// 4 decks: fixed, so both rows line up; wide enough for the master line's longest reading (PerformLayoutTests).
+    static let fourDeckWidth: CGFloat = 264
+    /// The width the mixer wants (2 decks: its ideal; 4 decks: the screen gives it `fourDeckWidth`).
     var idealWidth: CGFloat {
         var w = topWidth
         if pair == 0 { w = max(w, xfW) }
@@ -291,7 +293,7 @@ import SwiftUI
         }
         y += padV
         let iy = max(((bounds.height - y) / 2).rounded(), 0)
-        // content wider than the column (4 decks: 250 pt) overflows both sides, centred, like the SwiftUI frame did
+        // content wider than the column overflows both sides, centred, like the SwiftUI frame did
         place(inner, CGRect(x: ((bounds.width - IW) / 2).rounded(), y: iy, width: IW, height: y))
         return y
     }
