@@ -94,6 +94,18 @@ public final class PlaylistStore {
         return out
     }
 
+    /// [swlib] A deleted playlist / folder that Undo brought back has a new id: old id → new id, so the undo steps from
+    /// before the delete (and a route naming the old id) still find it.
+    @ObservationIgnored private var movedPlaylist: [Int: Int] = [:]
+    @ObservationIgnored private var movedFolder: [Int: Int] = [:]
+    public func live(_ id: Int) -> Int { Self.follow(id, movedPlaylist) { self.playlist($0) != nil } }
+    public func liveFolder(_ id: Int) -> Int { Self.follow(id, movedFolder) { self.folder($0) != nil } }
+    private static func follow(_ id: Int, _ map: [Int: Int], _ exists: (Int) -> Bool) -> Int {
+        var i = id, seen: Set<Int> = [id]
+        while !exists(i), let n = map[i], seen.insert(n).inserted { i = n }
+        return i
+    }
+
     // MARK: playlists
 
     /// Create a playlist (undo deletes it). Returns its id.
@@ -115,6 +127,7 @@ public final class PlaylistStore {
     }
 
     public func rename(_ id: Int, to name: String) {
+        let id = live(id)
         guard let old = playlist(id), old.name != name, !name.isEmpty else { return }
         edit(id, action: Self.text(.rename), toast: T("pl.renamed", "Renamed to “{name}”", ["name": name]), mutate: { $0.name = name },
              send: { api, base in try await api.updatePlaylist(id, name: name, base: base) },
@@ -123,6 +136,7 @@ public final class PlaylistStore {
 
     /// Delete a playlist. Undo re-creates it (same name, tracks, folder and place; a new id); redo deletes that again.
     public func delete(_ id: Int, announce: Bool = true) {
+        let id = live(id)
         guard let p = playlist(id), let at = playlists.firstIndex(of: p) else { return }
         playlists.remove(at: at)
         registerUndo(Self.text(.delete)) { s in s.restore(p, at: at) }
@@ -145,8 +159,9 @@ public final class PlaylistStore {
         }
         let task = Task { @MainActor in
             await self.queues[p.id]?.value   // the delete must reach the server first
-            let id = await self.create(name: p.name, ids: p.ids, folder: p.folder, data: p.data, announce: false, at: at, undoable: false, kind: p.kind == "smart" ? "smart" : "playlist")
+            let id = await self.create(name: p.name, ids: p.ids, folder: p.folder.map(self.liveFolder), data: p.data, announce: false, at: at, undoable: false, kind: p.kind == "smart" ? "smart" : "playlist")
             box.id = id
+            if let id, id != p.id { self.movedPlaylist[p.id] = id }
             if let id, box.deleteWhenCreated { box.deleteWhenCreated = false; self.delete(id, announce: false) }
         }
         pendingRestores.append(task)
@@ -161,6 +176,7 @@ public final class PlaylistStore {
 
     /// Replace a playlist's tracks (the primitive behind add / remove / reorder). Undoable.
     public func setTracks(_ id: Int, _ ids: [String], action: String? = nil, toast: String? = nil) {
+        let id = live(id)
         let action = action ?? Self.text(.edit)
         guard let old = playlist(id), old.ids != ids else { return }
         edit(id, action: action, toast: toast, mutate: { $0.ids = ids },
@@ -216,6 +232,7 @@ public final class PlaylistStore {
 
     /// Move a playlist into a folder (nil = top level).
     public func move(playlist id: Int, toFolder folder: Int?) {
+        let id = live(id), folder = folder.map(liveFolder)
         guard let old = playlist(id), old.folder != folder else { return }
         edit(id, action: Self.text(.move), toast: nil, mutate: { $0.folder = folder },
              send: { api, base in try await api.updatePlaylist(id, folder: folder ?? 0, base: base) },
@@ -244,6 +261,7 @@ public final class PlaylistStore {
 
     /// Replace a smart playlist's rules; the server sends back what they match now. Undoable.
     public func setRules(_ id: Int, _ rules: SmartNode) {
+        let id = live(id)
         guard let old = playlist(id), old.isSmart, !old.smartRules.sameRules(rules) else { return }
         let before = old.smartRules
         edit(id, action: T("pl.u.rules", "Edit Rules"), toast: nil, mutate: { $0.data = ["rules": rules.stored] },
@@ -282,6 +300,7 @@ public final class PlaylistStore {
     }
 
     public func renameFolder(_ id: Int, to name: String) {
+        let id = liveFolder(id)
         guard let old = folder(id), old.name != name, !name.isEmpty else { return }
         editFolder(id, action: Self.text(.renameFolder), local: { $0.name = name },
                    send: { api in try await api.updateFolder(id, name: name) },
@@ -290,6 +309,7 @@ public final class PlaylistStore {
 
     /// Move a folder under another (nil = top level).
     public func moveFolder(_ id: Int, to parent: Int?) {
+        let id = liveFolder(id), parent = parent.map(liveFolder)
         guard let old = folder(id), old.parent != parent, parent != id else { return }
         editFolder(id, action: Self.text(.moveFolder), local: { $0.parent = parent },
                    send: { api in try await api.updateFolder(id, parent: parent ?? 0) },
@@ -299,6 +319,7 @@ public final class PlaylistStore {
     /// Delete a folder; its playlists and subfolders move up. Local first (instant) with the undo registered at once,
     /// so undo / redo stay symmetric. Undo re-creates it (a new id) and moves them back; redo deletes that again.
     public func deleteFolder(_ id: Int, announce: Bool = true) {
+        let id = liveFolder(id)
         guard let f = folder(id), let at = folders.firstIndex(where: { $0.id == id }) else { return }
         let kids = playlists.filter { $0.folder == id }.map(\.id)
         let subs = folders.filter { $0.parent == id }.map(\.id)
@@ -323,7 +344,8 @@ public final class PlaylistStore {
         }
         let task = Task { @MainActor in
             await self.queues[-f.id - 1]?.value
-            guard let nf = await self.createFolder(name: f.name, parent: f.parent, undoable: false) else { return }
+            guard let nf = await self.createFolder(name: f.name, parent: f.parent.map(self.liveFolder), undoable: false) else { return }
+            if nf != f.id { self.movedFolder[f.id] = nf }
             self.suppressUndo = true
             for p in kids { self.move(playlist: p, toFolder: nf) }
             for sub in subs { self.moveFolder(sub, to: nf) }

@@ -167,6 +167,21 @@ import SwiftUI
     private var observation: ShellObservation?
     private var playingObservation: ShellObservation?
     private var routeObservation: ShellObservation?
+    /// [swlib] Tags and likes a smart playlist's rules may read: the one shown follows them (it used to wait until it
+    /// was selected again).
+    private var rulesObservation: ShellObservation?
+    private var rulesTask: Task<Void, Never>?
+    private func rulesInputsChanged() {
+        guard active, detailView?.isSmart == true else { return }
+        rulesTask?.cancel()
+        rulesTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))   // a burst of tags: once
+            guard let self, !Task.isCancelled else { return }
+            await self.app.tags.settle()   // the core has them
+            guard !Task.isCancelled else { return }
+            await self.store.refreshSmart()
+        }
+    }
     private var defaultsToken: NSObjectProtocol?
     private(set) var active = false
     /// While set, the lists (tree, track table) are shown down to this y only: they grow a step at a time (`PLGrower`)
@@ -293,6 +308,8 @@ import SwiftUI
         // The route apart: a switch to another screen and back doesn't make this screen refresh (only a new param does).
         routeObservation = ShellObservation(read: { [weak self] in _ = self?.router.screen; _ = self?.router.route },
                                             apply: { [weak self] in self?.routeChanged() })
+        rulesObservation = ShellObservation(read: { [weak self] in _ = self?.app.tags.revision; _ = self?.library.liked },
+                                            apply: { [weak self] in self?.rulesInputsChanged() })
         playingObservation = ShellObservation(read: { [weak self] in _ = self?.app.player.currentID },
                                               apply: { [weak self] in self?.detailView?.playingChanged() })
         // The tag panel's open / width (@AppStorage elsewhere: ⌥⌘T, the Library) and the table's Tags column.
@@ -417,7 +434,7 @@ import SwiftUI
     func resolvedSelection(_ param: String?) -> String? {
         func valid(_ s: String?) -> String? {
             guard let s else { return nil }
-            if let id = Int(s) { return store.playlist(id) != nil ? s : nil }
+            if let id = Int(s) { let l = store.live(id); return store.playlist(l) != nil ? String(l) : nil }   // [swlib] deleted, then undone
             if s.hasPrefix("rb:") { return store.rbPlaylists.contains { $0.id == s } ? s : nil }
             return nil
         }
@@ -585,6 +602,7 @@ import SwiftUI
     /// [akplaylists] The track selection as the tag panel sees it (read only by `PLTagPanelLeaf`).
     let tagSelection = PLTagSelection()
     var buildHost: PLBuildDrawerView?
+    var setCheckPopover: NSPopover?
     let buildLine = ShellLine()
     var tagHost: PLHostingView?
     let tagDivider = PLDividerView()
@@ -675,6 +693,7 @@ import SwiftUI
         if keyChanged {
             lastKey = s?.key
             selection = []; sort = nil
+            setCheckPopover?.close()
             if smart.playlistID != nil && !smart.isEditing(s?.summit?.id) { smart.close() }   // [library]
             if let s, s.summit?.isSmart == true { refreshSmart(s) }
         }
@@ -828,6 +847,9 @@ import SwiftUI
                     Task { if let n = await self.store.snapshot(p.id) { self.router.go(.playlists, String(n)) } }
                 }))
             }
+        }
+        specs.append((SetCheckS.button, "checklist", .ghost, false, SetCheckS.tip, tracks.count >= 2, "pl.setCheckButton", { [weak self] in self?.openSetCheck() }))
+        if let p = shown.summit {
             if p.kind == "playlist" {
                 specs.append((PLS.build, "sparkles", .ghost, ui.buildOpen, ui.buildOpen ? PLS.buildHide : PLS.buildTip, true, nil, { [weak self] in
                     self?.ui.buildOpen.toggle()
@@ -1056,6 +1078,9 @@ import SwiftUI
                         self.player.play(ids: all, startAt: all.firstIndex(of: ids[0]) ?? 0, label: self.shown?.name ?? "")
                     },
                 ]
+                if ids.count == 1, let k = self.tracks.firstIndex(where: { $0.id == ids[0] }), k + 1 < self.tracks.count {
+                    extra.append(.action(SetCheckS.bridgeMenu, symbol: "arrow.left.and.right") { [weak self] in self?.openSetCheck(bridge: k + 1) })
+                }
                 if editable, let pid {
                     extra.append(.action(PLS.removeFromPlaylist, symbol: "minus.circle", key: "\u{8}") { [weak self] in
                         guard let self else { return }; self.store.remove(trackIDs: Set(ids), from: pid); self.setSelection([])

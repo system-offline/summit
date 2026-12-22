@@ -56,6 +56,8 @@ extension ShellScreens {
     private var query = ""
     private var names: BrowseModel.NameHits = ([], [])
     private var namesFor = "\u{0}"
+    /// [swlib] Nothing matched as typed: `names` are the matches of this closest spelling.
+    private(set) var spelled: String?
     private var nameGen = 0
     private var vibe: [SearchHit] = []
     private var vibeBusy = false
@@ -215,15 +217,22 @@ extension ShellScreens {
     private func runNames() {
         nameGen &+= 1
         let gen = nameGen, q = query
-        guard !q.isEmpty, wantNames else { names = ([], []); namesFor = q; return }
+        guard !q.isEmpty, wantNames else { names = ([], []); namesFor = q; spelled = nil; return }
         let snap = library.snapshot
         // Off the main thread; the answer comes back as a run-loop source (common modes: also during tracking).
         DispatchQueue.global(qos: .userInitiated).async {
-            let r: BrowseModel.NameHits = (snap.searchArtists(q, limit: 8), snap.songs(q, limit: 500))
+            var r: BrowseModel.NameHits = (snap.searchArtists(q, limit: 8), snap.songs(q, limit: 500))
+            var fix: String?
+            if r.artists.isEmpty, r.songs.isEmpty, let c = snap.closest(q) {
+                r = (snap.searchArtists(c, limit: 8), snap.songs(c, limit: 500))
+                if !r.artists.isEmpty || !r.songs.isEmpty { fix = c }
+            }
+            let hits = r, spelled = fix
             RunLoop.main.perform(inModes: [.common]) {
                 MainActor.assumeIsolated { [weak self] in
                     guard let self, self.nameGen == gen else { return }   // a newer keystroke won
-                    self.names = r
+                    self.names = hits
+                    self.spelled = spelled
                     self.namesFor = q
                     self.render()
                 }
@@ -567,7 +576,7 @@ extension ShellScreens {
         if hasArtists { artists.set(names.artists, library: lib) }
         let tracks = showSongs ? lib.tracks(indices: names.songs) : []
         songCount = tracks.count
-        songsHead.set(L("songs"), count: tracks.count)
+        songsHead.set(vc.spelled.map { L("search.spelled", en: "Closest spelling: {x}", ["x": $0]) } ?? L("songs"), count: tracks.count)
         pendingTracks = tracks
         songs?.update { $0.tracks = tracks }
         vibeHead.set(L("soundsLikeQ", ["x": query]), count: vibeBusy ? nil : vibe.count)

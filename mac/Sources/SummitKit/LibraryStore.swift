@@ -47,6 +47,7 @@ public final class LibraryStore {
     @ObservationIgnored private var byID: [String: Int] = [:]
     /// Folded "title artist album key bpm" per track as UTF-8 bytes: memmem is ~9× faster than String.contains.
     @ObservationIgnored private var haystack: [[UInt8]] = []
+    @ObservationIgnored private var spelling = TextMatch.Spelling([:])
     @ObservationIgnored private var titleN: [String] = []
     @ObservationIgnored private var artistN: [String] = []
     @ObservationIgnored private var artistByNorm: [String: Int] = [:]
@@ -96,6 +97,7 @@ public final class LibraryStore {
         var artists: [Artist]
         var artistByNorm: [String: Int]
         var albums: [Album]
+        var spelling: TextMatch.Spelling
         var byTitle: [Int]
         var byAdded: [Int]
         var byBPM: [Int]
@@ -131,18 +133,26 @@ public final class LibraryStore {
         return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
+    /// What a search looks in: the folded text, then (when it has punctuation) the same without it.
+    nonisolated static func haystack(_ title: String, _ artist: String, _ album: String, _ t: Track) -> [UInt8] {
+        let text = "\(title) \(artist) \(album)"
+        return Array("\(text) \(t.key.map(fold) ?? "") \(t.bpm.map(String.init) ?? "")\(TextMatch.plain(text))".utf8)
+    }
+
     nonisolated static func buildIndex(_ tracks: [Track]) -> Index {
         let n = tracks.count
         var byID = [String: Int](minimumCapacity: n)
         var hay = [[UInt8]](), titleN = [String](), artistN = [String](), albumN = [String]()
         hay.reserveCapacity(n); titleN.reserveCapacity(n); artistN.reserveCapacity(n); albumN.reserveCapacity(n)
         var people: [String: (String, [Int])] = [:]
+        var vocab: [String: Int] = [:]
         var byAlbum: [String: (String, String, [Int])] = [:]
         for (k, t) in tracks.enumerated() {
             byID[t.id] = k
             let tn = fold(t.title), an = fold(t.artist), aln = fold(t.album)
             titleN.append(tn); artistN.append(an); albumN.append(aln)
-            hay.append(Array("\(tn) \(an) \(aln) \(t.key.map(fold) ?? "") \(t.bpm.map(String.init) ?? "")".utf8))
+            hay.append(haystack(tn, an, aln, t))
+            for w in [tn, an] { for x in TextMatch.words(w) { vocab[x, default: 0] += 1 } }
             for a in splitArtists(t.artist) {
                 let key = fold(a)
                 if people[key] == nil { people[key] = (a, []) }
@@ -165,7 +175,7 @@ public final class LibraryStore {
         let idx = Array(0..<n)
         let tkey = titleN.map { $0.hasPrefix("the ") ? String($0.dropFirst(4)) : $0 }
         return Index(byID: byID, haystack: hay, titleN: titleN, artistN: artistN, artists: artists, artistByNorm: artistByNorm,
-                     albums: albums,
+                     albums: albums, spelling: TextMatch.Spelling(vocab),
                      byTitle: idx.sorted { tkey[$0] < tkey[$1] },
                      byAdded: idx.sorted { tracks[$0].added > tracks[$1].added },
                      byBPM: idx.sorted { (tracks[$0].bpm ?? 999, titleN[$0]) < (tracks[$1].bpm ?? 999, titleN[$1]) })
@@ -178,7 +188,7 @@ public final class LibraryStore {
         spaces = p.spaces; clusters = p.clusters; families = p.families
         spaceList = p.spaceList; defaultSpace = p.defaultSpace; rekordbox = p.rekordbox
         liked = p.liked
-        byID = idx.byID; haystack = idx.haystack; titleN = idx.titleN; artistN = idx.artistN
+        byID = idx.byID; haystack = idx.haystack; spelling = idx.spelling; titleN = idx.titleN; artistN = idx.artistN
         artists = idx.artists; artistByNorm = idx.artistByNorm; albums = idx.albums
         byTitle = idx.byTitle; byAdded = idx.byAdded; byBPM = idx.byBPM
         revision += 1
@@ -199,7 +209,7 @@ public final class LibraryStore {
         let t = tracks[k]
         let fold = Self.fold
         if haystack.indices.contains(k) {
-            haystack[k] = Array("\(fold(t.title)) \(fold(t.artist)) \(fold(t.album)) \(t.key.map(fold) ?? "") \(t.bpm.map(String.init) ?? "")".utf8)
+            haystack[k] = Self.haystack(fold(t.title), fold(t.artist), fold(t.album), t)
         }
         if titleN.count == tracks.count {
             byBPM = byBPM.sorted { (tracks[$0].bpm ?? 999, titleN[$0]) < (tracks[$1].bpm ?? 999, titleN[$1]) }
@@ -234,6 +244,7 @@ public final class LibraryStore {
         let byID: [String: Int]
         let haystack: [[UInt8]]
         let titleN: [String], artistN: [String]
+        let spelling: TextMatch.Spelling
         public let artists: [Artist]
 
         public func index(of id: String) -> Int? { byID[id] }
@@ -244,6 +255,9 @@ public final class LibraryStore {
             all.withUnsafeBufferPointer { t in for i in indices where i >= 0 && i < t.count { out.append(t[i]) } }
             return out
         }
+        /// [swlib] The query with misspelt words replaced by the closest ones in the library's titles and artists; nil when
+        /// nothing is close (or nothing is misspelt). For a query that matches nothing.
+        public func closest(_ query: String) -> String? { spelling.correct(LibraryStore.fold(query)) }
         /// Same as `LibraryStore.filter`.
         public func filter(_ query: String, in scope: [Int]? = nil) -> [Int] {
             LibraryStore.filter(haystack, count: tracks.count, query, in: scope)
@@ -257,7 +271,7 @@ public final class LibraryStore {
     }
     public var snapshot: Snapshot {
         Snapshot(revision: revision, tracks: tracks, liked: liked, byTitle: byTitle, byAdded: byAdded, byBPM: byBPM,
-                 byID: byID, haystack: haystack, titleN: titleN, artistN: artistN, artists: artists)
+                 byID: byID, haystack: haystack, titleN: titleN, artistN: artistN, spelling: spelling, artists: artists)
     }
 
     // MARK: search
@@ -270,8 +284,8 @@ public final class LibraryStore {
     nonisolated static func filter(_ hay: [[UInt8]], count: Int, _ query: String, in scope: [Int]?) -> [Int] {
         let words = Self.fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return scope ?? Array(0..<count) }
-        let needles = words.map { Array($0.utf8) }
-        func hit(_ k: Int) -> Bool { Self.contains(hay[k], all: needles) }
+        let needles = TextMatch.Needles(words)
+        func hit(_ k: Int) -> Bool { needles.hit(hay[k]) }
         if let scope { return scope.filter { $0 < hay.count && hit($0) } }
         return hay.indices.filter(hit)
     }
@@ -294,8 +308,8 @@ public final class LibraryStore {
             if a.contains(whole) { return 4 }
             return 5
         }
-        let needles = w.map { Array($0.utf8) }
-        let hits = hay.indices.filter { Self.contains(hay[$0], all: needles) }
+        let needles = TextMatch.Needles(w)
+        let hits = hay.indices.filter { needles.hit(hay[$0]) }
         return hits.map { (rank($0), $0) }.sorted { $0 < $1 }.prefix(limit).map(\.1)
     }
 
@@ -330,14 +344,16 @@ public final class LibraryStore {
     // MARK: likes
 
     /// Like or unlike (optimistic; reverts with a message if the server refuses). Undoable.
-    public func setLiked(_ id: String, _ value: Bool, undoable: Bool = true) {
+    /// `at`: the place in Liked to put it back to (undo of an unlike), else the top.
+    public func setLiked(_ id: String, _ value: Bool, undoable: Bool = true, at place: Int? = nil) {
         guard let k = byID[id], tracks[k].liked != value else { return }
+        let was = liked.firstIndex(of: id)
         tracks[k].liked = value
-        if value { liked.insert(id, at: 0) } else { liked.removeAll { $0 == id } }
+        if value { liked.insert(id, at: min(max(place ?? 0, 0), liked.count)) } else { liked.removeAll { $0 == id } }
         if undoable, let um = undoManager {
             let ownGroup = !um.groupsByEvent && um.groupingLevel == 0
             if ownGroup { um.beginUndoGrouping() }
-            um.registerUndo(withTarget: self) { s in MainActor.assumeIsolated { s.setLiked(id, !value) } }
+            um.registerUndo(withTarget: self) { s in MainActor.assumeIsolated { s.setLiked(id, !value, at: was) } }
             um.setActionName(value ? "Like" : "Unlike")
             if ownGroup { um.endUndoGrouping() }
         }
@@ -345,14 +361,20 @@ public final class LibraryStore {
         let previous = likeRequests[id]
         likeRequests[id] = Task {
             await previous?.value
-            do { try await api.setLiked(id, value) } catch {
+            do {
+                // The core forgets when a song was liked as it is unliked: an undo sends that time back.
+                let r = try await api.setLiked(id, value, at: value && place != nil ? likedAt[id] : nil)
+                if !value, let t = r.at { likedAt[id] = t }
+            } catch {
                 if let k = byID[id] { tracks[k].liked = !value }
-                if value { liked.removeAll { $0 == id } } else { liked.insert(id, at: 0) }
+                if value { liked.removeAll { $0 == id } } else { liked.insert(id, at: min(was ?? 0, liked.count)) }
                 toasts?.error(error, prefix: value ? T("lib.likeFailed", "Couldn't like") : T("lib.unlikeFailed", "Couldn't unlike"))
             }
         }
     }
 
+    /// When songs unliked in this session had been liked (core time).
+    @ObservationIgnored private var likedAt: [String: Double] = [:]
     @ObservationIgnored private var likeRequests: [String: Task<Void, Never>] = [:]
 
     public func toggleLike(_ id: String) { setLiked(id, !isLiked(id)) }

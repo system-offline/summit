@@ -461,12 +461,24 @@ pub fn delete_folder(c: &Connection, id: i64) -> Result<Value> {
     Ok(json!({"ok": true}))
 }
 
-/// `POST /api/likes` {id, liked}.
+/// `POST /api/likes` {id, liked, at?}. An unlike answers with `at`, when it had been liked; an undo sends it back, so
+/// the song returns to its place in Liked.
 pub fn like(c: &Connection, p: &Value) -> Result<Value> {
     let uid = p.get("id").and_then(Value::as_str).unwrap_or_default();
     let liked = p.get("liked").and_then(Value::as_bool).unwrap_or(true);
-    crate::library::set_like(c, tid(c, uid)?, liked)?;
-    Ok(json!({"id": uid, "liked": liked}))
+    let t = tid(c, uid)?;
+    if liked {
+        match p.get("at").and_then(Value::as_f64) {
+            Some(at) => {
+                c.execute("INSERT OR IGNORE INTO likes VALUES (?, ?)", params![t, (at as i64).clamp(0, now_ms())])?;
+            }
+            None => crate::library::set_like(c, t, true)?,
+        }
+        return Ok(json!({"id": uid, "liked": true}));
+    }
+    let at: Option<i64> = c.query_row("SELECT created_at FROM likes WHERE track_id = ?", [t], |r| r.get(0)).optional()?;
+    crate::library::set_like(c, t, false)?;
+    Ok(json!({"id": uid, "liked": false, "at": at}))
 }
 
 /// `POST /api/plays` {id, client, secs}.

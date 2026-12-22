@@ -234,3 +234,21 @@ fn perform_track_gives_static_and_dynamic_grids() {
     assert!(p["grids"]["dynamic"].is_null());
     assert_eq!(p["grids"]["static"]["source"], "user");
 }
+
+/// [swlib] Undoing an unlike sends the old time back: the song keeps its place in Liked.
+#[test]
+fn undone_unlike_keeps_its_place() {
+    let (_d, core) = setup();
+    let first = call(&core, "app.library", json!({}))["liked"].clone();
+    for (id, at) in [("t0", 3000), ("t1", 2000), ("t3", 1000)] {
+        call(&core, "app.like", json!({"id": id, "liked": false}));
+        call(&core, "app.like", json!({"id": id, "liked": true, "at": at}));
+    }
+    let order = || call(&core, "app.library", json!({}))["liked"].clone();
+    let before = order();
+    let r = call(&core, "app.like", json!({"id": "t1", "liked": false}));
+    assert_eq!(r["at"], 2000, "{first}");
+    assert_ne!(order(), before);
+    call(&core, "app.like", json!({"id": "t1", "liked": true, "at": r["at"]}));
+    assert_eq!(order(), before);
+}
