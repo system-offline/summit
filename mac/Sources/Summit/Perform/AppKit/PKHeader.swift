@@ -222,7 +222,8 @@ import SwiftUI
         sideIcon.action = side
         sideFlat.action = side
         sideFlat.help = PerfS.sidebarHelp
-        audio.action = { [weak model] in guard let model else { return }; if model.audioOn { model.stopAudio() } else { model.startAudio() } }
+        audio.action = { [weak self] in self?.audioPressed() }
+        audio.uiAnchor("perform.audio")
         for v in [hint, rec, decks, status, ctl, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
@@ -231,6 +232,24 @@ import SwiftUI
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
+    }
+
+    /// [swperf] One stray click must not silence a set: while a deck plays, Stop audio asks ("Stop the music?") and only a
+    /// second press within 3 s stops.
+    private(set) var stopArmed = false
+    private var disarm: Timer?
+    func audioPressed() {
+        guard model.audioOn else { arm(false); model.startAudio(); return }
+        if stopArmed || !(model.decks.contains(where: { $0.playing }) || RecModel.shared.isRecording) { arm(false); model.stopAudio() } else { arm(true) }
+    }
+    private func arm(_ on: Bool) {
+        disarm?.invalidate(); disarm = nil
+        if on {
+            let t = Timer(timeInterval: 3, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.arm(false) } }
+            RunLoop.main.add(t, forMode: .common)
+            disarm = t
+        }
+        if on != stopArmed { stopArmed = on; refresh() }
     }
 
     static var sideOpen: Bool { PKPrefs.shared.side }   // [aklower] FastPrefs (observable)
@@ -291,6 +310,7 @@ import SwiftUI
         audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
         audio.kind = audioOn ? .outline : .primary
         audio.help = audioOn ? PerfS.stopAudioHelp : PerfS.startAudioHelp
+        if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
         narrow = n; showSide = ss; showStatusText = st
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
         let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, audio.idealWidth, statusText.ideal.width]

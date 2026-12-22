@@ -108,6 +108,7 @@ final class AppModel {
         }
         guard core.backend != nil else { return }
         core.onLibraryChanged = { [weak self] in Task { await self?.loadLibrary() } }
+        core.onAnalysisChanged = { PerformModel.shared.analysisChanged(core: $0) }   // [swperf] new sections on loaded decks
         if core.importedThisLaunch {
             toasts.show(L("core.imported", en: "Summit now runs on its own library database. Your library was imported; details in Settings › Library database."))
         }

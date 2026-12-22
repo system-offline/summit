@@ -428,7 +428,7 @@ final class PerformFXStripView: RailBox {
                 fx.setMs(u, dir < 0 ? max(1, opt ? s.ms - 10 : s.ms / 2) : min(4000, opt ? s.ms + 10 : s.ms * 2))
             } else { fx.beatStep(u, dir) }
         }
-        private func toggleMs() { if s.ms > 0 { fx.setBeats(u, s.beats) } else { fx.setMs(u, max(1, s.time_ms.rounded())) } }
+        private func toggleMs() { if s.ms > 0 { fx.setBeats(u, s.beats) } else { fx.setMs(u, PerformFXModel.freeMs(s)) } }
 
         private func buildPicker(_ m: NSMenu) {
             let kind = fx.unit(u).kind

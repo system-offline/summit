@@ -252,6 +252,8 @@ final class PerformModel {
     /// [beatlab] Per deck: the loaded track's static-grid fit when it is poor (STATIC is dimmed, with the number in
     /// its tooltip); nil = fine, a constant track, or nothing loaded.
     var poorStaticFit: [Double?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    /// [onebar] Per deck: why the loaded track's grid still needs checking (`CorePlayedGrid.why`); nil = it doesn't.
+    var gridCheck: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
     /// Decks on screen: 2 or 4 (remembered).
     /// [akdecks] Remembered in `FastPrefs` (a write to `UserDefaults.standard` re-renders every `@AppStorage` view in
     /// the window: a 2 ⇄ 4 switch laid the whole window out twice); the old standard key is read once.
@@ -302,6 +304,8 @@ final class PerformModel {
     @ObservationIgnored private var savedCues: [PerformCues?] = Array(repeating: nil, count: PerformModel.maxDecks)
     @ObservationIgnored private var cueSaveTask: [Task<Void, Never>?] = Array(repeating: nil, count: PerformModel.maxDecks)
     @ObservationIgnored private var loadTokens = Array(repeating: 0, count: PerformModel.maxDecks)
+    /// Which load of deck `d` counts (tests).
+    func loadToken(_ d: Int) -> Int { loadTokens[d] }
     @ObservationIgnored private var midiLogSeq = 0
     @ObservationIgnored private var lastMidiKey = ""
     @ObservationIgnored private var lastPortsCheck = 0.0
@@ -404,7 +408,8 @@ final class PerformModel {
             let e = try r.get()
             let out = AudioOutputModel.shared
             engine = e
-            out.engine = e
+            // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
+            out.attach(engine: e)
             audioOn = true
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
             engineError = nil
@@ -441,7 +446,8 @@ final class PerformModel {
         for d in 0..<Self.maxDecks { saveCuesNow(d) }
         driver?.stop()
         driver = nil
-        _ = e
+        let wasRecording = RecModel.shared.isRecording
+        if wasRecording { RecModel.shared.audioEnding(e) }
         engine = nil
         frame = nil
         audioOn = false
@@ -452,11 +458,12 @@ final class PerformModel {
         savedCues = Array(repeating: nil, count: n); waveforms = Array(repeating: nil, count: n)
         waveGen = Array(repeating: 0, count: n)
         for d in decks.indices { decks[d] = PerformDeckUI() }
+        for d in loadTokens.indices { loadTokens[d] += 1 }   // [sw-bugs] a load still under way must not fill a deck of the stopped audio
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
         renderSinks()
         if !restore.isEmpty {
-            toasts?.show(PerfS.audioStopped, undo: { [weak self] in
+            toasts?.show(wasRecording ? PerfS.audioStoppedRec : PerfS.audioStopped, undo: { [weak self] in
                 guard let self else { return }
                 self.startAudio()
                 for (d, id, pos) in restore { self.load(id, deck: d, force: true, seekTo: pos, play: false) }
@@ -487,6 +494,7 @@ final class PerformModel {
         driver = nil
         guard let engine, let view = displayView, !Self.isSnapshot else { return }
         let d = FrameDriver(engine: engine, view: view) { [weak self] f, t in self?.onFrame(f, t) }
+        d.onShown = { [weak self] in self?.wake() }
         driver = d
         resetStats()
         d.start()
@@ -531,6 +539,7 @@ final class PerformModel {
 
     private func onFrame(_ f: EngineFrame, _ t: Double) {
         let t0 = CACurrentMediaTime()
+        lastFrameAt = t0
         frame = f
         time = t
         for d in 0..<Self.maxDecks { playhead[d] = smoothers[d].position(f.deck(d), at: t) }
@@ -546,14 +555,22 @@ final class PerformModel {
     // MARK: idle frame rate [uifix]
 
     @ObservationIgnored private var activeUntil = 0.0
+    /// [swcpu] `sync` published a deck or mixer change since the last `updateIdle`.
+    @ObservationIgnored private var discreteChanged = false
+    @ObservationIgnored private var lastFrameAt = 0.0
     @ObservationIgnored private var lastPositions = Array(repeating: Double.nan, count: PerformModel.maxDecks)
 
     /// Something moved or the user touched a moving part (waveform scrub / zoom, a deck command): full frame rate now,
     /// for at least 1.5 s.
     func wake() {
         activeUntil = max(activeUntil, CACurrentMediaTime() + 1.5)
-        if driver?.idle == true { driver?.idle = false }
+        if let driver, driver.rate != .full { driver.rate = .full }
     }
+
+    /// [swcpu] Tests: the window can't be seen (what the driver does on an occlusion change in the app).
+    func setWindowHiddenForTesting(_ on: Bool) { driver?.setHidden(on) }
+    /// The frame loop's rate now (tests).
+    var frameRate: FrameDriver.Rate? { driver?.rate }
 
     /// Is the frame driver in its idle rate (tests)?
     var isIdleRate: Bool { driver?.idle == true }
@@ -572,10 +589,11 @@ final class PerformModel {
         }
         let lv = f.masterLevel, cl = f.cueLevel
         if max(lv.left, lv.right, cl.left, cl.right) > 0.0005 { moving = true }
-        if LightModel.shared.isOn { moving = true }   // the rig strips show live light
+        if discreteChanged { moving = true; discreteChanged = false }   // [swcpu] a knob or fader turned on the controller
         if moving { activeUntil = now + 1.5 }
-        let idle = now > activeUntil
-        if driver?.idle != idle { driver?.idle = idle }
+        // [swcpu] Lights over paused decks: only the rig strips move, at 30 Hz (this held the whole loop at 120).
+        let rate: FrameDriver.Rate = now <= activeUntil ? .full : LightModel.shared.isOn ? .ambient : .idle
+        if let driver, driver.rate != rate { driver.rate = rate }
     }
 
     /// One frame on demand (snapshots, or when the engine is stopped).
@@ -672,6 +690,7 @@ final class PerformModel {
             n.memoryCues = old.memoryCues   // from the 4 Hz state (applySlow)
             if n != old {
                 decks[d] = n
+                discreteChanged = true
                 deckChanged(d, old: old, new: n)
             }
         }
@@ -683,7 +702,7 @@ final class PerformModel {
         m.phones = held("phones") ? mixerNow.phones : f.headphoneVolume
         m.cueMix = held("cuemix") ? mixerNow.cueMix : f.cueMix
         m.mode = f.headphoneMode
-        if m != mixerNow { publishMixer(m); updateReference() }
+        if m != mixerNow { publishMixer(m); updateReference(); discreteChanged = true }
     }
 
     private func deckChanged(_ d: Int, old: PerformDeckUI, new: PerformDeckUI) {
@@ -702,6 +721,7 @@ final class PerformModel {
             trackIDs[d] = nil
             savedCues[d] = nil
             poorStaticFit[d] = nil   // [beatlab]
+            gridCheck[d] = nil   // [onebar]
         }
         if new.hotcues != old.hotcues || new.cuePoint != old.cuePoint { scheduleCueSave(d) }
         if new.playing != old.playing || new.volume != old.volume || new.status != old.status { updateReference() }
@@ -728,13 +748,32 @@ final class PerformModel {
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.slowTick() }
         }
+        t.tolerance = 0.05   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         slowTimer = t
     }
 
-    private func slowTick() {
-        guard let engine, !slowBusy else { return }
-        if driver?.isRunning != true { renderSinksIfIdle() }
+    @ObservationIgnored private var lastHeard = 0.0
+    /// [swperf] The decks the room hears: playing with the fader up and the crossfader not fully away.
+    func audibleDecks() -> [Int] {
+        let x = mixerNow.crossfader
+        return (0..<Self.maxDecks).filter { d in
+            guard decks[d].playing, trackIDs[d] != nil else { return false }
+            let xf = d % 2 == 0 ? (x <= 0.5 ? 1 : cos((x - 0.5) * .pi)) : (x >= 0.5 ? 1 : cos((0.5 - x) * .pi))
+            return decks[d].volume * xf > 0.1
+        }
+    }
+
+    func slowTick() {
+        let now = CACurrentMediaTime()   // [swperf] tracks heard tonight
+        if lastHeard > 0 { PerformPlayed.shared.tick(audibleDecks().compactMap { trackIDs[$0] }, seconds: now - lastHeard) }
+        lastHeard = now
+        guard let engine else { return }
+        // [swcpu] No frames are coming (another screen, or the window can't be seen: a paused display link still counts as
+        // running): keep the decks' discrete state and the controller's requests going from here. Before, LOAD pressed
+        // on the controller waited until Perform was shown again, then loaded.
+        if CACurrentMediaTime() - lastFrameAt > 0.3 { renderSinksIfIdle(); if !Self.isSnapshot { pollControllerEvents() } }
+        guard !slowBusy else { return }   // the status read below is still under way
         slowBusy = true
         let wantPorts = controllerPanelVisible && !midi.connected && CACurrentMediaTime() - lastPortsCheck > 3
         if wantPorts { lastPortsCheck = CACurrentMediaTime() }
@@ -745,8 +784,11 @@ final class PerformModel {
             let ports = wantPorts ? engine.midiPorts() : nil
             let az = wantAz ? engine.xdjAzState() : nil
             await MainActor.run { [weak self] in
-                self?.applySlow(st, ports: ports)
-                if let az, self?.az != az { self?.az = az }
+                guard let self else { return }
+                // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
+                guard self.engine === engine else { self.slowBusy = false; return }
+                self.applySlow(st, ports: ports)
+                if let az, self.az != az { self.az = az }
             }
         }
     }
@@ -766,9 +808,9 @@ final class PerformModel {
         let o = st.output
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
-                             lastEvent: o.lastEvent, error: o.error, bufferNote: o.bufferNote,
+                             lastEvent: AudioOutputLogic.named(o.lastEvent, choice: AudioOutputModel.shared.choice), error: o.error, bufferNote: o.bufferNote,
                              load: ((frame?.load ?? 0) * 100).rounded() / 100, loadMax: ((frame?.loadMax ?? 0) * 100).rounded() / 100,   // [zerocopy] from the frame
-                             uid: o.uid, fallback: o.fallback, masterPair: o.masterPair, phonesPair: o.phonesPair)   // [audioout]
+                             uid: o.uid, fallback: AudioOutputLogic.named(o.fallback, choice: AudioOutputModel.shared.choice), masterPair: o.masterPair, phonesPair: o.phonesPair)   // [audioout]
         // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the
         // header (and with it the window) for nothing. A load change counts from 2 points.
         var same = out; same.load = output.load; same.loadMax = output.loadMax
@@ -809,7 +851,7 @@ final class PerformModel {
         guard let engine else { return }
         let title = library?.track(id: id)?.title ?? id
         if decks[d].playing && !force {
-            refuse(d, PerfS.deckPlaying(d))
+            refuse(d, PerfS.deckPlaying(d, free: freeDeck(otherThan: d)))
             return
         }
         let previous: (String, Double)? = trackIDs[d].map { ($0, playhead[d]) }
@@ -826,9 +868,10 @@ final class PerformModel {
                 guard info.exists else { throw LoadError.missing(info.path) }
                 self.trackIDs[d] = id
                 self.savedCues[d] = nil
-                let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm)
+                let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm, lufs: info.lufs, truePeakDb: info.truePeakDb)
                 Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
                 self.poorStaticFit[d] = info.poorStaticGridFit   // [beatlab]
+                self.gridCheck[d] = info.gridCheck   // [onebar]
                 RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
                 guard self.loadTokens[d] == token else { return }
                 self.sendTrackInfo(d, id: id, key: info.key)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
@@ -908,12 +951,26 @@ final class PerformModel {
         saveCuesNow(d)
         loadTokens[d] += 1
         poorStaticFit[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : poorStaticFit[$0] }   // [beatlab] the same track
+        gridCheck[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : gridCheck[$0] }
         trackIDs[d] = id
         loadingIDs[d] = nil
         deckErrors[d] = nil
         savedCues[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : savedCues[$0] }
         lastLoaded = d
         updateReference()
+    }
+
+    /// [swperf] A deck on screen that isn't playing (an empty one first), for "load onto deck X instead".
+    func freeDeck(otherThan d: Int) -> Int? {
+        let free = (0..<deckCount).filter { $0 != d && !decks[$0].playing }
+        return free.first { decks[$0].status == .empty } ?? free.first
+    }
+
+    /// [swperf] The eject button: a playing deck isn't cut off by one click (as loading onto it is refused).
+    func ejectButton(_ d: Int) {
+        guard Self.isDeck(d) else { return }
+        if decks[d].playing { refuse(d, PerfS.ejectPlaying(d)); return }
+        eject(d)
     }
 
     func eject(_ d: Int) {
@@ -1061,9 +1118,12 @@ final class PerformModel {
     }
 
     /// [sync] Hand the library's grids to the engine for this load (no-op without any).
+    /// [swperf] What each deck's load was last given (`analysisChanged` sends only a real change).
+    static var sentGrids: [Int: (gen: UInt64, grids: JSONValue)] = [:]
     static func sendGrids(_ engine: Engine, _ d: Int, gen: UInt64, _ grids: JSONValue?) {
         guard let grids, grids != .null, let data = try? JSONEncoder().encode(grids),
               let json = String(data: data, encoding: .utf8) else { return }
+        sentGrids[d] = (gen, grids)
         try? engine.setGrids(deck: d, gen: gen, json: json)
     }
     func setPitchRange(_ d: Int, _ p: Double) { guard Self.isDeck(d) else { return }; send(.pitchRange(deck: d, percent: p)) }

@@ -52,6 +52,8 @@ public final class PlayerStore {
     @ObservationIgnored private var paths: [String: String] = [:]
     @ObservationIgnored private var heard = (id: "", secs: 0.0, last: 0.0, sent: false)
     @ObservationIgnored private var loadToken = 0
+    /// [sw-bugs] The track being loaded starts when it's ready; Pause or Stop meanwhile takes that back.
+    @ObservationIgnored private var playWhenLoaded = false
     /// Set false in tests / snapshots to keep the system Now Playing untouched.
     @ObservationIgnored public var publishesNowPlaying = true
     /// Silences the output without touching the saved volume (UI tests).
@@ -168,11 +170,13 @@ public final class PlayerStore {
     /// UI tests (SUMMIT_UIQA) never start the audio hardware: even a muted AVPlayer opens the output device, and
     /// opening or closing it can pop on the user's speakers. Playback state is simulated there instead.
     static let simulated = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
-    private func hwPlay() { if Self.simulated { isPlaying = true } else { player.play() } }
-    private func hwPause() { player.pause(); if Self.simulated { isPlaying = false } }
+    private func hwPlay() { playWhenLoaded = true; if Self.simulated { isPlaying = true } else { player.play() } }
+    private func hwPause() { playWhenLoaded = false; player.pause(); if Self.simulated { isPlaying = false } }
 
     public func stop() {
         hwPause()
+        loadToken += 1   // [sw-bugs] a load under way must not start playing with nothing in the queue
+        isLoading = false
         player.replaceCurrentItem(with: nil)
         position = nil
         clock.time = 0; clock.duration = 0
@@ -210,6 +214,7 @@ public final class PlayerStore {
         loadToken += 1
         let token = loadToken
         isLoading = true
+        playWhenLoaded = autoplay
         lastError = nil
         clock.time = 0
         clock.duration = Double(library.track(id: id)?.dur ?? 0)
@@ -222,10 +227,11 @@ public final class PlayerStore {
             self.player.replaceCurrentItem(with: item)
             if offset > 0 {
                 await self.player.seek(to: CMTime(seconds: offset, preferredTimescale: 600))
+                guard token == self.loadToken else { return }   // [sw-bugs] another track was picked meanwhile
                 self.clock.time = offset
                 self.heard.last = offset
             }
-            if autoplay { self.hwPlay() }
+            if self.playWhenLoaded { self.hwPlay() } else { self.isLoading = false }
             self.updateNowPlaying()
             if let d = try? await item.asset.load(.duration), token == self.loadToken, d.seconds.isFinite, d.seconds > 0 {
                 self.clock.duration = d.seconds

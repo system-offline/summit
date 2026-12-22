@@ -64,6 +64,7 @@ extension UIQA {
 
     static func tables(in v: NSView) -> [NSScrollView] {
         var out: [NSScrollView] = []
+        if NSView.isVeiled(v) { return [] }   // [sw-bugs] a kept screen built at idle, not the one shown
         if let s = v as? NSScrollView, let t = s.documentView as? NSTableView,
            t.tableColumns.contains(where: { $0.identifier.rawValue == TrackColumn.title.rawValue }) { out.append(s) }
         for sub in v.subviews { out += tables(in: sub) }

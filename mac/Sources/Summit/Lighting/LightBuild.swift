@@ -423,7 +423,7 @@ struct LightOffCard: View {
                 Image(systemName: "lightbulb.slash").font(.system(size: 26, weight: .light)).foregroundStyle(Tokens.muted)
                 Text(L("light.offOverlay", en: "Lighting is off · this is a demo preview"))
                     .font(Typo.body(15, .medium)).foregroundStyle(Tokens.hi)
-                Text(L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colours follow the decks. Playing a track here turns it on too."))
+                Text(L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colors follow the decks. Playing a track here turns it on too."))
                     .font(Typo.small).foregroundStyle(Tokens.text).multilineTextAlignment(.center).frame(maxWidth: 420)
                 Button { m.turnOn() } label: { Label(L("light.turnOn", en: "Turn Lighting On"), systemImage: "power") }
                     .buttonStyle(FlatButtonStyle(.primary))

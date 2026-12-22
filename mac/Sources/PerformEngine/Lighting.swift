@@ -41,6 +41,13 @@ public struct Lighting: @unchecked Sendable {
 
     public func disable() { _ = pe_light_disable(engine.h) }
 
+    /// [rig] Take over another engine's running lighting without a restart: the DMX output stays open and sending, the
+    /// venue, settings, holds and overrides stay. The lights then follow this engine's decks; load their shows again.
+    public func takeOver(from other: Engine) throws {
+        let r = pe_light_move(other.h, engine.h)
+        if r != PE_OK { throw EngineError.last(r) }
+    }
+
     public var isEnabled: Bool { pe_light_enabled(engine.h) }
 
     // MARK: shows
@@ -224,6 +231,8 @@ public struct Lighting: @unchecked Sendable {
     public func setBlackout(_ on: Bool) throws { try command(#"{"type":"blackout","on":\#(on)}"#) }
     /// Master dimmer 0...1.
     public func setMaster(_ v: Double) throws { try command(#"{"type":"master","value":\#(max(0, min(1, v)))}"#) }
+    /// [flash] Most whole-rig flashes a second at the output: 3, 5 or 0 (no limit).
+    public func setFlashLimit(_ perSecond: Int) throws { try command(#"{"type":"flash_limit","per_s":\#(perSecond)}"#) }
     // [mixlight] How the lights follow the decks: by themselves (auto), by the faders, or the loudest deck only.
     public enum FollowMode: UInt8, Sendable, CaseIterable {
         case auto = 0, faders = 1, loudest = 2
@@ -261,6 +270,8 @@ public struct Lighting: @unchecked Sendable {
         public var renderMicros: Float { raw.render_us }
         public var master: Float { raw.master }
         public var frames: UInt64 { raw.frames }
+        /// [flash] The flash limit is holding the rig back right now.
+        public var flashLimiting: Bool { raw.flash_limiting != 0 }
         private static func at<T, E>(_ tuple: T, _ d: Int, _ zero: E) -> E {
             guard d >= 0, d < Lighting.decks else { return zero }
             return withUnsafeBytes(of: tuple) { $0.load(fromByteOffset: d * MemoryLayout<E>.stride, as: E.self) }
@@ -385,6 +396,9 @@ public struct Lighting: @unchecked Sendable {
             public var beam_angle: Float?
             /// Colour cells (pixel bars: 16); nil / 1 = one colour. [pixels]
             public var cells: Int?
+            /// [rig] Beam direction at rest (unit vector) and "floor" | "truss" | "wall".
+            public var aim: [Float]?
+            public var mount: String?
         }
         public struct Group: Decodable, Sendable {
             public var name: String

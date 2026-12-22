@@ -198,8 +198,11 @@ fn hash01(a: u64, b: u64) -> f32 {
     ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
 }
 
+/// How far a track's own lean moves a scheme's score (0..1 scale).
+const TRACK_LEAN: f32 = 0.13;
+
 /// How well `s` suits section `f` (0..1) and the effect reason worth telling.
-fn score(s: &Scheme, si: usize, f: &Feat, p: &GenParams, effects: &[(EffectKind, f32)]) -> (f32, Option<(EffectKind, &'static str)>) {
+fn score(track: u64, s: &Scheme, si: usize, f: &Feat, p: &GenParams, effects: &[(EffectKind, f32)]) -> (f32, Option<(EffectKind, &'static str)>) {
     let (lo, hi) = s.energy;
     let out = if f.energy < lo { lo - f.energy } else if f.energy > hi { f.energy - hi } else { 0.0 };
     let e_fit = (1.0 - 2.5 * out).max(0.0);
@@ -249,6 +252,9 @@ fn score(s: &Scheme, si: usize, f: &Feat, p: &GenParams, effects: &[(EffectKind,
     }
     // a little seeded variety between near-equal schemes (Regenerate gives another)
     sc += 0.035 * hash01(crate::seeds::stream(p, crate::seeds::SCHEMES), (si as u64) << 8 | LIBRARY.iter().position(|x| x.id == s.id).unwrap_or(0) as u64);
+    // … and between tracks: near-equal schemes lean by the track, the same way in every section (the jitter
+    // above averages out over a track: 68 of 112 tracks came home to one scheme)
+    sc += TRACK_LEAN * hash01(p.seed.wrapping_mul(31) ^ track, 0x7ac0 + LIBRARY.iter().position(|x| x.id == s.id).unwrap_or(0) as u64);
     (sc, why)
 }
 
@@ -291,13 +297,14 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
         return None;
     }
     let feats = features(a);
+    let track = a.track_id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     let effects: Vec<Vec<(EffectKind, f32)>> = feats.iter().map(|f| likely_effects(f, p)).collect();
     let n = feats.len();
     let mut notes = vec![];
     if let Some(s) = by_id(&p.scheme) {
         let sections = (0..n)
             .map(|i| {
-                let (sc, why) = score(s, i, &feats[i], p, &effects[i]);
+                let (sc, why) = score(track, s, i, &feats[i], p, &effects[i]);
                 Choice { scheme: s, kind: feats[i].kind, why: reason(s, &feats[i], why, "chosen"), score: sc, emotion: emotion(p, &feats, i) }
             })
             .collect();
@@ -309,7 +316,7 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
         if locked.len() == n {
             let sections = (0..n)
                 .map(|i| {
-                    let (sc, why) = score(locked[i], i, &feats[i], p, &effects[i]);
+                    let (sc, why) = score(track, locked[i], i, &feats[i], p, &effects[i]);
                     Choice { scheme: locked[i], kind: feats[i].kind, why: reason(locked[i], &feats[i], why, "kept (locked)"), score: sc, emotion: emotion(p, &feats, i) }
                 })
                 .collect();
@@ -322,7 +329,7 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
     let cands: Vec<&'static Scheme> = LIBRARY.iter().filter(|s| !s.explicit_only && !(earn && s.kind == SchemeKind::Whites)).collect();
     // S[c][i]
     let table: Vec<Vec<(f32, Option<(EffectKind, &'static str)>)>> =
-        cands.iter().map(|s| (0..n).map(|i| score(s, i, &feats[i], p, &effects[i])).collect()).collect();
+        cands.iter().map(|s| (0..n).map(|i| score(track, s, i, &feats[i], p, &effects[i])).collect()).collect();
     let total = |c: usize, pick: &dyn Fn(&Feat) -> bool| -> (f32, f32) {
         let mut s = 0.0;
         let mut w = 0.0;
@@ -414,12 +421,41 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
             }
         }
     }
+    // [looks] the journey: when every peak so far wore the same hue, the last one earns another. The song has
+    // said its color by then; a new one on the biggest moment says "this is it". The outro goes back home.
+    let mut earned: Option<(usize, String)> = None;
+    if p.scheme_params.max_schemes == 0 && p.colour_variety >= 0.4 && !earn {
+        // a peak = a run of drops / choruses with something else (or 32 bars) since the last one
+        let starts: Vec<usize> = (0..n).filter(|&i| is_drop(&feats[i]) && (i == 0 || !is_drop(&feats[i - 1]))).collect();
+        let hue = |c: usize| cands[c].base.target;
+        let apart = |a: usize, b: usize| super::hue_deg(hue(a), hue(b));
+        let sat = |c: usize| super::hue_family(&hue(c).to_f()).is_some_and(|f| f < 12);
+        if let (true, Some(&at)) = (starts.len() >= 2, starts.last()) {
+            let now = chosen[at];
+            if sat(now) && starts.iter().all(|&i| apart(chosen[i], now) < 45.0) {
+                let end = last_drop.unwrap_or(at);
+                let on = |f: &Feat| (at..=end).any(|i| std::ptr::eq(f, &feats[i]));
+                let fit = |c: usize| { let (s, w) = total(c, &on); s / w.max(1.0) };
+                // far enough to be news, near enough in fit to be right for the music
+                let next = (0..cands.len()).filter(|&c| sat(c) && !used.contains(&c) && apart(c, now) >= 60.0 && cands[c].kind != SchemeKind::Whites).max_by(|&x, &y| fit(x).total_cmp(&fit(y)));
+                if let Some(c) = next.filter(|&c| fit(c) >= fit(now) - 0.3) {
+                    let why = format!("the last peak earns a new color: {} after {}", cands[c].name, cands[now].name);
+                    chosen[at..=end].fill(c);
+                    used.push(c);
+                    notes.push(format!("{why} ({:.2} vs {:.2} there)", fit(c), fit(now)));
+                    earned = Some((at, why));
+                }
+            }
+        }
+    }
     notes.insert(0, format!("home scheme {} (fit {:.2})", cands[home].name, home_score));
     let sections = (0..n)
         .map(|i| {
             let c = chosen[i];
             let s = cands[c];
-            let tag = if c == home {
+            let tag = if let Some((_, why)) = earned.as_ref().filter(|e| i >= e.0 && Some(i) <= last_drop) {
+                why.as_str()
+            } else if c == home {
                 "home scheme"
             } else if first_drop == Some(i) {
                 "changes at the drop"
@@ -464,13 +500,12 @@ fn emotion(p: &GenParams, feats: &[Feat], i: usize) -> Option<(f32, f32, String)
     let dir = if v > 0.15 {
         "warmer, richer"
     } else if v < -0.15 {
-        "cooler, desaturated"
+        "cooler"
     } else {
         "neutral"
     };
     let borrowed = if src != i { " (no clear key: neighbour's mood)" } else { "" };
-    let tense = if f.harm_tension > 0.5 { ", tense → greyer" } else { "" };
-    Some((temp, sat, format!("emotional temperature: {mood}, key clarity {:.0} %{borrowed} → {dir}{tense} (within the scheme)", f.clarity * 100.0)))
+        Some((temp, sat, format!("emotional temperature: {mood}, key clarity {:.0} %{borrowed} → {dir} (within the scheme)", f.clarity * 100.0)))
 }
 
 fn reason(s: &Scheme, f: &Feat, eff: Option<(EffectKind, &'static str)>, tag: &str) -> String {
@@ -559,7 +594,8 @@ impl SchemePlan {
         let mut q = self.params.clone();
         if let Some((t, s, _)) = &self.choice(si).emotion {
             q.temperature = (q.temperature + t).clamp(-1.0, 1.0);
-            q.saturation = (q.saturation * s).clamp(0.0, 1.5);
+            // never a tint: a desaturated red is pink. A sad section turns cooler and dimmer (its level), not paler
+            q.saturation = (q.saturation * s.max(1.0)).clamp(0.0, 1.5);
         }
         q
     }

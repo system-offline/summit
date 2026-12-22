@@ -66,7 +66,7 @@ pub mod sw {
     sw!(ORANGE, "orange", "Orange", "オレンジ", c3(255, 60, 0), c6(255, 18, 0, 0, 150, 0), c3(255, 55, 0));
     sw!(AMBER, "amber", "Amber", "アンバー", c3(255, 150, 10), c6(110, 30, 0, 0, 255, 0), c3(255, 125, 0));
     sw!(EMBER, "ember", "Ember", "残り火", c3(180, 45, 0), c6(180, 0, 0, 0, 120, 0), c3(180, 35, 0));
-    sw!(GOLD, "gold", "Gold", "ゴールド", c3(255, 190, 0), c6(255, 120, 0, 0, 200, 0), c3(255, 180, 0));
+    sw!(GOLD, "gold", "Gold", "ゴールド", c3(255, 190, 0), c6(255, 85, 0, 0, 230, 0), c3(255, 135, 0)); // (more green than this turns olive on the bars when dim)
     sw!(WARM_WHITE, "warm_white", "Warm white 2700 K", "電球色 2700 K", c3(255, 190, 120), c6(0, 0, 0, 200, 210, 0), c3(255, 170, 90));
     sw!(WHITE, "white", "White", "白", c3(255, 255, 255), c6(255, 255, 255, 255, 0, 0), c3(255, 255, 255));
     sw!(COOL_WHITE, "cool_white", "Cool white 6500 K", "昼光色 6500 K", c3(215, 230, 255), c6(0, 20, 90, 255, 0, 0), c3(210, 225, 255));
@@ -74,7 +74,7 @@ pub mod sw {
     sw!(CONGO, "congo", "Congo blue", "コンゴブルー", c3(60, 0, 255), c6(40, 0, 255, 0, 0, 200), c3(45, 0, 255));
     sw!(DEEP_BLUE, "deep_blue", "Deep blue", "深い青", c3(0, 30, 255), c6(0, 10, 255, 0, 0, 60), c3(0, 20, 255));
     sw!(NAVY, "navy", "Midnight", "ミッドナイト", c3(0, 10, 140), c6(0, 0, 140, 0, 0, 80), c3(0, 8, 140));
-    sw!(UV, "uv", "UV", "UV", c3(100, 0, 255), c6(0, 0, 40, 0, 0, 255), c3(70, 0, 230));
+    sw!(UV, "uv", "UV", "UV", c3(100, 0, 255), c6(45, 0, 160, 0, 0, 255), c3(70, 0, 230));
     sw!(PURPLE, "purple", "Purple", "紫", c3(130, 0, 255), c6(100, 0, 255, 0, 0, 140), c3(120, 0, 255));
     sw!(MAGENTA, "magenta", "Magenta", "マゼンタ", c3(255, 0, 180), c6(255, 0, 170, 0, 0, 60), c3(255, 0, 180));
     sw!(ROSE, "rose", "Rose", "ローズ", c3(255, 60, 130), c6(255, 25, 100, 50, 0, 0), c3(255, 55, 125));
@@ -499,7 +499,16 @@ impl SchemeParams {
             }
         }
         let t = self.temperature.clamp(-1.0, 1.0);
-        if t < 0.0 {
+        // a saturated colour keeps its hue: cooling a red takes the orange out of it (blue would make it
+        // pink), warming a blue leans it to violet (amber would make it mud)
+        let warm = f[0] >= f[1].max(f[2]) && f[2] < 0.5 * f[0] && f[1] < 0.6 * f[0] && f[3] < 0.3 * f[0];
+        let cool = f[2] >= f[0].max(f[1]) && f[0].max(f[1]) < 0.6 * f[2] && f[3] < 0.3 * f[2];
+        if t > 0.0 && warm {
+            o[1] *= 1.0 - 0.6 * t;
+            o[4] *= 1.0 - 0.6 * t;
+        } else if t < 0.0 && cool {
+            o[0] = (o[0] - t * 40.0).min(255.0);
+        } else if t < 0.0 {
             o[4] = (o[4] + -t * 120.0).min(255.0);
             o[0] = (o[0] + -t * 40.0).min(255.0);
             o[2] *= 1.0 + 0.5 * t;
@@ -685,7 +694,7 @@ mod tests {
     #[test]
     fn real_emitters_for_the_hard_colours() {
         assert!(sw::SODIUM.wedge.a == 255 && sw::SODIUM.wedge.g < 40, "sodium from the amber die");
-        assert!(sw::UV.wedge.uv == 255 && sw::UV.wedge.r == 0, "UV from the U channel");
+        assert!(sw::UV.wedge.uv == 255 && sw::UV.wedge.b > 100, "UV from the U channel, over a violet the eye sees (the UV die alone is a dark wedge)");
         assert!(sw::CONGO.wedge.uv > 100, "congo: UV under the blue");
         assert!(sw::RED.wedge.a == 0 && sw::RED.wedge.g == 0, "true red: no amber");
         assert!(sw::WARM_WHITE.wedge.w > 0 && sw::WARM_WHITE.wedge.a > 0 && sw::WARM_WHITE.wedge.r == 0);

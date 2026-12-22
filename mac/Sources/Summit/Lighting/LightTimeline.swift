@@ -148,7 +148,12 @@ struct LightTimeline: View {
             } else if let id = m.selectedID, let doc {
                 lanes(doc, id: id)
                 whyLine(doc)
-                if let t = pickedT { momentLine(doc, t: t) }
+                // [rig] Always there: the lanes used to shrink under the pointer at the first click.
+                if let t = pickedT { momentLine(doc, t: t).frame(height: Self.momentHeight) } else {
+                    Text(L("light.tl.moment.hint", en: "Click a moment to see what each light does there; right-click for why")).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
+                        .padding(.horizontal, Tokens.s4).padding(.bottom, 4).frame(height: Self.momentHeight, alignment: .leading)
+                        .uiAnchor("light.tl.moment")
+                }
             } else if let report = appKitEmpty {
                 let e = LightTimelineEmpty(pick: m.selectedID == nil, message: m.selectedID.map { noShowWhy($0) })
                 Color.clear.frame(maxHeight: .infinity)
@@ -441,6 +446,17 @@ struct LightTimeline: View {
     private func xOf(_ u: Double, _ doc: LightShowDoc, _ w: CGFloat, _ dur: Double) -> CGFloat { CGFloat(doc.seconds(u) / dur) * w }
     private func uOf(_ x: CGFloat, _ doc: LightShowDoc, _ w: CGFloat, _ dur: Double) -> Double { doc.units(Double(x / max(1, w)) * dur) }
 
+    static let momentHeight: CGFloat = 20
+
+    /// [rig] A dragged span inside the track: a build pulled past either end kept its length but began before 0:00 (or
+    /// dropped after the track had ended), where it could never play and could hardly be grabbed again.
+    static func inside(_ a: Double, _ b: Double, lo: Double, hi: Double, bar: Double) -> (Double, Double) {
+        var shift = 0.0
+        if a < lo { shift = ((lo - a) / bar).rounded(.up) * bar }
+        else if b > hi { shift = -((b - hi) / bar).rounded(.up) * bar }
+        return a + shift < lo ? (a, b) : (a + shift, b + shift)
+    }
+
     /// What a press at `p` will do: on a build (Builds lane): move or resize; on the Sections / Builds lanes: draw a
     /// new build; elsewhere: a click (seek).
     private func mode(at p: CGPoint, doc: LightShowDoc, builds: [LightBuildSeg], laneH: CGFloat, w: CGFloat, dur: Double) -> DragMode {
@@ -470,7 +486,7 @@ struct LightTimeline: View {
             return (a, max(b, a + bar))
         case .move(let s):
             let delta = ((uOf(d.x, doc, w, dur) - uOf(d.x0, doc, w, dur)) / bar).rounded() * bar
-            return (s.start + delta, s.end + delta)
+            return Self.inside(s.start + delta, s.end + delta, lo: doc.units(0), hi: doc.units(dur), bar: bar)
         case .resizeStart(let s):
             return (min(doc.snap(uOf(d.x, doc, w, dur)), s.end - s.hit(doc) - bar), s.end)
         case .resizeEnd(let s):
@@ -560,20 +576,23 @@ struct LightTimeline: View {
             let c = LightNames.sectionColor(s.kind)
             ctx.fill(Path(CGRect(x: x0, y: y, width: max(1, x1 - x0 - 1), height: h)), with: .color(c.opacity(0.18)))
             ctx.fill(Path(CGRect(x: x0, y: y + h * (1 - e), width: max(1, x1 - x0 - 1), height: h * e)), with: .color(c.opacity(0.55)))
-            if x1 - x0 > 34 {
-                let t = ctx.resolve(Text(LightNames.sectionTitle(s.kind, s.label)).font(Typo.label(9)).foregroundColor(Tokens.hi))
-                var c = ctx   // [lightfit] a long name stays inside its section (it ran over the next ones)
-                c.clip(to: Path(CGRect(x: x0, y: y, width: max(1, x1 - x0 - 3), height: h)))
-                c.draw(t, at: CGPoint(x: x0 + 4, y: y + 2), anchor: .topLeading)
-            }
-            // [blocks2] motif letter ("B·2" = second time motif B returns) and held-back level
+            // [rig] The letter goes first: a name that would run into it is cut before it, or left out ("Drop 2" and
+            // "C·3" were printed over each other). The name is in the tooltip and the Why line either way.
+            var right = x1 - 3
             if let mk = doc.marks?.first(where: { abs($0.start - s.start) < 0.01 }), x1 - x0 > 24 {
                 var tag = mk.motif.map { String(UnicodeScalar(UInt8(65 + $0 % 26))) + (mk.occurrence.map { $0 > 1 ? "·\($0)" : "" } ?? "") } ?? ""
                 if let lv = mk.level, lv < 0.999 { tag += (tag.isEmpty ? "" : " ") + "\(Int((lv * 100).rounded()))%" }
                 if !tag.isEmpty {
                     let t = ctx.resolve(Text(tag).font(Typo.mono(9)).foregroundColor(Tokens.text))
                     ctx.draw(t, at: CGPoint(x: x1 - 5, y: y + h - 2), anchor: .bottomTrailing)
+                    right = x1 - 5 - t.measure(in: CGSize(width: 200, height: 40)).width - 5
                 }
+            }
+            if right - x0 > 24 {
+                let t = ctx.resolve(Text(LightNames.sectionTitle(s.kind, s.label)).font(Typo.label(9)).foregroundColor(Tokens.hi))
+                var c = ctx   // [lightfit] a long name stays inside its section (it ran over the next ones)
+                c.clip(to: Path(CGRect(x: x0, y: y, width: max(1, right - x0), height: h)))
+                c.draw(t, at: CGPoint(x: x0 + 4, y: y + 2), anchor: .topLeading)
             }
         }
     }
@@ -654,7 +673,8 @@ struct LightTimeline: View {
 
     /// [ideas] "  ·  Ideas: Freeze Frame · Unfurl …" (else the first note).
     private func ideasLine(_ doc: LightShowDoc) -> String {
-        let motif = doc.motif.map { "  ·  " + $0.title } ?? ""   // [motif]
+        // [motif] said once: a show without Ideas brings its motif as its first note too, with the reason
+        let motif = LightMotif.inNotes(doc.motif, doc.ideas?.picked.isEmpty ?? true ? doc.meta.notes : nil) ? "" : doc.motif.map { "  ·  " + $0.title } ?? ""
         // [seeds] the variation number (Generate keeps it; type it in the sheet to get it back)
         let variation = doc.meta.generator == "summit-autoscript"
             ? doc.meta.seed.map { "  ·  " + L("lv.n", en: "Variation {n}", ["n": String($0)]) } ?? "" : ""
@@ -700,7 +720,7 @@ struct LightTimeline: View {
                 // [motif] which variation of the track's motif this section plays
                 if let m = doc.motif, let i = picked, let v = m.variation(i) {
                     Text(v).font(Typo.small.weight(.medium)).foregroundStyle(Tokens.tube).lineLimit(1).layoutPriority(1)
-                        .help(m.title + "\n" + m.explanation + "\n" + EGStrings.clickAbout)
+                        .help(m.explanation + "\n" + EGStrings.clickAbout)   // (the explanation starts with the motif's name)
                         .onTapGesture { EGWindow.shared.open(entry: EGSource.shared?.entry(motif: m.id)?.id) }   // [guide]
                         .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
                 }

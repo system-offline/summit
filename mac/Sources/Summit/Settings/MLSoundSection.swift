@@ -12,6 +12,7 @@ import SwiftUI
 struct MLSoundSection: View {
     @Environment(AppModel.self) private var app
     @State private var st: [String: Any] = [:]
+    @State private var shownStatus: Data?
     @State private var error: String?
     @State private var showDetails = false
     @State private var whyUID = ""
@@ -29,9 +30,10 @@ struct MLSoundSection: View {
                 content
             }
         }
-        .task {
+        .screenTask {   // [swshell] only while Settings is shown: it is kept alive, a plain .task went on behind every screen
             while !Task.isCancelled {
-                refresh()
+                SettingsPolls.hit("mlStatus")
+                await poll()
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -131,6 +133,19 @@ struct MLSoundSection: View {
         refresh()
     }
 
+    /// [swshell] The 2 s poll: read and compared off the main thread (it asked the database on main), published on change.
+    private func poll() async {
+        guard let s = svc else { return }
+        let r = await Task.detached(priority: .utility) { () -> (Data?, String?) in
+            do { return (try JSONSerialization.data(withJSONObject: s.mlStatus(), options: [.sortedKeys]), nil) } catch { return (nil, "\(error)") }
+        }.value
+        guard !Task.isCancelled else { return }
+        if r.1 != error { error = r.1 }
+        guard let d = r.0, d != shownStatus, let n = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
+        shownStatus = d
+        st = n
+    }
+
     private func refresh() {
         guard let s = svc else { return }
         do {
@@ -138,7 +153,7 @@ struct MLSoundSection: View {
             let n = try s.mlStatus()
             let a = try? JSONSerialization.data(withJSONObject: n, options: [.sortedKeys])
             let b = try? JSONSerialization.data(withJSONObject: st, options: [.sortedKeys])
-            if a == nil || a != b { st = n }
+            if a == nil || a != b { st = n; shownStatus = a }
             if error != nil { error = nil }
         } catch { self.error = "\(error)" }
     }

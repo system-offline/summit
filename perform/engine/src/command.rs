@@ -160,6 +160,12 @@ pub enum Command {
     /// Slip mode (CDJ SLIP): while on, scratching, loops, reverse and pause play over a "shadow"
     /// playhead that keeps going at the set tempo; when they end, playback continues from it.
     Slip { deck: u8, on: bool },
+    /// Gain on top of the automatic gain, dB (-24..12).
+    Trim { deck: u8, db: f64 },
+    /// Bring tracks to one loudness as they load (on by default; a loaded track keeps its gain).
+    AutoGain { on: bool },
+    /// The master's look-ahead limiter (on by default; off = the old soft clip).
+    Limiter { on: bool },
     /// Memory cues (up to 32 per deck, kept sorted).
     MemoryCue {
         deck: u8,
@@ -301,6 +307,11 @@ impl Command {
                 }
                 if let Some(s) = seconds {
                     finite(s, "seconds")?;
+                }
+            }
+            Command::Trim { db, .. } => {
+                if !(-24.0..=12.0).contains(&db) {
+                    return Err(format!("trim must be -24..12 dB, got {db}"));
                 }
             }
             Command::PitchRange { percent, .. } => {

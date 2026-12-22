@@ -42,6 +42,12 @@ public struct BeatGridWhy: Decodable, Sendable, Equatable {
     public var unsureMarkers: Int?
     public var tightCoverage: Double?
     public var coarseBeats: Int?
+    public struct Bar: Decodable, Sendable, Equatable {
+        /// Worth a check by ear: the tracker's downbeats were split, or disagreed with the audio.
+        public var doubtful: Bool?
+    }
+    /// How the bar line was found; nil = analysed before this was recorded.
+    public var bar: Bar?
     /// nil for a constant track (its grid is one tempo already).
     public var `static`: StaticGrid?
 }

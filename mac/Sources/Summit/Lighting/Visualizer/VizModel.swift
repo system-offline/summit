@@ -97,6 +97,7 @@ extension VizVenue {
     /// [spatial] The venue lighting turns on with: "MAIN (pixel bars)" (16 cells per bar) when the Pixel bars setting
     /// is on, else MAIN. The demo stage uses it so lighting-off previews match the rig.
     @MainActor static var active: VizVenue {
+        if let c = LightRigPrefs.custom, let v = load(named: c) { return v }   // [rig]
         guard LightPixelPrefs.on else { return main }
         if let v = load(named: LightPixelPrefs.venueName) { return v }
         var v = main

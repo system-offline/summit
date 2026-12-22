@@ -98,9 +98,9 @@ public final class Engine: @unchecked Sendable {
     /// `.loading` until `snapshot().deck(deck).loadGen == gen` with status `.ready` / `.error`.
     /// The file is opened read-only. `bpm` nil = unknown (loops assume 120, no sync phase).
     @discardableResult
-    public func startLoad(deck: Int, path: String, bpm: Double? = nil) throws -> UInt64 {
+    public func startLoad(deck: Int, path: String, bpm: Double? = nil, lufs: Double? = nil, truePeakDb: Double? = nil) throws -> UInt64 {
         var gen: UInt64 = 0
-        let r = pe_load(h, Int32(deck), path, bpm ?? .nan, &gen)
+        let r = pe_load_levelled(h, Int32(deck), path, bpm ?? .nan, lufs ?? .nan, truePeakDb ?? .nan, &gen)
         if r != PE_OK { throw EngineError.last(r) }
         return gen
     }
@@ -109,8 +109,8 @@ public final class Engine: @unchecked Sendable {
     /// track). Throws `EngineError.loadFailed` with the decoder's message, or `.superseded` if
     /// another load or an eject replaced this one first.
     @discardableResult
-    public func load(deck: Int, path: String, bpm: Double? = nil, timeout: Duration = .seconds(60)) async throws -> DeckFrame {
-        let gen = try startLoad(deck: deck, path: path, bpm: bpm)
+    public func load(deck: Int, path: String, bpm: Double? = nil, lufs: Double? = nil, truePeakDb: Double? = nil, timeout: Duration = .seconds(60)) async throws -> DeckFrame {
+        let gen = try startLoad(deck: deck, path: path, bpm: bpm, lufs: lufs, truePeakDb: truePeakDb)
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
         while true {

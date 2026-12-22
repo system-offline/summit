@@ -89,7 +89,7 @@ final class Router {
     init(initial: Route? = nil, persist: Bool = true) {
         self.persist = persist
         if let initial { route = initial }
-        else if persist, let d = UserDefaults.standard.data(forKey: "route"), let r = try? JSONDecoder().decode(Route.self, from: d) { route = r }
+        else if persist, let d = LibPrefs.object("route") as? Data, let r = try? JSONDecoder().decode(Route.self, from: d) { route = r }
         else { route = Route(.library) }
         syncFlags()
     }
@@ -151,6 +151,7 @@ final class Router {
 
     private func save() {
         guard persist, let d = try? JSONEncoder().encode(route) else { return }
-        UserDefaults.standard.set(d, forKey: "route")
+        // [swshell] FastPrefs: a write to .standard re-evaluated every @AppStorage view in the window, on every switch.
+        LibPrefs.set(d, "route")
     }
 }

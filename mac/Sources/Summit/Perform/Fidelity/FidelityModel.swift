@@ -35,6 +35,7 @@ final class FidelityModel {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
+        timer?.tolerance = 0.1   // [swcpu] wake with the other pollers
         poll()
         snapshotDemo()
     }

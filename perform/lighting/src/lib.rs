@@ -59,6 +59,8 @@ pub mod motion; // [motion] motion vocabulary across wedges + bars, the motion m
 pub mod accents; // [accents] accent punctuation: cues on off-beat stabs, shouts, impacts… (LIGHTING_ACCENTS.md)
 pub mod buildsync; // [buildfix] section starts on the beat the level steps: builds never run into the next section
 pub mod dropsync; // [dropsync] show ↔ audio link: drop anchors, grid provenance, playback warp, sync check
+pub mod moments; // [breakdown] the song breakdown's tension and moments in the generated show
+pub mod flash; // [flash] the photosensitivity limit at the output (flash.rs)
 pub mod energy; // [energy] energy levels: the Low variant of a show, the global level (LIGHTING_ENERGY.md)
 pub mod guide; // [guide] the effects guide (guide/effects.json → Help › Effects Guide, LIGHTING_EFFECTS_GUIDE.md)
 pub mod colorsets; // [colorsets] colour sets: a global colour theme for the night (LIGHTING_COLORSETS.md)

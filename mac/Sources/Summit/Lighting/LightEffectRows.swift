@@ -93,7 +93,7 @@ enum LightRow: String, CaseIterable, Identifiable, Sendable {
         case .chases: L("lr.chases.h", en: "lights stepping fixture to fixture on the beat")
         case .pulses: L("lr.pulses.h", en: "the whole rig hitting with the kick")
         case .moves: L("lr.moves.h", en: "ping-pong, comet, centre out… across the rig, and the fills at phrase ends")
-        case .bars: L("lr.bars.h", en: "anything running up or down a bar. Off: each bar lights whole, one colour")
+        case .bars: L("lr.bars.h", en: "anything running up or down a bar. Off: each bar lights whole, one color")
         case .builds: L("lr.builds.h", en: "chase speeds up into the drop, strobe ramp, wash to white")
         case .blackout: L("lr.blackout.h", en: "one dark beat, then the drop")
         case .accents: L("lr.accents.h", en: "single hits on vocal chops, stabs, risers, impacts")
@@ -130,11 +130,11 @@ enum LightRow: String, CaseIterable, Identifiable, Sendable {
 enum LightMomentNames {
     static let plain: [String: String] = [
         "listening_dark": "Drop to darkness", "zoetrope": "Frozen flashes", "data_scroll": "Rhythm ticker",
-        "physics_body": "Kicked ball of light", "ganzfeld": "Slow colour drift", "earned_colour": "White until the drop",
+        "physics_body": "Kicked ball of light", "ganzfeld": "Slow color drift", "earned_colour": "White until the drop",
         "slow_sheet": "Slow sheet of light", "unfurl": "Lights switch on one by one", "compression": "Closing in",
         "single_source": "One light alone", "note_lights": "A light per note", "freeze": "Freeze frame",
         "pianissimo": "Hush before the drop", "timbre_light": "Light follows the sound's texture",
-        "contrast": "Colour against colour", "afterimage": "Afterimage", "leitmotif": "Colour theme per section",
+        "contrast": "Color against color", "afterimage": "Afterimage", "leitmotif": "Color theme per section",
         "emotional_temperature": "Warm and cool with the harmony", "pixel_patterns": "Bar patterns",
         "pixel_waterfall": "Waterfall", "pixel_sweeps": "Bar sweeps", "pixel_glitter": "Glitter",
         "pair_sweeps": "Mirror sweeps", "accent_punct": "Accents",
@@ -304,7 +304,7 @@ extension LightGenParams {
         guard let b = d.dictionary(forKey: backupKey), let data = b["light.params"] as? Data,
               let old = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         var parts: [String] = []
-        if let pal = old["palette"] as? String, pal != "auto" { parts.append(L("lmig.pal", en: "{p} colours", ["p": LightNames.palette(pal)])) }
+        if let pal = old["palette"] as? String, pal != "auto" { parts.append(L("lmig.pal", en: "{p} colors", ["p": LightNames.palette(pal)])) }
         let ideas = old["ideas"] as? [String: Any]
         let blocks = Array(((old["blocks"] as? [String: Any]) ?? [:]).keys) + Array(((old["blocks2"] as? [String: Any]) ?? [:]).keys)
         if (ideas?["mode"] as? String) == "manual" || (ideas == nil && !blocks.isEmpty), !blocks.isEmpty {

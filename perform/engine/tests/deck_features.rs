@@ -157,6 +157,42 @@ fn instant_double_copies_track_position_and_state() {
     assert_eq!(snap(&mut h).decks[1].gen, 99);
 }
 
+/// The double sounds like its source: stems attached, the same ones muted.
+#[test]
+fn instant_double_takes_the_stems_along() {
+    use perform_engine::stems::{StemAction, StemSet};
+    let (mut core, mut h) = core();
+    unity_mixer(&mut h);
+    let (vocals, rest) = (sine(880.0, 30.0, 0.2), sine(110.0, 30.0, 0.2));
+    let mix: Vec<f32> = vocals.iter().zip(&rest).map(|(a, b)| a + b).collect();
+    let silent = vec![0f32; mix.len()];
+    let t = load(&mut h, 0, mix, Some(120.0));
+    render(&mut core, 256);
+    let set = Arc::new(StemSet::from_f32([&vocals, &silent, &rest], SR, "t"));
+    perform_engine::stems::keep(&set);
+    h.send(Msg::Stems { deck: 0, gen: 1, set }).unwrap();
+    h.command(Command::Stem { deck: 0, stem: 0, action: StemAction::Off, level: None }).unwrap();
+    h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut core, secs(1.0));
+    h.send(Msg::Double { deck: 1, from: 0, track: t, gen: 99 }).unwrap();
+    // Only the double in the master.
+    h.command(Command::Crossfader { value: 1.0 }).unwrap();
+    render(&mut core, secs(0.2));
+    let s = snap(&mut h).decks[1].stems;
+    assert!(s.ready && !s.on[0] && s.on[2], "{s:?}");
+    let x = left(&render(&mut core, secs(0.5)));
+    let vocal: f32 = {
+        let (mut a, mut b) = (0f32, 0f32);
+        for (i, v) in x.iter().enumerate() {
+            let w = 2.0 * std::f32::consts::PI * 880.0 * i as f32 / SR as f32;
+            a += v * w.cos();
+            b += v * w.sin();
+        }
+        2.0 * (a * a + b * b).sqrt() / x.len() as f32
+    };
+    assert!(rms(&x) > 0.05 && vocal < 0.002, "vocals muted on the double too: {vocal}");
+}
+
 #[test]
 fn four_decks_mix_with_crossfader_assign() {
     let (mut core, mut h) = core();

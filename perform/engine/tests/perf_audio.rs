@@ -213,8 +213,9 @@ fn audio_cost_attribution() {
     );
     let base = measure_with(4, 128, 6.0, FULL);
     println!("[perf] attribution, 4 decks @128: full: mean {:.1} p50 {:.1} p99 {:.1} max {:.1}", base.mean, base.p50, base.p99, base.max);
-    let parts: [(&str, Load); 8] = [
+    let parts: [(&str, Load); 9] = [
         ("key-lock stagger", Load { stagger: false, ..FULL }),
+        ("limiter", Load { limiter: false, ..FULL }),
         ("keylock", Load { keylock: false, ..FULL }),
         ("beat FX", Load { fx: false, ..FULL }),
         ("stems", Load { stems: false, ..FULL }),

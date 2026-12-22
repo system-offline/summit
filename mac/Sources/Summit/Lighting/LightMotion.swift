@@ -35,22 +35,24 @@ struct LightMotionParams: Codable, Equatable, Sendable {
 @MainActor enum LightMotionMoves {
     struct Move: Identifiable { var id: String; var name: String; var about: String; var color: Color }
 
-    /// The families the Motion row switches as a whole: sweeps, waves, bounce.
+    /// The families the Motion row switches as a whole: sweeps, waves, bounce, beat.
     enum Family: String, CaseIterable, Identifiable {
-        case sweeps, waves, bounce
+        case sweeps, waves, bounce, beat
         var id: String { rawValue }
         @MainActor var name: String {
             switch self {
             case .sweeps: return L("mo.f.sw", en: "Sweeps")
             case .waves: return L("mo.f.wa", en: "Waves")
             case .bounce: return L("mo.f.bo", en: "Bounce")
+            case .beat: return L("mo.f.be", en: "Beat")
             }
         }
         @MainActor var about: String {
             switch self {
-            case .sweeps: return L("mo.f.sw.h", en: "Lights travelling across the rig: ping-pong, pincer, comet, centre out, outside in, call & response, the build roll, colour sweeps")
+            case .sweeps: return L("mo.f.sw.h", en: "Lights travelling across the rig: ping-pong, pincer, comet, centre out, outside in, call & response, the build roll, color sweeps")
             case .waves: return L("mo.f.wa.h", en: "Brightness rolling across the rig, and fill & drain")
             case .bounce: return L("mo.f.bo.h", en: "Two balls of light bouncing symmetrically, used now and then as an answer")
+            case .beat: return L("mo.f.be.h", en: "Groove lock: drops where the rig plays the track's own kick and bass, and the bars answer in the gaps")
             }
         }
         var ids: [String] {
@@ -58,6 +60,7 @@ struct LightMotionParams: Codable, Equatable, Sendable {
             case .sweeps: return ["ping_pong", "mirror", "comet", "centre_out", "outside_in", "answer", "roll", "colour_sweep"]
             case .waves: return ["wave", "fill"]
             case .bounce: return ["bounce"]
+            case .beat: return ["groove"]
             }
         }
         @MainActor var moves: [Move] { ids.compactMap { id in LightMotionMoves.all.first { $0.id == id } } }
@@ -85,8 +88,10 @@ struct LightMotionParams: Codable, Equatable, Sendable {
                  about: L("mo.an.h", en: "The wedges sweep, then the bars answer with the same sweep"), color: Color(hex: 0xFFC1E3)),
             Move(id: "roll", name: L("mo.ro", en: "Roll"),
                  about: L("mo.ro.h", en: "Builds: sweeps close in faster and faster (1 bar → ⅛) while the lit width opens"), color: Color(hex: 0xFFFFFF)),
-            Move(id: "colour_sweep", name: L("mo.cs", en: "Colour sweep"),
-                 about: L("mo.cs.h", en: "The next colour wipes across the whole rig, then back"), color: Color(hex: 0xC8F08A)),
+            Move(id: "colour_sweep", name: L("mo.cs", en: "Color sweep"),
+                 about: L("mo.cs.h", en: "The next color wipes across the whole rig, then back"), color: Color(hex: 0xC8F08A)),
+            Move(id: "groove", name: L("mo.gr", en: "Groove lock"),
+                 about: L("mo.gr.h", en: "Plays the track's own kick and bass: the middle wedges hit the beats, the outer ones the notes between, the bars answer in the gaps"), color: Color(hex: 0xFF7A5C)),
         ]
     }
 

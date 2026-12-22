@@ -59,18 +59,29 @@ enum AudioOutputLogic {
         var s = d
         if let m = masterPair { s += " · " + AudioOutS.masterPair(pairLabel(m)) }
         if let p = phonesPair, masterPair != nil { s += " · " + AudioOutS.phonesPair(pairLabel(p)) }
-        if fallback != nil { s += " · " + AudioOutS.fallbackShort }
+        if let fallback { s += " · " + (fallback.contains("won't open") ? AudioOutS.wontOpenShort : AudioOutS.fallbackShort) }
         return s
     }
 
     /// The normal player's CoreAudio UID for a player setting: "" = system default (nil),
-    /// "perform" = Perform's device, else a UID.
-    static func playerUID(setting: String, choice: AudioOutputChoice) -> String? {
+    /// "perform" = Perform's device, else a UID. [sw-bugs] A device that isn't in `devices` is unplugged: nil (the
+    /// system default) until it's back, as the decks do. An empty list (not read yet) counts as "don't know".
+    static func playerUID(setting: String, choice: AudioOutputChoice, devices: [OutputDeviceEntry] = []) -> String? {
+        let uid: String?
         switch setting {
-        case "": return nil
-        case AudioOutputModel.playerFollowsPerform: return choice.uid
-        default: return setting
+        case "": uid = nil
+        case AudioOutputModel.playerFollowsPerform: uid = choice.uid
+        default: uid = setting
         }
+        guard let uid, !devices.isEmpty, !devices.contains(where: { $0.uid == uid }) else { return uid }
+        return nil
+    }
+
+    /// [sw-bugs] The engine knows the pick by its CoreAudio UID and says so in its messages
+    /// ("AppleUSBAudioEngine:… isn't connected"): the device's name instead.
+    static func named(_ message: String?, choice: AudioOutputChoice) -> String? {
+        guard let message, let uid = choice.uid, let name = choice.name else { return message }
+        return message.replacingOccurrences(of: uid, with: name)
     }
 }
 
@@ -83,10 +94,15 @@ final class AudioOutputModel {
     private(set) var choice: AudioOutputChoice
     /// Switch to a known controller when it's plugged in (toast with Undo).
     var autoSwitch: Bool { didSet { prefs.set(autoSwitch, forKey: "autoSwitch") } }
+    /// The master's look-ahead limiter, and tracks brought to one loudness as they load. Both on by default.
+    var limiter: Bool { didSet { prefs.set(limiter, forKey: "limiter"); sendLevels() } }
+    var autoGain: Bool { didSet { prefs.set(autoGain, forKey: "autoGain"); sendLevels() } }
     /// The normal player: "" = system default, "perform" = same as Perform, else a CoreAudio UID.
     var playerSetting: String { didSet { prefs.set(playerSetting, forKey: "player"); applyPlayer() } }
 
     @ObservationIgnored weak var engine: Engine?
+    /// The last choice an engine was handed (tests).
+    @ObservationIgnored private(set) var handedToEngine: AudioOutputChoice?
     @ObservationIgnored weak var toasts: ToastCenter?
     @ObservationIgnored weak var player: PlayerStore?
     @ObservationIgnored private let prefs: UserDefaults
@@ -99,6 +115,8 @@ final class AudioOutputModel {
         let p = prefs ?? UserDefaults(suiteName: UITest.isRequested ? "summit.uitest.audioOutput" : "summit.audioOutput") ?? .standard
         self.prefs = p
         choice = (p.data(forKey: "choice")).flatMap { try? JSONDecoder().decode(AudioOutputChoice.self, from: $0) } ?? AudioOutputChoice()
+        limiter = p.object(forKey: "limiter") as? Bool ?? true
+        autoGain = p.object(forKey: "autoGain") as? Bool ?? true
         autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
         playerSetting = p.string(forKey: "player") ?? ""
     }
@@ -135,17 +153,26 @@ final class AudioOutputModel {
 
     /// Hand the choice to the engine (returns at once; the output thread reopens) and the player.
     func apply() {
-        engine?.setOutputPick(device: choice.uid, pairs: choice.pairs)
+        if let engine {
+            engine.setOutputPick(device: choice.uid, pairs: choice.pairs)
+            handedToEngine = choice
+        }
         applyPlayer()
     }
 
     func attach(engine: Engine) {
         self.engine = engine
+        sendLevels()
         apply()
     }
 
+    private func sendLevels() {
+        try? engine?.send(json: #"{"type":"limiter","on":\#(limiter)}"#)
+        try? engine?.send(json: #"{"type":"auto_gain","on":\#(autoGain)}"#)
+    }
+
     private func applyPlayer() {
-        player?.setOutputDevice(uid: AudioOutputLogic.playerUID(setting: playerSetting, choice: choice))
+        player?.setOutputDevice(uid: AudioOutputLogic.playerUID(setting: playerSetting, choice: choice, devices: devices))
     }
 
     /// The engine's live output changed: tell the user once when the pick went missing.
@@ -192,6 +219,7 @@ final class AudioOutputModel {
         let old = devices
         guard list != old else { return }
         devices = list
+        applyPlayer()   // [sw-bugs] its device may have gone (or come back)
         guard autoSwitch, !initial, let target = AudioOutputLogic.autoSwitchTarget(old: old, new: list, choice: choice) else { return }
         let before = choice
         choose(target)
@@ -222,7 +250,12 @@ enum AudioOutS {
     static var knownController: String { t("knownController", "controller") }
     static func notConnected(_ n: String) -> String { t("notConnected", "{n} (not connected)", ["n": n]) }
     static var fallbackShort: String { t("fallbackShort", "picked device missing") }
+    /// [sw-bugs] The engine: "X won't open: playing on Y until it does".
+    static var wontOpenShort: String { t("wontOpenShort", "picked device won't open") }
     static var autoSwitch: String { t("autoSwitch", "Switch to a controller when it's plugged in") }
+    static var limiter: String { t("limiter", "Limit the master so loud mixes never clip") }
+    static var autoGain: String { t("autoGain", "Match track loudness on load") }
+    static var autoGainHelp: String { t("autoGainHelp", "Applies to the next track you load. A track already on a deck keeps its level.") }
     static func switched(_ n: String, _ s: String) -> String { t("switched", "{n} plugged in: playing on {s}", ["n": n, "s": s]) }
     static var playerTitle: String { t("playerTitle", "Normal player output") }
     static var playerSame: String { t("playerSame", "Same as Perform") }

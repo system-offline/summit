@@ -61,6 +61,19 @@ class PerformLiveView: NSView, PerformFrameSink {
     func render(_ m: PerformModel) {}
 }
 
+/// [swperf] Scroll steps on a fader or knob add up over one gesture. Each step used to start from the control's value,
+/// and the detent at the centre (pitch, EQ, filter) swallowed every small one: a slow or Shift-fine scroll never left it.
+struct PerformScrollTravel {
+    private var at = 0.0
+    private var last = -1.0
+    mutating func next(from now: Double, by d: Double, time: Double = CACurrentMediaTime()) -> Double {
+        if time - last > 0.5 || abs(at - now) > 0.03 { at = now }   // a new gesture, or something else moved it
+        last = time
+        at = min(max(at + d, 0), 1)
+        return at
+    }
+}
+
 /// A fader (SummitUI `Fader`'s look: 2 pt track, value fill, 22×6 cap; horizontal: 6×18 cap) drawn with CALayers by
 /// the frame loop. Click or drag puts the cap there (Shift: fine, relative), scroll nudges, double-click resets,
 /// hover lights the cap. The value is read untracked (`get`) every frame and redrawn only when it changes.
@@ -140,6 +153,7 @@ final class PerformLiveFaderView: PerformLiveView {
         if e.modifierFlags.contains(.shift) { fineFrom = (frac, p); redraw() } else { fineFrom = nil; set(frac: fracAt(p)) }
     }
     override func mouseDragged(with e: NSEvent) {
+        guard dragging else { return }   // [swperf] a hand that moves a pixel during the double-click undid the reset
         let p = convert(e.locationInWindow, from: nil)
         if e.modifierFlags.contains(.shift) {
             if fineFrom == nil { fineFrom = (frac, p) }
@@ -155,8 +169,9 @@ final class PerformLiveFaderView: PerformLiveView {
     override func scrollWheel(with e: NSEvent) {
         let d = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 8
         let fine = e.modifierFlags.contains(.shift) ? 0.2 : 1
-        set(frac: frac + Double(e.isDirectionInvertedFromDevice ? -d : d) / 300 * fine)
+        set(frac: scroll.next(from: frac, by: Double(e.isDirectionInvertedFromDevice ? -d : d) / 300 * fine))
     }
+    private var scroll = PerformScrollTravel()
 
     private var tracking: NSTrackingArea?
     override func updateTrackingAreas() {
