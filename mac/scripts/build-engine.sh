@@ -19,6 +19,18 @@ if ! cmp -s "$src" "$dst"; then
     cp "$src" "$dst"
 fi
 echo "engine: $dst ($(du -h "$dst" | cut -f1))"
+# [r31] SwiftPM doesn't rebuild Swift code when the engine's C header changes: old objects then read the new structs at
+# the old offsets (NaN knobs, segfaults). A changed header clears this checkout's compiled Swift, once.
+now="$(shasum -a 256 "$here/Sources/CPerformEngine/include/"*.h | shasum -a 256 | cut -d' ' -f1)"
+stamp="$here/Engine/lib/.header-sum"
+if [ "$(cat "$stamp" 2>/dev/null || true)" != "$now" ]; then
+    for d in "$here"/.build*/arm64-apple-macosx/debug "$here"/.build*/arm64-apple-macosx/release; do
+        [ -d "$d" ] || continue
+        echo "engine: the header changed, clearing $d"
+        rm -rf "$d"
+    done
+    echo "$now" >"$stamp"
+fi
 # Stems agent: the native stems separator (perform/stems/native, built by perform/stems/build.rs and
 # dlopen'd on first use) and the MLX runtime it links (perform/stems/tools/fetch-mlx.sh). bundle.sh
 # puts these three in Contents/Frameworks; `swift build` runs find them at their build paths.
