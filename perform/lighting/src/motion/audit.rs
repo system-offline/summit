@@ -211,7 +211,7 @@ pub fn audit(show: &Show, venue: &Venue) -> Report {
     let spb = 60.0 / bpm;
     let ps = Arc::new(r.prepare(show.clone()));
     r.decks[0] = Some(DeckShow { show: ps.clone(), gen: Some(1) });
-    let settings = Settings { autoloop: None, ..Default::default() };
+    let settings = Settings { autoloop: None, flash_limit: 0, ..Default::default() } /* the show as written */;
     let x_of = |fi: usize| venue.fixtures[fi].position.map(|p| p[0]).unwrap_or(0.0);
     let mut wedges = venue.resolve_group("wedges");
     let mut bars = venue.resolve_group("bars");

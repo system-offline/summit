@@ -303,6 +303,9 @@ fixture fades in on the next phrase, or the beat comes back with the full rig.
 
 ### 14. Pianissimo Drop
 
+(2026-12: Auto picks it in the Restraint style only; elsewhere it is added by hand. As an automatic choice it dimmed
+the first drop of one track in three to 12 %, which reads as a broken show.)
+
 **Looks and feels like:** the first drop hits with all its motion (chases, pulses, the drop hit), but at 5–15 % of
 full, as if seen from far away or through smoked glass. Eyes adapt within seconds, so the patterns stay legible
 *(unsourced: dark adaptation)*. It reads as cool and controlled, a promise. The second drop lands at full level and

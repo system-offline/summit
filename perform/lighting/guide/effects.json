@@ -64,7 +64,7 @@
    "looks": "Wedges carry the motif at tempo; bars pulse and sit out every other drop phrase. Pixel patterns default 65 % on 53-ch bars.",
    "triggers": [
     "Motif choice: no style bonus (music decides).",
-    "Ideas lean towards physics_body, data_scroll, timbre_light, pianissimo, compression, freeze, unfurl, leitmotif, emotional_temperature, pixel_patterns: +0.12 each; earned_colour −0.15.",
+    "Ideas lean towards physics_body, data_scroll, timbre_light, compression, freeze, unfurl, leitmotif, emotional_temperature, pixel_patterns: +0.12 each; earned_colour −0.15.",
     "Scheme prior 0.8: blood_red, fire, deep_cool, techno_rw; 0.7: uv_punch, red_blue; unlisted schemes 0.15 (weight 0.2 of the score).",
     "Strobe 50 %: drop-downbeat strobe 1 beat; no impact flashes (need ≥ 60 %)."
    ],
@@ -173,7 +173,7 @@
    "looks": "Centre-out bursts on the wedges, long 2-beat strobe on every drop, 2 beats of black before drops; pixel patterns default 80 %.",
    "triggers": [
     "Motif: Centre-out shapes +0.15, Pulse +0.08.",
-    "Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pianissimo, pixel_patterns; ganzfeld, single_source, note_lights −0.25.",
+    "Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pixel_patterns; ganzfeld, single_source, note_lights −0.25.",
     "Schemes: fire, ice_fire, festival 0.8; magenta_cyan 0.6.",
     "Build drama 100 % + a quiet build (energy < 0.5): 'tension' builds, the room dims, only the chase pulses."
    ],
@@ -322,7 +322,7 @@
     "< 30 %: no phrase-end fills. < 35 %: Pulse motif +0.15.",
     "< 40 %: Slow Sheet may take verses; Compression alternates the other way.",
     "≥ 55 %: groove mirror sweeps (1-beat steps ≥ 75 %).",
-    "> 75 %: Run/Chase motif +0.08. > 80 %: motif steps on 8ths; drops cut into 4-bar phrases (no drop fills); Build chase reaches 1/16 beat.",
+    "> 75 %: Run/Chase motif +0.08. > 80 %: motif steps on 8ths; drops cut into 4-bar phrases (no drop fills); Build chase reaches ⅛ beat sooner.",
     "Moving phrases share = 30 % + 70 % × Movement (+15 % for chase/alternate motifs).",
     "Pulse floor glow = 0.3 × (1 − Movement).",
     "Ideas: physics_body +0.1 × Movement; pair/pixel sweeps ±(Movement − 50 %); physics body needs ≥ 30 %.",
@@ -562,7 +562,7 @@
     "kind": "setting",
     "key": "emotion"
    },
-   "summary": "Strength of Emotional Temperature: key/mood shifts colour (minor cooler and greyer, major warmer and richer).",
+   "summary": "Strength of Emotional Temperature: key/mood shifts colour (minor cooler, major warmer and richer).",
    "looks": "Whole-rig colour temperature and saturation per section; hues stay.",
    "triggers": [
     "With a scheme: per section temperature −0.7 × strength × valence, saturation down with tension and minor mood."
@@ -732,7 +732,7 @@
     "Build effect needs Build drama > 0: 4 bars, 8 bars > 75 % (into a drop); 4/8/16 when not into a drop."
    ],
    "controls": [
-    "Advanced › Build drama, Strobe, Movement (chase reaches 1/16 beat > 80 %)."
+    "Advanced › Build drama, Strobe, Movement (chase reaches ⅛ beat sooner > 80 %)."
    ],
    "interactions": [
     "Energy Low: no Build effect, the motif's own swell only.",
@@ -883,7 +883,7 @@
    "triggers": [
     "Strobe > 0: drop downbeat (1 beat, ½-beat rate; > 75 %: 2 beats, ¼).",
     "≥ 25 % with Build drama 0: last 1 bar of builds into drops (2 bars > 75 %).",
-    "Build drama > 0: ramp inside the Build effect over the last 60 % × amount of the build, ½ → 1/16 beat.",
+    "Build drama > 0: ramp inside the Build effect over the last 60 % × amount of the build, ½ → ⅙ beat.",
     "≥ 60 %: white flash (not a strobe) on impacts."
    ],
    "controls": [
@@ -2370,6 +2370,40 @@
    }
   },
   {
+   "id": "motion.motion_move.groove",
+   "section": "motion",
+   "name": "Groove lock",
+   "code": {
+    "kind": "motion_move",
+    "key": "groove"
+   },
+   "summary": "The rig plays the track's own kick and bass, and the bars answer in the gaps.",
+   "looks": "The six middle wedges hit on the beats, the outer pairs on the notes between them (left and right in turn, both together for a centred motif), the bars strike one after another where the low end leaves room. A bar where the bass stops goes dark.",
+   "triggers": [
+    "Drops and choruses with a kick and at least two low notes a bar",
+    "Opens the drop when the low end is syncopated (1.5 or more notes a bar off the beat); a straight kick gets it as the 2nd phrase (first drop) or the 3rd (later drops)",
+    "The pattern is the one most bars of the phrase share, on 16ths; running 16ths are thinned to 8ths; every fourth bar keeps its own fill"
+   ],
+   "controls": [
+    "Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves",
+    "Generate sheet › Motion › Beat checkbox, or Single moves › Groove lock chip: click to leave it out (the others cover)"
+   ],
+   "interactions": [
+    "Off → that phrase takes the drop move instead",
+    "Mirror sweeps and the pixel languages take every second phrase of a long drop"
+   ],
+   "opt_in": false,
+   "tally": [
+    "block:motion_groove"
+   ],
+   "visual": {
+    "kind": "move",
+    "move": "groove",
+    "shape": "linear",
+    "var": "statement"
+   }
+  },
+  {
    "id": "settings.setting.motion",
    "section": "settings",
    "name": "Sweeps & moves (was Motion)",
@@ -3053,6 +3087,7 @@
    "looks": "Wedges: only the centre glows 2700 K at 25 %, breathing ±10 % over 16 bars; every ~48 bars all wedges rise to 12 % for a bar. Bars black.",
    "triggers": [
     "Needs an intro or break with no kick under 35 % energy",
+    "Also a voice alone: a quiet part that is sung in at least 80 % of its bars with almost no low end, or an exposed lead (off with Big moments)",
     "Score 0.45, +0.15 when ≥ 16 bars",
     "Style: Chill and Restraint +0.12; Party and Big Room −0.25",
     "Intensity 0.4: score penalised below Boldness ≈ 8 % (−1.2 × the shortfall)",
@@ -3304,9 +3339,10 @@
    "summary": "The first of two drops plays all its motion at a whisper so the second lands big.",
    "looks": "Everything in the first drop keeps moving but scaled to 12 % brightness; the second drop plays at full level.",
    "triggers": [
+    "Auto picks it in the Restraint style only; elsewhere add it with + (a first drop at 12 % reads as a broken show unless you asked for it)",
     "Needs two drops, the first no more than 5 % stronger than the second and within 20 % energy",
     "Score 0.5 + up to 0.2 the closer the two are",
-    "Style: Club, Big Room, Restraint +0.12; Party −0.25",
+    "Style: Restraint +0.12",
     "Intensity 0.7: score penalised below Boldness ≈ 54 % (−1.2 × the shortfall)",
     "One-drop tracks: only by hand (Also hold back a single drop); Auto never fits them"
    ],

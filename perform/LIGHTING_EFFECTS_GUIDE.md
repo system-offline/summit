@@ -32,7 +32,7 @@ The default preset: intensity 85 %, strobe 50 %, movement 60 %, chase ×1, colou
 **What triggers it**
 
 - Motif choice: no style bonus (music decides).
-- Ideas lean towards physics_body, data_scroll, timbre_light, pianissimo, compression, freeze, unfurl, leitmotif, emotional_temperature, pixel_patterns: +0.12 each; earned_colour −0.15.
+- Ideas lean towards physics_body, data_scroll, timbre_light, compression, freeze, unfurl, leitmotif, emotional_temperature, pixel_patterns: +0.12 each; earned_colour −0.15.
 - Scheme prior 0.8: blood_red, fire, deep_cool, techno_rw; 0.7: uv_punch, red_blue; unlisted schemes 0.15 (weight 0.2 of the score).
 - Strobe 50 %: drop-downbeat strobe 1 beat; no impact flashes (need ≥ 60 %).
 
@@ -117,7 +117,7 @@ Festival preset: intensity 100 %, strobe 90 %, movement 75 %, colour variety 50 
 **What triggers it**
 
 - Motif: Centre-out shapes +0.15, Pulse +0.08.
-- Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pianissimo, pixel_patterns; ganzfeld, single_source, note_lights −0.25.
+- Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pixel_patterns; ganzfeld, single_source, note_lights −0.25.
 - Schemes: fire, ice_fire, festival 0.8; magenta_cyan 0.6.
 - Build drama 100 % + a quiet build (energy < 0.5): 'tension' builds, the room dims, only the chase pulses.
 
@@ -237,7 +237,7 @@ Not just 'busy': it steers motif choice, step speed, fills, how often moves run,
 - < 30 %: no phrase-end fills. < 35 %: Pulse motif +0.15.
 - < 40 %: Slow Sheet may take verses; Compression alternates the other way.
 - ≥ 55 %: groove mirror sweeps (1-beat steps ≥ 75 %).
-- > 75 %: Run/Chase motif +0.08. > 80 %: motif steps on 8ths; drops cut into 4-bar phrases (no drop fills); Build chase reaches 1/16 beat.
+- > 75 %: Run/Chase motif +0.08. > 80 %: motif steps on 8ths; drops cut into 4-bar phrases (no drop fills); Build chase reaches ⅛ beat sooner.
 - Moving phrases share = 30 % + 70 % × Movement (+15 % for chase/alternate motifs).
 - Pulse floor glow = 0.3 × (1 − Movement).
 - Ideas: physics_body +0.1 × Movement; pair/pixel sweeps ±(Movement − 50 %); physics body needs ≥ 30 %.
@@ -415,7 +415,7 @@ Dims everything except drops: drops × (1 − 0.15 r), builds × (1 − 0.3 r), 
 
 ### Emotion
 
-Strength of Emotional Temperature: key/mood shifts colour (minor cooler and greyer, major warmer and richer).
+Strength of Emotional Temperature: key/mood shifts colour (minor cooler, major warmer and richer).
 
 ![Emotion](lighting/guide/strips/settings.setting.emotion.png)
 
@@ -1360,6 +1360,32 @@ The next colour wipes across the whole rig, then back.
 
 <sub>`motion.motion_move.colour_sweep` · motion_move `colour_sweep`</sub>
 
+### Groove lock
+
+The rig plays the track's own kick and bass, and the bars answer in the gaps.
+
+![Groove lock](lighting/guide/strips/motion.motion_move.groove.png)
+
+**On the rig.** The six middle wedges hit on the beats, the outer pairs on the notes between them (left and right in turn, both together for a centred motif), the bars strike one after another where the low end leaves room. A bar where the bass stops goes dark.
+
+**What triggers it**
+
+- Drops and choruses with a kick and at least two low notes a bar
+- Opens the drop when the low end is syncopated (1.5 or more notes a bar off the beat); a straight kick gets it as the 2nd phrase (first drop) or the 3rd (later drops)
+- The pattern is the one most bars of the phrase share, on 16ths; running 16ths are thinned to 8ths; every fourth bar keeps its own fill
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never; Movement < 15 % or a wash motif → no moves
+- Generate sheet › Motion › Beat checkbox, or Single moves › Groove lock chip: click to leave it out (the others cover)
+
+**Interactions**
+
+- Off → that phrase takes the drop move instead
+- Mirror sweeps and the pixel languages take every second phrase of a long drop
+
+<sub>`motion.motion_move.groove` · motion_move `groove`</sub>
+
 ## Pixel effects
 
 Patterns drawn on the 16 segments of each bar (only when the bars run in 53-ch mode; in 8-ch mode each bar shows one colour). The Pixel effects switch governs these patterns only: sweeps across fixtures come from the Motif and the Motion kit.
@@ -1755,6 +1781,7 @@ Near darkness: one warm centre glow that breathes, with a rare dim room reminder
 **What triggers it**
 
 - Needs an intro or break with no kick under 35 % energy
+- Also a voice alone: a quiet part that is sung in at least 80 % of its bars with almost no low end, or an exposed lead (off with Big moments)
 - Score 0.45, +0.15 when ≥ 16 bars
 - Style: Chill and Restraint +0.12; Party and Big Room −0.25
 - Intensity 0.4: score penalised below Boldness ≈ 8 % (−1.2 × the shortfall)
@@ -1938,9 +1965,10 @@ The first of two drops plays all its motion at a whisper so the second lands big
 
 **What triggers it**
 
+- Auto picks it in the Restraint style only; elsewhere add it with + (a first drop at 12 % reads as a broken show unless you asked for it)
 - Needs two drops, the first no more than 5 % stronger than the second and within 20 % energy
 - Score 0.5 + up to 0.2 the closer the two are
-- Style: Club, Big Room, Restraint +0.12; Party −0.25
+- Style: Restraint +0.12
 - Intensity 0.7: score penalised below Boldness ≈ 54 % (−1.2 × the shortfall)
 - One-drop tracks: only by hand (Also hold back a single drop); Auto never fits them
 
@@ -2320,7 +2348,7 @@ Build sections: the motif develops (widening, ½× → 2× speed, level 35 → 9
 
 **How you control it**
 
-- Advanced › Build drama, Strobe, Movement (chase reaches 1/16 beat > 80 %).
+- Advanced › Build drama, Strobe, Movement (chase reaches ⅛ beat sooner > 80 %).
 
 **Interactions**
 
@@ -2435,7 +2463,7 @@ Summary of every generator strobe/flash and its threshold.
 
 - Strobe > 0: drop downbeat (1 beat, ½-beat rate; > 75 %: 2 beats, ¼).
 - ≥ 25 % with Build drama 0: last 1 bar of builds into drops (2 bars > 75 %).
-- Build drama > 0: ramp inside the Build effect over the last 60 % × amount of the build, ½ → 1/16 beat.
+- Build drama > 0: ramp inside the Build effect over the last 60 % × amount of the build, ½ → ⅙ beat.
 - ≥ 60 %: white flash (not a strobe) on impacts.
 
 **How you control it**

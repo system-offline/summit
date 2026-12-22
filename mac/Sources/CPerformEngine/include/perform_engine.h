@@ -361,7 +361,8 @@ typedef struct PELightFrame {
     float weights[PE_LIGHT_DECKS];      /* per-deck mix weight, 0 = not contributing */
     double positions[PE_LIGHT_DECKS];   /* seconds each deck was rendered at */
     uint32_t jobs_running;
-    uint32_t _pad2;
+    /* [flash] 1 = the flash limit is holding the rig back right now */
+    uint32_t flash_limiting;
     uint8_t roles[PE_LIGHT_DECKS];       /* [mixlight] now: 0 off, 1 lead, 2 second primary, 3 layer */
     uint8_t layer[PE_LIGHT_DECKS];       /* [mixlight] kind: 1 = layer (inferred or chosen) */
     uint8_t role_choice[PE_LIGHT_DECKS]; /* [mixlight] the user's choice: 0 auto, 1 primary, 2 layer, 3 off */

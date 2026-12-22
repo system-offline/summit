@@ -502,6 +502,7 @@ final class LightModel {
         try? l.setFollow(followMode)
         try? l.setAutoloop(autoloop)
         try? l.setBlackout(blackout)
+        LightFlashLimit.shared.apply(to: l)   // [flash] the photosensitivity limit
         LightEnergy.shared.apply(to: l)   // [energy] the remembered level (Low / High)
         LColorSets.shared.apply(to: l)   // [colorsets] the remembered colour set and theme
         applyOutput(output, announce: false)
@@ -526,6 +527,7 @@ final class LightModel {
         engine = nil
         liveSource = nil
         isOn = false
+        LightFlashLimit.shared.note(limiting: false)
         fps = 0; renderMicros = 0; outputOK = false; outputError = nil; outputName = nil
         deckLight = Array(repeating: .none, count: Lighting.decks); deckWeight = Array(repeating: 0, count: Lighting.decks)
         mix = LightMixState()
@@ -590,6 +592,7 @@ final class LightModel {
         let f = e.lighting.frame()
         let newFps = Double(f.fps).rounded()
         if newFps != fps { fps = newFps }
+        LightFlashLimit.shared.note(limiting: f.flashLimiting)   // [flash]
         let us = (Double(f.renderMicros) * 10).rounded() / 10
         if abs(us - renderMicros) > 0.5 { renderMicros = us }
         // [rig] Blackout and the master moved on a control surface (Control One): the screen used to keep showing its own.

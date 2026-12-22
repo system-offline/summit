@@ -54,6 +54,8 @@ pub struct Status {
     pub energy: crate::energy::live::EnergyStatus,
     /// [colorsets] the night's theme and each deck's variant in it.
     pub theme: crate::colorsets::live::ThemeStatus,
+    /// [flash] the flash limit, and whether it is holding back.
+    pub flash: crate::flash::FlashStatus,
 }
 
 #[derive(Default)]
@@ -590,6 +592,7 @@ fn run(
             r.live.status_into(&mut st.live, now);
             r.energy.status_into(&mut st.energy); // [energy]
             r.theme.status_into(&mut st.theme); // [colorsets]
+            st.flash = r.flash.status();
             if let Some(h) = surface.as_mut() {
                 h.feedback(st);
                 last_status.clone_from(st);

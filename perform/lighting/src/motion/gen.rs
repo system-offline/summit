@@ -67,10 +67,11 @@ pub enum Move {
     Answer,
     Roll,
     ColourSweep,
+    Groove,
 }
 
 impl Move {
-    pub const ALL: [Move; 11] = [Move::PingPong, Move::Bounce, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Wave, Move::Mirror, Move::Fill, Move::Answer, Move::Roll, Move::ColourSweep];
+    pub const ALL: [Move; 12] = [Move::PingPong, Move::Bounce, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Wave, Move::Mirror, Move::Fill, Move::Answer, Move::Roll, Move::ColourSweep, Move::Groove];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -85,6 +86,7 @@ impl Move {
             Move::Answer => "answer",
             Move::Roll => "roll",
             Move::ColourSweep => "colour_sweep",
+            Move::Groove => "groove",
         }
     }
 
@@ -98,6 +100,18 @@ impl Move {
     }
 
     /// (EN, JA).
+    /// [looks] What it looks like from the floor: chevrons, diagonals, blocks of light or alternating halves.
+    pub fn picture(self) -> u8 {
+        match self {
+            Move::CentreOut | Move::OutsideIn | Move::Mirror | Move::Wave => 0,
+            Move::PingPong | Move::Comet => 1,
+            Move::Fill | Move::ColourSweep => 2,
+            Move::Bounce => 3,
+            Move::Answer => 4,
+            Move::Groove => 5,
+            Move::Roll => 6,
+        }
+    }
     pub fn name(self) -> (&'static str, &'static str) {
         match self {
             Move::PingPong => ("Ping-pong sweep", "往復スイープ"),
@@ -111,6 +125,7 @@ impl Move {
             Move::Answer => ("Call & response", "コール＆レスポンス"),
             Move::Roll => ("Roll into the drop", "ドロップへのロール"),
             Move::ColourSweep => ("Colour sweep", "カラースイープ"),
+            Move::Groove => ("Groove lock", "グルーヴロック"),
         }
     }
 
@@ -127,6 +142,7 @@ impl Move {
             Move::Fill => ("The wedges fill up across the stage and drain again; the bars fill bottom to top with them", "ウェッジがステージを満たしては引き、バーも一緒に下から上へ満ちる"),
             Move::Answer => ("The wedges sweep, then the bars answer with the same sweep", "ウェッジがスイープし、バーが同じ動きで応える"),
             Move::Roll => ("Builds: sweeps close in faster and faster (1 bar → ⅛) while the lit width opens", "ビルド：スイープが次第に速く（1 小節 → ⅛）閉じ、点灯幅が広がる"),
+            Move::Groove => ("Plays the track's own kick and bass: the middle wedges hit the beats, the outer ones the notes between, the bars answer in the gaps", "曲自身のキックとベースを光で弾く：中央のウェッジが拍、外側がその間の音、バーは隙間で応える"),
             Move::ColourSweep => ("The next colour wipes across the whole rig, then back", "次の色がリグ全体を拭うように広がり、また戻る"),
         }
     }
@@ -171,6 +187,8 @@ pub struct PhraseIn<'a> {
     pub has_kick: bool,
     /// 0..1 loudness of the phrase within the track.
     pub energy: f32,
+    /// [looks] The moves of the section before.
+    pub before: &'a [Move],
 }
 
 /// What a phrase gets: cues for the wedges and the bars (their `intensity` / `intensity_to` are
@@ -195,6 +213,9 @@ pub struct Kit {
     pub calm: Option<Move>,
 }
 
+/// How far the floor under a drop's moving light jumps on each kick.
+pub const PUMP: f32 = 0.5;
+
 pub struct Director {
     pub kit: Kit,
     seed: u64,
@@ -214,6 +235,11 @@ pub struct Director {
     /// Pixel effects Off: each bar lights as one colour (moves pass across the bars, never along or
     /// graphed on their pixels). The user turned pixel effects off and still saw moves drawn per pixel.
     whole_bars: bool,
+    /// The track's low-end strikes and its other onsets, one flag per 16th from show beat 0.
+    low: Vec<bool>,
+    /// [flash] 16ths between two strikes of one light, so none of them flashes over three times a second.
+    gap: i32,
+    high: Vec<bool>,
 }
 
 fn h01(seed: u64, a: u64, b: u64) -> f32 {
@@ -240,6 +266,56 @@ fn pick(pool: &[(Move, f32)], on: &[Move], not: &[Option<Move>], seed: u64, salt
     Some(v[v.len() - 1].0)
 }
 
+/// How late the detected kicks sit after the grid's beats (s, 0–60 ms: the detector fires on the body of a
+/// kick, not its edge). Unallowed for, a 50 ms lag puts every kick on the next 16th.
+fn onset_lag(a: &Analysis) -> f64 {
+    let beat = 60.0 / a.bpm.max(1.0);
+    let on = |lag: f64| {
+        a.kicks.iter().filter(|t| {
+            let x = (**t - a.beat_offset_ms / 1000.0 - lag + 0.5 * beat).rem_euclid(beat) - 0.5 * beat;
+            x.abs() < 0.02
+        }).count()
+    };
+    (0..=12).map(|k| k as f64 * 0.005).map(|l| (l, on(l))).fold((0.0, 0), |b, x| if x.1 > b.1 { x } else { b }).0
+}
+
+/// Onset times (s) on the show's 16ths, from beat 0.
+fn sixteenths(a: &Analysis, times: &[f64], lag: f64) -> Vec<bool> {
+    let step = 15.0 / a.bpm.max(1.0);
+    let mut v = vec![false; ((a.duration - a.beat_offset_ms / 1000.0) / step).clamp(0.0, 200_000.0) as usize + 1];
+    for t in times {
+        let i = ((t - lag - a.beat_offset_ms / 1000.0) / step).round();
+        if i >= 0.0 && (i as usize) < v.len() {
+            v[i as usize] = true;
+        }
+    }
+    v
+}
+
+/// A phrase's rhythm: per bar the 16ths struck. The pattern most bars share stands in for each bar (the
+/// detector misses notes), but a bar that drops out keeps its own silence, and every fourth its own fill.
+fn bar_masks(v: &[bool], start: f64, end: f64) -> Vec<u16> {
+    let s0 = (start * 4.0).round() as i64;
+    let nb = (((end - start) / 4.0).round() as usize).clamp(1, 64);
+    let own: Vec<u16> = (0..nb).map(|b| (0..16).filter(|k| usize::try_from(s0 + (b * 16 + k) as i64).ok().and_then(|i| v.get(i)).copied().unwrap_or(false)).fold(0, |m, k| m | 1 << k)).collect();
+    let mut shared: u16 = (0..16).filter(|k| 2 * own.iter().filter(|m| **m >> k & 1 == 1).count() >= nb).fold(0, |m, k| m | 1 << k);
+    if shared.count_ones() > 9 {
+        shared &= 0x5555; // running 16ths: the 8ths carry it (faster is a strobe)
+    }
+    own.iter()
+        .enumerate()
+        .map(|(b, &m)| {
+            if 2 * (m & shared).count_ones() < shared.count_ones() {
+                m & 0x5555
+            } else if b % 4 == 3 {
+                shared | m & 0x5555
+            } else {
+                shared
+            }
+        })
+        .collect()
+}
+
 impl Director {
     /// None = no moves (Motion off, Movement near 0, a wash motif, or every move switched off).
     pub fn new(a: &Analysis, p: &GenParams, m: &Motif, prof: &Profile) -> Option<Director> {
@@ -254,7 +330,6 @@ impl Director {
         use crate::motif::Shape as S;
         let half = prof.pulse == Pulse::HalfTime;
         let driving = prof.pulse == Pulse::Driving;
-        let swung = prof.pulse == Pulse::Swung;
         // the travelling moves that agree with the motif's shape
         let travel: Vec<(Move, f32)> = match m.shape {
             S::Linear => vec![(Move::PingPong, 1.0 + 0.3 * half as u8 as f32), (Move::Comet, 0.7 + 0.5 * driving as u8 as f32)],
@@ -289,8 +364,12 @@ impl Director {
         let nm = |x: Option<Move>| x.map(|m| m.name().0.to_lowercase()).unwrap_or_else(|| "the motif".into());
         let why = format!("motion kit: {} in the grooves, {} on the drops, {} as the answer, {} in the quiet parts", nm(kit.groove), nm(kit.drop), nm(kit.second), nm(kit.calm));
         let en = p.energy.profile(); // [energy] ×1 at High
+        let lag = onset_lag(a);
         Some(Director {
             whole_bars: p.spatial.pixel_fx == "off",
+            low: sixteenths(a, &a.kicks, lag),
+            gap: (0.35 * a.bpm.max(1.0) as f32 / 15.0).ceil() as i32,
+            high: sixteenths(a, &a.onsets, lag),
             en,
             kit,
             seed,
@@ -306,15 +385,63 @@ impl Director {
 
     /// A director without a track (close-ups, the gallery): every move on, a bar per cycle.
     pub fn demo(shape: crate::motif::Shape) -> Director {
-        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH, whole_bars: false }
+        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH, whole_bars: false, low: vec![], high: vec![], gap: 3 }
     }
 
     /// One move over [start, end) as (wedge cue, bar cue), the way a section of `kind` plays it.
     pub fn demo_cues(&self, mv: Move, kind: VarKind, pal: [Color; 3], start: f64, end: f64, rev: bool) -> (Vec<Cue>, Vec<Cue>, String) {
         let var = crate::motif::demo_variation(kind);
-        let x = PhraseIn { si: 0, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start, end, pal, has_kick: true, energy: 1.0 };
+        let x = PhraseIn { si: 0, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start, end, pal, has_kick: true, energy: 1.0, before: &[] };
         let ph = self.build(mv, kind == VarKind::Escalated, rev, &x);
         (ph.wedges, ph.bars, ph.why)
+    }
+
+    /// The low end of a phrase, and the bars' answer: the other onsets that fall in its gaps (at least an
+    /// 8th apart; the off-beat 8ths when there are none).
+    fn rhythm(&self, start: f64, end: f64) -> (Vec<u16>, Vec<u16>) {
+        if self.low.is_empty() {
+            return (vec![0x2491], vec![0x4444 & !0x2491]); // close-ups: 0, 4, 7, 10, 13
+        }
+        let low = bar_masks(&self.low, start, end);
+        let high = bar_masks(&self.high, start, end);
+        let answer = low
+            .iter()
+            .zip(&high)
+            .map(|(&l, &h)| {
+                let thin = |m: u16| {
+                    let mut last = -2i32;
+                    (0..16).filter(|k| m >> k & 1 == 1 && *k as i32 - last >= 2 && { last = *k as i32; true }).fold(0u16, |a, k| a | 1 << k)
+                };
+                let m = thin(h & !l);
+                if h == 0 {
+                    0
+                } else if m.count_ones() >= 2 {
+                    m
+                } else {
+                    0x4444 & !l
+                }
+            })
+            .collect();
+        // the wedges: every beat (the middle ones), and between them what the outer ones can play without a flicker
+        let mut last = -16i32;
+        let low = low
+            .iter()
+            .enumerate()
+            .map(|(b, &m)| (0..16).filter(|k| m >> k & 1 == 1).filter(|k| k % 4 == 0 || { let i = b as i32 * 16 + k; i - last >= self.gap && { last = i; true } }).fold(0u16, |a, k| a | 1 << k))
+            .collect();
+        (low, answer)
+    }
+
+    /// How a phrase's low end moves: None = nothing to play (under two strikes a bar), else the notes per bar
+    /// off the beat (four-on-the-floor = 0).
+    fn syncopation(&self, x: &PhraseIn) -> Option<f32> {
+        if self.low.is_empty() || !x.has_kick {
+            return None;
+        }
+        let m = bar_masks(&self.low, x.start, x.end);
+        let n = m.len() as f32;
+        let all = m.iter().map(|b| b.count_ones()).sum::<u32>() as f32 / n;
+        (all >= 2.0).then(|| m.iter().map(|b| (b & !0x1111).count_ones()).sum::<u32>() as f32 / n)
     }
 
     fn has(&self, m: Move) -> bool {
@@ -343,6 +470,7 @@ impl Director {
         let or = |a: Option<Move>, b: Option<Move>| a.or(b);
         let two_colours = x.pal[1] != Color::BLACK && x.pal[1] != x.pal[0] || x.pal[2] != Color::BLACK && x.pal[2] != x.pal[0];
         let k = &self.kit;
+        let groove = if self.has(Move::Groove) { self.syncopation(x) } else { None };
         let pickd = match v.kind {
             VarKind::Dark => None,
             VarKind::Sparse | VarKind::Afterimage | VarKind::Resolve => {
@@ -386,6 +514,9 @@ impl Director {
                     or(k.groove, k.second).map(|m| (m, false, false, false))
                 }
             }
+            // the track's own rhythm: a syncopated bass line opens the drop, a straight one answers the move
+            VarKind::Statement if groove.is_some_and(|s| x.ci % 4 == usize::from(s < 1.5)) => Some((Move::Groove, false, false, false)),
+            VarKind::Escalated if groove.is_some_and(|s| x.ci % 4 == 2 || s >= 1.5 && x.ci % 4 == 0) => Some((Move::Groove, true, false, false)),
             VarKind::Statement => match x.ci % 4 {
                 0 => or(k.drop, k.groove).map(|m| (m, false, false, false)),
                 1 => or(k.drop, k.groove).map(|m| (m, false, true, false)),
@@ -428,6 +559,8 @@ impl Director {
         } else {
             pickd
         };
+        // [looks] a section never wears its neighbour's picture: the same family of move gives way to another
+        let pickd = pickd.map(|(m, fast, rev, free)| (self.unlike(m, x), fast, rev, free));
         // Movement: fewer phrases move at low settings (a section's first phrase always states its move)
         let (m, fast, rev, free) = pickd?;
         let first = x.ci == 0 && matches!(v.kind, VarKind::Statement | VarKind::Escalated | VarKind::Develop);
@@ -435,6 +568,23 @@ impl Director {
             return None;
         }
         Some((m, fast, rev, free))
+    }
+
+    /// `m`, or, when the section before was full of moves that look like it, one that does not.
+    fn unlike(&self, m: Move, x: &PhraseIn) -> Move {
+        if matches!(m, Move::Groove | Move::Roll) || !x.before.iter().any(|b| b.picture() == m.picture()) {
+            return m;
+        }
+        let pool: &[Move] = match x.var.kind {
+            VarKind::Statement | VarKind::Escalated => &[Move::PingPong, Move::Comet, Move::OutsideIn, Move::CentreOut, Move::Answer],
+            _ => &[Move::PingPong, Move::Fill, Move::Wave, Move::Mirror, Move::Answer],
+        };
+        let key = x.var.repeats.unwrap_or(x.si) as u64;
+        pool.iter()
+            .copied()
+            .filter(|c| self.has(*c) && !x.before.iter().any(|b| b.picture() == c.picture()))
+            .max_by(|p, q| h01(self.seed, 0x300 + key, *p as u64).total_cmp(&h01(self.seed, 0x300 + key, *q as u64)))
+            .unwrap_or(m)
     }
 
     /// The cues of a phrase (None = keep the motif's own look).
@@ -616,6 +766,14 @@ impl Director {
                 (mode, lagk) = (BarMode::Across, 0.1);
                 text = format!("roll: sweeps {} faster and faster (a bar → ½ → ¼ → ⅛), the lit width opening, wedges and bars together", if !centred { "crossing" } else if inward { "bursting out" } else { "closing in" });
             }
+            Move::Groove => {
+                f = MotionFx::preset(Shape::Groove);
+                f.period = 4.0;
+                f.mirror = centred;
+                f.tail = 0.9;
+                (mode, lagk) = (BarMode::Across, 0.0);
+                text = "groove lock: the track's own low end: the middle wedges hit the beats, the outer ones the notes between, the bars answer in the gaps".into();
+            }
             Move::ColourSweep => {
                 f = MotionFx::preset(Shape::ColourSweep);
                 f.period = self.quant(p0 * 2.0, 4.0);
@@ -665,7 +823,26 @@ impl Director {
                 0.08
             };
             wfx.floor = floor + self.en.floor; // [energy] +0 at High
-            if k != Color::BLACK && k != main {
+            if mv == Move::Groove {
+                (wfx.steps, bfx.steps) = self.rhythm(a0, a1);
+                wfx.floor = 0.06 + self.en.floor;
+                bfx.slot = Slot::Second;
+                // the notes between the beats take the neighbour hue, never white (white is for the hits)
+                wfx.colors = match second.filter(|c| two && *c != Color::WHITE) {
+                    Some(s) => vec![main, s],
+                    None => vec![main],
+                };
+            } else if peak && x.has_kick && !self.low.is_empty() {
+                // the rig hits with the kick under the moving light (a lone head on ten wedges is a dark drop)
+                wfx.steps = self.rhythm(a0, a1).0;
+                // later drops hit harder; a chorus that holds back for the last one kicks softer too
+                if wfx.steps.iter().any(|m| *m != 0) {
+                    wfx.pump = if v.intensity.0 < 1.0 { 0.35 } else { PUMP + if v.level >= 3 { 0.25 } else { 0.05 * v.level as f32 } };
+                } else {
+                    wfx.steps.clear();
+                }
+            }
+            if k != Color::BLACK && k != main && mv != Move::Groove {
                 wfx.colors.push(k);
                 wfx.wash = true;
             }
@@ -797,5 +974,47 @@ mod fill_tests {
         assert_eq!(d.fill(pal, 0.0).unwrap().shape, Shape::PingPong);
         d.on.retain(|m| !matches!(m, Move::PingPong | Move::CentreOut));
         assert!(d.fill(pal, 0.0).is_none(), "no stand-in left: the motif's own fill plays");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [looks] Whatever the section before played, the next one looks different (Groove lock and a build's roll are
+    /// the track's own, they stay).
+    #[test]
+    fn a_section_never_wears_its_neighbours_picture() {
+        let mut d = Director::demo(crate::motif::Shape::CentreOut);
+        for kind in [VarKind::Statement, VarKind::Groove, VarKind::Sparse] {
+            let var = crate::motif::demo_variation(kind);
+            for before in Move::ALL {
+                let b = [before];
+                for m in Move::ALL.into_iter().filter(|m| !matches!(m, Move::Groove | Move::Roll)) {
+                    let x = PhraseIn { si: 3, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start: 0.0, end: 32.0, pal: [Color::WHITE; 3], has_kick: true, energy: 1.0, before: &b };
+                    let got = d.unlike(m, &x);
+                    assert_ne!(got.picture(), before.picture(), "{kind:?}: {m:?} after {before:?} became {got:?}");
+                    if m.picture() != before.picture() {
+                        assert_eq!(got, m, "a different one is left alone");
+                    }
+                }
+            }
+        }
+        // only one move switched on: it is played, alike or not
+        d.on = vec![Move::Mirror];
+        let var = crate::motif::demo_variation(VarKind::Groove);
+        let x = PhraseIn { si: 3, ci: 0, n: 1, kind: SectionKind::Drop, var: &var, start: 0.0, end: 32.0, pal: [Color::WHITE; 3], has_kick: true, energy: 1.0, before: &[Move::Mirror] };
+        assert_eq!(d.unlike(Move::Mirror, &x), Move::Mirror);
+    }
+
+    /// [flash] However busy the low end, no light of Groove lock strikes over three times a second.
+    #[test]
+    fn groove_lock_never_flickers() {
+        let mut d = Director::demo(crate::motif::Shape::CentreOut);
+        (d.low, d.high, d.gap) = (vec![true; 128], vec![false; 128], 3); // every 16th, 126 BPM
+        let (low, _) = d.rhythm(0.0, 32.0);
+        let off: Vec<i32> = (0..128).filter(|k| k % 4 != 0 && low[*k as usize / 16] >> (k % 16) & 1 == 1).collect();
+        assert!(off.len() > 16 && off.windows(2).all(|w| w[1] - w[0] >= 3), "{off:?}");
+        assert!(low.iter().all(|m| m & 0x1111 == 0x1111), "every beat stays");
     }
 }

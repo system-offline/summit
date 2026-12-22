@@ -212,11 +212,13 @@ pub struct Settings {
     pub roles: [crate::mix::RoleChoice; DECKS],
     /// Autoloop for decks without a show; None = such decks stay dark.
     pub autoloop: Option<String>,
+    /// [flash] Most whole-rig flashes a second, at the output (`flash.rs`); 0 = no limit.
+    pub flash_limit: u8,
 }
 
 impl Clone for Settings {
     fn clone(&self) -> Self {
-        Settings { master: self.master, blackout: self.blackout, follow: self.follow, hold: self.hold, roles: self.roles, autoloop: self.autoloop.clone() }
+        Settings { master: self.master, blackout: self.blackout, follow: self.follow, hold: self.hold, roles: self.roles, autoloop: self.autoloop.clone(), flash_limit: self.flash_limit }
     }
     /// [perf] the render thread copies the settings every frame: reuse the autoloop name's buffer.
     fn clone_from(&mut self, src: &Self) {
@@ -226,12 +228,13 @@ impl Clone for Settings {
         self.hold = src.hold;
         self.roles = src.roles;
         self.autoloop.clone_from(&src.autoloop);
+        self.flash_limit = src.flash_limit;
     }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { master: 1.0, blackout: false, follow: Default::default(), hold: None, roles: Default::default(), autoloop: Some("dynamic".into()) }
+        Settings { master: 1.0, blackout: false, follow: Default::default(), hold: None, roles: Default::default(), autoloop: Some("dynamic".into()), flash_limit: 3 }
     }
 }
 
@@ -296,6 +299,8 @@ pub struct Renderer {
     pub energy: crate::energy::live::EnergyLive,
     /// [colorsets] the night's colour theme: which variant of its show each deck plays (`colorsets/live.rs`).
     pub theme: crate::colorsets::live::ThemeLive,
+    /// [flash] the photosensitivity limit on everything above, last before the bytes (`flash.rs`).
+    pub flash: crate::flash::FlashLimiter,
 }
 
 fn moving(f: &crate::venue::Fixture) -> bool {
@@ -317,6 +322,7 @@ impl Renderer {
             motion: vec![Motion::NONE; n],
             motion_dirty: false,
             moves,
+            flash: crate::flash::FlashLimiter::new(&crate::pixels::PixelMap::new(&venue), &venue), // [flash]
             px: crate::pixels::RenderPx::new(&venue),
             live,
             chase: [ChaseClock::default(); DECKS + 1],
@@ -359,6 +365,7 @@ impl Renderer {
         self.universes = venue.universes().into_iter().map(|u| (u, [0u8; 512])).collect();
         self.live.rebind(&venue);
         self.px.rebind(&venue); // [pixels]
+        self.flash = crate::flash::FlashLimiter::new(&self.px.map, &venue); // [flash]
         self.energy.reset(); // [energy]
         self.theme.reset(); // [colorsets]
         self.venue = venue;
@@ -622,6 +629,9 @@ impl Renderer {
         // [pixels] live / master changes onto the cells, live Build fill meter, live pixel triggers
         let build = self.live.build_level();
         self.px.finish(&mut self.looks, self.clock, now, master, build);
+        // [flash] nothing after this changes a light
+        let cut = settings.blackout || self.live.blacked_out(self.looks.len());
+        self.flash.apply(&mut self.looks, &mut self.px, self.clock.beat, self.clock.bpm, now, settings.flash_limit, cut);
         // [blocks2] dither low levels while a show that asks for smooth fades contributes
         self.tuning.smooth_show = (0..DECKS).any(|i| w[i] > 0.0 && self.deck_light[i] == DeckLight::Show && self.decks[i].as_ref().is_some_and(|d| d.show.b2.smooth));
         self.tuning.next_frame();

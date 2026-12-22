@@ -231,6 +231,8 @@ public struct Lighting: @unchecked Sendable {
     public func setBlackout(_ on: Bool) throws { try command(#"{"type":"blackout","on":\#(on)}"#) }
     /// Master dimmer 0...1.
     public func setMaster(_ v: Double) throws { try command(#"{"type":"master","value":\#(max(0, min(1, v)))}"#) }
+    /// [flash] Most whole-rig flashes a second at the output: 3, 5 or 0 (no limit).
+    public func setFlashLimit(_ perSecond: Int) throws { try command(#"{"type":"flash_limit","per_s":\#(perSecond)}"#) }
     // [mixlight] How the lights follow the decks: by themselves (auto), by the faders, or the loudest deck only.
     public enum FollowMode: UInt8, Sendable, CaseIterable {
         case auto = 0, faders = 1, loudest = 2
@@ -268,6 +270,8 @@ public struct Lighting: @unchecked Sendable {
         public var renderMicros: Float { raw.render_us }
         public var master: Float { raw.master }
         public var frames: UInt64 { raw.frames }
+        /// [flash] The flash limit is holding the rig back right now.
+        public var flashLimiting: Bool { raw.flash_limiting != 0 }
         private static func at<T, E>(_ tuple: T, _ d: Int, _ zero: E) -> E {
             guard d >= 0, d < Lighting.decks else { return zero }
             return withUnsafeBytes(of: tuple) { $0.load(fromByteOffset: d * MemoryLayout<E>.stride, as: E.self) }

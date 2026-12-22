@@ -673,7 +673,8 @@ struct LightTimeline: View {
 
     /// [ideas] "  ·  Ideas: Freeze Frame · Unfurl …" (else the first note).
     private func ideasLine(_ doc: LightShowDoc) -> String {
-        let motif = doc.motif.map { "  ·  " + $0.title } ?? ""   // [motif]
+        // [motif] said once: a show without Ideas brings its motif as its first note too, with the reason
+        let motif = LightMotif.inNotes(doc.motif, doc.ideas?.picked.isEmpty ?? true ? doc.meta.notes : nil) ? "" : doc.motif.map { "  ·  " + $0.title } ?? ""
         // [seeds] the variation number (Generate keeps it; type it in the sheet to get it back)
         let variation = doc.meta.generator == "summit-autoscript"
             ? doc.meta.seed.map { "  ·  " + L("lv.n", en: "Variation {n}", ["n": String($0)]) } ?? "" : ""
@@ -719,7 +720,7 @@ struct LightTimeline: View {
                 // [motif] which variation of the track's motif this section plays
                 if let m = doc.motif, let i = picked, let v = m.variation(i) {
                     Text(v).font(Typo.small.weight(.medium)).foregroundStyle(Tokens.tube).lineLimit(1).layoutPriority(1)
-                        .help(m.title + "\n" + m.explanation + "\n" + EGStrings.clickAbout)
+                        .help(m.explanation + "\n" + EGStrings.clickAbout)   // (the explanation starts with the motif's name)
                         .onTapGesture { EGWindow.shared.open(entry: EGSource.shared?.entry(motif: m.id)?.id) }   // [guide]
                         .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
                 }
