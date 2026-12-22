@@ -293,7 +293,7 @@ enum VRS {
     static var show: String { L("vr.show", en: "Show vocal regions on the waveforms (⌥⌘V)") }
     static var hide: String { L("vr.hide", en: "Hide vocal regions on the waveforms (⌥⌘V)") }
     static var legend: String {
-        L("vr.legend", en: "Band colour: pink = lead · orange = rap · green = spoken · pale = backing / chops. Fainter = less sure. Dashed = guessed from the mix; prepare stems for exact regions.")
+        L("vr.legend", en: "Band color: pink = lead · orange = rap · green = spoken · pale = backing / chops. Fainter = less sure. Dashed = guessed from the mix; prepare stems for exact regions.")
     }
     static func kind(_ k: String) -> String {
         switch k {

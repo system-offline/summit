@@ -21,8 +21,9 @@ public enum Tokens {
     public static let text = Color(hex: 0xE2EFFF)
     /// Secondary text, labels, inactive icons.
     public static let muted = Color(hex: 0x8EA8D6)
-    /// Tertiary text, disabled, placeholders.
-    public static let faint = Color(hex: 0x4C6290)
+    /// Tertiary text, disabled, placeholders. [swshell] 0x4C6290 was 3.3:1 on the background: small print (counts, hints,
+    /// section heads at 9.5-11 pt) was hard to read, more so on a dimmed screen in a dark room. Now 4.6:1 (WCAG AA: 4.5).
+    public static let faint = Color(hex: 0x6078AA)
     /// Brightest text: titles, the playing track.
     public static let hi = Color.white
 

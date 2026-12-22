@@ -170,6 +170,7 @@ import SwiftUI
         finishBuild()
         if UIAnchors.enabled, state.anchorsOff == on { state.anchorsOff = !on }
         if state.shown != on { state.shown = on }
+        model.screenShown = on
         fxStrip?.active = on
         if displayHost.active != on { displayHost.active = on; displayHost.follow() }
         suspendSinks(self, !on)

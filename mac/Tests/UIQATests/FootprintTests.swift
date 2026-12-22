@@ -218,7 +218,7 @@ extension UIQA {
             let r = RecModel.shared
             r.wantFast(seconds: 60)
             #expect(r.pollInterval == 0.1)
-            r.wantFast(seconds: 0)   // the list closed
+            r.stopFast()   // the list closed
             #expect(r.pollInterval == 1.0, "polls every \(r.pollInterval ?? 0) s with nothing recording")
         }
     }

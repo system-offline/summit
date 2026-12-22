@@ -62,7 +62,7 @@ struct PerformControllerPanel: View {
             Text(PerfS.pairingHelp).font(Typo.body(11.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             if model.audioOn {
                 if model.midi.ports.isEmpty {
-                    Text(PerfS.noMidiYet).font(Typo.body(11)).foregroundStyle(Tokens.faint)
+                    Text(PerfS.noMidiYet).font(Typo.body(11)).foregroundStyle(Tokens.muted)
                 } else {
                     ForEach(model.midi.ports, id: \.self) { p in
                         HStack {
@@ -79,7 +79,7 @@ struct PerformControllerPanel: View {
     private var why: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(PerfS.whyTitle).labelStyle(9.5, tracking: 1.4)
-            Text(PerfS.whyHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+            Text(PerfS.whyHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             if model.midi.recent.isEmpty {
                 Text(model.midi.connected ? PerfS.whyEmptyConnected : PerfS.whyEmpty)
                     .font(Typo.body(11)).foregroundStyle(Tokens.faint).padding(.top, 2)
@@ -122,7 +122,7 @@ struct PerformControllerPanel: View {
 
     private func row(_ k: String, _ v: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(k).font(Typo.body(11)).foregroundStyle(Tokens.faint).frame(width: 92, alignment: .leading)
+            Text(k).font(Typo.body(11)).foregroundStyle(Tokens.muted).frame(width: 92, alignment: .leading)
             Text(v).font(Typo.body(11)).foregroundStyle(Tokens.text).lineLimit(2).textSelection(.enabled)
         }
     }
@@ -162,12 +162,12 @@ struct PerformAzSection: View {
             if let az, az.live {
                 Text(PerfS.azAudio(az.audio)).font(Typo.body(11)).foregroundStyle(Tokens.muted)
                 if let hz = az.stateHz, hz > 0 {
-                    Text(PerfS.azTiming(hz, az.stateJitterMs ?? 0)).font(Typo.mono(10)).foregroundStyle(Tokens.faint)
+                    Text(PerfS.azTiming(hz, az.stateJitterMs ?? 0)).font(Typo.mono(10)).foregroundStyle(Tokens.muted)
                 }
             }
             if let e = az?.error { Text(e).font(Typo.body(11)).foregroundStyle(Tokens.danger).lineLimit(3) }
             if let az, az.connected {
-                Text(PerfS.azCheckHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
+                Text(PerfS.azCheckHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
                 ForEach(Array(az.recent.suffix(30).reversed().enumerated()), id: \.offset) { _, e in
                     PerformWhyRow(bytes: e.bytes, command: e.command, note: e.note)
                 }

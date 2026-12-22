@@ -230,19 +230,25 @@ final class PerformKnobView: NSView, PerformFrameSink {
     override func mouseDown(with e: NSEvent) {
         if e.clickCount == 2 { set(defaultValue); dragStart = nil; redraw(); return }
         dragStart = (frac, convert(e.locationInWindow, from: nil).y)
+        dragFine = e.modifierFlags.contains(.shift)
         redraw()
     }
     override func mouseDragged(with e: NSEvent) {
         guard let s = dragStart else { return }
-        let fine = e.modifierFlags.contains(.shift) ? 0.2 : 1
-        let dy = convert(e.locationInWindow, from: nil).y - s.y   // down = positive (flipped)
+        let isFine = e.modifierFlags.contains(.shift), y = convert(e.locationInWindow, from: nil).y
+        // [swperf] Shift pressed or let go mid-drag goes on from here: rescaling the whole drag made the value jump.
+        if isFine != dragFine { dragFine = isFine; dragStart = (frac, y); return }
+        let fine = isFine ? 0.2 : 1
+        let dy = y - s.y   // down = positive (flipped)
         setFrac(s.frac - Double(dy) / 160 * fine)
     }
     override func mouseUp(with e: NSEvent) { dragStart = nil; redraw() }
     override func scrollWheel(with e: NSEvent) {
         let d = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 8
-        setFrac(frac + Double(e.isDirectionInvertedFromDevice ? -d : d) / 300)
+        setFrac(scroll.next(from: frac, by: Double(e.isDirectionInvertedFromDevice ? -d : d) / 300))
     }
+    private var dragFine = false
+    private var scroll = PerformScrollTravel()
 
     private var tracking: NSTrackingArea?
     override func updateTrackingAreas() {
