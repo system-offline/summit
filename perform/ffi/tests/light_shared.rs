@@ -37,15 +37,10 @@ fn venue() -> perform_lighting::Venue {
 /// Read one field set in place (the header's pe_seq_begin / pe_seq_valid protocol), and how often it had to start over.
 fn read_n<T>(r: *const LightRegion, f: impl Fn(&PELightShared) -> T) -> (T, u32) {
     let seq = unsafe { &*(r as *const AtomicU64) };
-    let data = unsafe { (*r).data_ptr() };
     let mut again = 0;
     loop {
         let v = seq.load(Ordering::Acquire);
-        if v & 1 == 1 {
-            std::hint::spin_loop();
-            continue;
-        }
-        let x = f(unsafe { &*data });
+        let x = f(unsafe { &*(*r).slot_ptr(v) });
         fence(Ordering::Acquire);
         if seq.load(Ordering::Relaxed) == v {
             return (x, again);
@@ -198,5 +193,6 @@ fn layout_matches_the_header() {
     assert_eq!(offset_of!(PELightShared, fixtures), 472);
     assert_eq!(size_of::<PELightShared>(), 472 + 512 * 24);
     let r = LightRegion::new(Default::default());
-    assert_eq!(r.data_ptr() as usize - &r as *const _ as usize, 8);
+    let at = |v| r.slot_ptr(v) as usize - &r as *const _ as usize;
+    assert_eq!((at(0), at(1)), (8, 8 + 472 + 512 * 24));
 }
