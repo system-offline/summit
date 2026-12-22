@@ -278,6 +278,9 @@ final class PerformBrowserState {
         let t = Task.detached(priority: .userInitiated) {
             tracks.map { PerformBrowserJob.fold("\($0.title) \($0.artist) \($0.album) \(genres[$0.id] ?? "")") }
         }
+        // The old text is let go off the main thread: freeing 100,000 strings there took 2-10 ms in the first search after
+        // the library changed.
+        if let old = now { now = nil; Task.detached(priority: .utility) { try? await Task.sleep(for: .seconds(1)); withExtendedLifetime(old.text) {} } }
         now = (key, t)
         return t
     }
