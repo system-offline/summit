@@ -82,6 +82,28 @@ extension UIQA {
         }
     }
 
+    /// Perform visited before its idle slices were done: the slices must not go on after leaving it.
+    @Test func aVisitEndsTheSlicedBuild() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+            UIQAEnv.setUp()
+            ShellScreens.registerDefaults()
+            let app = AppModel(route: Route(.library), snapshot: true)
+            app.library.apply(try UIQALibrary.payload())
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(0.5)
+            let kept = try #require(Self.find(h.window.contentView, KeptScreensHost.Container.self))
+            var n = 0
+            while kept.buildSlice(.perform), KeptScreensHost.Container.sliceLabel != "layout frames", n < 200 { n += 1 }
+            #expect(KeptScreensHost.Container.sliceLabel == "layout frames")
+            app.router.go(.perform); h.pump(0.5)
+            app.router.go(.library); h.pump(0.3)
+            #expect(!kept.canSlice(.perform), "the first layout starts again on a screen that was already used")
+        }
+        }
+    }
+
 }
 }
 

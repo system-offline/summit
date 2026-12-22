@@ -256,6 +256,9 @@ struct KeptScreensHost: NSViewRepresentable {
             if let s, hosts[s] == nil { build(s) }
             if let s, let q = reinsert.removeValue(forKey: s), let v = hosts[s]?.view { q.forEach { v.addSubview($0) } }   // [margins] a sliced build cut short
             if let s, let q = layoutQueue.removeValue(forKey: s) { for c in q { if let sl = c as? ShellSlicedLayout { while sl.layoutSlice() {} } } }
+            // [sw-bugs] Visited before its idle slices were done: laid out by this show. Without this the slices went on
+            // after leaving and laid the used screen out again from the start (its table cut down to the first rows).
+            if let s, ShellScreens.sliced.contains(s), hosts[s] != nil { slicedLaidOut.insert(s) }
             current = s
             for (k, e) in hosts {
                 let on = k == s
