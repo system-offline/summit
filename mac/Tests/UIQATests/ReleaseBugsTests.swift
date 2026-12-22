@@ -173,6 +173,27 @@ extension UIQA {
             m.startAudio()
         }
     }
+
+    /// Pause (or removing the last track) while a track is still loading: it stays silent when it's ready.
+    @Test func pauseWhileLoadingIsKept() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let wav = TestAudio.wav()
+            let api = APIClient()
+            let p = PlayerStore(api: api, library: LibraryStore(api: api))
+            p.publishesNowPlaying = false
+            p.useFileForTesting(wav, id: "a")
+            p.play(ids: ["a"])
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(p.isPlaying, "plays when loaded")
+            p.play(ids: ["a"]); p.pause()
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!p.isPlaying, "it started after Pause")
+            p.play(ids: ["a"]); p.removeFromQueue(at: [0])
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!p.isPlaying && p.position == nil, "it started with an empty queue")
+        }
+    }
 }
 }
 
