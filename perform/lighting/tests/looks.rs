@@ -155,4 +155,82 @@ fn colour_is_not_spent_before_it_is_earned() {
         c[0] > 60 && c[1] < c[0] / 4
     });
     assert_eq!(red.count(), 0, "red before the last drop");
+    // … and the white build stays under the coloured drop it leads into
+    let top = |e: &Effect| if let Effect::Build(b) = e { Some(b.intensity) } else { None };
+    let builds: Vec<f32> = show.tracks.iter().flat_map(|t| &t.cues).filter(|c| c.start < until - 8.0 || c.end <= until).filter_map(|c| c.effect.as_ref().and_then(top)).collect();
+    assert!(!builds.is_empty() && builds.iter().all(|i| *i <= 0.5), "{builds:?}");
+}
+
+/// Intro, break, a 40-bar drop and an outro on the story track's grid, with a kick on every beat, `late` seconds
+/// after it (the detector's habit).
+fn long_drop(late: f64) -> Analysis {
+    use SectionKind::{Break, Drop, Intro, Outro};
+    let mut a = story().clone();
+    let proto = a.sections[0].clone();
+    (a.sections, a.traits) = (vec![], vec![]);
+    let at = |b: usize| a.beat_offset_ms / 1000.0 + b as f64 * 60.0 / a.bpm;
+    let mut bar = 0;
+    for (kind, bars) in [(Intro, 8), (Break, 8), (Drop, 40), (Outro, 8)] {
+        let (s, e) = (bar * 4, (bar + bars) * 4);
+        let energy = if kind == Drop { 0.95 } else { 0.4 };
+        a.sections.push(summit_analysis::sections::Segment { kind, start: at(s), end: at(e), start_beat: s, end_beat: e, bars, energy, reason: String::new(), cuts: vec![], ..proto.clone() });
+        bar += bars;
+    }
+    a.kicks = (64..224).map(|b| at(b) + late).collect();
+    a
+}
+
+#[test]
+fn a_long_drop_hits_breathes_and_hits_again() {
+    let a = long_drop(0.0);
+    let mut p = GenParams { movement: 0.9, ..GenParams::preset("club") };
+    let show = generate_with(&a, &p);
+    let d = show.sections.iter().find(|s| s.kind == SectionKind::Drop).unwrap().clone();
+    assert!(d.why.contains("the whole rig hits in one colour") && d.why.contains("pulls back for a phrase"), "{}", d.why);
+    let l = levels(&show, 44.0);
+    let mean = |a: f64, b: f64| { let (i, j) = ((show.to_ms(a) * 0.044) as usize, (show.to_ms(b) * 0.044) as usize); l[i..j].iter().sum::<f32>() / (j - i) as f32 };
+    let phrases: Vec<f32> = (0..5).map(|k| mean(d.start + 32.0 * k as f64 + 8.0, d.start + 32.0 * k as f64 + 31.0)).collect();
+    let low = (1..4).min_by(|a, b| phrases[*a].total_cmp(&phrases[*b])).unwrap();
+    let around = phrases[low - 1].min(phrases[low + 1]);
+    assert!(phrases[low] < 0.7 * around, "a phrase pulls back: {phrases:?}");
+    let back = d.start + 32.0 * (low + 1) as f64;
+    assert!(mean(back, back + 1.0) > 2.0 * mean(back - 4.0, back - 0.5), "and it hits again");
+    // no flash wanted: no hit
+    p.strobe = 0.0;
+    assert!(!generate_with(&a, &p).sections.iter().any(|s| s.why.contains("the whole rig hits")));
+}
+
+#[test]
+fn the_floor_kicks_only_with_a_kick_and_a_late_detector_still_lands_on_the_beat() {
+    let moves = |a: &Analysis| -> Vec<MotionFx> {
+        let p = GenParams { movement: 0.9, ..GenParams::preset("club") };
+        generate_with(a, &p).tracks.into_iter().flat_map(|t| t.cues).filter_map(|c| match c.effect { Some(Effect::Motion(m)) => Some(m), _ => None }).collect()
+    };
+    for late in [0.0, 0.05] {
+        let m = moves(&long_drop(late));
+        let pumped: Vec<&MotionFx> = m.iter().filter(|m| m.pump > 0.0).collect();
+        assert!(!pumped.is_empty(), "late {late}");
+        for x in pumped {
+            assert!(x.steps.iter().all(|s| s & 0x1111 == 0x1111), "late {late}: a kick on every beat, got {:x?}", x.steps);
+        }
+    }
+    let mut quiet = long_drop(0.0);
+    quiet.kicks.clear();
+    assert!(moves(&quiet).iter().all(|m| m.pump == 0.0));
+}
+
+#[test]
+fn a_long_drop_is_not_one_sweep_from_end_to_end() {
+    let a = long_drop(0.0);
+    let mut seen = 0;
+    for seed in 1..=8 {
+        let p = GenParams { seed, movement: 0.9, ideas: IdeaParams { with: vec!["pair_sweeps".into()], ..IdeaParams::auto() }, ..GenParams::preset("club") };
+        let show = generate_with(&a, &p);
+        let d = show.sections.iter().find(|s| s.kind == SectionKind::Drop).unwrap();
+        for b in show.blocks.iter().filter(|b| b.block.contains("sweep") && !b.block.starts_with("motion_") && b.start >= d.start && b.start < d.end) {
+            seen += 1;
+            assert!(show.tracks.iter().flat_map(|t| &t.cues).filter(|c| matches!(c.effect, Some(Effect::Sweep(_)))).all(|c| c.end - c.start <= 33.0), "seed {seed}: {}", b.block);
+        }
+    }
+    assert!(seen > 0, "the drop has sweeps");
 }

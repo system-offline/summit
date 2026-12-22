@@ -314,7 +314,6 @@ impl Director {
         use crate::motif::Shape as S;
         let half = prof.pulse == Pulse::HalfTime;
         let driving = prof.pulse == Pulse::Driving;
-        let swung = prof.pulse == Pulse::Swung;
         // the travelling moves that agree with the motif's shape
         let travel: Vec<(Move, f32)> = match m.shape {
             S::Linear => vec![(Move::PingPong, 1.0 + 0.3 * half as u8 as f32), (Move::Comet, 0.7 + 0.5 * driving as u8 as f32)],
@@ -794,7 +793,11 @@ impl Director {
                 // the rig hits with the kick under the moving light (a lone head on ten wedges is a dark drop)
                 wfx.steps = self.rhythm(a0, a1).0;
                 // later drops hit harder; a chorus that holds back for the last one kicks softer too
-                wfx.pump = if v.intensity.0 < 1.0 { 0.35 } else { PUMP + if v.level >= 3 { 0.25 } else { 0.05 * v.level as f32 } };
+                if wfx.steps.iter().any(|m| *m != 0) {
+                    wfx.pump = if v.intensity.0 < 1.0 { 0.35 } else { PUMP + if v.level >= 3 { 0.25 } else { 0.05 * v.level as f32 } };
+                } else {
+                    wfx.steps.clear();
+                }
             }
             if k != Color::BLACK && k != main && mv != Move::Groove {
                 wfx.colors.push(k);

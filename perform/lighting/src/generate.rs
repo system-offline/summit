@@ -1280,13 +1280,19 @@ fn keep_whites(show: &mut Show) {
             continue;
         }
         match &mut c.effect {
-            None if c.color != Color::BLACK => c.color = WHITE,
+            None if c.color != Color::BLACK => {
+                c.color = WHITE;
+                if c.intensity_to.is_some_and(|x| x > c.intensity) {
+                    // a swell into the drop, not a hit
+                    c.intensity *= 0.5;
+                    c.intensity_to = c.intensity_to.map(|x| x * 0.5);
+                }
+            }
             Some(Effect::Build(bp)) => {
                 c.color = WHITE;
                 bp.colors = vec![WHITE];
-                // white is twice the light of a hue: the build must not outshine the drop it leads into
-                c.intensity *= 0.5;
-                c.intensity_to = c.intensity_to.map(|x| x * 0.5);
+                // (white is twice the light of a hue: a build must not outshine the drop it leads into)
+                bp.intensity *= 0.5;
             }
             _ => {}
         }
