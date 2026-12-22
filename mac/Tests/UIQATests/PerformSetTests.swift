@@ -421,6 +421,8 @@ extension UIQA {
     @Test func stemPadsLightPromptly() async throws {
         try await Self.onScreen { h, _, m in
             let s = PerformStemsModel.shared
+            let calls = s.shownCalls; h.pump(1)
+            #expect(s.shownCalls - calls < 4, "the row's observation fires itself: \(s.shownCalls - calls) times in 1 s")
             guard !s.autoPrepare else { Issue.record("would separate stems"); return }
             let gen = try #require(m.engine).snapshot().deck(0).loadGen
             s.deckLoaded(0, path: TestAudio.wav(), gen: gen)   // what a real load does; nothing else asks for the row's state
@@ -437,6 +439,15 @@ extension UIQA {
             print(String(format: "stem pad lights after %.0f ms on average, %.0f ms at worst", ms.reduce(0, +) / Double(ms.count), ms.max()!))
             #expect(ms.max()! < 120, "\(ms.map { Int($0) }) ms")
         }
+    }
+
+    /// UILint failed on this label only when the render time happened to have the wrong three digits.
+    @Test func renderTimeFitsWhateverTheDigits() {
+        let f = NSTextField(labelWithString: "")
+        f.font = LightRenderMicrosLabel.font
+        let worst = (0..<1000).map { n -> (Int, CGFloat) in f.stringValue = "\(n) µs"; return (n, f.cell!.cellSize.width) }.max { $0.1 < $1.1 }!
+        print("widest render time: \(worst.0) µs, \(worst.1) pt of \(LightRenderMicrosLabel.width)")
+        #expect(worst.1 <= LightRenderMicrosLabel.width)
     }
 
     @Test func smallTextIsReadable() {

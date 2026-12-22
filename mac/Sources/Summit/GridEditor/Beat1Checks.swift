@@ -430,7 +430,7 @@ enum Beat1S {
     static var emptyTitle: String { L("b1.emptyTitle", en: "Nothing to check") }
     static func emptyBody(_ n: Int) -> String {
         n > 0 ? L("b1.emptyDone", en: "Summit is sure of the beats of every other track. You answered {n}.", ["n": n])
-            : L("b1.emptyBody", en: "Summit is sure of the beats of every analysed track. New ones it isn't sure of show up here.")
+            : L("b1.emptyBody", en: "Summit is sure of the beats of every analyzed track. New ones it isn't sure of show up here.")
     }
     static var export: String { L("b1.export", en: "Export answers…") }
     static var exportHelp: String { L("b1.exportHelp", en: "Save your answers as a file for scoring Summit's beat analysis. Music files and rekordbox are never changed") }
