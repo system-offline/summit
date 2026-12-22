@@ -206,7 +206,8 @@ extension UIQA {
             let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
             defer { h.close() }
             h.pump(1)
-            let pane = try #require(PerformBrowserPaneView.current)
+            // The one on screen (`current` may be Lighting's, built at idle under it).
+            let pane = try #require(Self.shown(h.host, PerformBrowserPaneView.self))
             let side = try #require(Self.find(pane, PerformSidebarView.self))
             #expect(app.playlists.playlists.count == 1)
             pane.state.renaming = 1
@@ -216,11 +217,146 @@ extension UIQA {
                 side.table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? SidebarCell }.first { $0.name.isEditable })
             let ed = try #require(cell.name.currentEditor() as? NSTextView)
             ed.string = "Typed"
+            // The library changes meanwhile (a like from the phone): the typed text stays.
+            app.library.apply(try JSONDecoder().decode(LibraryPayload.self, from: Data(json.replacingOccurrences(of: #""ids":[]"#, with: #""ids":["x"]"#).utf8)))
+            h.pump(0.3)
+            try await Task.sleep(for: .milliseconds(200))
+            #expect((cell.name.currentEditor() as? NSTextView)?.string == "Typed", "typing was undone: \(cell.name.stringValue)")
             ed.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
             h.pump(0.3)
             #expect(!cell.name.isEditable && cell.name.stringValue == "Warm-up", "still a field: \(cell.name.stringValue)")
             #expect(app.playlists.playlist(1)?.name == "Warm-up")
         }
+        }
+    }
+
+    /// Screens built at idle under the shown one are not drawn: AppKit unhid their layers as they entered the window,
+    /// so the GPU composited every built screen behind the visible one until the next switch.
+    @Test func screensBuiltAtIdleStayOffTheGPU() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            Prewarm.enabled = true
+            defer { Prewarm.enabled = UIQAEnv.appPath; Prewarm.reset(); Prewarm.enabled = UIQAEnv.appPath }
+            let app = AppModel(route: Route(.settings), snapshot: true)
+            app.library.apply(try UIQALibrary.payload(count: 40))
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            var seen = 0
+            let end = Date().addingTimeInterval(12)
+            while seen < 4, Date() < end {
+                h.pump(0.25)
+                await Task.yield()
+                seen = NSView.veiledViews.filter { $0.window === h.window }.count
+            }
+            h.pump(0.5)
+            let drawn = NSView.veiledViews.filter { $0.window === h.window && $0.layer?.isHidden == false }
+            #expect(seen >= 4, "only \(seen) screens built ahead")
+            #expect(drawn.isEmpty, "drawn while hidden: \(drawn.map { String(describing: type(of: $0)) })")
+        }
+    }
+
+    static func shown<T: NSView>(_ v: NSView, _ t: T.Type) -> T? {
+        if v.isHidden || NSView.isVeiled(v) { return nil }
+        if let x = v as? T { return x }
+        for s in v.subviews { if let x = shown(s, t) { return x } }
+        return nil
+    }
+
+    /// Notification blocks end with the view they were made for (each list ever built kept its own for good).
+    @Test func noteObserversEndWithTheirOwner() {
+        final class Count: @unchecked Sendable { var n = 0 }
+        let name = Notification.Name("summit.test.note"), c = Count()
+        autoreleasepool {
+            let v = NSView()
+            NoteObservers.of(v).on(name) { _ in c.n += 1 }
+            NotificationCenter.default.post(name: name, object: nil)
+        }
+        NotificationCenter.default.post(name: name, object: nil)
+        #expect(c.n == 1)
+        // A list's scroll observer and its prefetcher go with the list.
+        weak var clip: NSClipView?, table: NSTableView?
+        autoreleasepool {
+            let sc = NSScrollView(), t = NSTableView()
+            sc.documentView = t
+            FastRowPrefetch.attach(t)
+            clip = sc.contentView; table = t
+        }
+        #expect(clip == nil && table == nil)
+    }
+
+    /// Answers the deck's track lookup late, from memory (no library, no server).
+    final class SlowTrack: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) static var path = ""
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            let body = #"{"id":"x","path":"\#(Self.path)","exists":true,"bpm":120,"hotcues":[]}"#
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { [self] in
+                client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                                                      headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+        override func stopLoading() {}
+    }
+
+    /// The whole of it: Stop audio with a load and a status read under way, each landing afterwards.
+    @Test func lateLoadAndStatusOfAStoppedEngineAreDropped() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            SlowTrack.path = TestAudio.wav()
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [SlowTrack.self]
+            let api = APIClient(base: URL(string: "http://test.invalid/")!, configuration: cfg)
+            let m = PerformModel()
+            m.api = api
+            defer { m.stopAudio(); AudioOutputModel.shared.engine = PerformModel.shared.engine }
+            m.startAudio()
+            m.load("x", deck: 0)
+            #expect(m.loadingIDs[0] == "x")
+            try await Task.sleep(for: .milliseconds(50))
+            m.stopAudio()
+            m.startAudio()   // a new engine: its decks are empty
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(m.trackIDs[0] == nil && m.loadingIDs[0] == nil, "the stopped load marked the deck: \(m.trackIDs[0] ?? "-")")
+            // The same load, not interrupted, does arrive (the lookup above works).
+            m.load("x", deck: 0)
+            try await Task.sleep(for: .milliseconds(1200))
+            #expect(m.trackIDs[0] == "x" && m.loadingIDs[0] == nil)
+
+            m.stopAudio(); m.startAudio()
+            m.slowTick()       // the read goes off main
+            m.stopAudio()
+            #expect(m.az == nil)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(m.az == nil, "a stopped engine's status came back")
+            m.startAudio(); m.slowTick()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(m.az != nil, "reads go on after it (the busy flag was let go)")
+        }
+    }
+
+    /// Controllers left while a read was under way: the next show reads again at once (it waited up to 5 s).
+    @Test func controllersReadAgainAfterAReadWasDropped() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let m = PerformModel.shared, c = CtlModel.shared
+            m.startAudio()
+            let h = UIHost(size: UIHost.fullScreen1512) { NSViewHolder() }
+            defer { h.close() }
+            for _ in 0..<4 { c.disappear() }   // shown nowhere
+            c.appear(); c.pollQueue.sync {}; h.pump(0.5)
+            c.pollQueue.sync {}; h.pump(0.05)
+            let seq = c.monitor.last?.seq ?? 0
+            m.engine?.midiIn([0x96, 0x00, 0x7F])
+            c.pollInBackground(); c.pollQueue.sync {}   // read, not landed
+            c.disappear()
+            h.pump(0.1)
+            #expect((c.monitor.last?.seq ?? 0) == seq, "dropped: the screen is hidden")
+            c.appear(); c.pollQueue.sync {}; h.pump(0.25)
+            #expect((c.monitor.last?.seq ?? 0) > seq, "the message isn't there after the next show")
+            c.disappear()
         }
     }
 }

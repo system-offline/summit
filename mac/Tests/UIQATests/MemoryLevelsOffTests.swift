@@ -1,0 +1,135 @@
+import AppKit
+import SwiftUI
+import Testing
+import SummitKit
+@testable import Summit
+
+/// [sw-bugs] A night's use must not grow the app: every screen visited, tracks loaded and ejected, audio and lighting
+/// stopped and started, whole windows opened and closed, over and over. The first rounds fill caches; after them the
+/// bytes in live malloc blocks must level off (the footprint is printed too, but it moves with the allocator).
+extension UIQA {
+@MainActor @Suite(.serialized) struct MemoryLevelsOffTests {
+    static func liveMB() -> Double {
+        var s = malloc_statistics_t()
+        malloc_zone_pressure_relief(nil, 0)
+        malloc_zone_statistics(nil, &s)
+        return Double(s.size_in_use) / 1_048_576
+    }
+    static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) }
+        }
+        return r == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
+    /// `warm` rounds, then `rounds` measured ones: MB kept per round (median of the steps, so one cache filling late
+    /// doesn't count, a steady leak does).
+    /// SUMMIT_MEM_ROUNDS: a longer soak.
+    static let soak = ProcessInfo.processInfo.environment["SUMMIT_MEM_ROUNDS"].flatMap(Int.init)
+    static func growth(_ what: String, warm: Int, rounds n: Int, _ body: () async throws -> Void) async throws -> Double {
+        let rounds = soak ?? n
+        for _ in 0..<warm { try await body() }
+        var live: [Double] = [], foot: [Double] = []
+        for i in 0...rounds {
+            if i > 0 { try await body() }
+            try await Task.sleep(for: .milliseconds(60))   // main-queue blocks (deferred frees) run here
+            live.append(liveMB()); foot.append(footprintMB())
+        }
+        let steps = zip(live.dropFirst(), live).map { $0 - $1 }.sorted()
+        let median = steps[steps.count / 2]
+        print(String(format: "[mem] %@: %+.3f MB a round (median of %d), live %.1f → %.1f MB, footprint %.0f → %.0f MB, steps %@", what, median, rounds,
+                     live.first!, live.last!, foot.first!, foot.last!, steps.map { String(format: "%.2f", $0) }.joined(separator: " ")))
+        return median
+    }
+
+    @Test func screensLevelOff() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.library), snapshot: true)
+            app.library.apply(try UIQALibrary.payload(withMap: true))
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            let mb = try await Self.growth("every screen", warm: 4, rounds: 8) {
+                for s in Screen.allCases { app.router.go(s); h.pump(0.12); await Task.yield() }
+            }
+            #expect(mb < 0.35, "every screen once keeps \(mb) MB")
+        }
+    }
+
+    @Test func loadAndEjectLevelsOff() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.perform), snapshot: true)
+            app.library.apply(try UIQALibrary.payload(count: 40))
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            let m = PerformModel.shared
+            m.startAudio()
+            let wav = TestAudio.wav()
+            var n = 0
+            let mb = try await Self.growth("load, play, eject on two decks", warm: 4, rounds: 10) {
+                for d in 0..<2 {
+                    n += 1
+                    try await m.loadFileForTesting(wav, deck: d, id: "mem\(n)")   // a new track every time
+                    m.togglePlay(d)
+                }
+                h.pump(0.25)
+                for d in 0..<2 { m.togglePlay(d); m.eject(d) }
+                h.pump(0.1)
+            }
+            #expect(mb < 0.35, "two loads and ejects keep \(mb) MB")
+        }
+    }
+
+    @Test func audioAndLightingRestartsLevelOff() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.lighting), snapshot: true)
+            app.library.apply(try UIQALibrary.payload(count: 40))
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            let m = PerformModel.shared, light = LightModel.shared
+            defer { light.turnOff(); m.startAudio(); h.close() }
+            weak var old: AnyObject?
+            var kept = 0
+            let mb = try await Self.growth("audio and lighting stopped and started", warm: 4, rounds: 8) {
+                m.startAudio()
+                light.turnOn(); h.pump(0.3)
+                #expect(light.isOn, "\(light.lastError ?? "")")
+                old = m.engine
+                light.turnOff(); h.pump(0.05)
+                m.stopAudio(); h.pump(0.1)
+                try await Task.sleep(for: .milliseconds(120))
+                if old != nil { kept += 1 }
+            }
+            #expect(kept == 0, "a stopped engine was still held \(kept) times")
+            #expect(mb < 0.35, "a restart keeps \(mb) MB")
+        }
+    }
+
+    /// A closed window lets go of its app model, its router and its views (observers and blocks used to hold them).
+    @Test func closedWindowsAreFreed() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            weak var last: AppModel?
+            var kept: [String] = []
+            for s in Screen.allCases {
+                try autoreleasepool {
+                    let app = AppModel(route: Route(.library), snapshot: true)
+                    app.library.apply(try UIQALibrary.payload(withMap: true))
+                    let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+                    h.pump(0.1); app.router.go(s); h.pump(0.2)
+                    h.close()
+                    last = app
+                }
+                let end = Date().addingTimeInterval(3)
+                while last != nil, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+                if last != nil { kept.append(s.rawValue) }
+            }
+            print("[mem] app models still held after their window closed: \(kept)")
+            #expect(kept.isEmpty, "held: \(kept)")
+        }
+    }
+}
+}

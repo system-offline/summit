@@ -476,12 +476,33 @@ extension NSView {
             // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
             // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).
             v.wantsLayer = true
+            if !on { hold(v, false) }
             CATransaction.begin(); CATransaction.setDisableActions(true)
             v.layer?.isHidden = on
             CATransaction.commit()
+            if on { hold(v, true) }
         }
         v.setAccessibilityElement(false)
         v.setAccessibilityHidden(on)
+    }
+    nonisolated(unsafe) private static var holdKey = 0
+    /// [sw-bugs] Keeps a veiled view's layer hidden. AppKit writes its own idea of isHidden into the layer whenever the
+    /// view enters a window or a view around it is unhidden (every screen built at idle does both): the screen was then
+    /// drawn under the shown one, all of it, on every frame until the next switch.
+    private static func hold(_ v: NSView, _ on: Bool) {
+        var o: NSKeyValueObservation?
+        if on, let l = v.layer {
+            o = l.observe(\.isHidden, options: [.new]) { [weak v] l, _ in
+                guard !l.isHidden else { return }
+                MainActor.assumeIsolated {
+                    guard let v, isVeiled(v), v.layer === l else { return }
+                    CATransaction.begin(); CATransaction.setDisableActions(true)
+                    l.isHidden = true
+                    CATransaction.commit()
+                }
+            }
+        }
+        objc_setAssociatedObject(v, &holdKey, o, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     /// SUMMIT_VEIL=alpha: the first form (alpha 0), for A/B.
     static let veilByAlpha = ProcessInfo.processInfo.environment["SUMMIT_VEIL"] == "alpha"
