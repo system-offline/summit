@@ -122,7 +122,26 @@ final class RecModel {
 
     // MARK: record
 
-    func toggle() { isRecording ? stop() : start() }
+    /// [swperf] The Rec button: starting is one click; while recording the first click asks ("Stop rec?", 3 s) and the
+    /// second stops. The second half of a double-click doesn't count as the answer.
+    private(set) var stopArmed = false
+    @ObservationIgnored private var armedAt = 0.0
+    @ObservationIgnored private var disarm: Timer?
+
+    func toggle(now: Double = ProcessInfo.processInfo.systemUptime) {
+        guard isRecording else { arm(false); start(); return }
+        if !stopArmed { armedAt = now; arm(true) } else if now - armedAt > max(NSEvent.doubleClickInterval, 0.3) { arm(false); stop() }
+    }
+
+    private func arm(_ on: Bool) {
+        disarm?.invalidate(); disarm = nil
+        if on {
+            let t = Timer(timeInterval: 3, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.arm(false) } }
+            RunLoop.main.add(t, forMode: .common)
+            disarm = t
+        }
+        if on != stopArmed { stopArmed = on }
+    }
 
     func start(announce: Bool = true) {
         guard !busy, !isRecording else { return }

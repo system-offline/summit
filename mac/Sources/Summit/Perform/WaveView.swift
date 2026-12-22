@@ -479,13 +479,33 @@ final class PerformWaveView: NSView, PerformFrameSink {
         }
     }
 
+    /// [swperf] Holding a playing deck's zoomed lane holds the music (`PerformWaveGrab`): from the first drag, or after
+    /// `holdDelay` without moving (a quick click still jumps).
+    static let holdDelay = 0.15
+    private(set) lazy var grab = PerformWaveGrab { [weak self] in self?.dragEnded() }
+    private var holdTimer: Timer?
+    private var grabX: CGFloat = 0
+    private var handCursor = false
+
     override func mouseDown(with e: NSEvent) {
         model?.wake()   // [uifix] full frame rate while you touch it
+        dragEnded()     // a mouse-up that never came
         let p = convert(e.locationInWindow, from: nil)
         downX = p.x
         dragging = false
         downTime = model?.playhead[deck] ?? 0
-        if kind == .zoom { NSCursor.closedHand.push() }
+        guard kind == .zoom else { return }
+        NSCursor.closedHand.push(); handCursor = true
+        guard let m = model, m.decks[deck].playing else { return }
+        let t = Timer(timeInterval: Self.holdDelay, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hold(at: p.x) } }
+        RunLoop.main.add(t, forMode: .common)
+        holdTimer = t
+    }
+
+    private func hold(at x: CGFloat) {
+        holdTimer?.invalidate(); holdTimer = nil
+        guard downX != nil, grab.deck == nil, let m = model, m.decks[deck].playing, let e = m.engine else { return }
+        if grab.begin(deck, engine: e) { grabX = x; dragging = true; m.wake() }
     }
 
     override func mouseDragged(with e: NSEvent) {
@@ -493,23 +513,39 @@ final class PerformWaveView: NSView, PerformFrameSink {
         guard let m = model, let x0 = downX else { return }
         let p = convert(e.locationInWindow, from: nil)
         if !dragging && abs(p.x - x0) < 4 { return }
-        dragging = true
         switch kind {
         case .zoom:
             // Grab the waveform: drag right pulls the music back.
-            m.scrub(deck, to: downTime - Double(p.x - x0) * PerformWaveZoom.seconds / Double(bounds.width))
+            if grab.deck == nil, m.decks[deck].playing { hold(at: x0) }
+            let perPoint = PerformWaveZoom.seconds / Double(max(bounds.width, 1))
+            if grab.deck != nil { grab.move(to: -Double(p.x - grabX) * perPoint) }
+            else if !m.decks[deck].playing { m.scrub(deck, to: downTime - Double(p.x - x0) * perPoint) }
         case .overview:
             if let t = time(atX: min(max(p.x, 0), bounds.width)) { m.scrub(deck, to: t) }
         }
+        dragging = true
     }
 
     override func mouseUp(with e: NSEvent) {
-        if kind == .zoom { NSCursor.pop() }
-        defer { downX = nil; dragging = false }
-        guard let m = model, !dragging else { return }
+        let click = downX != nil && !dragging
+        dragEnded()
+        guard click, let m = model else { return }
         let p = convert(e.locationInWindow, from: nil)
         if let t = time(atX: p.x) { m.jump(deck, to: t) }
     }
+
+    private func dragEnded() {
+        holdTimer?.invalidate(); holdTimer = nil
+        grab.end()
+        if handCursor { NSCursor.pop(); handCursor = false }
+        downX = nil; dragging = false
+    }
+
+    override func viewWillMove(toWindow w: NSWindow?) {
+        super.viewWillMove(toWindow: w)
+        if w == nil { dragEnded() }
+    }
+    override func viewDidHide() { super.viewDidHide(); dragEnded() }
 
     override func scrollWheel(with e: NSEvent) {
         model?.wake()   // [uifix] full frame rate while you touch it

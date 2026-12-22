@@ -359,7 +359,7 @@ struct PerformBrowserTable: NSViewRepresentable {
                 out.append(.init(column: .init(col.rawValue), text: text, font: col.numeric ? Self.numFont : col == .title ? Self.titleFont : Self.textFont,
                                  color: color, right: col.numeric, badge: badge, trailing: trailing, tip: tip))
             }
-            if p.showIndex { add(.index, "\(row + 1)", NSTokens.faint) }
+            if p.showIndex { add(.index, "\(row + 1)", NSTokens.muted) }
             let title = artistMerged && !t.artist.isEmpty ? "\(t.title)  ·  \(t.artist)" : t.title
             var badge: FastRowView.Cell.Badge?
             if let d = p.onDeck.firstIndex(of: t.id) { badge = .init(text: performDeckLetter(d), fill: NSColor(performDeckColor(d)), ink: NSColor(Tokens.ink)) }
@@ -374,8 +374,8 @@ struct PerformBrowserTable: NSViewRepresentable {
             add(.bpm, t.bpm.map(String.init) ?? "—", bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted)
             add(.key, t.key ?? "—", keyOK(t) ? NSColor(Tokens.green) : shiftHit(t) != nil ? PerformShiftColor.ns : NSTokens.muted, tip: shiftTip(t))
             if !p.shiftColumn {
-                add(.genre, p.genres[t.id] ?? "", NSTokens.faint)
-                add(.time, t.durationText, NSTokens.faint)
+                add(.genre, p.genres[t.id] ?? "", NSTokens.muted)   // [swperf] muted: faint was under 4.5:1 on tinted rows
+                add(.time, t.durationText, NSTokens.muted)
             }
             if p.showTags {   // [tagui] chips: coloured dots + names, as TagChipsCell drew them
                 let chips = TrackTagChips.chips(t.id)

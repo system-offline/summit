@@ -593,6 +593,7 @@ final class GridEditorModel {
                 self.detail = nil
                 self.load()
                 if self.state != before { self.recorded(before) }
+                PerformModel.shared.analysisChanged(core: core)   // [swperf] decks holding the track show the new sections
                 if self.state.grid != before.grid || self.state.key != before.key { self.postEdited() }
                 self.audition.updateBeats(self.beats, metronome: self.metronome)
             }

@@ -80,6 +80,9 @@ struct PerformSectionTimeline: Equatable, Sendable {
         return have
     }
 
+    /// The library's analysis moved on: read this track's sections again (the ones shown stay until the answer is in).
+    func refresh(_ uid: String, core: SummitCore) { read(uid, core) }
+
     private func read(_ uid: String, _ core: SummitCore) {
         guard !loading.contains(uid) else { return }
         loading.insert(uid)
@@ -100,6 +103,27 @@ struct PerformSectionTimeline: Equatable, Sendable {
             for k in byUID.keys where !keep.contains(k) { byUID[k] = nil }
         }
     }
+}
+
+extension PerformModel {
+    /// [swperf] Summit's analysis changed something (a background job ended, or "Analyze now" in the Grid editor): tracks
+    /// on the decks show their new sections without a reload. A deck standing still without a loop also takes the new
+    /// grid; on a playing or looping deck a new grid would jump the beat phase, so it gets that with its next load.
+    func analysisChanged(core: SummitCore) {
+        for uid in Set(trackIDs.compactMap { $0 }) { PerformSectionStore.shared.refresh(uid, core: core) }
+        guard let api else { return }
+        for d in 0..<Self.maxDecks where canTakeGrid(d) {
+            guard let uid = trackIDs[d], let e = engineForGrid else { continue }
+            let gen = e.snapshot().deck(d).loadGen
+            Task { [weak self] in
+                guard let grids = try? await api.performTrack(uid).grids, grids != .null, let self, self.canTakeGrid(d), self.trackIDs[d] == uid,
+                      let e = self.engineForGrid, e.snapshot().deck(d).loadGen == gen else { return }
+                if let s = Self.sentGrids[d], s.gen == gen, s.grids == grids { return }
+                Self.sendGrids(e, d, gen: gen, grids)
+            }
+        }
+    }
+    func canTakeGrid(_ d: Int) -> Bool { decks[d].loaded && !decks[d].playing && decks[d].loopBeats == nil && loadingIDs[d] == nil }
 }
 
 /// The countdown label's text, rebuilt only when the section, the bar (or the last bar's beat) changes.

@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import PerformEngine
 import SummitKit
+import SummitUI
 import SwiftUI
 import Testing
 @testable import Summit
@@ -267,6 +268,196 @@ extension UIQA {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(a.clicksTo >= 120, "clicks only up to \(a.clicksTo) s")
+    }
+
+    // MARK: the mouse on a playing deck's waveform
+
+    static func wave(_ h: UIHost, _ d: Int) throws -> PerformWaveView {
+        try #require(find(h.window.contentView, PerformWaveView.self).first { $0.kind == .zoom && $0.deck == d })
+    }
+
+    @Test func holdingTheWaveformHoldsTheMusic() async throws {
+        let real = PerformWaveGrab.buttonDown
+        defer { PerformWaveGrab.buttonDown = real }
+        PerformWaveGrab.buttonDown = { true }
+        try await Self.onScreen { h, _, m in
+            let e = try #require(m.engine)
+            let v = try Self.wave(h, 0)
+            func pos() -> Double { e.snapshot().deck(0).position }
+            func held() -> Bool { e.snapshot().deck(0).scratching }
+            m.jump(0, to: 20); h.pump(0.2)
+            m.togglePlay(0); h.pump(0.4)
+            #expect(m.decks[0].playing)
+            let mid = CGPoint(x: v.bounds.midX, y: v.bounds.midY)
+            // press and hold without moving
+            v.mouseDown(with: try Self.mouse(.leftMouseDown, v, mid)); h.pump(0.6)
+            #expect(held(), "holding still didn't take the platter")
+            let a = pos(); h.pump(1)
+            #expect(abs(pos() - a) < 0.02, "the music ran on under a still hand: \(pos() - a) s")
+            // drag a quarter of the lane to the right: the music goes back by that much, and stays there
+            let dx = (v.bounds.width / 4).rounded()
+            for i in 1...10 { v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: mid.x + dx * CGFloat(i) / 10, y: mid.y))); h.pump(0.03) }
+            h.pump(0.6)
+            let want = Double(dx) * PerformWaveZoom.seconds / Double(v.bounds.width)
+            #expect(abs((a - pos()) - want) < 0.05, "moved \(a - pos()) s for \(want) s of waveform")
+            let b = pos()
+            v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: mid.x + dx, y: mid.y))); h.pump(1)
+            #expect(!held() && m.decks[0].playing && pos() > b + 0.5, "it didn't play on from there")
+            #expect(pos() < b + 1.5, "letting go jumped")
+            // a quick click still jumps (to where it was clicked), no touch
+            let c = pos()
+            v.mouseDown(with: try Self.mouse(.leftMouseDown, v, mid))
+            v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: v.bounds.width - 4, y: mid.y))); h.pump(0.2)
+            #expect(pos() > c + PerformWaveZoom.seconds / 4 && !held())
+        }
+    }
+
+    @Test func aLostMouseUpNeverLeavesTheDeckHeld() async throws {
+        let real = PerformWaveGrab.buttonDown
+        defer { PerformWaveGrab.buttonDown = real }
+        try await Self.onScreen { h, _, m in
+            let e = try #require(m.engine)
+            let v = try Self.wave(h, 0)
+            func held() -> Bool { e.snapshot().deck(0).scratching }
+            m.jump(0, to: 5); h.pump(0.2); m.togglePlay(0); h.pump(0.4)
+            let mid = CGPoint(x: v.bounds.midX, y: v.bounds.midY)
+            let esc = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: h.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                    isARepeat: false, keyCode: 53))
+            let nc = NotificationCenter.default
+            let ways: [(String, () -> Void)] = [
+                ("window loses focus", { nc.post(name: NSWindow.didResignKeyNotification, object: h.window) }),
+                ("app switch", { nc.post(name: NSApplication.didResignActiveNotification, object: NSApp) }),
+                ("Esc", { NSApp.sendEvent(esc) }),
+                ("no mouse-up", { PerformWaveGrab.buttonDown = { false } }),
+                ("screen hidden", { v.isHidden = true }),
+            ]
+            for (name, lose) in ways {
+                PerformWaveGrab.buttonDown = { true }
+                v.mouseDown(with: try Self.mouse(.leftMouseDown, v, mid)); h.pump(0.5)
+                #expect(held(), "\(name): not held to begin with")
+                lose(); h.pump(0.4)
+                #expect(!held() && m.decks[0].playing, "\(name): the deck stayed held")
+                v.isHidden = false
+                let p = e.snapshot().deck(0).position
+                v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: mid.x + 200, y: mid.y))); h.pump(0.3)
+                #expect(!held() && e.snapshot().deck(0).position > p, "\(name): the rest of the drag still moved it")
+                v.mouseUp(with: try Self.mouse(.leftMouseUp, v, mid)); h.pump(0.2)
+                #expect(e.snapshot().deck(0).position > p, "\(name): the late mouse-up jumped")
+            }
+        }
+    }
+
+    // MARK: Rec, sections, text
+
+    @Test func oneClickNeverEndsARecording() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swperf-rec-\(UUID().uuidString)")
+        let old = ProcessInfo.processInfo.environment["SUMMIT_RECORDINGS_DIR"]
+        setenv("SUMMIT_RECORDINGS_DIR", dir.path, 1)
+        defer { if let old { setenv("SUMMIT_RECORDINGS_DIR", old, 1) } else { unsetenv("SUMMIT_RECORDINGS_DIR") }; try? FileManager.default.removeItem(at: dir) }
+        try await Self.onScreen { h, app, m in
+            guard RecModel.folder.path == dir.path else { Issue.record("not the test folder"); return }
+            let r = RecModel.shared
+            r.toasts = app.toasts
+            r.toggle()
+            for _ in 0..<40 where !r.isRecording { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(r.isRecording, "starting takes one click")
+            h.pump(0.5); Self.shot(h, "rec-running")
+            let t = ProcessInfo.processInfo.systemUptime
+            r.toggle(now: t); h.pump(0.3); Self.shot(h, "rec-asks")
+            #expect(r.isRecording && r.stopArmed, "one click ended the recording")
+            r.toggle(now: t + 0.12); try await Task.sleep(for: .milliseconds(300))
+            #expect(r.isRecording, "a double-click ended the recording")
+            for _ in 0..<70 where r.stopArmed { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(!r.stopArmed, "the question never went away")
+            r.toggle(now: t + 10); r.toggle(now: t + 11)
+            for _ in 0..<100 where r.isRecording { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(!r.isRecording && !r.stopArmed, "the second click didn't stop it")
+        }
+    }
+
+    @Test func newSectionsReachALoadedDeckWithoutAReload() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swperf-sec-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let music = dir.appendingPathComponent("music")
+        try FileManager.default.createDirectory(at: music, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: TestAudio.wav(), toPath: music.appendingPathComponent("t.wav").path)
+        let core = try SummitCore(path: dir.appendingPathComponent("core.db").path)
+        _ = try core.addWatchFolder(path: music.path)
+        try core.scan(force: true)
+        for _ in 0..<100 where (try? core.tracks())?.isEmpty != false { try await Task.sleep(for: .milliseconds(50)) }
+        let t = try #require(try core.tracks().first)
+        try await Self.onScreen { h, _, m in
+            let e = try #require(m.engine)
+            try await m.loadFileForTesting(TestAudio.wav(), deck: 0, id: t.uid); h.pump(0.3)
+            _ = PerformSectionStore.shared.timeline(deck: 0, uid: t.uid, gen: 1, core: core)
+            for _ in 0..<40 where PerformSectionStore.shared.byUID[t.uid] == nil { try await Task.sleep(for: .milliseconds(25)) }
+            #expect(PerformSectionStore.shared.byUID[t.uid]?.sections.isEmpty == true, "nothing analyzed yet")
+            m.jump(0, to: 10); h.pump(0.2)
+            m.togglePlay(0); h.pump(0.3); m.loop(0, beats: 4); h.pump(0.3)
+            let a = e.snapshot().deck(0)
+            _ = try core.callRaw("analysis.run_now", "{\"id\": \(t.id), \"kinds\": [\"beatgrid\", \"structure\"]}")
+            let t0 = CACurrentMediaTime()
+            m.analysisChanged(core: core)
+            for _ in 0..<80 where PerformSectionStore.shared.byUID[t.uid]?.sections.isEmpty != false { try await Task.sleep(for: .milliseconds(25)) }
+            print(String(format: "sections on the deck %.0f ms after the analysis", (CACurrentMediaTime() - t0) * 1000))
+            #expect(PerformSectionStore.shared.byUID[t.uid]?.sections.isEmpty == false, "the deck kept the old sections")
+            let b = e.snapshot().deck(0)
+            #expect(b.loadGen == a.loadGen && b.isPlaying && b.beatOffset == a.beatOffset && b.bpm == a.bpm)
+            #expect(m.decks[0].loopBeats == 4 && !m.canTakeGrid(0), "a playing, looping deck keeps its grid")
+            m.loop(0, beats: 4); h.pump(0.2)
+            m.togglePlay(0); h.pump(0.3)
+            #expect(m.canTakeGrid(0), "a deck standing still takes the new grid")
+            try await m.loadFileForTesting(TestAudio.wav(), deck: 0, id: "t0"); h.pump(0.2)
+        }
+    }
+
+    /// The engine applies a pad press in its next audio block; the pad has to show it well within 100 ms.
+    @Test func stemPadsLightPromptly() async throws {
+        try await Self.onScreen { h, _, m in
+            let s = PerformStemsModel.shared
+            guard !s.autoPrepare else { Issue.record("would separate stems"); return }
+            let gen = try #require(m.engine).snapshot().deck(0).loadGen
+            s.deckLoaded(0, path: TestAudio.wav(), gen: gen)   // what a real load does; nothing else asks for the row's state
+            defer { s.deckEjected(0) }
+            try await Task.sleep(for: .milliseconds(400)); h.pump(0.1)
+            var ms: [Double] = []
+            for i in 0..<12 {
+                try await Task.sleep(for: .milliseconds(300 + i * 23))   // anywhere in the 250 ms poll
+                let was = s.deck[0].on[0], t0 = CACurrentMediaTime()
+                s.toggle(0, .vocals)
+                while s.deck[0].on[0] == was, CACurrentMediaTime() - t0 < 1 { try await Task.sleep(for: .milliseconds(2)) }
+                ms.append((CACurrentMediaTime() - t0) * 1000)
+            }
+            print(String(format: "stem pad lights after %.0f ms on average, %.0f ms at worst", ms.reduce(0, +) / Double(ms.count), ms.max()!))
+            #expect(ms.max()! < 120, "\(ms.map { Int($0) }) ms")
+        }
+    }
+
+    @Test func smallTextIsReadable() {
+        let bg = PKContrast.rgb(PKColor.bg)
+        for (n, c) in [("faint", PKColor.faint), ("muted", PKColor.muted), ("text", PKColor.text)] {
+            let r = PKContrast.ratio(PKContrast.rgb(c), bg)
+            print(String(format: "%@ on the background %.2f:1", n, r))
+            #expect(r >= 4.5, "\(n) \(r)")
+        }
+        #expect(PKContrast.ratio(PKContrast.rgb(PKColor.muted), bg) > PKContrast.ratio(PKContrast.rgb(PKColor.faint), bg) + 1.5, "the hierarchy is gone")
+        for (n, g, a) in [("match", NSColor(Tokens.green), 0.07), ("shift", PerformShiftColor.ns, 0.08), ("selected", NSTokens.sign, 0.24)] {
+            let r = PKContrast.ratio(PKContrast.rgb(PKColor.muted), PKContrast.over(g, a))
+            print(String(format: "muted on a %@ row %.2f:1", n, r))
+            #expect(r >= 4.5, "\(n) row \(r)")
+        }
+        for i in 0..<8 {
+            let c = NSColor(Color(hex: UInt32(GridEditorModel.slotColor(i).dropFirst(), radix: 16)!))
+            let r = PKContrast.ratio(PKContrast.rgb(PKContrast.on(c, alpha: 0.82)), PKContrast.over(c, 0.82))
+            print(String(format: "pad %d %.2f:1", i + 1, r))
+            #expect(r >= 4.5, "pad \(i + 1) \(r)")
+        }
+        for k in ["intro", "build", "drop", "break", "outro", "verse", "chorus", "groove"] {
+            let r = PKContrast.ratio(PKContrast.rgb(PerformSectionCountdown.color(k)), bg)
+            print(String(format: "%@ %.2f:1", k, r))
+            #expect(r >= 4.5, "\(k) \(r)")
+        }
     }
 
     // MARK: states to look at

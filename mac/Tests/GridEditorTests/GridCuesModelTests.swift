@@ -133,3 +133,18 @@ import Testing
 @Test func aClickOnTheRulerIsNotADrag() {
     #expect(!GridEditorModel.isDrag(1) && !GridEditorModel.isDrag(-2) && GridEditorModel.isDrag(3))
 }
+
+/// [swperf] A color the user gave an auto cue stays when the auto cues are placed again.
+@MainActor
+@Test func aRecoloredAutoCueKeepsItsColor() async throws {
+    let (m, core, dir) = try makeEditor()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let c = try #require(m.state.cues.first { $0.kind == "hot" && $0.source == "analyzed" })
+    m.recolorCue(c, "#DE44CF")
+    m.regenerate()
+    #expect(m.busy != nil)
+    for _ in 0..<600 where m.busy != nil { try await Task.sleep(for: .milliseconds(50)) }
+    let kept = { (cues: [CoreCue]) in cues.contains { $0.kind == "hot" && $0.color == "#DE44CF" && abs($0.startMs - c.startMs) < 0.5 } }
+    #expect(kept(m.state.cues), "placing the auto cues again threw the color away")
+    #expect(kept(try #require(try core.track(uid: m.uid)).cues), "not saved")
+}

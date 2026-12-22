@@ -1089,9 +1089,12 @@ final class PerformModel {
     }
 
     /// [sync] Hand the library's grids to the engine for this load (no-op without any).
+    /// [swperf] What each deck's load was last given (`analysisChanged` sends only a real change).
+    static var sentGrids: [Int: (gen: UInt64, grids: JSONValue)] = [:]
     static func sendGrids(_ engine: Engine, _ d: Int, gen: UInt64, _ grids: JSONValue?) {
         guard let grids, grids != .null, let data = try? JSONEncoder().encode(grids),
               let json = String(data: data, encoding: .utf8) else { return }
+        sentGrids[d] = (gen, grids)
         try? engine.setGrids(deck: d, gen: gen, json: json)
     }
     func setPitchRange(_ d: Int, _ p: Double) { guard Self.isDeck(d) else { return }; send(.pitchRange(deck: d, percent: p)) }

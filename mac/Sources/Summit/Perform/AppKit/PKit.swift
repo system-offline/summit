@@ -477,6 +477,31 @@ import SwiftUI
 /// What every island gets: the shell's environment (AppModel, stores, router, art cache) and `screenActive`.
 /// [akdecks] `active` (the islands' `screenActive`) stays true while the screen is hidden: flipping observed state on
 /// a hide invalidated every island, and each re-rendered and laid out on the next show (the ~30 ms first-switch frame).
+/// [swperf] WCAG contrast, and the text color (ink or white) that reads best on a filled pad.
+enum PKContrast {
+    static func luminance(_ c: (Double, Double, Double)) -> Double {
+        func f(_ v: Double) -> Double { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
+    }
+    static func rgb(_ c: NSColor) -> (Double, Double, Double) {
+        guard let s = c.usingColorSpace(.sRGB) else { return (0, 0, 0) }
+        return (s.redComponent, s.greenComponent, s.blueComponent)
+    }
+    /// `c` at `alpha` over `under`.
+    static func over(_ c: NSColor, _ alpha: Double, _ under: NSColor = PKColor.bg) -> (Double, Double, Double) {
+        let a = rgb(c), b = rgb(under)
+        return (a.0 * alpha + b.0 * (1 - alpha), a.1 * alpha + b.1 * (1 - alpha), a.2 * alpha + b.2 * (1 - alpha))
+    }
+    static func ratio(_ a: (Double, Double, Double), _ b: (Double, Double, Double)) -> Double {
+        let x = luminance(a), y = luminance(b)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+    static func on(_ fill: NSColor, alpha: Double) -> NSColor {
+        let f = over(fill, alpha)
+        return ratio(rgb(PKColor.ink), f) >= ratio(rgb(PKColor.hi), f) ? PKColor.ink : PKColor.hi
+    }
+}
+
 /// The screen suspends the islands' frame sinks itself (`PKScreenView.setActive`). `anchorsOff` (UI tests only)
 /// turns the hidden screen's SwiftUI anchors off.
 @MainActor @Observable final class PKScreenState {

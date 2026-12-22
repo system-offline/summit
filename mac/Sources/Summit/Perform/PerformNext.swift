@@ -71,7 +71,7 @@ enum PerformNextRank {
 
 @MainActor enum PerfNextS {
     static var title: String { L("perform.next", en: "Next") }
-    static var help: String { L("perform.next.help", en: "What could follow the deck you're hearing, best first: tracks you paired with it, then the same feeling / colour, then the same groove, then tempo and key. Uses only your own tags and pairs; leaves out tracks already played tonight. Hover a row to see why.") }
+    static var help: String { L("perform.next.help", en: "What could follow the deck you're hearing, best first: tracks you paired with it, then the same feeling / color, then the same groove, then tempo and key. Uses only your own tags and pairs; leaves out tracks already played tonight. Hover a row to see why.") }
     static var noDeck: String { L("perform.next.noDeck", en: "Load a track onto a deck first: Next follows it") }
     static func legend(_ d: Int) -> String { L("perform.next.legend", en: "Feels like deck {d}", ["d": performDeckLetter(d)]) }
     static var noneTitle: String { L("perform.next.noneTitle", en: "Nothing to go on yet") }
