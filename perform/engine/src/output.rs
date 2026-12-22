@@ -184,6 +184,11 @@ pub fn write_frame<T: cpal::SizedSample + cpal::FromSample<f32>>(o: &mut [T], pl
 /// a missing pick; `live_uid`: the device the live stream is on.
 pub fn pick_poll(pick: &OutputPick, list: &[DeviceEntry], live_uid: Option<&str>, on_fallback: bool) -> Option<String> {
     let want = pick.device.as_deref()?;
+    // [sw-bugs] No device at all: the enumeration failed (`list_devices` returns an empty list then), not an unplug.
+    // The stream plays on; if the device really is gone the watchdog reopens.
+    if list.is_empty() {
+        return None;
+    }
     match find_device(pick, list) {
         Some(d) if on_fallback => Some(format!("{} is back", d.name)),
         Some(d) if live_uid.is_some_and(|u| u != d.uid) => Some(format!("switching to {}", d.name)),
