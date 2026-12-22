@@ -21,9 +21,11 @@ public enum SetCheck {
     public static let tempoLimit = 6.0
 
     /// Percent from `a` to `b`, the nearest of straight, half and double time. Nil without tempos.
-    public static func step(_ a: Int?, _ b: Int?) -> Double? {
+    public static func step(_ a: Int?, _ b: Int?) -> Double? { nearest(a, b)?.percent }
+    /// The same with how the second song is counted: 1 straight, 2 double time, 0.5 half time.
+    public static func nearest(_ a: Int?, _ b: Int?) -> (percent: Double, times: Double)? {
         guard let a, let b, a > 0, b > 0 else { return nil }
-        return [1.0, 2, 0.5].map { (Double(b) * $0 / Double(a) - 1) * 100 }.min { abs($0) < abs($1) }
+        return [1.0, 2, 0.5].map { ((Double(b) * $0 / Double(a) - 1) * 100, $0) }.min { abs($0.0) < abs($1.0) }
     }
 
     public static func items(_ tracks: [Track], artistWithin: Int = 3) -> [Item] {

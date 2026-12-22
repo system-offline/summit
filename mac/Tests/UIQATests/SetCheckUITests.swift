@@ -35,12 +35,15 @@ extension UIQA {
                 d.openSetCheck(); h.pump(0.1)
                 let v = try #require(d.setCheckPopover?.contentViewController?.view as? PLSetCheckView)
                 #expect(v.items == [.init(row: 2, note: .artist("Artist 1", 1)), .init(row: 3, note: .tempo((140.0 / 122 - 1) * 100))])
+                #expect(v.rows[1].title.stringValue == "122 → 140 BPM, +15 %")
                 v.rows[1].click?(); h.pump(0.05)
                 #expect(d.selection == ["t2", "t3"])
                 #expect(d.setCheckPopover?.isShown == true, "a click on a line keeps the list open")
                 d.setCheckPopover?.close()
                 d.setSelection([])
             }
+            let two = [app.library.tracks[3], Track(id: "x", artist: "Q", title: "Slow", bpm: 90)]
+            #expect(SetCheckS.text(SetCheck.items(two)[0], two) == "140 → 90 BPM, +29 % in double time")
             // A bridge song lands between the two, as one undo step.
             let v = PLSetCheckView(app: app, tracks: app.library.tracks(ids: ["t0", "t1", "t2", "t3", "t4"]), playlist: 1)
             app.undoManager.removeAllActions()

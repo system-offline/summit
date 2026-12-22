@@ -18,7 +18,10 @@ import SummitUI
     static func text(_ i: SetCheck.Item, _ t: [Track]) -> String {
         switch i.note {
         case .tempo(let p):
-            return L("setcheck.tempo", en: "Tempo {p} %: {a} → {b} BPM", ["p": String(format: "%+.0f", p), "a": t[i.row - 1].bpm ?? 0, "b": t[i.row].bpm ?? 0])
+            let a = t[i.row - 1].bpm ?? 0, b = t[i.row].bpm ?? 0
+            let counted = SetCheck.nearest(a, b)?.times == 2 ? L("setcheck.double", en: " in double time")
+                : SetCheck.nearest(a, b)?.times == 0.5 ? L("setcheck.half", en: " in half time") : ""
+            return L("setcheck.tempo", en: "{a} → {b} BPM, {p} %", ["p": String(format: "%+.0f", p), "a": a, "b": b]) + counted
         case .artist(let n, 1): return L("setcheck.artist1", en: "{x} twice in a row", ["x": n])
         case .artist(let n, let k): return L("setcheck.artistN", en: "{x} again after {n} songs", ["x": n, "n": k - 1 == 1 ? "1" : String(k - 1)]).replacingOccurrences(of: "after 1 songs", with: "after 1 song")
         case .song(let f): return L("setcheck.song", en: "Same song as row {n}", ["n": f + 1])
