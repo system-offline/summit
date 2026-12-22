@@ -57,7 +57,7 @@ import SwiftUI
     var offscreen: Bool
     private var link: CADisplayLink?
     private var timer: Timer?
-    private var last = 0.0
+    private var lastLink = 0.0
 
     private var stopped = false
     init(root: PlaylistsRootView, clock: NSView, offscreen: Bool) {
@@ -81,23 +81,23 @@ import SwiftUI
             l.add(to: .main, forMode: .common)
             link = l
         }
-        let t = Timer(timeInterval: 0.016, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.fallback() } }
+        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.fallback() } }
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
     func stop() { stopped = true; link?.invalidate(); link = nil; timer?.invalidate(); timer = nil }
 
     @objc private func tick(_ l: CADisplayLink) {
-        guard l.targetTimestamp - CACurrentMediaTime() > 0.004 else { return }   // a frame is nearly due: yield
+        lastLink = CACurrentMediaTime()
+        guard l.targetTimestamp - lastLink > 0.004 else { return }   // a frame is nearly due: yield
         step()
     }
     /// No display link tick for a while (hidden / invisible windows): step on the timer.
-    private func fallback() { if CACurrentMediaTime() - last > 0.03 { step() } }
+    private func fallback() { if CACurrentMediaTime() - lastLink > 0.03 { step() } }
 
     private func step() {
         guard let root else { stop(); return }
         let t0 = CACurrentMediaTime()
-        last = t0
         // Several steps while they are cheap (rows reused / already made), stopping after 2 ms.
         var done = root.growStep()
         // [margins] Another only when it fits too: one more like the slowest so far still under 2 ms (it was "while

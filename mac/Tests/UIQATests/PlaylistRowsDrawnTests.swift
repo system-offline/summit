@@ -50,9 +50,8 @@ extension UIQA {
         v.cacheDisplay(in: v.bounds, to: rep)
         let tree = r.treeScroll.documentView as! NSTableView, table = box.tableView
         func fit(_ t: NSTableView, _ s: NSScrollView, bottom: CGFloat) -> Int {
-            let top = s.frame.minY + (t.headerView?.frame.height ?? 0)
-            let left = t.bounds.height - max(0, t.visibleRect.minY)
-            return Int(min(bottom - top, left) / t.rect(ofRow: max(0, t.rows(in: t.visibleRect).location)).height)   // the real rows (the list sets its own height)
+            let from = t.visibleRect.minY, to = from + bottom - s.frame.minY - (t.headerView?.frame.height ?? 0)
+            return (0..<t.numberOfRows).count { t.rect(ofRow: $0).minY >= from && t.rect(ofRow: $0).maxY <= to }   // whole rows
         }
         return ((drawn(tree, in: rep, host: v), fit(tree, r.treeScroll, bottom: r.treeBottomLine.frame.minY)),
                 (drawn(table, in: rep, host: v), fit(table, box.view as! NSScrollView, bottom: d.footerLine.frame.minY)))
