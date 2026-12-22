@@ -305,6 +305,8 @@ final class PerformModel {
     @ObservationIgnored private var driver: FrameDriver?
     @ObservationIgnored private var slowTimer: Timer?
     @ObservationIgnored private var slowBusy = false
+    /// [swcpu] Perform is the screen on show (`PKScreenView.setActive`).
+    @ObservationIgnored var screenShown = false
     @ObservationIgnored private var holds: [String: Double] = [:]
     @ObservationIgnored private var lastLoaded: Int?
     /// Cues as last saved / restored per deck (nil while restoring: no saves).
@@ -781,7 +783,7 @@ final class PerformModel {
         // [swcpu] No frames are coming (another screen, or the window can't be seen: a paused display link still counts as
         // running): keep the decks' discrete state and the controller's requests going from here. Before, LOAD pressed
         // on the controller waited until Perform was shown again, then loaded.
-        if CACurrentMediaTime() - lastFrameAt > 0.3 { renderSinksIfIdle(); if !Self.isSnapshot { pollControllerEvents() } }
+        if now - lastFrameAt > 0.3 { renderSinksIfIdle(); if !Self.isSnapshot { pollControllerEvents() } }
         guard !slowBusy else { return }   // the status read below is still under way
         slowBusy = true
         let wantPorts = controllerPanelVisible && !midi.connected && CACurrentMediaTime() - lastPortsCheck > 3
@@ -915,6 +917,9 @@ final class PerformModel {
                     self.toasts?.show(PerfS.loaded(title, d, replaced: prevTitle), undo: { [weak self] in
                         self?.load(previous.0, deck: d, force: false, seekTo: previous.1, announce: false)
                     })
+                } else if announce, !self.screenShown {
+                    // [swcpu] Loaded from the controller while another screen is up: Perform's deck can't show it, so say it.
+                    self.toasts?.show(PerfS.loadedElsewhere(title, d))
                 }
             } catch EngineError.superseded {
                 return

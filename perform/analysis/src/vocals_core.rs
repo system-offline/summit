@@ -101,6 +101,11 @@ fn read_blob(db: &summit_core::db::Db, id: i64) -> Result<Option<Row>, String> {
     .map_err(|e| e.to_string())
 }
 
+fn state(db: &summit_core::db::Db, id: i64) -> Result<Option<String>, String> {
+    db.read(|c| Ok(c.query_row("SELECT status FROM analysis_state WHERE track_id = ?1 AND kind = ?2", (id, VOCALS_KIND), |r| r.get(0)).ok()))
+        .map_err(|e| e.to_string())
+}
+
 fn track_path(db: &summit_core::db::Db, id: i64) -> Result<Option<PathBuf>, String> {
     db.read(|c| {
         Ok(c.query_row("SELECT f.path FROM tracks t JOIN files f ON f.id = t.file_id WHERE t.id = ?", [id], |r| r.get::<_, String>(0))
@@ -132,7 +137,19 @@ pub fn vocals_get(db: &summit_core::db::Db, queue: &summit_core::jobs::Queue, st
             return Ok(json!({"vocals": parse(&row).filter(|_| current(&row)), "status": "missing", "stems_ready": stems_ready, "analyzer_version": null, "updated_at": null}));
         }
         status = if current(&row) { "upgraded" } else { "computed" };
-        queue.run_now(id, &[VOCALS_KIND.to_string()]).map_err(|e| e.to_string())?;
+        let kinds = [VOCALS_KIND.to_string()];
+        let mut mine = queue.run_now(id, &kinds).map_err(|e| e.to_string())?;
+        // [swcpu] Queueing wakes the background workers, and one of them may take the track first: its result is as good,
+        // so wait for it (it used to be answered "failed", and the app didn't ask again until the next launch).
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !mine && std::time::Instant::now() < until {
+            match state(db, id)?.as_deref() {
+                Some("running") => std::thread::sleep(std::time::Duration::from_millis(20)),
+                // put back (the workers were paused because a deck plays): done here after all
+                Some("queued") => mine = queue.run_now(id, &kinds).map_err(|e| e.to_string())?,
+                _ => break,
+            }
+        }
         row = read_blob(db, id)?;
         if !current(&row) {
             let err: Option<String> = db

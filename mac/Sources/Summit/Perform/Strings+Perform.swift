@@ -72,6 +72,7 @@ enum PerfS {
 
     // MARK: toasts
     static func loaded(_ title: String, _ d: Int, replaced: String) -> String { t("loaded", "Loaded “{t}” onto deck {d} (replacing “{r}”)", ["t": title, "d": deck(d), "r": replaced]) }
+    static func loadedElsewhere(_ title: String, _ d: Int) -> String { t("loadedElsewhere", "Loaded “{t}” onto deck {d}", ["t": title, "d": deck(d)]) }
     static func ejected(_ title: String, _ d: Int) -> String { t("ejected", "Ejected “{t}” from deck {d}", ["t": title, "d": deck(d)]) }
     static func hotcueCleared(_ n: Int) -> String { t("hotcueCleared", "Hot cue {n} cleared", ["n": n]) }
     static func createdPlaylist(_ n: Int) -> String { t("createdPlaylist", "New playlist with {n} tracks: type its name", ["n": n]) }

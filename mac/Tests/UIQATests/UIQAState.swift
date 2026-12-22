@@ -32,13 +32,17 @@ enum UIQAState {
         Prewarm.enabled = UIQAEnv.appPath   // [sw-bugs] the app-path shard: on for every test
         // 2. Models (their didSets write defaults: clear the defaults after).
         let pm = PerformModel.shared
+        pm.renderSinks()   // [swcpu] what the engine has now: without a window nothing else brings `decks` up to date
         for d in 0..<PerformModel.maxDecks where pm.decks[d].playing { pm.togglePlay(d) }
         pm.deckCount = 2
         // Empty decks (a test that wants a track loads it: `loadFileForTesting`).
         if keeping == nil, pm.decks.contains(where: \.loaded) {
             for d in 0..<PerformModel.maxDecks { pm.eject(d) }
             let end = Date().addingTimeInterval(2)
-            while pm.decks.contains(where: \.loaded), Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+            while pm.decks.contains(where: \.loaded), Date() < end {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+                pm.renderSinks()   // [swcpu] the 4 Hz tick can't: its reply waits for the main queue, which this loop holds
+            }
         }
         LightEnergy.shared.set(.off)
         LightModel.shared.snapshotSide = nil
