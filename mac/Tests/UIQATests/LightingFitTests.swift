@@ -134,6 +134,9 @@ extension UIQA {
         app.library.apply(try UIQALibrary.payload())
         let h = UIHost(size: size) { RootView().environment(app) }
         defer { h.close() }
+        // a show is made for the limit in force (3 = the default, never written)
+        #expect(LightGenParams.limited("{\"seed\":1}", perSecond: 3) == "{\"seed\":1}")
+        #expect(LightGenParams.limited("{\"seed\":1}", perSecond: 0) == "{\"flash_limit\":0,\"seed\":1}")
         for v in LightFlashLimit.choices {
             fl.set(v)
             h.pump(0.5)
@@ -148,7 +151,8 @@ extension UIQA {
             if let dir = ProcessInfo.processInfo.environment["SUMMIT_LIGHTFIT_SHOTS"], v != 5 {
                 let base = h.host.bitmapImageRepForCachingDisplay(in: h.host.bounds)!
                 h.host.cacheDisplay(in: h.host.bounds, to: base)
-                let rep = TagsShots.composite(base, [(TagsShots.drawMenu(m, highlight: nil), CGPoint(x: f.minX, y: f.maxY + 4))])
+                let img = TagsShots.drawMenu(m)
+                let rep = TagsShots.composite(base, [(img, CGPoint(x: min(f.minX, size.width - img.size.width - 4), y: f.maxY + 4))])
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("flash-menu-\(v)-\(Int(size.height)).png"))
             }
         }

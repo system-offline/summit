@@ -52,8 +52,8 @@ import SummitUI
         [LMenu.header(L("light.flash.header", en: "Flash limit, whole rig"))]
             + Self.choices.map { v in LMenu.item(Self.title(v), checked: v == perSecond) { LightFlashLimit.shared.set(v) } }
             + [LMenu.divider,
-               LMenu.note(L("light.flash.note1", en: "Flashing light can trigger seizures in people with photosensitive epilepsy.")),
-               LMenu.note(L("light.flash.note2", en: "Over the limit, strobes turn into a pulse on the beat. It covers shows, pads and controllers.")),
-               LMenu.note(L("light.flash.note3", en: "The limit lowers the risk; it can't rule it out. Tell your audience when you use strobes."))]
+               LMenu.note(L("light.flash.note1", en: "Flashing light can trigger epileptic seizures.")),
+               LMenu.note(L("light.flash.note2", en: "Over the limit, strobes become a pulse on the beat.")),
+               LMenu.note(L("light.flash.note3", en: "It lowers the risk, it can't rule it out: warn your audience."))]
     }
 }
