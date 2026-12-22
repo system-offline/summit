@@ -610,8 +610,20 @@ impl Core {
         let unsure = gf.unsure_at(pf) || gm.unsure_at(pm);
         let bpb = gf.beats_per_bar().max(1) as f64;
         let bend = me.bend();
-        let w = if m < 1.0 { m } else { 1.0 };
+        // Phase means "modulo a beat", or modulo the loop while either deck rolls inside one.
+        let loop_beats = |dk: &Deck, g: &crate::grid::Grid| dk.loop_.map(|(s, e)| g.beat_at(e) - g.beat_at(s));
+        let w = sync_modulus(if m < 1.0 { m } else { 1.0 }, [loop_beats(me, gf), loop_beats(lead, gm).map(|b| m * b)]);
+        let my_loop = me.loop_.filter(|&(s, e)| pf >= s && pf < e);
         let l = &mut self.lock[d];
+        let Some(w) = w else {
+            // A loop with no common phase (3/4 beat, a free manual loop): keep the master's tempo and
+            // let it roll; the phase is taken up again when the loop ends.
+            l.integ = 0.0;
+            l.ff = 0.0;
+            l.err = f64::NAN;
+            self.decks[d].set_rate(v_ff);
+            return;
+        };
         let raw = bf - m * bm - l.offset;
         let e_b = raw - w * (raw / w).round();
         let v = v_ff.max(0.05);
@@ -639,7 +651,10 @@ impl Core {
             l.integ = 0.0;
             l.ff = v_ff;
             l.err = 0.0;
-            let to = gf.frame_at(bf - e_b);
+            let mut to = gf.frame_at(bf - e_b);
+            if let Some((s, e)) = my_loop {
+                to = crate::deck::wrap_into(to, s, e); // (the same phase: the loop is whole multiples of `w`)
+            }
             let deck = &mut self.decks[d];
             if (to - pf).abs() > 1e-6 {
                 deck.shift_frames(to - pf);
@@ -1256,6 +1271,21 @@ impl Core {
     }
 }
 
+
+/// [sync] What the beat phase is measured modulo (follower beats): `beat` (1, or ½ for a half-time
+/// match), or a shorter loop's length while one plays. None when a loop isn't a whole multiple of it.
+/// Without this a synced roll was "out of phase" on every pass and got thrown out of its own loop.
+pub fn sync_modulus(beat: f64, loops: [Option<f64>; 2]) -> Option<f64> {
+    let mut w = beat;
+    for l in loops.into_iter().flatten() {
+        w = w.min(l);
+    }
+    if !(w > 1e-3) {
+        return None;
+    }
+    let whole = |x: f64| ((x / w) - (x / w).round()).abs() < 0.01 / (x / w).max(1.0) + 1e-3;
+    (whole(beat) && loops.into_iter().flatten().all(whole)).then_some(w)
+}
 
 /// Key as a pitch class on the Camelot wheel's shared axis: minor keys map to their relative
 /// major (A minor ↔ C major), so "same Camelot number" means "shift 0".

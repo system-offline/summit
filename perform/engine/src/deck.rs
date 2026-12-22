@@ -1783,7 +1783,8 @@ impl Deck {
         let mut p = self.read_head - if self.legacy_latency { self.stretch_latency(tempo) } else { self.stretch_latency_hist(self.lat_tempo) };
         if let Some((ls, le)) = self.loop_ {
             if p < ls && self.read_head >= ls && self.read_head < le {
-                p += le - ls;
+                // The stretcher's latency can span several passes of a short loop.
+                p = wrap_into(p, ls, le);
             }
         }
         self.pos = p.max(0.0);
@@ -1916,7 +1917,7 @@ impl Deck {
 const MIN_LOOP_FRAMES: f64 = 64.0;
 
 /// `x` wrapped into the loop [s, e) in one step (no subtraction loop that a zero or denormal length can hang).
-fn wrap_into(x: f64, s: f64, e: f64) -> f64 {
+pub(crate) fn wrap_into(x: f64, s: f64, e: f64) -> f64 {
     let l = e - s;
     if !(l > 0.0 && l.is_finite() && x.is_finite()) {
         return s;
