@@ -99,6 +99,17 @@ fn main() {
         let looks: Vec<Vec<f32>> = sec_t.iter().filter(|x| x.1 - x.0 >= 18.0 * spb).map(|x| shape(x.0)).filter(|v| v.iter().any(|x| x.abs() > 0.02)).collect();
         let near: Vec<f32> = looks.windows(2).map(|w| { let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>(); (dot(&w[0], &w[1]) / (dot(&w[0], &w[0]) * dot(&w[1], &w[1])).sqrt().max(1e-6)).max(0.0) }).collect();
         println!("next {:.3}", m(&near));
+        // [breakdown] what the song offered and what the show took up
+        let bd = summit_analysis::breakdown::breakdown(&an);
+        for k in &bd.moments {
+            println!("moment {:?} {}", k.kind, if k.size >= 0.45 { "big" } else { "small" });
+        }
+        for w in ["everything stops", "the bass goes", "it lands again", "drum fill", "a voice alone", "a lead alone"] {
+            let n = show.sections.iter().map(|x| x.why.matches(w).count()).sum::<usize>() + show.blocks.iter().filter(|b| b.why.contains(w)).count();
+            if n > 0 {
+                println!("took {n} {w}");
+            }
+        }
         if std::env::var("FLASH").is_ok() {
             flash(&show, &venue);
         }

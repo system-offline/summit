@@ -14,7 +14,7 @@ import Testing
         #expect(LightScreen.panelDefault(900) == 300 && LightScreen.panelDefault(1300) == 420)
         #expect(LightScreen.panelShown(420, 990) == 420)        // was forced to 300
         #expect(LightScreen.panelShown(5000, 1300) == LightScreen.panelMax(1300))
-        #expect(LightScreen.panelShown(100, 1300) == 280)
+        #expect(LightScreen.panelShown(100, 1300) == LightScreen.panelMin)   // [rig] 300 since the Rig tab
     }
 }
 
