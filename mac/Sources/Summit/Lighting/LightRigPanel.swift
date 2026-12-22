@@ -205,13 +205,13 @@ struct LightRigPanel: View {
                 Text(clashText(f, d, clash)).font(Typo.small).foregroundStyle(clash[f.id] != nil ? Tokens.danger : Tokens.faint).lineLimit(1)
             }
             HStack(spacing: Tokens.s2) {
-                Text(L("rig.f.aim", en: "Aim")).labelStyle(9.5).frame(width: 34, alignment: .leading)
+                Text(L("rig.f.aim", en: "Aim")).labelStyle(9.5).frame(width: 26, alignment: .leading)
                 Segmented(selection: Binding(get: { LightAim.of(f.aim) }, set: { if let a = $0 { rig.aim(f, a) } }),
                           options: LightAim.allCases.map { (Optional($0), $0.title) }, compact: true)
                     .fixedSize()
             }
             HStack(spacing: Tokens.s2) {
-                Text(L("rig.f.on", en: "On")).labelStyle(9.5).frame(width: 34, alignment: .leading)
+                Text(L("rig.f.on", en: "On")).labelStyle(9.5).frame(width: 26, alignment: .leading)
                 Segmented(selection: Binding(get: { truss(f) }, set: { rig.hang(f, truss: $0) }),
                           options: [(false, L("rig.f.floor", en: "Floor")), (true, L("rig.f.truss", en: "Truss"))], compact: true)
                     .fixedSize()

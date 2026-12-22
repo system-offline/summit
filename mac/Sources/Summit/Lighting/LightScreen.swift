@@ -67,7 +67,7 @@ struct LightScreen: View {
     /// less than `stageMin`. (It used to allow 60 % whatever the stage needed: past that point the row overflowed the
     /// window, the whole screen re-centred, and the deck strip above slid right as you dragged the divider.)
     static let stageMin: Double = 520
-    /// [rig] Room for the four tabs (271 pt) and their margins.
+    /// [rig] Room for the four tabs and their margins.
     static let panelMin: Double = 300
     static func panelMax(_ width: Double) -> Double { max(LightScreen.panelMin, min(width * 0.6, width - stageMin - 1)) }
     /// [fixlight] The panel's default: 420, or 300 in a narrow window. Double-click on the divider goes back to it
@@ -115,7 +115,7 @@ struct LightSidePanel: View {
     /// Tracks / Light shows / Pixel bars.
     private var sideTabs: some View {
         Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
-                                              ("shows", L("light.side.shows", en: "Light shows")),
+                                              ("shows", L("light.side.shows", en: "Shows")),
                                               ("pixels", L("light.side.pixels", en: "Pixel bars")),
                                               ("rig", L("light.side.rig", en: "Rig"))],   // [pixels]
                   compact: true)

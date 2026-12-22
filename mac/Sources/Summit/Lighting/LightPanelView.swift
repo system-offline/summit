@@ -135,7 +135,7 @@ import SwiftUI
     /// [aklight] The Tracks / Light shows / Pixel bars tabs (`LightSideTabs` in AppKit: the compact segmented control).
     static let sides = ["tracks", "shows", "pixels", "rig"]   // [pixels]
     private func buildTabs() {
-        let t = LSegmented([L("light.side.tracks", en: "Tracks"), L("light.side.shows", en: "Light shows"), L("light.side.pixels", en: "Pixel bars"), L("light.side.rig", en: "Rig")])
+        let t = LSegmented([L("light.side.tracks", en: "Tracks"), L("light.side.shows", en: "Shows"), L("light.side.pixels", en: "Pixel bars"), L("light.side.rig", en: "Rig")])
         t.selected = Self.sides.firstIndex(of: side) ?? 0
         t.onPick = { k in LightModel.shared.snapshotSide = nil; UserDefaults.standard.set(Self.sides[k], forKey: "light.side") }
         t.trailing = -0.25   // as the stage strip's (same compact Segmented)
@@ -286,7 +286,7 @@ struct LightSideTabs: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         Segmented(selection: Binding(get: { m.snapshotSide ?? side }, set: { m.snapshotSide = nil; side = $0 }), options: [("tracks", L("light.side.tracks", en: "Tracks")),
-                                              ("shows", L("light.side.shows", en: "Light shows")),
+                                              ("shows", L("light.side.shows", en: "Shows")),
                                               ("pixels", L("light.side.pixels", en: "Pixel bars")),
                                               ("rig", L("light.side.rig", en: "Rig"))],   // [pixels]
                   compact: true)

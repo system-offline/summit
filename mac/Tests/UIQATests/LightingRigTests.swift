@@ -183,7 +183,7 @@ extension UIQA {
     }
 
     @Test func fourTabsFitTheNarrowestPanel() {
-        let t = LSegmented(["Tracks", "Light shows", "Pixel bars", "Rig"])
+        let t = LSegmented(["Tracks", "Shows", "Pixel bars", "Rig"])
         #expect(t.idealWidth + 2 * Tokens.s3 <= LightScreen.panelMin, "tabs need \(t.idealWidth)")
     }
 

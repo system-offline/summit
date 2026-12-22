@@ -140,10 +140,10 @@ enum LightAim: String, CaseIterable {
     }
     @MainActor var title: String {
         switch self {
-        case .auto: L("rig.aim.auto", en: "Usual")
+        case .auto: L("rig.aim.auto", en: "Auto")
         case .up: L("rig.aim.up", en: "Up")
         case .crowd: L("rig.aim.crowd", en: "Crowd")
-        case .booth: L("rig.aim.booth", en: "Booth")
+        case .booth: L("rig.aim.booth", en: "DJ")
         case .down: L("rig.aim.down", en: "Down")
         }
     }
