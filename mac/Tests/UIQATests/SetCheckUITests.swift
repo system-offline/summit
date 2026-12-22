@@ -151,6 +151,7 @@ extension UIQA {
             LibraryActions(model: app).similar("t3")
             #expect(app.router.route.param == "similar:t3")
             let c = SearchViewController(app: app, router: app.router)
+            _ = c.view
             @MainActor func settled(_ n: Int) async throws { for _ in 0..<300 { if Near.calls >= n && !c.sim.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }; try await Task.sleep(for: .milliseconds(50)) }
             #expect(c.seedIndex == 3)
             c.shellScreenDidShow()
@@ -213,7 +214,7 @@ extension UIQA {
     @Test func misspeltFilterShowsTheClosestSpelling() async throws {
         try await SharedStateGate.run {
             let lib = LibraryStore(api: AppModel(snapshot: true).api)
-            lib.apply(LibraryPayload(tracks: [Track(id: "a", artist: "Beyoncé", title: "Halo", bpm: 80, key: "9B"), Track(id: "b", artist: "Jay-Z", title: "99 Problems", index: 1)]))
+            lib.apply(LibraryPayload(tracks: [Track(id: "a", artist: "Beyoncé", title: "Halo", bpm: 80, key: "9B"), Track(id: "b", artist: "Jay-Z", title: "99 Problems", bpm: 85, index: 1)]))
             let b = BrowseModel.shared, saved = b.trackFilter
             defer { b.filter = ""; b.trackFilter = saved }
             b.trackFilter = TrackFilter(); b.likeSeed = nil
@@ -222,10 +223,11 @@ extension UIQA {
             #expect(b.list(.songs, lib).tracks.map(\.id) == ["a"])
             b.filter = "beyonce"
             #expect(b.listResult(.songs, lib).spelled == nil && b.list(.songs, lib).tracks.map(\.id) == ["a"])
-            // [swlib] "8" then "8A": the key isn't a part of what "8" matched as text.
-            b.filter = "9"; _ = b.list(.songs, lib)
-            b.filter = "9b"
+            // [swlib] "80" then "80-90": a range isn't a part of what "80" matched as text.
+            b.filter = "80"
             #expect(b.list(.songs, lib).tracks.map(\.id) == ["a"])
+            b.filter = "80-90"
+            #expect(Set(b.list(.songs, lib).tracks.map(\.id)) == ["a", "b"])
             b.filter = "jayz"
             #expect(b.list(.songs, lib).tracks.map(\.id) == ["b"])
         }
