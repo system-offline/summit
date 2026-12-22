@@ -36,6 +36,7 @@ fn main() {
                 source: g.source,
                 bpm: g.bpm,
                 first_beat_ms: g.first_beat_ms,
+                unsure: false,
                 dynamic: g.markers.len() > 1,
             }),
             ..after.clone()

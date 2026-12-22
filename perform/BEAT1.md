@@ -43,6 +43,38 @@ API: `grid.checks {limit}`, `grid.answer {uid, grid, how, reason, this, that}`, 
 An answer is a `user` grid (locked) plus the blob `beat1_truth`, which holds what undo puts back. Nothing is written to
 music files or rekordbox.
 
+After an import (below) the list also has tracks where rekordbox's grid and a sure analysis disagree: 1 is what the
+deck plays now, 2 the other one, and the loop starts where they differ.
+
+## rekordbox's beat grids
+
+"rekordbox beat grids" in the playlists' footer and in the Beat 1 Checks reads the collection export the user made
+(`rekordbox.xml`; the newest on the Desktop or in Documents, or a chosen file). Only the user starts it. It shows the
+counts first, applies in the background on one click, and one Undo puts every earlier grid back, also after a
+relaunch. The file is only read. `perform/export/src/rbgrid.rs`; calls `export.grids.preview / start / undo / state`.
+
+- The grid replaces the track's `imported` row: beat 1 from `Battito`, one marker per `TEMPO` entry that says something
+  new, confidence NULL, so `played_grid` answers `active` without `check`.
+- Another beat 1 on the same beats: rekordbox's is used, and both are in the Beat 1 Checks. Other beats altogether
+  (more than a fifth of them): the grid is only offered there, and the deck keeps its own until the user picks. Against
+  the kicks of 119 such tracks, rekordbox's constant grid was better on 39 and worse on 57 (median 104 ms off, 58 for
+  STATIC and 24 for DYNAMIC of the analysis).
+- Left alone: the user's own and locked grids, and an analyzed grid the user chose over an import. Skipped: a length
+  more than 2.5 s off (or 1.5 s with another tempo), no usable grid, mixed time signatures, a missing file.
+- Time: the export's Pioneer offsets, taken off (`mp3.rs`). A tagged MP3's class (one more MPEG frame or not) is
+  measured against the analyzed beats, within half a beat, so an off-beat analysis still tells it; when they can't
+  tell, the majority class is used.
+- What each track had is in its `grid_import` blob. A grid the user makes after the import survives the undo.
+
+## The steady static grid
+
+A plain constant fit through an analyzed grid is wrong for the whole song when the tracker skips one beat. When the
+stored fit carries less than half the beats (within 25 ms), `played_grid` uses `steady_grid` instead, if that carries at
+least half of them and 0.2 more. Decided when read, nothing stored.
+
+`perform/ffi/examples/rb_grids.rs` prints the import's counts, the time offset per file type and the decks' match with
+rekordbox before and after, on a scratch copy.
+
 ## Scoring
 
 "Export answers…" writes `grid.truth`. Score with

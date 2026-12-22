@@ -233,7 +233,7 @@ fn sync_check_reports_the_four_beat_offset() {
     for (a, b, k, l) in [(0.0, 100.0, SectionKind::Intro, "Intro 1"), (100.0, 164.0, SectionKind::Drop, "Drop 1"), (164.0, 256.0, SectionKind::Build, "Build 1"), (256.0, 324.0, SectionKind::Drop, "Drop 2"), (324.0, 516.0, SectionKind::Verse, "Verse 2"), (516.0, 692.0, SectionKind::Drop, "Drop 3")] {
         s.sections.push(Section { start: a, end: b, kind: k, label: l.into(), energy: 0.5, why: String::new() });
     }
-    let grid = GridRef { source: "imported".into(), bpm: 133.0, first_beat_ms: 0.0, dynamic: false, hash: GridRef::hash_of("imported", 133.0, 0.0, &[]) };
+    let grid = GridRef { source: "imported".into(), bpm: 133.0, first_beat_ms: 0.0, dynamic: false, hash: GridRef::hash_of("imported", 133.0, 0.0, &[]), unsure: false };
     let cue = |ms: f64, name: &str, slot: Option<u8>| CueRef { ms, name: name.into(), slot, source: "analyzed".into() };
     let r = SyncRef {
         grid: Some(grid),
@@ -275,7 +275,7 @@ fn sync_check_reports_the_four_beat_offset() {
 /// Hints round-trip as the sidecar's JSON, and the show records them.
 #[test]
 fn hints_sidecar_and_show_record() {
-    let h = dropsync::SyncHints { grid: Some(GridRef { source: "user".into(), bpm: 128.0, first_beat_ms: 250.0, dynamic: false, hash: "x".into() }), drops: vec![DropAnchor { ms: 1234.0, from: "user".into() }] };
+    let h = dropsync::SyncHints { grid: Some(GridRef { source: "user".into(), bpm: 128.0, first_beat_ms: 250.0, dynamic: false, hash: "x".into(), unsure: false }), drops: vec![DropAnchor { ms: 1234.0, from: "user".into() }] };
     // (the file round trip runs in perform_ffi's dropsync test: this binary shares SUMMIT_LIGHTING_DIR)
     let text = serde_json::to_string(&h).unwrap();
     assert_eq!(serde_json::from_str::<dropsync::SyncHints>(&text).unwrap(), h);
@@ -319,4 +319,29 @@ fn a_settled_drop_is_not_off_the_stale_analysis() {
     s.sync = None;
     let rep = dropsync::check(&s, &SyncRef::default());
     assert!(rep.old_analysis && rep.status == "old", "{rep:?}");
+}
+
+/// [onebar] The show counts the beats of a grid with a confirmed beat 1 and the analysis' drops lie between them
+/// (Party Rock Anthem: 1.5 beats): the show is right, and there is nothing to realign to. With an unsure grid, or
+/// drops whole beats away, it is judged as always.
+#[test]
+fn a_show_on_the_better_grid_is_not_sent_to_the_analysis() {
+    let mut s = Show::new(ShowMeta { track_id: "x".into(), bpm: 120.0, beat_offset_ms: 500.0, duration_ms: 240_000.0, generator: "summit-autoscript".into(), ..Default::default() });
+    s.timebase = Timebase::Beats;
+    s.sections.push(Section { start: 64.0, end: 128.0, kind: SectionKind::Drop, label: "Drop 1".into(), energy: 0.5, why: String::new() });
+    s.sync = Some(dropsync::ShowSync { settle_version: perform_lighting::buildsync::SETTLE_VERSION, ..Default::default() });
+    let at = |off_beats: f64, source: &str, unsure: bool| {
+        let r = SyncRef {
+            grid: Some(GridRef { source: source.into(), bpm: 120.0, first_beat_ms: 500.0, dynamic: false, hash: "g".into(), unsure }),
+            analysis_drops: vec![32_500.0 - off_beats * 500.0],
+            cues: vec![],
+        };
+        dropsync::check(&s, &r)
+    };
+    let r = at(1.5, "imported", false);
+    assert_eq!((r.status.as_str(), r.grid.as_ref().unwrap().show_right, r.to_analysis.len()), ("ok", true, 0), "{r:?}");
+    for (off, source, unsure) in [(1.5, "imported", true), (1.5, "analyzed", false), (2.0, "imported", false)] {
+        let r = at(off, source, unsure);
+        assert_eq!((r.status.as_str(), r.grid.as_ref().unwrap().show_right, r.to_analysis.len()), ("drop_off", false, 1), "{off} {source} {unsure}");
+    }
 }

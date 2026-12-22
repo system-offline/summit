@@ -4,6 +4,7 @@ pub mod mp3;
 pub mod grid;
 pub mod keys;
 pub mod model;
+pub mod rbgrid;
 pub mod xml;
 pub mod anlz;
 pub mod onelib;

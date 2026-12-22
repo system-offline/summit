@@ -476,11 +476,13 @@ pub fn played_grid(gs: &[Beatgrid]) -> Option<PlayedGrid> {
     if let Some(a) = active.filter(|a| !phaseless(a)) {
         let user = a.source == "user";
         let unsure = !user && a.confidence.is_some_and(|c| c <= GRID_UNSURE);
-        return Some(PlayedGrid { grid: a.clone(), why: if user { "user" } else { "active" }, check: unsure, known_bpm: None });
+        let grid = if a.source == "analyzed" { steadier(a) } else { None }.unwrap_or_else(|| a.clone());
+        return Some(PlayedGrid { grid, why: if user { "user" } else { "active" }, check: unsure, known_bpm: None });
     }
     // a grid the user made and then left is not used again on its own
     let measured = gs.iter().find(|g| g.source == "analyzed").or_else(|| gs.iter().find(|g| !phaseless(g)));
-    let Some(m) = measured else {
+    let steady = measured.and_then(steadier);
+    let Some(m) = steady.as_ref().or(measured) else {
         return active.or(gs.first()).map(|a| PlayedGrid { grid: a.clone(), why: "no_beat1", check: true, known_bpm: None });
     };
     let known = active.map(|a| a.bpm).filter(|b| *b > 0.0);
@@ -496,6 +498,89 @@ pub fn played_grid(gs: &[Beatgrid]) -> Option<PlayedGrid> {
         (m.clone(), "tempo", true)
     };
     Some(PlayedGrid { grid, why, check, known_bpm: known })
+}
+
+/// [onebar] An analysed grid whose stored static version fits badly (one skipped beat throws a plain fit off for the
+/// whole song), with the steady one instead when that carries at least half the beats and clearly more. Nothing is
+/// stored: STATIC reads right without a re-analysis.
+fn steadier(g: &Beatgrid) -> Option<Beatgrid> {
+    let was = g.static_grid?.confidence.filter(|c| *c < 0.5)?;
+    let s = steady_grid(g, g.markers.last()?.position_ms + 1.0)?;
+    let is = s.confidence?;
+    (is >= 0.5 && is >= was + 0.2).then(|| Beatgrid { static_grid: Some(s), ..g.clone() })
+}
+
+/// [onebar] The one constant tempo that carries the most of a grid's beats (within 25 ms), its beat 1 the one most of
+/// those beats agree on; `confidence` is their share. A plain fit through every beat is thrown off everywhere by one
+/// skipped or inserted beat; this one keeps the long steady part and misses only the rest. None: no steady part.
+pub fn steady_grid(g: &Beatgrid, end_ms: f64) -> Option<StaticGrid> {
+    const NEAR_MS: f64 = 25.0;
+    let bpb = g.beats_per_bar.max(1);
+    let mut b: Vec<(f64, i64)> = vec![]; // (time, number in the bar from 0)
+    for (i, m) in g.markers.iter().enumerate() {
+        let p = 60_000.0 / m.bpm as f64;
+        if !(p > 1.0 && p.is_finite()) {
+            return None;
+        }
+        let end = g.markers.get(i + 1).map_or(end_ms, |n| n.position_ms - 0.25 * p);
+        let mut k = 0;
+        while m.position_ms + k as f64 * p < end && b.len() < 20_000 {
+            b.push((m.position_ms + k as f64 * p, (m.beat_in_bar.max(1) as i64 - 1 + k).rem_euclid(bpb)));
+            k += 1;
+        }
+    }
+    if b.len() < 32 {
+        return None;
+    }
+    // least squares of time over beat number; numbers come from the lattice so far, so a slip does not add up
+    let fit = |x: &[(f64, f64)]| -> Option<(f64, f64)> {
+        let n = x.len() as f64;
+        let (mk, mt) = (x.iter().map(|v| v.0).sum::<f64>() / n, x.iter().map(|v| v.1).sum::<f64>() / n);
+        let (sxy, sxx) = x.iter().fold((0.0, 0.0), |s, v| (s.0 + (v.0 - mk) * (v.1 - mt), s.1 + (v.0 - mk).powi(2)));
+        (sxx > 0.0 && sxy > 0.0).then(|| (sxy / sxx, mt - mk * sxy / sxx))
+    };
+    let on = |(p, t0): (f64, f64)| -> Vec<(f64, f64)> {
+        b.iter().map(|x| (((x.0 - t0) / p).round(), x.0)).filter(|x| (x.1 - t0 - x.0 * p).abs() <= NEAR_MS).collect()
+    };
+    let mut best: Option<((f64, f64), usize)> = None;
+    let win = 32.min(b.len());
+    for s in (0..=b.len() - win).step_by(((b.len() - win) / 24).max(1)) {
+        let w: Vec<(f64, f64)> = b[s..s + win].iter().enumerate().map(|(i, x)| (i as f64, x.0)).collect();
+        let Some(mut l) = fit(&w) else { continue };
+        if w.iter().any(|x| (x.1 - l.1 - x.0 * l.0).abs() > NEAR_MS) {
+            continue;
+        }
+        for _ in 0..4 {
+            let Some(n) = fit(&on(l)) else { break };
+            l = n;
+        }
+        let n = on(l).len();
+        if best.is_none_or(|x| n > x.1) {
+            best = Some((l, n));
+        }
+    }
+    let ((p, t0), n) = best?;
+    let mut votes = vec![0usize; bpb as usize];
+    for x in &b {
+        let k = ((x.0 - t0) / p).round();
+        if (x.0 - t0 - k * p).abs() <= NEAR_MS {
+            votes[(k as i64 - x.1).rem_euclid(bpb) as usize] += 1;
+        }
+    }
+    let one = (0..votes.len()).max_by_key(|&k| votes[k])?;
+    let bar = p * bpb as f64;
+    let mut first = (t0 + one as f64 * p).rem_euclid(bar);
+    if first < 0.01 {
+        first += bar;
+    }
+    Some(StaticGrid { bpm: 60_000.0 / p, first_beat_ms: first, confidence: Some(n as f64 / b.len() as f64) })
+}
+
+/// [onebar] The analysed grid at the octave of `known_bpm`, whatever is active: Summit's own word on the beats.
+pub fn measured_grid(gs: &[Beatgrid], known_bpm: f64) -> Option<Beatgrid> {
+    let m = gs.iter().find(|g| g.source == "analyzed")?;
+    let known = Beatgrid { source: "imported".into(), is_active: true, bpm: known_bpm, first_beat_ms: 0.0, markers: vec![], static_grid: None, ..m.clone() };
+    played_grid(&[known, Beatgrid { is_active: false, ..m.clone() }]).map(|p| p.grid)
 }
 
 /// [onebar] The same beats counted at double (`up`) or half speed; the first beat stays a downbeat. Going to half

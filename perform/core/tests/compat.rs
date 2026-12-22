@@ -238,38 +238,6 @@ fn perform_track_gives_static_and_dynamic_grids() {
     assert_eq!(p["grids"]["static"]["source"], "user");
 }
 
-/// [swlib] Undoing an unlike sends the old time back: the song keeps its place in Liked.
-#[test]
-fn undone_unlike_keeps_its_place() {
-    let (_d, core) = setup();
-    let first = call(&core, "app.library", json!({}))["liked"].clone();
-    for (id, at) in [("t0", 3000), ("t1", 2000), ("t3", 1000)] {
-        call(&core, "app.like", json!({"id": id, "liked": false}));
-        call(&core, "app.like", json!({"id": id, "liked": true, "at": at}));
-    }
-    let order = || call(&core, "app.library", json!({}))["liked"].clone();
-    let before = order();
-    let r = call(&core, "app.like", json!({"id": "t1", "liked": false}));
-    assert_eq!(r["at"], 2000, "{first}");
-    assert_ne!(order(), before);
-    call(&core, "app.like", json!({"id": "t1", "liked": true, "at": r["at"]}));
-    assert_eq!(order(), before);
-}
-
-/// [swlib] Undo of an edit to a playlist that follows rekordbox sends the mark for the version it makes: it follows again.
-#[test]
-fn undo_can_restore_a_rekordbox_mirror() {
-    let (_d, core) = setup();
-    let data = |v: i64| json!({"rekordbox": ["Micros"], "key": "k", "total": 1, "v": v});
-    let id = call(&core, "app.playlist.create", json!({"name": "Micros", "ids": ["t0"], "data": data(1)}))["id"].clone();
-    let get = || call(&core, "app.playlists", json!({})).as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
-    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(1), Some(1)));
-    call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0", "t1"], "base": 1}));
-    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(2), Some(1)), "edited by hand");
-    call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0"], "base": 2, "data": data(3)}));
-    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(3), Some(3)), "follows again");
-}
-
 /// [onebar] One rule for which beats and bars count: decks, the lighting reference and the lock all follow it, and
 /// no stored row changes.
 #[test]
@@ -373,4 +341,57 @@ fn beat_1_answers_are_the_users_grid_and_undo_exactly() {
     assert_eq!(all(), before);
     assert_eq!(call(&core, "grid.checks", json!({}))["total"], 3);
     assert_eq!(call(&core, "grid.truth", json!({}))["tracks"], json!([]));
+}
+
+/// [swlib] Undoing an unlike sends the old time back: the song keeps its place in Liked.
+#[test]
+fn undone_unlike_keeps_its_place() {
+    let (_d, core) = setup();
+    let first = call(&core, "app.library", json!({}))["liked"].clone();
+    for (id, at) in [("t0", 3000), ("t1", 2000), ("t3", 1000)] {
+        call(&core, "app.like", json!({"id": id, "liked": false}));
+        call(&core, "app.like", json!({"id": id, "liked": true, "at": at}));
+    }
+    let order = || call(&core, "app.library", json!({}))["liked"].clone();
+    let before = order();
+    let r = call(&core, "app.like", json!({"id": "t1", "liked": false}));
+    assert_eq!(r["at"], 2000, "{first}");
+    assert_ne!(order(), before);
+    call(&core, "app.like", json!({"id": "t1", "liked": true, "at": r["at"]}));
+    assert_eq!(order(), before);
+}
+
+/// [swlib] Undo of an edit to a playlist that follows rekordbox sends the mark for the version it makes: it follows again.
+#[test]
+fn undo_can_restore_a_rekordbox_mirror() {
+    let (_d, core) = setup();
+    let data = |v: i64| json!({"rekordbox": ["Micros"], "key": "k", "total": 1, "v": v});
+    let id = call(&core, "app.playlist.create", json!({"name": "Micros", "ids": ["t0"], "data": data(1)}))["id"].clone();
+    let get = || call(&core, "app.playlists", json!({})).as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(1), Some(1)));
+    call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0", "t1"], "base": 1}));
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(2), Some(1)), "edited by hand");
+    call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0"], "base": 2, "data": data(3)}));
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(3), Some(3)), "follows again");
+}
+
+/// [onebar] One skipped beat in an analysed grid throws a plain constant fit off for the whole song: STATIC then takes
+/// the tempo and beat 1 of the long steady part. A stored fit that is fine is left alone, and nothing is written.
+#[test]
+fn one_skipped_beat_does_not_spoil_static() {
+    let m = |t: f64, b: usize| library::TempoMarker { position_ms: t, bpm: 125.0, beat_in_bar: (b % 4 + 1) as u8, flags: 0 };
+    // 480 ms beats, downbeat at 500; after beat 100 the tracker slips by a third of a beat, for good
+    let markers: Vec<_> = (0..500).map(|i| m(500.0 + i as f64 * 480.0 - if i < 100 { 160.0 } else { 0.0 }, i)).collect();
+    let row = |fit: f64| library::Beatgrid {
+        id: 0, source: "analyzed".into(), imported_from: None, analyzer_version: Some(3), is_active: true, bpm: 125.0, first_beat_ms: 340.0, beats_per_bar: 4,
+        markers: markers.clone(), confidence: Some(0.9), static_grid: Some(library::StaticGrid { bpm: 124.93, first_beat_ms: 300.0, confidence: Some(fit) }),
+    };
+    let s = library::played_grid(&[row(0.06)]).unwrap().grid.static_grid.unwrap();
+    assert!((s.bpm - 125.0).abs() < 0.001 && (s.first_beat_ms - 500.0).abs() < 1.0 && (s.confidence.unwrap() - 0.8).abs() < 0.01, "{s:?}");
+    assert_eq!(library::played_grid(&[row(0.7)]).unwrap().grid.static_grid.unwrap().bpm, 124.93);
+    // no steady part (the tempo wanders): what is stored stays
+    let mut t = 0.0;
+    let wander: Vec<_> = (0..400).map(|i| { t += 480.0 + 40.0 * (i as f64 / 9.0).sin(); m(t, i) }).collect();
+    let g = library::Beatgrid { markers: wander, ..row(0.06) };
+    assert_eq!(library::played_grid(&[g]).unwrap().grid.static_grid.unwrap().bpm, 124.93);
 }

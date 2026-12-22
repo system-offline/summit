@@ -83,14 +83,18 @@ fn clear_point(c: &Connection, id: i64, duration_ms: f64) -> Result<f64> {
 }
 
 /// Tracks to check: an imported BPM without a beat 1 whose analysis is unsure, a close call on the bar line, or at
-/// another tempo. Tempo disagreements first, then most played, then in playlists.
+/// another tempo; or rekordbox's grid (export/src/rbgrid.rs) where a sure analysis says something else. Tempo
+/// disagreements first, then most played, then in playlists.
 const WAITING: &str = "FROM tracks t JOIN files f ON f.id = t.file_id
     JOIN beatgrids a ON a.track_id = t.id AND a.source = 'analyzed'
     LEFT JOIN beatgrids i ON i.track_id = t.id AND i.is_active = 1
     LEFT JOIN analysis_blobs w ON w.track_id = t.id AND w.kind = 'beatgrid_why'
+    LEFT JOIN analysis_blobs r ON r.track_id = t.id AND r.kind = 'grid_import'
     WHERE t.hidden = 0 AND f.status = 'ok' AND t.grid_locked = 0 AND COALESCE(i.source, '') <> 'user'
-      AND (a.confidence <= ?1 OR (i.source = 'imported' AND ABS(a.bpm / i.bpm - 1) > ?2)
-           OR COALESCE(json_extract(CAST(w.data AS TEXT), '$.bar.doubtful'), 0) = 1)";
+      AND CASE WHEN json_extract(CAST(r.data AS TEXT), '$.disagree') IS NOT NULL THEN 1
+        WHEN i.source = 'imported' AND (i.first_beat_ms > 0 OR i.markers IS NOT NULL) THEN 0
+        ELSE (a.confidence <= ?1 OR (i.source = 'imported' AND ABS(a.bpm / i.bpm - 1) > ?2)
+           OR COALESCE(json_extract(CAST(w.data AS TEXT), '$.bar.doubtful'), 0) = 1) END";
 
 /// `grid.checks {limit}` → `{total, answered, items}`; an item carries both candidates and where to start playing.
 pub fn checks(c: &Connection, limit: i64) -> Result<Value> {
@@ -112,8 +116,19 @@ pub fn checks(c: &Connection, limit: i64) -> Result<Value> {
     for (id, uid, title, artist, path, dur, plays, lists) in rows {
         let gs = library::grids(c, id)?;
         let Some(p) = library::played_grid(&gs) else { continue };
-        let start = clear_point(c, id, dur)?;
+        let mut start = clear_point(c, id, dur)?;
+        let import: Option<Vec<u8>> = c
+            .prepare_cached("SELECT data FROM analysis_blobs WHERE track_id = ? AND kind = 'grid_import'")?
+            .query_row([id], |r| r.get(0))
+            .optional()?;
+        let import: Value = import.map(|d| serde_json::from_slice(&d)).transpose()?.unwrap_or(Value::Null);
+        let offer: Option<Beatgrid> = serde_json::from_value(import["offer"].clone()).unwrap_or(None);
+        if !import["disagree"].is_null() {
+            start = import["at_ms"].as_f64().unwrap_or(start); // where the two differ, not where the song is loudest
+        }
         let (reason, that) = match (p.why, p.known_bpm) {
+            _ if offer.is_some() => ("rekordbox", offer),
+            ("active", _) if p.grid.source == "imported" => ("rekordbox", library::measured_grid(&gs, p.grid.bpm)),
             ("octave", _) => ("octave", gs.iter().find(|g| g.source == "analyzed").cloned()),
             ("tempo", Some(k)) => ("tempo", Some(at_known_bpm(&p.grid, k, start))),
             _ if p.grid.confidence.is_some_and(|x| x <= GRID_UNSURE) => ("unsure", Some(half_bar(&p.grid))),
@@ -170,7 +185,9 @@ pub fn unanswer(c: &Connection, id: i64) -> Result<Value> {
         }
     }
     if let Some(s) = &a.before.active {
-        library::activate_grid(c, id, s)?;
+        // an import undone since the answer may have taken that row away
+        let there = library::grids(c, id)?.iter().any(|g| &g.source == s);
+        library::activate_grid(c, id, if there { s } else { "analyzed" })?;
     }
     c.execute("UPDATE tracks SET grid_locked = ? WHERE id = ?", params![a.before.locked, id])?;
     Ok(json!({"ok": true}))
