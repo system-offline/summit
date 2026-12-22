@@ -52,6 +52,36 @@ extension UIQA {
         }
     }
 
+    final class KeyProbe: NSView {
+        var hits = 0
+        override func performKeyEquivalent(with event: NSEvent) -> Bool { hits += 1; return true }
+    }
+
+    /// Key equivalents reach the shown screen only (⌘↩ saved and closed a smart playlist editor left open on Playlists).
+    @Test func veiledScreensTakeNoKeyEquivalents() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.playlists), snapshot: true)
+            app.library.apply(try UIQALibrary.payload())
+            let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(0.5)
+            let kept = try #require(Self.find(h.window.contentView, KeptScreensHost.Container.self))
+            let screen = try #require(kept.subviews.first { !$0.isHidden && !NSView.isVeiled($0) })
+            let probe = KeyProbe()
+            screen.addSubview(probe)
+            let e = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                                  windowNumber: h.window.windowNumber, context: nil, characters: "\r",
+                                                  charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            _ = kept.performKeyEquivalent(with: e)
+            #expect(probe.hits == 1, "the shown screen gets them")
+            app.router.go(.library); h.pump(0.5)
+            #expect(NSView.isVeiled(screen) || screen.isHidden)
+            _ = kept.performKeyEquivalent(with: e)
+            #expect(probe.hits == 1, "a screen that isn't shown took a key equivalent")
+        }
+    }
+
 }
 }
 

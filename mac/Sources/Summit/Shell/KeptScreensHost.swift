@@ -80,6 +80,12 @@ struct KeptScreensHost: NSViewRepresentable {
             defer { refocusing = false }
             w.makeFirstResponder(v.flatMap { inVeiledScreen($0) ? nil : $0 })
         }
+        /// [sw-bugs] Key equivalents reach the shown screen only (AppKit offers them to every subview, veiled ones too:
+        /// ⌘↩ on another screen saved and closed the smart playlist editor left open in Playlists).
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            for v in subviews where !v.isHidden && !NSView.isVeiled(v) { if v.performKeyEquivalent(with: event) { return true } }
+            return false
+        }
         override func hitTest(_ point: NSPoint) -> NSView? {
             guard Self.softHide else { return super.hitTest(point) }
             guard !isHidden, frame.contains(point) else { return nil }
