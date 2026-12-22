@@ -388,8 +388,7 @@ final class ShellPlainRowView: NSTableRowView {
         [icon, title, countLabel, win].forEach(addSubview)
         layer?.addSublayer(ledDot)
         layer?.addSublayer(edge)
-        let key = Screen.sidebarOrder.firstIndex(of: screen).flatMap { $0 < 9 ? "⌘\($0 + 1)" : nil }
-        toolTip = key.map { "\(screen.title)  (\($0))" } ?? screen.title
+        toolTip = baseTip
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(screen.title)
@@ -397,6 +396,12 @@ final class ShellPlainRowView: NSTableRowView {
         restyle()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// "Library  (⌘6)": the screen and its key.
+    private var baseTip: String {
+        let key = screen == .settings ? "⌘," : Screen.sidebarOrder.firstIndex(of: screen).flatMap { $0 < 9 ? "⌘\($0 + 1)" : nil }
+        return key.map { "\(screen.title)  (\($0))" } ?? screen.title
+    }
 
     private static var symbols: [String: NSImage] = [:]
     private static func symbol(_ name: String, _ size: CGFloat) -> NSImage? {
@@ -424,6 +429,7 @@ final class ShellPlainRowView: NSTableRowView {
 
     private func ledChanged() {
         ledDot.removeAllAnimations()
+        toolTip = led.map { baseTip + "\n" + $0.help } ?? baseTip   // [swshell] kept naming a device after it was unplugged
         guard let led else { ledDot.isHidden = true; needsLayout = true; return }
         ledDot.isHidden = false
         let c = (led.busy ? NSTokens.tube : NSColor(Tokens.green)).cgColor
@@ -439,7 +445,6 @@ final class ShellPlainRowView: NSTableRowView {
             a.repeatCount = .infinity
             ledDot.add(a, forKey: "blink")
         }
-        toolTip = led.help
         needsLayout = true
     }
 
