@@ -81,7 +81,7 @@ extension UIQA {
 
     // MARK: the track menu (every track surface: tables, browser, shows list, player bar, Loudness, Map …)
 
-    @Test(arguments: [1, 100])
+    @Test(arguments: [1, 100, 500])
     func trackMenuOpensFastAndFillsLongSubmenusFast(_ n: Int) async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()

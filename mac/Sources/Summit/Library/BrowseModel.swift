@@ -208,7 +208,9 @@ final class BrowseModel {
             let grouped = groupCat != nil
             // [perflib] Typing on (the query only grew, nothing else changed): every match of the longer query is a
             // match of the shorter one, so search only the last result (same order), not the whole library.
-            if let c = prev, !grouped, key.seed == nil, c.1.spelled == nil, !c.1.indices.isEmpty, !c.0.filter.isEmpty, key.filter.hasPrefix(c.0.filter) {
+            if let c = prev, !grouped, key.seed == nil, c.1.spelled == nil, !c.1.indices.isEmpty,
+               !LibraryStore.hasFacts(key.filter), !LibraryStore.hasFacts(c.0.filter),   // [swlib] "8" → "8A": not a part of it
+               !c.0.filter.isEmpty, key.filter.hasPrefix(c.0.filter) {
                 var p = c.0; p.filter = key.filter
                 if p == key {
                     let hits = lib.filter(key.filter, in: c.1.indices)

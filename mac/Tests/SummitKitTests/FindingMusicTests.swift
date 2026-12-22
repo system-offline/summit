@@ -37,6 +37,20 @@ private func T(_ i: Int, _ title: String, _ artist: String, _ bpm: Int? = 128) -
         #expect(s.closest("1234") == nil, "numbers aren't words")
         #expect(s.closest("") == nil && s.closest("--") == nil)
     }
+    @Test func tempoRangesAndKeys() {
+        let l = LibraryStore(api: mockAPI("facts"))
+        var t = [T(0, "A", "x", 123), T(1, "B", "x", 124), T(2, "C", "y", 128), T(3, "D 124-128", "y", 90), T(4, "E", "y", nil), T(5, "8a street", "z", 126)]
+        t[1].key = "9B"; t[2].key = "9b"; t[4].key = nil
+        l.apply(LibraryPayload(tracks: t))
+        #expect(l.filter("124-128") == [1, 2, 5])
+        #expect(l.filter("124-") == [1, 3], "half a range is text")
+        #expect(l.filter("124\u{2013}128 y") == [2], "a long dash, with a word")
+        #expect(l.filter("9B") == [1, 2] && l.filter("124-128 9b") == [1, 2])
+        #expect(l.filter("8a") == [0, 3, 5])
+        #expect(l.filter("200-210").isEmpty, "no such tempo and no such text")
+        #expect(l.filter("128-124") == [3] && !LibraryStore.hasFacts("99-problems 13a 0a") && LibraryStore.hasFacts("x 8A"))
+        #expect(l.filter("124-128", in: [5, 2, 0]) == [5, 2], "keeps the list's order")
+    }
     /// 100,000 tracks: a filter, and a misspelt one (off the main thread in the app).
     @Test func hundredThousand() {
         let syl = ["ka", "lo", "mi", "ren", "tos", "vel", "dra", "sun", "bei", "nox", "fal", "ori"]
@@ -69,15 +83,29 @@ private func T(_ i: Int, _ title: String, _ artist: String, _ bpm: Int? = 128) -
         #expect(items[2] == .init(row: 3, note: .artist("Z", 1)))
         #expect(items[3] == .init(row: 4, note: .song(0)), "the same song, not also the same artist")
         #expect(SetCheck.items([]).isEmpty && SetCheck.step(nil, 120) == nil && SetCheck.step(0, 120) == nil)
+        // Up to 8 % is no jump, 16 hides the 9 % one; each kind can be off (the same song twice always shows).
+        #expect(SetCheck.items([T(0, "A", "X", 100), T(1, "B", "Y", 108)]).isEmpty && SetCheck.items([T(0, "A", "X", 100), T(1, "B", "Y", 109)]).count == 1)
+        #expect(SetCheck.items(t, .init(limit: 16)).count == 3)
+        #expect(SetCheck.items(t, .init(tempo: false)).count == 3)
+        #expect(SetCheck.items(t, .init(artists: false)).map(\.row) == [2, 4])
+        #expect(SetCheck.items(t, .init(tempo: false, artists: false)).map(\.row) == [4])
     }
     @Test func bridgesLieBetweenAndSoundLikeBoth() {
         let lib = [T(0, "A", "a", 120), T(1, "B", "b", 134), T(2, "Mid both", "c", 127), T(3, "Mid one", "d", 126), T(4, "Too fast", "e", 160),
                    T(5, "In the playlist", "f", 127), T(6, "No tempo", "g", nil), T(7, "mid BOTH", "C", 127), T(8, "Near A only", "h", 118)]
         let r = SetCheck.bridges(from: lib[0], to: lib[1], nearA: [3, 2, 5, 7, 6, 8, 1], nearB: [2, 4, 5, 7, 0], tracks: lib, exclude: ["t0", "t1", "t5"])
-        #expect(r.map(\.id) == ["t2", "t3"], "best for both first; no duplicate song, no jump as big as the old one")
-        // 90 → 128 can't be halved within 6 %: songs that make it clearly smaller still count.
+        #expect(r.map(\.track.id) == ["t2", "t3"], "best for both first; no duplicate song, none outside the two tempos")
+        // Can't be halved within 8 %: songs that make it clearly smaller still count.
         let far = [T(0, "A", "a", 90), T(1, "B", "b", 115), T(2, "M", "c", 102), T(3, "N", "d", 92)]
-        #expect(SetCheck.bridges(from: far[0], to: far[1], nearA: [2, 3], nearB: [2, 3], tracks: far, exclude: []).map(\.id) == ["t2"])
+        #expect(SetCheck.bridges(from: far[0], to: far[1], nearA: [2, 3], nearB: [2, 3], tracks: far, exclude: []).map(\.track.id) == ["t2"])
+    }
+    /// 143 → 90 is 143 → 180: every tempo offered is in that count and between them (76 counts as 152).
+    @Test func bridgesCountLikeTheTwoSongs() {
+        let t = [T(0, "A", "a", 143), T(1, "B", "b", 90), T(2, "C", "c", 161), T(3, "D", "d", 80), T(4, "E", "e", 120), T(5, "F", "f", 100), T(6, "G", "g", 185)]
+        let r = SetCheck.bridges(from: t[0], to: t[1], nearA: [2, 3, 4, 5, 6], nearB: [2, 3, 4, 5, 6], tracks: t, exclude: [])
+        #expect(r.map(\.bpm) == [161, 160] && r.map(\.track.id) == ["t2", "t3"])
+        #expect(r.allSatisfy { (143...180).contains($0.bpm) })
+        #expect(SetCheck.counted(85, after: 134) == 170 && SetCheck.counted(170, after: 86) == 85 && SetCheck.counted(130, after: 128) == 130)
     }
 }
 
@@ -180,5 +208,87 @@ private func T(_ i: Int, _ title: String, _ artist: String, _ bpm: Int? = 128) -
         um.undo()   // the add, made while it was playlist 1
         #expect(s.playlist(77)?.ids == ["a", "b"])
         await s.settle()
+    }
+
+    /// Playlists as the core keeps them: a new id per create, one version per edit, `data` stored as sent.
+    final class FakeCore: @unchecked Sendable {
+        var lists: [Int: Playlist] = [:], next = 77, delay = 0.0
+        func answer(_ r: URLRequest) -> (Int, Data) {
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            let b = (try? JSONDecoder().decode(JSONValue.self, from: r.httpBody ?? Data())) ?? [:]
+            if r.httpMethod == "POST" {
+                let id = next; next += 1
+                lists[id] = Playlist(id: id, name: b["name"]?.string ?? "", data: b["data"]?.object == nil ? nil : b["data"], ids: b["ids"]?.array?.compactMap(\.string) ?? [], version: 1)
+                return (200, Data(#"{"id":\#(id),"version":1}"#.utf8))
+            }
+            let id = Int(r.url!.lastPathComponent) ?? 0
+            guard var p = lists[id] else { return (404, Data(#"{"detail":"no such playlist"}"#.utf8)) }
+            if r.httpMethod == "DELETE" { lists[id] = nil; return (200, Data(#"{"ok":true}"#.utf8)) }
+            if let n = b["name"]?.string { p.name = n }
+            if let i = b["ids"]?.array { p.ids = i.compactMap(\.string) }
+            if b["data"]?.object != nil { p.data = b["data"] }
+            p.version += 1
+            lists[id] = p
+            return (200, try! JSONEncoder().encode(p))
+        }
+    }
+    private func store(_ host: String, _ p: Playlist, delay: Double = 0) -> (PlaylistStore, UndoManager, FakeCore) {
+        let core = FakeCore(); core.lists[p.id] = p; core.delay = delay
+        MockProtocol.set("\(host).test") { core.answer($0) }
+        let s = PlaylistStore(api: mockAPI(host))
+        let um = UndoManager(); um.groupsByEvent = false; s.undoManager = um
+        s.apply(LibraryPayload(tracks: [], playlists: [p], folders: []))
+        return (s, um, core)
+    }
+
+    /// ⌘Z ⌘Z right after a delete: the second one ran before the playlist was back and was lost. Redo the same way.
+    @Test func fastUndoAndRedoAcrossADelete() async throws {
+        let (s, um, core) = store("fastundo", Playlist(id: 1, name: "Gig", ids: ["a"], version: 3), delay: 0.03)
+        s.add(["b"], to: 1); s.rename(1, to: "Gig 2"); s.delete(1)
+        um.undo(); um.undo(); um.undo()
+        #expect(s.playlists.first?.ids == ["a"] && s.playlists.first?.name == "Gig", "on screen at once")
+        await s.settle()
+        #expect(core.lists.values.map(\.ids) == [["a"]] && core.lists.values.map(\.name) == ["Gig"], "and in the core: \(core.lists)")
+        #expect(s.playlists.map(\.id) == Array(core.lists.keys) && s.playlist(s.live(1))?.ids == ["a"])
+        um.redo(); um.redo(); um.redo()
+        #expect(s.playlists.isEmpty)
+        await s.settle()
+        #expect(core.lists.isEmpty)
+        um.undo(); um.undo()   // back, and the rename undone, over the second new id
+        await s.settle()
+        #expect(core.lists.values.map(\.name) == ["Gig"] && core.lists.values.map(\.ids) == [["a", "b"]])
+        #expect(s.playlists.map(\.id) == Array(core.lists.keys))
+    }
+
+    /// Adding to a playlist that follows rekordbox stops that; Undo brings the following back, in the app and the core.
+    @Test func undoRestoresTheRekordboxMirror() async throws {
+        let data: JSONValue = ["rekordbox": ["Micros"], "key": "k", "total": 2, "v": 4]
+        let (s, um, core) = store("mirror", Playlist(id: 1, name: "Micros", data: data, ids: ["a", "b"], version: 4))
+        func follows(_ p: Playlist?) -> Bool { p.flatMap { PlaylistLogic.mirror(of: $0, rb: []) }?.following == true }
+        #expect(follows(s.playlist(1)))
+        s.add(["c"], to: 1)
+        #expect(!follows(s.playlist(1)), "said at once")
+        await s.settle()
+        #expect(!follows(core.lists[1]) && !follows(s.playlist(1)))
+        um.undo()
+        #expect(follows(s.playlist(1)))
+        await s.settle()
+        #expect(follows(core.lists[1]) && follows(s.playlist(1)) && core.lists[1]?.ids == ["a", "b"])
+        #expect(core.lists[1]?.data?["key"] == "k" && core.lists[1]?.data?["total"]?.int == 2)
+        um.redo(); await s.settle()
+        #expect(!follows(core.lists[1]) && !follows(s.playlist(1)))
+        um.undo(); await s.settle()
+        #expect(follows(core.lists[1]))
+        // Quickly: add and take back before the first write is answered.
+        s.add(["c"], to: 1); um.undo(); await s.settle()
+        #expect(follows(core.lists[1]) && follows(s.playlist(1)) && core.lists[1]?.ids == ["a", "b"])
+        // Two edits, one undone: still changed by hand. Both undone: follows.
+        s.add(["c"], to: 1); s.rename(1, to: "Mine"); um.undo(); await s.settle()
+        #expect(!follows(core.lists[1]))
+        um.undo(); await s.settle()
+        #expect(follows(core.lists[1]) && core.lists[1]?.name == "Micros")
+        // Deleted and back.
+        s.delete(1); um.undo(); await s.settle()
+        #expect(core.lists.count == 1 && follows(core.lists.values.first) && follows(s.playlists.first))
     }
 }

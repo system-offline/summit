@@ -31,6 +31,36 @@ enum TextMatch {
         return bytes.split(separator: " ").filter { $0.utf8.count >= 4 }.map(String.init)
     }
 
+    /// Words that name a fact instead of text: one tempo range ("124-128") and a key ("8A").
+    struct Facts: Sendable {
+        var tempo: ClosedRange<Int>?
+        var key: String?
+        var rest: [String] = []
+        var any: Bool { tempo != nil || key != nil }
+        init(_ words: [String]) {
+            for w in words {
+                if tempo == nil, let r = Self.range(w) { tempo = r }
+                else if key == nil, Self.isKey(w) { key = w }
+                else { rest.append(w) }
+            }
+        }
+        /// 40 to 250, the lower one first: "99-problems" and years stay text.
+        static func range(_ w: String) -> ClosedRange<Int>? {
+            let p = TextMatch.ascii(w).split(separator: "-", omittingEmptySubsequences: false)
+            guard p.count == 2, let a = Int(p[0]), let b = Int(p[1]), a >= 40, b <= 250, a <= b else { return nil }
+            return a...b
+        }
+        static func isKey(_ w: String) -> Bool {
+            guard let l = w.last, l == "a" || l == "b", let n = Int(w.dropLast()), w.first != "0", w.first != "+" else { return false }
+            return (1...12).contains(n)
+        }
+        func hit(_ t: Track) -> Bool {
+            if let tempo { guard let b = t.bpm, tempo.contains(b) else { return false } }
+            if let key { guard t.key?.lowercased() == key else { return false } }
+            return true
+        }
+    }
+
     /// A query's words as bytes: every word as typed, or every word without its marks.
     struct Needles: Sendable {
         let typed: [[UInt8]]

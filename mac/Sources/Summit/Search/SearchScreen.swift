@@ -31,8 +31,7 @@ struct SearchScreen: View {
     private var actions: LibraryActions { LibraryActions(model: model) }
     private var query: String { router.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var seedIndex: Int? {
-        guard let p = router.route.param, p.hasPrefix("similar:") else { return nil }
-        return Int(p.dropFirst(8))
+        SearchRoute.seed(router.route.param).flatMap { library.index(of: $0) }
     }
     private var space: String { _ = storedSpace; return browse.space(library) }
 

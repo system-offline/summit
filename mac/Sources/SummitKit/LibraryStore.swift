@@ -260,7 +260,7 @@ public final class LibraryStore {
         public func closest(_ query: String) -> String? { spelling.correct(LibraryStore.fold(query)) }
         /// Same as `LibraryStore.filter`.
         public func filter(_ query: String, in scope: [Int]? = nil) -> [Int] {
-            LibraryStore.filter(haystack, count: tracks.count, query, in: scope)
+            LibraryStore.filter(haystack, tracks, query, in: scope)
         }
         /// Same as `LibraryStore.songs`.
         public func songs(_ query: String, limit: Int = 200) -> [Int] {
@@ -279,15 +279,28 @@ public final class LibraryStore {
     /// Instant local filter over artist / title / album / key / bpm. Every word must match (accent- and case-insensitive).
     /// Returns track indices in library order (or within `scope` when given). ~1 ms for 4,000 tracks.
     public func filter(_ query: String, in scope: [Int]? = nil) -> [Int] {
-        Self.filter(haystack, count: tracks.count, query, in: scope)
+        Self.filter(haystack, tracks, query, in: scope)
     }
-    nonisolated static func filter(_ hay: [[UInt8]], count: Int, _ query: String, in scope: [Int]?) -> [Int] {
+    /// [swlib] "124-128" is a tempo range and "8A" a key (when some track has it; else they are plain text).
+    nonisolated static func filter(_ hay: [[UInt8]], _ tracks: [Track], _ query: String, in scope: [Int]?) -> [Int] {
         let words = Self.fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !words.isEmpty else { return scope ?? Array(0..<count) }
+        guard !words.isEmpty else { return scope ?? Array(tracks.indices) }
+        func run(_ hit: (Int) -> Bool) -> [Int] {
+            if let scope { return scope.filter { $0 < hay.count && hit($0) } }
+            return hay.indices.filter(hit)
+        }
+        let facts = TextMatch.Facts(words)
+        if facts.any {
+            let text = facts.rest.isEmpty ? nil : TextMatch.Needles(facts.rest)
+            let r = run { facts.hit(tracks[$0]) && (text?.hit(hay[$0]) ?? true) }
+            if !r.isEmpty { return r }
+        }
         let needles = TextMatch.Needles(words)
-        func hit(_ k: Int) -> Bool { needles.hit(hay[k]) }
-        if let scope { return scope.filter { $0 < hay.count && hit($0) } }
-        return hay.indices.filter(hit)
+        return run { needles.hit(hay[$0]) }
+    }
+    /// The query holds a tempo range or a key: its result isn't a part of what the shorter query matched as text.
+    nonisolated public static func hasFacts(_ query: String) -> Bool {
+        TextMatch.Facts(fold(query).split(whereSeparator: \.isWhitespace).map(String.init)).any
     }
 
     /// Song search as the web/phone rank it: every word in title/artist/album; title starts-with first, then title

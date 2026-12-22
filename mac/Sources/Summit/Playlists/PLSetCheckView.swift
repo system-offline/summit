@@ -5,26 +5,52 @@ import SummitUI
 @MainActor enum SetCheckS {
     static var button: String { L("setcheck.button", en: "Set check") }
     static var tip: String { L("setcheck.tip", en: "Tempo jumps and repeats in play order, and songs that bridge a jump") }
-    static var clean: String { L("setcheck.clean", en: "No tempo jumps over 6 % and no repeats.") }
+    static var clean: String { L("setcheck.clean", en: "Nothing stands out in play order.") }
     static var how: String { L("setcheck.how", en: "Click a line to show it in the playlist") }
     static var bridge: String { L("setcheck.bridge", en: "Bridge") }
-    static var bridgeTip: String { L("setcheck.bridgeTip", en: "Songs that sound like both, with a tempo in between") }
+    static var bridgeTip: String { L("setcheck.bridgeTip", en: "Songs that sound like both, at a tempo between them") }
     static var bridgeMenu: String { L("setcheck.bridgeMenu", en: "Bridge to Next Song…") }
     static var back: String { L("setcheck.back", en: "Set check") }
     static var none: String { L("setcheck.none", en: "No song in the library bridges these two.") }
     static var looking: String { L("setcheck.looking", en: "Looking…") }
     static var add: String { L("setcheck.add", en: "Put it between the two") }
     static var play: String { L("setcheck.play", en: "Listen") }
+    static func number(_ x: Double) -> String { x == x.rounded() ? String(Int(x)) : String(format: "%.1f", x) }
+    /// ": 85 counts as 170" when the second tempo is taken double or half; else nothing.
+    static func counts(_ b: Int?, after a: Int?, _ lead: String) -> String {
+        guard let b, let c = SetCheck.counted(b, after: a), c != Double(b) else { return "" }
+        return lead + L("setcheck.counts", en: "{b} counts as {c}", ["b": b, "c": number(c)])
+    }
+    static var tempoToggle: String { L("setcheck.tempoToggle", en: "Tempo jumps") }
+    static var artistToggle: String { L("setcheck.artistToggle", en: "Repeated artists") }
+    static func over(_ n: Int) -> String { L("setcheck.over", en: "Over {n} %", ["n": n]) }
+    static var overTip: String { L("setcheck.overTip", en: "How big a tempo step has to be to be listed") }
+    static var off: String { L("setcheck.off", en: "Tempo jumps and repeated artists are switched off.") }
+    static func follows() -> String { L("setcheck.follows", en: "This playlist follows rekordbox. Adding a song stops that; ⌘Z brings it back.") }
     static func text(_ i: SetCheck.Item, _ t: [Track]) -> String {
         switch i.note {
         case .tempo(let p):
-            let a = t[i.row - 1].bpm ?? 0, b = t[i.row].bpm ?? 0
-            let counted = SetCheck.nearest(a, b)?.times == 2 ? L("setcheck.double", en: " in double time")
-                : SetCheck.nearest(a, b)?.times == 0.5 ? L("setcheck.half", en: " in half time") : ""
-            return L("setcheck.tempo", en: "{a} → {b} BPM, {p} %", ["p": String(format: "%+.0f", p), "a": a, "b": b]) + counted
+            let a = t[i.row - 1].bpm, b = t[i.row].bpm
+            return "\(a ?? 0) → \(b ?? 0) BPM\(counts(b, after: a, ": "))" + L("setcheck.percent", en: ", {p} %", ["p": String(format: "%+.0f", p).replacingOccurrences(of: "-", with: "−")])
         case .artist(let n, 1): return L("setcheck.artist1", en: "{x} twice in a row", ["x": n])
         case .artist(let n, let k): return L("setcheck.artistN", en: "{x} again after {n} songs", ["x": n, "n": k - 1 == 1 ? "1" : String(k - 1)]).replacingOccurrences(of: "after 1 songs", with: "after 1 song")
         case .song(let f): return L("setcheck.song", en: "Same song as row {n}", ["n": f + 1])
+        }
+    }
+}
+
+/// What Set check lists, remembered (FastPrefs).
+@MainActor enum PLSetCheckPrefs {
+    static var options: SetCheck.Options {
+        get {
+            SetCheck.Options(limit: LibPrefs.object("summit.pl.check.limit") as? Double ?? 8,
+                             tempo: LibPrefs.object("summit.pl.check.tempo") as? Bool ?? true,
+                             artists: LibPrefs.object("summit.pl.check.artists") as? Bool ?? true)
+        }
+        set {
+            LibPrefs.set(newValue.limit, "summit.pl.check.limit")
+            LibPrefs.set(newValue.tempo, "summit.pl.check.tempo")
+            LibPrefs.set(newValue.artists, "summit.pl.check.artists")
         }
     }
 }
@@ -39,6 +65,7 @@ import SummitUI
     /// Show these rows in the playlist.
     var reveal: ((Set<String>) -> Void)?
     var resized: ((NSSize) -> Void)?
+    var close: (() -> Void)?
     private let title = PLText.label(SetCheckS.button, 10.5, color: NSTokens.sign, tracking: 1.6)
     private let note = PLText.body("", 11, color: NSTokens.muted)
     private let back = PLButton(icon: "chevron.left", size: 11)
@@ -49,7 +76,15 @@ import SummitUI
     private(set) var items: [SetCheck.Item] = []
     /// The step a bridge is being looked for (its second song's row).
     private(set) var bridging: Int?
-    private(set) var found: [Track] = []
+    private(set) var found: [SetCheck.Bridge] = []
+    /// The choices row: tempo jumps on / off and their size, repeated artists on / off.
+    let tempoToggle = PLButton(title: SetCheckS.tempoToggle, icon: nil, kind: .outline)
+    let artistToggle = PLButton(title: SetCheckS.artistToggle, icon: nil, kind: .outline)
+    let limits = LKSegmented<Int>()
+    /// "Adding stops following rekordbox" (bridge view of a mirror).
+    let warning = PLText.body(SetCheckS.follows(), 11, color: NSTokens.tube)
+    private var choices: [NSView] { [tempoToggle, limits, artistToggle] }
+    static let choiceH: CGFloat = 32
     private var task: Task<Void, Never>?
     /// Opened straight on one step (the track menu): there is no list to go back to.
     private let single: Bool
@@ -67,6 +102,19 @@ import SummitUI
         back.toolTip = SetCheckS.back; back.setAccessibilityLabel(SetCheckS.back)
         back.handler = { [weak self] in self?.showList() }
         for v in [title, note, back, line, scroll] as [NSView] { addSubview(v) }
+        for b in choices { addSubview(b) }
+        warning.isHidden = true
+        addSubview(warning)
+        tempoToggle.handler = { [weak self] in PLSetCheckPrefs.options.tempo.toggle(); self?.showList() }
+        artistToggle.handler = { [weak self] in PLSetCheckPrefs.options.artists.toggle(); self?.showList() }
+        limits.options = [8, 16].map { ($0, SetCheckS.over($0)) }
+        limits.toolTip = SetCheckS.overTip
+        limits.onSelect = { [weak self] n in
+            var o = PLSetCheckPrefs.options
+            o.limit = Double(n); o.tempo = true
+            PLSetCheckPrefs.options = o
+            self?.showList()
+        }
         uiAnchor("pl.setCheck")
         if let row { showBridge(row) } else { showList() }
     }
@@ -74,12 +122,27 @@ import SummitUI
     override var isFlipped: Bool { true }
     deinit { task?.cancel() }
 
+    override var acceptsFirstResponder: Bool { true }
+    override func cancelOperation(_ sender: Any?) { close?() }
+    override func keyDown(with e: NSEvent) { if e.keyCode == 53 { cancelOperation(nil) } else { super.keyDown(with: e) } }
+
+    /// A rekordbox mirror that still follows, and that adding a song would stop.
+    private var follows: Bool {
+        guard let p = playlist.flatMap({ app.playlists.playlist($0) }) else { return false }
+        return PlaylistLogic.mirror(of: p, rb: app.playlists.rbPlaylists)?.following == true
+    }
+
     func showList() {
         task?.cancel()
         bridging = nil
-        items = SetCheck.items(tracks)
+        let o = PLSetCheckPrefs.options
+        items = SetCheck.items(tracks, o)
+        tempoToggle.active = o.tempo; artistToggle.active = o.artists
+        for (b, on) in [(tempoToggle, o.tempo), (artistToggle, o.artists)] { b.setAccessibilityValue(on ? "on" : "off") }
+        limits.selection = Int(o.limit)
+        limits.alphaValue = o.tempo ? 1 : 0.45
         PLText.set(title, SetCheckS.button + (items.isEmpty ? "" : "  \(items.count)"), uppercase: true)
-        note.stringValue = items.isEmpty ? SetCheckS.clean : SetCheckS.how
+        note.stringValue = items.isEmpty ? (!o.tempo && !o.artists ? SetCheckS.off : SetCheckS.clean) : SetCheckS.how
         fill(items.map { i in
             let r = PLSetCheckRow(number: i.row + 1, title: SetCheckS.text(i, tracks), detail: line(for: i))
             var ids: Set<String> = [tracks[i.row].id]
@@ -109,16 +172,16 @@ import SummitUI
         PLText.set(title, a.title + "  →  " + b.title, uppercase: true)
         note.stringValue = SetCheckS.looking
         fill([])
-        let lib = app.library, all = lib.tracks, have = Set(tracks.map(\.id)), space = lib.defaultSpace, api = app.api
+        let lib = app.library, all = lib.tracks, limit = PLSetCheckPrefs.options.limit, have = Set(tracks.map(\.id)), space = lib.defaultSpace, api = app.api
         task?.cancel()
         task = Task { @MainActor [weak self] in
-            let r: Result<[Track], Error>
+            let r: Result<[SetCheck.Bridge], Error>
             do {
                 async let x = api.neighbors(of: a.index, k: 400, space: space)
                 async let y = api.neighbors(of: b.index, k: 400, space: space)
                 let (na, nb) = try await (x, y)
                 r = .success(await Task.detached(priority: .userInitiated) {
-                    SetCheck.bridges(from: a, to: b, nearA: na, nearB: nb, tracks: all, exclude: have)
+                    SetCheck.bridges(from: a, to: b, nearA: na, nearB: nb, tracks: all, exclude: have, tempo: limit)
                 }.value)
             } catch { r = .failure(error) }
             guard let self, !Task.isCancelled, self.bridging == row else { return }
@@ -132,17 +195,21 @@ import SummitUI
     private func showFound(_ next: Track) {
         guard let row = bridging else { return }
         let a = tracks[row - 1]
-        func bpm(_ t: Track) -> String { t.bpm.map(String.init) ?? "–" }
-        note.stringValue = found.isEmpty ? SetCheckS.none : "\(bpm(a)) → \(bpm(next)) BPM · " + SetCheckS.bridgeTip
-        fill(found.map { t in
-            let r = PLSetCheckRow(number: nil, title: t.title, detail: t.artist, value: bpm(t) + "  " + (t.key ?? ""))
+        let to = SetCheck.counted(next.bpm, after: a.bpm).map(SetCheckS.number) ?? "–"
+        note.stringValue = found.isEmpty ? SetCheckS.none
+            : "\(a.bpm ?? 0) → \(to) BPM" + SetCheckS.counts(next.bpm, after: a.bpm, ", ") + " · " + SetCheckS.bridgeTip
+        fill(found.map { f in
+            // Tempos as they count between the two songs; the song's own tempo when that differs.
+            let t = f.track
+            let own = t.bpm.map { Double($0) == f.bpm ? "" : " · " + L("setcheck.counts", en: "{b} counts as {c}", ["b": $0, "c": SetCheckS.number(f.bpm)]) } ?? ""
+            let r = PLSetCheckRow(number: nil, title: t.title, detail: t.artist + own, value: SetCheckS.number(f.bpm) + "  " + (t.key ?? ""))
             let play = PLButton(icon: "play.fill", size: 10)
             play.toolTip = SetCheckS.play; play.setAccessibilityLabel(SetCheckS.play + ": " + t.title)
             play.handler = { [weak self] in self?.app.player.play(id: t.id) }
             r.buttons = [play]
             if playlist != nil {
                 let add = PLButton(icon: "plus", size: 11)
-                add.toolTip = SetCheckS.add; add.setAccessibilityLabel(SetCheckS.add + ": " + t.title)
+                add.toolTip = SetCheckS.add + (follows ? "\n" + SetCheckS.follows() : ""); add.setAccessibilityLabel(SetCheckS.add + ": " + t.title)
                 add.handler = { [weak self] in self?.add(t, before: next) }
                 r.buttons.append(add)
             }
@@ -157,15 +224,20 @@ import SummitUI
         guard let now = app.playlists.playlist(playlist) else { return }
         tracks = app.library.tracks(ids: now.ids)
         reveal?([t.id])
-        if single { window?.performClose(nil) } else { showList() }
+        if single { close?() } else { showList() }
     }
 
+    private var extra: CGFloat = 0
     private func fill(_ r: [PLSetCheckRow]) {
         rows.forEach { $0.removeFromSuperview() }
         rows = r
         rows.forEach { list.addSubview($0) }
         back.isHidden = bridging == nil || single
-        let h = Self.headH + 22 + min(CGFloat(rows.count), Self.maxRows) * Self.rowH + (rows.isEmpty ? 4 : 0)
+        let listing = bridging == nil
+        choices.forEach { $0.isHidden = !listing }
+        warning.isHidden = listing || rows.isEmpty || !follows
+        extra = listing ? Self.choiceH : warning.isHidden ? 0 : 20
+        let h = Self.headH + 22 + extra + min(CGFloat(rows.count), Self.maxRows) * Self.rowH + (rows.isEmpty ? 4 : 0)
         setFrameSize(NSSize(width: Self.width, height: h))
         resized?(frame.size)
         needsLayout = true
@@ -179,7 +251,14 @@ import SummitUI
         back.frame = NSRect(x: 8, y: 6, width: 27, height: 25)
         title.frame = NSRect(x: x, y: 10, width: w - x - 16, height: FastLabel.lineHeight(title.font!))
         note.frame = NSRect(x: 14, y: 32, width: w - 28, height: FastLabel.lineHeight(note.font!))
-        let top = Self.headH + 21
+        var cx: CGFloat = 14
+        for b in choices {
+            let s = b === limits ? NSSize(width: limits.width, height: limits.height) : b.intrinsicContentSize
+            b.frame = NSRect(x: cx, y: Self.headH + 19, width: s.width, height: s.height)
+            cx += s.width + (b === limits ? 20 : 6)
+        }
+        warning.frame = NSRect(x: 14, y: Self.headH + 16, width: w - 28, height: FastLabel.lineHeight(warning.font!))
+        let top = Self.headH + 21 + extra
         line.frame = NSRect(x: 0, y: top, width: w, height: 1 / (window?.backingScaleFactor ?? 2))
         line.isHidden = rows.isEmpty
         scroll.frame = NSRect(x: 0, y: top + 1, width: w, height: max(0, bounds.height - top - 1))
@@ -264,7 +343,9 @@ extension PLDetailView {
         p.contentViewController = c
         p.contentSize = v.frame.size
         v.resized = { [weak p] s in p?.contentSize = s }
+        v.close = { [weak p] in p?.close() }
         p.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        v.window?.makeFirstResponder(v)   // Esc closes it
         setCheckPopover = p
     }
 

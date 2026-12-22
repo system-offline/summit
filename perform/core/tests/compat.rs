@@ -252,3 +252,17 @@ fn undone_unlike_keeps_its_place() {
     call(&core, "app.like", json!({"id": "t1", "liked": true, "at": r["at"]}));
     assert_eq!(order(), before);
 }
+
+/// [swlib] Undo of an edit to a playlist that follows rekordbox sends the mark for the version it makes: it follows again.
+#[test]
+fn undo_can_restore_a_rekordbox_mirror() {
+    let (_d, core) = setup();
+    let data = |v: i64| json!({"rekordbox": ["Micros"], "key": "k", "total": 1, "v": v});
+    let id = call(&core, "app.playlist.create", json!({"name": "Micros", "ids": ["t0"], "data": data(1)}))["id"].clone();
+    let get = || call(&core, "app.playlists", json!({})).as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(1), Some(1)));
+    call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0", "t1"], "base": 1}));
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(2), Some(1)), "edited by hand");
+    call(&core, "app.playlist.update", json!({"id": id, "ids": ["t0"], "base": 2, "data": data(3)}));
+    assert_eq!((get()["version"].as_i64(), get()["data"]["v"].as_i64()), (Some(3), Some(3)), "follows again");
+}

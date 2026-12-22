@@ -65,7 +65,8 @@ extension ShellScreens {
     private var vibeOpts = ""
     private var vibeTask: Task<Void, Never>?
     private var seq = 0
-    private var sim: [Int] = []
+    private(set) var sim: [Int] = []
+    private var simIDs: [String] = []
     private var simBusy = false
     private var simWaiting = false
     private var simKey = ""
@@ -158,8 +159,8 @@ extension ShellScreens {
     // MARK: routing
 
     var seedIndex: Int? {
-        guard router.route.screen == .search, let p = router.route.param, p.hasPrefix("similar:") else { return nil }
-        return Int(p.dropFirst(8))
+        guard router.route.screen == .search else { return nil }
+        return SearchRoute.seed(router.route.param).flatMap { library.index(of: $0) }
     }
 
     private func routeChanged() {
@@ -333,8 +334,9 @@ extension ShellScreens {
     private func similarInputsChanged() { if seedIndex != nil { render() } }
 
     private func loadSimilar(_ i: Int, space: String) {
-        let key = "\(i):\(browse.similarN):\(space)"
+        let key = "\(library.track(at: i)?.id ?? ""):\(browse.similarN):\(space):\(library.revision)"
         guard key != simKey else { return }
+        sim = simIDs.compactMap { library.index(of: $0) }   // [swlib] a reload moved the rows: the same songs until the answer
         simKey = key
         simTask?.cancel()
         simTask = Task { @MainActor [weak self] in await self?.runSimilar(i, space: space) }
@@ -353,6 +355,7 @@ extension ShellScreens {
                 let r = try await browse.neighbors(api: app.api, of: i, k: browse.similarN, space: space)
                 guard my == seq else { return }
                 sim = r
+                simIDs = library.tracks(indices: r).map(\.id)
                 simWaiting = false
                 break
             } catch {
@@ -361,7 +364,7 @@ extension ShellScreens {
                     app.toasts.error(error, prefix: L("ctx.similar"))
                     break
                 }
-                sim = []
+                sim = []; simIDs = []
                 simWaiting = true
                 simBusy = false
                 render()

@@ -126,12 +126,14 @@ public final class PlaylistStore {
         }
     }
 
-    public func rename(_ id: Int, to name: String) {
+    /// `following` (Undo only): the edit being undone had stopped a rekordbox mirror from following; it follows again.
+    public func rename(_ id: Int, to name: String) { rename(id, to: name, following: false) }
+    private func rename(_ id: Int, to name: String, following: Bool) {
         let id = live(id)
         guard let old = playlist(id), old.name != name, !name.isEmpty else { return }
         edit(id, action: Self.text(.rename), toast: T("pl.renamed", "Renamed to “{name}”", ["name": name]), mutate: { $0.name = name },
-             send: { api, base in try await api.updatePlaylist(id, name: name, base: base) },
-             undo: { s in s.rename(id, to: old.name) })
+             send: { api, id, base, data in try await api.updatePlaylist(id, name: name, data: data, base: base) },
+             undo: { s, back in s.rename(id, to: old.name, following: back) }, following: following)
     }
 
     /// Delete a playlist. Undo re-creates it (same name, tracks, folder and place; a new id); redo deletes that again.
@@ -142,29 +144,60 @@ public final class PlaylistStore {
         registerUndo(Self.text(.delete)) { s in s.restore(p, at: at) }
         if announce { toasts?.show(T("pl.deleted", "Deleted “{name}”", ["name": p.name]), undo: { [weak self] in self?.undoManager?.undo() }) }
         enqueue(id) { [api] in
-            do { try await api.deletePlaylist(id) } catch {
+            do { try await api.deletePlaylist(self.server(id)) } catch {
                 self.playlists.insert(p, at: min(at, self.playlists.count))
                 self.toasts?.error(error, prefix: T("pl.deleteFailed", "Couldn't delete “{name}”", ["name": p.name]))
             }
         }
     }
 
-    /// Undo of a delete. Registers its own inverse synchronously (so it lands on the redo stack while undoing),
-    /// then re-creates the playlist on the server; the redo deletes whatever id the server gave it, even if the
-    /// create is still in flight when redo is pressed.
+    /// Undo of a delete: the playlist is back at once (under its old id, so older undo steps apply right away), then the
+    /// server creates it and it takes the id the server gave it. Edits and deletes made meanwhile wait in its queue.
     private func restore(_ p: Playlist, at: Int) {
-        let box = PendingID()
-        registerUndo(Self.text(.delete)) { s in
-            if let id = box.id { s.delete(id, announce: false) } else { box.deleteWhenCreated = true }
+        guard playlist(p.id) == nil else { return }
+        playlists.insert(p, at: min(at, playlists.count))
+        registerUndo(Self.text(.delete)) { s in s.delete(p.id, announce: false) }
+        let mirrored = Self.isFollowing(p)
+        enqueue(p.id) { [api] in
+            let smart = p.kind == "smart"
+            do {
+                // A mirror keeps following rekordbox (version 1 is what a new playlist has).
+                let r = try await api.createPlaylist(name: p.name, ids: smart ? [] : p.ids, kind: smart ? "smart" : "playlist",
+                                                     data: mirrored ? Self.following(p.data, version: 1) : p.data, folder: p.folder.map(self.liveFolder))
+                self.serverID[p.id] = r.id
+                if r.id != p.id {
+                    self.movedPlaylist[p.id] = r.id
+                    self.queueKey[r.id] = self.key(p.id)
+                }
+                if let j = self.playlists.firstIndex(where: { $0.id == p.id }) {
+                    let still = Self.isFollowing(self.playlists[j])
+                    self.playlists[j].id = r.id
+                    self.playlists[j].version = r.version ?? 1
+                    if still { self.playlists[j].data = Self.following(self.playlists[j].data, version: r.version ?? 1) }
+                }
+            } catch {
+                self.playlists.removeAll { $0.id == p.id }
+                self.toasts?.error(error, prefix: T("pl.createFailed", "Couldn't create “{name}”", ["name": p.name]))
+            }
         }
-        let task = Task { @MainActor in
-            await self.queues[p.id]?.value   // the delete must reach the server first
-            let id = await self.create(name: p.name, ids: p.ids, folder: p.folder.map(self.liveFolder), data: p.data, announce: false, at: at, undoable: false, kind: p.kind == "smart" ? "smart" : "playlist")
-            box.id = id
-            if let id, id != p.id { self.movedPlaylist[p.id] = id }
-            if let id, box.deleteWhenCreated { box.deleteWhenCreated = false; self.delete(id, announce: false) }
-        }
-        pendingRestores.append(task)
+    }
+
+    /// Local id → the id the server knows it by now (a restored playlist), and the queue its writes go through.
+    @ObservationIgnored private var serverID: [Int: Int] = [:]
+    @ObservationIgnored private var queueKey: [Int: Int] = [:]
+    private func server(_ id: Int) -> Int { serverID[id] ?? id }
+    private func key(_ id: Int) -> Int { queueKey[id] ?? id }
+    /// Where the playlist a queued write is about is now (it may have got its new id meanwhile).
+    private func place(_ id: Int) -> Int? {
+        playlists.firstIndex { $0.id == id } ?? playlists.firstIndex { $0.id == server(id) }
+    }
+
+    /// A rekordbox mirror that still follows (untouched since the last export: data.v == version).
+    nonisolated static func isFollowing(_ p: Playlist) -> Bool { p.data?["rekordbox"] != nil && p.data?["v"]?.int == p.version }
+    nonisolated static func following(_ data: JSONValue?, version: Int) -> JSONValue? {
+        guard var o = data?.object else { return data }
+        o["v"] = .number(Double(version))
+        return .object(o)
     }
 
     /// The playlist tracks were last added to (offered first when dropping on the sidebar's Playlists).
@@ -176,12 +209,15 @@ public final class PlaylistStore {
 
     /// Replace a playlist's tracks (the primitive behind add / remove / reorder). Undoable.
     public func setTracks(_ id: Int, _ ids: [String], action: String? = nil, toast: String? = nil) {
+        setTracks(id, ids, action: action, toast: toast, following: false)
+    }
+    private func setTracks(_ id: Int, _ ids: [String], action: String?, toast: String?, following: Bool) {
         let id = live(id)
         let action = action ?? Self.text(.edit)
         guard let old = playlist(id), old.ids != ids else { return }
         edit(id, action: action, toast: toast, mutate: { $0.ids = ids },
-             send: { api, base in try await api.updatePlaylist(id, ids: ids, base: base) },
-             undo: { s in s.setTracks(id, old.ids, action: action) })
+             send: { api, id, base, data in try await api.updatePlaylist(id, ids: ids, data: data, base: base) },
+             undo: { s, back in s.setTracks(id, old.ids, action: action, toast: nil, following: back) }, following: following)
     }
 
     /// Add tracks (at `index`, default the end). Tracks already in it are skipped unless `allowDuplicates`.
@@ -231,12 +267,13 @@ public final class PlaylistStore {
     }
 
     /// Move a playlist into a folder (nil = top level).
-    public func move(playlist id: Int, toFolder folder: Int?) {
+    public func move(playlist id: Int, toFolder folder: Int?) { move(playlist: id, toFolder: folder, following: false) }
+    private func move(playlist id: Int, toFolder folder: Int?, following: Bool) {
         let id = live(id), folder = folder.map(liveFolder)
         guard let old = playlist(id), old.folder != folder else { return }
         edit(id, action: Self.text(.move), toast: nil, mutate: { $0.folder = folder },
-             send: { api, base in try await api.updatePlaylist(id, folder: folder ?? 0, base: base) },
-             undo: { s in s.move(playlist: id, toFolder: old.folder) })
+             send: { api, id, base, data in try await api.updatePlaylist(id, data: data, folder: folder ?? 0, base: base) },
+             undo: { s, back in s.move(playlist: id, toFolder: old.folder, following: back) }, following: following)
     }
 
     // MARK: smart playlists [library]
@@ -265,8 +302,8 @@ public final class PlaylistStore {
         guard let old = playlist(id), old.isSmart, !old.smartRules.sameRules(rules) else { return }
         let before = old.smartRules
         edit(id, action: T("pl.u.rules", "Edit Rules"), toast: nil, mutate: { $0.data = ["rules": rules.stored] },
-             send: { api, base in try await api.updatePlaylist(id, data: ["rules": rules.stored], base: base) },
-             undo: { s in s.setRules(id, before) })
+             send: { api, id, base, _ in try await api.updatePlaylist(id, data: ["rules": rules.stored], base: base) },
+             undo: { s, _ in s.setRules(id, before) })
     }
 
     /// A static copy of what a smart playlist matches now ("Convert to Playlist"): a new playlist next to it,
@@ -394,6 +431,7 @@ public final class PlaylistStore {
 
     /// Run network work for one playlist after the previous one finished (so each send carries the latest version).
     private func enqueue(_ id: Int, _ work: @escaping @MainActor () async -> Void) {
+        let id = key(id)
         let prev = queues[id]
         inFlight[id, default: 0] += 1
         queues[id] = Task { @MainActor in
@@ -412,23 +450,34 @@ public final class PlaylistStore {
 
     /// Optimistic playlist edit: change locally and register undo now; send (with the latest `base`) in order.
     /// While more edits are queued, only the server's version is taken, so the UI never flickers back.
+    /// `following`: afterwards a rekordbox mirror follows again (Undo back to what the export made).
     private func edit(_ id: Int, action: String, toast: String?, mutate: (inout Playlist) -> Void,
-                      send: @escaping @Sendable (APIClient, Int) async throws -> Playlist,
-                      undo: @escaping @MainActor (PlaylistStore) -> Void) {
+                      send: @escaping @Sendable (APIClient, Int, Int, JSONValue?) async throws -> Playlist,
+                      undo: @escaping @MainActor (PlaylistStore, Bool) -> Void, following: Bool = false) {
         guard let k = playlists.firstIndex(where: { $0.id == id }) else { return }
-        let before = playlists[k]
+        let before = playlists[k], followed = Self.isFollowing(before)
         mutate(&playlists[k])
-        registerUndo(action, undo)
+        if before.data?["rekordbox"] != nil { playlists[k].data = Self.following(before.data, version: following ? before.version : -1) }
+        registerUndo(action) { s in undo(s, followed) }
         if let toast { toasts?.show(toast, undo: { [weak self] in self?.undoManager?.undo() }) }
         enqueue(id) { [api] in
-            let base = self.playlist(id)?.version ?? before.version
+            let base = self.place(id).map { self.playlists[$0].version } ?? before.version
             do {
-                let server = try await send(api, base)
-                if let j = self.playlists.firstIndex(where: { $0.id == id }) {
-                    if (self.inFlight[id] ?? 0) > 1 { self.playlists[j].version = server.version } else { self.playlists[j] = server }
+                // One edit is one version: the mirror's mark names the version this write makes.
+                let server = try await send(api, self.server(id), base, following ? Self.following(before.data, version: base + 1) : nil)
+                if let j = self.place(id) {
+                    if (self.inFlight[self.key(id)] ?? 0) > 1 {
+                        let still = Self.isFollowing(self.playlists[j])
+                        self.playlists[j].version = server.version
+                        if still { self.playlists[j].data = Self.following(self.playlists[j].data, version: server.version) }
+                    } else { self.playlists[j] = server }
                 }
             } catch {
-                if let j = self.playlists.firstIndex(where: { $0.id == id }) { self.playlists[j] = before }
+                if let j = self.place(id) {
+                    var b = before
+                    b.id = self.playlists[j].id
+                    self.playlists[j] = b
+                }
                 if (error as? SummitError) == .conflict {
                     await self.reload()
                     self.toasts?.error(SummitError.conflict)

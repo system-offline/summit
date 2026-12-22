@@ -112,7 +112,7 @@ enum SnapshotRunner {
         if let v = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_SETCHECK"], let c = window.contentView,
            let p = (o.param.flatMap(Int.init)).flatMap(model.playlists.playlist) ?? model.playlists.playlists.first(where: { $0.ids.count > 10 }) {
             let tracks = model.library.tracks(ids: p.ids)
-            let jump = SetCheck.items(tracks).first { if case .tempo = $0.note { return true }; return false }
+            let jump = SetCheck.items(tracks, PLSetCheckPrefs.options).first { if case .tempo = $0.note { return true }; return false }
             let t0 = CACurrentMediaTime()
             let s = PLSetCheckView(app: model, tracks: tracks, playlist: p.id, bridge: v == "bridge" ? jump?.row : nil)
             while v == "bridge", jump != nil, s.found.isEmpty, CACurrentMediaTime() - t0 < 8 { try? await Task.sleep(for: .milliseconds(5)) }

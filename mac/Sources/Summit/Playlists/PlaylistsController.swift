@@ -1074,7 +1074,7 @@ import SwiftUI
                 var extra: [TrackMenuItem] = [
                     .action(PLS.playFromHere, symbol: "play") { [weak self] in
                         guard let self else { return }
-                        let all = self.tracks.map(\.id)
+                        let all = (self.tableBox?.displayedTracks ?? self.tracks).map(\.id)   // [swlib] the order on screen (a sorted column)
                         self.player.play(ids: all, startAt: all.firstIndex(of: ids[0]) ?? 0, label: self.shown?.name ?? "")
                     },
                 ]
