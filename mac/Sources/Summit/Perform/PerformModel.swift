@@ -441,7 +441,8 @@ final class PerformModel {
         for d in 0..<Self.maxDecks { saveCuesNow(d) }
         driver?.stop()
         driver = nil
-        RecModel.shared.audioEnding(e)
+        let wasRecording = RecModel.shared.isRecording
+        if wasRecording { RecModel.shared.audioEnding(e) }
         engine = nil
         frame = nil
         audioOn = false
@@ -456,7 +457,7 @@ final class PerformModel {
         slowTimer?.invalidate(); slowTimer = nil
         renderSinks()
         if !restore.isEmpty {
-            toasts?.show(PerfS.audioStopped, undo: { [weak self] in
+            toasts?.show(wasRecording ? PerfS.audioStoppedRec : PerfS.audioStopped, undo: { [weak self] in
                 guard let self else { return }
                 self.startAudio()
                 for (d, id, pos) in restore { self.load(id, deck: d, force: true, seekTo: pos, play: false) }

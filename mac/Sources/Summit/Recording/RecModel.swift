@@ -156,10 +156,10 @@ final class RecModel {
 
     /// [swperf] Stop audio under a recording: finish it as the REC button does (file, list, toast, set history). It used
     /// to end without a word when the engine went away.
-    func audioEnding(_ e: Engine) { if isRecording { stop(e) } }
+    func audioEnding(_ e: Engine) { if isRecording { stop(e, announce: false) } }
 
     func stop() { if let e = engine { stop(e) } }
-    private func stop(_ e: Engine) {
+    private func stop(_ e: Engine, announce: Bool = true) {
         guard !busy, isRecording else { return }
         busy = true
         Task.detached(priority: .userInitiated) {
@@ -170,9 +170,9 @@ final class RecModel {
                 switch r {
                 case .success(let info):
                     self.refreshList()
-                    self.toasts?.show(RecS.saved(info.name, info.tracks.count, Self.duration(info.seconds)), action: RecS.show) {
+                    if announce { self.toasts?.show(RecS.saved(info.name, info.tracks.count, Self.duration(info.seconds)), action: RecS.show) {
                         NSWorkspace.shared.activateFileViewerSelecting([info.url])
-                    }
+                    } }
                     SummitSetStore.save(info)
                 case .failure(let err):
                     self.toasts?.error(RecS.writeError(err.localizedDescription))

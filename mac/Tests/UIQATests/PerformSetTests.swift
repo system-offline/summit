@@ -248,6 +248,7 @@ extension UIQA {
             h.pump(0.2)
             head.audioPressed()
             #expect(!m.audioOn)
+            #expect(app.toasts.current?.message == PerfS.audioStoppedRec && app.toasts.current?.actionTitle != nil, "Undo went missing")
             for _ in 0..<100 where r.isRecording || r.recordings.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
             #expect(r.recordings.first?.complete == true, "the file wasn't finished and listed")
             m.startAudio(); try await Task.sleep(for: .milliseconds(300))
