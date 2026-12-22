@@ -177,7 +177,10 @@ struct BeatThisCoarse;
 #[cfg(feature = "ml")]
 impl summit_analysis::sbt::CoarseTracker for BeatThisCoarse {
     fn track(&self, mono: &[f32], sample_rate: u32) -> Result<summit_analysis::sbt::Coarse, String> {
-        let o = summit_ml::beat_this::track(mono, sample_rate)?;
+        self.track_until(mono, sample_rate, &|| false)
+    }
+    fn track_until(&self, mono: &[f32], sample_rate: u32, cancelled: &dyn Fn() -> bool) -> Result<summit_analysis::sbt::Coarse, String> {
+        let o = summit_ml::beat_this::track_until(mono, sample_rate, cancelled)?;
         Ok(summit_analysis::sbt::Coarse { beats: o.beats, downbeats: o.downbeats })
     }
 }
@@ -405,6 +408,19 @@ pub unsafe extern "C" fn sc_call(
         });
     }
     // --- end [accents]
+    // --- [breakdown] breakdown.get (lazy, stored per track; perform/BREAKDOWN.md)
+    if method == "breakdown.get" {
+        return guard_ptr(|| {
+            let r = serde_json::from_str::<serde_json::Value>(params)
+                .map_err(|e| format!("params: {e}"))
+                .and_then(|p| summit_analysis::core_adapter::breakdown_get(&core.db, &core.analysis, &p));
+            into_c_string(match r {
+                Ok(v) => serde_json::json!({ "ok": v }).to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            })
+        });
+    }
+    // --- end [breakdown]
     // --- Grid editor agent: grid.edit / grid.tap / cues.plan_info (pure grid math in summit_analysis).
     if summit_analysis::core_adapter::handles(method) {
         return guard_ptr(|| into_c_string(summit_analysis::core_adapter::call_json(method, params)));

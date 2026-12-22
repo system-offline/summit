@@ -14,6 +14,7 @@
 mod qos; // [perflib]
 pub mod accents; // [accents] accent markers: off-beat stabs, impacts, gaps, … (perform/ACCENTS.md)
 pub mod beats;
+pub mod breakdown; // what changes on each bar, tension, moments (perform/BREAKDOWN.md)
 pub mod cues;
 #[cfg(feature = "core")]
 pub mod core_adapter;
