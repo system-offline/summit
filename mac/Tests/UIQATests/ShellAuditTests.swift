@@ -116,6 +116,39 @@ extension UIQA {
         }
     }
 
+    /// ⇧/⌘ arrows are the player's keys; on the mix screens they do nothing (Space was guarded, these weren't).
+    /// Handled = nil; `mixing` must swallow ⌘→, which elsewhere goes on to the menu.
+    @Test func arrowsDoNothingOnTheMixScreens() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let d = AppDelegate()
+            d.model = AppModel(route: Route(.perform), snapshot: true)
+            d.window = SummitWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+            d.window.isReleasedWhenClosed = false
+            let s = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+            let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .function, .numericPad], timestamp: 0, windowNumber: 0, context: nil,
+                                     characters: s, charactersIgnoringModifiers: s, isARepeat: false, keyCode: 124)!
+            for screen in [Screen.perform, .lighting] {
+                d.model.router.go(screen)
+                #expect(d.handleKey(e) == nil, "\(screen): ⌘→ went on to Next Track")
+            }
+            d.model.router.go(.library)
+            #expect(d.handleKey(e) != nil, "in the library ⌘→ is the menu's")
+        }
+    }
+
+    /// The hidden lasso outline had an endless animation: Core Animation work on a Map nobody touches.
+    @Test func mapAtRestAnimatesNoLasso() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let app = AppModel(route: Route(.library), snapshot: true)
+            let v = try #require(MapModel(app: app).canvas)
+            func keys(_ l: CALayer) -> [String] { (l.animationKeys() ?? []) + (l.sublayers ?? []).flatMap(keys) }
+            #expect(v.layer?.sublayers?.isEmpty == false)
+            #expect(v.layer.map(keys)?.contains("ants") == false)
+        }
+    }
+
     @Test func snapshotWindowKeepsItsSize() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
