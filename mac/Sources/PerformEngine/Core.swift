@@ -225,7 +225,7 @@ public struct CoreScanStats: Codable, Sendable, Hashable {
     public var seen, unchanged, new, updated, moved, skipped, unreadable, missing, returned, ms: Int
 }
 
-public struct CoreScanProgress: Codable, Sendable {
+public struct CoreScanProgress: Codable, Sendable, Equatable {
     public var running: Bool
     public var folder: String?
     public var done: Int
@@ -247,7 +247,7 @@ public struct CoreWatchFolder: Codable, Sendable, Identifiable, Hashable {
     public var tracks: Int
 }
 
-public struct CoreAnalysisStatus: Codable, Sendable {
+public struct CoreAnalysisStatus: Codable, Sendable, Equatable {
     public var running: Bool
     public var workers: Int
     public var kinds: [String]
@@ -259,11 +259,11 @@ public struct CoreAnalysisStatus: Codable, Sendable {
     public var pausedReason: String?
 }
 
-public struct CoreCounts: Codable, Sendable {
+public struct CoreCounts: Codable, Sendable, Equatable {
     public var tracks, missing, hidden, playlists, likes, shows: Int
 }
 
-public struct CoreStatus: Codable, Sendable {
+public struct CoreStatus: Codable, Sendable, Equatable {
     public var schema: Int
     public var path: String
     public var counts: CoreCounts

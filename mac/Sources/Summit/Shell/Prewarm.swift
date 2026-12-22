@@ -228,7 +228,7 @@ import QuartzCore
         let more = step()
         let ms = (CACurrentMediaTime() - now) * 1000
         // [swshell] Main-thread CPU beside wall time: a step that is slow only because the Mac is busy shows it.
-        if logDrain, ms > traceMinMs { FileHandle.standardError.write(Data(String(format: "[steps] %@ | %.2f wall | %.2f cpu\n", name, ms, cpuMs() - cpu0).utf8)) }
+        if logDrain, ms > traceMinMs { FileHandle.standardError.write(Data(String(format: "[prewarm] step %@ | %.2f wall | %.2f cpu\n", name, ms, cpuMs() - cpu0).utf8)) }
         log.append((name, ms))
         if ms > stepBudgetMs { overruns.append((name, ms)) }
         if more { queue.insert((name, step), at: 0) }

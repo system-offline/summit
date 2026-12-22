@@ -91,7 +91,15 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         modelWatch = ShellObservation(read: { [weak self] in self?.readModel() }, apply: { [weak self] in self?.modelChanged() })
         // Made ahead of the first visit (ShellScreens.ahead, [int] Prewarm): filled in short idle steps, hidden, so the
         // visit only shows it. Each step queues the next.
-        Prewarm.next("library fill") { [weak self] in
+        // [swshell] The header and the empty pane are steps of their own (fill was 4–5.5 ms with them). `dirty` stays true
+        // until `apply()`, the last piece: a show in between fills the screen itself.
+        Prewarm.next("library header") { [weak self] in
+            guard let self, !self.shown else { return }
+            self.header.update(self, tab: self.tab)
+            Prewarm.next("library pane") { [weak self] in
+            guard let self, !self.shown else { return }
+            self.makePane(self.tab)
+            Prewarm.next("library fill") { [weak self] in
             guard let self, !self.shown else { return }
             self.apply()
             // Laid out in a step of its own (fill + layout in one was 5 ms, over the 4 ms step budget).
@@ -125,6 +133,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
                 if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
                     queueLikedStep()
                 }
+            }
+            }
             }
             }
         }
@@ -214,6 +224,15 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     // MARK: apply
 
+    /// The tab's pane, empty, if there is none yet.
+    private func makePane(_ tab: BrowseModel.Tab) {
+        switch tab {
+        case .artists: if artists == nil { artists = LibArtistsPane(owner: self); content.addSubview(artists!, positioned: .below, relativeTo: nil) }
+        case .songs: if songs == nil { songs = LibSongsPane(owner: self, tab: .songs); content.addSubview(songs!, positioned: .below, relativeTo: nil) }
+        case .liked: if likedPane == nil { likedPane = LibSongsPane(owner: self, tab: .liked); content.addSubview(likedPane!, positioned: .below, relativeTo: nil) }
+        }
+    }
+
     private func apply() {
         dirty = false
         _ = view
@@ -235,16 +254,11 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         moreLike.isHidden = seed == nil; moreLikeLine.isHidden = seed == nil
         if let seed { moreLike.set(seed: seed, title: library.track(id: seed)?.title ?? "") }
         // Panes.
+        makePane(tab)
         switch tab {
-        case .artists:
-            if artists == nil { artists = LibArtistsPane(owner: self); content.addSubview(artists!, positioned: .below, relativeTo: nil) }
-            artists?.apply()
-        case .songs:
-            if songs == nil { songs = LibSongsPane(owner: self, tab: .songs); content.addSubview(songs!, positioned: .below, relativeTo: nil) }
-            songs?.apply()
-        case .liked:
-            if likedPane == nil { likedPane = LibSongsPane(owner: self, tab: .liked); content.addSubview(likedPane!, positioned: .below, relativeTo: nil) }
-            likedPane?.apply()
+        case .artists: artists?.apply()
+        case .songs: songs?.apply()
+        case .liked: likedPane?.apply()
         }
         // The other visited panes keep their state; their lists refresh when they show again.
         artists?.isHidden = tab != .artists

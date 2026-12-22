@@ -250,8 +250,8 @@ public final class CoreModel {
              ((try? backend.json("ml.status")) as? [String: Any])?["counts"] as? [String: Int])
         }.value
         // [fixlib] Publish only changes: every Settings section reads these, an unchanged poll must not re-render.
-        let enc = JSONEncoder(); enc.outputFormatting = .sortedKeys
-        if (try? enc.encode(r.0)) != (try? enc.encode(status)) {
+        // [swshell] Compared as values: encoding both to JSON here ran on the main thread every 3 s.
+        if r.0 != status {
             let known = status != nil, before = status?.analysis
             status = r.0
             if known, let a = r.0?.analysis, a.counts != before?.counts || a.current != before?.current { onAnalysisChanged?(backend.core) }
