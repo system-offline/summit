@@ -233,7 +233,8 @@ import QuartzCore
         guard now - lastInput >= inputQuiet, NSEvent.pressedMouseButtons == 0 else { deferredByInput += 1; return }   // the user is acting
         let (name, step) = queue.removeFirst()
         let cpu0 = logDrain ? cpuMs() : 0
-        let more = step()
+        var more = false
+        SummitVeilDraw { more = step() }   // what a step draws in a hidden screen is meant
         let ms = (CACurrentMediaTime() - now) * 1000
         // [swshell] Main-thread CPU beside wall time: a step that is slow only because the Mac is busy shows it.
         if logDrain, ms > traceMinMs { FileHandle.standardError.write(Data(String(format: "[prewarm] step %@ | %.2f wall | %.2f cpu\n", name, ms, cpuMs() - cpu0).utf8)) }

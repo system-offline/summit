@@ -427,6 +427,7 @@ final class ZLRun {
         dog.label = label
         let own0 = ZLDriver.ownCPU
         if ZLProbe.traceOn { print("zerolag scenario: \(label)") }
+        if T.env["SUMMIT_DRAWN"] != nil { _ = SummitDrawnSinceLast() }
         let t0 = Self.now
         start()
         spinWhileBusy()
@@ -454,6 +455,10 @@ final class ZLRun {
                       hangs: stalls.count, worstHang: stalls.map(\.ms).max() ?? 0,
                       cpuP99: T.pct(w.cpuPerFrame, 0.99), passMax: w.passes.max() ?? 0, fails: [],
                       stacks: stalls.sorted { $0.ms > $1.ms }.prefix(2).map(\.description))
+        if T.env["SUMMIT_DRAWN"] != nil {
+            let d = SummitDrawnSinceLast().sorted { $0.value.intValue > $1.value.intValue }.prefix(14).map { "\($0.value) \($0.key)" }
+            print("drawn \(label) pass \(String(format: "%.1f", r.passMax)): \(d.joined(separator: ", "))")
+        }
         let gate = visible ? T.frameGateMs : T.frameGateHiddenMs
         // [aklower] Ground truth from the real display link (ZLProbe.vsyncTruth): A/B against the timer's numbers, and
         // the gate when SUMMIT_ZEROLAG_GATE=vsync.
@@ -799,6 +804,7 @@ final class ZLRun {
                 #expect(ShellPrefs.collapsed == c, "\(s.rawValue): the sidebar \(what)")
             }
         }
+        popovers(s)
         if s == .library || s == .perform {   // ⌘K, a few letters, Esc; ⌘T
             let w = h.window
             TagsUI.shared.model = app
@@ -833,6 +839,56 @@ final class ZLRun {
                     t.deselectAll(nil); spin(0.2)
                 }
             }
+        }
+    }
+
+    /// [r33] The popovers behind the small buttons, opened and closed: real clicks where the button is AppKit, the same
+    /// content in the same kind of popover where it sits in SwiftUI. Their windows stay transparent, as every test window.
+    func popovers(_ s: Screen) {
+        let clear = NotificationCenter.default.addObserver(forName: NSPopover.didShowNotification, object: nil, queue: nil) { n in
+            MainActor.assumeIsolated { (n.object as? NSPopover)?.contentViewController?.view.window?.alphaValue = 0 }
+        }
+        defer { NotificationCenter.default.removeObserver(clear) }
+        func shown() -> Bool { NSApp.windows.contains { $0.isVisible && NSStringFromClass(type(of: $0)).contains("Popover") } }
+        func run(_ what: String, _ open: @escaping () -> Void, _ close: @escaping () -> Void) {
+            for n in ["", " again"] {
+                measure(s, "choice", what + " popover opens" + n, settle: 0.7) { open() }
+                #expect(shown(), "\(s.rawValue): the \(what) popover isn't open")
+                measure(s, "choice", what + " popover closes" + n, settle: 0.6) { close() }
+                #expect(!shown(), "\(s.rawValue): the \(what) popover isn't closed")
+            }
+        }
+        func clicked(_ what: String, _ v: NSView?) {
+            guard let v else { Issue.record("\(s.rawValue): no \(what) button"); return }
+            let p = visibleCenter(v)
+            run(what, { [unowned self] in self.driver.schedule(self.driver.click(p)) }, { for w in NSApp.windows where NSStringFromClass(type(of: w)).contains("Popover") { (w.contentViewController?.presentingViewController ?? w.contentViewController)?.dismiss(nil); w.performClose(nil) } })
+        }
+        func content(_ what: String, _ v: some View) {
+            guard let from = h.window.contentView else { return }
+            var p: NSPopover?
+            run(what, { [unowned self] in
+                ShellRunLoop.next {
+                    let q = NSPopover()
+                    q.behavior = .transient
+                    let c = NSHostingController(rootView: AnyView(v.modifier(ShellEnvironment(model: self.app, router: self.app.router))))
+                    c.sizingOptions = [.preferredContentSize]
+                    q.contentViewController = c
+                    q.show(relativeTo: NSRect(x: 700, y: 60, width: 20, height: 20), of: from, preferredEdge: .maxY)
+                    p = q
+                }
+            }, { ShellRunLoop.next { p?.close() } })
+        }
+        switch s {
+        case .perform:
+            clicked("sound path", all(PKFidelityDot.self).first)
+            clicked("master sound path", all(PKFidelityMaster.self).first)
+            content("recordings", RecordingsPopover())
+            content("live health", LiveHealthPopover())
+        case .library:
+            content("tag filter", TrackFilterPopover(filter: .constant(TrackFilter())))
+            content("tools", ToolsPopover())
+            content("stems", StemsActivityPopover().frame(width: 340))
+        default: break
         }
     }
 

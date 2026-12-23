@@ -200,18 +200,18 @@ import SwiftUI
             applied = nil
             if RowStage.live {   // [r33] its table and foot in the next frames
                 SummitVeilActing(0.3)
-                showsStage = LightPanelStage(last: 2)
-                ShellRunLoop.after(0.045) { [weak self] in
+                showsStage = LightPanelStage(last: 3)
+                ShellRunLoop.after(0.057) { [weak self] in
                     self?.addShowsList()
                     ShellRunLoop.after(0.012) { [weak self] in self?.addShowsFoot() }
                 }
             } else { addShowsList(); addShowsFoot() }
         } else if s == "pixels", pixels == nil {
-            let st = LightPanelStage(last: 6)
+            let st = LightPanelStage(last: 7)
             pixelStage = st
             pixels = host(LightPixelPanel(stage: st))
         } else if s == "rig", rig == nil {
-            rig = host(LightRigPanel(stage: LightPanelStage(last: 4)))
+            rig = host(LightRigPanel(stage: LightPanelStage(last: 5)))
         } else if isTracks(s) {
             buildHeader(); buildPane()
         }

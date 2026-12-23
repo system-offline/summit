@@ -46,14 +46,14 @@ struct LightShowsPanel: View {
 
     private var top: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            if at(1) { header } else { Color.clear.frame(height: 38) }
             Hairline(color: Tokens.lineSoft)
-            if at(1) {
+            if at(2) {
                 listenBar
                 importBar
                 LightSyncBatchBar()
             }
-            if at(2) { filters }
+            if at(3) { filters }
         }
     }
     private var filters: some View {

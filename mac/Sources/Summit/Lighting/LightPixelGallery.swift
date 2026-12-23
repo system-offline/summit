@@ -120,19 +120,21 @@ struct LightPixelPanel: View {
         let _ = BodyProbe.hit(#fileID, #line)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                rig
-                Hairline(color: Tokens.lineSoft)
                 if at(1) {
-                    live
+                    rig
                     Hairline(color: Tokens.lineSoft)
                 }
                 if at(2) {
+                    live
+                    Hairline(color: Tokens.lineSoft)
+                }
+                if at(3) {
                     LightPixelPreviewView(model: model, shown: stage?.shown ?? true)
                         .frame(height: 190)
                         .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
                     Hairline(color: Tokens.lineSoft)
                 }
-                if at(3) { gallery }
+                if at(4) { gallery }
             }
         }
         .onAppear { model.loadSoon() }
@@ -251,7 +253,7 @@ struct LightPixelPanel: View {
             ForEach([("within", L("px.g.within", en: "Within a bar")),
                      ("across", L("px.g.across", en: "Between bars")),
                      ("audio", L("px.g.audio", en: "Follows the audio")),
-                     ("section", L("px.g.section", en: "Sections and transitions"))].prefix(max(0, min(4, (stage?.n ?? 9) - 2))), id: \.0) { g in
+                     ("section", L("px.g.section", en: "Sections and transitions"))].prefix(max(0, min(4, (stage?.n ?? 9) - 3))), id: \.0) { g in
                 let items = model.catalog.filter { $0.group == g.0 }
                 if !items.isEmpty {
                     Text(g.1).labelStyle(9.5, color: Tokens.faint)

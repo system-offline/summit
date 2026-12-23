@@ -14,7 +14,7 @@ let package = Package(
         // API client, Codable models, observable stores. Swift 6 mode: models are Sendable, stores are @MainActor.
         .target(name: "SummitKit", path: "Sources/SummitKit"),
         // Design system: Ice Wire tokens, fonts, flat components (no cards).
-        .target(name: "SummitUI", dependencies: ["SummitKit"], path: "Sources/SummitUI",
+        .target(name: "SummitUI", dependencies: ["SummitKit", "SummitObjC"], path: "Sources/SummitUI",
                 exclude: ["Fonts"], swiftSettings: v5),
         // Swift wrapper over the Rust engine's C ABI (Perform agent adds the C module / static library).
         // C module over libperform_ffi.a (perform/ffi; built by scripts/build-engine.sh into Engine/lib).

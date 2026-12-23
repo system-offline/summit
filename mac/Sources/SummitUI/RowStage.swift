@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 
 /// [r32] A table whose every visible row changes at once (the tag panel narrows it, a sort reorders it) redraws them a
 /// few per frame, top down: forty rows in one frame took 10-14 ms, more than a 120 Hz frame. Until its turn (about
@@ -6,7 +7,7 @@ import AppKit
 @MainActor public final class RowStage: NSObject {
     /// On in the running app (`Prewarm.enabled`); off, rows draw at once, as snapshot tests expect.
     public static var live = false
-    static let perFrame = 12
+    static let perFrame = 8
     static let minRows = 16
 
     private weak var table: NSTableView?
@@ -17,6 +18,21 @@ import AppKit
     private(set) var holding = false
 
     init(_ t: NSTableView) { table = t }
+
+    /// [r33] Draws rows `from`..<`from + count` of a veiled list now; the next row, or nil after the last visible one.
+    /// (A veiled list's redraws otherwise all wait for the frame that shows it.)
+    public static func drawVeiled(_ table: NSTableView, from: Int, count: Int = 8) -> Int? {
+        (table as? IceTableView)?.stage.finish()
+        let vis = table.rows(in: table.visibleRect), start = max(from, vis.location), end = vis.location + vis.length
+        guard start < end else { return nil }
+        for r in start..<min(end, start + count) {
+            guard let v = table.rowView(atRow: r, makeIfNecessary: true) else { continue }
+            v.layoutSubtreeIfNeeded()
+            SummitVeilDraw { v.layer?.setNeedsDisplay(); v.layer?.displayIfNeeded() }
+            v.needsDisplay = false
+        }
+        return start + count < end ? start + count : nil
+    }
 
     func begin() {
         guard Self.live, !holding, let table, let w = table.window, w.occlusionState.contains(.visible), !table.isHiddenOrHasHiddenAncestor,

@@ -25,7 +25,7 @@ struct LightRigPanel: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
-            header.frame(height: 40).padding(.horizontal, Tokens.s3)
+            Group { if at(1) { header } else { Color.clear } }.frame(height: 40).padding(.horizontal, Tokens.s3)
             Hairline(color: Tokens.lineSoft)
             if naming != nil { nameRow; Hairline(color: Tokens.lineSoft) }
             if let e = rig.error {
@@ -39,7 +39,7 @@ struct LightRigPanel: View {
             if let d = rig.doc {
                 if d.fixtures.isEmpty { empty } else { lights(d) }
                 Hairline(color: Tokens.lineSoft)
-                if at(4) { addRow } else { Color.clear.frame(height: 36) }
+                if at(5) { addRow } else { Color.clear.frame(height: 36) }
             } else if rig.loaded { noRig }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -141,7 +141,7 @@ struct LightRigPanel: View {
     @ViewBuilder private func lights(_ d: Lighting.VenueDoc) -> some View {
         let clash = LightRigFile.conflicts(d)
         Group {
-            if at(1) {
+            if at(2) {
                 LightRigPlan(doc: d, selected: rig.selected, results: rig.check?.results ?? [:],
                              pick: { rig.selected = $0; if let i = rig.check?.order.firstIndex(of: $0) { rig.goto(i) } },
                              drop: { id, x, z in rig.move(id, x: x, z: z) })
@@ -151,7 +151,7 @@ struct LightRigPanel: View {
             .uiAnchor("light.rig.plan")
         Hairline(color: Tokens.lineSoft)
         Group {
-            if !at(2) { Color.clear } else if let c = rig.check { checkSlot(c, d) } else if let f = rig.fixture(rig.selected) { settings(f, d, clash) }
+            if !at(3) { Color.clear } else if let c = rig.check { checkSlot(c, d) } else if let f = rig.fixture(rig.selected) { settings(f, d, clash) }
         }
         .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -177,7 +177,7 @@ struct LightRigPanel: View {
         .padding(.horizontal, Tokens.s3).frame(height: 24)
         ScrollViewReader { sv in
             ScrollView {
-                LazyVStack(spacing: 0) { ForEach(at(3) ? d.fixtures : []) { f in row(f, clash: clash[f.id] != nil).id(f.id) } }
+                LazyVStack(spacing: 0) { ForEach(at(4) ? d.fixtures : []) { f in row(f, clash: clash[f.id] != nil).id(f.id) } }
             }
             .onChange(of: rig.selected) { _, id in if let id { sv.scrollTo(id) } }
         }

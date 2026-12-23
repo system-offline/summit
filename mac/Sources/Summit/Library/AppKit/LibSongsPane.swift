@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import QuartzCore
 import SummitKit
 import SummitUI
@@ -95,9 +96,8 @@ final class LibSongsPane: LKView {
            s.name == columns(added: tab == .songs && (browse.shownSort(tab) ?? browse.songSort) == .added).1 {
             swapReady = true
             s.table.update { $0.tracks = listed.tracks }
-            RunLoop.main.add(Timer(timeInterval: 0.012, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { if let self, self.swapReady { self.apply(); self.swapReady = false } }
-            }, forMode: .common)
+            if let now = tableNow, s.table.view.frame != now.view.frame { s.table.view.isHidden = tablesHidden; s.table.view.frame = now.view.frame }   // still growing at idle
+            swapRows(s.table, from: 0)
             return
         }
         let filter = tab == .liked ? browse.likedFilter : browse.filter
@@ -182,6 +182,16 @@ final class LibSongsPane: LKView {
     private var spareAsked = false
     /// The other table has the list now being shown (see `apply`).
     private var swapReady = false
+    /// [r33] …and its rows drawn, a few per frame, before it is shown (all of them in the frame that showed it: 10-12 ms).
+    private func swapRows(_ t: TrackTableController, from: Int) {
+        SummitVeilActing(0.1)
+        ShellRunLoop.after(0.009) { [weak self] in
+            guard let self, self.swapReady else { return }
+            if self.spare?.table === t, let tv = t.view.documentView as? NSTableView, let next = RowStage.drawVeiled(tv, from: from) {
+                self.swapRows(t, from: next)
+            } else { self.apply(); self.swapReady = false }
+        }
+    }
     /// Made ahead at idle, then its rows a few per step.
     private func warmSpare() {
         guard Prewarm.enabled, KeptScreensHost.Container.softHide, tab == .songs, spare == nil, !spareAsked, !tracks.isEmpty else { return }

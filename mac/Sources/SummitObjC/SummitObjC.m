@@ -20,6 +20,7 @@ void SummitLogObjCExceptions(void) { previous = objc_setExceptionPreprocessor(su
 // MARK: - [uifix] layout tracer
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
+#import <QuartzCore/QuartzCore.h>
 static NSMutableDictionary<NSString *, NSNumber *> *traceCounts;
 static NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *traceStacks;
 static void traceBump(NSString *kind, id view) {
@@ -102,7 +103,7 @@ static double veilAny = 0;
 static void (*tickle)(NSView *, SEL) = NULL;
 
 static double actingUntil = 0;
-void SummitVeilActing(double seconds) { actingUntil = NSProcessInfo.processInfo.systemUptime + seconds; }
+void SummitVeilActing(double seconds) { actingUntil = MAX(actingUntil, NSProcessInfo.processInfo.systemUptime + seconds); }
 
 static BOOL userActing(double now) {
     if (now < actingUntil) return YES;
@@ -177,6 +178,89 @@ static void areasAgain(NSView *v, int missed) {
     markAreas(v, NSSelectorFromString(@"_setTrackingAreasDirty:"), 1);   // this view, and the window: a new round
 }
 
+// [r33] Core Animation draws every layer marked out of date at the next commit, hidden or not: one click could redraw 300
+// views of screens nobody sees. In a veiled screen a layer's drawing waits: a few at a time once the user is quiet, or
+// all of a screen's at the moment it is shown (`SummitVeilWalkSet(view, NO)`).
+static NSHashTable<CALayer *> *later;
+static NSTimer *drainTimer;
+static BOOL drawingVeiled = NO;
+long SummitVeilDrawsHeld = 0;
+static void (*layerDisplay)(CALayer *, SEL) = NULL;
+static NSMutableDictionary<NSString *, NSNumber *> *drawn;   // diagnosis (SummitDrawnSinceLast)
+
+static NSView *veiledAround(NSView *v) {
+    for (; v; v = v.superview) {
+        const void *p = (__bridge const void *)v;
+        for (int i = 0; i < veilCount; i++) if (veil[i].ptr == p && veil[i].view == v) return v;
+    }
+    return nil;
+}
+static void drain(void);
+static void drainAfter(double s) {
+    if (drainTimer) return;
+    drainTimer = [NSTimer scheduledTimerWithTimeInterval:s repeats:NO block:^(NSTimer *t) { drainTimer = nil; drain(); }];
+}
+static void drain(void) {
+    if (userActing(NSProcessInfo.processInfo.systemUptime)) { drainAfter(0.3); return; }
+    CFTimeInterval end = CACurrentMediaTime() + 0.0015;
+    BOOL left = NO;
+    drawingVeiled = YES;
+    for (CALayer *l in later.allObjects) {
+        if (CACurrentMediaTime() > end) { left = YES; break; }
+        [later removeObject:l];
+        [l setNeedsDisplay];
+        [l displayIfNeeded];
+    }
+    drawingVeiled = NO;
+    if (left) drainAfter(0.03);
+}
+/// A screen was shown: what waited in it is drawn in this commit.
+static void drawShown(void) {
+    for (CALayer *l in later.allObjects) {
+        id d = l.delegate;
+        if ([d isKindOfClass:NSView.class] && veiledAround(d)) continue;
+        [later removeObject:l];
+        [l setNeedsDisplay];
+    }
+}
+static void veilDisplay(CALayer *self, SEL cmd) {
+    if (veilCount > 0 && NSThread.isMainThread) {
+        id d = self.delegate;
+        NSView *v = !drawingVeiled || drawn ? ([d isKindOfClass:NSView.class] ? veiledAround(d) : nil) : nil;
+        if (v && !drawingVeiled && (!SummitVeilWalkAll || userActing(NSProcessInfo.processInfo.systemUptime))) {
+            [later addObject:self];
+            SummitVeilDrawsHeld++;
+            drainAfter(0.4);
+            return;
+        }
+        if (drawn) {
+            NSString *k = [NSStringFromClass([d class] ?: [self class]) stringByAppendingString:v ? [@" HIDDEN in " stringByAppendingString:NSStringFromClass(v.class)] : @""];
+            drawn[k] = @(drawn[k].integerValue + 1);
+        }
+    }
+    layerDisplay(self, cmd);
+}
+static void displayInstall(void) {
+    Class c = NSClassFromString(@"NSViewBackingLayer");
+    Method m = c ? class_getInstanceMethod(c, @selector(display)) : NULL;
+    if (!m || strcmp(method_getTypeEncoding(m), "v16@0:8") != 0) return;
+    later = [NSHashTable weakObjectsHashTable];
+    layerDisplay = (void (*)(CALayer *, SEL))method_getImplementation(m);
+    class_replaceMethod(c, @selector(display), (IMP)veilDisplay, method_getTypeEncoding(m));
+}
+void SummitVeilDraw(NS_NOESCAPE void (^block)(void)) {
+    BOOL was = drawingVeiled;
+    drawingVeiled = YES;
+    block();
+    drawingVeiled = was;
+}
+NSDictionary<NSString *, NSNumber *> *SummitDrawnSinceLast(void) {
+    if (!drawn) drawn = [NSMutableDictionary new];
+    NSDictionary *d = [drawn copy];
+    [drawn removeAllObjects];
+    return d;
+}
+
 void SummitVeilWalkInstall(void) {
     if (tickle || getenv("SUMMIT_VEILWALK_OFF")) return;
     Method m = class_getInstanceMethod(NSView.class, NSSelectorFromString(@"_recursiveTickleNeedsDisplay"));
@@ -184,6 +268,7 @@ void SummitVeilWalkInstall(void) {
     tickle = (void (*)(NSView *, SEL))method_getImplementation(m);
     method_setImplementation(m, (IMP)veilTickle);
     if (!getenv("SUMMIT_VEILAREAS_OFF")) areasInstall();
+    if (!getenv("SUMMIT_VEILDRAW_OFF")) displayInstall();
 }
 
 void SummitVeilWalkSet(NSView *view, BOOL on) {
@@ -198,5 +283,5 @@ void SummitVeilWalkSet(NSView *view, BOOL on) {
     for (int i = n; i < veilCount; i++) { veil[i].view = nil; veil[i].ptr = NULL; }
     veilCount = n;
     if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veil[n].areas = missed; veilCount = n + 1; }
-    if (!on) areasAgain(view, missed);
+    if (!on) { areasAgain(view, missed); drawShown(); }
 }

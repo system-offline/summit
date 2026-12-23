@@ -58,6 +58,51 @@ extension UIQA {
         }
     }
 
+    /// [r33] A hidden screen's views marked out of date are not drawn while the user acts; once shown, at once; left
+    /// alone, by themselves.
+    @Test func hiddenScreensDrawLater() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200)); root.wantsLayer = true
+            w.contentView = root
+            let s = NSView(frame: root.bounds), shown = Drawn(frame: NSRect(x: 100, y: 10, width: 50, height: 50))
+            s.wantsLayer = true; shown.wantsLayer = true
+            let many = (0..<40).map { Drawn(frame: NSRect(x: 5 * $0, y: 80, width: 5, height: 5)) }
+            many.forEach { $0.wantsLayer = true; s.addSubview($0) }
+            root.addSubview(s); root.addSubview(shown)
+            w.orderFront(nil)
+            func pass() { w.displayIfNeeded(); CATransaction.flush() }
+            func drawn() -> Int { many.map(\.draws).reduce(0, +) }
+            pass()
+            defer { NSView.veiled(s, false) }
+            NSView.veiled(s, true)
+            pass()
+            for _ in 0..<3 {
+                SummitVeilActing(0.3)
+                let n = drawn(), m = shown.draws
+                many.forEach { $0.layer?.setNeedsDisplay() }; shown.needsDisplay = true
+                pass()
+                #expect(shown.draws == m + 1 && drawn() == n, "\(drawn() - n) hidden views drawn")
+                NSView.veiled(s, false)
+                pass()
+                #expect(drawn() >= n + many.count, "shown with \(n + many.count - drawn()) old pictures")
+                NSView.veiled(s, true)
+                pass()
+            }
+            SummitVeilActing(0.2)
+            let n = drawn()
+            many.forEach { $0.layer?.setNeedsDisplay() }
+            pass()
+            let end = Date(timeIntervalSinceNow: 4)
+            while drawn() < n + many.count, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+            #expect(drawn() >= n + many.count, "a hidden screen never caught up")
+        }
+    }
+
     /// The rows of selected songs, found without a map of the whole list: same answer as looking for each one.
     @Test func selectedSongsKeepTheirPlaces() async throws {
         try await SharedStateGate.run {
@@ -103,11 +148,11 @@ extension UIQA {
             NSView.veiled(a, true)
             pass()   // its own first turn
             for _ in 0..<3 {
-                let n = inA.draws, m = inB.draws, skipped = SummitVeilSkipped
+                let n = inA.draws, m = inB.draws, skipped = SummitVeilSkipped + SummitVeilDrawsHeld
                 inA.needsDisplay = true; inB.needsDisplay = true
                 pass()
                 #expect(inB.draws == m + 1, "the shown screen draws")
-                #expect(inA.draws > n || SummitVeilSkipped > skipped, "neither drawn nor skipped")
+                #expect(inA.draws > n || SummitVeilSkipped + SummitVeilDrawsHeld > skipped, "neither drawn nor skipped")
                 NSView.veiled(a, false)
                 pass()
                 #expect(inA.draws > n, "shown with a stale picture")
