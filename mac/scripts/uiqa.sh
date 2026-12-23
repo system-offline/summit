@@ -101,7 +101,10 @@ else
   shardC='PerformLayoutTests|ScreenStressTests'
   # Timing / CPU budgets run alone after the shards, on an otherwise idle machine.
   alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests|WaveFrameBudgetTests|ZeroLagProofTests|ListsZeroLagTests|FootprintTests'
-  work='FootprintWorkTests'   # counts the whole process's instructions: a process of its own
+  # Counts the whole process's instructions against a budget set for the optimized app (debug code takes ~1.9x): a
+  # process of its own, in --optimized batches; the release train runs it optimized with the timing suites.
+  work='FootprintWorkTests'; last=(idle)
+  case " ${conf[*]:-} " in *" release "*) last+=(work) ;; *) echo "uiqa: $work left out (needs --optimized)" ;; esac
   lint='UILint|UIFuzz'   # both turn accessibility on process-wide
   # [sw-bugs] The suites where hidden screens, prewarmed views and late results meet, again as the app runs them:
   # idle builds on, rows off main, engine started in the background (UIQAEnv.appPath). Null audio like the rest.
@@ -118,10 +121,10 @@ else
   for i in "${!pids[@]}"; do wait "${pids[$i]}" || { status=1; failed+=" ${shards[$i]}"; }; done
   # The CPU / frame-rate budgets: alone, on a machine the other shards no longer load.
   run_shard idle --filter "($alone)" || { status=1; failed+=" idle"; }
-  run_shard work --filter "($work)" || { status=1; failed+=" work"; }
-  for s in "${shards[@]}" idle work; do echo "──── uiqa shard $s"; cat "$tmp/$s.log"; done
+  [ ${#last[@]} = 1 ] || run_shard work --filter "($work)" || { status=1; failed+=" work"; }
+  for s in "${shards[@]}" "${last[@]}"; do echo "──── uiqa shard $s"; cat "$tmp/$s.log"; done
   echo "──── uiqa shards:"
-  for s in "${shards[@]}" idle work; do printf '  %-5s %s\n' "$s" "$(grep -aE 'Test run with' "$tmp/$s.log" | tail -1 | sed 's/\x1b\[[0-9;]*m//g')"; done
+  for s in "${shards[@]}" "${last[@]}"; do printf '  %-5s %s\n' "$s" "$(grep -aE 'Test run with' "$tmp/$s.log" | tail -1 | sed 's/\x1b\[[0-9;]*m//g')"; done
   [ -n "${failed:-}" ] && echo "  failed:$failed"
 fi
 echo "uiqa: $( [ $status = 0 ] && echo passed || echo FAILED ) in $(( $(date +%s) - t0 )) s (tests; build excluded)"

@@ -125,7 +125,7 @@ import SwiftUI
         super.viewDidMoveToWindow()
         guard let w = window, !warmed else { return }
         warmed = true
-        if Prewarm.enabled { warmTyping(w); return }
+        if Prewarm.enabled { Self.queueTyping(self, w, 0); return }
         ShellRunLoop.after(0.5) { [weak self, weak w] in
             guard let self, let w, let ed = w.fieldEditor(true, for: self.search.field) as? NSTextView,
                   let lm = ed.layoutManager, let tc = ed.textContainer else { return }
@@ -139,14 +139,12 @@ import SwiftUI
     /// [r31] The first key and the first click into any text field, ahead of time and a piece per idle step: the text
     /// system set itself up on them (5-10 ms each, a dropped frame), whatever the field. Typed into the window's field
     /// editor while nobody is editing, so it reaches no field; then the focus there and back.
-    private func warmTyping(_ w: NSWindow) {
-        func run(_ piece: Int) {
-            Prewarm.idle("typing \(piece)") { [weak self, weak w] in
-                if let self, let w, self.warmTyping(w, piece) { run(piece + 1) }
-                return false
-            }
+    /// The queued step holds neither the bar nor the window: a window closed before its turn is freed.
+    private static func queueTyping(_ bar: ShellTopBar, _ w: NSWindow, _ piece: Int) {
+        Prewarm.idle("typing \(piece)") { [weak bar, weak w] in
+            if let bar, let w, bar.warmTyping(w, piece) { queueTyping(bar, w, piece + 1) }
+            return false
         }
-        run(0)
     }
     /// One piece; false: done, or someone is typing.
     private func warmTyping(_ w: NSWindow, _ piece: Int) -> Bool {

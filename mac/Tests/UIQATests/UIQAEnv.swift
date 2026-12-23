@@ -34,18 +34,49 @@ enum UIQAEnv {
     }
     /// [r31] `-[NSApplication sendEvent:]` itself calls NSBeep for a key press while the app has no key window, and the
     /// hidden test window never is one: every typed key played the Mac's alert sound (and cost ~0.2 ms of IPC). Such
-    /// keys go straight to their window; ⌘ keys keep the app's path (menu key equivalents).
+    /// keys go to the app's local event monitors (Esc, typed shortcuts) and then their window, as sendEvent does;
+    /// ⌘ keys keep the app's path (menu key equivalents).
     @MainActor private static func silenceKeysWithoutKeyWindow() {
         let sel = #selector(NSApplication.sendEvent(_:))
         guard let m = class_getInstanceMethod(NSApplication.self, sel) else { return }
+        KeyMonitors.install()
         typealias Send = @convention(c) (NSApplication, Selector, NSEvent) -> Void
         let original = unsafeBitCast(method_getImplementation(m), to: Send.self)
         let block: @convention(block) (NSApplication, NSEvent) -> Void = { app, e in
             if e.type == .keyDown, app.keyWindow == nil, !e.modifierFlags.contains(.command) {
+                guard let e = KeyMonitors.pass(e) else { return }
                 if let w = e.window { w.sendEvent(e) } else { Beep.record("key without a window") }
             } else { original(app, sel, e) }
         }
         method_setImplementation(m, imp_implementationWithBlock(block))
+    }
+    /// The key monitors the app adds (`NSEvent.addLocalMonitorForEvents`), so keys kept from `sendEvent` still meet them.
+    @MainActor private enum KeyMonitors {
+        typealias Handler = @convention(block) (NSEvent) -> NSEvent?
+        static var all: [(token: AnyObject, handler: Handler)] = []
+        static func pass(_ e: NSEvent) -> NSEvent? {
+            var e = e
+            for m in all { guard let next = m.handler(e) else { return nil }; e = next }
+            return e
+        }
+        static func install() {
+            let add = NSSelectorFromString("addLocalMonitorForEventsMatchingMask:handler:"), remove = NSSelectorFromString("removeMonitor:")
+            guard let a = class_getClassMethod(NSEvent.self, add), let r = class_getClassMethod(NSEvent.self, remove) else { return }
+            typealias Add = @convention(c) (AnyObject, Selector, UInt64, Handler) -> AnyObject?
+            typealias Remove = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+            let add0 = unsafeBitCast(method_getImplementation(a), to: Add.self), remove0 = unsafeBitCast(method_getImplementation(r), to: Remove.self)
+            let addBlock: @convention(block) (AnyObject, UInt64, @escaping Handler) -> AnyObject? = { c, mask, h in
+                let t = add0(c, add, mask, h)
+                if let t, mask & NSEvent.EventTypeMask.keyDown.rawValue != 0 { MainActor.assumeIsolated { all.append((t, h)) } }
+                return t
+            }
+            let removeBlock: @convention(block) (AnyObject, AnyObject) -> Void = { c, t in
+                MainActor.assumeIsolated { all.removeAll { $0.token === t } }
+                remove0(c, remove, t)
+            }
+            method_setImplementation(a, imp_implementationWithBlock(addBlock))
+            method_setImplementation(r, imp_implementationWithBlock(removeBlock))
+        }
     }
     /// [int] Whether this test process ever had the audio hardware running for output (CoreAudio's own process object,
     /// kAudioProcessPropertyIsRunningOutput), sampled every 100 ms from setUp on. UI QA must never start it: a device
