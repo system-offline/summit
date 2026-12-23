@@ -2,7 +2,7 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
-## Release 31 · 2026-12-22 · 4fd446a
+## Release 31 · 2026-12-23 · 512c842
 - **Decks count from the real beat 1:** beat marks, sync, quantize and loops now start from the track's first beat instead of 0:00, so they line up with the music on many more tracks. One skipped beat in the analysis no longer throws off a whole song.
 - **Use rekordbox's beat grids:** Playlists › Beat grids takes the grids and first beats from your rekordbox collection export. You see what would change first, and one Undo takes it all back.
 - **Beat 1 Checks:** go through the tracks whose tempo or first beat is uncertain, or where rekordbox and Summit disagree, with one key per track. Decks show "STATIC?" until a grid is confirmed.
@@ -13,7 +13,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Safer mid-set:** Stop audio and REC ask before they stop, the on-screen Eject refuses on a playing deck, and deleted memory cues can be undone. Hold a playing deck's waveform to hold the music; let go and it plays on.
 - **Controllers work from any screen:** browse and LOAD work while another screen is showing, and Summit says what it loaded and where.
 - **Sound output falls back:** if the output you picked won't open, Summit plays on the system output, tells you, and moves back when it opens. With no track loaded it lets go of the sound output.
-- **Typing and clicking cost less everywhere:** screens kept ready in the background no longer add work to every key and click, and the first key you type after launch is as quick as the rest. Filtering the Library with songs selected no longer drops a frame.
+- **Typing and clicking cost less everywhere:** screens kept ready in the background no longer add work to every key and click, and the first key you type after launch is as quick as the rest. Filtering the Library with songs selected no longer drops a frame. Neither does right-clicking a song in Playlists.
 - **Less work while playing:** all waveforms are drawn in one pass and running numbers (time, tempo, loudness) are ready-made, so Perform does a little over half as much processor work per frame as before with 4 decks. The engine wakes up less than half as often, and Summit stops drawing when its window can't be seen. Waveforms scroll evenly between pixels.
 - **Vocal coloring always shows:** a deck could be missing its vocal tint until the next launch.
 - **No freeze on a busy Mac:** the screen never waits for the audio or lighting thread in the middle of an update.
