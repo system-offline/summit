@@ -244,6 +244,7 @@ import SwiftUI
                 holdTree = true
                 let steps: [(String, (PlaylistsRootView) -> Void)] = [
                     ("playlists tree", { r in r.holdTree = false; r.needsLayout = true; r.refreshTree() }),
+                    ("playlists tree layout", { _ in }),   // [r31] filled, then laid out (4-5.7 ms in one)
                     ("playlists detail view", { _ = $0.detail }),
                     ("playlists detail layout", { _ in }),   // [swshell] made, then laid out: 4 ms and more in one
                     ("playlists header", { r in r.filling = true; r.detail.showHeader(r.lastSel.flatMap(r.shown), noPlaylists: r.noPlaylists) }),

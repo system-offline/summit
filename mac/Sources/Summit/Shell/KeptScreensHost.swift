@@ -155,14 +155,27 @@ struct KeptScreensHost: NSViewRepresentable {
                 if let sl = slicing[s] as? ShellSlicedScreen, sl.buildSlice() { Self.sliceLabel = "part \(sl.sliceName)"; return true }
                 // [margins] Into the window without its children, then they go back one per slice (in their order):
                 // each child's first move into a window is its own slice (all together: 4.3 ms).
-                if let v = slicing[s]?.view { let c = v.subviews; c.forEach { $0.removeFromSuperview() }; reinsert[s] = c }
+                if let v = slicing[s]?.view { let c = v.subviews; c.forEach { $0.removeFromSuperview() }; reinsert[s] = c.map { (v, [$0]) } }
                 build(s, under: true)
                 Self.sliceLabel = "insert"
                 return true
             }
             if var q = reinsert[s], let v = hosts[s]?.view {
                 if q.isEmpty { reinsert[s] = nil } else {
-                    let c = q.removeFirst()
+                    let (parent, some) = q.removeFirst()
+                    let c = some[0]
+                    if parent !== v {   // a piece of a child that went in before
+                        some.forEach { parent.addSubview($0) }
+                        reinsert[s] = q
+                        Self.sliceLabel = "insert part of \(type(of: parent))"
+                        return true
+                    }
+                    // [r31] The first of the big children (a deck, 4-4.7 ms cold) goes in empty, its own children in thirds.
+                    if c is ShellSlicedInsert, insertedKinds.insert(ObjectIdentifier(type(of: c))).inserted {
+                        let k = c.subviews, n = max(1, (k.count + 2) / 3)
+                        k.forEach { $0.removeFromSuperview() }
+                        q.insert(contentsOf: stride(from: 0, to: k.count, by: n).map { (c, Array(k[$0..<min($0 + n, k.count)])) }, at: 0)
+                    }
                     reinsert[s] = q
                     v.addSubview(c)
                     c.updateConstraintsForSubtreeIfNeeded()   // its part of the first layout's constraints pass (else 4-5 ms at once)
@@ -202,7 +215,8 @@ struct KeptScreensHost: NSViewRepresentable {
             return false
         }
         private var layoutQueue: [Screen: [NSView]] = [:]
-        private var reinsert: [Screen: [NSView]] = [:]
+        private var reinsert: [Screen: [(parent: NSView, views: [NSView])]] = [:]
+        private var insertedKinds: Set<ObjectIdentifier> = []
         /// What the last `buildSlice` did (launch log names).
         static var sliceLabel = ""
 
@@ -256,7 +270,7 @@ struct KeptScreensHost: NSViewRepresentable {
 
         func show(_ s: Screen?) {
             if let s, hosts[s] == nil { build(s) }
-            if let s, let q = reinsert.removeValue(forKey: s), let v = hosts[s]?.view { q.forEach { v.addSubview($0) } }   // [margins] a sliced build cut short
+            if let s, let q = reinsert.removeValue(forKey: s) { for (p, c) in q { c.forEach { p.addSubview($0) } } }   // [margins] a sliced build cut short
             if let s, let q = layoutQueue.removeValue(forKey: s) { for c in q { if let sl = c as? ShellSlicedLayout { while sl.layoutSlice() {} } } }
             // [sw-bugs] Visited before its idle slices were done: laid out by this show. Without this the slices went on
             // after leaving and laid the used screen out again from the start (its table cut down to the first rows).
@@ -401,6 +415,8 @@ struct ScreenFillLayout: Layout {
 
 /// [warmups] A screen whose first build can be done in slices (each a few ms) before it is shown: `buildSlice()`
 /// makes the next part and returns true while more is to do. The shell then puts the view in (hidden) and shows it.
+/// [r31] A big child of a sliced screen: the first of its kind goes into the window empty, its children after it.
+@MainActor protocol ShellSlicedInsert: NSView {}
 /// [margins] A view whose first layout in a sliced screen build goes in slices of its own: `layoutSlice()` until false.
 @MainActor protocol ShellSlicedLayout: AnyObject {
     func layoutSlice() -> Bool

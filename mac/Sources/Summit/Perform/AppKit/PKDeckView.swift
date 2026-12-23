@@ -12,7 +12,7 @@ import SwiftUI
 // change, coalesced); frame-rate values (times, BPM, tempo %, the fader, the waveform) are frame sinks. The layout is
 // arithmetic on cached text widths in `layout()`: it runs on a size / deck-count / content change, never per frame.
 
-@MainActor final class PKDeckView: PKView {
+@MainActor final class PKDeckView: PKView, ShellSlicedInsert {
     let d: Int
     let model: PerformModel
     let state: PKScreenState
@@ -353,7 +353,9 @@ import SwiftUI
         if window != nil, light == nil { makeLight() }
     }
 
-    private func makeLight() {
+    /// (Also ahead of the window: PKScreenView's sliced build.)
+    func makeLight() {
+        guard light == nil else { return }
         let i = PKLightStrip(d: d, model: model, state: state)
         i.compact = compact
         i.onResize = { [weak self] in self?.needsLayout = true }

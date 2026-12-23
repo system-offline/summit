@@ -129,6 +129,13 @@ final class PerformFXStripView: RailBox {
         return units.count < 2
     }
     private func ensureUnits() { while addUnit() {} }
+    /// [r31] One unit's first texts and symbols, ahead of the first refresh (sliced build; all in one: 4 ms).
+    func warmUnit(_ u: Int) {
+        guard open, units.indices.contains(u) else { return }
+        units[u].configure(fx.unit(u), deckCount: model.deckCount, trackIDs: model.trackIDs,
+                           ready: (0..<PerformModel.maxDecks).map { stems.deck[$0].ready },
+                           busy: (0..<PerformModel.maxDecks).map { ["queued", "running"].contains(stems.track[$0].state) })
+    }
     required init?(coder: NSCoder) { fatalError() }
 
     private var shownTab = -1

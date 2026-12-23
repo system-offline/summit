@@ -718,6 +718,15 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
 
     // MARK: header
 
+    /// [r31] The header's cold costs (symbols, texts) in a slice of their own, ahead of the first refresh.
+    func warmHeader() {
+        guard headerShown == nil else { return }
+        var hs = HeaderShown()
+        hs.title = sourceName; hs.width = bounds.width
+        headerShown = hs
+        applyHeader(hs)
+    }
+
     private func applyHeader(_ hs: HeaderShown) {
         title.set(RailText.attr(hs.title, RailText.body(13, .semibold), NSTokens.hi))
         matches.face = RailKey.Face(title: PerfS.matchesTitle, icon: "checkmark.seal", lit: hs.matchesLit, color: NSColor(Tokens.green),

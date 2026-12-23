@@ -60,13 +60,15 @@ import SwiftUI
         displayHost.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(displayHost)
         addSubview(waves)
-        header = PKHeaderView(model: model, ui: ui, state: state)
-        alert = PKAlertView(model: model)
         zoomButtons = PKZoomButtons(model: model, state: state)
+        addSubview(zoomButtons)
         // Same subview order as the one-block build: header, alert, FX, lower, lanes, zoom buttons, decks; rows below all.
-        for v in [header!, alert!, zoomButtons!] as [NSView] { addSubview(v) }
-        parts = [{ [unowned self] in self.makeFX(sliced: sliced) }]
+        // [r31] Header and alert in slices of their own (with the lanes' Metal layer in one: 4.2-5 ms).
+        parts = [{ [unowned self] in self.header = PKHeaderView(model: model, ui: ui, state: state); self.addSubview(self.header, positioned: .below, relativeTo: self.zoomButtons) },
+                 { [unowned self] in self.alert = PKAlertView(model: model); self.addSubview(self.alert, positioned: .below, relativeTo: self.zoomButtons) },
+                 { [unowned self] in self.makeFX(sliced: sliced) }]
         if sliced { parts += [{ [unowned self] in self.fxStrip?.addUnit() }, { [unowned self] in self.fxStrip?.addUnit() },
+                            { [unowned self] in self.fxStrip?.warmUnit(0) }, { [unowned self] in self.fxStrip?.warmUnit(1) },
                             { [unowned self] in self.fxStrip?.refresh() }] }   // [margins] its units, then its first refresh (4 ms cold), not on insert
         parts.append { [unowned self] in self.makeLower(sliced: sliced) }
         if sliced {
@@ -75,6 +77,7 @@ import SwiftUI
                       { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.makeTable() },
                       { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable(force: false) },
                       { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable() },
+                { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmHeader() },
                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.refresh() },   // [margins] its first refresh's cold costs (header, footer) ahead of the window's (2.7-4.1 ms)
                 { PKDeckView.warmParts() }]   // [margins]
         }
@@ -84,6 +87,10 @@ import SwiftUI
             if sliced {
                 parts.append { [unowned self] in self.overviews[d] = PerformWaveView(kind: .overview, deck: d) }
                 parts.append { [unowned self] in self.premade[d] = PKDeckView(d: d, model: self.model, state: self.state, overview: self.overviews.removeValue(forKey: d)) }
+                if d == 0 {   // [r31] the first deck's cold costs ahead of the window's (4.4-4.7 ms on insert)
+                    parts.append { [unowned self] in self.premade[d]?.makeLight() }
+                    parts.append { [unowned self] in self.premade[d]?.refresh() }
+                }
                 parts.append { [unowned self] in self.show(self.deck(d), false) }
                 parts.append { [unowned self] in self.show(self.lane(d), false) }
             } else {   // the one-block build, exactly as before
