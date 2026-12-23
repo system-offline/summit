@@ -171,19 +171,15 @@ struct ShellCommand: Identifiable {
     static func search(_ q: String) -> String { L("cmd.search", en: "Search your music for “{q}”", ["q": q]) }
 }
 
-@MainActor @Observable final class ShellPaletteModel {
-    @ObservationIgnored var all: [ShellCommand] = [] { didSet { refilter() } }
-    @ObservationIgnored var recent: [String] = []
-    @ObservationIgnored var searchMusic: (String) -> Void = { _ in }
+@MainActor final class ShellPaletteModel {
+    var all: [ShellCommand] = [] { didSet { refilter() } }
+    var recent: [String] = []
+    var searchMusic: (String) -> Void = { _ in }
     var query = "" { didSet { if query != oldValue { cursor = 0; refilter() } } }
-    var cursor = 0
+    var cursor = 0 { didSet { if cursor != oldValue { changed?() } } }
     private(set) var rows: [ShellCommand] = []
-    /// Rows made so far (the build ahead makes a few at a time).
-    @ObservationIgnored var limit = Int.max { didSet { if limit != oldValue { refilter() } } }
-    /// How much of the view exists (the build ahead adds a part at a time): 0 frame, 1 icon, 2 field, 3 hint, 4 list.
-    var stage = 4
-    /// Counts openings (the view focuses its field on each).
-    var opened = 0
+    /// The view follows (rows, cursor or query changed).
+    var changed: (() -> Void)?
     /// Empty query, no commands: ready to be filled.
     func reset() { all = []; if !query.isEmpty { query = "" }; cursor = 0 }
 
@@ -193,7 +189,8 @@ struct ShellCommand: Identifiable {
         if !q.isEmpty {   // always a way on: the same words as a music search
             r.append(ShellCommand(id: "search", title: ShellPaletteS.search(q), group: L("nav.search"), keys: "") { [searchMusic] in searchMusic(q) })
         }
-        rows = limit < r.count ? Array(r.prefix(limit)) : r
+        rows = r
+        changed?()
     }
     /// ↑ ↓ (wraps).
     func move(_ d: Int) { if !rows.isEmpty { cursor = (cursor + d + rows.count) % rows.count } }
@@ -276,21 +273,17 @@ struct ShellCommand: Identifiable {
     /// and view each time took 10 ms, 41 ms the first time.
     private var spare: (panel: PalettePanel, m: ShellPaletteModel)?
 
-    private var half: (panel: PalettePanel?, view: NSHostingView<ShellPaletteView>?, m: ShellPaletteModel)?
-
-    /// The next part of the build: the window, the view, the view in the window.
+    /// The next part of the build: the window, the view in it.
+    private var window: PalettePanel?
     private func buildPart() {
         guard spare == nil else { return }
-        if half == nil { half = (nil, nil, ShellPaletteModel()); half!.m.stage = 0; half!.panel = ShellPanelHost.window(size: ShellPaletteView.size); return }
-        if half!.view == nil {
-            let v = NSHostingView(rootView: ShellPaletteView(m: half!.m, run: { [weak self] in self?.run($0) }))
-            v.sizingOptions = []
-            half!.view = v
-            return
-        }
-        half!.panel!.contentView = half!.view
-        spare = (half!.panel!, half!.m)
-        half = nil
+        guard let p = window else { window = ShellPanelHost.window(size: ShellPaletteView.size); return }
+        let m = ShellPaletteModel()
+        let v = ShellPaletteView(m: m, run: { [weak self] in self?.run($0) })
+        v.frame = NSRect(origin: .zero, size: ShellPaletteView.size)
+        p.contentView = v
+        spare = (p, m)
+        window = nil
     }
     private func ready() -> (panel: PalettePanel, m: ShellPaletteModel) {
         while spare == nil { buildPart() }
@@ -307,26 +300,24 @@ struct ShellCommand: Identifiable {
                 s.panel.contentView?.layoutSubtreeIfNeeded()
             })
         }
-        var out: [(String, @MainActor () -> Void)] = ["window", "view", "view in window"].map { n in
+        var out: [(String, @MainActor () -> Void)] = ["window", "view"].map { n in
             ("command list " + n, { [weak self] in if let self, !self.host.isOpen { self.buildPart() } })
         }
-        out += [part("first layout") { _, _ in }, part("icon") { _, m in m.stage = 1 }, part("field") { _, m in m.stage = 2 },
-                part("hint") { _, m in m.stage = 3 }, part("list") { _, m in m.limit = 0; m.stage = 4 }]
+        out.append(part("layout") { _, _ in })
         // Reading a menu the first time is what costs (7 ms for the whole bar at once).
         for i in NSApp.mainMenu?.items ?? [] {
             guard let sub = i.submenu else { continue }
             out.append(part("menu " + i.title) { _, _ in _ = ShellCommands.fromMenu(sub) })
         }
         out.append(part("commands") { [weak app] _, m in if let app { Self.fill(m, app) } })
-        for n in 1...14 { out.append(part("row \(n)") { _, m in m.limit = n }) }
+        out.append(part("draw") { p, _ in p.spare?.panel.displayIfNeeded() })
         out.append(part("field editor") { p, _ in p.warmField(focus: false) })
         out.append(part("field focus") { p, _ in p.warmField(focus: true) })
         return out
     }
     /// The field takes the focus once, unseen, so that the first opening finds its editor made.
     private func warmField(focus: Bool) {
-        func find(_ v: NSView) -> NSTextField? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(find).first }
-        guard let p = spare?.panel, let f = p.contentView.flatMap(find) else { return }
+        guard let p = spare?.panel, let f = (p.contentView as? ShellPaletteView)?.field else { return }
         guard focus else { _ = p.fieldEditor(true, for: f); return }
         p.makeFirstResponder(f)
         p.makeFirstResponder(nil)
@@ -347,9 +338,6 @@ struct ShellCommand: Identifiable {
     func open(_ app: AppModel, over window: NSWindow? = nil) {
         let (p, m) = ready()
         Self.fill(m, app)
-        m.stage = 4
-        m.limit = .max
-        m.opened += 1
         model = m
         host.show(p, size: ShellPaletteView.size, over: window ?? NSApp.keyWindow ?? app.window,
                   onKey: { [weak self, weak m] k in
@@ -362,6 +350,7 @@ struct ShellCommand: Identifiable {
                       }
                       return true
                   }, onClose: { [weak self] in self?.model = nil })
+        (p.contentView as? ShellPaletteView)?.opened()
     }
 
     static func makeModel(_ app: AppModel) -> ShellPaletteModel {
@@ -385,56 +374,5 @@ struct ShellCommand: Identifiable {
         }
         host.close()
         ShellRunLoop.next { c.run() }
-    }
-}
-
-struct ShellPaletteView: View {
-    static let size = CGSize(width: 600, height: 480), rowH: CGFloat = 30, chrome: CGFloat = 48 + 28 + 2 + 2 * Tokens.s1
-    /// As tall as its rows, up to `size`.
-    static func height(rows: Int) -> CGFloat { min(size.height, chrome + CGFloat(max(1, rows)) * rowH) }
-    @Bindable var m: ShellPaletteModel
-    let run: (ShellCommand) -> Void
-    @FocusState private var focus: Bool
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Tokens.s3) {
-                if m.stage > 0 { Image(systemName: "command").font(.system(size: 13, weight: .medium)).foregroundStyle(Tokens.sign) }
-                if m.stage > 1 { TextField(ShellPaletteS.prompt, text: $m.query).textFieldStyle(.plain).font(Typo.body(15)).foregroundStyle(Tokens.hi).focused($focus) } else { Spacer() }
-            }
-            .padding(.horizontal, Tokens.s4).frame(height: 48)
-            Hairline()
-            if m.stage > 3 { ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) { ForEach(Array(m.rows.enumerated()), id: \.element.id) { i, c in row(c, i) } }.padding(.vertical, Tokens.s1)
-                }
-                .onChange(of: m.cursor) { _, i in if m.rows.indices.contains(i) { proxy.scrollTo(m.rows[i].id) } }
-            } } else { Spacer() }
-            Hairline()
-            Text(m.stage > 2 ? ShellPaletteS.hint : "").font(Typo.small).foregroundStyle(Tokens.faint)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Tokens.s4).frame(height: 28)
-        }
-        .frame(width: Self.size.width, height: Self.height(rows: m.rows.count))
-        .background(Tokens.menuBg).background(Tokens.bg)   // solid: nothing of the screen shows through the text
-        .overlay(RoundedRectangle(cornerRadius: Tokens.radiusLarge).strokeBorder(Tokens.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: Tokens.radiusLarge))
-        .onAppear { focus = true }
-        .onChange(of: m.opened) { focus = true }
-        .uiAnchor("cmd.palette")
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // the panel is see-through below it
-    }
-
-    private func row(_ c: ShellCommand, _ i: Int) -> some View {
-        HStack(spacing: Tokens.s3) {
-            Text(c.title).font(Typo.body(13)).foregroundStyle(c.enabled ? Tokens.text : Tokens.faint).lineLimit(1)
-            Text(c.group).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
-            Spacer(minLength: Tokens.s2)
-            Text(c.keys).font(Typo.mono(12)).foregroundStyle(Tokens.muted)
-        }
-        .padding(.horizontal, Tokens.s4).frame(height: Self.rowH)
-        .background(i == m.cursor ? Tokens.selection : .clear)
-        .contentShape(Rectangle())
-        .onTapGesture { m.cursor = i; run(c) }
-        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
     }
 }

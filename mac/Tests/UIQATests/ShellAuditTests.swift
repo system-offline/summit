@@ -138,6 +138,22 @@ extension UIQA {
             ShellPalette.shared.open(app, over: h.window); h.pump(0.1)
             #expect(ShellPalette.shared.model?.query == "" && ShellPalette.shared.model?.cursor == 0)
             #expect(ShellPalette.shared.host.panel?.firstResponder is NSText, "typing doesn't reach the field")
+            if let dir = ProcessInfo.processInfo.environment["SUMMIT_PALETTE_SHOTS"] {
+                @MainActor func shot(_ v: NSView?, _ name: String) {
+                    h.pump(0.3)
+                    guard let v, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+                    v.cacheDisplay(in: v.bounds, to: r)
+                    try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + name + ".png"))
+                }
+                shot(ShellPalette.shared.host.panel?.contentView, "k-all")
+                ShellPalette.shared.model?.query = "lig"; _ = ShellPalette.shared.host.handle(125)
+                shot(ShellPalette.shared.host.panel?.contentView, "k-lig")
+                TagPalette.shared.open(ids: app.library.tracks.prefix(3).map(\.id), in: h.window)
+                shot(TagPalette.shared.panel?.contentView, "t-all")
+                TagPalette.shared.model.query = "zzz"; shot(TagPalette.shared.panel?.contentView, "t-new")
+                TagPalette.shared.close()
+                ShellPalette.shared.open(app, over: h.window)
+            }
             ShellPalette.shared.host.close()
             let m = ShellPalette.makeModel(app); m.all = all
             var worst = 0.0

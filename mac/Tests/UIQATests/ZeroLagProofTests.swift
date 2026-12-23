@@ -755,6 +755,19 @@ final class ZLRun {
             for (k, x) in c.segmentCenters.enumerated() { click(c, x, "\(name(c)) choice \(k + 1)") }
             if let x = c.segmentCenters.first { click(c, x, "\(name(c)) back to 1") }
         }
+        if s == .library || s == .perform {   // ⌘K, a few letters, Esc; ⌘T
+            let w = h.window
+            for n in ["", " again"] {
+                measure(s, "choice", "⌘K opens" + n, settle: 0.5) { ShellRunLoop.next { ShellPalette.shared.open(self.app, over: w) } }
+                measure(s, "choice", "⌘K letters" + n, settle: 0.4) {
+                    for (k, q) in ["l", "li", "lig"].enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.08 * Double(k + 1)) { ShellPalette.shared.model?.query = q } }
+                }
+                measure(s, "choice", "⌘K closes" + n, settle: 0.3) { ShellRunLoop.next { ShellPalette.shared.host.close() } }
+                let ids = self.app.library.tracks.prefix(3).map(\.id)
+                measure(s, "choice", "⌘T opens" + n, settle: 0.5) { ShellRunLoop.next { TagPalette.shared.open(ids: ids, in: w) } }
+                measure(s, "choice", "⌘T closes" + n, settle: 0.3) { ShellRunLoop.next { TagPalette.shared.close() } }
+            }
+        }
         if let r = anchor("tagpanel.toggle") {
             for n in ["opens", "closes"] { measure(s, "choice", "tag panel " + n, settle: 0.6) { driver.schedule(driver.click(r)) } }
         }

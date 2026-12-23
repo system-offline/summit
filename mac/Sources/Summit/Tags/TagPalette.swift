@@ -1,7 +1,6 @@
 import AppKit
 import SummitKit
 import SummitUI
-import SwiftUI
 
 // [tagui] ⌘T: a small palette over the window. Type to filter, ↑↓ to move, ↩ toggles the tag across the selection
 // (adds it to all unless all have it, then removes it), Esc or a click outside closes. Shows which tags the
@@ -56,24 +55,41 @@ final class TagPalette: NSObject, NSWindowDelegate {
     private var monitor: Any?
     var isOpen: Bool { panel?.isVisible == true }
 
+    /// The window and its view, made once (at idle, or by the first ⌘T) and kept: only filled when it opens.
+    private var kept: (PalettePanel, TagPaletteView)?
+    private func made(_ app: AppModel) -> (PalettePanel, TagPaletteView) {
+        if let kept, kept.1.app === app { return kept }
+        let p = ShellPanelHost.window(size: TagPaletteView.size)
+        let v = TagPaletteView(m: model, app: app)
+        p.contentView = v
+        kept = (p, v)
+        return (p, v)
+    }
+    func warm(_ app: AppModel) {
+        Prewarm.idle("tag popup") { [weak self, weak app] in
+            guard let self, let app, !self.isOpen else { return false }
+            let p = self.made(app).0
+            Prewarm.idle("tag popup layout") { [weak self] in
+                guard let self, !self.isOpen else { return false }
+                p.contentView?.layoutSubtreeIfNeeded()
+                Prewarm.idle("tag popup draw") { p.displayIfNeeded(); return false }
+                return false
+            }
+            return false
+        }
+    }
+
     func open(ids: [String], create: Bool = false, in window: NSWindow? = nil) {
         close()
         guard let app = TagsUI.shared.model else { return }
         model.ids = ids
         model.query = ""
         model.cursor = 0
-        let p = PalettePanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 420), styleMask: [.borderless], backing: .buffered, defer: false)
-        p.isFloatingPanel = true
-        p.level = .floating
-        p.backgroundColor = .clear
-        p.isOpaque = false
-        p.hasShadow = true
+        let (p, v) = made(app)
+        v.create = create
         p.delegate = self
         p.onCancel = { [weak self] in self?.close() }
-        let host = NSHostingView(rootView: TagPaletteView(m: model, close: { [weak self] in self?.close() }, create: create)
-            .environment(app))
-        host.frame = p.contentRect(forFrameRect: p.frame)
-        p.contentView = host
+        v.refresh()
         let w = window ?? NSApp.keyWindow ?? app.window
         p.alphaValue = w?.alphaValue ?? 1   // (UI tests host windows invisibly: so is the palette)
         if let f = w?.frame {
@@ -83,6 +99,7 @@ final class TagPalette: NSObject, NSWindowDelegate {
         }
         panel = p
         p.makeKeyAndOrderFront(nil)
+        v.opened()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, self.isOpen, e.window === self.panel else { return e }
             return self.handle(e.keyCode) ? nil : e
@@ -145,74 +162,180 @@ final class PalettePanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { onCancel?() }
 }
 
-struct TagPaletteView: View {
-    @Bindable var m: TagPaletteModel
-    let close: () -> Void
+/// The popup's content: a text field, the tags (one view draws the rows), a hint.
+@MainActor final class TagPaletteView: LKView, NSTextFieldDelegate {
+    static let size = CGSize(width: 460, height: 420), rowH: CGFloat = 28
+    private let m: TagPaletteModel
+    private(set) weak var app: AppModel?
     var create = false
-    @Environment(AppModel.self) private var app
-    @FocusState private var focus: Bool
+    let field = NSTextField()
+    private let icon = NSImageView()
+    private let count = LKLabel()
+    private let line1 = LKHairline(), line2 = LKHairline()
+    private let hint = NSTextField(labelWithString: L("tag.pal.hint", en: "↩ add to all (or remove when all have it) · ↑↓ move · Esc close"))
+    private let scroll = NSScrollView()
+    private let list = TagPaletteList()
+    private var watch: ShellObservation?
+    private var shown: [TagPaletteModel.Row] = []
+    private var cursor = -1
 
-    var body: some View {
-        let s = app.tags
-        let rows = m.rows(s)
-        let cov = s.coverage(m.ids)
-        VStack(spacing: 0) {
-            HStack(spacing: Tokens.s2) {
-                Image(systemName: "tag").foregroundStyle(Tokens.sign)
-                TextField(create ? L("tag.pal.newPh", en: "Name the new tag…") : L("tag.pal.ph", en: "Tag {n} tracks…", ["n": m.ids.count]),
-                          text: Binding(get: { m.query }, set: { m.query = $0; m.cursor = 0 }))
-                    .textFieldStyle(.plain).font(Typo.body(14)).focused($focus)
-                Text(L("tag.pal.count", en: "{n} selected", ["n": m.ids.count])).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
-            }
-            .padding(.horizontal, Tokens.s3).frame(height: 44)
-            Hairline()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.element) { i, r in
-                            row(r, i: i, s: s, cov: cov).id(i)
-                        }
-                    }
-                }
-                .onChange(of: m.cursor) { _, c in proxy.scrollTo(c) }
-            }
-            Hairline()
-            Text(L("tag.pal.hint", en: "↩ add to all (or remove when all have it) · ↑↓ move · Esc close"))
-                .font(Typo.body(10.5)).foregroundStyle(Tokens.faint).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Tokens.s3).frame(height: 26)
+    init(m: TagPaletteModel, app: AppModel) {
+        self.m = m; self.app = app
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        layer?.backgroundColor = NSColor(srgbRed: 6 / 255, green: 12 / 255, blue: 30 / 255, alpha: 1).cgColor
+        layer?.borderColor = NSTokens.line.cgColor
+        layer?.borderWidth = 1
+        layer?.cornerRadius = Tokens.radiusLarge
+        layer?.masksToBounds = true
+        uiAnchor("tag.palette")
+        icon.image = LKText.symbol("tag", 13, .regular)
+        icon.contentTintColor = NSTokens.sign
+        icon.setAccessibilityElement(false)
+        field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
+        field.font = Typo.nsBody(14); field.textColor = NSTokens.text
+        field.cell?.isScrollable = true; field.cell?.wraps = false
+        field.delegate = self
+        hint.font = Typo.nsBody(10.5); hint.textColor = NSTokens.faint; hint.lineBreakMode = .byTruncatingTail
+        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay; scroll.autohidesScrollers = true
+        scroll.documentView = list
+        list.pick = { [weak self] i in
+            guard let self, self.shown.indices.contains(i) else { return }
+            self.m.cursor = i
+            TagPalette.shared.activate(self.shown[i])
         }
-        .frame(width: 460, height: 420)
-        .background(Tokens.menuBg)
-        .overlay(RoundedRectangle(cornerRadius: Tokens.radiusLarge).stroke(Tokens.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: Tokens.radiusLarge))
-        .onAppear { focus = true }
-        .uiAnchor("tag.palette")
+        [icon, field, count, line1, scroll, line2, hint].forEach(addSubview)
+        watch = ShellObservation(read: { [weak self] in
+            guard let self else { return }
+            _ = self.m.ids; _ = self.m.query; _ = self.m.cursor; _ = self.m.tick
+            _ = self.app?.tags.revision
+        }, apply: { [weak self] in if TagPalette.shared.isOpen { self?.refresh() } })
     }
+    required init?(coder: NSCoder) { fatalError() }
 
-    @ViewBuilder private func row(_ r: TagPaletteModel.Row, i: Int, s: TagStore, cov: [Int: Int]) -> some View {
-        let on = i == m.cursor
-        HStack(spacing: Tokens.s2) {
+    func opened() { window?.makeFirstResponder(field) }
+
+    func refresh() {
+        guard let s = app?.tags else { return }
+        if field.stringValue != m.query { field.stringValue = m.query }
+        let prompt = create ? L("tag.pal.newPh", en: "Name the new tag…") : L("tag.pal.ph", en: "Tag {n} tracks…", ["n": m.ids.count])
+        if field.placeholderAttributedString?.string != prompt {
+            field.placeholderAttributedString = NSAttributedString(string: prompt, attributes: [.foregroundColor: NSColor.placeholderTextColor, .font: Typo.nsBody(14)])
+            field.setAccessibilityLabel(prompt)
+        }
+        count.set(LKText.mono(L("tag.pal.count", en: "{n} selected", ["n": m.ids.count]), 10.5, NSTokens.faint))
+        let rows = m.rows(s), cov = s.coverage(m.ids), n = m.ids.count
+        list.set(rows.enumerated().map { i, r in
             switch r {
             case .tag(let id):
-                let t = s.tag(id)
-                let n = cov[id] ?? 0
-                Text(n == m.ids.count ? "✓" : n > 0 ? "–" : "").font(Typo.mono(12)).foregroundStyle(Tokens.green).frame(width: 14)
-                Circle().fill(Color(nsColor: t.map(TagsUI.color) ?? .gray)).frame(width: 7, height: 7)
-                Text(t?.name ?? "").font(Typo.body(13)).foregroundStyle(Tokens.text).lineLimit(1)
-                Text(s.category(t?.category ?? 0)?.name ?? "").font(Typo.body(11)).foregroundStyle(Tokens.faint).lineLimit(1)
-                Spacer(minLength: 4)
-                if n > 0 && n < m.ids.count { Text(TagS.nOfM(n, m.ids.count)).font(Typo.mono(10.5)).foregroundStyle(Tokens.muted) }
-                Text(s.count(of: id).formatted()).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint).frame(minWidth: 34, alignment: .trailing)
+                let t = s.tag(id), k = cov[id] ?? 0
+                return .init(mark: n > 0 && k == n ? "✓" : k > 0 ? "–" : "", dot: t.map(TagsUI.color) ?? .gray, title: t?.name ?? "",
+                             group: s.category(t?.category ?? 0)?.name ?? "", part: k > 0 && k < n ? TagS.nOfM(k, n) : "", total: s.count(of: id).formatted(), on: i == m.cursor)
             case let .create(name, cat):
-                Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(Tokens.sign).frame(width: 14)
-                Text(L("tag.pal.create", en: "Create “{t}” in {c}", ["t": name, "c": s.category(cat)?.name ?? ""]))
-                    .font(Typo.body(13)).foregroundStyle(Tokens.text).lineLimit(1)
-                Spacer(minLength: 0)
+                return .init(mark: "+", dot: nil, title: L("tag.pal.create", en: "Create “{t}” in {c}", ["t": name, "c": s.category(cat)?.name ?? ""]),
+                             group: "", part: "", total: "", on: i == m.cursor)
+            }
+        })
+        let moved = cursor != m.cursor
+        cursor = m.cursor
+        if rows != shown { shown = rows; needsLayout = true; place() }
+        if moved, shown.indices.contains(cursor) { list.scrollToVisible(list.rowRect(cursor)) }
+    }
+    private func place() {
+        list.frame = NSRect(x: 0, y: 0, width: Self.size.width, height: max(scroll.contentView.bounds.height, CGFloat(shown.count) * Self.rowH))
+    }
+    override func layout() {
+        super.layout()
+        let w = Self.size.width, h = Self.size.height
+        icon.frame = NSRect(x: Tokens.s3, y: 13, width: 18, height: 18)
+        let cw = ceil(count.attributedStringValue.size().width) + 6, ch = FastLabel.lineHeight(LKText.tabular(10.5))
+        count.frame = NSRect(x: w - Tokens.s3 - cw, y: ((44 - ch) / 2).rounded(), width: cw, height: ch)
+        let fh = ceil(field.intrinsicContentSize.height), fx = Tokens.s3 + 18 + Tokens.s2 - 2
+        field.frame = NSRect(x: fx, y: ((44 - fh) / 2).rounded(), width: w - Tokens.s3 - cw - Tokens.s2 - fx, height: fh)
+        line1.frame = NSRect(x: 0, y: 44, width: w, height: line1.thickness)
+        scroll.frame = NSRect(x: 0, y: 45, width: w, height: h - 45 - 27)
+        place()
+        line2.frame = NSRect(x: 0, y: h - 27, width: w, height: line2.thickness)
+        let hh = ceil(hint.intrinsicContentSize.height)
+        hint.frame = NSRect(x: Tokens.s3 - 2, y: h - 26 + ((26 - hh) / 2).rounded(), width: w - Tokens.s3 * 2, height: hh)
+    }
+    func controlTextDidChange(_ n: Notification) { m.query = field.stringValue; m.cursor = 0 }
+}
+
+/// The popup's rows: mark, color dot, tag, category, how many of the selection, how many tracks in all.
+@MainActor final class TagPaletteList: LKView {
+    struct Item: Equatable { var mark: String, dot: NSColor?, title: String, group: String, part: String, total: String, on: Bool }
+    var pick: (Int) -> Void = { _ in }
+    private var items: [Item] = []
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        setAccessibilityElement(true)
+        setAccessibilityRole(.list)
+        setAccessibilityLabel(TagPanelS.title)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func rowRect(_ i: Int) -> NSRect { NSRect(x: 0, y: CGFloat(i) * TagPaletteView.rowH, width: TagPaletteView.size.width, height: TagPaletteView.rowH) }
+    func set(_ new: [Item]) {
+        guard new != items else { return }
+        if new.count == items.count { for i in new.indices where new[i] != items[i] { setNeedsDisplay(rowRect(i)) } } else { needsDisplay = true }
+        items = new
+    }
+    override func draw(_ dirty: NSRect) {
+        let h = TagPaletteView.rowH
+        let a = max(0, Int(dirty.minY / h)), b = min(items.count, Int((dirty.maxY / h).rounded(.up)))
+        guard a < b else { return }
+        for i in a..<b {
+            let it = items[i], top = CGFloat(i) * h
+            if it.on { NSTokens.selection.setFill(); rowRect(i).fill() }
+            func y(_ s: NSAttributedString) -> CGFloat { top + ((h - s.size().height) / 2).rounded() }
+            var x = Tokens.s3, right = bounds.width - Tokens.s3
+            if !it.mark.isEmpty {
+                let s = LKText.mono(it.mark, 12, it.dot == nil ? NSTokens.sign : NSColor(srgbRed: 0x6F / 255, green: 1, blue: 0xE0 / 255, alpha: 1))
+                s.draw(at: NSPoint(x: x + ((14 - s.size().width) / 2).rounded(), y: y(s)))
+            }
+            x += 14 + Tokens.s2
+            if let d = it.dot {
+                d.setFill()
+                NSBezierPath(ovalIn: NSRect(x: x, y: top + (h - 7) / 2, width: 7, height: 7)).fill()
+                x += 7 + Tokens.s2
+            }
+            if !it.total.isEmpty {
+                let s = LKText.mono(it.total, 10.5, NSTokens.faint), w = ceil(s.size().width)
+                s.draw(at: NSPoint(x: right - w, y: y(s)))
+                right -= max(34, w) + Tokens.s2
+            }
+            if !it.part.isEmpty {
+                let s = LKText.mono(it.part, 10.5, NSTokens.muted), w = ceil(s.size().width)
+                s.draw(at: NSPoint(x: right - w, y: y(s)))
+                right -= w + Tokens.s2
+            }
+            let cut: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+            let t = LKText.body(it.title, 13, NSTokens.text), tw = min(ceil(t.size().width), max(0, right - x))
+            t.draw(with: NSRect(x: x, y: y(t), width: tw, height: h), options: cut)
+            x += tw + Tokens.s2
+            if !it.group.isEmpty, right - x > 20 {
+                let g = LKText.body(it.group, 11, NSTokens.faint)
+                g.draw(with: NSRect(x: x, y: y(g), width: right - x, height: h), options: cut)
             }
         }
-        .padding(.horizontal, Tokens.s3).frame(height: 28)
-        .background(on ? Tokens.selection : .clear)
-        .contentShape(Rectangle())
-        .onTapGesture { m.cursor = i; TagPalette.shared.activate(r) }
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        if bounds.contains(p) { pick(Int(p.y / TagPaletteView.rowH)) }
+    }
+    override func accessibilityChildren() -> [Any]? {
+        items.enumerated().map { i, it in
+            let el = PaletteRowAX { [weak self] in self?.pick(i) }
+            el.setAccessibilityRole(it.dot == nil ? .button : .checkBox)
+            el.setAccessibilityLabel([it.title, it.group, it.part].filter { !$0.isEmpty }.joined(separator: ", "))
+            if it.dot != nil { el.setAccessibilityValue(it.mark == "✓" ? 1 : it.mark.isEmpty ? 0 : 2) }
+            el.setAccessibilityParent(self)
+            el.setAccessibilityFrameInParentSpace(NSRect(x: 0, y: bounds.height - CGFloat(i + 1) * TagPaletteView.rowH, width: bounds.width, height: TagPaletteView.rowH))
+            return el
+        }
     }
 }

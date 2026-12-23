@@ -110,15 +110,15 @@ enum SnapshotRunner {
         }
         // [swshell] SUMMIT_SNAPSHOT_PALETTE=<query> / SUMMIT_SNAPSHOT_GIG=1: the ⌘K list / the pre-gig check over the screen
         // (their panels are windows of their own, which cacheDisplay can't capture: same views, same place).
-        func over<V: View>(_ v: V, _ s: CGSize) {
-            let c = window.contentView!, h = NSHostingView(rootView: v)
-            h.sizingOptions = []
+        func over<V: View>(_ v: V, _ s: CGSize) { let h = NSHostingView(rootView: v); h.sizingOptions = []; over(view: h, s) }
+        func over(view h: NSView, _ s: CGSize) {
+            let c = window.contentView!
             h.frame = CGRect(x: ((c.bounds.width - s.width) / 2).rounded(), y: c.isFlipped ? 120 : c.bounds.height - 120 - s.height, width: s.width, height: s.height)
             c.addSubview(h)
         }
         if let q = ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_PALETTE"] {
             let m = ShellPalette.makeModel(model); m.query = q
-            over(ShellPaletteView(m: m, run: { _ in }), ShellPaletteView.size)
+            over(view: ShellPaletteView(m: m, run: { _ in }), ShellPaletteView.size)
             try? await Task.sleep(for: .seconds(0.5))
         } else if ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_GIG"] != nil {
             let m = GigCheckModel(model); await m.read()
