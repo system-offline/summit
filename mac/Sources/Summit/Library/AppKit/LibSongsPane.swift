@@ -90,6 +90,16 @@ final class LibSongsPane: LKView {
         guard let owner, let app else { return }
         let library = app.library
         let listed = browse.listResult(tab, library)
+        // [r32] The other table gets the new list while still veiled, and shows in the next frame: both in one was 10 ms.
+        if RowStage.live, !swapReady, let s = spare, tableNow != nil, tableTags == browse.showTags,
+           s.name == columns(added: tab == .songs && (browse.shownSort(tab) ?? browse.songSort) == .added).1 {
+            swapReady = true
+            s.table.update { $0.tracks = listed.tracks }
+            RunLoop.main.add(Timer(timeInterval: 0.012, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { if let self, self.swapReady { self.apply(); self.swapReady = false } }
+            }, forMode: .common)
+            return
+        }
         let filter = tab == .liked ? browse.likedFilter : browse.filter
         let filtering = !filter.isEmpty
         tracks = listed.tracks; indices = listed.indices
@@ -170,6 +180,8 @@ final class LibSongsPane: LKView {
     private var spare: (name: String, table: TrackTableController)?
     private var tableTags = false
     private var spareAsked = false
+    /// The other table has the list now being shown (see `apply`).
+    private var swapReady = false
     /// Made ahead at idle, then its rows a few per step.
     private func warmSpare() {
         guard Prewarm.enabled, KeptScreensHost.Container.softHide, tab == .songs, spare == nil, !spareAsked, !tracks.isEmpty else { return }

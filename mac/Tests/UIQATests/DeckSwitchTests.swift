@@ -35,6 +35,57 @@ extension UIQA {
         return CACurrentMediaTime() - t0
     }
 
+    /// [r32] The app does a switch in parts, one per frame: it must end exactly where the switch in one go ends.
+    @Test func aStagedSwitchEndsTheSame() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+        UIQAEnv.setUp()
+        let m = PerformModel.shared, was = RowStage.live
+        defer { m.deckCount = 2; RowStage.live = was }
+        m.deckCount = 2
+        try await PerformLayoutTests.load(4)
+        let app = AppModel(route: Route(.perform), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+        defer { h.close() }
+        await Task.yield()
+        h.pump(0.8)
+        @MainActor func views(_ v: NSView, _ path: String, _ out: inout [String]) {
+            for (i, x) in v.subviews.enumerated() where !x.isHidden && !NSView.isVeiled(x) {
+                let p = path + "/" + String(describing: type(of: x)) + String(i)
+                out.append(p + " " + NSStringFromRect(x.frame)); views(x, p, &out)
+            }
+        }
+        @MainActor func look(_ n: Int, _ name: String) -> (Set<String>, NSBitmapImageRep?) {
+            m.setDeckCount(n); h.pump(0.6)
+            var o: [String] = []; views(h.host, "", &o)
+            h.window.displayIfNeeded()
+            let rep = h.host.bitmapImageRepForCachingDisplay(in: h.host.bounds)
+            if let rep { h.host.cacheDisplay(in: h.host.bounds, to: rep) }
+            if let dir = ProcessInfo.processInfo.environment["SUMMIT_DECK_SHOTS"], let d = rep?.representation(using: .png, properties: [:]) {
+                try? d.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+            }
+            return (Set(o), rep)
+        }
+        RowStage.live = false
+        _ = look(4, "x"); _ = look(2, "x")
+        let four = look(4, "one-go-4"), two = look(2, "one-go-2")
+        RowStage.live = true
+        for round in 0..<2 {
+            for (n, ref) in [(4, four), (2, two)] {
+                let got = look(n, "staged-\(n)")
+                let gone = ref.0.subtracting(got.0).sorted(), new = got.0.subtracting(ref.0).sorted()
+                #expect(gone.isEmpty && new.isEmpty, "round \(round), \(n) decks: only in one go \(gone.prefix(6)); only staged \(new.prefix(6))")
+            }
+        }
+        // Changed its mind half way: 4 and back inside the same frames.
+        m.setDeckCount(4); h.pump(0.012)
+        let back = look(2, "staged-back")
+        #expect(back.0 == two.0, "4 and back at once: \(back.0.symmetricDifference(two.0).sorted().prefix(6))")
+        }
+        }
+    }
+
     @Test func switchingDeckCountIsFast() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {

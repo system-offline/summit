@@ -180,9 +180,9 @@ import SummitUI
         task = Task { @MainActor [weak self] in
             let r: Result<[SetCheck.Bridge], Error>
             do {
-                async let x = api.neighbors(of: a.index, k: 400, space: space)
-                async let y = api.neighbors(of: b.index, k: 400, space: space)
-                let (na, nb) = try await (x, y)
+                let x = Task { try await api.neighbors(of: a.index, k: 400, space: space) }   // [r32] not `async let`: the optimizer can break it ("freed pointer was not the last allocation")
+                let y = Task { try await api.neighbors(of: b.index, k: 400, space: space) }   // [r32] not `async let`: the optimizer can break it ("freed pointer was not the last allocation")
+                let (na, nb) = try await (x.value, y.value)
                 r = .success(await Task.detached(priority: .userInitiated) {
                     SetCheck.bridges(from: a, to: b, nearA: na, nearB: nb, tracks: all, exclude: have, tempo: limit)
                 }.value)

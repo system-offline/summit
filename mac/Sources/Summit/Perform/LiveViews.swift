@@ -87,6 +87,7 @@ final class PerformLiveLabel: NSTextField, PerformFrameSink {
         }, draw: { s in
             super.stringValue = s
             self.effectiveAppearance.performAsCurrentDrawingAppearance { self.cell?.draw(withFrame: self.bounds, in: self) }
+            super.stringValue = ""   // only for this drawing: a screenshot drew it over the digits ("-0:00.0" on the time)
         })
     }
 }

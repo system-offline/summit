@@ -51,9 +51,9 @@ public final class PlaylistStore {
     /// Reload only playlists and folders.
     public func reload() async {
         do {
-            async let p = api.playlists()
-            async let f = api.folders()
-            (playlists, folders) = try await (p, f)
+            let p = Task { try await api.playlists() }   // [r32] not `async let`: the optimizer can break it ("freed pointer was not the last allocation")
+            let f = Task { try await api.folders() }   // [r32] not `async let`: the optimizer can break it ("freed pointer was not the last allocation")
+            (playlists, folders) = try await (p.value, f.value)
             state = .loaded
         } catch {
             if state != .loaded { state = .failed(error.summitMessage) } else { toasts?.error(error) }

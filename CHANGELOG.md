@@ -6,6 +6,10 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Tag panel opens without a hitch:** opening it in Library used to freeze the screen for about 90 ms the first time. It now opens and closes without dropping a frame in Library, Liked and Playlists.
 - **Library's Songs tab opens at once:** the first click used to freeze for about 75 ms.
 - **Sorting Songs is smooth:** the new order is worked out in the background, and switching to or from Added keeps both tables ready.
+- **Switching between 2 and 4 decks is smooth:** every switch used to drop one to four frames, because the decks, the effects strip, the song list and the hidden Lighting screen all changed in the same frame. The decks now move first and the rest follows within a few hundredths of a second. The old check never caught this: it switched while decks C and D were playing, which Summit refuses. It now measures the real switch.
+- **⌘K and ⌘T open at once:** both are native now and built ahead, so the first open takes about 4 ms instead of 21 ms.
+- **Picking songs with the tag panel open:** only the boxes that change are redrawn, not the whole list of tags.
+- **Column widths in Perform:** Summit saves a width only when you drag it, not each time the list changes size.
 - **Lighter lists:** each row in the song and playlist lists takes half the graphics memory it did on the built-in display, and a full screen of rows redraws in small steps.
 
 ## Release 31 · 2026-12-23 · 512c842
