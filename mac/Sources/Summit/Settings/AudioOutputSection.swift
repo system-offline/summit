@@ -5,14 +5,16 @@ import SwiftUI
 /// top bar), auto-switch to a plugged-in controller, and the normal player's device.
 struct AudioOutputSection: View {
     private var m: AudioOutputModel { AudioOutputModel.shared }
+    @State private var performAnchor = LMenuAnchor.Box()
+    @State private var playerAnchor = LMenuAnchor.Box()
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
             SyncHead(AudioOutS.title)
             Text(AudioOutS.help).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
-            row(L("audioOut.perform", en: "Perform"), current) { AudioOutputMenu.show(m) }
+            row(L("audioOut.perform", en: "Perform"), current, performAnchor) { AudioOutputMenu.show(m, under: performAnchor.view) }
                 .uiAnchor("settings.audioOutput.perform")
-            row(AudioOutS.playerTitle, player) { AudioOutputMenu.show(m, player: true) }
+            row(AudioOutS.playerTitle, player, playerAnchor) { AudioOutputMenu.show(m, player: true, under: playerAnchor.view) }
                 .uiAnchor("settings.audioOutput.player")
             Text(AudioOutS.playerNote).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             Toggle(AudioOutS.autoSwitch, isOn: Binding(get: { m.autoSwitch }, set: { m.autoSwitch = $0 }))
@@ -43,7 +45,7 @@ struct AudioOutputSection: View {
         }
     }
 
-    private func row(_ title: String, _ value: String, _ open: @escaping () -> Void) -> some View {
+    private func row(_ title: String, _ value: String, _ anchor: LMenuAnchor.Box, _ open: @escaping () -> Void) -> some View {
         HStack(spacing: Tokens.s3) {
             Text(title).font(Typo.body(12.5, .medium)).foregroundStyle(Tokens.text).frame(width: 170, alignment: .leading)
             Button(action: open) {
@@ -53,6 +55,7 @@ struct AudioOutputSection: View {
                 }
             }
             .buttonStyle(FlatButtonStyle(.outline, compact: true))
+            .background(LMenuAnchor(box: anchor))
             .accessibilityLabel(title)
             .accessibilityValue(value)
             Spacer(minLength: 0)

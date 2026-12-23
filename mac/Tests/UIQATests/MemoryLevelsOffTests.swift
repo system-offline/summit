@@ -160,6 +160,14 @@ extension UIQA {
                 let end = Date().addingTimeInterval(3)
                 while last != nil, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
                 if last != nil { kept.append(s.rawValue) }
+                if let l = last, kept.count == 1, let out = ProcessInfo.processInfo.environment["MEM_TRACE"] {   // who holds it
+                    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/leaks")
+                    p.arguments = ["--traceTree=\(Unmanaged.passUnretained(l).toOpaque())", "\(getpid())"]
+                    FileManager.default.createFile(atPath: out, contents: nil)
+                    p.standardOutput = FileHandle(forWritingAtPath: out)
+                    try? p.run()
+                    while p.isRunning { try await Task.sleep(for: .milliseconds(200)) }
+                }
             }
             print("[mem] app models still held after their window closed: \(kept)")
             #expect(kept.isEmpty, "held: \(kept)")

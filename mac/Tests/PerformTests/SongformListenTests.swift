@@ -25,7 +25,7 @@ import Testing
         #expect(LightJobUI.label(stage: "stems") == "Separating stems for the section model…")
         #expect(LightJobUI.label(stage: "model") == "Section model listening…")
         #expect(LightJobUI.label(stage: "show") == "Making the show…")
-        #expect(LightJobUI.label(stage: "analyse") == "Analysing…" && LightJobUI.label(stage: "") == "Analysing…")
+        #expect(LightJobUI.label(stage: "analyse") == "Analyzing…" && LightJobUI.label(stage: "") == "Analyzing…")
     }
 
     /// A show "got new sections" when a section's kind or start differs; the looks inside may differ freely.

@@ -211,7 +211,7 @@ import SwiftUI
         status.setAccessibilityElement(true)
         // [audioout] What's live ("DDJ-FLX10 · master 1–2 · phones 3–4"); click: the Audio output picker.
         status.setAccessibilityRole(.button)
-        status.onClick = { AudioOutputMenu.show(AudioOutputModel.shared) }
+        status.onClick = { [weak status] in AudioOutputMenu.show(AudioOutputModel.shared, under: status) }
         status.tip = { [weak model] in
             guard let model else { return "" }
             let o = model.output

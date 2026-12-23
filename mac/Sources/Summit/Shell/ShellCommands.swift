@@ -317,7 +317,7 @@ struct ShellCommand: Identifiable {
             guard let sub = i.submenu else { continue }
             out.append(part("menu " + i.title) { _, _ in _ = ShellCommands.fromMenu(sub) })
         }
-        out.append(part("commands") { _, m in Self.fill(m, app) })
+        out.append(part("commands") { [weak app] _, m in if let app { Self.fill(m, app) } })
         for n in 1...14 { out.append(part("row \(n)") { _, m in m.limit = n }) }
         out.append(part("field editor") { p, _ in p.warmField(focus: false) })
         out.append(part("field focus") { p, _ in p.warmField(focus: true) })
@@ -333,8 +333,9 @@ struct ShellCommand: Identifiable {
     }
     /// Queues them, each queueing the next.
     func warm(_ app: AppModel) {
-        Prewarm.idle("command list parts") { [weak self] in
-            if let self { Self.queue(self.warmSteps(app)[...]) }
+        // `app` weak: steps still queued must not keep a closed window's model.
+        Prewarm.idle("command list parts") { [weak self, weak app] in
+            if let self, let app { Self.queue(self.warmSteps(app)[...]) }
             return false
         }
     }

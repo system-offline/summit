@@ -59,11 +59,11 @@ extension UIQA {
             #expect(!r.rig.create(n, copy: false), "the same name twice")
             r.rig.error = nil
             r.rig.add(try profile(r, "generic-rgbw-par"), mode: nil, count: 6)
-            await r.rig.settle()
+            await r.rig.settle(); r.host.pump(0.02)
             r.rig.add(try profile(r, "generic-led-bar"), mode: nil, count: 3)
-            await r.rig.settle()
+            await r.rig.settle(); r.host.pump(0.02)
             r.rig.add(try profile(r, "generic-moving-head-wash"), mode: nil, count: 2)
-            await r.rig.settle()
+            await r.rig.settle(); r.host.pump(0.02)
             let d = try #require(r.rig.doc)
             #expect(r.rig.error == nil && d.fixtures.count == 11, "\(r.rig.error ?? "")")
             #expect(LightRigFile.conflicts(d).isEmpty)
@@ -72,9 +72,9 @@ extension UIQA {
 
             // A clash, its fix, and undo / redo.
             let a = d.fixtures[0], b = d.fixtures[1]
-            r.rig.patch(b, address: a.address); await r.rig.settle()
+            r.rig.patch(b, address: a.address); await r.rig.settle(); r.host.pump(0.02)
             #expect(LightRigFile.conflicts(try #require(r.rig.doc)).count == 2)
-            r.rig.fixAddresses(); await r.rig.settle()
+            r.rig.fixAddresses(); await r.rig.settle(); r.host.pump(0.02)
             #expect(LightRigFile.conflicts(try #require(r.rig.doc)).isEmpty)
             #expect(r.rig.fixture(a.id)?.address == a.address, "only the later light moves")
             let fixed = r.rig.fixture(b.id)?.address
@@ -84,7 +84,7 @@ extension UIQA {
             #expect(r.rig.fixture(b.id)?.address == fixed)
 
             // Dragged across the row, the chase order follows.
-            r.rig.move(a.id, x: 6, z: 2); await r.rig.settle()
+            r.rig.move(a.id, x: 6, z: 2); await r.rig.settle(); r.host.pump(0.02)
             #expect(r.rig.doc?.groups.first { $0.name == "wedges" }?.fixtures.last == a.id)
         }
     }
@@ -93,7 +93,7 @@ extension UIQA {
         try await with { r in
             _ = await newRig(r)
             r.rig.add(try profile(r, "generic-rgbw-par"), mode: nil, count: 4)
-            await r.rig.settle()
+            await r.rig.settle(); r.host.pump(0.02)
             LightEnergy.shared.set(.high)
             r.m.runSnapshotScript("on")
             #expect(r.m.isOn, "\(r.m.lastError ?? "")")
@@ -111,7 +111,7 @@ extension UIQA {
                 do { let on = await lit(); #expect(on == [id], "light \(i + 1) of the check") }
                 if i == 1 {   // "another one lit": the two swap addresses
                     let (x, y) = (r.rig.fixture(id)!.address, r.rig.fixture(order[2])!.address)
-                    r.rig.swapCurrent(with: order[2]); await r.rig.settle()
+                    r.rig.swapCurrent(with: order[2]); await r.rig.settle(); r.host.pump(0.02)
                     #expect(r.rig.fixture(id)?.address == y && r.rig.fixture(order[2])?.address == x)
                     do { let on = await lit(); #expect(on == [id], "the check goes on after the swap") }
                 }
@@ -133,7 +133,7 @@ extension UIQA {
 
             // The aim reaches the live stage; switching rigs keeps lighting running (no restart).
             let f = try #require(r.rig.doc?.fixtures.first)
-            r.rig.aim(f, .crowd); await r.rig.settle()
+            r.rig.aim(f, .crowd); await r.rig.settle(); r.host.pump(0.02)
             #expect(LightAim.of(r.m.liveSource?.venue.fixtures.first?.aim) == .crowd, "the live stage ignores the aim")
             let frames = r.m.liveLighting?.frame().frames ?? 0
             r.rig.choose("MAIN")
@@ -289,11 +289,11 @@ extension UIQA {
             try? FileManager.default.removeItem(at: LightRigFile.original("MAIN"))
             defer { try? original.write(to: file); try? FileManager.default.removeItem(at: LightRigFile.original("MAIN")) }
             #expect(!LightRigFile.canRestore("MAIN"))
-            r.rig.move(first.id, x: 1.5, z: 3); await r.rig.settle()
-            r.rig.move(first.id, x: 2.5, z: 3); await r.rig.settle()
+            r.rig.move(first.id, x: 1.5, z: 3); await r.rig.settle(); r.host.pump(0.02)
+            r.rig.move(first.id, x: 2.5, z: 3); await r.rig.settle(); r.host.pump(0.02)
             #expect(try Data(contentsOf: LightRigFile.original("MAIN")) == original, "the first state is the one kept")
             #expect(LightRigFile.canRestore("MAIN") && !LightRigFile.names().contains("originals"))
-            r.rig.restoreOriginal()
+            r.rig.restoreOriginal(); r.host.pump(0.02)
             #expect(try Data(contentsOf: file) == original && r.rig.fixture(first.id)?.position == first.position)
             r.app.undoManager.undo(); r.host.pump(0.05)
             #expect(r.rig.fixture(first.id)?.position?.first == 2.5, "restoring can be undone")

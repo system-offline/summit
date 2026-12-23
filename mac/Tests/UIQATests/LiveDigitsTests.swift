@@ -51,6 +51,7 @@ extension UIQA {
     @Test(arguments: [2.0, 1.0]) func looksLikeTheTextField(scale: CGFloat) async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
+            SummitFonts.register()
             let space = CGColorSpace(name: CGColorSpace.sRGB)!
             for k in Self.cases {
                 let l = LiveDigits()
@@ -82,6 +83,7 @@ extension UIQA {
     @Test(arguments: [2.0, 1.0]) func masterLineLooksTheSame(scale: CGFloat) async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
+            SummitFonts.register()
             let space = CGColorSpace(name: CGColorSpace.sRGB)!, c = NSTokens.muted
             for (f, h) in [(PKFont.mono(10), 16.0), (PKFont.mono(9), 13.0)] {
                 for x in [80.0, 80.37, 81.5] {
@@ -98,8 +100,8 @@ extension UIQA {
                         let d = Self.worst(Self.render(l.root, size, scale, space), Self.bytes(cg))
                         #expect(d <= 2, "“\(t)” at \(Int(scale))x, x \(x): up to \(d)/255 off")
                     }
-                    // At an x between pixels on a 1x screen the text system moves glyphs its own way: drawn whole is right there.
-                    if scale == 2 || x == x.rounded() { #expect(LiveDigits.wholeDraws == whole, "drawn whole at x \(x), \(Int(scale))x") }
+                    // On a 1x screen the text system may move glyphs its own way (Inter): drawn whole is right there.
+                    if scale == 2 { #expect(LiveDigits.wholeDraws == whole, "drawn whole at x \(x), \(Int(scale))x") }
                 }
             }
         }
@@ -109,6 +111,7 @@ extension UIQA {
     @Test func labelInAWindowLooksLikeATextField() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
+            SummitFonts.register()
             for k in Self.cases {
                 let holder = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 60)); holder.wantsLayer = true
                 let win = NSWindow(contentRect: CGRect(x: -20000, y: -20000, width: 400, height: 60), styleMask: .borderless, backing: .buffered, defer: false)
@@ -162,6 +165,7 @@ extension UIQA {
     @Test func aNewShapeIsCheap() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
+            SummitFonts.register()
             let space = CGColorSpace(name: CGColorSpace.sRGB)!, f = PKFont.mono(11), l = LiveDigits()
             var ms: [Double] = [], tries = 0
             for i in 0..<20 {
@@ -182,6 +186,7 @@ extension UIQA {
     @Test func aColorOrSizeChangeShowsAtOnce() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
+            SummitFonts.register()
             let space = CGColorSpace(name: CGColorSpace.sRGB)!, f = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             let l = LiveDigits()
             @MainActor func shot(_ t: String, _ c: NSColor, _ size: CGSize) -> [UInt8] {

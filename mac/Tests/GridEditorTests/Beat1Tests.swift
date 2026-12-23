@@ -113,7 +113,7 @@ private func importedBPM(_ m: GridEditorModel, _ core: SummitCore, bpm: Double, 
     let p = try #require(r.preview)
     #expect(p.matched == 1 && p.change == 1 && p.bar == 1 && p.held == 0 && p.skipped == 0)
     #expect(try core.grids(trackID: t.id) == was0, "the preview saves nothing")
-    #expect(RBGridS.counts(p) == "1 tracks matched · 1 would change · 0 skipped")
+    #expect(RBGridS.counts(p) == "1 track matched · 1 would change · 0 skipped")
 
     await r.apply()
     #expect(r.error == nil && !r.busy && r.changed && r.last?.tracks == 1)
