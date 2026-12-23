@@ -523,6 +523,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             guard !Self.warmWindows.contains(w) else { return false }
             Self.warmWindows.add(w)
             search.prewarm()
+            if Prewarm.enabled { return false }   // [r31] the editor and the focus: the top bar's warm-up, for every field (ShellTopBar.warmTyping)
         case 1: ed?.font = search.field.font
         case 2:
             if let ed, ed.delegate == nil {   // not editing: typing into it reaches nobody

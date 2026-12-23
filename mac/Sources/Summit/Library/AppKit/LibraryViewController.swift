@@ -639,7 +639,7 @@ final class LibFilterField: LKView, NSTextFieldDelegate {
         super.layout()
         let h = bounds.height
         glass.frame = CGRect(x: 8, y: (h - 14) / 2, width: 13, height: 14)
-        let clearW: CGFloat = clear.isHidden ? 0 : 17
+        let clearW: CGFloat = 17   // [r31] always reserved, as in FlatSearchBox: the first key must not resize the field (its editor laid out again: a dropped frame)
         clear.frame = CGRect(x: bounds.width - 8 - 13, y: (h - 14) / 2, width: 13, height: 14)
         let fh = FastLabel.lineHeight(Typo.nsBody(12.5)) + 2
         field.frame = CGRect(x: 27, y: ((h - fh) / 2).rounded(), width: max(0, bounds.width - 27 - 8 - clearW), height: fh)
@@ -650,12 +650,18 @@ final class LibFilterField: LKView, NSTextFieldDelegate {
 
     func setFocused(_ f: Bool) { focused = f; refresh() }
     private func refresh() {
-        glass.contentTintColor = focused ? NSTokens.tube : NSTokens.faint
-        layer?.backgroundColor = NSColor(Tokens.tint(focused ? 0.05 : 0.03)).cgColor
-        underline.backgroundColor = (focused ? NSTokens.sign : NSTokens.line).cgColor
+        if inked != focused {   // colors only when the focus changes, not per key
+            inked = focused
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            glass.contentTintColor = focused ? NSTokens.tube : NSTokens.faint
+            layer?.backgroundColor = NSColor(Tokens.tint(focused ? 0.05 : 0.03)).cgColor
+            underline.backgroundColor = (focused ? NSTokens.sign : NSTokens.line).cgColor
+            CATransaction.commit()
+        }
         let empty = field.stringValue.isEmpty
-        if clear.isHidden != empty { clear.isHidden = empty; needsLayout = true }
+        if clear.isHidden != empty { clear.isHidden = empty }
     }
+    private var inked: Bool?
 
     @objc private func clearText() { field.stringValue = ""; refresh(); onChange("") }
     func controlTextDidChange(_ n: Notification) { refresh(); onChange(field.stringValue) }

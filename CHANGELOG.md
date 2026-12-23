@@ -13,6 +13,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Safer mid-set:** Stop audio and REC ask before they stop, the on-screen Eject refuses on a playing deck, and deleted memory cues can be undone. Hold a playing deck's waveform to hold the music; let go and it plays on.
 - **Controllers work from any screen:** browse and LOAD work while another screen is showing, and Summit says what it loaded and where.
 - **Sound output falls back:** if the output you picked won't open, Summit plays on the system output, tells you, and moves back when it opens. With no track loaded it lets go of the sound output.
+- **Typing and clicking cost less everywhere:** screens kept ready in the background no longer add work to every key and click, and the first key you type after launch is as quick as the rest. Filtering the Library with songs selected no longer drops a frame.
 - **Less work while playing:** all waveforms are drawn in one pass and running numbers (time, tempo, loudness) are ready-made, so Perform does a little over half as much processor work per frame as before with 4 decks. The engine wakes up less than half as often, and Summit stops drawing when its window can't be seen. Waveforms scroll evenly between pixels.
 - **Vocal coloring always shows:** a deck could be missing its vocal tint until the next launch.
 - **No freeze on a busy Mac:** the screen never waits for the audio or lighting thread in the middle of an update.

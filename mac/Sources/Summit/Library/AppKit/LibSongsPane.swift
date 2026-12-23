@@ -24,6 +24,7 @@ final class LibSongsPane: LKView {
     private let selBar = LibSelectionBar()
 
     private(set) var tracks: [Track] = []
+    private var indices: [Int] = []   // theirs in the library
     private(set) var selection = Set<String>()
     private var headerSort: TrackSort?
     private var reveal: String?
@@ -87,7 +88,7 @@ final class LibSongsPane: LKView {
         let listed = browse.listResult(tab, library)
         let filter = tab == .liked ? browse.likedFilter : browse.filter
         let filtering = !filter.isEmpty
-        tracks = listed.tracks
+        tracks = listed.tracks; indices = listed.indices
         // Summary.
         let spelled = listed.spelled.map { L("lib.spelled", en: "Nothing matches as typed. Showing “{x}”", ["x": $0]) + " · " } ?? ""
         // [swlib] Before the library is there: no count and no "no matches", never a false 0.
@@ -120,7 +121,7 @@ final class LibSongsPane: LKView {
         if filter != lastFilter {
             lastFilter = filter
             if !selection.isEmpty {
-                let rows = browse.rows(tab, tracks)
+                let rows = BrowseModel.places(selection, in: indices, library)
                 selection = selection.filter { rows[$0] != nil }
             }
         }
@@ -195,8 +196,7 @@ final class LibSongsPane: LKView {
     private func updateSelectionBar() {
         let on = selection.count > 1
         if on, let app {
-            let rows = browse.rows(tab, tracks)
-            let ids = selection.compactMap { id in rows[id].map { ($0, id) } }.sorted { $0.0 < $1.0 }.map(\.1)
+            let ids = BrowseModel.places(selection, in: indices, app.library).sorted { $0.value < $1.value }.map(\.key)
             selBar.set(ids: ids, app: app)
         }
         if selBar.isHidden == on { selBar.isHidden = !on; needsLayout = true }

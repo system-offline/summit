@@ -33,6 +33,7 @@ extension UIQA {
             d.removeObject(forKey: LightRigPrefs.key); d.set(false, forKey: "light.pixelBars")
             let app = AppModel(route: Route(.lighting), snapshot: true)
             app.library.apply(try UIQALibrary.payload())
+            m.app = nil   // an earlier suite's app, still alive, kept the undo steps
             m.attach(app)
             m.setOutput(.none)
             let h = UIHost(size: size) { RootView().environment(app) }
@@ -42,6 +43,14 @@ extension UIQA {
             try await body(Rigged(app: app, host: h, rig: rig, m: m))
             #expect(m.output == .none, "a test chose an output")
         }
+    }
+
+    /// One user action done: its undo step is closed, as the end of its event does in the app. (With other suites in the
+    /// process a run-loop pass didn't always end the step, and two actions became one undo.)
+    private func step(_ r: Rigged) {
+        r.host.pump(0.05)
+        let u = r.app.undoManager
+        while u.groupingLevel > 0 { u.endUndoGrouping() }
     }
 
     private func newRig(_ r: Rigged) async -> String {
@@ -59,11 +68,11 @@ extension UIQA {
             #expect(!r.rig.create(n, copy: false), "the same name twice")
             r.rig.error = nil
             r.rig.add(try profile(r, "generic-rgbw-par"), mode: nil, count: 6)
-            await r.rig.settle(); r.host.pump(0.02)
+            await r.rig.settle(); step(r)
             r.rig.add(try profile(r, "generic-led-bar"), mode: nil, count: 3)
-            await r.rig.settle(); r.host.pump(0.02)
+            await r.rig.settle(); step(r)
             r.rig.add(try profile(r, "generic-moving-head-wash"), mode: nil, count: 2)
-            await r.rig.settle(); r.host.pump(0.02)
+            await r.rig.settle(); step(r)
             let d = try #require(r.rig.doc)
             #expect(r.rig.error == nil && d.fixtures.count == 11, "\(r.rig.error ?? "")")
             #expect(LightRigFile.conflicts(d).isEmpty)
@@ -72,19 +81,19 @@ extension UIQA {
 
             // A clash, its fix, and undo / redo.
             let a = d.fixtures[0], b = d.fixtures[1]
-            r.rig.patch(b, address: a.address); await r.rig.settle(); r.host.pump(0.02)
+            r.rig.patch(b, address: a.address); await r.rig.settle(); step(r)
             #expect(LightRigFile.conflicts(try #require(r.rig.doc)).count == 2)
-            r.rig.fixAddresses(); await r.rig.settle(); r.host.pump(0.02)
+            r.rig.fixAddresses(); await r.rig.settle(); step(r)
             #expect(LightRigFile.conflicts(try #require(r.rig.doc)).isEmpty)
             #expect(r.rig.fixture(a.id)?.address == a.address, "only the later light moves")
             let fixed = r.rig.fixture(b.id)?.address
-            r.app.undoManager.undo(); r.host.pump(0.05)
+            r.app.undoManager.undo(); step(r)
             #expect(r.rig.fixture(b.id)?.address == a.address, "undo puts the clash back")
-            r.app.undoManager.redo(); r.host.pump(0.05)
+            r.app.undoManager.redo(); step(r)
             #expect(r.rig.fixture(b.id)?.address == fixed)
 
             // Dragged across the row, the chase order follows.
-            r.rig.move(a.id, x: 6, z: 2); await r.rig.settle(); r.host.pump(0.02)
+            r.rig.move(a.id, x: 6, z: 2); await r.rig.settle(); step(r)
             #expect(r.rig.doc?.groups.first { $0.name == "wedges" }?.fixtures.last == a.id)
         }
     }
@@ -93,7 +102,7 @@ extension UIQA {
         try await with { r in
             _ = await newRig(r)
             r.rig.add(try profile(r, "generic-rgbw-par"), mode: nil, count: 4)
-            await r.rig.settle(); r.host.pump(0.02)
+            await r.rig.settle(); step(r)
             LightEnergy.shared.set(.high)
             r.m.runSnapshotScript("on")
             #expect(r.m.isOn, "\(r.m.lastError ?? "")")
@@ -111,7 +120,7 @@ extension UIQA {
                 do { let on = await lit(); #expect(on == [id], "light \(i + 1) of the check") }
                 if i == 1 {   // "another one lit": the two swap addresses
                     let (x, y) = (r.rig.fixture(id)!.address, r.rig.fixture(order[2])!.address)
-                    r.rig.swapCurrent(with: order[2]); await r.rig.settle(); r.host.pump(0.02)
+                    r.rig.swapCurrent(with: order[2]); await r.rig.settle(); step(r)
                     #expect(r.rig.fixture(id)?.address == y && r.rig.fixture(order[2])?.address == x)
                     do { let on = await lit(); #expect(on == [id], "the check goes on after the swap") }
                 }
@@ -133,7 +142,7 @@ extension UIQA {
 
             // The aim reaches the live stage; switching rigs keeps lighting running (no restart).
             let f = try #require(r.rig.doc?.fixtures.first)
-            r.rig.aim(f, .crowd); await r.rig.settle(); r.host.pump(0.02)
+            r.rig.aim(f, .crowd); await r.rig.settle(); step(r)
             #expect(LightAim.of(r.m.liveSource?.venue.fixtures.first?.aim) == .crowd, "the live stage ignores the aim")
             let frames = r.m.liveLighting?.frame().frames ?? 0
             r.rig.choose("MAIN")
@@ -264,7 +273,7 @@ extension UIQA {
             try? await Task.sleep(for: .milliseconds(1000))
             let ran = (r.m.liveLighting?.frame().frames ?? 0) - f0
             #expect(ran >= 40, "the show stalls while the adapter is gone: \(ran) frames in a second")
-            r.host.pump(0.1)
+            step(r)
             #expect(r.host.frame("light.notice") != nil, "the stage doesn't show it")
             #expect(["light.toolbar", "light.deckRow", "light.stageColumn", "light.status"].map { r.host.frame($0) } == before, "the notice moved the screen")
             if let d = ProcessInfo.processInfo.environment["STAGE_DUMP"] { r.host.savePNG(d + "/notice-lighting.png") }
@@ -289,13 +298,13 @@ extension UIQA {
             try? FileManager.default.removeItem(at: LightRigFile.original("MAIN"))
             defer { try? original.write(to: file); try? FileManager.default.removeItem(at: LightRigFile.original("MAIN")) }
             #expect(!LightRigFile.canRestore("MAIN"))
-            r.rig.move(first.id, x: 1.5, z: 3); await r.rig.settle(); r.host.pump(0.02)
-            r.rig.move(first.id, x: 2.5, z: 3); await r.rig.settle(); r.host.pump(0.02)
+            r.rig.move(first.id, x: 1.5, z: 3); await r.rig.settle(); step(r)
+            r.rig.move(first.id, x: 2.5, z: 3); await r.rig.settle(); step(r)
             #expect(try Data(contentsOf: LightRigFile.original("MAIN")) == original, "the first state is the one kept")
             #expect(LightRigFile.canRestore("MAIN") && !LightRigFile.names().contains("originals"))
-            r.rig.restoreOriginal(); r.host.pump(0.02)
+            r.rig.restoreOriginal(); step(r)
             #expect(try Data(contentsOf: file) == original && r.rig.fixture(first.id)?.position == first.position)
-            r.app.undoManager.undo(); r.host.pump(0.05)
+            r.app.undoManager.undo(); step(r)
             #expect(r.rig.fixture(first.id)?.position?.first == 2.5, "restoring can be undone")
 
             // Rename and delete: not the rig in use, not MAIN; both undoable.
@@ -305,11 +314,11 @@ extension UIQA {
             #expect(!r.rig.rename("MAIN", to: nil))
             let b = a + " renamed"
             #expect(r.rig.rename(a, to: b) && r.rig.names.contains(b) && !r.rig.names.contains(a) && LightRigFile.load(b)?.name == b)
-            r.host.pump(0.1)   // its own undo step, as two clicks are
+            step(r)   // its own undo step, as two clicks are
             #expect(r.rig.rename(b, to: nil) && !r.rig.names.contains(b))
-            r.app.undoManager.undo(); r.host.pump(0.05)
+            r.app.undoManager.undo(); step(r)
             #expect(r.rig.names.contains(b), "undo brings a deleted rig back")
-            r.app.undoManager.undo(); r.host.pump(0.05)
+            r.app.undoManager.undo(); step(r)
             #expect(r.rig.names.contains(a) && !r.rig.names.contains(b), "undo renames it back")
         }
     }

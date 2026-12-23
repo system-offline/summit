@@ -100,26 +100,28 @@ else
   shardB='LightingLayoutTests|LightingPanelTests|LightingListenBarTests|LightingShots|FullScreenLayoutTests'
   shardC='PerformLayoutTests|ScreenStressTests'
   # Timing / CPU budgets run alone after the shards, on an otherwise idle machine.
-  alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests|WaveFrameBudgetTests|ZeroLagProofTests|ListsZeroLagTests|FootprintTests|FootprintWorkTests'
+  alone='IdleBudgetTests|ResponsivenessTests|LightingBudgetTests|DeckSwitchTests|WaveFrameBudgetTests|ZeroLagProofTests|ListsZeroLagTests|FootprintTests'
+  work='FootprintWorkTests'   # counts the whole process's instructions: a process of its own
   lint='UILint|UIFuzz'   # both turn accessibility on process-wide
   # [sw-bugs] The suites where hidden screens, prewarmed views and late results meet, again as the app runs them:
   # idle builds on, rows off main, engine started in the background (UIQAEnv.appPath). Null audio like the rest.
   appSuites='ReleaseBugsTests|MemoryLevelsOffTests|ControllersAppKitTests|PerformAppKitTests|PerformLowerTests|PerformLayoutTests|KeptScreenLifecycleTests|VeiledFocusTests|SearchFieldTests|PlayerVsPerformTests|LightingPanelTests|ScreenStressTests'
   pids=(); shards=(a b c rest lint app)
   for s in "${shards[@]}"; do names+=("summit-uiqa-$$-$s"); done
-  names+=("summit-uiqa-$$-idle")
+  names+=("summit-uiqa-$$-idle" "summit-uiqa-$$-work")
   run_shard a --filter "($shardA)" & pids+=($!)
   run_shard b --filter "($shardB)" & pids+=($!)
   run_shard c --filter "($shardC)" & pids+=($!)
-  run_shard rest --filter UIQA --skip "($shardA|$shardB|$shardC|$alone|$lint|MemoryLevelsOffTests)" & pids+=($!)
+  run_shard rest --filter UIQA --skip "($shardA|$shardB|$shardC|$alone|$work|$lint|MemoryLevelsOffTests)" & pids+=($!)
   LINT=1 run_shard lint --filter "$lint" & pids+=($!)
   APPPATH=1 run_shard app --filter "($appSuites)" & pids+=($!)
   for i in "${!pids[@]}"; do wait "${pids[$i]}" || { status=1; failed+=" ${shards[$i]}"; }; done
   # The CPU / frame-rate budgets: alone, on a machine the other shards no longer load.
   run_shard idle --filter "($alone)" || { status=1; failed+=" idle"; }
-  for s in "${shards[@]}" idle; do echo "──── uiqa shard $s"; cat "$tmp/$s.log"; done
+  run_shard work --filter "($work)" || { status=1; failed+=" work"; }
+  for s in "${shards[@]}" idle work; do echo "──── uiqa shard $s"; cat "$tmp/$s.log"; done
   echo "──── uiqa shards:"
-  for s in "${shards[@]}" idle; do printf '  %-5s %s\n' "$s" "$(grep -aE 'Test run with' "$tmp/$s.log" | tail -1 | sed 's/\x1b\[[0-9;]*m//g')"; done
+  for s in "${shards[@]}" idle work; do printf '  %-5s %s\n' "$s" "$(grep -aE 'Test run with' "$tmp/$s.log" | tail -1 | sed 's/\x1b\[[0-9;]*m//g')"; done
   [ -n "${failed:-}" ] && echo "  failed:$failed"
 fi
 echo "uiqa: $( [ $status = 0 ] && echo passed || echo FAILED ) in $(( $(date +%s) - t0 )) s (tests; build excluded)"

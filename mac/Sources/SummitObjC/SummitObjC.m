@@ -90,3 +90,61 @@ void SummitSilenceSounds(void) {
 }
 NSInteger SummitSilencedSoundCount(void) { return silencedCount; }
 NSArray<NSString *> *SummitSilencedSoundSites(void) { return silencedSites.allValues ?: @[]; }
+
+// MARK: [r31] the display walk skips kept, hidden screens
+
+BOOL SummitVeilWalkAll = NO;
+long SummitVeilSkipped = 0, SummitVeilWalked = 0;
+#define VEIL_MAX 64
+static struct { __weak NSView *view; const void *ptr; double last; } veil[VEIL_MAX];
+static int veilCount = 0;
+static double veilAny = 0;
+static void (*tickle)(NSView *, SEL) = NULL;
+
+static BOOL userActing(double now) {
+    NSEvent *e = NSApp.currentEvent;
+    if (!e) return NO;
+    switch (e.type) {
+        case NSEventTypeKeyDown: case NSEventTypeKeyUp: case NSEventTypeLeftMouseDown: case NSEventTypeLeftMouseUp:
+        case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDown: case NSEventTypeScrollWheel: case NSEventTypeMagnify:
+            return now - e.timestamp < 0.35;
+        default: return NO;
+    }
+}
+
+static void veilTickle(NSView *self, SEL cmd) {
+    if (veilCount > 0 && NSThread.isMainThread) {
+        const void *p = (__bridge const void *)self;
+        for (int i = 0; i < veilCount; i++) {
+            if (veil[i].ptr != p) continue;
+            if (veil[i].view != self) break;   // a freed view's address, used again
+            double now = NSProcessInfo.processInfo.systemUptime;
+            if (userActing(now) || (!SummitVeilWalkAll && (now - veil[i].last < 0.5 || now - veilAny < 0.03))) { SummitVeilSkipped++; return; }
+            veil[i].last = veilAny = now;
+            SummitVeilWalked++;
+            break;
+        }
+    }
+    tickle(self, cmd);
+}
+
+void SummitVeilWalkInstall(void) {
+    if (tickle || getenv("SUMMIT_VEILWALK_OFF")) return;
+    Method m = class_getInstanceMethod(NSView.class, NSSelectorFromString(@"_recursiveTickleNeedsDisplay"));
+    if (!m || strcmp(method_getTypeEncoding(m), "v16@0:8") != 0) return;   // another macOS: AppKit's own walk
+    tickle = (void (*)(NSView *, SEL))method_getImplementation(m);
+    method_setImplementation(m, (IMP)veilTickle);
+}
+
+void SummitVeilWalkSet(NSView *view, BOOL on) {
+    const void *p = (__bridge const void *)view;
+    int n = 0;
+    for (int i = 0; i < veilCount; i++) {   // drops this view and the freed ones
+        if (veil[i].ptr == p || veil[i].view == nil) continue;
+        if (n != i) { veil[n].view = veil[i].view; veil[n].ptr = veil[i].ptr; veil[n].last = veil[i].last; }
+        n++;
+    }
+    for (int i = n; i < veilCount; i++) { veil[i].view = nil; veil[i].ptr = NULL; }
+    veilCount = n;
+    if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veilCount = n + 1; }
+}

@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import SummitUI
 import SwiftUI
 
@@ -490,6 +491,8 @@ extension NSView {
     /// hit testing (the container), out of accessibility.
     static func veiled(_ v: NSView, _ on: Bool) {
         if on { veils.add(v) } else { veils.remove(v) }
+        SummitVeilWalkInstall()
+        SummitVeilWalkSet(v, on)
         if veilByAlpha { v.alphaValue = on ? 0 : 1 } else {
             // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
             // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).

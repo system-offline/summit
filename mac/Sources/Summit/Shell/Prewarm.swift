@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import QuartzCore
 
 /// [int] THE one scheduler for work done ahead of time (building screens before their first visit, warming caches).
@@ -135,7 +136,9 @@ import QuartzCore
 
     // MARK: idle
 
-    private static var queue: [(String, Step)] = []
+    private static var queue: [(String, Step)] = [] {
+        didSet { SummitVeilWalkAll = ObjCBool(enabled && !queue.isEmpty) }   // [r31] warm-ups draw hidden screens: every one in each display pass
+    }
     /// Queued idle steps (tests wait for 0).
     static var pending: Int { queue.count }
 

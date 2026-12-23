@@ -125,6 +125,7 @@ import SwiftUI
         super.viewDidMoveToWindow()
         guard let w = window, !warmed else { return }
         warmed = true
+        if Prewarm.enabled { warmTyping(w); return }
         ShellRunLoop.after(0.5) { [weak self, weak w] in
             guard let self, let w, let ed = w.fieldEditor(true, for: self.search.field) as? NSTextView,
                   let lm = ed.layoutManager, let tc = ed.textContainer else { return }
@@ -134,6 +135,40 @@ import SwiftUI
         }
     }
     private var warmed = false
+
+    /// [r31] The first key and the first click into any text field, ahead of time and a piece per idle step: the text
+    /// system set itself up on them (5-10 ms each, a dropped frame), whatever the field. Typed into the window's field
+    /// editor while nobody is editing, so it reaches no field; then the focus there and back.
+    private func warmTyping(_ w: NSWindow) {
+        func run(_ piece: Int) {
+            Prewarm.idle("typing \(piece)") { [weak self, weak w] in
+                if let self, let w, self.warmTyping(w, piece) { run(piece + 1) }
+                return false
+            }
+        }
+        run(0)
+    }
+    /// One piece; false: done, or someone is typing.
+    private func warmTyping(_ w: NSWindow, _ piece: Int) -> Bool {
+        guard w.isVisible, !(w.firstResponder is NSText), let ed = w.fieldEditor(true, for: search.field) as? NSTextView, ed.delegate == nil else { return false }
+        switch piece {
+        case 0: ed.font = search.field.font; ed.string = "deep house 12"
+        case 1: if let lm = ed.layoutManager, let tc = ed.textContainer { lm.ensureLayout(for: tc) }
+        case 2: ed.string = ""; _ = ed.inputContext
+        case 3, 4:
+            let (c, code): (String, UInt16) = piece == 3 ? ("d", 2) : ("\u{7F}", 51)
+            if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                        context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code) { ed.interpretKeyEvents([e]) }
+        case 5:
+            ed.string = ""
+            ed.undoManager?.removeAllActions(withTarget: ed.textStorage as Any)
+        default:
+            let r = w.firstResponder
+            if w.makeFirstResponder(search.field) { w.makeFirstResponder(r) }   // in one step: no key lands in between
+            return false
+        }
+        return true
+    }
 
     // Empty space drags the window (the title bar is hidden); a double-click zooms.
     override var mouseDownCanMoveWindow: Bool { true }

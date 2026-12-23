@@ -1,3 +1,4 @@
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 NS_ASSUME_NONNULL_BEGIN
 /// Runs `block`; returns the Objective-C exception it raised (nil if none). Swift can't catch NSException; the UI-test
@@ -28,3 +29,14 @@ NSInteger SummitSilencedSoundCount(void);
 /// "call site: first frames" per distinct call site.
 NSArray<NSString *> *SummitSilencedSoundSites(void);
 NS_ASSUME_NONNULL_END
+
+/// [r31] Before each display pass AppKit walks every view of the window (-[NSView _recursiveTickleNeedsDisplay]), the
+/// kept screens under the shown one too: more than half of the main thread's commit work per keystroke. The walk skips
+/// the views given here while the user acts, and otherwise takes one of them per pass, twice a second each, so what
+/// changed in them is drawn before they are shown. Off (0) = AppKit's own walk. Main thread only.
+void SummitVeilWalkInstall(void);
+void SummitVeilWalkSet(NSView * _Nonnull view, BOOL veiled);
+/// Every veiled view in the next walks (launch warm-ups draw hidden screens).
+extern BOOL SummitVeilWalkAll;
+/// Subtrees skipped / walked (tests).
+extern long SummitVeilSkipped, SummitVeilWalked;

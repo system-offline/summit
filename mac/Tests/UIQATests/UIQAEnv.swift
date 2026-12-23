@@ -22,6 +22,7 @@ enum UIQAEnv {
             if action == #selector(NSResponder.keyDown(with:)) { Beep.record("no responder for \(NSStringFromSelector(action)) (\(type(of: r)))") }
         }
         method_setImplementation(m, imp_implementationWithBlock(block))
+        silenceKeysWithoutKeyWindow()
         SummitSilenceSounds()   // -[NSSound play] → counted no-op
         // Every test process says how many sounds it silenced, and where (a sound = an "invalid action" worth a look).
         atexit {
@@ -30,6 +31,21 @@ enum UIQAEnv {
             print("uiqa: sounds (silenced) \(Beep.count + SummitSilencedSoundCount()): beeps \(Beep.count), NSSound \(SummitSilencedSoundCount())"
                   + Beep.log.prefix(20).map { "\n  beep: " + $0 }.joined() + sites.prefix(10).map { "\n  " + $0 }.joined())
         }
+    }
+    /// [r31] `-[NSApplication sendEvent:]` itself calls NSBeep for a key press while the app has no key window, and the
+    /// hidden test window never is one: every typed key played the Mac's alert sound (and cost ~0.2 ms of IPC). Such
+    /// keys go straight to their window; ⌘ keys keep the app's path (menu key equivalents).
+    @MainActor private static func silenceKeysWithoutKeyWindow() {
+        let sel = #selector(NSApplication.sendEvent(_:))
+        guard let m = class_getInstanceMethod(NSApplication.self, sel) else { return }
+        typealias Send = @convention(c) (NSApplication, Selector, NSEvent) -> Void
+        let original = unsafeBitCast(method_getImplementation(m), to: Send.self)
+        let block: @convention(block) (NSApplication, NSEvent) -> Void = { app, e in
+            if e.type == .keyDown, app.keyWindow == nil, !e.modifierFlags.contains(.command) {
+                if let w = e.window { w.sendEvent(e) } else { Beep.record("key without a window") }
+            } else { original(app, sel, e) }
+        }
+        method_setImplementation(m, imp_implementationWithBlock(block))
     }
     /// [int] Whether this test process ever had the audio hardware running for output (CoreAudio's own process object,
     /// kAudioProcessPropertyIsRunningOutput), sampled every 100 ms from setUp on. UI QA must never start it: a device

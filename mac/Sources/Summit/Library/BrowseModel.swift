@@ -251,6 +251,22 @@ final class BrowseModel {
         }
     }
 
+    /// [r31] The row of each selected id in a list of library indices (ids not listed are left out). By library index: a map
+    /// of every listed id took 15 ms on the main thread for the first key typed with a song selected.
+    static func places(_ ids: Set<String>, in indices: [Int], _ library: LibraryStore) -> [String: Int] {
+        let tracks = library.tracks   // read once: each read of an observed property costs
+        var wanted = [Bool](repeating: false, count: tracks.count), left = 0
+        for id in ids { if let i = library.index(of: id), i < wanted.count, !wanted[i] { wanted[i] = true; left += 1 } }
+        var out: [String: Int] = [:]
+        guard left > 0 else { return out }
+        for (row, i) in indices.enumerated() where i < wanted.count && wanted[i] {
+            wanted[i] = false; left -= 1
+            out[tracks[i].id] = row
+            if left == 0 { break }
+        }
+        return out
+    }
+
     /// [perf100k] Row of each id in a list (the selection bar's order, keeping a selection across filter changes),
     /// built once per list.
     @ObservationIgnored private var rowsCache: (Tab, [Track], [String: Int])?
