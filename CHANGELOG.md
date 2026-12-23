@@ -2,6 +2,12 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 32 · 2026-12-23 · 567f595
+- **Tag panel opens without a hitch:** opening it in Library used to freeze the screen for about 90 ms the first time. It now opens and closes without dropping a frame in Library, Liked and Playlists.
+- **Library's Songs tab opens at once:** the first click used to freeze for about 75 ms.
+- **Sorting Songs is smooth:** the new order is worked out in the background, and switching to or from Added keeps both tables ready.
+- **Lighter lists:** each row in the song and playlist lists takes half the graphics memory it did on the built-in display, and a full screen of rows redraws in small steps.
+
 ## Release 31 · 2026-12-23 · 512c842
 - **Decks count from the real beat 1:** beat marks, sync, quantize and loops now start from the track's first beat instead of 0:00, so they line up with the music on many more tracks. One skipped beat in the analysis no longer throws off a whole song.
 - **Use rekordbox's beat grids:** Playlists › Beat grids takes the grids and first beats from your rekordbox collection export. You see what would change first, and one Undo takes it all back.
