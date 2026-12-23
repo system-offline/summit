@@ -4,14 +4,14 @@ import SwiftUI
 /// element's frame (window coordinates, top-left origin); otherwise it adds nothing to the view.
 extension View {
     @ViewBuilder func uiAnchor(_ id: String) -> some View {
-        if UIAnchors.enabled { modifier(UIAnchorModifier(id: id)) } else { self }
+        if UIAnchors.enabled, UIAnchors.inSwiftUI { modifier(UIAnchorModifier(id: id)) } else { self }
     }
 
     /// [fixperf] Like `uiAnchor`, and also records the size the element wants (`UIAnchors.ideals[id]`, its ideal size
     /// measured on a hidden copy), so a layout test can tell a label was truncated (frame narrower than its ideal).
     /// Use on leaf views (a `Text`): the hidden copy must not carry anchors of its own.
     @ViewBuilder func uiFitAnchor(_ id: String) -> some View {
-        if UIAnchors.enabled {
+        if UIAnchors.enabled, UIAnchors.inSwiftUI {
             modifier(UIAnchorModifier(id: id))
                 .background(alignment: .topLeading) {
                     self.fixedSize().hidden().allowsHitTesting(false).accessibilityHidden(true)
@@ -31,6 +31,9 @@ extension View {
 enum UIAnchors {
     /// [uifix] Settable so `swift test` layout tests (Tests/UIQATests) can turn anchors on before hosting a view.
     static var enabled = ProcessInfo.processInfo.environment["SUMMIT_UITEST"] != nil
+    /// [r34] false in the lag test: SwiftUI's anchors insert a view each when their screen wakes, which the app never
+    /// does; AppKit's cost nothing until a test reads them.
+    static var inSwiftUI = true
     static var frames: [String: CGRect] = [:]
     /// [fixperf] Ideal sizes recorded by `uiFitAnchor`.
     static var ideals: [String: CGSize] = [:]

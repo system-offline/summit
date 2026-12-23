@@ -101,6 +101,8 @@ extension UIQA {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
+            UIAnchors.inSwiftUI = false   // as in the app
+            defer { UIAnchors.inSwiftUI = true }
             // [int] Ahead-of-time building (Prewarm) as the app does; SUMMIT_NO_PREWARM=1 measures cold first visits.
             Prewarm.enabled = Self.env["SUMMIT_NO_PREBUILD"] == nil && Self.env["SUMMIT_NO_PREWARM"] == nil
             defer { Prewarm.reset() }
@@ -507,8 +509,11 @@ final class ZLRun {
     }
 
     func switchTo(_ s: Screen) {
-        if let p = anchor("nav.\(s.rawValue)") { driver.schedule(driver.click(p)) } else { app.router.go(s) }
+        go(s, anchor("nav.\(s.rawValue)"))
     }
+    /// [r34] The click alone: finding the row (`anchor` reads every AppKit anchor, with Auto Layout sizes) is the
+    /// test's work, done before the measuring starts.
+    func go(_ s: Screen, _ p: CGPoint?) { if let p { driver.schedule(driver.click(p)) } else { app.router.go(s) } }
 
     func menuRun(_ screen: Screen, _ kind: String, _ target: String, at p: CGPoint, right: Bool, view: NSView? = nil) {
         guard visible else { menuBuild(screen, kind, target, at: p, right: right, view: view); return }
@@ -580,7 +585,9 @@ final class ZLRun {
         let switchReplay = { [unowned self] in
             self.switchTo(s == .perform ? .library : .perform); self.spin(0.5); self.switchTo(s); self.spinWhileBusy(); self.spin(0.5)
         }
-        measure(s, "switch", "sidebar → \(s.rawValue)", settle: 0.6, replay: switchReplay) { switchTo(s) }
+        let row = anchor("nav.\(s.rawValue)")
+        spin(0.05)
+        measure(s, "switch", "sidebar → \(s.rawValue)", settle: 0.6, replay: switchReplay) { go(s, row) }
         // [akshell] SUMMIT_ZEROLAG_LOOP_SWITCH=<seconds>: repeat this switch (to profile it with `sample` from outside;
         // the pid is in SUMMIT_ZEROLAG_PIDFILE).
         if let secs = Double(T.env["SUMMIT_ZEROLAG_LOOP_SWITCH"] ?? "") {

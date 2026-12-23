@@ -397,6 +397,7 @@ struct LightTimeline: View {
                             }
                             return items
                         })
+                    .modifier(ScreenActiveLeaf())
                         .frame(width: w, height: h)
                     if let seg = picked, !LightModel.isSnapshot {
                         // Anchor for the inspector popover (layout position, so the popover points at the segment).

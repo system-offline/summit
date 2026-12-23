@@ -52,6 +52,13 @@ private struct KeptScreenKey: EnvironmentKey { static let defaultValue: KeptScre
     var screenName: String? { kept?.screen }
 }
 
+/// [r34] For a leaf that reads `context.environment.screenActive` (an AppKit view in SwiftUI): the live value, set just
+/// around it. Only the leaf updates on a switch.
+struct ScreenActiveLeaf: ViewModifier {
+    @ScreenActive private var active
+    func body(content: Content) -> some View { content.environment(\.screenActive, active) }
+}
+
 /// [aksearch] Test probe: counts the lifecycle hooks' calls per kept screen (`on` only while a test reads it).
 @MainActor enum KeepAliveProbe {
     static var on = false

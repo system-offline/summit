@@ -325,7 +325,7 @@ struct LightRenderMicrosLabel: View {
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        LightMicrosRep()
+        LightMicrosRep().modifier(ScreenActiveLeaf())
             .frame(width: Self.width, height: ceil(Self.font.ascender - Self.font.descender + Self.font.leading) + 1)
             .uiFitAnchor("light.status.us")
             .help(L("light.us.help", en: "Render + send time per frame"))

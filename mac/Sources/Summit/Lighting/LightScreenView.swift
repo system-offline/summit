@@ -38,7 +38,7 @@ import SwiftUI
     override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
     private let model: AppModel
     private let router: Router
-    private let state = LightRegionState()
+    private let state = KeptScreenState()
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
 
@@ -550,19 +550,14 @@ final class LFlippedView: NSView {
     }
 }
 
-/// [aklight] Shown / hidden for every region of an AppKit screen.
-@MainActor @Observable final class LightRegionState {
-    var active = true
-}
 
 private struct LightRegionRoot: View {
-    let state: LightRegionState
+    let state: KeptScreenState
     let content: AnyView
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         content
-            .environment(\.screenActive, state.active)
-            .environment(\.uiAnchorsOff, !state.active)
+            .environment(\.keptScreen, state)   // [r34] one constant object: a value flipped here made SwiftUI recheck every text below
     }
 }
 

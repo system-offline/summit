@@ -477,15 +477,17 @@ final class LKIsland: KeptHostingView {
 }
 
 /// Whether the islands' screen is shown: a hidden screen's islands report no UIQA anchors (like KeptRoot).
-@MainActor @Observable final class LKIslandState { var shown = false }
+@MainActor final class LKIslandState {
+    let kept: KeptScreenState = { let k = KeptScreenState(); k.active = false; return k }()
+    var shown: Bool { get { kept.active } set { if kept.active != newValue { kept.active = newValue } } }
+}
 
 private struct LKIslandRoot: View {
     let state: LKIslandState
     let content: AnyView
     var body: some View {
         content
-            .environment(\.screenActive, state.shown)
-            .environment(\.uiAnchorsOff, !state.shown)
+            .environment(\.keptScreen, state.kept)   // [r34] a constant object (see KeepAlive.swift)
     }
 }
 
