@@ -129,6 +129,15 @@ extension UIQA {
             trace = PerformWaveTrace()
             var hidden = false
             PerformWaveTrace.active = trace
+            let stats = PerformWaveStats()
+            if ProcessInfo.processInfo.environment["WAVESMOOTH_DUMP"] != nil { PerformWaveStats.active = stats }
+            defer {
+                PerformWaveStats.active = nil
+                if let dump = ProcessInfo.processInfo.environment["WAVESMOOTH_DUMP"] {   // per frame: queued, waits and work (ms)
+                    let l = stats.read().frames.map { String(format: "%.6f %.3f %.3f %.3f %.3f", $0.queued, $0.queueMs, $0.drawableMs, $0.encodeMs, $0.gpuMs) }
+                    try? (l.joined(separator: "\n") + "\n").write(toFile: "\(dump)-\(decks).stats", atomically: true, encoding: .utf8)
+                }
+            }
             // A busy main thread, as when the user clicks a radio button or drags a slider (SwiftUI update + layout of
             // the window): one 25 ms main-thread pass every second. The waveforms must not notice.
             let stallMs = ProcessInfo.processInfo.environment["WAVESMOOTH_STALL_MS"].flatMap(Double.init) ?? 25
