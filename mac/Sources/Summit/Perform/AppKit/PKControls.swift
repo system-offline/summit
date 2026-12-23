@@ -64,6 +64,7 @@ import SwiftUI
     var face = Face() {
         didSet {
             guard face != oldValue else { return }
+            ideal = nil
             needsDisplay = true
             if face.enabled != oldValue.enabled { alphaValue = face.enabled ? 1 : 0.4 }
             if face.title != oldValue.title || face.icon != oldValue.icon { updateA11y() }
@@ -90,6 +91,9 @@ import SwiftUI
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
+    /// Kept in its rail but not one of its keys now (`PKRail.set`).
+    var parked = false { didSet { if parked != oldValue { isHidden = parked } } }
+    override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); if superview != nil { parked = false } }
     convenience init(_ f: Face, help: String, action: @escaping () -> Void = {}) {
         self.init(frame: .zero)
         face = f
@@ -131,7 +135,10 @@ import SwiftUI
         return max(labelWidth(f) + 2 * pad, f.height < 24 ? 22 : 28)
     }
     static func height(_ f: Face) -> CGFloat { f.hero ? f.height + 4 : f.height }
-    var idealWidth: CGFloat { Self.width(face) }
+    /// [r32] Measured once per face (each layout of a deck asked every key several times).
+    private var ideal: CGFloat?
+    var idealWidth: CGFloat { if let w = ideal { return w }; let w = measuredWidth; ideal = w; return w }
+    private var measuredWidth: CGFloat { Self.width(face) }
     var idealHeight: CGFloat { Self.height(face) }
 
     // MARK: drawing
@@ -337,11 +344,13 @@ import SwiftUI
 
     func set(_ ks: [NSView]) {
         if ks.map(ObjectIdentifier.init) == keys.map(ObjectIdentifier.init) { return }
-        for k in keys where !ks.contains(where: { $0 === k }) { k.removeFromSuperview() }
+        // [r32] A key this layout doesn't show stays, hidden: taken out, AppKit made its layer again on every 2 ⇄ 4 switch.
+        for k in keys where !ks.contains(where: { $0 === k }) { if let k = k as? PKKey { k.parked = true } else { k.removeFromSuperview() } }
         keys = ks
         for k in ks {
             if k.superview !== self { addSubview(k) }
             (k as? PKKey)?.inRail = true
+            (k as? PKKey)?.parked = false
         }
         needsLayout = true
     }

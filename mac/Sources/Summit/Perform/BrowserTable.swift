@@ -104,7 +104,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         table.allowsEmptySelection = true
         table.allowsColumnReordering = false
         table.allowsColumnResizing = true
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.columnAutoresizingStyle = .noColumnAutoresizing   // [r32] PerformFitScrollView shares the width out (AppKit did it first, twice, on every resize)
         table.focusRingType = .none
         table.allowsTypeSelect = true
         table.target = c
@@ -127,8 +127,13 @@ struct PerformBrowserTable: NSViewRepresentable {
             if col != .load { tc.sortDescriptorPrototype = NSSortDescriptor(key: col.rawValue, ascending: true) }
             table.addTableColumn(tc)
         }
+        // [r32] AppKit's autosave wrote every column on each change of width we made ourselves (a 2 ⇄ 4 switch: several
+        // plists on the main thread, each waking every settings observer). Its old widths are read once; then only what
+        // the user drags is kept (PerformColumnWeights).
         table.autosaveName = "Perform.Browser2"
         table.autosaveTableColumns = true
+        table.autosaveTableColumns = false
+        PerformColumnWeights.restoreFixed(table)
         return table
     }
     @MainActor static func wrap(_ table: PerformBrowserNSTable, _ c: Coordinator, _ p: PerformBrowserTable, update: Bool = true) -> NSScrollView {
@@ -889,7 +894,11 @@ final class PerformFitScrollView: NSScrollView {
         let key = visible.map(\.identifier.rawValue).joined(separator: ",")
         if abs(w - lastWidth) > 0.5 || abs(total - w) > 1 || key != lastColumns {
             lastWidth = w; lastColumns = key
-            if MainActor.assumeIsolated({ c?.p.shiftColumn ?? false }) { t.sizeToFit() }   // Shift match fits its own way
+            if MainActor.assumeIsolated({ c?.p.shiftColumn ?? false }) {   // Shift match fits its own way
+                t.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+                t.sizeToFit()
+                t.columnAutoresizingStyle = .noColumnAutoresizing
+            }
             else { Self.distribute(t, width: w) }
         }
     }
@@ -938,6 +947,14 @@ final class PerformFitScrollView: NSScrollView {
         for c in t.tableColumns where !c.isHidden && defaults[c.identifier.rawValue] != nil { w[c.identifier.rawValue] = c.width }
         cache = w
         FastPrefs.store.set(w.mapValues { Double($0) }, forKey: key)
+        var f: [String: Double] = [:]
+        for c in t.tableColumns where defaults[c.identifier.rawValue] == nil && !["load", "shift"].contains(c.identifier.rawValue) { f[c.identifier.rawValue] = c.width }
+        FastPrefs.store.set(f, forKey: fixedKey)
+    }
+    static let fixedKey = "perform.colFixed"
+    /// The other columns (BPM, Key, Time…) at the widths the user left them.
+    static func restoreFixed(_ t: NSTableView) {
+        for (id, w) in (FastPrefs.store.dictionary(forKey: fixedKey) as? [String: Double]) ?? [:] { t.tableColumn(withIdentifier: .init(id))?.width = w }
     }
     static func reset() { cache = nil }
 }

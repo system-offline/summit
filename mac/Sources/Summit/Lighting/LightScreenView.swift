@@ -170,12 +170,22 @@ import SwiftUI
             _ = self.m.lastError
             _ = SVPQueue.shared.snapshotView
             _ = LightScreenOverlays.shown
-        }, apply: { [weak self] in self?.relayout() })
-        defaultsToken = MainDefaults.observe { [weak self] in self?.relayout() }   // [int] any thread may write defaults
+        }, apply: { [weak self] in self?.follow() })
+        defaultsToken = MainDefaults.observe { [weak self] in self?.follow() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let defaultsToken { NotificationCenter.default.removeObserver(defaultsToken) } }
 
+    /// [r32] Something the layout reads changed. Hidden, it waits for an idle moment (or the visit): Perform's 2 ⇄ 4
+    /// switch laid this whole screen out in the same frame.
+    private var stale = false
+    private func follow() {
+        guard !screenActive, Prewarm.enabled else { relayout(); return }
+        guard !stale else { return }
+        stale = true
+        Prewarm.idleLater("lighting follows") { [weak self] in self?.catchUp(); return false }
+    }
+    private func catchUp() { if stale { stale = false; relayout() } }
     private(set) var screenActive = false
     /// Shown / hidden by the shell (an `isHidden` toggle). Leaving, the regions see "inactive" (their frame sinks,
     /// display-link claim and timers stop) before the screen is hidden: a hidden hosting view runs no SwiftUI updates,
@@ -189,6 +199,7 @@ import SwiftUI
             let now = CACurrentMediaTime(); parts.append(String(format: "%@ %.1f", n, (now - t) * 1000)); t = now
         }
         screenActive = on
+        if on { catchUp() }
         state.active = on
         mark("state")
         behaviour?.setActive(on)

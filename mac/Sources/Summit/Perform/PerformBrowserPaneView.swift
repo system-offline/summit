@@ -615,6 +615,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     private var footerShown: String?
     private var shiftTask: (AnyHashable, Task<Void, Never>)?
     private var extrasKey: String?
+    private let decksFollow = DecksFollow()
 
     private func apply() {
         guard let library, let playlists, let app else { return }
@@ -710,7 +711,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
                 playlists?.add(ids, to: p.id, at: at)
             },
             onDelete: { ids in if let p = editable { playlists?.remove(trackIDs: ids, from: p.id) } },
-            menu: { [weak self] ids in self?.menuItems(ids, editable: editable) ?? [] }, decks: model.deckCount,
+            menu: { [weak self] ids in self?.menuItems(ids, editable: editable) ?? [] }, decks: decksFollow.value(model.deckCount, after: 0.05) { [weak self] in self?.refresh() },
             shift: shift.table, shiftColumn: state.onlyShift,
             pairsRev: app?.pairs.revision ?? 0, playedRev: PerformPlayed.shared.revision,
             next: state.onlyNext ? PerformBrowserState.nextQuery(match) : nil,

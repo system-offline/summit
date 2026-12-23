@@ -101,7 +101,11 @@ static int veilCount = 0;
 static double veilAny = 0;
 static void (*tickle)(NSView *, SEL) = NULL;
 
+static double actingUntil = 0;
+void SummitVeilActing(double seconds) { actingUntil = NSProcessInfo.processInfo.systemUptime + seconds; }
+
 static BOOL userActing(double now) {
+    if (now < actingUntil) return YES;
     NSEvent *e = NSApp.currentEvent;
     if (!e) return NO;
     switch (e.type) {

@@ -47,7 +47,6 @@ import SwiftUI
             needsLayout = true
             // The browser table saves its column widths to the standard defaults on every resize, and any write there
             // re-evaluates every @AppStorage view in the window (~170 bodies a step): not while the divider moves.
-            (browserPane?.scroll?.documentView as? NSTableView)?.autosaveTableColumns = !live
         }
     }
     /// The width the width-dependent hosts were given (nil = give it now).

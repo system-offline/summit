@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import PerformEngine
 import QuartzCore
 import SwiftUI
@@ -577,9 +578,22 @@ final class ZLRun {
             while Self.now < end { switchTo(other); spinWhileBusy(); spin(0.15); switchTo(s); spinWhileBusy(); spin(0.15) }
         }
         if T.env["SUMMIT_ZEROLAG_ONLY"] == nil || T.env["SUMMIT_ZEROLAG_ONLY"] == "choices" { choices(s) }
+        if T.env["SUMMIT_ZEROLAG_PANEL_OPEN"] != nil { TagPanelPrefs.state.open = true; spin(0.8) }   // left open on the lists' screens
+        if T.env["SUMMIT_ZEROLAG_ONLY"] == "decks" {   // only the deck switch, n times (after a visit to the other screens)
+            guard s == .perform else { return }
+            for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) { deckSwitch(s) }
+            if let n = Int(T.env["SUMMIT_ZEROLAG_CHURN"] ?? "") {   // for a profile: almost nothing but switches
+                let m = PerformModel.shared
+                for d in 2..<4 where m.decks[d].playing { m.togglePlay(d) }
+                spin(0.4)
+                try? "\(ProcessInfo.processInfo.processIdentifier)".write(toFile: "/private/tmp/claude-501/s/597899920548/scratchpad/churn.pid", atomically: true, encoding: .utf8)
+                for i in 0..<n { m.setDeckCount(i % 2 == 0 ? 2 : 4); spin(0.05) }
+            }
+            return
+        }
         if T.env["SUMMIT_ZEROLAG_ONLY"] == "tag panel", let r = anchor("tagpanel.toggle") {
             for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) {
-                for n in ["opens", "closes"] { measure(s, "choice", "tag panel " + n, settle: 0.4) { driver.schedule(driver.click(r)) } }
+                for n in ["opens", "closes"] { measure(s, "choice", "tag panel " + n, settle: 0.4) { driver.schedule(driver.click(anchor("tagpanel.toggle") ?? r)) } }
             }
             if T.env["SUMMIT_LAYER_DEPTHS"] != nil {   // which layers hold deep-colour bitmaps
                 func walk(_ l: CALayer, _ p: String) {
@@ -621,7 +635,7 @@ final class ZLRun {
             }
             return
         }
-        measure(s, "idle", "4 decks playing, no input", settle: 0.6) {}
+        measure(s, "idle", "4 decks playing, no input", settle: Double(T.env["SUMMIT_ZEROLAG_IDLE"] ?? "") ?? 0.6) {}
 
         // Scrolling: every scrollable surface on screen, flicked down at speed and back up.
         var seen: [CGRect] = []
@@ -774,8 +788,21 @@ final class ZLRun {
                 pop("⌘T closes" + n, 0.3, open: false, tOpen) { TagPalette.shared.close() }
             }
         }
-        if let r = anchor("tagpanel.toggle") {
-            for n in ["opens", "closes"] { measure(s, "choice", "tag panel " + n, settle: 0.6) { driver.schedule(driver.click(r)) } }
+        if anchor("tagpanel.toggle") != nil {   // found again each time: the button moves with the panel
+            for (n, open) in [("opens", true), ("closes", false)] {
+                guard let r = anchor("tagpanel.toggle") else { break }
+                measure(s, "choice", "tag panel " + n, settle: 0.6) { driver.schedule(driver.click(r)) }
+                #expect(TagPanelPrefs.state.open == open, "\(s.rawValue): the tag panel \(n)")
+                // A song picked while it is open.
+                if open, let t = all(NSTableView.self).first(where: { $0.delegate is TrackRowsProviding && $0.numberOfRows > 3 }) {
+                    let wr = t.convert(t.rect(ofRow: t.rows(in: t.visibleRect).location + 2), to: nil)
+                    for k in ["first", "next"] {
+                        let p = CGPoint(x: wr.minX + 200, y: H - wr.midY + (k == "next" ? 26 : 0))
+                        measure(s, "choice", "song picked, tag panel open, " + k, settle: 0.4) { driver.schedule(driver.click(p)) }
+                    }
+                    t.deselectAll(nil); spin(0.2)
+                }
+            }
         }
     }
 
@@ -804,6 +831,19 @@ final class ZLRun {
 
     }
 
+    /// The real switch: Summit refuses to go to 2 decks while C or D plays, and for a long time only that refusal was measured.
+    func deckSwitch(_ s: Screen) {
+        let m = PerformModel.shared
+        for d in 2..<4 where m.decks[d].playing { m.togglePlay(d) }
+        spin(0.4)
+        measure(s, "deck switch", "4 → 2 decks", settle: 0.6) { m.setDeckCount(2) }
+        #expect(m.deckCount == 2, "the switch to 2 decks was refused: nothing measured")
+        measure(s, "deck switch", "2 → 4 decks", settle: 0.6) { m.setDeckCount(4) }
+        #expect(m.deckCount == 4)
+        for d in 2..<4 where !m.decks[d].playing { m.togglePlay(d) }
+        spin(0.3)
+    }
+
     func performControls() {
         let s = Screen.perform
         let knobs = all(PerformKnobView.self)
@@ -824,10 +864,7 @@ final class ZLRun {
             measure(s, "deck switch", "pair (click ×2)", settle: 0.5) { driver.schedule(driver.click(p) + driver.click(p, at: 0.5)) }
         }
         let m = PerformModel.shared
-        measure(s, "deck switch", "4 → 2 decks", settle: 0.6) { m.setDeckCount(2) }
-        measure(s, "deck switch", "2 → 4 decks", settle: 0.6) {
-            m.setDeckCount(4)
-        }
+        deckSwitch(s)
         for d in 0..<4 where !m.decks[d].playing { m.send(.play(deck: d)) }
     }
 

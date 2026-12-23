@@ -152,6 +152,7 @@ final class PerformFXStripView: RailBox {
         if window != nil { refresh() }
     }
 
+    private let decksFollow = DecksFollow()
     private var laidWidth: CGFloat = -1
     override func layout() {
         ensureUnits()
@@ -186,7 +187,7 @@ final class PerformFXStripView: RailBox {
         let st = fx.state
         let anyOn = st.units.contains { $0.on } || st.colour.kind != "off" && st.colour.active.contains(true)
         toggle.set(open: open, lit: anyOn)
-        let deckCount = model.deckCount
+        let deckCount = decksFollow.value(model.deckCount, after: 0.03) { [weak self] in self?.refresh() }
         let trackIDs = model.trackIDs
         let deckReady = (0..<PerformModel.maxDecks).map { stems.deck[$0].ready }
         let deckBusy = (0..<PerformModel.maxDecks).map { ["queued", "running"].contains(stems.track[$0].state) }

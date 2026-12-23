@@ -269,9 +269,14 @@ final class RailGroup: RailBox {
 
     /// Exactly `n` keys (reused).
     func setCount(_ n: Int) {
-        while keys.count < n { let k = RailKey(); k.inRail = true; addSubview(k); keys.append(k) }
-        while keys.count > n { keys.removeLast().removeFromSuperview() }
+        while keys.count < n {
+            if let k = spare.popLast() { k.isHidden = false; keys.append(k); continue }
+            let k = RailKey(); k.inRail = true; addSubview(k); keys.append(k)
+        }
+        while keys.count > n { let k = keys.removeLast(); k.isHidden = true; spare.append(k) }
     }
+    /// [r32] Keys not shown now (decks C and D's), kept for the switch back.
+    private var spare: [RailKey] = []
     var groupWidth: CGFloat { keys.reduce(0) { $0 + ($1.isHidden ? 0 : $1.keyWidth) } }
     var groupHeight: CGFloat { keys.map(\.face.height).max() ?? 24 }
 

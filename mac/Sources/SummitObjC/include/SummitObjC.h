@@ -35,6 +35,8 @@ NS_ASSUME_NONNULL_END
 /// the views given here while the user acts, and otherwise takes one of them per pass, twice a second each, so what
 /// changed in them is drawn before they are shown. Off (0) = AppKit's own walk. Main thread only.
 void SummitVeilWalkInstall(void);
+/// A change on screen that no key or click of this app made (a controller, a deck switch): hidden screens wait.
+void SummitVeilActing(double seconds);
 void SummitVeilWalkSet(NSView * _Nonnull view, BOOL veiled);
 /// Every veiled view in the next walks (launch warm-ups draw hidden screens).
 extern BOOL SummitVeilWalkAll;

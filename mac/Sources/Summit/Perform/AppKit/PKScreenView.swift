@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import PerformEngine
 import QuartzCore
 import SummitKit
@@ -276,9 +277,32 @@ import SwiftUI
             fxWasOpen = open
         }
         let n = max(model.deckCount, 1)
-        if n != deckCount { deckCount = n; needsLayout = true }
+        if n != deckCount { deckCount = n; startStages(); needsLayout = true }
         let a = PerformAlertBar.alert(model)
         if alert.set(a?.0) || (a != nil) != alertShown { alertShown = a != nil; needsLayout = true }
+    }
+
+    /// [r32] A 2 ⇄ 4 switch, one part per frame (all in one frame it was 15-25 ms): 0 = the screen's new layout, deck A
+    /// and the lanes, and what goes away; 1 = the mixer (and deck B, or C and D go); 2 = decks C and D with their mixer (or deck B).
+    private var stage = PKScreenView.allStages
+    private static let allStages = 2
+    private var stageTimer: Timer?
+    private var pairMixerWidth: [Bool: CGFloat] = [:]
+    private func startStages() {
+        guard RowStage.live, window != nil, !lanes.isEmpty, !isHiddenOrVeiled else { return }
+        stage = 0
+        SummitVeilActing(0.35)
+        stageTimer?.invalidate()
+        let t = Timer(timeInterval: 1.0 / 110, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.stage += 1
+                if self.stage >= Self.allStages { self.stage = Self.allStages; self.stageTimer?.invalidate(); self.stageTimer = nil }
+                self.needsLayout = true
+            }
+        }
+        stageTimer = t
+        RunLoop.main.add(t, forMode: .common)
     }
 
     private func deck(_ d: Int) -> PKDeckView {
@@ -382,6 +406,7 @@ import SwiftUI
         for p in 0..<max(pairs, rows.count) {
             let on = p < pairs
             if !on {
+                if stage < 1 { continue }   // [r32] C and D go in the next frame
                 if p < rows.count { show(rows[p], false) }
                 if p < mixers.count { show(mixers[p], false) }
                 for d in [2 * p, 2 * p + 1] where d < decks.count { show(decks[d], false) }
@@ -391,21 +416,27 @@ import SwiftUI
             let r = row(p)
             show(r, true)
             place(r, CGRect(x: 0, y: y, width: W, height: rh))
-            let mx = mixer(p)
-            mx.compact = compact || four
-            mx.deckCount = n
-            show(mx, true)
-            let mw = four ? PKMixerView.fourDeckWidth : mx.idealWidth
+            let mx = mixer(p), now = p == 0 ? stage >= 1 : stage >= Self.allStages
+            let known = pairMixerWidth[compact]   // two decks: the mixer's own width places deck A's edge
+            if now || (!four && known == nil) {
+                mx.compact = compact || four
+                mx.deckCount = n
+            }
+            if now { show(mx, true) }
+            let mw = four ? PKMixerView.fourDeckWidth : now ? mx.idealWidth : known ?? mx.idealWidth
+            if !four, p == 0 { pairMixerWidth[compact] = mw }
             let dw = ((W - mw - 2 * px) / 2).rounded(.down)
-            let a = deck(2 * p)
-            a.compact = compact || four; a.four = four; a.features = !tight
-            show(a, true)
-            place(a, CGRect(x: 0, y: y, width: dw, height: rh))
+            if p == 0 || now {
+                let a = deck(2 * p)
+                a.compact = compact || four; a.four = four; a.features = !tight
+                show(a, true)
+                place(a, CGRect(x: 0, y: y, width: dw, height: rh))
+            }
             line(CGRect(x: dw, y: y, width: px, height: rh))
-            place(mx, CGRect(x: dw + px, y: y, width: mw, height: rh))
+            if now { place(mx, CGRect(x: dw + px, y: y, width: mw, height: rh)) }
             line(CGRect(x: dw + px + mw, y: y, width: px, height: rh))
             let bx = dw + 2 * px + mw
-            if 2 * p + 1 < n {
+            if 2 * p + 1 < n, four ? !now : stage < Self.allStages {} else if 2 * p + 1 < n {
                 let b = deck(2 * p + 1)
                 b.compact = compact || four; b.four = four; b.features = !tight
                 show(b, true)
@@ -430,6 +461,35 @@ import SwiftUI
             slide(lowerSlot, fromTop: oldLower)
         }
         for k in lineIndex..<lines.count { show(lines[k], false) }
+        if !otherWarmed, stage == Self.allStages { otherWarmed = true; warmOtherLayout(W: W, H: H, n: n) }
+    }
+    private var otherWarmed = false
+    /// [r32] The layout for the other deck count, once per deck and mixer at an idle moment and straight back (one
+    /// run-loop turn: never on screen). Its first use made the layers and texts of every part only it shows: 18 ms.
+    private func warmOtherLayout(W: CGFloat, H: CGFloat, n: Int) {
+        guard Prewarm.enabled else { return }
+        let four = n < 4, small = H < 640 || W < 900, tight = four && H < 860   // the other one's
+        let rh: CGFloat = four ? (tight ? 170 : 184) : small ? 178 : 290
+        Prewarm.idle("perform other mixer") { [weak self] in
+            guard let self, self.stage == Self.allStages, self.deckCount == n, let mx = self.mixers.first else { return false }
+            let old = (mx.frame, mx.compact, mx.deckCount)
+            mx.compact = small || four; mx.deckCount = four ? 4 : 2
+            let w = four ? PKMixerView.fourDeckWidth : mx.idealWidth
+            if !four { self.pairMixerWidth[small] = w }
+            mx.frame.size = CGSize(width: w, height: rh); mx.layoutSubtreeIfNeeded()
+            mx.compact = old.1; mx.deckCount = old.2; mx.frame = old.0; mx.layoutSubtreeIfNeeded()
+            return false
+        }
+        var d = 0
+        Prewarm.idle("perform other deck") { [weak self] in
+            guard let self, self.stage == Self.allStages, self.deckCount == n, d < min(2, self.decks.count) else { return false }
+            let v = self.decks[d], old = (v.frame, v.compact, v.four, v.features)
+            v.compact = small || four; v.four = four; v.features = !tight
+            v.frame.size.height = rh; v.layoutSubtreeIfNeeded()
+            v.compact = old.1; v.four = old.2; v.features = old.3; v.frame = old.0; v.layoutSubtreeIfNeeded()
+            d += 1
+            return d < min(2, self.decks.count)
+        }
     }
 
     /// The last layout's cost (tests).

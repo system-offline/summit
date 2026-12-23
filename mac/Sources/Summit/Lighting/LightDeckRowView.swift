@@ -92,7 +92,7 @@ import SwiftUI
         complete = true
         ensureDecks()
         refresh()
-        obs = PKObservation { [weak self] in self?.refresh() }
+        obs = PKObservation { [weak self] in self?.follow() }
         needsLayout = true
         return false
     }
@@ -127,7 +127,23 @@ import SwiftUI
     }
 
     /// Shown / hidden with the screen: frame sinks stop while hidden.
-    func setActive(_ on: Bool) { LightSinks.suspend(self, !on) }
+    func setActive(_ on: Bool) {
+        active = on
+        if on, stale { stale = false; refresh() }
+        LightSinks.suspend(self, !on)
+    }
+    private var active = false, stale = false
+    /// [r32] Hidden: at an idle moment (a deck switch in Perform made and placed these decks in the same frame).
+    private func follow() {
+        guard !active, Prewarm.enabled else { refresh(); return }
+        _ = (model.deckCount, model.audioOn)   // still watched
+        guard !stale else { return }
+        stale = true
+        Prewarm.idleLater("lighting deck row follows") { [weak self] in
+            if let self, self.stale { self.stale = false; self.refresh() }
+            return false
+        }
+    }
 
     override func layout() {
         super.layout()

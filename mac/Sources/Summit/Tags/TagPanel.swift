@@ -125,8 +125,9 @@ final class TagPanelModel {
     }
 
     /// What ↑↓ walk through, in screen order.
-    func items(_ s: TagStore) -> [Item] {
-        var out = sections(s).flatMap { $0.tags.map { Item.tag($0.id) } }
+    func items(_ s: TagStore) -> [Item] { items(s, sections(s)) }
+    func items(_ s: TagStore, _ sections: [Section]) -> [Item] {
+        var out = sections.flatMap { $0.tags.map { Item.tag($0.id) } }
         if let n = createName(s) { out.append(.create(n)) }
         return out
     }

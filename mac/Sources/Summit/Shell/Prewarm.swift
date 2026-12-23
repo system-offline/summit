@@ -146,6 +146,11 @@ import QuartzCore
         queue.append((name, step))
         kick()
     }
+    /// [r32] `idle`, but queued only once things are quiet: while a step waits in the queue every display pass walks all
+    /// the hidden screens (`SummitVeilWalkAll`), so one queued by a click slowed the frames that answer the click.
+    static func idleLater(_ name: String, after s: TimeInterval = 0.8, _ step: @escaping Step) {
+        RunLoop.main.add(Timer(timeInterval: s, repeats: false) { _ in MainActor.assumeIsolated { idle(name, step) } }, forMode: .common)
+    }
     /// The next piece of a build already under way: runs before the other queued steps, in a later run-loop turn.
     static func next(_ name: String = "next", _ body: @escaping @MainActor () -> Void) {
         queue.insert((name, { body(); return false }), at: 0)

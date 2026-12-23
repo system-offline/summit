@@ -96,14 +96,14 @@ final class TagPanelView: LKView {
         let name = m.createName(s)
         create.isHidden = name == nil
         createLine.isHidden = false
+        let sections = m.sections(s), items = m.items(s, sections)   // once: every tag's name is matched
         if let name {
-            let items = m.items(s)
             create.set(name: name, category: m.targetCategory(s), on: m.cursor.map { items.indices.contains($0) && items[$0] == .create(name) } ?? false)
         }
         empty.isHidden = !ids.isEmpty
         emptyLine.isHidden = !ids.isEmpty
-        list.set(sections: m.sections(s), checks: s.checks(ids), counts: { s.count(of: $0) }, items: m.items(s), cursor: m.cursor,
-                 enabled: !ids.isEmpty, noMatch: !m.query.isEmpty && m.sections(s).allSatisfy { $0.tags.isEmpty }, showEmptyCategory: m.query.isEmpty)
+        list.set(sections: sections, checks: s.checks(ids), counts: { s.count(of: $0) }, items: items, cursor: m.cursor,
+                 enabled: !ids.isEmpty, noMatch: !m.query.isEmpty && sections.allSatisfy { $0.tags.isEmpty }, showEmptyCategory: m.query.isEmpty)
         newCat.isHidden = m.addingCategory
         catField.isHidden = !m.addingCategory
         catCancel.isHidden = !m.addingCategory
@@ -240,7 +240,7 @@ final class TagPanelList: LKView {
         c.controlSize = .small
         return c
     }()
-    private var ax: [TagPanelRowAX] = []
+    private var ax: [TagPanelRowAX]?   // made when asked for
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -272,13 +272,73 @@ final class TagPanelList: LKView {
             for t in sec.tags { out.append((.tag(t, checks[t.id] ?? .off, counts(t.id), index[.tag(t.id)]), y, 26)); y += 26 }
         }
         y += 8
+        let old = lines, oldCursor = self.cursor, all = enabled != self.enabled || old.count != out.count
         lines = out
         self.cursor = cursor
         self.enabled = enabled
-        contentHeight = y
-        rebuildAX()
-        needsDisplay = true
-        superview?.superview?.needsLayout = true
+        ax = nil
+        // [r32] Only what changed is drawn again: a song picked with the panel open redrew every tag (300: 15 ms).
+        var changed: [NSRect] = []
+        if !all {
+            for i in out.indices where out[i].1 != old[i].1 || out[i].2 != old[i].2 || !Self.same(out[i].0, cursor, old[i].0, oldCursor) {
+                changed.append(NSRect(x: 0, y: out[i].1, width: bounds.width, height: out[i].2))
+            }
+        }
+        if all || changed.count > 40 { redrawAll() } else { changed.forEach { setNeedsDisplay($0) } }
+        if contentHeight != y { contentHeight = y; superview?.superview?.needsLayout = true }
+    }
+    private static func same(_ a: Line, _ aCursor: Int?, _ b: Line, _ bCursor: Int?) -> Bool {
+        switch (a, b) {
+        case let (.header(x), .header(y)), let (.note(x), .note(y)): return x == y
+        case let (.tag(t, c, n, i), .tag(t2, c2, n2, i2)):
+            return t == t2 && c == c2 && n == n2 && (i != nil && i == aCursor) == (i2 != nil && i2 == bCursor)
+        default: return false
+        }
+    }
+    /// What is on screen now, the rest a slice per frame.
+    private func redrawAll() {
+        let vis = visibleRect
+        guard RowStage.live, vis.height > 0, bounds.height > vis.height * 1.5 else { needsDisplay = true; return }
+        setNeedsDisplay(vis)
+        later = [NSRect(x: 0, y: vis.maxY, width: bounds.width, height: bounds.maxY - vis.maxY), NSRect(x: 0, y: 0, width: bounds.width, height: vis.minY)]
+            .filter { $0.height > 0 }
+        if !slicing { slicing = true; nextSlice() }
+    }
+    private var later: [NSRect] = []
+    private var slicing = false
+    private func nextSlice() {
+        let t = Timer(timeInterval: 0.012, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard var r = self.later.first else { self.slicing = false; return }
+                self.setNeedsDisplay(NSRect(x: 0, y: r.minY, width: r.width, height: min(400, r.height)))
+                r.origin.y += 400; r.size.height -= 400
+                if r.height > 0 { self.later[0] = r } else { self.later.removeFirst() }
+                self.nextSlice()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+    }
+    /// The checkbox, drawn once per state (an NSButtonCell draw per row was most of the list's drawing).
+    private static var boxes: [Int: NSImage] = [:]
+    private func box(_ c: TagCheck) -> NSImage {
+        let key = (c == .on ? 1 : c == .mixed ? 2 : 0) + (enabled ? 10 : 0) + Int((window?.backingScaleFactor ?? 2) * 100)
+        if let i = Self.boxes[key] { return i }
+        let size = NSSize(width: 16, height: 16), scale = window?.backingScaleFactor ?? 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(16 * scale), pixelsHigh: Int(16 * scale), bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let g = NSGraphicsContext(bitmapImageRep: rep) else { return NSImage(size: size) }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = g
+        check.state = c == .on ? .on : c == .mixed ? .mixed : .off
+        check.isEnabled = enabled
+        effectiveAppearance.performAsCurrentDrawingAppearance { check.draw(withFrame: NSRect(origin: .zero, size: size), in: self) }
+        NSGraphicsContext.restoreGraphicsState()
+        let img = NSImage(size: size)
+        img.addRepresentation(rep)
+        Self.boxes[key] = img
+        return img
     }
 
     static func noteHeight(_ s: String, width: CGFloat) -> CGFloat {
@@ -300,9 +360,7 @@ final class TagPanelList: LKView {
                 let on = item != nil && item == cursor
                 if on { (focused ? NSTokens.selection : NSTokens.hover).setFill(); r.fill() } else if hoverRow == i && enabled { NSTokens.hover.setFill(); r.fill() }
                 let alpha: CGFloat = enabled ? 1 : 0.45
-                check.state = c == .on ? .on : c == .mixed ? .mixed : .off
-                check.isEnabled = enabled
-                check.draw(withFrame: NSRect(x: 10, y: y + 5, width: 16, height: 16), in: self)
+                box(c).draw(in: NSRect(x: 10, y: y + 5, width: 16, height: 16), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 TagsUI.color(t).withAlphaComponent(alpha).setFill()
                 NSBezierPath(ovalIn: NSRect(x: 12 + 13 + 8, y: y + 10, width: 6, height: 6)).fill()
                 let ns = NSAttributedString(string: String(n), attributes: [.font: LKText.tabular(10), .foregroundColor: NSTokens.faint.withAlphaComponent(NSTokens.faint.alphaComponent * alpha)])
@@ -323,9 +381,13 @@ final class TagPanelList: LKView {
     }
     override func mouseMoved(with e: NSEvent) {
         let r = row(at: convert(e.locationInWindow, from: nil))
-        if r != hoverRow { hoverRow = r; needsDisplay = true }
+        if r != hoverRow { hover(r) }
     }
-    override func mouseExited(with e: NSEvent) { if hoverRow != nil { hoverRow = nil; needsDisplay = true } }
+    override func mouseExited(with e: NSEvent) { if hoverRow != nil { hover(nil) } }
+    private func hover(_ r: Int?) {
+        for i in [hoverRow, r].compactMap({ $0 }) where lines.indices.contains(i) { setNeedsDisplay(NSRect(x: 0, y: lines[i].1, width: bounds.width, height: lines[i].2)) }
+        hoverRow = r
+    }
     override func mouseDown(with e: NSEvent) {
         guard let i = row(at: convert(e.locationInWindow, from: nil)), case .tag(let t, _, _, _) = lines[i].0, enabled else { return }
         panel?.activate(.tag(t.id))
@@ -361,7 +423,7 @@ final class TagPanelList: LKView {
             return e
         }
     }
-    override func accessibilityChildren() -> [Any]? { ax }
+    override func accessibilityChildren() -> [Any]? { if ax == nil { rebuildAX() }; return ax }
     func press(_ tag: Int) -> Bool { guard enabled else { return false }; panel?.activate(.tag(tag)); return true }
     func screenRect(_ r: NSRect) -> NSRect { window?.convertToScreen(convert(r, to: nil)) ?? .zero }
 }
