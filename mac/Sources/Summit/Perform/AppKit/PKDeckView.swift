@@ -1034,39 +1034,6 @@ import SwiftUI
 /// The deck's lights role tag (LEAD / BLEND / LAYER menu). The mix state changes at 4 Hz while mixing; this reads it
 /// in AppKit and hands SwiftUI a new `LightRoleMenu` only when what the tag shows changes (no SwiftUI body per step).
 
-@MainActor final class PKRoleTagView: NSView {
-    let deck: Int
-    private let host = NSHostingView<AnyView>(rootView: AnyView(EmptyView()))
-    private var face: LightRoleFace?
-    private var obs: PKObservation?
-    private(set) var size: CGSize = .zero
-    var onSize: (() -> Void)?
-
-    init(deck: Int) {
-        self.deck = deck
-        super.init(frame: .zero)
-        host.sizingOptions = []
-        addSubview(host)
-        read()   // first face now (SwiftUI measures this view right after making it)
-        obs = PKObservation { [weak self] in self?.read() }
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-
-    private func read() {
-        let m = LightModel.shared
-        let s = m.mix
-        let f: LightRoleFace? = m.isOn && s.mode == .auto && s.roles.indices.contains(deck)
-            ? LightRoleFace(role: s.roles[deck], tag: LightMixText.tag(s, deck), held: s.hold == deck, choice: s.choices[deck]) : nil
-        guard f != face || (f == nil && size != .zero) else { return }
-        face = f
-        host.rootView = f.map { AnyView(LightRoleMenu(deck: deck, face: $0)) } ?? AnyView(EmptyView())
-        let fit: CGSize = f == nil ? .zero : { let z = NSHostingController(rootView: host.rootView).sizeThatFits(in: CGSize(width: 400, height: 100)); return CGSize(width: ceil(z.width), height: ceil(z.height)) }()
-        host.frame = CGRect(origin: .zero, size: fit)
-        if fit != size { size = fit; onSize?() }
-    }
-}
-
 /// The 4-deck ⋯ popover: feature row, stems and the grid editor, in a SwiftUI popover (low frequency) that uses the
 /// same SwiftUI pieces as before.
 @MainActor final class PKOverflowController: NSViewController {

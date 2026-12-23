@@ -204,7 +204,11 @@ import SwiftUI
         }
         screenActive = on
         if on { catchUp() }
-        state.active = on
+        // [r34] The SwiftUI regions (the timeline) catch up a few frames after the switch, not in its frame.
+        if on, RowStage.live, window != nil {
+            SummitVeilActing(0.1)
+            ShellRunLoop.after(0.03) { [weak self] in if let self, self.screenActive { self.state.active = true } }
+        } else { state.active = on }
         mark("state")
         behaviour?.setActive(on)
         mark("behaviour")

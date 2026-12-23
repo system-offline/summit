@@ -356,7 +356,7 @@ import SwiftUI
     let d: Int
     let model: PerformModel
     let state: PKScreenState
-    private let role: PKRoleTagView
+    private let role: LightRoleTagView
     private let rig = LightRigStripView(frame: .zero)
     private var obs: PKObservation?
     private var id: String?
@@ -374,9 +374,9 @@ import SwiftUI
 
     init(d: Int, model: PerformModel, state: PKScreenState) {
         self.d = d; self.model = model; self.state = state
-        role = PKRoleTagView(deck: d)
+        role = LightRoleTagView(deck: d)
         super.init(frame: .zero)
-        role.onSize = { [weak self] in self?.roleChanged() }
+        role.onResize = { [weak self] in self?.roleChanged() }
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         rig.deck = d
         addSubview(role)

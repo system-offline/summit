@@ -143,9 +143,14 @@ import SwiftUI
         let maxFPS: Float? = m.isOn || side == "pixels" ? nil : 12   // [uifix] lighting off: a slow demo, not 120 fps
 
         if let source {
-            if stage == nil || key != stageKey {
-                // a new canvas when switching demo ↔ live ↔ pixels (as the SwiftUI stage's `.id`)
-                if let old = stage { old.source = nil; old.removeFromSuperview() }
+            // [r34] Demo ↔ live ↔ pixels: the same canvas with another source. A new one had AppKit build the window's layer
+            // tree again, and made a Metal layer, in the frame that switched lighting on.
+            if let v = stage, key != stageKey {
+                stageKey = key
+                v.source = source
+                v.setPreset(controls.current.pose, animated: false)
+            }
+            if stage == nil {
                 let tv = CACurrentMediaTime()
                 let v = VizStageView(source: source, offscreen: LightModel.isSnapshot)
                 if LightScreenView.diag { LightScreenView.buildMs.append(("stage canvas: view init", (CACurrentMediaTime() - tv) * 1000)) }
