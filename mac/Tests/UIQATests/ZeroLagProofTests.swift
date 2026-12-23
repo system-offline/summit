@@ -757,15 +757,21 @@ final class ZLRun {
         }
         if s == .library || s == .perform {   // ⌘K, a few letters, Esc; ⌘T
             let w = h.window
+            TagsUI.shared.model = app
+            func pop(_ what: String, _ settle: Double, open: Bool, _ isOpen: @escaping () -> Bool, _ body: @escaping () -> Void) {
+                var ms = 0.0
+                measure(s, "choice", what, settle: settle) { ShellRunLoop.next { let t = CACurrentMediaTime(); body(); ms = (CACurrentMediaTime() - t) * 1000 } }
+                print(String(format: "zerolag popup: %@ %@ %.1f ms in the call", s.rawValue, what, ms))
+                #expect(isOpen() == open, "\(what): the popup is \(isOpen() ? "open" : "closed")")
+            }
+            let kOpen = { ShellPalette.shared.host.isOpen }, tOpen = { TagPalette.shared.isOpen }
             for n in ["", " again"] {
-                measure(s, "choice", "⌘K opens" + n, settle: 0.5) { ShellRunLoop.next { ShellPalette.shared.open(self.app, over: w) } }
-                measure(s, "choice", "⌘K letters" + n, settle: 0.4) {
-                    for (k, q) in ["l", "li", "lig"].enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.08 * Double(k + 1)) { ShellPalette.shared.model?.query = q } }
-                }
-                measure(s, "choice", "⌘K closes" + n, settle: 0.3) { ShellRunLoop.next { ShellPalette.shared.host.close() } }
+                pop("⌘K opens" + n, 0.5, open: true, kOpen) { ShellPalette.shared.open(self.app, over: w) }
+                for q in ["l", "li", "lig"] { pop("⌘K “\(q)”" + n, 0.2, open: true, kOpen) { ShellPalette.shared.model?.query = q } }
+                pop("⌘K closes" + n, 0.3, open: false, kOpen) { ShellPalette.shared.host.close() }
                 let ids = self.app.library.tracks.prefix(3).map(\.id)
-                measure(s, "choice", "⌘T opens" + n, settle: 0.5) { ShellRunLoop.next { TagPalette.shared.open(ids: ids, in: w) } }
-                measure(s, "choice", "⌘T closes" + n, settle: 0.3) { ShellRunLoop.next { TagPalette.shared.close() } }
+                pop("⌘T opens" + n, 0.5, open: true, tOpen) { TagPalette.shared.open(ids: ids, in: w) }
+                pop("⌘T closes" + n, 0.3, open: false, tOpen) { TagPalette.shared.close() }
             }
         }
         if let r = anchor("tagpanel.toggle") {
