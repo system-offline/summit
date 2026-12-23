@@ -842,9 +842,29 @@ final class ZLRun {
                     let wr = t.convert(t.rect(ofRow: t.rows(in: t.visibleRect).location + 2), to: nil)
                     for k in ["first", "next"] {
                         let p = CGPoint(x: wr.minX + 200, y: H - wr.midY + (k == "next" ? 26 : 0))
+                        let was = app.router.route
+                        t.deselectAll(nil); spin(0.1)
                         measure(s, "choice", "song picked, tag panel open, " + k, settle: 0.4) { driver.schedule(driver.click(p)) }
+                        // [r33] Release 32's click fell on Library's other table, kept ready above: nothing was picked, unnoticed.
+                        #expect(t.numberOfSelectedRows == 1, "\(s.rawValue): the click picked \(t.numberOfSelectedRows) songs")
+                        #expect(app.router.route == was, "\(s.rawValue): a click on a song went to \(app.router.route)")
                     }
                     t.deselectAll(nil); spin(0.2)
+                    // A click on an empty part of the screen reaches nothing on the hidden ones.
+                    let cv = h.window.contentView!
+                    func plain(_ p: CGPoint) -> Bool {
+                        guard let v = cv.hitTest(cv.superview!.convert(CGPoint(x: p.x, y: H - p.y), from: nil)) else { return false }
+                        return !(v is NSControl) && !(v is NSTextView) && !v.isHiddenOrVeiled && v.gestureRecognizers.isEmpty && NSStringFromClass(type(of: v)).hasPrefix("Summit.") && v.subviews.count > 3
+                    }
+                    var spots: [CGPoint] = []
+                    for y in stride(from: 60.0, to: H - 20, by: 23) { for x in stride(from: 20.0, to: 1200, by: 87) where plain(CGPoint(x: x, y: y)) { spots.append(CGPoint(x: x, y: y)) } }
+                    let was = app.router.route
+                    for p in spots.prefix(6) {
+                        driver.schedule(driver.click(p)); spin(0.15)
+                        #expect(app.router.route == was, "\(s.rawValue): a click on empty space at \(p) went to \(app.router.route)")
+                        if app.router.route != was { app.router.go(was); spin(0.5) }
+                    }
+                    print("zerolag: \(s.rawValue): \(min(6, spots.count)) clicks on empty space")
                 }
             }
         }

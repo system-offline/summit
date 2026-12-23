@@ -40,7 +40,12 @@ final class LibSongsPane: LKView {
     /// [aklight] A veiled pane (Liked's, kept under the shown tab) takes no clicks.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !NSView.isVeiled(self), let v = super.hitTest(point) else { return nil }
-        if let s = spare?.table.view, v.isDescendant(of: s) { return self }   // the other table is there but not shown
+        // [r33] The other table is there but not shown, and may lie above: the click is the shown table's. (Release 32
+        // answered it with the pane itself, and clicks on songs did nothing.)
+        if let s = spare?.table.view, v.isDescendant(of: s) {
+            guard let t = tableNow?.view, !t.isHidden else { return self }
+            return t.hitTest(superview.map { convert(point, from: $0) } ?? point) ?? self
+        }
         return v
     }
 
@@ -206,7 +211,7 @@ final class LibSongsPane: LKView {
             t.view.isHidden = true
             t.view.frame = NSRect(x: 0, y: now.view.frame.minY, width: now.view.frame.width, height: 0)
             NSView.veiled(t.view, true)
-            self.addSubview(t.view, positioned: .below, relativeTo: self.letters)
+            self.addSubview(t.view, positioned: .below, relativeTo: now.view)   // under the shown one
             self.spare = (name, t)
             Prewarm.idle("songs other table fill") { [weak self] in
                 guard let self, self.spare?.table === t else { return false }
