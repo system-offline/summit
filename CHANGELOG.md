@@ -2,6 +2,16 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 33 · 2026-12-23 · 98e4517c
+- **Library's and Perform's tag filter opens at once:** it used to freeze the screen for about 200 ms every time you opened it.
+- **Closing and opening the sidebar is smooth:** the screen is laid out once and slides. Before, it was laid out again on every step of the slide.
+- **Lighting's tabs don't stutter:** Light shows, Pixel bars, Rig and Videos used to drop up to five frames the first time you opened them. Their files are read in the background and the panels come in over a few frames.
+- **Screens you can't see stay out of the way:** one click could redraw up to 300 buttons and rows on hidden screens. They now wait until you pause, and are up to date when you go there.
+- **Typing in Perform's search is quicker:** a letter takes about 2 ms instead of 4 to 9.
+- **Small popovers open smoothly:** Recordings, Live health and Tools come in over two frames.
+- **Sorting Songs:** the new order is drawn before it is shown.
+- **The lag check covers more:** it now also clicks the sidebar button, every Lighting tab, the Settings list and the popover buttons, and checks that each click did something.
+
 ## Release 32 · 2026-12-23 · 567f595
 - **Tag panel opens without a hitch:** opening it in Library used to freeze the screen for about 90 ms the first time. It now opens and closes without dropping a frame in Library, Liked and Playlists.
 - **Library's Songs tab opens at once:** the first click used to freeze for about 75 ms.
