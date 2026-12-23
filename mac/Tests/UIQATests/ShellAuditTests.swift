@@ -66,6 +66,60 @@ extension UIQA {
         }
     }
 
+    /// [r34] The deck switch in steps, and the stage's one canvas with lighting on and off (pictures: SUMMIT_R34_SHOTS).
+    @Test func deckSwitchAndStageEndComplete() async throws {
+        try await SharedStateGate.run {
+            UIHost.onScreen = true   // on a screen, unseen: the stage only renders there
+            defer { UIHost.onScreen = false }
+            let (app, h) = try host(.perform)
+            defer { LightModel.shared.turnOff(); PerformModel.shared.setDeckCount(2); h.close() }
+            let dir = ProcessInfo.processInfo.environment["SUMMIT_R34_SHOTS"]
+            @MainActor func shot(_ n: String) { if let dir { h.savePNG("\(dir)/\(n).png") } }
+            @MainActor func all<V: NSView>(_ t: V.Type, _ v: NSView) -> [V] { (v.isHiddenOrVeiled ? [] : [v as? V].compactMap { $0 }) + v.subviews.flatMap { all(t, $0) } }
+            await wait(1.5, h)
+            for n in [4, 2, 4, 2] {
+                PerformModel.shared.setDeckCount(n); await wait(0.8, h)
+                #expect(all(PKDeckView.self, h.host).count == n)
+                #expect(all(PKMixerView.self, h.host).count == n / 2)
+                let r = all(PKDeckView.self, h.host).map { $0.convert($0.bounds, to: nil) }
+                for i in r.indices { for j in r.indices where j > i { #expect(r[i].intersection(r[j]).isEmpty, "decks \(i) and \(j) overlap at \(n)") } }
+                shot("perform-\(n)")
+            }
+            app.router.go(.lighting); await wait(1.5, h)
+            let v = try #require(all(VizStageView.self, h.host).first)
+            shot("lighting")
+            // The canvas on the screen, read back on its own render thread (a window's picture has no Metal in it).
+            struct Read: @unchecked Sendable { var image: CGImage?, venue: String?, fixtures = 0 }
+            @MainActor func stage(_ name: String) async throws -> Read {
+                let v = try #require(all(VizStageView.self, h.host).first), r = try #require(v.renderer, "\(name): the canvas has no renderer")
+                let got = await withCheckedContinuation { (c: CheckedContinuation<Read, Never>) in
+                    VizRenderThread.shared.perform {
+                        let i = r.renderImage(width: 1000, height: 480), sc = r.currentScene
+                        c.resume(returning: Read(image: i, venue: sc?.0.name, fixtures: sc?.0.fixtures.count ?? 0))
+                    }
+                }
+                #expect(got.venue == v.source?.venue.name && got.fixtures > 0, "\(name): the renderer shows \(got.venue ?? "nothing")")
+                let i = try #require(got.image), rep = NSBitmapImageRep(cgImage: i)
+                var lit = 0
+                for x in stride(from: 5, to: 1000, by: 10) { for y in stride(from: 5, to: 480, by: 10) {
+                    if let c = rep.colorAt(x: x, y: y), max(c.redComponent, c.greenComponent, c.blueComponent) > 0.12 { lit += 1 }
+                } }
+                print("stage \(name): \(lit) of 4800 points lit, venue \(got.venue ?? "-"), \(got.fixtures) fixtures")
+                if let dir { try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/stage-\(name).png")) }
+                #expect(lit > 20, "\(name): the stage is dark")
+                return got
+            }
+            #expect(all(VizStageView.self, h.host).count == 1 && v.source != nil)
+            let demo = v.source
+            _ = try await stage("demo")
+            LightModel.shared.turnOn(); await wait(2, h)
+            #expect(all(VizStageView.self, h.host).first === v, "a new canvas"); #expect(v.source !== demo, "still the demo")
+            _ = try await stage("live")
+            LightModel.shared.turnOff(); await wait(1, h)
+            _ = try await stage("demo-again")
+        }
+    }
+
     /// ⌘→ in a text field moves the insertion point; the menu's Next Track doesn't get it.
     @Test func commandArrowsStayInTheTextField() async throws {
         try await SharedStateGate.run {
