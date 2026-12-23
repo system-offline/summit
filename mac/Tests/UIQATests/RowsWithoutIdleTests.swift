@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import QuartzCore
 import SummitKit
 import SwiftUI
@@ -203,8 +204,18 @@ extension UIQA {
             let base = Self.median(idle())
             var keys: [Double] = [], refresh: [Double] = [], turns: [Double] = [], lands: [Double] = []
             var shown = pane.shownRowIDs.count
+            if ProcessInfo.processInfo.environment["SUMMIT_PTYPE_SAMPLE"] != nil {   // for a profile: letters for 8 s
+                try? "\(getpid())".write(toFile: ProcessInfo.processInfo.environment["SUMMIT_PTYPE_SAMPLE"]!, atomically: true, encoding: .utf8)
+                let end = CACurrentMediaTime() + 8
+                while CACurrentMediaTime() < end {
+                    for ch in text { SummitVeilActing(0.35); ed.insertText(String(ch), replacementRange: NSRange(location: NSNotFound, length: 0)); h.window.displayIfNeeded(); h.pump(0.02) }
+                    ed.selectAll(nil); ed.delete(nil); h.pump(0.05)
+                }
+                h.pump(0.5)
+            }
             t = CACurrentMediaTime()
             for ch in text {
+                SummitVeilActing(0.35)   // what a real key event says (`insertText` sends none): hidden screens wait
                 let c0 = Self.threadCPU()
                 ed.insertText(String(ch), replacementRange: NSRange(location: NSNotFound, length: 0))
                 h.window.displayIfNeeded()

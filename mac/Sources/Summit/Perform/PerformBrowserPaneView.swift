@@ -150,8 +150,15 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
         override func invalidateIntrinsicContentSize() {}
     }
     final class Cell: NSTextFieldCell {
+        private var storage: NSTextStorage?
         private lazy var editor: Editor = {
-            let e = Editor(); e.isFieldEditor = true
+            // [r33] The classic text engine: TextKit 2 puts a view per text fragment in and out on each letter, and AppKit then
+            // builds the layer tree of the whole window again, hidden screens too (4-7 ms a letter).
+            let c = NSTextContainer(size: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+            let lm = NSLayoutManager(), text = NSTextStorage()
+            text.addLayoutManager(lm); lm.addTextContainer(c)
+            let e = Editor(frame: .zero, textContainer: c); e.isFieldEditor = true
+            storage = text   // a text view made this way doesn't keep its storage
             return e
         }()
         override func fieldEditor(for controlView: NSView) -> NSTextView? { editor }
