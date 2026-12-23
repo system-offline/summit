@@ -37,7 +37,11 @@ final class LibSongsPane: LKView {
     var tablesHidden = false { didSet { if tablesHidden != oldValue { tableNow?.view.isHidden = showEmpty || tablesHidden } } }
 
     /// [aklight] A veiled pane (Liked's, kept under the shown tab) takes no clicks.
-    override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !NSView.isVeiled(self), let v = super.hitTest(point) else { return nil }
+        if let s = spare?.table.view, v.isDescendant(of: s) { return self }   // the other table is there but not shown
+        return v
+    }
 
     init(owner: LibraryViewController, tab: BrowseModel.Tab) {
         self.owner = owner
@@ -102,21 +106,27 @@ final class LibSongsPane: LKView {
         if showGroups, let s = TagsUI.shared.store { groups?.apply(library: app.library, store: s) }
         groups?.isHidden = !showGroups
         groupsLine.isHidden = !showGroups
-        // Columns.
-        var cols: [TrackColumn] = [.index, .liked, .title, .artist, .album]
-        if browse.showTags { cols.append(.tags) }
-        cols += [.bpm, .key, .time]
-        if tab == .songs && browse.songSort == .added { cols.append(.added) }
-        let name = "library.\(tab.rawValue)" + (cols.contains(.added) ? ".added" : "") + (cols.contains(.tags) ? ".tags" : "")
+        // Columns: those of the list shown (a sort's list lands a frame later, and its table comes with it).
+        let (cols, name) = columns(added: tab == .songs && (browse.shownSort(tab) ?? browse.songSort) == .added)
         if name != tableName || tableNow == nil {
-            tableNow?.view.removeFromSuperview()
-            let t = makeTable(cols, name: name)
-            addSubview(t.view, positioned: .below, relativeTo: letters)
+            let old = tableNow, focused = old.map { o in (window?.firstResponder as? NSView)?.isDescendant(of: o.view) == true } ?? false
+            let t: TrackTableController
+            if let s = spare, s.name == name { t = s.table; NSView.veiled(t.view, false) } else {
+                spare?.table.view.removeFromSuperview()
+                t = makeTable(cols, name: name)
+                addSubview(t.view, positioned: .below, relativeTo: letters)
+            }
             t.view.isHidden = tablesHidden
+            // [r32] The other table stays, veiled: Added has its own column, and going to or from it made a new table and
+            // all its rows in one frame (10-15 ms). Not after the Tags column came or went.
+            if let old, tableTags == browse.showTags { NSView.veiled(old.view, true); spare = (tableName, old) } else { old?.view.removeFromSuperview(); spare = nil }
             tableNow = t
             tableName = name
+            tableTags = browse.showTags
             headerSort = nil
+            if focused, let d = t.view.documentView { window?.makeFirstResponder(d) }
         }
+        warmSpare()
         // Keep the selection to rows still listed when the filter changed.
         if filter != lastFilter {
             lastFilter = filter
@@ -146,6 +156,51 @@ final class LibSongsPane: LKView {
         updateLetters(listed.firsts)
         updateSelectionBar()
         needsLayout = true
+    }
+
+    private func columns(added: Bool) -> ([TrackColumn], String) {
+        var cols: [TrackColumn] = [.index, .liked, .title, .artist, .album]
+        if browse.showTags { cols.append(.tags) }
+        cols += [.bpm, .key, .time]
+        if added { cols.append(.added) }
+        return (cols, "library.\(tab.rawValue)" + (added ? ".added" : "") + (cols.contains(.tags) ? ".tags" : ""))
+    }
+
+    /// [r32] Songs' other table (with or without the Added column), kept veiled.
+    private var spare: (name: String, table: TrackTableController)?
+    private var tableTags = false
+    private var spareAsked = false
+    /// Made ahead at idle, then its rows a few per step.
+    private func warmSpare() {
+        guard Prewarm.enabled, KeptScreensHost.Container.softHide, tab == .songs, spare == nil, !spareAsked, !tracks.isEmpty else { return }
+        spareAsked = true
+        let tags = browse.showTags
+        Prewarm.idle("songs other table") { [weak self] in
+            guard let self else { return false }
+            self.spareAsked = false
+            guard self.spare == nil, tags == self.browse.showTags, let now = self.tableNow, !now.view.frame.isEmpty else { return false }
+            let (cols, name) = self.columns(added: !self.tableName.contains(".added"))
+            let t = self.makeTable(cols, name: name)
+            t.view.isHidden = true
+            t.view.frame = NSRect(x: 0, y: now.view.frame.minY, width: now.view.frame.width, height: 0)
+            NSView.veiled(t.view, true)
+            self.addSubview(t.view, positioned: .below, relativeTo: self.letters)
+            self.spare = (name, t)
+            Prewarm.idle("songs other table fill") { [weak self] in
+                guard let self, self.spare?.table === t else { return false }
+                t.update { $0.tracks = self.tracks }
+                t.view.isHidden = false
+                var row = 0
+                Prewarm.idle("songs other table rows") { [weak self] in
+                    guard let self, self.spare?.table === t, let full = self.tableNow?.view.frame.height,
+                          let next = LKWarm.tableRows(t.view, full: full, from: row) else { return false }
+                    row = next
+                    return true
+                }
+                return false
+            }
+            return false
+        }
     }
 
     private var firsts: [(String, Int)]?

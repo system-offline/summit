@@ -180,6 +180,7 @@ open class FastRowView: NSTableRowView {
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        layerContentsPlacement = .topLeft   // a row waiting for its turn (`RowStage`) isn't stretched to its new width
         // The row's control cells (buttons, chips) draw into the row's own layer: one layer per row (each layer a
         // scroll brings on screen is committed and uploaded to the render server; a row was 4).
         canDrawSubviewsIntoLayer = true
@@ -273,12 +274,29 @@ open class FastRowView: NSTableRowView {
     // Tooltips: the cell under the pointer, else the row's.
     open override func layout() {
         super.layout()
+        plainColour()
         if lastTipSize != bounds.size {
             lastTipSize = bounds.size
-            removeAllToolTips()
-            addToolTip(bounds, owner: self, userData: nil)
+            RowTips.queue(self)
         }
     }
+    /// Registers the row's tooltip areas (`RowTips` calls it when things are quiet).
+    func refreshTips() {
+        removeAllToolTips()
+        addToolTip(bounds, owner: self, userData: nil)
+    }
+
+    // [r32] Staged redraws (`RowStage`).
+    var stage: RowStage? { nil }
+    open override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set { if newValue, stage?.hold(self) == true { return }; super.needsDisplay = newValue }
+    }
+    open override func setNeedsDisplay(_ r: NSRect) {
+        if stage?.hold(self) == true { return }
+        super.setNeedsDisplay(r)
+    }
+    func displayNow() { super.needsDisplay = true }
     private var lastTipSize: CGSize = .zero
 }
 
@@ -372,6 +390,18 @@ final class FastRowTextElement: NSAccessibilityElement {
             let r = row.drawnRect(index)
             // Parent space is unflipped (origin bottom-left).
             return row.isFlipped ? NSRect(x: r.minX, y: row.bounds.height - r.maxY, width: r.width, height: r.height) : r
+        }
+    }
+}
+
+extension NSView {
+    /// [r32] 8 bits a channel for what this view draws. AppKit draws into a sublayer of the view's layer, and on an XDR
+    /// display gave it a half-float bitmap (1 MB a table row, slower to fill and to blend text into). For views that
+    /// draw flat sRGB colours and text; a view with gradients keeps the deep one.
+    func plainColour() {
+        guard let subs = layer?.sublayers else { return }
+        for l in subs where l.delegate == nil || l.delegate === self {
+            if l.contentsFormat != .RGBA8Uint { l.contentsFormat = .RGBA8Uint }
         }
     }
 }

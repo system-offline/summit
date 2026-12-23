@@ -188,6 +188,20 @@ import SwiftUI
     }
     private var defaultsToken: NSObjectProtocol?
     private(set) var active = false
+    /// [r31] Changed on another screen (Library's tag panel): follows at idle, not in the frame that opened that panel.
+    private var prefsStale = false
+    private func prefsChanged() {
+        guard Prewarm.enabled, !active else { detailView?.defaultsChanged(); return }
+        guard !prefsStale, detailView?.prefsDiffer == true else { return }
+        prefsStale = true
+        Prewarm.idle("playlists tag panel follows") { [weak self] in self?.followPrefs(); return false }
+    }
+    private func followPrefs() {
+        guard prefsStale else { return }
+        prefsStale = false
+        detailView?.defaultsChanged()
+        if !active { layoutSubtreeIfNeeded() }
+    }
     /// While set, the lists (tree, track table) are shown down to this y only: they grow a step at a time (`PLGrower`)
     /// instead of making every visible row on one frame. Nil = full.
     var growLimit: CGFloat?
@@ -339,8 +353,8 @@ import SwiftUI
         // The tag panel's open / width (@AppStorage elsewhere: ⌥⌘T, the Library) and the table's Tags column.
         defaultsToken = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
             // A store saving off the main thread posts there: hop (aklower's FX strip trapped on that).
-            if Thread.isMainThread { MainActor.assumeIsolated { self?.detailView?.defaultsChanged() } }
-            else { ShellRunLoop.next { self?.detailView?.defaultsChanged() } }
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.prefsChanged() } }
+            else { ShellRunLoop.next { self?.prefsChanged() } }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -371,6 +385,7 @@ import SwiftUI
 
     func setActive(_ on: Bool) {
         active = on
+        if on { followPrefs() }
         if on { filling = false; if holdTree { holdTree = false; needsLayout = true } }
         if on, Self.trace { print("[pl] views at show " + Self.viewCount(self)) }
         // A revisit with nothing changed while hidden (same model, same param) does no work: no refresh, no layout.
@@ -588,7 +603,7 @@ import SwiftUI
 
     private(set) var shown: ShownPlaylist?
     private var noPlaylists = false
-    var selection = Set<String>() { didSet { if selection != oldValue { tagSelection.ids = Array(selection) } } }   // the tag panel's leaf reads it
+    var selection = Set<String>() { didSet { if selection != oldValue { tagHost?.set(ids: Array(selection)) } } }   // the tag panel's leaf reads it
     var sort: TrackSort?
     var tracks: [Track] = []
     private var offMap = 0
@@ -646,12 +661,10 @@ import SwiftUI
     }
     // Hosted SwiftUI (low frequency)
     var smartHost: PLSmartEditorView?   // [akplaylists] AppKit rule editor
-    /// [akplaylists] The track selection as the tag panel sees it (read only by `PLTagPanelLeaf`).
-    let tagSelection = PLTagSelection()
     var buildHost: PLBuildDrawerView?
     var setCheckPopover: NSPopover?
     let buildLine = ShellLine()
-    var tagHost: PLHostingView?
+    var tagHost: TagPanelView?
     let tagDivider = PLDividerView()
     private var tagOpen = TagPanelPrefs.state.open   // [aklib] tag panel prefs live in FastPrefs (TagPanelPrefs.state)
     private var tagWidth = TagPanelPrefs.state.width
@@ -798,6 +811,7 @@ import SwiftUI
 
     func playingChanged() { if mode == .playlist { updateTable() } }
 
+    var prefsDiffer: Bool { TagPanelPrefs.state.open != tagOpen || TagPanelPrefs.state.width != tagWidth || BrowseModel.shared.showTags != showTags }
     func defaultsChanged() {
         let open = TagPanelPrefs.state.open
         let w = TagPanelPrefs.state.width
@@ -1010,11 +1024,15 @@ import SwiftUI
         }
     }
 
-    /// The tag panel's host, made once (the selection reaches it through `tagSelection`). Open or not, as the prefs say.
+    /// The tag panel, made once, ahead of its first opening. Open or not, as the prefs say.
     func makeTagPanel() {
-        guard tagOpen, shown != nil, tagHost == nil else { return }
-        let h = PLHostingView(); tagHost = h; addSubview(h); h.uiAnchor("tagpanel", fit: false)
-        h.rootView = AnyView(PLTagPanelLeaf(sel: tagSelection).modifier(env))
+        guard shown != nil, tagHost == nil else { return }
+        let h = TagPanelView(app: app)   // [r31] Library's native panel (the SwiftUI one took 13-50 ms to open)
+        tagHost = h
+        h.isHidden = !tagOpen
+        h.set(ids: Array(selection))
+        h.uiAnchor("tagpanel", fit: false)
+        addSubview(h)
     }
 
     /// The body around the table: hints or the smart editor, the selection bar, footer, empty states, the Build drawer.
@@ -1975,10 +1993,3 @@ extension Array where Element == Track {
     }
 }
 
-/// [akplaylists] The selected track ids for the (SwiftUI) tag panel: a selection change re-evaluates only the leaf
-/// that reads it, not a screen-wide body and not a new hosting root.
-@MainActor @Observable final class PLTagSelection { var ids: [String] = [] }
-struct PLTagPanelLeaf: View {
-    let sel: PLTagSelection
-    var body: some View { TagPanel(ids: sel.ids) }
-}

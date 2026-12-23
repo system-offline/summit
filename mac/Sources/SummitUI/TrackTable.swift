@@ -891,6 +891,7 @@ final class FitScrollView: NSScrollView {
         if let t = tiled, t.size == bounds.size, t.docHeight == doc, contentView.frame.width == t.clipWidth { return }
         // [swlib] The clip view goes wide and back (the gutter) in here, and AppKit refitted the columns both times and saved
         // them: two waits for the preferences daemon for every height step or resize frame. `layout` fits them, once.
+        if let t = tiled, abs(t.size.width - bounds.width) > 50 { (documentView as? IceTableView)?.stage.begin() }   // a panel opened / closed
         let table = documentView as? NSTableView, style = table?.columnAutoresizingStyle
         if let table { table.columnAutoresizingStyle = .noColumnAutoresizing }
         super.tile()
@@ -965,8 +966,15 @@ final class IceTableView: NSTableView {
         }
         super.mouseDown(with: e)
     }
+    /// [r32] Its rows' redraws, a few per frame when all of them change at once.
+    private(set) lazy var stage = RowStage(self)
+    override func layout() {
+        super.layout()
+        stage.release()
+    }
     /// [aklib] Reloaded rows: their drawn text (FastRowView cells) is made again.
     override func reloadData() {
+        stage.begin()
         coordinator?.cellsToken += 1
         super.reloadData()
     }
@@ -1060,11 +1068,15 @@ final class IceRowView: FastRowView {
         let r = heart == nil ? .null : (Self.heartRect(table, row: self) ?? .null)
         if tipsDirty || r != tipRect || toolTipsReset {
             tipsDirty = false; tipRect = r; toolTipsReset = false
-            // The row's cells carry no tips except the Liked column's: the heart's box is the only tooltip rect.
-            removeAllToolTips()
-            if !r.isNull { addToolTip(r, owner: self, userData: nil) }
+            RowTips.queue(self)
         }
     }
+    /// The row's cells carry no tips except the Liked column's: the heart's box is the only tooltip rect.
+    override func refreshTips() {
+        removeAllToolTips()
+        if !tipRect.isNull { addToolTip(tipRect, owner: self, userData: nil) }
+    }
+    override var stage: RowStage? { (superview as? IceTableView)?.stage }
     private var toolTipsReset = false
     override func setFrameSize(_ newSize: NSSize) {
         if newSize != frame.size { toolTipsReset = true }

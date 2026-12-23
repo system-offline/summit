@@ -1,0 +1,87 @@
+import AppKit
+
+/// [r32] A table whose every visible row changes at once (the tag panel narrows it, a sort reorders it) redraws them a
+/// few per frame, top down: forty rows in one frame took 10-14 ms, more than a 120 Hz frame. Until its turn (about
+/// 25 ms for a full screen) a row keeps the picture it had. A scroll meanwhile draws everything that is left.
+@MainActor public final class RowStage: NSObject {
+    /// On in the running app (`Prewarm.enabled`); off, rows draw at once, as snapshot tests expect.
+    public static var live = false
+    static let perFrame = 12
+    static let minRows = 16
+
+    private weak var table: NSTableView?
+    private var held: [ObjectIdentifier: FastRowView] = [:]
+    private var link: CADisplayLink?
+    private var top: CGFloat = 0
+    private var ticks = 0
+    private(set) var holding = false
+
+    init(_ t: NSTableView) { table = t }
+
+    func begin() {
+        guard Self.live, !holding, let table, let w = table.window, w.occlusionState.contains(.visible), !table.isHiddenOrHasHiddenAncestor,
+              table.rows(in: table.visibleRect).length >= Self.minRows else { return }
+        holding = true
+        ticks = 0
+        top = table.visibleRect.minY
+        table.needsLayout = true   // `IceTableView.layout` draws the first rows in this same frame
+        let l = table.displayLink(target: self, selector: #selector(tick))
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    /// True: the row waits for its turn. Never a row with nothing drawn yet.
+    func hold(_ v: FastRowView) -> Bool {
+        guard holding, let table, v.superview === table, v.layer?.contents != nil else { return false }
+        if abs(table.visibleRect.minY - top) > 0.5 { finish(); return false }
+        held[ObjectIdentifier(v)] = v
+        return true
+    }
+
+    func release(_ n: Int = RowStage.perFrame) {
+        guard !held.isEmpty else { return }
+        let next = held.values.sorted { $0.frame.minY < $1.frame.minY }.prefix(n)
+        for v in next { held[ObjectIdentifier(v)] = nil; v.displayNow() }
+    }
+
+    func finish() {
+        guard holding else { return }
+        holding = false
+        link?.invalidate(); link = nil
+        let left = held.values
+        held = [:]
+        left.forEach { $0.displayNow() }
+    }
+
+    @objc private func tick() {
+        ticks += 1
+        if let table, abs(table.visibleRect.minY - top) <= 0.5, table.window != nil { release() } else { finish(); return }
+        if held.isEmpty, ticks >= 2 { finish() }
+    }
+}
+
+/// [r32] Tooltip areas of rows that moved or resized, registered a few rows at a time once things are quiet: for forty
+/// rows AppKit's tracking areas took a fifth of the frame. (A tooltip needs the pointer to rest far longer than this.)
+@MainActor enum RowTips {
+    private static var rows: [ObjectIdentifier: () -> FastRowView?] = [:]
+    private static var timer: Timer?
+    private static var quietFrom = 0.0
+    static func queue(_ v: FastRowView) {
+        guard RowStage.live else { v.refreshTips(); return }
+        rows[ObjectIdentifier(v)] = { [weak v] in v }
+        quietFrom = CACurrentMediaTime() + 0.3
+        if timer == nil { schedule(0.3) }
+    }
+    private static func schedule(_ after: TimeInterval) {
+        let t = Timer(timeInterval: after, repeats: false) { _ in MainActor.assumeIsolated { run() } }
+        RunLoop.main.add(t, forMode: .default)
+        timer = t
+    }
+    private static func run() {
+        timer = nil
+        let wait = quietFrom - CACurrentMediaTime()
+        if wait > 0.005 { schedule(wait); return }   // more rows came meanwhile
+        for k in rows.keys.prefix(6) { rows.removeValue(forKey: k)?()?.refreshTips() }
+        if !rows.isEmpty { schedule(0.02) }
+    }
+}

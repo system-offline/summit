@@ -436,6 +436,7 @@ final class SidebarDividerView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
+        RowStage.live = Prewarm.enabled
         if prebuilt { Prewarm.attach(self) } else if kept.make != nil { queueAhead() }
     }
 

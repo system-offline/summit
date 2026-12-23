@@ -75,6 +75,9 @@ final class LibArtistsPane: LKView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Veiled (kept under the shown tab): takes no clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
+
     func apply() {
         guard let app else { return }
         let library = app.library

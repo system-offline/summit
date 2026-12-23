@@ -62,15 +62,21 @@ final class TagPanelView: LKView {
         catField.target = self; catField.action = #selector(categorySubmitted)
         catCancel.action = { [weak self] in self?.endCategory() }
         [title, count, close, headLine, field, create, createLine, empty, emptyLine, scroll, footLine, newCat, catField, catCancel].forEach(addSubview)
-        watch = ShellObservation(read: { [weak self] in self?.read() }, apply: { [weak self] in self?.refresh() })
+        watch = ShellObservation(read: { [weak self] in self?.read() }, apply: { [weak self] in
+            guard let self else { return }
+            if self.isHidden { self.stale = true } else { self.refresh() }   // closed: caught up when it opens
+        })
     }
     required init?(coder: NSCoder) { fatalError() }
 
     private var store: TagStore? { app?.tags }
+    private var stale = true
+    override var isHidden: Bool { didSet { if !isHidden, stale { refresh() } } }
 
     func set(ids new: [String]) {
         guard new != ids else { return }
         ids = new
+        if isHidden { stale = true; return }
         m.cursor = nil
         refresh()
     }
@@ -82,6 +88,7 @@ final class TagPanelView: LKView {
 
     func refresh() {
         guard let s = store else { return }
+        stale = false
         let n = Set(ids).count
         count.isHidden = ids.isEmpty
         if !ids.isEmpty { count.set(LKText.mono(TagPanelS.selected(n), 10.5, NSTokens.tube)) }

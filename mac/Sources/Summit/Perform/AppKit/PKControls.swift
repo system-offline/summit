@@ -600,6 +600,10 @@ final class PKMenuItem: NSMenuItem {
     private func w(_ k: Int) -> CGFloat { PKFont.width(options[k].uppercased(), font, kern: 1.2) + 2 * pad }
     var idealWidth: CGFloat { options.indices.reduce(0) { $0 + w($1) } }
     var idealHeight: CGFloat { compact ? 22 : 26 }
+    var segmentCenters: [CGFloat] {
+        var x: CGFloat = 0
+        return options.indices.map { k in defer { x += w(k) }; return x + w(k) / 2 }
+    }
 
     override func draw(_ r: NSRect) {
         var x: CGFloat = 0

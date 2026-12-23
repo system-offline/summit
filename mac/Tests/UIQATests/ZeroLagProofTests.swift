@@ -282,6 +282,7 @@ final class ZLRun {
         if Prewarm.enabled {
             let t0 = CACurrentMediaTime()
             for _ in 0..<300 where Prewarm.pending > 0 { h.pump(0.05) }
+            for _ in 0..<4 { h.pump(0.1); for _ in 0..<100 where Prewarm.pending > 0 { h.pump(0.05) } }   // steps waiting for a list off the main thread
             let worst = LightScreenView.buildMs.map(\.1).max() ?? 0
             print("zerolag: launch warm-up " + LightLaunchWarm.log.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + " ms; bar atoms worst " + String(format: "%.1f", LightPrewarm.log.map(\.1).max() ?? 0))
             print("zerolag: lighting prewarm \(LightScreenView.prewarmed ? "done" : "NOT DONE"), passes " + LightScreenView.buildMs.map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ") + String(format: " ms (worst %.1f)", worst))
@@ -575,6 +576,25 @@ final class ZLRun {
             let other: Screen = s == .perform ? .library : .perform
             while Self.now < end { switchTo(other); spinWhileBusy(); spin(0.15); switchTo(s); spinWhileBusy(); spin(0.15) }
         }
+        if T.env["SUMMIT_ZEROLAG_ONLY"] == nil || T.env["SUMMIT_ZEROLAG_ONLY"] == "choices" { choices(s) }
+        if T.env["SUMMIT_ZEROLAG_ONLY"] == "tag panel", let r = anchor("tagpanel.toggle") {
+            for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) {
+                for n in ["opens", "closes"] { measure(s, "choice", "tag panel " + n, settle: 0.4) { driver.schedule(driver.click(r)) } }
+            }
+            if T.env["SUMMIT_LAYER_DEPTHS"] != nil {   // which layers hold deep-colour bitmaps
+                func walk(_ l: CALayer, _ p: String) {
+                    let cls: String = l.delegate.map { String(describing: type(of: $0)) } ?? String(describing: type(of: l))
+                    let n: String = p + "/" + String(cls.prefix(28))
+                    if let c = l.contents {
+                        let d: String = String(describing: c).components(separatedBy: .newlines).joined(separator: " ")
+                        print("depth", l.contentsFormat.rawValue, Int(l.bounds.width), Int(l.bounds.height), String(d.prefix(150)), String(n.suffix(90)))
+                    }
+                    l.sublayers?.forEach { walk($0, n) }
+                }
+                if let l = h.window.contentView?.superview?.layer { walk(l, "") }
+            }
+            return
+        }
         switch s {   // content to scroll
         case .search: app.router.go(.search, "q:night drive"); spin(1.5)
         case .playlists: app.router.go(.playlists, "1"); spin(1.0)
@@ -588,6 +608,7 @@ final class ZLRun {
             for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) { typing(s) }
             return
         }
+        if T.env["SUMMIT_ZEROLAG_ONLY"] == "choices" { return }
         if T.env["SUMMIT_ZEROLAG_ONLY"] == "context menu" {   // the lists' row menus, each from no selection
             for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) {
                 for t in all(NSTableView.self) where t.numberOfRows > 1 && !(t is NSOutlineView) {
@@ -715,6 +736,30 @@ final class ZLRun {
     }
 
     /// Typing in search / filter fields.
+    /// [r31] Every tab, sort order and mode switch on screen, and the tag panel: a real click on each, the FIRST one
+    /// after launch included. (Library's Songs tab froze for 75 ms on its first click and nothing here clicked it: the
+    /// walk went to it between two measurements.) Ends as it began.
+    func choices(_ s: Screen) {
+        func click(_ v: NSView, _ x: CGFloat? = nil, _ what: String) {
+            let r = rect(v), p = CGPoint(x: x.map { r.minX + $0 } ?? r.midX, y: r.midY)
+            measure(s, "choice", what, settle: 0.5) { driver.schedule(driver.click(p)) }
+        }
+        let tabs = all(LKTab.self)
+        if s == .library {
+            for t in tabs where t.title != L("tab.liked") { click(t, nil, "tab " + t.title) }
+            for t in tabs where t.title != L("tab.liked") { click(t, nil, "tab " + t.title + " again") }
+        }
+        for v in all(NSView.self) {
+            guard let c = v as? any SegmentedChoices else { continue }
+            if let p = c as? PKSegmented, p.options == ["2", "4"] { continue }   // "deck switch" does it
+            for (k, x) in c.segmentCenters.enumerated() { click(c, x, "\(name(c)) choice \(k + 1)") }
+            if let x = c.segmentCenters.first { click(c, x, "\(name(c)) back to 1") }
+        }
+        if let r = anchor("tagpanel.toggle") {
+            for n in ["opens", "closes"] { measure(s, "choice", "tag panel " + n, settle: 0.6) { driver.schedule(driver.click(r)) } }
+        }
+    }
+
     func typing(_ s: Screen) {
         let fields = all(NSTextField.self).filter { f in
             guard f.isEditable, f.isEnabled else { return false }

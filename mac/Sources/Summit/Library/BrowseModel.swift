@@ -139,14 +139,16 @@ final class BrowseModel {
         var spelled: String? = nil }
     @ObservationIgnored private var listCache: [Tab: (ListKey, ListResult)] = [:]
     /// Another library altogether (tests: two apps in one process).
-    func forgetLists() { listJobs.values.forEach { $0.1.cancel() }; listJobs = [:]; listCache = [:] }
+    func forgetLists() { listJobs = [:]; listCache = [:] }
     /// [perf100k] Libraries with at least this many tracks compute their lists off the main thread: the last list
     /// stays up (and interactive) until the new one lands; a newer query cancels an older one (stale results are
     /// dropped). Smaller libraries compute in place (a few ms).
-    static var backgroundRows = 8_000
+    static var backgroundRows = 8_000 { didSet { listBackgroundRows = min(1_500, backgroundRows) } }
+    /// [r31] Songs and Liked: sorting 4,000 tracks took 10-14 ms on the main thread; the new order lands a frame later.
+    private(set) static var listBackgroundRows = 1_500
     /// Bumped when a list computed off the main thread lands (views that read a list re-render).
     private(set) var listToken = 0
-    @ObservationIgnored private var listJobs: [Tab: (ListKey, Task<Void, Never>)] = [:]
+    @ObservationIgnored private var listJobs: [Tab: ListKey] = [:]   // the list each tab waits for; an older one landing is dropped
 
     func list(_ tab: Tab, _ library: LibraryStore) -> (indices: [Int], tracks: [Track]) {
         let r = listResult(tab, library)
@@ -156,8 +158,8 @@ final class BrowseModel {
     func listResult(_ tab: Tab, _ library: LibraryStore) -> ListResult {
         _ = listToken   // observed: a list landing from the background re-renders the reader
         let (key, job) = makeJob(tab, library)
-        if let c = listCache[tab], c.0 == key { listJobs[tab]?.1.cancel(); listJobs[tab] = nil; return c.1 }
-        if library.tracks.count >= Self.backgroundRows, let shown = listCache[tab] {
+        if let c = listCache[tab], c.0 == key { listJobs[tab] = nil; return c.1 }
+        if library.tracks.count >= Self.listBackgroundRows, let shown = listCache[tab] {
             startJob(tab, key, job)
             return shown.1
         }
@@ -165,6 +167,9 @@ final class BrowseModel {
         listCache[tab] = (key, r)
         return r
     }
+
+    /// [r32] The sort of the list `listResult` last gave (the picked sort's list may still be on its way).
+    func shownSort(_ tab: Tab) -> SongSort? { listCache[tab]?.0.sort }
 
     private func makeJob(_ tab: Tab, _ library: LibraryStore) -> (ListKey, ListJob) {
         let grouped = tab != .liked && songSort == .grouped
@@ -178,16 +183,22 @@ final class BrowseModel {
     }
 
     private func startJob(_ tab: Tab, _ key: ListKey, _ job: ListJob) {
-        guard listJobs[tab]?.0 != key else { return }
-        listJobs[tab]?.1.cancel()
-        let task = Task { @MainActor [weak self] in
-            let r = await Task.detached(priority: .userInitiated) { job.run() }.value
-            guard let self, !Task.isCancelled, let r, self.listJobs[tab]?.0 == key else { return }
+        guard listJobs[tab] != key else { return }
+        listJobs[tab] = key
+        run(job) { [weak self] r in
+            guard let self, let r, self.listJobs[tab] == key else { return }
             self.listCache[tab] = (key, r)
             self.listJobs[tab] = nil
             self.listToken &+= 1
         }
-        listJobs[tab] = (key, task)
+    }
+    /// Off the main thread, back through the run loop (a Task on the main actor waits while an event is being handled).
+    private func run(_ job: ListJob, _ done: @escaping @MainActor @Sendable (ListResult?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = job.run()
+            RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { done(r) } }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
     }
 
     /// [aklists] A big library's Songs and Liked lists, computed off the main thread as soon as it loads, so the
@@ -198,6 +209,18 @@ final class BrowseModel {
             let (key, job) = makeJob(tab, library)
             startJob(tab, key, job)
         }
+    }
+
+    /// [r31] True when this tab's list is there; else it is computed off the main thread, whatever the library's size (a
+    /// pane made ahead waits for it: sorting on the main thread took 54 ms), and `then` runs once it has landed.
+    func prepare(_ tab: Tab, _ library: LibraryStore, then: @escaping @MainActor @Sendable () -> Void) -> Bool {
+        let (key, job) = makeJob(tab, library)
+        if let c = listCache[tab], c.0 == key { return true }
+        run(job) { [weak self] r in
+            if let self, let r, self.listCache[tab]?.0 != key { self.listCache[tab] = (key, r) }
+            then()
+        }
+        return false
     }
 
     /// One list computation over value snapshots (runs on or off the main thread).

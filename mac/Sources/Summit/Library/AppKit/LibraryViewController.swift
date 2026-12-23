@@ -131,7 +131,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
                 // Then Liked's (its own sidebar entry). (A prebuilt hidden pane used to add ~23 ms to every later
                 // switch: its table's fit wrote UserDefaults.standard; TrackColumnPrefs now.)
                 if ProcessInfo.processInfo.environment["AKLIB_NOLIKEDWARM"] == nil {
-                    queueLikedStep()
+                    warmTabs = [.liked, .songs, .artists].filter { $0 != self.tab }
+                    queueTabStep()
                 }
             }
             }
@@ -154,8 +155,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     func shellScreenDidShow() {
         endWarmRows()
-        endLikedRows()
-        shown = true
+        if prefsStale { followTagPrefs() }
+        shown = true   // (the other tabs' rows go on being made, veiled, at idle)
         islands.shown = true
         let was = tab
         applyRoute(router.route)
@@ -211,7 +212,19 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     }
 
     private var prefsWatch: ShellObservation?
+    private var prefsStale = false
+    /// Changed on another screen (Playlists' tag panel): follows at idle, not in the frame that opened that panel.
     private func tagPrefsChanged() {
+        guard Prewarm.enabled, !shown, tagPanel != nil else { followTagPrefs(); return }
+        guard !prefsStale else { return }
+        prefsStale = true
+        Prewarm.idle("library tag panel follows") { [weak self] in
+            if let self, self.prefsStale { self.followTagPrefs(); self.view.layoutSubtreeIfNeeded() }
+            return false
+        }
+    }
+    private func followTagPrefs() {
+        prefsStale = false
         let p = TagPanelPrefs.state
         guard p.open != tagPanelOpen || (p.width != tagPanelWidth && !tagDivider.dragging) else { return }
         readTagPanelPrefs()
@@ -265,9 +278,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         case .liked: likedPane?.apply()
         }
         // The other visited panes keep their state; their lists refresh when they show again.
-        artists?.isHidden = tab != .artists
-        songs?.isHidden = tab != .songs
-        setLikedShown(tab == .liked)
+        for t in [BrowseModel.Tab.artists, .songs, .liked] { setPaneShown(t, t == tab) }
         syncTableVisibility()
         setPanelIDs(Array(tab == .artists ? artists?.selection ?? [] : currentPane?.selection ?? []))
         applyTagPanel()
@@ -280,77 +291,103 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         for p in [songs, likedPane] { p?.tablesHidden = KeptScreensHost.Container.softHide ? p!.isHidden : !shown || p!.isHidden }
     }
 
-    /// [aklight] Liked's pane kept veiled (soft hide), not hidden, while another tab shows: its table keeps its rows,
-    /// and the first visit of the tab only shows it. Out of hit testing (LibSongsPane) and accessibility (the shell).
-    private func setLikedShown(_ on: Bool) {
-        guard let p = likedPane else { return }
+    private func pane(_ t: BrowseModel.Tab) -> (NSView & LibTabPane)? { t == .artists ? artists : t == .songs ? songs : likedPane }
+
+    /// [aklight] The other tabs' panes kept veiled (soft hide), not hidden, while one shows: their tables keep their
+    /// rows, and the first visit of a tab only shows it. Out of hit testing (the panes) and accessibility (the shell).
+    private func setPaneShown(_ t: BrowseModel.Tab, _ on: Bool) {
+        guard let p = pane(t) else { return }
         guard KeptScreensHost.Container.softHide else { p.isHidden = !on; return }
-        if on { endLikedRows() }
+        if on { endTabRows(t); if !paneRect.isEmpty, p.frame != paneRect { p.frame = paneRect } }
         if p.isHidden { p.isHidden = false }
         if !on, let w = view.window, let r = w.firstResponder as? NSView, r.isDescendant(of: p) { w.makeFirstResponder(nil) }
         if NSView.isVeiled(p) == on { NSView.veiled(p, !on) }
     }
 
-    /// [aklib] Liked's pane made ahead, one Prewarm step per piece (made / filled / drawn); true while more is to do.
-    private var likedWarmStage = 0
-    private var likedRows: [(NSScrollView, CGFloat)] = []
-    private var likedRow = 0
-    private var likedStaged = false
-    private func endLikedRows() {
-        for (s, full) in likedRows { s.setFrameSize(NSSize(width: s.frame.width, height: full)) }
-        if !likedRows.isEmpty { likedPane?.needsLayout = true }
-        likedRows = []
+    /// [aklib] The tabs not on screen made ahead, one Prewarm step per piece (made / filled / laid out / a few rows).
+    /// [r31] Every tab, not only Liked: the first click on Songs built its list in one go (62 ms + 12 ms). Goes on while
+    /// Library shows (the panes are veiled), or a visit right after launch would leave the other tabs cold.
+    private var warmTabs: [BrowseModel.Tab] = []
+    private var tabStage = 0
+    private var tabRows: [(NSScrollView, CGFloat)] = []
+    private var tabRow = 0
+    private var tabStaged = false
+    private var tabListAsked = false, tabWaiting = false
+    private func tabListLanded(_ t: BrowseModel.Tab) {
+        guard tabWaiting, warmTabs.first == t else { return }   // else shown (and filled) meanwhile
+        tabWaiting = false
+        queueTabStep()
     }
-    /// [aklight] One named Prewarm step per stage (make, fill, layout, rows), each measured on its own.
-    private func queueLikedStep() {
-        let name = ["liked make", "liked fill", likedStaged ? "liked layout" : "liked rows"][min(likedWarmStage, 2)]
-        Prewarm.idle(name) { [weak self] in
+    /// This tab is about to show with only some of its rows made: full height back (the rest are made in this layout).
+    private func endTabRows(_ t: BrowseModel.Tab) {
+        guard warmTabs.first == t else { return }
+        for (s, full) in tabRows { s.setFrameSize(NSSize(width: s.frame.width, height: full)) }
+        if !tabRows.isEmpty { pane(t)?.needsLayout = true }
+        nextWarmTab()
+    }
+    private func nextWarmTab() {
+        if !warmTabs.isEmpty { warmTabs.removeFirst() }
+        tabStage = 0; tabRows = []; tabRow = 0; tabStaged = false; tabListAsked = false
+        if tabWaiting { tabWaiting = false; queueTabStep() }   // it was shown while its list was on the way: on to the next
+    }
+    /// One named Prewarm step per stage, each measured on its own.
+    private func queueTabStep() {
+        guard let t = warmTabs.first else {
+            // The tag panel too, closed: its first opening only lays it out and draws it.
+            if tagPanel == nil { Prewarm.idle("library tag panel") { [weak self] in
+                self?.makeTagPanel()
+                Prewarm.idle("library tag panel layout") { [weak self] in self?.warmTagPanel(); return false }
+                return false
+            } }
+            return
+        }
+        Prewarm.idle(t.rawValue + " " + ["make", "fill", tabStaged ? "layout" : "rows"][min(tabStage, 2)]) { [weak self] in
             guard let self else { return false }
-            if self.warmLikedStep() { self.queueLikedStep() }
+            if self.warmTabs.first == t, !self.warmTabStep(t) { self.nextWarmTab() }
+            if !self.tabWaiting { self.queueTabStep() }
             return false
         }
     }
-    private func warmLikedStep() -> Bool {
-        guard !shown else { return false }
-        switch likedWarmStage {
+    /// True while this tab has more to do.
+    private func warmTabStep(_ t: BrowseModel.Tab) -> Bool {
+        guard t != tab else { return false }   // shown meanwhile: complete already
+        let soft = KeptScreensHost.Container.softHide
+        switch tabStage {
         case 0:
-            guard likedPane == nil else { return false }
-            let p = LibSongsPane(owner: self, tab: .liked)
-            content.addSubview(p, positioned: .below, relativeTo: nil)
-            likedPane = p
-            if KeptScreensHost.Container.softHide {
-                setLikedShown(tab == .liked)   // [aklight] veiled, not hidden: its rows stay
-                p.tablesHidden = false
-            } else {
-                p.isHidden = tab != .liked
-                p.tablesHidden = true
-            }
+            guard pane(t) == nil else { return false }
+            makePane(t)
+            setPaneShown(t, false)
+            syncTableVisibility()
             layoutContent()
         case 1:
-            guard let p = likedPane else { return false }
-            if KeptScreensHost.Container.softHide, !p.isHidden, tab != .liked {
-                // [aklight] Filled and laid out hidden (no rows yet), its table shrunk to height 0, then veiled again: the
-                // next steps grow it a few rows at a time (all at once was over the 4 ms step).
+            guard let p = pane(t) else { return false }
+            // Its list first, off the main thread (once: a list out of date again by then is computed in the fill).
+            if t != .artists, !tabListAsked {
+                tabListAsked = true
+                if !browse.prepare(t, library, then: { [weak self] in self?.tabListLanded(t) }) { tabWaiting = true; return true }
+            }
+            if soft, !p.isHidden {
+                // [aklight] Filled and laid out hidden (no rows yet), its tables shrunk to height 0, then veiled again:
+                // the next steps grow them a few rows at a time (all at once was over the 4 ms step).
                 p.isHidden = true   // until the next step has laid it out (a pass each: over 4 ms together)
-                p.apply()
-                likedStaged = true
-            } else { p.apply() }
-        case 2 where likedStaged:
-            guard let p = likedPane else { return false }
-            likedStaged = false
-            guard p.isHidden, !shown else { return false }   // shown meanwhile (the Liked tab)
+                tabStaged = true
+            }
+            p.apply()
+        case 2 where tabStaged:
+            guard let p = pane(t) else { return false }
+            tabStaged = false
+            guard p.isHidden else { return false }
             p.layoutSubtreeIfNeeded()
-            likedRows = p.warmScrolls.map { ($0, LKWarm.shrink($0)) }
+            tabRows = p.warmScrolls.map { ($0, LKWarm.shrink($0)) }
             p.isHidden = false
         default:
-            guard let p = likedPane else { return false }
-            if likedRows.isEmpty { p.warm(); return false }
-            if p.isHidden || shown { endLikedRows(); return false }
-            let (s, full) = likedRows[0]
-            if let next = LKWarm.tableRows(s, full: full, from: likedRow) { likedRow = next } else { likedRows.removeFirst(); likedRow = 0 }
-            return !likedRows.isEmpty
+            guard let p = pane(t) else { return false }
+            if tabRows.isEmpty { p.warm(); return false }
+            let (s, full) = tabRows[0]
+            if let next = LKWarm.tableRows(s, full: full, from: tabRow) { tabRow = next } else { tabRows.removeFirst(); tabRow = 0 }
+            return !tabRows.isEmpty
         }
-        likedWarmStage += 1
+        tabStage += 1
         return true
     }
 
@@ -363,17 +400,29 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     }
 
     private func applyTagPanel() {
-        if tagPanelOpen, tagPanel == nil {
+        if tagPanelOpen { makeTagPanel() }
+        tagPanel?.isHidden = !tagPanelOpen
+        tagDivider.isHidden = !tagPanelOpen
+        header.tagPanel.active = tagPanelOpen
+        view.needsLayout = true
+    }
+    /// Filled and laid out at its size while closed.
+    private func warmTagPanel() {
+        guard let p = tagPanel, !tagPanelOpen, !view.bounds.isEmpty else { return }
+        let w = TagPanelPrefs.width(stored: tagPanelWidth, available: view.bounds.width)
+        p.frame = NSRect(x: view.bounds.width - w, y: 48.5, width: w, height: view.bounds.height - 48.5)
+        p.refresh()
+        p.layoutSubtreeIfNeeded()
+    }
+    private func makeTagPanel() {
+        if tagPanel == nil {
             let p = TagPanelView(app: app)
+            p.isHidden = !tagPanelOpen
             p.set(ids: tagPanelIDs)
             p.uiAnchor("tagpanel")
             view.addSubview(p)
             tagPanel = p
         }
-        tagPanel?.isHidden = !tagPanelOpen
-        tagDivider.isHidden = !tagPanelOpen
-        header.tagPanel.active = tagPanelOpen
-        view.needsLayout = true
     }
 
     // MARK: layout
@@ -407,7 +456,26 @@ final class LibraryViewController: NSViewController, ShellScreenController {
             moreLikeLine.frame = NSRect(x: 0, y: y, width: w, height: px); y += px
         }
         let r = NSRect(x: 0, y: y, width: w, height: max(0, content.bounds.height - y))
-        for p in [artists, songs, likedPane] as [NSView?] { if let p, p.frame != r { p.frame = r } }
+        paneRect = r
+        var left = false
+        for t in [BrowseModel.Tab.artists, .songs, .liked] {
+            guard let p = pane(t), p.frame != r else { continue }
+            // [r32] A tab not on screen follows the width at idle: its rows took 2 ms of the frame that opened the tag panel.
+            if Prewarm.enabled, t != tab, !p.frame.isEmpty, NSView.isVeiled(p) { left = true } else { p.frame = r }
+        }
+        if left, !panesFollow {
+            panesFollow = true
+            Prewarm.idle("library tabs follow") { [weak self] in self?.followPanes() ?? false }
+        }
+    }
+    private var paneRect = NSRect.zero
+    private var panesFollow = false
+    /// One tab per step; true while more are left.
+    private func followPanes() -> Bool {
+        let late = [BrowseModel.Tab.artists, .songs, .liked].compactMap { pane($0) }.filter { $0.frame != paneRect }
+        if let p = late.first { p.frame = paneRect; p.layoutSubtreeIfNeeded() }
+        panesFollow = late.count > 1
+        return panesFollow
     }
 
     // MARK: header actions
@@ -756,3 +824,12 @@ final class LibPaneDivider: LKView {
         onWidth(width(e, s), true)
     }
 }
+
+/// A Library tab's pane, as the controller prepares and shows it.
+@MainActor protocol LibTabPane {
+    func apply()
+    func warm()
+    var warmScrolls: [NSScrollView] { get }
+}
+extension LibSongsPane: LibTabPane {}
+extension LibArtistsPane: LibTabPane {}

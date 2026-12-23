@@ -324,6 +324,7 @@ final class LKSegmented<T: Hashable>: LKView {
         var x: CGFloat = 0
         return options.map { o in let w = segWidth(o.1); defer { x += w }; return NSRect(x: x, y: 0, width: w, height: h) }
     }
+    var segmentCenters: [CGFloat] { rects().map(\.midX) }
     override func draw(_ dirtyRect: NSRect) {
         let clip = NSBezierPath(roundedRect: bounds, xRadius: Tokens.radius, yRadius: Tokens.radius)
         NSGraphicsContext.saveGraphicsState()
@@ -377,6 +378,11 @@ final class LKSegmented<T: Hashable>: LKView {
         if v != selection { selection = v; onSelect(v) }
     }
 }
+
+/// A row of choices in one view: where each one's middle is (the lag test clicks every one).
+@MainActor protocol SegmentedChoices: NSView { var segmentCenters: [CGFloat] { get } }
+extension LKSegmented: SegmentedChoices {}
+extension PKSegmented: SegmentedChoices {}
 
 private final class LKSegmentAX: NSAccessibilityElement {
     weak var owner: NSView?
