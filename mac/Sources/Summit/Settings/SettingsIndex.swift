@@ -124,7 +124,7 @@ private struct SettingsIndexBox: NSViewRepresentable {
     }
 }
 
-@MainActor private final class SettingsIndexRow: NSView {
+@MainActor final class SettingsIndexRow: NSView {
     private let label = PKLabel("", font: RailText.body(12.5), color: NSTokens.muted)
     private let bar = CALayer()
     private let press: (SettingsEntry) -> Void

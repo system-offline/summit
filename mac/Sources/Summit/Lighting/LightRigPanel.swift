@@ -7,6 +7,9 @@ import SwiftUI
 /// and walk through a light check. The slot under the plan (one light's settings, or the check) has a fixed height,
 /// so nothing below it moves when the selection changes or a check starts.
 struct LightRigPanel: View {
+    /// [r33] Its parts come in one per frame (`LightPanelStage`); nil: all there.
+    var stage: LightPanelStage?
+    private func at(_ k: Int) -> Bool { (stage?.n ?? .max) >= k }
     @State private var rig = LightRigModel.shared
     @State private var naming: Naming?
     @State private var newName = ""
@@ -36,12 +39,12 @@ struct LightRigPanel: View {
             if let d = rig.doc {
                 if d.fixtures.isEmpty { empty } else { lights(d) }
                 Hairline(color: Tokens.lineSoft)
-                addRow
-            } else { noRig }
+                if at(4) { addRow } else { Color.clear.frame(height: 36) }
+            } else if rig.loaded { noRig }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .uiAnchor("light.rig")
-        .onAppear { rig.load() }
+        .onAppear { rig.loadSoon() }
         .onChange(of: m.isOn) { rig.load() }   // the first turn-on imports MAIN
     }
 
@@ -137,14 +140,18 @@ struct LightRigPanel: View {
 
     @ViewBuilder private func lights(_ d: Lighting.VenueDoc) -> some View {
         let clash = LightRigFile.conflicts(d)
-        LightRigPlan(doc: d, selected: rig.selected, results: rig.check?.results ?? [:],
-                     pick: { rig.selected = $0; if let i = rig.check?.order.firstIndex(of: $0) { rig.goto(i) } },
-                     drop: { id, x, z in rig.move(id, x: x, z: z) })
+        Group {
+            if at(1) {
+                LightRigPlan(doc: d, selected: rig.selected, results: rig.check?.results ?? [:],
+                             pick: { rig.selected = $0; if let i = rig.check?.order.firstIndex(of: $0) { rig.goto(i) } },
+                             drop: { id, x, z in rig.move(id, x: x, z: z) })
+            } else { Color.clear }
+        }
             .frame(height: 168)
             .uiAnchor("light.rig.plan")
         Hairline(color: Tokens.lineSoft)
         Group {
-            if let c = rig.check { checkSlot(c, d) } else if let f = rig.fixture(rig.selected) { settings(f, d, clash) }
+            if !at(2) { Color.clear } else if let c = rig.check { checkSlot(c, d) } else if let f = rig.fixture(rig.selected) { settings(f, d, clash) }
         }
         .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -170,7 +177,7 @@ struct LightRigPanel: View {
         .padding(.horizontal, Tokens.s3).frame(height: 24)
         ScrollViewReader { sv in
             ScrollView {
-                LazyVStack(spacing: 0) { ForEach(d.fixtures) { f in row(f, clash: clash[f.id] != nil).id(f.id) } }
+                LazyVStack(spacing: 0) { ForEach(at(3) ? d.fixtures : []) { f in row(f, clash: clash[f.id] != nil).id(f.id) } }
             }
             .onChange(of: rig.selected) { _, id in if let id { sv.scrollTo(id) } }
         }

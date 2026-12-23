@@ -201,13 +201,14 @@ import SummitUI
     // content or size changed: the table marks every row dirty the first time it is on screen (23 redraws, 11 ms).
     var version = 0
     private var drawnKey = ""
-    private var key: String { "\(bounds.size)|\(version)|\(effectiveAppearance.name.rawValue)" }
+    private var stretch: CGFloat { CK.rowStretch }
+    private var key: String { "\(min(bounds.width, stretch + 4 + Tokens.s4))|\(bounds.height)|\(version)|\(effectiveAppearance.name.rawValue)" }
     var keptDirty: Bool { key != drawnKey || layer?.contents == nil }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         let key = self.key
         guard key != drawnKey || layer?.contents == nil else { return }
-        PKKeptDraw.render(self)
+        PKKeptDraw.render(self, stretch: stretch, margin: Tokens.s4)
         drawnKey = key
     }
     override func setFrameSize(_ s: NSSize) { let c = s != frame.size; super.setFrameSize(s); if c { needsDisplay = true } }
@@ -235,13 +236,14 @@ import SummitUI
     // content or size changed: the table marks every row dirty the first time it is on screen (23 redraws, 11 ms).
     var version = 0
     private var drawnKey = ""
-    private var key: String { "\(bounds.size)|\(version)|\(effectiveAppearance.name.rawValue)" }
+    private var stretch: CGFloat { CK.rowStretch }
+    private var key: String { "\(min(bounds.width, stretch + 4 + Tokens.s4))|\(bounds.height)|\(version)|\(effectiveAppearance.name.rawValue)" }
     var keptDirty: Bool { key != drawnKey || layer?.contents == nil }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         let key = self.key
         guard key != drawnKey || layer?.contents == nil else { return }
-        PKKeptDraw.render(self)
+        PKKeptDraw.render(self, stretch: stretch, margin: Tokens.s4)
         drawnKey = key
     }
     override func setFrameSize(_ s: NSSize) { let c = s != frame.size; super.setFrameSize(s); if c { needsDisplay = true } }
@@ -365,7 +367,7 @@ import SummitUI
         // bottom hairline (lineSoft), across the padded row
         PKColor.lineSoft.setFill()
         let px = PKHairline.px(self)
-        CGRect(x: pad, y: h - px, width: max(0, bounds.width - 2 * pad), height: px).fill()
+        CGRect(x: pad, y: h - px, width: max(0, (PKKeptDraw.width ?? bounds.width) - 2 * pad), height: px).fill()
     }
 
     // MARK: mouse

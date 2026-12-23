@@ -1,4 +1,5 @@
 import Foundation
+import SummitObjC
 import PerformEngine
 import SummitKit
 import SummitUI
@@ -218,10 +219,29 @@ struct LightRigCheck: Equatable {
 
     func fixture(_ id: UInt32?) -> Lighting.VenueFixture? { id.flatMap { i in doc?.fixtures.first { $0.id == i } } }
 
+    /// The files have been read once (before that the panel is blank rather than "No rig yet").
+    private(set) var loaded = false
+
+    /// [r33] `load`, the files read off the main thread (every rig is opened for its name: 5-15 ms).
+    func loadSoon() {
+        guard RowStage.live else { load(); return }
+        let n = name
+        Task.detached(priority: .userInitiated) {
+            let names = LightRigFile.names(), doc = LightRigFile.load(n)
+            await MainActor.run {
+                let s = LightRigModel.shared
+                guard s.name == n else { s.load(); return }
+                s.take(names, doc)
+            }
+        }
+    }
     /// Read the rig's file and the list of rigs (small local files).
-    func load() {
-        names = LightRigFile.names()
-        doc = LightRigFile.load(name)
+    func load() { take(LightRigFile.names(), LightRigFile.load(name)) }
+
+    private func take(_ n: [String], _ d: Lighting.VenueDoc?) {
+        loaded = true
+        if names != n { names = n }
+        doc = d
         if fixture(selected) == nil { selected = doc.flatMap { LightRigFile.walk($0).first ?? $0.fixtures.first?.id } }
         if profiles.isEmpty { loadProfiles() }
     }

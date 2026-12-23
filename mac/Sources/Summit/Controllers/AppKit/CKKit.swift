@@ -7,6 +7,8 @@ import SummitUI
 // Small pieces shared by its parts: SwiftUI `labelStyle` captions, wrapping text, a vertical stacker.
 
 @MainActor enum CK {
+    /// Where a function row's last cell ends (name 220 pt, cells 380 pt): blank to the right of it.
+    static let rowStretch = Tokens.s4 + 220 + 380
     /// `Typo.mono(size)`: Inter with monospaced digits, at SwiftUI's whole-point size.
     static func mono(_ s: CGFloat) -> NSFont { Typo.nsMono(s) }
     /// `Text(s).labelStyle(size, color:)`: Exo 2 semibold, upper case, tracking 1.4.

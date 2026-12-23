@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import Observation
 import SummitKit
 import SummitUI
@@ -248,9 +249,10 @@ import SwiftUI
         return f
     }
 
+    /// `animated`: the closing sidebar is still on its way out (its line stays).
     private func apply(_ f: Frames, animated: Bool) {
         func set(_ v: NSView, _ r: CGRect) {
-            if v.frame != r { if animated { v.animator().frame = r } else { v.frame = r } }
+            if v.frame != r { v.frame = r }
         }
         set(sidebarHost, f.sidebar); set(sidebarLine, f.sidebarLine); set(topBarHost, f.topBar); set(topLine, f.topLine)
         if !main.frozen { set(main, f.main); set(mainArea, f.mainArea) }
@@ -263,34 +265,60 @@ import SwiftUI
     override func layout() {
         super.layout()
         guard !animating else { return }
-        sidebarHost.isHidden = collapsedShown
-        apply(frames(collapsed: collapsedShown), animated: false)
+        let sliding = isSliding
+        sidebarHost.isHidden = collapsedShown && !sliding
+        apply(frames(collapsed: collapsedShown), animated: sliding)
     }
 
+    /// The sidebar is sliding in: its frames follow at the end.
     private var animating = false
+    private var slide = 0
+    /// Tests: slide in the transparent UI QA window too.
+    static var slideAlways = false
+    private var slidingViews: [NSView] { [sidebarHost, sidebarLine, topBarHost, topLine, main] }
+    /// [r33] One resize, then the layers move (Core Animation, no main-thread work per frame): the old animation gave
+    /// the screen a new width on every frame. Closing: the new frames at once, sliding in from where things were.
+    /// Opening: everything slides first, the narrower screen is laid out when it has arrived.
     private func animateCollapse() {
+        slide += 1
+        for v in slidingViews { v.layer?.removeAnimation(forKey: "slide") }
+        animating = false
         // No animation off screen (UI QA windows are transparent) or with Reduce Motion: the new frames at once.
-        guard let w = window, w.isVisible, w.alphaValue > 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard let w = window, w.isVisible, w.alphaValue > 0 || Self.slideAlways, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             needsLayout = true; return
         }
-        let collapsing = collapsedShown
+        let closing = collapsedShown, n = slide, dx = frames(collapsed: false).main.minX
+        if closing {
+            apply(frames(collapsed: true), animated: false)
+        } else {
+            apply(frames(collapsed: true), animated: false)   // a slide cut short: from its end
+            animating = true
+        }
         sidebarHost.isHidden = false
-        animating = true
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.22
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
-            ctx.allowsImplicitAnimation = true
-            apply(frames(collapsed: collapsing), animated: true)
-        }, completionHandler: { [weak self] in
+        sidebarLine.isHidden = false
+        SummitVeilActing(0.4)   // the layout at its end has no click of its own
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, self.slide == n else { return }
                 self.animating = false
+                for v in self.slidingViews { v.layer?.removeAnimation(forKey: "slide") }
                 self.needsLayout = true
             }
-        })
+        }
+        for v in slidingViews {
+            let a = CABasicAnimation(keyPath: "transform.translation.x")
+            a.fromValue = closing ? dx : 0
+            a.toValue = closing ? 0 : dx
+            a.duration = 0.22
+            a.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+            a.fillMode = .both
+            a.isRemovedOnCompletion = false
+            v.layer?.add(a, forKey: "slide")
+        }
+        CATransaction.commit()
     }
-
-
+    private var isSliding: Bool { sidebarHost.layer?.animation(forKey: "slide") != nil }
 }
 
 /// The shell's window state, read by its AppKit regions.
@@ -413,6 +441,7 @@ final class SidebarDividerView: NSView {
     private func queueAhead() {
         guard !prebuilt, !detached, Prewarm.enabled, let model, let router, window != nil else { return }
         prebuilt = true
+        WarmTypes.run()
         Prewarm.attach(self)
         for p in ShellScreens.prewarmers { Prewarm.idle("prewarmer") { [weak self] in if let self { p(model, router, self.kept) }; return false } }
         var order = ShellScreens.ahead.map(KeepAlive.slot)

@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import SummitKit
 import SummitUI
 import SwiftUI
@@ -19,6 +20,8 @@ import SwiftUI
     private lazy var shows = LightShowsTableController()
 
     private var tabs: LSegmented?
+    private var pixelStage: LightPanelStage?
+    private var showsStage: LightPanelStage?
     private var badge: LLeafHost?
     /// Built one part per main-thread pass (`buildSteps`, run by LightScreenView): the shown tab waits until the last.
     private var staging = true
@@ -194,14 +197,21 @@ import SwiftUI
         // Built on the first visit of the tab, kept (hidden) after.
         if s == "shows", showsTop == nil {
             showsTop = leaf(EmptyView(), in: content)
-            showsEmpty = host(LightShowsPanel(narrow: narrow, part: .empty))
-            content.addSubview(shows.scroll)
-            showsBottom = leaf(EmptyView(), in: content)
             applied = nil
+            if RowStage.live {   // [r33] its table and foot in the next frames
+                SummitVeilActing(0.3)
+                showsStage = LightPanelStage(last: 2)
+                ShellRunLoop.after(0.045) { [weak self] in
+                    self?.addShowsList()
+                    ShellRunLoop.after(0.012) { [weak self] in self?.addShowsFoot() }
+                }
+            } else { addShowsList(); addShowsFoot() }
         } else if s == "pixels", pixels == nil {
-            pixels = host(LightPixelPanel())
+            let st = LightPanelStage(last: 6)
+            pixelStage = st
+            pixels = host(LightPixelPanel(stage: st))
         } else if s == "rig", rig == nil {
-            rig = host(LightRigPanel())
+            rig = host(LightRigPanel(stage: LightPanelStage(last: 4)))
         } else if isTracks(s) {
             buildHeader(); buildPane()
         }
@@ -211,9 +221,10 @@ import SwiftUI
         // The list or its empty state (the empty state's button must take clicks: the table is not over it).
         let list = LightShowsListState.shared
         let noRows = list.sorting || list.isEmpty
-        if showsTop != nil { shows.scroll.isHidden = !isShows || noRows }
+        if showsEmpty != nil { shows.scroll.isHidden = !isShows || noRows }
         showsEmpty?.isHidden = !isShows || !noRows
         pixels?.isHidden = !isPixels
+        if let st = pixelStage, st.shown != isPixels { st.shown = isPixels }
         rig?.isHidden = !isRig
         for v in [browserHeader, browserLine, browserPane] as [NSView?] { v?.isHidden = !isTracks }
         browserPane?.takeController()   // [sw-bugs] nothing while the tab or the screen is hidden
@@ -260,24 +271,41 @@ import SwiftUI
             set(browserPane, CGRect(x: 0, y: 33, width: W, height: max(0, ch - 33)))
         }
         // Light shows
-        if let top = showsTop, let bottom = showsBottom, !top.isHidden {
+        if let top = showsTop, !top.isHidden {
             set(showsBg, content.bounds)
-            let tH = top.intrinsicContentSize.height, bH = bottom.intrinsicContentSize.height
+            let tH = top.intrinsicContentSize.height, bH = showsBottom?.intrinsicContentSize.height ?? 0
             set(top, CGRect(x: 0, y: 0, width: w, height: tH))
             let listR = CGRect(x: 0, y: tH, width: W, height: max(0, ch - tH - bH))
             set(shows.scroll, listR)
             set(showsEmpty, CGRect(x: 0, y: tH, width: w, height: listR.height))
-            set(bottom, CGRect(x: 0, y: ch - bH, width: w, height: bH))
+            set(showsBottom, CGRect(x: 0, y: ch - bH, width: w, height: bH))
         }
         if let p = rig, !p.isHidden { set(p, CGRect(x: 0, y: 0, width: w, height: ch)) }
         if let p = pixels, !p.isHidden { set(p, CGRect(x: 0, y: 0, width: w, height: ch)) }
     }
 
+    private func addShowsList() {
+        guard showsEmpty == nil else { return }
+        showsEmpty = host(LightShowsPanel(narrow: narrow, part: .empty))
+        content.addSubview(shows.scroll)
+        shownSide = nil; sideChanged()
+    }
+    private func addShowsFoot() {
+        guard showsBottom == nil else { return }
+        showsBottom = leaf(EmptyView(), in: content)
+        showsBottom?.isHidden = shownSide != "shows"
+        foot(applied ?? bounds.width)
+        needsLayout = true
+    }
+    private func foot(_ w: CGFloat) {
+        showsBottom?.rootView = wrap(AnyView(LightShowsPanel(narrow: narrow, part: .bottom).frame(width: w)))
+    }
+
     /// New roots at width `w` for the parts that size to it.
     private func apply(_ w: CGFloat) {
         applied = w
-        showsTop?.rootView = wrap(AnyView(LightShowsPanel(narrow: narrow, part: .top(shows)).frame(width: w)))
-        showsBottom?.rootView = wrap(AnyView(LightShowsPanel(narrow: narrow, part: .bottom).frame(width: w)))
+        showsTop?.rootView = wrap(AnyView(LightShowsPanel(narrow: narrow, part: .top(shows), stage: showsStage).frame(width: w)))
+        foot(w)
     }
 }
 

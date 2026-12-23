@@ -24,6 +24,8 @@ struct SVPMakeButton: View {
 }
 
 struct SVPVideosView: View {
+    /// [r33] The header first, the list a frame later; nil: all there.
+    var stage: LightPanelStage?
     @Environment(AppModel.self) private var app
     @State private var anchor: String?
     @FocusState private var focused: Bool
@@ -60,7 +62,8 @@ struct SVPVideosView: View {
         VStack(spacing: 0) {
             header
             Hairline()
-            if q.films.isEmpty && q.jobs.isEmpty {
+            if (stage?.n ?? 1) < 1 { Color.clear.frame(maxHeight: .infinity) }
+            else if q.films.isEmpty && q.jobs.isEmpty {
                 EmptyState(SVPS.emptyTitle, symbol: "film", message: SVPS.emptyMsg,
                            actionTitle: LightModel.shared.selectedID != nil ? SVPS.emptyAction : nil) {
                     if let id = LightModel.shared.selectedID { q.sheetIDs = [id] }

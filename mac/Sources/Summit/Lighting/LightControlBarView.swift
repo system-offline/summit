@@ -54,7 +54,7 @@ extension PKLabel {
     private func w(_ k: Int) -> CGFloat { PKFont.width(options[k].uppercased(), font, kern: 1.2) + trailing + 16 }
     private func line(after k: Int) -> Bool { k < options.count - 1 && k + 1 != selected && k != selected }
     /// Cells (x, width) in order.
-    private var cells: [(CGFloat, CGFloat)] {
+    var cells: [(CGFloat, CGFloat)] {
         let px = PKHairline.px(self)
         var x: CGFloat = 0
         var out: [(CGFloat, CGFloat)] = []

@@ -84,7 +84,14 @@ final class SVPQueue {
         schedule()
     }
 
-    func refreshFilms() { films = SVPStorage.films() }
+    /// Read off the main thread: every film's file is opened and decoded (30 ms on the click that showed Videos).
+    func refreshFilms() {
+        if LightModel.isSnapshot { films = SVPStorage.films(); return }
+        Task.detached(priority: .userInitiated) {
+            let f = SVPStorage.films()
+            await MainActor.run { if SVPQueue.shared.films != f { SVPQueue.shared.films = f } }
+        }
+    }
 
     var totalBytes: Int64 { films.reduce(0) { $0 + $1.sidecar.bytes } }
 

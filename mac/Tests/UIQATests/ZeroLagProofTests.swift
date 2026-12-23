@@ -579,6 +579,12 @@ final class ZLRun {
         }
         if T.env["SUMMIT_ZEROLAG_ONLY"] == nil || T.env["SUMMIT_ZEROLAG_ONLY"] == "choices" { choices(s) }
         if T.env["SUMMIT_ZEROLAG_PANEL_OPEN"] != nil { TagPanelPrefs.state.open = true; spin(0.8) }   // left open on the lists' screens
+        if T.env["SUMMIT_ZEROLAG_ONLY"] == "sidebar" {   // for a profile: the sidebar, over and over
+            ShellView.slideAlways = true
+            try? "\(getpid())".write(toFile: T.env["SUMMIT_ZEROLAG_PID"] ?? "/dev/null", atomically: true, encoding: .utf8)
+            for _ in 0..<40 { ShellPrefs.toggleCollapsed(); spin(0.3) }
+            return
+        }
         if T.env["SUMMIT_ZEROLAG_ONLY"] == "decks" {   // only the deck switch, n times (after a visit to the other screens)
             guard s == .perform else { return }
             for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) { deckSwitch(s) }
@@ -768,6 +774,30 @@ final class ZLRun {
             if let p = c as? PKSegmented, p.options == ["2", "4"] { continue }   // "deck switch" does it
             for (k, x) in c.segmentCenters.enumerated() { click(c, x, "\(name(c)) choice \(k + 1)") }
             if let x = c.segmentCenters.first { click(c, x, "\(name(c)) back to 1") }
+        }
+        if s == .settings {   // to a section far down, back up, and one between
+            let rows = all(SettingsIndexRow.self)
+            #expect(rows.count >= 6, "Settings' section list")
+            for k in [rows.count - 1, 0, rows.count / 2, 0] where rows.indices.contains(k) { click(rows[k], nil, "section \(k + 1)") }
+        }
+        if s == .perform {
+            for n in ["", " again"] {
+                for what in ["closes", "opens"] {
+                    measure(s, "choice", "effects strip " + what + n, settle: 0.6) { PKPrefs.shared.fxOpen.toggle() }
+                }
+                for what in ["closes", "opens"] {
+                    measure(s, "choice", "playlists beside the songs " + what + n, settle: 0.5) { PKPrefs.shared.side.toggle() }
+                }
+            }
+        }
+        ShellView.slideAlways = true   // as the user sees it (this window is transparent: no slide there otherwise)
+        defer { ShellView.slideAlways = false }
+        for n in ["", " again"] {
+            for (what, c) in [("closes", true), ("opens", false)] {
+                guard let p = anchor("sidebar.toggle") else { Issue.record("\(s.rawValue): no sidebar button"); break }
+                measure(s, "choice", "sidebar " + what + n, settle: 0.6) { driver.schedule(driver.click(p)) }
+                #expect(ShellPrefs.collapsed == c, "\(s.rawValue): the sidebar \(what)")
+            }
         }
         if s == .library || s == .perform {   // ⌘K, a few letters, Esc; ⌘T
             let w = h.window

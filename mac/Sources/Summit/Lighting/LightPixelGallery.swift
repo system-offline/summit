@@ -35,11 +35,26 @@ final class LightPixelModel {
 
     func load() {
         guard catalog.isEmpty else { return }
-        let info = Lighting.pixelInfo()
+        take(Lighting.pixelInfo())
+    }
+    private func take(_ info: Lighting.PixelInfo?) {
         catalog = info?.catalog ?? []
         plan = info?.venue
         if plan == nil { planError = L("px.plan.err", en: "The MAIN venue isn't saved yet: turn Lighting on once to import it from SoundSwitch.") }
         select(selected)
+    }
+
+    /// [r33] `load`, the catalog read off the main thread.
+    func loadSoon() {
+        guard RowStage.live else { load(); return }
+        guard catalog.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            let info = Lighting.pixelInfo()
+            await MainActor.run {
+                let m = LightPixelModel.shared
+                if m.catalog.isEmpty { m.take(info) }
+            }
+        }
     }
 
     func select(_ p: String) {
@@ -91,6 +106,9 @@ final class LightPixelModel {
 }
 
 struct LightPixelPanel: View {
+    /// [r33] Its parts come in one per frame (`LightPanelStage`); nil: all there.
+    var stage: LightPanelStage?
+    private func at(_ k: Int) -> Bool { (stage?.n ?? .max) >= k }
     @ScreenActive private var active   // [fixedlayout] timelines pause behind another screen
     @State private var model = LightPixelModel.shared
     @State private var showSetup = false
@@ -104,16 +122,20 @@ struct LightPixelPanel: View {
             VStack(alignment: .leading, spacing: 0) {
                 rig
                 Hairline(color: Tokens.lineSoft)
-                live
-                Hairline(color: Tokens.lineSoft)
-                LightPixelPreviewView(model: model)
-                    .frame(height: 190)
-                    .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
-                Hairline(color: Tokens.lineSoft)
-                gallery
+                if at(1) {
+                    live
+                    Hairline(color: Tokens.lineSoft)
+                }
+                if at(2) {
+                    LightPixelPreviewView(model: model, shown: stage?.shown ?? true)
+                        .frame(height: 190)
+                        .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
+                    Hairline(color: Tokens.lineSoft)
+                }
+                if at(3) { gallery }
             }
         }
-        .onAppear { model.load() }
+        .onAppear { model.loadSoon() }
     }
 
     private func label(_ p: Lighting.PixelPattern) -> String { L("px.name", en: p.label) }
@@ -198,7 +220,7 @@ struct LightPixelPanel: View {
                 }
             }
             .disabled(model.lighting == nil)
-            TimelineView(.animation(minimumInterval: 0.25, paused: !active)) { _ in
+            TimelineView(.animation(minimumInterval: 0.25, paused: !active || stage?.shown == false)) { _ in
                 Text(statusLine).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
                     .onAppear { model.poll() }
                     .task(id: Date().timeIntervalSince1970.rounded()) { model.poll() }
@@ -229,7 +251,7 @@ struct LightPixelPanel: View {
             ForEach([("within", L("px.g.within", en: "Within a bar")),
                      ("across", L("px.g.across", en: "Between bars")),
                      ("audio", L("px.g.audio", en: "Follows the audio")),
-                     ("section", L("px.g.section", en: "Sections and transitions"))], id: \.0) { g in
+                     ("section", L("px.g.section", en: "Sections and transitions"))].prefix(max(0, min(4, (stage?.n ?? 9) - 2))), id: \.0) { g in
                 let items = model.catalog.filter { $0.group == g.0 }
                 if !items.isEmpty {
                     Text(g.1).labelStyle(9.5, color: Tokens.faint)
@@ -268,12 +290,13 @@ struct LightPixelPreviewView: View {
     @ScreenActive private var active   // [fixedlayout] timelines pause behind another screen
     var model: LightPixelModel
     var bpm: Double = 126
+    var shown = true   // its tab is up
     @State private var buf: [LightCell] = []
     @State private var t0 = Date()
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: LightModel.isSnapshot || !active)) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: LightModel.isSnapshot || !active || !shown)) { ctx in
             Canvas { g, size in
                 guard let pv = model.preview else { return }
                 let beat = LightModel.isSnapshot ? 6.25 : ctx.date.timeIntervalSince(t0) * bpm / 60

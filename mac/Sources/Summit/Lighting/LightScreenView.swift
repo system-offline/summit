@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import SummitUI
 import SwiftUI
 
@@ -44,6 +45,7 @@ import SwiftUI
     private lazy var ctx = LightRegionContext(app: model, router: router)
     private let barLine = ShellLine()
     private var videos: KeptHostingView?
+    private var videosNext = false
     private let error = KeptHostingView(rootView: AnyView(EmptyView()))
     private let errorLine = ShellLine()
     private var decks: LightDeckRowView?
@@ -425,8 +427,10 @@ import SwiftUI
 
         let narrow = size.width < 1000, short = size.height < 640
         if sizeClass == nil || sizeClass! != (narrow, short, size.width) {
+            // Its root depends on `short` alone: a width change (the sidebar) must not build the timeline again.
+            let rebuild = sizeClass == nil || sizeClass!.1 != short
             sizeClass = (narrow, short, size.width)
-            setRoot(timeline)
+            if rebuild { setRoot(timeline) }
             status?.narrow = narrow
             panel?.narrow = narrow
         }
@@ -453,8 +457,12 @@ import SwiftUI
 
         let rest: [NSView?] = [error, errorLine, decks, deckLine, column, divider, panel]
         if isVideos {
-            if videos == nil {
-                let h = KeptHostingView(rootView: wrap(SVPVideosView()))
+            if videos == nil, RowStage.live, !videosNext {   // [r33] the stage goes in this frame, Videos comes in the next
+                videosNext = true
+                SummitVeilActing(0.3)
+                ShellRunLoop.after(0.012) { [weak self] in self?.key = nil; self?.relayout() }
+            } else if videos == nil {
+                let h = KeptHostingView(rootView: wrap(SVPVideosView(stage: LightPanelStage(last: 1))))
                 prepare(h)
                 addSubview(h, positioned: .below, relativeTo: logic)
                 videos = h

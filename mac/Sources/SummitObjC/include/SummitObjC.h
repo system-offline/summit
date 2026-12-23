@@ -41,4 +41,4 @@ void SummitVeilWalkSet(NSView * _Nonnull view, BOOL veiled);
 /// Every veiled view in the next walks (launch warm-ups draw hidden screens).
 extern BOOL SummitVeilWalkAll;
 /// Subtrees skipped / walked (tests).
-extern long SummitVeilSkipped, SummitVeilWalked;
+extern long SummitVeilSkipped, SummitVeilWalked, SummitVeilAreasSkipped;

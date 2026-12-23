@@ -383,6 +383,7 @@ final class LKSegmented<T: Hashable>: LKView {
 @MainActor protocol SegmentedChoices: NSView { var segmentCenters: [CGFloat] { get } }
 extension LKSegmented: SegmentedChoices {}
 extension PKSegmented: SegmentedChoices {}
+extension LSegmented: SegmentedChoices { var segmentCenters: [CGFloat] { cells.map { $0.0 + $0.1 / 2 } } }
 
 private final class LKSegmentAX: NSAccessibilityElement {
     weak var owner: NSView?

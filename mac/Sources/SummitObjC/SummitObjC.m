@@ -96,7 +96,7 @@ NSArray<NSString *> *SummitSilencedSoundSites(void) { return silencedSites.allVa
 BOOL SummitVeilWalkAll = NO;
 long SummitVeilSkipped = 0, SummitVeilWalked = 0;
 #define VEIL_MAX 64
-static struct { __weak NSView *view; const void *ptr; double last; } veil[VEIL_MAX];
+static struct { __weak NSView *view; const void *ptr; double last; int areas; } veil[VEIL_MAX];   // areas: 1 = tracking areas not kept up, 2 = cursor rects neither
 static int veilCount = 0;
 static double veilAny = 0;
 static void (*tickle)(NSView *, SEL) = NULL;
@@ -132,23 +132,71 @@ static void veilTickle(NSView *self, SEL cmd) {
     tickle(self, cmd);
 }
 
+// [r33] The same for tracking areas: one dirty one anywhere (a row under the mouse, a view that moved) makes AppKit visit
+// every view of the window, asking each for its hidden ancestors: 4-8 ms with all screens kept. A veiled screen is left
+// out, its views stay marked, and `SummitVeilWalkSet(view, NO)` asks for a new round.
+static void (*areas)(id, SEL, BOOL) = NULL;
+static void (*markAreas)(id, SEL, NSUInteger) = NULL;
+static ptrdiff_t areasView = 0;
+long SummitVeilAreasSkipped = 0;
+static void veilAreas(id self, SEL cmd, BOOL rects) {
+    if (veilCount > 0 && NSThread.isMainThread) {
+        NSView * __weak *slot = (NSView * __weak *)(void *)((char *)(__bridge void *)self + areasView);
+        NSView *v = *slot;
+        const void *p = (__bridge const void *)v;
+        for (int i = 0; p && i < veilCount; i++) {
+            if (veil[i].ptr != p) continue;
+            if (veil[i].view != v) break;
+            veil[i].areas |= rects ? 3 : 1;
+            SummitVeilAreasSkipped++;
+            return;
+        }
+    }
+    areas(self, cmd, rects);
+}
+static void areasInstall(void) {
+    Class c = NSClassFromString(@"_NSTrackingAreaAKViewHelper");
+    Method m = c ? class_getInstanceMethod(c, NSSelectorFromString(@"updateTrackingAreasWithInvalidCursorRects:")) : NULL;
+    Ivar iv = c ? class_getInstanceVariable(c, "_view") : NULL;
+    Method d = class_getInstanceMethod(NSView.class, NSSelectorFromString(@"_setTrackingAreasDirty:"));
+    if (!d || strcmp(method_getTypeEncoding(d), "v24@0:8Q16") != 0) return;
+    if (!m || !iv || strcmp(method_getTypeEncoding(m), "v20@0:8B16") != 0 || strcmp(ivar_getTypeEncoding(iv), "@\"NSView\"") != 0) return;
+    areasView = ivar_getOffset(iv);
+    markAreas = (void (*)(id, SEL, NSUInteger))method_getImplementation(d);
+    areas = (void (*)(id, SEL, BOOL))method_getImplementation(m);
+    method_setImplementation(m, (IMP)veilAreas);
+}
+static void rectsAgain(NSView *v, NSWindow *w) {
+    [w invalidateCursorRectsForView:v];
+    for (NSView *s in v.subviews) rectsAgain(s, w);
+}
+static void areasAgain(NSView *v, int missed) {
+    NSWindow *w = v.window;
+    if (!w || !missed || !markAreas) return;
+    if (missed & 2) rectsAgain(v, w);
+    markAreas(v, NSSelectorFromString(@"_setTrackingAreasDirty:"), 1);   // this view, and the window: a new round
+}
+
 void SummitVeilWalkInstall(void) {
     if (tickle || getenv("SUMMIT_VEILWALK_OFF")) return;
     Method m = class_getInstanceMethod(NSView.class, NSSelectorFromString(@"_recursiveTickleNeedsDisplay"));
     if (!m || strcmp(method_getTypeEncoding(m), "v16@0:8") != 0) return;   // another macOS: AppKit's own walk
     tickle = (void (*)(NSView *, SEL))method_getImplementation(m);
     method_setImplementation(m, (IMP)veilTickle);
+    if (!getenv("SUMMIT_VEILAREAS_OFF")) areasInstall();
 }
 
 void SummitVeilWalkSet(NSView *view, BOOL on) {
     const void *p = (__bridge const void *)view;
-    int n = 0;
+    int n = 0, missed = 0;
     for (int i = 0; i < veilCount; i++) {   // drops this view and the freed ones
+        if (veil[i].ptr == p && veil[i].view == view) missed = veil[i].areas;
         if (veil[i].ptr == p || veil[i].view == nil) continue;
-        if (n != i) { veil[n].view = veil[i].view; veil[n].ptr = veil[i].ptr; veil[n].last = veil[i].last; }
+        if (n != i) { veil[n].view = veil[i].view; veil[n].ptr = veil[i].ptr; veil[n].last = veil[i].last; veil[n].areas = veil[i].areas; }
         n++;
     }
     for (int i = n; i < veilCount; i++) { veil[i].view = nil; veil[i].ptr = NULL; }
     veilCount = n;
-    if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veilCount = n + 1; }
+    if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veil[n].areas = missed; veilCount = n + 1; }
+    if (!on) areasAgain(view, missed);
 }

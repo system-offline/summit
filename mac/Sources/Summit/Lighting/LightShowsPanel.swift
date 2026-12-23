@@ -8,6 +8,9 @@ struct LightShowsPanel: View {
     var narrow: Bool
     /// [aklight] The whole panel (SwiftUI composition) or one part of it (the AppKit panel places the table itself).
     var part: LightShowsPart = .whole
+    /// [r33] The top's parts come in one per frame; nil: all there.
+    var stage: LightPanelStage?
+    private func at(_ k: Int) -> Bool { (stage?.n ?? .max) >= k }
     @Environment(AppModel.self) private var app
     @Environment(LibraryStore.self) private var library
     @AppStorage("light.filter") private var filter = LightShowFilter.withLights
@@ -45,9 +48,16 @@ struct LightShowsPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Hairline(color: Tokens.lineSoft)
-            listenBar
-            importBar
-            LightSyncBatchBar()
+            if at(1) {
+                listenBar
+                importBar
+                LightSyncBatchBar()
+            }
+            if at(2) { filters }
+        }
+    }
+    private var filters: some View {
+        VStack(alignment: .leading, spacing: 0) {
             Segmented(selection: $filter, options: LightShowFilter.allCases.map { ($0, $0.title(counts)) }, compact: true)
                 .padding(.horizontal, Tokens.s3).padding(.top, Tokens.s2)
             FlatSearchField(L("light.search", en: "Filter tracks"), text: $list.query)

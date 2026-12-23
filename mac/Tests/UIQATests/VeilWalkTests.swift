@@ -14,6 +14,50 @@ extension UIQA {
         override func draw(_ r: NSRect) { draws += 1; NSColor.red.setFill(); r.fill() }
     }
 
+    final class Tracked: NSView {
+        var updates = 0, rects = 0
+        override func updateTrackingAreas() { super.updateTrackingAreas(); updates += 1 }
+        override func resetCursorRects() { rects += 1; addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    /// [r33] Tracking areas (hover, tooltips) and cursors of a hidden screen are not looked after until it is shown.
+    @Test func trackingAreasOfAHiddenScreenFollowWhenShown() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200)); root.wantsLayer = true
+            w.contentView = root
+            func screen() -> (NSView, Tracked) {
+                let s = NSView(frame: root.bounds), d = Tracked(frame: NSRect(x: 10, y: 10, width: 50, height: 50))
+                s.wantsLayer = true; s.addSubview(d); root.addSubview(s)
+                return (s, d)
+            }
+            let (a, inA) = screen(), (b, inB) = screen()
+            w.orderFront(nil)
+            func pass() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03)); w.displayIfNeeded(); CATransaction.flush() }
+            func area(_ v: NSView) { v.setFrameOrigin(NSPoint(x: v.frame.minX + 1, y: 10)) }
+            pass()
+            defer { NSView.veiled(a, false); NSView.veiled(b, false) }
+            NSView.veiled(a, true)
+            pass()
+            for _ in 0..<3 {
+                let n = inA.updates, m = inB.updates, skipped = SummitVeilAreasSkipped
+                area(inA); area(inB)
+                pass()
+                #expect(inB.updates > m, "the shown screen's areas")
+                #expect(inA.updates == n && SummitVeilAreasSkipped > skipped, "the hidden screen was visited")
+                NSView.veiled(a, false)
+                pass()
+                #expect(inA.updates > n, "shown with old tracking areas")
+                NSView.veiled(a, true)
+                pass()
+            }
+        }
+    }
+
     /// The rows of selected songs, found without a map of the whole list: same answer as looking for each one.
     @Test func selectedSongsKeepTheirPlaces() async throws {
         try await SharedStateGate.run {

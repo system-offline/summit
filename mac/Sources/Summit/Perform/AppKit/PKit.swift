@@ -226,11 +226,25 @@ import SwiftUI
     private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
     /// Renders so far (tests: what a step or a show drew).
     static var count = 0
-    static func render(_ v: NSView) {
+    /// The width being drawn (a stretchable picture is drawn narrower than its view).
+    private(set) static var width: CGFloat?
+    /// `stretch`: everything but blank space and horizontal lines lies left of this x. The picture is then drawn once,
+    /// that wide, and its last-but-few points stretch to any wider view: a width change draws nothing.
+    static func render(_ v: NSView, stretch: CGFloat? = nil, margin: CGFloat = 0) {
         count += 1
         guard let layer = v.layer else { return }
-        let b = v.bounds
+        var b = v.bounds
         guard b.width >= 1, b.height >= 1 else { layer.contents = nil; return }
+        var center = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if let s = stretch, b.width >= s + 4 + margin {
+            b.size.width = s + 4 + margin
+            center = CGRect(x: (s + 1) / b.width, y: 0, width: 2 / b.width, height: 1)
+        }
+        width = b.width
+        defer { width = nil }
+        // The window's own colors: a picture in any other space is converted by Core Animation on every new picture
+        // (more than drawing it).
+        let space = v.window?.colorSpace?.cgColorSpace ?? Self.space
         let scale = v.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let w = Int((b.width * scale).rounded(.up)), h = Int((b.height * scale).rounded(.up))
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
@@ -245,6 +259,7 @@ import SwiftUI
         NSGraphicsContext.restoreGraphicsState()
         CATransaction.begin(); CATransaction.setDisableActions(true)
         layer.contentsScale = scale
+        layer.contentsCenter = center
         layer.contents = ctx.makeImage()
         CATransaction.commit()
     }
