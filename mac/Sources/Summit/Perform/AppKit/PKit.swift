@@ -65,14 +65,15 @@ import SwiftUI
     static func display(_ s: CGFloat) -> NSFont { Typo.nsDisplay(s) }
     /// SF Symbols at a point size and weight (`.font(.system(size:weight:))`).
     static func symbol(_ name: String, _ size: CGFloat, _ w: NSFont.Weight = .semibold) -> NSImage? {
-        let k = "sym|\(name)|\(size)|\(w.rawValue)"
+        let k = SymbolKey(name: name, size: size, weight: w.rawValue)
         if let i = images[k] { return i }
         let i = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: size, weight: w))
         images[k] = i
         return i
     }
-    private static var images: [String: NSImage?] = [:]
+    private struct SymbolKey: Hashable { var name: String, size: CGFloat, weight: CGFloat }
+    private static var images: [SymbolKey: NSImage?] = [:]
 
     /// The height SwiftUI gives one line of `font` (its line box: ascender + descender + leading, as Text lays it out).
     static func lineHeight(_ f: NSFont) -> CGFloat {
@@ -88,19 +89,20 @@ import SwiftUI
 
     static func box(_ f: NSFont) -> CGFloat { lineHeight(f) }
 
-    private static var widths: [String: CGFloat] = [:]
+    private struct WidthKey: Hashable { var font: NSFont, kern: CGFloat, text: String }
+    private static var widths: [WidthKey: CGFloat] = [:]
     /// Width of a string as SwiftUI's Text draws it (`tracking` after every glyph), cached.
     /// `LiveFont.width` (the widest digit pattern: 11 string measures), memoized: layout asks every pass.
-    private static var liveWidths: [String: CGFloat] = [:]
+    private static var liveWidths: [WidthKey: CGFloat] = [:]
     static func liveWidth(_ sample: String, _ f: NSFont) -> CGFloat {
-        let k = "\(f.fontName)|\(f.pointSize)|\(sample)"
+        let k = WidthKey(font: f, kern: 0, text: sample)
         if let w = liveWidths[k] { return w }
         let w = LiveFont.width(sample, f)
         liveWidths[k] = w
         return w
     }
     static func width(_ s: String, _ f: NSFont, kern: CGFloat = 0) -> CGFloat {
-        let k = "\(f.fontName)|\(f.pointSize)|\(kern)|\(s)"
+        let k = WidthKey(font: f, kern: kern, text: s)
         if let w = widths[k] { return w }
         // SwiftUI's Text box: the tracked run (trailing tracking included), rounded up to a point (PK_METRICS checks it)
         let w = NSAttributedString(string: s, attributes: attrs(f, kern: kern)).size().width.rounded(.up)
@@ -415,9 +417,11 @@ import SwiftUI
         let r = CGRect(x: (center.x - s.width / 2).rounded(), y: (center.y - s.height / 2).rounded(), width: s.width, height: s.height)
         tinted(img, color).draw(in: r)
     }
-    private static var tints: [String: NSImage] = [:]
+    /// [r34] Looked up on every draw of every icon: the key was a text with the colour's whole description in it.
+    private struct TintKey: Hashable { var image: ObjectIdentifier, color: NSColor }
+    private static var tints: [TintKey: NSImage] = [:]
     static func tinted(_ img: NSImage, _ c: NSColor) -> NSImage {
-        let k = "\(ObjectIdentifier(img).hashValue)|\(c.description)"
+        let k = TintKey(image: ObjectIdentifier(img), color: c)
         if let t = tints[k] { return t }
         // [aklight] Rasterized once at 2× (a drawing-handler image re-ran the symbol lookup in CoreUI on every draw:
         // 14 ms of a screen's first frame drawing its keys); same pixels on a Retina display.

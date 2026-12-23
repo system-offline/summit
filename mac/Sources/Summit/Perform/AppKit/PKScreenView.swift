@@ -287,7 +287,8 @@ import SwiftUI
     /// [r32] A 2 ⇄ 4 switch, one part per frame (all in one frame it was 15-25 ms): 0 = the screen's new layout, deck A
     /// and the lanes, and what goes away; 1 = the mixer (and deck B, or C and D go); 2 = decks C and D with their mixer (or deck B).
     private var stage = PKScreenView.allStages
-    private static let allStages = 2
+    /// [r34] 0: the waveforms, the browser, and deck A moved as it is; 1: deck A anew; 2: its mixer; 3: the rest.
+    private static let allStages = 3
     private var stageTimer: Timer?
     private var pairMixerWidth: [Bool: CGFloat] = [:]
     private func startStages() {
@@ -418,7 +419,7 @@ import SwiftUI
             let r = row(p)
             show(r, true)
             place(r, CGRect(x: 0, y: y, width: W, height: rh))
-            let mx = mixer(p), now = p == 0 ? stage >= 1 : stage >= Self.allStages
+            let mx = mixer(p), now = p == 0 ? stage >= 2 : stage >= Self.allStages
             let known = pairMixerWidth[compact]   // two decks: the mixer's own width places deck A's edge
             if now || (!four && known == nil) {
                 mx.compact = compact || four
@@ -428,7 +429,9 @@ import SwiftUI
             let mw = four ? PKMixerView.fourDeckWidth : now ? mx.idealWidth : known ?? mx.idealWidth
             if !four, p == 0 { pairMixerWidth[compact] = mw }
             let dw = ((W - mw - 2 * px) / 2).rounded(.down)
-            if p == 0 || now {
+            if p == 0, stage < 1, let a = decks.first, a.frame.height > 0 {
+                place(a, CGRect(origin: CGPoint(x: 0, y: y), size: a.frame.size))
+            } else if p == 0 || now {
                 let a = deck(2 * p)
                 a.compact = compact || four; a.four = four; a.features = !tight
                 show(a, true)
@@ -479,18 +482,37 @@ import SwiftUI
             let w = four ? PKMixerView.fourDeckWidth : mx.idealWidth
             if !four { self.pairMixerWidth[small] = w }
             mx.frame.size = CGSize(width: w, height: rh); mx.layoutSubtreeIfNeeded()
+            Self.drawUnseen(mx, 0, 1)
             mx.compact = old.1; mx.deckCount = old.2; mx.frame = old.0; mx.needsLayout = true
             return false
         }
-        var d = 0
+        // Laid out, then drawn a quarter at a time (the first drawing of its texts and icons was 7 ms of the switch).
+        var d = 0, part = 0
+        let parts = 4
         Prewarm.idle("perform other deck") { [weak self] in
             guard let self, self.stage == Self.allStages, self.deckCount == n, d < min(2, self.decks.count) else { return false }
             let v = self.decks[d], old = (v.frame, v.compact, v.four, v.features)
             v.compact = small || four; v.four = four; v.features = !tight
             v.frame.size.height = rh; v.layoutSubtreeIfNeeded()
+            if part > 0 { Self.drawUnseen(v, part - 1, parts) }
             v.compact = old.1; v.four = old.2; v.features = old.3; v.frame = old.0; v.needsLayout = true   // back in place before this turn is drawn
-            d += 1
+            part += 1
+            if part > parts || d > 0 { d += 1; part = 0 }   // deck B's texts are deck A's
             return d < min(2, self.decks.count)
+        }
+    }
+    /// [r34] Draws a part of the view's small pieces (keys, pads, icons, labels) into a picture nobody sees.
+    private static func drawUnseen(_ root: NSView, _ part: Int, _ of: Int) {
+        var all: [NSView] = []
+        func walk(_ v: NSView) {
+            for s in v.subviews where !s.isHidden && !s.bounds.isEmpty {
+                if s.subviews.isEmpty { if s.bounds.width < 400, s.bounds.height < 60, !(s.layer is CAMetalLayer) { all.append(s) } } else { walk(s) }
+            }
+        }
+        walk(root)
+        for i in stride(from: part, to: all.count, by: of) {
+            let v = all[i]
+            if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep) }
         }
     }
 

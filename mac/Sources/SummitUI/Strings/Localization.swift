@@ -30,8 +30,19 @@ func fill(_ s: String, _ vars: [String: CustomStringConvertible]) -> String {
     var out = s
     // [swshell] "1 tracks" → "1 track", wherever a number stands right before its noun ("{n} tracks").
     for (k, v) in vars where v.description == "1" { out = singular(out, after: "{\(k)}") }
-    for (k, v) in vars { out = out.replacingOccurrences(of: "{\(k)}", with: v.description) }
-    return out
+    // [r34] One pass (a string search per placeholder was a tenth of a deck's refresh).
+    var r = "", i = out.startIndex
+    r.reserveCapacity(out.utf8.count + 16)
+    while let open = out[i...].utf8.firstIndex(of: UInt8(ascii: "{")) {
+        r += out[i..<open]
+        let name = out.utf8.index(after: open)
+        if let close = out[name...].utf8.firstIndex(of: UInt8(ascii: "}")), let v = vars[String(out[name..<close])] {
+            r += v.description
+            i = out.utf8.index(after: close)
+        } else { r += "{"; i = name }
+    }
+    r += out[i...]
+    return r
 }
 
 private let plurals: [String: String] = [

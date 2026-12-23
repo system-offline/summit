@@ -313,6 +313,13 @@ struct ShellCommand: Identifiable {
         out.append(part("draw") { p, _ in p.spare?.panel.displayIfNeeded() })
         out.append(part("field editor") { p, _ in p.warmField(focus: false) })
         out.append(part("field focus") { p, _ in p.warmField(focus: true) })
+        // [r34] The window server's part of the first showing: ordered in unseen (clear, behind the window), and out.
+        out.append(part("window in") { [weak app] p, _ in
+            guard let panel = p.spare?.panel, let w = app?.window, w.isVisible else { return }
+            panel.alphaValue = 0
+            panel.order(.below, relativeTo: w.windowNumber)
+        })
+        out.append(part("window out") { p, _ in p.spare?.panel.orderOut(nil) })
         return out
     }
     /// The field takes the focus once, unseen, so that the first opening finds its editor made.

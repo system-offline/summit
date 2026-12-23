@@ -135,6 +135,8 @@ extension UIQA {
                 #expect(own.filter { s in !text.contains { s.hasPrefix($0) } } == appKit.filter { s in !text.contains { s.hasPrefix($0) } }, "\(sub.title)")
             }
             var ms: [Double] = []
+            app.window = h.window   // as AppDelegate sets it (the build ahead orders the panel in behind it once)
+            defer { app.window = nil }
             // What SwiftUI leaves for the next turns counts too.
             func turn() { for _ in 0..<3 { RunLoop.main.run(mode: .default, before: Date()) }; CATransaction.flush() }
             h.pump(0.3)
