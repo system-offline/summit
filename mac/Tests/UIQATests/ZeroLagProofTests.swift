@@ -588,6 +588,18 @@ final class ZLRun {
             for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) { typing(s) }
             return
         }
+        if T.env["SUMMIT_ZEROLAG_ONLY"] == "context menu" {   // the lists' row menus, each from no selection
+            for _ in 0..<(Int(T.env["SUMMIT_ZEROLAG_REPEAT"] ?? "") ?? 1) {
+                for t in all(NSTableView.self) where t.numberOfRows > 1 && !(t is NSOutlineView) {
+                    t.deselectAll(nil); spin(0.3)
+                    let vis = t.rows(in: t.enclosingScrollView?.documentVisibleRect ?? t.visibleRect)
+                    guard vis.length > 1 else { continue }
+                    let wr = t.convert(t.rect(ofRow: vis.location + 1).intersection(t.enclosingScrollView?.documentVisibleRect ?? t.visibleRect), to: nil)
+                    menuRun(s, "context menu", name(t), at: CGPoint(x: min(wr.midX, wr.minX + 120), y: H - wr.midY), right: true)
+                }
+            }
+            return
+        }
         measure(s, "idle", "4 decks playing, no input", settle: 0.6) {}
 
         // Scrolling: every scrollable surface on screen, flicked down at speed and back up.

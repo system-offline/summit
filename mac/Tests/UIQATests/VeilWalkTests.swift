@@ -2,6 +2,7 @@ import AppKit
 import SummitObjC
 import Testing
 @testable import Summit
+@testable import SummitUI
 
 /// [r31] AppKit's display walk skips kept, hidden screens (SummitObjC `SummitVeilWalk…`): what changed in one while it was
 /// hidden is drawn when it is shown, and hidden ones still catch up by themselves.
@@ -27,6 +28,11 @@ extension UIQA {
             for id in ids { if let r = listed.firstIndex(where: { lib.tracks[$0].id == id }) { want[id] = r } }
             #expect(got == want && got.count == 3)
             #expect(BrowseModel.places([], in: listed, lib).isEmpty)
+            // The table's own look-up: few ids (compared) and many (hashed) answer like the full map.
+            let rows = listed.map { lib.tracks[$0] }, map = TrackTable.Coordinator.rowMap(rows)
+            for some in [ids, Set(rows.prefix(9).map(\.id) + ["gone"]), []] {
+                #expect(TrackTable.Coordinator.places(some, in: rows) == map.filter { some.contains($0.key) })
+            }
         }
     }
 

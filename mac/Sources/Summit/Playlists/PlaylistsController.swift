@@ -252,6 +252,7 @@ import SwiftUI
                     ("playlists tag panel", { $0.detail.makeTagPanel(); $0.detail.needsLayout = true }),
                     ("playlists table", { $0.detail.configureTable() }),
                     ("playlists rest", { $0.detail.configureRest() }),
+                    ("playlists selection bar", { let b = $0.detail.selectionBar; for x in [b.add, b.remove, b.clear] { x.warm() } }),
                     ("playlists drawer view", { r in
                         if let s = r.detail.shown, s.editable, r.detail.ui.buildOpen, s.summit != nil { r.detail.makeDrawer() }
                     }),
@@ -1463,7 +1464,7 @@ final class PLRenameField: NSTextField {
     }
     private func symbolImage(_ size: CGFloat, _ weight: NSFont.Weight) -> NSImage? {
         guard let symbol else { return nil }
-        return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: size, weight: weight))
+        return PKFont.symbol(symbol, size, weight)   // one shared image per symbol, kept: what the tint cache needs
     }
     private lazy var flatSymbol: NSImage? = symbolImage(flatIconSize, .semibold)
     private lazy var iconSymbol: NSImage? = { if case .icon(let s) = look { return symbolImage(s, .medium) }; return nil }()
@@ -1488,8 +1489,19 @@ final class PLRenameField: NSTextField {
     override func mouseEntered(with e: NSEvent) { hover = true }
     override func mouseExited(with e: NSEvent) { hover = false }
 
-    private func tinted(_ img: NSImage, _ c: NSColor) -> NSImage {
-        NSImage(size: img.size, flipped: false) { r in img.draw(in: r); c.set(); r.fill(using: .sourceAtop); return true }
+    /// [r31] Rasterized once per colour: tinting the symbol again on every draw was a fifth of a right-click in the list.
+    private func tinted(_ img: NSImage, _ c: NSColor) -> NSImage { PKDraw.tinted(img, c) }
+    /// The resting picture's symbol, ahead of the first draw.
+    func warm() {
+        guard case .flat(let kind) = look, let i = flatSymbol else { return }
+        let c: NSColor
+        switch kind {
+        case .primary: c = .white
+        case .danger: c = NSColor(Tokens.danger)
+        case .ghost: c = NSTokens.muted
+        case .outline: c = NSTokens.tube
+        }
+        _ = PKDraw.tinted(i, c.withAlphaComponent(isEnabled ? 1 : 0.4))
     }
 
     override func draw(_ dirtyRect: NSRect) {

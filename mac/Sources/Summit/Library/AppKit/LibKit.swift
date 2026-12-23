@@ -217,12 +217,9 @@ final class LKButton: LKControl {
     }
 }
 
-/// An SF Symbol tinted (symbol images draw black in a plain draw()).
-@MainActor func tinted(_ img: NSImage, _ color: NSColor) -> NSImage {
-    NSImage(size: img.size, flipped: false) { r in
-        img.draw(in: r); color.set(); r.fill(using: .sourceAtop); return true
-    }
-}
+/// An SF Symbol tinted (symbol images draw black in a plain draw()), rasterized once per colour. For kept images only
+/// (`LKText.symbol`, statics): the cache knows them by identity.
+@MainActor func tinted(_ img: NSImage, _ color: NSColor) -> NSImage { PKDraw.tinted(img, color) }
 
 /// `IconButton`: borderless symbol, hover brightens with a faint fill, `active` sign-blue.
 final class LKIconButton: LKControl {

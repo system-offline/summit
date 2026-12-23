@@ -323,13 +323,33 @@ public struct TrackTable: NSViewRepresentable {
         var parent: TrackTable
         weak var table: NSTableView?
         var rows: [Track] = []
-        /// [perf100k] Row of each id: built when first needed (selection / playing / reveal), not on every install;
-        /// big tables build it off the main thread right after an install.
-        var rowOf: [String: Int] {
-            if let m = rowOfCache { return m }
-            let m = Self.rowMap(rows)
-            rowOfCache = m
-            return m
+        /// [perf100k] Row of each id: big tables build it (`rowOfCache`) off the main thread right after an install; until
+        /// it is there, `places` looks for the few it needs.
+        /// [r31] First row of each of these ids (ids not listed are left out). Without the map, a scan for just these: the
+        /// map of every listed id took 10 ms on the main thread on each new list while a song was selected.
+        func places(_ ids: some Collection<String>) -> [String: Int] {
+            if let m = rowOfCache { return Dictionary(ids.compactMap { id in m[id].map { (id, $0) } }, uniquingKeysWith: { a, _ in a }) }
+            return Self.places(ids, in: rows)
+        }
+        nonisolated static func places(_ ids: some Collection<String>, in rows: [Track]) -> [String: Int] {
+            var out: [String: Int] = [:]
+            var left = Set(ids)
+            guard !left.isEmpty else { return out }
+            if left.count <= 4 {   // comparing is cheaper than hashing every row
+                var few = Array(left)
+                for (k, t) in rows.enumerated() {
+                    guard let i = few.firstIndex(of: t.id) else { continue }
+                    out[t.id] = k
+                    few.remove(at: i)
+                    if few.isEmpty { break }
+                }
+                return out
+            }
+            for (k, t) in rows.enumerated() where left.remove(t.id) != nil {
+                out[t.id] = k
+                if left.isEmpty { break }
+            }
+            return out
         }
         var rowOfCache: [String: Int]?
         var rowsGeneration = 0
@@ -395,7 +415,7 @@ public struct TrackTable: NSViewRepresentable {
                 table.sortDescriptors = p.sort.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
                 return
             } else if p.playingID != lastPlaying {
-                let changed = [lastPlaying, p.playingID].compactMap { $0 }.isEmpty ? [] : [lastPlaying, p.playingID].compactMap { $0.flatMap { rowOf[$0] } }
+                let changed = [lastPlaying, p.playingID].compactMap { $0 }.isEmpty ? [] : Array(places([lastPlaying, p.playingID].compactMap { $0 }).values)
                 lastPlaying = p.playingID
                 if !changed.isEmpty {
                     table.reloadData(forRowIndexes: IndexSet(changed), columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
@@ -464,13 +484,13 @@ public struct TrackTable: NSViewRepresentable {
 
         func syncSelectionAndReveal(_ p: TrackTable) {
             guard let table else { return }
-            let want = p.selection.isEmpty ? IndexSet() : IndexSet(p.selection.compactMap { rowOf[$0] })
+            let want = p.selection.isEmpty ? IndexSet() : IndexSet(places(p.selection).values)
             if want != table.selectedRowIndexes {
                 applyingSelection = true
                 table.selectRowIndexes(want, byExtendingSelection: false)
                 applyingSelection = false
             }
-            if let r = p.revealID, r != lastReveal, let row = rowOf[r] {   // (rowOf only built when there is a reveal)
+            if let r = p.revealID, r != lastReveal, let row = places([r])[r] {
                 table.scrollRowToVisible(row)
             }
             lastReveal = p.revealID
