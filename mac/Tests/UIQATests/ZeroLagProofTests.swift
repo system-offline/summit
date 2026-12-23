@@ -859,35 +859,23 @@ final class ZLRun {
             }
         }
         func clicked(_ what: String, _ v: NSView?) {
-            guard let v else { Issue.record("\(s.rawValue): no \(what) button"); return }
-            let p = visibleCenter(v)
+            clicked(what, at: v.map { visibleCenter($0) })
+        }
+        func clicked(_ what: String, at p: CGPoint?) {
+            guard let p else { Issue.record("\(s.rawValue): no \(what) button"); return }
             run(what, { [unowned self] in self.driver.schedule(self.driver.click(p)) }, { for w in NSApp.windows where NSStringFromClass(type(of: w)).contains("Popover") { (w.contentViewController?.presentingViewController ?? w.contentViewController)?.dismiss(nil); w.performClose(nil) } })
         }
-        func content(_ what: String, _ v: some View) {
-            guard let from = h.window.contentView else { return }
-            var p: NSPopover?
-            run(what, { [unowned self] in
-                ShellRunLoop.next {
-                    let q = NSPopover()
-                    q.behavior = .transient
-                    let c = NSHostingController(rootView: AnyView(v.modifier(ShellEnvironment(model: self.app, router: self.app.router))))
-                    c.sizingOptions = [.preferredContentSize]
-                    q.contentViewController = c
-                    q.show(relativeTo: NSRect(x: 700, y: 60, width: 20, height: 20), of: from, preferredEdge: .maxY)
-                    p = q
-                }
-            }, { ShellRunLoop.next { p?.close() } })
-        }
+        func spot(_ what: String) { clicked(what, all(FramedPopoverSpot.self).first { $0.name == what }) }
         switch s {
         case .perform:
             clicked("sound path", all(PKFidelityDot.self).first)
             clicked("master sound path", all(PKFidelityMaster.self).first)
-            content("recordings", RecordingsPopover())
-            content("live health", LiveHealthPopover())
+            spot("recordings")
+            spot("live health")
+            clicked("tag filter", at: anchor("perf.tagFilter"))
         case .library:
-            content("tag filter", TrackFilterPopover(filter: .constant(TrackFilter())))
-            content("tools", ToolsPopover())
-            content("stems", StemsActivityPopover().frame(width: 340))
+            spot("tools")
+            clicked("tag filter", at: anchor("lib.tagFilter"))
         default: break
         }
     }

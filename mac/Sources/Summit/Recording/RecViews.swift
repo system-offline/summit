@@ -21,7 +21,7 @@ struct RecHeaderControls: View {
             liveButton
             recButton
             IconButton("list.bullet.rectangle", size: 11, active: showList, help: RecS.recordingsHelp) { showList.toggle() }
-                .popover(isPresented: $showList, arrowEdge: .bottom) { RecordingsPopover().environment(app) }
+                .framedPopover("recordings", isPresented: $showList) { RecordingsPopover().environment(app) }
         }
         .fixedSize()
         .onAppear {
@@ -75,7 +75,7 @@ struct RecHeaderControls: View {
             }
             .buttonStyle(.plain)
             .help(gaps > 0 ? RecS.dropouts(gaps) : RecS.health)
-            .popover(isPresented: $showHealth, arrowEdge: .bottom) { LiveHealthPopover() }
+            .framedPopover("live health", isPresented: $showHealth) { LiveHealthPopover() }
         }
     }
 

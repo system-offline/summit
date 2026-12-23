@@ -18,6 +18,8 @@ enum WarmTypes {
             touch(LightPixelPanel.self); touch(LightPixelPreviewView.self)
             touch(LightShowsPanel.self); touch(LB2PerceptionTest.self); touch(LightSyncBatchBar.self)
             touch(SVPVideosView.self); touch(SVPMakeButton.self)
+            touch(TrackFilterPopover.self); touch(ToolsPopover.self); touch(RecordingsPopover.self); touch(LiveHealthPopover.self)
+            touch(StemsActivityPopover.self); touch(FidelityDeckPopover.self); touch(FidelityMasterPopover.self); touch(PerformStemsInfo.self); touch(PerformShiftOptions.self)
         }
     }
 }

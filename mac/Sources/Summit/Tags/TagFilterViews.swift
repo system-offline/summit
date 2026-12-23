@@ -49,7 +49,7 @@ struct TrackFilterButton: View {
         .buttonStyle(FlatButtonStyle(.outline, active: n > 0, compact: true))
         .fixedSize()
         .tip(TagFilterS.help)
-        .popover(isPresented: $open, arrowEdge: .bottom) {
+        .framedPopover("tag filter", isPresented: $open) {
             TrackFilterPopover(filter: $filter, referenceBPM: referenceBPM)
         }
     }
@@ -69,65 +69,27 @@ struct TrackFilterPopover: View {
             HStack(spacing: Tokens.s2) {
                 Text(TagFilterS.filterTitle).labelStyle(10, color: Tokens.muted, tracking: 1.4)
                 Spacer()
+                if part > 2 {
                 Segmented(selection: $filter.mode, options: [(.any, TagFilterS.any), (.all, TagFilterS.all)], compact: true)
                     .fixedSize().tip(TagFilterS.matchHelp)
                 FlatButton(TagFilterS.clear, kind: .ghost, compact: true) { filter = TrackFilter(mode: filter.mode) }
                     .disabled(!filter.isActive)
+                }
             }
             .padding(.horizontal, Tokens.s3).frame(height: 40)
             Hairline()
-            bpmRow
+            if part > 0 { bpmRow } else { Color.clear.frame(height: 40) }
             Hairline()
-            ScrollView {
-                VStack(alignment: .leading, spacing: Tokens.s3) {
-                    if s.tags.isEmpty { Text(TagFilterS.noTags).font(Typo.small).foregroundStyle(Tokens.muted) }
-                    ForEach(s.categories) { c in
-                        let ts = s.tags(in: c.id)
-                        if !ts.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(c.name).labelStyle(9.5, color: Tokens.faint, tracking: 1.4)
-                                FlowLayout(spacing: 4) {
-                                    ForEach(ts) { t in tagToggle(t, s) }
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(Tokens.s3)
-            }
-            .frame(maxHeight: 420)
+            if s.tags.isEmpty { Text(TagFilterS.noTags).font(Typo.small).foregroundStyle(Tokens.muted).padding(Tokens.s3) }
+            else { let _ = s.revision; TagFilterGrid(filter: $filter, store: s) }
         }
         .frame(width: 440)
-        .onAppear { syncFields() }
+        .onAppear { syncFields(); next() }
         .uiAnchor("tagfilter.popover")
     }
 
-    private func tagToggle(_ t: TagInfo, _ s: TagStore) -> some View {
-        let inc = filter.include.contains(t.id), exc = filter.exclude.contains(t.id)
-        let n = s.count(of: t.id)
-        return Button {
-            if inc { filter.include.remove(t.id); filter.exclude.insert(t.id) }
-            else if exc { filter.exclude.remove(t.id) }
-            else { filter.include.insert(t.id) }
-        } label: {
-            HStack(spacing: 4) {
-                if inc { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)) }
-                if exc { Image(systemName: "minus.circle").font(.system(size: 9, weight: .semibold)) }
-                Text(t.name).lineLimit(1)
-                Text(n.formatted()).font(Typo.mono(9.5)).foregroundStyle(Tokens.faint)
-            }
-            .font(Typo.body(11.5))
-            .foregroundStyle(inc ? Tokens.hi : exc ? Tokens.danger : Tokens.muted)
-            .padding(.horizontal, 6).frame(height: 22)
-            .background(inc ? Tokens.selection : exc ? Tokens.danger.opacity(0.12) : Tokens.hover)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .tip(inc ? TagFilterS.not(t.name) : exc ? TagFilterS.clear : t.name)
-    }
-
     private var bpmRow: some View {
-        HStack(spacing: Tokens.s2) {
+        HStack(spacing: 6) {
             Text(TagFilterS.bpm).labelStyle(9.5, color: Tokens.faint, tracking: 1.4)
             Text(TagFilterS.from).font(Typo.small).foregroundStyle(Tokens.faint)
             bpmField($lo).uiAnchor("tagfilter.bpm.lo")
@@ -135,13 +97,15 @@ struct TrackFilterPopover: View {
             bpmField($hi)
             Text(TagFilterS.around).font(Typo.small).foregroundStyle(Tokens.faint)
             bpmField($center, placeholder: referenceBPM.map { String(format: "%.0f", $0) } ?? "128")
+            if part > 1 {
             FlatButton("±4", compact: true) { preset(4) }
             FlatButton("±8", compact: true) { preset(8) }
             Toggle(isOn: Binding(get: { filter.bpm?.halfDouble ?? halfDoubleDefault },
                                  set: { v in halfDoubleDefault = v; if var b = filter.bpm { b.halfDouble = v; filter.bpm = b } })) {
-                Text("½×2").font(Typo.mono(10.5))
+                Text("½×2").font(Typo.mono(10.5)).lineLimit(1).fixedSize()
             }
             .toggleStyle(.checkbox).tip(TagFilterS.halfDouble + ": " + TagFilterS.halfDoubleHelp)
+            }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Tokens.s3).frame(height: 40)
@@ -157,6 +121,13 @@ struct TrackFilterPopover: View {
             .background(Tokens.hover)
             .onSubmit(applyRange)
             .onChange(of: b.wrappedValue) { applyRange() }
+    }
+
+    /// [r33] Its rows come in over the first frames (all in one: 20 ms per opening). 3: all there.
+    @State private var part = RowStage.live ? 0 : 3
+    private func next() {
+        guard part < 3 else { return }
+        ShellRunLoop.after(0.012) { part += 1; next() }
     }
 
     private func syncFields() {
@@ -230,30 +201,6 @@ struct TrackFilterChips: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// Wraps its children onto as many lines as they need.
-struct FlowLayout: Layout {
-    var spacing: CGFloat = 4
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let w = proposal.width ?? 400
-        var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, maxX: CGFloat = 0
-        for s in subviews {
-            let z = s.sizeThatFits(.unspecified)
-            if x > 0 && x + z.width > w { x = 0; y += line + spacing; line = 0 }
-            x += z.width + spacing; line = max(line, z.height); maxX = max(maxX, x)
-        }
-        return CGSize(width: min(w, maxX), height: y + line)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
-        for s in subviews {
-            let z = s.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + z.width > bounds.maxX { x = bounds.minX; y += line + spacing; line = 0 }
-            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(z))
-            x += z.width + spacing; line = max(line, z.height)
-        }
     }
 }
 

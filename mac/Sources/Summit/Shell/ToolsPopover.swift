@@ -26,7 +26,7 @@ struct ToolsButton: View {
         }
         .buttonStyle(.plain)
         .tip(L("toolsTipWT", en: "Analysis tools: library update, phone copies, loudness"))
-        .popover(isPresented: $open, arrowEdge: .bottom) { ToolsPopover().environment(model) }
+        .framedPopover("tools", isPresented: $open) { ToolsPopover().environment(model) }
     }
 
     /// (text, needs attention)

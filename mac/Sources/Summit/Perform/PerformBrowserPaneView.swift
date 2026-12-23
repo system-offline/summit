@@ -1005,15 +1005,14 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         else if let t = two, let id = model.trackIDs[t.b] { PairsUI.shared.open(id) }
     }
 
-    private var openPopover: NSPopover?
+    private let openPopover = FramedPopover()
+    private weak var openFrom: NSView?
     private func popover(_ content: some View, from v: NSView?) {
         guard let v, let app else { return }
-        if let p = openPopover, p.isShown { p.close(); openPopover = nil; return }
-        let p = NSPopover()
-        p.behavior = .transient
-        p.contentViewController = NSHostingController(rootView: AnyView(content.environment(app).environment(app.library).environment(app.playlists)))
-        p.show(relativeTo: v.bounds, of: v, preferredEdge: .maxY)
-        openPopover = p
+        if openPopover.isShown { openPopover.close(); return }
+        if openPopover.justClosed, openFrom === v { return }
+        openFrom = v
+        openPopover.show(AnyView(content.environment(app).environment(app.library).environment(app.playlists)), from: v)
     }
 
     private func openTagFilter() {

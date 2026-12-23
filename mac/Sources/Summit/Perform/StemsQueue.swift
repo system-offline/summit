@@ -354,7 +354,7 @@ struct StemsActivityButton: View {
             }
             .buttonStyle(.plain)
             .tip(StemsQS.badgeTip(p))
-            .popover(isPresented: $open, arrowEdge: .bottom) { StemsActivityPopover().frame(width: 340) }
+            .framedPopover("stems", isPresented: $open) { StemsActivityPopover().frame(width: 340) }
             .uiAnchor("stems.activity")
         }
     }

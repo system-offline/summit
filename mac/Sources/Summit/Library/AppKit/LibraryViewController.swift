@@ -522,18 +522,12 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     func toggleTagsColumn() { browse.showTags.toggle() }
 
     /// The tag filter popover (SwiftUI content: low-frequency, opened on click).
-    private var filterPopover: NSPopover?
+    private let filterPopover = FramedPopover()
     func openTagFilter(from v: NSView) {
-        if let p = filterPopover, p.isShown { p.close(); return }
-        let p = NSPopover()
-        p.behavior = .transient
-        p.appearance = NSAppearance(named: .darkAqua)
+        if filterPopover.isShown { filterPopover.close(); return }
+        if filterPopover.justClosed { return }
         let binding = Binding<TrackFilter>(get: { BrowseModel.shared.trackFilter }, set: { BrowseModel.shared.trackFilter = $0 })
-        let hc = NSHostingController(rootView: AnyView(TrackFilterPopover(filter: binding).modifier(ShellEnvironment(model: app, router: router))))
-        hc.sizingOptions = [.preferredContentSize]
-        p.contentViewController = hc
-        p.show(relativeTo: v.bounds, of: v, preferredEdge: .maxY)
-        filterPopover = p
+        filterPopover.show(AnyView(TrackFilterPopover(filter: binding).modifier(ShellEnvironment(model: app, router: router))), from: v)
     }
 
     // MARK: pane callbacks
