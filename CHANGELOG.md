@@ -8,7 +8,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **2 ↔ 4 decks** is spread over a few frames, and the other layout is drawn once ahead, so the first switch is as quick as the rest.
 - **⌘K:** the first opening after launch fits in one frame.
 - **Everywhere:** quicker drawing of icons and labels; Library's and Lighting's panels no longer recheck every text when you come back to them.
-- **Lag check:** it now times Summit alone (the test's own markers and searches had been counted). Same limits as before.
+- **Lag check:** it now times Summit alone (the test's own markers and searches had been counted). It is stricter too: no excused screens any more, and at most three single late frames in 258 checks instead of five.
 
 ## Release 33 · 2026-12-23 · 98e4517c
 - **Fixed: clicking a song in Library › Songs did nothing (release 32).** The second table, kept ready so that sorting is quick, could lie on top of the one you see and catch the click. The check now makes sure that a clicked song is really selected.

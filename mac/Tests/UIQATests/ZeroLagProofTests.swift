@@ -179,9 +179,8 @@ final class ZLRun {
     // switch, playlists scroll, search + sync + tree switch). In: tagging typing 13.2, perform knob drag 13.0 (new).
     // [int] c8 (agent/int c41983c: soft hide + pinned layout engine + Prewarm; load 31-35): only what failed is kept.
     static let known: [String] = [
-        // [int] c10 strict (agent/int 166f4c8, layer veil + KeyLoop; load 21-31): only what failed. Every typing
-        // scenario passed strict: removed.
-        "controllers switch", "liked scroll", "library scroll", "map switch", "perform switch", "playlists scroll",
+        // [r34] Empty: the last six (controllers / map / perform switch, liked / library / playlists scroll) had no late
+        // frame in three whole runs.
     ]
 
     static func payload() throws -> LibraryPayload {
@@ -365,9 +364,9 @@ final class ZLRun {
             let known = failed.filter { r in ZLRun.known.contains { "\(r.screen) \(r.kind)".hasPrefix($0) } }
             var new = failed.filter { r in !ZLRun.known.contains { "\(r.screen) \(r.kind)".hasPrefix($0) } }
             // [r33] A first click can't be tried again, and with ~257 scenarios a run has a few single frames late, others
-            // each time. Up to 5 misses of one frame are printed by name, not failed; a sixth, or a longer one, fails.
+            // each time. Up to 3 misses of one frame are printed by name, not failed; a fourth, or a longer one, fails ([r34] was 5).
             let one = new.filter { $0.dropped + $0.lost <= 1 && $0.max < 18 && $0.inputP99 < 25 && $0.hangs == 0 }
-            if one.count == new.count, one.count <= 5, !one.isEmpty {
+            if one.count == new.count, one.count <= 3, !one.isEmpty {
                 for r in one { print("zerolag: one frame late: \(r.screen) \(r.kind) \(r.target): \(r.fails.joined(separator: "; "))") }
                 new = []
             }
