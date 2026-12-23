@@ -91,7 +91,7 @@ struct KeptScreensHost: NSViewRepresentable {
             guard Self.softHide else { return super.hitTest(point) }
             guard !isHidden, frame.contains(point) else { return nil }
             let p = convert(point, from: superview)
-            for v in subviews.reversed() where !v.isHidden && !NSView.isVeiled(v) {
+            for v in subviews.reversed() where !v.isHidden && !NSView.isVeiled(v) && !leaving(v) {
                 if let h = v.hitTest(convert(p, to: v.superview)) { return h }
             }
             return self
@@ -277,16 +277,16 @@ struct KeptScreensHost: NSViewRepresentable {
             // after leaving and laid the used screen out again from the start (its table cut down to the first rows).
             if let s, ShellScreens.sliced.contains(s), hosts[s] != nil { slicedLaidOut.insert(s) }
             current = s
-            for (k, e) in hosts {
+            // [r33] The screens leaving first, so nothing shown is above the new one and it needn't be added again on top:
+            // that had AppKit build the layer tree of the whole window, hidden screens too, in every switch's frame (~10 ms).
+            for (k, e) in hosts.sorted(by: { ($0.key == s ? 1 : 0) < ($1.key == s ? 1 : 0) }) {
                 let on = k == s
                 if let vc = e.controller {   // AppKit: synchronous, no SwiftUI round trip
                     if on {
                         sizeInLayout(e.view, k)
                         // [aklight] Moved to the top only when a shown view is above it: re-adding a subview rebuilds
                         // its whole layer tree (Lighting: ~20 ms of _buildLayerTree in the switch's frame).
-                        if let i = subviews.firstIndex(where: { $0 === e.view }), subviews[(i + 1)...].contains(where: { !$0.isHidden && !NSView.isVeiled($0) }) {
-                            addSubview(e.view, positioned: .above, relativeTo: nil)
-                        }
+                        bringUp(e.view)
                         if e.view.isHidden { e.view.isHidden = false }
                         if NSView.isVeiled(e.view) { setVeiled(e.view, false) }
                         if !e.state.active { e.state.active = true; (vc as? ShellScreenController)?.shellScreenDidShow() }
@@ -303,19 +303,30 @@ struct KeptScreensHost: NSViewRepresentable {
                     sizeInLayout(e.view, k)   // hidden ones keep their last size
                     if e.view.isHidden { e.view.isHidden = false }
                     if NSView.isVeiled(e.view) { setVeiled(e.view, false) }
-                    if subviews.last !== e.view { addSubview(e.view, positioned: .above, relativeTo: nil) }   // over the one leaving
+                    bringUp(e.view)   // over the one leaving
                     if !e.state.active { e.state.active = true }
                 } else if e.state.active {
                     // [akshell] Leaving: the screen sees `screenActive = false` first (its frame drivers, timers and
                     // tasks stop), then it is hidden. A hidden top-level hosting view doesn't run SwiftUI updates, so
                     // hiding it at once left it believing it was shown. Covered by the new screen meanwhile.
                     e.state.active = false
+                    if let l = e.view.layer { l.zPosition = -1 }   // under the new screen until it is veiled; takes no clicks (hitTest)
                     ShellRunLoop.after(0.3) { [weak self] in self?.wentInactive(k) }
                 }
             }
             // [aklists] Hot tables detached from their screen's hosting view go back above it (DetachedHostView).
             NotificationCenter.default.post(name: DetachedHostView.containerReordered, object: self)
         }
+
+        /// Shown at its place in the stack; on top only if something shown (and not leaving) lies above it.
+        private func bringUp(_ v: NSView) {
+            if let l = v.layer, l.zPosition != 0 { l.zPosition = 0 }
+            if let i = subviews.firstIndex(where: { $0 === v }),
+               subviews[(i + 1)...].contains(where: { !$0.isHidden && !NSView.isVeiled($0) && !leaving($0) && !($0 is DetachedContentMarker) }) {
+                addSubview(v, positioned: .above, relativeTo: nil)
+            }
+        }
+        private func leaving(_ v: NSView) -> Bool { (v.layer?.zPosition ?? 0) < 0 }
 
         /// [akshell] The shown screen gets the container's size in the layout pass, not here: a switch to or from
         /// Perform / Lighting changes the player strip, so the container's size changes in that same pass. Sizing the

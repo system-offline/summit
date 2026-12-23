@@ -1,8 +1,9 @@
 import AppKit
+import SummitObjC
 import SummitUI
 import SwiftUI
 
-/// [r33] A popover over two frames: its content is made and laid out in one, its window comes in the next. Both in one
+/// [r33] A popover over a few frames: its content is made, measured and laid out, then its window comes. All in one
 /// frame (NSPopover's and SwiftUI's own way) was 15-25 ms per opening, first or not.
 @MainActor final class FramedPopover: NSObject, NSPopoverDelegate {
     private(set) var popover: NSPopover?
@@ -21,19 +22,40 @@ import SwiftUI
         p.appearance = NSAppearance(named: .darkAqua)
         p.delegate = self
         popover = p
-        let vc = NSHostingController(rootView: content)
-        vc.sizingOptions = [.preferredContentSize]
-        p.contentViewController = vc
         let edge: NSRectEdge = below == v.isFlipped ? .maxY : .minY
-        guard RowStage.live else { p.show(relativeTo: v.bounds, of: v, preferredEdge: edge); return }
-        let size = vc.view.fittingSize
-        vc.view.setFrameSize(size)
-        vc.view.layoutSubtreeIfNeeded()
-        p.contentSize = size
+        func host() -> NSHostingController<AnyView> {
+            let vc = NSHostingController(rootView: content)
+            vc.sizingOptions = [.preferredContentSize]
+            return vc
+        }
+        guard RowStage.live else {
+            p.contentViewController = host()
+            p.show(relativeTo: v.bounds, of: v, preferredEdge: edge)
+            return
+        }
+        // One step per frame, after the frame that answers the click: made, measured, laid out, its window.
+        var vc: NSHostingController<AnyView>!, size = CGSize.zero
+        let steps: [@MainActor () -> Void] = [
+            { vc = host(); _ = vc.view },
+            { size = vc.view.fittingSize },
+            { vc.view.setFrameSize(size); vc.view.layoutSubtreeIfNeeded() },
+            { [weak v] in
+                guard let v else { return }
+                p.contentViewController = vc
+                p.contentSize = size
+                p.show(relativeTo: v.bounds, of: v, preferredEdge: edge)
+            },
+        ]
+        run(steps[...], p, v)
+    }
+    private func run(_ steps: ArraySlice<@MainActor () -> Void>, _ p: NSPopover, _ v: NSView) {
+        guard let step = steps.first else { return }
+        SummitVeilActing(0.1)
         ShellRunLoop.after(0.009) { [weak self, weak v] in
             guard let self, self.popover === p else { return }
             guard let v, v.window != nil else { self.popoverDidClose(Notification(name: NSPopover.didCloseNotification)); return }
-            p.show(relativeTo: v.bounds, of: v, preferredEdge: edge)
+            step()
+            self.run(steps.dropFirst(), p, v)
         }
     }
     func close() {
