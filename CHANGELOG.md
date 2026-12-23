@@ -2,7 +2,7 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
-## Release 31 · 2026-12-22 · 681027e
+## Release 31 · 2026-12-22 · df54bec
 - **Decks count from the real beat 1:** beat marks, sync, quantize and loops now start from the track's first beat instead of 0:00, so they line up with the music on many more tracks. One skipped beat in the analysis no longer throws off a whole song.
 - **Use rekordbox's beat grids:** Playlists › Beat grids takes the grids and first beats from your rekordbox collection export. You see what would change first, and one Undo takes it all back.
 - **Beat 1 Checks:** go through the tracks whose tempo or first beat is uncertain, or where rekordbox and Summit disagree, with one key per track. Decks show "STATIC?" until a grid is confirmed.
