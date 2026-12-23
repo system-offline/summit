@@ -2,6 +2,14 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 34 · 2026-12-23 · 1bb9ed1e
+
+- **Lighting opens and switches on without a late frame:** the stage keeps one canvas for demo, live and pixels instead of making a new one, and the timeline wakes a moment after the switch.
+- **2 ↔ 4 decks** is spread over a few frames, and the other layout is drawn once ahead, so the first switch is as quick as the rest.
+- **⌘K:** the first opening after launch fits in one frame.
+- **Everywhere:** quicker drawing of icons and labels; Library's and Lighting's panels no longer recheck every text when you come back to them.
+- **Lag check:** it now times Summit alone (the test's own markers and searches had been counted). Same limits as before.
+
 ## Release 33 · 2026-12-23 · 98e4517c
 - **Fixed: clicking a song in Library › Songs did nothing (release 32).** The second table, kept ready so that sorting is quick, could lie on top of the one you see and catch the click. The check now makes sure that a clicked song is really selected.
 - **Hidden screens take no clicks:** a click on an empty spot can't reach a screen you don't see.
