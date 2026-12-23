@@ -60,6 +60,43 @@ extension UIQA {
 
     /// [r33] A hidden screen's views marked out of date are not drawn while the user acts; once shown, at once; left
     /// alone, by themselves.
+    /// The sidebar moves the main area: hidden screens aren't drawn again for it, except what was drawn while clipped.
+    @Test func movingAHiddenScreenDrawsNothing() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200)); root.wantsLayer = true
+            w.contentView = root
+            let main = NSView(frame: root.bounds), s = NSView(frame: root.bounds)
+            main.wantsLayer = true; s.wantsLayer = true; root.addSubview(main); main.addSubview(s)
+            let left = Drawn(frame: NSRect(x: 10, y: 10, width: 50, height: 50)), right = Drawn(frame: NSRect(x: 240, y: 10, width: 50, height: 50))
+            for v in [left, right] { v.wantsLayer = true; s.addSubview(v) }
+            w.orderFront(nil)
+            func pass() { w.displayIfNeeded(); CATransaction.flush() }
+            func quiet() { let end = Date(timeIntervalSinceNow: 0.8); while Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)); pass() } }
+            pass()
+            defer { NSView.veiled(s, false) }
+            NSView.veiled(s, true)
+            quiet()
+            let l = left.draws, r = right.draws, skipped = SummitVeilMovesSkipped
+            for x in [100.0, 0, 100, 0] { main.setFrameOrigin(NSPoint(x: x, y: 0)); pass() }
+            quiet()
+            #expect(SummitVeilMovesSkipped > skipped, "the hook isn't in place")
+            #expect(left.draws == l && right.draws == r, "moved and back: drawn \(left.draws - l) + \(right.draws - r) times")
+            // Changed while half of it is outside the window: whole again once back.
+            main.setFrameOrigin(NSPoint(x: 40, y: 0)); right.needsDisplay = true
+            quiet()
+            let half = right.draws
+            #expect(half > r, "a hidden screen never caught up")
+            main.setFrameOrigin(.zero); pass()
+            NSView.veiled(s, false); pass()
+            #expect(right.draws > half, "shown with half a picture")
+        }
+    }
+
     @Test func hiddenScreensDrawLater() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()

@@ -795,7 +795,8 @@ final class ZLRun {
                 }
             }
         }
-        ShellView.slideAlways = true   // as the user sees it (this window is transparent: no slide there otherwise)
+        if T.env["SUMMIT_NOSIDE"] != nil { return }
+        ShellView.slideAlways = T.env["SUMMIT_NOSLIDE"] == nil   // as the user sees it (this window is transparent: no slide there otherwise)
         defer { ShellView.slideAlways = false }
         for n in ["", " again"] {
             for (what, c) in [("closes", true), ("opens", false)] {

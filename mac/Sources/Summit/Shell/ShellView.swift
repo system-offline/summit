@@ -275,7 +275,9 @@ import SwiftUI
     private var slide = 0
     /// Tests: slide in the transparent UI QA window too.
     static var slideAlways = false
-    private var slidingViews: [NSView] { [sidebarHost, sidebarLine, topBarHost, topLine, main] }
+    /// Of the main area only the shown screen: sliding their common parent made every hidden screen draw itself again
+    /// when it was next shown.
+    private var slidingViews: [NSView] { [sidebarHost, sidebarLine, topBarHost, topLine] + main.shownViews }
     /// [r33] One resize, then the layers move (Core Animation, no main-thread work per frame): the old animation gave
     /// the screen a new width on every frame. Closing: the new frames at once, sliding in from where things were.
     /// Opening: everything slides first, the narrower screen is laid out when it has arrived.
@@ -307,7 +309,8 @@ import SwiftUI
             }
         }
         for v in slidingViews {
-            let a = CABasicAnimation(keyPath: "transform.translation.x")
+            let a = CABasicAnimation(keyPath: "position.x")   // not a transform: AppKit then checks (and redraws) every view below for its scale
+            a.isAdditive = true
             a.fromValue = closing ? dx : 0
             a.toValue = closing ? 0 : dx
             a.duration = 0.22
@@ -468,6 +471,9 @@ final class SidebarDividerView: NSView {
         RowStage.live = Prewarm.enabled
         if prebuilt { Prewarm.attach(self) } else if kept.make != nil { queueAhead() }
     }
+
+    /// The views of the screen shown (one; two for a moment while a SwiftUI screen leaves).
+    var shownViews: [NSView] { (kept.isHidden ? [] : kept.subviews.filter { !$0.isHidden && !NSView.isVeiled($0) }) + (other.isHidden ? [] : [other]) }
 
     /// [akshell] See `KeptScreensHost.Container.bottomInset`.
     var bottomInset: ((Screen) -> CGFloat)? { get { kept.bottomInset } set { kept.bottomInset = newValue } }

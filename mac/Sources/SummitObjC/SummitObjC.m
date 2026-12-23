@@ -97,7 +97,7 @@ NSArray<NSString *> *SummitSilencedSoundSites(void) { return silencedSites.allVa
 BOOL SummitVeilWalkAll = NO;
 long SummitVeilSkipped = 0, SummitVeilWalked = 0;
 #define VEIL_MAX 64
-static struct { __weak NSView *view; const void *ptr; double last; int areas; } veil[VEIL_MAX];   // areas: 1 = tracking areas not kept up, 2 = cursor rects neither
+static struct { __weak NSView *view; const void *ptr; double last; int areas; BOOL missed; } veil[VEIL_MAX];   // areas: 1 = tracking areas not kept up, 2 = cursor rects neither
 static int veilCount = 0;
 static double veilAny = 0;
 static void (*tickle)(NSView *, SEL) = NULL;
@@ -117,6 +117,8 @@ static BOOL userActing(double now) {
     }
 }
 
+static void (*layerDisplay)(CALayer *, SEL) = NULL;
+static void drainAfter(double s);
 static void veilTickle(NSView *self, SEL cmd) {
     if (veilCount > 0 && NSThread.isMainThread) {
         const void *p = (__bridge const void *)self;
@@ -124,8 +126,9 @@ static void veilTickle(NSView *self, SEL cmd) {
             if (veil[i].ptr != p) continue;
             if (veil[i].view != self) break;   // a freed view's address, used again
             double now = NSProcessInfo.processInfo.systemUptime;
-            if (userActing(now) || (!SummitVeilWalkAll && (now - veil[i].last < 0.5 || now - veilAny < 0.03))) { SummitVeilSkipped++; return; }
+            if (userActing(now) || (!SummitVeilWalkAll && (now - veil[i].last < 0.5 || now - veilAny < 0.03))) { SummitVeilSkipped++; veil[i].missed = YES; if (layerDisplay) drainAfter(0.2); return; }
             veil[i].last = veilAny = now;
+            veil[i].missed = NO;
             SummitVeilWalked++;
             break;
         }
@@ -183,9 +186,11 @@ static void areasAgain(NSView *v, int missed) {
 // all of a screen's at the moment it is shown (`SummitVeilWalkSet(view, NO)`).
 static NSHashTable<CALayer *> *later;
 static NSTimer *drainTimer;
+static NSHashTable<CALayer *> *partly;   // drawn while hidden and clipped by the window
+static void notePartly(CALayer *l, NSView *v);
+static __weak NSView *shownLast;   // the screen shown last: put in its place in the same pass
 static BOOL drawingVeiled = NO;
 long SummitVeilDrawsHeld = 0;
-static void (*layerDisplay)(CALayer *, SEL) = NULL;
 static NSMutableDictionary<NSString *, NSNumber *> *drawn;   // diagnosis (SummitDrawnSinceLast)
 
 static NSView *veiledAround(NSView *v) {
@@ -201,7 +206,20 @@ static void drainAfter(double s) {
     drainTimer = [NSTimer scheduledTimerWithTimeInterval:s repeats:NO block:^(NSTimer *t) { drainTimer = nil; drain(); }];
 }
 static void drain(void) {
-    if (userActing(NSProcessInfo.processInfo.systemUptime)) { drainAfter(0.3); return; }
+    // Slices of 1.5 ms: a short pause is enough (after `userActing`'s 0.35 s a set full of clicks never caught up).
+    double now = NSProcessInfo.processInfo.systemUptime;
+    NSEvent *e = NSApp.currentEvent;
+    if (now < actingUntil || NSEvent.pressedMouseButtons != 0 || (e && now - e.timestamp < 0.12)) { drainAfter(0.05); return; }
+    // First what the skipped walks left: views marked out of date whose layers don't know yet. One screen per slice.
+    for (int i = 0; i < veilCount; i++) {
+        NSView *v = veil[i].view;
+        if (!veil[i].missed || !v) continue;
+        veil[i].missed = NO;
+        veil[i].last = now;
+        if (v.window) { tickle(v, NSSelectorFromString(@"_recursiveTickleNeedsDisplay")); }
+        drainAfter(0.012);
+        return;
+    }
     CFTimeInterval end = CACurrentMediaTime() + 0.0015;
     BOOL left = NO;
     drawingVeiled = YES;
@@ -212,7 +230,7 @@ static void drain(void) {
         [l displayIfNeeded];
     }
     drawingVeiled = NO;
-    if (left) drainAfter(0.03);
+    if (left) drainAfter(0.01);
 }
 /// A screen was shown: what waited in it is drawn in this commit.
 static void drawShown(void) {
@@ -226,7 +244,7 @@ static void drawShown(void) {
 static void veilDisplay(CALayer *self, SEL cmd) {
     if (veilCount > 0 && NSThread.isMainThread) {
         id d = self.delegate;
-        NSView *v = !drawingVeiled || drawn ? ([d isKindOfClass:NSView.class] ? veiledAround(d) : nil) : nil;
+        NSView *v = [d isKindOfClass:NSView.class] ? veiledAround(d) : nil;
         if (v && !drawingVeiled && (!SummitVeilWalkAll || userActing(NSProcessInfo.processInfo.systemUptime))) {
             [later addObject:self];
             SummitVeilDrawsHeld++;
@@ -238,7 +256,48 @@ static void veilDisplay(CALayer *self, SEL cmd) {
             drawn[k] = @(drawn[k].integerValue + 1);
         }
     }
+    if (partly) notePartly(self, self.delegate);
     layerDisplay(self, cmd);
+}
+
+// [r33] Moving a parent (the sidebar closing) tells every view below it that its visible part changed, and AppKit then
+// draws each one again. A view that lies wholly inside its hidden screen was drawn whole and is shown whole again, so
+// there is nothing to draw. Left to AppKit: anything clipped, large (drawn in parts), or last drawn while clipped.
+static void (*layerVisibleRect)(CALayer *, SEL) = NULL;
+long SummitVeilMovesSkipped = 0;
+static BOOL wholeInVeiled(NSView *v) {
+    NSRect r = v.bounds;
+    NSView *shown = shownLast;
+    if (r.size.height > 200 || NSIsEmptyRect(r)) return NO;
+    for (NSView *u = v; u; u = u.superview) {
+        if (u != v && !NSContainsRect(NSInsetRect(u.bounds, -0.5, -0.5), r)) return NO;
+        const void *p = (__bridge const void *)u;
+        for (int i = 0; i < veilCount; i++) if (veil[i].ptr == p && veil[i].view == u) return YES;
+        if (u == shown) return YES;
+        if (u.superview) r = [u convertRect:r toView:u.superview];
+    }
+    return NO;
+}
+static void veilVisibleRect(CALayer *self, SEL cmd) {
+    if (veilCount > 0 && NSThread.isMainThread) {
+        id d = self.delegate;
+        if ([d isKindOfClass:NSView.class] && ![partly containsObject:self] && wholeInVeiled(d)) { SummitVeilMovesSkipped++; return; }
+    }
+    layerVisibleRect(self, cmd);
+}
+static void notePartly(CALayer *l, NSView *v) {
+    if (![v isKindOfClass:NSView.class]) return;
+    BOOL part = veilCount > 0 && NSThread.isMainThread && (veiledAround(v) || (shownLast && [v isDescendantOf:shownLast])) && !NSContainsRect(NSInsetRect(v.visibleRect, -0.5, -0.5), v.bounds);
+    if (part) [partly addObject:l]; else if (partly.count) [partly removeObject:l];
+}
+static void movesInstall(void) {
+    SEL sel = NSSelectorFromString(@"NS_viewVisibleRectDidChange");
+    Class c = NSClassFromString(@"NSViewBackingLayer");
+    Method m = c ? class_getInstanceMethod(c, sel) : NULL;
+    if (!m || strcmp(method_getTypeEncoding(m), "v16@0:8") != 0) return;
+    partly = [NSHashTable weakObjectsHashTable];
+    layerVisibleRect = (void (*)(CALayer *, SEL))method_getImplementation(m);
+    class_replaceMethod(c, sel, (IMP)veilVisibleRect, method_getTypeEncoding(m));
 }
 static void displayInstall(void) {
     Class c = NSClassFromString(@"NSViewBackingLayer");
@@ -269,6 +328,7 @@ void SummitVeilWalkInstall(void) {
     method_setImplementation(m, (IMP)veilTickle);
     if (!getenv("SUMMIT_VEILAREAS_OFF")) areasInstall();
     if (!getenv("SUMMIT_VEILDRAW_OFF")) displayInstall();
+    if (layerDisplay && !getenv("SUMMIT_VEILMOVES_OFF")) movesInstall();
 }
 
 void SummitVeilWalkSet(NSView *view, BOOL on) {
@@ -277,11 +337,11 @@ void SummitVeilWalkSet(NSView *view, BOOL on) {
     for (int i = 0; i < veilCount; i++) {   // drops this view and the freed ones
         if (veil[i].ptr == p && veil[i].view == view) missed = veil[i].areas;
         if (veil[i].ptr == p || veil[i].view == nil) continue;
-        if (n != i) { veil[n].view = veil[i].view; veil[n].ptr = veil[i].ptr; veil[n].last = veil[i].last; veil[n].areas = veil[i].areas; }
+        if (n != i) { veil[n].view = veil[i].view; veil[n].ptr = veil[i].ptr; veil[n].last = veil[i].last; veil[n].areas = veil[i].areas; veil[n].missed = veil[i].missed; }
         n++;
     }
     for (int i = n; i < veilCount; i++) { veil[i].view = nil; veil[i].ptr = NULL; }
     veilCount = n;
-    if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veil[n].areas = missed; veilCount = n + 1; }
-    if (!on) { areasAgain(view, missed); drawShown(); }
+    if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veil[n].areas = missed; veil[n].missed = NO; veilCount = n + 1; }
+    if (!on) { shownLast = view; areasAgain(view, missed); drawShown(); } else if (shownLast == view) shownLast = nil;
 }

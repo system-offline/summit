@@ -41,7 +41,7 @@ void SummitVeilWalkSet(NSView * _Nonnull view, BOOL veiled);
 /// Every veiled view in the next walks (launch warm-ups draw hidden screens).
 extern BOOL SummitVeilWalkAll;
 /// Subtrees skipped / walked (tests).
-extern long SummitVeilSkipped, SummitVeilWalked, SummitVeilAreasSkipped, SummitVeilDrawsHeld;
+extern long SummitVeilSkipped, SummitVeilWalked, SummitVeilAreasSkipped, SummitVeilDrawsHeld, SummitVeilMovesSkipped;
 /// Drawing inside a veiled view, on purpose and now (rows made ready before they are shown).
 void SummitVeilDraw(NS_NOESCAPE void (^ _Nonnull block)(void));
 /// Diagnosis: layers drawn since the last call, by view class ("HIDDEN in …": in a kept screen not shown).
