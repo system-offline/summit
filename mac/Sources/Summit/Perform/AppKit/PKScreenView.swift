@@ -477,7 +477,7 @@ import SwiftUI
             let w = four ? PKMixerView.fourDeckWidth : mx.idealWidth
             if !four { self.pairMixerWidth[small] = w }
             mx.frame.size = CGSize(width: w, height: rh); mx.layoutSubtreeIfNeeded()
-            mx.compact = old.1; mx.deckCount = old.2; mx.frame = old.0; mx.layoutSubtreeIfNeeded()
+            mx.compact = old.1; mx.deckCount = old.2; mx.frame = old.0; mx.needsLayout = true
             return false
         }
         var d = 0
@@ -486,7 +486,7 @@ import SwiftUI
             let v = self.decks[d], old = (v.frame, v.compact, v.four, v.features)
             v.compact = small || four; v.four = four; v.features = !tight
             v.frame.size.height = rh; v.layoutSubtreeIfNeeded()
-            v.compact = old.1; v.four = old.2; v.features = old.3; v.frame = old.0; v.layoutSubtreeIfNeeded()
+            v.compact = old.1; v.four = old.2; v.features = old.3; v.frame = old.0; v.needsLayout = true   // back in place before this turn is drawn
             d += 1
             return d < min(2, self.decks.count)
         }

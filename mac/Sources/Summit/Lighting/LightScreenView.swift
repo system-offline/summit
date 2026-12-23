@@ -286,7 +286,9 @@ import SwiftUI
                 return (v, false)
             }),
             // The timeline in two passes: its header, then the rest (one first layout was 5–7 ms).
-            ("timeline", { s in s.timelineStaged = true; s.timeline = s.region(in: s.column); s.setRoot(s.timeline); return (s.timeline, false) }),
+            ("timeline host", { s in s.timelineStaged = true; s.timeline = s.region(in: s.column); return (nil, false) }),
+            ("timeline root", { s in s.setRoot(s.timeline); return (nil, false) }),
+            ("timeline", { s in (s.timeline, false) }),
             ("timeline empty", { s in s.buildTimelineEmpty(); return (nil, false) }),
             ("timeline rest", { s in s.timelineStaged = false; s.setRoot(s.timeline); return (s.timeline, false) }),
             ("panel", { s in

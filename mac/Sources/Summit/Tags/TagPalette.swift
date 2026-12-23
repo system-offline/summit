@@ -57,15 +57,31 @@ final class TagPalette: NSObject, NSWindowDelegate {
 
     /// The window and its view, made once (at idle, or by the first ⌘T) and kept: only filled when it opens.
     private var kept: (PalettePanel, TagPaletteView)?
+    /// Made ahead, not put together yet (each a step of its own: together 5 ms).
+    private var warmWindow: PalettePanel?, warmView: TagPaletteView?
     private func made(_ app: AppModel) -> (PalettePanel, TagPaletteView) {
         if let kept, kept.1.app === app { return kept }
-        let p = ShellPanelHost.window(size: TagPaletteView.size)
-        let v = TagPaletteView(m: model, app: app)
+        let p = warmWindow ?? ShellPanelHost.window(size: TagPaletteView.size)
+        let v = warmView.flatMap { $0.app === app ? $0 : nil } ?? TagPaletteView(m: model, app: app)
+        warmWindow = nil; warmView = nil
         p.contentView = v
         kept = (p, v)
         return (p, v)
     }
     func warm(_ app: AppModel) {
+        Prewarm.idle("tag popup window") { [weak self] in
+            if let self, self.kept == nil { self.warmWindow = ShellPanelHost.window(size: TagPaletteView.size) }
+            return false
+        }
+        Prewarm.idle("tag popup parts") {   // the view's cold first uses
+            _ = LKText.symbol("tag", 13, .regular); _ = (Typo.nsBody(14), Typo.nsBody(10.5))
+            _ = NSScrollView(); _ = TagPaletteList()
+            return false
+        }
+        Prewarm.idle("tag popup view") { [weak self, weak app] in
+            if let self, let app, self.kept == nil { self.warmView = TagPaletteView(m: self.model, app: app) }
+            return false
+        }
         Prewarm.idle("tag popup") { [weak self, weak app] in
             guard let self, let app, !self.isOpen else { return false }
             let p = self.made(app).0
