@@ -125,7 +125,15 @@ import SwiftUI
 
     // MARK: state → views
 
+    private var onShown: Bool?
     private func update() {
+        // [r33] Lighting switched on or off: the bar's buttons answer first, the stage (a new canvas) a frame later.
+        if RowStage.live, window != nil, let was = onShown, was != m.isOn {
+            onShown = m.isOn
+            ShellRunLoop.after(0.012) { [weak self] in self?.update() }
+            return
+        }
+        onShown = m.isOn
         lastSide = side
         let popped = ShellWindows.shared?.isOpen(.visualizer) == true
         let px = LightPixelModel.shared
@@ -180,8 +188,14 @@ import SwiftUI
         controls.showStats = m.isOn
         controls.offscreen = LightModel.isSnapshot
 
-        dim.isHidden = m.isOn || offCard == nil
-        offCard?.isHidden = m.isOn
+        // [r33] A frame after the bar's buttons: showing or hiding a view has AppKit build the window's layer tree again.
+        let notice = { [weak self] in
+            guard let self else { return }
+            let hide = self.m.isOn
+            if self.dim.isHidden != (hide || self.offCard == nil) { self.dim.isHidden = hide || self.offCard == nil }
+            if let c = self.offCard, c.isHidden != hide { c.isHidden = hide }
+        }
+        if RowStage.live, window != nil, offCard.map({ $0.isHidden != m.isOn }) == true { ShellRunLoop.after(0.012) { notice() } } else { notice() }
         if popped {
             if poppedOut == nil {
                 let h = KeptHostingView(rootView: wrap(AnyView(ShellPoppedOut(kind: .visualizer))))

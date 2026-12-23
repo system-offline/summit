@@ -2,6 +2,7 @@ import AppKit
 import PerformEngine
 import QuartzCore
 import SummitKit
+import SummitObjC
 import SummitUI
 import SwiftUI
 
@@ -512,7 +513,12 @@ extension PKLabel {
         super.init(frame: frame)
         addSubview(label); addSubview(seg)
         seg.setAccessibilityLabel(L("nav.lighting", en: "Lighting"))
-        seg.onPick = { LightEnergy.shared.set(Self.levels[$0]) }
+        seg.onPick = { [weak self] k in
+            // [r33] Switched on: the button answers in this frame, the engine and the stage start in the next.
+            guard RowStage.live, Self.levels[k] != .off, !LightModel.shared.isOn else { LightEnergy.shared.set(Self.levels[k]); return }
+            SummitVeilActing(0.1)
+            ShellRunLoop.after(0.012) { if self?.seg.selected == k { LightEnergy.shared.set(Self.levels[k]) } }
+        }
         toolTip = L("light.energy.help",
                     en: "The lighting level for the whole mix. Off: nothing runs (no thread, no output). Low: every show's low-energy version (same colors and structure; lower levels, no strobe or white hits, slower moves) for earlier in the night. High: the full show. Low and High start Perform's engine; switching between them crossfades over two beats.")
         refresh()   // laid out at its real size from the first pass

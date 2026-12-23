@@ -96,6 +96,17 @@ import SwiftUI
         parent.addSubview(h)
         return h
     }
+    /// [r33] The host in this frame (AppKit builds the window's layer tree again), its contents in the next.
+    private func hostSoon<V: View>(_ v: @escaping @MainActor () -> V) -> KeptHostingView {
+        guard RowStage.live, window != nil else { return host(v()) }
+        let h = host(Color.clear)
+        SummitVeilActing(0.1)
+        ShellRunLoop.after(0.012) { [weak self, weak h] in
+            guard let self, let h else { return }
+            h.rootView = self.wrap(AnyView(v()))
+        }
+        return h
+    }
     private func host(_ v: some View) -> KeptHostingView {
         let h = KeptHostingView(rootView: wrap(AnyView(v)))
         h.sizingOptions = []
@@ -189,10 +200,20 @@ import SwiftUI
         needsLayout = true
     }
 
+    private var building: String?
     private func sideChanged() {
         let s = side
         tabs?.selected = Self.sides.firstIndex(of: s) ?? 0
         guard !staging, s != shownSide else { return }
+        // [r33] A tab's first visit builds its panel: the tab answers in this frame, the panel starts in the next.
+        let new = (s == "shows" && showsTop == nil) || (s == "pixels" && pixels == nil) || (s == "rig" && rig == nil)
+        if new, RowStage.live, window != nil, shownSide != nil, building != s {
+            building = s
+            SummitVeilActing(0.1)
+            ShellRunLoop.after(0.012) { [weak self] in self?.sideChanged() }
+            return
+        }
+        building = nil
         shownSide = s
         // Built on the first visit of the tab, kept (hidden) after.
         if s == "shows", showsTop == nil {
@@ -209,9 +230,9 @@ import SwiftUI
         } else if s == "pixels", pixels == nil {
             let st = LightPanelStage(last: 7)
             pixelStage = st
-            pixels = host(LightPixelPanel(stage: st))
+            pixels = hostSoon { LightPixelPanel(stage: st) }
         } else if s == "rig", rig == nil {
-            rig = host(LightRigPanel(stage: LightPanelStage(last: 5)))
+            rig = hostSoon { LightRigPanel(stage: LightPanelStage(last: 5)) }
         } else if isTracks(s) {
             buildHeader(); buildPane()
         }
