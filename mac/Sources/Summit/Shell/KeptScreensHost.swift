@@ -365,6 +365,8 @@ struct KeptScreensHost: NSViewRepresentable {
 /// A kept screen's hosting view. Counts its own layout passes, i.e. those not inside a pass of the window's hosting
 /// view (UI QA adds them to the window's; `inWindowLayout` is set by the test host around its pass).
 class KeptHostingView: NSHostingView<AnyView> {
+    /// [r33] Hidden (veiled): no clicks. AppKit offers one the shown screen didn't take to the views behind it, one by one.
+    override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
     /// [aksearch] Veiled (kept, not shown): AppKit still offers key equivalents to alpha-0 views; a veiled screen takes none.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         NSView.isVeiled(self) ? false : super.performKeyEquivalent(with: event)

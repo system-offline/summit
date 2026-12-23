@@ -3,6 +3,8 @@
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
 ## Release 33 · 2026-12-23 · 98e4517c
+- **Fixed: clicking a song in Library › Songs did nothing (release 32).** The second table, kept ready so that sorting is quick, could lie on top of the one you see and catch the click. The check now makes sure that a clicked song is really selected.
+- **Hidden screens take no clicks:** a click on an empty spot can't reach a screen you don't see.
 - **Library's and Perform's tag filter opens at once:** it used to freeze the screen for about 200 ms every time you opened it.
 - **Closing and opening the sidebar is smooth:** the screen is laid out once and slides. Before, it was laid out again on every step of the slide.
 - **Lighting's tabs don't stutter:** Light shows, Pixel bars, Rig and Videos used to drop up to five frames the first time you opened them. Their files are read in the background and the panels come in over a few frames.

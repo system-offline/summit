@@ -13,6 +13,8 @@ import SwiftUI
 // `lowerSlot`). Deck count isn't hard-coded: rows = ⌈deckCount / 2⌉, views made for whichever decks are shown.
 
 @MainActor final class PKScreenView: PKView {
+    /// [r33] Hidden (veiled): no clicks. AppKit offers one the shown screen didn't take to the views behind it, one by one.
+    override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
     let model: PerformModel
     let state: PKScreenState
     let ui: PerformScreenUI

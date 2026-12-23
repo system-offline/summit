@@ -122,6 +122,8 @@ import SwiftUI
 // MARK: - root
 
 @MainActor final class PlaylistsRootView: NSView {
+    /// [r33] Hidden (veiled): no clicks. AppKit offers one the shown screen didn't take to the views behind it, one by one.
+    override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
     let app: AppModel
     let router: Router
     weak var owner: NSViewController?

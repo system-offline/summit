@@ -42,6 +42,30 @@ extension UIQA {
         }
     }
 
+    /// [r33] A click the shown screen doesn't take is offered by AppKit to the screens behind it, past the container's own
+    /// check: every hidden one refuses it (a click in Library had opened a playlist).
+    @Test func hiddenScreensTakeNoClicks() async throws {
+        try await SharedStateGate.run {
+            let (app, h) = try host(.library)
+            defer { h.close() }
+            await wait(1, h)
+            for s in KeepAlive.screens { app.router.go(s); await wait(0.8, h) }
+            app.router.go(.library); await wait(1.5, h)
+            func container(_ v: NSView) -> NSView? { v is KeptScreensHost.Container ? v : v.subviews.lazy.compactMap { container($0) }.first }
+            let c = try #require(container(h.host))
+            let hidden = c.subviews.filter { NSView.isVeiled($0) }
+            #expect(hidden.count >= 5, "only \(hidden.count) hidden screens: nothing checked")
+            for v in hidden {
+                for x in [0.1, 0.3, 0.6, 0.9] { for y in [0.15, 0.4, 0.8] {
+                    let hit = v.hitTest(CGPoint(x: v.frame.minX + v.frame.width * x, y: v.frame.minY + v.frame.height * y))
+                    #expect(hit == nil, "\(type(of: v)) is hidden and took a click: \(hit.map { "\(type(of: $0))" } ?? "")")
+                } }
+            }
+            let shown = try #require(c.subviews.first { !$0.isHidden && !NSView.isVeiled($0) })
+            #expect(shown.hitTest(CGPoint(x: shown.frame.midX, y: shown.frame.midY)) != nil, "the shown screen takes no clicks")
+        }
+    }
+
     /// ⌘→ in a text field moves the insertion point; the menu's Next Track doesn't get it.
     @Test func commandArrowsStayInTheTextField() async throws {
         try await SharedStateGate.run {

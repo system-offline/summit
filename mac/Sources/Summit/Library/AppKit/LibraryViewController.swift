@@ -544,6 +544,8 @@ final class LibContentView: LKView, DetachedContentContainer {}
 
 /// The controller's view: lays itself out through the controller (fixed frames, no constraints).
 final class LibRootView: LKView {
+    /// [r33] Hidden (veiled): no clicks. AppKit offers one the shown screen didn't take to the views behind it, one by one.
+    override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
     weak var owner: LibraryViewController?
     override init(frame: NSRect) {
         super.init(frame: frame)

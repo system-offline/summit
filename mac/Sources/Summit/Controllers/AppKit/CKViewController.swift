@@ -262,6 +262,8 @@ extension ShellScreens {
 
 /// The screen: header (tabs, message), then the MIDI pane or the Pro DJ Link pane.
 @MainActor final class CKRootView: PKView {
+    /// [r33] Hidden (veiled): no clicks. AppKit offers one the shown screen didn't take to the views behind it, one by one.
+    override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
     weak var vc: CKViewController?
     var model: CtlModel { CtlModel.shared }
     var active = false
