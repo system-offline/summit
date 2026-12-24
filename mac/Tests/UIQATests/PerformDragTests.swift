@@ -166,7 +166,7 @@ extension UIQA {
                 #expect(!k.isHeld && CACurrentMediaTime() - t1 < 1, "still held (gone \(gone))")
                 if gone { parent.addSubview(k) }
             }
-            #expect(!PerformHold.locked)
+            #expect(!PerformHold.Pointer.hidden)
         }
     }
 

@@ -26,6 +26,12 @@ enum PerformWaveZoom {
     }
     private static var save: Timer?
     static func zoom(by factor: Double) { seconds = min(max(seconds * factor, range.lowerBound), range.upperBound) }
+    /// Two fingers over a lane, or over what lies on it (its letter, the zoom buttons).
+    static func scroll(_ e: NSEvent) {
+        let dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 12 : e.scrollingDeltaY
+        if dy != 0 { zoom(by: pow(1.15, -Double(dy))) }
+    }
+    static func pinch(_ e: NSEvent) { zoom(by: 1 / max(1 + Double(e.magnification), 0.2)) }
 }
 
 /// One deck's waveform: `.zoom` (scrolling, playhead centred, beat grid) or `.overview` (whole track). Click jumps (on the
@@ -582,16 +588,14 @@ final class PerformWaveView: NSView, PerformFrameSink {
     override func scrollWheel(with e: NSEvent) {
         model?.wake()   // [uifix] full frame rate while you touch it
         guard kind == .zoom else { super.scrollWheel(with: e); return }
-        let dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 12 : e.scrollingDeltaY
-        guard dy != 0 else { return }
-        PerformWaveZoom.zoom(by: pow(1.15, -Double(dy)))
+        PerformWaveZoom.scroll(e)
     }
 
     /// [fourdeck] Trackpad pinch on the zoom lanes: pinch out = zoom in (same 2–128 s clamp).
     override func magnify(with e: NSEvent) {
         model?.wake()   // [uifix] full frame rate while you touch it
         guard kind == .zoom else { super.magnify(with: e); return }
-        PerformWaveZoom.zoom(by: 1 / max(1 + Double(e.magnification), 0.2))
+        PerformWaveZoom.pinch(e)
     }
 }
 

@@ -107,6 +107,7 @@ fn every_position_is_as_loud_as_the_track() {
                 let p = 20.0 * (peak(&y[a..b]) / peak(&x[a..b])).log10();
                 line += &format!(" {d:+.1}({p:+.0})");
                 worst = worst.max(d.abs());
+                assert!(p < 2.0, "{} at {v}: peaks {p:+.1} dB over the track's", kind.name());
             }
             println!("[build] {} {}: loudness by knob, dB (peak):{line}", kind.name(), if side > 0.0 { "right" } else { "left" });
             assert!(worst < 2.2, "{} {side}: {worst} dB", kind.name());

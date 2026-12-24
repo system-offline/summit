@@ -199,7 +199,7 @@ pub struct Led {
     /// `deck.quantize`, `deck.key_sync`; [fx] `fx.on` {unit}, `fx.channel` {unit, channel},
     /// `sampler.pad` {index}, `sampler.cue`, `pad_mode` {mode},
     /// `fx.part` {unit, part}, `fx.kind` {unit, kind}, `fx.pad` {unit, kind, beats}, `colour.kind`
-    /// {kind}, `deck.stem_on` {part}; `fx.band` {unit, band}, `fx.quantize`, `fx.tempo`, `eq.isolator`,
+    /// {kind; build: lit while Build is on with that flavor}, `build.on`, `deck.stem_on` {part}; `fx.band` {unit, band}, `fx.quantize`, `fx.tempo`, `eq.isolator`,
     /// `fx.kind_on` {unit, kind}, `fx.frozen` {unit}, `fx.steps` {unit, pattern}, `filter.character` {character}.
     ///
     /// With `lo` and `hi` in `params` it is a light that shows a value (a ring, a meter): the message's value goes
@@ -360,6 +360,11 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("colour.parameter", Ab, false, "", "fx", "Color FX parameter", ""),
     a("colour.select", Bt, false, "kind", "fx", "Colour FX type", "カラーFX 種類"),
     a("colour.param", Ab, true, "", "fx", "Colour FX knob", "カラーFX つまみ"),
+    // [build] `build: true` on a colour or filter knob: it turns Build while that is on.
+    a("build.select", Bt, false, "kind", "fx", "Build on, with this flavor", ""),
+    a("build.toggle", Bt, false, "", "fx", "Knobs: color or Build", ""),
+    a("build.next", Bt, false, "", "fx", "Next Build flavor", ""),
+    a("build.release", Bt, false, "", "fx", "Build: let go on the beat", ""),
     // [units] The rest of the effects, for a side box beside the controller.
     a("fx.kind_step", Rl, false, "unit", "fx", "Beat FX type (endless knob)", ""),
     a("fx.beat_step", Rl, false, "unit", "fx", "Beat FX beat (endless knob)", ""),

@@ -245,3 +245,24 @@ fn squeeze_is_heard_at_every_quarter() {
         last = d;
     }
 }
+
+/// [audit] A flick of the knob (centre to an end at once, or end to end) on a bass note makes no click: the
+/// sharpest corner around the jump is no sharper than Smash's own steady sound there (plus a little).
+#[test]
+fn a_flick_of_the_knob_does_not_click() {
+    let x: Vec<f32> = (0..3 * SR as usize).flat_map(|i| [0.5 * (std::f32::consts::TAU * 100.0 * i as f32 / SR as f32).sin(); 2]).collect();
+    // The sharpest corner (second difference) in a stretch, dBFS.
+    let corner = |y: &[f32], from: f64, to: f64| {
+        let (a, b) = ((from * SR as f64) as usize, (to * SR as f64) as usize);
+        db((a..b).map(|i| (y[2 * i + 2] - 2.0 * y[2 * i] + y[2 * i - 2]).abs()).fold(0f32, f32::max))
+    };
+    for (name, before, after) in [("centre to dirt", 0.5, 0.0), ("centre to squeeze", 0.5, 1.0), ("squeeze to dirt", 1.0, 0.0), ("dirt to squeeze", 0.0, 1.0), ("dirt to centre", 0.0, 0.5)] {
+        for block in [64, 256] {
+            let y = run_at(SR, ColourKind::Smash, |t| if t < 1.5 { before } else { after }, 0.5, &x, block);
+            let (jump, was, is) = (corner(&y, 1.49, 1.6), corner(&y, 1.2, 1.45), corner(&y, 2.5, 2.9));
+            println!("[smash] {name}, {block} frames: sharpest corner {jump:.1} dBFS at the flick, {was:.1} before, {is:.1} after");
+            // (Under -48 dBFS it is 42 dB under the note itself.)
+            assert!(jump < (was.max(is) + 6.0).max(-48.0), "{name}: {jump} against {was} and {is}");
+        }
+    }
+}

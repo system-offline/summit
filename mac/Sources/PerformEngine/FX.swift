@@ -43,9 +43,25 @@ public struct FXColourState: Decodable, Equatable, Sendable {
     public var param = 0.5
 }
 
+/// [build] One knob per deck that builds tension and lets go on the beat.
+public struct FXBuildState: Decodable, Equatable, Sendable {
+    public var kind = "lift"
+    /// The color knobs turn Build now (the app's and a controller's).
+    public var knobs = false
+    /// 0.5 = off.
+    public var value = [Double](repeating: 0.5, count: EngineFrame.maxDecks)
+    public var active = [Bool](repeating: false, count: EngineFrame.maxDecks)
+    /// Let go, waiting for the beat.
+    public var waiting = [Bool](repeating: false, count: EngineFrame.maxDecks)
+    /// Let go with the knob still turned.
+    public var spent = [Bool](repeating: false, count: EngineFrame.maxDecks)
+    public init() {}
+}
+
 public struct FXState: Decodable, Equatable, Sendable {
     public var units: [FXUnitState]
     public var colour: FXColourState
+    public var build = FXBuildState()
     public var beats: [Double]
     public static let empty = FXState(units: [.off, .off, .off],
                                       colour: FXColourState(kind: "filter", value: [0.5, 0.5, 0.5, 0.5], active: [false, false, false, false]),
@@ -57,6 +73,9 @@ extension FXState {
     static let kindNames: [String] = (0..<64).map { i -> String? in pe_fx_kind_name(UInt32(i)).map { String(cString: $0) } }
         .prefix { $0 != nil }.map { $0! }
     static let colourNames: [String] = (0..<64).map { i -> String? in pe_fx_colour_name(UInt32(i)).map { String(cString: $0) } }
+        .prefix { $0 != nil }.map { $0! }
+
+    static let buildNames: [String] = (0..<16).map { i -> String? in pe_fx_build_name(UInt32(i)).map { String(cString: $0) } }
         .prefix { $0 != nil }.map { $0! }
 
     init(raw f: PEFxFrame) {
@@ -73,6 +92,12 @@ extension FXState {
         self.init(units: [unit(f.units.0), unit(f.units.1), unit(f.units.2)],
                   colour: FXColourState(kind: c < Self.colourNames.count ? Self.colourNames[c] : "filter", value: value, active: active, param: f.colour_param),
                   beats: FXState.empty.beats)
+        build.kind = Int(f.build_kind) < Self.buildNames.count ? Self.buildNames[Int(f.build_kind)] : "lift"
+        build.knobs = f.build_knobs
+        build.value = withUnsafeBytes(of: f.build_value) { Array($0.bindMemory(to: Double.self)) }
+        build.active = withUnsafeBytes(of: f.build_active) { Array($0.bindMemory(to: Bool.self)) }
+        build.waiting = withUnsafeBytes(of: f.build_waiting) { Array($0.bindMemory(to: Bool.self)) }
+        build.spent = withUnsafeBytes(of: f.build_spent) { Array($0.bindMemory(to: Bool.self)) }
     }
 }
 

@@ -682,6 +682,12 @@ pub extern "C" fn pe_fx_colour_name(i: u32) -> *const c_char {
     guard_val(ptr::null(), || shared::colour_name(i as usize).map(|c| c.as_ptr()).unwrap_or(ptr::null()))
 }
 
+/// [build] Name of build flavor `i` (`PEFxFrame.build_kind`), static; NULL when out of range.
+#[no_mangle]
+pub extern "C" fn pe_fx_build_name(i: u32) -> *const c_char {
+    guard_val(ptr::null(), || shared::build_name(i as usize).map(|c| c.as_ptr()).unwrap_or(ptr::null()))
+}
+
 /// Full state JSON (DESIGN.md): MIDI log, output device, errors, paths. Free with `pe_string_free`.
 /// Heavier than `pe_frame` (allocates, serialises); call it a few times a second at most.
 #[no_mangle]
@@ -1017,6 +1023,17 @@ pub unsafe extern "C" fn pe_set_initial_output_pick(device: *const c_char, maste
     };
     let _ = guard(|| {
         perform_engine::output::set_initial_pick(perform_engine::OutputPick { device: (!d.is_empty()).then_some(d), layout });
+        PE_OK
+    });
+}
+
+/// [audit] The rate (Hz) the device of `pe_set_initial_output_pick` had when it was last live; 0 = unknown.
+/// Call after `pe_set_initial_output_pick`, before `pe_create`: when that device isn't connected, the engine
+/// starts at this rate, so plugging it in later needs no second conversion.
+#[no_mangle]
+pub extern "C" fn pe_set_initial_output_rate(rate: u32) {
+    let _ = guard(|| {
+        perform_engine::output::set_initial_pick_rate(rate);
         PE_OK
     });
 }

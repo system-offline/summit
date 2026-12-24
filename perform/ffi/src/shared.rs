@@ -53,6 +53,15 @@ pub struct PEFxFrame {
     /// PARAMETER of the colour type chosen, and the tapped tempo (0 = the tracks').
     pub colour_param: f64,
     pub tempo: f64,
+    /// [build] The one-knob build: each deck's knob (0.5 = off), whether it is to be heard, let go and waiting for the
+    /// beat, let go with the knob still turned; `pe_fx_build_name(build_kind)`; the colour knobs turn it now.
+    pub build_value: [f64; PE_DECKS],
+    pub build_active: [bool; PE_DECKS],
+    pub build_waiting: [bool; PE_DECKS],
+    pub build_spent: [bool; PE_DECKS],
+    pub build_kind: u8,
+    pub build_knobs: bool,
+    pub _pad2: [u8; 6],
 }
 
 #[repr(C)]
@@ -102,6 +111,13 @@ pub fn to_shared(f: &Frame, ctl_gen: u64) -> PESharedData {
             colour_value: s.colour.value,
             colour_param: s.colour.param,
             tempo: s.fx[0].tempo,
+            build_value: s.build.value,
+            build_active: s.build.active,
+            build_waiting: s.build.waiting,
+            build_spent: s.build.spent,
+            build_kind: s.build.kind as u8,
+            build_knobs: s.build.knobs,
+            _pad2: [0; 6],
         },
         ctl_gen,
     }
@@ -126,6 +142,10 @@ pub fn fx_kind_name(i: usize) -> Option<&'static std::ffi::CStr> {
 pub fn colour_name(i: usize) -> Option<&'static std::ffi::CStr> {
     use perform_engine::fx::ColourKind;
     ColourKind::ALL.get(i).map(|k| leak_name(k.name()))
+}
+
+pub fn build_name(i: usize) -> Option<&'static std::ffi::CStr> {
+    perform_engine::fx::BuildKind::ALL.get(i).map(|k| leak_name(k.name()))
 }
 
 fn leak_name(n: &'static str) -> &'static std::ffi::CStr {

@@ -50,6 +50,11 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Sampler:** 16 pads in four banks for your own horns, shouts, drops and loops. Drop a file or track on a pad, or keep a deck's running loop, then play it from the screen or the SAMPLER pads of the DDJ-FLX10, XDJ-AZ and DDJ-FLX4. Loops start on the beat and follow the master tempo.
 - **Limiter:** short peaks no longer pull the whole mix down for seconds; only real bass is held. A rare full-level peak after a quiet passage is fixed, and TRIM's help says when a dynamic track's gain leans on the limiter.
 - **Several controllers at once:** each keeps its own mapping, lights and MIDI learn, and pulling one out never touches the music or the others. Maps reach decks E and F and the rest of the effect and filter controls, and there is a map for the Akai MIDImix (not yet tried on a real one).
+- **Plug a controller in after starting Summit** and the sound is no longer converted twice, once Summit has seen that controller before. With empty decks Summit changes to a new output's rate by itself, and the sound output settings say when the sound is being converted.
+- **Smash** no longer clicks when the knob is flicked.
+- **Fixed:** sampler pads take dropped sounds every time and survive a damaged file; ejecting a playing deck on the XDJ-AZ goes silent; held pads and buttons always let go; a crash with effects on a stem at key -12 and high speed is gone.
+- **The A to F load buttons** in Perform's track list work with the mouse again. Pinching or scrolling zooms the waveforms over the zoom buttons and deck letters too, and the mouse pointer always comes back after a knob drag, whatever interrupts it.
+- **Build:** one knob per deck raises the tension (Lift, Echo, Roll, Pump) and DROP brings the track back on the beat, with the mouse or on the DDJ-FLX10, DDJ-FLX4 and XDJ-AZ. New effect: Endless Phaser. The flanger now goes all the way to JET.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

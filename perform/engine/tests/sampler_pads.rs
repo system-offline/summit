@@ -91,3 +91,50 @@ fn a_held_pad_keeps_its_slot() {
     r.feed(&[0x97, 0x30, 0x7F], &snap(0));
     assert_eq!(r.feed(&[0x97, 0x30, 0], &snap(1)), vec![Command::SamplerPad { slot: 0, down: false, deck: 0 }]);
 }
+
+/// Unplugged with a finger on a pad: a Hold sound stops.
+#[test]
+fn an_unplugged_az_lets_its_pads_go() {
+    let mut m = AzMapper::new();
+    m.feed(&[0x95, 0x11, 0x7F, 0x97, 0x12 + 0x12, 0x7F], &snap(1));
+    assert_eq!(m.let_go()[0], Command::SamplerPad { slot: 16, down: false, deck: 0 });
+    assert_eq!(m.let_go(), vec![]);
+}
+
+/// Unplugged in the middle of a build held on a pad: the track comes back.
+#[test]
+fn an_unplugged_az_lets_its_build_go() {
+    let mut m = AzMapper::new();
+    let s = snap(0);
+    let on = |c: &[Command]| c.iter().any(|c| matches!(c, Command::BuildHold { .. }));
+    // SHIFT + pad 1 in PAD FX mode, found by trying the modes' buttons.
+    let hit = (0u8..0x7F).find(|&b| {
+        m.reset_connection();
+        m.feed(&[0x90, b, 0x7F, 0x90, b, 0], &s);
+        [0x95u8, 0x96].iter().any(|&ch| (0..0x7F).any(|n| on(&m.feed(&[ch, n, 0x7F], &s))))
+    });
+    assert!(hit.is_some(), "no pad builds");
+    assert!(m.let_go().iter().any(|c| matches!(c, Command::BuildRelease { .. })));
+    assert_eq!(m.let_go(), vec![]);
+}
+
+/// SHIFT pressed while a button with another job on SHIFT is held: letting go still lets go.
+#[test]
+fn shift_in_the_middle_of_a_hold() {
+    let map = serde_json::from_value(serde_json::json!({
+        "id": "t", "name": "t", "ports": ["t"], "inputs": [
+            {"midi": "9001", "action": "shift"},
+            {"midi": "9002", "action": "deck.cue", "deck": 0, "layer": "normal"},
+            {"midi": "9002", "action": "deck.play", "deck": 0, "layer": "shift"},
+        ]
+    }));
+    let s = snap(0);
+    let up = Command::Cue { deck: 0, down: false };
+    let mut r = Runner::with_map(map.unwrap());
+    assert_eq!(r.feed(&[0x90, 2, 127], &s), vec![Command::Cue { deck: 0, down: true }]);
+    r.feed(&[0x90, 1, 127], &s);
+    assert_eq!(r.feed(&[0x90, 2, 0], &s), vec![up]);
+    // Unplugged with SHIFT pressed before the button's release.
+    r.feed(&[0x90, 1, 0, 0x90, 2, 127, 0x90, 1, 127], &s);
+    assert_eq!(r.let_go(), vec![up]);
+}

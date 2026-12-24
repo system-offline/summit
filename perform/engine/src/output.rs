@@ -15,7 +15,7 @@
 //! The stream always asks for the engine's sample rate (CoreAudio's default output unit and AAudio
 //! both convert); if a device refuses, a small streaming resampler bridges the two rates.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -231,12 +231,25 @@ pub(crate) fn take_initial_pick() -> Option<OutputPick> {
     INITIAL_PICK.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+static INITIAL_PICK_RATE: AtomicU32 = AtomicU32::new(0);
+
+/// [audit] The picked device's rate as it was last seen (0 = never): the next engine starts at it when that
+/// device isn't connected yet, so a controller plugged in after Summit started plays without a second conversion.
+pub fn set_initial_pick_rate(rate: u32) {
+    INITIAL_PICK_RATE.store(rate, Ordering::SeqCst);
+}
+pub(crate) fn take_initial_pick_rate() -> u32 {
+    INITIAL_PICK_RATE.swap(0, Ordering::SeqCst)
+}
+
 /// Shared between the output thread, the stream's error callback and the engine.
 #[derive(Default)]
 pub struct OutputShared {
     pub route: Mutex<Route>,
     /// [audioout] The user's device + layout, used while the route is `Route::Default`.
     pub pick: Mutex<OutputPick>,
+    /// The picked device's rate as last seen by the app (0 = unknown); read once, for the engine's rate.
+    pub pick_rate: AtomicU32,
     /// [audioout] Test hook: a fake device list for the pick poll (no hardware).
     test_devices: Mutex<Option<Vec<DeviceEntry>>>,
     pub info: Mutex<OutputInfo>,
@@ -1049,6 +1062,11 @@ fn probe_rate(shared: &OutputShared) -> Option<u32> {
     use cpal::traits::DeviceTrait;
     let pick = shared.pick();
     let picked = pick.device.as_ref().and_then(|_| Dev::by_uid(shared, &find_device(&pick, &shared.devices())?.uid));
+    // The picked device isn't there (yet): its rate as last seen, for when it is plugged in.
+    let seen = shared.pick_rate.load(Ordering::SeqCst);
+    if picked.is_none() && pick.device.is_some() && seen > 0 {
+        return Some(seen);
+    }
     match picked.or_else(|| Dev::system_default(shared))? {
         Dev::Real(d) => d.default_output_config().ok().map(|c| c.sample_rate()),
         Dev::Fake(_, d) => Some(d.rate),

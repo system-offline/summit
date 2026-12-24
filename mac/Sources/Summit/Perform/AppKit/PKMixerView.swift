@@ -86,8 +86,10 @@ import SwiftUI
             for c in cells { top.addSubview(c) }
             knobs.append(cells)
             let fx = PerformFXModel.shared
-            let col = PKKnobCell(label: CtlViewS.colorKnob, get: { fx.state.colour.value.indices.contains(d) ? fx.state.colour.value[d] : 0.5 }, set: { fx.colour(d, $0) }, def: 0.5,
-                                 color: PKColor.cyan, help: PerformFXS.colourKnob(performDeckLetter(d)), format: { PerfS.filterText($0, off: off) })
+            let col = PKKnobCell(label: CtlViewS.colorKnob, get: { fx.knob(d) }, set: { fx.turn(d, $0) }, def: 0.5,
+                                 color: PKColor.cyan, help: PerformFXS.colourKnob(performDeckLetter(d)),
+                                 format: { fx.state.build.knobs ? PerformFXS.buildText($0, off: off) : PerfS.filterText($0, off: off) },
+                                 extra: { fx.state.build.knobs ? 1 : 0 })
             col.knob.hardware = { CtlPickups.shared.hardware("colour.param", d) }
             col.uiAnchor("perf.color.\(d)")
             col.isHidden = true
@@ -176,6 +178,11 @@ import SwiftUI
         mode.selected = model.mixer.mode == .split ? 1 : 0
         let t = CtlView.shared.forMixer
         if t != table || t != nil && !phonesMode && model.mixer.mode == .split { follow(t) }
+        let builds = PerformFXModel.shared.state.build.knobs
+        for (side, c) in colors.enumerated() {
+            let n = performDeckLetter(2 * pair + side), help = builds ? PerformFXS.buildKnob(n) : PerformFXS.colourKnob(n)
+            if c.toolTip != help { c.toolTip = help; c.knob.toolTip = help }
+        }
         // A dynamic track's gain leans on the limiter: the trim's help says by how much.
         for (side, t) in trims.enumerated() {
             let d = 2 * pair + side

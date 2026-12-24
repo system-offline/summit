@@ -35,6 +35,17 @@ extension UIQA {
                         h.savePNG("\(dir)/fx-\(decks)-\(Int(size.width))x\(Int(size.height))-\(open ? "open" : "closed").png")
                     }
                     PKPrefs.shared.fxOpen = true
+                    let fx = PerformFXModel.shared   // [build] built up on A, and a PAD FX held; then waiting for the beat
+                    if !m.decks[0].playing { m.togglePlay(0) }
+                    fx.select(0, "flanger"); fx.setParam(0, 0.9); fx.select(1, "endless_phaser"); fx.setBeats(1, -8)
+                    fx.buildKnobs(true); fx.turn(0, 0.9); fx.turn(1, 0.3)
+                    m.engineForGrid?.fx("fx_pad", ["unit": 2, "deck": 0, "kind": "triplet_roll", "beats": 0.25, "part": 0, "down": true])
+                    h.pump(0.6)
+                    h.savePNG("\(dir)/fx-\(decks)-\(Int(size.width))x\(Int(size.height))-build.png")
+                    m.engineForGrid?.fx("fx_pad", ["unit": 2, "deck": 0, "kind": "triplet_roll", "beats": 0.25, "part": 0, "down": false])
+                    for _ in 0..<20 where !fx.state.build.waiting[0] { fx.turn(0, 0.9); h.pump(0.15); fx.letGo(); h.pump(0.12) }
+                    h.savePNG("\(dir)/fx-\(decks)-\(Int(size.width))x\(Int(size.height))-drop.png")
+                    fx.buildKnobs(false); fx.setParam(0, 0.5); PerformLowerTests.fxSetup()
                     ShellPrefs.collapsed = true
                     h.pump(0.8)
                     h.savePNG("\(dir)/fx-\(decks)-\(Int(size.width))x\(Int(size.height))-wide.png")
@@ -185,6 +196,79 @@ extension UIQA {
         }
     }
 
+    static func knob(_ strip: NSView, _ d: Int) throws -> PerformKnobView {
+        let names = [PerformFXS.buildKnob(performDeckLetter(d)), PerformFXS.colourKnob(performDeckLetter(d))]
+        return try #require(PerformSetTests.find(strip, PerformKnobView.self).first { names.contains($0.accessibilityLabel() ?? "") && !$0.isHiddenOrVeiled }, "knob \(d)")
+    }
+
+    /// [build] COLOR | BUILD, the flavor, a knob per deck, DROP: with the mouse alone, and what a controller does shows.
+    @Test(arguments: [2, 4, 6]) func buildWithTheMouse(_ decks: Int) async throws {
+        try await Self.onStrip(decks) { hand, strip, e, m in
+            let h = hand.h, fx = PerformFXModel.shared
+            fx.buildKnobs(false); fx.colourSelect("filter")
+            for d in 0..<PerformModel.maxDecks { fx.colour(d, 0.5) }
+            h.pump(0.3)
+            let frames = { strip.subviews.filter { !$0.isHidden && !($0 is RailLabel) }.map(\.frame) }
+            let before = frames().count, mode = strip.mode
+            try hand.click(Self.key(strip, PerformFXS.build), 0.3)
+            #expect(h.soon { e.fxState().build.knobs })
+            #expect(frames().count == before && strip.mode == mode, "the strip changed shape")
+            let drop = try Self.key(strip, PerformFXS.drop)
+            #expect(!drop.face.enabled && !drop.face.lit)
+            // The flavor, from the menu a click opens.
+            let menu = try #require(PerformSetTests.find(strip, RailPullDownKey.self).first { $0.help == PerformFXS.buildPick }?.menu)
+            #expect(menu.items.map(\.title) == PerformFXS.builds.map(PerformFXS.buildName))
+            menu.performActionForItem(at: 3); h.pump(0.2)
+            #expect(h.soon { e.fxState().build.kind == "pump" })
+            // Up on deck A: only A is built, and its color knob stays home.
+            let a = try Self.knob(strip, 0)
+            try hand.turn(a, 60)
+            #expect(h.soon { e.fxState().build.active[0] && e.fxState().build.value[0] > 0.8 }, "\(e.fxState().build)")
+            #expect(!e.fxState().build.active[1] && e.fxState().colour.value[0] == 0.5)
+            #expect(h.soon { drop.face.enabled })
+            // DROP: seen waiting, home, gone within a beat and a bit; the music plays on.
+            var waited = false
+            for _ in 0..<8 where !waited {
+                try hand.click(drop, 0.02)
+                #expect(a.shownValue == 0.5 || h.soon { a.shownValue == 0.5 })
+                waited = h.soon { drop.face.lit || !e.fxState().build.active[0] } && drop.face.lit
+                #expect(h.soon { !e.fxState().build.active[0] || e.fxState().build.waiting[0] == false })
+                if !waited { h.pump(0.6); try hand.turn(a, 60); _ = h.soon { e.fxState().build.active[0] } }
+            }
+            #expect(waited, "never seen waiting")
+            h.pump(1)
+            #expect(h.soon { !drop.face.lit && !drop.face.enabled && !e.fxState().build.active[0] && !e.fxState().build.spent[0] })
+            #expect(m.decks[0].playing)
+            // Again at once, the last deck, to the left; back to COLOR lets go by itself.
+            let z = try Self.knob(strip, 1)
+            try hand.turn(z, -60)
+            #expect(h.soon { e.fxState().build.active[1] && e.fxState().build.value[1] < 0.2 })
+            try hand.click(Self.key(strip, PerformFXS.colourFX), 0.3)
+            #expect(h.soon { !e.fxState().build.knobs && e.fxState().build.value[1] == 0.5 && e.fxState().colour.kind == "filter" })
+            h.pump(1)
+            #expect(h.soon { !e.fxState().build.active[1] })
+            try hand.turn(z, 30)
+            #expect(h.soon { e.fxState().colour.value[1] > 0.6 }, "color again")
+            fx.colour(1, 0.5)
+            // A controller's switch shows.
+            e.fx("build_select", ["kind": "roll"]); e.fx("build_knobs", ["on": true]); h.pump(0.3)
+            #expect(h.soon { fx.state.build.knobs && fx.state.build.kind == "roll" && !drop.isHidden })
+            // Stopped and started: the choice stays, nothing is built.
+            m.stopAudio(); h.pump(0.4); m.startAudio(); h.pump(0.6)
+            let e = try #require(m.engineForGrid), b = e.fxState().build   // (a new engine)
+            #expect(b.knobs && b.kind == "roll" && b.value[0] == 0.5)
+            fx.buildSelect("lift"); fx.buildKnobs(false); h.pump(0.2)
+            // The flanger says JET where it goes through zero.
+            if strip.mode == 3 { strip.clickTab(0) }
+            fx.select(0, "flanger"); fx.setParam(0, 0.5); h.pump(0.2)
+            let s = try #require(PerformSetTests.find(strip, PerformKnobView.self).first { $0.accessibilityLabel() == "SPREAD" && !$0.isHiddenOrVeiled })
+            #expect(s.readout == "SPREAD", "\(s.readout)")
+            try hand.turn(s, 64)
+            #expect(h.soon { e.fxState().units[0].param > 0.8 && s.readout == "JET" }, "\(s.readout) \(e.fxState().units[0].param)")
+            fx.setParam(0, 0.5); fx.select(0, "echo"); h.pump(0.1)
+        }
+    }
+
     /// The word FILTER in the mixer opens resonance, width and drive; what is turned there reaches the engine, and PARAM agrees.
     @Test func theFilterSoundOpensFromTheMixer() async throws {
         try await Self.onStrip(4) { hand, _, e, _ in
@@ -286,10 +370,11 @@ extension UIQA {
     @Test func everythingFits() async throws {
         try await Self.onStrip(2) { hand, strip, _, m in
             let h = hand.h, fx = PerformFXModel.shared
-            for size in Self.sizes {
+            defer { fx.buildKnobs(false) }
+            for (i, size) in Self.sizes.enumerated() {
                 h.resize(size)
                 for decks in [2, 4, 6] {
-                    m.deckCount = decks; h.pump(0.8)
+                    m.deckCount = decks; fx.buildKnobs((i + decks / 2) % 2 == 0); h.pump(0.8)   // [build] both jobs, by turns
                     var modes = Set<Int>()
                     for k in PerformFXS.kinds + ["stems", "pad"] {
                         if k == "stems" { fx.channel(0, 5); fx.part(0, 1) } else if k == "pad" {

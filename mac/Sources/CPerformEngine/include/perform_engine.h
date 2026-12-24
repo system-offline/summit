@@ -244,6 +244,14 @@ typedef struct {
     double colour_value[PE_DECKS];
     double colour_param; /* PARAMETER of the type chosen */
     double tempo; /* tapped, 0 = the tracks' */
+    /* [build] the one-knob build */
+    double build_value[PE_DECKS]; /* 0.5 = off */
+    bool build_active[PE_DECKS]; /* to be heard */
+    bool build_waiting[PE_DECKS]; /* let go, waiting for the beat */
+    bool build_spent[PE_DECKS]; /* let go, the knob still turned */
+    uint8_t build_kind; /* pe_fx_build_name(build_kind) */
+    bool build_knobs; /* the colour knobs turn it now */
+    uint8_t _pad2[6];
 } PEFxFrame;
 
 typedef struct {
@@ -261,6 +269,7 @@ const PEShared *pe_shared(const PEEngine *h);
 /* Static names for PEFxUnit.kind / PEFxFrame.colour_kind; NULL when out of range. Do not free. */
 const char *pe_fx_kind_name(uint32_t i);
 const char *pe_fx_colour_name(uint32_t i);
+const char *pe_fx_build_name(uint32_t i);
 
 /* Seqlock read helpers (inlined into the caller: no library call). The data of version v is d[v & 1]. */
 static inline uint64_t pe_seq_begin(const uint64_t *seq) {
@@ -625,6 +634,9 @@ int32_t pe_set_output_pick(const PEEngine *h, const char *device, int32_t master
 int32_t pe_set_output_buffer(const PEEngine *h, uint32_t frames);
 /* [audioout] The same, for the next engine pe_create makes (its first open is on that device). */
 void pe_set_initial_output_pick(const char *device, int32_t master, int32_t phones);
+/* The rate (Hz) that device had when it was last live (0 = unknown): the engine starts at it when the device
+ * isn't connected yet. Call after pe_set_initial_output_pick, before pe_create. */
+void pe_set_initial_output_rate(uint32_t rate);
 /* [audioout] Output devices, read-only: [{"uid","name","channels","is_default","controller"}]. Free with pe_string_free. */
 char *pe_output_devices_json(void);
 /* Instant double: `deck` takes `from`'s track, position, play state, tempo, cues and loop at once. */

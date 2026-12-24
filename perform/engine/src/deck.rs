@@ -547,7 +547,7 @@ impl Deck {
             stretch_bias: if cfg!(target_os = "android") { 0.0 } else { STRETCH_BIAS_S * sample_rate as f64 },
             stems: crate::stems::DeckStems::new(sample_rate, (3.0 * in_lat) as usize + 128),
             lane_mask: [0; crate::fx::LANES],
-            lane_buf: std::array::from_fn(|_| vec![0f32; 2 * (CTRL * MAX_TEMPO as usize + 8)]),
+            lane_buf: std::array::from_fn(|_| vec![0f32; 2 * (CTRL * 2 * MAX_TEMPO as usize + 8)]),
             index: 0,
             clock: 0,
             clock_now: 0,

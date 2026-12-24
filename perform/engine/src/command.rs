@@ -252,6 +252,9 @@ pub enum Command {
     /// [build] For a pad: build up by itself over `beats` (1..64; negative = closing down, as the knob to the left).
     /// `build_release` as the pad comes up.
     BuildHold { deck: u8, beats: f64 },
+    /// [build] The colour knobs (the app's and a controller's) turn Build instead of the colour effect. Off again: what
+    /// is still built lets go on the beat.
+    BuildKnobs { on: bool },
     /// [sampler] A sampler pad goes down / up. `slot` 0..63 (16 a bank); `deck`: whose pad (255 = the screen), the
     /// channel it plays on with an external mixer.
     SamplerPad { slot: u8, down: bool, #[serde(default = "no_deck")] deck: u8 },

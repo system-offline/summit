@@ -530,6 +530,10 @@ struct PKRecSlot: View {
         for (k, b) in [accents, out, zin, vocals].enumerated() { place(b, CGRect(x: CGFloat(k) * 26, y: 0, width: 26, height: 24)) }
     }
 
+    // They lie on the last lane: zooming works over them too.
+    override func scrollWheel(with e: NSEvent) { PerformWaveZoom.scroll(e) }
+    override func magnify(with e: NSEvent) { PerformWaveZoom.pinch(e) }
+
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         guard state.shown, !isHiddenOrVeiled else { return false }   // [int] akdecks shown + veil
         let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask).intersection([.command, .option, .control, .shift])
