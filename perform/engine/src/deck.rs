@@ -169,6 +169,8 @@ pub struct Deck {
     xf_pos: f64,
     xf_left: usize,
     xf_len: usize,
+    /// A loop's end passed during a splice: how far past it the way back is still open (frames).
+    wrap_late: f64,
 
     // cues and loops (frames)
     pub cue_point: f64,
@@ -486,6 +488,7 @@ impl Deck {
             taps: vec![0f32; interp::MAX_TAPS + 4],
             xf_pos: 0.0,
             xf_left: 0,
+            wrap_late: 0.0,
             xf_len: ((SEAM_XFADE_MS * 0.001 * sample_rate as f64) as usize).max(1),
             cue_point: 0.0,
             hotcues: [NO_CUE; 8],
@@ -1709,6 +1712,19 @@ impl Deck {
             && self.want_running()
             && !self.legacy_interp
         {
+            if self.xf_left > 0 {
+                // One splice at a time: a second within the 3 ms cut the first one's fade off, a click. It lands when
+                // that is done, at the place the jump would have reached by then.
+                if let Some(p) = self.pending_jump {
+                    let q = p + m as f64 * self.vel;
+                    self.pending_jump = Some(match self.loop_ {
+                        Some((s, e)) if p < e && q >= e => wrap_into(q, s, e),
+                        _ => q.clamp(0.0, self.frames()),
+                    });
+                }
+                self.bend_and_speed(m);
+                return;
+            }
             let old = self.pos;
             self.apply_pending();
             self.start_xfade(old);
@@ -1889,6 +1905,7 @@ impl Deck {
         if self.legacy_interp {
             return; // old behaviour: hard splice
         }
+        self.wrap_late = 0.0;
         self.xf_pos = old_pos;
         self.xf_left = self.xf_len;
     }
@@ -2046,7 +2063,13 @@ impl Deck {
             }
             self.pos += step;
             if let Some((ls, le)) = self.loop_ {
-                if step > 0.0 && self.pos >= le && p < le {
+                if step > 0.0 && self.pos >= le && p < le + self.wrap_late {
+                    if self.xf_left > 0 {
+                        // (Still fading from another splice: play on past the end and go back when that is done, by the
+                        // same length, so the beat stays. Never far: the fade is 3 ms.)
+                        self.wrap_late = self.pos - le + step;
+                        continue;
+                    }
                     let old = self.pos;
                     self.pos -= le - ls;
                     self.scratch_target -= le - ls; // (the hand goes round with it)

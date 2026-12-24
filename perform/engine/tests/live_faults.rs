@@ -232,3 +232,34 @@ fn a_stem_echo_rings_on_over_the_next_track() {
     let y = rms(&render(&mut c, secs(0.5)));
     assert!(y > 0.02, "nothing left of the echo: {y}");
 }
+
+/// A loop set by hand just before its end, a jump on the heels of a jump: the second splice cut the first one short.
+#[test]
+fn splices_on_each_others_heels_do_not_click() {
+    let mut worst = (0f32, 0);
+    for off in 0..40 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 10.0, 0.5), Some(120.0));
+        send(&mut h, &[Command::VinylTimes { deck: 0, touch: 0.0, release: 0.0, brake: 0.0, start: 0.0 }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(1.1));
+        let mut y = Vec::new();
+        send(&mut h, &[Command::Loop { deck: 0, beats: 0.0625 }]);
+        let mut buf = vec![0f32; 128];
+        for k in 0..60 {
+            c.render(&mut buf);
+            y.extend_from_slice(&buf);
+            if k == 5 + off {
+                send(&mut h, &[Command::BeatJump { deck: 0, beats: 0.3 }]);
+            }
+            if k == 6 + off {
+                send(&mut h, &[Command::BeatJump { deck: 0, beats: 0.41 }]);
+            }
+        }
+        let d = corner(&y);
+        if d > worst.0 {
+            worst = (d, off);
+        }
+    }
+    assert!(worst.0 < 0.004, "a corner of {} ({})", worst.0, worst.1);
+}
