@@ -573,8 +573,8 @@ pub struct Rig {
     since_lim: usize,
     since_move: usize,
     still: [usize; DECKS],
-    /// The deck's build was to be heard after the last block (it may end within this one).
-    built: [bool; DECKS],
+    /// The deck's build or an effect on its stems or a pad was to be heard: frames it is given to die away in.
+    built: [usize; DECKS],
     last: Option<perform_engine::state::Snapshot>,
     pub worst: f32,
 }
@@ -605,7 +605,7 @@ impl Rig {
             since_lim: 1 << 20,
             since_move: 0,
             still: [0; DECKS],
-            built: [false; DECKS],
+            built: [0; DECKS],
             last: None,
             worst: 0.0,
         };
@@ -734,8 +734,10 @@ impl Rig {
             if !(k.position.is_finite() && k.speed.is_finite()) || k.position < -1e-6 || k.position > k.duration + 0.005 {
                 return Err(("lost position", format!("deck {d}: position {} of {}, speed {}", k.position, k.duration, k.speed)));
             }
-            let now = self.c.build[d].sounding();
-            let built = std::mem::replace(&mut self.built[d], now) || now;
+            let now = self.c.build[d].sounding() || self.c.fx.iter().any(|u| u.part != 0 && u.channel as usize == d && u.audible());
+            let now = now || self.bypass && snap.sampler.playing != 0;
+            self.built[d] = if now { self.s.sr as usize / 5 } else { self.built[d].saturating_sub(n) };
+            let built = self.built[d] > 0;
             self.still[d] = if k.running { 0 } else { self.still[d] + n };
             // (With an external mixer the pads and the Beat FX play on the decks' channels.)
             if lanes && !(self.bypass && (snap.sampler.playing != 0 || self.c.fx.iter().any(|u| u.channel as usize == d && u.audible()))) && self.still[d] > self.s.sr as usize && !self.c.fx.iter().any(|u| u.part != 0 && u.channel as usize == d && u.audible()) && !snap.colour.active[d] && !built {
