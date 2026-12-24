@@ -131,17 +131,18 @@ pub struct Runner {
     /// first move included). Off: only controls moved on the screen wait (the reference mapper's rule).
     pub live: bool,
     /// Controls the app shows as waiting.
-    waiting: Vec<String>,
+    told: Vec<String>,
     /// Both-edge buttons held right now (status, data): let go for them when the controller goes away.
     held: Vec<(u8, u8)>,
     /// Counting the jog's ticks for one turn (nothing is played meanwhile).
     jog_measure: Option<f64>,
     /// The unit's own level knobs are left to the unit.
     pub leave_levels: bool,
-    taps: Vec<f64>,
     /// The unit's effect was chosen with fewer frequency ranges (LOW CUT ECHO).
     ranged: [bool; crate::fx::FX_UNITS],
-    epoch: std::time::Instant,
+    /// [fx] The unit was on already when its X-PAD was touched (letting go leaves it on); the FX tempo's taps.
+    xpad_was_on: [Option<bool>; crate::fx::FX_UNITS],
+    taps: Vec<std::time::Instant>,
     /// Bumped whenever the map changes (set, learn, edit): the app saves on change.
     pub revision: u64,
 }
@@ -188,13 +189,13 @@ impl Runner {
             extra: Vec::new(),
             pickup_all: false,
             live: false,
-            waiting: Vec::new(),
+            told: Vec::new(),
             held: Vec::new(),
             jog_measure: None,
             leave_levels: false,
-            taps: Vec::new(),
             ranged: [false; crate::fx::FX_UNITS],
-            epoch: std::time::Instant::now(),
+            xpad_was_on: Default::default(),
+            taps: Vec::with_capacity(8),
             revision: 0,
         };
         r.reindex();
@@ -258,10 +259,10 @@ impl Runner {
         self.touch = [false; MAX_DECKS];
         self.held.clear();
         self.jog_measure = None;
-        for k in std::mem::take(&mut self.waiting) {
+        for k in std::mem::take(&mut self.told) {
             let mut p = k.split('/');
             let control = p.next().unwrap_or("").to_string();
-            let deck = p.next_back().and_then(|d| d.parse().ok()).unwrap_or(0);
+            let deck = p.next().and_then(|d| d.parse().ok()).unwrap_or(0);
             self.events.push(CtlEvent::Pickup { control, deck, hardware: None, value: 0.0 });
         }
     }
@@ -666,7 +667,7 @@ impl Runner {
         let d = deck.unwrap_or(0);
         let ds = &snap.decks[d as usize];
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
-        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "deck.slip_reverse");
+        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "deck.slip_reverse");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
         }
@@ -709,7 +710,7 @@ impl Runner {
                     Ok(k) => k,
                     Err(n) => return (None, Some(n)),
                 };
-                self.fx_position(u, kind, &b.params);
+                self.fx_position(u, &b.params);
                 cmd(Command::FxSelect { unit: u, kind })
             }
             "fx.next" | "fx.previous" => {
@@ -721,7 +722,7 @@ impl Runner {
                     (Some(i), false) => (i + n - 1) % n,
                     (None, _) => 0,
                 };
-                self.fx_position(u, FX_CYCLE[i], &Value::Null);
+                self.fx_position(u, &Value::Null);
                 cmd(Command::FxSelect { unit: u, kind: FX_CYCLE[i] })
             }
             "fx.on_toggle" if b.params.get("channel").is_some() => {
@@ -734,17 +735,6 @@ impl Runner {
                 }
                 self.extra.push(on);
                 cmd(Command::FxChannel { unit: u, channel: ch })
-            }
-            "fx.tap" => {
-                let now = self.epoch.elapsed().as_secs_f64();
-                match self.tap_at(now) {
-                    Some(bpm) => cmd(Command::FxTempo { bpm }),
-                    None => (None, Some("tap: once more".into())),
-                }
-            }
-            "fx.tempo_auto" => {
-                self.taps.clear();
-                cmd(Command::FxTempo { bpm: 0.0 })
             }
             "deck.slip_toggle" => cmd(Command::Slip { deck: d, on: !ds.slip }),
             "deck.slip_reverse" => cmd(Command::SlipReverse { deck: d, on: press }),
@@ -774,6 +764,49 @@ impl Runner {
                     Ok(c) => cmd(c),
                     Err(n) => (None, Some(n)),
                 }
+            }
+            "fx.xpad_touch" => {
+                let u = fx_unit(&b.params);
+                let was = &mut self.xpad_was_on[u as usize];
+                if press {
+                    was.get_or_insert(snap.fx[u as usize].on);
+                    cmd(Command::FxOn { unit: u, on: true })
+                } else if was.take() == Some(true) {
+                    (None, Some("it was on before: it stays on".into()))
+                } else {
+                    cmd(Command::FxOn { unit: u, on: false })
+                }
+            }
+            "fx.band_toggle" => {
+                let bit = match b.params.get("band").and_then(|v| v.as_str()) {
+                    Some("low") => 1,
+                    Some("mid") => 2,
+                    Some("hi") => 4,
+                    _ => return (None, Some("no band".into())),
+                };
+                let u = fx_unit(&b.params);
+                let left = snap.fx[u as usize].bands ^ bit;
+                cmd(Command::FxBands { unit: u, bands: if left == 0 { crate::fx::ALL_BANDS } else { left } })
+            }
+            "fx.quantize_toggle" => cmd(Command::FxQuantize { on: !snap.fx[0].quantize }),
+            "fx.tempo_auto" => {
+                self.taps.clear();
+                cmd(Command::FxTempo { bpm: 0.0 })
+            }
+            "fx.tap" => {
+                let now = std::time::Instant::now();
+                if self.taps.last().is_some_and(|t| (now - *t).as_secs_f64() > 2.5) {
+                    self.taps.clear();
+                }
+                if self.taps.len() >= 8 {
+                    self.taps.remove(0);
+                }
+                self.taps.push(now);
+                let s = (now - self.taps[0]).as_secs_f64();
+                if s <= 0.0 {
+                    return (None, Some("tap again".into()));
+                }
+                cmd(Command::FxTempo { bpm: (60.0 * (self.taps.len() - 1) as f64 / s).clamp(20.0, 400.0) })
             }
             "deck.play_toggle" => cmd(Command::TogglePlay { deck: d }),
             "deck.play" => cmd(Command::Play { deck: d }),
@@ -904,8 +937,8 @@ impl Runner {
         }
     }
 
-    /// [ctlview] A Beat FX position: its frequency ranges and second knob go with it, and the app is told.
-    fn fx_position(&mut self, unit: u8, kind: crate::fx::FxKind, p: &Value) {
+    /// [ctlview] A Beat FX position: its frequency ranges and second knob go with it.
+    fn fx_position(&mut self, unit: u8, p: &Value) {
         let bands = p.get("bands").and_then(|v| v.as_u64()).map(|b| b as u8);
         let param = p.get("param").and_then(|v| v.as_f64());
         let u = unit as usize;
@@ -917,23 +950,12 @@ impl Runner {
         if let Some(value) = param {
             self.extra.push(Command::FxParam { unit, value });
         }
-        let kind_name = kind.name().to_string();
-        let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        self.events.push(CtlEvent::FxPosition { unit, name, kind: kind_name, bands: set, param });
     }
 
-    /// Taps (seconds on any clock) → BPM from the second on; a pause of 2.5 s starts over.
-    pub fn tap_at(&mut self, now: f64) -> Option<f64> {
-        if self.taps.last().is_some_and(|l| now - l > 2.5) {
-            self.taps.clear();
-        }
-        if self.taps.len() >= 8 {
-            self.taps.remove(0);
-        }
-        self.taps.push(now);
-        let n = self.taps.len();
-        let span = now - self.taps[0];
-        (n > 1 && span > 0.0).then(|| (60.0 * (n - 1) as f64 / span).clamp(20.0, 400.0))
+    /// A knob whose value belongs to the effect chosen: it takes over where that one stands, never jumping there.
+    fn waiting(&mut self, key: String) -> String {
+        self.takeover.entry(key.clone()).or_insert(Takeover { last_hw: None, needs_pickup: true });
+        key
     }
 
     fn rel_delta(&self, b: &Binding, v: u8) -> f64 {
@@ -1015,11 +1037,33 @@ impl Runner {
                     Command::Stem { deck: d, stem, action, level: Some(level) }
                 };
                 more.extend(it.map(c));
-                (c(first), (ds.stems.level[first as usize] as f64) / 2.0, format!("part/{part}/{d}"))
+                (c(first), (ds.stems.level[first as usize] as f64) / 2.0, format!("deck.part_level/{d}/{part}"))
             }
             "fx.depth" => {
                 let u = fx_unit(&b.params);
                 (Command::FxDepth { unit: u, value: v }, snap.fx[u as usize].depth, format!("fx.depth/{u}"))
+            }
+            "fx.param" => {
+                let u = fx_unit(&b.params);
+                let f = &snap.fx[u as usize];
+                (Command::FxParam { unit: u, value: v }, f.param, self.waiting(format!("fx.param/{u}/{}", f.kind.name())))
+            }
+            "fx.xpad" => {
+                let u = fx_unit(&b.params);
+                let f = &snap.fx[u as usize];
+                if !f.kind.uses_time() {
+                    return (Some(Command::FxDepth { unit: u, value: v }), None);
+                }
+                let list = f.kind.beat_list();
+                let beats = list[((v * list.len() as f64) as usize).min(list.len() - 1)];
+                if f.ms == 0.0 && f.beats == beats {
+                    return (None, None);
+                }
+                return (Some(Command::FxBeats { unit: u, beats }), None);
+            }
+            "colour.parameter" => {
+                let k = snap.colour.kind;
+                (Command::ColourParam { kind: k, value: v }, snap.colour.param, self.waiting(format!("colour.parameter/{}", k.name())))
             }
             "crossfader" => (Command::Crossfader { value: v }, snap.crossfader, action.into()),
             "master_volume" => (Command::MasterVolume { value: v }, snap.master_volume, action.into()),
@@ -1032,13 +1076,13 @@ impl Runner {
         let waiting = |hardware| CtlEvent::Pickup {
             control: key.split('/').next().unwrap_or("").to_string(),
             deck: match c {
-                Command::FxDepth { unit, .. } => unit,
+                Command::FxDepth { unit, .. } | Command::FxParam { unit, .. } => unit,
                 _ => c.deck().unwrap_or(0),
             },
             hardware,
             value: engine,
         };
-        let waited = self.waiting.contains(&key);
+        let waited = self.told.contains(&key);
         let r = self.absolute(key.clone(), v, engine, thr, b.takeover.unwrap_or(true) || action == "deck.trim", heard);
         if self.live && (r.is_err() || waited) {
             // Only the newest per control: a fast fader must not fill the queue.
@@ -1046,9 +1090,9 @@ impl Runner {
             let same = |x: &CtlEvent| matches!((x, &e), (CtlEvent::Pickup { control: a, deck: b, .. }, CtlEvent::Pickup { control: c, deck: d, .. }) if a == c && b == d);
             self.events.retain(|x| !same(x));
             self.events.push(e);
-            self.waiting.retain(|k| *k != key);
+            self.told.retain(|k| *k != key);
             if r.is_err() {
-                self.waiting.push(key);
+                self.told.push(key);
             }
         }
         match r {
@@ -1099,7 +1143,7 @@ impl Runner {
                     i < 8 && !s.hotcues[i].is_nan()
                 }
                 "deck.loop" => s.loop_beats == p("beats").unwrap_or(-1.0),
-                "fx.on" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "deck.stem_on" => {
+                "fx.on" | "fx.band" | "fx.quantize" | "fx.tempo" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "deck.stem_on" => {
                     fx_led(&l.state, &l.params, deck.unwrap_or(0), snap)
                 }
                 _ => continue,
@@ -1147,7 +1191,8 @@ fn heard(c: &Command, s: &Snapshot) -> bool {
         Command::Crossfader { .. } => any(&|d| s.decks[d].volume > 0.0 && s.decks[d].xf_assign != 1),
         Command::MasterVolume { .. } => any(&through),
         Command::HeadphoneVolume { .. } | Command::CueMix { .. } => any(&|_| true),
-        Command::FxDepth { unit, .. } => s.fx[unit as usize].on,
+        Command::FxDepth { unit, .. } | Command::FxParam { unit, .. } => s.fx[unit as usize].on,
+        Command::ColourParam { .. } => s.colour.kind != crate::fx::ColourKind::Off && any(&|_| true),
         _ => match c.deck() {
             Some(d) => runs(d as usize) && (through(d as usize) || s.decks[d as usize].pfl),
             None => true,
@@ -1212,6 +1257,13 @@ fn fx_led(state: &str, p: &Value, d: usize, snap: &Snapshot) -> bool {
     let part = pf("part").unwrap_or(0.0) as u8;
     match state {
         "fx.on" => fx.on,
+        "fx.band" => match p.get("band").and_then(|v| v.as_str()) {
+            Some("low") => fx.bands & 1 != 0,
+            Some("mid") => fx.bands & 2 != 0,
+            _ => fx.bands & 4 != 0,
+        },
+        "fx.quantize" => fx.quantize,
+        "fx.tempo" => fx.tempo > 0.0,
         "fx.channel" => fx.channel as f64 == pf("channel").unwrap_or(-1.0),
         "fx.part" => part != 0 && fx.part & part == part,
         "fx.kind" => fx_kind(p).is_ok_and(|k| k == fx.kind),

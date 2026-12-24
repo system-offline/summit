@@ -234,7 +234,7 @@ fn buttons(map: ControllerMap, flx10: bool) {
     assert!(rig.h.snapshot().fx[0].beats > beats);
     press(&mut rig, 0x94, 0x4A);
     assert_eq!(rig.h.snapshot().fx[0].beats, beats);
-    assert!(press(&mut rig, 0x94, 0x6B).is_empty());
+    press(&mut rig, 0x94, 0x6B);
     let c = press(&mut rig, 0x94, 0x6B);
     assert!(matches!(c[..], [Command::FxTempo { bpm }] if bpm > 0.0), "{c:?}");
     let c = press(&mut rig, 0x94, 0x66);

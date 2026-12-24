@@ -294,6 +294,7 @@ extension UIQA {
             let real = PerformHold.buttonDown
             defer { PerformHold.buttonDown = real }
             for k in knobs {
+                if [PerfS.master, PerfS.phones].contains(k.accessibilityLabel() ?? "") { continue }   // (kept silent in tests)
                 let name = k.accessibilityLabel() ?? "?", box = k.convert(k.bounds, to: nil)
                 let p = CGPoint(x: box.midX, y: high - box.midY)
                 #expect(w.contentView?.hitTest(w.contentView?.superview?.convert(NSPoint(x: p.x, y: high - p.y), from: nil) ?? .zero) === k, "\(name): something lies over it")

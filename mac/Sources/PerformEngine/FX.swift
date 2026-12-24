@@ -18,6 +18,12 @@ public struct FXUnitState: Decodable, Equatable, Sendable {
     public var bpm: Double
     public var time_ms: Double
     public var locked: Bool
+    /// The effect's second knob (0.5 = as made), the ranges it works on (1 low, 2 mid, 4 high), FX QUANTIZE and the
+    /// tapped tempo (0 = each track's own); the last two are the same for every unit.
+    public var param = 0.5
+    public var bands = 7
+    public var quantize = true
+    public var tempo = 0.0
     public static let off = FXUnitState(kind: "echo", beats: 0.5, ms: 0, depth: 0.5, on: false, channel: FXChannel.master, part: 0,
                                         active: false, needs_stems: false, bpm: 120, time_ms: 0, locked: false)
 }
@@ -33,6 +39,8 @@ public struct FXColourState: Decodable, Equatable, Sendable {
     public var kind: String
     public var value: [Double]
     public var active: [Bool]
+    /// PARAMETER of the type chosen (Filter: its resonance).
+    public var param = 0.5
 }
 
 public struct FXState: Decodable, Equatable, Sendable {
@@ -56,13 +64,14 @@ extension FXState {
             let k = Int(u.kind)
             return FXUnitState(kind: k < Self.kindNames.count ? Self.kindNames[k] : "echo", beats: u.beats, ms: u.ms, depth: u.depth,
                                on: u.on, channel: Int(u.channel), part: Int(u.part), active: u.active,
-                               needs_stems: u.needs_stems, bpm: u.bpm, time_ms: u.time_ms, locked: u.locked)
+                               needs_stems: u.needs_stems, bpm: u.bpm, time_ms: u.time_ms, locked: u.locked,
+                               param: u.param, bands: Int(u.bands), quantize: f.quantize, tempo: f.tempo)
         }
         let c = Int(f.colour_kind)
         let value = withUnsafeBytes(of: f.colour_value) { Array($0.bindMemory(to: Double.self)) }
         let active = withUnsafeBytes(of: f.colour_active) { Array($0.bindMemory(to: Bool.self)) }
         self.init(units: [unit(f.units.0), unit(f.units.1), unit(f.units.2)],
-                  colour: FXColourState(kind: c < Self.colourNames.count ? Self.colourNames[c] : "filter", value: value, active: active),
+                  colour: FXColourState(kind: c < Self.colourNames.count ? Self.colourNames[c] : "filter", value: value, active: active, param: f.colour_param),
                   beats: FXState.empty.beats)
     }
 }
