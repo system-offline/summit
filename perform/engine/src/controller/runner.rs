@@ -34,6 +34,11 @@ pub fn trim_to_knob(db: f64) -> f64 {
     (db / 24.0 + 0.5).clamp(0.0, 1.0)
 }
 
+/// [ctlview] FX SELECT on a controller with one button for it (DDJ-FLX4): in this order, the ones a set needs first.
+pub const FX_CYCLE: [crate::fx::FxKind; 12] = {
+    use crate::fx::FxKind::*;
+    [Echo, Reverb, PingPong, Delay, Spiral, Trans, Roll, Flanger, Phaser, Filter, VinylBrake, Mobius]
+};
 #[derive(Default, Clone, Copy, Debug)]
 struct Takeover {
     last_hw: Option<f64>,
@@ -109,12 +114,23 @@ pub struct Runner {
     partial: Vec<u8>,
     pub log: VecDeque<MidiLogEntry>,
     leds_sent: HashMap<u16, u8>,
+    /// [ctlview] LEDs only sent while lit, then cleared once.
+    only_on: std::collections::HashSet<u16>,
     monitor: VecDeque<MonitorEntry>,
     seq: u64,
     learn: Option<LearnTarget>,
     learned: Option<LearnResult>,
     refine: Option<Refine>,
     events: Vec<CtlEvent>,
+    /// [ctlview] Further commands of the message being mapped (one control, several commands).
+    extra: Vec<Command>,
+    /// [ctlview] Connected while the music plays: every fader and knob waits until it passes the value in use, so
+    /// plugging a controller in (or swapping it) never moves anything by itself.
+    pickup_all: bool,
+    taps: Vec<f64>,
+    /// The unit's effect was chosen with fewer frequency ranges (LOW CUT ECHO).
+    ranged: [bool; crate::fx::FX_UNITS],
+    epoch: std::time::Instant,
     /// Bumped whenever the map changes (set, learn, edit): the app saves on change.
     pub revision: u64,
 }
@@ -151,12 +167,18 @@ impl Runner {
             partial: Vec::new(),
             log: VecDeque::new(),
             leds_sent: HashMap::new(),
+            only_on: Default::default(),
             monitor: VecDeque::new(),
             seq: 0,
             learn: None,
             learned: None,
             refine: None,
             events: Vec::new(),
+            extra: Vec::new(),
+            pickup_all: false,
+            taps: Vec::new(),
+            ranged: [false; crate::fx::FX_UNITS],
+            epoch: std::time::Instant::now(),
             revision: 0,
         };
         r.reindex();
@@ -166,6 +188,7 @@ impl Runner {
     fn reindex(&mut self) {
         self.index.clear();
         self.lsb_index.clear();
+        self.only_on = self.map.outputs.iter().filter(|l| only_on(l)).filter_map(|l| key_of(&l.midi).ok()).collect();
         for (i, b) in self.map.inputs.iter().enumerate() {
             if let Ok(k) = key_of(&b.midi) {
                 self.index.entry(k).or_default().push(i);
@@ -199,7 +222,13 @@ impl Runner {
         self.map.hello.iter().filter_map(|h| parse_hex(h).ok()).flatten().collect()
     }
     pub fn goodbye(&self) -> Vec<u8> {
-        self.map.goodbye.iter().filter_map(|h| parse_hex(h).ok()).flatten().collect()
+        let mut v: Vec<u8> = self.map.goodbye.iter().filter_map(|h| parse_hex(h).ok()).flatten().collect();
+        for l in self.map.outputs.iter().filter(|l| only_on(l)) {
+            if let Ok(k) = key_of(&l.midi) {
+                v.extend_from_slice(&[(k >> 8) as u8, k as u8, l.off.unwrap_or(self.map.options.led_off)]);
+            }
+        }
+        v
     }
 
     /// Fresh connection: the controller's next position dump is taken as-is.
@@ -211,6 +240,12 @@ impl Runner {
         self.leds_sent.clear();
         self.shift = false;
         self.touch = [false; MAX_DECKS];
+    }
+
+    /// [ctlview] A fresh connection; `playing`: a deck plays, so nothing may jump to where the hardware stands.
+    pub fn connected(&mut self, playing: bool) {
+        self.reset_connection();
+        self.pickup_all = playing;
     }
 
     /// Something other than the controller changed a value the controller also owns: the control
@@ -277,6 +312,7 @@ impl Runner {
                 if let Some(c) = cmd {
                     out.push(c);
                 }
+                out.append(&mut self.extra);
             }
         }
         out
@@ -542,7 +578,7 @@ impl Runner {
     }
 
     fn absolute(&mut self, key: String, hw: f64, engine: f64, thr: f64, enabled: bool) -> Result<(), String> {
-        let t = self.takeover.entry(key).or_default();
+        let t = self.takeover.entry(key).or_insert(Takeover { last_hw: None, needs_pickup: self.pickup_all });
         let accept = if !enabled || !t.needs_pickup {
             true
         } else {
@@ -579,7 +615,7 @@ impl Runner {
         let d = deck.unwrap_or(0);
         let ds = &snap.decks[d as usize];
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
-        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad");
+        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "deck.slip_reverse");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
         }
@@ -601,7 +637,72 @@ impl Runner {
                 }
             }
             "ignore" => (None, Some(b.label.clone())),
-            "fx.on_toggle" | "fx.on_hold" | "fx.select" | "fx.beat_down" | "fx.beat_up" | "fx.channel" | "fx.part_toggle"
+            "fx.select" => {
+                let u = fx_unit(&b.params);
+                let kind = match fx_kind(&b.params) {
+                    Ok(k) => k,
+                    Err(n) => return (None, Some(n)),
+                };
+                self.fx_position(u, kind, &b.params);
+                cmd(Command::FxSelect { unit: u, kind })
+            }
+            "fx.next" | "fx.previous" => {
+                let u = fx_unit(&b.params);
+                let n = FX_CYCLE.len();
+                let at = FX_CYCLE.iter().position(|k| *k == snap.fx[u as usize].kind);
+                let i = match (at, action == "fx.next") {
+                    (Some(i), true) => (i + 1) % n,
+                    (Some(i), false) => (i + n - 1) % n,
+                    (None, _) => 0,
+                };
+                self.fx_position(u, FX_CYCLE[i], &Value::Null);
+                cmd(Command::FxSelect { unit: u, kind: FX_CYCLE[i] })
+            }
+            "fx.on_toggle" if b.params.get("channel").is_some() => {
+                // DDJ-FLX4: its channel switch decides which messages it sends, so the unit goes to that channel.
+                let u = fx_unit(&b.params);
+                let ch = crate::fx::channel_from_client(param("channel").unwrap_or(0.0) as u64);
+                let on = Command::FxOn { unit: u, on: !snap.fx[u as usize].on };
+                if snap.fx[u as usize].channel == ch {
+                    return cmd(on);
+                }
+                self.extra.push(on);
+                cmd(Command::FxChannel { unit: u, channel: ch })
+            }
+            "fx.tap" => {
+                let now = self.epoch.elapsed().as_secs_f64();
+                match self.tap_at(now) {
+                    Some(bpm) => cmd(Command::FxTempo { bpm }),
+                    None => (None, Some("tap: once more".into())),
+                }
+            }
+            "fx.tempo_auto" => {
+                self.taps.clear();
+                cmd(Command::FxTempo { bpm: 0.0 })
+            }
+            "deck.slip_toggle" => cmd(Command::Slip { deck: d, on: !ds.slip }),
+            "deck.slip_reverse" => cmd(Command::SlipReverse { deck: d, on: press }),
+            "deck.reverse_toggle" => cmd(Command::Reverse { deck: d, on: !ds.reverse }),
+            "deck.pitch_reset" => {
+                let c = Command::Pitch { deck: d, value: 0.0 };
+                self.note_external(&c); // the slider takes over again once it passes 0 %
+                cmd(c)
+            }
+            "deck.memory_set" => cmd(Command::MemoryCue { deck: d, action: crate::command::MemoryAction::Set, seconds: None }),
+            "deck.memory_delete" => cmd(Command::MemoryCue { deck: d, action: crate::command::MemoryAction::Delete, seconds: None }),
+            "deck.call_cue" => cmd(Command::CallCue { deck: d, direction: if param("direction").unwrap_or(1.0) < 0.0 { -1 } else { 1 } }),
+            "deck.xf_assign" => match serde_json::from_value(b.params.get("side").cloned().unwrap_or(Value::Null)) {
+                Ok(side) => cmd(Command::CrossfaderAssign { deck: d, side }),
+                Err(_) => (None, Some("crossfader assign: bad side".into())),
+            },
+            "app.zoom" => {
+                let delta = self.rel_delta(&b, d2);
+                if delta != 0.0 {
+                    self.events.push(CtlEvent::Zoom { delta: delta.round() as i32 });
+                }
+                (None, Some(format!("zoom {delta:+}")))
+            }
+            "fx.on_toggle" | "fx.on_hold" | "fx.beat_down" | "fx.beat_up" | "fx.channel" | "fx.part_toggle"
             | "fx.pad" | "colour.select" | "deck.stem_toggle" | "deck.stem_solo" | "deck.stem_reset" => {
                 match fx_button(action, &b.params, d, press, snap) {
                     Ok(c) => cmd(c),
@@ -628,10 +729,17 @@ impl Runner {
             "deck.keylock_toggle" => cmd(Command::Keylock { deck: d, on: !ds.keylock }),
             "deck.key_sync_toggle" => cmd(Command::KeySync { deck: d, on: !ds.key_sync }),
             "deck.pitch_range_cycle" => {
-                let next = PITCH_RANGES.iter().copied().find(|&r| r > ds.pitch_range + 1e-9).unwrap_or(PITCH_RANGES[0]);
+                let own: Vec<f64> = b.params.get("ranges").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                let ranges: &[f64] = if own.is_empty() { &PITCH_RANGES } else { &own };
+                let next = ranges.iter().copied().find(|&r| r > ds.pitch_range + 1e-9).unwrap_or(ranges[0]);
                 cmd(Command::PitchRange { deck: d, percent: next })
             }
-            "deck.key_shift" => cmd(Command::KeyShift { deck: d, semitones: param("semitones").unwrap_or(0.0) }),
+            "deck.key_shift" => {
+                let s = param("semitones").unwrap_or(0.0);
+                // `toggle`: the lit pad again goes back to the track's own key (as the XDJ-AZ's pads).
+                let back = b.params.get("toggle").is_some() && (ds.key_shift - s).abs() < 1e-6;
+                cmd(Command::KeyShift { deck: d, semitones: if back { 0.0 } else { s } })
+            }
             "deck.jog_touch" => {
                 self.touch[d as usize] = press;
                 if self.vinyl {
@@ -723,6 +831,38 @@ impl Runner {
         }
     }
 
+    /// [ctlview] A Beat FX position: its frequency ranges and second knob go with it, and the app is told.
+    fn fx_position(&mut self, unit: u8, kind: crate::fx::FxKind, p: &Value) {
+        let bands = p.get("bands").and_then(|v| v.as_u64()).map(|b| b as u8);
+        let param = p.get("param").and_then(|v| v.as_f64());
+        let u = unit as usize;
+        let set = bands.or(self.ranged[u].then_some(7)); // all ranges again after LOW CUT ECHO; else as the user set them
+        self.ranged[u] = bands.is_some();
+        if let Some(b) = set {
+            self.extra.push(Command::FxBands { unit, bands: b });
+        }
+        if let Some(value) = param {
+            self.extra.push(Command::FxParam { unit, value });
+        }
+        let kind_name = kind.name().to_string();
+        let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        self.events.push(CtlEvent::FxPosition { unit, name, kind: kind_name, bands: set, param });
+    }
+
+    /// Taps (seconds on any clock) → BPM from the second on; a pause of 2.5 s starts over.
+    pub fn tap_at(&mut self, now: f64) -> Option<f64> {
+        if self.taps.last().is_some_and(|l| now - l > 2.5) {
+            self.taps.clear();
+        }
+        if self.taps.len() >= 8 {
+            self.taps.remove(0);
+        }
+        self.taps.push(now);
+        let n = self.taps.len();
+        let span = now - self.taps[0];
+        (n > 1 && span > 0.0).then(|| (60.0 * (n - 1) as f64 / span).clamp(20.0, 400.0))
+    }
+
     fn rel_delta(&self, b: &Binding, v: u8) -> f64 {
         let enc = if b.enc.is_relative() { b.enc } else { Encoding::RelTwos };
         let mut x = enc.delta(v) * b.scale.unwrap_or(1.0);
@@ -772,6 +912,7 @@ impl Runner {
         let raw = if b.invert { 1.0 - raw } else { raw };
         let v = if pitch { raw * 2.0 - 1.0 } else { raw };
         let ds = &snap.decks[d as usize];
+        let mut more: Vec<Command> = Vec::new();
         let (c, engine, key) = match action {
             "deck.pitch" => (Command::Pitch { deck: d, value: v }, ds.pitch, deck_tkey(action, d)),
             "deck.volume" => (Command::Volume { deck: d, value: v }, ds.volume, deck_tkey(action, d)),
@@ -787,6 +928,22 @@ impl Runner {
             "deck.eq_high" => (Command::Eq { deck: d, band: EqBand::High, value: v }, ds.eq[2], deck_tkey(action, d)),
             "deck.filter" => (Command::Filter { deck: d, value: v }, ds.filter, deck_tkey(action, d)),
             "colour.param" => (Command::Colour { deck: d, value: v }, snap.colour.value[d as usize], deck_tkey(action, d)),
+            // [ctlview] PART ISO: the EQ knobs are the parts' levels. The middle and everything above it is the whole
+            // part (the detent leaves the track alone), all the way down is silence.
+            "deck.part_level" => {
+                let part = b.params.get("part").and_then(|v| v.as_u64()).unwrap_or(1) as u8 & 15;
+                let level = (v * 2.0).min(1.0);
+                let mut it = (0..4u8).filter(|k| part & (1 << k) != 0);
+                let first = it.next().unwrap_or(0);
+                // Levels only: a part muted with its button stays muted.
+                let c = |stem: u8| {
+                    let on = ds.stems.on[stem as usize];
+                    let action = if on { crate::stems::StemAction::On } else { crate::stems::StemAction::Off };
+                    Command::Stem { deck: d, stem, action, level: Some(level) }
+                };
+                more.extend(it.map(c));
+                (c(first), (ds.stems.level[first as usize] as f64) / 2.0, format!("part/{part}/{d}"))
+            }
             "fx.depth" => {
                 let u = fx_unit(&b.params);
                 (Command::FxDepth { unit: u, value: v }, snap.fx[u as usize].depth, format!("fx.depth/{u}"))
@@ -799,7 +956,10 @@ impl Runner {
         };
         let thr = if pitch { self.map.options.pitch_takeover } else { self.map.options.takeover };
         match self.absolute(key, v, engine, thr, b.takeover.unwrap_or(true) || action == "deck.trim") {
-            Ok(()) => (Some(c), b.note.clone()),
+            Ok(()) => {
+                self.extra.append(&mut more);
+                (Some(c), b.note.clone())
+            }
             Err(n) => (None, Some(n)),
         }
     }
@@ -833,6 +993,10 @@ impl Runner {
                 "deck.master" => s.master,
                 "deck.quantize" => s.quantize,
                 "deck.key_sync" => s.key_sync,
+                "deck.slip" => s.slip,
+                "deck.reverse" => s.reverse,
+                "deck.pitch_off_zero" => s.loaded && s.pitch.abs() > 1e-6,
+                "deck.key_shift" => s.loaded && (s.key_shift - p("semitones").unwrap_or(0.0)).abs() < 1e-6,
                 "deck.loop_active" => !s.loop_start.is_nan(),
                 "deck.hotcue" => {
                     let i = p("index").unwrap_or(0.0) as usize;
@@ -855,6 +1019,10 @@ impl Runner {
         let mut out = Vec::new();
         for (st, n, val) in self.leds(snap) {
             let k = ((st as u16) << 8) | n as u16;
+            // A state light: nothing until it is first lit, and its "off" once.
+            if self.only_on.contains(&k) && val == self.map.options.led_off && matches!(self.leds_sent.get(&k), None | Some(0)) {
+                continue;
+            }
             if force || self.leds_sent.get(&k) != Some(&val) {
                 out.extend_from_slice(&[st, n, val]);
                 self.leds_sent.insert(k, val);
@@ -865,6 +1033,11 @@ impl Runner {
 }
 
 // ------------------------------------------------------------------ [fx]
+
+/// [ctlview] See `Runner::only_on`.
+fn only_on(l: &super::map::Led) -> bool {
+    l.params.get("only_on").and_then(|v| v.as_bool()).unwrap_or(false)
+}
 
 fn fx_unit(p: &Value) -> u8 {
     (p.get("unit").and_then(|v| v.as_u64()).unwrap_or(0) as usize).min(crate::fx::FX_UNITS - 1) as u8
