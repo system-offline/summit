@@ -547,7 +547,10 @@ pub fn store(c: &rusqlite::Connection, track: i64, version: u32, out: &Output) -
     match out {
         Output::Beatgrid(g) => {
             let mut g = g.clone();
-            g.analyzer_version = Some(version as i64);
+            // (A stored row that comes back corrected, from the cue analyzer, stays the version it was made by.)
+            if g.id == 0 {
+                g.analyzer_version = Some(version as i64);
+            }
             let old: Option<(f64, f64)> = c
                 .query_row("SELECT bpm, first_beat_ms FROM beatgrids WHERE track_id = ? AND source = 'analyzed'", [track], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;

@@ -18,6 +18,8 @@ pub mod breakdown; // what changes on each bar, tension, moments (perform/BREAKD
 pub mod cues;
 #[cfg(feature = "core")]
 pub mod core_adapter;
+#[cfg(feature = "core")]
+pub mod lead; // the intro's bar line, carried back from the steady part
 pub mod decode;
 pub mod dsp;
 pub mod drops; // Drop 1 scoring for auto cues

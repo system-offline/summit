@@ -229,6 +229,10 @@ fn music_start(a: &Analysis) -> f64 {
     s.sort_by(|x, y| x.partial_cmp(y).unwrap());
     let loud = s[((s.len() - 1) as f32 * 0.9) as usize];
     let i = db.iter().position(|&v| v.is_finite() && v > loud - 50.0 && v > -70.0).unwrap_or(0);
+    // Sound from the start: a bar line before the analysis' own first beat counts too.
+    if i == 0 {
+        return 0.0;
+    }
     a.beats.get(i).copied().unwrap_or(0.0)
 }
 

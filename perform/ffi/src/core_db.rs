@@ -72,8 +72,60 @@ fn beatgrid_why(core: &Core, params: &str) -> Result<serde_json::Value, String> 
         .map_err(|e| e.to_string())
 }
 
+/// Once per library: the tracks whose auto cues are not on the bars of their own grid are analyzed for cues again (lowest
+/// priority). Three kinds: the grid was made again after the cues, before the queue saw to that itself; cue 1 is not on
+/// the first bar line of the grid the decks play (cues older than the rule for half-tempo songs); and an intro that
+/// is off the steady rest of its track (`summit_analysis::lead`). The user's cues and grids stay as they are.
+pub(crate) fn repair_cue_bars(core: &Core) -> Result<usize, String> {
+    const KEY: &str = "repair.cue_bars";
+    const DONE: &str = "1";
+    let ids = core
+        .db
+        .read(|c| {
+            if c.query_row("SELECT value FROM settings WHERE key = ?1", [KEY], |r| r.get::<_, String>(0)).ok().as_deref() == Some(DONE) {
+                return Ok(None);
+            }
+            let mut st = c.prepare(
+                "SELECT s.track_id, COALESCE(g.finished_at, 0) > COALESCE(s.finished_at, 0) FROM analysis_state s
+                 JOIN analysis_state g ON g.track_id = s.track_id AND g.kind = 'beatgrid' AND g.status = 'done'
+                 WHERE s.kind = 'structure' AND s.status = 'done'",
+            )?;
+            let all = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+            let mut ids = vec![];
+            for (id, stale) in all {
+                let grids = summit_core::library::grids(c, id)?;
+                let cue = c
+                    .query_row("SELECT start_ms FROM cues WHERE track_id = ?1 AND source = 'analyzed' AND kind = 'hot' AND slot = 0", [id], |r| r.get::<_, f64>(0))
+                    .ok();
+                let off_bar = cue.zip(summit_core::library::played_grid(&grids)).is_some_and(|(cue, p)| {
+                    let first = summit_analysis::core_adapter::from_core(&p.grid, false).beats(cue / 1000.0 + 0.02).into_iter().find(|b| b.in_bar == 1);
+                    first.is_none_or(|b| (b.time * 1000.0 - cue).abs() > 15.0)
+                });
+                if stale || off_bar || grids.iter().any(|g| g.source == "analyzed" && summit_analysis::lead::find(g).is_some()) {
+                    ids.push(id);
+                }
+            }
+            Ok(Some(ids))
+        })
+        .map_err(|e| e.to_string())?;
+    let Some(ids) = ids else { return Ok(0) };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    core.db
+        .write(|c| {
+            for id in &ids {
+                c.execute("UPDATE analysis_state SET status = 'queued', priority = -1, queued_at = ?2, error = NULL WHERE track_id = ?1 AND kind = 'structure' AND status = 'done'", (id, now))?;
+            }
+            c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", (KEY, DONE))?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    if !ids.is_empty() {
+        core.analysis.notify();
+    }
+    Ok(ids.len())
+}
+
 /// Whether an `analysis.queue_missing` call covers `kind` (no `kinds` = all of them).
-#[cfg(feature = "ml")]
 fn wants_kind(params: &str, kind: &str) -> bool {
     let p: serde_json::Value = serde_json::from_str(params).unwrap_or(serde_json::Value::Null);
     match p.get("kinds").and_then(serde_json::Value::as_array) {
@@ -364,6 +416,9 @@ pub unsafe extern "C" fn sc_call(
         });
     }
     // --- end [beatlab]
+    if method == "analysis.queue_missing" && wants_kind(params, "structure") {
+        let _ = repair_cue_bars(core);
+    }
     // --- [secml] sections.model (which segmenter, model status) / sections.set_algo / sections.why
     #[cfg(all(feature = "ml", feature = "stems"))]
     if method == "analysis.queue_missing" && wants_kind(params, "structure") {

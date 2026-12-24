@@ -597,7 +597,11 @@ fn at_octave(g: &Beatgrid, up: bool) -> Beatgrid {
     let mut beat = 0i64; // the marker's beat number, counted at the grid's own speed from the first marker's bar
     for (i, m) in g.markers.iter().enumerate() {
         if i == 0 {
+            // (A pick-up counts back from the first bar line: that one stays a bar line at half speed.)
             beat = m.beat_in_bar.max(1) as i64 - 1;
+            if beat > 0 {
+                beat -= bpb;
+            }
         } else {
             let p = &g.markers[i - 1];
             beat += ((m.position_ms - p.position_ms) * p.bpm as f64 / 60_000.0).round() as i64;

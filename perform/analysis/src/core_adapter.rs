@@ -418,6 +418,7 @@ impl Analyzer for GridAnalyzer {
                 let kept = KeptBeats { tracker: tracker.as_ref(), stored: stored.and_then(|d| serde_json::from_slice(&d).ok()), fresh: Default::default() };
                 match sbt_grid(p, &kept, &|| cx.cancelled()) {
                     Ok((g, r)) => {
+                        let g = crate::lead::settle(&g, &crate::dsp::mono(p.samples, p.channels.max(1) as usize), p.sample_rate).unwrap_or(g);
                         let mut out = vec![sbt_why(&g, &r), Output::Beatgrid(g)];
                         if let Some(raw) = kept.fresh.into_inner().unwrap() {
                             out.push(Output::Blob { kind: RAW_BEATS_BLOB.into(), format: "json".into(), data: serde_json::to_vec(&raw).map_err(|e| e.to_string())? });
@@ -666,20 +667,32 @@ impl Analyzer for StructureAnalyzer {
             .map_err(|e| e.to_string())?;
         let seg_vocals: Option<crate::vocals::Vocals> = seg_vocals.and_then(|d| serde_json::from_slice(&d).ok());
         let seg = sections::segment::Options { algo: seg_algo.as_deref().and_then(sections::segment::Algo::parse), vocals: seg_vocals.as_ref().map(|v| v.spans.as_slice()), ..Default::default() };
-        let pick = accents_grid(&stored);
         let existing = existing_from_core(&existing);
         let opts = self.cues.clone();
         let grid_opts = self.opts.clone();
         let file = cx.track.path.clone();
+        let mut stored = stored;
+        let mut settled = None;
         let (segs, auto, ml_report) = with_pcm(input, |p| {
-            let grid = match pick {
+            // A grid stored before the intro's bar line was looked at: now, so that the cues sit on it.
+            // (Not a locked one: the user has settled that.)
+            if let Some(g) = stored.iter_mut().find(|g| g.source == "analyzed" && !locked) {
+                if crate::lead::find(g).is_some() {
+                    if let Some(s) = crate::lead::settle(g, &crate::dsp::mono(p.samples, p.channels.max(1) as usize), p.sample_rate) {
+                        *g = s.clone();
+                        settled = Some(s);
+                    }
+                }
+            }
+            let grid = match accents_grid(&stored) {
                 Some(g) => Some(from_core(&g, locked)),
                 None => crate::analyze_grid(p, &grid_opts),
             };
             grid.map(|g| structure_outputs_for(Some(std::path::Path::new(&file)), p, &g, &existing, &opts, &seg))
         })?
         .ok_or_else(|| "no beatgrid".to_string())?;
-        let mut out = vec![Output::Segments(segs), Output::Cues(auto.iter().map(to_core_cue).collect())];
+        let mut out = settled.map(Output::Beatgrid).into_iter().collect::<Vec<_>>();
+        out.extend([Output::Segments(segs), Output::Cues(auto.iter().map(to_core_cue).collect())]);
         // [fuse] who decided each section, whether the model ran (or why not)
         if let Some(r) = ml_report {
             out.push(Output::Blob { kind: crate::sections_ml::WHY_BLOB.into(), format: "json".into(), data: serde_json::to_vec(&r).map_err(|e| e.to_string())? });

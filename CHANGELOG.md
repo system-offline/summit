@@ -8,6 +8,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **The filter sings.** It starts with a high resonance and some drive, as picked in the blind taste test. The FILTER label under the knob opens its settings; your own stay.
 - **Echo and Ping Pong are clean:** no saturation. Dub Echo and Spiral keep theirs.
 - **Reverb starts longer and brighter:** 8 beats, a little to the bright side.
+- **Fixed: automatic cues a beat or two off.** Cue 1 could sit beside the first bar line when the intro has no drums, when a song is kept at half its measured tempo, or when its beats were measured again after the cues were made. Affected songs are redone once in the background; your own cues and beat grids are not touched.
 - **Return or ↓ in the Library's Artists filter** opens the first artist found, as it already did for songs.
 
 ## Release 37 · 2026-12-24 · b13d78d0

@@ -71,3 +71,7 @@ required-features = ["core"]
 [[test]]
 name = "sources"
 required-features = ["core"]
+
+[[example]]
+name = "repair_cue_bars"
+required-features = ["core"]

@@ -298,6 +298,9 @@ fn the_known_bpm_keeps_its_octave() {
     // analysed at 160 (375 ms), known as 80: every other beat; a marker on an odd beat moves one on
     let down = library::played_grid(&[row("imported", true, 80.0, 0.0, vec![]), row("analyzed", false, 160.0, 100.0, vec![m(100.0, 160.0, 1), m(1225.0, 160.0, 4), m(3100.0, 160.0, 1)])]).unwrap();
     assert_eq!((down.why, down.grid.bpm), ("octave", 80.0));
+    // A pick-up beat before the first bar line: that bar line stays one at half speed.
+    let pick = library::played_grid(&[row("imported", true, 80.0, 0.0, vec![]), row("analyzed", false, 160.0, 400.0, vec![m(25.0, 160.0, 4), m(400.0, 160.0, 1), m(775.0, 160.0, 2), m(1150.0, 160.0, 3)])]).unwrap();
+    assert_eq!(pick.grid.markers.iter().map(|m| (m.position_ms, m.beat_in_bar)).collect::<Vec<_>>(), [(400.0, 1), (1150.0, 2)]);
     assert_eq!(down.grid.markers, vec![m(100.0, 80.0, 1), m(1600.0, 80.0, 3), m(3100.0, 80.0, 1)]);
 }
 
