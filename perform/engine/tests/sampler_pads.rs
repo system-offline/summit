@@ -100,3 +100,24 @@ fn an_unplugged_az_lets_its_pads_go() {
     assert_eq!(m.release_sampler()[0], Command::SamplerPad { slot: 16, down: false, deck: 0 });
     assert_eq!(m.release_sampler(), vec![]);
 }
+
+/// SHIFT pressed while a button with another job on SHIFT is held: letting go still lets go.
+#[test]
+fn shift_in_the_middle_of_a_hold() {
+    let map = serde_json::from_value(serde_json::json!({
+        "id": "t", "name": "t", "ports": ["t"], "inputs": [
+            {"midi": "9001", "action": "shift"},
+            {"midi": "9002", "action": "deck.cue", "deck": 0, "layer": "normal"},
+            {"midi": "9002", "action": "deck.play", "deck": 0, "layer": "shift"},
+        ]
+    }));
+    let s = snap(0);
+    let up = Command::Cue { deck: 0, down: false };
+    let mut r = Runner::with_map(map.unwrap());
+    assert_eq!(r.feed(&[0x90, 2, 127], &s), vec![Command::Cue { deck: 0, down: true }]);
+    r.feed(&[0x90, 1, 127], &s);
+    assert_eq!(r.feed(&[0x90, 2, 0], &s), vec![up]);
+    // Unplugged with SHIFT pressed before the button's release.
+    r.feed(&[0x90, 1, 0, 0x90, 2, 127, 0x90, 1, 127], &s);
+    assert_eq!(r.release_held(&s), vec![up]);
+}

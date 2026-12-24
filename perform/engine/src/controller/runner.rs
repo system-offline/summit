@@ -136,8 +136,9 @@ pub struct Runner {
     pub live: bool,
     /// Controls the app shows as waiting.
     told: Vec<String>,
-    /// Both-edge buttons held right now (status, data): let go for them when the controller goes away.
-    held: Vec<(u8, u8)>,
+    /// Both-edge buttons held right now (message key, the binding that took the press): the release goes to the same
+    /// binding whatever SHIFT does meanwhile, and they are let go when the controller goes away.
+    held: Vec<(u16, usize)>,
     /// Counting the jog's ticks for one turn (nothing is played meanwhile).
     jog_measure: Option<f64>,
     /// The unit's own level knobs are left to the unit.
@@ -282,13 +283,20 @@ impl Runner {
     /// [ctlview] What is held on the controller, let go: it went away (a hand on the jog would keep the deck stopped).
     pub fn release_held(&mut self, snap: &Snapshot) -> Vec<Command> {
         let mut out = Vec::new();
-        for (st, d1) in std::mem::take(&mut self.held) {
-            let (c, _, _) = self.map_inner(&[st, d1, 0], snap);
+        for (key, i) in std::mem::take(&mut self.held) {
+            if !self.is_at(i, key) {
+                continue; // (learned anew meanwhile)
+            }
+            let (c, _) = self.exec(i, 0, snap, false);
             out.extend(c);
             out.append(&mut self.extra);
         }
         self.jog_measure = None;
         out
+    }
+
+    fn is_at(&self, i: usize, key: u16) -> bool {
+        self.map.inputs.get(i).is_some_and(|b| key_of(&b.midi).is_ok_and(|k| k == key))
     }
 
     /// [ctlview] Count the jog's ticks for one turn. `false`: stop, and the ticks counted.
@@ -597,11 +605,13 @@ impl Runner {
         if matches!(kind, 0x80 | 0x90 | 0xA0 | 0xB0) {
             let key = msg_key(status, d1);
             let want = if self.shift { Layer::Shift } else { Layer::Normal };
-            let hit = self.index.get(&key).and_then(|v| {
+            let held = self.held.iter().find(|h| d2 == 0 && h.0 == key).map(|h| h.1);
+            let held = held.filter(|&i| self.is_at(i, key));
+            let hit = held.or_else(|| self.index.get(&key).and_then(|v| {
                 v.iter().copied().find(|&i| self.map.inputs[i].layer == want).or_else(|| {
                     v.iter().copied().find(|&i| self.map.inputs[i].layer == Layer::Any)
                 })
-            });
+            }));
             if let Some(i) = hit {
                 let (c, n) = self.exec(i, d2, snap, false);
                 return (c, n, Some(i));
@@ -680,10 +690,9 @@ impl Runner {
         }
         if both_edges {
             if let Ok(k) = key_of(&b.midi) {
-                let m = ((k >> 8) as u8, k as u8);
-                self.held.retain(|h| *h != m);
+                self.held.retain(|h| h.0 != k);
                 if press {
-                    self.held.push(m);
+                    self.held.push((k, i));
                 }
             }
         }
