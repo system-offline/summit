@@ -42,6 +42,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Controllers:** pulling the XDJ-AZ's cable with a hand on the platter no longer leaves the deck silent, CALL finds memory cues behind you when paused, and SLIP REVERSE at the very start of a track no longer stops the music. Lights are sent again a moment after plugging in.
 - **Automatic gain:** quiet, dynamic records come in up to 4 dB louder.
 - **Smash** is heard from the first quarter of the knob, and the **isolator's** low kill really takes the bass out.
+- **Two views of Perform:** one shows only what your DDJ-FLX10, XDJ-AZ or DDJ-FLX4 reaches by hand, the other everything.
+- **Known controllers connect by themselves** when they are plugged in. A fader nobody hears takes over at once; one that is heard waits, and the screen shows where it stands.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
