@@ -121,6 +121,8 @@ pub enum Command {
     VinylTimes { deck: u8, touch: f64, release: f64, brake: f64, start: f64 },
     /// Reverse playback (XDJ-AZ SHIFT + SLIP REV).
     Reverse { deck: u8, on: bool },
+    /// [ctlview] SLIP REVERSE held (DDJ-FLX10): backwards while held; let go: on from where the track would have been.
+    SlipReverse { deck: u8, on: bool },
     /// Latched beat sync (CDJ BEAT SYNC): match the master deck's tempo and phase now, and keep
     /// following its tempo until turned off (moving this deck's pitch also turns it off).
     SyncMode { deck: u8, on: bool },
@@ -219,6 +221,12 @@ pub enum Command {
     FxQuantize { on: bool },
     /// [xdjaz] A tapped tempo for all units; 0 = each track's own.
     FxTempo { bpm: f64 },
+    /// [full] The step gate's pattern: eight steps, bit 0 the first; a set bit is an open step.
+    FxSteps { unit: u8, pattern: u8 },
+    /// [full] Hold the reverb's tail as an endless pad (the unit must be on Reverb; anything else: nothing happens).
+    FxFreeze { unit: u8, on: bool },
+    /// [full] The character of every filter knob (`djfilter::Character`); resonance, width and drive stay as set.
+    FilterCharacter { character: crate::djfilter::Character },
     /// [xdjaz] The PARAMETER knob of one colour effect, 0..1; 0.5 = as the effect is made.
     ColourParam { kind: crate::fx::ColourKind, value: f64 },
     /// [fx] Colour FX type for all channels.
@@ -235,7 +243,7 @@ impl Command {
             | Jog { deck, .. } | JogTouch { deck, .. } | Pitch { deck, .. } | PitchRange { deck, .. }
             | Keylock { deck, .. } | Sync { deck } | Volume { deck, .. } | Eq { deck, .. }
             | Filter { deck, .. } | Pfl { deck, .. } | Hotcue { deck, .. } | Loop { deck, .. }
-            | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. }
+            | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. } | SlipReverse { deck, .. }
             | SyncMode { deck, .. } | Master { deck } | KeySync { deck, .. } | Key { deck, .. }
             | KeyShift { deck, .. } | BeatJump { deck, .. } | LoopIn { deck } | LoopOut { deck }
             | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } | Slip { deck, .. }
@@ -279,7 +287,11 @@ impl Command {
             Command::KeyShift { semitones, .. } => semitones.is_finite() && (-12.0..=12.0).contains(&semitones),
             Command::BeatJump { beats, .. } => beats.is_finite() && beats.abs() <= 512.0,
             Command::Stem { stem, level, .. } => stem <= 3 && level.is_none_or(|l| l.is_finite()),
-            Command::FxSelect { unit, .. } | Command::FxOn { unit, .. } | Command::FxBeatStep { unit, .. } => {
+            Command::FxSelect { unit, .. }
+            | Command::FxOn { unit, .. }
+            | Command::FxBeatStep { unit, .. }
+            | Command::FxSteps { unit, .. }
+            | Command::FxFreeze { unit, .. } => {
                 (unit as usize) < crate::fx::FX_UNITS
             }
             Command::FxBeats { unit, beats } => (unit as usize) < crate::fx::FX_UNITS && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats.abs()),
@@ -390,6 +402,8 @@ impl Command {
             Command::FxSelect { .. }
             | Command::FxOn { .. }
             | Command::FxBeatStep { .. }
+            | Command::FxSteps { .. }
+            | Command::FxFreeze { .. }
             | Command::FxBeats { .. }
             | Command::FxTime { .. }
             | Command::FxDepth { .. }

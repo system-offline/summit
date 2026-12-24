@@ -17,6 +17,7 @@ pub mod crush;
 pub mod delays;
 pub mod kit;
 pub mod modulation;
+pub mod pump;
 pub mod reverb;
 pub mod smash;
 pub mod time;
@@ -53,9 +54,16 @@ pub const BEATS: [f64; 10] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 
 /// Of the effects that move in a cycle.
 pub const CYCLES: [f64; 12] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 pub const TRIPLETS: [f64; 7] = [1.0 / 12.0, 1.0 / 6.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 8.0 / 3.0, 4.0];
+/// Pump: how often it ducks.
+pub const PUMPS: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
+/// Step gate: the length of its eight steps together.
+pub const GATES: [f64; 5] = [0.5, 1.0, 2.0, 4.0, 8.0];
 /// Mobius: falling (slow to fast), then rising (fast to slow).
-pub const MOBIUS: [f64; 14] = [-64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
-pub const FX_KINDS: usize = 17;
+pub const MOBIUS: [f64; 22] = [
+    -64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, -0.5, -0.25, -0.125, -0.0625, //
+    0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0,
+];
+pub const FX_KINDS: usize = 19;
 /// Longest free time (ms mode).
 pub const MAX_MS: f64 = 4000.0;
 pub const MAX_CYCLE_MS: f64 = 32000.0;
@@ -93,6 +101,10 @@ pub enum FxKind {
     TripletRoll,
     /// An endless rising or falling tone (negative beats: falling).
     Mobius,
+    /// [full] The sidechain feel: down on every beat and back up.
+    Pump,
+    /// [full] Eight steps over the beat value, each open or shut (`fx_steps`).
+    Gate,
 }
 
 impl FxKind {
@@ -114,6 +126,8 @@ impl FxKind {
         FxKind::TripletFilter,
         FxKind::TripletRoll,
         FxKind::Mobius,
+        FxKind::Pump,
+        FxKind::Gate,
     ];
     pub fn index(self) -> usize {
         FxKind::ALL.iter().position(|&k| k == self).unwrap_or(0)
@@ -140,6 +154,8 @@ impl FxKind {
             FxKind::TripletFilter => "triplet_filter",
             FxKind::TripletRoll => "triplet_roll",
             FxKind::Mobius => "mobius",
+            FxKind::Pump => "pump",
+            FxKind::Gate => "gate",
         }
     }
     /// Effects that keep ringing after OFF (the input stops, the tail decays: "spillover").
@@ -165,11 +181,13 @@ impl FxKind {
             FxKind::TripletFilter => 4.0,
             FxKind::TripletRoll => 1.0 / 3.0,
             FxKind::Mobius => 16.0,
+            FxKind::Pump => 1.0,
+            FxKind::Gate => 2.0,
         }
     }
     /// It moves in a cycle (so the cycle may be long), instead of holding that much sound.
     pub fn cycles(self) -> bool {
-        matches!(self, FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius)
+        matches!(self, FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius | FxKind::Pump | FxKind::Gate)
     }
     pub fn max_ms(self) -> f64 {
         if self.cycles() {
@@ -183,6 +201,8 @@ impl FxKind {
         match self {
             FxKind::TripletFilter | FxKind::TripletRoll => &TRIPLETS,
             FxKind::Mobius => &MOBIUS,
+            FxKind::Pump => &PUMPS,
+            FxKind::Gate => &GATES,
             k if k.cycles() && k != FxKind::Trans => &CYCLES,
             _ => &BEATS,
         }
@@ -296,6 +316,11 @@ pub struct FxSnap {
     pub time_ms: f64,
     /// Tempo comes from a beat grid (false: 120 BPM, no grid).
     pub locked: bool,
+    /// The second knob of this effect, the ranges it works on, FX QUANTIZE and the tapped tempo (0 = the track's).
+    pub param: f64,
+    pub bands: u8,
+    pub quantize: bool,
+    pub tempo: f64,
 }
 
 impl Default for FxSnap {
@@ -313,6 +338,10 @@ impl Default for FxSnap {
             bpm: 120.0,
             time_ms: 0.0,
             locked: false,
+            param: 0.5,
+            bands: ALL_BANDS,
+            quantize: true,
+            tempo: 0.0,
         }
     }
 }
@@ -323,11 +352,13 @@ pub struct ColourSnap {
     pub kind: ColourKind,
     pub value: [f64; crate::command::DECKS],
     pub active: [bool; crate::command::DECKS],
+    /// PARAMETER of the type chosen (Filter: its resonance).
+    pub param: f64,
 }
 
 impl Default for ColourSnap {
     fn default() -> Self {
-        ColourSnap { kind: ColourKind::Filter, value: [0.5; crate::command::DECKS], active: [false; crate::command::DECKS] }
+        ColourSnap { kind: ColourKind::Filter, value: [0.5; crate::command::DECKS], active: [false; crate::command::DECKS], param: 0.5 }
     }
 }
 
@@ -347,6 +378,10 @@ pub struct FxUnitState {
     pub bpm: f64,
     pub time_ms: f64,
     pub locked: bool,
+    pub param: f64,
+    pub bands: u8,
+    pub quantize: bool,
+    pub tempo: f64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -354,6 +389,7 @@ pub struct ColourState {
     pub kind: &'static str,
     pub value: [f64; crate::command::DECKS],
     pub active: [bool; crate::command::DECKS],
+    pub param: f64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -381,9 +417,13 @@ impl FxState {
                     bpm: u.bpm,
                     time_ms: u.time_ms,
                     locked: u.locked,
+                    param: u.param,
+                    bands: u.bands,
+                    quantize: u.quantize,
+                    tempo: u.tempo,
                 })
                 .collect(),
-            colour: ColourState { kind: colour.kind.name(), value: colour.value, active: colour.active },
+            colour: ColourState { kind: colour.kind.name(), value: colour.value, active: colour.active, param: colour.param },
             beats: BEATS,
         }
     }
@@ -456,7 +496,7 @@ pub fn fidelity_items(d: &crate::state::DeckSnap, _deck: usize) -> Vec<(String, 
         };
         let sev = match kind {
             FxKind::Pitch | FxKind::VinylBrake | FxKind::Helix => 0.3,
-            FxKind::Roll | FxKind::TripletRoll | FxKind::Trans | FxKind::Noise | FxKind::Mobius => 0.2,
+            FxKind::Roll | FxKind::TripletRoll | FxKind::Trans | FxKind::Noise | FxKind::Mobius | FxKind::Gate => 0.2,
             _ => 0.1,
         };
         let mut name = format!("{unit} {}", kind.name().replace('_', " ").to_uppercase());

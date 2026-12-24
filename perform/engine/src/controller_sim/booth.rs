@@ -375,8 +375,12 @@ impl Booth {
     fn plug_now(&mut self) {
         self.plugged = true;
         self.plugged_at = self.now();
+        let playing = self.h.snapshot().decks.iter().any(|d| d.playing);
         match &mut self.brain {
-            Brain::Map(r) => r.reset_connection(),
+            Brain::Map(r) => {
+                r.live = true; // as in the app
+                r.connected(playing)
+            }
             Brain::Az(m) => m.reset_connection(),
         }
         let hello = self.unit.hello();
@@ -392,7 +396,7 @@ impl Booth {
                 self.unit.unplug();
                 let snap = self.h.snapshot();
                 let releases = match &mut self.brain {
-                    Brain::Map(r) => r.release_held(),
+                    Brain::Map(r) => r.release_held(&snap),
                     Brain::Az(m) => {
                         m.reset_connection();
                         crate::xdjaz::releases(&snap)

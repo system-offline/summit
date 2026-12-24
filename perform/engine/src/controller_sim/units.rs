@@ -454,6 +454,9 @@ impl Unit {
 
     pub fn pad(&mut self, deck: u8, pad: u8, down: bool) -> Vec<u8> {
         let m = if down {
+            if self.pads_down.contains_key(&(deck, pad)) {
+                return Vec::new(); // it is down already
+            }
             let m = self.pad_message(deck, pad, self.shift);
             self.pads_down.insert((deck, pad), m);
             m

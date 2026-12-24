@@ -6,6 +6,7 @@ pub mod api;
 pub mod map;
 pub mod rekordbox;
 pub mod runner;
+pub mod units;
 
 pub use map::{ControllerMap, ACTIONS};
 pub use runner::{LearnTarget, Runner};

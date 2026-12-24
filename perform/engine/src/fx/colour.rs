@@ -163,9 +163,17 @@ impl ColourFx {
         }
     }
 
+    /// PARAMETER of the type chosen.
+    pub fn param_now(&self) -> f64 {
+        self.param_by[self.kind().index()]
+    }
+
     /// Resonance, width and drive of the Filter.
     pub fn set_filter_shape(&mut self, s: Shape) {
         self.dj.set_shape(s);
+    }
+    pub fn set_filter_character(&mut self, c: crate::djfilter::Character) {
+        self.dj.set_character(c);
     }
 
     fn filter(&mut self, buf: &mut [f32], n: usize) {

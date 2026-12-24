@@ -95,6 +95,10 @@ pub struct Reverb {
     fz: [[f32; 3]; 2],
     /// Something went in since the last `clear`.
     used: bool,
+    /// Freeze: the tank goes round without loss and nothing new comes in. `hold` is how far that is in (0..1).
+    frozen: bool,
+    hold: f32,
+    hold_step: f32,
 }
 
 fn pole(fc: f32, sr: f32) -> f32 {
@@ -160,6 +164,9 @@ impl Reverb {
             lp_hz: 0.0,
             fz: [[0.0; 3]; 2],
             used: false,
+            frozen: false,
+            hold: 0.0,
+            hold_step: 1.0 / (0.03 * sr),
         };
         r.set(2.0, 0.0);
         r.set_input(200.0, 20000.0);
@@ -207,7 +214,21 @@ impl Reverb {
         }
     }
 
+    /// Freeze: what is in the tank now rings on at the level it has, as long as this is held, and nothing new gets in.
+    /// The loop then runs without its filters and reads its lines at whole, fixed delays (an interpolated, drifting
+    /// read loses a little treble on every pass: over a minute the pad would go dull and die). What is heard is
+    /// still read at the drifting delays, outside the loop, so the pad keeps a slow movement and costs nothing in
+    /// level. Let go: the filters come back and it decays as any tail.
+    pub fn set_freeze(&mut self, on: bool) {
+        self.frozen = on;
+    }
+    pub fn frozen(&self) -> bool {
+        self.frozen
+    }
+
     pub fn clear(&mut self) {
+        self.frozen = false;
+        self.hold = 0.0;
         // [perf] A quarter of a megabyte: only when something went in.
         if !std::mem::take(&mut self.used) {
             return;
@@ -236,7 +257,8 @@ impl Reverb {
     /// The loop's filters glide to a new setting (a jump there would click in a loud tail).
     #[inline]
     fn glide(&mut self) {
-        if self.cur == self.to {
+        let to = if self.frozen { Coef { g: [1.0; N], kl: [0.0; N], h: [1.0; N], ..self.to } } else { self.to };
+        if self.cur == to {
             return;
         }
         let mut far = 0f32;
@@ -246,14 +268,14 @@ impl Reverb {
             *c += d * 0.04;
         };
         for i in 0..N {
-            go(&mut self.cur.g[i], self.to.g[i]);
-            go(&mut self.cur.kl[i], self.to.kl[i]);
-            go(&mut self.cur.h[i], self.to.h[i]);
+            go(&mut self.cur.g[i], to.g[i]);
+            go(&mut self.cur.kl[i], to.kl[i]);
+            go(&mut self.cur.h[i], to.h[i]);
         }
-        go(&mut self.cur.ah, self.to.ah);
-        self.cur.norm = self.to.norm;
+        go(&mut self.cur.ah, to.ah);
+        self.cur.norm = to.norm;
         if far < 1e-6 {
-            self.cur = self.to;
+            self.cur = to;
         }
     }
 
@@ -287,6 +309,8 @@ impl Reverb {
         let mut ch = [[0f32; RUN]; N];
         let mut norm = [0f32; RUN];
         let (mut xl, mut xr) = ([0f32; RUN], [0f32; RUN]);
+        let holding = self.frozen || self.hold > 0.0;
+        let mut hold = [0f32; RUN];
         for (i, f) in io.chunks_exact(2).enumerate() {
             let mut y = [0f32; 2];
             for c in 0..2 {
@@ -298,6 +322,14 @@ impl Reverb {
                 let x = x - z[1];
                 z[2] = flush(z[2] + self.lp_a * (x - z[2]));
                 y[c] = z[2];
+            }
+            if holding {
+                self.hold = (self.hold + if self.frozen { self.hold_step } else { -self.hold_step }).clamp(0.0, 1.0);
+                hold[i] = self.hold * self.hold * (3.0 - 2.0 * self.hold);
+                // (The way in shuts in a third of the time.)
+                let shut = (3.0 * self.hold).min(1.0);
+                let open = 1.0 - shut * shut * (3.0 - 2.0 * shut);
+                y = [y[0] * open, y[1] * open];
             }
             (xl[i], xr[i]) = (y[0], y[1]);
             self.norm += self.norm_a * (self.cur.norm - self.norm);
@@ -349,6 +381,16 @@ impl Reverb {
             let l = o[0][i] + o[2][i] + o[4][i] + o[6][i] + EARLY * (ch[0][i] + ch[2][i] + ch[4][i] + ch[6][i]);
             let r = o[1][i] + o[3][i] + o[5][i] + o[7][i] + EARLY * (ch[1][i] + ch[3][i] + ch[5][i] + ch[7][i]);
             (f[0], f[1]) = (flush(l * g), flush(r * g));
+        }
+        // Frozen: what goes round is read at each line's own whole length.
+        if holding {
+            for c in 0..N {
+                let d = self.tank[c];
+                let fixed = self.read_run(d, d.len);
+                for i in 0..n {
+                    o[c][i] += (fixed[i] - o[c][i]) * hold[i];
+                }
+            }
         }
         // Around: mix, decay by frequency, and what came in on top.
         hadamard(&mut o);

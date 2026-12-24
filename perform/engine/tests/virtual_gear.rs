@@ -300,6 +300,14 @@ fn check(b: &mut Booth, what: &str) -> Result<(), String> {
             b.run(0.4);
             ok(back && !b.snap().decks[0].reverse, "doesn't run backwards while held".into())
         }
+        "slip_reverse into the start of the track" => {
+            b.screen(Command::Seek { deck: 0, seconds: 0.5 });
+            b.run(0.1);
+            b.hold("slip_reverse", 0, 1.5);
+            b.run(2.0);
+            let s = b.snap();
+            ok(d0(&s).playing && near(d0(&s).position, 2.6, 0.15), format!("playing {}, at {:.2} s", d0(&s).playing, d0(&s).position))
+        }
         "tempo_reset" => {
             b.move_to("tempo", 0, 0.75, 0.3);
             b.run(0.4);
@@ -587,7 +595,7 @@ fn checks() -> Vec<(&'static str, &'static [Model])> {
     const F: &[Model] = &[Flx10, Az];
     vec![
         ("play", A), ("cue (deck playing)", A), ("cue (held)", A), ("SHIFT + cue", D), ("sync", A), ("sync again (off)", A), ("master", A),
-        ("key_sync", F), ("keylock", &[Az]), ("quantize", F), ("slip", F), ("slip_reverse (held)", &[Flx10]), ("tempo_reset", F),
+        ("key_sync", F), ("keylock", &[Az]), ("quantize", F), ("slip", F), ("slip_reverse (held)", &[Flx10]), ("slip_reverse into the start of the track", &[Flx10]), ("tempo_reset", F),
         ("tempo range", A), ("tempo", A), ("loop_in, loop_out", A), ("loop_4", A), ("loop_4 again (out)", A), ("halve and double a loop", D),
         ("jump_fwd", F), ("jump_back", F), ("memory cue: set, call back", A), ("touch + jog_top (scratch)", A), ("a quarter turn = 0.45 s", A),
         ("VINYL off with a hand on the platter", &[Az]),
@@ -603,29 +611,9 @@ fn checks() -> Vec<(&'static str, &'static [Model])> {
 /// Controls known not to do what they say. A new name here needs a reason; one that works again
 /// only prints a line (the maps are being worked on elsewhere).
 const KNOWN: &[(Model, &str)] = &[
-    // Summit's map lacks the message (rekordbox names the row differently).
-    (Model::Flx10, "load, browse"),
-    (Model::Flx4, "Beat FX: echo, channel 1, on, off"),
-    (Model::Flx4, "Beat FX select"),
-    (Model::Flx4, "Beat FX beats"),
-    (Model::Flx4, "pad FX (while held)"),
-    (Model::Flx4, "stems pads"),
     // Summit takes 720 ticks a turn; an owner of the unit measured about 1500 (Mixxx PR 16539). If
     // that is right every scratch goes twice as far. Only the unit can tell.
     (Model::Flx10, "a quarter turn = 0.45 s"),
-    // 90 20 7F, 90 12 7F, 90 20 00: the release is dropped because VINYL is off by then
-    // (xdjaz_map.rs), and the deck stays silent.
-    (Model::Az, "VINYL off with a hand on the platter"),
-    // The map format has no such action yet.
-    (Model::Flx10, "slip"),
-    (Model::Flx10, "slip_reverse (held)"),
-    (Model::Flx10, "tempo_reset"),
-    (Model::Flx10, "crossfader assign"),
-    (Model::Flx10, "memory cue: set, call back"),
-    (Model::Flx4, "memory cue: set, call back"),
-    // The units send halve / double only after 9F 04+deck told them a loop runs; Summit doesn't.
-    (Model::Flx10, "halve and double a loop"),
-    (Model::Flx4, "halve and double a loop"),
     // Not in Summit.
     (Model::Flx10, "sampler pads"),
     (Model::Az, "sampler pads"),
@@ -1224,11 +1212,7 @@ fn first_touch_of_a_fader_that_stands_elsewhere() {
             b.move_to(n, 0, at - 0.02, 0.2);
             b.run(0.5);
         }
-        // Known: rekordbox and Mixxx ask the unit for its positions first, Summit doesn't yet.
-        for (f, t) in &b.faults {
-            println!("{model:?} {t:.2} s: {f}");
-        }
-        assert!(b.faults.keys().all(|f| f.contains("jumps to where")), "{:?}", b.faults);
+        assert!(b.faults.is_empty(), "{model:?}: {:?}", b.faults);
     }
 }
 

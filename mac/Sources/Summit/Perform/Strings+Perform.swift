@@ -195,6 +195,22 @@ enum PerfS {
     static var drive: String { t("filterDrive", "Drive") }
     static var driveHelp: String { t("filterDriveHelp", "Warm distortion while the filter is on") }
     static var filterReset: String { t("filterReset", "Reset") }
+    static func filterCharacter(_ c: String) -> String {
+        switch c {
+        case "smooth": return t("fcSmooth", "SMOOTH")
+        case "warm": return t("fcWarm", "WARM")
+        case "acid": return t("fcAcid", "ACID")
+        default: return t("fcClassic", "CLASSIC")
+        }
+    }
+    static func filterCharacterHelp(_ c: String) -> String {
+        switch c {
+        case "smooth": return t("fcSmoothHelp", "Closes softly and nothing sings. Good for long, quiet blends")
+        case "warm": return t("fcWarmHelp", "A gentle slope with a little drive: more of the music stays through the sweep. Good when the filter sounds thin")
+        case "acid": return t("fcAcidHelp", "A strong resonance with growl. Good for build-ups you want people to notice")
+        default: return t("fcClassicHelp", "The steep filter as it always was. Good for clean cuts")
+        }
+    }
     static var filterOff: String { t("filterOff", "off") }
     nonisolated static func filterText(_ v: Double, off: String = "off") -> String {
         if abs(v - 0.5) < 0.02 { return off }

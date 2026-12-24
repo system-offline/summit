@@ -144,6 +144,7 @@ pub struct Core {
     /// Each channel before its colour FX (only filled while one with a tail is on).
     dry: Vec<f32>,
     colour_kind: crate::fx::ColourKind,
+    filter_shape: crate::djfilter::Shape,
     gbuf: Vec<f32>,
     pbuf: Vec<f32>,
     mpar: Vec<f32>,
@@ -294,6 +295,7 @@ impl Core {
             }),
             dry: vec![0.0; DECKS * 2 * MAX_BLOCK],
             colour_kind: crate::fx::ColourKind::Filter,
+            filter_shape: Default::default(),
             gbuf: vec![0.0; DECKS * MAX_BLOCK],
             pbuf: vec![0.0; DECKS * MAX_BLOCK],
             mpar: vec![0.0; 4 * MAX_BLOCK],
@@ -425,6 +427,7 @@ impl Core {
             Trim { deck, db, knob } => self.decks[deck as usize].set_trim(db, knob),
             FilterShape { resonance, width, drive } => {
                 let s = crate::djfilter::Shape { resonance, width, drive };
+                self.filter_shape = s;
                 self.decks.iter_mut().for_each(|d| d.set_filter_shape(s));
                 self.colour.iter_mut().for_each(|c| c.set_filter_shape(s));
             }
@@ -463,6 +466,7 @@ impl Core {
                 self.decks[deck as usize].set_vinyl(crate::deck::Vinyl { touch, release, brake, start })
             }
             Reverse { deck, on } => self.decks[deck as usize].set_reverse(on),
+            SlipReverse { deck, on } => self.decks[deck as usize].set_slip_reverse(on),
             SyncMode { deck, on } => {
                 let d = deck as usize;
                 if on {
@@ -517,9 +521,19 @@ impl Core {
             FxOn { unit, on } => self.fx[unit as usize].set_on(on),
             FxChannel { unit, channel } => self.fx[unit as usize].channel = channel,
             FxParam { unit, value } => self.fx[unit as usize].set_param(value),
+            FxSteps { unit, pattern } => self.fx[unit as usize].set_steps(pattern),
+            FxFreeze { unit, on } => self.fx[unit as usize].set_freeze(on),
+            FilterCharacter { character } => {
+                self.decks.iter_mut().for_each(|d| d.set_filter_character(character));
+                self.colour.iter_mut().for_each(|c| c.set_filter_character(character));
+            }
             FxBands { unit, bands } => self.fx[unit as usize].set_bands(bands),
             FxQuantize { on } => self.fx.iter_mut().for_each(|u| u.quantize = on),
             FxTempo { bpm } => self.fx.iter_mut().for_each(|u| u.tempo = bpm),
+            ColourParam { kind: crate::fx::ColourKind::Filter, value } => {
+                let s = crate::djfilter::Shape { resonance: value.clamp(0.0, 1.0), ..self.filter_shape };
+                self.handle(FilterShape { resonance: s.resonance, width: s.width, drive: s.drive });
+            }
             ColourParam { kind, value } => self.colour.iter_mut().chain(&mut self.colour_out).for_each(|c| c.set_param(kind, value)),
             FxPart { unit, part } => self.fx[unit as usize].part = part,
             FxPad { unit, deck, kind, beats, part, down } => {
@@ -1052,6 +1066,7 @@ impl Core {
             kind: self.colour_kind,
             value: std::array::from_fn(|d| self.colour[d].value),
             active: std::array::from_fn(|d| self.colour[d].active() || self.colour_out[d].active()),
+            param: if self.colour_kind == crate::fx::ColourKind::Filter { self.filter_shape.resonance } else { self.colour[0].param_now() },
         }
     }
 

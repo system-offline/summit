@@ -27,12 +27,15 @@ pub struct PEFxUnit {
     pub active: bool,
     pub needs_stems: bool,
     pub locked: bool,
-    pub _pad: u8,
+    /// Ranges it works on: 1 low, 2 mid, 4 high.
+    pub bands: u8,
     pub beats: f64,
     pub ms: f64,
     pub depth: f64,
     pub bpm: f64,
     pub time_ms: f64,
+    /// The effect's second knob.
+    pub param: f64,
 }
 
 pub const PE_FX_UNITS: usize = FX_UNITS;
@@ -44,8 +47,12 @@ pub struct PEFxFrame {
     /// `pe_fx_colour_name(colour_kind)`.
     pub colour_kind: u8,
     pub colour_active: [bool; PE_DECKS],
-    pub _pad: [u8; 7],
+    pub quantize: bool,
+    pub _pad: [u8; 6],
     pub colour_value: [f64; PE_DECKS],
+    /// PARAMETER of the colour type chosen, and the tapped tempo (0 = the tracks').
+    pub colour_param: f64,
+    pub tempo: f64,
 }
 
 #[repr(C)]
@@ -70,12 +77,13 @@ fn fx_unit(u: &FxSnap) -> PEFxUnit {
         active: u.active,
         needs_stems: u.needs_stems,
         locked: u.locked,
-        _pad: 0,
+        bands: u.bands,
         beats: u.beats,
         ms: u.ms,
         depth: u.depth,
         bpm: u.bpm,
         time_ms: u.time_ms,
+        param: u.param,
     }
 }
 
@@ -89,8 +97,11 @@ pub fn to_shared(f: &Frame, ctl_gen: u64) -> PESharedData {
             units: std::array::from_fn(|i| fx_unit(&s.fx[i])),
             colour_kind: s.colour.kind.index() as u8,
             colour_active: s.colour.active,
-            _pad: [0; 7],
+            quantize: s.fx[0].quantize,
+            _pad: [0; 6],
             colour_value: s.colour.value,
+            colour_param: s.colour.param,
+            tempo: s.fx[0].tempo,
         },
         ctl_gen,
     }
