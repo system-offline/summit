@@ -245,6 +245,43 @@ extension UIQA {
         }
     }
 
+    /// [full] The step gate's steps and patterns, and FREEZE while held. `FXSTRIP_SHOTS`: pictures of both.
+    @Test(arguments: [2, 4, 6]) func stepsAndFreeze(_ decks: Int) async throws {
+        try await Self.onStrip(decks) { hand, strip, _, _ in
+            let h = hand.h, fx = PerformFXModel.shared
+            let shots = ProcessInfo.processInfo.environment["FXSTRIP_SHOTS"]
+            fx.select(0, "gate"); fx.setSteps(0, 0x55)
+            if strip.mode < 3 { fx.select(1, "reverb") }
+            fx.setOn(0, true); h.pump(0.5)
+            let steps = try #require(PerformSetTests.find(strip, FXStepsView.self).first { $0.u == 0 })
+            #expect(!steps.isHiddenOrVeiled && steps.bounds.width > 130, "\(steps.bounds.width)")
+            #expect(PerformSetTests.find(strip, FXPadView.self).first { $0.u == 0 }?.isHidden == true, "the X-PAD makes room")
+            func at(_ i: Int) -> CGPoint { CGPoint(x: (CGFloat(i) + 0.5) * steps.bounds.width / 8, y: 12) }
+            // One step off; then a paint over four of them.
+            try hand.send(.leftMouseDown, steps, at(0)); try hand.send(.leftMouseUp, steps, at(0)); h.pump(0.1)
+            #expect(fx.steps[0] == 0x54, "\(fx.steps[0])")
+            try hand.send(.leftMouseDown, steps, at(1))
+            for i in 2...4 { try hand.send(.leftMouseDragged, steps, at(i)) }
+            try hand.send(.leftMouseUp, steps, at(4)); h.pump(0.1)
+            #expect(fx.steps[0] == 0x5E, "\(fx.steps[0])")
+            if let d = shots { h.savePNG("\(d)/new-\(decks)-gate.png") }
+            // FREEZE: only while held, wherever the hand lets go.
+            fx.select(0, "reverb"); h.pump(0.3)
+            let fr = try #require(PerformSetTests.find(strip, FXFreezeView.self).first { $0.u == 0 })
+            #expect(!fr.isHiddenOrVeiled && steps.isHidden)
+            try hand.send(.leftMouseDown, fr, CGPoint(x: 10, y: 12)); h.pump(0.1)
+            #expect(fx.frozen[0])
+            if let d = shots { h.savePNG("\(d)/new-\(decks)-freeze.png") }
+            try hand.send(.leftMouseUp, fr, CGPoint(x: -300, y: -200)); h.pump(0.1)
+            #expect(!fx.frozen[0])
+            // Another effect chosen while it is held (a controller): it lets go.
+            try hand.send(.leftMouseDown, fr, CGPoint(x: 10, y: 12)); h.pump(0.1)
+            fx.select(0, "echo"); h.pump(0.2)
+            #expect(!fx.frozen[0], "the view went away: let go")
+            fx.setOn(0, false); fx.setSteps(0, 0x55)
+        }
+    }
+
     /// Nothing cut, nothing on top of something else; one screen's strip never changes shape while it is played.
     @Test func everythingFits() async throws {
         try await Self.onStrip(2) { hand, strip, _, m in
