@@ -79,7 +79,7 @@ extension UIQA {
             #expect(view.isHidden)
             let key = try #require(PerformSetTests.find(h.window.contentView, PKFlatButton.self).first { $0.title == SamplerS.title })
             try hand.click(key, 0.5)
-            #expect(!view.isHidden && view.frame.height == PKSamplerView.height)
+            #expect(!view.isHidden && view.frame.height == PKSamplerView.full)
             let pads = view.pads
             #expect(pads.allSatisfy { !$0.isHiddenOrVeiled && $0.bounds.width > 60 }, "\(pads[0].bounds)")
             m.togglePlay(0); h.pump(0.2)
@@ -175,6 +175,10 @@ extension UIQA {
                 h.pump(0.8)
                 for size in FXStripTests.sizes {
                     h.resize(size)
+                    h.pump(0.3)
+                    let area = try #require(view.superview).bounds
+                    #expect(area.contains(view.frame), "\(decks) decks, \(size): \(view.frame) in \(area)")
+                    #expect(view.pads.allSatisfy { view.bounds.contains($0.frame) } && view.bounds.contains(view.stop.frame))
                     for fx in [true, false] {
                         PKPrefs.shared.fxOpen = fx
                         h.pump(0.9)

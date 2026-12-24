@@ -233,7 +233,7 @@ struct SamplerPad: Codable, Equatable {
     static var empty: String { t("empty", "Drop a sound") }
     static var emptyHelp: String { t("emptyHelp", "Drop an audio file from Finder or a track from the list here, or click to choose one or to keep a deck's running loop. The sounds are your own files (any sample pack you have): Summit only reads them") }
     static func padHelp(_ p: SamplerPad, _ s: SamplerSound) -> String {
-        if let e = s.error, s.status == .error { return t("padError", "{n}: {e}\n{p}", ["n": p.name, "e": e, "p": p.path]) }
+        if let e = s.error, s.status == .error { return t("padError", "{n} can't be played: {e}\n{p}", ["n": p.name, "e": e, "p": p.path]) }
         let sec = s.seconds.map { String(format: "%.1f s", $0) } ?? ""
         return t("padHelp", "{n} · {m} {s}\n{h}. Right-click for mode, level and Remove", ["n": p.name, "m": mode(p.mode), "s": sec, "h": modeHelp(p.mode)])
     }
@@ -276,5 +276,4 @@ struct SamplerPad: Codable, Equatable {
     static var notAudio: String { t("notAudio", "That isn't an audio file") }
     static var trackMissing: String { t("trackMissing", "The track's file wasn't found") }
     static var notSaved: String { t("notSaved", "The sampler couldn't be saved") }
-    static var missing: String { t("missing", "Can't be read") }
 }

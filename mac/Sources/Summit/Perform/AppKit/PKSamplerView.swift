@@ -8,8 +8,9 @@ import UniformTypeIdentifiers
 // 1–8, right deck's 9–16), with bank, level, headphones and stop at the left. Hidden until asked for (header).
 
 @MainActor final class PKSamplerView: PKView, PerformFrameSink {
-    static let height: CGFloat = 74
-    static let controlsWidth: CGFloat = 214
+    /// `room`: what is left under the FX strip. Six decks in a low window: smaller pads, all of them in reach.
+    static func height(room: CGFloat) -> CGFloat { room >= full ? full : low }
+    static let full: CGFloat = 74, low: CGFloat = 54
     private let model = SamplerModel.shared
     private let title = PKLabel(SamplerS.title.uppercased(), font: PKFont.label(9), color: PKColor.faint, kern: 1.2)
     let banks = PKSegmented(["A", "B", "C", "D"], compact: true)
@@ -70,20 +71,22 @@ import UniformTypeIdentifiers
     override func layout() {
         super.layout()
         let W = bounds.width, x0 = Tokens.s3
+        let H = bounds.height, small = H < Self.full, ph: CGFloat = small ? 23 : 30
+        show(title, !small)
         title.place(in: CGRect(origin: CGPoint(x: x0, y: 5), size: title.ideal))
-        place(banks, CGRect(x: x0, y: 5 + 32 - 11 + 1, width: banks.idealWidth, height: banks.idealHeight))
+        place(banks, CGRect(x: x0, y: small ? 16 : 27, width: banks.idealWidth, height: banks.idealHeight))
         let kh = 26 + 3 + PerformKnobView.knobTextH
-        place(level, CGRect(x: x0 + banks.idealWidth + 8, y: ((Self.height - kh) / 2).rounded(), width: 34, height: kh))
+        place(level, CGRect(x: x0 + banks.idealWidth + 8, y: ((H - kh) / 2).rounded(), width: 34, height: kh))
         let bx = x0 + banks.idealWidth + 50, bw = max(cue.idealWidth, stop.idealWidth)
-        place(cue, CGRect(x: bx, y: 13, width: bw, height: 22))
-        place(stop, CGRect(x: bx, y: 40, width: bw, height: 22))
+        place(cue, CGRect(x: bx, y: small ? 4 : 13, width: bw, height: 22))
+        place(stop, CGRect(x: bx, y: small ? 28 : 40, width: bw, height: 22))
         let left = bx + bw + Tokens.s3
         let gap: CGFloat = 4, middle: CGFloat = 14
         let w = ((W - left - Tokens.s3 - 6 * gap - middle) / 8).rounded(.down)
         for p in pads {
             let side = p.index / 8, row = p.index % 8 / 4, col = p.index % 4
             place(p, CGRect(x: left + CGFloat(side * 4 + col) * w + CGFloat(side * 3 + col) * gap + CGFloat(side) * middle,
-                            y: 5 + CGFloat(row) * 33, width: max(w, 10), height: 30))
+                            y: (small ? 3 : 5) + CGFloat(row) * (ph + (small ? 2 : 3)), width: max(w, 10), height: ph))
         }
     }
 }
@@ -164,12 +167,12 @@ import UniformTypeIdentifiers
         let mid = bounds.midY
         PKDraw.text("\(index + 1)", PKFont.mono(9.5), color: on ? PKColor.hi : PKColor.faint, x: 6, midY: mid)
         let right = pad == nil ? bounds.width - 5 : modeRect.minX
-        let name = pad.map { bad ? "\(SamplerS.missing): \($0.name)" : $0.name } ?? SamplerS.empty
+        let name = pad?.name ?? SamplerS.empty
         let f = PKFont.body(pad == nil ? 10.5 : 11), h = PKFont.lineHeight(f)
         let color = pad == nil ? (hover || target ? PKColor.muted : PKColor.faint) : bad ? PKColor.danger : sound.status == .loading ? PKColor.muted : PKColor.text
         NSAttributedString(string: name, attributes: PKFont.attrs(f, color: color, align: .left, truncate: true))
-            .draw(with: CGRect(x: 23, y: (mid - h / 2).rounded(), width: max(right - 25, 0), height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        if let p = pad { PKDraw.symbol(Self.icon(p.mode), 9, .semibold, color: hover ? PKColor.hi : PKColor.muted, center: CGPoint(x: modeRect.midX - 1, y: mid)) }
+            .draw(with: CGRect(x: 25, y: (mid - h / 2).rounded(), width: max(right - 27, 0), height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        if let p = pad { PKDraw.symbol(bad ? "exclamationmark.triangle.fill" : Self.icon(p.mode), 9, .semibold, color: bad ? PKColor.danger : hover ? PKColor.hi : PKColor.muted, center: CGPoint(x: modeRect.midX - 1, y: mid)) }
     }
     override func layout() { super.layout(); placeRun() }
 

@@ -470,7 +470,8 @@ import SwiftUI
         show(sampler, samplerOpen)   // [sampler]
         if samplerOpen {
             line(CGRect(x: 0, y: y, width: W, height: px)); y += px
-            place(sampler, CGRect(x: 0, y: y, width: W, height: PKSamplerView.height)); y += PKSamplerView.height
+            let sh = PKSamplerView.height(room: H - y)
+            place(sampler, CGRect(x: 0, y: y, width: W, height: sh)); y += sh
         }
         let anim = animateFX
         animateFX = false
