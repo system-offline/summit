@@ -21,6 +21,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **New, much bigger reverb** (Reverb and Space): a dense, smooth, wide wash with no metallic ring, the bass kept out, and equally loud at every beat value. Turn Space back to the center and the tail rings out.
 - **Volume, tempo, crossfader and lighting sliders** keep hold of the mouse until you let go, like the knobs. Letting go and grabbing again quickly carries on instead of resetting. Clicking beside the tempo handle no longer moves the tempo: drag it. Esc during a drag puts the old value back.
 - **Hot cues with a hand on the jog wheel** no longer make an "eeeeh" as the sound races back.
+- **Flanger, Phaser, Filter, Trans, Noise and Mobius rebuilt:** much deeper sweeps that peak on the beat, with your bass and volume left alone. Color Sweep now really cuts a hole on the left and narrows to a band on the right.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
