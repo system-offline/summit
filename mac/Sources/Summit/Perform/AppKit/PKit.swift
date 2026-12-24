@@ -562,20 +562,21 @@ extension PKScreenState {
     /// A transient popover (closes on Esc and a click outside) showing a SwiftUI view with the shell's environment.
     @discardableResult
     static func show<V: View>(_ v: V, state: PKScreenState, from view: NSView, below: Bool = true, width: CGFloat? = nil) -> NSPopover {
+        if let p = coming.object(forKey: view) { return p }   // clicked again before it is there
         let p = NSPopover()
         p.behavior = .transient
         p.animates = true
-        let root = AnyView(PKIslandRoot(state: state, content: AnyView(v.frame(width: width))))
-        let vc = NSHostingController(rootView: root)
-        vc.sizingOptions = [.preferredContentSize]
-        p.contentViewController = vc
         p.appearance = NSAppearance(named: .darkAqua)
         // SwiftUI's arrowEdge .bottom: below the view (in a flipped view's coordinates that is maxY).
         let edge: NSRectEdge = below == view.isFlipped ? .maxY : .minY
         opened(p, from: view)
-        p.show(relativeTo: view.bounds, of: view, preferredEdge: edge)
+        // [r37] A part per frame, like the shell's (its content, layout and window in the click's frame were 14 ms).
+        coming.setObject(p, forKey: view)
+        ShellRunLoop.after(0.2) { [weak view] in if let view, coming.object(forKey: view) === p { coming.removeObject(forKey: view) } }
+        FramedPopover.stage(p, AnyView(PKIslandRoot(state: state, content: AnyView(v.frame(width: width)))), from: view, edge: edge, alive: { true }, lost: {})
         return p
     }
+    private static let coming = NSMapTable<NSView, NSPopover>.weakToStrongObjects()
 
     private static let from = NSMapTable<NSPopover, NSView>.weakToWeakObjects()
     private static let closedAt = NSMapTable<NSView, NSNumber>.weakToStrongObjects()
