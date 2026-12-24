@@ -2079,12 +2079,16 @@ impl Deck {
         }
     }
 
-    /// [sound] What the peak stage lets through: the track's own largest sample (before gain, trim, EQ and
-    /// filter, which come after it; with stems muted or lowered the sound is below it and passes untouched).
+    /// [sound] What the peak stage lets through: the track's own largest sample, but no more than full scale
+    /// (before gain, trim, EQ and filter, which come after it; with stems muted or lowered the sound is below it
+    /// and passes untouched). Full scale because a file's few samples above it (an MP3's overshoot, one stray
+    /// peak) are no licence for the stretcher to put every hit there: with the file's peak alone the limiter got
+    /// no relief on such tracks. Measured against percentiles of the file's samples in
+    /// tests/keylock_quality.rs `ceilings`: this one brings the limiter back to what it does without key lock.
     fn peak_ceiling(&self) -> f32 {
         match &self.track {
             Some(_) if self.keylock_peak && self.keylock_ceiling > 0.0 => self.keylock_ceiling,
-            Some(t) if self.keylock_peak => t.peak.max(1e-3),
+            Some(t) if self.keylock_peak => t.peak.clamp(1e-3, 1.0),
             _ => f32::MAX,
         }
     }
