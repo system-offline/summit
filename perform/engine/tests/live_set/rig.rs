@@ -10,6 +10,7 @@ use perform_engine::command::{HeadphoneMode, MemoryAction, XfSide, DECKS};
 use perform_engine::core::{Core, CoreHandle, Msg};
 use perform_engine::djfilter::Character;
 use perform_engine::fx::{BuildKind, ColourKind, FxKind, MASTER};
+use perform_engine::grid::{GridSet, GridSpec, GridsSpec, Marker};
 use perform_engine::sampler::{SampleAudio, SampleMode};
 use perform_engine::stems::{StemAction, StemSet};
 use perform_engine::{Command, EqBand, GridMode, HotcueAction, JogMode, Track, VinylMethod};
@@ -129,6 +130,14 @@ pub enum Mode {
     Wild,
     /// Low tones without edges: a click has nowhere to hide. Without what makes edges by design.
     Smooth,
+    /// The same tones with what `Smooth` leaves out: colour FX, gates, builds, reverse and slip, tempo that changes, the
+    /// decks' own channels for an external mixer.
+    Wide,
+}
+impl Mode {
+    fn soft(self) -> bool {
+        self != Mode::Wild
+    }
 }
 
 pub struct Music {
@@ -186,6 +195,7 @@ fn shelf<T>(s: &Shelf<T>, key: (Mode, usize, u32), make: impl FnOnce() -> T) -> 
     g.get_or_insert_with(HashMap::new).entry(key).or_insert_with(|| Arc::new(make())).clone()
 }
 pub fn music(mode: Mode, k: usize, sr: u32) -> Arc<Music> {
+    let mode = if mode.soft() { Mode::Smooth } else { mode };
     static S: Shelf<Music> = Mutex::new(None);
     shelf(&S, (mode, k, sr), || make(mode, k, sr))
 }
@@ -199,7 +209,7 @@ fn sample(mode: Mode, k: usize, sr: u32) -> Arc<SampleAudio> {
         for i in 0..n {
             let x = i as f64 / n as f64;
             let w = (std::f64::consts::PI * x).sin().powi(2);
-            let y = if mode == Mode::Smooth { 0.05 * w * (std::f64::consts::TAU * 130.0 * x * secs).sin() } else { 0.5 * (std::f64::consts::TAU * 500.0 * x * secs).sin() };
+            let y = if mode.soft() { 0.05 * w * (std::f64::consts::TAU * 130.0 * x * secs).sin() } else { 0.5 * (std::f64::consts::TAU * 500.0 * x * secs).sin() };
             (v[2 * i], v[2 * i + 1]) = (y as f32, y as f32);
         }
         SampleAudio::new(v, sr, None, [None, Some(4.0), Some(1.0), None][k])
@@ -218,6 +228,10 @@ pub enum Do {
     Double(u8, u8),
     Sample(u8, u8, SampleMode),
     NoSample(u8),
+    /// A grid whose tempo goes up and down, to follow or not.
+    Grids(u8, bool),
+    /// An external mixer: each deck on its own channel, before its EQ, filter and fader.
+    Bypass,
     /// Blocks and their size.
     Play(u16, u16),
 }
@@ -254,11 +268,28 @@ fn command(r: &mut Rng, mode: Mode) -> Command {
     let kind = loop {
         let k = FxKind::ALL[r.n(FxKind::ALL.len())];
         // (Edges by design: noise, chopped gates and rolls, a stopping platter.)
-        if wild || !matches!(k, FxKind::Noise | FxKind::Trans | FxKind::Gate | FxKind::Mobius) {
+        if wild || mode == Mode::Wide && k != FxKind::Noise || !matches!(k, FxKind::Noise | FxKind::Trans | FxKind::Gate | FxKind::Mobius) {
             break k;
         }
     };
     let action = r.of(&[StemAction::Toggle, StemAction::On, StemAction::Off, StemAction::Solo, StemAction::Reset]);
+    if mode == Mode::Wide && r.n(3) == 0 {
+        // (Not: noise, bit crushing.)
+        let colour = r.of(&[ColourKind::Off, ColourKind::Filter, ColourKind::Space, ColourKind::DubEcho, ColourKind::Sweep, ColourKind::Pitch, ColourKind::Smash]);
+        return match r.n(20) {
+            0..=2 => Command::ColourSelect { kind: colour },
+            3..=7 => Command::Colour { deck, value: r.knob() },
+            8 => Command::ColourParam { kind: colour, value: r.knob() },
+            9 | 10 => Command::Reverse { deck, on: r.b() },
+            11 => Command::SlipReverse { deck, on: r.b() },
+            12 | 13 => Command::Slip { deck, on: r.b() },
+            14 => Command::FxSteps { unit, pattern: r.n(256) as u8 },
+            15 => Command::SyncGrid { deck, mode: r.of(&[GridMode::Static, GridMode::Dynamic]) },
+            16 => Command::EqIsolator { on: r.b() },
+            17 => Command::FilterShape { resonance: r.knob(), width: r.knob(), drive: r.knob() },
+            _ => Command::Build { deck, value: r.knob() },
+        };
+    }
     match r.n(if wild { 78 } else { 66 }) {
         0..=5 => Command::Play { deck },
         6 => Command::Pause { deck },
@@ -374,6 +405,12 @@ impl Script {
             if r.n(3) > 0 {
                 steps.push(Do::Stems(d));
             }
+            if mode == Mode::Wide && r.b() {
+                steps.push(Do::Grids(d, r.b()));
+            }
+        }
+        if mode == Mode::Wide && r.n(4) == 0 {
+            steps.push(Do::Bypass);
         }
         for s in 0..5u8 {
             steps.push(Do::Sample(s, r.n(4) as u8, r.of(&MODES)));
@@ -529,6 +566,7 @@ pub struct Rig {
     /// The whole master (smooth music only), and where each step begins on it.
     tape: Vec<[f32; 2]>,
     marks: Vec<usize>,
+    bypass: bool,
     keep: Vec<Arc<SampleAudio>>,
     limiting: bool,
     /// Frames since: the limiter was switched on; something was asked that moves a deck; each deck ran.
@@ -559,6 +597,7 @@ impl Rig {
             lanes: vec![vec![0.0; 4096]; DECKS],
             tape: Vec::new(),
             marks: Vec::new(),
+            bypass: false,
             keep: Vec::new(),
             limiting: true,
             since_lim: 1 << 20,
@@ -567,7 +606,7 @@ impl Rig {
             last: None,
             worst: 0.0,
         };
-        if s.mode == Mode::Smooth {
+        if s.mode.soft() {
             // (The limiter off: gain changes would be its own. Room for everything at once.)
             r.h.command(Command::Limiter { on: false }).unwrap();
             r.h.command(Command::MasterVolume { value: 0.6 }).unwrap();
@@ -582,9 +621,6 @@ impl Rig {
     fn act(&mut self, a: Do) {
         let (mode, sr) = (self.s.mode, self.s.sr);
         match a {
-            // (A tail that goes from a channel to a stem goes to the other side of the deck's EQ and fader: it may show.)
-            Do::Cmd(Command::FxPart { unit, .. } | Command::FxPad { unit, .. }) | Do::Timed(Command::FxPart { unit, .. } | Command::FxPad { unit, .. }, _)
-                if mode == Mode::Smooth && self.c.fx[unit as usize].kind.has_tail() && self.c.fx[unit as usize].audible() => {}
             Do::Cmd(c) => {
                 if let Command::Limiter { on } = c {
                     (self.limiting, self.since_lim) = (on, 0);
@@ -625,6 +661,27 @@ impl Rig {
                 self.h.send(Msg::Sample { slot, audio: Some(a), mode: m, level: 1.0 }).unwrap();
             }
             Do::NoSample(slot) => self.h.send(Msg::Sample { slot, audio: None, mode: SampleMode::OneShot, level: 1.0 }).unwrap(),
+            Do::Bypass => {
+                self.bypass = true;
+                self.c.set_bypass_fx(true);
+            }
+            Do::Grids(d, on) => {
+                let (gen, k) = self.gens[d as usize];
+                let (bpm, len) = TRACKS[k as usize];
+                if bpm > 0.0 {
+                    let (mut t, mut i, mut markers) = (0.05, 0u32, Vec::new());
+                    while t < len {
+                        let b = bpm * (1.0 + 0.02 * (t * 0.7).sin());
+                        markers.push(Marker { time: t, bpm: b, beat_in_bar: (i % 4) as u8 + 1, flags: 0 });
+                        t += 60.0 / b;
+                        i += 1;
+                    }
+                    let spec = |markers| GridSpec { bpm, first_beat: 0.05, beats_per_bar: 4, markers, confidence: Some(0.9), source: Some("analyzed".into()) };
+                    let both = GridsSpec { static_: Some(spec(vec![])), dynamic: Some(spec(markers)), mode: Some(if on { GridMode::Dynamic } else { GridMode::Static }) };
+                    self.since_move = 0;
+                    self.h.send(Msg::Grids { deck: d, gen, grids: Arc::new(GridSet::from_spec(&both, sr)) }).unwrap();
+                }
+            }
             Do::Play(..) => {}
         }
     }
@@ -633,6 +690,7 @@ impl Rig {
         self.host += n as f64 / self.s.sr as f64;
         self.c.set_host_time(self.host);
         let (out, phones, c) = (&mut self.out[..2 * n], &mut self.phones[..2 * n], &mut self.c);
+        let lanes = lanes || self.bypass;
         let allocs = if lanes {
             let mut l: Vec<&mut [f32]> = self.lanes.iter_mut().map(|l| &mut l[..2 * n]).collect();
             let a = watched(|| c.render_with_stems(phones, Some(&mut l)));
@@ -659,7 +717,12 @@ impl Rig {
         if snap.master_level.iter().any(|&l| l > 60.0) {
             return Err(("runaway", format!("the master bus is at {:?}", snap.master_level)));
         }
-        if self.s.mode == Mode::Smooth {
+        if self.bypass {
+            // (What the mixer gets.)
+            for f in 0..n {
+                self.tape.push(std::array::from_fn(|c| self.lanes.iter().map(|l| l[2 * f + c]).sum()));
+            }
+        } else if self.s.mode.soft() {
             self.tape.extend(out.chunks_exact(2).map(|f| [f[0], f[1]]));
         }
         let dt = n as f64 / self.s.sr as f64;
@@ -668,11 +731,9 @@ impl Rig {
             if !(k.position.is_finite() && k.speed.is_finite()) || k.position < -1e-6 || k.position > k.duration + 0.005 {
                 return Err(("lost position", format!("deck {d}: position {} of {}, speed {}", k.position, k.duration, k.speed)));
             }
-            if self.last.as_ref().is_some_and(|l| l.master != snap.master) {
-                self.since_move = 0; // (another master: the synced decks go over to its beat)
-            }
             self.still[d] = if k.running { 0 } else { self.still[d] + n };
-            if lanes && self.still[d] > self.s.sr as usize && !self.c.fx.iter().any(|u| u.part != 0 && u.channel as usize == d && u.audible()) && !snap.colour.active[d] && !self.c.build[d].sounding() {
+            // (With an external mixer the pads and the Beat FX play on the decks' channels.)
+            if lanes && !(self.bypass && (snap.sampler.playing != 0 || self.c.fx.iter().any(|u| u.channel as usize == d && u.audible()))) && self.still[d] > self.s.sr as usize && !self.c.fx.iter().any(|u| u.part != 0 && u.channel as usize == d && u.audible()) && !snap.colour.active[d] && !self.c.build[d].sounding() {
                 let p = perform_engine::simd::peak(&self.lanes[d][..2 * n]);
                 if p > 1e-5 {
                     return Err(("not silent", format!("deck {d} stopped for {:.1} s, still {p:.1e}", self.still[d] as f64 / self.s.sr as f64)));
@@ -681,6 +742,8 @@ impl Rig {
             let Some(l) = self.last.as_ref().map(|l| &l.decks[d]) else { continue };
             // 80 ms after the last hand on anything, a running deck does one thing: on at its speed, round its loop.
             let calm = self.since_move > self.s.sr as usize * 8 / 100;
+            // (Synced and not heard, it jumps onto a new master's beat.)
+            let calm = calm && (!k.synced || self.c.heard(d));
             if calm && k.running && l.running && k.gen == l.gen && !k.scratch && !l.scratch && k.position > 0.001 && k.position < k.duration - 0.1 && l.position > 0.001 {
                 let mut off = k.position - l.position - 0.5 * (k.speed + l.speed) * dt;
                 let ll = k.loop_end - k.loop_start;
@@ -710,10 +773,14 @@ impl Rig {
             }
         }
         if let Some((at, d2, near)) = click(&self.tape, self.s.sr) {
-            let step = self.marks.iter().rposition(|&m| m <= at).unwrap_or(0);
-            return Err(Fail { kind: "click", why: format!("a corner of {d2:.3} (around it {near:.4}) {} frames into it, at {at}", at - self.marks[step]), step });
+            let step = self.marks.iter().rposition(|&m| m <= at + 2).unwrap_or(0); // (the corner's last frame)
+            if std::env::var_os("SET_DBG").is_some() {
+                println!("around it: {:?}", self.tape[at.saturating_sub(4)..(at + 6).min(self.tape.len())].iter().map(|x| x[0]).collect::<Vec<_>>());
+            }
+            return Err(Fail { kind: "click", why: format!("a corner of {d2:.3} (around it {near:.4}) {} frames into it, at {at}", at + 2 - self.marks[step]), step });
         }
         let end = |kind, why: String| Fail { kind, why, step: 0 };
+        self.c.set_bypass_fx(false);
         // All off, all home: the tails die.
         let zeros = vec![0f32; 1024];
         for c in home() {

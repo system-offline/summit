@@ -723,7 +723,7 @@ impl Core {
     }
 
     /// Deck `d` comes out of the master now (channel fader and crossfader up): it must not jump by itself.
-    fn heard(&self, d: usize) -> bool {
+    pub fn heard(&self, d: usize) -> bool {
         self.gbuf[d * MAX_BLOCK] > 0.01 && self.decks[d].is_running()
     }
 
