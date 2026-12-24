@@ -474,11 +474,11 @@ import SwiftUI
                 videos = h
             }
             set(videos, CGRect(x: 0, y: y, width: W, height: max(0, H - y)))
-            videos?.isHidden = false
+            videos?.away(false)
             for v in rest { v?.isHidden = true }
             return
         }
-        videos?.isHidden = true
+        videos?.away(true)
         for v in [decks, deckLine, column, divider, panel] as [NSView?] { v?.isHidden = false }
 
         let hasError = k.error != nil

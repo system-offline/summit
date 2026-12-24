@@ -542,6 +542,7 @@ extension PKLabel {
 /// Stage | Videos (`SVPViewSwitch`): writes `light.view`.
 @MainActor final class LViewSwitch: LGroup {
     private let seg = LSegmented([SVPS.stage, SVPS.tab])
+    private let turn = RowStage.Turn()
     private var obs: PKObservation?
     private var defaultsToken: NSObjectProtocol?
 
@@ -550,7 +551,7 @@ extension PKLabel {
         addSubview(seg)
         seg.toolTip = SVPS.tabHelp
         seg.setAccessibilityLabel(SVPS.tab)
-        seg.onPick = { k in UserDefaults.standard.set(k == 0 ? "stage" : "videos", forKey: "light.view") }
+        seg.onPick = { [turn] k in turn.next { UserDefaults.standard.set(k == 0 ? "stage" : "videos", forKey: "light.view") } }
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
         defaultsToken = MainDefaults.observe(UserDefaults.standard) { [weak self] in self?.refresh() }   // [int] any thread may write defaults
@@ -564,7 +565,7 @@ extension PKLabel {
         let opts = [SVPS.stage, SVPS.tab + (busy > 0 ? " ●" : n > 0 ? " \(n)" : "")]
         let changed = opts != seg.options
         seg.options = opts
-        seg.selected = (q.snapshotView ?? UserDefaults.standard.string(forKey: "light.view") ?? "stage") == "videos" ? 1 : 0
+        if !turn.pending { seg.selected = (q.snapshotView ?? UserDefaults.standard.string(forKey: "light.view") ?? "stage") == "videos" ? 1 : 0 }
         if changed { resized() }
     }
     override var idealWidth: CGFloat { seg.idealWidth }

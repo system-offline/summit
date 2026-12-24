@@ -150,7 +150,7 @@ import SwiftUI
     private func buildTabs() {
         let t = LSegmented([L("light.side.tracks", en: "Tracks"), L("light.side.shows", en: "Shows"), L("light.side.pixels", en: "Pixel bars"), L("light.side.rig", en: "Rig")])
         t.selected = Self.sides.firstIndex(of: side) ?? 0
-        t.onPick = { k in LightModel.shared.snapshotSide = nil; UserDefaults.standard.set(Self.sides[k], forKey: "light.side") }
+        t.onPick = { [turn] k in turn.next { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set(Self.sides[k], forKey: "light.side") } }
         t.trailing = -0.25   // as the stage strip's (same compact Segmented)
         addSubview(t); tabs = t; needsLayout = true
     }
@@ -201,9 +201,10 @@ import SwiftUI
     }
 
     private var building: String?
+    private let turn = RowStage.Turn()
     private func sideChanged() {
         let s = side
-        tabs?.selected = Self.sides.firstIndex(of: s) ?? 0
+        if !turn.pending { tabs?.selected = Self.sides.firstIndex(of: s) ?? 0 }
         guard !staging, s != shownSide else { return }
         // [r33] A tab's first visit builds its panel: the tab answers in this frame, the panel starts in the next.
         let new = (s == "shows" && showsTop == nil) || (s == "pixels" && pixels == nil) || (s == "rig" && rig == nil)
@@ -244,9 +245,9 @@ import SwiftUI
         let noRows = list.sorting || list.isEmpty
         if showsEmpty != nil { shows.scroll.isHidden = !isShows || noRows }
         showsEmpty?.isHidden = !isShows || !noRows
-        pixels?.isHidden = !isPixels
+        pixels?.away(!isPixels)
         if let st = pixelStage, st.shown != isPixels { st.shown = isPixels }
-        rig?.isHidden = !isRig
+        rig?.away(!isRig)
         for v in [browserHeader, browserLine, browserPane] as [NSView?] { v?.isHidden = !isTracks }
         browserPane?.takeController()   // [sw-bugs] nothing while the tab or the screen is hidden
         needsLayout = true

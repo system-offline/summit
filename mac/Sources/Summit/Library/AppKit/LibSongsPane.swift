@@ -17,6 +17,7 @@ final class LibSongsPane: LKView {
 
     private let summary = LKLabel()
     private let sort = LKSegmented<BrowseModel.SongSort>()
+    private let turn = RowStage.Turn()
     private let summaryLine = LKHairline(NSTokens.lineSoft)
     private var groups: LibGroupStripView?
     private let groupsLine = LKHairline(NSTokens.lineSoft)
@@ -61,9 +62,12 @@ final class LibSongsPane: LKView {
             sort.toolTip = Strings.libSortTip
             sort.onSelect = { [weak self] s in
                 guard let self else { return }
-                self.browse.songSort = s
-                self.headerSort = nil
-                if s != .grouped { self.browse.trackFilter.group = nil }
+                self.turn.next { [weak self] in
+                    guard let self else { return }
+                    self.browse.songSort = s
+                    self.headerSort = nil
+                    if s != .grouped { self.browse.trackFilter.group = nil }
+                }
             }
         }
         letters.onJump = { [weak self] i in self?.jump(toLibraryIndex: i) }
@@ -117,7 +121,7 @@ final class LibSongsPane: LKView {
         let known = library.state.isLoaded
         summary.set(NSAttributedString(string: !known ? "" : spelled + L("nTracks", ["n": tracks.count.formatted()]) + " · " + Track.format(seconds: Double(listed.seconds)),
                                        attributes: [.font: LibSongsPane.summaryFont, .foregroundColor: NSTokens.muted]))
-        if tab == .songs { sort.selection = browse.songSort }
+        if tab == .songs, !turn.pending { sort.selection = browse.songSort }
         // Group strip.
         showGroups = tab == .songs && browse.songSort == .grouped
         if showGroups, groups == nil { let g = LibGroupStripView(); g.uiAnchor("lib.groups"); addSubview(g); groups = g }

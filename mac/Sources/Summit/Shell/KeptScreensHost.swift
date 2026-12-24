@@ -548,6 +548,17 @@ extension NSView {
     /// Hidden, or inside a veiled (kept, not shown) screen: use this where a hidden screen should do nothing (key
     /// monitors, display links, timers, Metal views).
     var screenIsAway: Bool { isHiddenOrVeiled }
+    /// [r36] A kept pane goes away or comes back with its picture (isHidden drops it, and coming back drew all its text
+    /// again in one frame). Not live: isHidden, as before.
+    func away(_ on: Bool) {
+        if RowStage.live {
+            if isHidden { isHidden = false }
+            if NSView.isVeiled(self) != on { NSView.veiled(self, on) }
+        } else {
+            if NSView.isVeiled(self) { NSView.veiled(self, false) }
+            if isHidden != on { isHidden = on }
+        }
+    }
     /// Hidden, or inside a veiled screen.
     var isHiddenOrVeiled: Bool {
         if isHiddenOrHasHiddenAncestor { return true }

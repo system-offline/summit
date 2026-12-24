@@ -7,6 +7,28 @@ import SummitObjC
 @MainActor public final class RowStage: NSObject {
     /// On in the running app (`Prewarm.enabled`); off, rows draw at once, as snapshot tests expect.
     public static var live = false
+    /// [r36] A control that changes a page: it answers in this frame, `work` runs in the next (at once when not live).
+    /// Only the last of several quick picks runs.
+    public final class Turn {
+        private var serial = 0
+        public private(set) var pending = false
+        public init() {}
+        @MainActor public func next(_ work: @escaping @MainActor () -> Void) {
+            guard RowStage.live else { work(); return }
+            serial += 1; pending = true
+            let mine = serial
+            SummitVeilActing(0.1)
+            let t = Timer(timeInterval: 0.009, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    guard mine == self.serial else { return }
+                    self.pending = false
+                    work()
+                }
+            }
+            RunLoop.main.add(t, forMode: .common)
+        }
+    }
+
     static let perFrame = 8
     static let minRows = 16
 
