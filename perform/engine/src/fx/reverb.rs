@@ -41,8 +41,8 @@ const DRIFT: f32 = 10.0;
 const RATES: [f32; N] = [0.13, 0.71, 0.29, 0.47, 0.19, 0.61, 0.37, 0.53];
 /// Level of the first reflections next to the tank.
 const EARLY: f32 = 0.5;
-/// Makes the wet level about what the reverb before this one gave at 4 beats.
-const OUT: f32 = 0.42;
+/// Wet level: at full depth the tail stands about 4 dB under the music that made it.
+const OUT: f32 = 0.75;
 
 #[derive(Clone, Copy, Default)]
 struct Dl {
@@ -511,6 +511,25 @@ mod tests {
         let mono = 10.0 * ((ll + rr + 2.0 * lr) / 2.0 / (ll + rr)).log10();
         assert!(mono > -4.0, "mono sum {mono:.1} dB next to stereo (unrelated sides give -3)");
         assert!((10.0 * (ll / rr).log10()).abs() < 1.0, "left and right levels differ");
+    }
+
+    /// On steady sound the wet level is the same from a quarter-beat room to a long hall (within 1.5 dB).
+    #[test]
+    fn level_steady_across_decays() {
+        let mut rng = Rng::new(11);
+        let noise: Vec<f32> = (0..2 * 48000 * 14).map(|_| rng.next() * 0.25).collect();
+        let lv: Vec<f32> = [0.3f32, 1.0, 4.0]
+            .iter()
+            .map(|rt| {
+                let mut v = Reverb::new(48000.0);
+                v.set(*rt, 0.0);
+                let mut y = noise.clone();
+                v.process(&mut y);
+                20.0 * rms(&y[y.len() - 2 * 48000 * 2..]).log10()
+            })
+            .collect();
+        let (lo, hi) = (lv.iter().cloned().fold(f32::MAX, f32::min), lv.iter().cloned().fold(f32::MIN, f32::max));
+        assert!(hi - lo < 1.5, "{lv:?} dB");
     }
 
     /// Numbers for the report (not a pass/fail): `cargo test ... --lib fx::reverb::tests::report -- --ignored --nocapture`.
