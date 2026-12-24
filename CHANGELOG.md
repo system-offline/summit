@@ -21,6 +21,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 **Screens**
 - **Popovers** (Tools, tag filter, sound path, Recordings, Live health) open in two steps, so the click never waits for their content.
 - **The open tag panel** no longer redraws itself in every frame.
+- **Controllers' tabs** answer at once: the other page is laid out ahead, and the change comes a frame after the button.
+- **Sorting Songs by date added** prepares the list at its final size, so its rows are drawn once.
 - **Long lists:** the store of prepared row texts is renewed bit by bit; emptying it at once took about 8 ms.
 
 ## Release 34 · 2026-12-23 · 1bb9ed1e

@@ -101,7 +101,10 @@ final class LibSongsPane: LKView {
            s.name == columns(added: tab == .songs && (browse.shownSort(tab) ?? browse.songSort) == .added).1 {
             swapReady = true
             s.table.update { $0.tracks = listed.tracks }
-            if let now = tableNow, s.table.view.frame != now.view.frame { s.table.view.isHidden = tablesHidden; s.table.view.frame = now.view.frame }   // still growing at idle
+            // [r35] At the size it will have: Grouped brings its strip and drops the letters, and a new width there drew every
+            // row again in the frame that showed them.
+            let f = listFrame(groups: tab == .songs && browse.songSort == .grouped, letters: listed.firsts != nil && !listed.tracks.isEmpty)
+            if s.table.view.frame != f { s.table.view.isHidden = tablesHidden; s.table.view.frame = f }
             swapRows(s.table, from: 0)
             return
         }
@@ -307,6 +310,13 @@ final class LibSongsPane: LKView {
         DispatchQueue.main.async { [weak self] in self?.reveal = below; self?.pushTable() }
     }
 
+    /// Where the table goes (see `layout`).
+    private func listFrame(groups: Bool, letters: Bool) -> NSRect {
+        let px = 1 / max(1, window?.backingScaleFactor ?? 2)
+        let y = 34 + px + (groups ? 32 + px : 0)
+        return NSRect(x: 0, y: y, width: bounds.width - (letters ? 18 : 0), height: max(0, bounds.height - y - (selBar.isHidden ? 0 : 39)))
+    }
+
     override func layout() {
         super.layout()
         let w = bounds.width, px = 1 / max(1, window?.backingScaleFactor ?? 2)
@@ -327,8 +337,7 @@ final class LibSongsPane: LKView {
         if showEmpty {
             empty.frame = listR
         } else {
-            let lw: CGFloat = showLetters ? 18 : 0
-            let tf = NSRect(x: 0, y: listR.minY, width: listR.width - lw, height: listR.height)
+            let tf = listFrame(groups: showGroups && groups != nil, letters: showLetters)
             if let t = tableNow, t.view.frame != tf { t.view.frame = tf }
             if showLetters { letters.frame = NSRect(x: listR.maxX - 18, y: listR.minY, width: 18, height: listR.height) }
         }

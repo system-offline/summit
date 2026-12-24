@@ -1,4 +1,5 @@
 import AppKit
+import SummitObjC
 import PerformEngine
 import SummitKit
 import SummitUI
@@ -75,6 +76,7 @@ extension ShellScreens {
             { [unowned self] in Self.warm(root.side, from: 350, to: 450) },
             { [unowned self] in Self.warm(root.side, from: 450, to: 900) },
             { [unowned self] in Self.warm(root.emptyView) },
+            { [unowned self] in root.fitHiddenLink() },
             { [unowned self] in Self.warm(root.link) },
             // Drawn views (rows, buttons) render into their own layer contents now, a few per step (AppKit drops a
             // hidden view's backing store, so drawing them on a reveal was lost; `PKKeptDraw`).
@@ -316,9 +318,11 @@ extension ShellScreens {
         t.selected = tab
         t.onPick = { [weak self] k in
             guard let self else { return }
-            self.tab = k
             UserDefaults.standard.set(k, forKey: Self.tabKey)
-            self.needsLayout = true
+            guard RowStage.live else { self.tab = k; self.needsLayout = true; return }
+            // [r35] The button answers in this frame, the panes change places in the next (both at once: up to 15 ms).
+            SummitVeilActing(0.1)
+            ShellRunLoop.after(0.009) { [weak self] in self?.syncTab() }
         }
         t.uiAnchor("ctl.tabs")
         tabs = t
@@ -364,6 +368,15 @@ extension ShellScreens {
         let sc = CKScroll.make(l)
         linkScroll = sc
         addSubview(sc)
+    }
+
+    /// [r35] The pane of the other tab at its size ahead of time: its first layout came with the click.
+    func fitHiddenLink() {
+        guard tab == 0, let ls = linkScroll, let link, bounds.width > 1 else { return }
+        let y0 = Tokens.topBarHeight + PKHairline.px(self)
+        place(ls, CGRect(x: 0, y: y0, width: bounds.width, height: bounds.height - y0))
+        link.fit(width: bounds.width, minHeight: bounds.height - y0)
+        link.layoutSubtreeIfNeeded()
     }
 
     // MARK: refresh (observation scopes)
