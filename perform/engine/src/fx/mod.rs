@@ -19,6 +19,7 @@ pub mod kit;
 pub mod modulation;
 pub mod reverb;
 pub mod smash;
+pub mod time;
 pub mod unit;
 
 use serde::{Deserialize, Serialize};
@@ -210,6 +211,10 @@ pub enum ColourKind {
 }
 
 impl ColourKind {
+    /// It rings on by itself (so it runs after the fader).
+    pub fn has_tail(self) -> bool {
+        matches!(self, ColourKind::Space | ColourKind::DubEcho)
+    }
     pub const ALL: [ColourKind; 9] = [
         ColourKind::Off,
         ColourKind::Filter,

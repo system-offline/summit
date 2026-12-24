@@ -8,55 +8,24 @@
 //!
 //! Switching the effect while it plays fades the unit out, swaps, and fades back in.
 
-use super::delays::{Ctl, Delays, Voice};
-use super::kit::{flush, smoothstep, warm, OnePole, Ring, Shifter, REV_RUN};
+use super::delays::{Ctl as EchoCtl, Delays, Voice};
+use super::kit::{flush, smoothstep, OnePole, Ramp, Ring, Shifter, REV_RUN};
 use super::modulation::{Beat, Modulation};
 use super::reverb::Reverb;
+use super::time::{Brake, Ctl, Helix, HelixPhase, Roll, RollTime};
 use super::{step_in, Clock, FxKind, FxSnap, ALL_BANDS, FX_KINDS, FX_UNITS, MASTER};
 use crate::dsp::{Isolator, Smooth};
 
 /// On/off and effect-switch ramps.
 pub const FADE_MS: f32 = 10.0;
-/// Delay ring: 2^19 frames (10.9 s at 48 kHz): 16 beats down to 90 BPM (twice as many above 64 kHz);
-/// longer times are halved, so they stay on the beat.
+/// Delay ring: 2^19 frames (10.9 s at 48 kHz), twice that at 88.2 and 96 kHz: 16 beats down to 88 BPM. Slower still,
+/// a time in beats halves until it fits, so it stays on the grid.
 pub const RING_FRAMES: usize = 1 << 19;
 /// Frames the frequency ranges are split in at a time.
 const SPLIT: usize = 256;
 /// A send tail counts as finished below this peak (−100 dBFS) for `QUIET_S`.
 const QUIET_PEAK: f32 = 1e-5;
 const QUIET_S: f32 = 0.25;
-/// Crossfade at a roll's loop seam and when its length changes.
-const ROLL_XF_MS: f32 = 2.0;
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Roll {
-    active: bool,
-    /// Absolute ring index of the loop start, loop length and position in it (frames).
-    anchor: i64,
-    len: i64,
-    pos: i64,
-    /// Seam crossfade from an old read index (frames left).
-    xf_from: i64,
-    xf_left: i64,
-    /// Nothing was recorded before the loop (the effect was only just picked): its seam is faded after
-    /// the wrap, from what follows the loop, not before it into the lead-in.
-    bare: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Brake {
-    active: bool,
-    read: f64,
-    speed: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-enum HelixPhase {
-    #[default]
-    Armed,
-    Engaged,
-    Released,
-}
 
 pub struct FxUnit {
     sr: f32,
@@ -74,9 +43,12 @@ pub struct FxUnit {
     /// FX FREQUENCY: the ranges the effect works on; the others pass by it.
     bands: u8,
     split: Ramp,
+    /// Split into ranges: it is heard (an effect that only records leaves the sound alone).
+    heard: Ramp,
     band_s: [Smooth; 3],
     iso: Isolator,
     beside: [f32; 2 * SPLIT],
+    dry: [f32; 2 * SPLIT],
     rev_lp: OnePole,
     pub ms: f64,
     pub depth: f64,
@@ -92,6 +64,8 @@ pub struct FxUnit {
     rev: Reverb,
     shifter: Shifter,
     delays: Delays,
+    /// Pitch: off its centre.
+    shifting: Ramp,
     delay_s: f64,
     delay_init: bool,
     /// Keeps the bass out of the reverb.
@@ -103,10 +77,7 @@ pub struct FxUnit {
     modulation: Modulation,
     roll: Roll,
     brake: Brake,
-    helix: HelixPhase,
-    helix_wet: f32,
-    /// It loops the live signal (not the tail of the last time, still ringing).
-    helix_live: bool,
+    helix: Helix,
     quiet: f32,
     tail: bool,
     /// Last block's clock and effect time (snapshot).
@@ -131,9 +102,11 @@ impl FxUnit {
             tempo: 0.0,
             bands: ALL_BANDS,
             split: Ramp::new(sr, FADE_MS),
+            heard: Ramp::new(sr, FADE_MS),
             band_s: [Smooth::new(1.0, sr, 8.0); 3],
             iso: Isolator::new(sr),
             beside: [0.0; 2 * SPLIT],
+            dry: [0.0; 2 * SPLIT],
             rev_lp: OnePole::new(20000.0, sr),
             ms: 0.0,
             depth: 0.5,
@@ -149,10 +122,11 @@ impl FxUnit {
                 r.target = 1.0;
                 r
             },
-            ring: Ring::new(if sr > 64000.0 { 2 * RING_FRAMES } else { RING_FRAMES }),
+            ring: Ring::new(if sr > 50000.0 { 2 * RING_FRAMES } else { RING_FRAMES }),
             rev: Reverb::new(sr),
             shifter: Shifter::new(sr),
             delays: Delays::new(sr, 0x51ED_270B ^ (index as u32 * 104_729)),
+            shifting: Ramp::new(sr, FADE_MS),
             delay_s: 0.0,
             delay_init: false,
             rev_hp: OnePole::new(170.0, sr),
@@ -161,9 +135,7 @@ impl FxUnit {
             modulation: Modulation::new(sr, 0x9E37_79B9 ^ (index as u32 * 7919)),
             roll: Roll::default(),
             brake: Brake::default(),
-            helix: HelixPhase::Armed,
-            helix_wet: 0.0,
-            helix_live: true,
+            helix: Helix::default(),
             quiet: 0.0,
             tail: false,
             clock: Clock::free(sr as f64),
@@ -205,7 +177,7 @@ impl FxUnit {
         self.rev_hp.reset();
         self.roll = Roll::default();
         self.brake = Brake::default();
-        self.helix = HelixPhase::Armed;
+        self.helix = Helix::default();
         self.delay_init = false;
         self.tail = false;
         self.quiet = 0.0;
@@ -251,7 +223,8 @@ impl FxUnit {
     }
 
     pub fn set_on(&mut self, on: bool) {
-        if on && !self.on && !self.quantize {
+        // Without a grid to follow (quantize off, a tapped tempo, a track without one) it counts from here.
+        if on && !self.on && (!self.quantize || !self.clock.locked) {
             self.phase = 0.0;
         }
         self.on = on;
@@ -305,6 +278,7 @@ impl FxUnit {
         self.split.target = part as u8 as f32;
         if self.split.v == 0.0 {
             if !part {
+                self.heard.v = if self.audible() { 1.0 } else { 0.0 };
                 return self.run(buf, n, clock);
             }
             self.iso.reset();
@@ -313,6 +287,11 @@ impl FxUnit {
         while done < n {
             let m = (n - done).min(SPLIT);
             let x = &mut buf[2 * done..2 * (done + m)];
+            self.heard.target = if self.audible() { 1.0 } else { 0.0 };
+            let live = self.heard.v < 1.0 || self.heard.target < 1.0;
+            if live {
+                self.dry[..2 * m].copy_from_slice(x);
+            }
             for (fr, by) in x.chunks_exact_mut(2).zip(self.beside.chunks_exact_mut(2)) {
                 let s = self.split.next();
                 let g = [self.band_s[0].next(), self.band_s[1].next(), self.band_s[2].next()];
@@ -324,6 +303,14 @@ impl FxUnit {
             }
             self.run(x, m, Clock { beat: clock.beat + done as f64 * clock.bpf, ..clock });
             crate::simd::add(x, &self.beside[..2 * m]);
+            if live {
+                for (y, x) in x.chunks_exact_mut(2).zip(self.dry.chunks_exact(2)) {
+                    let g = self.heard.next();
+                    for c in 0..2 {
+                        y[c] = if g == 0.0 { x[c] } else { x[c] + (y[c] - x[c]) * g };
+                    }
+                }
+            }
             done += m;
         }
     }
@@ -334,7 +321,7 @@ impl FxUnit {
         // Follow the clock's beat: jump when far (seek, new deck), else pull in over ~50 ms.
         if clock.locked && clock.beat.is_finite() && self.quantize {
             let err = clock.beat - self.phase;
-            if !self.phase_ok || err.abs() > 0.25 {
+            if !self.phase_ok || err.abs() > 0.25 || (self.env.v == 0.0 && !self.tail) {
                 self.phase = clock.beat;
                 self.phase_ok = true;
             } else {
@@ -349,21 +336,22 @@ impl FxUnit {
         // What the ring can hold; an effect that only moves in a cycle takes as long as it likes. (Everything used to stop at
         // half the ring, 5.5 s: 16 beats at 128 BPM is 7.5.)
         let max_t = if self.kind.cycles() || self.kind == FxKind::Reverb { f64::MAX } else { (self.ring.len() - 8192) as f64 };
-        let t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { beats.abs() / bpf };
-        // Longer than the ring: half of it, as often as needed, is still on the beat.
-        let t = if t > max_t && t.is_finite() && self.ms == 0.0 { t * 0.5f64.powf((t / max_t).log2().ceil()) } else { t };
+        let mut size = beats.abs();
+        while size / bpf > max_t {
+            size *= 0.5;
+        }
+        let t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { size / bpf };
         let t = t.clamp(16.0, max_t);
         self.time_frames = t;
         self.env.target = if self.on && self.next_kind.is_none() { 1.0 } else { 0.0 };
         // Idle capture effect: just record the dry signal (armed).
         if !self.on && self.env.v == 0.0 && !self.tail && self.next_kind.is_none() && !self.roll.active && !self.brake.active {
-            if self.kind.captures() && self.helix != HelixPhase::Released {
+            if self.kind.captures() && self.helix.phase != HelixPhase::Released {
                 for f in 0..n {
-                    let g = if self.kind == FxKind::Helix { self.ring_edge() } else { 1.0 };
+                    let g = if self.kind == FxKind::Helix { edge(&self.ring, self.sr) } else { 1.0 };
                     self.ring.write(buf[2 * f] * g, buf[2 * f + 1] * g);
                 }
-                self.helix = HelixPhase::Armed;
-                self.helix_wet = 0.0;
+                self.helix = Helix::default();
             }
             self.phase += n as f64 * bpf;
             return;
@@ -384,9 +372,19 @@ impl FxUnit {
             FxKind::Spiral => self.echo(Voice::Spiral, buf, n, t, &mut peak),
             FxKind::PingPong => self.echo(Voice::PingPong, buf, n, t, &mut peak),
             FxKind::Reverb => self.reverb(buf, n, t, &mut peak),
-            FxKind::Helix => self.helix(buf, n, t, &mut peak),
-            FxKind::Roll | FxKind::TripletRoll => self.roll(buf, n, t, bpf),
-            FxKind::VinylBrake => self.brake(buf, n, t),
+            FxKind::Helix | FxKind::Roll | FxKind::TripletRoll | FxKind::VinylBrake => {
+                let ctl = Ctl { depth: &mut self.depth_s, env: &mut self.env, kfade: &mut self.kfade };
+                let (buf, on, sr) = (&mut buf[..2 * n], self.on, self.sr);
+                let fresh = on && self.next_kind.is_none();
+                match self.kind {
+                    FxKind::Helix => self.helix.run(buf, &mut self.ring, ctl, t, on, sr, &mut peak),
+                    FxKind::VinylBrake => self.brake.run(buf, &mut self.ring, ctl, t, fresh, sr),
+                    _ => {
+                        let time = RollTime { len: t, beats: if self.ms > 0.0 { 0.0 } else { size }, phase: self.phase, bpf };
+                        self.roll.run(buf, &mut self.ring, ctl, time, fresh, sr)
+                    }
+                }
+            }
             FxKind::Pitch => self.pitch(buf, n),
             FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius => {
                 let period = (t * bpf).max(1e-3).copysign(if self.kind == FxKind::Mobius { beats } else { 1.0 });
@@ -405,7 +403,7 @@ impl FxUnit {
                 self.quiet = 0.0;
             } else if peak < QUIET_PEAK {
                 self.quiet += n as f32 / self.sr;
-                if self.quiet > QUIET_S {
+                if self.quiet > QUIET_S + if matches!(self.kind, FxKind::Reverb) { 0.0 } else { (t / self.sr as f64) as f32 } {
                     self.tail = false;
                     self.quiet = 0.0;
                     self.delay_init = false;
@@ -413,24 +411,13 @@ impl FxUnit {
                     if self.kind != FxKind::Helix {
                         self.ring.reset_valid();
                     }
-                    self.helix = HelixPhase::Armed;
+                    self.helix = Helix::default();
                 }
             } else {
                 self.quiet = 0.0;
             }
         } else {
             self.tail = false;
-        }
-    }
-
-    /// A recording that starts fades in over 10 ms: played back whole, its edge would click.
-    #[inline]
-    fn ring_edge(&self) -> f32 {
-        let n = self.ring.valid as f32 / (0.010 * self.sr);
-        if n >= 1.0 {
-            1.0
-        } else {
-            smoothstep(n)
         }
     }
 
@@ -456,7 +443,7 @@ impl FxUnit {
             let (d, m, kf) = (depth.next(), env.next(), kfade.next());
             // (Delay's knob is its level as it reads; the others come up quicker, as they step back under the track.)
             let level = if voice == Voice::Delay { d } else { d * (1.8 - 0.6 * d) };
-            Ctl { send: m * kf, feedback: voice.feedback(d), level: level * kf }
+            EchoCtl { send: m * kf, feedback: voice.feedback(d), level: level * kf }
         });
     }
 
@@ -487,154 +474,27 @@ impl FxUnit {
         }
     }
 
-    fn helix(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
-        if self.on && self.helix != HelixPhase::Engaged {
-            self.helix_live = self.helix == HelixPhase::Armed;
-            self.helix = HelixPhase::Engaged;
-            self.delay_s = t;
-            self.delay_init = true;
-        } else if !self.on && self.helix == HelixPhase::Engaged {
-            self.helix = HelixPhase::Released;
-        }
-        let wet_step = 1.0 / (FADE_MS * 0.001 * self.sr);
-        let step = self.delay_step(0.2);
-        for f in 0..n {
-            let d = self.depth_s.next();
-            let m = self.env.next();
-            let kf = self.kfade.next();
-            self.smooth_delay(t, step);
-            let tap = self.ring.tap(self.delay_s);
-            let x = [buf[2 * f], buf[2 * f + 1]];
-            // The ring goes over from the live signal to its own loop (and at release to the fading
-            // one) under the on/off ramp: a hard change is a click in the loop, back on every pass.
-            let layer = (1.0 - d) * 0.5 * m;
-            let (inp, fb) = match self.helix {
-                HelixPhase::Engaged if self.helix_live => (layer + 1.0 - m, 0.985 * m),
-                _ => (layer, 0.55 + 0.435 * m),
-            };
-            let inp = inp * self.ring_edge();
-            self.ring.write(x[0] * inp + tap[0] * fb, x[1] * inp + tap[1] * fb);
-            let want = if self.helix == HelixPhase::Released { 1.0 } else { m };
-            self.helix_wet += (want - self.helix_wet).clamp(-wet_step, wet_step);
-            let wet_g = self.helix_wet * kf;
-            for c in 0..2 {
-                *peak = peak.max(tap[c].abs());
-                buf[2 * f + c] = x[c] * (1.0 - m * kf * d * 0.9) + tap[c] * wet_g;
-            }
-        }
-    }
-
-    fn roll(&mut self, buf: &mut [f32], n: usize, t: f64, bpf: f64) {
-        let len = t.round() as i64;
-        let xf = ((ROLL_XF_MS * 0.001 * self.sr) as i64).max(8).min(len / 4);
-        let lap_guard = self.ring.len() as i64 - 4 * xf - 1024; // (all it needs: that the loop's start stays)
-        for f in 0..n {
-            let x = [buf[2 * f], buf[2 * f + 1]];
-            let r = &self.roll;
-            // Keep recording unless that would overwrite the loop being played.
-            if !r.active || (self.ring.w as i64 - r.anchor) < lap_guard {
-                self.ring.write(x[0], x[1]);
-            }
-            if self.on && !self.roll.active && self.env.v == 0.0 && self.next_kind.is_none() {
-                // Start on the grid: the loop begins at the last boundary of the beat length, so
-                // the first pass is the live signal (seamless), later passes repeat it.
-                let ph = if self.ms > 0.0 { 0.0 } else { ((self.phase + f as f64 * bpf) / self.beats()).rem_euclid(1.0) };
-                let pos = ((ph * len as f64).round() as i64).min(self.ring.valid as i64 - 1).max(0);
-                let anchor = self.ring.w as i64 - 1 - pos;
-                let bare = anchor - xf < self.ring.w as i64 - self.ring.valid as i64;
-                self.roll = Roll { active: true, anchor, len, pos, xf_from: 0, xf_left: 0, bare };
-            }
-            if self.roll.active && self.roll.len != len {
-                // New length: keep going from the same place in the beat, crossfade the jump.
-                let old = self.roll.anchor + self.roll.pos;
-                self.roll.len = len;
-                self.roll.pos %= len;
-                self.roll.xf_from = old;
-                self.roll.xf_left = xf;
-            }
-            let d = self.depth_s.next();
-            let m = self.env.next();
-            let kf = self.kfade.next();
-            let mm = m * kf * (2.0 * d).min(1.0);
-            if self.roll.active {
-                let r = &mut self.roll;
-                let mut y = self.ring.get(r.anchor + r.pos);
-                if r.pos >= r.len - xf && !r.bare {
-                    // Seam: fade into the lead-in before the loop start.
-                    let g = smoothstep((r.pos - (r.len - xf)) as f32 / xf as f32);
-                    let z = self.ring.get(r.anchor + r.pos - r.len);
-                    y = [y[0] + (z[0] - y[0]) * g, y[1] + (z[1] - y[1]) * g];
-                }
-                if r.xf_left > 0 {
-                    let g = smoothstep(1.0 - r.xf_left as f32 / xf as f32);
-                    let z = self.ring.get(r.xf_from);
-                    y = [z[0] + (y[0] - z[0]) * g, z[1] + (y[1] - z[1]) * g];
-                    r.xf_from += 1;
-                    r.xf_left -= 1;
-                }
-                r.pos += 1;
-                if r.pos >= r.len {
-                    r.pos = 0;
-                    if r.bare {
-                        (r.xf_from, r.xf_left) = (r.anchor + r.len, xf);
-                    }
-                }
-                for c in 0..2 {
-                    buf[2 * f + c] = x[c] + (y[c] - x[c]) * mm;
-                }
-                if !self.on && m == 0.0 {
-                    self.roll.active = false;
-                }
-            }
-        }
-    }
-
-    fn brake(&mut self, buf: &mut [f32], n: usize, t: f64) {
-        let dv = 1.0 / t.max(1.0);
-        for f in 0..n {
-            let x = [buf[2 * f], buf[2 * f + 1]];
-            self.ring.write(x[0], x[1]);
-            if self.on && !self.brake.active && self.env.v == 0.0 && self.next_kind.is_none() {
-                self.brake = Brake { active: true, read: self.ring.w as f64 - 1.0, speed: 1.0 };
-            }
-            let d = self.depth_s.next();
-            let m = self.env.next();
-            let kf = self.kfade.next();
-            let mm = m * kf * (2.0 * d).min(1.0);
-            if self.brake.active {
-                let b = &mut self.brake;
-                let y = if b.speed > 0.0 { self.ring.read_abs(b.read) } else { [0.0; 2] };
-                // Fade the last few % so the stop itself doesn't click.
-                let g = smoothstep((b.speed * 25.0) as f32);
-                b.read += b.speed;
-                b.speed = (b.speed - dv).max(0.0);
-                if self.ring.w as f64 - b.read > self.ring.len() as f64 - 8.0 {
-                    b.speed = 0.0;
-                }
-                for c in 0..2 {
-                    buf[2 * f + c] = x[c] + (y[c] * g - x[c]) * mm;
-                }
-                if !self.on && m == 0.0 {
-                    self.brake.active = false;
-                }
-            }
-        }
-    }
-
     fn pitch(&mut self, buf: &mut [f32], n: usize) {
         let mut last = (f32::NAN, 1.0);
         for f in 0..n {
             let d = self.depth_s.next();
-            let m = self.env.next() * self.kfade.next();
             if last.0 != d {
                 last = (d, 2f64.powf((d as f64 - 0.5) * 24.0 / 12.0)); // [perf] (only while the knob moves)
             }
-            let ratio = last.1;
+            // The centre is the live sound itself, not a delayed one.
+            self.shifting.target = if (d - 0.5).abs() < 0.004 { 0.0 } else { 1.0 };
+            let m = self.env.next() * self.kfade.next() * self.shifting.next();
             let x = [buf[2 * f], buf[2 * f + 1]];
-            let y = self.shifter.tick(x[0], x[1], ratio);
+            let y = self.shifter.tick(x[0], x[1], last.1);
             for c in 0..2 {
                 buf[2 * f + c] = x[c] + (y[c] - x[c]) * m;
             }
         }
     }
+}
+
+/// A recording that starts fades in over 10 ms: played back whole, its edge would click.
+#[inline]
+pub(super) fn edge(ring: &Ring, sr: f32) -> f32 {
+    smoothstep(ring.valid as f32 / (0.010 * sr))
 }

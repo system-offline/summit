@@ -1,6 +1,10 @@
 //! [fx] Colour FX (Pioneer SOUND COLOR FX): one knob per channel, centre = off, left and right
 //! give two flavours of the effect. Post EQ, pre fader. The type is global (`ColourKind`), the
 //! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
+//!
+//! Space and Dub Echo leave the fader behind: the mixer runs a second one per channel (`Core::colour_out`), on the sound
+//! *after* the channel fader and crossfader. What goes in follows the fader, the tail doesn't. The one before the fader is
+//! what the headphone cue and the channel meter get, as ever.
 
 use super::crush::Crush;
 use super::delays::{Ctl, Delays, Voice};
@@ -41,6 +45,10 @@ pub struct ColourFx {
     delays: Delays,
     /// Dub Echo's high cut and low cut (Hz): the tail keeps them when the knob is back at the centre.
     dub_tone: (f32, f32),
+    /// Dub Echo's time (frames), kept while nothing goes in: a tail doesn't bend when its deck gets another track.
+    dub_t: f64,
+    /// How long a silence may be before the tail is over (s).
+    gap: f32,
     /// Processed the last block (its filters and delay lines hold what came just before).
     warm: bool,
 }
@@ -72,12 +80,29 @@ impl ColourFx {
             quiet: 0.0,
             delays: Delays::new(sr, seed ^ 0x2C1B_3C6D),
             dub_tone: (4500.0, 130.0),
+            dub_t: 0.0,
+            gap: 0.25,
             warm: false,
         }
     }
 
     pub fn kind(&self) -> ColourKind {
         self.next.unwrap_or(self.kind)
+    }
+
+    /// The effect playing now is one with a tail (`kind` is the one chosen; this one may still be fading out).
+    pub fn rings(&self) -> bool {
+        self.kind.has_tail()
+    }
+
+    /// Something of its tail is still to be heard, or may be (whatever the knob).
+    pub fn ringing(&self) -> bool {
+        self.rings() && self.warm && self.quiet <= self.gap
+    }
+
+    /// The effect chosen or playing has a tail, and it is on: the mixer then takes it after the fader.
+    pub fn tail_on(&self) -> bool {
+        self.active() && (self.kind.has_tail() || self.next.is_some_and(|k| k.has_tail()))
     }
 
     pub fn set_kind(&mut self, k: ColourKind) {
@@ -105,6 +130,7 @@ impl ColourFx {
         self.ring.reset_valid();
         self.delays.reset();
         self.shifter.reset();
+        (self.dub_t, self.quiet) = (0.0, 0.0);
         self.tail = false;
         self.kfade.target = 1.0;
     }
@@ -122,6 +148,9 @@ impl ColourFx {
     pub fn set_value(&mut self, v: f64) {
         self.value = v.clamp(0.0, 1.0);
         self.amt.set(Self::signed(self.value));
+        if self.kind == ColourKind::Off {
+            self.amt.value = self.amt.target; // (not running: nothing to glide)
+        }
         self.dj.set_knob(self.value);
     }
 
@@ -193,6 +222,11 @@ impl ColourFx {
     /// it rings; left it sinks into the dark, right it thins out.
     fn dub(&mut self, buf: &mut [f32], n: usize, clock: Clock, peak: &mut f32) {
         let t = (0.75 / clock.bpf.max(1e-9)).clamp(64.0, (self.ring.len() / 2) as f64);
+        if self.dub_t == 0.0 || crate::simd::peak(&buf[..2 * n]) > 1e-4 {
+            self.dub_t = t;
+        }
+        let t = self.dub_t;
+        self.gap = 0.25 + t as f32 / self.sr;
         let a = self.amt.value;
         if a != 0.0 {
             self.dub_tone = if a < 0.0 { (4500.0 * 0.2f32.powf(-a), 110.0) } else { (6500.0, 130.0 * 9f32.powf(a)) };
@@ -219,6 +253,7 @@ impl ColourFx {
         if !self.warm {
             // Coming on again: what the filters and the shifter held is from another place in the track.
             self.warm = true;
+            self.quiet = 0.0;
             self.hue.reset();
         self.dj.reset();
         self.smash.reset();
@@ -313,19 +348,18 @@ impl ColourFx {
             buf[2 * f] = flush(y[0]);
             buf[2 * f + 1] = flush(y[1]);
         }
-        if matches!(self.kind, ColourKind::Space | ColourKind::DubEcho) {
+        if self.kind.has_tail() {
+            if self.kind == ColourKind::Space {
+                self.gap = 0.25;
+            }
+            self.quiet = if peak < 1e-5 { (self.quiet + n_all as f32 / sr).min(60.0) } else { 0.0 };
             if self.amt.value != 0.0 {
                 self.tail = true;
-                self.quiet = 0.0;
-            } else if peak < 1e-5 {
-                self.quiet += n_all as f32 / sr;
-                if self.quiet > 0.25 {
-                    self.tail = false;
-                    self.ring.reset_valid();
-                    self.delays.reset();
-                }
-            } else {
-                self.quiet = 0.0;
+            } else if self.quiet > self.gap {
+                self.tail = false;
+                self.ring.reset_valid();
+                self.delays.reset();
+                self.dub_t = 0.0;
             }
         } else {
             self.tail = false;
