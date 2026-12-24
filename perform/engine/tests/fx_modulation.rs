@@ -196,6 +196,32 @@ fn mobius_goes_on_for_ever() {
     assert!(db(level(&bass) / level(&y)) < -18.0, "bass {}", db(level(&bass) / level(&y)));
 }
 
+/// Switched off it is the same tone times a straight 10 ms fade, sample by sample; switched on it grows from nothing.
+#[test]
+fn mobius_switches_without_a_click() {
+    let sr = 48000;
+    for param in [0.0, 0.5, 1.0] {
+        let blank = vec![0.0; 2 * 96000];
+        let on = run(&mut unit(FxKind::Mobius, sr, 1.0, 1.0, param), &blank, sr, 256);
+        let mut u = unit(FxKind::Mobius, sr, 1.0, 1.0, param);
+        let mut cut = blank.clone();
+        let at = 256 * 200;
+        for (j, b) in cut.chunks_mut(512).enumerate() {
+            u.set_on(j < 200);
+            u.process(b, 256, clock(j * 256, sr));
+        }
+        assert!(on[..2 * at] == cut[..2 * at]);
+        for f in 0..1000 {
+            let want = on[2 * (at + f)] * (1.0 - (f + 1) as f32 / 480.0).max(0.0);
+            assert!((cut[2 * (at + f)] - want).abs() < 1e-3, "{f} frames after OFF: {} not {want}", cut[2 * (at + f)]);
+        }
+        let peak = on.iter().fold(0f32, |m, v| m.max(v.abs()));
+        for f in 0..480 {
+            assert!(on[2 * f].abs() <= 1.3 * peak * (f + 1) as f32 / 480.0, "ON: {} at frame {f}", on[2 * f]);
+        }
+    }
+}
+
 #[test]
 fn noise_peaks_on_the_beat() {
     let sr = 48000;

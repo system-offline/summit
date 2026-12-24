@@ -427,7 +427,7 @@ impl Modulation {
                 let s = s * (0.775 + 0.225 * s.abs());
                 // Pushed until it is nearly square. Only odd harmonics: even ones would be the next voices' own notes,
                 // now adding, now cancelling. The top voices stay plain: what they would add folds back.
-                let e = edge * (1.0 - 8.0 * hz).max(0.0);
+                let e = edge * edge * (1.0 - 12.0 * hz).max(0.0);
                 let y0 = self.amp[v] * warm((1.0 + 5.0 * e) * s) * (1.28 - 0.5 * e);
                 // Neighbours lean to opposite sides: wide, and nothing lost in mono.
                 let lean = if v % 2 == 0 { 0.3 } else { -0.3 };

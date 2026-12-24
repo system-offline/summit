@@ -29,8 +29,8 @@ fn rig() -> (perform_engine::core::Core, perform_engine::core::CoreHandle) {
 fn beat_fx() {
     let mut bad = vec![];
     for kind in FxKind::ALL {
-        if kind == FxKind::Noise {
-            continue; // is noise
+        if matches!(kind, FxKind::Noise | FxKind::Mobius) {
+            continue; // are noise, and a tone up to 14 kHz: read here as clicks even while nothing changes (see `mobius`)
         }
         let (mut c, mut h) = rig();
         for m in [C::FxSelect { unit: 0, kind }, C::FxChannel { unit: 0, channel: 255 }, C::FxBeats { unit: 0, beats: 0.5 }, C::FxDepth { unit: 0, value: 0.8 }] {
@@ -53,6 +53,34 @@ fn beat_fx() {
         }
     }
     assert!(bad.is_empty(), "clicks: {bad:?}");
+}
+
+/// Mobius as it is made, buzz and all: switching it and changing its beats adds nothing to what it sounds like anyway. (That
+/// its fades are nothing but fades, sample by sample: `mobius_switches_without_a_click` in fx_modulation.rs.)
+#[test]
+fn mobius() {
+    let (mut c, mut h) = rig();
+    for m in [C::FxSelect { unit: 0, kind: FxKind::Mobius }, C::FxChannel { unit: 0, channel: 255 }, C::FxBeats { unit: 0, beats: 4.0 }, C::FxDepth { unit: 0, value: 0.8 }] {
+        h.command(m).unwrap();
+    }
+    render(&mut c, 256 * 100);
+    h.command(C::FxOn { unit: 0, on: true }).unwrap();
+    render(&mut c, 256 * 50);
+    let steady = hf(&render(&mut c, 256 * 750)); // two cycles
+    for m in [
+        C::FxBeats { unit: 0, beats: 1.0 },
+        C::FxBeats { unit: 0, beats: -8.0 },
+        C::FxBeats { unit: 0, beats: 64.0 },
+        C::FxOn { unit: 0, on: false },
+        C::FxOn { unit: 0, on: true },
+        C::FxOn { unit: 0, on: false },
+    ] {
+        let name = format!("{m:?}");
+        h.command(m).unwrap();
+        let v = hf(&render(&mut c, 256 * 40));
+        println!("[click] Mobius {name}: {v:.1} dBFS, steady {steady:.1}");
+        assert!(v < steady + 1.0, "{name} clicks: {v}, steady {steady}");
+    }
 }
 
 #[test]
