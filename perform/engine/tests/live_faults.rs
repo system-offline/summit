@@ -641,3 +641,26 @@ fn a_stem_effect_under_a_key_shift_waits_for_the_stretcher() {
         assert!(corner(&y) < 0.01, "blocks of {n}: a corner of {}", corner(&y));
     }
 }
+
+/// Another colour effect used, the knob home again, then the Filter chosen: it came on for a moment, empty.
+#[test]
+fn choosing_the_filter_colour_with_the_knob_home_does_not_click() {
+    use perform_engine::fx::ColourKind;
+    let mut worst = 0f32;
+    for (k, home) in [0.5, 0.5, 0.5, 0.9].into_iter().enumerate() {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 6.0, 0.3), Some(120.0));
+        send(&mut h, &[Command::ColourSelect { kind: ColourKind::Filter }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(0.2));
+        send(&mut h, &[Command::Colour { deck: 0, value: 0.9 }]);
+        render(&mut c, secs(0.2));
+        send(&mut h, &[Command::ColourSelect { kind: ColourKind::Pitch }]);
+        render(&mut c, secs(0.3));
+        send(&mut h, &[Command::Colour { deck: 0, value: 0.5 }]);
+        render(&mut c, secs(0.4 + 0.0031 * k as f64));
+        send(&mut h, &[Command::Colour { deck: 0, value: home }, Command::ColourSelect { kind: ColourKind::Filter }]);
+        worst = worst.max(corner(&render(&mut c, secs(0.3))));
+    }
+    assert!(worst < 0.01, "a corner of {worst}");
+}
