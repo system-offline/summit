@@ -93,11 +93,13 @@ pub unsafe extern "C" fn pe_sampler_now(h: *const PEEngine, out: *mut PESampler)
     if out.is_null() {
         return PE_ERR_NULL;
     }
-    let s = e.sampler_now();
-    let mut progress = [0f32; SLOTS];
-    for (o, x) in progress.iter_mut().zip(s.progress.iter().flatten()) {
-        *o = *x;
-    }
-    *out = PESampler { gen: e.sampler_gen(), loaded: s.loaded, playing: s.playing, waiting: s.waiting, volume: s.volume, bank: s.bank as i32, cue: s.cue, progress };
-    PE_OK
+    guard(|| {
+        let s = e.sampler_now();
+        let mut progress = [0f32; SLOTS];
+        for (o, x) in progress.iter_mut().zip(s.progress.iter().flatten()) {
+            *o = *x;
+        }
+        *out = PESampler { gen: e.sampler_gen(), loaded: s.loaded, playing: s.playing, waiting: s.waiting, volume: s.volume, bank: s.bank as i32, cue: s.cue, progress };
+        PE_OK
+    })
 }
