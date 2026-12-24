@@ -249,15 +249,29 @@ pub fn read_stems(table: &SincTable, mix: &[f32], set: &StemSet, co: &[f32; 4], 
     let Some(s) = stem_sums(mix, set, lo, &w[skip..skip + n]) else {
         return crate::stems::read(table, mix, set, co, frames, pos, speed, w);
     };
+    mix_sums(&s, norm, co, set.unit)
+}
+
+/// The last step of `read_stems`: the four sums mixed with `co`.
+#[inline]
+pub fn mix_sums(s: &[[f32; 2]; 4], norm: f32, co: &[f32; 4], unit: f32) -> [f32; 2] {
     let (mut l, mut r) = (s[0][0] * co[0], s[0][1] * co[0]);
     for k in 1..4 {
         if co[k] != 0.0 {
-            let cu = co[k] * set.unit;
+            let cu = co[k] * unit;
             l += s[k][0] * cu;
             r += s[k][1] * cu;
         }
     }
     [l * norm, r * norm]
+}
+
+/// [perf] The first step of `read_stems`, for a caller that mixes later (`mix_sums`): the four sums and the
+/// normalisation. Some(zeros) outside the track; None where `read_stems` takes its slow way (the end of a set
+/// shorter than its track).
+pub fn read_stems_sums(table: &SincTable, mix: &[f32], set: &StemSet, frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> Option<([[f32; 2]; 4], f32)> {
+    let Some((lo, skip, n, norm)) = kernel(table, frames, pos, speed, w) else { return Some(([[0.0; 2]; 4], 0.0)) };
+    stem_sums(mix, set, lo, &w[skip..skip + n]).map(|s| (s, norm))
 }
 
 /// [perf] `stems::read_raw`, all sources in one pass (the same result, bit for bit).
