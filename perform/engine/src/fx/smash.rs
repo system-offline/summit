@@ -23,14 +23,20 @@ const STEP: usize = 8;
 /// Where the bands part (Hz): the kick's weight alone in the low one.
 const CROSS: [f32; 2] = [120.0, 2500.0];
 /// Squeeze, per band (low, mid, high): dB taken per dB above the band's own level, given per dB under it, and the most given.
-const DOWN: [f32; 3] = [0.5, 0.75, 0.8];
-const UP: [f32; 3] = [0.6, 0.85, 0.9];
-const MAX_UP: [f32; 3] = [8.0, 14.0, 16.0];
+const DOWN: [f32; 3] = [0.7, 0.95, 1.0];
+const UP: [f32; 3] = [0.8, 1.0, 1.0];
+const MAX_UP: [f32; 3] = [10.0, 18.0, 18.0];
 /// The squeeze starts this far above the band's level (dB, soft over 6), the lift this far under.
-const OVER: f32 = -2.0;
-const UNDER: f32 = -2.0;
+const OVER: f32 = -6.0;
+const UNDER: f32 = 0.0;
+/// How fast a band's level is let go (ms): short enough that what lies between two hits comes up before the next
+/// one (at 180 / 140 / 100 ms a loud master hardly changed: measured, fidelity/sound_audit.py `smash`).
+const RELEASE_MS: [f32; 3] = [90.0, 60.0, 40.0];
+/// The knob's law: the first quarter of the travel already does half of it (squeeze), an eighth (dirt).
+const SQUEEZE_LAW: f32 = 0.5;
+const DIRT_LAW: f32 = 1.4;
 /// A little smile at full squeeze (dB).
-const TILT: [f32; 3] = [1.0, 0.0, 2.0];
+const TILT: [f32; 3] = [2.0, 0.0, 3.0];
 /// Drive at full left: low, mid, high.
 const DIRT: [f32; 3] = [1.2, 17.0, 5.0];
 /// What makes the mids' curve lopsided.
@@ -249,7 +255,7 @@ impl Smash {
             looks: 0,
             att_fast: k(0.7),
             attack: [k(47.8), k(22.4), k(13.5)],
-            release: [k(180.0), k(140.0), k(100.0)],
+            release: [k(RELEASE_MS[0]), k(RELEASE_MS[1]), k(RELEASE_MS[2])],
             long_up: k(500.0),
             long_down: k(4000.0),
             even: k(600.0),
@@ -347,6 +353,8 @@ impl Smash {
         let per = 1.0 / STEP as f32;
         let (mut heard, mut tilted) = (1e-12f32, 1e-12f32);
         let mut tilt = [1f32; 3];
+        // (What lies far under the band's level, hiss and silence after the music, gets neither the smile nor the evening gain.)
+        let mut awake = [1f32; 3];
         for k in 0..3 {
             let [pw, po] = std::mem::take(&mut self.acc[k]).map(|v| v * 0.5 * per);
             let pk = std::mem::take(&mut self.peak[k]);
@@ -363,12 +371,14 @@ impl Smash {
                 let level = 20.0 * self.fast[k].max(1e-6).log10() - long - 4.0;
                 let cut = if over <= -3.0 { 0.0 } else if over < 3.0 { (over + 3.0) * (over + 3.0) / 12.0 } else { over };
                 // (Hiss and silence stay where they are.)
-                let lift = ((UNDER - level).max(0.0) * UP[k]).min(MAX_UP[k]) * ((level + 42.0) / 12.0).clamp(0.0, 1.0) * ((long + 70.0) / 10.0).clamp(0.0, 1.0);
+                awake[k] = ((level + 42.0) / 12.0).clamp(0.0, 1.0);
+                let lift = ((UNDER - level).max(0.0) * UP[k]).min(MAX_UP[k]) * awake[k] * ((long + 70.0) / 10.0).clamp(0.0, 1.0);
+                let amt = amt.powf(SQUEEZE_LAW);
                 let to = 10f32.powf((lift - cut * DOWN[k]) * amt / 20.0);
                 self.gain[k][1] = (to - self.gain[k][0]) * per;
                 tilt[k] = 10f32.powf(TILT[k] * amt / 20.0);
             } else {
-                let g = 1.0 + DIRT[k] * amt * amt;
+                let g = 1.0 + DIRT[k] * amt.powf(DIRT_LAW);
                 let r = self.long[k].sqrt().max(FLOOR);
                 let pre = g / (3.0 * r);
                 self.pre[k][1] = (pre - self.pre[k][0]) * per;
@@ -379,7 +389,7 @@ impl Smash {
         }
         let all = (heard / tilted).sqrt();
         for k in 0..3 {
-            let to = ((self.pin[k] + 1e-10) / (self.pout[k] + 1e-10)).sqrt().clamp(0.4, 2.5) * tilt[k] * all;
+            let to = (((self.pin[k] + 1e-10) / (self.pout[k] + 1e-10)).sqrt().clamp(0.4, 2.5) * tilt[k] * all).powf(awake[k]);
             self.make[k][1] = (to - self.make[k][0]) * per;
         }
     }
