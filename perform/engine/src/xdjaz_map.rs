@@ -88,6 +88,11 @@ pub enum CtlEvent {
     Browse { delta: i32 },
     BrowsePress,
     Back,
+    /// [ctlview] SHIFT + browse: the zoomed waveforms (± steps; + = closer).
+    Zoom { delta: i32 },
+    /// [ctlview] A fader or knob waits until it passes the value in use (`value`): where the hardware stands, 0..1.
+    /// `hardware` none: it has taken over.
+    Pickup { control: String, deck: u8, hardware: Option<f64>, value: f64 },
     /// TRACK SEARCH forward: load the next track of the current list.
     NextTrack { deck: u8 },
     /// SYNC held: instant double. The engine already copied `from`'s track, position and state to
@@ -217,7 +222,8 @@ impl AzMapper {
                     }
                     0x20 | 0x48 => {
                         self.touch[i] = press;
-                        if self.vinyl[i] {
+                        // Letting go always counts, whatever VINYL says by then: else the deck stays held, silent.
+                        if self.vinyl[i] || !press {
                             one(Command::JogTouch { deck, down: press })
                         } else {
                             none("jog touch: vinyl mode off (top plate bends)")
@@ -254,7 +260,9 @@ impl AzMapper {
                     }
                     0x12 => {
                         self.vinyl[i] = !self.vinyl[i];
-                        (Vec::new(), Some(format!("vinyl (jog) mode {}", if self.vinyl[i] { "on" } else { "off" })))
+                        // Turned off under the hand: the platter lets the deck go, it bends from now on.
+                        let go = if !self.vinyl[i] && self.touch[i] { vec![Command::JogTouch { deck, down: false }] } else { Vec::new() };
+                        (go, Some(format!("vinyl (jog) mode {}", if self.vinyl[i] { "on" } else { "off" })))
                     }
                     0x1A => one(Command::Quantize { deck, on: !ds.quantize }),
                     0x2C => one(Command::Slip { deck, on: !ds.slip }),
@@ -766,6 +774,11 @@ mod tests {
         assert!(cmds(&mut m, &s, &[0x90, 0x12, 0x7F]).is_empty());
         assert!(cmds(&mut m, &s, &[0x90, 0x20, 0x7F]).is_empty());
         assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x41]), vec![Command::Jog { deck: 0, delta: k, mode: JogMode::Nudge }]);
+        // VINYL pressed with the hand on the platter: the deck is let go at once, and again when the hand leaves
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x20, 0x00]), vec![Command::JogTouch { deck: 0, down: false }]);
+        assert!(cmds(&mut m, &s, &[0x90, 0x12, 0x7F]).is_empty(), "on again");
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x20, 0x7F]), vec![Command::JogTouch { deck: 0, down: true }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x12, 0x7F]), vec![Command::JogTouch { deck: 0, down: false }]);
         // one revolution of the AZ = one revolution of the engine's platter (1.8 s)
         assert!((3240.0 * k - 248.0).abs() < 1e-9);
     }

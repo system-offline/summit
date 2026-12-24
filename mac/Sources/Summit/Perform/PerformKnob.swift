@@ -110,6 +110,28 @@ final class PerformKnobView: NSView, PerformFrameSink {
     /// The readout: an AppKit label (same text rendering as SwiftUI's; a CATextLayer drew it thinner), no intrinsic size.
     private let text = PerformKnobLabel(labelWithString: "")
     private var drawn: (v: Double, x: Double, lit: Bool, w: CGFloat, color: NSColor)?
+    /// [ctlview] Where the controller's own knob stands while it waits to take over: a mark across the dial's rim.
+    var hardware: (() -> Double?)?
+    private var hwDrawn: Double?
+    private lazy var hwMark: CAShapeLayer = {
+        let l = CAShapeLayer()
+        l.actions = ["path": NSNull(), "hidden": NSNull()]
+        l.lineWidth = 2.5; l.lineCap = .round; l.fillColor = nil; l.strokeColor = CtlPickups.color.cgColor
+        layer?.addSublayer(l)
+        return l
+    }()
+    private func drawHardware(_ hw: Double?) {
+        hwDrawn = hw
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let hw else { hwMark.isHidden = true; return }
+        let c = CGPoint(x: beside ? size / 2 : bounds.width / 2, y: size / 2), r = size / 2 - 3
+        let a = CGFloat((135 + 270 * hw) * .pi / 180), p = CGMutablePath()
+        p.move(to: CGPoint(x: c.x + cos(a) * (r - 3), y: c.y + sin(a) * (r - 3)))
+        p.addLine(to: CGPoint(x: c.x + cos(a) * (r + 3), y: c.y + sin(a) * (r + 3)))
+        hwMark.path = p
+        hwMark.isHidden = false
+    }
     private var hover = false { didSet { if hover != oldValue { redraw() } } }
     private var held = false
     private var hand = PerformHand()
@@ -181,6 +203,8 @@ final class PerformKnobView: NSView, PerformFrameSink {
     private var frac: Double { min(max(value, 0), 1) }
 
     private func redraw() {
+        let hw = hardware?()
+        if hw != hwDrawn { drawHardware(hw) }
         let v = value, lit = hover || held, x = extra()
         if let d = drawn, d.v == v, d.x == x, d.lit == lit, d.w == bounds.width, d.color == color { return }
         drawn = (v, x, lit, bounds.width, color)

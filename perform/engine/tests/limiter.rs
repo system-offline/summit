@@ -436,3 +436,39 @@ fn two_hot_tracks_before_and_after() {
         wav(&dir.join("A2 - old soft clip, same loudness as B.wav"), &clip.iter().map(|x| x * g).collect::<Vec<_>>());
     }
 }
+
+/// [audit] A dynamic track (peaks far over its loudness) gets up to 4 dB more than its peaks allow, but
+/// only with the master limiter behind it, and never while it plays.
+#[test]
+fn dynamic_tracks_lean_on_the_limiter() {
+    use perform_engine::limiter::{auto_gain_over_db, BOOST_OVER_DB};
+    // (LUFS, dBTP, safe gain, extra)
+    for (l, p, safe, over) in [(-16.0, -0.5, 0.0, 4.0), (-14.0, -1.5, 0.5, 2.5), (-12.0, -0.2, 0.0, 1.0), (-20.0, -12.0, 6.0, 0.0), (-8.5, 1.0, -2.5, 0.0), (-11.0, 0.5, 0.0, 0.0)] {
+        assert!((auto_gain_db(Some(l), Some(p)) - safe).abs() < 1e-9, "{l} {p}");
+        assert!((auto_gain_over_db(Some(l), Some(p)) - over).abs() < 1e-9, "{l} {p}: {}", auto_gain_over_db(Some(l), Some(p)));
+    }
+    assert_eq!(auto_gain_over_db(Some(-20.0), None), 0.0);
+    assert_eq!(auto_gain_over_db(None, Some(-3.0)), 0.0);
+    assert!(BOOST_OVER_DB <= 4.0);
+
+    let gain = |limiter_path: bool, limiter_on: bool| {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        c.set_output_limiter(limiter_path);
+        h.command(Command::Limiter { on: limiter_on }).unwrap();
+        render(&mut c, 256);
+        let mut t = perform_engine::Track::from_samples(sine(440.0, 4.0, 0.1), SR, None);
+        (t.gain_db, t.gain_over_db) = (1.0, 3.0);
+        h.send(perform_engine::core::Msg::Load { deck: 0, track: std::sync::Arc::new(t), gen: 1 }).unwrap();
+        render(&mut c, 256);
+        let at_load = snap(&mut h).decks[0].gain_db;
+        // Switching the limiter afterwards leaves the loaded track where it is.
+        h.command(Command::Limiter { on: !limiter_on }).unwrap();
+        render(&mut c, 256);
+        assert_eq!(snap(&mut h).decks[0].gain_db, at_load);
+        at_load
+    };
+    assert!((gain(true, true) - 4.0).abs() < 1e-9);
+    assert!((gain(true, false) - 1.0).abs() < 1e-9);
+    assert!((gain(false, true) - 1.0).abs() < 1e-9, "offline renders and an external mixer have no limiter behind them");
+}

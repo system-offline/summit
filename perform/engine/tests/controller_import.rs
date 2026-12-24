@@ -80,7 +80,7 @@ fn imports_a_rekordbox_csv() {
     assert!(m.inputs.iter().any(|b| b.midi == "97 62" && b.action == "deck.loop" && b.params == json!({"beats": 1.0})));
     // Unmapped functions are listed, the commented-out row is not.
     let un: Vec<_> = r.map.unmapped.iter().map(|u| u.function.as_str()).collect();
-    assert!(un.contains(&"Slip 1"), "{un:?}");
+    assert!(m.inputs.iter().any(|b| b.midi == "90 40" && b.action == "deck.slip_toggle"));
     assert!(un.contains(&"PAD1_Sampler 1"));
     assert!(un.contains(&"ChannelLevel"));
     assert!(!un.iter().any(|u| u.starts_with("Disabled")));

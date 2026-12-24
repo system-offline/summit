@@ -100,6 +100,9 @@ pub struct Deck {
     pub track: Option<Arc<Track>>,
     /// Automatic gain for the next track, this track's (dB), the trim, and both as a gain.
     pub auto_gain: bool,
+    /// The master limiter is in the path and on: the next track may take its `gain_over_db` too.
+    /// (Read at load only: a playing track's level never changes.)
+    pub limiter_behind: bool,
     auto_db: f64,
     trim_db: f64,
     trim_knob: bool,
@@ -185,6 +188,8 @@ pub struct Deck {
     slip_running: bool,
     /// Paused in slip mode: the shadow keeps going; PLAY resumes from it.
     slip_paused: bool,
+    /// [ctlview] Slip was turned on by SLIP REVERSE alone: off again once it has returned.
+    slip_borrowed: bool,
     /// Track key (0..11 major on C..B, 12..23 minor, −1 unknown) and the key shift in semitones.
     pub key: i8,
     pub key_shift: f64,
@@ -405,6 +410,7 @@ impl Deck {
             sr: sample_rate as f64,
             track: None,
             auto_gain: true,
+            limiter_behind: false,
             auto_db: 0.0,
             trim_db: 0.0,
             trim_knob: false,
@@ -468,6 +474,7 @@ impl Deck {
             slip_pos: None,
             slip_running: false,
             slip_paused: false,
+            slip_borrowed: false,
             volume: 1.0,
             eq: [0.5; 3],
             filter: 0.5,
@@ -477,7 +484,11 @@ impl Deck {
             eq_s: [Smooth::new(1.0, sr, 8.0); 3],
             isolator: true,
             eq_mix: Smooth::new(0.0, sr, 10.0),
-            iso: Isolator::new(sr),
+            iso: {
+                let mut iso = Isolator::new(sr);
+                iso.set_low(crate::dsp::ISO_LOW_HZ, sr); // (the mixer starts in isolator mode)
+                iso
+            },
             dj: crate::djfilter::DjFilter::new(sr),
             #[cfg(feature = "keylock")]
             stretch,
@@ -547,6 +558,11 @@ impl Deck {
         let g = self.grid()?;
         let p = self.audible();
         Some((g.beat_at(p), 1.0 / g.period_at(p).max(1.0), self.tempo()))
+    }
+
+    /// [build] The grid here is one to time a drop by.
+    pub fn grid_trusted(&self) -> bool {
+        self.grid().is_some_and(|g| g.confidence >= 0.4 && !g.unsure_at(self.audible()))
     }
 
     /// [fx] Render with stem lanes: each active lane is separated from the deck's output,
@@ -780,7 +796,7 @@ impl Deck {
     fn apply_pending(&mut self) {
         if let Some((t, gen)) = self.pending_load.take() {
             // (Silent here: the deck faded out first.)
-            self.auto_db = if self.auto_gain { t.gain_db } else { 0.0 };
+            self.auto_db = if self.auto_gain { t.gain_db + if self.limiter_behind { t.gain_over_db } else { 0.0 } } else { 0.0 };
             if !self.trim_knob {
                 self.trim_db = 0.0;
             }
@@ -1103,6 +1119,17 @@ impl Deck {
             self.apply_pending();
         }
     }
+    /// [ctlview] SLIP REVERSE: reverse with slip for as long as it is held, whatever SLIP is set to.
+    pub fn set_slip_reverse(&mut self, on: bool) {
+        if on && !self.slip && self.loaded() {
+            self.set_slip(true);
+            self.slip_borrowed = true;
+        }
+        self.set_reverse(on);
+        if !on && self.slip_borrowed && self.slip_pos.is_none() {
+            self.set_slip(false); // nothing to return to (another track was loaded meanwhile)
+        }
+    }
     /// Key shift in semitones (plays through the time-stretcher, as with keylock).
     pub fn set_key_shift(&mut self, semitones: f64) {
         let s = semitones.clamp(-12.0, 12.0);
@@ -1227,6 +1254,7 @@ impl Deck {
 
     pub fn set_slip(&mut self, on: bool) {
         self.slip = on;
+        self.slip_borrowed = false;
         if !on {
             // Turning slip off mid-action keeps playing from where the deck is.
             self.slip_pos = None;
@@ -1256,6 +1284,10 @@ impl Deck {
             self.slip_pos = None;
             self.slip_paused = false;
             self.jump(p);
+            if self.slip_borrowed {
+                self.slip_borrowed = false;
+                self.slip = false;
+            }
         }
     }
 
@@ -1314,7 +1346,8 @@ impl Deck {
         }
         let tol = 0.01 * self.sr;
         // From the cue point when paused at it, else from the playhead.
-        let from = if !self.playing { self.cue_point } else { self.target_pos() };
+        let here = self.target_pos();
+        let from = if !self.playing && (here - self.cue_point).abs() <= tol { self.cue_point } else { here };
         let used = &self.memory[..self.memory_n];
         let pick = if direction > 0 {
             used.iter().copied().find(|&m| m > from + tol)
@@ -1421,6 +1454,7 @@ impl Deck {
         self.eq_mix.set(if flat { 0.0 } else { 1.0 });
     }
     pub fn set_isolator(&mut self, on: bool) {
+        self.iso.set_low(if on { crate::dsp::ISO_LOW_HZ } else { crate::dsp::EQ_LOW_HZ }, self.sr as f32);
         self.isolator = on;
         (0..3).for_each(|b| self.set_eq(b, self.eq[b]));
     }
@@ -1430,6 +1464,9 @@ impl Deck {
     }
     pub fn set_filter_shape(&mut self, s: crate::djfilter::Shape) {
         self.dj.set_shape(s);
+    }
+    pub fn set_filter_character(&mut self, c: crate::djfilter::Character) {
+        self.dj.set_character(c);
     }
     pub fn set_pfl(&mut self, on: bool) {
         self.pfl = on;
@@ -1852,6 +1889,9 @@ impl Deck {
     }
 
     fn end_of_track(&mut self) {
+        if self.reverse && self.slip_running && self.slip_pos.is_some() {
+            return; // backwards into the start with slip on: the song goes on underneath, wait for it
+        }
         self.playing = false;
         self.preview = false;
     }

@@ -15,6 +15,7 @@
 //!
 //! Everything a block sets is worked out every `TICK` frames, whatever the block size, and glides in between.
 
+use super::jet::{cross, Endless, Jet, JET_FROM};
 use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Ring, Rng};
 use super::FxKind;
 use crate::dsp::{Smooth, Svf};
@@ -113,6 +114,11 @@ pub struct Modulation {
     n_lp: Svf,
     n_hp: Svf,
     gate: f32,
+    /// The flanger's through-zero range, and the endless phaser (`jet.rs`).
+    jet: Jet,
+    jet_due: f32,
+    jet_off: f32,
+    endless: Endless,
     // Mobius: phases, loudness and its step, frequency, place in the octave.
     osc: [f32; VOICES],
     amp: [f32; VOICES],
@@ -151,6 +157,10 @@ impl Modulation {
             n_lp: Svf::new(1000.0, 1.6, sr),
             n_hp: Svf::new(250.0, 0.7, sr),
             gate: 1.0,
+            jet: Jet::new(sr),
+            jet_due: 0.5,
+            jet_off: 0.0,
+            endless: Endless::new(sr),
             osc: [0.0; VOICES],
             amp: [0.0; VOICES],
             amp_step: [0.0; VOICES],
@@ -174,6 +184,8 @@ impl Modulation {
         self.ap = [[0.0; 2]; STAGES];
         (self.s1, self.s2, self.band) = ([0.0; 2], [0.0; 2], [0.0; 2]);
         self.osc = [0.0; VOICES];
+        self.jet.reset();
+        self.endless.reset();
     }
 
     /// Both sweeps at the end of the coming tick, from cycle `c` moving `dc` a tick; the right one `side` behind.
@@ -189,6 +201,13 @@ impl Modulation {
             self.due[i] = shape(c + dc);
             (self.due[i] + self.off[i]).clamp(0.0, 1.0)
         })
+    }
+
+    /// The same for the through-zero range.
+    fn sweep_jet(&mut self, c: f64, dc: f64) -> f32 {
+        self.jet_off = if self.fresh { 0.0 } else { (self.jet_off + self.jet_due - cross(c)) * self.off_k };
+        self.jet_due = cross(c + dc);
+        (self.jet_due + self.jet_off).clamp(0.0, 1.0)
     }
 
     /// `param`: the second knob. LEVEL/DEPTH, on/off and the change of effect come as the unit's own ramps.
@@ -211,6 +230,11 @@ impl Modulation {
             match kind {
                 FxKind::Flanger => self.flanger(x, on),
                 FxKind::Phaser => self.phaser(x, on),
+                FxKind::EndlessPhaser => {
+                    // (The ramps go in by themselves: it runs on angles of its own.)
+                    drop(on);
+                    self.endless.run(x, b.bpf / b.period, param, depth, env, kfade)
+                }
                 FxKind::Filter | FxKind::TripletFilter => self.filter(x, on),
                 FxKind::Trans => self.trans(x, b, b.beat + f as f64 * b.bpf, on),
                 FxKind::Noise => self.noise(x, on),
@@ -228,7 +252,9 @@ impl Modulation {
         let (sr, p) = (self.sr, self.param);
         let (c, dc) = (beat / b.period, TICK as f64 * b.bpf / b.period);
         // SPREAD: how far right runs behind left, from nothing over an eighth of the cycle to half of it.
-        let side = 0.5 * (p * p) as f64;
+        // (The flanger's is all the way out by where its through-zero range starts.)
+        let q = if kind == FxKind::Flanger && p > 0.5 { 0.5 + 0.5 * ((p - 0.5) / (JET_FROM - 0.5)).min(1.0) } else { p };
+        let side = 0.5 * (q * q) as f64;
         // RANGE: up to two octaves lower or higher.
         let oct = 2f32.powf(4.0 * p - 2.0);
         // The first bit of LEVEL/DEPTH brings the effect in, so that 0 is the untouched music.
@@ -241,9 +267,11 @@ impl Modulation {
         };
         let to = match kind {
             FxKind::Flanger => {
+                let secs = (b.period.abs() / b.bpf) as f32 / sr;
+                let through = self.sweep_jet(c, dc);
+                self.jet.tick(through, p, secs, d, self.fresh);
                 let l = self.sweep(swing, c, dc, side);
                 // Fast ones go less deep, or they would wobble the pitch like a broken tape.
-                let secs = (b.period.abs() / b.bpf) as f32 / sr;
                 let longest = D_MAX.min(0.0002 + 0.0075 * secs);
                 let (g, wet, level) = comb(0.75);
                 let at = |l: f32| (log_mix(D_MIN, longest, l) * sr).max(4.0);
@@ -296,13 +324,25 @@ impl Modulation {
             let m = on().1 * engage;
             let (l, r) = (self.split(0, x[0]), self.split(1, x[1]));
             let hi = [l.1, r.1];
+            let (j, jet) = self.jet.frame(hi);
+            if j >= 1.0 {
+                // All through zero: the ordinary sweep rests (its line goes on, for the way back).
+                self.line.write(hi[0], hi[1]);
+                x[0] += (l.0 + jet[0] - x[0]) * m;
+                x[1] += (r.0 + jet[1] - x[1]) * m;
+                continue;
+            }
             // (A line that has just started has the live signal in it: no gap, no step.)
             let tap = [self.line.tap_or(dl as f64, hi)[0], self.line.tap_or(dr as f64, hi)[1]];
             // Round and slightly dark in the loop, like a bucket brigade: the peaks ring without hissing.
             let back = [0, 1].map(|c| 2.0 * warm(0.5 * self.fb_lp.lp(c, tap[c])));
             self.line.write(hi[0] + g * back[0], hi[1] + g * back[1]);
             for (c, low) in [l.0, r.0].into_iter().enumerate() {
-                x[c] += (low + level * (hi[c] + wet * tap[c]) - x[c]) * m;
+                let mut y = level * (hi[c] + wet * tap[c]);
+                if j > 0.0 {
+                    y += (jet[c] - y) * j;
+                }
+                x[c] += (low + y - x[c]) * m;
             }
         }
     }

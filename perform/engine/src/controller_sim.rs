@@ -9,8 +9,14 @@
 //!   (`Engine::start_virtual_xdjaz` + `perform_xdjaz::sim`).
 //! - [`LedState`]: folds output bytes into (status, note) → value, to assert on LEDs.
 //!
+//! - [`units`]: virtual DDJ-FLX10, XDJ-AZ and DDJ-FLX4, byte by byte from documents, and [`booth`]:
+//!   a whole set played on one of them by physical actions, offline.
+//!
 //! Playback is in real time (the engine's threads run as in the app), or as fast as possible with
 //! `Script::play(.., realtime = false)` when only the mapping matters.
+
+pub mod booth;
+pub mod units;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

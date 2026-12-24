@@ -8,6 +8,8 @@ use perform_engine::controller::map::ControllerMap;
 use perform_engine::controller::rekordbox::{import_csv, import_file, list, DEFAULT_DIR};
 use perform_engine::controller::runner::Runner;
 use perform_engine::core::{Core, CoreHandle};
+use perform_engine::fx::FxKind;
+use perform_engine::xdjaz_map::CtlEvent;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -157,4 +159,244 @@ Cue,Cue,Button,900C,0,1,,,,,,,,Fast,
     assert_eq!(got.iter().filter(|g| g.0 == "B0 22").count(), 1, "{got:?}");
     assert_eq!(got.iter().find(|g| g.0 == "B6 1F").unwrap().1, "master_volume", "the ordinary row keeps it");
     assert!(!got.iter().any(|g| g.1 == "deck.play_toggle" || g.1 == "crossfader"), "{got:?}");
+}
+
+// ---------------------------------------------------------------- the buttons next to them
+
+/// The same check for each unit: load, beat FX, loop, memory cues, sync, tempo range, pads; then what only one has.
+fn buttons(map: ControllerMap, flx10: bool) {
+    let mut rig = Rig::new(map);
+    rig.h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut rig.core, secs(1.0));
+    let press = |r: &mut Rig, st: u8, n: u8| {
+        let c = r.midi(&[st, n, 0x7F]);
+        r.midi(&[st, n, 0]);
+        c
+    };
+    // LOAD asks the app once per press.
+    rig.r.take_events();
+    press(&mut rig, 0x96, 0x46);
+    press(&mut rig, 0x96, 0x47);
+    let ev = rig.r.take_events();
+    assert!(matches!(ev[..], [CtlEvent::Load { deck: 0 }, CtlEvent::Load { deck: 1 }]), "{ev:?}");
+
+    // LOAD twice: the other deck's track at the same place (asked of the app). Not on a deck that plays.
+    press(&mut rig, 0x96, 0x47);
+    let ev = rig.r.take_events();
+    assert!(matches!(ev[..], [CtlEvent::InstantDouble { deck: 1, from: 0 }]), "{ev:?}");
+    press(&mut rig, 0x96, 0x46);
+    press(&mut rig, 0x96, 0x46);
+    let ev = rig.r.take_events();
+    assert!(matches!(ev[..], [CtlEvent::Load { deck: 0 }, CtlEvent::Load { deck: 0 }]), "{ev:?}");
+
+    // LOOP: nothing is sent for the light until a loop runs; then the unit's buttons send 1/2 and 2X.
+    let says = |r: &mut Rig, force: bool| {
+        let s = r.h.snapshot();
+        let l = r.r.led_updates(&s, force);
+        l.chunks(3).filter(|m| m[0] == 0x9F && m[1] == 0x04).map(|m| m[2]).collect::<Vec<_>>()
+    };
+    assert!(says(&mut rig, true).is_empty(), "no loop: nothing is sent, not even off");
+    rig.h.command(Command::Loop { deck: 0, beats: 4.0 }).unwrap();
+    render(&mut rig.core, secs(0.05));
+    assert_eq!(says(&mut rig, false), vec![0x7F]);
+    assert!(says(&mut rig, false).is_empty(), "sent once");
+    press(&mut rig, 0x90, 0x12);
+    assert_eq!(rig.h.snapshot().decks[0].loop_beats, 2.0, "1/2");
+    press(&mut rig, 0x90, 0x13);
+    press(&mut rig, 0x90, 0x13);
+    assert_eq!(rig.h.snapshot().decks[0].loop_beats, 8.0, "2X");
+    rig.h.command(Command::Loop { deck: 0, beats: 0.0 }).unwrap();
+    render(&mut rig.core, secs(0.05));
+    assert_eq!(says(&mut rig, false), vec![0], "cleared after the loop");
+    assert!(says(&mut rig, true).is_empty(), "and then quiet");
+    assert!(rig.r.goodbye().windows(3).any(|w| w == [0x9F, 0x04, 0x00]), "cleared on leaving");
+
+    // Memory cues: store, delete, call.
+    let memory = |r: &mut Rig| r.h.snapshot().decks[0].memory.iter().filter(|m| !m.is_nan()).count();
+    let had = memory(&mut rig);
+    press(&mut rig, 0x90, 0x3D);
+    assert_eq!(memory(&mut rig), had + 1, "stored");
+    let c = press(&mut rig, 0x90, 0x51);
+    assert!(matches!(c[..], [Command::CallCue { deck: 0, direction: -1 }]), "{c:?}");
+    let c = press(&mut rig, 0x90, 0x53);
+    assert!(matches!(c[..], [Command::CallCue { deck: 0, direction: 1 }]), "{c:?}");
+    let c = press(&mut rig, 0x90, 0x3E);
+    assert!(matches!(c[..], [Command::MemoryCue { deck: 0, .. }]), "{c:?}");
+
+    // The tempo range goes round.
+    let before = rig.h.snapshot().decks[0].pitch_range;
+    press(&mut rig, 0x90, 0x60);
+    assert_ne!(rig.h.snapshot().decks[0].pitch_range, before);
+    // PAD FX while held; stems pad 1 = vocals; key shift pad.
+    rig.midi(&[0x97, 0x10, 0x7F]);
+    assert!(rig.h.snapshot().fx[2].on, "pad FX held");
+    rig.midi(&[0x97, 0x10, 0]);
+    assert!(!rig.h.snapshot().fx[2].on, "and let go");
+    let c = press(&mut rig, 0x97, 0x40);
+    assert!(matches!(c[..], [Command::StemPart { deck: 0, part: 1, .. }]), "{c:?}");
+    let c = press(&mut rig, 0x97, 0x70);
+    assert!(matches!(c[..], [Command::KeyShift { deck: 0, .. }]), "{c:?}");
+
+    // Beat FX: beats, tap (from the second one) and back to the track's tempo.
+    let beats = rig.h.snapshot().fx[0].beats;
+    press(&mut rig, 0x94, 0x4B);
+    assert!(rig.h.snapshot().fx[0].beats > beats);
+    press(&mut rig, 0x94, 0x4A);
+    assert_eq!(rig.h.snapshot().fx[0].beats, beats);
+    press(&mut rig, 0x94, 0x6B);
+    let c = press(&mut rig, 0x94, 0x6B);
+    assert!(matches!(c[..], [Command::FxTempo { bpm }] if bpm > 0.0), "{c:?}");
+    let c = press(&mut rig, 0x94, 0x66);
+    assert!(matches!(c[..], [Command::FxTempo { bpm }] if bpm == 0.0), "{c:?}");
+
+    if flx10 {
+        press(&mut rig, 0x90, 0x40);
+        assert!(rig.h.snapshot().decks[0].slip);
+        press(&mut rig, 0x90, 0x40);
+        assert!(!rig.h.snapshot().decks[0].slip);
+        // CALL stopped the deck: on again.
+        rig.h.command(Command::Play { deck: 0 }).unwrap();
+        render(&mut rig.core, secs(1.0));
+        // SLIP REVERSE held: backwards, then on from where the track would have been, slip off again.
+        let at = rig.h.snapshot().decks[0].position;
+        rig.midi(&[0x90, 0x15, 0x7F]);
+        render(&mut rig.core, secs(0.5));
+        let s = rig.h.snapshot().decks[0];
+        assert!(s.reverse && s.position < at, "{} from {at}", s.position);
+        rig.midi(&[0x90, 0x15, 0]);
+        render(&mut rig.core, secs(0.2));
+        let s = rig.h.snapshot().decks[0];
+        assert!(!s.reverse && !s.slip && (s.position - at - 0.74).abs() < 0.1, "{} from {at}", s.position);
+        // Tempo reset, crossfader sides.
+        rig.h.command(Command::Pitch { deck: 0, value: 0.03 }).unwrap();
+        press(&mut rig, 0x90, 0x41);
+        assert_eq!(rig.h.snapshot().decks[0].pitch, 0.0);
+        let mut side = |n: u8| {
+            press(&mut rig, 0x90, n);
+            rig.h.snapshot().decks[0].xf_assign
+        };
+        let (a, thru, b) = (side(0x16), side(0x1D), side(0x18));
+        assert!(a != thru && thru != b && a != b, "{a} {thru} {b}");
+        // LOW CUT ECHO is Echo without the lows, and the next effect has them again.
+        let c = press(&mut rig, 0x94, 0x20);
+        assert!(matches!(c[..], [Command::FxSelect { unit: 0, kind: FxKind::Echo }, Command::FxBands { unit: 0, bands: 6 }]), "{c:?}");
+        let c = press(&mut rig, 0x94, 0x24);
+        assert!(matches!(c[..], [Command::FxSelect { unit: 0, kind: FxKind::Reverb }, Command::FxBands { unit: 0, bands: 7 }]), "{c:?}");
+        // PART ISO: the EQ knob's middle is the whole part, all the way down none of it.
+        let c = rig.midi(&[0xB0, 0x0C, 0, 0xB0, 0x2C, 0]);
+        assert!(c.iter().any(|c| matches!(c, Command::Stem { deck: 0, stem: 0, level: Some(l), .. } if *l == 0.0)), "{c:?}");
+    } else {
+        // CH SELECT 1: FX1 on deck 1; 2: FX2 on deck 2, never the master. The one select button goes round.
+        press(&mut rig, 0x94, 0x47);
+        press(&mut rig, 0x95, 0x47);
+        let s = rig.h.snapshot();
+        assert!(s.fx[0].on && s.fx[0].channel == 0 && s.fx[1].on && s.fx[1].channel == 1, "{:?}", s.fx);
+        rig.h.command(Command::FxChannel { unit: 1, channel: perform_engine::fx::MASTER }).unwrap();
+        press(&mut rig, 0x95, 0x11);
+        assert_eq!(rig.h.snapshot().fx[1].channel, 1, "the switch itself");
+        let k = s.fx[0].kind;
+        press(&mut rig, 0x94, 0x63);
+        assert_ne!(rig.h.snapshot().fx[0].kind, k);
+        press(&mut rig, 0x94, 0x64);
+        assert_eq!(rig.h.snapshot().fx[0].kind, k, "SHIFT: back");
+    }
+}
+
+#[test]
+fn ddj_flx10_buttons() {
+    if let Some(m) = unit("DDJ-FLX10") {
+        buttons(m, true);
+    }
+}
+
+#[test]
+fn ddj_flx4_buttons() {
+    if let Some(m) = unit("DDJ-FLX4") {
+        buttons(m, false);
+    }
+}
+
+// ---------------------------------------------------------------- taking over, and the size of a turn
+
+/// In the app: a fader nobody hears takes over at once; one that is heard waits, and the app is told where it stands.
+#[test]
+fn a_fader_waits_only_where_it_is_heard() {
+    let Some(m) = unit("DDJ-FLX10") else { return };
+    let mut rig = Rig::new(m);
+    rig.r.live = true;
+    rig.r.connected(false);
+    // Deck 2 stands still: its fader is where the hand is at once.
+    rig.midi(&[0xB1, 0x13, 40, 0xB1, 0x33, 0]);
+    assert!((rig.h.snapshot().decks[1].volume - 40.0 / 128.0).abs() < 0.01);
+    assert!(rig.r.take_events().is_empty());
+    // Deck 1 plays at full volume; the fader stands at a third.
+    rig.h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut rig.core, secs(0.2));
+    for v in [40u8, 60, 80] {
+        assert!(rig.midi(&[0xB0, 0x13, v, 0xB0, 0x33, 0]).is_empty(), "no jump at {v}");
+    }
+    let ev = rig.r.take_events();
+    let CtlEvent::Pickup { control, deck: 0, hardware: Some(h), value } = &ev[..][0] else { panic!("{ev:?}") };
+    assert!(ev.len() == 1 && control == "deck.volume" && (h - 80.0 / 128.0).abs() < 0.01 && *value == 1.0, "{ev:?}");
+    rig.midi(&[0xB0, 0x13, 127, 0xB0, 0x33, 127]);
+    let ev = rig.r.take_events();
+    assert!(matches!(ev[..], [CtlEvent::Pickup { hardware: None, .. }]), "{ev:?}");
+    rig.midi(&[0xB0, 0x13, 64, 0xB0, 0x33, 0]);
+    assert!((rig.h.snapshot().decks[0].volume - 0.5).abs() < 0.01, "and follows");
+    // Crossfaded away: not heard, so the fader needs no pickup even after the screen moved it.
+    rig.h.command(Command::Crossfader { value: 1.0 }).unwrap();
+    render(&mut rig.core, secs(0.1));
+    let c = Command::Volume { deck: 0, value: 1.0 };
+    rig.r.note_external(&c);
+    rig.h.command(c).unwrap();
+    render(&mut rig.core, secs(0.1));
+    rig.midi(&[0xB0, 0x13, 20, 0xB0, 0x33, 0]);
+    assert!(rig.h.snapshot().decks[0].volume < 0.2);
+}
+
+/// One turn of the wheel is counted without touching the track, and sets the size of a turn.
+#[test]
+fn one_turn_sets_the_jog() {
+    let Some(m) = unit("DDJ-FLX10") else { return };
+    let mut rig = Rig::new(m);
+    rig.r.measure_jog(true);
+    rig.midi(&[0x90, 0x36, 0x7F]);
+    for _ in 0..150 {
+        assert!(rig.midi(&[0xB0, 0x22, 0x40 + 10]).is_empty());
+    }
+    rig.midi(&[0x90, 0x36, 0]);
+    assert_eq!(rig.r.jog_measured(), Some(1500.0));
+    assert_eq!(rig.r.measure_jog(false), Some(1500.0));
+    let turn = |r: &mut Rig| {
+        let c = r.midi(&[0xB0, 0x22, 0x41]);
+        let [Command::Jog { delta, .. }] = c[..] else { panic!("{c:?}") };
+        delta
+    };
+    let before = turn(&mut rig);
+    rig.r.set_jog_ticks(1500.0);
+    assert!((turn(&mut rig) / before - 720.0 / 1500.0).abs() < 1e-9);
+}
+
+/// The unit's own level knobs: followed, unless the user leaves them to the unit.
+#[test]
+fn flx4_level_knobs_can_be_left_to_the_unit() {
+    let Some(m) = unit("DDJ-FLX4") else { return };
+    let mut rig = Rig::new(m);
+    assert!(!rig.midi(&[0xB6, 0x08, 0x20, 0xB6, 0x28, 0]).is_empty());
+    rig.r.leave_levels = true;
+    assert!(rig.midi(&[0xB6, 0x08, 0x40, 0xB6, 0x28, 0, 0xB6, 0x0D, 0x40, 0xB6, 0x2D, 0]).is_empty());
+}
+
+/// What each unit reaches, for the feature map: `cargo test … -- --ignored --nocapture reach`.
+#[test]
+#[ignore]
+fn print_reach() {
+    for u in ["DDJ-FLX10", "DDJ-FLX4"] {
+        let Some(m) = unit(u) else { continue };
+        let r = import_file(&Path::new(DEFAULT_DIR).join(format!("{u}.midi.csv"))).unwrap();
+        for x in &r.map.unmapped { println!("UNMAPPED|{u}|{}|{}|{}", x.function, x.midi, x.reason); }
+        for b in m.inputs.iter().filter(|b| b.deck.unwrap_or(0) == 0) {
+            println!("{u}|{}|{}|{:?}|{}|{}|{}", b.midi, b.action, b.layer, b.params, b.label, b.note.clone().unwrap_or_default());
+        }
+    }
 }

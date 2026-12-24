@@ -26,6 +26,9 @@ pub struct Track {
     pub gain_db: f64,
     /// [sound] The largest sample value in `samples`: the ceiling of the key-lock peak stage (`peakshave`).
     pub peak: f32,
+    /// More boost, dB, used only while the master limiter is there to take the peaks
+    /// (`limiter::auto_gain_over_db`; 0 until the loader sets it).
+    pub gain_over_db: f64,
 }
 
 /// The largest sample value (four at a time: 25 million samples in a few milliseconds, on the loader's thread).
@@ -56,7 +59,7 @@ impl Track {
             (w, grid.join().unwrap_or(0.0))
         });
         let peak = sample_peak(&samples);
-        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0, peak }
+        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0, gain_over_db: 0.0, peak }
     }
 
     /// Build from decoded audio at its own rate: resampling (both channels in parallel) and the
@@ -77,7 +80,7 @@ impl Track {
         };
         let frames = samples.len() / 2;
         let peak = sample_peak(&samples);
-        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0, peak })
+        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0, gain_over_db: 0.0, peak })
     }
 
     pub fn duration(&self) -> f64 {

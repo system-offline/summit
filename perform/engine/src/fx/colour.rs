@@ -172,6 +172,9 @@ impl ColourFx {
     pub fn set_filter_shape(&mut self, s: Shape) {
         self.dj.set_shape(s);
     }
+    pub fn set_filter_character(&mut self, c: crate::djfilter::Character) {
+        self.dj.set_character(c);
+    }
 
     fn filter(&mut self, buf: &mut [f32], n: usize) {
         for x in buf[..2 * n].chunks_mut(2 * EQ_BLOCK) {
@@ -203,18 +206,22 @@ impl ColourFx {
         }
         let mut wet = [0f32; 2 * REV_RUN];
         let wet = &mut wet[..buf.len()];
-        let mut fade = [0f32; REV_RUN];
-        for ((w, x), kf) in wet.chunks_exact_mut(2).zip(buf.chunks_exact(2)).zip(&mut fade) {
+        // (Wet gain, dry gain: far out the room takes over and the track steps back, `reverb::takeover`.)
+        let mut fade = [(0f32, 0f32); REV_RUN];
+        for ((w, x), g) in wet.chunks_exact_mut(2).zip(buf.chunks_exact(2)).zip(&mut fade) {
             self.param.next();
             let x_amt = self.amt.next().abs();
-            *kf = self.kfade.next();
-            (w[0], w[1]) = (x[0] * x_amt * *kf, x[1] * x_amt * *kf);
+            let kf = self.kfade.next();
+            (w[0], w[1]) = (x[0] * x_amt * kf, x[1] * x_amt * kf);
+            // (What goes in already follows the knob: the room's own level only rises over the outer half.)
+            let (wet_g, dry_g) = super::reverb::takeover(0.5 + 0.5 * x_amt * x_amt);
+            *g = (1.2 * wet_g * kf, 1.0 - (1.0 - dry_g) * kf);
         }
         self.rev.process(wet);
         *peak = peak.max(crate::simd::peak(wet));
-        for ((x, w), kf) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&fade) {
-            x[0] = flush(x[0] + w[0] * 1.2 * kf);
-            x[1] = flush(x[1] + w[1] * 1.2 * kf);
+        for ((x, w), (wet_g, dry_g)) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&fade) {
+            x[0] = flush(x[0] * dry_g + w[0] * wet_g);
+            x[1] = flush(x[1] * dry_g + w[1] * wet_g);
         }
     }
 
@@ -232,6 +239,7 @@ impl ColourFx {
             self.dub_tone = if a < 0.0 { (4500.0 * 0.2f32.powf(-a), 110.0) } else { (6500.0, 130.0 * 9f32.powf(a)) };
         }
         let (amt, param, kfade) = (&mut self.amt, &mut self.param, &mut self.kfade);
+        self.delays.end_in(8.0 / 0.75);
         self.delays.run(Voice::Dub, &mut buf[..2 * n], &mut self.ring, t, self.dub_tone, 1.0, peak, || {
             let (x, p, kf) = (amt.next().abs(), param.next(), kfade.next());
             Ctl { send: x * (1.6 - 0.6 * x) * kf, feedback: (0.35 + 0.5 * x + 0.7 * (p - 0.5)).clamp(0.0, 0.98), level: 1.15 * kf }

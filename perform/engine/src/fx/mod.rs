@@ -12,11 +12,14 @@
 //!   locks or frees. Parameters are smoothed, every effect fades in and out, echo / reverb tails
 //!   ring out after OFF ("spillover"), and an idle unit costs nothing.
 
+pub mod build;
 pub mod colour;
 pub mod crush;
 pub mod delays;
+pub mod jet;
 pub mod kit;
 pub mod modulation;
+pub mod pump;
 pub mod reverb;
 pub mod smash;
 pub mod time;
@@ -24,6 +27,7 @@ pub mod unit;
 
 use serde::{Deserialize, Serialize};
 
+pub use build::{Build, BuildKind, BuildSnap, BuildState};
 pub use colour::ColourFx;
 pub use unit::FxUnit;
 
@@ -53,12 +57,16 @@ pub const BEATS: [f64; 10] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 
 /// Of the effects that move in a cycle.
 pub const CYCLES: [f64; 12] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 pub const TRIPLETS: [f64; 7] = [1.0 / 12.0, 1.0 / 6.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 8.0 / 3.0, 4.0];
+/// Pump: how often it ducks.
+pub const PUMPS: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
+/// Step gate: the length of its eight steps together.
+pub const GATES: [f64; 5] = [0.5, 1.0, 2.0, 4.0, 8.0];
 /// Mobius: falling (slow to fast), then rising (fast to slow).
 pub const MOBIUS: [f64; 22] = [
     -64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, -0.5, -0.25, -0.125, -0.0625, //
     0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0,
 ];
-pub const FX_KINDS: usize = 17;
+pub const FX_KINDS: usize = 20;
 /// Longest free time (ms mode).
 pub const MAX_MS: f64 = 4000.0;
 pub const MAX_CYCLE_MS: f64 = 32000.0;
@@ -96,6 +104,12 @@ pub enum FxKind {
     TripletRoll,
     /// An endless rising or falling tone (negative beats: falling).
     Mobius,
+    /// [full] The sidechain feel: down on every beat and back up.
+    Pump,
+    /// [full] Eight steps over the beat value, each open or shut (`fx_steps`).
+    Gate,
+    /// [build] The music itself, endlessly rising or falling (negative beats: falling).
+    EndlessPhaser,
 }
 
 impl FxKind {
@@ -117,6 +131,9 @@ impl FxKind {
         FxKind::TripletFilter,
         FxKind::TripletRoll,
         FxKind::Mobius,
+        FxKind::Pump,
+        FxKind::Gate,
+        FxKind::EndlessPhaser,
     ];
     pub fn index(self) -> usize {
         FxKind::ALL.iter().position(|&k| k == self).unwrap_or(0)
@@ -143,7 +160,14 @@ impl FxKind {
             FxKind::TripletFilter => "triplet_filter",
             FxKind::TripletRoll => "triplet_roll",
             FxKind::Mobius => "mobius",
+            FxKind::Pump => "pump",
+            FxKind::Gate => "gate",
+            FxKind::EndlessPhaser => "endless_phaser",
         }
+    }
+    /// It goes one way for ever: up, or with negative beats down.
+    pub fn endless(self) -> bool {
+        matches!(self, FxKind::Mobius | FxKind::EndlessPhaser)
     }
     /// Effects that keep ringing after OFF (the input stops, the tail decays: "spillover").
     pub fn has_tail(self) -> bool {
@@ -167,12 +191,14 @@ impl FxKind {
             FxKind::Pitch | FxKind::VinylBrake => 1.0,
             FxKind::TripletFilter => 4.0,
             FxKind::TripletRoll => 1.0 / 3.0,
-            FxKind::Mobius => 16.0,
+            FxKind::Mobius | FxKind::EndlessPhaser => 16.0,
+            FxKind::Pump => 1.0,
+            FxKind::Gate => 2.0,
         }
     }
     /// It moves in a cycle (so the cycle may be long), instead of holding that much sound.
     pub fn cycles(self) -> bool {
-        matches!(self, FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius)
+        matches!(self, FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius | FxKind::EndlessPhaser | FxKind::Pump | FxKind::Gate)
     }
     pub fn max_ms(self) -> f64 {
         if self.cycles() {
@@ -185,7 +211,9 @@ impl FxKind {
     pub fn beat_list(self) -> &'static [f64] {
         match self {
             FxKind::TripletFilter | FxKind::TripletRoll => &TRIPLETS,
-            FxKind::Mobius => &MOBIUS,
+            FxKind::Mobius | FxKind::EndlessPhaser => &MOBIUS,
+            FxKind::Pump => &PUMPS,
+            FxKind::Gate => &GATES,
             k if k.cycles() && k != FxKind::Trans => &CYCLES,
             _ => &BEATS,
         }
@@ -380,10 +408,12 @@ pub struct FxState {
     pub units: Vec<FxUnitState>,
     pub colour: ColourState,
     pub beats: [f64; 10],
+    /// [build] One-knob builds, per deck. Additive.
+    pub build: BuildState,
 }
 
 impl FxState {
-    pub fn from_snap(units: &[FxSnap; FX_UNITS], colour: &ColourSnap) -> FxState {
+    pub fn from_snap(units: &[FxSnap; FX_UNITS], colour: &ColourSnap, build: &BuildSnap) -> FxState {
         FxState {
             units: units
                 .iter()
@@ -408,6 +438,7 @@ impl FxState {
                 .collect(),
             colour: ColourState { kind: colour.kind.name(), value: colour.value, active: colour.active, param: colour.param },
             beats: BEATS,
+            build: build.into(),
         }
     }
 }
@@ -463,6 +494,8 @@ mod tests {
 pub struct FxPath {
     pub units: [Option<(FxKind, u8, bool)>; FX_UNITS],
     pub colour: Option<ColourKind>,
+    /// [build] Its flavor while it builds.
+    pub build: Option<BuildKind>,
 }
 
 /// Registered into `crate::fidelity::FX_HOOK`: the ledger lists each effect with a severity.
@@ -479,7 +512,7 @@ pub fn fidelity_items(d: &crate::state::DeckSnap, _deck: usize) -> Vec<(String, 
         };
         let sev = match kind {
             FxKind::Pitch | FxKind::VinylBrake | FxKind::Helix => 0.3,
-            FxKind::Roll | FxKind::TripletRoll | FxKind::Trans | FxKind::Noise | FxKind::Mobius => 0.2,
+            FxKind::Roll | FxKind::TripletRoll | FxKind::Trans | FxKind::Noise | FxKind::Mobius | FxKind::Gate => 0.2,
             _ => 0.1,
         };
         let mut name = format!("{unit} {}", kind.name().replace('_', " ").to_uppercase());
@@ -494,6 +527,9 @@ pub fn fidelity_items(d: &crate::state::DeckSnap, _deck: usize) -> Vec<(String, 
             name.push_str(&format!(" (stem FX: {})", parts.join("+")));
         }
         v.push((name, sev));
+    }
+    if let Some(b) = d.fx_path.build {
+        v.push((format!("Build {}", b.name().to_uppercase()), 0.2));
     }
     if let Some(c) = d.fx_path.colour {
         let sev = match c {
