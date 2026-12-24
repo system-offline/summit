@@ -544,3 +544,20 @@ fn pitch_an_octave_up_stays_in_its_buffer() {
     }
     assert!(worst < 0.02, "a corner of {worst}");
 }
+
+/// An external mixer, an echo on the channel of deck 5, eject: the echo piled up on the channel's last block, for ever.
+#[test]
+fn an_echo_rings_out_on_an_ejected_decks_own_channel() {
+    let (mut c, mut h) = core();
+    c.set_bypass_fx(true);
+    load(&mut h, 4, sine(71.0, 6.0, 0.4), Some(120.0));
+    send(&mut h, &[Command::FxChannel { unit: 0, channel: 4 }, Command::FxDepth { unit: 0, value: 0.8 }, Command::FxOn { unit: 0, on: true }, Command::Play { deck: 4 }]);
+    channels(&mut c, 400, 256);
+    send(&mut h, &[Command::Eject { deck: 4 }]);
+    let y = &channels(&mut c, 400, 256)[4];
+    assert!(corner(y) < 0.01, "a corner of {}", corner(y));
+    assert!(rms(&y[y.len() / 8..y.len() / 4]) > 0.005, "(it rings)");
+    send(&mut h, &[Command::FxOn { unit: 0, on: false }]);
+    channels(&mut c, 4000, 256);
+    assert!(rms(&channels(&mut c, 20, 256)[4]) == 0.0, "and ends");
+}

@@ -1472,7 +1472,7 @@ impl Core {
             let mut hook = LaneHook { units: &mut self.fx, out: out_c, src: src_c, sr: self.sr as f32, done: [[0.0; 2]; FX_UNITS] };
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
-                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding() || self.rings[d] || hook.units.iter().any(|u| u.in_lane && u.part != 0 && u.channel as usize == d && u.wants_process());
+                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding() || self.rings[d] || hook.units.iter().any(|u| u.channel as usize == d && (u.in_lane && u.part != 0 && u.wants_process() || deck.bypass_fx && u.audible()));
                 if live[d] {
                     deck.primes_left = self.primes_left;
                     deck.primes_full = self.primes_full;
