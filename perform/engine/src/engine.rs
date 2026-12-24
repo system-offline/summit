@@ -639,6 +639,12 @@ impl Engine {
         std::thread::Builder::new()
             .name("perform-sample".into())
             .spawn(move || {
+                // Two at a time: a full sampler doesn't take every core while the app starts.
+                static GATE: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
+                let _turn = GATE[i % 2].lock().unwrap_or_else(|e| e.into_inner());
+                if inner.sampler.lock().unwrap_or_else(|e| e.into_inner())[i].gen != gen {
+                    return; // another sound came in meanwhile
+                }
                 let r = crate::sampler::SampleAudio::load(std::path::Path::new(&path), inner.sr, spec.bpm, spec.beats);
                 inner.sampler_put(i, gen, path, r, &spec);
             })

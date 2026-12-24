@@ -153,6 +153,8 @@ extension SamplerPad {
             let s = engine.samplerSounds()
             if s.count == sounds.count, s != sounds { sounds = s }
         }
+        // Just changed here: the engine's next state may still be the old one.
+        guard CACurrentMediaTime() > ownUntil else { return n }
         if n.bank != bank, (0..<Self.banks).contains(n.bank) { bank = n.bank; save() }
         if n.cue != cue { cue = n.cue }
         if abs(n.volume - volume) > 1e-4 { volume = n.volume; save() }
@@ -168,8 +170,10 @@ extension SamplerPad {
     }
     func stop(_ i: Int) { send(#"{"type":"sampler_stop","slot":\#(i)}"#) }
     func stopAll() { send(#"{"type":"sampler_stop","slot":255}"#) }
-    func setBank(_ b: Int) { bank = b; send(#"{"type":"sampler_bank","bank":\#(b)}"#); save() }
-    func setVolume(_ v: Double) { volume = min(max(v, 0), 1); send(#"{"type":"sampler_volume","value":\#(volume)}"#); save() }
+    @ObservationIgnored private var ownUntil = 0.0
+    private func mine() { ownUntil = CACurrentMediaTime() + 0.15 }
+    func setBank(_ b: Int) { mine(); bank = b; send(#"{"type":"sampler_bank","bank":\#(b)}"#); save() }
+    func setVolume(_ v: Double) { mine(); volume = min(max(v, 0), 1); send(#"{"type":"sampler_volume","value":\#(volume)}"#); save() }
     func toggleCue() { send(#"{"type":"sampler_cue","on":\#(!cue)}"#) }
 
     // MARK: filling
