@@ -194,7 +194,7 @@ pub struct Led {
     /// `vinyl`, `shift`, `deck.playing`, `deck.at_cue`, `deck.synced`, `deck.pfl`, `deck.keylock`,
     /// `deck.loaded`, `deck.hotcue` {index}, `deck.loop` {beats}, `deck.loop_active`, `deck.master`,
     /// `deck.quantize`, `deck.key_sync`; [fx] `fx.on` {unit}, `fx.channel` {unit, channel},
-    /// `sampler.pad` {index}, `sampler.cue`,
+    /// `sampler.pad` {index}, `sampler.cue`, `pad_mode` {mode},
     /// `fx.part` {unit, part}, `fx.kind` {unit, kind}, `fx.pad` {unit, kind, beats}, `colour.kind`
     /// {kind}, `deck.stem_on` {part}.
     pub state: String,
@@ -377,6 +377,8 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("app.load", Bt, true, "", "browser", "Load selected track", "選択曲をロード"),
     a("app.browse", Rl, false, "", "browser", "Browse", "ブラウズ"),
     a("app.browse_press", Bt, false, "", "browser", "Browse press", "ブラウズ決定"),
+    // [ctlview] The unit's pad mode button ({mode}): the app shows those pads.
+    a("app.pad_mode", Bt, true, "mode", "controller", "Pad mode", ""),
     a("app.back", Bt, false, "", "browser", "Back", "戻る"),
     a("ignore", Bt, false, "", "controller", "Ignore (note only)", "無視"),
     a("none", Bt, false, "", "controller", "No function", "機能なし"),

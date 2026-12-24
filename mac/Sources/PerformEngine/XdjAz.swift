@@ -19,6 +19,8 @@ public enum ControllerEvent: Equatable, Sendable {
     case back
     /// SHIFT + browse: zoom the waveforms (steps, + = closer).
     case zoom(delta: Int)
+    /// The unit's pads of a deck are in this mode now.
+    case padMode(deck: Int, mode: String)
     /// A fader or knob of the controller waits (where it stands, 0...1) or has taken over (nil).
     case pickup(control: String, deck: Int, hardware: Double?)
 }
@@ -146,6 +148,7 @@ extension Engine {
             case "browse_press": return .browsePress
             case "back": return .back
             case "zoom": return .zoom(delta: e["delta"] as? Int ?? 0)
+            case "pad_mode": return .padMode(deck: deck, mode: e["mode"] as? String ?? "")
             case "pickup": return .pickup(control: e["control"] as? String ?? "", deck: deck, hardware: e["hardware"] as? Double)
             default: return nil
             }

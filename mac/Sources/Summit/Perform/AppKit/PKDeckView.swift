@@ -82,6 +82,8 @@ import SwiftUI
     private let padsLabel = PKLabel(PerfS.hotCuesTitle, font: PKFont.label(9), color: PKColor.faint, kern: 1.2)
     private let padRail = PKRail()
     private var pads: [PKPad] = []
+    /// [ctlview] The unit's pad mode and its pads.
+    private let padKey: PKPadModeKey, modePads: PKModePads
     private let loopsRow = PKView()
     private let loopLabel = PKLabel(PerfS.loopTitle, font: PKFont.label(9), color: PKColor.faint, kern: 1.2)
     private let loopIcon = PKSymbolView("repeat", size: 10, color: PKColor.faint)
@@ -123,6 +125,7 @@ import SwiftUI
         var emptyHint = false
         var audioOn = false
         var hideSlip = false, hideQ = false, hideLock = false, hideGrid = false   // [ctlview]
+        var padMode: PadMode?   // [ctlview] nil: FULL's hot cues
     }
 
     init(d: Int, model: PerformModel, state: PKScreenState, overview: PerformWaveView? = nil) {
@@ -133,6 +136,7 @@ import SwiftUI
         self.overview = overview ?? PerformWaveView(kind: .overview, deck: d)   // [warmups] made ahead by a sliced build
         stems = PKStemsRow(d: d, model: model, state: state)
         rangePicker = PKRangePicker(d: d, model: model)
+        padKey = PKPadModeKey(d: d); modePads = PKModePads(d: d, model: model)
         weak var me: PKDeckView?
         gridIcon = PKIconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) {
             if let id = me?.model.trackIDs[d] { GridEditorWindows.shared.open(uid: id) }
@@ -289,6 +293,8 @@ import SwiftUI
         padRail.set(pads)
         addSubview(padsLabel)
         addSubview(padRail)
+        addSubview(modePads)
+        addSubview(padKey)
 
         // loops + jump (in one row container for the anchor)
         loopKeys = [1.0, 2.0, 4.0, 8.0].map { b in
@@ -339,7 +345,7 @@ import SwiftUI
         rangeButton.action = { [weak self] in
             guard let self else { return }
             let r = m.decks[d].pitchRange
-            let next: Double = r < 12 ? 16 : r < 30 ? 50 : 8
+            let all = self.rangePicker.choices, next = all.first { $0 > r + 0.5 } ?? all[0]
             if m.audioOn { m.setPitchRange(d, next) } else { self.model.refuse(d, PerfS.audioOffHint) }
         }
         for v in [tempoTitle, fader, pitchReadout, rangeButton] as [NSView] { addSubview(v) }
@@ -412,6 +418,7 @@ import SwiftUI
         let cv = CtlView.shared
         n.hideSlip = cv.hides(d, .slip, active: deck.slip); n.hideQ = cv.hides(d, .quantize, active: deck.quantize)
         n.hideLock = cv.hides(d, .keylock, active: deck.keylock); n.hideGrid = cv.hides(d, .grid, active: n.dynamic)
+        n.padMode = cv.forDeck[d].table == nil ? nil : CtlPads.shared.mode[d]
         if n.hideSlip != s.hideSlip || n.hideQ != s.hideQ { fRail.set((n.hideSlip ? [] : [slipKey]) + (n.hideQ ? [] : [qKey]) + [fMaster]) }
 
         // header
@@ -508,6 +515,9 @@ import SwiftUI
             g.reason = gridReason.map { r in (n.gridCheck.map { PerfS.gridNotChecked($0) + "\n" } ?? "") + r }   // [onebar]
             g.help = gridHelp
         }
+        let ranges = cv.forDeck[d].table?.ranges ?? PKRangePicker.full
+        if rangePicker.choices != ranges || rangePicker.range != deck.pitchRange { needsLayout = true }
+        rangePicker.choices = ranges
         rangePicker.range = deck.pitchRange
         overflow.active = overflowPopover?.isShown == true || PerformStemsModel.shared.deck[d].active
         moreButton.symbol = more ? "chevron.up" : "chevron.down"
@@ -529,6 +539,12 @@ import SwiftUI
             p.at = deck.hotcues[i]
             p.reason = reason
             p.compact = four
+        }
+
+        if let k = n.padMode {
+            padKey.table = cv.forDeck[d].table; padKey.mode = k
+            modePads.table = cv.forDeck[d].table; modePads.reason = reason; modePads.mode = k
+            modePads.refresh()
         }
 
         // loops + jump
@@ -601,13 +617,18 @@ import SwiftUI
         if !showFeatures { show(memCount, false) }
         if showFeatures { y += layoutFeature(x: cx0, y: y, w: cw) + gap }
         let padsShown = four || showMore
-        show(padRail, padsShown)
-        show(padsLabel, showMore)
+        let unitPads = s.padMode != nil, other = unitPads && s.padMode != .hotCue
+        show(padRail, padsShown && !other)
+        show(modePads, padsShown && other)
+        show(padsLabel, showMore && !unitPads)
+        show(padKey, padsShown && unitPads)
         show(loopsRow, padsShown)
         show(stems, showMore)
         if four {
             for p in pads { p.compact = true }
-            place(padRail, CGRect(x: cx0, y: y, width: cw, height: 20))
+            let kw = unitPads ? PKPadModeKey.oneLine + 4 : 0
+            place(padKey, CGRect(x: cx0, y: y, width: PKPadModeKey.oneLine, height: 20))
+            place(other ? modePads : padRail, CGRect(x: cx0 + kw, y: y, width: cw - kw, height: 20))
             y += 20 + gap
             y += layoutLoops(x: cx0, y: y, w: cw, fourRow: true) + gap
         } else if showMore {
@@ -615,7 +636,8 @@ import SwiftUI
             let lh = padsLabelHeight()
             let rh = max(24, lh)
             padsLabel.place(in: CGRect(x: cx0, y: y + ((rh - lh) / 2).rounded(), width: 38, height: lh))
-            place(padRail, CGRect(x: cx0 + 42, y: y + ((rh - 24) / 2).rounded(), width: cw - 42, height: 24))
+            place(padKey, CGRect(x: cx0, y: y + ((rh - 24) / 2).rounded(), width: PKPadModeKey.twoLines, height: 24))
+            place(other ? modePads : padRail, CGRect(x: cx0 + 42, y: y + ((rh - 24) / 2).rounded(), width: cw - 42, height: 24))
             y += rh + gap
             y += layoutLoops(x: cx0, y: y, w: cw, fourRow: false) + gap
             place(stems, CGRect(x: cx0, y: y, width: cw, height: 25))

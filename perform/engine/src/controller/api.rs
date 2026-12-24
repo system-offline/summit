@@ -18,6 +18,7 @@
 //! | `connect` | `{port, map?}` | `true` (map applied first) |
 //! | `units.set` | `{dir?, prefs: {port: {auto, jog_ticks?, leave_levels}}}` | `true` (known units connect by themselves from here on) |
 //! | `jog.measure` | `{on}` | the ticks counted (one turn of the jog; nothing plays meanwhile) |
+//! | `pads.table` | – | what the pads do in each mode |
 //! | `jog.ticks` | – | the count so far (null: not counting) |
 //! | `events` | – | controller requests for the app (load, browse) — also merged into `take_controller_events` |
 
@@ -64,7 +65,7 @@ impl Engine {
     pub fn controller_call(&self, method: &str, p: &Value) -> Result<Value, String> {
         let r = self.controller_call_inner(method, p);
         // [akdecks] an edit (map, bindings, learn, connect…) moves the Controllers change counter
-        if !matches!(method, "state" | "monitor" | "map.get" | "events" | "jog.ticks") {
+        if !matches!(method, "state" | "monitor" | "map.get" | "events" | "jog.ticks" | "pads.table") {
             self.inner.ctl_changed();
         }
         r
@@ -146,6 +147,12 @@ impl Engine {
             "jog.measure" => {
                 let on = param(p, "on")?.as_bool().ok_or("on must be true or false")?;
                 Ok(json!(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).measure_jog(on)))
+            }
+            "pads.table" => {
+                use super::rekordbox::*;
+                use crate::xdjaz_map as az;
+                Ok(json!({"modes": PAD_MODES, "pad_fx1": PAD_FX1, "pad_fx2": PAD_FX2, "beat_jump": az::PAD_JUMP_BEATS, "beat_loop": az::PAD_LOOP_BEATS,
+                          "key_shift": az::PAD_KEY_SHIFT, "az_stems": az::PAD_STEMS, "ranges": az::TEMPO_RANGES}))
             }
             "jog.ticks" => Ok(json!(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).jog_measured())),
             "connect" => {

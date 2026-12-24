@@ -47,7 +47,12 @@ import UniformTypeIdentifiers
         } else { PerformModel.shared.removeSink(self) }
     }
 
+    /// [ctlview] A controller's view: only the sampler controls it has; headphones stay while they are on.
+    private var has: Set<CtlLayout.SamplerKey>? { didSet { if has != oldValue { needsLayout = true } } }
     private func refresh() {
+        let t = CtlView.shared.forMixer
+        has = t.map { model.cue ? $0.sampler.union([.cue]) : $0.sampler }
+        title.set(t != nil && !has!.contains(.bank) ? "\(SamplerS.title.uppercased()) \(["A", "B", "C", "D"][model.bank])" : SamplerS.title.uppercased(), color: PKColor.faint)
         banks.selected = model.bank
         cue.active = model.cue
         for p in pads {
@@ -72,13 +77,15 @@ import UniformTypeIdentifiers
         super.layout()
         let W = bounds.width, x0 = Tokens.s3
         let H = bounds.height, small = H < Self.full, ph: CGFloat = small ? 23 : 30
-        show(title, !small)
-        title.place(in: CGRect(origin: CGPoint(x: x0, y: 5), size: title.ideal))
+        let bank = has?.contains(.bank) != false, lvl = has?.contains(.level) != false, hp = has?.contains(.cue) != false, st = has == nil
+        show(title, !small || !bank)
+        show(banks, bank); show(level, lvl); show(cue, hp); show(stop, st)
+        title.place(in: CGRect(origin: CGPoint(x: x0, y: bank ? 5 : ((H - title.ideal.height) / 2).rounded()), size: title.ideal))
         place(banks, CGRect(x: x0, y: small ? 16 : 27, width: banks.idealWidth, height: banks.idealHeight))
         let kh = 26 + 3 + PerformKnobView.knobTextH
         place(level, CGRect(x: x0 + banks.idealWidth + 8, y: ((H - kh) / 2).rounded(), width: 34, height: kh))
-        let bx = x0 + banks.idealWidth + 50, bw = max(cue.idealWidth, stop.idealWidth)
-        place(cue, CGRect(x: bx, y: small ? 4 : 13, width: bw, height: 22))
+        let bx = x0 + (bank ? banks.idealWidth : title.ideal.width) + (lvl ? 50 : 8), bw = !hp && !st ? 0 : max(cue.idealWidth, stop.idealWidth)
+        place(cue, CGRect(x: bx, y: !st ? ((H - 22) / 2).rounded() : small ? 4 : 13, width: bw, height: 22))
         place(stop, CGRect(x: bx, y: small ? 28 : 40, width: bw, height: 22))
         let left = bx + bw + Tokens.s3
         let gap: CGFloat = 4, middle: CGFloat = 14

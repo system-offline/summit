@@ -191,7 +191,7 @@ import SwiftUI
         weak var me: PKHeaderView?
         rec = state.island(PKRecSlot(ui: ui) { s in me?.recSize = s })
         ctl = PKFlatButton("", kind: .outline) { }
-        samplerKey = PKFlatButton(SamplerS.title, icon: "square.grid.4x3.fill", kind: .ghost) { PKPrefs.shared.sampler.toggle() }
+        samplerKey = PKFlatButton(SamplerS.title, icon: "square.grid.4x3.fill", kind: .ghost) { CtlPads.shared.toggleStrip() }
         sideIcon = PKIconButton("sidebar.left", size: 11, help: PerfS.sidebarHelp) { }
         sideFlat = PKFlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost) { }
         audio = PKFlatButton("", kind: .primary) { }
@@ -323,7 +323,7 @@ import SwiftUI
         sideIcon.active = side
         sideFlat.active = side
         let ss = !n || !open
-        samplerKey.active = PKPrefs.shared.sampler
+        samplerKey.active = CtlPads.shared.strip
         samplerKey.title = n ? "" : SamplerS.title
         // audio
         audio.title = n ? "" : audioOn ? PerfS.stopAudio : PerfS.startAudio

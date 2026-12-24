@@ -161,6 +161,8 @@ pub const PAD_FX2: [(&str, f64); 16] = [
     ("noise", 4.0),
     ("ping_pong", 0.5),
 ];
+/// [ctlview] Pad modes in the order of the pads' notes (`97 <mode><pad>` on the DDJ-FLX10 and DDJ-FLX4).
+pub const PAD_MODES: [&str; 8] = ["hot_cue", "pad_fx1", "beat_jump", "sampler", "stems", "pad_fx2", "beat_loop", "key_shift"];
 /// [fx] Stems pads (the FLX10's KEYBOARD pad mode; Summit has no keyboard mode): pads 1–4 mute
 /// vocal / drums / bass / inst, 5–8 stem FX while held (echo on the vocal, roll on the drums,
 /// reverb on the vocal, trans on the drums), 9–12 solo, 13 all stems back.
@@ -351,6 +353,15 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         "PartIsolatorVocal" => return Some(("deck.part_level", json!({"part": crate::fx::PART_VOCALS}))),
         "PartIsolatorDrums" => return Some(("deck.part_level", json!({"part": crate::fx::PART_DRUMS}))),
         "PartIsolatorInst" => return Some(("deck.part_level", json!({"part": crate::fx::PART_INST3}))),
+        // [ctlview] The unit's pad modes, by its own names.
+        "PadMode1" | "HotCue" => return Some(("app.pad_mode", json!({"mode": PAD_MODES[0]}))),
+        "PadMode2" | "PadFx1" => return Some(("app.pad_mode", json!({"mode": PAD_MODES[1]}))),
+        "PadMode3" | "BeatJump" => return Some(("app.pad_mode", json!({"mode": PAD_MODES[2]}))),
+        "PadMode4" | "Sampler" => return Some(("app.pad_mode", json!({"mode": PAD_MODES[3]}))),
+        "PadMode5" | "Keyboard" => return Some(("app.pad_mode", json!({"mode": PAD_MODES[4]}))),
+        "PadMode6" | "PadFx2" => return Some(("app.pad_mode", json!({"mode": PAD_MODES[5]}))),
+        "PadMode7" | "BeatLoop" => return Some(("app.pad_mode", json!({"mode": PAD_MODES[6]}))),
+        "PadMode8" | "KeyShift" => return Some(("app.pad_mode", json!({"mode": PAD_MODES[7]}))),
         "Zoom" => Some("app.zoom"),
         "ForwardAndLoad" => Some("app.load"),
         // [sampler]
@@ -488,6 +499,7 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
         "deck.hotcue" => return Some(("deck.hotcue", p.clone())),
         "sampler.pad" => return Some(("sampler.pad", p.clone())),
         "sampler.cue_toggle" => "sampler.cue",
+        "app.pad_mode" => return Some(("pad_mode", p.clone())),
         "fx.on_toggle" | "fx.on_hold" => return Some(("fx.on", p.clone())),
         "fx.tap" => return Some(("fx.tempo", Value::Null)),
         "fx.channel" => return Some(("fx.channel", p.clone())),

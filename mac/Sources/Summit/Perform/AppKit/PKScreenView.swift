@@ -299,7 +299,7 @@ import SwiftUI
             }
             fxWasOpen = open
         }
-        if PKPrefs.shared.sampler != samplerOpen {   // [sampler]
+        if CtlPads.shared.strip != samplerOpen {   // [sampler]
             samplerOpen.toggle()
             if window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { animateFX = true }
             needsLayout = true

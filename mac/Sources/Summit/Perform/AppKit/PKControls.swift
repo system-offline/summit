@@ -509,8 +509,11 @@ final class PKMenuItem: NSMenuItem {
     var onRefuse: (String) -> Void = { _ in }
     var label = true { didSet { if label != oldValue { show(title, label); needsLayout = true } } }
     var narrow = false { didSet { if narrow != oldValue { needsLayout = true; rail.needsDisplay = true } } }
-    var range: Double = 8 { didSet { if range != oldValue { rail.needsDisplay = true; rail.setAccessibilityValue("±\(Int(range))") } } }
-    static let opts: [Double] = [8, 16, 50]
+    var range: Double = 8 { didSet { if range != oldValue { needsLayout = true; rail.needsDisplay = true; rail.setAccessibilityValue("±\(Int(range))") } } }
+    static let full: [Double] = [8, 16, 50]
+    /// [ctlview] What the unit's own button steps through; a range that is none of them is shown as well.
+    var choices = PKRangePicker.full { didSet { if choices != oldValue { needsLayout = true; rail.needsDisplay = true } } }
+    var opts: [Double] { choices.contains { abs($0 - range) < 0.5 } ? choices : (choices + [range]).sorted() }
     private let title = PKLabel(PerfS.rangeTitle, font: PKFont.label(9), color: PKColor.faint, kern: 1.2)
     private let rail = Opts()
 
@@ -529,7 +532,7 @@ final class PKMenuItem: NSMenuItem {
     required init?(coder: NSCoder) { fatalError() }
 
     var optW: CGFloat { narrow ? 25 : 30 }
-    var idealWidth: CGFloat { (label ? title.ideal.width + 5 : 0) + 3 * optW }
+    var idealWidth: CGFloat { (label ? title.ideal.width + 5 : 0) + CGFloat(opts.count) * optW }
     var idealHeight: CGFloat { 20 }
 
     override func layout() {
@@ -540,7 +543,7 @@ final class PKMenuItem: NSMenuItem {
             title.place(in: CGRect(x: 0, y: ((bounds.height - t.height) / 2).rounded(), width: t.width, height: t.height))
             x = t.width + 5
         }
-        place(rail, CGRect(x: x, y: ((bounds.height - 20) / 2).rounded(), width: 3 * optW, height: 20))
+        place(rail, CGRect(x: x, y: ((bounds.height - 20) / 2).rounded(), width: CGFloat(opts.count) * optW, height: 20))
     }
 
     fileprivate func pick(_ p: Double) {
@@ -559,7 +562,7 @@ final class PKMenuItem: NSMenuItem {
         override func draw(_ r: NSRect) {
             guard let o = owner else { return }
             let w = o.optW
-            for (k, p) in PKRangePicker.opts.enumerated() {
+            for (k, p) in o.opts.enumerated() {
                 let on = abs(o.range - p) < 0.5
                 let cell = CGRect(x: CGFloat(k) * w, y: 0, width: w, height: bounds.height)
                 if on {
@@ -585,15 +588,15 @@ final class PKMenuItem: NSMenuItem {
             guard let o = owner else { return }
             let p = convert(e.locationInWindow, from: nil)
             guard bounds.contains(p) else { return }
-            let k = min(max(Int(p.x / o.optW), 0), 2)
-            o.pick(PKRangePicker.opts[k])
+            let k = min(max(Int(p.x / o.optW), 0), o.opts.count - 1)
+            o.pick(o.opts[k])
         }
         override func accessibilityPerformIncrement() -> Bool { step(1) }
         override func accessibilityPerformDecrement() -> Bool { step(-1) }
         private func step(_ s: Int) -> Bool {
             guard let o = owner else { return false }
-            let k = PKRangePicker.opts.firstIndex { abs($0 - o.range) < 0.5 } ?? 0
-            o.pick(PKRangePicker.opts[min(max(k + s, 0), 2)])
+            let k = o.opts.firstIndex { abs($0 - o.range) < 0.5 } ?? 0
+            o.pick(o.opts[min(max(k + s, 0), o.opts.count - 1)])
             return true
         }
     }

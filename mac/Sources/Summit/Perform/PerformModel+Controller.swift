@@ -74,6 +74,8 @@ extension PerformModel {
         case .pickup(let control, let deck, let hardware):
             CtlPickups.shared.set(control, deck, hardware)
             wake()
+        case .padMode(let d, let mode):
+            if let m = PadMode(rawValue: mode) { CtlPads.shared.set(d, m); wake() }
         case .zoom(let n):
             PerformWaveZoom.zoom(by: pow(1.15, -Double(n)))   // clockwise: closer
         case .browsePress, .back:
@@ -126,6 +128,14 @@ extension PerformModel {
         })
     }
     func callCue(_ d: Int, _ direction: Int) { sendJSON(#"{"type":"call_cue","deck":\#(d),"direction":\#(direction)}"#) }
+
+    // [ctlview] What the unit's pads do.
+    func padJump(_ d: Int, _ beats: Double) { sendJSON(#"{"type":"beat_jump","deck":\#(d),"beats":\#(beats)}"#) }
+    func padKey(_ d: Int, _ semitones: Double) { sendJSON(#"{"type":"key_shift","deck":\#(d),"semitones":\#(semitones)}"#); wake() }
+    func padFX(_ d: Int, _ kind: String, _ beats: Double, part: Int, down: Bool) {
+        sendJSON(#"{"type":"fx_pad","unit":2,"deck":\#(d),"kind":"\#(kind)","beats":\#(beats),"part":\#(part),"down":\#(down)}"#)
+        wake()
+    }
 
     private func sendJSON(_ json: String) {
         guard let engine else { refuse(nil, PerfS.audioOffHint); return }

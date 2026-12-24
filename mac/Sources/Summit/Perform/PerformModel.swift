@@ -828,7 +828,7 @@ final class PerformModel {
                 // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
                 guard self.engine === engine else { self.slowBusy = false; return }
                 self.applySlow(st, ports: ports)
-                if let az, self.az != az { self.az = az }
+                if let az, self.az != az { self.az = az; if az.live { CtlPads.shared.follow(az: az.padMode) } }
             }
         }
     }
