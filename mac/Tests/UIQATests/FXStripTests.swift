@@ -74,9 +74,9 @@ extension UIQA {
         try await PerformSetTests.onScreen { h, _, m in
             try await PerformLayoutTests.load(decks)
             m.setDeckCount(decks); PKPrefs.shared.fxOpen = true; h.pump(1)
-            let real = PerformKnobView.buttonDown
-            PerformKnobView.buttonDown = { false }
-            defer { PerformKnobView.buttonDown = real; m.deckCount = 2 }
+            let real = PerformHold.buttonDown
+            PerformHold.buttonDown = { false }
+            defer { PerformHold.buttonDown = real; m.deckCount = 2 }
             for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
             let fx = PerformFXModel.shared
             for u in 0..<2 {
@@ -112,10 +112,10 @@ extension UIQA {
                 #expect(!e.fxState().units[u].on && e.fxState().units[u].beats == l[6], "let go")
                 #expect(!fx.unit(u).on && pad.face.at == 6)
                 // A tap shorter than any poll: it must not stay on. (The pad holding the mouse, as in the app.)
-                PerformKnobView.buttonDown = { true }
+                PerformHold.buttonDown = { true }
                 NSApp.postEvent(try hand.ev(.leftMouseUp, pad, at(3)), atStart: false)
                 try hand.send(.leftMouseDown, pad, at(3)); h.pump(0.2)
-                PerformKnobView.buttonDown = { false }
+                PerformHold.buttonDown = { false }
                 #expect(!pad.held && !e.fxState().units[u].on && !fx.unit(u).on, "a quick tap left the effect on")
                 // On already: it stays on.
                 try hand.click(Self.key(strip, PerformFXS.on, i))

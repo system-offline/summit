@@ -89,15 +89,7 @@ final class FXPadView: NSView {
     /// neither drop out half-way nor stay on because the release went to something else.
     override func mouseDown(with e: NSEvent) {
         press(e)
-        guard let w = window, PerformKnobView.buttonDown() else { return }
-        while held {
-            guard let n = w.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(timeIntervalSinceNow: 0.25),
-                                      inMode: .eventTracking, dequeue: true) else {
-                if !PerformKnobView.buttonDown() { letGo() }
-                continue
-            }
-            if n.type == .leftMouseUp { letGo() } else { slide(n) }
-        }
+        PerformHold.follow(self, active: { held }, drag: { slide($0) }, end: { _ in letGo() })
     }
     override func mouseDragged(with e: NSEvent) { slide(e) }
     override func mouseUp(with e: NSEvent) { letGo() }
