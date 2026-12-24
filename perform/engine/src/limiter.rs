@@ -183,8 +183,8 @@ impl Limiter {
     pub fn process(&mut self, x: &mut [f32]) -> f32 {
         let n = (x.len() / 2).min(MAX_BLOCK);
         let max = crate::simd::peak(&x[..2 * n]);
-        if max == 0.0 && self.silent {
-            return 1.0;
+        if max == 0.0 && self.silent && self.idle {
+            return 1.0; // (Not before it has let go: held through the silence, its gain sat on the next track's start.)
         }
         for c in 0..2 {
             for (y, f) in self.det[c][TAPS - 1..].iter_mut().zip(x[..2 * n].chunks_exact(2)) {

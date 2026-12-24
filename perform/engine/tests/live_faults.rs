@@ -75,6 +75,25 @@ fn loading_over_a_closed_filter_does_not_click() {
     assert!(corner(&y) < 0.002, "a corner of {}", corner(&y));
 }
 
+/// The limiter kept the gain it stood at through any silence, and turned the next track's start down with it.
+#[test]
+fn the_limiter_lets_go_in_silence() {
+    let mut l = perform_engine::limiter::Limiter::new(SR);
+    let (mut loud, mut quiet) = (sine(60.0, 2.0, 1.8), sine(60.0, 0.1, 0.5));
+    loud.chunks_mut(1024).for_each(|x| {
+        l.process(x);
+    });
+    for _ in 0..45 * SR as usize / 512 {
+        l.process(&mut [0.0; 1024]);
+    }
+    let was = quiet.clone();
+    quiet.chunks_mut(1024).for_each(|x| {
+        l.process(x);
+    });
+    let d = 2 * l.delay();
+    assert!(quiet[d..] == was[..was.len() - d], "not the track's own samples after 45 s of silence");
+}
+
 /// An echo on the vocals alone, on a track shifted in key: its time went with the key (an octave up: twice as long).
 #[test]
 fn a_stem_echo_keeps_its_beat_under_a_key_shift() {
