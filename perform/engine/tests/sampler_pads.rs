@@ -91,3 +91,12 @@ fn a_held_pad_keeps_its_slot() {
     r.feed(&[0x97, 0x30, 0x7F], &snap(0));
     assert_eq!(r.feed(&[0x97, 0x30, 0], &snap(1)), vec![Command::SamplerPad { slot: 0, down: false, deck: 0 }]);
 }
+
+/// Unplugged with a finger on a pad: a Hold sound stops.
+#[test]
+fn an_unplugged_az_lets_its_pads_go() {
+    let mut m = AzMapper::new();
+    m.feed(&[0x95, 0x11, 0x7F, 0x97, 0x12 + 0x12, 0x7F], &snap(1));
+    assert_eq!(m.release_sampler()[0], Command::SamplerPad { slot: 16, down: false, deck: 0 });
+    assert_eq!(m.release_sampler(), vec![]);
+}
