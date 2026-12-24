@@ -239,6 +239,20 @@ pub struct Deck {
     /// THERE, so a key change slows or hurries nothing while the old frames are still in it.
     step_ring: Vec<f32>,
     step_w: usize,
+    /// [perf] Key shift: the stretcher's next input, read ahead of time (`stretch_ahead_shifted`) so that its block
+    /// can be worked on over several callbacks as without a shift; `render_stretch` then takes these frames
+    /// instead of reading them again. Frames `pre_at..pre_n` are those from the read head on; `pre_h` is where the
+    /// next is read. With stems each is kept as the four sources' sums (`pre_raw`, `pre_norm`) and mixed when it is
+    /// taken, with the stem levels as they are then: a moving stem fader costs no second read. (`pre_buf`: the mix
+    /// as guessed for the stretcher. `pre_kind`: 0 the plain track, 1 sums, 2 read it again.)
+    pre_buf: Vec<f32>,
+    pre_raw: Vec<[[f32; 2]; 4]>,
+    pre_norm: Vec<f32>,
+    pre_kind: Vec<u8>,
+    pre_at: usize,
+    pre_n: usize,
+    pre_h: f64,
+    pre_step: f64,
     /// Calls still in `lat_hist` that were read with a step other than 1.
     lat_shifted: usize,
     lat_head: usize,
@@ -251,8 +265,12 @@ pub struct Deck {
     /// is part of `out_lat`. `keylock_peak` off (A/B, tests): the same delay, nothing else.
     peak: crate::peakshave::PeakShave,
     pub keylock_peak: bool,
+    /// Tests only: this ceiling instead of the track's (0 = the track's).
+    pub keylock_ceiling: f32,
     /// A/B and tests only: the key shift done by the stretcher itself, as before (set before the key is).
     pub legacy_key_shift: bool,
+    /// A/B and tests only: off = under a key shift nothing is read ahead (the sound is the same bit for bit).
+    pub key_shift_ahead: bool,
     /// Source frames of transient bias per unit of (tempo − 1) under keylock (0.3 × the
     /// stretcher's 30 ms interval on the default preset; 0 = unmeasured preset).
     stretch_bias: f64,
@@ -315,6 +333,8 @@ const PRIME_DUE: u64 = u64::MAX;
 /// together they give the first milliseconds after a jump their full level (tests/keylock_moves.rs).
 const PRIME_WEIGHT: f32 = 0.002;
 const PRIME_LEAD_S: f64 = 0.010;
+/// [perf] Room for the stretcher's input read ahead under a key shift (frames).
+const PRE_FRAMES: usize = 8192;
 /// Most input the stretcher is told ahead in one go.
 #[cfg(feature = "keylock")]
 const AHEAD_FRAMES: usize = 2048;
@@ -359,7 +379,7 @@ fn shift_step(semitones: f64) -> f64 {
 #[inline]
 fn read_at(table: &interp::SincTable, taps: &mut [f32], mix: &[f32], frames: usize, set: Option<&crate::stems::StemSet>, co: &[f32; 4], p: f64, step: f64) -> [f32; 2] {
     match set {
-        Some(s) => crate::stems::read(table, mix, s, co, frames, p, step, taps),
+        Some(s) => interp::read_stems(table, mix, s, co, frames, p, step, taps),
         None => interp::read(table, mix, frames, p, step, taps),
     }
 }
@@ -501,6 +521,14 @@ impl Deck {
             lat_hist: vec![(0, 0.0, 0.0); 512],
             shift_step: 1.0,
             shift_cur: 1.0,
+            pre_buf: vec![0f32; 2 * PRE_FRAMES],
+            pre_raw: vec![[[0f32; 2]; 4]; PRE_FRAMES],
+            pre_norm: vec![0f32; PRE_FRAMES],
+            pre_kind: vec![0u8; PRE_FRAMES],
+            pre_at: 0,
+            pre_n: 0,
+            pre_h: 0.0,
+            pre_step: 1.0,
             step_ring: vec![1.0; (in_lat as usize + 8 * CTRL * MAX_TEMPO as usize).next_power_of_two()],
             step_w: 0,
             lat_shifted: 0,
@@ -510,7 +538,9 @@ impl Deck {
             legacy_latency: false,
             peak: crate::peakshave::PeakShave::new(sample_rate),
             keylock_peak: true,
+            keylock_ceiling: 0.0,
             legacy_key_shift: false,
+            key_shift_ahead: true,
             stretch_bias: if cfg!(target_os = "android") { 0.0 } else { STRETCH_BIAS_S * sample_rate as f64 },
             stems: crate::stems::DeckStems::new(sample_rate, (3.0 * in_lat) as usize + 128),
             lane_mask: [0; crate::fx::LANES],
@@ -1421,6 +1451,7 @@ impl Deck {
             self.lat_shifted = src.lat_shifted;
             self.step_ring.copy_from_slice(&src.step_ring);
             (self.shift_cur, self.step_w) = (src.shift_cur, src.step_w);
+            (self.pre_at, self.pre_n) = (0, 0);
             self.pos = src.pos;
             self.read_head = src.read_head;
             self.stretch_frac = src.stretch_frac;
@@ -2048,11 +2079,16 @@ impl Deck {
         }
     }
 
-    /// [sound] What the peak stage lets through: the track's own largest sample (before gain, trim, EQ and
-    /// filter, which come after it; with stems muted or lowered the sound is below it and passes untouched).
+    /// [sound] What the peak stage lets through: the track's own largest sample, but no more than full scale
+    /// (before gain, trim, EQ and filter, which come after it; with stems muted or lowered the sound is below it
+    /// and passes untouched). Full scale because a file's few samples above it (an MP3's overshoot, one stray
+    /// peak) are no licence for the stretcher to put every hit there: with the file's peak alone the limiter got
+    /// no relief on such tracks. Measured against percentiles of the file's samples in
+    /// tests/keylock_quality.rs `ceilings`: this one brings the limiter back to what it does without key lock.
     fn peak_ceiling(&self) -> f32 {
         match &self.track {
-            Some(t) if self.keylock_peak => t.peak.max(1e-3),
+            Some(_) if self.keylock_peak && self.keylock_ceiling > 0.0 => self.keylock_ceiling,
+            Some(t) if self.keylock_peak => t.peak.clamp(1e-3, 1.0),
             _ => f32::MAX,
         }
     }
@@ -2170,10 +2206,10 @@ impl Deck {
         let tempo = self.tempo().max(0.01);
         let lat = self.stretch_latency(tempo);
         let lead = self.prime_lead();
+        let ceiling = self.peak_ceiling();
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         st.reset_weight(PRIME_WEIGHT);
         self.peak.reset();
-        let ceiling = if self.keylock_peak { track.peak.max(1e-3) } else { f32::MAX };
         self.head_xf_left = 0;
         self.head_back = 0.0;
         self.lat_n = 0;
@@ -2181,6 +2217,7 @@ impl Deck {
         self.lat_tempo = tempo;
         let step = self.shift_step;
         self.shift_cur = step;
+        (self.pre_at, self.pre_n) = (0, 0);
         self.step_ring.fill(step as f32);
         let head = (self.pos + lat).round().max(0.0);
         // [perf] Stagger: run the stretcher `k` output frames "before now" (on the audio just
@@ -2287,10 +2324,10 @@ impl Deck {
     fn take_tail(&mut self) {
         let n = self.xf_len;
         let (step, ratio) = (self.shift_cur, self.centre_step());
+        let ceiling = self.peak_ceiling();
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         let old_left = std::mem::take(&mut self.tail_left);
         let tempo = self.tail_tempo;
-        let ceiling = if self.keylock_peak { track.peak.max(1e-3) } else { f32::MAX };
         let (mut done, mut frac, mut h) = (0usize, 0.0f64, self.read_head.max(0.0) as usize);
         let shifted = step != 1.0 || self.read_head.fract() != 0.0;
         let mut hf = self.read_head;
@@ -2436,25 +2473,78 @@ impl Deck {
         st.work_ahead(buf, calls);
     }
 
-    /// `stretch_ahead` with a key shift: the stretcher's next input would have to be read (band-limited) twice,
-    /// once here and once when it is due, so only the part of the block that needs no new input is done ahead.
+    /// `stretch_ahead` with a key shift: the stretcher's next input is read (band-limited) here, ahead of time, told
+    /// to the stretcher, and kept for `render_stretch` to take, so nothing is read twice. Not while the key glides,
+    /// a seam is fading, stem lanes run or a loop's end lies ahead: then only the share of the block that needs no
+    /// new input is done ahead, and the stretcher computes the rest when it is due. What is heard is the same.
     #[cfg(feature = "keylock")]
-    fn stretch_ahead_shifted(&mut self, m: usize, tempo: f64, _lanes: bool) {
-        let step = self.centre_step();
-        let Some(st) = self.stretch.as_mut() else { return };
+    fn stretch_ahead_shifted(&mut self, m: usize, tempo: f64, lanes: bool) {
+        let ratio = self.centre_step();
+        let step = self.shift_cur;
+        let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         let Some(mut left) = st.frames_to_block() else { return };
         let calls = left / m + 1;
         let (mut frac, mut input) = (self.stretch_frac, 0usize);
         while left >= m {
-            let inf = frac + m as f64 * tempo / step;
+            let inf = frac + m as f64 * tempo / ratio;
             frac = inf - inf.floor();
             input += inf as usize;
             left -= m;
         }
-        input += (left as f32 * (frac + m as f64 * tempo / step).floor() as f32 / m as f32).round() as usize;
-        if st.ahead_wanted(input, calls).is_some() {
-            st.work_ahead(&[], calls);
+        input += (left as f32 * (frac + m as f64 * tempo / ratio).floor() as f32 / m as f32).round() as usize;
+        let Some((from, wanted)) = st.ahead_wanted(input, calls) else { return };
+        let n = wanted.min(if calls > 4 { AHEAD_FRAMES / 4 } else { AHEAD_FRAMES });
+        let steady = !lanes && step == self.shift_step && ratio == step && self.key_shift_ahead;
+        if self.pre_at == self.pre_n {
+            (self.pre_at, self.pre_n, self.pre_h, self.pre_step) = (0, 0, self.read_head, step);
         }
+        let have = self.pre_n - self.pre_at;
+        let more = (from + n).saturating_sub(have);
+        let room = self.pre_at + have + more <= PRE_FRAMES || have + more <= PRE_FRAMES;
+        let loop_ahead = self.loop_.is_some_and(|(_, le)| self.pre_h < le + step && self.pre_h + (more + 1) as f64 * step >= le);
+        if n == 0 || !steady || !room || loop_ahead || step != self.pre_step {
+            st.work_ahead(&[], calls);
+            return;
+        }
+        if self.pre_at + have + more > PRE_FRAMES {
+            // (Make room: what is left moves to the front.)
+            self.pre_buf.copy_within(2 * self.pre_at..2 * self.pre_n, 0);
+            self.pre_raw.copy_within(self.pre_at..self.pre_n, 0);
+            self.pre_norm.copy_within(self.pre_at..self.pre_n, 0);
+            self.pre_kind.copy_within(self.pre_at..self.pre_n, 0);
+            (self.pre_at, self.pre_n) = (0, have);
+        }
+        let active = self.stems.active();
+        let set = if active { self.stems.set.as_deref() } else { None };
+        let mut gains = self.stems.gains_ahead(have);
+        for _ in 0..more {
+            let i = self.pre_n;
+            let y = match set {
+                Some(set) => {
+                    let co = gains.advance();
+                    match interp::read_stems_sums(&self.sinc, &track.samples, set, track.frames, self.pre_h, step, &mut self.taps) {
+                        Some((sums, norm)) => {
+                            (self.pre_raw[i], self.pre_norm[i], self.pre_kind[i]) = (sums, norm, 1);
+                            interp::mix_sums(&sums, norm, &co, set.unit)
+                        }
+                        None => {
+                            self.pre_kind[i] = 2;
+                            interp::read_stems(&self.sinc, &track.samples, set, &co, track.frames, self.pre_h, step, &mut self.taps)
+                        }
+                    }
+                }
+                None => {
+                    self.pre_kind[i] = 0;
+                    interp::read(&self.sinc, &track.samples, track.frames, self.pre_h, step, &mut self.taps)
+                }
+            };
+            self.pre_buf[2 * i] = y[0];
+            self.pre_buf[2 * i + 1] = y[1];
+            self.pre_n += 1;
+            self.pre_h += step;
+        }
+        let a = self.pre_at + from;
+        st.work_ahead(&self.pre_buf[2 * a..2 * (a + n)], calls);
     }
 
     #[cfg(feature = "keylock")]
@@ -2495,6 +2585,9 @@ impl Deck {
         }
         let step = self.shift_cur;
         let shifted = step != 1.0 || self.read_head.fract() != 0.0;
+        if lanes || !shifted || step != self.pre_step {
+            (self.pre_at, self.pre_n) = (0, 0);
+        }
         let inf = self.stretch_frac + m as f64 * tempo / self.centre_step();
         let in_n = (inf.floor() as usize).min(self.in_buf.len() / 2);
         self.stretch_frac = inf - in_n as f64;
@@ -2519,6 +2612,7 @@ impl Deck {
                     self.head_xf_left = self.xf_len;
                     h -= le - ls;
                     self.head_back += le - ls;
+                    (self.pre_at, self.pre_n) = (0, 0);
                 }
             }
             // The seam: what the head was playing fades out under what it plays now (a hard splice
@@ -2540,9 +2634,9 @@ impl Deck {
                 if let (true, Some(st)) = (inside, &lset) {
                     let co = self.stems.advance();
                     let g = self.stems.gains();
-                    let mut raw = crate::stems::read_raw(&self.sinc, &track.samples, st, track.frames, h, step, &mut self.taps);
+                    let mut raw = interp::read_stems_raw(&self.sinc, &track.samples, st, track.frames, h, step, &mut self.taps);
                     if let Some((_, gx, o)) = xf {
-                        let old = crate::stems::read_raw(&self.sinc, &track.samples, st, track.frames, o, step, &mut self.taps);
+                        let old = interp::read_stems_raw(&self.sinc, &track.samples, st, track.frames, o, step, &mut self.taps);
                         for (r, q) in raw.iter_mut().flatten().zip(old.iter().flatten()) {
                             *r = q + (*r - q) * gx;
                         }
@@ -2559,6 +2653,25 @@ impl Deck {
                         y[0] -= t[0];
                         y[1] -= t[1];
                     }
+                    self.in_buf[2 * f] = y[0];
+                    self.in_buf[2 * f + 1] = y[1];
+                } else if self.pre_at < self.pre_n {
+                    // [perf] Read ahead already: mixed now, with the stem levels as they are.
+                    let co = if stems.is_some() { self.stems.advance() } else { [1.0, 0.0, 0.0, 0.0] };
+                    let i = self.pre_at;
+                    let y = match (self.pre_kind[i], stems, xf) {
+                        (0, None, None) => [self.pre_buf[2 * i], self.pre_buf[2 * i + 1]],
+                        (1, Some(st), None) => interp::mix_sums(&self.pre_raw[i], self.pre_norm[i], &co, st.unit),
+                        _ => {
+                            let mut y = read_at(&self.sinc, &mut self.taps, &track.samples, track.frames, stems, &co, h, step);
+                            if let Some((_, gx, o)) = xf {
+                                let old = read_at(&self.sinc, &mut self.taps, &track.samples, track.frames, stems, &co, o, step);
+                                y = [old[0] + (y[0] - old[0]) * gx, old[1] + (y[1] - old[1]) * gx];
+                            }
+                            y
+                        }
+                    };
+                    self.pre_at += 1;
                     self.in_buf[2 * f] = y[0];
                     self.in_buf[2 * f + 1] = y[1];
                 } else if inside {
@@ -2640,6 +2753,7 @@ impl Deck {
                 self.head_xf_left = self.xf_len;
                 h -= le - ls;
                 self.head_back += le - ls;
+                (self.pre_at, self.pre_n) = (0, 0);
             }
         }
         self.read_head = h;

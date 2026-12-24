@@ -224,6 +224,14 @@ impl Booth {
         self.transport_until = self.now() + 0.3;
     }
 
+    /// Put a one-second one-shot in a sampler slot, as the app's loader does.
+    pub fn sample(&mut self, slot: u8) {
+        let sr = self.sr;
+        let x: Vec<f32> = (0..sr).flat_map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / sr as f32).sin() * 0.2; 2]).collect();
+        let audio = Some(Arc::new(crate::sampler::SampleAudio::new(x, sr, None, None)));
+        self.h.send(Msg::Sample { slot, audio, mode: Default::default(), level: 1.0 }).unwrap();
+    }
+
     // ---------------------------------------------------------------- hands
 
     fn at(&mut self, dt: f64, a: Act) {
