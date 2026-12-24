@@ -20,12 +20,36 @@ struct SamplerPad: Codable, Equatable {
     var beats: Double?
     var bpm: Double?
 }
+extension SamplerPad {
+    /// Only the path has to be there: what is missing or unknown (a newer version's mode) gets its standard value.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let path = try c.decode(String.self, forKey: .path)
+        self.init(path: path, name: (try? c.decode(String.self, forKey: .name)) ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent,
+                  mode: (try? c.decode(Mode.self, forKey: .mode)) ?? .oneShot, level: (try? c.decode(Double.self, forKey: .level)) ?? 1,
+                  beats: try? c.decode(Double.self, forKey: .beats), bpm: try? c.decode(Double.self, forKey: .bpm))
+    }
+}
 
 @MainActor @Observable final class SamplerModel {
     static let shared = SamplerModel()
     static let banks = Engine.samplerBanks, perBank = 16
 
-    private struct File: Codable { var version = 1; var pads: [String: SamplerPad] = [:]; var bank = 0; var volume = 0.8 }
+    private struct File: Codable {
+        var version = 1; var pads: [String: SamplerPad] = [:]; var bank = 0; var volume = 0.8
+        init() {}
+        /// Each part by itself: one that can't be read doesn't take the others with it.
+        init(from d: Decoder) throws {
+            struct Pad: Decodable { let pad: SamplerPad?; init(from d: Decoder) { pad = try? SamplerPad(from: d) } }
+            let c = try d.container(keyedBy: CodingKeys.self)
+            pads = ((try? c.decode([String: Pad].self, forKey: .pads)) ?? [:]).compactMapValues(\.pad)
+            bank = (try? c.decode(Int.self, forKey: .bank)) ?? 0
+            volume = (try? c.decode(Double.self, forKey: .volume)) ?? 0.8
+        }
+    }
+    /// sampler.json holds something this version can't write back (damaged, or from a newer version): it is moved aside
+    /// before the first save, never written over.
+    @ObservationIgnored private var setAside = false
 
     private(set) var pads: [SamplerPad?] = Array(repeating: nil, count: Engine.samplerSlots)
     private(set) var sounds: [SamplerSound] = Array(repeating: SamplerSound(), count: Engine.samplerSlots)
@@ -52,11 +76,27 @@ struct SamplerPad: Codable, Equatable {
         guard f != folder else { return }
         saveNow()
         folder = f
-        let kept = (try? Data(contentsOf: f.appendingPathComponent("sampler.json"))).flatMap { try? JSONDecoder().decode(File.self, from: $0) } ?? File()
+        let url = f.appendingPathComponent("sampler.json"), data = try? Data(contentsOf: url)
+        let kept = data.flatMap { try? JSONDecoder().decode(File.self, from: $0) } ?? File()
         for i in pads.indices { pads[i] = kept.pads[String(i)] }
         bank = min(max(kept.bank, 0), Self.banks - 1)
         volume = min(max(kept.volume, 0), 1)
+        func object(_ d: Data?) -> NSDictionary? { d.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? NSDictionary }
+        setAside = FileManager.default.fileExists(atPath: url.path) && (object(data) == nil || object(data) != object(try? JSONEncoder().encode(now)))
         fillEngine()
+    }
+
+    private var now: File {
+        var f = File(); f.bank = bank; f.volume = volume
+        for (i, p) in pads.enumerated() { if let p { f.pads[String(i)] = p } }
+        return f
+    }
+
+    private init() {
+        // A change just before quitting is kept too.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { SamplerModel.shared.saveNow() }
+        }
     }
 
     private func save() {
@@ -68,12 +108,16 @@ struct SamplerPad: Codable, Equatable {
     func saveNow() {
         guard saveTimer != nil, let folder else { return }
         saveTimer?.invalidate(); saveTimer = nil
-        var f = File(); f.bank = bank; f.volume = volume
-        for (i, p) in pads.enumerated() { if let p { f.pads[String(i)] = p } }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try e.encode(f).write(to: folder.appendingPathComponent("sampler.json"), options: .atomic)
+            let url = folder.appendingPathComponent("sampler.json"), data = try e.encode(now)
+            if setAside {
+                // (moveItem never replaces a file: without room for the old one nothing is saved.)
+                try FileManager.default.moveItem(at: url, to: folder.appendingPathComponent("sampler kept \(UUID().uuidString.prefix(8)).json"))
+                setAside = false
+            }
+            try data.write(to: url, options: .atomic)
         } catch { toasts?.error(SamplerS.notSaved) }
     }
 
