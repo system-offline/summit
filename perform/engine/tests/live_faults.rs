@@ -75,6 +75,28 @@ fn loading_over_a_closed_filter_does_not_click() {
     assert!(corner(&y) < 0.002, "a corner of {}", corner(&y));
 }
 
+/// Roll pad on deck 1, then on deck 2: the loop had a piece of deck 1 in it.
+#[test]
+fn a_roll_on_the_next_deck_rolls_that_deck() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(1000.0, 5.0, 0.5), Some(120.0));
+    load(&mut h, 1, sine(100.0, 5.0, 0.5), Some(120.0));
+    let pad = |deck, down| Command::FxPad { unit: 2, deck, kind: FxKind::Roll, beats: 0.5, part: 0, down };
+    send(&mut h, &[Command::FxDepth { unit: 2, value: 1.0 }, Command::Play { deck: 0 }, Command::Play { deck: 1 }]);
+    render(&mut c, secs(1.0));
+    send(&mut h, &[pad(0, true)]);
+    render(&mut c, secs(0.4));
+    send(&mut h, &[pad(0, false)]);
+    render(&mut c, secs(0.1));
+    // Deck 1 out of the mix: nothing of its 1 kHz may be heard, whatever deck 2 rolls.
+    send(&mut h, &[Command::Volume { deck: 0, value: 0.0 }]);
+    render(&mut c, secs(0.11));
+    send(&mut h, &[pad(1, true)]);
+    let y = render(&mut c, secs(1.0));
+    assert!(corner(&y) < 0.003, "deck 1 in deck 2's roll: a corner of {}", corner(&y));
+}
+
 /// A roll begun with next to nothing recorded (just chosen, or a build knob flung over), then made shorter: its loop lay
 /// before the recording, and it rolled silence.
 #[test]

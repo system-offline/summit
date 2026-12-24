@@ -557,14 +557,14 @@ impl Core {
                 self.handle(FilterShape { resonance: s.resonance, width: s.width, drive: s.drive });
             }
             ColourParam { kind, value } => self.colour.iter_mut().chain(&mut self.colour_out).for_each(|c| c.set_param(kind, value)),
-            FxPart { unit, part } => self.fx[unit as usize].part = part,
+            FxPart { unit, part } => self.fx[unit as usize].set_part(part),
             FxPad { unit, deck, kind, beats, part, down } => {
                 let u = &mut self.fx[unit as usize];
                 if down {
                     u.set_kind(kind);
                     u.set_beats(beats);
                     u.set_channel(deck);
-                    u.part = part;
+                    u.set_part(part);
                     u.set_on(true);
                 } else if u.on && u.snap().kind == kind && u.snap().channel == deck && (u.beats() - beats).abs() < 1e-9 {
                     u.set_on(false);
