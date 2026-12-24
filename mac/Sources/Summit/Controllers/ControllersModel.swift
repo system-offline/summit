@@ -165,6 +165,7 @@ final class CtlModel {
     /// UI QA (Prewarm off) keeps the synchronous path: a block published later lands in swift-testing's outer run
     /// loop (any view update there that posts an event ends the test process: status 0 mid-run, release 30's train).
     func engineStarted(_ e: Engine) {
+        CtlPickups.shared.clear()   // [ctlview] a new engine waits for nothing
         let dir = Self.dir
         guard Prewarm.enabled else {
             loadSaved()
@@ -172,65 +173,23 @@ final class CtlModel {
             if let user = saved.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
                 _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
             }
-            Self.restoreUnits(e, saved: saved)
+            CtlUnits.push(e, CtlUnits.shared.prefs, dir: dir)
             return
         }
+        let units = CtlUnits.shared.prefs
         pollQueue.async {
             let list = Self.readSaved(dir)
             if let st = try? ControllerAPI.call(e, "state", as: ControllerEngineState.self),
                let user = list.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
                 _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
             }
-            Self.restoreUnits(e, saved: list)
+            CtlUnits.push(e, units, dir: dir)   // [ctlview] from here on known controllers connect by themselves
             RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { if CtlModel.shared.saved != list { CtlModel.shared.saved = list } } }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
     }
 
     // MARK: several controllers
-
-    /// A controller the user connected: it comes back at the next start with the map it had.
-    struct Remembered: Codable, Equatable, Sendable {
-        var port: String
-        var map: String   // the map's id
-        var on: Bool
-        var main: Bool
-    }
-    nonisolated static let rememberedKey = "controllers.units"
-    nonisolated static var remembered: [Remembered] {
-        UserDefaults.standard.data(forKey: rememberedKey).flatMap { try? JSONDecoder().decode([Remembered].self, from: $0) } ?? []
-    }
-
-    /// The main controller again if it is plugged in, and every other one (those connect when they are plugged in).
-    nonisolated private static func restoreUnits(_ e: Engine, saved: [ControllerMapDoc]) {
-        let list = remembered
-        guard !list.isEmpty, !PerformModel.isSnapshot, let st = try? ControllerAPI.call(e, "state", as: ControllerEngineState.self) else { return }
-        let builtin = (try? ControllerAPI.call(nil, "builtin", as: [ControllerMapDoc].self)) ?? []
-        let files = (try? ControllerAPI.call(nil, "rekordbox.list", as: [RekordboxCSVFile].self)) ?? []
-        for r in list {
-            let known = (saved + builtin).first { $0.id == r.map }
-            guard let m = try? JSONSerialization.jsonObject(with: ControllerAPI.encodeMap(known ?? bestMap(for: r.port, saved: saved, builtin: builtin, files: files))) else { continue }
-            if r.main {
-                guard r.on, st.port != r.port, st.ports.contains(r.port) else { continue }
-                _ = try? ControllerAPI.call(e, "connect", ["port": r.port, "map": m], as: Bool.self)
-            } else if let id = try? ControllerAPI.call(e, "unit.add", ["port": r.port, "map": m], as: Int.self), !r.on {
-                _ = try? ControllerAPI.call(e, "unit.on", ["unit": id, "on": false], as: Bool.self)
-            }
-        }
-    }
-
-    /// After the user connected, switched, removed a controller or changed its map.
-    private func rememberUnits() {
-        guard !PerformModel.isSnapshot else { return }
-        var list: [Remembered] = units.compactMap { u in
-            guard let p = u.port, !Self.isXdjAz(p) else { return nil }
-            return Remembered(port: p, map: u.map.id, on: u.on, main: u.unit == 0)
-        }
-        // The main one is unplugged right now: still remembered.
-        if !list.contains(where: \.main), let m = Self.remembered.first(where: \.main), !list.contains(where: { $0.port == m.port }) { list.append(m) }
-        guard list != Self.remembered, let d = try? JSONEncoder().encode(list) else { return }
-        UserDefaults.standard.set(d, forKey: Self.rememberedKey)
-    }
 
     /// The controllers the screen lists: the ports there are, then the added ones that aren't plugged in.
     struct Port: Equatable {
@@ -263,19 +222,23 @@ final class CtlModel {
     /// The table opens on the first decks the map plays (E F for a box beside the main controller).
     private func firstDecks() { deckPair = min(2, max(0, ((map?.routing ?? []).compactMap { $0 }.min() ?? 0) / 2)) }
 
-    func setOn(_ id: Int, _ on: Bool) {
-        unitCall("unit.on", ["unit": id, "on": on])
+    /// A controller's switch. On: it connects now if it is plugged in, and by itself from then on. Off: disconnected,
+    /// nothing stays held, and it stays so until Connect or the switch.
+    func setAuto(_ p: Port, _ on: Bool) {
+        CtlUnits.shared.change(p.port) { $0.auto = on }
+        if on {
+            if p.unit?.connected != true, p.present { connect(p.port) }
+        } else if let u = p.unit, let e = engine {
+            if unit == u.unit, u.unit != 0 { select(0) }
+            _ = try? ControllerAPI.call(e, u.unit == 0 ? "unit.on" : "unit.remove", ["unit": u.unit, "on": false], as: Bool.self)
+            poll()
+        }
     }
-    /// An added controller is no longer wanted.
-    func forget(_ id: Int) {
-        if unit == id { select(0) }
-        unitCall("unit.remove", ["unit": id])
-    }
-    private func unitCall(_ method: String, _ p: [String: Any]) {
-        guard let e = engine else { return }
-        do { _ = try ControllerAPI.call(e, method, p, as: Bool.self); error = nil } catch { self.error = error.localizedDescription }
-        poll()
-        rememberUnits()
+
+    /// The engine's number for the controller at `port` (0: the main one).
+    static func unit(at port: String) -> Int {
+        guard let e = PerformModel.shared.engine, let us = try? ControllerAPI.call(e, "units", as: [ControllerUnit].self) else { return 0 }
+        return us.first { $0.port == port }?.unit ?? 0
     }
 
     /// What one background poll read (applied on main by `apply`).
@@ -454,7 +417,7 @@ final class CtlModel {
         let m = bestMap(for: port)
         let main = units.first { $0.unit == 0 }
         do {
-            if main?.port != nil {
+            if let p = main?.port, p != port {
                 let id = try ControllerAPI.call(e, "unit.add", ["port": port, "map": try mapObject(m)], as: Int.self)
                 select(id)
             } else {
@@ -466,7 +429,6 @@ final class CtlModel {
         } catch { self.error = error.localizedDescription }
         poll()
         firstDecks()
-        rememberUnits()
     }
 
     func bestMap(for port: String) -> ControllerMapDoc { Self.bestMap(for: port, saved: saved, builtin: builtin, files: rekordboxFiles) }
@@ -497,7 +459,6 @@ final class CtlModel {
         } catch { self.error = error.localizedDescription }
         poll()
         firstDecks()
-        rememberUnits()
     }
 
     /// Edited maps are saved on every change. A built-in becomes the user's copy on the first edit.
@@ -509,9 +470,7 @@ final class CtlModel {
             m.name = CtlS.myCopy(m.name)
             if let e = engine { _ = try? ControllerAPI.call(e, "map.set", key: "map", value: m, unit: unit, as: Bool.self) }
             map = m
-            if let i = units.firstIndex(where: { $0.unit == unit }) { units[i].map.id = m.id; units[i].map.name = m.name }
-            rememberUnits()
-        }
+            }
         save(m)
     }
 

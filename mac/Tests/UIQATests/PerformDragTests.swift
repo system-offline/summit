@@ -136,14 +136,16 @@ extension UIQA {
             let mon = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .rightMouseDown]) { e in if e.type == .keyDown { keys += 1 } else { rights += 1 }; return nil }
             defer { if let mon { NSEvent.removeMonitor(mon) } }
             m.setFilter(0, 0.2); h.pump(0.1)
+            let f0 = CACurrentMediaTime(); c.n = 0; h.pump(1.5)   // (what the machine manages just now with nothing held)
+            let free = Double(c.n) / (CACurrentMediaTime() - f0); c.n = 0
             let from = m.playhead[0], t0 = CACurrentMediaTime()
             hand.hold(Self.line(p, CGVector(dx: 0, dy: -80), 100), step: 0.01) { i in
                 if i == 30 { NSApp.postEvent(hand.key("q", 12), atStart: false) }
                 if i == 40 { NSApp.postEvent(hand.event(.rightMouseDown, p), atStart: false); NSApp.postEvent(hand.event(.rightMouseUp, p), atStart: false) }
             }
             let s = CACurrentMediaTime() - t0
-            print(String(format: "[hold] %.2f s, %d frames, playhead %.2f s on", s, c.n, m.playhead[0] - from))
-            #expect(Double(c.n) > 30 * s, "the display stood still: \(c.n) frames in \(s) s")
+            print(String(format: "[hold] %.2f s, %.0f frames a second (%.0f with nothing held), playhead %.2f s on", s, Double(c.n) / s, free, m.playhead[0] - from))
+            #expect(Double(c.n) / s > 0.6 * free, "the display slows down: \(c.n) frames in \(s) s, \(free) a second with nothing held")
             #expect(m.playhead[0] - from > 0.6 * s, "the playhead stood still")
             #expect(keys == 1 && rights == 0, "keys \(keys), right clicks \(rights)")
             #expect(abs(k.shownValue - 0.7) < 0.02 && !k.isHeld)

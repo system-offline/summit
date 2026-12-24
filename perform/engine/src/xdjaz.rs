@@ -47,6 +47,18 @@ impl MidiInlet {
     }
 }
 
+/// Lets go of everything the unit could have been holding when it went away: the releases never
+/// come. Each does nothing on a deck that isn't held.
+pub(crate) fn releases(snap: &crate::state::Snapshot) -> Vec<crate::command::Command> {
+    use crate::command::Command;
+    let mut v: Vec<Command> =
+        (0..NDECK as u8).flat_map(|deck| [Command::JogTouch { deck, down: false }, Command::Cue { deck, down: false }]).collect();
+    if snap.fx[crate::fx::PAD_UNIT].on {
+        v.push(Command::FxOn { unit: crate::fx::PAD_UNIT as u8, on: false });
+    }
+    v
+}
+
 fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     let snap = inner.snapshot();
     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
@@ -203,6 +215,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         }
         if !live && s.was_live {
             let_go(&inner);
+            inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         s.was_live = live;
 

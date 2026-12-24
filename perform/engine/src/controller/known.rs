@@ -48,6 +48,11 @@ fn own_connection(port: &str) -> bool {
     port.to_uppercase().contains("XDJ-AZ")
 }
 
+/// A box beside the main controller: its map plays none of decks A and B.
+pub fn is_box(m: &ControllerMap) -> bool {
+    !m.routing.is_empty() && !m.routing.iter().flatten().any(|d| *d < 2)
+}
+
 fn has_port(m: &ControllerMap, port: &str) -> bool {
     let p = port.to_lowercase();
     m.ports.iter().any(|x| !x.is_empty() && p.contains(&x.to_lowercase()))

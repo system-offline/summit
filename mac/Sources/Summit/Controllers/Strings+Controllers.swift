@@ -10,9 +10,6 @@ enum CtlS {
     static var noPorts: String { L("ctl.noports", en: "No MIDI controller found. Plug one in over USB, or pair a Bluetooth one in Audio MIDI Setup › MIDI Studio.") }
     static var connect: String { L("ctl.connect", en: "Connect") }
     static var connected: String { L("ctl.connected", en: "Connected") }
-    static var turnOff: String { L("ctl.turnoff", en: "Turn off") }
-    static var turnOn: String { L("ctl.turnon", en: "Turn on") }
-    static var forget: String { L("ctl.forget", en: "Remove this controller") }
     static var notPlugged: String { L("ctl.notplugged", en: "Not plugged in") }
     static var isOff: String { L("ctl.isoff", en: "Off") }
     static var showUnit: String { L("ctl.showunit", en: "Click to see and change its mapping") }

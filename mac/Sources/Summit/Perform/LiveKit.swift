@@ -86,6 +86,17 @@ final class PerformLiveFaderView: PerformLiveView {
     var vertical = true
     var color = NSColor.white { didSet { if color != oldValue { drawn = nil } } }
     var label = "" { didSet { setAccessibilityLabel(label) } }
+    /// [ctlview] Where the controller's own fader stands while it waits to take over (0...1), else nil: drawn hollow, with
+    /// a line to the cap (the way it has to go).
+    var hardware: (() -> Double?)?
+    private lazy var ghost: CAShapeLayer = {
+        let l = CAShapeLayer()
+        l.actions = ["path": NSNull(), "hidden": NSNull()]
+        l.fillColor = nil; l.lineWidth = 1.5; l.strokeColor = CtlPickups.color.cgColor
+        layer?.addSublayer(l)
+        return l
+    }()
+    private var ghostAt: Double?
 
     private let track = CALayer(), fill = CALayer(), cap = CALayer()
     private var drawn: (f: Double, lit: Bool, size: CGSize)?
@@ -118,8 +129,9 @@ final class PerformLiveFaderView: PerformLiveView {
     override func render(_ m: PerformModel) { redraw() }
 
     private func redraw() {
-        let f = frac, lit = hover || dragging, sz = bounds.size
-        if let d = drawn, d.f == f, d.lit == lit, d.size == sz { return }
+        let f = frac, lit = hover || dragging, sz = bounds.size, hw = hardware?()
+        if let d = drawn, d.f == f, d.lit == lit, d.size == sz, hw == ghostAt { return }
+        if hw != ghostAt || hw != nil { drawGhost(hw, cap: f) }
         drawn = (f, lit, sz)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if vertical {
@@ -139,6 +151,33 @@ final class PerformLiveFaderView: PerformLiveView {
         cap.backgroundColor = (lit ? NSTokens.hi : NSTokens.tube).cgColor
         CATransaction.commit()
         setAccessibilityValue(String(format: "%.0f%%", f * 100))
+    }
+
+    private func drawGhost(_ hw: Double?, cap f: Double) {
+        ghostAt = hw
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let hw else { ghost.isHidden = true; return }
+        let W = bounds.width, H = bounds.height, p = CGMutablePath()
+        if vertical {
+            let y = (1 - CGFloat(hw)) * H, to = (1 - CGFloat(f)) * H, s: CGFloat = to < y ? -1 : 1, x = W / 2 + 8
+            p.addRect(CGRect(x: W / 2 - 11, y: y - 3, width: 22, height: 6))
+            if abs(to - y) > 12 {
+                let tip = to - s * 5
+                p.move(to: CGPoint(x: x, y: y + s * 3)); p.addLine(to: CGPoint(x: x, y: tip))
+                p.move(to: CGPoint(x: x - 3, y: tip - s * 4)); p.addLine(to: CGPoint(x: x, y: tip)); p.addLine(to: CGPoint(x: x + 3, y: tip - s * 4))
+            }
+        } else {
+            let x = CGFloat(hw) * W, to = CGFloat(f) * W, s: CGFloat = to < x ? -1 : 1, y = H / 2 - 6
+            p.addRect(CGRect(x: x - 3, y: H / 2 - 9, width: 6, height: 18))
+            if abs(to - x) > 12 {
+                let tip = to - s * 5
+                p.move(to: CGPoint(x: x + s * 3, y: y)); p.addLine(to: CGPoint(x: tip, y: y))
+                p.move(to: CGPoint(x: tip - s * 4, y: y - 3)); p.addLine(to: CGPoint(x: tip, y: y)); p.addLine(to: CGPoint(x: tip - s * 4, y: y + 3))
+            }
+        }
+        ghost.path = p
+        ghost.isHidden = false
     }
 
     private func fracAt(_ p: CGPoint) -> Double {

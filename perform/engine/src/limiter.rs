@@ -283,10 +283,35 @@ pub const TARGET_LUFS: f64 = -11.0;
 const MAX_CUT_DB: f64 = 12.0;
 const MAX_BOOST_DB: f64 = 6.0;
 
-/// Gain (dB) for a track of this loudness and true peak: never boosted past the ceiling, 0 when the
-/// loudness isn't known, and no boost when the peak isn't.
+/// How far a boost may push a track's own peaks past the ceiling, for the limiter to take (dB).
+///
+/// A track needs this only when its peaks stand more than 10 dB over its loudness (records from before
+/// the loudness war, live and acoustic music): few, short peaks, which the limiter lets go of quickly.
+/// Measured on nine such tracks (peak 12 to 16 dB over loudness; fidelity/sound_audit.py `boost`): 4 dB
+/// over gives 1.7 to 3.5 dB of real loudness (the more dynamic the track, the more), the limiter rests
+/// 0.2 to 2.3 dB down, moves 1.0 to 1.8 dB with the music, and what it adds stays 38 to 44 dB under the
+/// music. Past 4 dB the limiter takes most of it back (6 dB over: +0.2 to +0.6 dB more, added sound
+/// up to 35 dB under), so that is the cap.
+pub const BOOST_OVER_DB: f64 = 4.0;
+
+fn boost_parts(lufs: Option<f64>, true_peak_db: Option<f64>) -> (f64, f64) {
+    let Some(l) = lufs.filter(|l| l.is_finite() && (-50.0..=6.0).contains(l)) else { return (0.0, 0.0) };
+    let want = (TARGET_LUFS - l).clamp(-MAX_CUT_DB, MAX_BOOST_DB);
+    // No boost at all when the peak isn't known.
+    let Some(p) = true_peak_db.filter(|p| p.is_finite()) else { return (want.min(0.0), 0.0) };
+    let room = (CEILING_DB as f64 - p).max(0.0);
+    let safe = want.min(room);
+    (safe, (want - safe).clamp(0.0, BOOST_OVER_DB))
+}
+
+/// Gain (dB) for a track of this loudness and true peak, with nothing behind it to catch peaks: never
+/// boosted past the ceiling, 0 when the loudness isn't known, and no boost when the peak isn't.
 pub fn auto_gain_db(lufs: Option<f64>, true_peak_db: Option<f64>) -> f64 {
-    let Some(l) = lufs.filter(|l| l.is_finite() && (-50.0..=6.0).contains(l)) else { return 0.0 };
-    let room = true_peak_db.filter(|p| p.is_finite()).map(|p| (CEILING_DB as f64 - p).max(0.0)).unwrap_or(0.0);
-    (TARGET_LUFS - l).clamp(-MAX_CUT_DB, MAX_BOOST_DB).min(room)
+    boost_parts(lufs, true_peak_db).0
+}
+
+/// The boost on top of `auto_gain_db` that a dynamic track gets when the master limiter is in the path
+/// and on (dB, 0..`BOOST_OVER_DB`): its peaks go that far over the ceiling and the limiter takes them.
+pub fn auto_gain_over_db(lufs: Option<f64>, true_peak_db: Option<f64>) -> f64 {
+    boost_parts(lufs, true_peak_db).1
 }

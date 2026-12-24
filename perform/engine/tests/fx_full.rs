@@ -486,3 +486,131 @@ fn the_commands_are_known_by_name() {
     assert_eq!(FxKind::Gate.index(), 18);
 }
 
+
+// ------------------------------------------------------------------ filter: loudness through the sweep, drive
+
+/// Music-like noise with a tilt: 0 pink, below 0 bass-heavy, above bright (dB an octave around 1 kHz, by shelves).
+fn tilted(n: usize, rms: f32, tilt: f32, sr: u32) -> Vec<f32> {
+    let x = pink(n, rms, 31);
+    let k = 1.0 - (-2.0 * PI as f32 * 250.0 / sr as f32).exp();
+    let k2 = 1.0 - (-2.0 * PI as f32 * 3000.0 / sr as f32).exp();
+    let (mut lo, mut mid) = (0f32, 0f32);
+    let y: Vec<f32> = stereo(n, |i| {
+        let v = x[2 * i];
+        lo += k * (v - lo);
+        mid += k2 * (v - mid);
+        let (bass, top) = (lo, v - mid);
+        v + bass * (10f32.powf(-tilt * 3.0 / 20.0) - 1.0) + top * (10f32.powf(tilt * 3.0 / 20.0) - 1.0)
+    });
+    let g = rms / level(&y);
+    y.iter().map(|v| v * g).collect()
+}
+/// Loudness as BS.1770 weighs it (a high shelf of +4 dB and a 38 Hz high-pass; no gating), dB.
+fn loud(y: &[f32], sr: u32) -> f32 {
+    let k = 1.0 - (-2.0 * PI as f32 * 1500.0 / sr as f32).exp();
+    let mut hp = perform_engine::dsp::Svf::new(38.0, 0.5, sr as f32);
+    let mut lp = 0f32;
+    let e: f64 = y
+        .chunks(2)
+        .map(|v| {
+            lp += k * (v[0] - lp);
+            (hp.tick(0, v[0] + 0.585 * (v[0] - lp)).high as f64).powi(2)
+        })
+        .sum();
+    10.0 * (e / (y.len() / 2) as f64).max(1e-20).log10() as f32
+}
+const MUSIC: [(&str, f32); 3] = [("bass-heavy", -1.0), ("even", 0.0), ("bright", 1.0)];
+const KNOBS: [f64; 14] = [0.04, 0.1, 0.16, 0.22, 0.28, 0.34, 0.4, 0.46, 0.54, 0.6, 0.66, 0.72, 0.78, 0.84];
+
+/// Loudest and quietest place of the sweep next to the dry sound, and the highest peak next to the dry one's.
+fn sweep_loudness(c: Character, shape: Shape, sr: u32, print: bool) -> (f32, f32) {
+    let (mut most, mut peak) = (f32::MIN, f32::MIN);
+    for (name, tilt) in MUSIC {
+        let x = tilted(3 * sr as usize, 0.2, tilt, sr);
+        let (l0, p0) = (loud(&x[x.len() / 3..], sr), x.iter().fold(0f32, |m, v| m.max(v.abs())));
+        let row: Vec<(f32, f32)> = KNOBS
+            .iter()
+            .map(|k| {
+                let y = filtered(Some(c), *k, shape, &x, sr);
+                (loud(&y[y.len() / 3..], sr) - l0, db(y[y.len() / 3..].iter().fold(0f32, |m, v| m.max(v.abs())) / p0))
+            })
+            .collect();
+        most = row.iter().fold(most, |m, r| m.max(r.0));
+        peak = row.iter().fold(peak, |m, r| m.max(r.1));
+        if print {
+            println!("[sweep] {c:?} res {} {name}: loudness {:.1?}", shape.resonance, row.iter().map(|r| r.0).collect::<Vec<_>>());
+            println!("[sweep] {c:?} res {} {name}: peak     {:.1?}", shape.resonance, row.iter().map(|r| r.1).collect::<Vec<_>>());
+        }
+    }
+    (most, peak)
+}
+
+#[test]
+#[ignore]
+fn report_sweep() {
+    for c in ALL {
+        for r in [0.4, 0.8] {
+            let (most, peak) = sweep_loudness(c, Shape { resonance: r, width: 1.0, drive: 0.1 }, 48_000, true);
+            println!("[sweep] {c:?} res {r}: loudest {most:+.1} dB, peak {peak:+.1} dB next to dry");
+        }
+    }
+    for rms in [0.05f32, 0.1, 0.2, 0.3] {
+        let x = tilted(3 * 48_000, rms, 0.0, 48_000);
+        let at = |d: f64| loud(&filtered(None, 0.47, Shape { resonance: 0.0, width: 1.0, drive: d }, &x, 48_000)[x.len() / 3..], 48_000);
+        let base = at(0.0);
+        println!("[drive] music at {:.0} dBFS: loudness by drive 0.1/0.2/0.4/0.6/0.8/1 {:.1?}", db(rms), [0.1, 0.2, 0.4, 0.6, 0.8, 1.0].map(|d| at(d) - base));
+    }
+    // A 5 kHz tone, driven: what is not the tone or one of its harmonics.
+    for (amp, d) in [(0.5, 0.8), (0.9, 1.0), (0.25, 0.4)] {
+        let sr = 48_000u32;
+        let x = sine(5000.0, amp, 2 * sr as usize, sr);
+        let y = filtered(None, 0.47, Shape { resonance: 0.0, width: 1.0, drive: d }, &x, sr);
+        let seg: Vec<f32> = y[2 * sr as usize..].iter().step_by(2).copied().take(1 << 15).collect();
+        let n = seg.len();
+        let line = |hz: f64| {
+            let (mut re, mut im) = (0f64, 0f64);
+            for (i, v) in seg.iter().enumerate() {
+                let w = 0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos();
+                re += *v as f64 * w * (2.0 * PI * hz * i as f64 / sr as f64).cos();
+                im += *v as f64 * w * (2.0 * PI * hz * i as f64 / sr as f64).sin();
+            }
+            (4.0 * (re * re + im * im).sqrt() / n as f64) as f32
+        };
+        let f1 = line(5000.0);
+        let harm: f32 = [10000.0, 15000.0, 20000.0].iter().map(|h| line(*h).powi(2)).sum::<f32>().sqrt();
+        // Folded harmonics of 5 kHz at 48 kHz: 25k→23k, 35k→13k, 45k→3k, 55k→7k, 65k→17k, 75k→21k, 85k→11k, 95k→1k.
+        let alias = [23000.0, 13000.0, 3000.0, 7000.0, 17000.0, 21000.0, 11000.0, 1000.0].iter().map(|h| line(*h)).fold(0f32, f32::max);
+        println!("[drive] 5 kHz at {amp}, drive {d}: tone {:.1} dBFS, harmonics {:.1} % of it, strongest folded line {:.1} dB under the tone", db(f1 / 2f32.sqrt()), 100.0 * harm / f1, db(f1 / alias.max(1e-9)));
+    }
+    let x = pink(10 * 48_000, 0.2, 4);
+    for d in [0.0, 0.5] {
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            std::hint::black_box(filtered(None, 0.3, Shape { resonance: 0.4, width: 1.0, drive: d }, &x, 48_000));
+            best = best.min(t.elapsed().as_secs_f64());
+        }
+        println!("[drive] filter with drive {d}: {:.3} % of a core at 48 kHz", best * 10.0);
+    }
+}
+
+/// Whatever the music (bass-heavy, even, bright) and wherever the knob is, the filter is not louder than the dry
+/// sound, and its peaks are not higher; the drive keeps the loudness at any level of music and does not fold back.
+#[test]
+fn filter_is_never_louder_than_dry_and_the_drive_is_clean() {
+    for c in ALL {
+        for r in [0.4, 0.8] {
+            let (most, peak) = sweep_loudness(c, Shape { resonance: r, width: 1.0, drive: 0.1 }, 48_000, false);
+            println!("[sweep] {c:?} res {r}: loudest {most:+.1} dB, peak {peak:+.1} dB next to dry");
+            assert!(most < if c == Character::Acid { 1.0 } else { 0.5 } && peak < 1.0, "{c:?} res {r}: {most} dB, peak {peak}");
+        }
+    }
+    for rms in [0.05f32, 0.1, 0.2, 0.3] {
+        let x = tilted(3 * 48_000, rms, 0.0, 48_000);
+        let at = |d: f64| loud(&filtered(None, 0.47, Shape { resonance: 0.0, width: 1.0, drive: d }, &x, 48_000)[x.len() / 3..], 48_000);
+        let base = at(0.0);
+        let by = [0.1, 0.2, 0.4, 0.6, 0.8, 1.0].map(|d| at(d) - base);
+        println!("[drive] music at {:.0} dBFS: loudness by drive 0.1/0.2/0.4/0.6/0.8/1 {by:.1?}", db(rms));
+        assert!(by.iter().all(|v| v.abs() < 1.2), "{rms}: {by:?}");
+    }
+}

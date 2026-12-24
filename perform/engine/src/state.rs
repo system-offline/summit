@@ -101,6 +101,8 @@ pub struct Snapshot {
     /// [fx] Beat FX units and colour FX. Additive.
     pub fx: [crate::fx::FxSnap; crate::fx::FX_UNITS],
     pub colour: crate::fx::ColourSnap,
+    /// [build] One-knob builds, per deck. Additive.
+    pub build: crate::fx::BuildSnap,
     /// [fidelity] True peak / overs / limiter / LUFS meters (crate::meter).
     pub meters: crate::meter::MeterSnap,
     /// [units] What the controllers' knobs and lights need beyond the above. Additive.

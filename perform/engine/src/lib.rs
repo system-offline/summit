@@ -22,6 +22,8 @@ pub mod resident;
 pub mod interp;
 pub mod midi;
 pub mod output;
+pub mod peakshave; // [sound] takes back the peaks key lock grows (not in the deck yet)
+pub mod punch; // [sound] key lock for drums (offline form)
 pub mod output_fake; // [sw-bugs] fake output devices for tests
 pub mod script;
 pub mod seqlock; // [perf] lock-free state publication for UI reads

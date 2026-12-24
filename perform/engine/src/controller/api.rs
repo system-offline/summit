@@ -24,6 +24,7 @@
 //! | `unit.plug` | `{unit, on}` | `true` (simulated units only: plugged in or pulled out) |
 //! | `units.set` | `{dir?, prefs: {port: {auto, jog_ticks?, leave_levels}}}` | `true` (known units connect by themselves from here on) |
 //! | `jog.measure` | `{on}` | the ticks counted (one turn of the jog; nothing plays meanwhile) |
+//! | `jog.ticks` | – | the count so far (null: not counting) |
 //! | `events` | – | controller requests for the app (load, browse) — also merged into `take_controller_events` |
 //!
 //! `state`, `map.*`, `monitor` and `learn.*` take `unit` (default 0): each controller has its own.
@@ -125,7 +126,7 @@ impl Engine {
     pub fn controller_call(&self, method: &str, p: &Value) -> Result<Value, String> {
         let r = self.controller_call_inner(method, p);
         // [akdecks] an edit (map, bindings, learn, connect…) moves the Controllers change counter
-        if !matches!(method, "state" | "units" | "monitor" | "map.get" | "events") {
+        if !matches!(method, "state" | "units" | "monitor" | "map.get" | "events" | "jog.ticks") {
             self.inner.ctl_changed();
         }
         r
@@ -193,19 +194,19 @@ impl Engine {
             "units.set" => {
                 let prefs: std::collections::HashMap<String, super::known::UnitPrefs> =
                     serde_json::from_value(p.get("prefs").cloned().unwrap_or(json!({}))).map_err(|e| format!("bad unit settings: {e}"))?;
-                let port = inner.main.mapped.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let now = port.and_then(|p| prefs.get(&p).cloned());
                 {
                     let mut u = inner.known.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(d) = p.get("dir").and_then(|v| v.as_str()) {
                         u.dir = Some(d.into());
                     }
-                    u.prefs = prefs;
+                    u.prefs = prefs.clone();
                     u.ready = true;
                 }
-                // The unit in use follows at once.
-                if let Some(x) = now {
-                    let mut r = unit.mapper.lock().unwrap_or_else(|e| e.into_inner());
+                // The units in use follow at once.
+                for u in inner.units() {
+                    let port = u.mapped.lock().unwrap_or_else(|e| e.into_inner()).clone().or_else(|| u.port_now());
+                    let Some(x) = port.and_then(|p| prefs.get(&p).cloned()) else { continue };
+                    let mut r = u.runner();
                     r.leave_levels = x.leave_levels;
                     if let Some(t) = x.jog_ticks.filter(|t| super::known::JOG_TICKS.contains(t)) {
                         r.set_jog_ticks(t);
@@ -217,6 +218,7 @@ impl Engine {
                 let on = param(p, "on")?.as_bool().ok_or("on must be true or false")?;
                 Ok(json!(unit.mapper.lock().unwrap_or_else(|e| e.into_inner()).measure_jog(on)))
             }
+            "jog.ticks" => Ok(json!(unit.mapper.lock().unwrap_or_else(|e| e.into_inner()).jog_measured())),
             "connect" => {
                 if id != 0 {
                     return Err("only the main controller changes its port; add another with unit.add".into());

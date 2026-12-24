@@ -441,7 +441,13 @@ pub unsafe extern "C" fn pe_load_levelled(h: *const PEEngine, deck: i32, path: *
     }
     let known = |x: f64| x.is_finite().then_some(x);
     let bpm = if bpm.is_finite() && bpm > 0.0 { Some(bpm) } else { None };
-    guard(|| match e.load_levelled(deck as u8, path, bpm, perform_engine::limiter::auto_gain_db(known(lufs), known(true_peak_db))) {
+    guard(|| match e.load_levelled_over(
+        deck as u8,
+        path,
+        bpm,
+        perform_engine::limiter::auto_gain_db(known(lufs), known(true_peak_db)),
+        perform_engine::limiter::auto_gain_over_db(known(lufs), known(true_peak_db)),
+    ) {
         Ok(gen) => {
             if !out_gen.is_null() {
                 *out_gen = gen;

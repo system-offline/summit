@@ -16,6 +16,10 @@ use crate::output::{output_thread, OutputShared, OutputTestEvent};
 use crate::state::*;
 use crate::track::{load_track, Track, WAVEFORM_BINS_PER_SECOND};
 
+/// All lights are sent again this long after a controller is plugged in: some ignore what arrives
+/// while they start (an owner measured about a second on a DDJ-FLX10), and only changes follow.
+pub const RELIGHT_AFTER: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3000)];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutputDevice {
     /// The system default output (CoreAudio on the Mac, AAudio on Android).
@@ -317,7 +321,7 @@ impl Inner {
             let m = if same { None } else { u.map_for(&p) };
             return Some((p, m));
         }
-        u.candidates(ports, connected).into_iter().next().map(|(p, m)| (p, Some(m)))
+        u.candidates(ports, connected).into_iter().find(|(_, m)| !crate::controller::known::is_box(m)).map(|(p, m)| (p, Some(m)))
     }
 
     /// LED bytes that changed since the last call.
@@ -425,6 +429,12 @@ impl Engine {
     /// `load_with_gen` with the track's automatic gain in dB (`limiter::auto_gain_db`), applied from
     /// its first frame.
     pub fn load_levelled(&self, deck: u8, path: &str, bpm: Option<f64>, gain_db: f64) -> Result<u64, String> {
+        self.load_levelled_over(deck, path, bpm, gain_db, 0.0)
+    }
+
+    /// `load_levelled`, with the extra boost a dynamic track gets while the master limiter is on
+    /// (`limiter::auto_gain_over_db`).
+    pub fn load_levelled_over(&self, deck: u8, path: &str, bpm: Option<f64>, gain_db: f64, over_db: f64) -> Result<u64, String> {
         if deck as usize >= crate::command::DECKS {
             return Err(format!("deck must be 0..3, got {deck}"));
         }
@@ -462,6 +472,7 @@ impl Engine {
                 match res {
                     Ok(mut t) => {
                         t.gain_db = gain_db;
+                        t.gain_over_db = over_db;
                         let t = Arc::new(t);
                         m.track = Some(t.clone());
                         m.status = "ready";
@@ -721,6 +732,7 @@ impl Engine {
             q.extend_from_slice(&hello);
         } else {
             q.clear();
+            drop(q);
             self.inner.unit_gone(&self.inner.main);
         }
     }
@@ -901,7 +913,7 @@ impl Engine {
             time: snap.time,
             master: if snap.master >= 0 { Some(snap.master as u8) } else { None },
             xdjaz: self.inner.az.state(),
-            fx: crate::fx::FxState::from_snap(&snap.fx, &snap.colour),
+            fx: crate::fx::FxState::from_snap(&snap.fx, &snap.colour, &snap.build),
         }
     }
 
@@ -1034,6 +1046,7 @@ fn housekeeping(inner: Arc<Inner>) {
                 let Ok(has_out) = u.midi.try_lock().map(|m| m.has_output()) else { continue };
                 leds |= has_out;
                 if has_out {
+                    u.relight_when_due();
                     let bytes = inner.unit_leds(&u);
                     if !bytes.is_empty() {
                         u.midi.lock().unwrap_or_else(|e| e.into_inner()).send(&bytes);
@@ -1089,11 +1102,12 @@ fn port_scan(inner: Arc<Inner>) {
             }
             changed |= lost || connected;
         }
-        // [units] With the main one there, every other known controller goes beside it.
-        if inner.main.port_now().is_some() {
+        // [units] With the main one there, every other known controller goes beside it; a box does at any time.
+        {
+            let main = inner.main.port_now().is_some();
             let have: Vec<String> = inner.units().iter().filter_map(|u| u.port_now()).collect();
             let more = inner.known.lock().unwrap_or_else(|e| e.into_inner()).candidates(&ports, &have);
-            for (port, map) in more {
+            for (port, map) in more.into_iter().filter(|(_, m)| main || crate::controller::known::is_box(m)) {
                 let _ = inner.unit_add(&port, map, false); // connected in the next round, at once
             }
         }
@@ -1145,7 +1159,7 @@ impl Engine {
     /// [fx] Beat FX units and colour FX as the UI shows them (also in `state().fx`).
     pub fn fx_state(&self) -> crate::fx::FxState {
         let s = self.inner.snapshot();
-        crate::fx::FxState::from_snap(&s.fx, &s.colour)
+        crate::fx::FxState::from_snap(&s.fx, &s.colour, &s.build)
     }
 }
 

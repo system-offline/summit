@@ -77,8 +77,8 @@ Unit 0 is the main controller; `unit.add` puts others beside it, each with its o
 soft takeover, 14-bit pairs, learn), port and lights. A knob moved on one makes the same knob on the others wait until it
 passes the new value. A unit that is unplugged or switched off lets go of what it held; the rest plays on. Ports are
 looked at once a second on a thread of their own. No thread holds two units' locks, and none of it runs on the audio
-thread. Two units with exactly the same port name can't be told apart. The app remembers its controllers (preference
-`controllers.units`) and adds them again at the next start. Decks A to F are 0 to 5 in `routing`.
+thread. Two units with exactly the same port name can't be told apart. The app keeps each unit's settings (preference
+`perform.units`); with `units.set` every known controller that is plugged in connects by itself. Decks A to F are 0 to 5 in `routing`.
 
 ## MIDI learn and the monitor
 

@@ -109,6 +109,9 @@ final class AudioOutputModel {
     /// The sound of every deck's FILTER knob and the color filter, 0…1 each (width 1 = open).
     var filterShape: FilterShape { didSet { if filterShape != oldValue { prefs.set([filterShape.resonance, filterShape.width, filterShape.drive], forKey: "filterShape"); sendLevels() } } }
     struct FilterShape: Equatable { var resonance = 0.4, width = 1.0, drive = 0.1 }
+    /// [full] The filter's character under those three: "smooth", "classic" (as it always was), "warm", "acid".
+    var filterCharacter: String { didSet { if filterCharacter != oldValue { prefs.set(filterCharacter, forKey: "filterCharacter"); sendLevels() } } }
+    static let filterCharacters = ["smooth", "classic", "warm", "acid"]
     var eqIsolator: Bool { didSet { prefs.set(eqIsolator, forKey: "eqIsolator"); sendLevels() } }
     /// [r35] Device buffer in frames; nil = Summit's default (128).
     private(set) var buffer: Int?
@@ -137,6 +140,7 @@ final class AudioOutputModel {
         filterShape = (p.array(forKey: "filterShape") as? [Double]).flatMap { a in
             a.count == 3 && a.allSatisfy { (0...1).contains($0) } ? FilterShape(resonance: a[0], width: a[1], drive: a[2]) : nil
         } ?? FilterShape()
+        filterCharacter = p.string(forKey: "filterCharacter").flatMap { Self.filterCharacters.contains($0) ? $0 : nil } ?? "classic"
         eqIsolator = p.object(forKey: "eqIsolator") as? Bool ?? false
         autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
         buffer = (p.object(forKey: "buffer") as? Int).flatMap { AudioOutputLogic.bufferSizes.contains($0) ? $0 : nil }
@@ -199,6 +203,7 @@ final class AudioOutputModel {
         try? engine?.send(json: #"{"type":"auto_gain","on":\#(autoGain)}"#)
         PerformFXModel.shared.sendExtras()
         try? engine?.send(json: #"{"type":"filter_shape","resonance":\#(filterShape.resonance),"width":\#(filterShape.width),"drive":\#(filterShape.drive)}"#)
+        try? engine?.send(json: #"{"type":"filter_character","character":"\#(filterCharacter)"}"#)
         try? engine?.send(json: #"{"type":"eq_isolator","on":\#(eqIsolator)}"#)
     }
 

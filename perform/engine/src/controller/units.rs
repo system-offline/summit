@@ -21,6 +21,8 @@ pub(crate) struct Unit {
     pub id: u32,
     pub mapper: Mutex<Runner>,
     pub force_leds: AtomicBool,
+    /// When all its lights are sent once more (`RELIGHT_AFTER`).
+    pub relight: Mutex<Vec<std::time::Instant>>,
     /// Off: its port is closed and its messages are dropped until it is switched on again.
     pub on: AtomicBool,
     /// The port wanted. Unit 0 follows the port the engine or the app chose (`MidiIo`).
@@ -46,6 +48,7 @@ impl Unit {
             id,
             mapper: Mutex::new(runner),
             force_leds: AtomicBool::new(false),
+            relight: Default::default(),
             on: AtomicBool::new(true),
             port: port.into(),
             mapped: Mutex::new(None),
@@ -77,6 +80,16 @@ impl Unit {
 }
 
 impl Unit {
+    /// All lights again a moment after it was plugged in: some ignore what arrives while they start.
+    pub fn relight_when_due(&self) {
+        let mut l = self.relight.lock().unwrap_or_else(|e| e.into_inner());
+        let (n, now) = (l.len(), std::time::Instant::now());
+        l.retain(|t| *t > now);
+        if l.len() < n {
+            self.force_leds.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// The port this unit has or waits for.
     pub fn port_now(&self) -> Option<String> {
         self.connection().1.or_else(|| (!self.port.is_empty()).then(|| self.port.clone())).or_else(|| self.last_port())
@@ -149,6 +162,7 @@ impl Inner {
             r.connected(self.snapshot().decks.iter().any(|d| d.playing));
         }
         u.force_leds.store(true, Ordering::SeqCst);
+        *u.relight.lock().unwrap_or_else(|e| e.into_inner()) = crate::engine::RELIGHT_AFTER.iter().map(|d| std::time::Instant::now() + *d).collect();
         self.ctl_changed();
     }
 
@@ -272,6 +286,7 @@ impl Engine {
         let v = u.virt.as_ref().ok_or("not a simulated controller")?;
         let mut v = v.lock().unwrap_or_else(|e| e.into_inner());
         if v.connected && u.on.load(Ordering::SeqCst) {
+            u.relight_when_due();
             let leds = self.inner.unit_leds(&u);
             v.out.extend(leds);
         }

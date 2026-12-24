@@ -227,3 +227,21 @@ fn cost() {
         assert!(pct < 2.0, "{name}: {pct} %");
     }
 }
+
+/// [audit] Heard at every quarter of the knob, at the PARAMETER's default: the first quarter of the squeeze
+/// already closes a good part of what falls between the beats, and each step closes more.
+#[test]
+fn squeeze_is_heard_at_every_quarter() {
+    let x = master(SR, 12.0);
+    let tail = 2 * 4 * SR as usize;
+    let dry = depth(&x[tail..]);
+    let mut last = dry;
+    for (knob, least) in [(0.625, 2.5), (0.75, 3.5), (0.875, 4.0), (1.0, 4.5)] {
+        let y = run(ColourKind::Smash, knob, 0.5, &x);
+        let d = depth(&y[tail..]);
+        println!("[quarters] knob {knob}: falls {d:.1} dB between beats (dry {dry:.1})");
+        assert!(d < dry - least, "knob {knob}: {d} against {dry}");
+        assert!(d < last + 0.2, "knob {knob}: no more than the step before");
+        last = d;
+    }
+}

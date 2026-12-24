@@ -44,6 +44,16 @@ const EARLY: f32 = 0.5;
 /// Wet level: at full depth the tail stands about 4 dB under the music that made it.
 const OUT: f32 = 0.75;
 
+/// LEVEL/DEPTH (or how far the Space knob is turned) to the gains of the room and of the track under it: (wet, dry).
+/// Up to the middle the track is left alone and the room comes up to 6 dB under it; above, the track gives way (9 dB
+/// at the top) and the room rises to just over it. The sum stays within about 1.5 dB all the way.
+#[inline]
+pub fn takeover(d: f32) -> (f32, f32) {
+    let up = (2.0 * d - 1.0).clamp(0.0, 1.0);
+    let s = up * up * (3.0 - 2.0 * up);
+    (if d <= 0.5 { 2.0 * d } else { 1.0 + 1.1 * up }, 1.0 - 0.645 * s)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Dl {
     off: usize,
@@ -219,6 +229,10 @@ impl Reverb {
     /// read loses a little treble on every pass: over a minute the pad would go dull and die). What is heard is
     /// still read at the drifting delays, outside the loop, so the pad keeps a slow movement and costs nothing in
     /// level. Let go: the filters come back and it decays as any tail.
+    /// How far a freeze is in (0..1).
+    pub fn held(&self) -> f32 {
+        self.hold
+    }
     pub fn set_freeze(&mut self, on: bool) {
         self.frozen = on;
     }

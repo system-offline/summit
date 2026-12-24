@@ -4,10 +4,15 @@ Run from perform/ (build the renderer first:
     cargo build --profile fasttest -p perform_engine --example fidelity):
 
     uv run --no-project --with numpy --with scipy --with soundfile python -I \
-        engine/fidelity/sound_audit.py WORKDIR SECTION [MUSIC_FILE BPM]
+        engine/fidelity/sound_audit.py WORKDIR SECTION [MUSIC_FILE BPM | MUSIC_LIST.txt]
+    ... sound_audit.py compare BEFORE.json AFTER.json      (a table of what moved)
 
-SECTION: clean | keylock | varispeed | eq | filter | fx | colour | all
-MUSIC_FILE is only read (a 30 s excerpt is copied, resampled, into WORKDIR).
+The one command for all of it, with the table against the last saved run: engine/fidelity/sound_audit.sh
+
+SECTION: clean | keylock | varispeed | eq | filter | fx | colour | rate441 | styles | boost | smash | extras | all
+MUSIC_FILE is only read (a 40 s excerpt is copied, resampled, into WORKDIR). MUSIC_LIST.txt: one track per line,
+"style | file | start seconds | BPM" (all only read): the first is the music of the older sections, all of them
+are the styles of `styles`, `boost` and `smash`.
 Prints one line per measurement and writes WORKDIR/results-SECTION.json.
 """
 import json, os, subprocess, sys, math
@@ -19,11 +24,20 @@ from scipy import signal as sg
 SR = 48000
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.environ.get("FIDELITY_BIN", os.path.join(HERE, "../../target/fasttest/examples/fidelity"))
+COMPARE = len(sys.argv) > 1 and sys.argv[1] == "compare"
 WORK = sys.argv[1]
 SECTION = sys.argv[2] if len(sys.argv) > 2 else "all"
 MUSIC = sys.argv[3] if len(sys.argv) > 3 else None
 BPM = float(sys.argv[4]) if len(sys.argv) > 4 else 128.0
-os.makedirs(WORK, exist_ok=True)
+STYLES = []  # (style, file, start seconds, bpm)
+if MUSIC and MUSIC.endswith(".txt") and not COMPARE:
+    for line in open(MUSIC):
+        f = [x.strip() for x in line.split("|")]
+        if len(f) == 4 and not line.startswith("#"):
+            STYLES.append((f[0], f[1], float(f[2]), float(f[3])))
+    MUSIC, BPM = STYLES[0][1], STYLES[0][3]
+if not COMPARE:
+    os.makedirs(WORK, exist_ok=True)
 RES = {}
 
 
@@ -712,8 +726,240 @@ def colour():
     pmap(one, COL)
 
 
-SECTIONS = {"clean": clean, "keylock": keylock, "varispeed": varispeed, "eq": eq, "filter": filt, "fx": fx, "colour": colour}
-if __name__ == "__main__":
+# ---------------------------------------------------------------------------------------------
+def rate441():
+    """The engine at 44.1 kHz (what it runs at when a 44.1 kHz device such as the DDJ-FLX10 is there at start)."""
+    sr = 44100
+    rng = np.random.default_rng(21)
+    x = np.stack([0.25 * rng.uniform(-1, 1, sr * 6), 0.25 * rng.uniform(-1, 1, sr * 6)], axis=1).astype(np.float32)
+    p = os.path.join(WORK, "noise441.wav")
+    sf.write(p, x, sr, subtype="FLOAT")
+    d = os.path.join(WORK, "r", "rate441_unity")
+    os.makedirs(d, exist_ok=True)
+    sp = os.path.join(d, "script.json")
+    json.dump({"sample_rate": sr, "duration": 5.0, "decks": [{"file": p}], "events": PLAY}, open(sp, "w"))
+    subprocess.run(["nice", "-n", "15", BIN, "render", sp, d], check=True, capture_output=True)
+    m = sf.read(os.path.join(d, "master.wav"), dtype="float32")[0]
+    off = int(round(0.02 * sr))
+    best = min(float(np.max(np.abs(m[sr + o: sr * 4 + o] - x[sr - off: sr * 4 - off]))) for o in range(-3, 4))
+    out("rate441.file_44k1_engine_44k1", max_abs_diff=best, bit_exact=bool(best == 0.0), conversions=0)
+    # a 48 kHz file into the 44.1 kHz engine: converted once, at load
+    for f0 in (997.0, 15000.0, 19000.0, 20500.0):
+        pt = wav(f"t48_{int(f0)}", tone(f0, 8, 0.5))
+        d = os.path.join(WORK, "r", f"rate441_{int(f0)}")
+        os.makedirs(d, exist_ok=True)
+        sp = os.path.join(d, "script.json")
+        json.dump({"sample_rate": sr, "duration": 6.0, "decks": [{"file": pt}], "events": PLAY}, open(sp, "w"))
+        subprocess.run(["nice", "-n", "15", BIN, "render", sp, d], check=True, capture_output=True)
+        y = sf.read(os.path.join(d, "master.wav"), dtype="float32")[0][sr: sr * 5, 0].astype(np.float64)
+        h, r = thd(y, f0, sr)
+        out(f"rate441.file_48k_engine_44k1.tone_{int(f0)}", level_db=db(rms(y) * math.sqrt(2) / 0.5), rest_db=max(h, r), conversions=1)
+    # effects and filters at 44.1 kHz: the same curves? (EQ low kill, filter cutoff, echo time in beats)
+    nz = os.path.join(WORK, "noise441.wav")
+
+    def r44(name, evs, dur=8.0):
+        d = os.path.join(WORK, "r", name)
+        os.makedirs(d, exist_ok=True)
+        sp = os.path.join(d, "script.json")
+        json.dump({"sample_rate": sr, "duration": dur, "decks": [{"file": nz}], "events": sorted(PLAY + evs, key=lambda e: e["t"])}, open(sp, "w"))
+        subprocess.run(["nice", "-n", "15", BIN, "render", sp, d], check=True, capture_output=True)
+        return sf.read(os.path.join(d, "master.wav"), dtype="float32")[0]
+    dry = r44("rate441_dry", [], 6.0)[sr: sr * 5, 0].astype(np.float64)
+    for nm, evs in (("isolator_low_kill", [ev(0.0, type="eq_isolator", on=True), ev(0.0, type="eq", deck=0, band="low", value=0.0)]),
+                    ("eq_low_kill", [ev(0.0, type="eq_isolator", on=False), ev(0.0, type="eq", deck=0, band="low", value=0.0)]),
+                    ("filter_lp_0.2", [ev(0.0, type="filter", deck=0, value=0.2)]), ("filter_hp_0.8", [ev(0.0, type="filter", deck=0, value=0.8)])):
+        y = r44("rate441_" + nm, evs, 6.0)[sr: sr * 5, 0].astype(np.float64)
+        f, pxx = sg.welch(dry, sr, nperseg=16384)
+        _, pxy = sg.csd(dry, y, sr, nperseg=16384)
+        hh = pxy / (pxx + 1e-30)
+        out(f"rate441.{nm}", **{f"g{hz}": at(f, hh, hz) for hz in (60, 120, 250, 1000, 4000, 12000)})
+
+
+def style_files():
+    """A 40 s excerpt of every style, at the engine's rate, made by the engine itself (any format it reads)."""
+    os.makedirs(os.path.join(WORK, "set"), exist_ok=True)
+
+    def one(i):
+        name, path, start, bpm = STYLES[i]
+        p = os.path.join(WORK, "set", f"{i:02d}.wav")
+        if not os.path.exists(p):
+            _, a, _ = render(f"set_{i}", [path], [ev(0.0, type="seek", deck=0, seconds=start), ev(0.0, type="play", deck=0)], 40.0)
+            sf.write(p, a, SR, subtype="FLOAT")
+        return p
+    return pmap(one, range(len(STYLES)))
+
+
+def changed(ref, w):
+    """What differs from `ref` after the best single gain, dB under `w` (left channel)."""
+    a, b = ref[:, 0].astype(np.float64), w[:, 0].astype(np.float64)
+    g = np.dot(a, b) / (np.dot(a, a) + 1e-30)
+    return db(rms(b - g * a) / (rms(b) + 1e-30))
+
+
+def level_range(x):
+    w = int(0.05 * SR)
+    k = len(x) // w
+    e = 10 * np.log10(np.mean(x[: k * w].reshape(k, w, 2) ** 2, axis=(1, 2)) + 1e-12)
+    return float(np.percentile(e, 95) - np.percentile(e, 10))
+
+
+def styles():
+    """The headline numbers again, on every style of the list."""
+    ps = style_files()
+
+    def one(i):
+        name, _, _, bpm = STYLES[i]
+        src = (ps[i], bpm)
+        x = sf.read(ps[i], dtype="float32")[0]
+        lufs, tp = kw(x), true_peak_db(x)
+        a, b = SR * 6, SR * 18
+        key = "styles." + name.replace(" ", "_")
+        dry, deck, _ = render(f"st_{i}_dry", [src], PLAY, 20.0)
+        # (The deck's own output: offline there is no limiter, and the master's soft clip bends what is over 0.9.)
+        r = {"lufs": lufs, "true_peak_db": tp, "peak_to_loudness": tp - lufs, "deck_out_bit_exact": bool(np.array_equal(deck[SR: SR * 19], x[SR - 960: SR * 19 - 960]))}
+        # key lock at +6 %: how far the peaks grow, and what the limiter then takes (with the gain a -11 LUFS target gives)
+        gain = float(np.clip(-11 - lufs, -12, 0))
+        pk = {}
+        for kl in (False, True):
+            e = [ev(0.0, type="seek", deck=0, seconds=0.0), ev(0.0, type="trim", deck=0, db=gain), ev(0.0, type="keylock", deck=0, on=kl), ev(0.0, type="pitch", deck=0, value=0.75), ev(0.02, type="play", deck=0)]
+            m, d, _ = render(f"st_{i}_kl{int(kl)}", [src], e, 20.0, limiter=True)
+            pk[kl] = (db(np.max(np.abs(d[SR:]))), kw(m[SR * 3:]))
+        r["keylock_peak_growth_db"] = pk[True][0] - pk[False][0]
+        r["keylock_loudness_lost_db"] = pk[False][1] - pk[True][1]
+        # effects at their defaults
+        for k in ("reverb", "echo"):
+            m = render(f"st_{i}_{k}", [src], PLAY + [ev(0.0, type="fx_select", unit=0, kind=k), ev(0.0, type="fx_channel", unit=0, channel=0), ev(4.0, type="fx_on", unit=0, on=True)], 20.0)[0]
+            r[f"{k}_default_loudness_db"] = kw(m[a:b]) - kw(dry[a:b])
+            m = render(f"st_{i}_{k}_full", [src], PLAY + [ev(0.0, type="fx_select", unit=0, kind=k), ev(0.0, type="fx_channel", unit=0, channel=0), ev(0.0, type="fx_depth", unit=0, value=1.0), ev(4.0, type="fx_on", unit=0, on=True)], 20.0)[0]
+            r[f"{k}_full_loudness_db"] = kw(m[a:b]) - kw(dry[a:b])
+        # filter: the high-pass half way up
+        m = render(f"st_{i}_hp", [src], PLAY + [ev(0.0, type="filter", deck=0, value=0.9)], 20.0)[0]
+        r["filter_hp_0.9_loudness_db"] = kw(m[a:b]) - kw(dry[a:b])
+        r["filter_hp_0.9_peak_db"] = db(np.max(np.abs(m[a:b])) / np.max(np.abs(dry[a:b])))
+        # isolator low kill: what is left under 150 Hz
+        m = render(f"st_{i}_iso", [src], PLAY + [ev(0.0, type="eq_isolator", on=True), ev(0.0, type="eq", deck=0, band="low", value=0.0)], 20.0)[0]
+        r["isolator_low_kill_60_150Hz_db"] = band_db(m[a:b], 60, 150) - band_db(dry[a:b], 60, 150)
+        r["isolator_low_kill_300_600Hz_db"] = band_db(m[a:b], 300, 600) - band_db(dry[a:b], 300, 600)
+        return key, r
+    for key, r in pmap(one, range(len(STYLES))):
+        out(key, **r)
+
+
+def smash():
+    """Smash at every quarter of the knob, on every style: how much changes (against the knob just off the centre)."""
+    ps = style_files()
+    knobs = (0.0, 0.125, 0.25, 0.375, 0.625, 0.75, 0.875, 1.0)
+
+    def one(i):
+        src = (ps[i], STYLES[i][3])
+        rr = {}
+        ref = {}
+        for v in (0.47, 0.53) + knobs:
+            m = render(f"sm_{i}_{v}", [src], PLAY + [ev(0.0, type="colour_select", kind="smash"), ev(0.0, type="colour", deck=0, value=v)], 20.0)[0][SR * 8: SR * 19]
+            if v in (0.47, 0.53):
+                ref[v < 0.5] = m
+                continue
+            d = ref[v < 0.5]
+            rr[v] = dict(changed_db=changed(d, m), loudness_db=kw(m) - kw(d), peak_db=db(np.max(np.abs(m)) / np.max(np.abs(d))), level_range_db=level_range(m), level_range_dry_db=level_range(d),
+                         high_db=band_db(m, 2500, 8000) - band_db(d, 2500, 8000), air_db=band_db(m, 8000, 20000) - band_db(d, 8000, 20000))
+        return i, rr
+    res = pmap(one, range(len(STYLES)))
+    for i, rr in res:
+        for v, r in rr.items():
+            out(f"smash.{STYLES[i][0].replace(' ', '_')}.knob_{v}", **r)
+    for v in knobs:
+        c = [rr[v]["changed_db"] for _, rr in res]
+        l = [rr[v]["loudness_db"] for _, rr in res]
+        out(f"smash.all_styles.knob_{v}", changed_db_median=float(np.median(c)), changed_db_least=float(min(c)), changed_db_most=float(max(c)), loudness_db_worst=float(max(l, key=abs)))
+
+
+def boost():
+    """Automatic gain leaning on the limiter: every style pushed 4 dB past the ceiling (what the most dynamic tracks get)."""
+    ps = style_files()
+
+    def one(i):
+        x = sf.read(ps[i], dtype="float32")[0]
+        lufs, tp = kw(x), true_peak_db(x)
+        want = float(np.clip(-11 - lufs, -12, 6))
+        room = max(0.0, -1.0 - tp)
+        over = float(np.clip(want - min(want, room), 0, 4))  # limiter::auto_gain_over_db
+        rows = {}
+        base = None
+        for X in (0.0, 4.0):
+            g = (-1.0 - tp) + X
+            m, a, _ = render(f"boost_{i}_{X}", [ps[i]], PLAY + [ev(0.0, type="trim", deck=0, db=max(-24, min(12, g)))], 40.0, limiter=True)
+            lag, n = 91, len(a) - 200
+            xx, y = a[:n], m[lag: lag + n]
+            win = int(0.01 * SR)
+            k = n // win
+            ex = np.sqrt(np.mean(xx[: k * win].reshape(k, win, 2) ** 2, axis=(1, 2)))
+            ey = np.sqrt(np.mean(y[: k * win].reshape(k, win, 2) ** 2, axis=(1, 2)))
+            ok = ex > 10 ** (-50 / 20)
+            gr = 20 * np.log10((ey[ok] + 1e-9) / (ex[ok] + 1e-9))[100:]
+            gi = np.interp(np.arange(n), (np.arange(k) + 0.5) * win, ey / (ex + 1e-9))
+            res = y - xx * gi[:, None]
+            ly = kw(y[SR * 2:])
+            base = ly if base is None else base
+            rows[X] = (ly - base, float(np.median(gr)), float(np.percentile(gr, 95) - np.percentile(gr, 5)), db(rms(res[SR * 2:]) / rms(y[SR * 2:])))
+        return i, lufs, tp, over, rows
+    for i, lufs, tp, over, rows in pmap(one, range(len(STYLES))):
+        net, med, sw, add = rows[4.0]
+        out(f"boost.{STYLES[i][0].replace(' ', '_')}", lufs=lufs, peak_to_loudness=tp - lufs, extra_boost_it_gets_db=over, at_4dB_over_loudness_gained_db=net, limiter_rests_at_db=med, limiter_moves_db=sw, added_sound_db=add)
+
+
+def extras():
+    """Cue path, six decks, the recorder's files, twice-converted audio: engine/examples/audit_extras.rs."""
+    exe = os.path.join(os.path.dirname(BIN), "audit_extras")
+    r = subprocess.run([exe, os.path.join(WORK, "extras")], capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        if not line.startswith("AUDIT "):
+            continue
+        f = line.split("#")[0].split()
+        kv = {}
+        for t in f[2:]:
+            k, v = t.split("=", 1)
+            kv[k] = (v == "true") if v in ("true", "false") else float(v)
+        out(f[1], **kv)
+    if r.returncode != 0:
+        print("audit_extras failed:", r.stderr[-300:])
+
+
+def compare(before, after):
+    """A table of every number that moved between two runs."""
+    A, B = json.load(open(before)), json.load(open(after))
+    rows, same, new, gone = [], 0, 0, 0
+    for key in sorted(set(A) | set(B)):
+        if key not in A:
+            new += len(B[key])
+            for k, v in B[key].items():
+                rows.append((key, k, "-", v))
+            continue
+        if key not in B:
+            gone += 1
+            continue
+        for k, v in B[key].items():
+            u = A[key].get(k)
+            if isinstance(v, bool) or isinstance(u, bool) or isinstance(v, str):
+                if u != v:
+                    rows.append((key, k, u, v))
+                else:
+                    same += 1
+            elif u is None or (abs(v - u) > 0.3 and not (u < -100 and v < -100)):
+                rows.append((key, k, "-" if u is None else u, v))
+            else:
+                same += 1
+    fm = lambda x: f"{x:.2f}" if isinstance(x, float) else str(x)
+    print(f"{'what':58s} {'measure':34s} {'before':>10s} {'after':>10s} {'moved':>8s}")
+    for key, k, u, v in rows:
+        d = f"{v - u:+.2f}" if isinstance(u, float) and isinstance(v, float) else ""
+        print(f"{key[:58]:58s} {k[:34]:34s} {fm(u):>10s} {fm(v):>10s} {d:>8s}")
+    print(f"\n{len(rows)} numbers moved by more than 0.3 (or are new: {new}); {same} did not; {gone} measurements are no longer made.")
+
+
+SECTIONS = {"rate441": rate441, "styles": styles, "boost": boost, "smash": smash, "extras": extras, "clean": clean, "keylock": keylock, "varispeed": varispeed, "eq": eq, "filter": filt, "fx": fx, "colour": colour}
+if __name__ == "__main__" and COMPARE:
+    compare(sys.argv[2], sys.argv[3])
+elif __name__ == "__main__":
     for s in (SECTIONS if SECTION == "all" else SECTION.split(",")):
         SECTIONS[s]()
     json.dump(RES, open(os.path.join(WORK, f"results-{SECTION.replace(',', '_')}.json"), "w"), indent=1)

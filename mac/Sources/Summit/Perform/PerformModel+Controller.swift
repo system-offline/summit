@@ -71,6 +71,11 @@ extension PerformModel {
             guard !rows.isEmpty else { return }
             let i = browserSelectionFirst().flatMap { rows.firstIndex(of: $0) } ?? (delta > 0 ? -1 : rows.count)
             hook.select(rows[min(max(i + delta, 0), rows.count - 1)])
+        case .pickup(let control, let deck, let hardware):
+            CtlPickups.shared.set(control, deck, hardware)
+            wake()
+        case .zoom(let n):
+            PerformWaveZoom.zoom(by: pow(1.15, -Double(n)))   // clockwise: closer
         case .browsePress, .back:
             break
         }

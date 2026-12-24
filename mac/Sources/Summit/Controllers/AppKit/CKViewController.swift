@@ -625,30 +625,36 @@ extension ShellScreens {
     }
 }
 
-/// A MIDI port: LED, name, Connect; once connected its map under the name, Turn off / on, × for an added one.
-/// Click: the right side shows this controller.
+/// A controller: LED, name, Connect; once connected its map under the name; then its settings ("Connects by itself" is its
+/// switch: off disconnects it). Click: the right side shows this controller's map, messages and learning.
 @MainActor final class CKPortRow: PKView {
     private let led = PKLEDView()
     private let name = CK.text("", PKFont.body(12), PKColor.text)
     private let sub = CK.text("", PKFont.body(10.5), PKColor.faint)
-    private let button = PKFlatButton(CtlS.connect, kind: .outline) { }
-    private let remove = PKIconButton("xmark", size: 8, help: nil) { }
+    private let connect = PKFlatButton(CtlS.connect, kind: .outline) { }
     private let az = CKWrap(CtlS.azNote, font: PKFont.body(10), color: PKColor.faint)
     private let mark = PKHairline(PKColor.sign)
     private(set) var item: CtlModel.Port?
     private var selected = false, alone = false
+    /// [ctlview] The unit's settings, under its name.
+    private let auto = PKFlatButton(CtlUnitS.auto, kind: .outline) { }
+    private let jog = PKFlatButton(CtlUnitS.jog, kind: .outline) { }
+    private let levels = PKFlatButton(CtlUnitS.levels, kind: .outline) { }
+    private var prefs = CtlUnitPrefs()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         layerContentsRedrawPolicy = .never
-        button.action = { [weak self] in
-            guard let i = self?.item else { return }
-            if let u = i.unit { CtlModel.shared.setOn(u.unit, !u.on) } else { CtlModel.shared.connect(i.port) }
+        connect.action = { [weak self] in if let p = self?.item?.port { CtlModel.shared.connect(p) } }
+        auto.help = CtlUnitS.autoHelp; jog.help = CtlUnitS.jogHelp; levels.help = CtlUnitS.levelsHelp
+        auto.uiAnchor("ctl.unit.auto"); jog.uiAnchor("ctl.unit.jog"); levels.uiAnchor("ctl.unit.levels")
+        auto.action = { [weak self] in if let i = self?.item { CtlModel.shared.setAuto(i, !CtlUnits.shared.of(i.port).auto) } }
+        levels.action = { [weak self] in if let p = self?.item?.port { CtlUnits.shared.change(p) { $0.leaveLevels.toggle() } } }
+        jog.action = { [weak self] in
+            guard let self, let p = self.item?.port else { return }
+            JogTurnView.open(p, state: PKScreenState(), from: self.jog, below: true)
         }
-        remove.action = { [weak self] in if let u = self?.item?.unit { CtlModel.shared.forget(u.unit) } }
-        remove.setAccessibilityLabel(CtlS.forget)
-        remove.toolTip = CtlS.forget
-        [mark, led, name, sub, button, remove, az].forEach(addSubview)
+        [mark, led, name, sub, connect, az, auto, jog, levels].forEach(addSubview)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -659,43 +665,57 @@ extension ShellScreens {
 
     /// `selected`: the right side shows it; `alone`: the only one there is (nothing to mark).
     func set(_ i: CtlModel.Port, selected s: Bool, alone o: Bool) {
-        guard i != item || s != selected || o != alone else { return }
-        item = i; selected = s; alone = o
+        let p = CtlUnits.shared.of(i.port)
+        guard i != item || s != selected || o != alone || p != prefs else { return }
+        item = i; selected = s; alone = o; prefs = p
         let u = i.unit, live = u?.connected == true
         name.set(i.port, color: live ? PKColor.hi : PKColor.text, font: PKFont.body(12, live ? .medium : .regular))
         led.set(on: live, busy: false)
-        sub.set(u.map { !$0.on ? CtlS.isOff : !$0.connected ? CtlS.notPlugged : $0.map.name } ?? "")
-        button.title = u.map { $0.on ? CtlS.turnOff : CtlS.turnOn } ?? CtlS.connect
+        sub.set(u.map { $0.connected ? $0.map.name : $0.on ? CtlS.notPlugged : CtlS.isOff } ?? "")
+        auto.active = p.auto; levels.active = !p.leaveLevels
         show(az, isAz)
-        show(button, !isAz)
+        show(connect, !isAz && !live && i.present)
         show(sub, pickable)
-        show(remove, pickable && u?.unit != 0)
+        show(auto, !isAz); show(jog, !isAz && live); show(levels, CtlUnits.hasOwnLevels(i.port))
         show(mark, pickable && s && !o)
         toolTip = pickable && !s ? CtlS.showUnit : nil
         setAccessibilityLabel([i.port, sub.stringValue].filter { !$0.isEmpty }.joined(separator: ", "))
         setAccessibilitySelected(s)
         needsLayout = true
     }
-    private var lineH: CGFloat { max(name.ideal.height, isAz ? 0 : button.idealHeight) }
+    private var lineH: CGFloat { max(name.ideal.height, connect.isHidden ? 0 : connect.idealHeight) }
+    private var headH: CGFloat { lineH + (pickable ? sub.ideal.height + 1 : 0) }
     func height(width: CGFloat) -> CGFloat {
-        lineH + (isAz ? 2 + az.height(for: width - 14) : pickable ? sub.ideal.height : 0)
+        headH + (isAz ? 2 + az.height(for: width - 14) : CGFloat(unitRows(width).count) * (auto.idealHeight + 4))
+    }
+    /// The settings' buttons, as many to a row as fit.
+    private func unitRows(_ width: CGFloat) -> [[PKFlatButton]] {
+        var rows: [[PKFlatButton]] = [], x: CGFloat = 0
+        for b in [auto, jog, levels] where !b.isHidden {
+            if rows.isEmpty || x + b.idealWidth > width { rows.append([]); x = 14 }
+            rows[rows.count - 1].append(b)
+            x += b.idealWidth + 6
+        }
+        return rows
     }
     override func layout() {
         super.layout()
         let w = bounds.width, lh = lineH, mid = lh / 2
-        if !mark.isHidden { place(mark, CGRect(x: -8, y: 2, width: 2, height: bounds.height - 4)) }
+        if !mark.isHidden { place(mark, CGRect(x: -8, y: 1, width: 2, height: headH - 2)) }
+        var ry = headH + 4
+        for r in unitRows(w) {
+            var x: CGFloat = 14
+            for b in r { place(b, CGRect(x: x, y: ry, width: min(b.idealWidth, w - x), height: b.idealHeight)); x += b.idealWidth + 6 }
+            ry += auto.idealHeight + 4
+        }
         place(led, CGRect(x: 0, y: mid - 3.5, width: 7, height: 7))
         var right = w
-        if !remove.isHidden {
-            place(remove, CGRect(x: right - remove.ideal.width + 6, y: mid - remove.ideal.height / 2, width: remove.ideal.width, height: remove.ideal.height))
-            right = remove.frame.minX - 2
-        }
-        if !button.isHidden {
-            place(button, CGRect(x: right - button.idealWidth, y: mid - button.idealHeight / 2, width: button.idealWidth, height: button.idealHeight))
-            right = button.frame.minX - 8
+        if !connect.isHidden {
+            place(connect, CGRect(x: w - connect.idealWidth, y: mid - connect.idealHeight / 2, width: connect.idealWidth, height: connect.idealHeight))
+            right = connect.frame.minX - 8
         }
         name.put(x: 14, midY: mid, maxWidth: right - 14)
-        if !sub.isHidden { sub.put(x: 14, y: lh - 2, maxWidth: w - 14) }
+        if !sub.isHidden { sub.put(x: 14, y: lh, maxWidth: w - 14) }
         if !az.isHidden { az.put(x: 14, y: lh + 2, width: w - 14) }
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

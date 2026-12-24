@@ -139,8 +139,12 @@ pub struct Core {
     /// buffers (per-frame channel / cue gains, master params, master and cue buses, a scratch).
     pub fx: [crate::fx::FxUnit; crate::fx::FX_UNITS],
     pub colour: [crate::fx::ColourFx; DECKS],
+    /// [build] The one-knob build of each deck.
+    pub build: [crate::fx::Build; DECKS],
     /// Space and Dub Echo as the master hears them: after the fader, so the tail outlives it (`fx::colour`).
     colour_out: [crate::fx::ColourFx; DECKS],
+    /// [fx] Echo out: the deck each Beat FX unit's echo has gone over to (`echo_follow`).
+    echo_onto: [Option<usize>; crate::fx::FX_UNITS],
     /// Each channel before its colour FX (only filled while one with a tail is on).
     dry: Vec<f32>,
     colour_kind: crate::fx::ColourKind,
@@ -289,6 +293,7 @@ impl Core {
             rec: crate::record::Tap::new(sample_rate),
             fx: std::array::from_fn(|u| crate::fx::FxUnit::new(u, sample_rate)),
             colour: std::array::from_fn(|d| crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977)),
+            build: std::array::from_fn(|d| crate::fx::Build::new(sample_rate, 0x3C6E_F35F + d as u32 * 6151)),
             colour_out: std::array::from_fn(|d| {
                 let mut c = crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977);
                 c.set_kind(crate::fx::ColourKind::Off);
@@ -296,6 +301,7 @@ impl Core {
             }),
             dry: vec![0.0; DECKS * 2 * MAX_BLOCK],
             colour_kind: crate::fx::ColourKind::Filter,
+            echo_onto: [None; crate::fx::FX_UNITS],
             gbuf: vec![0.0; DECKS * MAX_BLOCK],
             pbuf: vec![0.0; DECKS * MAX_BLOCK],
             mpar: vec![0.0; 4 * MAX_BLOCK],
@@ -355,6 +361,12 @@ impl Core {
     pub fn set_output_limiter(&mut self, on: bool) {
         self.limiting = on;
         self.lim.iter_mut().for_each(|l| l.reset());
+        self.tell_decks_limiter();
+    }
+    /// Tracks loaded from now on may lean on the limiter (`Track::gain_over_db`) or not.
+    fn tell_decks_limiter(&mut self) {
+        let behind = self.limiting && self.lim[0].on && !self.decks[0].bypass_fx;
+        self.decks.iter_mut().for_each(|d| d.limiter_behind = behind);
     }
     /// Frames from a deck to the output.
     pub fn output_delay(&self) -> usize {
@@ -455,7 +467,10 @@ impl Core {
             }
             EqIsolator { on } => self.decks.iter_mut().for_each(|d| d.set_isolator(on)),
             AutoGain { on } => self.decks.iter_mut().for_each(|d| d.auto_gain = on),
-            Limiter { on } => self.lim.iter_mut().for_each(|l| l.on = on),
+            Limiter { on } => {
+                self.lim.iter_mut().for_each(|l| l.on = on);
+                self.tell_decks_limiter();
+            }
             MasterVolume { value } => {
                 self.master_volume = value.clamp(0.0, 1.0);
                 self.master_s.set(fader_gain(self.master_volume));
@@ -541,7 +556,7 @@ impl Core {
             FxTime { unit, ms } => self.fx[unit as usize].set_ms(ms),
             FxDepth { unit, value } => self.fx[unit as usize].set_depth(value),
             FxOn { unit, on } => self.fx[unit as usize].set_on(on),
-            FxChannel { unit, channel } => self.fx[unit as usize].channel = channel,
+            FxChannel { unit, channel } => self.fx[unit as usize].set_channel(channel),
             FxParam { unit, value } => self.fx[unit as usize].set_param(value),
             FxSteps { unit, pattern } => self.fx[unit as usize].set_steps(pattern),
             FxFreeze { unit, on } => self.fx[unit as usize].set_freeze(on),
@@ -564,10 +579,10 @@ impl Core {
                 if down {
                     u.set_kind(kind);
                     u.set_beats(beats);
-                    u.channel = deck;
+                    u.set_channel(deck);
                     u.part = part;
                     u.set_on(true);
-                } else if u.on && u.snap().kind == kind && u.channel == deck && (u.beats() - beats).abs() < 1e-9 {
+                } else if u.on && u.snap().kind == kind && u.snap().channel == deck && (u.beats() - beats).abs() < 1e-9 {
                     u.set_on(false);
                 }
             }
@@ -580,6 +595,10 @@ impl Core {
                     c.set_kind(if kind.has_tail() { kind } else { crate::fx::ColourKind::Off });
                 }
             }
+            BuildSelect { kind } => self.build.iter_mut().for_each(|b| b.set_kind(kind)),
+            Build { deck, value } => self.build[deck as usize].set_value(value),
+            BuildHold { deck, beats } => self.build[deck as usize].hold(beats),
+            BuildRelease { deck } => self.build[deck as usize].release(),
             StemPart { deck, part, action } => self.decks[deck as usize].stems.command_part(part, action),
             Colour { deck, value } => {
                 self.colour[deck as usize].set_value(value);
@@ -1072,6 +1091,36 @@ impl Core {
         }
     }
 
+    /// [fx] Echo out onto the next track. A unit on a channel keeps its own deck's beat for as long as that deck is in
+    /// the mix. Once the deck has left (fader or crossfader down, stopped or ejected) while exactly one other deck is
+    /// playing in the mix, and both have a beat grid to go by, what is left of the echo is a tail over that other track:
+    /// its repeats go to that track's beat. Back to its own as soon as its deck is heard again or the tail is over.
+    fn echo_follow(&mut self, clocks: &[crate::fx::Clock; DECKS]) {
+        let mb = MAX_BLOCK;
+        let heard = |core: &Core, d: usize, over: f32| core.decks[d].playing && core.gbuf[d * mb] > over;
+        for u in 0..crate::fx::FX_UNITS {
+            let unit = &self.fx[u];
+            let a = unit.channel as usize;
+            let mut onto = None;
+            if a < DECKS && unit.part == 0 && unit.audible() && unit.quantize {
+                let was = self.echo_onto[u];
+                // (Leaving: 20 dB down. Once gone over, it stays until the deck is back above 12 dB down.)
+                let gone = !heard(self, a, if was.is_some() { 0.25 } else { 0.1 });
+                let own_grid = clocks[a].locked || !self.decks[a].loaded();
+                if gone && own_grid {
+                    let over = |b: usize| if was == Some(b) { 0.25 } else { 0.5 };
+                    let mut others = (0..DECKS).filter(|&b| b != a && clocks[b].locked && heard(self, b, over(b)));
+                    onto = match (others.next(), others.next()) {
+                        (Some(b), None) => Some(b),
+                        _ => None,
+                    };
+                }
+            }
+            self.echo_onto[u] = onto;
+            self.fx[u].follow_bpf = onto.map_or(0.0, |b| clocks[b].bpf);
+        }
+    }
+
     /// [fx] The master bus clock: the tempo master, else a playing deck with a grid.
     fn master_clock(&self, clocks: &[crate::fx::Clock; DECKS]) -> crate::fx::Clock {
         let pick = self.master.or_else(|| {
@@ -1216,6 +1265,7 @@ impl Core {
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())
             && self.colour.iter().chain(&self.colour_out).all(|c| !c.active())
+            && self.build.iter().all(|b| !b.sounding())
     }
 
     fn render_block(&mut self, out: &mut [f32], n: usize) {
@@ -1236,7 +1286,7 @@ impl Core {
         let master_c = self.master_clock(&out_c);
         for u in 0..FX_UNITS {
             let unit = &mut self.fx[u];
-            unit.processed = false;
+            unit.begin_block();
             let (ch, part) = (unit.channel as usize, unit.part);
             let stem_target = part != 0 && ch < DECKS;
             unit.needs_stems = stem_target && self.decks[ch].stems.set.is_none();
@@ -1251,13 +1301,20 @@ impl Core {
             let mut hook = LaneHook { units: &mut self.fx, out: out_c, src: src_c, done: [[0.0; 2]; FX_UNITS] };
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
-                live[d] = d < 2 || deck.loaded() || deck.is_running();
+                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding();
                 if live[d] {
                     deck.primes_left = self.primes_left;
                     deck.primes_full = self.primes_full;
                     deck.render_fx(&mut self.buf[d][..2 * n], n, &mut hook);
                     self.primes_left = deck.primes_left;
                 }
+            }
+        }
+        // [build] The deck's own macro, before anything on the channel (also when a hardware mixer mixes).
+        for d in 0..DECKS {
+            if live[d] && self.build[d].active() {
+                let deck = &self.decks[d];
+                self.build[d].process(&mut self.buf[d][..2 * n], n, out_c[d], deck.grid_trusted(), deck.is_running());
             }
         }
         let bypass = self.decks[0].bypass_fx;
@@ -1311,6 +1368,7 @@ impl Core {
         for (k, s) in [&mut self.master_s, &mut self.hp_s, &mut self.cue_mix_s, &mut self.split_s].into_iter().enumerate() {
             s.fill(&mut self.mpar[k * mb..k * mb + n]);
         }
+        self.echo_follow(&out_c);
         // Buses, deck by deck in order (same arithmetic as summing per frame).
         self.mixbus[..2 * n].fill(0.0);
         self.cuebus[..2 * n].fill(0.0);
@@ -1451,6 +1509,9 @@ impl Core {
         if self.colour[d].active() || self.colour_out[d].active() {
             p.colour = Some(self.colour_kind);
         }
+        if self.build[d].sounding() {
+            p.build = Some(self.build[d].kind());
+        }
         p
     }
 
@@ -1460,6 +1521,7 @@ impl Core {
             d.bypass_fx = on;
         }
         self.lim.iter_mut().for_each(|l| l.reset());
+        self.tell_decks_limiter();
     }
 
     fn publish(&mut self, rendered: usize) {
@@ -1485,6 +1547,14 @@ impl Core {
             host_ticks: crate::state::host_ticks(),
             fx: std::array::from_fn(|u| self.fx[u].snap()),
             colour: self.colour_snap(),
+            build: crate::fx::BuildSnap {
+                kind: self.build[0].kind(),
+                value: std::array::from_fn(|d| self.build[d].value),
+                amount: std::array::from_fn(|d| self.build[d].amount()),
+                active: std::array::from_fn(|d| self.build[d].sounding()),
+                waiting: std::array::from_fn(|d| self.build[d].waiting()),
+                spent: std::array::from_fn(|d| self.build[d].spent()),
+            },
             meters: self.meters.snap(),
             knobs: self.knob_snap(),
         };

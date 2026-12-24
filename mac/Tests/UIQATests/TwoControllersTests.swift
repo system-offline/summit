@@ -20,8 +20,7 @@ extension UIQA {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
-            let saved = UserDefaults.standard.data(forKey: CtlModel.rememberedKey)
-            defer { UserDefaults.standard.set(saved, forKey: CtlModel.rememberedKey) }
+            defer { FastPrefs.store.removeObject(forKey: CtlUnits.key); CtlUnits.shared.reload() }
             UserDefaults.standard.set(0, forKey: "controllers.tab")
             let m = PerformModel.shared, c = CtlModel.shared
             m.startAudio()
@@ -32,7 +31,7 @@ extension UIQA {
             defer { h.close() }
             h.pump(1); c.pollQueue.sync {}; h.pump(0.3)
             c.demoUnits(e)
-            defer { for u in c.units where u.unit > 0 { c.forget(u.unit) } }
+            defer { for u in c.units where u.unit > 0 { _ = try? ControllerAPI.call(e, "unit.remove", ["unit": u.unit], as: Bool.self) }; c.select(0); c.poll() }
             h.pump(0.4)
             let hand = Hand(h: h)
             let root = try #require(h.window.contentView)
@@ -81,40 +80,26 @@ extension UIQA {
             #expect(c.bindings(action, deck: 4).contains { $0.midi == "9F 7B" })
             #expect(c.saved.contains { $0.id == c.map?.id }, "a changed map is saved")
             #expect(c.map?.options?.centerZone == 0.02, "saving keeps the center zone")
-            #expect(c.remembered(box)?.map == c.map?.id, "and comes back with that map")
+            #expect(c.saved.first { $0.id == c.map?.id }?.ports?.contains("MIDI Mix") == true, "and is found again by its port")
 
             // The other one: its own map and monitor.
             try hand.click(try row("DDJ-FLX4"), 0.3)
             #expect(c.unit == flx && c.map?.inputs.contains { $0.midi == "9F 7B" } == false && c.deckPair == 0)
             shot("flx4")
 
-            // Off and on again; pulled out: still listed.
-            try hand.click(try button(row("MIDI Mix"), CtlS.turnOff), 0.3)
-            #expect(c.units.first { $0.unit == box }?.on == false && c.unit == flx, "the switch doesn't pick the row")
-            shot("off")
-            try hand.click(try button(row("MIDI Mix"), CtlS.turnOn), 0.3)
-            #expect(c.units.first { $0.unit == box }?.on == true)
+            // Pulled out: still listed. Its switch off: gone from the engine, and only its row's switch is asked.
             _ = try ControllerAPI.call(e, "unit.plug", ["unit": box, "on": false], as: Bool.self)
             h.pump(0.4)
             let gone = try row("MIDI Mix")
             #expect(gone.item?.present == false)
             shot("unplugged")
-
-            // Removed.
-            let xs = PerformSetTests.find(gone, PKIconButton.self).first { !$0.isHidden }
-            let x = try #require(xs)
-            try hand.click(x, 0.3)
-            #expect(rows().map { $0.item?.port } == ["DDJ-FLX4"])
-            #expect(c.remembered(box) == nil)
+            _ = try ControllerAPI.call(e, "unit.plug", ["unit": box, "on": true], as: Bool.self)
+            h.pump(0.4)
+            try hand.click(try button(row("MIDI Mix"), CtlUnitS.auto), 0.3)
+            #expect(!CtlUnits.shared.of("MIDI Mix").auto && CtlUnits.shared.of("DDJ-FLX4").auto)
+            #expect(rows().map { $0.item?.port } == ["DDJ-FLX4"] && c.unit == flx, "the switch doesn't pick another row")
         }
         }
     }
 }
-}
-
-extension CtlModel {
-    @MainActor func remembered(_ unit: Int) -> Remembered? {
-        guard let p = units.first(where: { $0.unit == unit })?.port else { return nil }
-        return Self.remembered.first { $0.port == p }
-    }
 }
