@@ -2,7 +2,8 @@
 //! give two flavours of the effect. Post EQ, pre fader. The type is global (`ColourKind`), the
 //! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
 
-use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
+use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Ring, Rng, Shifter, REV_RUN};
+use super::reverb::Reverb;
 use super::smash::Smash;
 use super::{Clock, ColourKind};
 use crate::djfilter::{DjFilter, Shape};
@@ -166,19 +167,25 @@ impl ColourFx {
         self.kind != ColourKind::Off && (self.amt.value != 0.0 || self.amt.target != 0.0 || self.tail || self.kind == ColourKind::Filter && !self.dj.idle()) || self.next.is_some()
     }
 
-    /// [perf] Space, `REV_RUN` frames at once (the same as frame by frame).
-    fn space_run(&mut self, buf: &mut [f32; 2 * REV_RUN], peak: &mut f32) {
-        let a = self.amt.value;
-        self.rev.set((1.2 + 3.5 * a.abs()) * 2f32.powf(3.0 * self.param.value - 1.5), if a < 0.0 { 0.75 } else { 0.1 });
+    /// [perf] Space, up to `REV_RUN` frames at once. (The reverb itself: `fx::reverb`.)
+    fn space_run(&mut self, buf: &mut [f32], peak: &mut f32) {
+        // Left a dark room, right an airy one; PARAMETER how long it rings. Back at the centre the tail keeps the room it had.
+        let a = self.amt.target;
+        if a != 0.0 {
+            self.rev.set((1.2 + 3.5 * a.abs()) * 2f32.powf(3.0 * self.param.value - 1.5), a.signum());
+            self.rev.set_input(if a < 0.0 { 110.0 } else { 350.0 }, if a < 0.0 { 3500.0 } else { 20000.0 });
+        }
         let mut wet = [0f32; 2 * REV_RUN];
+        let wet = &mut wet[..buf.len()];
         let mut fade = [0f32; REV_RUN];
         for ((w, x), kf) in wet.chunks_exact_mut(2).zip(buf.chunks_exact(2)).zip(&mut fade) {
+            self.param.next();
             let x_amt = self.amt.next().abs();
             *kf = self.kfade.next();
-            (w[0], w[1]) = (self.rev_hp.hp(0, x[0]) * x_amt * *kf, self.rev_hp.hp(1, x[1]) * x_amt * *kf);
+            (w[0], w[1]) = (x[0] * x_amt * *kf, x[1] * x_amt * *kf);
         }
-        self.rev.run(&mut wet);
-        *peak = peak.max(crate::simd::peak(&wet));
+        self.rev.process(wet);
+        *peak = peak.max(crate::simd::peak(wet));
         for ((x, w), kf) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&fade) {
             x[0] = flush(x[0] + w[0] * 1.2 * kf);
             x[1] = flush(x[1] + w[1] * 1.2 * kf);
@@ -221,13 +228,12 @@ impl ColourFx {
         // [perf] Of the last amount seen: the maths library only while the knob moves.
         let (mut step_of, mut crush_of, mut ratio_of) = ((f32::NAN, 0f32), (f32::NAN, 0f32), (f32::NAN, 0f64));
         for f in 0..n {
-            if self.kind == ColourKind::Space && f % REV_RUN == 0 && n - f >= REV_RUN {
-                let run = (&mut buf[2 * f..2 * (f + REV_RUN)]).try_into().unwrap();
-                self.space_run(run, &mut peak);
+            if self.kind == ColourKind::Space {
+                if f % REV_RUN == 0 {
+                    let to = (f + REV_RUN).min(n);
+                    self.space_run(&mut buf[2 * f..2 * to], &mut peak);
+                }
                 continue;
-            }
-            if self.kind == ColourKind::Space && f < n / REV_RUN * REV_RUN {
-                continue; // (done by the run above)
             }
             if f % 16 == 0 {
                 a = self.amt.value;
@@ -247,7 +253,6 @@ impl ColourFx {
                         self.bp.set(200.0 * (8000.0f32 / 200.0).powf(self.param.value), q, sr);
                     }
                     ColourKind::Crush => self.hp.set(20.0 * (2500.0f32 / 20.0).powf(x), 0.7, sr),
-                    ColourKind::Space => self.rev.set((1.2 + 3.5 * x) * 2f32.powf(3.0 * self.param.value - 1.5), if a < 0.0 { 0.75 } else { 0.1 }),
                     _ => {}
                 }
             }
@@ -273,11 +278,7 @@ impl ColourFx {
                         y[c] = x[c] + (v - x[c]) * w;
                     }
                 }
-                ColourKind::Space => {
-                    let r = self.rev.tick(self.rev_hp.hp(0, x[0]) * x_amt * kf, self.rev_hp.hp(1, x[1]) * x_amt * kf);
-                    peak = peak.max(r[0].abs()).max(r[1].abs());
-                    y = [x[0] + r[0] * 1.2 * kf, x[1] + r[1] * 1.2 * kf];
-                }
+                ColourKind::Space => {} // (done above, a run at a time)
                 ColourKind::DubEcho => {
                     self.delay_s += (t - self.delay_s) * 0.0005;
                     let tap = self.ring.tap(self.delay_s);
