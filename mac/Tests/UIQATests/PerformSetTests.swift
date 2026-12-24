@@ -24,6 +24,7 @@ extension UIQA {
                 h.pump(1)
                 let m = PerformModel.shared
                 defer { for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }; h.pump(0.2) }
+                if m.engine == nil { m.startAudio(); h.pump(0.3) }   // (an earlier suite pressed Stop Audio, which is remembered)
                 try await body(h, app, m)
             }
         }
