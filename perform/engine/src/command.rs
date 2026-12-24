@@ -243,6 +243,22 @@ pub enum Command {
     /// [build] For a pad: build up by itself over `beats` (1..64; negative = closing down, as the knob to the left).
     /// `build_release` as the pad comes up.
     BuildHold { deck: u8, beats: f64 },
+    /// [sampler] A sampler pad goes down / up. `slot` 0..63 (16 a bank); `deck`: whose pad (255 = the screen), the
+    /// channel it plays on with an external mixer.
+    SamplerPad { slot: u8, down: bool, #[serde(default = "no_deck")] deck: u8 },
+    /// [sampler] Stop a slot (255 = all).
+    SamplerStop { slot: u8 },
+    SamplerMode { slot: u8, mode: crate::sampler::SampleMode },
+    SamplerLevel { slot: u8, value: f64 },
+    SamplerVolume { value: f64 },
+    /// [sampler] The sampler in the headphones (before its level).
+    SamplerCue { on: bool },
+    /// [sampler] The bank the pads play, 0..3.
+    SamplerBank { bank: u8 },
+}
+
+fn no_deck() -> u8 {
+    crate::sampler::NONE
 }
 
 impl Command {
@@ -320,6 +336,11 @@ impl Command {
             }
             Command::Colour { value, .. } | Command::Build { value, .. } => value.is_finite(),
             Command::BuildHold { beats, .. } => beats.is_finite() && (1.0..=64.0).contains(&beats.abs()),
+            Command::SamplerPad { slot, .. } | Command::SamplerMode { slot, .. } => (slot as usize) < crate::sampler::SLOTS,
+            Command::SamplerStop { slot } => (slot as usize) < crate::sampler::SLOTS || slot == crate::sampler::NONE,
+            Command::SamplerLevel { slot, value } => (slot as usize) < crate::sampler::SLOTS && value.is_finite(),
+            Command::SamplerVolume { value } => value.is_finite(),
+            Command::SamplerBank { bank } => (bank as usize) < crate::sampler::BANKS,
             Command::FilterShape { resonance, width, drive } => [resonance, width, drive].iter().all(|v| v.is_finite()),
             Command::StemPart { part, .. } => (1..=15).contains(&part),
             Command::MemoryCue { seconds, .. } => seconds.is_none_or(|s| s.is_finite() && s >= 0.0),
@@ -408,6 +429,16 @@ impl Command {
             Command::Stem { stem, .. } => {
                 if !self.is_valid() {
                     return Err(format!("stem must be 0..3 (vocals, drums, bass, inst) with a finite level, got {stem}"));
+                }
+            }
+            Command::SamplerPad { .. }
+            | Command::SamplerStop { .. }
+            | Command::SamplerMode { .. }
+            | Command::SamplerLevel { .. }
+            | Command::SamplerVolume { .. }
+            | Command::SamplerBank { .. } => {
+                if !self.is_valid() {
+                    return Err(format!("bad sampler command (slot 0..63, bank 0..3, finite values): {}", self.to_json()));
                 }
             }
             Command::FxSelect { .. }

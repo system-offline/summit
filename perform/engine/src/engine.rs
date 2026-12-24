@@ -183,6 +183,34 @@ pub(crate) struct Inner {
     health_log: Mutex<Option<crate::health::HealthLog>>,
     /// [fidelity] Source analysis per deck, for the load generation it was sent for.
     fid_src: Mutex<[Option<(u64, crate::fidelity::SourceFacts)>; crate::command::DECKS]>,
+    sampler: Mutex<Vec<SampleMeta>>, // [sampler] one per slot
+    sampler_gen: AtomicU64,
+}
+
+/// [sampler] What is in a slot, for the app.
+#[derive(Clone, Default, serde::Serialize)]
+pub struct SampleMeta {
+    pub status: &'static str,
+    pub path: Option<String>,
+    pub error: Option<String>,
+    pub seconds: f64,
+    /// The loop's length: beats (0 = its own tempo) and seconds.
+    pub beats: f64,
+    pub loop_seconds: f64,
+    pub peaks: Vec<f32>,
+    #[serde(skip)]
+    bytes: usize,
+    #[serde(skip)]
+    gen: u64,
+}
+
+/// [sampler] How to fill a slot.
+#[derive(Clone, Debug, Default)]
+pub struct SampleSpec {
+    pub bpm: Option<f64>,
+    pub beats: Option<f64>,
+    pub mode: crate::sampler::SampleMode,
+    pub level: f64,
 }
 
 pub struct Engine {
@@ -310,6 +338,48 @@ impl Inner {
         r
     }
 
+    /// [sampler]
+    fn sampler_meta(&self, i: usize, m: SampleMeta) {
+        self.sampler.lock().unwrap_or_else(|e| e.into_inner())[i] = m;
+        self.sampler_gen.fetch_add(1, Ordering::Release);
+    }
+
+    fn sampler_put(&self, i: usize, gen: u64, path: String, r: Result<crate::sampler::SampleAudio, String>, spec: &SampleSpec) {
+        let mut all = self.sampler.lock().unwrap_or_else(|e| e.into_inner());
+        if all[i].gen != gen {
+            return; // another sound came in meanwhile
+        }
+        let used: usize = all.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, m)| m.bytes).sum();
+        let r = r.and_then(|a| if used + a.bytes() > crate::sampler::MAX_BYTES { Err("the sampler is full: empty a slot with a long sound".into()) } else { Ok(a) });
+        let audio = match r {
+            Ok(a) => {
+                let sr = a.sample_rate as f64;
+                all[i] = SampleMeta {
+                    status: "ready",
+                    path: Some(path),
+                    error: None,
+                    seconds: a.frames as f64 / sr,
+                    beats: a.beats,
+                    loop_seconds: a.loop_frames as f64 / sr,
+                    peaks: a.peaks(48),
+                    bytes: a.bytes(),
+                    gen,
+                };
+                let a = Arc::new(a);
+                crate::sampler::keep(&a);
+                Some(a)
+            }
+            Err(e) => {
+                all[i] = SampleMeta { status: "error", path: Some(path), error: Some(e), gen, ..Default::default() };
+                None
+            }
+        };
+        // (Sent under the lock, so a later load or clear can't overtake it.)
+        let _ = self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Sample { slot: i as u8, audio, mode: spec.mode, level: spec.level });
+        drop(all);
+        self.sampler_gen.fetch_add(1, Ordering::Release);
+    }
+
     /// [ctlview] The unit at `port` is about to be connected with `map` (none: the map in use stays). What is playing
     /// doesn't change: buttons held on the one before are let go, and while a deck plays nothing jumps to where the new
     /// unit's faders and knobs stand.
@@ -410,6 +480,8 @@ impl Engine {
             wired: Default::default(),
             health_log: Default::default(),
             fid_src: Mutex::new(Default::default()),
+            sampler: Mutex::new((0..crate::sampler::SLOTS).map(|_| SampleMeta { status: "empty", ..Default::default() }).collect()),
+            sampler_gen: AtomicU64::new(1),
         });
 
         let hk_inner = inner.clone();
@@ -562,6 +634,80 @@ impl Engine {
     pub fn command(&self, c: Command) -> Result<(), String> {
         self.inner.command(c)
     }
+
+    // [sampler] ----------------------------------------------------------------------------------
+    /// Decode a file (read only) into a sampler slot, off the calling thread. What the slot has keeps playing until
+    /// the new sound is ready; `sampler_slots` shows `loading`, then `ready` or `error`.
+    pub fn sampler_load(&self, slot: u8, path: &str, spec: SampleSpec) -> Result<(), String> {
+        let i = slot as usize;
+        if i >= crate::sampler::SLOTS {
+            return Err(format!("sampler slot must be 0..{}, got {slot}", crate::sampler::SLOTS - 1));
+        }
+        let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.inner.sampler_meta(i, SampleMeta { status: "loading", path: Some(path.into()), gen, ..Default::default() });
+        let (inner, path) = (self.inner.clone(), path.to_string());
+        std::thread::Builder::new()
+            .name("perform-sample".into())
+            .spawn(move || {
+                let r = crate::sampler::SampleAudio::load(std::path::Path::new(&path), inner.sr, spec.bpm, spec.beats);
+                inner.sampler_put(i, gen, path, r, &spec);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn sampler_clear(&self, slot: u8) -> Result<(), String> {
+        let i = slot as usize;
+        if i >= crate::sampler::SLOTS {
+            return Err(format!("sampler slot must be 0..{}, got {slot}", crate::sampler::SLOTS - 1));
+        }
+        self.inner.sampler_meta(i, SampleMeta { status: "empty", ..Default::default() });
+        self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Sample { slot, audio: None, mode: Default::default(), level: 1.0 })
+    }
+
+    /// Cut the running loop of `deck` (the track as it is on the deck, with its automatic gain; no EQ, no effects) into
+    /// a new file at `path` (never over another). Returns (beats, seconds).
+    pub fn sampler_capture(&self, deck: u8, path: &std::path::Path) -> Result<(f64, f64), String> {
+        let d = deck as usize;
+        if d >= crate::command::DECKS {
+            return Err(format!("deck must be 0..{}, got {deck}", crate::command::DECKS - 1));
+        }
+        let s = self.inner.snapshot().decks[d];
+        let track = {
+            let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            meta[d].track.clone().filter(|_| meta[d].gen == s.gen && s.loaded)
+        };
+        let track = track.ok_or_else(|| format!("deck {} is empty", d + 1))?;
+        if s.loop_start.is_nan() || s.loop_end.is_nan() {
+            return Err(format!("no loop is running on deck {}", d + 1));
+        }
+        let sr = track.sample_rate;
+        let f = |t: f64| (t * sr as f64).round().max(0.0) as usize;
+        let (from, to) = (f(s.loop_start), f(s.loop_end));
+        let gain = 10f64.powf((s.gain_db - s.trim_db) / 20.0) as f32;
+        let v = crate::sampler::cut_loop(&track.samples, sr, from, to, gain);
+        if v.len() < 2048 {
+            return Err("this loop is too short to keep".into());
+        }
+        let secs = (v.len() / 2) as f64 / sr as f64;
+        let bpm = if s.local_bpm > 0.0 { s.local_bpm } else { s.bpm };
+        let beats = if s.loop_beats > 0.0 { s.loop_beats } else if bpm > 0.0 { secs * bpm / 60.0 } else { 0.0 };
+        crate::sampler::write_wav(path, &v, sr).map_err(|e| format!("could not save the loop: {e}"))?;
+        Ok((beats, secs))
+    }
+
+    /// Every slot, for the app. `sampler_gen` moves when it changes.
+    pub fn sampler_slots(&self) -> Vec<SampleMeta> {
+        self.inner.sampler.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    pub fn sampler_gen(&self) -> u64 {
+        self.inner.sampler_gen.load(Ordering::Acquire)
+    }
+    /// What plays now (lock-free).
+    pub fn sampler_now(&self) -> crate::sampler::SamplerSnap {
+        self.inner.snapshot().sampler
+    }
+    // [/sampler] ---------------------------------------------------------------------------------
 
     /// [sync] Beats of deck `deck`'s selected grid in [from, to) seconds: (seconds, 1-based place
     /// in the bar, low confidence). Empty without a grid. For waveform beat lines.
@@ -1054,6 +1200,7 @@ fn housekeeping(inner: Arc<Inner>) {
         let g = inner.core.lock().unwrap_or_else(|e| e.into_inner()).take_garbage();
         drop(g);
         crate::stems::sweep_keep(); // stems: free sets no deck holds any more
+        crate::sampler::sweep_keep();
         // [health] What went wrong with the sound goes to the log from here, never from the audio thread.
         if let Some(log) = inner.health_log.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             log.poll(&inner.output.health, || {

@@ -438,6 +438,7 @@ final class PerformModel {
             // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
             out.attach(engine: e)
             audioOn = true
+            SamplerModel.shared.engineStarted(e)   // [sampler]
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
             engineError = nil
             audioOffPref = false

@@ -39,6 +39,8 @@ pub enum Msg {
     /// [sync] The static/dynamic grids of the track loaded with `gen` (kept for a pending load
     /// of that gen; dropped otherwise).
     Grids { deck: u8, gen: u64, grids: Arc<GridSet> },
+    /// [sampler] A sound for a slot (None empties it). The sender keeps a reference (`sampler::keep`).
+    Sample { slot: u8, audio: Option<Arc<crate::sampler::SampleAudio>>, mode: crate::sampler::SampleMode, level: f64 },
 }
 
 /// Things the audio thread is done with, freed by `CoreHandle::collect_garbage`.
@@ -170,6 +172,7 @@ pub struct Core {
     primes_full: u32,
     /// [perf] Flush denormals to zero during the render (A/B switch; on by default).
     ftz: bool,
+    pub sampler: crate::sampler::Sampler, // [sampler]
 }
 
 /// [fx] Stem lanes → units, with each unit's clock advanced per chunk.
@@ -319,6 +322,7 @@ impl Core {
             heard: crate::heard::Heard::new(sr as u32),
             latency: None,
             ftz: true,
+            sampler: crate::sampler::Sampler::new(sample_rate),
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
             deck.index = d;
@@ -581,6 +585,22 @@ impl Core {
                 self.colour[deck as usize].set_value(value);
                 self.colour_out[deck as usize].set_value(value);
             }
+            SamplerPad { slot, down, deck } => {
+                let now = self.sampler_beat();
+                self.sampler.pad(slot as usize, down, deck, now);
+            }
+            SamplerStop { slot } => {
+                if slot == crate::sampler::NONE {
+                    self.sampler.stop_all()
+                } else {
+                    self.sampler.stop(slot as usize)
+                }
+            }
+            SamplerMode { slot, mode } => self.sampler.set_mode(slot as usize, mode),
+            SamplerLevel { slot, value } => self.sampler.set_level(slot as usize, value),
+            SamplerVolume { value } => self.sampler.set_volume(value),
+            SamplerCue { on } => self.sampler.set_cue(on),
+            SamplerBank { bank } => self.sampler.bank = bank,
             SyncGrid { deck, mode } => {
                 let d = deck as usize;
                 self.decks[d].set_grid_mode(mode);
@@ -962,7 +982,7 @@ impl Core {
             // empties the queue every few ms, and nothing is ever freed here.
             match self.rx.peek() {
                 Err(_) => break,
-                Ok(Msg::Cmd(_) | Msg::At(..)) => {}
+                Ok(Msg::Cmd(_) | Msg::At(..) | Msg::Sample { .. }) => {}
                 Ok(_) => {
                     if !self.take_garbage() || self.garbage.is_full() {
                         break;
@@ -999,6 +1019,11 @@ impl Core {
                         self.lock[d].ff = 0.0;
                     } else {
                         let _ = self.garbage.push(Garbage::Grids(grids));
+                    }
+                }
+                Msg::Sample { slot, audio, mode, level } => {
+                    if (slot as usize) < crate::sampler::SLOTS {
+                        self.sampler.set(slot as usize, audio, mode, level);
                     }
                 }
                 Msg::Stems { deck, gen, set } => {
@@ -1107,6 +1132,16 @@ impl Core {
             Some(m) => clocks[m],
             None => crate::fx::Clock::free(self.sr as f64),
         }
+    }
+
+    /// [sampler] The tempo master's beat now (the audible one: what a loop has to sit on).
+    fn sampler_beat(&self) -> Option<crate::sampler::BeatNow> {
+        let ok = |i: usize| self.decks[i].loaded() && self.decks[i].bpm().is_some();
+        let d = self.master.filter(|&m| ok(m)).or_else(|| (0..DECKS).find(|&i| ok(i) && self.decks[i].playing)).or_else(|| (0..DECKS).find(|&i| ok(i)))?;
+        let k = &self.decks[d];
+        let (beat, bpf, tempo) = k.fx_clock()?;
+        let steady = (k.playing || k.preview) && k.is_running() && !k.scratch && !k.in_ramp() && !k.reverse;
+        Some(crate::sampler::BeatNow { beat, bpf: bpf * tempo.max(0.25), steady, quantize: k.quantize })
     }
 
     /// [fx] Snapshot of colour FX.
@@ -1222,6 +1257,7 @@ impl Core {
             && self.n_carry == 0
             && self.decks.iter().all(|d| d.garbage.iter().all(|g| g.is_none()) && d.grid_garbage.iter().all(|g| g.is_none()))
             && !self.rec.armed()
+            && !self.sampler.active()
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())
             && self.colour.iter().chain(&self.colour_out).all(|c| !c.active())
@@ -1255,6 +1291,7 @@ impl Core {
                 self.decks[d].lane_mask[u] = if stem_target && d == ch && want && !unit.needs_stems { part } else { 0 };
             }
         }
+        let beat = self.sampler_beat(); // [sampler] before the decks move on
         // Decks 3/4 cost nothing while empty and silent.
         let mut live = [false; DECKS];
         {
@@ -1388,6 +1425,22 @@ impl Core {
             }
             crate::simd::gain_add(&mut self.cuebus[..2 * n], src, q);
         }
+        // [sampler] Into the master before its effects and its limiter; with an external mixer also into the channels.
+        let was = self.sampler.on_channel;
+        for d in 0..DECKS {
+            if was[d] && !live[d] {
+                self.buf[d].fill(0.0); // (nothing else clears an empty deck's channel)
+            }
+        }
+        let home = self.master.unwrap_or(0);
+        if self.sampler.render(n, beat, bypass.then_some(&mut self.buf), home) {
+            self.sampler.add_to(&mut self.mixbus[..2 * n], &mut self.cuebus[..2 * n]);
+            for d in 0..DECKS {
+                if self.sampler.on_channel[d] {
+                    self.buf[d][..2 * n].iter_mut().for_each(|x| *x = soft_clip(*x));
+                }
+            }
+        }
         // Master FX (the part is ignored on the master bus).
         for u in 0..FX_UNITS {
             if self.fx[u].channel == MASTER && self.fx[u].wants_process() {
@@ -1516,6 +1569,7 @@ impl Core {
                 spent: std::array::from_fn(|d| self.build[d].spent()),
             },
             meters: self.meters.snap(),
+            sampler: self.sampler.snap(),
         };
         self.snap_seq.write(snap);
         self.snap_in.write(snap);

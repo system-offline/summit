@@ -116,6 +116,8 @@ pub struct Runner {
     partial: Vec<u8>,
     pub log: VecDeque<MidiLogEntry>,
     leds_sent: HashMap<u16, u8>,
+    /// [sampler] The slot each held sampler pad started (by binding).
+    sampler_down: HashMap<usize, u8>,
     /// [ctlview] LEDs only sent while lit, then cleared once.
     only_on: std::collections::HashSet<u16>,
     monitor: VecDeque<MonitorEntry>,
@@ -183,6 +185,7 @@ impl Runner {
             log: VecDeque::new(),
             leds_sent: HashMap::new(),
             only_on: Default::default(),
+            sampler_down: HashMap::new(),
             monitor: VecDeque::new(),
             seq: 0,
             learn: None,
@@ -323,6 +326,7 @@ impl Runner {
             Command::MasterVolume { .. } => "master_volume".into(),
             Command::HeadphoneVolume { .. } => "headphone_volume".into(),
             Command::CueMix { .. } => "cue_mix".into(),
+            Command::SamplerVolume { .. } => "sampler.volume".into(),
             _ => return,
         };
         let t = self.takeover.entry(key).or_default();
@@ -670,7 +674,7 @@ impl Runner {
         let d = deck.unwrap_or(0);
         let ds = &snap.decks[d as usize];
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
-        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "deck.slip_reverse");
+        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "deck.slip_reverse" | "sampler.pad");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
         }
@@ -768,6 +772,24 @@ impl Runner {
                     Err(n) => (None, Some(n)),
                 }
             }
+            "sampler.pad" | "sampler.stop" => {
+                let mut slot = crate::sampler::pad_slot(snap.sampler.bank, b.deck.unwrap_or(0), param("index").unwrap_or(0.0) as u8);
+                if action == "sampler.pad" {
+                    // (Let go in another bank: the slot it was pressed on.)
+                    if press {
+                        self.sampler_down.insert(i, slot);
+                    } else {
+                        slot = self.sampler_down.remove(&i).unwrap_or(slot);
+                    }
+                }
+                cmd(if action == "sampler.pad" { Command::SamplerPad { slot, down: press, deck: d } } else { Command::SamplerStop { slot } })
+            }
+            "sampler.bank" => {
+                let n = crate::sampler::BANKS as i32;
+                let dir = if param("dir").unwrap_or(1.0) < 0.0 { -1 } else { 1 };
+                cmd(Command::SamplerBank { bank: (snap.sampler.bank as i32 + dir).rem_euclid(n) as u8 })
+            }
+            "sampler.cue_toggle" => cmd(Command::SamplerCue { on: !snap.sampler.cue }),
             "fx.xpad_touch" => {
                 let u = fx_unit(&b.params);
                 let was = &mut self.xpad_was_on[u as usize];
@@ -1084,6 +1106,7 @@ impl Runner {
             "crossfader" => (Command::Crossfader { value: v }, snap.crossfader, action.into()),
             "master_volume" => (Command::MasterVolume { value: v }, snap.master_volume, action.into()),
             "headphone_volume" => (Command::HeadphoneVolume { value: v }, snap.headphone_volume, action.into()),
+            "sampler.volume" => (Command::SamplerVolume { value: v }, snap.sampler.volume, action.into()),
             "cue_mix" => (Command::CueMix { value: v }, snap.cue_mix, action.into()),
             _ => return (None, Some(format!("unhandled action {action}"))),
         };
@@ -1139,6 +1162,8 @@ impl Runner {
             let p = |k: &str| l.params.get(k).and_then(|v| v.as_f64());
             let on = match l.state.as_str() {
                 "vinyl" => self.vinyl,
+                "sampler.pad" => crate::sampler::pad_light(snap, crate::sampler::pad_slot(snap.sampler.bank, l.deck.unwrap_or(0), p("index").unwrap_or(0.0) as u8)),
+                "sampler.cue" => snap.sampler.cue,
                 "shift" => self.shift,
                 "deck.playing" => s.playing,
                 "deck.at_cue" => s.loaded && (s.position - s.cue_point).abs() < 0.02 && !s.playing,
