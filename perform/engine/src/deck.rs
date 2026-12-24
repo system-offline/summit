@@ -493,6 +493,11 @@ impl Deck {
         Some((g.beat_at(p), 1.0 / g.period_at(p).max(1.0), self.tempo()))
     }
 
+    /// [build] The grid here is one to time a drop by.
+    pub fn grid_trusted(&self) -> bool {
+        self.grid().is_some_and(|g| g.confidence >= 0.4 && !g.unsure_at(self.audible()))
+    }
+
     /// [fx] Render with stem lanes: each active lane is separated from the deck's output,
     /// handed to `fx` (the unit that owns it), and summed back, before EQ and filter.
     pub fn render_fx<L: crate::fx::LaneFx>(&mut self, out: &mut [f32], n: usize, fx: &mut L) {

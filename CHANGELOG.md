@@ -38,6 +38,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Echo out onto the next track:** an echo left ringing over the next track moves onto that track's beat by itself. Echoes have wider, brighter repeats and end within about 8 beats of OFF, and moving an effect unit to another channel no longer clicks.
 - **Reverb and Space take over at full** while the track steps back.
 - **XDJ-AZ:** pressing VINYL with a hand on the platter no longer leaves the deck silent.
+- **Flanger:** the end of its second knob goes through zero, for the real jet sound.
+- **Controllers:** pulling the XDJ-AZ's cable with a hand on the platter no longer leaves the deck silent, CALL finds memory cues behind you when paused, and SLIP REVERSE at the very start of a track no longer stops the music. Lights are sent again a moment after plugging in.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
