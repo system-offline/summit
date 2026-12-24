@@ -3,6 +3,7 @@
 //! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
 
 use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
+use super::crush::Crush;
 use super::smash::Smash;
 use super::{Clock, ColourKind};
 use crate::djfilter::{DjFilter, Shape};
@@ -27,6 +28,7 @@ pub struct ColourFx {
     /// The Filter: the same as the deck's.
     dj: DjFilter,
     smash: Smash,
+    crush: Crush,
     /// Keeps the bass out of Space.
     rev_hp: OnePole,
     rev: Reverb,
@@ -35,8 +37,6 @@ pub struct ColourFx {
     dub_hp: OnePole,
     shifter: Shifter,
     rng: Rng,
-    hold: [f32; 2],
-    hold_n: f32,
     tail: bool,
     quiet: f32,
     delay_s: f64,
@@ -66,6 +66,7 @@ impl ColourFx {
             bp: Svf::new(1000.0, 2.0, sr),
             dj: DjFilter::new(sr),
             smash: Smash::new(sr),
+            crush: Crush::new(sr, seed),
             rev_hp: OnePole::new(170.0, sr),
             rev: Reverb::new(sr),
             ring: Ring::new(1 << 17),
@@ -73,8 +74,6 @@ impl ColourFx {
             dub_hp: OnePole::new(900.0, sr),
             shifter: Shifter::new(sr),
             rng: Rng::new(seed),
-            hold: [0.0; 2],
-            hold_n: 0.0,
             tail: false,
             quiet: 0.0,
             delay_s: 0.0,
@@ -108,6 +107,7 @@ impl ColourFx {
         self.bp.reset();
         self.dj.reset();
         self.smash.reset();
+        self.crush.reset();
         self.rev_hp.reset();
         self.rev.clear();
         self.ring.reset_valid();
@@ -202,6 +202,7 @@ impl ColourFx {
             self.bp.reset();
         self.dj.reset();
         self.smash.reset();
+        self.crush.reset();
         self.rev_hp.reset();
             self.shifter.reset();
             self.side = if self.amt.target < 0.0 { 0.0 } else { 1.0 };
@@ -219,7 +220,7 @@ impl ColourFx {
         let mut peak = 0f32;
         let mut a = self.amt.value;
         // [perf] Of the last amount seen: the maths library only while the knob moves.
-        let (mut step_of, mut crush_of, mut ratio_of) = ((f32::NAN, 0f32), (f32::NAN, 0f32), (f32::NAN, 0f64));
+        let (mut step_of, mut mix_of, mut ratio_of) = ((f32::NAN, 0f32), (f32::NAN, 0f32), (f32::NAN, 0f64));
         for f in 0..n {
             if self.kind == ColourKind::Space && f % REV_RUN == 0 && n - f >= REV_RUN {
                 let run = (&mut buf[2 * f..2 * (f + REV_RUN)]).try_into().unwrap();
@@ -246,7 +247,7 @@ impl ColourFx {
                         let q = if a < 0.0 { 6.0 * (0.25f32 / 6.0).powf(x) } else { 0.3 * (8.0f32 / 0.3).powf(x) };
                         self.bp.set(200.0 * (8000.0f32 / 200.0).powf(self.param.value), q, sr);
                     }
-                    ColourKind::Crush => self.hp.set(20.0 * (2500.0f32 / 20.0).powf(x), 0.7, sr),
+                    ColourKind::Crush => self.crush.set(a, self.param.value),
                     ColourKind::Space => self.rev.set((1.2 + 3.5 * x) * 2f32.powf(3.0 * self.param.value - 1.5), if a < 0.0 { 0.75 } else { 0.1 }),
                     _ => {}
                 }
@@ -303,31 +304,20 @@ impl ColourFx {
                         y[c] = x[c] + v * 0.6 * p * w * x_amt.sqrt();
                     }
                 }
+                // (Both come in within the first few % of travel: what they do to the phase is not to be mixed with the dry.)
                 ColourKind::Crush => {
-                    // Left: fewer bits; right: a lower sample rate (hold) through a high-pass that climbs. PARAMETER: how hard.
-                    let hard = x_amt * (0.5 + p);
-                    if crush_of.0 != hard {
-                        let bits = (16.0 - 12.0 * hard).max(1.5);
-                        crush_of = (hard, 2f32.powf(bits - 1.0));
-                    }
-                    let q = crush_of.1;
-                    let hold = 1.0 + 15.0 * hard;
-                    self.hold_n += 1.0;
-                    if self.hold_n >= hold || a < 0.0 {
-                        self.hold_n = 0.0;
-                        self.hold = x;
-                    }
-                    for c in 0..2 {
-                        let v = (self.hold[c] * q).round() / q;
-                        let v = if a > 0.0 { self.hp.tick(c, v).high } else { v };
-                        y[c] = x[c] + (v - x[c]) * w;
-                    }
+                    let v = self.crush.tick(x);
+                    let w = smoothstep(x_amt * 40.0) * kf;
+                    y = [x[0] + (v[0] - x[0]) * w, x[1] + (v[1] - x[1]) * w];
                 }
+                // PARAMETER: how much is mixed in (0.5 = 70 %).
                 ColourKind::Smash => {
-                    let v = self.smash.tick(x, a_now);
-                    for c in 0..2 {
-                        y[c] = x[c] + (v[c] - x[c]) * w * (2.0 * p).min(1.0);
+                    if mix_of.0 != p {
+                        mix_of = (p, (p * std::f32::consts::FRAC_PI_2).sin());
                     }
+                    let v = self.smash.tick(x, a_now, mix_of.1);
+                    let w = smoothstep(x_amt * 40.0) * kf;
+                    y = [x[0] + (v[0] - x[0]) * w, x[1] + (v[1] - x[1]) * w];
                 }
                 ColourKind::Pitch => {
                     if ratio_of.0 != a_now {
