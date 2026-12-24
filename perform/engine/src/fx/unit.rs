@@ -187,7 +187,7 @@ impl FxUnit {
     pub fn set_beats(&mut self, beats: f64) {
         let k = self.next_kind.unwrap_or(self.kind).index();
         let b = beats.abs().clamp(1.0 / 64.0, 64.0);
-        self.beats_by[k] = if beats < 0.0 && FxKind::from_index(k) == FxKind::Mobius { -b } else { b };
+        self.beats_by[k] = if beats < 0.0 && FxKind::from_index(k).endless() { -b } else { b };
         self.ms = 0.0;
     }
 
@@ -382,8 +382,8 @@ impl FxUnit {
                 }
             }
             FxKind::Pitch => self.pitch(buf, n),
-            FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius => {
-                let period = (t * bpf).max(1e-3).copysign(if self.kind == FxKind::Mobius { beats } else { 1.0 });
+            FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius | FxKind::EndlessPhaser => {
+                let period = (t * bpf).max(1e-3).copysign(if self.kind.endless() { beats } else { 1.0 });
                 let at = Beat { beat: self.phase, bpf, period };
                 self.modulation.process(self.kind, buf, n, at, self.param_s.target, &mut self.depth_s, &mut self.env, &mut self.kfade)
             }
