@@ -463,6 +463,7 @@ impl Core {
                 self.decks[deck as usize].set_vinyl(crate::deck::Vinyl { touch, release, brake, start })
             }
             Reverse { deck, on } => self.decks[deck as usize].set_reverse(on),
+            SlipReverse { deck, on } => self.decks[deck as usize].set_slip_reverse(on),
             SyncMode { deck, on } => {
                 let d = deck as usize;
                 if on {

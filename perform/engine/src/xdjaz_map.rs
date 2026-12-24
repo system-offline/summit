@@ -88,6 +88,11 @@ pub enum CtlEvent {
     Browse { delta: i32 },
     BrowsePress,
     Back,
+    /// [ctlview] SHIFT + browse: the zoomed waveforms (± steps; + = closer).
+    Zoom { delta: i32 },
+    /// [ctlview] A Beat FX position was chosen on the controller: what the engine doesn't report back (frequency
+    /// ranges, second knob), so the app shows them right.
+    FxPosition { unit: u8, name: String, kind: String, bands: Option<u8>, param: Option<f64> },
     /// TRACK SEARCH forward: load the next track of the current list.
     NextTrack { deck: u8 },
     /// SYNC held: instant double. The engine already copied `from`'s track, position and state to

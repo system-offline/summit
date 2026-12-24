@@ -185,6 +185,8 @@ pub struct Deck {
     slip_running: bool,
     /// Paused in slip mode: the shadow keeps going; PLAY resumes from it.
     slip_paused: bool,
+    /// [ctlview] Slip was turned on by SLIP REVERSE alone: off again once it has returned.
+    slip_borrowed: bool,
     /// Track key (0..11 major on C..B, 12..23 minor, −1 unknown) and the key shift in semitones.
     pub key: i8,
     pub key_shift: f64,
@@ -417,6 +419,7 @@ impl Deck {
             slip_pos: None,
             slip_running: false,
             slip_paused: false,
+            slip_borrowed: false,
             volume: 1.0,
             eq: [0.5; 3],
             filter: 0.5,
@@ -1043,6 +1046,17 @@ impl Deck {
             self.apply_pending();
         }
     }
+    /// [ctlview] SLIP REVERSE: reverse with slip for as long as it is held, whatever SLIP is set to.
+    pub fn set_slip_reverse(&mut self, on: bool) {
+        if on && !self.slip && self.loaded() {
+            self.set_slip(true);
+            self.slip_borrowed = true;
+        }
+        self.set_reverse(on);
+        if !on && self.slip_borrowed && self.slip_pos.is_none() {
+            self.set_slip(false); // nothing to return to (another track was loaded meanwhile)
+        }
+    }
     /// Key shift in semitones (plays through the time-stretcher, as with keylock).
     pub fn set_key_shift(&mut self, semitones: f64) {
         let s = semitones.clamp(-12.0, 12.0);
@@ -1166,6 +1180,7 @@ impl Deck {
 
     pub fn set_slip(&mut self, on: bool) {
         self.slip = on;
+        self.slip_borrowed = false;
         if !on {
             // Turning slip off mid-action keeps playing from where the deck is.
             self.slip_pos = None;
@@ -1195,6 +1210,10 @@ impl Deck {
             self.slip_pos = None;
             self.slip_paused = false;
             self.jump(p);
+            if self.slip_borrowed {
+                self.slip_borrowed = false;
+                self.slip = false;
+            }
         }
     }
 
