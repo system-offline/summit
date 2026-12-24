@@ -30,6 +30,47 @@ extension UIQA {
         try #require((0..<n).allSatisfy { m.waveforms[$0] != nil })
     }
 
+    /// Two tracks of different tempo, synced: the beats meet across the whole width of the lanes, not only at the playhead.
+    @Test(arguments: [8.0, 32.0]) func syncedDecksMeetAllAlongTheirLanes(zoom: Double) async throws {
+        try await SharedStateGate.run { @MainActor () async throws -> Void in
+            UIQAEnv.setUp()
+            let m = PerformModel.shared, was = PerformWaveZoom.seconds
+            for d in 0..<2 where m.decks[d].synced { m.sync(d) }
+            for d in 0..<2 where m.decks[d].playing { m.togglePlay(d) }
+            try await m.loadFileForTesting(TestAudio.wav(), deck: 0, id: "slow")
+            try await m.loadFileForTesting(TestAudio.wav(bpm: 126), deck: 1, id: "fast", bpm: 126)
+            @MainActor func run(_ s: Double) async throws { for _ in 0..<Int(s * 50) { m.renderSinks(); try await Task.sleep(for: .milliseconds(20)) } }
+            defer {
+                PerformWaveZoom.seconds = was
+                for d in 0..<2 { if m.decks[d].synced { m.sync(d) }; if m.decks[d].playing { m.togglePlay(d) }; m.eject(d) }
+            }
+            m.setPitch(0, 0); m.setPitch(1, 0)
+            m.togglePlay(0); try await run(0.3)
+            m.togglePlay(1); m.sync(1); try await run(3)
+            let ready = m.decks[1].synced && m.syncLeader(of: 1) == 0 && m.decks[0].playing && m.decks[1].playing
+            try #require(ready)
+            PerformWaveZoom.seconds = zoom
+            // Where each beat is on a lane 1000 wide.
+            @MainActor func beats(_ d: Int) -> [Double] {
+                let inp = PerformWaveView(kind: .zoom, deck: d).input(m), len = 60 / (inp.d.bpm ?? 1)
+                let first: Double = ((inp.ph - inp.beatOffset) / len).rounded(.down)
+                var out: [Double] = []
+                for i in -60...60 {
+                    let t: Double = inp.beatOffset + (first + Double(i)) * len
+                    let x: Double = 500 + (t - inp.ph) / inp.zoom * 1000
+                    if x > 0, x < 1000 { out.append(x) }
+                }
+                return out
+            }
+            let a = beats(0), b = beats(1)
+            #expect(Double(a.count) > zoom * 1.7, "\(a.count) beats in \(zoom) s")
+            for x in a where x > 30 && x < 970 {
+                let off = b.map { abs($0 - x) }.min() ?? 1000
+                #expect(off < 3, "the beat at \(Int(x)) is \(off) of 1000 beside deck B's")
+            }
+        }
+    }
+
     @Test(arguments: [2, 4, 6]) func lanesTogetherLookLikeEachAlone(n: Int) async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()

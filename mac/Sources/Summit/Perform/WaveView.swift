@@ -24,6 +24,9 @@ enum PerformWaveZoom {
             }
         }
     }
+    /// A lane shows `seconds` of real time: what of its track plays in them at the deck's tempo. (Every lane showed as many
+    /// seconds of its own track: two synced decks met at the playhead and drifted apart away from it.)
+    static func seconds(atRate rate: Double) -> Double { seconds * (rate > 0.05 ? rate : 1) }
     private static var save: Timer?
     static func zoom(by factor: Double) { seconds = min(max(seconds * factor, range.lowerBound), range.upperBound) }
     /// Two fingers over a lane, or over what lies on it (its letter, the zoom buttons).
@@ -186,14 +189,14 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
     func input(_ m: PerformModel) -> WaveInput {
         let f = m.frame?.deck(deck)
-        var inp = WaveInput(kind: kind, deck: deck, d: m.decks[deck], ph: m.playhead[deck], zoom: PerformWaveZoom.seconds,
+        let ui = m.decks[deck], span = PerformWaveZoom.seconds(atRate: m.laneRate(deck))
+        var inp = WaveInput(kind: kind, deck: deck, d: ui, ph: m.playhead[deck], zoom: span,
                          beatOffset: f?.beatOffset ?? 0, loop: f?.loop.map { ($0.start, $0.end) },
                          gen: m.waveGen[deck], wave: m.waveforms[deck], hover: hover, hoverX: hoverX, scale: scale)
         inp.offscreen = offscreen
         inp.vocals = VocalRegionStore.shared.bands(uid: m.trackIDs[deck])   // [vocals] nil while toggled off
         // [sync] Dynamic grids: the real beats (and grey lines where the grid is unsure).
-        if kind == .zoom, m.decks[deck].gridDynamic, let e = m.engineForGrid {
-            let span = PerformWaveZoom.seconds
+        if kind == .zoom, ui.gridDynamic, let e = m.engineForGrid {
             e.gridBeats(deck: deck, from: m.playhead[deck] - span, to: m.playhead[deck] + span, into: &beatBuf)
             inp.beats = beatBuf
         }
@@ -216,7 +219,8 @@ final class PerformWaveView: NSView, PerformFrameSink {
         let vr = VocalRegionStore.shared
         if deck < PerformStemsModel.decks { vr.checkUpgrade(uid: m.trackIDs[deck], stemsReady: PerformStemsModel.shared.deck[deck].ready) }
         let f = m.frame?.deck(deck), l = f?.loop
-        return LaneState(d: m.decks[deck], zoom: PerformWaveZoom.seconds, beatOffset: f?.beatOffset ?? 0, loopStart: l?.start ?? -1, loopEnd: l?.end ?? -1,
+        let d = m.decks[deck]
+        return LaneState(d: d, zoom: PerformWaveZoom.seconds(atRate: m.laneRate(deck)), beatOffset: f?.beatOffset ?? 0, loopStart: l?.start ?? -1, loopEnd: l?.end ?? -1,
                          waveGen: m.waveGen[deck], vocals: Int(vr.gen), tables: PerformWaveRenderer.tablesReady, accents: Int(PerformAccentStore.shared.gen),
                          hasWave: m.waveforms[deck] != nil)
     }
@@ -511,7 +515,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         let d = m.decks[deck]
         switch kind {
         case .zoom:
-            return m.playhead[deck] + Double(px - bounds.width / 2) * PerformWaveZoom.seconds / Double(bounds.width)
+            return m.playhead[deck] + Double(px - bounds.width / 2) * PerformWaveZoom.seconds(atRate: m.laneRate(deck)) / Double(bounds.width)
         case .overview:
             return Double(px / max(bounds.width, 1)) * d.duration
         }
@@ -555,7 +559,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         case .zoom:
             // Grab the waveform: drag right pulls the music back.
             if grab.deck == nil, m.decks[deck].playing { hold(at: x0) }
-            let perPoint = PerformWaveZoom.seconds / Double(max(bounds.width, 1))
+            let perPoint = PerformWaveZoom.seconds(atRate: m.laneRate(deck)) / Double(max(bounds.width, 1))
             if grab.deck != nil { grab.move(to: -Double(p.x - grabX) * perPoint) }
             else if !m.decks[deck].playing { m.scrub(deck, to: downTime - Double(p.x - x0) * perPoint) }
         case .overview:
@@ -596,6 +600,20 @@ final class PerformWaveView: NSView, PerformFrameSink {
         model?.wake()   // [uifix] full frame rate while you touch it
         guard kind == .zoom else { super.magnify(with: e); return }
         PerformWaveZoom.pinch(e)
+    }
+}
+
+extension PerformModel {
+    /// The tempo a deck's zoomed lane is drawn at. A synced deck's own rate bends a few percent while it eases back into
+    /// phase, which would stretch its whole lane: the leader's tempo is where it is going, and stands still.
+    func laneRate(_ d: Int) -> Double {
+        let me = decks[d]
+        guard let l = syncLeader(of: d), !me.gridDynamic, !decks[l].gridDynamic,
+              let a = me.bpm, let b = decks[l].bpm, a > 0, b > 0, me.rate > 0 else { return me.rate }
+        var r = decks[l].rate * b / a
+        guard r > 0, r.isFinite else { return me.rate }
+        r *= pow(2, log2(me.rate / r).rounded())   // half or double time
+        return abs(r / me.rate - 1) < 0.06 ? r : me.rate
     }
 }
 
