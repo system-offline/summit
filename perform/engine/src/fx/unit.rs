@@ -8,7 +8,8 @@
 //!
 //! Switching the effect while it plays fades the unit out, swaps, and fades back in.
 
-use super::kit::{flush, smoothstep, warm, Wow, Line, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
+use super::kit::{flush, smoothstep, warm, Wow, Line, OnePole, Ramp, Ring, Rng, Shifter, REV_RUN};
+use super::reverb::Reverb;
 use super::{step_in, Clock, FxKind, FxSnap, ALL_BANDS, FX_KINDS, FX_UNITS, MASTER};
 use crate::dsp::{Isolator, Smooth, Svf};
 
@@ -551,13 +552,12 @@ impl FxUnit {
     }
 
     fn reverb(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
-        // Beat time sets the decay (RT60), the knob the amount.
-        let rt = (t / self.sr as f64).clamp(0.4, 10.0) as f32;
-        self.rev.set(rt, 0.35);
-        // The second knob filters what goes in: left the highs away, right the lows.
+        // Beat time sets the decay (RT60), the knob the amount. (The reverb itself: `fx::reverb`.)
+        let rt = (t / self.sr as f64).clamp(0.3, 12.0) as f32;
+        // The second knob filters what goes in and the room with it: left dark, right thin and airy.
         let p = self.param_s.value - 0.5;
-        self.rev_hp.set(170.0 * 2f32.powf(9.0 * p.max(0.0)), self.sr);
-        self.rev_lp.set(20000.0 * 2f32.powf(11.0 * p.min(0.0)), self.sr);
+        self.rev.set(rt, 2.0 * p);
+        self.rev.set_input(200.0 * 2f32.powf(8.0 * p.max(0.0)), 20000.0 * 2f32.powf(10.0 * p.min(0.0)));
         // [perf] The reverb takes its frames sixteen at a time; the controls go along beside them.
         let mut wet = [0f32; 2 * REV_RUN];
         let mut gain = [(0f32, 0f32); REV_RUN];
@@ -566,17 +566,10 @@ impl FxUnit {
                 let d = self.depth_s.next();
                 let m = self.env.next();
                 let kf = self.kfade.next();
-                let (l, r) = (self.rev_lp.lp(0, x[0]), self.rev_lp.lp(1, x[1]));
-                (w[0], w[1]) = (self.rev_hp.hp(0, l) * m * kf, self.rev_hp.hp(1, r) * m * kf);
+                (w[0], w[1]) = (x[0] * m * kf, x[1] * m * kf);
                 *g = (d, kf);
             }
-            if buf.len() == wet.len() {
-                self.rev.run(&mut wet);
-            } else {
-                for w in wet[..buf.len()].chunks_exact_mut(2) {
-                    w.copy_from_slice(&self.rev.tick(w[0], w[1]));
-                }
-            }
+            self.rev.process(&mut wet[..buf.len()]);
             *peak = peak.max(crate::simd::peak(&wet[..buf.len()]));
             for ((x, w), (d, kf)) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&gain) {
                 x[0] += w[0] * d * 1.4 * kf;

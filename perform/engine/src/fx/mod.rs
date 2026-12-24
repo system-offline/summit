@@ -14,6 +14,7 @@
 
 pub mod colour;
 pub mod kit;
+pub mod reverb;
 pub mod smash;
 pub mod unit;
 
