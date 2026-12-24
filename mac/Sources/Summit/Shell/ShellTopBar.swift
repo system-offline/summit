@@ -58,7 +58,7 @@ import SwiftUI
         lastToken = r.focusSearchToken
         loop = ShellObservation(read: {
             _ = r.screen; _ = r.canGoBack; _ = r.canGoForward; _ = r.searchQuery; _ = r.focusSearchToken
-            _ = state.collapsed; _ = state.trafficLights
+            _ = state.collapsed; _ = state.trafficLights; _ = state.compact
         }, apply: { [weak self] in self?.update() })
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -71,6 +71,7 @@ import SwiftUI
         back.isEnabled = r.canGoBack
         forward.isEnabled = r.canGoForward
         toggle.help = state.collapsed ? L("shell.showSidebar", en: "Show the sidebar (⌃⌘S)") : L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)")
+        toggle.title = state.collapsed && !state.compact ? L("shell.showSidebarWord", en: "Show sidebar") : nil
         let onSearch = r.screen == .search   // the Search screen has its own big field: one search box per screen
         if search.isHidden != onSearch { search.isHidden = onSearch; needsLayout = true }
         if r.searchQuery != lastQuery {
@@ -216,20 +217,34 @@ final class ShellFitHostingView: NSHostingView<AnyView> {
     }
     private var symbolName = ""
     private var pointSize: CGFloat = 12
-    let side: CGSize
+    private let iconSide: CGSize
+    /// The icon's place, plus the word beside it.
+    var side: CGSize { CGSize(width: iconSide.width + (word.isHidden ? 0 : ceil(word.attributedStringValue.size().width) + 14), height: iconSide.height) }
     private let image = NSImageView()
+    private let word = NSTextField(labelWithString: "")
+    /// A word beside the icon, for a button an icon alone doesn't explain.
+    var title: String? {
+        didSet {
+            guard title != oldValue else { return }
+            word.isHidden = title == nil
+            word.attributedStringValue = NSAttributedString(string: title ?? "", attributes: [.font: ShellFont.exo(11.5)])
+            tint(); needsLayout = true
+        }
+    }
     private var hover = false { didSet { tint() } }
     private var tracking: NSTrackingArea?
     private let symbol: String
 
     init(symbol: String, size: CGFloat) {
         self.symbol = symbol
-        side = CGSize(width: size + 16, height: size + 14)
+        iconSide = CGSize(width: size + 16, height: size + 14)
         symbolName = symbol
         pointSize = size
-        super.init(frame: NSRect(origin: .zero, size: side))
+        super.init(frame: NSRect(origin: .zero, size: iconSide))
         wantsLayer = true
         layer?.cornerRadius = Tokens.radius
+        word.isHidden = true
+        addSubview(word)
         image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
         image.imageScaling = .scaleNone
@@ -240,7 +255,12 @@ final class ShellFitHostingView: NSHostingView<AnyView> {
         tint()
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func layout() { super.layout(); image.frame = bounds }
+    override func layout() {
+        super.layout()
+        image.frame = word.isHidden ? bounds : CGRect(x: 0, y: 0, width: iconSide.width, height: bounds.height)
+        let h = ceil(word.attributedStringValue.size().height)
+        word.frame = CGRect(x: iconSide.width, y: ((bounds.height - h) / 2).rounded(), width: max(0, bounds.width - iconSide.width), height: h)
+    }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -257,6 +277,7 @@ final class ShellFitHostingView: NSHostingView<AnyView> {
     override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; action(); return true }
     private func tint() {
         image.contentTintColor = active ? NSTokens.sign : !isEnabled ? NSTokens.muted.withAlphaComponent(0.16)   /* = SwiftUI: disabled plain button × 0.35 */ : hover ? NSTokens.hi : NSTokens.muted
+        word.textColor = image.contentTintColor
         layer?.backgroundColor = hover && isEnabled ? NSColor(Tokens.tint(0.06)).cgColor : NSColor.clear.cgColor
     }
 }
