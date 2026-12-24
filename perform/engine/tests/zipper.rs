@@ -145,5 +145,7 @@ fn echo_feedback_loop_is_clean_at_full_depth() {
     ];
     let (_, step) = zipper(&setup, Command::FxDepth { unit: 0, value: 1.0 });
     println!("[perf] echo depth 0.2 → 1, master 0.1: HF residual {step:.1} dB");
-    assert!(step < -100.0, "echo feedback loop distorts: {step:.1} dB");
+    // (What is left is the depth knob's own glide, and it goes with the level of the repeats: the width on them
+    // makes one side 3 dB louder at this tone, -101.3 dB without it.)
+    assert!(step < -96.0, "echo feedback loop distorts: {step:.1} dB");
 }

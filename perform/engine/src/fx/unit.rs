@@ -57,6 +57,8 @@ pub struct FxUnit {
     pub channel: u8,
     /// The channel it is going to: what goes in fades out first (10 ms), so the move puts no edge into a tail.
     next_channel: Option<u8>,
+    /// Reverb: how far the track may step back (0 under a held pad), as of the last frames.
+    rev_open: f32,
     pub part: u8,
     /// Set by the core: part selected but no stems on the deck.
     pub needs_stems: bool,
@@ -118,6 +120,7 @@ impl FxUnit {
             on: false,
             channel: if index == 1 { 1 } else if index < FX_UNITS - 1 { MASTER } else { 0 },
             next_channel: None,
+            rev_open: 1.0,
             part: 0,
             needs_stems: false,
             depth_s: Smooth::new(0.5, sr, 20.0),
@@ -485,6 +488,8 @@ impl FxUnit {
     fn echo(&mut self, voice: Voice, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
         let p = self.param_s.value;
         let (depth, env, kfade) = (&mut self.depth_s, &mut self.env, &mut self.kfade);
+        // After OFF it comes to an end: 40 dB down in 8 beats, or in four repeats when those take longer.
+        self.delays.end_in((8.0 / (t * self.clock.bpf).max(1e-6)).max(4.0) as f32);
         self.delays.run(voice, &mut buf[..2 * n], &mut self.ring, t, voice.tone(p), smoothstep(((p - 0.5).abs() * 20.0).min(1.0)), peak, || {
             let (d, m, kf) = (depth.next(), env.next(), kfade.next());
             // (Delay's knob is its level as it reads; the others come up quicker, as they step back under the track.)
@@ -504,18 +509,26 @@ impl FxUnit {
         let mut wet = [0f32; 2 * REV_RUN];
         let mut gain = [(0f32, 0f32); REV_RUN];
         for buf in buf[..2 * n].chunks_mut(2 * REV_RUN) {
+            // (A held pad lies over the track as it is: the track only steps back for a room that is taking it in.)
+            let open_step = (1.0 - self.rev.held() - self.rev_open) / REV_RUN as f32;
             for ((x, w), g) in buf.chunks_exact(2).zip(wet.chunks_exact_mut(2)).zip(&mut gain) {
+                self.rev_open += open_step;
+                let open = self.rev_open;
                 let d = self.depth_s.next();
                 let m = self.env.next();
                 let kf = self.kfade.next();
                 (w[0], w[1]) = (x[0] * m * kf, x[1] * m * kf);
-                *g = (d, kf);
+                // LEVEL/DEPTH: up to the middle the room comes in under the track; from there the track steps back
+                // (9 dB at the top) while the room goes on rising, so at full the space has taken over and the whole
+                // is no louder. Only while it is on: a tail after OFF rings under the whole track.
+                let (wet_g, dry_g) = super::reverb::takeover(d);
+                *g = (wet_g * kf, 1.0 - (1.0 - dry_g) * m * kf * open);
             }
             self.rev.process(&mut wet[..buf.len()]);
             *peak = peak.max(crate::simd::peak(&wet[..buf.len()]));
-            for ((x, w), (d, kf)) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&gain) {
-                x[0] += w[0] * d * 1.4 * kf;
-                x[1] += w[1] * d * 1.4 * kf;
+            for ((x, w), (wet_g, dry_g)) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&gain) {
+                x[0] = x[0] * dry_g + w[0] * wet_g;
+                x[1] = x[1] * dry_g + w[1] * wet_g;
             }
         }
     }

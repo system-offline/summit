@@ -24,7 +24,7 @@
 //! saturation, random wow), strymon.net El Capistan manual (tape age = bandwidth, low end contour),
 //! fabfilter.com/help/timeless/using/delaycontrols (tape against clean time changes), Soundtoys EchoBoy manual.
 
-use super::kit::{flush, smoothstep, warm, Line, Ring, Rng};
+use super::kit::{flush, smoothstep, warm, Line, OnePole, Ring, Rng};
 use crate::dsp::Svf;
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
@@ -64,16 +64,21 @@ struct Style {
     bump: f32,
     /// Time changes glide (else two heads).
     glide: bool,
+    /// The loop's high cut: Butterworth (0.707) keeps its band for many passes; softer (0.5) lets the first repeat through
+    /// bright and takes a little more of the top on every pass.
+    q: f32,
+    /// Width put on the repeats (0 = none): a side signal that is not there in mono, nothing of it under 300 Hz.
+    wide: f32,
 }
 
 impl Voice {
     fn style(self) -> Style {
         match self {
-            Voice::Echo => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.55, bump: 0.26, glide: false },
-            Voice::PingPong => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.5, bump: 0.2, glide: false },
-            Voice::Delay => Style { drive: 0.0, drift: 0.0, flutter: 0.0, duck: 0.0, bump: 0.0, glide: false },
-            Voice::Spiral => Style { drive: 0.9, drift: 0.22, flutter: 0.006, duck: 0.5, bump: 0.0, glide: true },
-            Voice::Dub => Style { drive: 1.6, drift: 0.18, flutter: 0.012, duck: 0.4, bump: 0.3, glide: true },
+            Voice::Echo => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.55, bump: 0.26, glide: false, q: FRAC_1_SQRT_2, wide: 0.4 },
+            Voice::PingPong => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.5, bump: 0.2, glide: false, q: FRAC_1_SQRT_2, wide: 0.0 },
+            Voice::Delay => Style { drive: 0.0, drift: 0.0, flutter: 0.0, duck: 0.0, bump: 0.0, glide: false, q: FRAC_1_SQRT_2, wide: 0.0 },
+            Voice::Spiral => Style { drive: 0.9, drift: 0.22, flutter: 0.006, duck: 0.5, bump: 0.0, glide: true, q: FRAC_1_SQRT_2, wide: 0.5 },
+            Voice::Dub => Style { drive: 1.6, drift: 0.18, flutter: 0.012, duck: 0.4, bump: 0.3, glide: true, q: FRAC_1_SQRT_2, wide: 0.0 },
         }
     }
     /// Feedback at a depth (0..1): a few repeats low down, a long tail at the top.
@@ -88,7 +93,8 @@ impl Voice {
     /// High cut and low cut of the loop with the TONE knob (0..1): left darker, right thinner.
     pub fn tone(self, p: f32) -> (f32, f32) {
         let p = p - 0.5;
-        let lp = if self == Voice::Delay { 14000.0 } else { 6500.0 };
+        // (Echo, Ping Pong and Spiral: an open first repeat, darker with every pass. Dub Echo's tone is its knob's.)
+        let lp = if self == Voice::Delay { 14000.0 } else { 9500.0 };
         let lp = lp * 2f32.powf(if p < 0.0 { 4.0 * p } else { 2.0 * p });
         let hp = if self == Voice::Delay { 20.0 } else { 130.0 };
         (lp, hp * 2f32.powf(if self == Voice::Delay { 13.0 } else { 8.0 } * p.max(0.0)))
@@ -160,6 +166,13 @@ pub struct Delays {
     smear_len: [[usize; 3]; 2],
     /// Something is in the diffusers.
     smeared: bool,
+    /// Repeats a tail may take to fall 40 dB once nothing goes in any more (0 = as the feedback says).
+    end: f32,
+    /// Width: the repeats' middle, 3 ms late and without its lows, goes to the left as it is and to the right turned over.
+    side: Line,
+    side_len: usize,
+    side_hp: OnePole,
+    side_on: bool,
 }
 
 impl Delays {
@@ -198,11 +211,26 @@ impl Delays {
             smear: smear_len.map(|c| c.map(|l| Line::new(l + 2))),
             smear_len,
             smeared: false,
+            end: 0.0,
+            side: Line::new((0.003 * sr) as usize + 2),
+            side_len: (0.003 * sr) as usize,
+            side_hp: OnePole::new(300.0, sr),
+            side_on: false,
         }
+    }
+
+    /// Once nothing goes in any more (OFF, the knob back at the centre) the tail is 40 dB down after `repeats` repeats
+    /// at the latest: it rings out musically and comes to an end, however far the feedback was turned up.
+    pub fn end_in(&mut self, repeats: f32) {
+        self.end = repeats;
     }
 
     /// Forget everything that was playing (the ring is the caller's).
     pub fn reset(&mut self) {
+        if std::mem::take(&mut self.side_on) {
+            self.side.clear();
+            self.side_hp.reset();
+        }
         self.set = false;
         self.fade = 0.0;
         self.vel = 0.0;
@@ -226,9 +254,9 @@ impl Delays {
             let k = 1.0 - (-(CTL as f32) / (0.015 * self.sr)).exp();
             let to = |x: f32, t: f32| if (x / t - 1.0).abs() < 1e-3 { t } else { x + (t - x) * k };
             (self.lp_hz, self.hp_hz) = (to(self.lp_hz, tone.0), to(self.hp_hz, tone.1));
-            self.lp.set(self.lp_hz, FRAC_1_SQRT_2, self.sr);
+            self.lp.set(self.lp_hz, s.q, self.sr);
             self.hp.set(self.hp_hz, FRAC_1_SQRT_2, self.sr);
-            self.lag = 2f32.sqrt() / (2.0 * PI * self.lp_hz.min(0.45 * self.sr)) * self.sr;
+            self.lag = 1.0 / (s.q * 2.0 * PI * self.lp_hz.min(0.45 * self.sr)) * self.sr;
         }
         if s.drift > 0.0 {
             let (both, apart, amp) = (self.drift[0].next(&mut self.rng), self.drift[1].next(&mut self.rng), self.amp.next(&mut self.rng));
@@ -290,6 +318,7 @@ impl Delays {
         let pole = |ms: f32| 1.0 - (-1.0 / (ms * 0.001 * sr)).exp();
         let (up, down, slow, step, free) = (pole(5.0), pole(90.0), pole(1500.0), pole(10.0), pole(150.0));
         let most = 10f32.powf(-3.0 * t as f32 / (LONGEST * sr));
+        let end = if self.end > 0.0 { 10f32.powf(-2.0 / self.end) } else { 1.0 };
         let smear: usize = if voice == Voice::Spiral { self.smear_len[0].iter().sum() } else { 0 };
         let mut tap = [0f32; 2];
         for x in buf.chunks_exact_mut(2) {
@@ -307,7 +336,8 @@ impl Delays {
             }
             self.head(to, s.glide, k, kv);
             let c = ctl();
-            let fb = c.feedback.min(most);
+            // (With the send open the feedback is the knob's; closed, the tail has an end.)
+            let fb = c.feedback.min(most).min(end + (1.0 - end) * c.send.min(1.0));
 
             if clean {
                 tap = ring.tap(self.at);
@@ -375,6 +405,12 @@ impl Delays {
                 for (ch, w) in wet.iter_mut().enumerate() {
                     *w = (*w + s.bump * 1.25 * self.bump.tick(ch, *w).band) * self.room;
                 }
+            }
+            if s.wide > 0.0 {
+                let z = self.side.read(self.side_len);
+                self.side.push(self.side_hp.hp(0, 0.5 * (wet[0] + wet[1])));
+                wet = [wet[0] + s.wide * z, wet[1] - s.wide * z];
+                self.side_on = true;
             }
             if voice == Voice::PingPong {
                 // Not hard to the sides: half the room would miss every other repeat.
