@@ -56,26 +56,36 @@ fn stereo(n: usize, f: impl Fn(usize) -> f64) -> Vec<f32> {
     (0..n).flat_map(|i| { let v = f(i) as f32; [v, v] }).collect()
 }
 
+/// Level of what lies within a few cents of `f`.
+fn near(x: &[f64], f: f64, sr: usize) -> f64 {
+    let bin = sr as f64 / x.len() as f64;
+    let k = ((f * 0.008).max(5.0) / bin) as i64;
+    ((-k..=k).map(|i| tone(x, f + i as f64 * bin, sr).powi(2)).sum::<f64>() / 1.5).sqrt()
+}
+
+/// A spread minor ninth, whose notes share no short period: the hard case; and a major chord.
+const MINOR: [f64; 7] = [43.65, 130.81, 155.56, 196.0, 233.08, 587.33, 3520.0];
 const CHORD: [f64; 7] = [55.0, 110.0, 220.0, 277.18, 659.26, 1760.0, 4434.9];
 
 /// Shifted chord: how much is where it should be, against everything else.
 #[test]
 fn pitch_keeps_a_chord_clean() {
+    for (name, chord) in [("major", CHORD), ("minor ninth", MINOR)] {
     let n = 4 * SR;
-    let x: Vec<f64> = (0..n).map(|i| CHORD.iter().enumerate().map(|(k, f)| 0.1 * (2.0 * PI * f * i as f64 / SR as f64 + k as f64).sin()).sum()).collect();
+    let x: Vec<f64> = (0..n).map(|i| chord.iter().enumerate().map(|(k, f)| 0.1 * (2.0 * PI * f * i as f64 / SR as f64 + k as f64).sin()).sum()).collect();
     for st in [-12.0f64, -7.0, -3.0, -1.0, 1.0, 3.0, 7.0, 12.0] {
         let r = 2f64.powf(st / 12.0);
         let mut s = Shifter::new(SR as f32);
         let y: Vec<f64> = x.iter().map(|&v| s.tick(v as f32, v as f32, r)[0] as f64).collect();
         let y = &y[SR..];
         let all = y.iter().map(|v| v * v).sum::<f64>() / y.len() as f64;
-        let parts: Vec<f64> = CHORD.iter().map(|f| tone(y, f * r, SR)).collect();
+        let parts: Vec<f64> = chord.iter().map(|f| near(y, f * r, SR)).collect();
         let good: f64 = parts.iter().map(|a| a * a / 2.0).sum();
         let snr = 10.0 * (good / (all - good).max(1e-12)).log10();
-        let level = 10.0 * (all / (CHORD.len() as f64 * 0.005)).log10();
-        println!("[pitch] {st:+} st: clean {snr:.1} dB, level {level:+.2} dB, partials {:.3?}", parts.iter().map(|p| p * 10.0).collect::<Vec<_>>());
-        assert!(level.abs() < 1.5, "{st}: level {level}");
-        assert!(snr > 4.0, "{st}: {snr}");
+        let level = 10.0 * (all / (chord.len() as f64 * 0.005)).log10();
+        println!("[pitch] {name} {st:+} st: clean {snr:.1} dB, level {level:+.2} dB, partials {:.3?}", parts.iter().map(|p| p * 10.0).collect::<Vec<_>>());
+            assert!(level.abs() < 1.0 && snr > if name == "major" { 12.0 } else { 5.0 }, "{name} {st}: {snr}, {level}");
+        }
     }
 }
 
@@ -101,7 +111,7 @@ fn pitch_plays_each_drum_once_and_in_time() {
         }
         let (lo, hi) = late.iter().fold((f64::MAX, 0f64), |a, &b| (a.0.min(b), a.1.max(b)));
         println!("[pitch] {st:+} st: kicks {lo:.1}..{hi:.1} ms late, second hit {:.0} %", twice * 100.0);
-        assert!(hi - lo < 3.0 && hi < 16.0, "{st}: {lo}..{hi} ms");
+        assert!(hi - lo < 3.0 && hi < 14.0, "{st}: {lo}..{hi} ms");
         assert!(twice < 0.35, "{st}: heard twice ({twice})");
     }
 }
@@ -259,7 +269,9 @@ fn helix_climbs_an_octave_a_halving_and_holds() {
     println!("[helix] 220 Hz {:.3}, 440 Hz {:.3}, 880 Hz {:.3}", at(3.0, 220.0), at(5.0, 440.0), at(7.0, 880.0));
     assert!(at(3.0, 220.0) > 0.27 && at(5.0, 440.0) > 0.25 && at(7.0, 880.0) > 0.22 && at(7.0, 220.0) < 0.02);
     let c = corner(&y, 0, 10 * SR);
-    println!("[helix] corner {c:.5}");
+    let at = (4..10 * SR).max_by(|&a, &b| corner(&y, a, a + 1).total_cmp(&corner(&y, b, b + 1))).unwrap();
+    assert!(c < 0.01);
+    println!("[helix] corner {c:.5} at {:.4} s", at as f64 / SR as f64);
 }
 
 /// A loop with new sound going in all the time builds, but not over the top.

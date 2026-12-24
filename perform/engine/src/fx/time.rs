@@ -1,9 +1,10 @@
 //! [fx] The effects that play with time: Roll, Vinyl Brake, Helix and the pitch shifter.
 //!
-//! **Pitch** (`Shifter`): a live shifter for a whole mix. One read head per frequency range runs through a short delay
-//! at the wanted speed; when it nears the end of its room it jumps to the place that looks most like where it is, by
+//! **Pitch** (`Shifter`): a live shifter for a whole mix. Two read heads, one below 2.8 kHz and one above, run through a short
+//! delay at the wanted speed; near the end of its room a head jumps to the place that looks most like where it is, by
 //! normalised correlation: Eventide's "de-glitching" (H949, https://www.eventideaudio.com/?p=102032) and WSOLA. A bass
-//! note needs jumps of a whole long period and a hi-hat short ones, so the lows, mids and highs jump on their own. An
+//! note needs jumps of a whole long period and a hi-hat short ones. (Three ranges were worse: harmonics of one note split
+//! at 220 Hz drift apart, 15 dB less clean on a chord.) An
 //! attack coming in sends every head to a place just before it, so a drum is heard once, and always as late.
 //! The crossfade keeps the power for however alike the two sides are. A phase vocoder is smoother on held chords but
 //! needs twice the delay and smears drums, so it isn't used.
@@ -151,13 +152,11 @@ struct Room {
     dec: usize,
     /// Attack detector: fall time of its follower.
     hold: f32,
-    kernel: bool,
 }
 
-const ROOMS: [Room; 3] = [
-    Room { lo: 4.0, hi: 34.0, hop: 7.0, xf: 7.0, look: 20.0, dec: 16, hold: 60.0, kernel: false },
-    Room { lo: 3.0, hi: 24.0, hop: 3.0, xf: 5.0, look: 10.0, dec: 4, hold: 30.0, kernel: true },
-    Room { lo: 1.5, hi: 14.0, hop: 2.0, xf: 2.5, look: 5.0, dec: 2, hold: 20.0, kernel: true },
+const ROOMS: [Room; 2] = [
+    Room { lo: 4.0, hi: 34.0, hop: 4.0, xf: 6.0, look: 20.0, dec: 4, hold: 60.0 },
+    Room { lo: 1.5, hi: 14.0, hop: 2.0, xf: 2.5, look: 5.0, dec: 2, hold: 20.0 },
 ];
 /// An attack is heard this long after it came in (ms).
 const ATTACK_MS: f32 = 12.0;
@@ -168,7 +167,6 @@ struct Head {
     mono: Twin<1>,
     dec: usize,
     acc: f32,
-    room: &'static Room,
     lo: f64,
     hi: f64,
     hop: f64,
@@ -200,7 +198,6 @@ impl Head {
             mono: Twin::new(n / dec + 16),
             dec,
             acc: 0.0,
-            room,
             lo: ms(room.lo),
             hi: ms(room.hi),
             hop: ms(room.hop),
@@ -213,7 +210,7 @@ impl Head {
             hit: i64::MIN / 2,
             fast: 0.0,
             slow: 0.0,
-            k_fast: k(if room.dec == 16 { 2.0 } else { 0.5 }),
+            k_fast: k(0.5),
             k_up: k(12.0),
             k_down: k(room.hold),
             armed: true,
@@ -257,19 +254,32 @@ impl Head {
         let (_, aa) = corr(a, a);
         let (mut fine, mid) = ((f32::MIN, best.1 * dec), best.1 * dec);
         let step = (dec / 8).max(1);
+        let like = |s: i64| {
+            let (ab, bb) = corr(a, self.ring.from(e + s, len));
+            ab / (aa * bb + 1e-12).sqrt()
+        };
         let mut d = -dec;
         while d <= dec {
             let s = mid + d;
             if (end as i64 + s) < w {
-                let (ab, bb) = corr(a, self.ring.from(e + s, len));
-                let r = ab / (aa * bb + 1e-12).sqrt();
+                let r = like(s);
                 if r > fine.0 {
                     fine = (r, s);
                 }
             }
             d += step;
         }
-        (self.at + fine.1 as f64, best.0.clamp(0.0, 1.0))
+        // And between frames (a parabola through the best three): an error here is one the next jump makes again,
+        // and so a tone out of tune.
+        let mut to = fine.1 as f64;
+        if (end as i64 + fine.1 + step) < w {
+            let (p, q) = (like(fine.1 - step), like(fine.1 + step));
+            let bend = p - 2.0 * fine.0 + q;
+            if bend < -1e-9 {
+                to += ((0.5 * (p - q) / bend) as f64).clamp(-0.5, 0.5) * step as f64;
+            }
+        }
+        (self.at + to, best.0.clamp(0.0, 1.0))
     }
 
     fn jump(&mut self, to: f64, rho: f32) {
@@ -281,14 +291,8 @@ impl Head {
 
     #[inline]
     fn read(&self, k: &'static [f32], row: usize, p: f64) -> [f32; 2] {
-        if self.room.kernel {
-            let (a, k) = kernel(k, row, p);
-            return crate::interp::dot_stereo(self.ring.from(a, TAPS), k);
-        }
-        let i = p.floor();
-        let s = self.ring.from(i as i64 - 1, 4);
-        let t = (p - i) as f32;
-        std::array::from_fn(|c| super::kit::hermite(s[c], s[2 + c], s[4 + c], s[6 + c], t))
+        let (a, k) = kernel(k, row, p);
+        crate::interp::dot_stereo(self.ring.from(a, TAPS), k)
     }
 
     /// `w`: frames written before this one; `age`: how many of them since the start.
@@ -306,7 +310,7 @@ impl Head {
         let loud = self.fast > 6.0 * self.slow + 1e-6;
         self.slow += (self.fast - self.slow) * if self.fast > self.slow { self.k_up } else { self.k_down };
         let w = w + 1;
-        if loud && self.armed {
+        if loud && self.armed && (w - self.hit) as f32 > 0.030 * sr {
             self.armed = false;
             self.hit = w;
         } else if self.fast < 2.0 * self.slow {
@@ -322,11 +326,11 @@ impl Head {
                 self.jump(w as f64 - want, 0.0);
             }
         } else if self.x >= 1.0 {
-            let floor = self.xf * (ratio - 1.0).max(0.0) + if self.room.kernel { TAPS as f64 / 2.0 + 2.0 } else { 4.0 };
+            let floor = self.xf * (ratio - 1.0).max(0.0) + TAPS as f64 / 2.0 + 2.0;
             if ratio > 1.0 && d < floor + 2.0 {
                 // Back, but if it can be helped not over an attack just played.
                 let mut most = self.hi;
-                let since = w as f64 - self.hit as f64 - 1.0 * ms;
+                let since = w as f64 - self.hit as f64 - 2.5 * ms;
                 if since > d + self.hop {
                     most = most.min(since);
                 }
@@ -335,7 +339,7 @@ impl Head {
             } else if ratio < 1.0 && d > self.hi {
                 let (to, rho) = self.seek(w, self.lo, self.hi - self.hop);
                 self.jump(to, rho);
-            } else if d > self.hi + 2.0 * self.xf || d < floor - 2.0 {
+            } else if d > self.hi.max(ATTACK_MS as f64 * ms * ratio) + 2.0 * self.xf || d < floor - 2.0 {
                 // (After a knob throw.)
                 self.jump(w as f64 - 0.5 * (self.lo + self.hi), 0.0);
             }
@@ -363,7 +367,7 @@ impl Head {
 pub struct Shifter {
     sr: f32,
     iso: Isolator,
-    heads: [Head; 3],
+    heads: [Head; 2],
     w: i64,
     since: i64,
     k: &'static [f32],
@@ -402,7 +406,7 @@ impl Shifter {
         }
         let ratio = ratio.clamp(0.25, 2.5);
         let (a, b) = (self.iso.split(0, l), self.iso.split(1, r));
-        let bands = [[a.0, b.0], [a.1, b.1], [a.2, b.2]];
+        let bands = [[a.0 + a.1, b.0 + b.1], [a.2, b.2]];
         let mut o = [0f32; 2];
         for (h, x) in self.heads.iter_mut().zip(bands) {
             let y = h.tick(x, self.w, self.w - self.since, ratio, self.sr, self.k, self.row);
@@ -645,13 +649,17 @@ pub struct Helix {
     d: f64,
     to: f64,
     v: f64,
+    /// Frames until it is there, of how many; the speed goes in and out over `ease` of them.
+    left: i64,
+    whole: i64,
+    ease: f64,
     wet: f32,
     out: f32,
 }
 
 impl Default for Helix {
     fn default() -> Self {
-        Helix { phase: HelixPhase::Armed, live: true, d: 0.0, to: 0.0, v: 1.0, wet: 0.0, out: 1.0 }
+        Helix { phase: HelixPhase::Armed, live: true, d: 0.0, to: 0.0, v: 1.0, left: 0, whole: 0, ease: 1.0, wet: 0.0, out: 1.0 }
     }
 }
 
@@ -675,7 +683,7 @@ impl Helix {
             self.live = self.phase == HelixPhase::Armed;
             self.phase = HelixPhase::Engaged;
             if self.live {
-                (self.d, self.to, self.v) = (t, t, 1.0);
+                (self.d, self.to, self.left) = (t, t, 0);
             }
             self.out = 1.0;
         } else if !on && self.phase == HelixPhase::Engaged {
@@ -684,7 +692,13 @@ impl Helix {
         if t != self.to {
             // At this speed the loop is its new length exactly when all of the old one has passed.
             self.to = t;
-            self.v = (self.d / t).clamp(0.25, 4.0);
+            let v = (self.d / t).clamp(0.25, 4.0);
+            self.left = if (v - 1.0).abs() < 1e-9 { 1 } else { ((self.d - t) / (v - 1.0)).round().max(1.0) as i64 };
+            self.v = 1.0 + (self.d - t) / self.left as f64;
+            // (Easing in and out makes it that much longer, at the same speed: the octave is a true one.)
+            self.ease = (0.004 * sr as f64).min(self.left as f64 / 4.0).floor().max(1.0);
+            self.left += self.ease as i64;
+            self.whole = self.left;
         }
         let step = 1.0 / (super::unit::FADE_MS * 0.001 * sr);
         let fall = (-6.9 / (RELEASE_S * sr)).exp();
@@ -692,7 +706,7 @@ impl Helix {
         let row = speed_row(self.v);
         for fr in buf.chunks_exact_mut(2) {
             let (dep, m, kf) = ctl.next();
-            let tap = if self.d == self.to {
+            let tap = if self.left == 0 {
                 ring.get(ring.w as i64 - self.d as i64)
             } else {
                 let (a, k) = kernel(k, row, ring.w as f64 - self.d);
@@ -701,14 +715,19 @@ impl Helix {
                     s.copy_from_slice(&ring.get(a + i as i64));
                 }
                 let y = crate::interp::dot_stereo(&s, k);
-                let next = self.d + 1.0 - self.v;
-                self.d = if (next - self.to) * (self.d - self.to) <= 0.0 { self.to } else { next };
+                self.left -= 1;
+                self.d = if self.left == 0 {
+                    self.to
+                } else {
+                    let i = (self.whole - self.left) as f64 - 0.5;
+                    self.d + (1.0 - self.v) * (i / self.ease).min((self.whole as f64 - i) / self.ease).min(1.0)
+                };
                 y
             };
             let x = [fr[0], fr[1]];
             // Overlay: the further right, the longer each layer stays; all the way, nothing new comes in.
             let hold = (0.7 + 0.3 * dep / 0.98).min(1.0);
-            let rec = 1.4 * (1.0 - hold);
+            let rec = 1.0 - hold;
             // The ring goes over from the live signal to its own loop under the on/off ramp.
             let (inp, fb) = if self.phase == HelixPhase::Engaged && self.live {
                 (1.0 - m + rec * m, hold * m)
