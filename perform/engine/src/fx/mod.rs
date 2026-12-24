@@ -14,6 +14,7 @@
 
 pub mod colour;
 pub mod crush;
+pub mod delays;
 pub mod kit;
 pub mod modulation;
 pub mod reverb;
