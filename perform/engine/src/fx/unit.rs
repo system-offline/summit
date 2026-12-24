@@ -475,8 +475,8 @@ impl FxUnit {
         let (depth, env, kfade) = (&mut self.depth_s, &mut self.env, &mut self.kfade);
         self.delays.run(voice, &mut buf[..2 * n], &mut self.ring, t, voice.tone(p), smoothstep(((p - 0.5).abs() * 20.0).min(1.0)), peak, || {
             let (d, m, kf) = (depth.next(), env.next(), kfade.next());
-            // (Delay's knob is its level as it reads; the others come up quicker, they stand behind the track.)
-            let level = if voice == Voice::Delay { d } else { d * (1.6 - 0.6 * d) };
+            // (Delay's knob is its level as it reads; the others come up quicker, as they step back under the track.)
+            let level = if voice == Voice::Delay { d } else { d * (1.8 - 0.6 * d) };
             Ctl { send: m * kf, feedback: voice.feedback(d), level: level * kf }
         });
     }

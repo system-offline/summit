@@ -69,17 +69,17 @@ struct Style {
 impl Voice {
     fn style(self) -> Style {
         match self {
-            Voice::Echo => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.4, bump: 0.26, glide: false },
-            Voice::PingPong => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.35, bump: 0.2, glide: false },
+            Voice::Echo => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.55, bump: 0.26, glide: false },
+            Voice::PingPong => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.5, bump: 0.2, glide: false },
             Voice::Delay => Style { drive: 0.0, drift: 0.0, flutter: 0.0, duck: 0.0, bump: 0.0, glide: false },
-            Voice::Spiral => Style { drive: 0.9, drift: 0.22, flutter: 0.006, duck: 0.3, bump: 0.0, glide: true },
-            Voice::Dub => Style { drive: 1.6, drift: 0.18, flutter: 0.012, duck: 0.25, bump: 0.3, glide: true },
+            Voice::Spiral => Style { drive: 0.9, drift: 0.22, flutter: 0.006, duck: 0.5, bump: 0.0, glide: true },
+            Voice::Dub => Style { drive: 1.6, drift: 0.18, flutter: 0.012, duck: 0.4, bump: 0.3, glide: true },
         }
     }
-    /// Feedback at a depth (0..1): a few repeats low down, half way about as long as it was, a long tail at the top.
+    /// Feedback at a depth (0..1): a few repeats low down, a long tail at the top.
     pub fn feedback(self, d: f32) -> f32 {
         match self {
-            Voice::Echo | Voice::PingPong => 0.25 + 0.5 * d + 0.17 * d * d * d,
+            Voice::Echo | Voice::PingPong => 0.25 + 0.67 * d,
             Voice::Delay => 0.12 * d,
             Voice::Spiral => 0.5 + 0.43 * d,
             Voice::Dub => d,
@@ -239,7 +239,7 @@ impl Delays {
             let fl = s.flutter * (1.0 + 0.4 * amp) * ((2.0 * PI * self.ph[0]).sin() + 0.6 * (2.0 * PI * self.ph[1]).sin());
             // (Not more than a very short time can take.)
             let ms = 0.001 * self.sr * (self.at as f32 / (0.02 * self.sr)).min(1.0);
-            for (c, side) in [0.35, -0.35].into_iter().enumerate() {
+            for (c, side) in [0.2, -0.2].into_iter().enumerate() {
                 let to = ms * (s.drift * (both + side * apart) + fl);
                 self.wow_step[c] = (to - self.wow[c]) / CTL as f32;
             }

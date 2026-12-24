@@ -194,7 +194,7 @@ impl ColourFx {
         let (amt, param, kfade) = (&mut self.amt, &mut self.param, &mut self.kfade);
         self.delays.run(Voice::Dub, &mut buf[..2 * n], &mut self.ring, t, self.dub_tone, 1.0, peak, || {
             let (x, p, kf) = (amt.next().abs(), param.next(), kfade.next());
-            Ctl { send: x * (1.6 - 0.6 * x) * kf, feedback: (0.35 + 0.5 * x + 0.7 * (p - 0.5)).clamp(0.0, 0.98), level: kf }
+            Ctl { send: x * (1.6 - 0.6 * x) * kf, feedback: (0.35 + 0.5 * x + 0.7 * (p - 0.5)).clamp(0.0, 0.98), level: 1.15 * kf }
         });
         for v in buf[..2 * n].iter_mut() {
             *v = flush(*v);

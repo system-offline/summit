@@ -80,7 +80,11 @@ fn repeats_stay_on_the_beat_pass_after_pass() {
             let x = bursts(&[a], 6 * sr as usize, sr);
             let y = wet(&mut unit(kind, beats, 1.0, sr), &x, sr, |_, _| {});
             let c0 = centre(&x, 0, a + sr as usize / 20);
-            let passes = if kind == FxKind::Delay { 2 } else { 12 };
+            let passes = match kind {
+                FxKind::Delay => 2,
+                FxKind::Spiral => 3, // (then it has smeared into its neighbours)
+                _ => 12,
+            };
             let errs: Vec<f64> = (1..=passes)
                 .map(|k| {
                     let m = c0 + k as f64 * d;
@@ -90,7 +94,7 @@ fn repeats_stay_on_the_beat_pass_after_pass() {
                 .collect();
             println!("[grid] {kind:?} {sr}: {errs:.2?} ms");
             // (Spiral smears on purpose: its middle has to stay near the beat.)
-            let limit = if kind == FxKind::Spiral { 12.0 } else { 1.5 };
+            let limit = if kind == FxKind::Spiral { 8.0 } else { 1.5 };
             assert!(errs.iter().all(|e| e.abs() < limit), "{kind:?} at {sr}: {errs:.2?} ms off");
         }
     }
@@ -230,12 +234,12 @@ fn the_tail_comes_forward_when_the_fader_goes_down_and_stays_clear() {
     }
     let y = wet(&mut unit(FxKind::Echo, 0.5, 1.0, sr), &x, sr, |_, _| {});
     let lap = |k: f64| {
-        let a = cut + (k * 0.5 * beat) as usize;
+        let a = (cut as f64 + k * 0.5 * beat) as usize;
         &y[2 * a..2 * (a + (0.5 * beat) as usize)]
     };
     let (before, after) = (rms(lap(-1.0)), rms(lap(0.0)));
     println!("[room] under the track {:.1} dB, after it {:.1} dB", 20.0 * before.log10(), 20.0 * after.log10());
-    assert!(after > 1.1 * before, "no bloom: {before} -> {after}");
+    assert!(after > 1.15 * before, "no bloom: {before} -> {after}");
     // Share of the tenth repeat that is still above 1 kHz and below 200 Hz.
     let split = |v: &[f32], hz: f32| {
         let mut f = perform_engine::dsp::Svf::new(hz, 0.707, sr as f32);
