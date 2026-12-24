@@ -196,7 +196,26 @@ extension UIQA {
         v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 70))); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 70)))
         v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 70), clicks: 2))
         v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: 13, y: 71), clicks: 2))
+        v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 71), clicks: 2))
         #expect(x == 1, "the reset was undone by a 1 px move: \(x)")
+        // Two quick drags: the second goes on where the first ended (it threw the fader to its default and died).
+        x = 0.2
+        for n in 1...2 {
+            v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 100 - 100 * x), clicks: n))
+            for i in 1...10 { v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: 13, y: 100 - 20 * Double(n) - Double(i)), clicks: n)) }
+            v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 90 - 20 * Double(n)), clicks: n))
+            if n == 1 { x = 0.4 }   // (somewhere else meanwhile)
+        }
+        #expect(abs(x - 0.5) < 1e-9, "the second drag: \(x)")
+        // Catching the cap a little off its middle moves nothing; a press well beside it puts it there, the tempo's never.
+        v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 45))); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 45)))
+        #expect(abs(x - 0.5) < 1e-9, "touching the cap moved it: \(x)")
+        v.jumps = false
+        v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 90))); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 90)))
+        #expect(abs(x - 0.5) < 1e-9, "a stray click moved the tempo: \(x)")
+        v.jumps = true
+        v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 90))); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 90)))
+        #expect(abs(x - 0.1) < 1e-9)
     }
 
     @Test func quickSecondGrabDoesntResetTheKnob() throws {
@@ -271,16 +290,19 @@ extension UIQA {
                 try #require(NSEvent.mouseEvent(with: t, location: NSPoint(x: p.x, y: high - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                 windowNumber: w.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
             }
-            let real = PerformKnobView.buttonDown
-            defer { PerformKnobView.buttonDown = real }
+            let real = PerformHold.buttonDown
+            defer { PerformHold.buttonDown = real }
             for k in knobs {
                 let name = k.accessibilityLabel() ?? "?", box = k.convert(k.bounds, to: nil)
                 let p = CGPoint(x: box.midX, y: high - box.midY)
+                #expect(w.contentView?.hitTest(w.contentView?.superview?.convert(NSPoint(x: p.x, y: high - p.y), from: nil) ?? .zero) === k, "\(name): something lies over it")
+                var up: NSView? = k
+                while let v = up { if !v.gestureRecognizers.isEmpty { print("[knobdrag] recognizers on \(type(of: v)): \(v.gestureRecognizers)") }; up = v.superview }
                 // Once with the knob holding the mouse, once event by event through the window.
                 for holds in [true, false] {
                     let was = k.shownValue, way: CGFloat = was > 0.5 ? 60 : -60   // up or down, drifting left like a hand does
                     let path = (1...20).map { CGPoint(x: p.x - 12 * CGFloat($0) / 20, y: p.y + way * CGFloat($0) / 20) }
-                    PerformKnobView.buttonDown = { holds }
+                    PerformHold.buttonDown = { holds }
                     if holds {
                         for q in path { NSApp.postEvent(try ev(.leftMouseDragged, q), atStart: false) }
                         NSApp.postEvent(try ev(.leftMouseUp, path[19]), atStart: false)

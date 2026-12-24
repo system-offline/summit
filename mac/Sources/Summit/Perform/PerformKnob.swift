@@ -240,42 +240,30 @@ final class PerformKnobView: NSView, PerformFrameSink {
     }
 
     private var reach = PerformReach()
-    /// [r37] The press takes the mouse and keeps it until the button comes up (as NSSlider does): the drag's events are
-    /// read here, so nothing else in the window (a gesture of a parent, a view that changes meanwhile) can end it early.
-    /// The pointer hides and stays on the knob meanwhile: there is no edge to run into, and it is where it was after.
+    /// [r37] The press takes the mouse and keeps it until the button comes up (`PerformHold`). The pointer hides and stays on
+    /// the knob meanwhile: there is no edge to run into, and the next grab finds the knob under it.
     override func mouseDown(with e: NSEvent) {
         press(e)
-        guard let w = window, Self.buttonDown() else { return }   // (a test calling the methods itself)
-        let lock = Self.locksPointer
-        if lock { CGAssociateMouseAndMouseCursorPosition(0); NSCursor.hide() }
-        defer { if lock { CGAssociateMouseAndMouseCursorPosition(1); NSCursor.unhide() } }
-        reach.locked = lock
-        while true {
-            guard let n = w.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(timeIntervalSinceNow: 0.25),
-                                      inMode: .eventTracking, dequeue: true) else {
-                // (The button came up where we don't hear of it: another app took over.)
-                if !Self.buttonDown() { letGo(); return }
-                continue
-            }
-            if n.type == .leftMouseUp { letGo(); return }
-            drag(n)
-        }
+        PerformHold.follow(self, lock: true, active: { held }, drag: { drag($0) }, end: { how in
+            if how == .cancelled { setFrac(before) }
+            letGo()
+        })
     }
     override func mouseDragged(with e: NSEvent) { drag(e) }
     override func mouseUp(with e: NSEvent) { letGo() }
-    /// (Tests: events they post are the only button there is.)
-    static var buttonDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
-    private static let locksPointer = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] == nil && !UITest.isRequested
+    private var before = 0.0
 
     private func press(_ e: NSEvent) {
         held = true
         inHand = nil
+        before = frac
         reach.begin(e)
         hand.begin(frac, at: 0, clicks: e.clickCount, fine: e.modifierFlags.contains(.shift))
         redraw()
     }
     private func drag(_ e: NSEvent) {
         guard held, let f = hand.move(to: reach.travel(e), now: frac, per: 160, fine: e.modifierFlags.contains(.shift)) else { return }
+        PerformModel.shared.wake()   // what follows the knob (readouts, meters) at the full rate, with the decks standing too
         setFrac(f)
     }
     private func letGo() {
@@ -309,21 +297,20 @@ final class PerformKnobView: NSView, PerformFrameSink {
 /// raises, left lowers), but never against the up-and-down: a hand going up drifts to the side, and that used to cancel out.
 struct PerformReach {
     private var last = CGPoint.zero, sum = 0.0
-    private var across = 0.0, along = 0.0
-    /// The pointer is held in place: only the mouse's own movement tells.
-    var locked = false
+    private var across = 0.0, along = 0.0, sideways = false
 
     mutating func begin(_ e: NSEvent) { self = PerformReach(); last = e.locationInWindow }
     mutating func travel(_ e: NSEvent) -> Double {
         let p = e.locationInWindow
         var dx = Double(p.x - last.x), dy = Double(p.y - last.y)   // (y up)
         last = p
-        if e.type == .leftMouseDragged {
-            if locked || dx == 0 { dx = Double(e.deltaX) }   // (at the screen's edge the pointer stops, the hand goes on)
-            if locked || dy == 0 { dy = -Double(e.deltaY) }
+        if e.type == .leftMouseDragged {   // the pointer stands (held in place, or at the screen's edge), the hand goes on
+            if dx == 0 { dx = Double(e.deltaX) }
+            if dy == 0 { dy = -Double(e.deltaY) }
         }
         across = across * 0.8 + abs(dx); along = along * 0.8 + abs(dy)
-        sum += across > 2 * along ? dx : dy
+        sideways = across > (sideways ? 1.5 : 3) * along   // (going over takes more than staying: no flutter in between)
+        sum += sideways ? dx : dy
         return sum
     }
 }
