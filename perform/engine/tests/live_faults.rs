@@ -263,3 +263,27 @@ fn splices_on_each_others_heels_do_not_click() {
     }
     assert!(worst.0 < 0.004, "a corner of {} ({})", worst.0, worst.1);
 }
+
+/// A short roll made longer than what is recorded: it went back to the live sound in one step.
+#[test]
+fn a_roll_made_longer_does_not_click() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(71.0, 12.0, 0.5), Some(120.0));
+    send(&mut h, &[
+        Command::FxSelect { unit: 0, kind: FxKind::Roll },
+        Command::FxChannel { unit: 0, channel: 0 },
+        Command::FxDepth { unit: 0, value: 1.0 },
+        Command::Play { deck: 0 },
+    ]);
+    let mut y = render(&mut c, secs(0.5));
+    for k in 0..12 {
+        send(&mut h, &[Command::FxBeats { unit: 0, beats: 0.25 }, Command::FxOn { unit: 0, on: true }]);
+        y.extend(render(&mut c, secs(0.31)));
+        send(&mut h, &[Command::FxBeats { unit: 0, beats: 8.0 }]);
+        y.extend(render(&mut c, secs(0.17 + 0.01 * k as f64)));
+        send(&mut h, &[Command::FxOn { unit: 0, on: false }]);
+        y.extend(render(&mut c, secs(0.1)));
+    }
+    assert!(corner(&y) < 0.02, "a corner of {}", corner(&y));
+}
