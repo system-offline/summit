@@ -118,6 +118,8 @@ pub struct Deck {
     pending_jump: Option<f64>,
     /// Relative move applied at the jump point (keeps phase moves exact while the fade runs).
     pending_shift: f64,
+    /// [sync] Output frames still to wait, silent, before the deck starts from where it stands (`hold_for`).
+    hold: f64,
     pending_load: Option<(Arc<Track>, u64)>,
     pending_unload: bool,
     pending_resync: bool,
@@ -364,6 +366,7 @@ impl Deck {
             fade_step: 1.0 / (FADE_MS * 0.001 * sr),
             pending_jump: None,
             pending_shift: 0.0,
+            hold: 0.0,
             pending_load: None,
             pending_unload: false,
             pending_resync: false,
@@ -577,6 +580,9 @@ impl Deck {
     pub fn loaded(&self) -> bool {
         self.track.is_some()
     }
+    pub fn length(&self) -> f64 {
+        self.frames()
+    }
     fn frames(&self) -> f64 {
         self.track.as_ref().map(|t| t.frames as f64).unwrap_or(0.0)
     }
@@ -777,6 +783,7 @@ impl Deck {
 
     fn reset_for_new_track(&mut self) {
         self.pos = 0.0;
+        self.hold = 0.0;
         self.playing = false;
         self.preview = false;
         self.scratch = false;
@@ -863,6 +870,7 @@ impl Deck {
             if self.playing {
                 self.playing = false;
                 self.preview = false;
+                self.leave_loop_for(self.cue_point);
                 self.jump(self.cue_point);
             } else if (self.target_pos() - self.cue_point).abs() <= tol {
                 self.jump(self.cue_point);
@@ -880,7 +888,24 @@ impl Deck {
 
     pub fn seek(&mut self, seconds: f64) {
         if self.loaded() {
+            self.leave_loop_for(seconds * self.sr);
             self.jump(seconds * self.sr);
+        }
+    }
+
+    /// The deck is sent to `to`: a loop that doesn't hold that place is over (RELOOP brings it back). It used to
+    /// stay lit for the rest of the track, and catch the deck again whenever it came by.
+    fn leave_loop_for(&mut self, to: f64) {
+        let Some((s, e)) = self.loop_ else { return };
+        // (A cue set by hand a little ahead of the loop's first beat still means that beat.)
+        if to >= s - 0.03 * self.sr && to < e {
+            return;
+        }
+        self.last_loop = Some((s, e, self.loop_beats));
+        self.loop_ = None;
+        self.loop_beats = 0.0;
+        if !self.slip_active() {
+            self.slip_pos = None; // (asked for this place: don't slip back)
         }
     }
 
@@ -889,6 +914,7 @@ impl Deck {
             return; // [crashproof] NaN.clamp() is NaN: the position would be lost for the rest of the track
         }
         let p = frames.clamp(0.0, self.frames());
+        self.hold = 0.0;
         self.pending_jump = Some(p);
         self.pending_shift = 0.0;
         if !self.running {
@@ -903,6 +929,15 @@ impl Deck {
     /// [sync] Phase move by `frames` (sync alignment).
     pub fn shift_frames(&mut self, frames: f64) {
         self.shift(frames);
+    }
+
+    /// [sync] The place that would be in phase now lies before the track's start: start from here (the pending
+    /// jump's place) `frames` of output later instead, in phase then.
+    pub fn hold_for(&mut self, frames: f64) {
+        self.hold = frames;
+    }
+    pub fn holding(&self) -> bool {
+        self.hold > 0.0
     }
 
     /// Move by `frames` relative to wherever the deck is when the move lands.
@@ -1041,7 +1076,9 @@ impl Deck {
                 self.shift(wrap_into(ns + (p - s), ns, ne) - p);
                 return;
             }
-            self.shift(self.beats_from(p, beats) - p);
+            let to = self.beats_from(p, beats);
+            self.leave_loop_for(to);
+            self.shift(to - p);
         }
     }
 
@@ -1057,7 +1094,10 @@ impl Deck {
             return;
         }
         let Some(s) = self.loop_in_mark else { return };
-        let e = self.quantized(self.target_pos());
+        let mut e = self.quantized(self.target_pos());
+        if self.quantize && self.grid().is_some() && self.target_pos() > s - 0.5 * self.sr && (e - s).abs() < 1.0 {
+            e = self.beats_from(s, 1.0); // OUT within half a beat of IN is the same beat: one beat, not nothing
+        }
         if e <= s + 0.01 * self.sr {
             return;
         }
@@ -1223,6 +1263,7 @@ impl Deck {
         self.slip_pos = None;
         self.slip_paused = false;
         self.cue_point = at;
+        self.leave_loop_for(at);
         self.jump(at);
     }
 
@@ -1341,12 +1382,19 @@ impl Deck {
                 if h.is_nan() {
                     self.hotcues[index] = self.quantized(self.target_pos());
                 } else {
+                    self.leave_loop_for(h);
                     self.jump(h);
                     self.play();
                 }
             }
             HotcueAction::Clear => self.hotcues[index] = NO_CUE,
         }
+    }
+
+    /// Where a beat loop pressed now starts: the nearest beat.
+    fn loop_start(&self) -> f64 {
+        let p = self.target_pos();
+        self.grid().map(|g| g.nearest_beat(p)).unwrap_or(p).max(0.0)
     }
 
     /// Beat loop of `beats` beats (0 = exit). Starts on the nearest beat of the grid.
@@ -1364,6 +1412,12 @@ impl Deck {
             self.loop_changed(was);
             return;
         }
+        // Past the end of the track the deck would stop before it ever came round: the longest that fits.
+        let from = self.loop_.map(|l| l.0).unwrap_or_else(|| self.loop_start());
+        let mut beats = beats;
+        while beats > 1.0 / 32.0 && self.beats_from(from, beats) > self.frames() {
+            beats /= 2.0;
+        }
         if let Some((s, _)) = self.loop_ {
             if (self.loop_beats - beats).abs() < 1e-9 {
                 return;
@@ -1371,12 +1425,7 @@ impl Deck {
             self.loop_ = Some((s, self.beats_from(s, beats)));
         } else {
             self.slip_begin();
-            let p = self.target_pos();
-            let start = match self.grid() {
-                Some(g) => g.nearest_beat(p),
-                None => p,
-            };
-            let start = start.max(0.0);
+            let start = from;
             self.loop_ = Some((start, self.beats_from(start, beats)));
         }
         // [crashproof] a loop must span at least a few frames: with e == s (a tiny `beats`, or a position so large
@@ -1452,6 +1501,19 @@ impl Deck {
 
     fn control(&mut self, m: usize) {
         self.slip_control(m);
+        if self.hold > 0.0 {
+            if self.hold >= 0.5 * m as f64 && self.want_running() && !self.scratch {
+                self.hold -= m as f64;
+                self.fade_target = 0.0;
+                if self.fade <= 0.0 {
+                    (self.running, self.vel, self.xf_left, self.tail_left) = (false, 0.0, 0, 0);
+                    self.apply_pending();
+                }
+                self.bend_and_speed(m);
+                return;
+            }
+            self.hold = 0.0;
+        }
         // The same under key lock: the stretcher starts over at the new place, under a short crossfade
         // from the old one. With no priming left in this callback, play on and land a callback
         // later, at the place the jump would have reached by then.
