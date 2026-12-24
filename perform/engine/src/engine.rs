@@ -458,6 +458,12 @@ impl Engine {
     /// `load_with_gen` with the track's automatic gain in dB (`limiter::auto_gain_db`), applied from
     /// its first frame.
     pub fn load_levelled(&self, deck: u8, path: &str, bpm: Option<f64>, gain_db: f64) -> Result<u64, String> {
+        self.load_levelled_over(deck, path, bpm, gain_db, 0.0)
+    }
+
+    /// `load_levelled`, with the extra boost a dynamic track gets while the master limiter is on
+    /// (`limiter::auto_gain_over_db`).
+    pub fn load_levelled_over(&self, deck: u8, path: &str, bpm: Option<f64>, gain_db: f64, over_db: f64) -> Result<u64, String> {
         if deck as usize >= crate::command::DECKS {
             return Err(format!("deck must be 0..3, got {deck}"));
         }
@@ -495,6 +501,7 @@ impl Engine {
                 match res {
                     Ok(mut t) => {
                         t.gain_db = gain_db;
+                        t.gain_over_db = over_db;
                         let t = Arc::new(t);
                         m.track = Some(t.clone());
                         m.status = "ready";

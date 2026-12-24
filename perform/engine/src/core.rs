@@ -359,6 +359,12 @@ impl Core {
     pub fn set_output_limiter(&mut self, on: bool) {
         self.limiting = on;
         self.lim.iter_mut().for_each(|l| l.reset());
+        self.tell_decks_limiter();
+    }
+    /// Tracks loaded from now on may lean on the limiter (`Track::gain_over_db`) or not.
+    fn tell_decks_limiter(&mut self) {
+        let behind = self.limiting && self.lim[0].on && !self.decks[0].bypass_fx;
+        self.decks.iter_mut().for_each(|d| d.limiter_behind = behind);
     }
     /// Frames from a deck to the output.
     pub fn output_delay(&self) -> usize {
@@ -439,7 +445,10 @@ impl Core {
             }
             EqIsolator { on } => self.decks.iter_mut().for_each(|d| d.set_isolator(on)),
             AutoGain { on } => self.decks.iter_mut().for_each(|d| d.auto_gain = on),
-            Limiter { on } => self.lim.iter_mut().for_each(|l| l.on = on),
+            Limiter { on } => {
+                self.lim.iter_mut().for_each(|l| l.on = on);
+                self.tell_decks_limiter();
+            }
             MasterVolume { value } => {
                 self.master_volume = value.clamp(0.0, 1.0);
                 self.master_s.set(fader_gain(self.master_volume));
@@ -1472,6 +1481,7 @@ impl Core {
             d.bypass_fx = on;
         }
         self.lim.iter_mut().for_each(|l| l.reset());
+        self.tell_decks_limiter();
     }
 
     fn publish(&mut self, rendered: usize) {

@@ -203,7 +203,8 @@ fn eq_mode_and_isolator_mode() {
         let (eq, iso) = (strip_db(hz, &[Command::EqIsolator { on: false }, cut]), strip_db(hz, &[Command::EqIsolator { on: true }, cut]));
         println!("[eq] {hz} Hz all the way down: EQ {eq:.1} dB, isolator {iso:.1} dB");
         assert!((eq + 26.0).abs() < 2.0, "{hz} Hz, EQ: {eq:.1} dB");
-        assert!(iso < -35.0, "{hz} Hz, isolator: {iso:.1} dB");
+        // (The mids' kill: 32 dB at its centre since the isolator's low crossover went up to 290 Hz for the bass kill.)
+        assert!(iso < if band == EqBand::Mid { -32.0 } else { -35.0 }, "{hz} Hz, isolator: {iso:.1} dB");
         // Switched while a knob is down: the same as switched before.
         let after = strip_db(hz, &[cut, Command::EqIsolator { on: false }]);
         assert!((after - eq).abs() < 0.1);
@@ -379,4 +380,29 @@ fn filter_drive_keeps_the_level() {
     assert!(mid.abs() < 2.5 && quiet.abs() < 1.5 && full > -8.0, "{quiet} {mid} {full}");
     assert!(top > quiet - 2.0, "the top is dulled: {top} against {quiet}");
     assert!(folded < -60.0, "{folded}");
+}
+
+/// [audit] The isolator's low kill takes the bassline out (120 Hz at least 30 dB down), the EQ keeps its curve, and
+/// in both modes the bands add up flat.
+#[test]
+fn isolator_low_kill_is_deep_and_the_bands_add_up() {
+    let low = |v: f64| Command::Eq { deck: 0, band: EqBand::Low, value: v };
+    let (iso_on, iso_off) = (Command::EqIsolator { on: true }, Command::EqIsolator { on: false });
+    let (iso120, iso60) = (strip_db(120.0, &[iso_on, low(0.0)]), strip_db(60.0, &[iso_on, low(0.0)]));
+    let (eq120, eq60) = (strip_db(120.0, &[iso_off, low(0.0)]), strip_db(60.0, &[iso_off, low(0.0)]));
+    println!("[isolator] low kill: 120 Hz {iso120:.1} dB, 60 Hz {iso60:.1} dB; EQ: 120 Hz {eq120:.1} dB, 60 Hz {eq60:.1} dB");
+    assert!(iso120 < -30.0 && iso60 < -50.0, "{iso120} {iso60}");
+    assert!((eq120 + 17.8).abs() < 1.0 && (eq60 + 25.2).abs() < 1.0, "the EQ's curve moved: {eq120} {eq60}");
+    // Switched to the isolator and back: the EQ's curve again.
+    assert!((strip_db(120.0, &[iso_on, iso_off, low(0.0)]) - eq120).abs() < 0.05);
+    // All three up by 6 dB: every frequency up by 6 dB (the bands add up), around both crossovers.
+    for mode in [iso_on, iso_off] {
+        let up: Vec<Command> = [EqBand::Low, EqBand::Mid, EqBand::High].into_iter().map(|band| Command::Eq { deck: 0, band, value: 1.0 }).collect();
+        for hz in [60.0, 150.0, 220.0, 300.0, 420.0, 1000.0, 2800.0, 6000.0] {
+            let db = strip_db(hz, &[vec![mode], up.clone()].concat());
+            assert!((db - 6.02).abs() < 0.15, "{mode:?} {hz} Hz: {db:.2} dB");
+        }
+        // And one band away from the kill, the knob at the centre leaves no trace.
+        assert!(strip_db(300.0, &[mode]).abs() < 0.01);
+    }
 }
