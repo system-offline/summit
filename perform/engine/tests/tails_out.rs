@@ -407,3 +407,45 @@ fn measure_the_wet_paths() {
         }
     }
 }
+
+/// Echo freeze: the loop repeats unchanged for a minute (the level of every repeat the same, the very same samples a
+/// loop later), nothing of the track gets in, going in and out doesn't click, and let go it rings out and ends.
+#[test]
+fn a_frozen_echo_repeats_unchanged_and_lets_go() {
+    for kind in [FxKind::Echo, FxKind::PingPong, FxKind::Delay] {
+        let (mut c, mut h) = rig(Fx::Beat(kind, 0), 0, true);
+        let before = render(&mut c, secs(0.5) / 256 * 256);
+        h.command(C::FxFreeze { unit: 0, on: true }).unwrap();
+        let into = render(&mut c, secs(0.5) / 256 * 256);
+        assert!(snap(&mut h).fx[0].active);
+        // The track goes (fader down): only the loop is left. Another track at another tempo comes onto the deck.
+        h.command(C::Volume { deck: 0, value: 0.0 }).unwrap();
+        render(&mut c, secs(1.0) / 256 * 256);
+        load(&mut h, 0, music(60.0, 93.0), Some(93.0));
+        h.command(C::Play { deck: 0 }).unwrap();
+        let y = left(&render(&mut c, secs(60.0) / 256 * 256));
+        // (Half a beat at 128: 11250 frames; a ping pong is back on its side after two.)
+        let p = 22500;
+        let lv: Vec<f64> = y.chunks_exact(p).map(|w| 20.0 * (rms(w) as f64).max(1e-9).log10()).collect();
+        let (lo, hi) = (lv.iter().cloned().fold(f64::MAX, f64::min), lv.iter().cloned().fold(f64::MIN, f64::max));
+        let same = y[..p].iter().zip(&y[y.len() / p * p - p..]).all(|(a, b)| a == b);
+        println!("[freeze] {kind:?}: loop at {lo:.2} .. {hi:.2} dB over 60 s, the same samples at the end: {same}; going in {:.1} against {:.1} before", rough(&into), rough(&before));
+        assert!(lo > -60.0, "{kind:?}: nothing held ({lo:.1} dB)");
+        assert!(hi - lo < 0.01 && same, "{kind:?}: the loop changes ({lo} .. {hi} dB, same samples: {same})");
+        assert!(rough(&into) < rough(&before) + 3.0, "{kind:?}: freezing clicks");
+        // Let go with the effect off: it rings out and ends.
+        h.command(C::FxOn { unit: 0, on: false }).unwrap();
+        h.command(C::FxFreeze { unit: 0, on: false }).unwrap();
+        let out = render(&mut c, secs(0.5) / 256 * 256);
+        assert!(rough(&out) < rough(&before) + 3.0, "{kind:?}: letting go clicks");
+        let end = render(&mut c, secs(20.0) / 256 * 256);
+        assert!(end[end.len() - 2 * secs(1.0)..].iter().all(|v| *v == 0.0), "{kind:?}: still ringing 20 s after letting go");
+    }
+    // Not on an effect that has nothing to hold.
+    let (mut c, mut h) = rig(Fx::Beat(FxKind::Spiral, 0), 0, true);
+    h.command(C::FxFreeze { unit: 0, on: true }).unwrap();
+    h.command(C::Volume { deck: 0, value: 0.0 }).unwrap();
+    h.command(C::FxOn { unit: 0, on: false }).unwrap();
+    let y = render(&mut c, secs(40.0) / 256 * 256);
+    assert!(y[y.len() - 2 * secs(1.0)..].iter().all(|v| *v == 0.0));
+}

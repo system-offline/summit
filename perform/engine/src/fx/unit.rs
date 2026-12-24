@@ -239,14 +239,16 @@ impl FxUnit {
         self.pulse.steps = pattern;
     }
 
-    /// Reverb freeze: hold the tail that is ringing now as an endless pad (LEVEL/DEPTH stays its volume). Only on
-    /// Reverb, and only with a tail to hold; anything else: nothing happens. Letting go always lets go.
+    /// Freeze. Reverb: hold the tail that is ringing now as an endless pad. Echo, Ping Pong, Delay: hold the loop as it
+    /// is, repeating unchanged. LEVEL/DEPTH stays its volume. Only with something to hold; on any other effect nothing
+    /// happens. Letting go always lets go.
     pub fn set_freeze(&mut self, on: bool) {
-        let can = self.kind == FxKind::Reverb && self.next_kind.is_none() && self.audible();
-        self.rev.set_freeze(on && can);
+        let can = self.next_kind.is_none() && self.audible();
+        self.rev.set_freeze(on && can && self.kind == FxKind::Reverb);
+        self.delays.set_freeze(on && can && matches!(self.kind, FxKind::Echo | FxKind::PingPong | FxKind::Delay));
     }
     pub fn frozen(&self) -> bool {
-        self.rev.frozen()
+        self.rev.frozen() || self.delays.frozen()
     }
 
     pub fn set_bands(&mut self, bands: u8) {

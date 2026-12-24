@@ -174,6 +174,12 @@ pub struct Delays {
     /// (Its two channels one after the other on the one signal: 24 dB an octave.)
     side_hp: Svf,
     side_on: bool,
+    /// Freeze: the loop goes round as it is, from the clean buffer (whole frames, feedback exactly one, no filter, no
+    /// saturation, nothing new in), for as long as it is held. `hold` = how far that is in (0..1), `loop_len` = the loop
+    /// held (frames; 0 = none yet).
+    frozen: bool,
+    hold: f32,
+    loop_len: f64,
     /// Bass in the middle (`clean.rs`): the drift, the sides of a ping pong and the track's own wide bass.
     mono: super::clean::BassMono,
 }
@@ -220,6 +226,9 @@ impl Delays {
             side_hp: Svf::new(300.0, FRAC_1_SQRT_2, sr),
             side_on: false,
             mono: super::clean::BassMono::new(sr),
+            frozen: false,
+            hold: 0.0,
+            loop_len: 0.0,
         }
     }
 
@@ -229,8 +238,19 @@ impl Delays {
         self.end = repeats;
     }
 
+    /// Freeze (FabFilter Timeless: "ignore new input and only feedback to itself at 100%"; here not through the tape, which
+    /// can't hold at 100 %, but from the buffer itself): what the loop holds now repeats unchanged until let go, then
+    /// rings out as any tail. In and out over 30 ms.
+    pub fn set_freeze(&mut self, on: bool) {
+        self.frozen = on;
+    }
+    pub fn frozen(&self) -> bool {
+        self.frozen
+    }
+
     /// Forget everything that was playing (the ring is the caller's).
     pub fn reset(&mut self) {
+        (self.frozen, self.hold, self.loop_len) = (false, 0.0, 0.0);
         self.mono.reset();
         if std::mem::take(&mut self.side_on) {
             self.side.clear();
@@ -323,6 +343,7 @@ impl Delays {
         let pole = |ms: f32| 1.0 - (-1.0 / (ms * 0.001 * sr)).exp();
         let (up, down, slow, step, free) = (pole(5.0), pole(90.0), pole(1500.0), pole(10.0), pole(150.0));
         let most = 10f32.powf(-3.0 * t as f32 / (LONGEST * sr));
+        let hold_step = 1.0 / (0.03 * sr);
         let end = if self.end > 0.0 { 10f32.powf(-2.0 / self.end) } else { 1.0 };
         let smear: usize = if voice == Voice::Spiral { self.smear_len[0].iter().sum() } else { 0 };
         let mut tap = [0f32; 2];
@@ -357,6 +378,17 @@ impl Delays {
                 let g = smoothstep(self.fade) * 0.5 * PI;
                 let (a, b) = (g.cos(), g.sin());
                 tap = [tap[0] * a + old[0] * b, tap[1] * a + old[1] * b];
+            }
+            // Held: the head goes over to the loop's own whole length.
+            let mut hold = 0.0;
+            if self.frozen || self.hold > 0.0 {
+                if self.hold == 0.0 {
+                    self.loop_len = t.round().clamp(16.0, (ring.len() - 8) as f64);
+                }
+                self.hold = (self.hold + if self.frozen { hold_step } else { -hold_step }).clamp(0.0, 1.0);
+                hold = self.hold * self.hold * (3.0 - 2.0 * self.hold);
+                let z = ring.tap(self.loop_len);
+                tap = if hold >= 1.0 { z } else { [tap[0] + (z[0] - tap[0]) * hold, tap[1] + (z[1] - tap[1]) * hold] };
             }
             let loud = tap[0].abs().max(tap[1].abs());
             *peak = peak.max(loud);
@@ -396,6 +428,11 @@ impl Delays {
                 self.de[ch] = flush(lo + d);
                 *w = lo + (v - lo) * (1.0 / (1.0 + EMPH));
             }
+            if hold > 0.0 {
+                // (Round and round as it is; a ping pong keeps changing sides.)
+                let z = if voice == Voice::PingPong { [tap[1], tap[0]] } else { tap };
+                w = if hold >= 1.0 { z } else { [w[0] + (z[0] - w[0]) * hold, w[1] + (z[1] - w[1]) * hold] };
+            }
             ring.write(w[0], w[1]);
             self.smeared |= smear > 0;
 
@@ -405,7 +442,8 @@ impl Delays {
                 let dry = x[0].abs().max(x[1].abs());
                 self.dry += (dry - self.dry) * if dry > self.dry { up } else { down };
                 self.dry_slow += (self.dry - self.dry_slow) * slow;
-                let g = 1.0 - s.duck * self.dry / (self.dry + 0.5 * self.dry_slow + 1e-4);
+                // (A held loop doesn't step back: it lies over the track as it is.)
+                let g = 1.0 - s.duck * (1.0 - hold) * self.dry / (self.dry + 0.5 * self.dry_slow + 1e-4);
                 self.room += (g - self.room) * step;
                 for (ch, w) in wet.iter_mut().enumerate() {
                     *w = (*w + s.bump * 1.25 * self.bump.tick(ch, *w).band) * self.room;
