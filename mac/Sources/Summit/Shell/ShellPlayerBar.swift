@@ -433,20 +433,28 @@ import SummitUI
 @MainActor final class ShellPerformStripView: NSView {
     private let model: AppModel
     private let decks: [ShellStripDeck]
-    private let line = NSView()
+    private let lines = (1..<PerformModel.maxDecks).map { _ in NSView() }
     private let noteIcon = NSImageView()
     private let note = NSTextField(labelWithString: "")
     private var loop: ShellObservation?
-    var active = false { didSet { if active != oldValue { for d in decks { d.active = active } } } }
+    /// The decks named here: A and B; with more on screen, the ones that play (two at least).
+    private(set) var shown = [0, 1]
+    var active = false { didSet { if active != oldValue { activate() } } }
+    private func activate() { for (d, v) in decks.enumerated() { v.active = active && shown.contains(d) } }
     override var isFlipped: Bool { true }
     static let height: CGFloat = 36
+    static func choose(count: Int, playing: [Bool], loaded: [Bool]) -> [Int] {
+        guard count > 2 else { return [0, 1] }
+        let on = (0..<count).filter { playing[$0] }
+        let rest = (0..<count).filter { !playing[$0] }
+        return (on + (rest.filter { loaded[$0] } + rest.filter { !loaded[$0] }).prefix(max(2 - on.count, 0))).sorted()
+    }
 
     init(model: AppModel) {
         self.model = model
-        decks = [ShellStripDeck(deck: 0, model: model), ShellStripDeck(deck: 1, model: model)]
+        decks = (0..<PerformModel.maxDecks).map { ShellStripDeck(deck: $0, model: model) }
         super.init(frame: NSRect(x: 0, y: 0, width: 1300, height: Self.height))
-        line.wantsLayer = true
-        line.layer?.backgroundColor = NSTokens.line.cgColor
+        for l in lines { l.wantsLayer = true; l.layer?.backgroundColor = NSTokens.line.cgColor }
         noteIcon.image = NSImage(systemSymbolName: "pause.circle", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
         noteIcon.contentTintColor = NSTokens.faint
         noteIcon.imageScaling = .scaleNone
@@ -457,11 +465,19 @@ import SummitUI
         note.toolTip = PerfS.stripHelp
         noteIcon.toolTip = PerfS.stripHelp
         decks.forEach(addSubview)
-        [line, noteIcon, note].forEach(addSubview)
+        (lines + [noteIcon, note]).forEach(addSubview)
+        for d in decks.dropFirst(2) { d.isHidden = true; d.active = false }
         let pm = PerformModel.shared
-        loop = ShellObservation(read: { _ = pm.audioOn }, apply: { [weak self] in
-            self?.note.stringValue = pm.audioOn ? PerfS.stripLive : PerfS.stripOff
-            self?.needsLayout = true
+        loop = ShellObservation(read: { _ = pm.audioOn; _ = pm.deckCount; for d in 0..<PerformModel.maxDecks { _ = pm.decks[d].playing; _ = pm.trackIDs[d] } }, apply: { [weak self] in
+            guard let self else { return }
+            let now = Self.choose(count: pm.deckCount, playing: pm.decks.map(\.playing), loaded: pm.trackIDs.map { $0 != nil })
+            if now != self.shown {
+                self.shown = now
+                for (d, v) in self.decks.enumerated() { v.isHidden = !now.contains(d) }
+                self.activate()
+            }
+            self.note.stringValue = pm.audioOn ? PerfS.stripLive : PerfS.stripOff
+            self.needsLayout = true
         })
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -471,13 +487,21 @@ import SummitUI
         let W = bounds.width, H = bounds.height, pad = Tokens.s4
         let noteW = ceil(note.attributedStringValue.size().width) + 4
         // Decks: up to 420 each; the note gets what's left (it truncates first).
-        let avail = W - pad * 2 - pad * 2 - 1 - Tokens.s2
-        let dw = min(420, max(0, (avail - min(noteW + 17, 120)) / 2))
-        decks[0].frame = CGRect(x: pad, y: 0, width: dw, height: H)
+        let n = CGFloat(shown.count), gap = n > 3 ? Tokens.s2 : pad
+        let avail = W - pad * 2 - (n - 1) * (gap * 2 + 1) - Tokens.s2
+        let dw = min(420, max(0, ((avail - min(noteW + 17, 120)) / n).rounded(.down)))
         let px = 1 / (window?.backingScaleFactor ?? 2)
-        line.frame = CGRect(x: pad + dw + pad, y: (H - 18) / 2, width: px, height: 18)
-        decks[1].frame = CGRect(x: pad + dw + pad + px + pad, y: 0, width: dw, height: H)
-        let nx0 = decks[1].frame.maxX + Tokens.s2
+        var x = pad
+        for (i, l) in lines.enumerated() { l.isHidden = i >= shown.count - 1 }
+        for (i, d) in shown.enumerated() {
+            if i > 0 {
+                lines[i - 1].frame = CGRect(x: x + gap, y: (H - 18) / 2, width: px, height: 18)
+                x += gap + px + gap
+            }
+            decks[d].frame = CGRect(x: x, y: 0, width: dw, height: H)
+            x += dw
+        }
+        let nx0 = x + Tokens.s2
         let nw = min(noteW, max(0, W - pad - nx0 - 17))
         note.frame = CGRect(x: W - pad - nw + 2, y: (H - 14) / 2 + 0.5, width: nw, height: 14)   // the cell's 2 pt inset
         noteIcon.frame = CGRect(x: note.frame.minX + 2 - 6 - 11, y: (H - 14) / 2 + 0.5, width: 11, height: 14)

@@ -59,7 +59,8 @@ extension UIQA {
                 let cell = try #require(PerformDragTests.shown(h, PerformLoadButtonsCell.self).first)
                 let r = cell.buttonRect(d), at = cell.convert(CGPoint(x: r.midX, y: r.midY), to: nil), was = m.loadToken(d)
                 let q = CGPoint(x: at.x, y: h.host.bounds.height - at.y)
-                #expect(hand.hit(q) === cell, "under the row's letter \(d): \(hand.hit(q).map(PerformSweepTests.name) ?? "nothing"), the cell \(PerformSweepTests.name(cell)) row \(table.row(for: cell)) letters at \(r)")
+                let hit = hand.hit(q)   // the table tracks the press itself and hands it to the cell
+                #expect(hit === cell || hit is PerformBrowserNSTable, "under the row's letter \(d): \(hit.map(PerformSweepTests.name) ?? "nothing")")
                 Self.tableClick(hand, q); h.pump(0.3)
                 #expect(m.loadToken(d) == was + 1, "the row's letter \(d) loaded nothing")
             }
@@ -173,6 +174,8 @@ extension UIQA {
         ControllerViewTests.reset(); defer { ControllerViewTests.reset() }
         try await PerformDragTests.perform(decks, playing: 1) { h, hand, m in
             let e = try #require(m.engine)
+            for d in 0..<decks where m.decks[d].synced { m.sync(d) }   // (left on by an earlier test: a synced deck's jumps keep the beat)
+            h.pump(0.2)
             for d in 1..<decks {
                 // CUE on a stopped deck: sets the point; held it plays, let go it returns.
                 let cue = try Self.key(h, d) { $0.face.title == PerfS.cueTitle }
@@ -197,6 +200,23 @@ extension UIQA {
                 hand.drag([hand.middle(pads[7])], mods: .shift); h.pump(0.2)
                 #expect(m.decks[d].hotcues[7] == nil && m.decks[d].hotcues[6] != nil && m.decks[d].playing, "Shift-click on pad 8 of \(d)")
             }
+            // With SYNC on a jump keeps the master's beat: at once, and no more than half a beat (120 BPM: 0.25 s) beside the cue.
+            m.sync(1); h.pump(0.3)
+            #expect(m.decks[1].synced)
+            let pad = try #require(PerformDragTests.shown(h, PKPad.self).first { $0.d == 1 && $0.i == 4 }), cue = try #require(m.decks[1].hotcues[4])
+            for _ in 0..<4 {
+                m.jump(1, to: 30.13); h.pump(0.25)
+                #expect(abs(e.snapshot().deck(1).position - 30.13) < 0.8)
+                let t = CACurrentMediaTime()
+                h.window.sendEvent(hand.event(.leftMouseDown, hand.middle(pad)))
+                while e.snapshot().deck(1).position > 20, CACurrentMediaTime() - t < 1 { usleep(500) }
+                let took = CACurrentMediaTime() - t, at = e.snapshot().deck(1).position
+                h.window.sendEvent(hand.event(.leftMouseUp, hand.middle(pad)))
+                #expect(took < 0.05, "a synced deck's jump came after \(took) s")
+                #expect(abs(at - cue) < 0.25 + took * 1.1 + 0.02, "a synced deck's jump: \(at) for \(cue)")
+                h.pump(0.13)
+            }
+            m.sync(1); h.pump(0.1)
             // Every knob and fader follows the hand and comes back on a double-click.
             for k in PerformDragTests.shown(h, PerformKnobView.self) where [PerfS.hi, PerfS.mid, PerfS.low].contains(k.accessibilityLabel() ?? "") {
                 let was = k.shownValue
@@ -214,6 +234,8 @@ extension UIQA {
         UIHost.onScreen = true; defer { UIHost.onScreen = false }
         try await PerformDragTests.perform(4, playing: 0) { h, hand, m in
             var tried = 0
+            let app = AppDelegate()
+            app.model = try #require(PerformBrowserPaneView.current?.app); app.window = h.window as? SummitWindow ?? SummitWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
             for (name, find) in [("…", { (v: NSView) in v.accessibilityLabel() == PerfS.moreDeckHelp }), ("the deck's sound dot", { $0 is PKFidelityDot }), ("the master's sound", { $0 is PKFidelityMaster }),
                                  ("FILTER", { _ in false })] as [(String, (NSView) -> Bool)] {
                 var p = CGPoint.zero
@@ -233,6 +255,9 @@ extension UIQA {
                 open.last?.close(); h.pump(0.6)
                 hand.click(p); h.pump(0.4)
                 #expect(open.last?.isShown == true, "\(name): doesn't open a second time")
+                // Esc closes it, wherever the keys are inside.
+                if let left = app.handleKey(hand.key("\u{1b}", 53)) { h.window.sendEvent(left) }
+                #expect(h.soon { open.last?.isShown == false }, "\(name): Esc leaves it open")
                 open.last?.close(); h.pump(0.5)
                 tried += 1
             }

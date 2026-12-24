@@ -168,6 +168,9 @@ final class BrowseModel {
         return r
     }
 
+    /// `listResult` is the list of what is asked for now (not the last one, shown until it comes).
+    func listSettled(_ tab: Tab, _ library: LibraryStore) -> Bool { listCache[tab]?.0 == makeJob(tab, library).0 }
+
     /// [r32] The sort of the list `listResult` last gave (the picked sort's list may still be on its way).
     func shownSort(_ tab: Tab) -> SongSort? { listCache[tab]?.0.sort }
 

@@ -178,6 +178,9 @@ import SwiftUI
     private let ctl: PKFlatButton
     /// [sampler] Shows / hides the sampler strip.
     private let samplerKey: PKFlatButton
+    /// The strip is closed and a pad still sounds: says so, and stops it. Left of the rest, so nothing there moves.
+    private let samplerStop = PKFlatButton(SamplerS.stopClosed, icon: "stop.fill", kind: .outline) { SamplerModel.shared.stopAll() }
+    private var showStop = false
     private let sideIcon: PKIconButton
     private let sideFlat: PKFlatButton
     private let audio: PKFlatButton
@@ -239,7 +242,10 @@ import SwiftUI
         audio.uiAnchor("perform.audio")
         samplerKey.help = SamplerS.buttonHelp
         samplerKey.uiAnchor("perform.samplerKey")
-        for v in [hint, rec, views, decks, status, ctl, samplerKey, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
+        samplerStop.help = SamplerS.stopHelp
+        samplerStop.active = true
+        samplerStop.isHidden = true
+        for v in [hint, rec, views, decks, status, ctl, samplerKey, samplerStop, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -325,6 +331,9 @@ import SwiftUI
         let ss = !n || !open
         samplerKey.active = CtlPads.shared.strip
         samplerKey.title = n ? "" : SamplerS.title
+        samplerStop.title = n ? "" : SamplerS.stopClosed
+        let ring = SamplerModel.shared.sounding && !CtlPads.shared.strip
+        if ring != showStop { showStop = ring; needsLayout = true }
         // audio
         audio.title = n ? "" : audioOn ? PerfS.stopAudio : PerfS.startAudio
         audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
@@ -370,6 +379,8 @@ import SwiftUI
         right(views, views.idealWidth, views.idealHeight)
         let rf = recSize ?? rec.fit
         right(rec, rf.width, rf.height)
+        show(samplerStop, showStop)
+        if showStop { right(samplerStop, samplerStop.idealWidth, samplerStop.idealHeight) }
         // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)
         let avail = max(x - Tokens.s2 - sp - Tokens.s3, 0)
         let hi = hint.ideal

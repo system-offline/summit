@@ -393,7 +393,7 @@ import SwiftUI
 }
 
 /// A hot-cue pad (PerformHotCuePad): set = solid colour, empty = a colour LED edge on top; click sets or jumps,
-/// ⇧/⌥-click or the × clears; right-click: Clear.
+/// ⇧/⌥-click clears; right-click: Clear. The whole pad plays: no × in its corner, which a quick hand hit mid-set.
 @MainActor final class PKPad: PKView {
     let d: Int, i: Int
     weak var model: PerformModel?
@@ -424,8 +424,6 @@ import SwiftUI
         setAccessibilityHelp(t)
     }
 
-    private var xRect: CGRect { CGRect(x: bounds.maxX - 13, y: 0, width: 13, height: 13) }
-
     override func draw(_ r: NSRect) {
         let b = bounds
         let set = at != nil
@@ -449,9 +447,6 @@ import SwiftUI
         PKDraw.text(num, nf, color: set ? on : c, x: x, midY: b.midY)
         x += nw + 3
         if let time { PKDraw.text(time, PKFont.mono(9), color: on, x: x, midY: b.midY) }
-        if hover, set, !compact {
-            PKDraw.symbol("xmark", 7, .bold, color: on, center: CGPoint(x: xRect.midX - 0.5, y: xRect.midY))
-        }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -459,16 +454,14 @@ import SwiftUI
     private var fired = false
     override func mouseDown(with e: NSEvent) {
         pressed = true
-        let p = convert(e.locationInWindow, from: nil)
-        fired = at != nil && reason == nil && e.modifierFlags.isDisjoint(with: [.shift, .option, .control]) && !(hover && !compact && xRect.contains(p))
+        fired = at != nil && reason == nil && e.modifierFlags.isDisjoint(with: [.shift, .option, .control])
         if fired { press([]) }
     }
     override func mouseUp(with e: NSEvent) {
         pressed = false
         if fired { fired = false; return }
         let p = convert(e.locationInWindow, from: nil)
-        guard bounds.contains(p), let m = model else { return }
-        if hover, at != nil, !compact, xRect.contains(p) { m.clearHotcue(d, i); return }
+        guard bounds.contains(p) else { return }
         press(e.modifierFlags)
     }
     private func press(_ mods: NSEvent.ModifierFlags) {

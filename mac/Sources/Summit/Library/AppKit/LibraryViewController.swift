@@ -486,6 +486,25 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         if liked { if browse.likedFilter != s { browse.likedFilter = s } } else if browse.filter != s { browse.filter = s }
     }
 
+    /// Return or ↓ in the filter: the first song found is picked and the list has the keys. A big library's list comes a
+    /// moment after the last letter: wait for it, unless the hand has gone elsewhere.
+    func filterToList(_ tries: Int = 40) -> Bool {
+        guard tab != .artists, let pane = currentPane else { return false }
+        let r = browse.listResult(tab, library)
+        if browse.listSettled(tab, library), let t = pane.displayed?.tableView, pane.tracks.count == r.tracks.count, t.numberOfRows == r.tracks.count {
+            guard t.numberOfRows > 0 else { return true }
+            view.window?.makeFirstResponder(t)
+            t.selectRowIndexes([0], byExtendingSelection: false)
+            t.scrollRowToVisible(0)
+        } else if tries > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                guard let self, self.header.filter.field.currentEditor() != nil else { return }
+                _ = self.filterToList(tries - 1)
+            }
+        }
+        return true
+    }
+
     var isEmpty: Bool {
         switch tab {
         case .artists: return browse.artist.flatMap { browse.artist(named: $0, in: library) } == nil
@@ -580,6 +599,10 @@ final class LibHeaderView: LKView {
         likedTab.action = { [weak c] in c?.goTab(.liked) }
         likedTab.onDropIDs = { [weak c] ids in c?.likeDropped(ids) }
         filter.onChange = { [weak c] s in c?.setFilter(s) }
+        filter.onCommand = { [weak c] sel in
+            guard let c, sel == #selector(NSResponder.insertNewline(_:)) || sel == #selector(NSResponder.moveDown(_:)) else { return false }
+            return c.filterToList()
+        }
         tagFilter.chevron = true
         tagFilter.tip(TagFilterS.help)
         tagFilter.action = { [weak c, weak tagFilter] in if let c, let tagFilter { c.openTagFilter(from: tagFilter) } }

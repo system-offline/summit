@@ -964,6 +964,8 @@ final class IceTableView: NSTableView {
             if inside { coordinator?.toggleLike(row: r) }
             return
         }
+        // The rows draw their own text: the press lands on the row view, which takes no focus, and the keys stayed in a search field.
+        if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
         super.mouseDown(with: e)
     }
     /// [r32] Its rows' redraws, a few per frame when all of them change at once.

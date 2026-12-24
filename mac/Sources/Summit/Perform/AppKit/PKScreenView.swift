@@ -385,6 +385,8 @@ import SwiftUI
         place(l, r)
     }
 
+    /// Six decks side by side with their times beside the transport keys (1440 pt wide beside the side bar: 1239).
+    static let denseWidth: CGFloat = 1230
     /// Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (PerformScreen.zoomLaneHeight).
     static func laneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
         PerformScreen.zoomLaneHeight(decks: decks, height: height, compact: compact)
@@ -414,7 +416,13 @@ import SwiftUI
             line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         }
         // zoom strip
-        let lh = Self.laneHeight(decks: n, height: H, compact: compact)
+        var lh = Self.laneHeight(decks: n, height: H, compact: compact)
+        if six {   // a low window: the lanes give way until the list keeps its header and two tracks
+            let rows: CGFloat = W >= Self.denseWidth ? 3 * 146 : 3 * 170
+            let strips: CGFloat = (fxHeight?() ?? 0) + (samplerOpen ? PKSamplerView.low : 0)
+            let rest: CGFloat = H - y - rows - strips - 7
+            for l in [lh, 12, 10] where rest - 6 * lh < 120 { lh = min(lh, l) }
+        }
         let z0 = y
         for d in 0..<max(n, lanes.count) {
             let on = d < n
@@ -435,7 +443,7 @@ import SwiftUI
         // deck rows
         let pairs = (n + 1) / 2
         let tight = four && (six || H < 860)
-        let dense = six && W >= 1260   // [r36] six on a full screen: the times stand beside the transport keys
+        let dense = six && W >= Self.denseWidth   // [r36] six on a full screen: the times stand beside the transport keys
         let rh: CGFloat = dense ? 146 : four ? (tight ? 170 : 184) : compact ? 178 : 290
         for p in 0..<max(pairs, rows.count) {
             let on = p < pairs
@@ -572,7 +580,7 @@ import SwiftUI
     private let border = CALayer()
     private let messageBack = CALayer()
     private var obs: PKObservation?
-    var laneHeight: CGFloat = 76 { didSet { if laneHeight != oldValue { letter.set(letter.stringValue, font: PKFont.display(laneHeight < 24 ? 10 : 12)); needsLayout = true } } }
+    var laneHeight: CGFloat = 76 { didSet { if laneHeight != oldValue { letter.set(letter.stringValue, font: PKFont.display(laneHeight < 14 ? 8 : laneHeight < 24 ? 10 : 12)); needsLayout = true } } }
     private var targeted = false { didSet { if targeted != oldValue { ui.zoomTarget[d] = targeted; refresh() } } }
     private var msgKind = 0
 
