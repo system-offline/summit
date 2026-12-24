@@ -129,6 +129,95 @@ extension UIQA {
         }
     }
 
+    @Test func theCrossfaderFollowsAndGoesHome() async throws {
+        try await PerformDragTests.perform(4, playing: 2) { h, hand, m in
+            let x = try #require(PerformDragTests.shown(h, PerformLiveFaderView.self).first { $0.bounds.width > $0.bounds.height * 2 })
+            let c = hand.middle(x)
+            hand.drag(PerformDragTests.line(c, CGVector(dx: x.bounds.width, dy: 0))); h.pump(0.1)
+            #expect(m.mixerNow.crossfader > 0.98, "\(m.mixerNow.crossfader)")
+            let r = CGPoint(x: c.x + x.bounds.width / 2 - 8, y: c.y)
+            hand.drag(PerformDragTests.line(r, CGVector(dx: -x.bounds.width * 1.2, dy: 0))); h.pump(0.1)
+            #expect(m.mixerNow.crossfader < 0.02, "\(m.mixerNow.crossfader)")
+            hand.click(c); hand.click(c, clicks: 2); h.pump(0.1)
+            #expect(m.mixerNow.crossfader == 0.5, "\(m.mixerNow.crossfader)")
+        }
+    }
+
+    /// Every right-click menu under a point of the screen: items with a name, each doing something.
+    @Test func rightClickMenus() async throws {
+        try await PerformDragTests.perform(4, playing: 1) { h, hand, m in
+            m.hotcue(0, 0); PKPrefs.shared.sampler = true; h.pump(0.5)
+            defer { PKPrefs.shared.sampler = false; m.clearHotcue(0, 0) }
+            var seen: [String: Int] = [:]
+            for v in PerformSweepTests.controls(h.window.contentView!) {
+                let p = hand.middle(v)
+                // As AppKit: the view hit, else the nearest one around it with a menu.
+                let e = hand.event(.rightMouseDown, p)
+                var at = hand.hit(p), found: NSMenu?
+                while let v = at { if let m = v.menu(for: e) { found = m; break }; at = v.superview }
+                guard let hit = at, let menu = found else { continue }
+                menu.delegate?.menuNeedsUpdate?(menu)
+                seen["\(type(of: hit))", default: 0] += 1
+                #expect(!menu.items.isEmpty, "\(PerformSweepTests.name(hit)): an empty menu")
+                for i in menu.items where !i.isSeparatorItem && i.view == nil {
+                    #expect(!i.title.isEmpty && (i.action != nil || i.submenu != nil || !i.isEnabled), "\(PerformSweepTests.name(hit)): '\(i.title)' does nothing")
+                }
+            }
+            print("[hunt] menus: \(seen.sorted { $0.key < $1.key })")
+            for n in ["PKPad", "PKTitleHit", "PKSamplerPad"] { #expect(seen[n] != nil, "no menu on \(n)") }
+            // The side bar's playlist: its own row, nothing opened by asking.
+            if let side = PerformSetTests.find(h.window.contentView, PerformSidebarView.self).first, let l = PerformSetTests.find(side, NSTableView.self).first, l.numberOfRows > 0 {
+                for i in 0..<l.numberOfRows {
+                    let r = l.rect(ofRow: i), w = l.convert(CGPoint(x: r.midX, y: r.midY), to: nil), was = PerformBrowserPaneView.current?.state.source.key
+                    guard let menu = l.menu(for: hand.event(.rightMouseDown, CGPoint(x: w.x, y: h.host.bounds.height - w.y))) else { continue }
+                    menu.delegate?.menuNeedsUpdate?(menu)
+                    if !menu.items.isEmpty { seen["side bar", default: 0] += 1 }
+                    #expect(PerformBrowserPaneView.current?.state.source.key == was, "a right-click opened row \(i)")
+                }
+            }
+            print("[hunt] side bar menus: \(seen["side bar"] ?? 0)")
+            // A row's menu, on the row clicked, not the one picked before.
+            let t = try #require(PerformLayoutTests.browserTable(h)), r = t.rect(ofRow: 2), w = t.convert(CGPoint(x: r.midX, y: r.midY), to: nil)
+            t.selectRowIndexes([0], byExtendingSelection: false)
+            let menu = try #require(t.menu(for: hand.event(.rightMouseDown, CGPoint(x: w.x, y: h.host.bounds.height - w.y))))
+            #expect((t as? PerformBrowserNSTable)?.menuRow == 2)
+            menu.delegate?.menuNeedsUpdate?(menu)
+            #expect(menu.items.count > 3 && t.selectedRow == 0, "\(menu.items.map(\.title))")
+        }
+    }
+
+    /// Letters, digits, Space, arrows and Delete typed into any field of the screen reach no deck; with no field in use the
+    /// app's own keys start no player over the mix.
+    @Test func typingReachesNoDeck() async throws {
+        try await PerformDragTests.perform(2, playing: 1) { h, hand, m in
+            let app = AppDelegate()
+            app.model = try #require(PerformBrowserPaneView.current?.app)
+            app.window = try #require(h.window as? SummitWindow ?? SummitWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true))
+            @MainActor func state() -> String {
+                (0..<2).map { d in "\(m.decks[d].playing) \(m.decks[d].hotcues.array.map { $0 != nil }) \(m.decks[d].synced) \(m.decks[d].loopBeats ?? 0) \(m.trackIDs[d] ?? "") \(m.decks[d].pfl) \(m.decks[d].master)" }.joined()
+                    + " \(m.mixerNow.crossfader) \(m.deckCount) \(PerformFXModel.shared.unit(0).on)"
+            }
+            let keys: [(String, UInt16)] = [("a", 0), ("s", 1), ("q", 12), ("1", 18), ("8", 28), (" ", 49), ("z", 6), ("m", 46), (",", 43), ("\u{7f}", 51), ("\u{F702}", 123), ("\u{F703}", 124), ("\t", 48)]
+            let before = state()
+            let fields = PerformSetTests.find(h.window.contentView, NSTextField.self).filter { $0.isEditable && !$0.isHiddenOrVeiled && $0.visibleRect.width > 20 }
+            #expect(fields.count >= 2, "\(fields.count) fields")
+            for f in fields {
+                #expect(h.window.makeFirstResponder(f))
+                for (c, k) in keys { NSApp.sendEvent(hand.key(c, k)); NSApp.sendEvent(hand.key(c, k, .keyUp)); h.pump(0.02) }
+                #expect(state() == before, "typing in \(PerformSweepTests.name(f)): \(state()) from \(before)")
+                f.stringValue = ""; h.window.makeFirstResponder(nil); h.pump(0.1)
+            }
+            // Nowhere to type: the list has the keys.
+            h.window.makeFirstResponder(PerformLayoutTests.browserTable(h))
+            for (c, k) in keys where k != 51 {
+                if let left = app.handleKey(hand.key(c, k)) { h.window.sendEvent(left) }
+                h.pump(0.02)
+            }
+            #expect(state() == before, "keys on the list: \(state()) from \(before)")
+            #expect(!app.model.player.isPlaying)
+        }
+    }
+
     /// Library and Playlists: after typing in a search, a click on a song (or Return, ↓ in the Library's own) gives the
     /// list the keys.
     @Test(arguments: ["library", "playlists"]) func aClickOnASongTakesTheKeys(_ screen: String) async throws {
