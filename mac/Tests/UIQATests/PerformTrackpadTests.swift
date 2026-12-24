@@ -136,6 +136,7 @@ extension UIQA {
             let tree = try #require(PerformSetTests.find(h.window.contentView, StageEvents.CatcherView.self).first { !$0.isHiddenOrVeiled }?.tree)
             var z = tree.state.cam.s
             try Self.pinch(h, CGPoint(x: 800, y: 450), -0.4); h.pump(0.3)   // (with few songs it starts at its largest)
+            if tree.state.cam.s == z { try Self.pinch(h, CGPoint(x: 800, y: 450), 0.4); h.pump(0.3) }   // (it started at its smallest)
             #expect(tree.state.cam.s != z, "Tree doesn't take its own pinches: the check below proves nothing")
             z = tree.state.cam.s
             defer { #expect(tree.state.cam.s == z, "the hidden Tree takes Perform's pinches") }

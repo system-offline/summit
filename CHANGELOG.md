@@ -62,6 +62,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Hot cues can't be deleted by a stray click** any more: Shift-click or right-click clears one. A sampler sound still playing after you close the sampler can be stopped from the header, an effect left on a hidden deck stays visible, the bottom bar names the decks that are playing, and in the Library a click on a song takes the keyboard out of the search.
 - **Smoother:** going from four to six decks and opening a deck's sound details no longer skip a frame, and Lighting's Videos page opens more smoothly.
 - **Smoother start:** what Summit prepares in the background after launch now runs in much smaller pieces.
+- **Eject always takes the click.** On narrower screens a hidden lights label lay over it.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
