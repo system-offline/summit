@@ -58,6 +58,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Pads that teach the controller:** in your controller's view the pads on screen follow its pad mode and say what each one does, and the sampler appears with the SAMPLER pads. ENIGMA JET keeps rising or falling like the real one.
 - **Many clicks are gone:** when you eject, change a roll, move an effect to another deck, or switch key lock under a stem effect. An echo on a stem rings on over the next track, stem effects keep the beat under a key shift, and six key-shifted decks use about 8 % less processor.
 - **Search in Perform:** Return goes to the first track found, Return again loads it, and clicking a row takes the keyboard out of the search. A second click on a popover's button closes it.
+- **Sync you can trust:** a synced deck you can hear no longer jumps when the master is scratched, stopped, ended or changed. It keeps its place and eases back onto the beat. Clicks are gone from Pitch an octave up, Build, loops closed in reverse, and effects left ringing on stems.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
