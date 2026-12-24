@@ -598,7 +598,10 @@ final class PerformBrowserNSTable: NSTableView {
         return menu
     }
 
+    /// The rows draw their own text, so a press lands on the row view, which takes no focus: after a search the keys stayed
+    /// in the search field.
     override func mouseDown(with e: NSEvent) {
+        if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
         let p = convert(e.locationInWindow, from: nil), r = row(at: p), c = column(at: p)
         if r >= 0, c >= 0, !e.modifierFlags.contains(.control),
            let v = view(atColumn: c, row: r, makeIfNecessary: false) as? PerformLoadButtonsCell, v.track(e) { return }

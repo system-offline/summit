@@ -926,11 +926,13 @@ import SwiftUI
 
     private func toggleOverflow() {
         if let p = overflowPopover, p.isShown { p.close(); return }
+        if PKPopover.justClosed(overflow) { return }
         let vc = PKOverflowController(deck: self)
         let p = NSPopover()
         p.behavior = .transient
         p.contentViewController = vc
         p.appearance = NSAppearance(named: .darkAqua)
+        PKPopover.opened(p, from: overflow)
         p.show(relativeTo: overflow.bounds, of: overflow, preferredEdge: .maxY)
         overflowPopover = p
         refreshSoon()

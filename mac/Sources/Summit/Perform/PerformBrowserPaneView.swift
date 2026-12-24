@@ -175,6 +175,8 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
     private let glass = NSImageView(), clear = NSImageView()
     private let line = CALayer()
     var onChange: (String) -> Void = { _ in }
+    /// Return or ↓: on into the list.
+    var onDone: (() -> Void)?
     private(set) var focused = false { didSet { if focused != oldValue { restyle() } } }
     var prompt = "" {
         didSet {
@@ -265,6 +267,7 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
     func controlTextDidEndEditing(_ obj: Notification) { focused = false }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         if sel == #selector(NSResponder.cancelOperation(_:)) { set(""); return true }
+        if let onDone, sel == #selector(NSResponder.insertNewline(_:)) || sel == #selector(NSResponder.moveDown(_:)) { onDone(); return true }
         return false
     }
 }
@@ -367,6 +370,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         for v in [title, search, nextKey, matches, shiftBox, pairs, tags, pair, legend] as [NSView] { header.addSubview(v) }
         shiftBox.addSubview(shiftKey); shiftBox.addSubview(shiftOptions)
         search.onChange = { [weak self] q in self?.state.setQuery(q) }
+        search.onDone = { [weak self] in self?.searchToList() }
         matches.action = { [weak self] in self?.state.onlyMatches.toggle() }
         matches.onRefuse = { [weak self] in self?.refuse(self?.matches) }
         nextKey.action = { [weak self] in self?.state.onlyNext.toggle() }
@@ -1003,6 +1007,22 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         _ = app
         if !lit { PairsUI.shared.rememberPlaying(model) }
         else if let t = two, let id = model.trackIDs[t.b] { PairsUI.shared.open(id) }
+    }
+
+    /// Return or ↓ in the search field: the first track found is picked and the list has the keys (Return again loads it).
+    /// The rows come a moment after the last letter: wait for them, unless the hand has gone elsewhere.
+    private func searchToList(_ tries: Int = 40) {
+        guard let w = window, search.field.currentEditor() != nil else { return }
+        let settled = state.appliedQuery == state.query
+        if settled { refresh() }   // (asks for the rows; small lists have them at once)
+        if !settled || state.isComputing {
+            if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in self?.searchToList(tries - 1) } }
+            return
+        }
+        guard let t = scroll.documentView as? NSTableView, t.numberOfRows > 0 else { return }
+        w.makeFirstResponder(t)
+        t.selectRowIndexes([0], byExtendingSelection: false)
+        t.scrollRowToVisible(0)
     }
 
     private let openPopover = FramedPopover()

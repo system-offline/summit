@@ -57,6 +57,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Build:** one knob per deck raises the tension (Lift, Echo, Roll, Pump) and DROP brings the track back on the beat, with the mouse or on the DDJ-FLX10, DDJ-FLX4 and XDJ-AZ. New effect: Endless Phaser. The flanger now goes all the way to JET.
 - **Pads that teach the controller:** in your controller's view the pads on screen follow its pad mode and say what each one does, and the sampler appears with the SAMPLER pads. ENIGMA JET keeps rising or falling like the real one.
 - **Many clicks are gone:** when you eject, change a roll, move an effect to another deck, or switch key lock under a stem effect. An echo on a stem rings on over the next track, stem effects keep the beat under a key shift, and six key-shifted decks use about 8 % less processor.
+- **Search in Perform:** Return goes to the first track found, Return again loads it, and clicking a row takes the keyboard out of the search. A second click on a popover's button closes it.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

@@ -572,9 +572,27 @@ extension PKScreenState {
         p.appearance = NSAppearance(named: .darkAqua)
         // SwiftUI's arrowEdge .bottom: below the view (in a flipped view's coordinates that is maxY).
         let edge: NSRectEdge = below == view.isFlipped ? .maxY : .minY
+        opened(p, from: view)
         p.show(relativeTo: view.bounds, of: view, preferredEdge: edge)
         return p
     }
+
+    private static let from = NSMapTable<NSPopover, NSView>.weakToWeakObjects()
+    private static let closedAt = NSMapTable<NSView, NSNumber>.weakToStrongObjects()
+    private static var watch: NSObjectProtocol?
+    /// Remembers which button opened `p` (see `justClosed`).
+    static func opened(_ p: NSPopover, from v: NSView) {
+        from.setObject(v, forKey: p)
+        guard watch == nil else { return }
+        watch = NotificationCenter.default.addObserver(forName: NSPopover.willCloseNotification, object: nil, queue: nil) { n in
+            MainActor.assumeIsolated {
+                guard let p = n.object as? NSPopover, let v = from.object(forKey: p) else { return }
+                closedAt.setObject(NSNumber(value: CACurrentMediaTime()), forKey: v)
+            }
+        }
+    }
+    /// A click on its own button: the popover closes on the press, so the release must not open it again.
+    static func justClosed(_ v: NSView) -> Bool { closedAt.object(forKey: v).map { CACurrentMediaTime() - $0.doubleValue < 0.4 } ?? false }
 }
 
 // MARK: - prefs

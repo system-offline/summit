@@ -111,6 +111,7 @@ import SwiftUI
     override func accessibilityPerformPress() -> Bool { toggle(); return true }
     private func toggle() {
         if let p = popover, p.isShown { p.close(); return }
+        if PKPopover.justClosed(self) { return }
         popover = PKPopover.show(FidelityDeckPopover(d: d), state: state, from: self, below: true, width: 440)
     }
 }
@@ -342,6 +343,7 @@ import SwiftUI
 
     private func toggleInfo() {
         if let p = popover, p.isShown { p.close(); return }
+        if PKPopover.justClosed(info) { return }
         popover = PKPopover.show(PerformStemsInfo(d: d), state: state, from: info, below: true, width: 360)
     }
 }
@@ -576,6 +578,7 @@ import SwiftUI
     override func accessibilityPerformPress() -> Bool { toggle(); return true }
     private func toggle() {
         if let p = popover, p.isShown { p.close(); return }
+        if PKPopover.justClosed(self) { return }
         popover = PKPopover.show(FidelityMasterPopover(), state: state, from: self, below: false, width: 440)
     }
 }
