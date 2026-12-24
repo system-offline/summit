@@ -377,3 +377,104 @@ fn flx4_level_knobs_can_be_left_to_the_unit() {
     rig.r.leave_levels = true;
     assert!(rig.midi(&[0xB6, 0x08, 0x40, 0xB6, 0x28, 0, 0xB6, 0x0D, 0x40, 0xB6, 0x2D, 0]).is_empty());
 }
+
+// ---------------------------------------------------------------- [build] the colour knobs' other job
+
+fn deck_playing(m: ControllerMap) -> Rig {
+    let mut rig = Rig::new(m);
+    rig.r.live = true;
+    rig.h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut rig.core, secs(1.0));
+    rig
+}
+
+#[test]
+fn ddj_flx10_builds() {
+    use perform_engine::fx::{BuildKind, ColourKind};
+    let Some(m) = unit("DDJ-FLX10") else { return };
+    let mut rig = deck_playing(m);
+    let press = |r: &mut Rig, st: u8, n: u8| { let c = r.midi(&[st, n, 0x7F]); r.midi(&[st, n, 0]); c };
+    let knob = |r: &mut Rig, v: u8| r.midi(&[0xB6, 0x17, v, 0xB6, 0x37, 0]);
+    let light = |r: &mut Rig, n: u8| {
+        let s = r.h.snapshot();
+        r.r.led_updates(&s, true).chunks(3).find(|m| m[0] == 0x96 && m[1] == n).map(|m| m[2] > 0)
+    };
+    press(&mut rig, 0x96, 0x00);
+    assert!(rig.h.snapshot().colour.kind == ColourKind::Space && light(&mut rig, 0) == Some(true));
+    // SHIFT + each colour button: its flavor, and its light.
+    for (n, kind) in [(0x08u8, BuildKind::Lift), (0x09, BuildKind::Echo), (0x0B, BuildKind::Roll), (0x0A, BuildKind::Pump)] {
+        press(&mut rig, 0x96, n);
+        let b = rig.h.snapshot().build;
+        assert!(b.knobs && b.kind == kind, "{b:?}");
+        assert_eq!((0..4).filter(|&i| light(&mut rig, i) == Some(true)).collect::<Vec<_>>(), vec![n - 8]);
+    }
+    // The knob builds; the colour effect stays out of it.
+    knob(&mut rig, 64);
+    knob(&mut rig, 90);
+    knob(&mut rig, 110);
+    render(&mut rig.core, secs(0.3));
+    let s = rig.h.snapshot();
+    assert!(s.build.value[0] > 0.8 && s.build.active[0] && s.build.value[1] == 0.5 && s.colour.value[0] == 0.5, "{:?}", s.build);
+    // SHIFT + BEAT FX ON: on the beat, and the knob does nothing until it has been home.
+    let c = press(&mut rig, 0x94, 0x43);
+    assert!(matches!(c[..], [Command::BuildRelease { deck: 0 }]), "{c:?}");
+    render(&mut rig.core, secs(0.8));
+    let s = rig.h.snapshot();
+    assert!(s.build.amount[0] == 0.0 && s.build.spent[0], "{:?}", s.build);
+    assert!(press(&mut rig, 0x94, 0x43).is_empty(), "nothing left to let go");
+    // Built again, then the colour button alone: colour again, the build lets go, and the turned knob moves nothing.
+    knob(&mut rig, 64);
+    knob(&mut rig, 100);
+    render(&mut rig.core, secs(0.2));
+    assert!(rig.h.snapshot().build.amount[0] > 0.3);
+    press(&mut rig, 0x96, 0x00);
+    let s = rig.h.snapshot();
+    assert!(!s.build.knobs && s.build.value[0] == 0.5 && s.colour.kind == ColourKind::Space, "{:?}", s.build);
+    knob(&mut rig, 105);
+    assert_eq!(rig.h.snapshot().colour.value[0], 0.5, "waits for the knob to pass the middle");
+    knob(&mut rig, 60);
+    assert!((rig.h.snapshot().colour.value[0] - 60.0 / 128.0).abs() < 0.01);
+}
+
+#[test]
+fn ddj_flx4_builds() {
+    use perform_engine::fx::BuildKind;
+    let Some(m) = unit("DDJ-FLX4") else { return };
+    let mut rig = deck_playing(m);
+    let press = |r: &mut Rig, st: u8, n: u8| { let c = r.midi(&[st, n, 0x7F]); r.midi(&[st, n, 0]); c };
+    let knob = |r: &mut Rig, v: u8| r.midi(&[0xB6, 0x17, v, 0xB6, 0x37, 0]);
+    knob(&mut rig, 64);
+    knob(&mut rig, 80);
+    assert!((rig.h.snapshot().decks[0].filter - 80.0 / 128.0).abs() < 0.01, "the filter, as ever");
+    knob(&mut rig, 64);
+    press(&mut rig, 0x96, 0x00);
+    let k = rig.h.snapshot().build.kind;
+    press(&mut rig, 0x96, 0x08);
+    let b = rig.h.snapshot().build;
+    assert!(b.knobs && k == BuildKind::Lift && b.kind == BuildKind::Echo, "{b:?}");
+    let light = { let s = rig.h.snapshot(); rig.r.led_updates(&s, true).chunks(3).find(|m| m[0] == 0x96 && m[1] == 0).map(|m| m[2] > 0) };
+    assert_eq!(light, Some(true));
+    knob(&mut rig, 64);
+    knob(&mut rig, 20);
+    render(&mut rig.core, secs(0.3));
+    let s = rig.h.snapshot();
+    assert!(s.build.active[0] && s.build.value[0] < 0.2 && (s.decks[0].filter - 0.5).abs() < 0.01, "{:?}", s.build);
+    let c = press(&mut rig, 0x95, 0x43);
+    assert!(matches!(c[..], [Command::BuildRelease { deck: 0 }]), "{c:?}");
+    // Off again: the filter waits for its knob.
+    press(&mut rig, 0x96, 0x00);
+    assert!(!rig.h.snapshot().build.knobs);
+    knob(&mut rig, 25);
+    assert!((rig.h.snapshot().decks[0].filter - 0.5).abs() < 0.01);
+}
+
+/// Build is one channel's own: nothing on the crossfader, on any unit.
+#[test]
+fn build_is_never_on_the_crossfader() {
+    for n in ["DDJ-FLX10", "DDJ-FLX4"] {
+        let Some(m) = unit(n) else { continue };
+        for b in m.inputs.iter().filter(|b| b.action.starts_with("build.") || b.params.get("build").is_some()) {
+            assert!(b.action.starts_with("build.") || b.label.starts_with("CFXParameterCH"), "{n}: {b:?}");
+        }
+    }
+}

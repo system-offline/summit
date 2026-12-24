@@ -107,6 +107,8 @@ pub struct AzMapper {
     pub vinyl: [bool; DECKS],
     touch: [bool; DECKS],
     pub pad_mode: [PadMode; DECKS],
+    /// [build] The pad that builds while it is held, per deck.
+    build_pad: [Option<u8>; DECKS],
     tempo_msb: [Option<u8>; DECKS],
     needle_msb: [Option<u8>; DECKS],
     range_index: [usize; DECKS],
@@ -313,6 +315,17 @@ impl AzMapper {
                 let deck = (ch - 5) % 4;
                 let pad = (d1 / 0x13) as usize + if ch >= 9 { 4 } else { 0 };
                 let off = d1 % 0x13;
+                // [build] Held in PAD FX, SHIFT + pads 1 to 4 (no function in rekordbox's file) build up over 16 beats, Lift,
+                // Echo, Roll, Pump; the pad up lets go on the beat, whichever way SHIFT is by then.
+                if pad < 8 && !press && self.build_pad[deck as usize] == Some(pad as u8) {
+                    self.build_pad[deck as usize] = None;
+                    return (vec![Command::BuildRelease { deck }], Some("build: let go".into()));
+                }
+                if off == 0x08 && pad < 4 && press {
+                    let kind = crate::fx::BuildKind::ALL[pad];
+                    self.build_pad[deck as usize] = Some(pad as u8);
+                    return (vec![Command::BuildSelect { kind }, Command::BuildHold { deck, beats: 16.0 }], Some(format!("build: {}", kind.name())));
+                }
                 if (0x04..=0x07).contains(&off) && pad < 8 {
                     // [fx] PAD FX1 / FX2 (slots 1–8, 9–16): the effect plays while the pad is held.
                     let bank = if off <= 0x05 { &crate::controller::rekordbox::PAD_FX1 } else { &crate::controller::rekordbox::PAD_FX2 };
@@ -678,6 +691,26 @@ mod tests {
 
     fn cmds(m: &mut AzMapper, s: &Snapshot, b: &[u8]) -> Vec<Command> {
         m.feed(b, s)
+    }
+
+    /// Pads 5 to 8 with SHIFT choose the unit's own PAD FX bank: left alone.
+    #[test]
+    fn shift_and_a_pad_builds_while_held() {
+        use crate::fx::BuildKind;
+        let s = snap();
+        let mut m = AzMapper::new();
+        for (pad, kind) in BuildKind::ALL.into_iter().enumerate() {
+            let n = 0x08 + pad as u8 * 0x13;
+            assert_eq!(cmds(&mut m, &s, &[0x96, n, 0x7F]), vec![Command::BuildSelect { kind }, Command::BuildHold { deck: 1, beats: 16.0 }]);
+            assert_eq!(cmds(&mut m, &s, &[0x96, n, 0]), vec![Command::BuildRelease { deck: 1 }]);
+            assert_eq!(cmds(&mut m, &s, &[0x96, n, 0]), vec![]);
+        }
+        // SHIFT up first: the pad comes up as the plain one.
+        cmds(&mut m, &s, &[0x95, 0x08, 0x7F]);
+        assert_eq!(cmds(&mut m, &s, &[0x95, 0x04, 0]), vec![Command::BuildRelease { deck: 0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x99, 0x08, 0x7F]), vec![]);
+        // The plain pads are the pad effects as before.
+        assert!(matches!(cmds(&mut m, &s, &[0x95, 0x04, 0x7F])[..], [Command::FxPad { deck: 0, down: true, .. }]));
     }
 
     #[test]

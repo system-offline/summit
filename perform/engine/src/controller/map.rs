@@ -195,7 +195,7 @@ pub struct Led {
     /// `deck.loaded`, `deck.hotcue` {index}, `deck.loop` {beats}, `deck.loop_active`, `deck.master`,
     /// `deck.quantize`, `deck.key_sync`; [fx] `fx.on` {unit}, `fx.channel` {unit, channel},
     /// `fx.part` {unit, part}, `fx.kind` {unit, kind}, `fx.pad` {unit, kind, beats}, `colour.kind`
-    /// {kind}, `deck.stem_on` {part}.
+    /// {kind; build: also lit while Build is on with that flavor}, `build.on`, `deck.stem_on` {part}.
     pub state: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
@@ -350,6 +350,11 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("colour.parameter", Ab, false, "", "fx", "Color FX parameter", ""),
     a("colour.select", Bt, false, "kind", "fx", "Colour FX type", "カラーFX 種類"),
     a("colour.param", Ab, true, "", "fx", "Colour FX knob", "カラーFX つまみ"),
+    // [build] `build: true` on a colour or filter knob: it turns Build while that is on.
+    a("build.select", Bt, false, "kind", "fx", "Build on, with this flavor", ""),
+    a("build.toggle", Bt, false, "", "fx", "Knobs: color or Build", ""),
+    a("build.next", Bt, false, "", "fx", "Next Build flavor", ""),
+    a("build.release", Bt, false, "", "fx", "Build: let go on the beat", ""),
     a("deck.stem_toggle", Bt, true, "part", "stems", "Stem mute", "ステム ミュート"),
     a("deck.stem_solo", Bt, true, "part", "stems", "Stem solo", "ステム ソロ"),
     a("deck.stem_reset", Bt, true, "", "stems", "All stems back", "全ステムを戻す"),

@@ -315,6 +315,16 @@ impl Runner {
             Command::Filter { deck, .. } => deck_tkey("deck.filter", deck),
             Command::Trim { deck, .. } => deck_tkey("deck.trim", deck),
             Command::Colour { deck, .. } => deck_tkey("colour.param", deck),
+            Command::Build { deck, .. } => deck_tkey("build", deck),
+            // The knobs stand where the other job left them.
+            Command::BuildKnobs { .. } => {
+                for (k, t) in self.takeover.iter_mut() {
+                    if ["colour.param/", "deck.filter/", "build/"].iter().any(|p| k.starts_with(p)) && t.last_hw.is_some() {
+                        t.needs_pickup = true;
+                    }
+                }
+                return;
+            }
             Command::FxDepth { unit, .. } => format!("fx.depth/{unit}"),
             Command::Crossfader { .. } => "crossfader".into(),
             Command::MasterVolume { .. } => "master_volume".into(),
@@ -758,6 +768,45 @@ impl Runner {
                 }
                 (None, Some(format!("zoom {delta:+}")))
             }
+            // [build] The colour knobs' other job.
+            "build.select" | "build.toggle" | "build.next" => {
+                use crate::fx::BuildKind;
+                let k = snap.build.kind;
+                let kind = match action {
+                    "build.select" => match serde_json::from_value(b.params.get("kind").cloned().unwrap_or(Value::Null)) {
+                        Ok(k) => k,
+                        Err(_) => return (None, Some("bad build flavor".into())),
+                    },
+                    "build.next" => BuildKind::ALL[(k as usize + 1) % BuildKind::ALL.len()],
+                    _ => k,
+                };
+                let on = Command::BuildKnobs { on: action != "build.toggle" || !snap.build.knobs };
+                if action == "build.next" {
+                    return cmd(Command::BuildSelect { kind }); // (chosen ahead, or while it is on)
+                }
+                self.note_external(&on);
+                if kind != k {
+                    self.extra.push(on);
+                    return cmd(Command::BuildSelect { kind });
+                }
+                cmd(on)
+            }
+            "build.release" => {
+                let mut up = (0..snap.decks.len()).filter(|&d| snap.build.value[d] != 0.5 && !snap.build.spent[d]).map(|d| Command::BuildRelease { deck: d as u8 });
+                let Some(first) = up.next() else { return (None, Some("nothing is being built".into())) };
+                self.extra.extend(up);
+                cmd(first)
+            }
+            "colour.select" if snap.build.knobs => {
+                // Out of Build with the effect pressed, never off.
+                let Ok(kind) = serde_json::from_value(b.params.get("kind").cloned().unwrap_or(Value::Null)) else {
+                    return (None, Some("bad colour kind".into()));
+                };
+                let off = Command::BuildKnobs { on: false };
+                self.note_external(&off);
+                self.extra.push(off);
+                cmd(Command::ColourSelect { kind })
+            }
             "fx.on_toggle" | "fx.on_hold" | "fx.beat_down" | "fx.beat_up" | "fx.channel" | "fx.part_toggle"
             | "fx.pad" | "colour.select" | "deck.stem_toggle" | "deck.stem_solo" | "deck.stem_reset" => {
                 match fx_button(action, &b.params, d, press, snap) {
@@ -1008,7 +1057,19 @@ impl Runner {
         let v = if pitch { raw * 2.0 - 1.0 } else { raw };
         let ds = &snap.decks[d as usize];
         let mut more: Vec<Command> = Vec::new();
+        // [build] A knob with two jobs: the one it isn't doing now knows where it stands, and waits for it there.
+        let two_jobs = b.params.get("build").and_then(|v| v.as_bool()) == Some(true);
+        if two_jobs {
+            let other = if snap.build.knobs { deck_tkey(action, d) } else { deck_tkey("build", d) };
+            let t = self.takeover.entry(other).or_insert(Takeover { last_hw: None, needs_pickup: true });
+            (t.last_hw, t.needs_pickup) = (Some(v), true);
+        }
         let (c, engine, key) = match action {
+            _ if snap.build.knobs && two_jobs => {
+                // (The detent is home, whatever the knob says to the last bit.)
+                let v = if (v - 0.5).abs() < 0.012 { 0.5 } else { v };
+                (Command::Build { deck: d, value: v }, snap.build.value[d as usize], self.waiting(deck_tkey("build", d)))
+            }
             "deck.pitch" => (Command::Pitch { deck: d, value: v }, ds.pitch, deck_tkey(action, d)),
             "deck.volume" => (Command::Volume { deck: d, value: v }, ds.volume, deck_tkey(action, d)),
             // The knob's middle is the automatic gain alone. Wherever the knob stands when it is first
@@ -1143,7 +1204,7 @@ impl Runner {
                     i < 8 && !s.hotcues[i].is_nan()
                 }
                 "deck.loop" => s.loop_beats == p("beats").unwrap_or(-1.0),
-                "fx.on" | "fx.band" | "fx.quantize" | "fx.tempo" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "deck.stem_on" => {
+                "fx.on" | "fx.band" | "fx.quantize" | "fx.tempo" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "build.on" | "deck.stem_on" => {
                     fx_led(&l.state, &l.params, deck.unwrap_or(0), snap)
                 }
                 _ => continue,
@@ -1271,6 +1332,8 @@ fn fx_led(state: &str, p: &Value, d: usize, snap: &Snapshot) -> bool {
             let u = &snap.fx[p.get("unit").and_then(|v| v.as_u64()).unwrap_or(crate::fx::PAD_UNIT as u64).min(2) as usize];
             u.on && u.channel as usize == d && fx_kind(p).is_ok_and(|k| k == u.kind) && pf("beats").is_none_or(|b| (b - u.beats).abs() < 1e-9)
         }
+        "build.on" => snap.build.knobs,
+        "colour.kind" if snap.build.knobs => p.get("build").and_then(|v| v.as_str()) == Some(snap.build.kind.name()),
         "colour.kind" => serde_json::from_value::<crate::fx::ColourKind>(p.get("kind").cloned().unwrap_or(Value::Null)).is_ok_and(|k| k == snap.colour.kind),
         "deck.stem_on" => {
             let s = &snap.decks[d].stems;
