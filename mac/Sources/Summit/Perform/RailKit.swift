@@ -147,7 +147,10 @@ final class RailKey: RailBox {
         return parts.reduce(0, +) + CGFloat(max(parts.count - 1, 0)) * 4
     }
     /// The key's width (fixed `width`, else its content + padding).
+    /// Narrower than a key's least, to make room for one more in a row that must not grow.
+    var squeezed: CGFloat?
     var keyWidth: CGFloat {
+        if let squeezed { return squeezed }
         if let w = face.width { return max(w, face.height < 24 ? 22 : 28) }
         let pad: CGFloat = face.height < 24 || face.title.count == 1 ? 6 : 8
         return max(contentWidth + 2 * pad, face.height < 24 ? 22 : 28)

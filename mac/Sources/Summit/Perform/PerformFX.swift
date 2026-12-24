@@ -519,6 +519,7 @@ enum PerformFXS {
     static var msHelp: String { t("msHelp", "Free time in milliseconds instead of beats (click again to go back to beats)") }
     static var depthHelp: String { t("depthHelp", "LEVEL/DEPTH: how much of the effect (drag, scroll; double-click resets)") }
     static var pickHelp: String { t("pickHelp", "Choose the effect") }
+    static func channelAway(_ c: String) -> String { t("chAway", "Still on deck {c}, which isn't shown now. Pick another letter to move it", ["c": c]) }
     static func channelHelp(_ c: String) -> String { t("chHelp", "Apply to {c}", ["c": c]) }
     static var masterHelp: String { t("masterHelp", "Apply to the master output (all decks)") }
     static func partHelp(_ p: String) -> String { t("partHelp", "Stem FX: apply only to the {p} of this deck (click again to drop it)", ["p": p]) }

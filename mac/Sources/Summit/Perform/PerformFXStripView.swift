@@ -627,12 +627,18 @@ final class PerformFXStripView: RailBox {
             knob.setColor(s.on ? NSTokens.sign : NSTokens.faint)
             on.face = RailKey.Face(title: PerformFXS.on, lit: s.on, width: 34, height: 24)
             configurePad(s)
-            channels.setCount(deckCount + 1)
-            for d in 0...deckCount {
-                let k = channels.keys[d], master = d == deckCount
+            // An effect left on a deck that is no longer shown: that deck's letter stays, lit, until another is chosen.
+            // It takes its room from the other letters: the strip keeps its shape.
+            let shown = Array(0..<deckCount) + (FXChannel.isDeck(s.channel) && s.channel >= deckCount ? [s.channel] : [])
+            let away = shown.count > deckCount, room = CGFloat(28 * (deckCount + 1))
+            let slim = (room / CGFloat(shown.count + 1) * 2).rounded(.down) / 2
+            channels.setCount(shown.count + 1)
+            for (i, k) in channels.keys.enumerated() {
+                let master = i == shown.count, d = master ? 0 : shown[i]
                 let ch = master ? FXChannel.master : d
                 k.face = RailKey.Face(title: master ? PerformFXS.master : performDeckLetter(d), lit: s.channel == ch, width: master ? 24 : 22, height: 24)
-                k.help = master ? PerformFXS.masterHelp : PerformFXS.channelHelp(performDeckLetter(d))
+                k.squeezed = !away ? nil : master ? room - slim * CGFloat(shown.count) : slim
+                k.help = master ? PerformFXS.masterHelp : d >= deckCount ? PerformFXS.channelAway(performDeckLetter(d)) : PerformFXS.channelHelp(performDeckLetter(d))
                 let u = self.u
                 k.action = { PerformFXModel.shared.channel(u, ch) }
             }
