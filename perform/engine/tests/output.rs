@@ -139,3 +139,25 @@ fn follows_device_loss_and_recovery_without_losing_decks() {
     assert!(e.state().decks[0].position > paused_at + 0.2, "plays on the new stream");
     eprintln!("end: {:?}", e.state().output);
 }
+
+/// [latency] With the resampler in the path a small device buffer asks for a small amount of work each time.
+#[test]
+fn output_resampler_spreads_the_work() {
+    for (from, to) in [(48000u32, 44100u32), (44100, 48000), (48000, 96000), (96000, 48000)] {
+        let (mut rs, mut multi) = (OutputResampler::new(from, to, 256), perform_engine::output::MultiResampler::new(from, to, 256, 4));
+        let mut out = vec![0f32; 128];
+        let mut wide = vec![0f32; 256];
+        let (mut worst, mut total) = ([0usize; 2], 0);
+        for _ in 0..2000 {
+            let mut n = [0; 2];
+            rs.fill(&mut out, |b| n[0] += b.len() / 2);
+            multi.fill(&mut wide, |b| n[1] += b.len() / 4);
+            total += n[0];
+            worst = [worst[0].max(n[0]), worst[1].max(n[1])];
+        }
+        let due = (64.0 * from as f64 / to as f64).ceil() as usize + 1;
+        println!("[latency] {from} -> {to} Hz, 64 frames: at most {worst:?} engine frames per callback (due {due})");
+        assert!(worst[0] <= due && worst[1] <= due, "{worst:?} engine frames in one 64-frame callback, due {due}");
+        assert!((total as f64 - 2000.0 * 64.0 * from as f64 / to as f64).abs() < 4.0);
+    }
+}

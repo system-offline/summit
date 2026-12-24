@@ -212,6 +212,8 @@ public extension Engine {
 
     func health() -> AudioHealth? { decode(pe_health_json(h), AudioHealth.self) }
     func healthReset() { _ = pe_health_reset(h) }
+    /// A plain line per dropout, overrun and device loss goes to this local file (written by the engine's own thread).
+    func healthLog(to file: URL) { _ = pe_health_log(h, file.path) }
     /// 0 = the device reports itself gone (reopen), 1 = all devices gone, 2 = back.
     func healthTest(_ kind: Int32) { _ = pe_health_test(h, kind) }
 

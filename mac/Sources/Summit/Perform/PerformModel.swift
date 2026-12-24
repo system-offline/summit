@@ -401,11 +401,15 @@ final class PerformModel {
     }
     @ObservationIgnored private var pendingEngine: PendingEngine?
 
+    /// UI tests never open the real output, however they were launched (uiqa.sh, a debugger, a bare test binary).
+    private static var nullOutput: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
+    }
+
     /// The engine's config, with the picked output handed over before its first open.
     private func engineConfig() -> Engine.Config {
-        let env = ProcessInfo.processInfo.environment
-        // UI tests never open the real output, however they were launched (uiqa.sh, a debugger, a bare test binary).
-        let null = Self.isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
+        let null = Self.nullOutput
         let out = AudioOutputModel.shared   // [audioout] first open already on the picked device
         if !null { Engine.setInitialOutputPick(device: out.choice.uid, pairs: out.choice.pairs) }
         return null ? .null : Engine.Config()
@@ -417,6 +421,9 @@ final class PerformModel {
             let e = try r.get()
             let out = AudioOutputModel.shared
             engine = e
+            if !Self.nullOutput {   // what went wrong with the sound in a real set, readable afterwards
+                e.healthLog(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Summit.log"))
+            }
             // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
             out.attach(engine: e)
             audioOn = true

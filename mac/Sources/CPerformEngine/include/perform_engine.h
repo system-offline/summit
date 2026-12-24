@@ -659,6 +659,7 @@ char *pe_rec_export(const char *audio_path, const char *kind); /* "txt" | "cue" 
 char *pe_rec_input_devices_json(void);                   /* [{"name","channels","sample_rate","sample_format"}] */
 char *pe_health_json(const PEEngine *h);                 /* dropouts, overruns, recoveries, events[] */
 int32_t pe_health_reset(const PEEngine *h);
+int32_t pe_health_log(const PEEngine *h, const char *path); /* a line per dropout / overrun / device loss; NULL = stop */
 int32_t pe_health_test(const PEEngine *h, int32_t kind);  /* 0 stream error, 1 no device, 2 device back */
 
 /* ---- [fidelity] Fidelity ledger (perform/engine/src/fidelity.rs, meter.rs; ffi/src/fidelity.rs) -------

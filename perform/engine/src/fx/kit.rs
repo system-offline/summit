@@ -25,7 +25,7 @@ pub fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, t: f32) -> f32 {
 
 /// Stereo ring buffer, power-of-two length. `w` is the next write index (monotonic counter).
 pub struct Ring {
-    buf: Vec<f32>,
+    buf: crate::resident::Pinned, // [memory] stays in RAM: an effect may be unused for an hour, then needed at once
     mask: usize,
     pub w: u64,
     /// Frames written since `reset_valid` (reads further back than this return silence).
@@ -35,7 +35,7 @@ pub struct Ring {
 impl Ring {
     pub fn new(frames_pow2: usize) -> Ring {
         let n = frames_pow2.next_power_of_two();
-        Ring { buf: vec![0.0; 2 * n], mask: n - 1, w: 0, valid: 0 }
+        Ring { buf: crate::resident::Pinned::zeroed(2 * n), mask: n - 1, w: 0, valid: 0 }
     }
     pub fn len(&self) -> usize {
         self.mask + 1
@@ -93,7 +93,7 @@ impl Ring {
 
 /// Mono ring for the reverb lines.
 pub struct Line {
-    buf: Vec<f32>,
+    buf: crate::resident::Pinned,
     mask: usize,
     w: usize,
 }
@@ -101,7 +101,7 @@ pub struct Line {
 impl Line {
     pub fn new(n: usize) -> Line {
         let n = n.next_power_of_two();
-        Line { buf: vec![0.0; n], mask: n - 1, w: 0 }
+        Line { buf: crate::resident::Pinned::zeroed(n), mask: n - 1, w: 0 }
     }
     #[inline]
     pub fn read(&self, d: usize) -> f32 {

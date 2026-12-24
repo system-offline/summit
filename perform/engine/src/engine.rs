@@ -82,6 +82,8 @@ struct DeckMeta {
     info: Option<Arc<crate::xdjaz_map::TrackInfo>>,
     /// [sync] The track's static/dynamic grids (`set_grids`), for this load.
     grids: Option<Arc<crate::grid::GridSet>>,
+    /// [memory] The stems attached to this load (kept in RAM with the track).
+    stems: Option<Arc<crate::stems::StemSet>>,
 }
 
 
@@ -167,6 +169,10 @@ pub(crate) struct Inner {
     pub(crate) midi: Mutex<crate::midi_io::MidiIo>,
     /// [perf] Ends the housekeeping thread's wait (the engine is closing).
     hk_wake: crate::wake::Waker,
+    /// [memory] Ends the wait of the thread that keeps the decks' audio in RAM: something was loaded.
+    ram_wake: crate::wake::Waker,
+    wired: Mutex<crate::resident::Wired>,
+    health_log: Mutex<Option<crate::health::HealthLog>>,
     /// [fidelity] Source analysis per deck, for the load generation it was sent for.
     fid_src: Mutex<[Option<(u64, crate::fidelity::SourceFacts)>; crate::command::DECKS]>,
 }
@@ -231,6 +237,7 @@ impl Inner {
                 load_ms: Some(0.0),
                 info: src.info.clone(),
                 grids: src.grids.clone(),
+                stems: src.stems.clone(),
             };
             let old = std::mem::replace(&mut meta[deck as usize], copy);
             drop(meta);
@@ -339,6 +346,9 @@ impl Engine {
             midi: Mutex::new(crate::midi_io::MidiIo::new(config.midi_autoconnect)),
             az: Arc::new(crate::xdjaz_map::AzShared::new(config.midi_autoconnect)),
             hk_wake: Default::default(),
+            ram_wake: Default::default(),
+            wired: Default::default(),
+            health_log: Default::default(),
             fid_src: Mutex::new(Default::default()),
         });
 
@@ -350,6 +360,9 @@ impl Engine {
 
         #[allow(unused_mut)]
         let mut threads = vec![hk, out_thread];
+        let ram_inner = inner.clone();
+        // [memory] Without this thread everything works as before, only unprotected against swapping.
+        threads.extend(std::thread::Builder::new().name("perform-resident".into()).spawn(move || keep_resident(ram_inner)).ok());
         #[cfg(all(feature = "xdjaz", target_os = "macos"))]
         if config.midi_autoconnect {
             let az_inner = inner.clone();
@@ -400,6 +413,7 @@ impl Engine {
                 load_ms: None,
                 info: None,
                 grids: None,
+                stems: None,
             });
             drop(meta);
             drop(old); // [perf] the previous track is freed outside the lock
@@ -425,6 +439,7 @@ impl Engine {
                         m.track = Some(t.clone());
                         m.status = "ready";
                         m.load_ms = Some(ms);
+                        inner.ram_wake.notify();
                         let key = m.info.as_ref().map(|i| i.key).unwrap_or(-1);
                         let grids = m.grids.clone();
                         // Send while holding `meta` so a concurrent `set_grids` can't overtake
@@ -468,10 +483,12 @@ impl Engine {
                 load_ms: Some(0.0),
                 info: None,
                 grids: None,
+                stems: None,
             });
             drop(meta);
             drop(old); // [perf] freed outside the lock
         }
+        self.inner.ram_wake.notify();
         self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Load { deck, track: t, gen })
     }
 
@@ -571,7 +588,7 @@ impl Engine {
     #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
     pub fn start_virtual_xdjaz(&self, sim: perform_xdjaz::sim::SimHandle) -> Result<crate::xdjaz::MidiQueue, String> {
         let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
-        if !extra.is_empty() || (cfg!(target_os = "macos") && self.threads.len() > 2) {
+        if !extra.is_empty() || (cfg!(target_os = "macos") && self.threads.len() > 3) {
             return Err("an XDJ-AZ thread is already running".into());
         }
         let q: crate::xdjaz::MidiQueue = Default::default();
@@ -620,6 +637,16 @@ impl Engine {
     /// The master/cue recording tap (see `record::RecordHub`).
     pub fn record_tap(&self) -> Arc<crate::record::TapShared> {
         self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).rec.clone()
+    }
+
+    /// [memory] How much of the decks' audio is wired down in RAM.
+    pub fn wired(&self) -> crate::resident::Wired {
+        *self.inner.wired.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// [health] Write a line to this local file for every dropout, overrun, silent buffer and device loss (None: don't).
+    pub fn set_health_log(&self, path: Option<PathBuf>) {
+        *self.inner.health_log.lock().unwrap_or_else(|e| e.into_inner()) = path.map(crate::health::HealthLog::new);
     }
 
     /// Audio dropout counters and the output watchdog's loss/recovery events.
@@ -875,12 +902,66 @@ impl Drop for Engine {
         self.inner.output.stop.store(true, Ordering::SeqCst);
         self.inner.output.wake_thread();
         self.inner.hk_wake.notify();
+        self.inner.ram_wake.notify();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
         for t in self.extra.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             let _ = t.join();
         }
+    }
+}
+
+/// [memory] How long whole tracks stay wired after the last play or load.
+const RESIDENT_SESSION: Duration = Duration::from_secs(600);
+
+/// [memory] Keeps the decks' audio in RAM (crate::resident): 10 looks a second while something is loaded, asleep otherwise.
+fn keep_resident(inner: Arc<Inner>) {
+    use crate::resident::{DeckAudio, Keeper};
+    type On = (u64, Arc<Track>, Option<Arc<crate::stems::StemSet>>);
+    crate::health::raise_thread_qos(); // a jump's audio must be there before the jump, also on a busy Mac
+    let mut keeper = Keeper::default();
+    // What each deck has, and what it still plays while the next track is decoded.
+    let mut on: [[Option<On>; 2]; crate::command::DECKS] = Default::default();
+    let mut session: Option<Instant> = None;
+    while !inner.stop.load(Ordering::SeqCst) {
+        let snap = inner.snapshot();
+        let mut dropped = Vec::new();
+        {
+            let meta = inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            for (d, [cur, old]) in on.iter_mut().enumerate() {
+                let (m, s) = (&meta[d], &snap.decks[d]);
+                if cur.as_ref().is_some_and(|c| c.0 != m.gen) {
+                    dropped.push(std::mem::replace(old, cur.take()));
+                }
+                if old.as_ref().is_some_and(|o| o.0 != s.gen || !s.loaded) {
+                    dropped.push(old.take());
+                }
+                if let Some(t) = &m.track {
+                    if cur.is_none() {
+                        session = Some(Instant::now());
+                    }
+                    dropped.push(cur.replace((m.gen, t.clone(), m.stems.clone())));
+                }
+            }
+        }
+        if snap.decks.iter().any(|d| d.playing) {
+            session = Some(Instant::now());
+        }
+        let mut decks = Vec::new();
+        for (d, slots) in on.iter().enumerate() {
+            for (gen, t, st) in slots.iter().flatten() {
+                // Not swapped in yet: it will start at its beginning.
+                let s = if *gen == snap.decks[d].gen { snap.decks[d] } else { crate::state::DeckSnap { cue_point: 0.0, ..Default::default() } };
+                decks.push(DeckAudio::new(t.clone(), st.clone(), &s));
+            }
+        }
+        let more = keeper.tick(&decks, session.is_some_and(|t| t.elapsed() < RESIDENT_SESSION));
+        *inner.wired.lock().unwrap_or_else(|e| e.into_inner()) = keeper.wired();
+        let idle = decks.is_empty();
+        drop(decks);
+        drop(dropped); // possibly the last reference: freed here, unwired
+        inner.ram_wake.wait(if more { Duration::from_millis(5) } else if idle { Duration::from_secs(60) } else { Duration::from_millis(100) });
     }
 }
 
@@ -894,6 +975,19 @@ fn housekeeping(inner: Arc<Inner>) {
         let g = inner.core.lock().unwrap_or_else(|e| e.into_inner()).take_garbage();
         drop(g);
         crate::stems::sweep_keep(); // stems: free sets no deck holds any more
+        // [health] What went wrong with the sound goes to the log from here, never from the audio thread.
+        if let Some(log) = inner.health_log.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            log.poll(&inner.output.health, || {
+                let i = inner.output.info.lock().unwrap_or_else(|e| e.into_inner());
+                crate::health::LogContext {
+                    decks_playing: inner.snapshot().decks.iter().filter(|d| d.playing).count(),
+                    buffer_frames: i.buffer_frames,
+                    rate: i.device_sample_rate,
+                    engine_rate: inner.sr,
+                    device: i.device.clone(),
+                }
+            });
+        }
         #[allow(unused_mut, unused_assignments)]
         let mut leds = false;
         #[cfg(all(feature = "midi", not(target_os = "android")))]
@@ -961,6 +1055,13 @@ impl Engine {
             return Err("deck has another track now".into());
         }
         crate::stems::keep(&set);
+        {
+            let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+            let m = &mut meta[deck as usize];
+            let old = if m.gen == gen { m.stems.replace(set.clone()) } else { None };
+            drop(meta);
+            drop(old);
+        }
         self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Stems { deck, gen, set })
     }
 

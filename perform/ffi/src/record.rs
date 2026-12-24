@@ -172,6 +172,18 @@ pub unsafe extern "C" fn pe_health_reset(h: *const PEEngine) -> i32 {
     })
 }
 
+/// Write a plain line to this local file for every dropout, overrun, silent buffer and device loss
+/// (engine/src/health.rs `HealthLog`). NULL = stop.
+#[no_mangle]
+pub unsafe extern "C" fn pe_health_log(h: *const PEEngine, path: *const c_char) -> i32 {
+    let Some(p) = handle(h) else { return PE_ERR_NULL };
+    guard(|| {
+        let path = (!path.is_null()).then(|| std::ffi::CStr::from_ptr(path).to_string_lossy().into_owned().into());
+        p.engine.set_health_log(path);
+        PE_OK
+    })
+}
+
 /// Simulate a device problem to exercise the watchdog: 0 = the stream reports the device gone
 /// (reopen), 1 = all devices gone, 2 = devices back.
 #[no_mangle]
