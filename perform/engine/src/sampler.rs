@@ -236,6 +236,24 @@ pub struct SamplerSnap {
     pub progress: [[f32; BANK_SLOTS]; BANKS],
 }
 
+/// The slot under pad `index` of controller deck `deck`: decks 1 and 3 have slots 1–8 of the bank, 2 and 4 have 9–16, so
+/// two decks' pads reach all sixteen without changing pages.
+pub fn pad_slot(bank: u8, deck: u8, index: u8) -> u8 {
+    (bank as usize % BANKS * BANK_SLOTS + (deck as usize % 2 * 8 + index as usize) % BANK_SLOTS) as u8
+}
+
+/// A pad's light: on with a sound in it, blinking while it plays, faster while it waits for the beat.
+pub fn pad_light(s: &crate::state::Snapshot, slot: u8) -> bool {
+    let (bit, m) = (1u64 << (slot as u32 % 64), &s.sampler);
+    if m.waiting & bit != 0 {
+        (s.time * 12.0) as u64 % 2 == 0
+    } else if m.playing & bit != 0 {
+        (s.time * 4.0) as u64 % 2 == 0
+    } else {
+        m.loaded & bit != 0
+    }
+}
+
 struct Slot {
     audio: Option<Arc<SampleAudio>>,
     mode: SampleMode,

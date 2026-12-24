@@ -194,6 +194,7 @@ pub struct Led {
     /// `vinyl`, `shift`, `deck.playing`, `deck.at_cue`, `deck.synced`, `deck.pfl`, `deck.keylock`,
     /// `deck.loaded`, `deck.hotcue` {index}, `deck.loop` {beats}, `deck.loop_active`, `deck.master`,
     /// `deck.quantize`, `deck.key_sync`; [fx] `fx.on` {unit}, `fx.channel` {unit, channel},
+    /// `sampler.pad` {index}, `sampler.cue`,
     /// `fx.part` {unit, part}, `fx.kind` {unit, kind}, `fx.pad` {unit, kind, beats}, `colour.kind`
     /// {kind}, `deck.stem_on` {part}.
     pub state: String,
@@ -360,6 +361,12 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("fx.tap", Bt, false, "", "fx", "Beat FX tap tempo", ""),
     a("fx.tempo_auto", Bt, false, "", "fx", "Beat FX tempo from the track", ""),
     a("app.zoom", Rl, false, "", "browser", "Waveform zoom", ""),
+    // [sampler] Left decks play slots 1–8 of the bank, right decks 9–16.
+    a("sampler.pad", Bt, true, "index", "sampler", "Sampler pad", ""),
+    a("sampler.stop", Bt, true, "index", "sampler", "Stop sampler pad", ""),
+    a("sampler.bank", Bt, false, "dir", "sampler", "Sampler bank (previous / next)", ""),
+    a("sampler.volume", Ab, false, "", "sampler", "Sampler level", ""),
+    a("sampler.cue_toggle", Bt, false, "", "sampler", "Sampler headphone cue", ""),
     a("shift", Bt, false, "", "controller", "Shift", "シフト"),
     a("app.load", Bt, true, "", "browser", "Load selected track", "選択曲をロード"),
     a("app.browse", Rl, false, "", "browser", "Browse", "ブラウズ"),
