@@ -1277,7 +1277,8 @@ impl Deck {
         }
         let tol = 0.01 * self.sr;
         // From the cue point when paused at it, else from the playhead.
-        let from = if !self.playing { self.cue_point } else { self.target_pos() };
+        let here = self.target_pos();
+        let from = if !self.playing && (here - self.cue_point).abs() <= tol { self.cue_point } else { here };
         let used = &self.memory[..self.memory_n];
         let pick = if direction > 0 {
             used.iter().copied().find(|&m| m > from + tol)
@@ -1814,6 +1815,9 @@ impl Deck {
     }
 
     fn end_of_track(&mut self) {
+        if self.reverse && self.slip_running && self.slip_pos.is_some() {
+            return; // backwards into the start with slip on: the song goes on underneath, wait for it
+        }
         self.playing = false;
         self.preview = false;
     }
