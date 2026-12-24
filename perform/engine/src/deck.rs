@@ -249,6 +249,8 @@ pub struct Deck {
     /// and at the start of the current control chunk.
     pub clock: u64,
     clock_now: u64,
+    /// The engine frame after the last chunk rendered.
+    clock_end: u64,
     /// [perf] Key-lock stagger: the stretcher's analysis interval (output frames; its FFT burst
     /// comes once per interval), and whether priming moves this deck's bursts to its own slot
     /// (`index` × interval / STRETCH_SLOTS) so decks never burst in the same callback.
@@ -446,6 +448,7 @@ impl Deck {
             index: 0,
             clock: 0,
             clock_now: 0,
+            clock_end: 0,
             stretch_iv: {
                 // As the stretcher's presets compute it (C++: int(float sampleRate * double)).
                 let k = if cfg!(target_os = "android") { 0.04 } else { 0.03 };
@@ -535,6 +538,7 @@ impl Deck {
                 self.fx(chunk, m);
             }
             i += m;
+            self.clock_end = self.clock_now + m as u64;
         }
     }
 
@@ -1241,6 +1245,36 @@ impl Deck {
         if !self.running {
             self.apply_pending();
         }
+    }
+
+    /// An instant double under key lock (after `copy_from` and the stems' copy) goes on from the source's
+    /// stretcher as it stands: the two decks are one signal. Primed afresh it would play the same
+    /// beats with other phases, and the pair would sum some 3 dB short, hollow like a phaser.
+    pub fn copy_stretch(&mut self, src: &Deck) {
+        #[cfg(feature = "keylock")]
+        {
+            let steady = src.running && src.using_stretch && src.stagger && self.stagger && src.st_next == src.clock_end;
+            let calm = src.pending_jump.is_none() && src.pending_shift == 0.0 && !src.prime_wait && !src.tail_due && src.fade >= 1.0;
+            if !steady || !calm || self.running || !self.playing || !self.want_stretch() {
+                return;
+            }
+            let (Some(st), Some(from)) = (self.stretch.as_mut(), src.stretch.as_ref()) else { return };
+            st.copy_state(from);
+            self.using_stretch = true;
+            self.pending_resync = false;
+            self.applied_shift = src.applied_shift;
+            self.pos = src.pos;
+            self.read_head = src.read_head;
+            self.stretch_frac = src.stretch_frac;
+            self.lat_hist.copy_from_slice(&src.lat_hist);
+            (self.lat_head, self.lat_n, self.lat_tempo) = (src.lat_head, src.lat_n, src.lat_tempo);
+            (self.head_xf_pos, self.head_xf_left, self.head_back) = (src.head_xf_pos, src.head_xf_left, src.head_back);
+            self.tail.copy_from_slice(&src.tail);
+            (self.tail_left, self.tail_tempo) = (src.tail_left, src.tail_tempo);
+            self.st_next = src.st_next;
+        }
+        #[cfg(not(feature = "keylock"))]
+        let _ = src;
     }
 
     pub fn set_keylock(&mut self, on: bool) {
