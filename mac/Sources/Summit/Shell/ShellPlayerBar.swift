@@ -486,10 +486,12 @@ import SummitUI
         super.layout()
         let W = bounds.width, H = bounds.height, pad = Tokens.s4
         let noteW = ceil(note.attributedStringValue.size().width) + 4
-        // Decks: up to 420 each; the note gets what's left (it truncates first).
+        // Decks: up to 420 each. The note shows whole while each deck keeps 200, else only its icon (the tooltip says it).
         let n = CGFloat(shown.count), gap = n > 3 ? Tokens.s2 : pad
         let avail = W - pad * 2 - (n - 1) * (gap * 2 + 1) - Tokens.s2
-        let dw = min(420, max(0, ((avail - min(noteW + 17, 120)) / n).rounded(.down)))
+        let whole = (avail - noteW - 17) / n >= 200
+        let dw = min(420, max(0, ((avail - (whole ? noteW + 17 : 17)) / n).rounded(.down)))
+        note.isHidden = !whole
         let px = 1 / (window?.backingScaleFactor ?? 2)
         var x = pad
         for (i, l) in lines.enumerated() { l.isHidden = i >= shown.count - 1 }
@@ -501,8 +503,7 @@ import SummitUI
             decks[d].frame = CGRect(x: x, y: 0, width: dw, height: H)
             x += dw
         }
-        let nx0 = x + Tokens.s2
-        let nw = min(noteW, max(0, W - pad - nx0 - 17))
+        let nw = whole ? noteW : 0
         note.frame = CGRect(x: W - pad - nw + 2, y: (H - 14) / 2 + 0.5, width: nw, height: 14)   // the cell's 2 pt inset
         noteIcon.frame = CGRect(x: note.frame.minX + 2 - 6 - 11, y: (H - 14) / 2 + 0.5, width: 11, height: 14)
     }
