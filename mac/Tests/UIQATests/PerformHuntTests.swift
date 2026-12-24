@@ -63,5 +63,30 @@ extension UIQA {
             #expect(h.soon { stop() == nil }, "still there with nothing sounding")
         }
     }
+
+    /// Anywhere on a set pad jumps, its top right corner under the pointer too.
+    @Test func noCornerOfAPadDeletesTheCue() async throws {
+        try await PerformDragTests.perform(2, playing: 2) { h, hand, m in
+            let p = try #require(PerformDragTests.shown(h, PKPad.self).first { $0.d == 0 && $0.i == 0 }), e = try #require(m.engine)
+            m.clearHotcue(0, 0); m.jump(0, to: 10); h.pump(0.2)
+            hand.click(hand.middle(p)); h.pump(0.3)
+            let at = try #require(m.decks[0].hotcues[0])
+            let enter = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+            for q in [CGPoint(x: p.bounds.maxX - 4, y: 4), CGPoint(x: p.bounds.maxX - 10, y: 10), CGPoint(x: 3, y: 3)] {
+                m.jump(0, to: 40); h.pump(0.2)
+                p.mouseEntered(with: enter)
+                let w = p.convert(q, to: nil)
+                hand.click(CGPoint(x: w.x, y: h.host.bounds.height - w.y)); h.pump(0.15)
+                #expect(m.decks[0].hotcues[0] != nil, "a click at \(q) deleted the cue")
+                #expect(abs(e.snapshot().deck(0).position - at) < 1, "a click at \(q) didn't jump")
+                if m.decks[0].hotcues[0] == nil { m.jump(0, to: at); hand.click(hand.middle(p)); h.pump(0.2) }
+            }
+            // Clearing it on purpose: the menu, and Undo.
+            let menu = try #require(p.menu(for: hand.event(.rightMouseDown, hand.middle(p)))), i = try #require(menu.items.first)
+            #expect(i.title == PerfS.clearPad(1))
+            _ = i.target?.perform(i.action); h.pump(0.2)
+            #expect(m.decks[0].hotcues[0] == nil && m.toasts?.current?.actionTitle != nil, "no Undo")
+        }
+    }
 }
 }

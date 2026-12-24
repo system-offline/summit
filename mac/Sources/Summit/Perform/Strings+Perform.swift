@@ -147,7 +147,7 @@ enum PerfS {
     static var loopExitHelp: String { t("loopExitHelp", "Leave the loop") }
     static var noLoop: String { t("noLoop", "No loop is playing") }
     static var loopNoBPM: String { t("loopNoBPM", "Loops are counted in beats: this track has no BPM") }
-    static func padSetHelp(_ n: Int, _ at: String) -> String { t("padSet", "Hot cue {n} at {at}: jump there and play. Shift-click or × to clear. Controller: pad {n} in Hot Cue mode", ["n": n, "at": at]) }
+    static func padSetHelp(_ n: Int, _ at: String) -> String { t("padSet", "Hot cue {n} at {at}: jump there and play. Shift-click or right-click to clear. Controller: pad {n} in Hot Cue mode", ["n": n, "at": at]) }
     static func padEmptyHelp(_ n: Int) -> String { t("padEmpty", "Hot cue {n}: click to save this spot. Controller: pad {n} in Hot Cue mode", ["n": n]) }
     static func clearPad(_ n: Int) -> String { t("clearPad", "Clear hot cue {n}", ["n": n]) }
     static var clearPadHelp: String { t("clearPadHelp", "Clear this hot cue (Undo brings it back)") }
