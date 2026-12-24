@@ -196,6 +196,7 @@ impl crate::fx::LaneFx for LaneHook<'_> {
         self.done[lane][i] += n as f64;
         self.units[lane].process(buf, n, c);
         self.units[lane].in_lane = true;
+        self.units[lane].rise = if src { 0.0 } else { 1.0 };
     }
 }
 
@@ -1491,8 +1492,19 @@ impl Core {
                 let ch = (self.fx[u].channel as usize).min(DECKS - 1);
                 self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[ch]);
                 // What still rings is heard to its end: an echo on the vocals was cut dead by the next track's load.
-                if self.fx[u].kind.has_tail() {
+                // (All but what makes a sound of its own: with nothing coming in, the others only ring out.)
+                if !matches!(self.fx[u].kind, crate::fx::FxKind::Noise | crate::fx::FxKind::Mobius) {
                     let t = &mut self.tmp[..2 * n];
+                    if self.fx[u].rise < 1.0 {
+                        // (It went through the stretcher, which is behind and faded out with the deck.)
+                        let step = 1.0 / (0.004 * self.sr as f32);
+                        for t in t.chunks_exact_mut(2) {
+                            let g = (self.fx[u].rise + step).min(1.0);
+                            self.fx[u].rise = g;
+                            t[0] *= g;
+                            t[1] *= g;
+                        }
+                    }
                     if self.fx[u].in_lane {
                         // (It came through the deck's fader.)
                         for (t, g) in t.chunks_exact_mut(2).zip(&self.gbuf[ch * mb..ch * mb + n]) {

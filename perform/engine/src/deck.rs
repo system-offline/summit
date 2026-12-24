@@ -288,6 +288,15 @@ pub struct Deck {
     /// (0 = none; set by the core every block), and the lane's frames for the current chunk.
     pub lane_mask: [u8; crate::fx::LANES],
     lane_buf: [Vec<f32>; crate::fx::LANES],
+    /// How much of the lanes' effects is let through (before the stretcher: 0, so that it starts there after it).
+    lane_g: f32,
+    /// What goes into the lanes before the stretcher when its head jumps: the old place (NaN = silence), going out over
+    /// so many frames, and how much is let in while the deck dips. (An echo kept the bare cut, and repeated it.)
+    lane_old: f64,
+    lane_left: usize,
+    lane_in: f32,
+    /// The stretcher starts on the plain sound: frames until all of the lanes' effects is in what it gets.
+    lane_dry: usize,
     /// [fx] This deck's number (for the lane callback).
     pub index: usize,
     /// [perf] Engine output frame at the start of the block being rendered (set by the core),
@@ -374,6 +383,16 @@ fn looped_frame(mix: &[f32], frames: usize, set: Option<&crate::stems::StemSet>,
     }
     let (old, g) = (at(e + over), fade_in((over / xl) as f32));
     [old[0] + (y[0] - old[0]) * g, old[1] + (y[1] - old[1]) * g]
+}
+
+/// What a stem lane gets at an edge: `t`, coming up (`edge.0`) over what the old place `was`, times `edge.1`.
+#[inline]
+fn lane_edge(t: [f32; 2], co: &[f32; 4], was: &[[f32; 2]; 4], edge: (f32, f32)) -> [f32; 2] {
+    if edge == (1.0, 1.0) {
+        return t;
+    }
+    let o = crate::stems::combine(co, was);
+    std::array::from_fn(|c| (o[c] + (t[c] - o[c]) * edge.0) * edge.1)
 }
 
 /// [sound] How many times faster the track is read for a key shift of `semitones`.
@@ -555,6 +574,11 @@ impl Deck {
             stems: crate::stems::DeckStems::new(sample_rate, (3.0 * in_lat) as usize + 128),
             lane_mask: [0; crate::fx::LANES],
             lane_buf: std::array::from_fn(|_| vec![0f32; 2 * (CTRL * MAX_TEMPO as usize + 8)]),
+            lane_g: 1.0,
+            lane_old: f64::NAN,
+            lane_left: 0,
+            lane_in: 1.0,
+            lane_dry: 0,
             index: 0,
             clock: 0,
             clock_now: 0,
@@ -620,6 +644,9 @@ impl Deck {
             self.clock_now = self.clock + i as u64;
             self.control(m);
             let lanes = self.lanes_on();
+            if !lanes {
+                (self.lane_g, self.lane_in, self.lane_left, self.lane_dry) = (1.0, 1.0, 0, 0);
+            }
             if self.running {
                 if self.using_stretch {
                     self.render_stretch(chunk, m, lanes, fx);
@@ -671,16 +698,45 @@ impl Deck {
     }
 
     /// Process each active lane through its unit and add it into `dst` (`m` frames).
+    /// How much of the lanes the effects have, `f` frames into this chunk's input (the rest goes by them).
+    #[inline]
+    fn lane_wet(&self, f: usize) -> f32 {
+        if f < self.lane_dry { fade_in(1.0 - (self.lane_dry - f) as f32 / self.xf_len as f32) } else { 1.0 }
+    }
+
     fn run_lanes<L: crate::fx::LaneFx>(&mut self, dst: &mut [f32], m: usize, fx: &mut L, src: bool) {
+        // What the effects send out goes down to nothing before the way into the stretcher or out of it changes, and
+        // comes up after it: a filter or an echo on a stem was cut there.
+        let to = if self.running && self.want_stretch() != self.using_stretch { 0.0 } else { 1.0 };
+        let step = self.fade_step * m as f32;
+        let g1 = self.lane_g + (to - self.lane_g).clamp(-step, step);
         for k in 0..crate::fx::LANES {
             if self.lane_mask[k] == 0 {
                 continue;
             }
             let b = &mut self.lane_buf[k][..2 * m];
             fx.lane(self.index, k, b, m, src);
-            for (d, x) in dst[..2 * m].iter_mut().zip(b.iter()) {
-                *d += *x;
+            if src && self.lane_dry > 0 {
+                for (f, (d, x)) in dst[..2 * m].chunks_exact_mut(2).zip(b.chunks_exact(2)).enumerate() {
+                    let g = if f < self.lane_dry { fade_in(1.0 - (self.lane_dry - f) as f32 / self.xf_len as f32) } else { 1.0 };
+                    d[0] += x[0] * g;
+                    d[1] += x[1] * g;
+                }
+            } else if g1 == 1.0 && self.lane_g == 1.0 || src {
+                for (d, x) in dst[..2 * m].iter_mut().zip(b.iter()) {
+                    *d += *x;
+                }
+            } else {
+                for (f, (d, x)) in dst[..2 * m].chunks_exact_mut(2).zip(b.chunks_exact(2)).enumerate() {
+                    let g = self.lane_g + (g1 - self.lane_g) * (f + 1) as f32 / m as f32;
+                    d[0] += x[0] * g;
+                    d[1] += x[1] * g;
+                }
             }
+        }
+        self.lane_g = if src { 0.0 } else { g1 };
+        if src {
+            self.lane_dry = self.lane_dry.saturating_sub(m);
         }
     }
 
@@ -2608,6 +2664,8 @@ impl Deck {
                 return;
             }
             self.primes_left = self.primes_left.saturating_sub(self.prime_bursts() + self.tail_due as u32);
+            (self.lane_old, self.lane_left) = (if self.tail_due { self.read_head } else { f64::NAN }, self.xf_len);
+            self.lane_dry = self.xf_len;
             if std::mem::take(&mut self.tail_due) {
                 self.take_tail();
             } else if !std::mem::take(&mut self.tail_ready) {
@@ -2677,6 +2735,21 @@ impl Deck {
             } else {
                 None
             };
+            // The lanes' own edge where the head has jumped or the deck dips.
+            let (mut was, mut edge) = ([[0f32; 2]; 4], (1.0, self.lane_in));
+            let wet = self.lane_wet(f);
+            if lanes {
+                let to = if self.fade_target > 0.0 { 1.0 } else { 0.0 };
+                self.lane_in += (to - self.lane_in).clamp(-self.fade_step, self.fade_step);
+                if self.lane_left > 0 {
+                    edge.0 = fade_in(1.0 - self.lane_left as f32 / self.xf_len as f32);
+                    self.lane_left -= 1;
+                    if let (true, Some(st)) = (self.lane_old >= 0.0 && self.lane_old < frames, &lset) {
+                        was = self.key_rd.read_stems_raw(&track.samples, st, track.frames, self.lane_old, step);
+                        self.lane_old += step;
+                    }
+                }
+            }
             let i = h as usize;
             if shifted {
                 // Between frames: the same sources through the band-limited reader (one kernel for all stems).
@@ -2697,11 +2770,13 @@ impl Deck {
                         if mask == 0 {
                             continue;
                         }
-                        let t = crate::stems::combine(&crate::stems::target_coefs(mask, &g), &raw);
-                        self.lane_buf[k][2 * f] = t[0];
-                        self.lane_buf[k][2 * f + 1] = t[1];
-                        y[0] -= t[0];
-                        y[1] -= t[1];
+                        let co = crate::stems::target_coefs(mask, &g);
+                        let t = crate::stems::combine(&co, &raw);
+                        let l = lane_edge(t, &co, &was, edge);
+                        self.lane_buf[k][2 * f] = l[0];
+                        self.lane_buf[k][2 * f + 1] = l[1];
+                        y[0] -= t[0] * wet;
+                        y[1] -= t[1] * wet;
                     }
                     self.in_buf[2 * f] = y[0];
                     self.in_buf[2 * f + 1] = y[1];
@@ -2758,11 +2833,13 @@ impl Deck {
                     if mask == 0 {
                         continue;
                     }
-                    let t = crate::stems::combine(&crate::stems::target_coefs(mask, &g), &raw);
-                    self.lane_buf[k][2 * f] = t[0];
-                    self.lane_buf[k][2 * f + 1] = t[1];
-                    y[0] -= t[0];
-                    y[1] -= t[1];
+                    let co = crate::stems::target_coefs(mask, &g);
+                    let t = crate::stems::combine(&co, &raw);
+                    let l = lane_edge(t, &co, &was, edge);
+                    self.lane_buf[k][2 * f] = l[0];
+                    self.lane_buf[k][2 * f + 1] = l[1];
+                    y[0] -= t[0] * wet;
+                    y[1] -= t[1] * wet;
                 }
                 self.in_buf[2 * f] = y[0];
                 self.in_buf[2 * f + 1] = y[1];

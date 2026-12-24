@@ -287,3 +287,36 @@ fn a_roll_made_longer_does_not_click() {
     }
     assert!(corner(&y) < 0.02, "a corner of {}", corner(&y));
 }
+
+/// Key lock (or a key shift) on and off under an effect on a stem: what the effect still held was cut.
+#[test]
+fn key_lock_under_a_stem_effect_does_not_click() {
+    for kind in [FxKind::Echo, FxKind::Filter] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        let (mix, zero) = (sine(71.0, 10.0, 0.4), sine(71.0, 10.0, 0.0));
+        h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+        h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+        send(&mut h, &[
+            Command::FxSelect { unit: 0, kind },
+            Command::FxChannel { unit: 0, channel: 0 },
+            Command::FxPart { unit: 0, part: 1 },
+            Command::FxDepth { unit: 0, value: 0.8 },
+            Command::FxOn { unit: 0, on: true },
+            Command::Play { deck: 0 },
+        ]);
+        let mut y = render(&mut c, secs(1.0));
+        for k in 0..8 {
+            send(&mut h, &[Command::Keylock { deck: 0, on: k % 2 == 0 }]);
+            y.extend(render(&mut c, secs(0.213)));
+        }
+        // (And jumps under it.)
+        send(&mut h, &[Command::Keylock { deck: 0, on: true }]);
+        y.extend(render(&mut c, secs(0.3)));
+        for beats in [1.37, -2.21, 0.6] {
+            send(&mut h, &[Command::BeatJump { deck: 0, beats }]);
+            y.extend(render(&mut c, secs(0.271)));
+        }
+        assert!(corner(&y) < 0.02, "{kind:?}: a corner of {}", corner(&y));
+    }
+}
