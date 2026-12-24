@@ -36,15 +36,19 @@ extension UIQA {
             h.pump(0.4)
             let hand = Hand(h: h)
             let root = try #require(h.window.contentView)
-            func rows() -> [CKPortRow] { PerformSetTests.find(root, CKPortRow.self).filter { !$0.isHiddenOrVeiled && $0.item?.unit != nil } }
-            func row(_ port: String) throws -> CKPortRow { try #require(rows().first { $0.item?.port == port }, "no row for \(port)") }
-            func shot(_ n: String) {
+            @MainActor func rows() -> [CKPortRow] { PerformSetTests.find(root, CKPortRow.self).filter { !$0.isHiddenOrVeiled && $0.item?.unit != nil } }
+            @MainActor func row(_ port: String) throws -> CKPortRow {
+                let r = rows().first { $0.item?.port == port }
+                return try #require(r, "no row for \(port)")
+            }
+            @MainActor func shot(_ n: String) {
                 guard let dir = ProcessInfo.processInfo.environment["UNITS_SHOTS"] else { return }
                 try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
                 h.savePNG("\(dir)/\(n)-\(Int(size.width))x\(Int(size.height)).png")
             }
-            func button(_ r: CKPortRow, _ t: String) throws -> PKFlatButton {
-                try #require(PerformSetTests.find(r, PKFlatButton.self).first { $0.title == t && !$0.isHidden }, "no \(t)")
+            @MainActor func button(_ r: CKPortRow, _ t: String) throws -> PKFlatButton {
+                let b = PerformSetTests.find(r, PKFlatButton.self).first { $0.title == t && !$0.isHidden }
+                return try #require(b, "no \(t)")
             }
             #expect(rows().count == 2)
 
@@ -61,8 +65,10 @@ extension UIQA {
             shot("box")
 
             // Learn on it, through a cell of the table; a message from the other controller doesn't count.
-            let table = try #require(PerformSetTests.find(root, CKFunctionsView.self).first)
-            let fn = try #require(PerformSetTests.find(table, CKFnRowView.self).first { $0.row?.action.id == "deck.sync" || $0.row?.action.id == "deck.play" })
+            let tables = PerformSetTests.find(root, CKFunctionsView.self)
+            let table = try #require(tables.first)
+            let fns = PerformSetTests.find(table, CKFnRowView.self).first { $0.row?.action.deck == true && !$0.isHiddenOrVeiled }
+            let fn = try #require(fns)
             let action = try #require(fn.row?.action.id)
             let at = CGPoint(x: Tokens.s4 + 220 + 100, y: fn.bounds.midY)
             try hand.send(.leftMouseDown, fn, at); try hand.send(.leftMouseUp, fn, at); h.pump(0.2)
@@ -90,11 +96,13 @@ extension UIQA {
             #expect(c.units.first { $0.unit == box }?.on == true)
             _ = try ControllerAPI.call(e, "unit.plug", ["unit": box, "on": false], as: Bool.self)
             h.pump(0.4)
-            #expect(try row("MIDI Mix").item?.present == false)
+            let gone = try row("MIDI Mix")
+            #expect(gone.item?.present == false)
             shot("unplugged")
 
             // Removed.
-            let x = try #require(PerformSetTests.find(try row("MIDI Mix"), PKIconButton.self).first { !$0.isHidden })
+            let xs = PerformSetTests.find(gone, PKIconButton.self).first { !$0.isHidden }
+            let x = try #require(xs)
             try hand.click(x, 0.3)
             #expect(rows().map { $0.item?.port } == ["DDJ-FLX4"])
             #expect(c.remembered(box) == nil)
