@@ -1,5 +1,5 @@
 //! [fx] DSP parts for the effects: a stereo delay ring with cubic (Hermite) fractional reads,
-//! linear ramps, one-pole filters, a feedback-delay-network reverb, a two-grain pitch shifter and
+//! linear ramps, one-pole filters, a feedback-delay-network reverb, a pitch shifter (`time.rs`) and
 //! white noise. All preallocated; nothing here allocates after `new`.
 
 use crate::simd::{deinterleave, transpose, V4};
@@ -517,63 +517,7 @@ impl Reverb {
     }
 }
 
-/// Two-grain (Hann cross-faded) delay-line pitch shifter on its own ring, stereo.
-pub struct Shifter {
-    ring: Ring,
-    phase: f64,
-    win: f64,
-}
-
-impl Shifter {
-    pub fn new(sr: f32) -> Shifter {
-        let win = (0.046 * sr as f64).round().max(64.0);
-        Shifter { ring: Ring::new((win as usize) * 2 + 16), phase: 0.0, win }
-    }
-    pub fn reset(&mut self) {
-        self.ring.reset_valid();
-        self.phase = 0.0;
-    }
-    /// Push one frame, return it shifted by `ratio` (2^(semitones/12)).
-    #[inline]
-    pub fn tick(&mut self, l: f32, r: f32, ratio: f64) -> [f32; 2] {
-        self.ring.write(l, r);
-        self.phase = (self.phase + (1.0 - ratio) / self.win).rem_euclid(1.0);
-        let p2 = (self.phase + 0.5).rem_euclid(1.0);
-        let a = self.ring.tap_or(2.0 + self.phase * self.win, [l, r]);
-        let b = self.ring.tap_or(2.0 + p2 * self.win, [l, r]);
-        let ga = sin_pi_sq(self.phase) as f32;
-        let gb = 1.0 - ga;
-        [a[0] * ga + b[0] * gb, a[1] * ga + b[1] * gb]
-    }
-}
-
-/// [perf] sin²(π·φ) for φ in [0, 1] without a libm call: sin(πφ) = cos(π·u), u = φ − ½ in
-/// [−½, ½], by its Taylor series in w = (πu)² through w⁶ (Horner). Max error of sin(πφ) is the
-/// first dropped term, (π/2)¹⁴/14! < 6.5e-9 (below f32 resolution of the gain it feeds); tested
-/// against libm in `sin_pi_sq_error_bound`.
-#[inline]
-pub fn sin_pi_sq(phi: f64) -> f64 {
-    let u = phi - 0.5;
-    let w = std::f64::consts::PI * std::f64::consts::PI * u * u;
-    let c = 1.0
-        + w * (-1.0 / 2.0
-            + w * (1.0 / 24.0 + w * (-1.0 / 720.0 + w * (1.0 / 40320.0 + w * (-1.0 / 3628800.0 + w * (1.0 / 479001600.0))))));
-    c * c
-}
-
-#[cfg(test)]
-mod approx_tests {
-    #[test]
-    fn sin_pi_sq_error_bound() {
-        let mut worst = 0f64;
-        for i in 0..=1_000_000 {
-            let p = i as f64 / 1e6;
-            let want = (std::f64::consts::PI * p).sin().powi(2);
-            worst = worst.max((super::sin_pi_sq(p) - want).abs());
-        }
-        assert!(worst < 1.3e-8, "sin²(πφ) max error {worst:e}");
-    }
-}
+pub use super::time::Shifter;
 
 /// Raised-cosine shaped value of a linear 0..1 position.
 #[inline]

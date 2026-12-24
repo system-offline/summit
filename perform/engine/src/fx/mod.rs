@@ -15,6 +15,7 @@
 pub mod colour;
 pub mod kit;
 pub mod smash;
+pub mod time;
 pub mod unit;
 
 use serde::{Deserialize, Serialize};
