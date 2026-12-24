@@ -229,3 +229,46 @@ fn every_tail_ends_and_can_be_stopped() {
         assert!(y.iter().all(|x| *x == 0.0), "{fx:?}: still ringing after four minutes ({:.1} dB)", db(&y));
     }
 }
+
+/// Echo out onto the next track: with its own deck out of the mix and one other deck playing in it, the repeats go to
+/// that deck's beat (the half or double nearest); with its own deck still heard, or no single deck to go to, never.
+#[test]
+fn an_echo_out_lands_on_the_next_tracks_beat() {
+    let time = |a: f64, b: f64, third: bool, out: &[C]| {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, music(40.0, a), Some(a));
+        load(&mut h, 1, music(40.0, b), Some(b));
+        if third {
+            load(&mut h, 2, music(40.0, 100.0), Some(100.0));
+        }
+        render(&mut c, 256);
+        let mut m = vec![C::FxSelect { unit: 0, kind: FxKind::Echo }, C::FxChannel { unit: 0, channel: 0 }, C::FxBeats { unit: 0, beats: 1.0 }, C::FxDepth { unit: 0, value: 0.8 }];
+        for deck in 0..if third { 3 } else { 2 } {
+            m.extend([C::Volume { deck, value: 1.0 }, C::Play { deck }]);
+        }
+        m.push(C::FxOn { unit: 0, on: true });
+        m.iter().for_each(|m| h.command(m.clone()).unwrap());
+        render(&mut c, secs(3.0) / 256 * 256);
+        let before = snap(&mut h).fx[0].time_ms;
+        assert!((before - 60000.0 / a).abs() < 0.5, "on its own deck: {before} ms at {a} BPM");
+        out.iter().for_each(|m| h.command(m.clone()).unwrap());
+        let y = render(&mut c, secs(1.5) / 256 * 256);
+        assert!(rough(&y) < -30.0, "{a} onto {b}: {:.1}", rough(&y));
+        snap(&mut h).fx[0].time_ms
+    };
+    let fader = [C::Volume { deck: 0, value: 0.0 }];
+    let close = |got: f64, want: f64, what: &str| assert!((got - want).abs() < 0.5, "{what}: {got:.1} ms, {want:.1} wanted");
+    close(time(128.0, 120.0, false, &fader), 500.0, "128 onto 120, fader down");
+    close(time(128.0, 120.0, false, &[C::Pause { deck: 0 }]), 500.0, "128 onto 120, stopped");
+    close(time(128.0, 120.0, false, &[C::Eject { deck: 0 }]), 500.0, "128 onto 120, ejected");
+    close(time(128.0, 120.0, false, &[C::CrossfaderAssign { deck: 0, side: XfSide::A }, C::Crossfader { value: 1.0 }]), 500.0, "128 onto 120, crossfader");
+    close(time(120.0, 90.0, false, &fader), 60000.0 / 90.0, "120 onto 90");
+    close(time(140.0, 70.0, false, &fader), 60000.0 / 140.0, "140 onto 70: half time, nothing to change");
+    close(time(87.0, 172.0, false, &fader), 2.0 * 60000.0 / 172.0, "87 onto 172");
+    // Its own deck still in the mix, or two others playing: it stays on its own beat.
+    close(time(128.0, 120.0, false, &[C::Volume { deck: 0, value: 0.6 }]), 60000.0 / 128.0, "still heard");
+    close(time(128.0, 120.0, false, &[]), 60000.0 / 128.0, "nothing done");
+    close(time(128.0, 120.0, true, &fader), 60000.0 / 128.0, "two others playing");
+    close(time(128.0, 120.0, false, &[C::Volume { deck: 0, value: 0.0 }, C::Volume { deck: 1, value: 0.0 }]), 60000.0 / 128.0, "no one heard");
+}

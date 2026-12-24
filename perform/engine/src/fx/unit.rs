@@ -57,6 +57,9 @@ pub struct FxUnit {
     pub channel: u8,
     /// The channel it is going to: what goes in fades out first (10 ms), so the move puts no edge into a tail.
     next_channel: Option<u8>,
+    /// Echo out onto the next track: beats per frame of the deck now heard (0 = its own clock). Set by the mixer each
+    /// block, only while this unit's own channel has left the mix (`Core::echo_follow`).
+    pub follow_bpf: f64,
     /// Reverb: how far the track may step back (0 under a held pad), as of the last frames.
     rev_open: f32,
     pub part: u8,
@@ -121,6 +124,7 @@ impl FxUnit {
             channel: if index == 1 { 1 } else if index < FX_UNITS - 1 { MASTER } else { 0 },
             next_channel: None,
             rev_open: 1.0,
+            follow_bpf: 0.0,
             part: 0,
             needs_stems: false,
             depth_s: Smooth::new(0.5, sr, 20.0),
@@ -382,7 +386,16 @@ impl FxUnit {
         while size / bpf > max_t {
             size *= 0.5;
         }
-        let t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { size / bpf };
+        let mut t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { size / bpf };
+        // Echoing out onto another track: the repeats take that track's beat, at the half or double nearest to what they
+        // had (120 onto 90 goes to 90's; 140 onto 70 stays as it is). The echoes cross over to it on two heads: no pitch.
+        if self.follow_bpf > 0.0 && self.ms == 0.0 && self.tempo == 0.0 && matches!(self.kind, FxKind::Echo | FxKind::PingPong | FxKind::Delay) {
+            let k = (self.follow_bpf / bpf).log2().round();
+            let to = size / self.follow_bpf * 2f64.powf(k);
+            if to.is_finite() && to <= max_t {
+                t = to;
+            }
+        }
         let t = t.clamp(16.0, max_t);
         self.time_frames = t;
         self.env.target = if self.on && self.next_kind.is_none() && self.next_channel.is_none() { 1.0 } else { 0.0 };
