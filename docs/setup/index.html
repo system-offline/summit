@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Summit table setup: layout and parts</title>
+<style>
+:root{--bg:#0d0f14;--ink:#e6e9ef;--mut:#98a1b3;--line:#2a2f3b;--usb:#4cc9f0;--dmx:#f4c542;--aud:#ef6f9f;--ok:#5fd39b;--bad:#ff8a70}
+*{box-sizing:border-box}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1240px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:26px;line-height:1.2;margin:0 0 6px;letter-spacing:-.01em;text-wrap:balance}
+h2{font-size:18px;margin:44px 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.mut{color:var(--mut)}
+a{color:var(--usb)}
+.bar{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:20px 0 8px;font-size:14px}
+.bar fieldset{border:0;margin:0;padding:0;display:flex;gap:12px;align-items:center}
+.bar legend{float:left;color:var(--mut);margin-right:10px;padding:0}
+label{cursor:pointer}
+input{accent-color:var(--usb)}
+button{font:inherit;color:var(--ink);background:none;border:1px solid var(--line);border-radius:4px;padding:4px 12px;cursor:pointer}
+button:hover{border-color:var(--mut)}
+:focus-visible{outline:2px solid var(--usb);outline-offset:2px}
+#plan{display:block;width:100%;height:auto;touch-action:pan-y}
+#plan .unit{cursor:grab;touch-action:none}
+#plan .unit:focus{outline:none}
+#plan .unit:focus-visible .sel,#plan .unit.on .sel{stroke:#fff}
+#state{min-height:24px;font-size:14px;margin:4px 0 0}
+#info{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:4px 36px;border-top:1px solid var(--line);margin-top:14px;padding-top:14px;min-height:150px}
+#info h3{margin:0 0 4px;font-size:16px}
+#info p{font-size:14px;margin:0 0 6px}
+@media(max-width:700px){#info{grid-template-columns:1fr}}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;min-width:720px}
+th{text-align:left;color:var(--mut);font-weight:500}
+th,td{padding:9px 14px 9px 0;border-bottom:1px solid var(--line);vertical-align:top}
+.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.have td:not(:first-child){opacity:.5}
+tfoot td{border:0;font-size:16px;font-weight:600}
+.h{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;font-size:15px}
+.h input[type=range]{width:min(320px,100%)}
+ul{padding-left:20px;margin:0;max-width:74ch}li{margin:0 0 7px}
+</style>
+</head>
+<body>
+<main>
+<h1>Summit table setup</h1>
+<p class="mut">DDJ-FLX4 on the left, Launch Control XL 3 in the middle, Mac on the right, one box for the lights. Everything is drawn to scale. Drag a unit to move it, or select it and use the arrow keys.</p>
+
+<div class="bar">
+  <fieldset><legend>Lights</legend>
+    <label><input type="radio" name="dmx" value="c1" checked> Control One</label>
+    <label><input type="radio" name="dmx" value="ent"> ENTTEC DMX USB Pro</label></fieldset>
+  <fieldset><legend>Table</legend>
+    <label><input type="radio" name="tab" value="4" checked> 4 ft</label>
+    <label><input type="radio" name="tab" value="6"> 6 ft</label></fieldset>
+  <fieldset><legend>Show</legend>
+    <label><input type="checkbox" id="cables" checked> cables</label>
+    <label><input type="checkbox" id="dims" checked> sizes</label>
+    <label><input type="checkbox" id="reach"> reach (roughly 45 and 65 cm)</label></fieldset>
+  <button id="reset">Reset layout</button>
+</div>
+<svg id="plan" role="group" aria-label="Table seen from above"></svg>
+<p id="state" role="status"></p>
+<div id="info" aria-live="polite"></div>
+
+<h2>Parts</h2>
+<p class="mut">Tick what you already have and the total updates. US store prices seen on December 24, 2026, before tax and shipping; check them before you order.</p>
+<div class="scroll"><table><thead><tr><th>Have it</th><th>Part</th><th>Why</th><th class="n">Price</th></tr></thead><tbody id="bom"></tbody>
+<tfoot><tr><td></td><td colspan="2">Still to buy</td><td class="n" id="total"></td></tr></tfoot></table></div>
+<p class="mut" id="unpriced" style="margin-top:10px"></p>
+
+<h2>Table height</h2>
+<p>For light hand work while standing, the <a href="https://ccohs.gc.ca/oshanswers/ergonomics/standing/standing_basic.html">Canadian safety center (CCOHS)</a> suggests a surface 5 to 10 cm below your elbows. Stand with your upper arms hanging and measure from the floor to your elbow.</p>
+<div class="h"><label for="elbow">Elbow height</label><input type="range" id="elbow" min="90" max="125" value="108"><strong id="elbowOut"></strong></div>
+<p id="heightOut" style="margin-top:8px"></p>
+
+<h2>Why it is laid out this way</h2>
+<ul>
+  <li><b>You stand between the FLX4 and the Launch Control.</b> Both hands reach the platters and the faders without moving your feet.</li>
+  <li><b>The front edges line up</b> 5 cm from the edge of the table, so your wrists have somewhere to rest.</li>
+  <li><b>The Mac is turned 10° toward you.</b> You look at it more than you touch it. A low stand helps your neck; it is optional.</li>
+  <li><b>The light box sits behind the Launch Control,</b> because you use it least. Its cables leave at the back.</li>
+  <li><b>No USB hub.</b> The FLX4 and Launch Control use the Mac's two left USB-C ports, the light box uses the right one, and MagSafe charges the Mac.</li>
+</ul>
+
+<h2>What works in Summit today</h2>
+<ul>
+  <li><b>DDJ-FLX4:</b> supported, but not yet confirmed on a real unit. It is also the sound card: speakers and headphones plug into it.</li>
+  <li><b>Launch Control XL 3:</b> Summit can run it beside the FLX4, but has no ready-made map for it yet. Until then you assign each knob yourself with MIDI learn on the Controllers page.</li>
+  <li><b>Lights:</b> Summit has drivers for both boxes. The Control One driver still needs its first test on the real box.</li>
+</ul>
+
+<h2>Sources</h2>
+<p class="mut" style="font-size:14px">Sizes and panels: <a href="https://downloads.support.alphatheta.com/manuals/dj-controllers/DDJ-FLX4/DDJ-FLX4_DRI1804A_manual.pdf">DDJ-FLX4 manual</a>, <a href="https://fael-downloads-prod.focusrite.com/customer/prod/downloads/launch_control_xl_3_user_guide_v1_en.pdf">Launch Control XL 3 user guide</a>, <a href="https://support.apple.com/en-gu/121553">Apple</a> (14-inch MacBook Pro), <a href="https://www.americanmusical.com/p/soundswitch-control-one-lighting-controller">Control One listing</a>, <a href="https://www.fullcompass.com/common/files/20806-ENTTEC70304UserManual.pdf">ENTTEC manual</a>. The Control One's buttons and the position of its sockets are simplified; its outside size is to scale.</p>
+</main>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const TABLES={4:{w:1219.2,d:609.6,name:"4 ft table, 48 × 24 in"},6:{w:1828.8,d:762,name:"6 ft table, 72 × 30 in"}};
+const r=(x,y,w,h,f="#3a404d",rx=1.5,s="")=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${f}" ${s}/>`;
+const c=(x,y,q,f="#3a404d",s="")=>`<circle cx="${x}" cy="${y}" r="${q}" fill="${f}" ${s}/>`;
+const knob=(x,y,q)=>c(x,y,q,"#4a5160",'stroke="#12151b" stroke-width="1"')+`<path d="M${x} ${y}V${y-q+1}" stroke="#e6e9ef" stroke-width="1.6"/>`;
+const slot=(x,y,h)=>r(x-1.5,y,3,h,"#0b0d11");
+const cap=(x,y,w=20,h=9)=>r(x-w/2,y-h/2,w,h,"#9aa3b5")+`<path d="M${x-w/2} ${y}h${w}" stroke="#12151b"/>`;
+
+// Drawn in the pixels of the manual's top view, then scaled to millimeters.
+function flx4(){
+  const deck=o=>{let s="";
+    for(const [x,q] of [[179,14],[222,14],[266,9],[309,8],[345,8],[386,12]]) s+=c(x+o,304,q,"#343a47",'stroke="#565e70"');
+    s+=c(283+o,448,121,"#262b35",'stroke="#565e70" stroke-width="2"')+c(283+o,448,104,"#1b1f27",'stroke="#3a404d"')+c(283+o,448,44,"#2c323e",'stroke="#565e70"')+`<path d="M${283+o} 404V346" stroke="#e6e9ef" stroke-width="2.5"/>`;
+    s+=r(170+o,558,19,17)+c(180+o,612,21,"#343a47",'stroke="#f4a742" stroke-width="2"')+c(180+o,660,21,"#343a47",'stroke="#5fd39b" stroke-width="2"');
+    for(const x of [212,249,287,325]) s+=r(x+o,587,30,11)+r(x+o,614,33,33,"#4a5160",3)+r(x+o,652,33,33,"#4a5160",3);
+    return s+slot(386+o,560,115)+cap(386+o,617,28,28);};
+  let s=deck(0)+deck(535)+r(483,281,25,12)+r(593,281,25,12)+knob(550,281,14);
+  for(const x of [516,584]){s+=knob(x,321,11);for(const y of [363,405,446,489]) s+=knob(x,y,14);s+=r(x-12,526,25,11,"#4a5160")+slot(x,562,80)+cap(x,633,36,15);}
+  for(let i=0;i<5;i++) s+=r(540,371+i*14,5,11,i?"#2f6b50":"#7a4038")+r(555,371+i*14,5,11,i?"#2f6b50":"#7a4038");
+  s+=knob(453,404,12)+c(453,489,12)+knob(453,539,12)+knob(453,583,12)+c(453,632,12)+knob(647,322,15)+r(635,358,26,12)+r(638,440,20,13)+r(633,482,28,14)+r(626,525,18,12)+r(651,525,18,12)+knob(647,583,14)+c(647,632,13,"#343a47",'stroke="#4cc9f0" stroke-width="2"');
+  s+=r(510,678,82,3,"#0b0d11")+r(543,662,15,37,"#9aa3b5");
+  return r(0,4.7,482,268.1,"#15181f",7,'stroke="#565e70"')+`<g transform="scale(${482/819}) translate(-141 -250)">${r(335,250,12,8)+r(357,252,18,6)+r(416,250,14,8)+r(441,250,14,8)}${s}</g>`;}
+function lcxl(){let s="";const X=[437,478,519,560,600,641,681,722],F=[818,748,763,740,804,773,762,790],L=["#b07cf0","#6aa8f5","#5fd39b"];
+  s+=r(354,560,48,29,"#07090c")+r(358,615,40,19)+r(358,666,40,19)+r(358,722,40,19)+r(358,743,40,19)+r(358,792,40,19)+r(358,813,40,19)+r(357,860,43,17)+r(357,891,43,17);
+  s+=c(378,732,3.5,"#ff5a5a")+`<path d="M375 749l7 3.500-7 3.500z" fill="#5fd39b"/>`;
+  X.forEach((x,i)=>{[574,624,675].forEach((y,j)=>{s+=c(x,y,11,"#4a5160",'stroke="#0b0d11"')+r(x-3,y+16,6,2.5,L[j])});s+=slot(x,720,113)+cap(x,F[i],28,14)+r(x-17,860,34,17)+r(x-17,891,34,17)+r(x-8,867,16,2.5,"#4cc9f0")+r(x-8,898,16,2.5,"#4cc9f0")});
+  return r(0,0,250,239,"#15181f",4,'stroke="#565e70"')+`<g transform="scale(${250/420} ${239/401}) translate(-340 -526)">${s}</g>`;}
+function mac(){let k="";const W=312.6;
+  for(let y=0;y<6;y++){const n=14,w=268/n;for(let x=0;x<n;x++){if(y==5&&x>3&&x<9)continue;k+=r(22.3+x*w+.8,24+y*17.5+.8,w-1.6,y?15.9:12,"#15181f",1.5)}}
+  k+=r(22.3+4*268/14+.8,24+5*17.5+.8,5*268/14-1.6,15.9,"#15181f",1.5);
+  // the open screen, leaning back 20 degrees, from above
+  return r(0,0,W,76,"#0a0c10",5,'stroke="#565e70"')+`<path d="M8 70H${W-8}" stroke="#4cc9f0" stroke-width="1.5" opacity=".6"/>`+r(0,76,W,221.2,"#8d94a3",7)+r(20,96,W-40,110,"#0a0c10",4)+`<g transform="translate(0 74)">${k}</g>`+r(W/2-65,212,130,80,"#7e8594",4,'stroke="#6a7180"');}
+function c1(){let s=r(0,0,207,165,"#15181f",5,'stroke="#565e70"')+r(12,12,52,26,"#07090c")+knob(150,25,11)+knob(183,25,11);const col=["#ef6f9f","#f4c542","#5fd39b","#4cc9f0","#b07cf0","#ff8a70","#e6e9ef","#6aa8f5"];
+  for(let i=0;i<8;i++) s+=r(12+i*23.300,48,19,9,col[i],2);
+  for(let y=0;y<4;y++)for(let x=0;x<8;x++) s+=r(12+x*23.3,65+y*23,19,19,"#3a404d",2);return s;}
+const ent=()=>r(0,0,57.5,77,"#2b4a86",3)+`<text x="28.700" y="42" font-size="11" text-anchor="middle" fill="#fff">ENTTEC</text>`;
+
+// w × d: what it takes up on the table, mm. ports: where cables start, in the unit's own millimeters.
+const U={
+ flx:{name:"DDJ-FLX4",w:482,d:272.8,size:"482 × 272.8 × 59.2 mm · 2.1 kg",draw:flx4,rot:0,ports:{usb:[298,3],rca:[174,3]},
+  role:"The DJ controller: platters, pads, tempo, crossfader, and the sound card.",
+  text:["USB-C to the Mac's left side, with the cable from its box. It gets its power from there too.","Speakers go into MASTER at the back (RCA). Headphones go into the front (3.5 mm) and need 32 Ω or more.","Decks 1 and 2 stay on its own mixer as well. If a knob on one unit moved the sound, the same knob on the other waits until you pass that value, so nothing jumps."]},
+ lc:{name:"Launch Control XL 3",w:250,d:239,size:"250 × 239 × 43 mm · 0.9 kg",draw:lcxl,rot:0,ports:{usb:[104,2]},
+  role:"The mixer: 8 faders, 24 endless knobs, 16 buttons.",
+  text:["Suggested use: strips 1 to 6 are the six decks (HI, MID, LOW, volume, headphone cue, effect on), strip 7 is FX 1, strip 8 is FX 2.","USB-C to the Mac's left side. The cable in its box ends in USB-A, so it needs a USB-C to USB-C cable.","Novation says to update its firmware when you first plug it in."]},
+ mac:{name:"Mac running Summit",w:312.6,d:297.2,size:"312.6 × 221.2 mm (14-inch MacBook Pro), plus about 76 mm for the open screen",draw:mac,rot:10,ports:{l1:[0,105],l2:[0,118],r1:[312.6,118]},
+  role:"The main unit: Summit plays the music and drives everything else.",
+  text:["Left side: FLX4 and Launch Control. Right side: light box. MagSafe: power.","The sound goes out through the FLX4, not the Mac's own jack."]},
+ c1:{name:"SoundSwitch Control One",w:207,d:165,size:"207 × 165 × 45 mm · 0.78 kg",draw:c1,rot:0,ports:{usb:[150,2],dmx:[50,2]},
+  role:"The light box: two DMX outputs, plus pads and knobs.",
+  text:["2 universes (1,024 channels) on 3-pin sockets, powered over USB.","Set it to the Mac's USB port, and quit SoundSwitch before Summit uses it."]},
+ ent:{name:"ENTTEC DMX USB Pro",w:57.5,d:77,size:"57.5 × 77 × 40 mm · 80 g",draw:ent,rot:0,ports:{usb:[42,2],dmx:[16,2]},
+  role:"The small light box: one DMX output, no buttons.",
+  text:["1 universe (512 channels). Its socket is 5-pin, so 3-pin lights need an adapter.","Cheaper and smaller, but you run the light shows from the Mac."]}};
+const START={4:{flx:[40,286.8],lc:[544,320.6],mac:[839,238],c1:[565.5,108],ent:[670,205]},
+             6:{flx:[300,439.2],lc:[812,473],mac:[1120,390],c1:[833.5,250],ent:[938,350]}};
+let opt={dmx:"c1",tab:"4"},pos,sel="flx";
+const load=()=>{pos=structuredClone(START[opt.tab])};
+const shown=()=>["flx","lc","mac",opt.dmx];
+const at=(id,p)=>{const u=U[id],[x,y]=pos[id],a=u.rot*Math.PI/180,dx=p[0]-u.w/2,dy=p[1]-u.d/2;
+  return [x+u.w/2+dx*Math.cos(a)-dy*Math.sin(a),y+u.d/2+dx*Math.sin(a)+dy*Math.cos(a)]};
+const corners=id=>{const u=U[id];return [[0,0],[u.w,0],[u.w,u.d],[0,u.d]].map(p=>at(id,p))};
+function hit(a,b){ // separating axis test for two turned rectangles
+  for(const P of [a,b]) for(let i=0;i<2;i++){const n=[P[i+1][1]-P[i][1],P[i][0]-P[i+1][0]],d=q=>q.map(p=>p[0]*n[0]+p[1]*n[1]),A=d(a),B=d(b);
+    if(Math.max(...A)<=Math.min(...B)||Math.max(...B)<=Math.min(...A))return false}return true}
+function problems(){const T=TABLES[opt.tab],out=[],ids=shown();
+  ids.forEach((a,i)=>{if(corners(a).some(([x,y])=>x<0||y<0||x>T.w||y>T.d))out.push(`${U[a].name} hangs over the edge.`);
+    ids.slice(i+1).forEach(b=>{if(hit(corners(a),corners(b)))out.push(`${U[a].name} and ${U[b].name} overlap.`)})});return out}
+function cable(a,b,col,lane,label){const [x1,y1]=a;
+  if(!b) return `<path d="M${x1} ${y1}V-34" fill="none" stroke="${col}" stroke-width="4"/><text x="${x1}" y="-44" text-anchor="middle" fill="${col}" font-size="19">${label}</text>`;
+  const [x2,y2]=b;return `<path d="M${x1} ${y1}V${lane+14}Q${x1} ${lane} ${x1+14*Math.sign(x2-x1)} ${lane}H${x2-14*Math.sign(x2-x1)}Q${x2} ${lane} ${x2} ${lane+14}V${y2}" fill="none" stroke="${col}" stroke-width="4" stroke-linejoin="round"/>`}
+function plan(){const T=TABLES[opt.tab],d=opt.dmx,ids=shown();let s="";
+  const bx=Math.max(120,Math.min(T.w-120,(pos.flx[0]+U.flx.w+pos.lc[0])/2));
+  s+=r(0,0,T.w,T.d,"#232833",8,'stroke="#3d4454" stroke-width="2"');
+  if($("#reach")?.checked) s+=`<clipPath id="k"><rect width="${T.w}" height="${T.d}" rx="8"/></clipPath><g clip-path="url(#k)" fill="#5fd39b">${[650,450].map(q=>`<circle cx="${bx-180}" cy="${T.d+130}" r="${q}" opacity=".1"/><circle cx="${bx+180}" cy="${T.d+130}" r="${q}" opacity=".1"/>`).join("")}</g>`;
+  const cab=()=>{const L=Math.max(16,Math.min(...ids.map(i=>Math.min(...corners(i).map(p=>p[1]))))-22);
+    // left ports: come down in the gap beside the Mac, then into its side
+    const side=(from,port,lane,gap,col)=>{const [x1,y1]=from,[x2,y2]=at("mac",port),g=x2+gap,q=Math.sign(g-x1)||1;
+      return `<path d="M${x1} ${y1}V${lane+12}Q${x1} ${lane} ${x1+12*q} ${lane}H${g-12*q}Q${g} ${lane} ${g} ${lane+12}V${y2-8}Q${g} ${y2} ${g-8*Math.sign(gap)} ${y2}H${x2}" fill="none" stroke="${col}" stroke-width="4"/>`};
+    const back=pos.lc[1]-22;
+    return side(at("flx",U.flx.ports.usb),U.mac.ports.l1,Math.max(12,pos.flx[1]-24),-30,"#4cc9f0")
+      +side(at("lc",U.lc.ports.usb),U.mac.ports.l2,back,-17,"#4cc9f0")
+      +side(at(d,U[d].ports.usb),U.mac.ports.r1,Math.max(14,pos[d][1]-30),22,"#4cc9f0")
+      +cable(at("flx",U.flx.ports.rca),null,"#ef6f9f",0,"to speakers")+cable(at(d,U[d].ports.dmx),null,"#f4c542",0,"to the first light")};
+  if($("#cables")?.checked??true) s+=cab();
+  for(const id of ids){const u=U[id],[x,y]=pos[id];
+    s+=`<g class="unit${id==sel?" on":""}" data-id="${id}" tabindex="0" role="button" aria-label="${u.name}" transform="translate(${x} ${y}) rotate(${u.rot} ${u.w/2} ${u.d/2})">${u.draw()}<rect class="sel" x="-5" y="-5" width="${u.w+10}" height="${u.d+10}" rx="8" fill="none" stroke="transparent" stroke-width="3"/></g>`}
+  if($("#dims")?.checked??true){const y=T.d+34,m=(a,b,t,yy)=>`<path d="M${a} ${yy-8}v16M${b} ${yy-8}v16M${a} ${yy}H${b}" stroke="#98a1b3" stroke-width="1.500"/><text x="${(a+b)/2}" y="${yy+26}" text-anchor="middle" font-size="19" fill="#98a1b3">${t}</text>`;
+    for(const id of ["flx","lc","mac"]){const X=corners(id).map(p=>p[0]),a=Math.min(...X),b=Math.max(...X);s+=m(a,b,`${U[id].name.replace(" running Summit","")} · ${Math.round(b-a)} mm`,y)}
+    s+=`<text x="${T.w-18}" y="32" text-anchor="end" font-size="19" fill="#98a1b3">${T.name} (${Math.round(T.w)} × ${Math.round(T.d)} mm)</text>`}
+  const py=T.d+145;
+  s+=`<g fill="#2f3543" stroke="#565e70" stroke-width="2"><ellipse cx="${bx}" cy="${py}" rx="215" ry="62"/><circle cx="${bx}" cy="${py-6}" r="52"/></g><text x="${bx}" y="${py+1}" text-anchor="middle" font-size="19" fill="#e6e9ef">you</text>`;
+  return {box:`-20 -72 ${T.w+40} ${T.d+286}`,s}}
+function draw(){const p=plan(),v=$("#plan"),f=document.activeElement?.dataset?.id;v.setAttribute("viewBox",p.box);v.setAttribute("font-family","system-ui,sans-serif");v.innerHTML=p.s;if(f)v.querySelector(`[data-id=${f}]`)?.focus();
+  const w=problems(),s=$("#state");s.textContent=w.length?w.join(" "):"Everything fits, with nothing overlapping.";s.style.color=w.length?"var(--bad)":"var(--ok)";info()}
+function info(){const u=U[sel];$("#info").innerHTML=`<div><h3>${u.name}</h3><p>${u.role}</p><p class="mut">${u.size}</p></div><div>${u.text.map(t=>`<p>${t}</p>`).join("")}</div>`}
+
+const BOM=[
+ ["mac","Mac with Summit","Runs everything. Drawn as a 14-inch MacBook Pro.",null,"",()=>1],
+ ["flx","Pioneer DJ DDJ-FLX4","DJ controller and sound card. USB-C to USB-C cable in the box.",329,"https://www.perfectcircuit.com/pioneer-ddj-flx4.html",()=>1],
+ ["lc","Novation Launch Control XL 3","Mixer.",249.99,"https://kraftmusic.com/products/novation-launch-control-xl-3",()=>1],
+ ["c1","SoundSwitch Control One","Light box with 2 universes and its own pads.",299,"https://www.idjnow.com/soundswitch-control-one.html",()=>opt.dmx=="c1"],
+ ["ent","ENTTEC DMX USB Pro","Light box with 1 universe.",176,"https://www.sweetwater.com/store/detail/DMXUSBPro--enttec-dmx-usb-pro-512-ch-usb-dmx-interface",()=>opt.dmx=="ent"],
+ ["ad","DMX adapter, 5-pin male to 3-pin female","The ENTTEC socket is 5-pin. Skip it if your lights are 5-pin.",null,"",()=>opt.dmx=="ent"],
+ ["cc","USB-C to USB-C cable, 6 ft","Launch Control to Mac. The one in its box ends in USB-A.",10.49,"https://www.monoprice.com/product?p_id=38917",()=>1],
+ ["cb","USB-C to USB-B cable, 6.6 ft","Light box to Mac.",12.86,"https://www.cablecreation.com/products/usb-c-printer-cable-6-6ft",()=>1],
+ ["dx","3-pin DMX cable, 25 ft","Light box to the first light. One more for each further light.",16.99,"https://www.sweetwater.com/store/detail/AC3PDMX25--accu-cable-ac3pdmx25-3-pin-3-conductor-dmx-cable-25-foot",()=>1],
+ ["tm","3-pin DMX terminator","Goes into the last light and prevents flicker.",9.99,"https://www.monoprice.com/product?p_id=601600",()=>1],
+ ["t4","Lifetime 80160 table, 4 ft","48 × 24 in. Legs set to 24, 29 or 36 in.",51.90,"https://www.homedepot.com/p/Lifetime-4-ft-White-Granite-Resin-Adjustable-Height-Commercial-Folding-Table-80160/202380415",()=>opt.tab=="4"],
+ ["t6","Lifetime adjustable table, 6 ft","72 × 30 in. Check that the model goes up to 36 in.",199.99,"https://www.lifetime.com/lifetime-80565g-6-foot-adjustable-height-table-commercial?bvstate=pg%3A4%2Fct%3Ar",()=>opt.tab=="6"],
+ ["rc","RCA to 1/4 in cable, 10 ft (Hosa CPR-203)","FLX4 to powered speakers. Check which sockets yours have.",15.73,"https://www.bhphotovideo.com/c/product/158301-REG/Hosa_Technology_CPR_203_Two_1_4_Male_to.html",()=>1]];
+const KEY="summit-setup-have";let have={mac:1};try{have=JSON.parse(localStorage.getItem(KEY))||have}catch{}
+const usd=n=>"$"+n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+function bom(){const L=BOM.filter(b=>b[5]());
+  $("#bom").innerHTML=L.map(([id,n,why,p,url])=>`<tr class="${have[id]?"have":""}"><td><input type="checkbox" data-have="${id}" ${have[id]?"checked":""} aria-label="I have: ${n}"></td><td>${url?`<a href="${url}">${n}</a>`:n}</td><td>${why}</td><td class="n">${p==null?"not priced":usd(p)}</td></tr>`).join("");
+  $("#total").textContent=usd(L.reduce((t,b)=>t+(have[b[0]]?0:b[3]||0),0));
+  const u=L.filter(b=>b[3]==null&&!have[b[0]]).map(b=>b[1]);
+  $("#unpriced").textContent=(u.length?`Not in the total: ${u.join(", ")}. `:"")+"Speakers, headphones and the lights themselves are not listed."}
+function height(){const e=+$("#elbow").value,inch=v=>(v/2.54).toFixed(0);$("#elbowOut").textContent=`${e} cm (${inch(e)} in)`;
+  const lo=e-10,hi=e-5,pick=[24,29,36].map(i=>({i,top:i*2.54+5.9})),b=pick.reduce((a,x)=>{const q=t=>Math.max(lo-t.top,t.top-hi,0);return q(x)<q(a)?x:a}),gap=lo-b.top;
+  $("#heightOut").innerHTML=`Your hands should work at <b>${lo} to ${hi} cm</b>. Set the 4 ft table to <b>${b.i} in</b>: with the FLX4's own height, its top is at ${b.top.toFixed(0)} cm. `+(gap>1?`Raise the legs by about ${Math.round(gap)} cm more, for example with bed risers.`:b.top-hi>1?`That is about ${Math.round(b.top-hi)} cm higher than ideal.`:"That is right for you.")}
+
+document.addEventListener("change",e=>{const t=e.target;
+  if(t.dataset.have){have[t.dataset.have]=t.checked?1:0;try{localStorage.setItem(KEY,JSON.stringify(have))}catch{}const id=t.dataset.have;bom();$(`[data-have=${id}]`).focus();return}
+  if(t.name=="dmx"){opt.dmx=t.value;sel=t.value;bom()}
+  if(t.name=="tab"){opt.tab=t.value;load();bom()}
+  draw()});
+$("#reset").onclick=()=>{load();draw()};
+$("#elbow").oninput=height;
+let drag=null;const V=$("#plan"),pt=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(V.getScreenCTM().inverse());
+V.addEventListener("pointerdown",e=>{const g=e.target.closest(".unit");if(!g)return;sel=g.dataset.id;const p=pt(e);drag={id:sel,dx:p.x-pos[sel][0],dy:p.y-pos[sel][1]};V.setPointerCapture(e.pointerId);draw();e.preventDefault()});
+V.addEventListener("pointermove",e=>{if(!drag)return;const p=pt(e);pos[drag.id]=[p.x-drag.dx,p.y-drag.dy];draw()});
+for(const n of ["pointerup","pointercancel"])V.addEventListener(n,()=>{drag=null});
+V.addEventListener("focusin",e=>{const g=e.target.closest(".unit");if(g&&g.dataset.id!=sel){sel=g.dataset.id;draw()}});
+V.addEventListener("keydown",e=>{const m={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key],g=e.target.closest(".unit");if(!m||!g)return;e.preventDefault();const k=e.shiftKey?1:10,p=pos[g.dataset.id];pos[g.dataset.id]=[p[0]+m[0]*k,p[1]+m[1]*k];draw()});
+load();bom();height();draw();
+</script>
+</body>
+</html>
