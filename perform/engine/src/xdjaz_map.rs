@@ -88,6 +88,11 @@ pub enum CtlEvent {
     Browse { delta: i32 },
     BrowsePress,
     Back,
+    /// [ctlview] SHIFT + browse: the zoomed waveforms (± steps; + = closer).
+    Zoom { delta: i32 },
+    /// [ctlview] A fader or knob waits until it passes the value in use (`value`): where the hardware stands, 0..1.
+    /// `hardware` none: it has taken over.
+    Pickup { control: String, deck: u8, hardware: Option<f64>, value: f64 },
     /// TRACK SEARCH forward: load the next track of the current list.
     NextTrack { deck: u8 },
     /// SYNC held: instant double. The engine already copied `from`'s track, position and state to

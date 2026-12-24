@@ -26,6 +26,8 @@ pub struct MidiIo {
     /// Port name to look for: exact name, or a substring ("DJControl").
     target: String,
     auto: bool,
+    /// The user chose `target` in the app (it wins over what would connect by itself).
+    picked: bool,
     input: Option<MidiInputConnection<()>>,
     output: Option<MidiOutputConnection>,
     pub port: Option<String>,
@@ -49,12 +51,22 @@ pub fn list_ports() -> Vec<String> {
 
 impl MidiIo {
     pub fn new(auto: bool) -> MidiIo {
-        MidiIo { target: DEFAULT_MATCH.into(), auto, input: None, output: None, port: None, goodbye: GOODBYE.to_vec() }
+        MidiIo { target: DEFAULT_MATCH.into(), auto, picked: false, input: None, output: None, port: None, goodbye: GOODBYE.to_vec() }
     }
 
     pub fn set_target(&mut self, name: Option<&str>) {
         self.target = name.unwrap_or(DEFAULT_MATCH).to_string();
         self.auto = true;
+        self.picked = name.is_some();
+    }
+    /// [ctlview] The port housekeeping connects next (a known unit; not the user's choice).
+    pub fn aim(&mut self, port: &str) {
+        self.target = port.to_string();
+        self.picked = false;
+    }
+    /// The user's chosen port, if it is there.
+    pub fn picked_in(&self, ports: &[String]) -> Option<String> {
+        ports.iter().find(|p| self.picked && self.matches(p)).cloned()
     }
 
     pub fn auto(&self) -> bool {
