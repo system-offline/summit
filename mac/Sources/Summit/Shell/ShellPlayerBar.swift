@@ -471,12 +471,15 @@ import SummitUI
         loop = ShellObservation(read: { _ = pm.audioOn; _ = pm.deckCount; for d in 0..<PerformModel.maxDecks { _ = pm.decks[d].playing; _ = pm.trackIDs[d] } }, apply: { [weak self] in
             guard let self else { return }
             let now = Self.choose(count: pm.deckCount, playing: pm.decks.map(\.playing), loaded: pm.trackIDs.map { $0 != nil })
-            if now != self.shown {
+            let was = self.shown
+            if now != was {
                 self.shown = now
                 for (d, v) in self.decks.enumerated() { v.isHidden = !now.contains(d) }
                 self.activate()
             }
-            self.note.stringValue = pm.audioOn ? PerfS.stripLive : PerfS.stripOff
+            let says = pm.audioOn ? PerfS.stripLive : PerfS.stripOff
+            guard now != was || self.note.stringValue != says else { return }   // [r37] a deck switch often changes nothing here
+            self.note.stringValue = says
             self.needsLayout = true
         })
     }

@@ -722,7 +722,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
                 playlists?.add(ids, to: p.id, at: at)
             },
             onDelete: { ids in if let p = editable { playlists?.remove(trackIDs: ids, from: p.id) } },
-            menu: { [weak self] ids in self?.menuItems(ids, editable: editable) ?? [] }, decks: decksFollow.value(model.deckCount, after: 0.05) { [weak self] in self?.refresh() },
+            menu: { [weak self] ids in self?.menuItems(ids, editable: editable) ?? [] }, decks: decksFollow.value(model.deckCount, after: model.deckCount >= 6 ? 0.075 : 0.05) { [weak self] in self?.refresh() },
             shift: shift.table, shiftColumn: state.onlyShift,
             pairsRev: app?.pairs.revision ?? 0, playedRev: PerformPlayed.shared.revision,
             next: state.onlyNext ? PerformBrowserState.nextQuery(match) : nil,
