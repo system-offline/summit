@@ -202,6 +202,11 @@ pub struct SampleMeta {
     bytes: usize,
     #[serde(skip)]
     gen: u64,
+    /// Set by hand while the sound was still loading: counts over what the load was asked for.
+    #[serde(skip)]
+    mode: Option<crate::sampler::SampleMode>,
+    #[serde(skip)]
+    level: Option<f64>,
 }
 
 /// [sampler] How to fill a slot.
@@ -326,6 +331,17 @@ impl Inner {
 
     fn command(&self, c: Command) -> Result<(), String> {
         c.validate()?;
+        if let Command::SamplerMode { slot, .. } | Command::SamplerLevel { slot, .. } = c {
+            // (Sent under the lock, as in `sampler_put`: a sound that just finished loading can't undo it.)
+            let mut all = self.sampler.lock().unwrap_or_else(|e| e.into_inner());
+            let m = &mut all[slot as usize];
+            match c {
+                Command::SamplerMode { mode, .. } => m.mode = Some(mode),
+                Command::SamplerLevel { value, .. } => m.level = Some(value),
+                _ => {}
+            }
+            return self.core.lock().unwrap_or_else(|e| e.into_inner()).command(c);
+        }
         self.mapper.lock().unwrap_or_else(|e| e.into_inner()).note_external(&c);
         let r = self.core.lock().unwrap_or_else(|e| e.into_inner()).command(c);
         if let Command::Eject { deck } = c {
@@ -349,6 +365,7 @@ impl Inner {
         if all[i].gen != gen {
             return; // another sound came in meanwhile
         }
+        let (mode, level) = (all[i].mode.unwrap_or(spec.mode), all[i].level.unwrap_or(spec.level));
         let used: usize = all.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, m)| m.bytes).sum();
         let r = r.and_then(|a| if used + a.bytes() > crate::sampler::MAX_BYTES { Err("the sampler is full: empty a slot with a long sound".into()) } else { Ok(a) });
         let audio = match r {
@@ -364,6 +381,7 @@ impl Inner {
                     peaks: a.peaks(48),
                     bytes: a.bytes(),
                     gen,
+                    ..Default::default()
                 };
                 let a = Arc::new(a);
                 crate::sampler::keep(&a);
@@ -375,7 +393,7 @@ impl Inner {
             }
         };
         // (Sent under the lock, so a later load or clear can't overtake it.)
-        let _ = self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Sample { slot: i as u8, audio, mode: spec.mode, level: spec.level });
+        let _ = self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Sample { slot: i as u8, audio, mode, level });
         drop(all);
         self.sampler_gen.fetch_add(1, Ordering::Release);
     }
