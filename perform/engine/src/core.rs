@@ -915,10 +915,13 @@ impl Core {
         if hold > 0.0 {
             // Waiting to come in on the beat (below): its time is set, only the tempo follows. Unless the master has jumped
             // meanwhile: then it is another time. (It came in beside the beat and jumped, heard.)
-            let (beats, t) = (w * lf / v, raw.rem_euclid(w) * lf / v);
-            let off = t - hold;
-            if (off - beats * (off / beats).round()).abs() > 0.004 * sr {
-                self.decks[d].hold_for(t.max(1.0));
+            let beat = w * lf / v;
+            let off = raw.rem_euclid(w) * lf / v - hold;
+            let off = off - beat * (off / beat).round();
+            if off.abs() > 0.004 * sr {
+                let t = hold + off;
+                // (Only just past the beat: now, not a whole beat later.)
+                self.decks[d].hold_for(if t > 0.0 { t } else if -t < SYNC_REALIGN_S * sr { 1.0 } else { t + beat });
             }
             (l.integ, l.ff, l.err) = (0.0, v_ff, f64::NAN);
             self.decks[d].set_rate(v_ff);
