@@ -159,6 +159,7 @@ pub struct Core {
     tmp: Vec<f32>,
     /// [fidelity] True-peak / LUFS meters and the master block they read.
     meters: crate::meter::Meters,
+    filter_character: crate::djfilter::Character,
     mbuf: Vec<f32>,
     /// Look-ahead limiters: master, cue. `limiting`: they are in the path (`set_output_limiter`).
     limiting: bool,
@@ -303,7 +304,6 @@ impl Core {
             }),
             dry: vec![0.0; DECKS * 2 * MAX_BLOCK],
             colour_kind: crate::fx::ColourKind::Filter,
-            filter_shape: Default::default(),
             echo_onto: [None; crate::fx::FX_UNITS],
             gbuf: vec![0.0; DECKS * MAX_BLOCK],
             pbuf: vec![0.0; DECKS * MAX_BLOCK],
@@ -311,6 +311,8 @@ impl Core {
             mixbus: vec![0.0; 2 * MAX_BLOCK],
             cuebus: vec![0.0; 2 * MAX_BLOCK],
             tmp: vec![0.0; 2 * MAX_BLOCK],
+            filter_shape: Default::default(),
+            filter_character: Default::default(),
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
             limiting: false,
@@ -441,11 +443,31 @@ impl Core {
                 self.xf_s[1].set(b);
             }
             Trim { deck, db, knob } => self.decks[deck as usize].set_trim(db, knob),
-            FilterShape { resonance, width, drive } => {
-                let s = crate::djfilter::Shape { resonance, width, drive };
-                self.filter_shape = s;
-                self.decks.iter_mut().for_each(|d| d.set_filter_shape(s));
-                self.colour.iter_mut().for_each(|c| c.set_filter_shape(s));
+            FilterShape { resonance, width, drive } => self.set_filter_shape(crate::djfilter::Shape { resonance, width, drive }),
+            // [units]
+            FilterKnob { knob, value } => {
+                let mut s = self.filter_shape;
+                *[&mut s.resonance, &mut s.width, &mut s.drive][(knob as usize).min(2)] = value.clamp(0.0, 1.0);
+                self.set_filter_shape(s);
+            }
+            FxKindStep { unit, dir } => {
+                let u = &mut self.fx[unit as usize];
+                let n = crate::fx::FX_KINDS as i32;
+                let i = (u.snap().kind.index() as i32 + dir as i32).rem_euclid(n);
+                u.set_kind(crate::fx::FxKind::from_index(i as usize));
+            }
+            FxChannelStep { unit, dir, decks } => {
+                let u = &mut self.fx[unit as usize];
+                let at = if u.channel == crate::fx::MASTER { decks as i32 } else { (u.channel as i32).min(decks as i32 - 1) };
+                let i = (at + dir as i32).rem_euclid(decks as i32 + 1);
+                u.channel = if i == decks as i32 { crate::fx::MASTER } else { i as u8 };
+            }
+            FxBandToggle { unit, bands } => {
+                let u = &mut self.fx[unit as usize];
+                let b = u.bands() ^ bands;
+                if b != 0 {
+                    u.set_bands(b);
+                }
             }
             EqIsolator { on } => self.decks.iter_mut().for_each(|d| d.set_isolator(on)),
             AutoGain { on } => self.decks.iter_mut().for_each(|d| d.auto_gain = on),
@@ -543,6 +565,7 @@ impl Core {
             FxSteps { unit, pattern } => self.fx[unit as usize].set_steps(pattern),
             FxFreeze { unit, on } => self.fx[unit as usize].set_freeze(on),
             FilterCharacter { character } => {
+                self.filter_character = character;
                 self.decks.iter_mut().for_each(|d| d.set_filter_character(character));
                 self.colour.iter_mut().for_each(|c| c.set_filter_character(character));
             }
@@ -1145,6 +1168,23 @@ impl Core {
     }
 
     /// [fx] Snapshot of colour FX.
+    /// [units] The filter's sound, on every filter knob.
+    fn set_filter_shape(&mut self, s: crate::djfilter::Shape) {
+        self.filter_shape = s;
+        self.decks.iter_mut().for_each(|d| d.set_filter_shape(s));
+        self.colour.iter_mut().for_each(|c| c.set_filter_shape(s));
+    }
+
+    fn knob_snap(&self) -> crate::state::KnobSnap {
+        let s = self.filter_shape;
+        crate::state::KnobSnap {
+            filter: [s.resonance, s.width, s.drive],
+            filter_character: self.filter_character,
+            fx_steps: std::array::from_fn(|u| self.fx[u].steps()),
+            fx_frozen: std::array::from_fn(|u| self.fx[u].frozen()),
+        }
+    }
+
     fn colour_snap(&self) -> crate::fx::ColourSnap {
         crate::fx::ColourSnap {
             kind: self.colour_kind,
@@ -1569,6 +1609,7 @@ impl Core {
                 spent: std::array::from_fn(|d| self.build[d].spent()),
             },
             meters: self.meters.snap(),
+            knobs: self.knob_snap(),
             sampler: self.sampler.snap(),
         };
         self.snap_seq.write(snap);

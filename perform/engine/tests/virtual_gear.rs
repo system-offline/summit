@@ -1174,6 +1174,95 @@ fn the_cable_comes_out_in_the_middle() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// [units] A second controller plugged in while the first plays, both played, its cable pulled with a deck, SHIFT and a pad
+/// effect in the hand, and back in: the music and the first one don't notice.
+#[test]
+fn two_units_and_one_comes_and_goes() {
+    let songs = crate_of_songs(80.0);
+    let Some(mut map) = summit_map(Model::Flx4) else { return };
+    map.routing = vec![Some(2), Some(3)]; // the small one plays decks C and D
+    let mut bad = Vec::new();
+    for model in [Model::Flx10, Model::Az] {
+        let Some(mut b) = booth(model, &songs) else { continue };
+        bring(&mut b, 0, 0);
+        bring(&mut b, 1, 1);
+        b.press("play", 0);
+        b.press("play", 1);
+        b.run(2.0);
+        let mut say = |b: &mut Booth, what: &str, ok: bool| {
+            if !ok {
+                bad.push(format!("{model:?} + FLX4, {:.1} s: {what}", b.now()));
+            }
+        };
+        // In, mid-set: nothing moves.
+        let values = |s: &perform_engine::state::Snapshot| (0..4).map(|d| (s.decks[d].volume, s.decks[d].eq, s.decks[d].filter, s.decks[d].pitch, s.decks[d].playing)).collect::<Vec<_>>();
+        let p = b.snap();
+        b.plug_beside(Model::Flx4, map.clone());
+        b.run(1.0);
+        let q = b.snap();
+        say(&mut b, "something moved when it was plugged in", values(&p) == values(&q) && p.crossfader == q.crossfader);
+        // A track on its left deck: C.
+        b.put(2, &songs[2]);
+        b.run(0.5);
+        b.on_beside("fader", |u| u.knob("fader", 0, 0.0));
+        b.on_beside("play", |u| u.button("play", 0, true));
+        b.on_beside("play", |u| u.button("play", 0, false));
+        b.run(0.5);
+        let s = b.snap();
+        say(&mut b, "PLAY of the second one didn't start deck C alone", s.decks[2].playing && s.decks[0].playing && s.decks[1].playing);
+        for i in 1..=20 {
+            b.on_beside("fader", |u| u.knob("fader", 0, 0.6 * i as f64 / 20.0));
+            b.run(0.02);
+        }
+        let v = b.snap().decks[2].volume;
+        say(&mut b, &format!("fader C: {v}"), (v - 0.6).abs() < 0.02);
+        // SHIFT on one is not SHIFT on the other: PLAY on the first still plays.
+        b.on_beside("shift", |u| u.button("shift", 0, true));
+        b.press("play", 0);
+        b.run(0.3);
+        let s = b.snap();
+        say(&mut b, "SHIFT reached the other controller", !s.decks[0].playing);
+        b.press("play", 0);
+        b.run(0.3);
+        // A hand on its platter, SHIFT down, and one on deck B's platter of the first: the cable comes out.
+        b.on_beside("touch", |u| u.button("touch", 0, true));
+        b.down("touch", 1);
+        b.run(0.2);
+        let s = b.snap();
+        say(&mut b, "both platters held", s.decks[2].scratch && s.decks[1].scratch);
+        b.beside_out();
+        b.run(0.2);
+        let s = b.snap();
+        say(&mut b, "deck C stays held without the cable", !s.decks[2].scratch && s.decks[2].playing);
+        say(&mut b, "the first one's hand was let go too", s.decks[1].scratch);
+        b.up("touch", 1);
+        b.run(1.5);
+        let p = b.snap();
+        b.run(3.0);
+        let q = b.snap();
+        for d in 0..3 {
+            let off = q.decks[d].position - p.decks[d].position - 3.0 * q.decks[d].rate;
+            say(&mut b, &format!("deck {} doesn't play on ({off:.3})", d + 1), off.abs() < 0.05);
+        }
+        // Moved without a cable, back in: it waits for the value; its lights come.
+        b.on_beside("fader", |u| u.knob("fader", 0, 0.1));
+        b.beside_in();
+        b.run(4.5);
+        let v = b.snap().decks[2].volume;
+        say(&mut b, &format!("fader C jumped to {v}"), (v - 0.6).abs() < 0.02);
+        let lit = b.beside.as_ref().unwrap().unit.light("play", 0);
+        say(&mut b, &format!("its PLAY light: {lit:?}"), lit == Some(true));
+        b.on_beside("play", |u| u.button("play", 0, true));
+        b.on_beside("play", |u| u.button("play", 0, false));
+        b.run(0.5);
+        let s = b.snap();
+        say(&mut b, "PLAY after the replug", !s.decks[2].playing && s.decks[0].playing && s.decks[1].playing);
+        bad.extend(b.stuck().into_iter().map(|s| format!("{model:?} + FLX4: {s}")));
+        bad.extend(verdict(&mut b).into_iter().map(|f| format!("{model:?} + FLX4: {f}")));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// The checks above are worth something only if they go off: a track with a click and a hole in it,
 /// a light that lies, a deck stopped behind the DJ's back.
 #[test]

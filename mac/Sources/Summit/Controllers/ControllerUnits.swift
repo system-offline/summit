@@ -72,11 +72,11 @@ final class CtlUnits {
 
 @MainActor enum CtlUnitS {
     static var auto: String { L("ctl.unit.auto", en: "Connects by itself") }
-    static var autoHelp: String { L("ctl.unit.auto.h", en: "On: this controller connects as soon as it is plugged in. Nothing that plays changes when it does.") }
+    static var autoHelp: String { L("ctl.unit.auto.h", en: "On: this controller connects as soon as it is plugged in. Nothing that plays changes when it does. Off: it is disconnected and waits for Connect.") }
     static var jog: String { L("ctl.unit.jog", en: "Set jog wheels…") }
     static var jogHelp: String { L("ctl.unit.jog.h", en: "One turn of the wheel tells Summit its size, so a scratch moves the track as far as your hand") }
-    static var levels: String { L("ctl.unit.levels", en: "MASTER and PHONES knobs turn Summit") }
-    static var levelsHelp: String { L("ctl.unit.levels.h", en: "Turn this off if the knobs turn the sound down twice: then only the controller's own volume follows them") }
+    static var levels: String { L("ctl.unit.levels", en: "Its level knobs turn Summit") }
+    static var levelsHelp: String { L("ctl.unit.levels.h", en: "MASTER and PHONES on the controller also turn Summit. Turn this off if the knobs turn the sound down twice: then only the controller's own volume follows them") }
     static func offer(_ p: String) -> String { L("ctl.unit.offer", en: "{p} is connected. Set its jog wheels with one turn, so scratches match your hand.", ["p": p]) }
     static var setNow: String { L("ctl.unit.setnow", en: "Set jog wheels") }
     static var close: String { L("ctl.unit.close", en: "Close. You can set them later in Controllers.") }
@@ -94,12 +94,13 @@ struct JogTurnView: View {
     let port: String
     @State private var ticks = 0
     @State private var short = false
+    @State private var unit = 0
     let close: () -> Void
     private let timer = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
 
     @discardableResult private func measure(_ on: Bool) -> Double? {
         guard let e = PerformModel.shared.engine else { return nil }
-        return (try? ControllerAPI.call(e, "jog.measure", ["on": on], as: Double?.self)) ?? nil
+        return (try? ControllerAPI.call(e, "jog.measure", ["on": on, "unit": CtlModel.unit(at: port)], as: Double?.self)) ?? nil
     }
     /// Opens it from a button; Done closes it, so do Esc and a click outside.
     static func open(_ port: String, state: PKScreenState, from v: NSView, below: Bool) {
@@ -124,11 +125,11 @@ struct JogTurnView: View {
             }
         }
         .padding(14)
-        .onAppear { measure(true) }
+        .onAppear { unit = CtlModel.unit(at: port); measure(true) }
         .onDisappear { measure(false) }
         .onReceive(timer) { _ in
             guard let e = PerformModel.shared.engine else { return }
-            let n = Int(((try? ControllerAPI.call(e, "jog.ticks", as: Double?.self)) ?? nil) ?? 0)
+            let n = Int(((try? ControllerAPI.call(e, "jog.ticks", ["unit": unit], as: Double?.self)) ?? nil) ?? 0)
             if n != ticks { ticks = n; short = false }
         }
     }

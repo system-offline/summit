@@ -24,6 +24,11 @@ final class CtlModel {
     private(set) var undoStack: [[ControllerBinding]] = []
     private(set) var message: String?
     private(set) var error: String?
+    /// [units] Every controller, and the one whose map, messages and learning the screen shows (0: the main one).
+    private(set) var units: [ControllerUnit] = []
+    private(set) var unit = 0
+    /// The two decks in the function table's columns (0: A B, 1: C D, 2: E F).
+    var deckPair = 0
     private(set) var link: ProLinkState?
     private(set) var linkMatch: [Int: ProLinkMatchResult] = [:]
 
@@ -97,8 +102,20 @@ final class CtlModel {
         PerformModel.shared.startAudio()
         guard let e = engine else { return }
         // Hot cue pad, a jog turn, the B volume fader, shift + cue (DJControl MIX map).
+        // [units] A box beside it, and a second controller, both simulated (no port is opened).
+        if ProcessInfo.processInfo.environment["SUMMIT_CONTROLLERS_UNIT"] != nil { demoUnits(e) }
         e.midiIn([0x96, 0x00, 0x7F, 0xB1, 0x0A, 0x01, 0xB2, 0x00, 0x50, 0x90, 0x03, 0x7F, 0x94, 0x06, 0x7F, 0x90, 0x03, 0x00, 0x91, 0x07, 0x7F])
         if let a = actions.first(where: { $0.id == "deck.loop" }) { learn(a, deck: 1, params: .object(["beats": .number(4)])) }
+    }
+
+    /// Simulated controllers beside the main one (tests and snapshots).
+    func demoUnits(_ e: Engine) {
+        for port in ["MIDI Mix", "DDJ-FLX4"] {
+            guard let m = try? mapObject(bestMap(for: port)) else { continue }
+            _ = try? ControllerAPI.call(e, "unit.add", ["port": port, "map": m, "virtual": true], as: Int.self)
+        }
+        poll()
+        if let u = ProcessInfo.processInfo.environment["SUMMIT_CONTROLLERS_UNIT"].flatMap(Int.init), u > 0 { select(u) }
     }
 
     private struct ShowRead: Sendable {
@@ -172,12 +189,65 @@ final class CtlModel {
         }
     }
 
+    // MARK: several controllers
+
+    /// The controllers the screen lists: the ports there are, then the added ones that aren't plugged in.
+    struct Port: Equatable {
+        var port: String
+        var unit: ControllerUnit?
+        var present: Bool
+    }
+    var portList: [Port] {
+        let ports = state?.ports ?? []
+        let there = ports.map { p in Port(port: p, unit: units.first { $0.port == p }, present: true) }
+        return there + units.compactMap { u in
+            guard let p = u.port, !ports.contains(p) else { return nil }
+            return Port(port: p, unit: u, present: u.connected)
+        }
+    }
+
+    /// Show another controller's map, messages and learning.
+    func select(_ id: Int) {
+        guard id != unit else { return }
+        if learning != nil { cancelLearn() }
+        unit = id
+        undoStack = []
+        monitor = []
+        lastSeq = 0; lastRevision = nil; lastGen = nil
+        state = nil; map = nil
+        poll()
+        firstDecks()
+    }
+
+    /// The table opens on the first decks the map plays (E F for a box beside the main controller).
+    private func firstDecks() { deckPair = min(2, max(0, ((map?.routing ?? []).compactMap { $0 }.min() ?? 0) / 2)) }
+
+    /// A controller's switch. On: it connects now if it is plugged in, and by itself from then on. Off: disconnected,
+    /// nothing stays held, and it stays so until Connect or the switch.
+    func setAuto(_ p: Port, _ on: Bool) {
+        CtlUnits.shared.change(p.port) { $0.auto = on }
+        if on {
+            if p.unit?.connected != true, p.present { connect(p.port) }
+        } else if let u = p.unit, let e = engine {
+            if unit == u.unit, u.unit != 0 { select(0) }
+            _ = try? ControllerAPI.call(e, u.unit == 0 ? "unit.on" : "unit.remove", ["unit": u.unit, "on": false], as: Bool.self)
+            poll()
+        }
+    }
+
+    /// The engine's number for the controller at `port` (0: the main one).
+    static func unit(at port: String) -> Int {
+        guard let e = PerformModel.shared.engine, let us = try? ControllerAPI.call(e, "units", as: [ControllerUnit].self) else { return 0 }
+        return us.first { $0.port == port }?.unit ?? 0
+    }
+
     /// What one background poll read (applied on main by `apply`).
     private struct PollRead: Sendable {
         var linkEpoch = 0
         var readEpoch = 0
         var hadEngine = false
         var state: ControllerEngineState?
+        var units: [ControllerUnit] = []
         var map: ControllerMapDoc??
         var monitor: [ControllerMonitorEntry] = []
         var link: ProLinkState??
@@ -203,6 +273,7 @@ final class CtlModel {
     private func noteEngine(_ e: Engine) {
         guard e !== polledEngine else { return }
         polledEngine = e
+        unit = 0
         readEpoch += 1
         lastSeq = 0; lastRevision = nil; lastGen = nil
         if !monitor.isEmpty { monitor = [] }
@@ -215,7 +286,7 @@ final class CtlModel {
     func pollInBackground() {
         guard !pollInFlight else { return }
         if let e = engine { noteEngine(e) }
-        let e = engine, since = lastSeq, rev = lastRevision, mapID = map?.id
+        let e = engine, since = lastSeq, rev = lastRevision, mapID = map?.id, unit = unit
         let now = CACurrentMediaTime()
         // [akdecks] Pro DJ Link: read every tick only while it runs; stopped or unknown, a probe now and then (2 s),
         // and after a failed read a growing back-off (1, 2, 4 … 10 s). Starting / stopping reads at once (`poll`).
@@ -239,10 +310,11 @@ final class CtlModel {
             if let e {
                 r.hadEngine = true
                 do {
-                    let st = try ControllerAPI.call(e, "state", as: ControllerEngineState.self)
+                    let st = try ControllerAPI.call(e, "state", ["unit": unit], as: ControllerEngineState.self)
                     r.state = st
-                    if st.revision != rev || mapID != st.map.id { r.map = .some(try? ControllerAPI.call(e, "map.get", as: ControllerMapDoc.self)) }
-                    r.monitor = try ControllerAPI.call(e, "monitor", ["since": since], as: [ControllerMonitorEntry].self)
+                    r.units = try ControllerAPI.call(e, "units", as: [ControllerUnit].self)
+                    if st.revision != rev || mapID != st.map.id { r.map = .some(try? ControllerAPI.call(e, "map.get", ["unit": unit], as: ControllerMapDoc.self)) }
+                    r.monitor = try ControllerAPI.call(e, "monitor", ["since": since, "unit": unit], as: [ControllerMonitorEntry].self)
                 } catch { r.error = error.localizedDescription }
             }
             if wantLink {
@@ -265,6 +337,7 @@ final class CtlModel {
             if let e = r.error, e != error { error = e }
             if let st = r.state {
                 if st != state { state = st }
+                if r.units != units { units = r.units }
                 if case .some(let m) = r.map, st.revision != lastRevision || map?.id != st.map.id {
                     let changed = lastRevision != nil && st.revision != lastRevision
                     lastRevision = st.revision
@@ -279,7 +352,7 @@ final class CtlModel {
                 if monitor.count > 60 { monitor.removeFirst(monitor.count - 60) }
             }
         } else if engine == nil, state != nil {
-            state = nil; map = nil; lastRevision = nil
+            state = nil; map = nil; units = []; lastRevision = nil
         }
         if case .some(let l) = r.link, r.linkEpoch == linkEpoch {
             if l != link { link = l }
@@ -304,15 +377,17 @@ final class CtlModel {
         if let e = engine {
             noteEngine(e)
             do {
-                let st = try ControllerAPI.call(e, "state", as: ControllerEngineState.self)
+                let st = try ControllerAPI.call(e, "state", ["unit": unit], as: ControllerEngineState.self)
                 if st != state { state = st }
+                let us = try ControllerAPI.call(e, "units", as: [ControllerUnit].self)
+                if us != units { units = us }
                 if st.revision != lastRevision || map?.id != st.map.id {
                     let changed = lastRevision != nil && st.revision != lastRevision
                     lastRevision = st.revision
-                    map = try? ControllerAPI.call(e, "map.get", as: ControllerMapDoc.self)
+                    map = try? ControllerAPI.call(e, "map.get", ["unit": unit], as: ControllerMapDoc.self)
                     if changed { autosave() }
                 }
-                let new = try ControllerAPI.call(e, "monitor", ["since": lastSeq], as: [ControllerMonitorEntry].self)
+                let new = try ControllerAPI.call(e, "monitor", ["since": lastSeq, "unit": unit], as: [ControllerMonitorEntry].self)
                 if let last = new.last {
                     lastSeq = last.seq
                     monitor.append(contentsOf: new)
@@ -322,7 +397,7 @@ final class CtlModel {
                 self.error = error.localizedDescription
             }
         } else if state != nil {
-            state = nil; map = nil; lastRevision = nil
+            state = nil; map = nil; units = []; lastRevision = nil
         }
         if link?.running == true || CACurrentMediaTime() >= linkNextProbe {
             var failed = false
@@ -336,23 +411,35 @@ final class CtlModel {
     // MARK: devices
 
     /// Connect to a port with the best map for it: the user's saved map, a built-in, rekordbox's CSV, or a new empty
-    /// map to learn into.
+    /// map to learn into. The first one is the main controller; with that one there, it is added beside it.
     func connect(_ port: String) {
         guard let e = engine else { return }
         let m = bestMap(for: port)
+        let main = units.first { $0.unit == 0 }
         do {
-            _ = try ControllerAPI.call(e, "connect", ["port": port, "map": try mapObject(m)], as: Bool.self)
+            // A box for decks C to F is never the main controller (as in the engine's own connecting).
+            let decks = (m.routing ?? []).compactMap { $0 }
+            let box = !decks.isEmpty && !decks.contains { $0 < 2 }
+            if box || (main?.port != nil && main?.port != port) {
+                let id = try ControllerAPI.call(e, "unit.add", ["port": port, "map": try mapObject(m)], as: Int.self)
+                select(id)
+            } else {
+                select(0)
+                _ = try ControllerAPI.call(e, "connect", ["port": port, "map": try mapObject(m)], as: Bool.self)
+            }
             message = CtlS.connectedWith(port, m.name)
             error = nil
         } catch { self.error = error.localizedDescription }
         poll()
+        firstDecks()
     }
 
-    func bestMap(for port: String) -> ControllerMapDoc {
+    func bestMap(for port: String) -> ControllerMapDoc { Self.bestMap(for: port, saved: saved, builtin: builtin, files: rekordboxFiles) }
+    nonisolated static func bestMap(for port: String, saved: [ControllerMapDoc], builtin: [ControllerMapDoc], files: [RekordboxCSVFile]) -> ControllerMapDoc {
         if let m = saved.first(where: { $0.matches(port: port) }) { return m }
         if let m = builtin.first(where: { $0.matches(port: port) }) { return m }
         let key = port.lowercased()
-        if let f = rekordboxFiles.first(where: { key.contains($0.name.lowercased()) || $0.name.lowercased().contains(key) }),
+        if let f = files.first(where: { key.contains($0.name.lowercased()) || $0.name.lowercased().contains(key) }),
            let r = try? ControllerAPI.call(nil, "rekordbox.import", ["path": f.path], as: RekordboxImport.self) {
             var m = r.map
             m.ports = [port]
@@ -369,11 +456,12 @@ final class CtlModel {
     func use(_ m: ControllerMapDoc) {
         guard let e = engine else { error = CtlS.needsAudio; return }
         do {
-            _ = try ControllerAPI.call(e, "map.set", key: "map", value: m, as: Bool.self)
+            _ = try ControllerAPI.call(e, "map.set", key: "map", value: m, unit: unit, as: Bool.self)
             undoStack = []
             message = CtlS.using(m.name)
         } catch { self.error = error.localizedDescription }
         poll()
+        firstDecks()
     }
 
     /// Edited maps are saved on every change. A built-in becomes the user's copy on the first edit.
@@ -383,9 +471,9 @@ final class CtlModel {
             m.source = "user"
             m.id = "user-" + m.id
             m.name = CtlS.myCopy(m.name)
-            if let e = engine { _ = try? ControllerAPI.call(e, "map.set", key: "map", value: m, as: Bool.self) }
+            if let e = engine { _ = try? ControllerAPI.call(e, "map.set", key: "map", value: m, unit: unit, as: Bool.self) }
             map = m
-        }
+            }
         save(m)
     }
 
@@ -464,15 +552,16 @@ final class CtlModel {
         if let m = map { pushUndo(m.inputs) }
         let t = ControllerLearnTarget(action: a.id, deck: a.deck ? deck : nil, params: params)
         do {
-            let data = try ControllerAPI.encoder.encode(t)
-            _ = try ControllerAPI.callJSON(e, "learn.arm", String(decoding: data, as: UTF8.self))
+            var p = try JSONSerialization.jsonObject(with: ControllerAPI.encoder.encode(t)) as? [String: Any] ?? [:]
+            p["unit"] = unit
+            _ = try ControllerAPI.call(e, "learn.arm", p, as: Bool.self)
             error = nil
         } catch { self.error = error.localizedDescription; _ = undoStack.popLast() }
         poll()
     }
 
     func cancelLearn() {
-        if let e = engine { _ = try? ControllerAPI.call(e, "learn.cancel", as: Bool.self) }
+        if let e = engine { _ = try? ControllerAPI.call(e, "learn.cancel", ["unit": unit], as: Bool.self) }
         _ = undoStack.popLast()
         poll()
     }
@@ -495,7 +584,7 @@ final class CtlModel {
     private func setInputs(_ inputs: [ControllerBinding], undoable: Bool) {
         guard let e = engine, let m = map else { return }
         if undoable { pushUndo(m.inputs) }
-        do { _ = try ControllerAPI.call(e, "map.set_inputs", key: "inputs", value: inputs, as: Bool.self) }
+        do { _ = try ControllerAPI.call(e, "map.set_inputs", key: "inputs", value: inputs, unit: unit, as: Bool.self) }
         catch { self.error = error.localizedDescription }
         poll()
     }

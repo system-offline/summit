@@ -49,6 +49,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Tails on a big system:** the bass of echoes and reverb stays in the middle, the reverb steps back a little under the track, and a faint metallic repeat in every reverb tail is gone.
 - **Sampler:** 16 pads in four banks for your own horns, shouts, drops and loops. Drop a file or track on a pad, or keep a deck's running loop, then play it from the screen or the SAMPLER pads of the DDJ-FLX10, XDJ-AZ and DDJ-FLX4. Loops start on the beat and follow the master tempo.
 - **Limiter:** short peaks no longer pull the whole mix down for seconds; only real bass is held. A rare full-level peak after a quiet passage is fixed, and TRIM's help says when a dynamic track's gain leans on the limiter.
+- **Several controllers at once:** each keeps its own mapping, lights and MIDI learn, and pulling one out never touches the music or the others. Maps reach decks E and F and the rest of the effect and filter controls, and there is a map for the Akai MIDImix (not yet tried on a real one).
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

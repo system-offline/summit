@@ -58,6 +58,11 @@ pub enum Character {
     Acid,
 }
 
+impl Character {
+    /// [units] In the order a knob or button row shows them.
+    pub const ALL: [Character; 4] = [Character::Smooth, Character::Classic, Character::Warm, Character::Acid];
+}
+
 /// What a character is made of.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Voice {

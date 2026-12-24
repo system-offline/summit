@@ -44,11 +44,11 @@ public enum ControllerAPI {
         return try decoder.decode(T.self, from: try callJSON(engine, method, pj))
     }
 
-    /// Call with an Encodable value under `key` (maps, bindings).
-    public static func call<T: Decodable, P: Encodable>(_ engine: Engine?, _ method: String, key: String, value: P,
+    /// Call with an Encodable value under `key` (maps, bindings), for controller `unit` (0: the main one).
+    public static func call<T: Decodable, P: Encodable>(_ engine: Engine?, _ method: String, key: String, value: P, unit: Int = 0,
                                                         as: T.Type = T.self) throws -> T {
         let v = String(decoding: try encoder.encode(value), as: UTF8.self)
-        return try decoder.decode(T.self, from: try callJSON(engine, method, "{\"\(key)\":\(v)}"))
+        return try decoder.decode(T.self, from: try callJSON(engine, method, "{\"\(key)\":\(v),\"unit\":\(unit)}"))
     }
 
     public static func encodeMap(_ m: ControllerMapDoc) throws -> Data { try encoder.encode(m) }
@@ -115,6 +115,7 @@ public struct ControllerOptions: Codable, Equatable, Sendable {
     public var pitchTakeover: Double?
     public var ledOn: Int?
     public var ledOff: Int?
+    public var centerZone: Double?
 }
 
 public struct ControllerBinding: Codable, Equatable, Hashable, Sendable {
@@ -223,6 +224,17 @@ public struct ControllerEngineState: Codable, Equatable, Sendable {
     public var shift: Bool
     public var vinyl: Bool
     public var learn: ControllerLearnState
+}
+
+/// [units] One of the connected controllers: 0 is the main one, others were added beside it.
+public struct ControllerUnit: Codable, Equatable, Sendable, Identifiable {
+    public var unit: Int
+    public var port: String?
+    public var connected: Bool
+    public var on: Bool
+    public var map: ControllerMapSummary
+    public var revision: UInt64
+    public var id: Int { unit }
 }
 
 public struct ControllerMonitorEntry: Codable, Equatable, Sendable, Identifiable {
