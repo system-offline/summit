@@ -430,7 +430,11 @@ impl Deck {
             eq_s: [Smooth::new(1.0, sr, 8.0); 3],
             isolator: true,
             eq_mix: Smooth::new(0.0, sr, 10.0),
-            iso: Isolator::new(sr),
+            iso: {
+                let mut iso = Isolator::new(sr);
+                iso.set_low(crate::dsp::ISO_LOW_HZ, sr); // (the mixer starts in isolator mode)
+                iso
+            },
             dj: crate::djfilter::DjFilter::new(sr),
             #[cfg(feature = "keylock")]
             stretch,
@@ -1360,6 +1364,7 @@ impl Deck {
         self.eq_mix.set(if flat { 0.0 } else { 1.0 });
     }
     pub fn set_isolator(&mut self, on: bool) {
+        self.iso.set_low(if on { crate::dsp::ISO_LOW_HZ } else { crate::dsp::EQ_LOW_HZ }, self.sr as f32);
         self.isolator = on;
         (0..3).for_each(|b| self.set_eq(b, self.eq[b]));
     }
