@@ -18,6 +18,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Dropping a track works on the whole deck.** The upper part often did nothing, because an invisible list of another screen caught the track.
 - **SYNC stays on when you load the next track,** and matches the new track's tempo.
 - **Cleaner, fuller filter.** The resonance stays smooth at any cutoff, nothing changes just off the center, and Drive keeps the track's body and top end instead of making it quieter and duller.
+- **New, much bigger reverb** (Reverb and Space): a dense, smooth, wide wash with no metallic ring, the bass kept out, and equally loud at every beat value. Turn Space back to the center and the tail rings out.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
