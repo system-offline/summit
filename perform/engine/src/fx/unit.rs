@@ -220,10 +220,7 @@ impl FxUnit {
         }
     }
 
-    /// [units] The second knob and the ranges, for controllers' lights and soft takeover.
-    pub fn param(&self) -> f64 {
-        self.param_by[self.next_kind.unwrap_or(self.kind).index()]
-    }
+    /// [units]
     pub fn bands(&self) -> u8 {
         self.bands
     }
@@ -287,6 +284,10 @@ impl FxUnit {
             bpm: self.clock.bpm,
             time_ms: self.time_frames / self.sr as f64 * 1000.0 * if self.clock.bpf > 0.0 { 1.0 } else { 0.0 },
             locked: self.clock.locked,
+            param: self.param_by[kind.index()],
+            bands: self.bands,
+            quantize: self.quantize,
+            tempo: self.tempo,
         }
     }
 

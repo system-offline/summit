@@ -144,6 +144,7 @@ pub struct Core {
     /// Each channel before its colour FX (only filled while one with a tail is on).
     dry: Vec<f32>,
     colour_kind: crate::fx::ColourKind,
+    filter_shape: crate::djfilter::Shape,
     gbuf: Vec<f32>,
     pbuf: Vec<f32>,
     mpar: Vec<f32>,
@@ -152,8 +153,6 @@ pub struct Core {
     tmp: Vec<f32>,
     /// [fidelity] True-peak / LUFS meters and the master block they read.
     meters: crate::meter::Meters,
-    /// [units] As last set (every deck and colour filter has the same).
-    filter_shape: crate::djfilter::Shape,
     filter_character: crate::djfilter::Character,
     mbuf: Vec<f32>,
     /// Look-ahead limiters: master, cue. `limiting`: they are in the path (`set_output_limiter`).
@@ -554,6 +553,10 @@ impl Core {
             FxBands { unit, bands } => self.fx[unit as usize].set_bands(bands),
             FxQuantize { on } => self.fx.iter_mut().for_each(|u| u.quantize = on),
             FxTempo { bpm } => self.fx.iter_mut().for_each(|u| u.tempo = bpm),
+            ColourParam { kind: crate::fx::ColourKind::Filter, value } => {
+                let s = crate::djfilter::Shape { resonance: value.clamp(0.0, 1.0), ..self.filter_shape };
+                self.handle(FilterShape { resonance: s.resonance, width: s.width, drive: s.drive });
+            }
             ColourParam { kind, value } => self.colour.iter_mut().chain(&mut self.colour_out).for_each(|c| c.set_param(kind, value)),
             FxPart { unit, part } => self.fx[unit as usize].part = part,
             FxPad { unit, deck, kind, beats, part, down } => {
@@ -1091,11 +1094,6 @@ impl Core {
     fn knob_snap(&self) -> crate::state::KnobSnap {
         let s = self.filter_shape;
         crate::state::KnobSnap {
-            fx_param: std::array::from_fn(|u| self.fx[u].param()),
-            fx_bands: std::array::from_fn(|u| self.fx[u].bands()),
-            fx_quantize: self.fx[0].quantize,
-            fx_tempo: self.fx[0].tempo,
-            colour_param: self.colour[0].param_of(self.colour_kind),
             filter: [s.resonance, s.width, s.drive],
             filter_character: self.filter_character,
             fx_steps: std::array::from_fn(|u| self.fx[u].steps()),
@@ -1108,6 +1106,7 @@ impl Core {
             kind: self.colour_kind,
             value: std::array::from_fn(|d| self.colour[d].value),
             active: std::array::from_fn(|d| self.colour[d].active() || self.colour_out[d].active()),
+            param: if self.colour_kind == crate::fx::ColourKind::Filter { self.filter_shape.resonance } else { self.colour[0].param_now() },
         }
     }
 

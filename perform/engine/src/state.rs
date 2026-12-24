@@ -107,17 +107,9 @@ pub struct Snapshot {
     pub knobs: KnobSnap,
 }
 
-/// [units] Settings a hardware knob or light shows: effect ranges and second knobs, the filter's sound.
+/// [units] Settings a hardware knob or light shows and the effects' own snapshots don't have.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KnobSnap {
-    /// Per unit: the second knob of the effect chosen (0.5 = as made) and the ranges (bits 1 low, 2 mid, 4 high).
-    pub fx_param: [f64; crate::fx::FX_UNITS],
-    pub fx_bands: [u8; crate::fx::FX_UNITS],
-    pub fx_quantize: bool,
-    /// Tapped tempo, 0 = the track's.
-    pub fx_tempo: f64,
-    /// The PARAMETER of the colour effect chosen.
-    pub colour_param: f64,
     /// Resonance, width, drive.
     pub filter: [f64; 3],
     pub filter_character: crate::djfilter::Character,

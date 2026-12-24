@@ -225,20 +225,24 @@ typedef struct {
     bool active;
     bool needs_stems;
     bool locked;
-    uint8_t _pad;
+    uint8_t bands; /* ranges it works on: 1 low, 2 mid, 4 high */
     double beats;
     double ms;
     double depth;
     double bpm;
     double time_ms;
+    double param; /* the effect's second knob, 0..1 */
 } PEFxUnit;
 
 typedef struct {
     PEFxUnit units[PE_FX_UNITS];
     uint8_t colour_kind; /* pe_fx_colour_name(colour_kind) */
     bool colour_active[PE_DECKS];
-    uint8_t _pad[7];
+    bool quantize;
+    uint8_t _pad[6];
     double colour_value[PE_DECKS];
+    double colour_param; /* PARAMETER of the type chosen */
+    double tempo; /* tapped, 0 = the tracks' */
 } PEFxFrame;
 
 typedef struct {

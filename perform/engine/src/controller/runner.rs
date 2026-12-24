@@ -135,7 +135,7 @@ pub struct Runner {
     now: f64,
     steps: HashMap<String, f64>,
     picks: HashMap<String, usize>,
-    /// X-PAD per effect unit: finger down (None: this controller sends no touch), beat waiting for the finger.
+    /// X-PAD per effect unit: finger down (None: no touch seen yet), beat waiting for the finger.
     pad_touch: [Option<bool>; crate::fx::FX_UNITS],
     pad_beat: [Option<f64>; crate::fx::FX_UNITS],
     /// [ctlview] Further commands of the message being mapped (one control, several commands).
@@ -144,6 +144,8 @@ pub struct Runner {
     /// The unit's effect was chosen with fewer frequency ranges (LOW CUT ECHO).
     ranged: [bool; crate::fx::FX_UNITS],
     epoch: std::time::Instant,
+    /// [fx] The unit was on already when its X-PAD was touched (letting go leaves it on).
+    xpad_was_on: [Option<bool>; crate::fx::FX_UNITS],
     /// Bumped whenever the map changes (set, learn, edit): the app saves on change.
     pub revision: u64,
 }
@@ -199,6 +201,7 @@ impl Runner {
             taps: Vec::new(),
             ranged: [false; crate::fx::FX_UNITS],
             epoch: std::time::Instant::now(),
+            xpad_was_on: Default::default(),
             revision: 0,
         };
         r.reindex();
@@ -254,6 +257,7 @@ impl Runner {
     /// Fresh connection: the controller's next position dump is taken as-is.
     pub fn reset_connection(&mut self) {
         self.takeover.clear();
+        self.held.clear();
         self.fourteen.clear();
         self.running_status = None;
         self.partial.clear();
@@ -265,6 +269,7 @@ impl Runner {
         self.picks.clear();
         self.pad_touch = Default::default();
         self.pad_beat = Default::default();
+        self.xpad_was_on = Default::default();
     }
 
     /// [units] The controller went away (unplugged, switched off, another map): whatever its buttons held is let go.
@@ -274,6 +279,7 @@ impl Runner {
         self.touch = [false; MAX_DECKS];
         self.pad_touch = Default::default();
         self.pad_beat = Default::default();
+        self.xpad_was_on = Default::default();
         self.held.drain(..).map(|(_, _, c)| c).collect()
     }
 
@@ -328,12 +334,13 @@ impl Runner {
             Command::HeadphoneVolume { .. } => "headphone_volume".into(),
             Command::CueMix { .. } => "cue_mix".into(),
             // [units] A second knob belongs to the effect: another effect brings its own value.
-            Command::FxParam { unit, .. } | Command::FxSelect { unit, .. } | Command::FxKindStep { unit, .. } => format!("fx.param/{unit}"),
-            Command::ColourParam { .. } | Command::ColourSelect { .. } => "colour.second".into(),
+            Command::FxParam { unit, .. } | Command::FxPad { unit, .. } | Command::FxSelect { unit, .. } | Command::FxKindStep { unit, .. } => format!("fx.param/{unit}"),
+            Command::ColourParam { kind: crate::fx::ColourKind::Filter, .. } => return vec![FILTER_KNOBS[0].into(), "colour.parameter".into()],
+            Command::ColourParam { .. } | Command::ColourSelect { .. } => "colour.parameter".into(),
             // (the resonance is also the color Filter's PARAM)
-            Command::FilterKnob { knob: 0, .. } => return vec![FILTER_KNOBS[0].into(), "colour.second".into()],
+            Command::FilterKnob { knob: 0, .. } => return vec![FILTER_KNOBS[0].into(), "colour.parameter".into()],
             Command::FilterKnob { knob, .. } => FILTER_KNOBS[(knob as usize).min(2)].into(),
-            Command::FilterShape { .. } => return FILTER_KNOBS.into_iter().chain(["colour.second"]).map(String::from).collect(),
+            Command::FilterShape { .. } => return FILTER_KNOBS.into_iter().chain(["colour.parameter"]).map(String::from).collect(),
             _ => return Vec::new(),
         }]
     }
@@ -630,7 +637,8 @@ impl Runner {
             });
             if let Some(i) = hit {
                 let (c, n) = self.exec(i, d2, snap, false);
-                if let Some(up) = c.as_ref().filter(|_| d2 > 0).and_then(|c| release_of(c, &self.map.inputs[i].action)) {
+                let stays = matches!(c, Some(Command::FxOn { unit, .. }) if self.xpad_was_on[unit as usize] == Some(true));
+                if let Some(up) = c.as_ref().filter(|_| d2 > 0 && !stays).and_then(|c| release_of(c, &self.map.inputs[i].action)) {
                     self.held.retain(|h| h.0 != key);
                     self.held.push((key, i, up));
                 }
@@ -669,6 +677,7 @@ impl Runner {
         match *c {
             Command::JogTouch { deck, .. } if (deck as usize) < MAX_DECKS => self.touch[deck as usize] = false,
             Command::FxOn { unit, .. } => {
+                self.xpad_was_on[unit as usize] = None;
                 if let Some(t) = &mut self.pad_touch[unit as usize] {
                     *t = false;
                 }
@@ -822,13 +831,13 @@ impl Runner {
             }
             // [units]
             "fx.band_toggle" => {
-                let bands = param("bands").unwrap_or(0.0) as u8 & 7;
+                let bands = band_bit(&b.params);
                 if bands == 0 {
                     return (None, Some("range button without a range".into()));
                 }
                 cmd(Command::FxBandToggle { unit: fx_unit(&b.params), bands })
             }
-            "fx.quantize_toggle" => cmd(Command::FxQuantize { on: !snap.knobs.fx_quantize }),
+            "fx.quantize_toggle" => cmd(Command::FxQuantize { on: !snap.fx[0].quantize }),
             // One button for one effect: on with it, off again; a unit busy with another effect changes to this one.
             "fx.kind_toggle" => {
                 let u = fx_unit(&b.params);
@@ -882,7 +891,15 @@ impl Runner {
                 if let Some(beats) = self.pad_beat[u as usize].take().filter(|_| press) {
                     self.before.push(Command::FxBeats { unit: u, beats });
                 }
-                cmd(Command::FxOn { unit: u, on: press })
+                let was = &mut self.xpad_was_on[u as usize];
+                if press {
+                    was.get_or_insert(snap.fx[u as usize].on);
+                    cmd(Command::FxOn { unit: u, on: true })
+                } else if was.take() == Some(true) {
+                    (None, Some("it was on before: it stays on".into()))
+                } else {
+                    cmd(Command::FxOn { unit: u, on: false })
+                }
             }
             "deck.play_toggle" => cmd(Command::TogglePlay { deck: d }),
             "deck.play" => cmd(Command::Play { deck: d }),
@@ -1038,6 +1055,12 @@ impl Runner {
         (n > 1 && span > 0.0).then(|| (60.0 * (n - 1) as f64 / span).clamp(20.0, 400.0))
     }
 
+    /// A knob whose value belongs to the effect chosen: it takes over where that one stands, never jumping there.
+    fn waiting(&mut self, key: String) -> String {
+        self.takeover.entry(key.clone()).or_insert(Takeover { last_hw: None, needs_pickup: true });
+        key
+    }
+
     fn rel_delta(&self, b: &Binding, v: u8) -> f64 {
         let enc = if b.enc.is_relative() { b.enc } else { Encoding::RelTwos };
         let mut x = enc.delta(v) * b.scale.unwrap_or(1.0);
@@ -1070,6 +1093,11 @@ impl Runner {
     fn pick(&mut self, b: &Binding, v: f64, snap: &Snapshot) -> Out {
         let u = fx_unit(&b.params);
         let fx = &snap.fx[u as usize];
+        if b.action == "fx.xpad" && !fx.kind.uses_time() {
+            // Nothing to time in this effect: the strip is its depth.
+            let on = self.pad_touch[u as usize] != Some(false);
+            return (on.then_some(Command::FxDepth { unit: u, value: v }), None);
+        }
         let beats = fx.kind.beat_list();
         let n = match b.action.as_str() {
             "fx.kind_pick" => crate::fx::FX_KINDS,
@@ -1087,6 +1115,10 @@ impl Runner {
         let i = (x as usize).min(n - 1);
         self.picks.insert(key, i);
         let pad = b.action == "fx.xpad";
+        if pad && fx.ms == 0.0 && fx.beats == beats[i] {
+            self.pad_beat[u as usize] = None;
+            return (None, None);
+        }
         if last.is_none() && !pad {
             return (None, Some("knob position noted".into()));
         }
@@ -1097,8 +1129,8 @@ impl Runner {
             "filter.character_pick" => Command::FilterCharacter { character: crate::djfilter::Character::ALL[i] },
             _ => Command::FxBeats { unit: u, beats: beats[i] },
         };
-        if pad && self.pad_touch[u as usize] != Some(true) {
-            // Not touched: the beat waits for the finger (a strip still reports while the finger lifts).
+        if pad && self.pad_touch[u as usize] == Some(false) {
+            // The finger is off: the beat waits for the next touch (a strip still reports while the finger lifts).
             self.pad_beat[u as usize] = Some(beats[i]);
             return (None, Some("X-PAD: waits for the touch".into()));
         }
@@ -1148,7 +1180,7 @@ impl Runner {
             return self.pick(b, raw, snap);
         }
         let zone = self.map.options.center_zone;
-        let centred = matches!(action, "deck.trim" | "deck.eq_low" | "deck.eq_mid" | "deck.eq_high" | "deck.filter" | "colour.param" | "fx.param" | "colour.second");
+        let centred = matches!(action, "deck.trim" | "deck.eq_low" | "deck.eq_mid" | "deck.eq_high" | "deck.filter" | "colour.param" | "fx.param" | "colour.parameter");
         let raw = if centred && (raw - 0.5).abs() < zone { 0.5 } else { raw };
         let v = if pitch { raw * 2.0 - 1.0 } else { raw };
         let ds = &snap.decks[d as usize];
@@ -1190,12 +1222,12 @@ impl Runner {
             }
             "fx.param" => {
                 let u = fx_unit(&b.params);
-                (Command::FxParam { unit: u, value: v }, snap.knobs.fx_param[u as usize], format!("fx.param/{u}"))
+                (Command::FxParam { unit: u, value: v }, snap.fx[u as usize].param, self.waiting(format!("fx.param/{u}")))
             }
-            "colour.second" if snap.colour.kind == crate::fx::ColourKind::Off => return (None, Some("no color effect chosen".into())),
-            // The Filter's PARAMETER is its resonance.
-            "colour.second" if snap.colour.kind == crate::fx::ColourKind::Filter => (Command::FilterKnob { knob: 0, value: v }, snap.knobs.filter[0], action.into()),
-            "colour.second" => (Command::ColourParam { kind: snap.colour.kind, value: v }, snap.knobs.colour_param, action.into()),
+            "colour.parameter" if snap.colour.kind == crate::fx::ColourKind::Off => return (None, Some("no color effect chosen".into())),
+            "colour.parameter" => {
+                (Command::ColourParam { kind: snap.colour.kind, value: v }, snap.colour.param, self.waiting("colour.parameter".into()))
+            }
             "filter.resonance" => (Command::FilterKnob { knob: 0, value: v }, snap.knobs.filter[0], action.into()),
             "filter.width" => (Command::FilterKnob { knob: 1, value: v }, snap.knobs.filter[1], action.into()),
             "filter.drive" => (Command::FilterKnob { knob: 2, value: v }, snap.knobs.filter[2], action.into()),
@@ -1268,15 +1300,9 @@ impl Runner {
                     i < 8 && !s.hotcues[i].is_nan()
                 }
                 "deck.loop" => s.loop_beats == p("beats").unwrap_or(-1.0),
-                "fx.on" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "deck.stem_on" => {
+                "fx.on" | "fx.band" | "fx.quantize" | "fx.tempo" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "deck.stem_on" => {
                     fx_led(&l.state, &l.params, deck.unwrap_or(0), snap)
                 }
-                "fx.band" => {
-                    let bits = p("bands").unwrap_or(0.0) as u8 & 7;
-                    bits != 0 && snap.knobs.fx_bands[fx_unit(&l.params) as usize] & bits == bits
-                }
-                "fx.quantize" => snap.knobs.fx_quantize,
-                "fx.tapped" => snap.knobs.fx_tempo > 0.0,
                 "eq.isolator" => snap.decks[0].isolator,
                 "fx.kind_on" => {
                     let fx = &snap.fx[fx_unit(&l.params) as usize];
@@ -1328,6 +1354,16 @@ fn release_of(c: &Command, action: &str) -> Option<Command> {
     })
 }
 
+/// The range a button names: `band` low / mid / hi (0 = none).
+fn band_bit(p: &Value) -> u8 {
+    match p.get("band").and_then(|v| v.as_str()) {
+        Some("low") => 1,
+        Some("mid") => 2,
+        Some("hi") => 4,
+        _ => 0,
+    }
+}
+
 fn character(p: &Value) -> Option<crate::djfilter::Character> {
     serde_json::from_value(p.get("character")?.clone()).ok()
 }
@@ -1350,7 +1386,7 @@ fn level(state: &str, p: &Value, d: usize, snap: &Snapshot) -> Option<f64> {
     let place = |i: usize, n: usize| i as f64 / (n - 1).max(1) as f64;
     Some(match state {
         "fx.depth" => fx.depth,
-        "fx.param" => snap.knobs.fx_param[u],
+        "fx.param" => fx.param,
         "fx.beat" => {
             let l = fx.kind.beat_list();
             place(l.iter().position(|b| (b - fx.beats).abs() < 1e-9).unwrap_or(0), l.len())
@@ -1360,8 +1396,7 @@ fn level(state: &str, p: &Value, d: usize, snap: &Snapshot) -> Option<f64> {
             let n = shown_decks(p) as usize;
             place(if fx.channel == crate::fx::MASTER { n } else { fx.channel as usize }, n + 1)
         }
-        "colour.second" if snap.colour.kind == crate::fx::ColourKind::Filter => snap.knobs.filter[0],
-        "colour.second" => snap.knobs.colour_param,
+        "colour.parameter" => snap.colour.param,
         "filter.resonance" => snap.knobs.filter[0],
         "filter.width" => snap.knobs.filter[1],
         "filter.drive" => snap.knobs.filter[2],
@@ -1440,6 +1475,12 @@ fn fx_led(state: &str, p: &Value, d: usize, snap: &Snapshot) -> bool {
     match state {
         "fx.on" => fx.on,
         "fx.channel" => fx_channel(p) == Some(fx.channel),
+        "fx.band" => {
+            let bit = band_bit(p);
+            bit != 0 && fx.bands & bit != 0
+        }
+        "fx.quantize" => fx.quantize,
+        "fx.tempo" => fx.tempo > 0.0,
         "fx.part" => part != 0 && fx.part & part == part,
         "fx.kind" => fx_kind(p).is_ok_and(|k| k == fx.kind),
         "fx.pad" => {

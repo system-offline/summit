@@ -174,7 +174,7 @@
   {
    "midi": "B0 19",
    "enc": "abs7",
-   "action": "colour.second",
+   "action": "colour.parameter",
    "label": "COLOR PARAM"
   },
   {
@@ -237,7 +237,7 @@
    "action": "fx.band_toggle",
    "params": {
     "unit": 0,
-    "bands": 1
+    "band": "low"
    },
    "label": "FX 1 LOW"
   },
@@ -247,7 +247,7 @@
    "action": "fx.band_toggle",
    "params": {
     "unit": 0,
-    "bands": 2
+    "band": "mid"
    },
    "label": "FX 1 MID"
   },
@@ -257,7 +257,7 @@
    "action": "fx.band_toggle",
    "params": {
     "unit": 0,
-    "bands": 4
+    "band": "hi"
    },
    "label": "FX 1 HI"
   },
@@ -460,7 +460,7 @@
    "state": "fx.band",
    "params": {
     "unit": 0,
-    "bands": 1
+    "band": "low"
    }
   },
   {
@@ -468,7 +468,7 @@
    "state": "fx.band",
    "params": {
     "unit": 0,
-    "bands": 2
+    "band": "mid"
    }
   },
   {
@@ -476,12 +476,12 @@
    "state": "fx.band",
    "params": {
     "unit": 0,
-    "bands": 4
+    "band": "hi"
    }
   },
   {
    "midi": "90 0F",
-   "state": "fx.tapped"
+   "state": "fx.tempo"
   },
   {
    "midi": "90 10",

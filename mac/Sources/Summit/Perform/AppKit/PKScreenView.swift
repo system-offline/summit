@@ -268,7 +268,7 @@ import SwiftUI
     private func refresh() {
         if let v = fxStrip {
             let open = ui.fxOverride ?? PKPrefs.shared.fxOpen
-            let why = !(model.deckCount >= 6 || model.deckCount == 4 && ui.height < 860)   // [fixperf] short 4-deck: the why is the tooltip
+            let why = model.deckCount < 4 && ui.height >= 860   // [fixperf] with more decks or a short screen the browser needs the room: the why is the tooltip
             v.open = open; v.whyLine = why
             let h = PerformFXStripView.height(open: open, whyLine: why)
             if h != fxStripHeight {

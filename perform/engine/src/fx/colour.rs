@@ -163,9 +163,9 @@ impl ColourFx {
         }
     }
 
-    /// [units] PARAMETER of `k` as set.
-    pub fn param_of(&self, k: ColourKind) -> f64 {
-        self.param_by[k.index()]
+    /// PARAMETER of the type chosen.
+    pub fn param_now(&self) -> f64 {
+        self.param_by[self.kind().index()]
     }
 
     /// Resonance, width and drive of the Filter.

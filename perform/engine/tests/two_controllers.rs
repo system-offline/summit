@@ -52,8 +52,6 @@ fn quiet() -> Snapshot {
         d.eq = [0.5; 3];
         d.filter = 0.5;
     }
-    s.knobs.fx_param = [0.5; 3];
-    s.knobs.fx_bands = [7; 3];
     s.knobs.filter = [0.4, 1.0, 0.0];
     s
 }
@@ -325,9 +323,9 @@ fn encoder_clicks_inside_one_block_all_count() {
             {"midi": "BF 40", "enc": "rel_twos", "action": "fx.kind_step", "params": {"unit": 1}},
             {"midi": "BF 41", "enc": "rel_twos", "action": "fx.beat_step", "params": {"unit": 1}},
             {"midi": "BF 42", "enc": "rel_twos", "action": "fx.channel_step", "params": {"unit": 1, "decks": 6}},
-            {"midi": "90 24", "action": "fx.band_toggle", "params": {"unit": 1, "bands": 1}},
-            {"midi": "90 25", "action": "fx.band_toggle", "params": {"unit": 1, "bands": 2}},
-            {"midi": "90 26", "action": "fx.band_toggle", "params": {"unit": 1, "bands": 4}},
+            {"midi": "90 24", "action": "fx.band_toggle", "params": {"unit": 1, "band": "low"}},
+            {"midi": "90 25", "action": "fx.band_toggle", "params": {"unit": 1, "band": "mid"}},
+            {"midi": "90 26", "action": "fx.band_toggle", "params": {"unit": 1, "band": "hi"}},
             {"midi": "B0 01", "enc": "abs7", "action": "filter.resonance"},
             {"midi": "B0 02", "enc": "abs7", "action": "filter.width"},
             {"midi": "B0 03", "enc": "abs7", "action": "filter.drive"},
@@ -360,8 +358,8 @@ fn encoder_clicks_inside_one_block_all_count() {
     assert!((0..6).all(|d| seen.contains(&d)) && seen.contains(&MASTER), "{seen:?}");
     // LOW and MID off in one go; the last range can't be switched off.
     let s = go(&mut c, &mut h, &[0x90, 0x24, 127, 0x90, 0x25, 127]);
-    assert_eq!(s.knobs.fx_bands[1], 4);
-    assert_eq!(go(&mut c, &mut h, &[0x90, 0x26, 127]).knobs.fx_bands[1], 4);
+    assert_eq!(s.fx[1].bands, 4);
+    assert_eq!(go(&mut c, &mut h, &[0x90, 0x26, 127]).fx[1].bands, 4);
     // Three filter knobs in one block (SEND ALL): none loses another's value.
     let s = go(&mut c, &mut h, &[0xB0, 1, 127, 0xB0, 2, 0, 0xB0, 3, 127]);
     assert_eq!(s.knobs.filter, [1.0, 0.0, 1.0]);
@@ -379,7 +377,8 @@ fn x_pad_is_on_while_touched_at_the_beat_under_the_finger() {
     let s = quiet();
     let list = s.fx[0].kind.beat_list();
     let pos = |v: u8| [0xBF, 0x15, v, 0xBF, 0x35, 0];
-    assert!(r.feed(&pos(0), &s).is_empty(), "position before the finger is known: waits");
+    r.feed(&[0x9F, 0x50, 127, 0x9F, 0x50, 0], &s);
+    assert!(r.feed(&pos(0), &s).is_empty(), "the finger is off: the beat waits");
     let on = r.feed(&[0x9F, 0x50, 127], &s);
     assert_eq!(on, [Command::FxBeats { unit: 0, beats: list[0] }, Command::FxOn { unit: 0, on: true }], "the beat first, then on");
     assert_eq!(r.feed(&pos(127), &s), [Command::FxBeats { unit: 0, beats: *list.last().unwrap() }]);
@@ -435,10 +434,10 @@ fn lights_and_rings_show_values() {
     assert_eq!(val("fx.depth", json!({"unit": 1, "lo": 1, "hi": 11}), &s), 6, "a ring with 11 lights");
     s.fx[1].channel = MASTER;
     assert_eq!(val("fx.channel_at", json!({"unit": 1, "lo": 0, "hi": 6}), &s), 6);
-    s.knobs.fx_bands[0] = 0b110;
-    assert_eq!(val("fx.band", json!({"unit": 0, "bands": 1}), &s), 0);
-    assert_eq!(val("fx.band", json!({"unit": 0, "bands": 4}), &s), 127);
-    s.knobs.fx_quantize = true;
+    s.fx[0].bands = 0b110;
+    assert_eq!(val("fx.band", json!({"unit": 0, "band": "low"}), &s), 0);
+    assert_eq!(val("fx.band", json!({"unit": 0, "band": "hi"}), &s), 127);
+    s.fx[0].quantize = true;
     assert_eq!(val("fx.quantize", json!({}), &s), 127);
     assert_eq!(val("filter.width", json!({"lo": 0, "hi": 127}), &s), 127);
 }

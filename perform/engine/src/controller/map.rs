@@ -198,12 +198,12 @@ pub struct Led {
     /// `deck.loaded`, `deck.hotcue` {index}, `deck.loop` {beats}, `deck.loop_active`, `deck.master`,
     /// `deck.quantize`, `deck.key_sync`; [fx] `fx.on` {unit}, `fx.channel` {unit, channel},
     /// `fx.part` {unit, part}, `fx.kind` {unit, kind}, `fx.pad` {unit, kind, beats}, `colour.kind`
-    /// {kind}, `deck.stem_on` {part}; `fx.band` {unit, bands}, `fx.quantize`, `fx.tapped`, `eq.isolator`,
+    /// {kind}, `deck.stem_on` {part}; `fx.band` {unit, band}, `fx.quantize`, `fx.tempo`, `eq.isolator`,
     /// `fx.kind_on` {unit, kind}, `fx.frozen` {unit}, `fx.steps` {unit, pattern}, `filter.character` {character}.
     ///
     /// With `lo` and `hi` in `params` it is a light that shows a value (a ring, a meter): the message's value goes
     /// from `lo` to `hi` with `fx.depth` / `fx.param` / `fx.beat` / `fx.kind_at` / `fx.channel_at` {unit},
-    /// `colour.second`, `filter.resonance` / `.width` / `.drive`, `deck.volume`, `deck.trim`, `deck.eq_low` /
+    /// `colour.parameter`, `filter.resonance` / `.width` / `.drive`, `deck.volume`, `deck.trim`, `deck.eq_low` /
     /// `_mid` / `_high`, `deck.filter`, `colour.param`, `crossfader`, `master_volume`, `headphone_volume`, `cue_mix`.
     pub state: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -349,21 +349,23 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("fx.channel", Bt, false, "channel", "fx", "Beat FX channel select", "ビートFX チャンネル選択"),
     a("fx.part_toggle", Bt, false, "part", "fx", "Stem FX part (vocal / drums / inst)", "ステムFX パート"),
     a("fx.pad", Bt, true, "kind", "fx", "Pad FX (while held)", "パッドFX（押している間）"),
+    a("fx.param", Ab, false, "unit", "fx", "Beat FX second knob", ""),
+    a("fx.xpad", Ab, false, "unit", "fx", "X-PAD slide (beat)", ""),
+    a("fx.xpad_touch", Bt, false, "unit", "fx", "X-PAD touch (plays while held)", ""),
+    a("fx.band_toggle", Bt, false, "band", "fx", "Beat FX range: low / mid / hi", ""),
+    a("fx.quantize_toggle", Bt, false, "", "fx", "Beat FX quantize", ""),
+    a("fx.tap", Bt, false, "", "fx", "Beat FX tempo: tap", ""),
+    a("fx.tempo_auto", Bt, false, "", "fx", "Beat FX tempo: auto (the track's)", ""),
+    a("colour.parameter", Ab, false, "", "fx", "Color FX parameter", ""),
     a("colour.select", Bt, false, "kind", "fx", "Colour FX type", "カラーFX 種類"),
     a("colour.param", Ab, true, "", "fx", "Colour FX knob", "カラーFX つまみ"),
     // [units] The rest of the effects, for a side box beside the controller.
-    a("fx.param", Ab, false, "unit", "fx", "Beat FX second knob", ""),
-    a("fx.band_toggle", Bt, false, "bands", "fx", "Beat FX range on/off (low / mid / high)", ""),
-    a("fx.quantize_toggle", Bt, false, "", "fx", "FX quantize", ""),
     a("fx.kind_step", Rl, false, "unit", "fx", "Beat FX type (endless knob)", ""),
     a("fx.beat_step", Rl, false, "unit", "fx", "Beat FX beat (endless knob)", ""),
     a("fx.channel_step", Rl, false, "unit", "fx", "Beat FX channel (endless knob)", ""),
     a("fx.kind_pick", Ab, false, "unit", "fx", "Beat FX type (normal knob)", ""),
     a("fx.beat_pick", Ab, false, "unit", "fx", "Beat FX beat (normal knob)", ""),
     a("fx.channel_pick", Ab, false, "unit", "fx", "Beat FX channel (normal knob)", ""),
-    a("fx.xpad_touch", Bt, false, "unit", "fx", "X-PAD touch: on while touched", ""),
-    a("fx.xpad", Ab, false, "unit", "fx", "X-PAD position: beat", ""),
-    a("colour.second", Ab, false, "", "fx", "Color FX second knob (PARAM)", ""),
     a("filter.resonance", Ab, false, "", "fx", "Filter resonance", ""),
     a("filter.width", Ab, false, "", "fx", "Filter width", ""),
     a("filter.drive", Ab, false, "", "fx", "Filter drive", ""),
@@ -389,8 +391,6 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("deck.part_level", Ab, true, "part", "stems", "Stem level", ""),
     a("fx.next", Bt, false, "unit", "fx", "Next beat FX", ""),
     a("fx.previous", Bt, false, "unit", "fx", "Previous beat FX", ""),
-    a("fx.tap", Bt, false, "", "fx", "Beat FX tap tempo", ""),
-    a("fx.tempo_auto", Bt, false, "", "fx", "Beat FX tempo from the track", ""),
     a("app.zoom", Rl, false, "", "browser", "Waveform zoom", ""),
     a("shift", Bt, false, "", "controller", "Shift", "シフト"),
     a("app.load", Bt, true, "", "browser", "Load selected track", "選択曲をロード"),

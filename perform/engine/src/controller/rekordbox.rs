@@ -142,7 +142,7 @@ pub const PAD_FX1: [(&str, f64); 16] = [
     ("vinyl_brake", 1.0),
     ("helix", 0.5),
 ];
-/// [fx] PAD FX2 bank: rolls 1/16 … 8, then trans 1/16 … 1, filter, noise, pitch.
+/// [fx] PAD FX2 bank: rolls 1/16 … 4 and in thirds, then mobius, trans 1/8 … 1, filter, noise, ping pong.
 pub const PAD_FX2: [(&str, f64); 16] = [
     ("roll", 0.0625),
     ("roll", 0.125),
@@ -151,8 +151,8 @@ pub const PAD_FX2: [(&str, f64); 16] = [
     ("roll", 1.0),
     ("roll", 2.0),
     ("roll", 4.0),
-    ("roll", 8.0),
-    ("trans", 0.0625),
+    ("triplet_roll", 1.0 / 3.0),
+    ("mobius", 16.0),
     ("trans", 0.125),
     ("trans", 0.25),
     ("trans", 0.5),
@@ -256,10 +256,10 @@ fn fx_action_for(n: &str, comment: &str) -> Option<(&'static str, Value)> {
         return match rest {
             "BeatDown" => Some(("fx.beat_down", u)),
             "BeatUp" => Some(("fx.beat_up", u)),
-            "-1" => Some(("fx.depth", u)),
-            "-1On" => Some(("fx.on_toggle", u)),
             "TapBeat" => Some(("fx.tap", Value::Null)),
             "AutoBeat" => Some(("fx.tempo_auto", Value::Null)),
+            "-1" => Some(("fx.depth", u)),
+            "-1On" => Some(("fx.on_toggle", u)),
             // DDJ-FLX4 (and others with one FX SELECT button).
             "-1BeatDown" => Some(("fx.beat_down", u)),
             "-1BeatUp" => Some(("fx.beat_up", u)),
@@ -479,6 +479,7 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
         "deck.reloop" | "deck.loop_in" | "deck.loop_out" => "deck.loop_active",
         "deck.hotcue" => return Some(("deck.hotcue", p.clone())),
         "fx.on_toggle" | "fx.on_hold" => return Some(("fx.on", p.clone())),
+        "fx.tap" => return Some(("fx.tempo", Value::Null)),
         "fx.channel" => return Some(("fx.channel", p.clone())),
         "fx.part_toggle" => return Some(("fx.part", p.clone())),
         "fx.select" => return Some(("fx.kind", p.clone())),
