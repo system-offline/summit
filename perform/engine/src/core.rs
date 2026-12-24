@@ -438,7 +438,11 @@ impl Core {
                 self.split_s.set(if self.split { 1.0 } else { 0.0 });
             }
             Hotcue { deck, index, action, seconds } => {
-                self.decks[deck as usize].hotcue(index as usize, action, seconds)
+                self.decks[deck as usize].hotcue(index as usize, action, seconds);
+                if action == crate::command::HotcueAction::Trigger {
+                    // [sync] In phase at once: pressed up to 20 ms off, it was bent in over a second or two, a flam.
+                    self.lock[deck as usize].align = true;
+                }
             }
             Loop { deck, beats } => self.decks[deck as usize].set_loop(beats),
             Eject { deck } => self.decks[deck as usize].eject(),
@@ -702,6 +706,12 @@ impl Core {
             self.decks[d].set_rate(v_ff);
             return;
         }
+        if self.decks[d].holding() {
+            // Waiting to come in on the beat (below): its time is set, only the tempo follows.
+            (l.integ, l.ff, l.err) = (0.0, v_ff, f64::NAN);
+            self.decks[d].set_rate(v_ff);
+            return;
+        }
         if l.align || e_s.abs() > SYNC_REALIGN_S {
             // Jump into phase (a 3 ms crossfade on the varispeed path), then lock.
             l.align = false;
@@ -713,7 +723,12 @@ impl Core {
                 to = crate::deck::wrap_into(to, s, e); // (the same phase: the loop is whole multiples of `w`)
             }
             let deck = &mut self.decks[d];
-            if (to - pf).abs() > 1e-6 {
+            if to < 0.0 {
+                // In phase would be before the track starts. Jumping there landed on 0, still out of phase, and
+                // jumped again: one buffer over and over, a loud buzz for up to half a beat at every press of a
+                // hot cue near the start. Come in on time from the cue instead.
+                deck.hold_for((pf - to) / v);
+            } else if to < deck.length() && (to - pf).abs() > 1e-6 {
                 deck.shift_frames(to - pf);
             }
             deck.set_rate(v_ff);
