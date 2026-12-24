@@ -16,14 +16,17 @@ import PerformEngine
     private(set) static var locked = false
 
     enum End { case released, lost, cancelled }
+    /// How the last one ended, and after how many moves (tests).
+    private(set) static var last: (how: End, moves: Int)?
 
     /// Follow the mouse. Returns at once when the button isn't down (then the drag comes as ordinary `mouseDragged` /
     /// `mouseUp` calls: a click already over, or a test). `lock`: once the hand moves, the pointer hides and stays where it
     /// is, so it is still on the control for the next grab. `active`: the control still wants the drag.
-    static func follow(_ v: NSView, lock: Bool = false, active: () -> Bool, drag: (NSEvent) -> Void, end: (End) -> Void) {
+    static func follow(_ v: NSView, lock: Bool = false, active: () -> Bool, drag: (NSEvent) -> Void, end ended: (End) -> Void) {
         guard let w = v.window, buttonDown() else { return }
-        let wasFront = NSApp.isActive
         defer { free() }
+        var moves = 0
+        func end(_ how: End) { last = (how, moves); ended(how) }
         while active() {
             let go: Bool = autoreleasepool {
                 guard let e = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.25), inMode: .eventTracking, dequeue: true) else {
@@ -33,6 +36,7 @@ import PerformEngine
                 }
                 switch e.type {
                 case .leftMouseDragged:
+                    moves += 1
                     drag(e)
                     if lock, mayLock, !locked, NSApp.isActive { CGAssociateMouseAndMouseCursorPosition(0); NSCursor.hide(); locked = true }
                 case .leftMouseUp:
@@ -46,7 +50,9 @@ import PerformEngine
                     break   // one hand, one control
                 default:
                     NSApp.sendEvent(e)
-                    if wasFront && !NSApp.isActive || v.window !== w { end(.lost); return false }
+                    // Another app came to the front: the pointer is its own again, the drag goes on while the button is down.
+                    if !NSApp.isActive { free() }
+                    if v.window !== w { end(.lost); return false }
                 }
                 return true
             }
