@@ -194,19 +194,26 @@ impl Engine {
             "units.set" => {
                 let prefs: std::collections::HashMap<String, super::known::UnitPrefs> =
                     serde_json::from_value(p.get("prefs").cloned().unwrap_or(json!({}))).map_err(|e| format!("bad unit settings: {e}"))?;
-                {
+                let had = {
                     let mut u = inner.known.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(d) = p.get("dir").and_then(|v| v.as_str()) {
                         u.dir = Some(d.into());
                     }
-                    u.prefs = prefs.clone();
                     u.ready = true;
-                }
+                    std::mem::replace(&mut u.prefs, prefs.clone())
+                };
                 // The units in use follow at once.
                 for u in inner.units() {
-                    let port = u.mapped.lock().unwrap_or_else(|e| e.into_inner()).clone().or_else(|| u.port_now());
-                    let Some(x) = port.and_then(|p| prefs.get(&p).cloned()) else { continue };
+                    let Some(port) = u.mapped.lock().unwrap_or_else(|e| e.into_inner()).clone().or_else(|| u.port_now()) else { continue };
+                    let x = prefs.get(&port).cloned();
+                    // The measured jog was taken back: the map's own size again.
+                    let back = had.get(&port).is_some_and(|h| h.jog_ticks.is_some()) && x.as_ref().is_none_or(|x| x.jog_ticks.is_none());
+                    let standard = if back { inner.known.lock().unwrap_or_else(|e| e.into_inner()).map_for(&port).map(|m| m.options.jog_ticks_per_rev) } else { None };
                     let mut r = u.runner();
+                    if let Some(t) = standard {
+                        r.set_jog_ticks(t);
+                    }
+                    let Some(x) = x else { continue };
                     r.leave_levels = x.leave_levels;
                     if let Some(t) = x.jog_ticks.filter(|t| super::known::JOG_TICKS.contains(t)) {
                         r.set_jog_ticks(t);

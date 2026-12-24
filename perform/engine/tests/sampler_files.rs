@@ -71,3 +71,23 @@ fn files_in_loops_out() {
     drop(e);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Loop and the level picked while the file is still being read: they count.
+#[test]
+fn set_while_it_loads() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("summit-sampler-set-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("beat.wav");
+    write_wav(&src, &vec![0.25f32; 2 * 48000 * 60], 48000).unwrap(); // long: read for a while
+    let e = Engine::new(OutputConfig::null(48000)).unwrap();
+    e.sampler_load(0, src.to_str().unwrap(), spec(SampleMode::OneShot)).unwrap();
+    e.command(Command::SamplerMode { slot: 0, mode: SampleMode::Hold }).unwrap();
+    assert_eq!(e.sampler_slots()[0].status, "loading");
+    until("loaded", || e.sampler_now().loaded == 1);
+    e.command(Command::SamplerPad { slot: 0, down: true, deck: 255 }).unwrap();
+    until("plays", || e.sampler_now().playing == 1);
+    e.command(Command::SamplerPad { slot: 0, down: false, deck: 255 }).unwrap();
+    until("let go", || e.sampler_now().playing == 0);
+    drop(e);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

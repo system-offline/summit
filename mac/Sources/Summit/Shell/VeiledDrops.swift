@@ -5,7 +5,8 @@ import ObjectiveC
 /// type, whatever `hitTest` says and also when their layer is hidden: tracks dragged onto the upper half of a deck went to
 /// an invisible list of another screen lying there. So at each press (a drag starts with one) the drop targets inside
 /// hidden screens are taken off, and put back when their screen is shown. Only views that registered are looked at (some
-/// dozens), not whole screens.
+/// dozens), not whole screens. Views that are away by `isHidden` are left alone: AppKit passes them over by itself, and
+/// nothing here would hear of them being shown (the sampler's pads took no drops once the strip had been closed).
 @MainActor enum VeiledDrops {
     private static let targets = NSHashTable<NSView>.weakObjects()
     private static let off = NSMapTable<NSView, NSArray>.weakToStrongObjects()
@@ -36,8 +37,14 @@ import ObjectiveC
         }
     }
 
+    private static func inVeil(_ view: NSView) -> Bool {
+        var v: NSView? = view
+        while let x = v { if NSView.isVeiled(x) { return true }; v = x.superview }
+        return false
+    }
+
     static func sweep() {
-        for v in targets.allObjects where v.window != nil && v.isHiddenOrVeiled {
+        for v in targets.allObjects where v.window != nil && inVeil(v) {
             let t = v.registeredDraggedTypes
             guard !t.isEmpty else { continue }
             off.setObject(t.map(\.rawValue) as NSArray, forKey: v)
@@ -51,7 +58,7 @@ import ObjectiveC
         busy = true
         defer { busy = false }
         for v in targets.allObjects where v === root || v.isDescendant(of: root) {
-            guard let t = off.object(forKey: v) as? [String], !v.isHiddenOrVeiled else { continue }
+            guard let t = off.object(forKey: v) as? [String], !inVeil(v) else { continue }
             off.removeObject(forKey: v)
             v.registerForDraggedTypes(t.map { NSPasteboard.PasteboardType($0) })
         }

@@ -140,7 +140,17 @@ impl AzMapper {
         AzMapper { vinyl: [true; DECKS], range_index: [0; DECKS], ..Default::default() }
     }
 
+    /// The unit went away: the sampler pads held on it, let go (a Hold sound would play on to its end).
+    pub fn release_sampler(&mut self) -> Vec<Command> {
+        let mut v = Vec::new();
+        for (deck, pads) in self.sampler_down.iter_mut().enumerate() {
+            v.extend(pads.iter_mut().filter_map(|p| p.take()).map(|slot| Command::SamplerPad { slot, down: false, deck: deck as u8 }));
+        }
+        v
+    }
+
     pub fn reset_connection(&mut self) {
+        self.sampler_down = Default::default();
         self.running = None;
         self.partial.clear();
         self.leds_sent.clear();
@@ -209,7 +219,9 @@ impl AzMapper {
     pub fn let_go(&mut self) -> Vec<Command> {
         self.touch = [false; DECKS];
         self.shift = [false; DECKS];
-        std::mem::take(&mut self.held)
+        let mut up = std::mem::take(&mut self.held);
+        up.extend(self.release_sampler());
+        up
     }
 
     fn push_log(&mut self, msg: &[u8], cmd: Option<&Command>, note: Option<String>) {

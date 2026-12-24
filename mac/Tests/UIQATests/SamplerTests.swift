@@ -143,6 +143,50 @@ extension UIQA {
         }
     }
 
+    /// A sampler.json this version can't read whole: what it can read is there, and the file itself is never lost.
+    @Test func aStrangeFileIsKept() async throws {
+        try await Self.onSampler { _, _, _, _ in
+            let s = SamplerModel.shared, fm = FileManager.default
+            @MainActor func opened(_ json: String) throws -> URL {
+                let f = fm.temporaryDirectory.appendingPathComponent("summit-uiqa/sampler-odd-\(UUID().uuidString)")
+                try fm.createDirectory(at: f, withIntermediateDirectories: true)
+                try Data(json.utf8).write(to: f.appendingPathComponent("sampler.json"))
+                s.open(folder: f)
+                return f
+            }
+            func aside(_ f: URL) throws -> [String] {
+                try fm.contentsOfDirectory(atPath: f.path).filter { $0.hasPrefix("sampler kept") }.map { try String(contentsOf: f.appendingPathComponent($0), encoding: .utf8) }
+            }
+            for (json, names) in [
+                ("{\"version\":1,\"pads\":{\"0\":{\"pa", []),
+                (#"{"version":2,"bank":1,"volume":0.5,"pads":{"0":{"path":"/x/Horn.wav","name":"Horn","mode":"gate","level":0.5},"1":{"path":"/x/Two.wav"},"2":{"url":"?"},"99":{"path":"/x/far.wav"}}}"#, ["Horn", "Two"]),
+            ] as [(String, [String])] {
+                let f = try opened(json)
+                #expect(s.pads.compactMap { $0?.name } == names)
+                #expect(try aside(f).isEmpty && String(contentsOf: f.appendingPathComponent("sampler.json"), encoding: .utf8) == json)
+                s.setBank(2); s.saveNow(); s.setBank(3); s.saveNow()
+                #expect(try aside(f) == [json])
+            }
+            // Its own file is written over as ever.
+            let f = try #require(s.folder), pads = s.pads
+            s.open(folder: f.appendingPathComponent("other")); s.open(folder: f)
+            #expect(s.pads == pads)
+            s.setBank(1); s.saveNow()
+            #expect(try aside(f).count == 1)
+        }
+    }
+
+    /// Clicks while the strip is closed don't cost the pads their drops.
+    @Test func padsTakeDropsAfterTheStripWasClosed() async throws {
+        try await Self.onSampler { hand, view, _, _ in
+            let key = try #require(PerformSetTests.find(hand.h.window.contentView, PKFlatButton.self).first { $0.title == SamplerS.title })
+            #expect(view.isHidden)
+            VeiledDrops.sweep()   // what each mouse press does
+            try hand.click(key, 0.5)
+            #expect(!view.isHidden && view.pads.allSatisfy { $0.registeredDraggedTypes.contains(.fileURL) })
+        }
+    }
+
     @Test func theLoopOfADeckBecomesAPad() async throws {
         try await Self.onSampler { hand, view, e, m in
             let h = hand.h, s = SamplerModel.shared

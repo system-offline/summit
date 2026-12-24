@@ -52,6 +52,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Several controllers at once:** each keeps its own mapping, lights and MIDI learn, and pulling one out never touches the music or the others. Maps reach decks E and F and the rest of the effect and filter controls, and there is a map for the Akai MIDImix (not yet tried on a real one).
 - **Plug a controller in after starting Summit** and the sound is no longer converted twice, once Summit has seen that controller before. With empty decks Summit changes to a new output's rate by itself, and the sound output settings say when the sound is being converted.
 - **Smash** no longer clicks when the knob is flicked.
+- **Fixed:** sampler pads take dropped sounds every time and survive a damaged file; ejecting a playing deck on the XDJ-AZ goes silent; held pads and buttons always let go; a crash with effects on a stem at key -12 and high speed is gone.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
