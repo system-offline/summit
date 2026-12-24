@@ -219,6 +219,12 @@ pub enum Command {
     FxQuantize { on: bool },
     /// [xdjaz] A tapped tempo for all units; 0 = each track's own.
     FxTempo { bpm: f64 },
+    /// [full] The step gate's pattern: eight steps, bit 0 the first; a set bit is an open step.
+    FxSteps { unit: u8, pattern: u8 },
+    /// [full] Hold the reverb's tail as an endless pad (the unit must be on Reverb; anything else: nothing happens).
+    FxFreeze { unit: u8, on: bool },
+    /// [full] The character of every filter knob (`djfilter::Character`); resonance, width and drive stay as set.
+    FilterCharacter { character: crate::djfilter::Character },
     /// [xdjaz] The PARAMETER knob of one colour effect, 0..1; 0.5 = as the effect is made.
     ColourParam { kind: crate::fx::ColourKind, value: f64 },
     /// [fx] Colour FX type for all channels.
@@ -279,7 +285,11 @@ impl Command {
             Command::KeyShift { semitones, .. } => semitones.is_finite() && (-12.0..=12.0).contains(&semitones),
             Command::BeatJump { beats, .. } => beats.is_finite() && beats.abs() <= 512.0,
             Command::Stem { stem, level, .. } => stem <= 3 && level.is_none_or(|l| l.is_finite()),
-            Command::FxSelect { unit, .. } | Command::FxOn { unit, .. } | Command::FxBeatStep { unit, .. } => {
+            Command::FxSelect { unit, .. }
+            | Command::FxOn { unit, .. }
+            | Command::FxBeatStep { unit, .. }
+            | Command::FxSteps { unit, .. }
+            | Command::FxFreeze { unit, .. } => {
                 (unit as usize) < crate::fx::FX_UNITS
             }
             Command::FxBeats { unit, beats } => (unit as usize) < crate::fx::FX_UNITS && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats.abs()),
@@ -390,6 +400,8 @@ impl Command {
             Command::FxSelect { .. }
             | Command::FxOn { .. }
             | Command::FxBeatStep { .. }
+            | Command::FxSteps { .. }
+            | Command::FxFreeze { .. }
             | Command::FxBeats { .. }
             | Command::FxTime { .. }
             | Command::FxDepth { .. }
