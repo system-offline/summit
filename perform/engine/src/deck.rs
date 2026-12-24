@@ -229,6 +229,10 @@ pub struct Deck {
     lat_tempo: f64,
     /// Test/A-B only: the old steady-tempo latency formula.
     pub legacy_latency: bool,
+    /// [sound] Behind the stretcher: takes back the peaks it grows on a limited master (`peakshave`). Its delay
+    /// is part of `out_lat`. `keylock_peak` off (A/B, tests): the same delay, nothing else.
+    peak: crate::peakshave::PeakShave,
+    pub keylock_peak: bool,
     /// Source frames of transient bias per unit of (tempo − 1) under keylock (0.3 × the
     /// stretcher's 30 ms interval on the default preset; 0 = unmeasured preset).
     stretch_bias: f64,
@@ -345,7 +349,8 @@ impl Deck {
             let mut o = vec![0f32; 2 * 256];
             s.process(&warm[..2 * 256], &mut o[..]);
             s.reset();
-            let (il, ol) = (s.input_latency() as f64, s.output_latency() as f64);
+            // (The peak stage behind it delays by 1.5 ms: one latency for the deck to read ahead by.)
+            let (il, ol) = (s.input_latency() as f64, s.output_latency() as f64 + crate::peakshave::PeakShave::new(sample_rate).delay() as f64);
             (Some(s), il, ol)
         };
         #[cfg(not(feature = "keylock"))]
@@ -441,6 +446,8 @@ impl Deck {
             lat_n: 0,
             lat_tempo: 1.0,
             legacy_latency: false,
+            peak: crate::peakshave::PeakShave::new(sample_rate),
+            keylock_peak: true,
             stretch_bias: if cfg!(target_os = "android") { 0.0 } else { STRETCH_BIAS_S * sample_rate as f64 },
             stems: crate::stems::DeckStems::new(sample_rate, (3.0 * in_lat) as usize + 128),
             lane_mask: [0; crate::fx::LANES],
@@ -1320,6 +1327,7 @@ impl Deck {
             }
             let (Some(st), Some(from)) = (self.stretch.as_mut(), src.stretch.as_ref()) else { return };
             st.copy_state(from);
+            self.peak.copy_from(&src.peak);
             self.using_stretch = true;
             self.pending_resync = false;
             self.applied_shift = src.applied_shift;
@@ -1943,6 +1951,15 @@ impl Deck {
         }
     }
 
+    /// [sound] What the peak stage lets through: the track's own largest sample (before gain, trim, EQ and
+    /// filter, which come after it; with stems muted or lowered the sound is below it and passes untouched).
+    fn peak_ceiling(&self) -> f32 {
+        match &self.track {
+            Some(t) if self.keylock_peak => t.peak.max(1e-3),
+            _ => f32::MAX,
+        }
+    }
+
     /// Latency between the stretcher's read head and what is audible, in source frames, at a
     /// constant `tempo` (priming).
     fn stretch_latency(&self, tempo: f64) -> f64 {
@@ -1998,6 +2015,8 @@ impl Deck {
         let lead = self.prime_lead();
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         st.reset_weight(PRIME_WEIGHT);
+        self.peak.reset();
+        let ceiling = if self.keylock_peak { track.peak.max(1e-3) } else { f32::MAX };
         self.head_xf_left = 0;
         self.head_back = 0.0;
         self.lat_n = 0;
@@ -2009,8 +2028,9 @@ impl Deck {
         // meaning: it is as if the deck had been playing k frames longer.
         let k = lead;
         self.st_next = self.clock_now;
-        let k_in = (k as f64 * tempo).round();
-        let k = if head - k_in >= 0.0 && k_in < head { k } else { 0 };
+        let fits = |k: usize| head - (k as f64 * tempo).round() >= 0.0 && (k as f64 * tempo).round() < head;
+        // (No room for the lead at the very start of a track: at least what fills the peak stage.)
+        let k = if fits(k) { k } else if fits(self.peak.delay()) { self.peak.delay() } else { 0 };
         let pre_head = if k > 0 { head - (k as f64 * tempo).round() } else { head };
         self.read_head = pre_head;
         self.stretch_frac = 0.0;
@@ -2062,6 +2082,7 @@ impl Deck {
                 }
                 rh += in_n as f64;
                 st.process(&self.in_buf[..2 * in_n], &mut self.stagger_out[..2 * m]);
+                self.peak.process(&mut self.stagger_out[..2 * m], ceiling);
                 done += m;
                 used += in_n;
             }
@@ -2087,6 +2108,7 @@ impl Deck {
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         let old_left = std::mem::take(&mut self.tail_left);
         let tempo = self.tail_tempo;
+        let ceiling = if self.keylock_peak { track.peak.max(1e-3) } else { f32::MAX };
         let (mut done, mut frac, mut h) = (0usize, 0.0f64, self.read_head.max(0.0) as usize);
         let mut out = [0f32; 2 * CTRL];
         while done < n {
@@ -2102,6 +2124,7 @@ impl Deck {
                 h += 1;
             }
             st.process(&self.in_buf[..2 * in_n], &mut out[..2 * m]);
+            self.peak.process(&mut out[..2 * m], ceiling);
             for f in 0..m {
                 // A second jump within the fade: fade from what was being heard.
                 let at = done + f;
@@ -2355,6 +2378,8 @@ impl Deck {
         if let Some(st) = self.stretch.as_mut() {
             st.process(&self.in_buf[..2 * in_n], &mut chunk[..2 * m]);
         }
+        let ceiling = self.peak_ceiling();
+        self.peak.process(&mut chunk[..2 * m], ceiling);
         self.stretch_ahead(m, tempo, lanes);
         self.mix_tail(chunk, m);
         self.lat_push(m, in_n);

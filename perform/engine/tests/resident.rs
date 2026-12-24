@@ -71,6 +71,7 @@ fn decks(map: &Map) -> Vec<(Arc<Track>, Arc<StemSet>)> {
                 grid: Some(perform_engine::grid::Grid::constant(126.0, 0.0, 1, 4, SR)),
                 source_rate: SR,
                 gain_db: 0.0,
+                peak: 1.0,
             });
             let s = Arc::new(StemSet { data: [stem(0), stem(1), stem(2)], frames: N, sample_rate: SR, unit: 1.0 / 32768.0, label: "t".into() });
             leak(&t);

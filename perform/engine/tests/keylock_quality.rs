@@ -649,3 +649,92 @@ fn real_tracks() {
         }
     }
 }
+
+/// One deck of `Core` playing `track` from 60 s for `secs`, key lock on at `pitch` (fraction; range ±16 %):
+/// the master, with or without the output limiter, with or without the peak stage.
+fn through_core(track: &std::sync::Arc<perform_engine::Track>, pitch: f64, semi: f64, keylock: bool, stage: bool, limiter: bool, secs: f64) -> (Vec<f32>, Vec<f32>) {
+    use perform_engine::core::{Core, Msg};
+    use perform_engine::Command as C;
+    let (mut c, mut h) = Core::new(SR as u32);
+    c.set_measure(false);
+    c.set_output_limiter(limiter);
+    c.decks[0].keylock_peak = stage;
+    h.send(Msg::Load { deck: 0, track: track.clone(), gen: 1 }).unwrap();
+    for m in [
+        C::MasterVolume { value: 1.0 },
+        C::Crossfader { value: 0.5 },
+        C::Volume { deck: 0, value: 1.0 },
+        C::PitchRange { deck: 0, percent: 16.0 },
+        C::Keylock { deck: 0, on: keylock },
+        C::Pitch { deck: 0, value: pitch / 0.16 },
+        C::KeyShift { deck: 0, semitones: semi },
+        C::Seek { deck: 0, seconds: 60.0 },
+        C::Play { deck: 0 },
+    ] {
+        h.command(m).unwrap();
+    }
+    let mut out = vec![0f32; 2 * (secs * SR) as usize];
+    let (mut da, mut db_) = (out.clone(), out.clone());
+    for ((ch, a), b) in out.chunks_mut(2 * 128).zip(da.chunks_mut(2 * 128)).zip(db_.chunks_mut(2 * 128)) {
+        c.render_with_stems(ch, Some(&mut [a, b]));
+    }
+    (out, da)
+}
+
+/// [sound] The audit's worst fault, through `Core` with the limiter in the path: a loud master under key lock.
+/// Real tracks (read only): those with cached stems, or `KEYLOCK_TRACK=<file>`.
+#[test]
+#[ignore]
+fn loud_master() {
+    let home = std::env::var("HOME").unwrap();
+    let mut paths: Vec<String> = std::env::var("KEYLOCK_TRACK").ok().into_iter().collect();
+    if let Ok(dirs) = std::fs::read_dir(std::path::PathBuf::from(&home).join("summit/data/cache/stems")) {
+        for dir in dirs.flatten() {
+            if let Ok(meta) = std::fs::read_to_string(dir.path().join("meta.json")) {
+                let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
+                paths.push(meta["path"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    let clips = std::env::var("KEYLOCK_CLIPS").ok().map(std::path::PathBuf::from);
+    for (n, path) in paths.iter().enumerate() {
+        let Ok(track) = perform_engine::track::load_track(std::path::Path::new(path), SR as u32, None) else { continue };
+        let track = std::sync::Arc::new(track);
+        let name = std::path::Path::new(path).file_stem().unwrap().to_string_lossy().to_string();
+        println!("\n[sound] {name}: the file peaks at {:+.2} dBFS", db(track.peak as f64));
+        println!("setting              deck peak dBFS      limiter holds the mix down (median / most, dB)    level out (RMS dBFS)");
+        let secs = 24.0;
+        // What the limiter does: the master with it against without, in 100 ms pieces.
+        let held = |a: &[f32], b: &[f32]| {
+            let d = a.len() - b.len().min(a.len());
+            let _ = d;
+            let w = 2 * 4800;
+            let mut v: Vec<f64> = b[2 * 48000..].chunks_exact(w).zip(a[2 * 48000 + 2 * 240..].chunks_exact(w)).filter(|(x, _)| rms(x) > 1e-3).map(|(x, y)| db(rms(y) / rms(x))).collect();
+            v.sort_by(|p, q| p.partial_cmp(q).unwrap());
+            (v[v.len() / 2], v[0])
+        };
+        for (label, pitch, semi, keylock) in [("no key lock, +6 %", 0.06, 0.0, false), ("key lock -8 %", -0.08, 0.0, true), ("key lock +3 %", 0.03, 0.0, true), ("key lock +6 %", 0.06, 0.0, true), ("key lock +16 %", 0.16, 0.0, true), ("key +1, 0 %", 0.0, 1.0, true)] {
+            for stage in [false, true] {
+                if !keylock && stage {
+                    continue;
+                }
+                let (free, deck) = through_core(&track, pitch, semi, keylock, stage, false, secs);
+                let (lim, _) = through_core(&track, pitch, semi, keylock, stage, true, secs);
+                let (med, most) = held(&lim, &free);
+                println!(
+                    "{label:18} {}   {:+5.2}              {:+5.2} / {:+5.2}                                   {:+6.2}",
+                    if !keylock { "     " } else if stage { "new  " } else { "today" },
+                    peak_db(&deck[2 * 48000..]),
+                    med,
+                    most,
+                    db(rms(&lim[2 * 48000..]))
+                );
+                if let (Some(dir), 0, "key lock +6 %") = (&clips, n, label) {
+                    std::fs::create_dir_all(dir).unwrap();
+                    let short: String = name.split(" (").next().unwrap().trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ').to_string();
+                    write_wav24(&dir.join(format!("{short} plus 6 through the limiter, level NOT matched - {}.wav", if stage { "new" } else { "today" })), &lim[2 * 48000 * 2..2 * 48000 * 22]);
+                }
+            }
+        }
+    }
+}
