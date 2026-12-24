@@ -528,3 +528,19 @@ fn stems_that_come_to_a_muted_deck_do_not_click() {
         assert!(rms(&y[y.len() - 4800..]) < 0.01, "(and it is muted then)");
     }
 }
+
+/// Pitch an octave up on a steady tone: its read head crept past the newest frame, full-size steps every 6 ms.
+#[test]
+fn pitch_an_octave_up_stays_in_its_buffer() {
+    let mut worst = 0f32;
+    for k in 0..24 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(48.0 + 7.0 * k as f64, 6.0, 0.3), Some(120.0));
+        send(&mut h, &[Command::FxSelect { unit: 0, kind: FxKind::Pitch }, Command::FxChannel { unit: 0, channel: 0 }, Command::FxDepth { unit: 0, value: if k % 2 == 0 { 1.0 } else { 0.8 } }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(0.5 + 0.0013 * k as f64));
+        send(&mut h, &[Command::FxOn { unit: 0, on: true }]);
+        worst = worst.max(corner(&render(&mut c, secs(1.5))));
+    }
+    assert!(worst < 0.02, "a corner of {worst}");
+}
