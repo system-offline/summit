@@ -121,6 +121,8 @@ pub enum Command {
     VinylTimes { deck: u8, touch: f64, release: f64, brake: f64, start: f64 },
     /// Reverse playback (XDJ-AZ SHIFT + SLIP REV).
     Reverse { deck: u8, on: bool },
+    /// [ctlview] SLIP REVERSE held (DDJ-FLX10): backwards while held; let go: on from where the track would have been.
+    SlipReverse { deck: u8, on: bool },
     /// Latched beat sync (CDJ BEAT SYNC): match the master deck's tempo and phase now, and keep
     /// following its tempo until turned off (moving this deck's pitch also turns it off).
     SyncMode { deck: u8, on: bool },
@@ -231,6 +233,16 @@ pub enum Command {
     ColourSelect { kind: crate::fx::ColourKind },
     /// [fx] Colour FX knob of a channel: 0..1, 0.5 = off.
     Colour { deck: u8, value: f64 },
+    /// [build] The flavor of the one-knob build, for all decks.
+    BuildSelect { kind: crate::fx::BuildKind },
+    /// [build] The build knob of a deck: 0..1, 0.5 = off; right thins out, left closes down. Turned home it lets go on
+    /// the next beat.
+    Build { deck: u8, value: f64 },
+    /// [build] Let go on the next beat, wherever the knob is; it builds again once it has been home.
+    BuildRelease { deck: u8 },
+    /// [build] For a pad: build up by itself over `beats` (1..64; negative = closing down, as the knob to the left).
+    /// `build_release` as the pad comes up.
+    BuildHold { deck: u8, beats: f64 },
 }
 
 impl Command {
@@ -241,12 +253,12 @@ impl Command {
             | Jog { deck, .. } | JogTouch { deck, .. } | Pitch { deck, .. } | PitchRange { deck, .. }
             | Keylock { deck, .. } | Sync { deck } | Volume { deck, .. } | Eq { deck, .. }
             | Filter { deck, .. } | Pfl { deck, .. } | Hotcue { deck, .. } | Loop { deck, .. }
-            | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. }
+            | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. } | SlipReverse { deck, .. }
             | SyncMode { deck, .. } | Master { deck } | KeySync { deck, .. } | Key { deck, .. }
             | KeyShift { deck, .. } | BeatJump { deck, .. } | LoopIn { deck } | LoopOut { deck }
             | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } | Slip { deck, .. }
             | MemoryCue { deck, .. } | CallCue { deck, .. } | CrossfaderAssign { deck, .. }
-            | SyncGrid { deck, .. } | Colour { deck, .. } | FxPad { deck, .. } | StemPart { deck, .. } => Some(deck),
+            | SyncGrid { deck, .. } | Colour { deck, .. } | Build { deck, .. } | BuildRelease { deck } | BuildHold { deck, .. } | FxPad { deck, .. } | StemPart { deck, .. } => Some(deck),
             _ => None,
         }
     }
@@ -306,7 +318,8 @@ impl Command {
             Command::FxPad { unit, beats, part, .. } => {
                 (unit as usize) < crate::fx::FX_UNITS && part <= 15 && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats)
             }
-            Command::Colour { value, .. } => value.is_finite(),
+            Command::Colour { value, .. } | Command::Build { value, .. } => value.is_finite(),
+            Command::BuildHold { beats, .. } => beats.is_finite() && (1.0..=64.0).contains(&beats.abs()),
             Command::FilterShape { resonance, width, drive } => [resonance, width, drive].iter().all(|v| v.is_finite()),
             Command::StemPart { part, .. } => (1..=15).contains(&part),
             Command::MemoryCue { seconds, .. } => seconds.is_none_or(|s| s.is_finite() && s >= 0.0),
@@ -409,6 +422,8 @@ impl Command {
             | Command::FxPart { .. }
             | Command::FxPad { .. }
             | Command::Colour { .. }
+            | Command::Build { .. }
+            | Command::BuildHold { .. }
             | Command::FxParam { .. }
             | Command::FxBands { .. }
             | Command::FxTempo { .. }

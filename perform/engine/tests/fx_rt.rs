@@ -121,6 +121,33 @@ fn audio_thread_never_allocates_with_every_effect_on() {
 
 /// [audioout] The controller layout's render (master and phones apart) and the device-frame
 /// writer allocate nothing either.
+/// [build] Four decks building, every flavor, let go and picked up again, with colour and beat FX on.
+#[test]
+fn builds_never_allocate() {
+    let (mut core, mut h) = busy_core();
+    let mut out = vec![0f32; 4 * 256];
+    for (k, kind) in perform_engine::fx::BuildKind::ALL.into_iter().cycle().take(9).enumerate() {
+        for deck in 0..4u8 {
+            h.command(Command::BuildSelect { kind }).unwrap();
+            h.command(Command::Build { deck, value: if k % 2 == 0 { 0.5 + 0.12 * (deck + 1) as f64 } else { 0.1 } }).unwrap();
+        }
+        let watch = |core: &mut Core, out: &mut [f32], blocks: usize| {
+            COUNT.with(|c| c.set(0));
+            for _ in 0..blocks {
+                WATCH.with(|w| w.set(true));
+                core.render(out);
+                WATCH.with(|w| w.set(false));
+            }
+            COUNT.with(|c| c.get())
+        };
+        assert_eq!(watch(&mut core, &mut out, 120), 0, "{kind:?} building");
+        for deck in 0..4u8 {
+            h.command(Command::BuildRelease { deck }).unwrap();
+        }
+        assert_eq!(watch(&mut core, &mut out, 120), 0, "{kind:?} letting go");
+    }
+}
+
 #[test]
 fn split_output_render_never_allocates() {
     use perform_engine::output::{interleave_quad, plan_layout, write_frame};

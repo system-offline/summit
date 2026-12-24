@@ -144,6 +144,13 @@ fn flx10_fx_section_drives_the_engine() {
     // The DDJ's own state message turns it off.
     rig.midi(&[0x94, 0x46, 0x00]);
     assert!(!rig.snap().fx[0].on);
+    // SHIFT + beat ▶ taps the tempo, SHIFT + beat ◀ goes back to the track's.
+    rig.midi(&[0x94, 0x6B, 0x7F]);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    rig.midi(&[0x94, 0x6B, 0x7F]);
+    assert!(rig.snap().fx[0].tempo > 99.0);
+    rig.midi(&[0x94, 0x66, 0x7F]);
+    assert_eq!(rig.snap().fx[0].tempo, 0.0);
     // Part select: VOCAL, then INST (bass + inst) → stem FX on deck 1.
     rig.midi(&[0x96, 0x1B, 0x7F]);
     rig.midi(&[0x96, 0x1D, 0x7F]);
@@ -244,4 +251,68 @@ fn a_trim_knob_picks_the_level_up() {
     assert!(rig.midi(&[0xB0, 0x04, 30, 0xB0, 0x24, 0]).is_empty());
     assert_eq!(trim(&mut rig), 3.0);
     assert_eq!((trim_from_knob(0.0), trim_from_knob(0.5), trim_from_knob(1.0)), (-12.0, 0.0, 12.0));
+}
+
+/// X-PAD, ranges, second knob, quantize, tap and the color PARAMETER from a controller, seen in the state the app shows.
+#[test]
+fn a_controller_plays_the_rest_of_the_fx_section() {
+    use perform_engine::controller::map::{Binding, Encoding};
+    let mut map = import_csv(CSV, "TEST-FX.midi.csv").map;
+    let proto: Binding = map.inputs.iter().find(|b| b.action == "fx.beat_down").unwrap().clone();
+    let mut add = |midi: &str, enc, action: &str, params: serde_json::Value| {
+        map.inputs.push(Binding { midi: midi.into(), enc, action: action.into(), params, ..proto.clone() })
+    };
+    add("9A 01", Encoding::Button, "fx.xpad_touch", serde_json::json!({"unit": 0}));
+    add("BA 01", Encoding::Abs7, "fx.xpad", serde_json::json!({"unit": 0}));
+    add("9A 02", Encoding::Button, "fx.band_toggle", serde_json::json!({"unit": 0, "band": "low"}));
+    add("BA 02", Encoding::Abs7, "fx.param", serde_json::json!({"unit": 0}));
+    add("9A 03", Encoding::Button, "fx.quantize_toggle", serde_json::json!({}));
+    add("9A 04", Encoding::Button, "fx.tap", serde_json::json!({}));
+    add("9A 05", Encoding::Button, "fx.tempo_auto", serde_json::json!({}));
+    add("BA 03", Encoding::Abs7, "colour.parameter", serde_json::json!({}));
+    map.validate().unwrap();
+    let mut rig = Rig::new(map);
+    // Slide, touch, slide, let go: it plays while held, the beat stays where the finger left it.
+    rig.midi(&[0xBA, 0x01, 0]);
+    assert_eq!(rig.snap().fx[0].beats, 1.0 / 16.0);
+    rig.midi(&[0x9A, 0x01, 127]);
+    assert!(rig.snap().fx[0].on);
+    rig.midi(&[0xBA, 0x01, 127]);
+    assert_eq!(rig.snap().fx[0].beats, 16.0);
+    rig.midi(&[0x9A, 0x01, 0]);
+    assert!(!rig.snap().fx[0].on);
+    // On already: letting go leaves it on.
+    rig.h.command(Command::FxOn { unit: 0, on: true }).unwrap();
+    render(&mut rig.core, 256);
+    rig.midi(&[0x9A, 0x01, 127]);
+    rig.midi(&[0x9A, 0x01, 0]);
+    assert!(rig.snap().fx[0].on);
+    // Ranges, quantize.
+    rig.midi(&[0x9A, 0x02, 127]);
+    assert_eq!(rig.snap().fx[0].bands, 6);
+    rig.midi(&[0x9A, 0x03, 127]);
+    assert!(!rig.snap().fx[0].quantize);
+    // Second knob: waits for the value it stands at, then follows; each effect keeps its own.
+    rig.midi(&[0xBA, 0x02, 10]);
+    assert_eq!(rig.snap().fx[0].param, 0.5);
+    rig.midi(&[0xBA, 0x02, 64, 0xBA, 0x02, 127]);
+    assert_eq!(rig.snap().fx[0].param, 1.0);
+    rig.h.command(Command::FxSelect { unit: 0, kind: FxKind::Flanger }).unwrap();
+    render(&mut rig.core, secs(0.1));
+    assert_eq!(rig.snap().fx[0].param, 0.5);
+    rig.midi(&[0xBA, 0x02, 126]);
+    assert_eq!(rig.snap().fx[0].param, 0.5, "picking another effect must not throw it to the knob");
+    // The color PARAMETER is the Filter's resonance, else the type's own.
+    rig.midi(&[0xBA, 0x03, 51, 0xBA, 0x03, 100]);
+    assert!((rig.snap().colour.param - 100.0 / 127.0).abs() < 1e-9);
+    rig.midi(&[0x96, 0x00, 127]);
+    assert_eq!((rig.snap().colour.kind, rig.snap().colour.param), (ColourKind::Space, 0.5));
+    // Tap, then back to the track's tempo.
+    rig.midi(&[0x9A, 0x04, 127]);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    rig.midi(&[0x9A, 0x04, 127]);
+    let t = rig.snap().fx[0].tempo;
+    assert!((100.0..=151.0).contains(&t), "{t}");
+    rig.midi(&[0x9A, 0x05, 127]);
+    assert_eq!(rig.snap().fx[0].tempo, 0.0);
 }

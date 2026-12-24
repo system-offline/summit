@@ -165,6 +165,11 @@ pub struct Isolator {
 
 pub const EQ_LOW_HZ: f32 = 220.0;
 pub const EQ_HIGH_HZ: f32 = 2800.0;
+/// The low crossover in isolator mode. A kill is for taking a bassline out: with the EQ's 220 Hz the top of the
+/// kick and the bass were still there (120 Hz only 22 dB down, measured); at 290 Hz it is 31 dB down (150 Hz: 23), and a mid kill still reaches 35 dB at 800 Hz.
+/// Higher rather than steeper: the same four filters, so the bands still add up to the untouched sound's all-pass
+/// (no hole, no bump, nothing more to compute), and about 300 Hz is where rotary isolators part bass from mids.
+pub const ISO_LOW_HZ: f32 = 290.0;
 const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 impl Isolator {
@@ -178,6 +183,12 @@ impl Isolator {
         let a = Svf::new(EQ_LOW_HZ, BUTTERWORTH_Q, sample_rate);
         let b = Svf::new(EQ_HIGH_HZ, BUTTERWORTH_Q, sample_rate);
         Isolator { x1: a, x1_lo: a, x1_hi: a, x2: b, x2_lo: b, x2_hi: b, ap2: b }
+    }
+    /// Move the low crossover (EQ mode: `EQ_LOW_HZ`, isolator mode: `ISO_LOW_HZ`). The filters keep their state.
+    pub fn set_low(&mut self, hz: f32, sample_rate: f32) {
+        for f in [&mut self.x1, &mut self.x1_lo, &mut self.x1_hi] {
+            f.set(hz, BUTTERWORTH_Q, sample_rate);
+        }
     }
     pub fn reset(&mut self) {
         for f in [

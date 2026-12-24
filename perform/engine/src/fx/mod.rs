@@ -12,10 +12,12 @@
 //!   locks or frees. Parameters are smoothed, every effect fades in and out, echo / reverb tails
 //!   ring out after OFF ("spillover"), and an idle unit costs nothing.
 
+pub mod build;
 pub mod clean;
 pub mod colour;
 pub mod crush;
 pub mod delays;
+pub mod jet;
 pub mod kit;
 pub mod modulation;
 pub mod pump;
@@ -26,6 +28,7 @@ pub mod unit;
 
 use serde::{Deserialize, Serialize};
 
+pub use build::{Build, BuildKind, BuildSnap, BuildState};
 pub use colour::ColourFx;
 pub use unit::FxUnit;
 
@@ -55,13 +58,16 @@ pub const BEATS: [f64; 10] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 
 /// Of the effects that move in a cycle.
 pub const CYCLES: [f64; 12] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 pub const TRIPLETS: [f64; 7] = [1.0 / 12.0, 1.0 / 6.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 8.0 / 3.0, 4.0];
-/// Mobius: falling (slow to fast), then rising (fast to slow).
 /// Pump: how often it ducks.
 pub const PUMPS: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
 /// Step gate: the length of its eight steps together.
 pub const GATES: [f64; 5] = [0.5, 1.0, 2.0, 4.0, 8.0];
-pub const MOBIUS: [f64; 14] = [-64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
-pub const FX_KINDS: usize = 19;
+/// Mobius: falling (slow to fast), then rising (fast to slow).
+pub const MOBIUS: [f64; 22] = [
+    -64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, -0.5, -0.25, -0.125, -0.0625, //
+    0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0,
+];
+pub const FX_KINDS: usize = 20;
 /// Longest free time (ms mode).
 pub const MAX_MS: f64 = 4000.0;
 pub const MAX_CYCLE_MS: f64 = 32000.0;
@@ -103,6 +109,8 @@ pub enum FxKind {
     Pump,
     /// [full] Eight steps over the beat value, each open or shut (`fx_steps`).
     Gate,
+    /// [build] The music itself, endlessly rising or falling (negative beats: falling).
+    EndlessPhaser,
 }
 
 impl FxKind {
@@ -126,6 +134,7 @@ impl FxKind {
         FxKind::Mobius,
         FxKind::Pump,
         FxKind::Gate,
+        FxKind::EndlessPhaser,
     ];
     pub fn index(self) -> usize {
         FxKind::ALL.iter().position(|&k| k == self).unwrap_or(0)
@@ -154,7 +163,12 @@ impl FxKind {
             FxKind::Mobius => "mobius",
             FxKind::Pump => "pump",
             FxKind::Gate => "gate",
+            FxKind::EndlessPhaser => "endless_phaser",
         }
+    }
+    /// It goes one way for ever: up, or with negative beats down.
+    pub fn endless(self) -> bool {
+        matches!(self, FxKind::Mobius | FxKind::EndlessPhaser)
     }
     /// Effects that keep ringing after OFF (the input stops, the tail decays: "spillover").
     pub fn has_tail(self) -> bool {
@@ -178,14 +192,14 @@ impl FxKind {
             FxKind::Pitch | FxKind::VinylBrake => 1.0,
             FxKind::TripletFilter => 4.0,
             FxKind::TripletRoll => 1.0 / 3.0,
-            FxKind::Mobius => 16.0,
+            FxKind::Mobius | FxKind::EndlessPhaser => 16.0,
             FxKind::Pump => 1.0,
             FxKind::Gate => 2.0,
         }
     }
     /// It moves in a cycle (so the cycle may be long), instead of holding that much sound.
     pub fn cycles(self) -> bool {
-        matches!(self, FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius | FxKind::Pump | FxKind::Gate)
+        matches!(self, FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius | FxKind::EndlessPhaser | FxKind::Pump | FxKind::Gate)
     }
     pub fn max_ms(self) -> f64 {
         if self.cycles() {
@@ -198,7 +212,7 @@ impl FxKind {
     pub fn beat_list(self) -> &'static [f64] {
         match self {
             FxKind::TripletFilter | FxKind::TripletRoll => &TRIPLETS,
-            FxKind::Mobius => &MOBIUS,
+            FxKind::Mobius | FxKind::EndlessPhaser => &MOBIUS,
             FxKind::Pump => &PUMPS,
             FxKind::Gate => &GATES,
             k if k.cycles() && k != FxKind::Trans => &CYCLES,
@@ -314,6 +328,11 @@ pub struct FxSnap {
     pub time_ms: f64,
     /// Tempo comes from a beat grid (false: 120 BPM, no grid).
     pub locked: bool,
+    /// The second knob of this effect, the ranges it works on, FX QUANTIZE and the tapped tempo (0 = the track's).
+    pub param: f64,
+    pub bands: u8,
+    pub quantize: bool,
+    pub tempo: f64,
 }
 
 impl Default for FxSnap {
@@ -331,6 +350,10 @@ impl Default for FxSnap {
             bpm: 120.0,
             time_ms: 0.0,
             locked: false,
+            param: 0.5,
+            bands: ALL_BANDS,
+            quantize: true,
+            tempo: 0.0,
         }
     }
 }
@@ -341,11 +364,13 @@ pub struct ColourSnap {
     pub kind: ColourKind,
     pub value: [f64; crate::command::DECKS],
     pub active: [bool; crate::command::DECKS],
+    /// PARAMETER of the type chosen (Filter: its resonance).
+    pub param: f64,
 }
 
 impl Default for ColourSnap {
     fn default() -> Self {
-        ColourSnap { kind: ColourKind::Filter, value: [0.5; crate::command::DECKS], active: [false; crate::command::DECKS] }
+        ColourSnap { kind: ColourKind::Filter, value: [0.5; crate::command::DECKS], active: [false; crate::command::DECKS], param: 0.5 }
     }
 }
 
@@ -365,6 +390,10 @@ pub struct FxUnitState {
     pub bpm: f64,
     pub time_ms: f64,
     pub locked: bool,
+    pub param: f64,
+    pub bands: u8,
+    pub quantize: bool,
+    pub tempo: f64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -372,6 +401,7 @@ pub struct ColourState {
     pub kind: &'static str,
     pub value: [f64; crate::command::DECKS],
     pub active: [bool; crate::command::DECKS],
+    pub param: f64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -379,10 +409,12 @@ pub struct FxState {
     pub units: Vec<FxUnitState>,
     pub colour: ColourState,
     pub beats: [f64; 10],
+    /// [build] One-knob builds, per deck. Additive.
+    pub build: BuildState,
 }
 
 impl FxState {
-    pub fn from_snap(units: &[FxSnap; FX_UNITS], colour: &ColourSnap) -> FxState {
+    pub fn from_snap(units: &[FxSnap; FX_UNITS], colour: &ColourSnap, build: &BuildSnap) -> FxState {
         FxState {
             units: units
                 .iter()
@@ -399,10 +431,15 @@ impl FxState {
                     bpm: u.bpm,
                     time_ms: u.time_ms,
                     locked: u.locked,
+                    param: u.param,
+                    bands: u.bands,
+                    quantize: u.quantize,
+                    tempo: u.tempo,
                 })
                 .collect(),
-            colour: ColourState { kind: colour.kind.name(), value: colour.value, active: colour.active },
+            colour: ColourState { kind: colour.kind.name(), value: colour.value, active: colour.active, param: colour.param },
             beats: BEATS,
+            build: build.into(),
         }
     }
 }
@@ -458,6 +495,8 @@ mod tests {
 pub struct FxPath {
     pub units: [Option<(FxKind, u8, bool)>; FX_UNITS],
     pub colour: Option<ColourKind>,
+    /// [build] Its flavor while it builds.
+    pub build: Option<BuildKind>,
 }
 
 /// Registered into `crate::fidelity::FX_HOOK`: the ledger lists each effect with a severity.
@@ -489,6 +528,9 @@ pub fn fidelity_items(d: &crate::state::DeckSnap, _deck: usize) -> Vec<(String, 
             name.push_str(&format!(" (stem FX: {})", parts.join("+")));
         }
         v.push((name, sev));
+    }
+    if let Some(b) = d.fx_path.build {
+        v.push((format!("Build {}", b.name().to_uppercase()), 0.2));
     }
     if let Some(c) = d.fx_path.colour {
         let sev = match c {

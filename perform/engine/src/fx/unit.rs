@@ -206,7 +206,7 @@ impl FxUnit {
     pub fn set_beats(&mut self, beats: f64) {
         let k = self.next_kind.unwrap_or(self.kind).index();
         let b = beats.abs().clamp(1.0 / 64.0, 64.0);
-        self.beats_by[k] = if beats < 0.0 && FxKind::from_index(k) == FxKind::Mobius { -b } else { b };
+        self.beats_by[k] = if beats < 0.0 && FxKind::from_index(k).endless() { -b } else { b };
         self.ms = 0.0;
     }
 
@@ -310,6 +310,10 @@ impl FxUnit {
             bpm: self.clock.bpm,
             time_ms: self.time_frames / self.sr as f64 * 1000.0 * if self.clock.bpf > 0.0 { 1.0 } else { 0.0 },
             locked: self.clock.locked,
+            param: self.param_by[kind.index()],
+            bands: self.bands,
+            quantize: self.quantize,
+            tempo: self.tempo,
         }
     }
 
@@ -452,8 +456,8 @@ impl FxUnit {
                 let bass = self.bands == 1;
                 self.pulse.process(self.kind, &mut buf[..2 * n], n, at, self.param_s.target, bass, &mut self.depth_s, &mut self.env, &mut self.kfade)
             }
-            FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius => {
-                let period = (t * bpf).max(1e-3).copysign(if self.kind == FxKind::Mobius { beats } else { 1.0 });
+            FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius | FxKind::EndlessPhaser => {
+                let period = (t * bpf).max(1e-3).copysign(if self.kind.endless() { beats } else { 1.0 });
                 let at = Beat { beat: self.phase, bpf, period };
                 self.modulation.process(self.kind, buf, n, at, self.param_s.target, &mut self.depth_s, &mut self.env, &mut self.kfade)
             }
