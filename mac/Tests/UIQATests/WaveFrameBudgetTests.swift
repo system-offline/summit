@@ -89,7 +89,7 @@ extension UIQA {
         return out
     }
 
-    @Test(arguments: [2.0, 64.0])
+    @Test(arguments: [2.0, 128.0])
     func fourDecksZoomedPlayingWithEverythingOn(zoom: Double) async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {

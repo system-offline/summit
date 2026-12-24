@@ -14,6 +14,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Cleaner reverb, wider flanger and phaser.** Reverb and Space leave the bass out of the room; flanger and phaser move between left and right and can be pushed harder.
 - **All of the XDJ-AZ's effects.** New: Triplet Filter, Triplet Roll and Mobius. The sliders button beside each unit's ON opens an X-PAD, LOW / MID / HI ranges, a second knob for the effect, Quantize and Tap. Color FX have a PARAM knob. Long effects (16 to 64 beats) now really last that long.
 - **Hide the left sidebar.** There is now a "Hide sidebar" button at the bottom of the sidebar, and "Show sidebar" at the top left brings it back (⌃⌘S does both).
+- **Waveforms zoom out twice as far** (about two minutes across), with bar lines all the way. **Hot cues stand out:** thicker lines and bigger numbers with a dark edge.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
