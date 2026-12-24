@@ -186,6 +186,8 @@ struct Head {
     k_down: f32,
     armed: bool,
     /// Its ring holds what it reads (0..1).
+    /// An attack has come in, and the head has yet to go to it.
+    due: bool,
     there: f32,
 }
 
@@ -216,6 +218,7 @@ impl Head {
             k_up: k(12.0),
             k_down: k(room.hold),
             armed: true,
+            due: false,
             there: 0.0,
         }
     }
@@ -224,6 +227,7 @@ impl Head {
         self.at = w as f64 - self.lo - 0.3 * (self.hi - self.lo);
         self.x = 1.0;
         self.there = 0.0;
+        self.due = false;
         self.hit = i64::MIN / 2;
         (self.fast, self.slow, self.armed) = (0.0, 0.0, true);
     }
@@ -323,22 +327,29 @@ impl Head {
         let ms = 0.001 * sr as f64;
         let step = (1.0 / self.xf) as f32;
         let d = w as f64 - self.at;
-        if self.hit == w && age > (self.hi + self.look as f64 * self.dec as f64) as i64 {
-            // To where the attack comes out `ATTACK_MS` after it came in.
-            let want = (ATTACK_MS as f64 * ms * ratio).max(self.lo);
-            if (want - d).abs() > 1.0 * ms && self.x >= 1.0 {
+        // What a crossfade uses up of the delay. Going back by less than that each time (an octave up, on a steady tone)
+        // the head crept past the newest frame, and played what the ring held from before: a loud step at every jump.
+        let uses = self.xf * (ratio - 1.0).max(0.0);
+        let floor = uses + TAPS as f64 / 2.0 + 2.0;
+        self.due = (self.due || self.hit == w) && (w - self.hit) as f64 <= self.xf + 1.0;
+        if self.due && self.x >= 1.0 && age > (self.hi + self.look as f64 * self.dec as f64) as i64 {
+            // To where the attack comes out `ATTACK_MS` after it came in. (One that comes during a crossfade waits for its
+            // end: the head is not there yet.)
+            self.due = false;
+            let want = (ATTACK_MS as f64 * ms * ratio - (w - self.hit) as f64 * (ratio - 1.0)).max(self.lo).max(floor);
+            if (want - d).abs() > 1.0 * ms {
                 self.jump(w as f64 - want, 0.0);
             }
         } else if self.x >= 1.0 {
-            let floor = self.xf * (ratio - 1.0).max(0.0) + TAPS as f64 / 2.0 + 2.0;
             if ratio > 1.0 && d < floor + 2.0 {
                 // Back, but if it can be helped not over an attack just played.
                 let mut most = self.hi.min((age - 2 * TAPS as i64) as f64);
                 let since = w as f64 - self.hit as f64 - 2.5 * ms;
-                if since > d + self.hop {
+                let least = (d + self.hop).max(floor + uses + 4.0);
+                if since > least {
                     most = most.min(since);
                 }
-                let (to, rho) = self.seek(w, d + self.hop, most.max(d + self.hop + self.dec as f64));
+                let (to, rho) = self.seek(w, least, most.max(least + self.dec as f64));
                 self.jump(to, rho);
             } else if ratio < 1.0 && d > self.hi {
                 let (to, rho) = self.seek(w, self.lo, self.hi - self.hop);

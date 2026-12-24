@@ -385,3 +385,282 @@ fn a_ringing_stem_echo_keeps_its_level_under_the_next_track() {
     assert!(corner(&y) < 0.01, "a corner of {}", corner(&y));
     assert!(rms(&y) < 1.3 * was, "louder than with the track: {} after {was}", rms(&y));
 }
+
+fn stem_deck(h: &mut CoreHandle, x: &[f32]) {
+    let zero = vec![0f32; x.len()];
+    h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(x.to_vec(), SR, Some(120.0))), gen: 1 }).unwrap();
+    h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([x, &zero, &zero], SR, "t")) }).unwrap();
+}
+
+/// An echo on a stem of a deck with a hand on its build (or its EQ, its filter): at the next track's load it went round
+/// them, a step.
+#[test]
+fn a_ringing_stem_echo_stays_on_its_channel() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    stem_deck(&mut h, &sine(71.0, 10.0, 0.3));
+    send(&mut h, &[
+        Command::Filter { deck: 0, value: 0.95 },
+        Command::FxChannel { unit: 0, channel: 0 },
+        Command::FxPart { unit: 0, part: 1 },
+        Command::FxDepth { unit: 0, value: 0.9 },
+        Command::FxOn { unit: 0, on: true },
+        Command::Play { deck: 0 },
+    ]);
+    render(&mut c, secs(2.0));
+    let was = rms(&render(&mut c, secs(0.2)));
+    h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(sine(71.0, 10.0, 0.0), SR, Some(120.0))), gen: 2 }).unwrap();
+    let y = render(&mut c, secs(0.3));
+    assert!(rms(&y) < 0.01 + 1.5 * was, "the bass the filter held back came out: {} after {was}", rms(&y));
+}
+
+/// A ringing echo moved to another place in the chain, a roll on the master between the two: it was a step.
+#[test]
+fn a_ringing_echo_moved_past_another_effect_does_not_click() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(71.0, 12.0, 0.3), Some(120.0));
+    send(&mut h, &[
+        Command::FxSelect { unit: 0, kind: FxKind::Roll },
+        Command::FxDepth { unit: 0, value: 1.0 },
+        Command::FxSelect { unit: 1, kind: FxKind::Echo },
+        Command::FxChannel { unit: 1, channel: 0 },
+        Command::FxDepth { unit: 1, value: 0.8 },
+        Command::FxOn { unit: 1, on: true },
+        Command::Play { deck: 0 },
+    ]);
+    render(&mut c, secs(2.03));
+    send(&mut h, &[Command::FxOn { unit: 0, on: true }]);
+    let mut y = render(&mut c, secs(0.3));
+    for ch in [255, 0, 255] {
+        send(&mut h, &[Command::FxChannel { unit: 1, channel: ch }]);
+        y.extend(render(&mut c, secs(0.137)));
+    }
+    assert!(corner(&y) < 0.01, "a corner of {}", corner(&y));
+}
+
+/// A jump past the end with a Delay on a stem under a key shift: it took in the bare cut, and repeated it.
+#[test]
+fn a_jump_past_the_end_under_a_stem_delay_does_not_click() {
+    let mut worst = 0f32;
+    for k in 0..6 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        stem_deck(&mut h, &sine(71.0, 4.0, 0.4));
+        send(&mut h, &[
+            Command::KeyShift { deck: 0, semitones: 12.0 },
+            Command::FxSelect { unit: 0, kind: FxKind::Delay },
+            Command::FxChannel { unit: 0, channel: 0 },
+            Command::FxPart { unit: 0, part: 1 },
+            Command::FxBeats { unit: 0, beats: 0.5 },
+            Command::FxDepth { unit: 0, value: 0.9 },
+            Command::FxOn { unit: 0, on: true },
+            Command::Play { deck: 0 },
+        ]);
+        let mut y = render(&mut c, secs(1.0 + 0.0017 * k as f64));
+        y.clear();
+        send(&mut h, &[Command::Seek { deck: 0, seconds: 9.0 }]);
+        for _ in 0..secs(0.6) / 7 {
+            y.extend(render(&mut c, 7));
+        }
+        worst = worst.max(corner(&y));
+    }
+    assert!(worst < 0.02, "a corner of {worst}");
+    // And without any effect, with key lock and without.
+    for (on, n) in [(false, 7), (true, 7), (false, 256), (true, 256)] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 4.0, 0.4), Some(120.0));
+        send(&mut h, &[Command::Keylock { deck: 0, on }, Command::Play { deck: 0 }]);
+        let mut y = render(&mut c, secs(1.0));
+        send(&mut h, &[Command::Seek { deck: 0, seconds: 9.0 }]);
+        for _ in 0..4800 / n {
+            y.extend(render(&mut c, n));
+        }
+        assert!(corner(&y) < 0.02, "key lock {on}, blocks of {n}: a corner of {}", corner(&y));
+    }
+}
+
+/// The key changed a moment after the start: the deck's position went off by 3 to 5 ms, and under sync the sound after it.
+#[test]
+fn a_key_change_just_after_the_start_keeps_the_place() {
+    for (from, to) in [(12.0, -1.0), (-12.0, 5.0), (0.0, 12.0)] {
+        for n in [7usize, 64, 256] {
+            let (mut c, mut h) = core();
+            load(&mut h, 0, sine(71.0, 6.0, 0.4), Some(120.0));
+            send(&mut h, &[Command::Keylock { deck: 0, on: true }, Command::KeyShift { deck: 0, semitones: from }, Command::Play { deck: 0 }]);
+            render_blocks(&mut c, secs(0.066), n);
+            let mut last = snap(&mut h).decks[0].position;
+            send(&mut h, &[Command::KeyShift { deck: 0, semitones: to }]);
+            let mut off = 0f64;
+            for _ in 0..secs(0.3) / n {
+                render_blocks(&mut c, n, n);
+                let p = snap(&mut h).decks[0].position;
+                off += p - last - n as f64 / SR as f64;
+                last = p;
+                assert!(off.abs() < 0.003, "{from} to {to}, blocks of {n}: {:.1} ms off", off * 1e3);
+            }
+        }
+    }
+}
+
+fn render_blocks(c: &mut Core, frames: usize, n: usize) {
+    let mut b = vec![0f32; 2 * n];
+    (0..frames / n).for_each(|_| c.render(&mut b));
+}
+
+/// A stem muted before the stems were there: when they came, playing, it was a step in level.
+#[test]
+fn stems_that_come_to_a_muted_deck_do_not_click() {
+    for keylock in [false, true] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        let (mix, zero) = (sine(71.0, 6.0, 0.4), sine(71.0, 6.0, 0.0));
+        h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+        render(&mut c, 256);
+        send(&mut h, &[Command::Keylock { deck: 0, on: keylock }, Command::StemPart { deck: 0, part: 2, action: perform_engine::stems::StemAction::Solo }]);
+        render(&mut c, 2048);
+        send(&mut h, &[Command::Play { deck: 0 }]);
+        let mut y = render(&mut c, secs(0.7131));
+        h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+        y.extend(render(&mut c, secs(0.3)));
+        assert!(corner(&y) < 0.01, "key lock {keylock}: a corner of {}", corner(&y));
+        assert!(rms(&y[y.len() - 4800..]) < 0.01, "(and it is muted then)");
+    }
+}
+
+/// Pitch an octave up on a steady tone: its read head crept past the newest frame, full-size steps every 6 ms.
+#[test]
+fn pitch_an_octave_up_stays_in_its_buffer() {
+    let mut worst = 0f32;
+    for k in 0..24 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(48.0 + 7.0 * k as f64, 6.0, 0.3), Some(120.0));
+        send(&mut h, &[Command::FxSelect { unit: 0, kind: FxKind::Pitch }, Command::FxChannel { unit: 0, channel: 0 }, Command::FxDepth { unit: 0, value: if k % 2 == 0 { 1.0 } else { 0.8 } }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(0.5 + 0.0013 * k as f64));
+        send(&mut h, &[Command::FxOn { unit: 0, on: true }]);
+        worst = worst.max(corner(&render(&mut c, secs(1.5))));
+    }
+    assert!(worst < 0.02, "a corner of {worst}");
+}
+
+/// An external mixer, an echo on the channel of deck 5, eject: the echo piled up on the channel's last block, for ever.
+#[test]
+fn an_echo_rings_out_on_an_ejected_decks_own_channel() {
+    let (mut c, mut h) = core();
+    c.set_bypass_fx(true);
+    load(&mut h, 4, sine(71.0, 6.0, 0.4), Some(120.0));
+    send(&mut h, &[Command::FxChannel { unit: 0, channel: 4 }, Command::FxDepth { unit: 0, value: 0.8 }, Command::FxOn { unit: 0, on: true }, Command::Play { deck: 4 }]);
+    channels(&mut c, 400, 256);
+    send(&mut h, &[Command::Eject { deck: 4 }]);
+    let y = &channels(&mut c, 400, 256)[4];
+    assert!(corner(y) < 0.01, "a corner of {}", corner(y));
+    assert!(rms(&y[y.len() / 8..y.len() / 4]) > 0.005, "(it rings)");
+    send(&mut h, &[Command::FxOn { unit: 0, on: false }]);
+    channels(&mut c, 4000, 256);
+    assert!(rms(&channels(&mut c, 20, 256)[4]) == 0.0, "and ends");
+}
+
+/// LOOP OUT and slip reverse in the same moment: back to the loop's start and at once over it, a splice in a splice.
+#[test]
+fn a_loop_closed_while_going_into_reverse_does_not_click() {
+    let mut worst = 0f32;
+    for k in 0..24 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 6.0, 0.4), Some(120.0));
+        send(&mut h, &[Command::Quantize { deck: 0, on: false }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(0.3));
+        send(&mut h, &[Command::LoopIn { deck: 0 }]);
+        render(&mut c, secs(0.5 + 0.0017 * k as f64));
+        send(&mut h, &[Command::SlipReverse { deck: 0, on: true }, Command::LoopOut { deck: 0 }]);
+        worst = worst.max(corner(&render(&mut c, secs(0.3))));
+    }
+    assert!(worst < 0.01, "a corner of {worst}");
+}
+
+/// The Build knob from one end to the other: the repeats of the first side recorded a bare edge of the second.
+#[test]
+fn build_from_one_end_to_the_other_does_not_click() {
+    use perform_engine::fx::BuildKind;
+    let mut worst = 0f32;
+    for k in 0..8 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 12.0, 0.3), Some(120.0));
+        send(&mut h, &[Command::BuildSelect { kind: BuildKind::Echo }, Command::Play { deck: 0 }, Command::Build { deck: 0, value: 1.0 }]);
+        render(&mut c, secs(2.0 + 0.013 * k as f64));
+        send(&mut h, &[Command::Build { deck: 0, value: 0.0 }]);
+        worst = worst.max(corner(&render(&mut c, secs(3.0))));
+    }
+    assert!(worst < 0.012, "a corner of {worst}");
+}
+
+/// Another track loaded, and the key turned while the old one fades: the stem effect's rest came back at full level.
+#[test]
+fn a_key_change_as_the_track_goes_leaves_no_step_in_a_stem_effect() {
+    let mut worst = 0f32;
+    for kind in [FxKind::EndlessPhaser, FxKind::Echo, FxKind::Filter] {
+        for k in 0..6 {
+            let (mut c, mut h) = core();
+            unity_mixer(&mut h);
+            let (mix, zero) = (sine(71.0, 6.0, 0.4), sine(71.0, 6.0, 0.0));
+            h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+            h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+            send(&mut h, &[Command::FxSelect { unit: 0, kind }, Command::FxChannel { unit: 0, channel: 0 }, Command::FxPart { unit: 0, part: 1 }, Command::FxOn { unit: 0, on: true }, Command::Play { deck: 0 }]);
+            render(&mut c, secs(0.7 + 0.0031 * k as f64));
+            h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(zero.clone(), SR, Some(120.0))), gen: 2 }).unwrap();
+            send(&mut h, &[Command::KeyShift { deck: 0, semitones: 12.0 }]);
+            worst = worst.max(corner(&render(&mut c, secs(0.4))));
+        }
+    }
+    assert!(worst < 0.012, "a corner of {worst}");
+}
+
+/// A stem effect taken elsewhere as the key is turned: in blocks where the stretcher took nothing in, the effect went
+/// straight to the master.
+#[test]
+fn a_stem_effect_under_a_key_shift_waits_for_the_stretcher() {
+    for n in [1, 16, 64, 256] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        let (mix, zero) = (sine(71.0, 6.0, 0.4), sine(71.0, 6.0, 0.0));
+        h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+        h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+        send(&mut h, &[Command::FxChannel { unit: 0, channel: 0 }, Command::FxPart { unit: 0, part: 1 }, Command::FxOn { unit: 0, on: true }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(1.5));
+        send(&mut h, &[Command::FxChannel { unit: 0, channel: 2 }, Command::KeyShift { deck: 0, semitones: 3.0 }]);
+        let mut y = vec![];
+        let mut b = vec![0f32; 2 * n];
+        for _ in 0..9600 / n {
+            c.render(&mut b);
+            y.extend(&b);
+        }
+        println!("blocks of {n}: {}", corner(&y));
+        assert!(corner(&y) < 0.01, "blocks of {n}: a corner of {}", corner(&y));
+    }
+}
+
+/// Another colour effect used, the knob home again, then the Filter chosen: it came on for a moment, empty.
+#[test]
+fn choosing_the_filter_colour_with_the_knob_home_does_not_click() {
+    use perform_engine::fx::ColourKind;
+    let mut worst = 0f32;
+    for (k, home) in [0.5, 0.5, 0.5, 0.9].into_iter().enumerate() {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 6.0, 0.3), Some(120.0));
+        send(&mut h, &[Command::ColourSelect { kind: ColourKind::Filter }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(0.2));
+        send(&mut h, &[Command::Colour { deck: 0, value: 0.9 }]);
+        render(&mut c, secs(0.2));
+        send(&mut h, &[Command::ColourSelect { kind: ColourKind::Pitch }]);
+        render(&mut c, secs(0.3));
+        send(&mut h, &[Command::Colour { deck: 0, value: 0.5 }]);
+        render(&mut c, secs(0.4 + 0.0031 * k as f64));
+        send(&mut h, &[Command::Colour { deck: 0, value: home }, Command::ColourSelect { kind: ColourKind::Filter }]);
+        worst = worst.max(corner(&render(&mut c, secs(0.3))));
+    }
+    assert!(worst < 0.01, "a corner of {worst}");
+}

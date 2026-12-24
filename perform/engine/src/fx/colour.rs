@@ -134,7 +134,12 @@ impl ColourFx {
         self.next = None;
         self.param = Smooth::new(self.param_by[k.index()] as f32, self.sr, 20.0);
         self.hue.reset();
-        self.dj.reset();
+        // (It did not run under the other effects: its knob stood where it was then, and choosing the Filter with the knob
+        // home cut the sound to nothing.)
+        self.dj.settle();
+        if k == ColourKind::Filter && !self.dj.idle() {
+            self.kfade.v = 0.0;
+        }
         self.smash.reset();
         self.smash_in = 0.0;
         self.crush.reset();

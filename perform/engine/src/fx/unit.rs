@@ -46,6 +46,9 @@ pub struct FxUnit {
     split: Ramp,
     /// Split into ranges: it is heard (an effect that only records leaves the sound alone).
     heard: Ramp,
+    /// Moving to another channel or stem: what rings goes down here and comes up there (other effects, a fader or an EQ
+    /// lie between: it was a step).
+    place: Ramp,
     band_s: [Smooth; 3],
     iso: Isolator,
     beside: [f32; 2 * SPLIT],
@@ -123,6 +126,11 @@ impl FxUnit {
             bands: ALL_BANDS,
             split: Ramp::new(sr, FADE_MS),
             heard: Ramp::new(sr, FADE_MS),
+            place: {
+                let mut r = Ramp::new(sr, FADE_MS);
+                (r.v, r.target) = (1.0, 1.0);
+                r
+            },
             band_s: [Smooth::new(1.0, sr, 8.0); 3],
             iso: Isolator::new(sr),
             beside: [0.0; 2 * SPLIT],
@@ -304,12 +312,13 @@ impl FxUnit {
 
     /// Nothing of the sound it is on goes through it: neither into the effect nor through the frequency ranges.
     fn may_move(&self) -> bool {
-        self.env.v == 0.0 && (self.split.v == 0.0 || self.heard.v == 0.0)
+        self.env.v == 0.0 && (self.split.v == 0.0 || self.heard.v == 0.0) && (!self.tail || self.place.v == 0.0)
     }
 
     /// On another sound now: what a roll, a brake or a helix has recorded belongs to the one before. (A roll pad on deck 2
     /// right after one on deck 1 repeated a piece of deck 1.)
     fn moved(&mut self) {
+        self.in_lane = false;
         self.iso.reset();
         // (A helix let go and ringing takes nothing in: it rings on.)
         if self.kind.captures() && (self.kind != FxKind::Helix || self.on || !self.audible()) {
@@ -385,6 +394,31 @@ impl FxUnit {
     /// Process `n` frames of `buf` (interleaved stereo) in place, on `clock`: the whole sound, or the ranges chosen
     /// with the others passing by.
     pub fn process(&mut self, buf: &mut [f32], n: usize, clock: Clock) {
+        if !self.tail {
+            self.place.v = 1.0;
+        }
+        let moving = self.next_channel.is_some() || self.next_part.is_some();
+        self.place.target = if moving && self.tail { 0.0 } else { 1.0 };
+        if self.place.v == 1.0 && self.place.target == 1.0 {
+            return self.work(buf, n, clock);
+        }
+        let mut done = 0;
+        while done < n {
+            let m = (n - done).min(SPLIT);
+            let mut dry = [0f32; 2 * SPLIT];
+            let x = &mut buf[2 * done..2 * (done + m)];
+            dry[..2 * m].copy_from_slice(x);
+            self.work(x, m, Clock { beat: clock.beat + done as f64 * clock.bpf, ..clock });
+            for (y, x) in x.chunks_exact_mut(2).zip(dry.chunks_exact(2)) {
+                let g = self.place.next();
+                y[0] = x[0] + (y[0] - x[0]) * g;
+                y[1] = x[1] + (y[1] - x[1]) * g;
+            }
+            done += m;
+        }
+    }
+
+    fn work(&mut self, buf: &mut [f32], n: usize, clock: Clock) {
         self.processed = true;
         let clock = if self.tempo > 0.0 {
             Clock { beat: f64::NAN, bpf: self.tempo / 60.0 / self.sr as f64, bpm: self.tempo, locked: false }

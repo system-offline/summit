@@ -266,6 +266,8 @@ pub struct Deck {
     lat_n: usize,
     /// Tempo the stretcher was primed at (fills the history before it has `out_lat` frames).
     lat_tempo: f64,
+    /// The step the frames before `lat_hist` begins were read with (primed with).
+    lat_step: f64,
     /// Test/A-B only: the old steady-tempo latency formula.
     pub legacy_latency: bool,
     /// [sound] Behind the stretcher: takes back the peaks it grows on a limited master (`peakshave`). Its delay
@@ -294,6 +296,7 @@ pub struct Deck {
     /// so many frames, and how much is let in while the deck dips. (An echo kept the bare cut, and repeated it.)
     lane_old: f64,
     lane_left: usize,
+    lane_len: usize,
     lane_in: f32,
     /// The stretcher starts on the plain sound: frames until all of the lanes' effects is in what it gets.
     lane_dry: usize,
@@ -564,6 +567,7 @@ impl Deck {
             lat_head: 0,
             lat_n: 0,
             lat_tempo: 1.0,
+            lat_step: 1.0,
             legacy_latency: false,
             peak: crate::peakshave::PeakShave::new(sample_rate),
             keylock_peak: true,
@@ -577,6 +581,7 @@ impl Deck {
             lane_g: 1.0,
             lane_old: f64::NAN,
             lane_left: 0,
+            lane_len: 1,
             lane_in: 1.0,
             lane_dry: 0,
             index: 0,
@@ -676,6 +681,13 @@ impl Deck {
                     self.run_lanes(chunk, m, fx, false);
                 }
             }
+            // An effect whose stem is gone (the next track, eject) rings out here: through the same EQ, filter, build and
+            // fader as before. (It went straight to the master, a step wherever one of those was not home.)
+            for k in 0..crate::fx::LANES {
+                if !lanes || self.lane_mask[k] == 0 {
+                    fx.rest(self.index, k, chunk, m, self.gain_s.value);
+                }
+            }
             // Automatic gain and trim.
             if self.gain_s.settled() {
                 let g = self.gain_s.value;
@@ -704,6 +716,11 @@ impl Deck {
         if f < self.lane_dry { fade_in(1.0 - (self.lane_dry - f) as f32 / self.xf_len as f32) } else { 1.0 }
     }
 
+    /// The effect in lane `k` works on this deck's stems now.
+    pub fn has_lane(&self, k: usize) -> bool {
+        self.lane_mask[k] != 0 && self.lanes_on()
+    }
+
     fn run_lanes<L: crate::fx::LaneFx>(&mut self, dst: &mut [f32], m: usize, fx: &mut L, src: bool) {
         // What the effects send out goes down to nothing before the way into the stretcher or out of it changes, and
         // comes up after it: a filter or an echo on a stem was cut there.
@@ -716,7 +733,7 @@ impl Deck {
             }
             let b = &mut self.lane_buf[k][..2 * m];
             fx.lane(self.index, k, b, m, src);
-            fx.level(k, self.gain_s.value);
+            fx.level(k, self.gain_s.value, if src { 0.0 } else { g1 });
             if src && self.lane_dry > 0 {
                 for (f, (d, x)) in dst[..2 * m].chunks_exact_mut(2).zip(b.chunks_exact(2)).enumerate() {
                     let g = if f < self.lane_dry { fade_in(1.0 - (self.lane_dry - f) as f32 / self.xf_len as f32) } else { 1.0 };
@@ -1129,8 +1146,9 @@ impl Deck {
     pub fn hold_for(&mut self, frames: f64) {
         self.hold = frames;
     }
-    pub fn holding(&self) -> bool {
-        self.hold > 0.0
+    /// Frames of that still to go (0 = not waiting).
+    pub fn holding(&self) -> f64 {
+        self.hold
     }
 
     /// Move by `frames` relative to wherever the deck is when the move lands.
@@ -1541,7 +1559,7 @@ impl Deck {
             self.read_head = src.read_head;
             self.stretch_frac = src.stretch_frac;
             self.lat_hist.copy_from_slice(&src.lat_hist);
-            (self.lat_head, self.lat_n, self.lat_tempo) = (src.lat_head, src.lat_n, src.lat_tempo);
+            (self.lat_head, self.lat_n, self.lat_tempo, self.lat_step) = (src.lat_head, src.lat_n, src.lat_tempo, src.lat_step);
             (self.head_xf_pos, self.head_xf_left, self.head_back) = (src.head_xf_pos, src.head_xf_left, src.head_back);
             self.tail.copy_from_slice(&src.tail);
             (self.tail_left, self.tail_tempo) = (src.tail_left, src.tail_tempo);
@@ -2141,8 +2159,12 @@ impl Deck {
                     self.pos -= le - ls;
                     self.scratch_target -= le - ls; // (the hand goes round with it)
                     self.start_xfade(old);
-                } else if step < 0.0 && self.pos < ls && p >= ls {
+                } else if step < 0.0 && self.pos < ls && p >= ls - self.wrap_late {
                     // Reverse or scratching back through the loop start: wrap to the end.
+                    if self.xf_left > 0 && self.pos + step > 0.0 {
+                        self.wrap_late = ls - self.pos - step; // (as above)
+                        continue;
+                    }
                     let old = self.pos;
                     self.pos += le - ls;
                     self.scratch_target += le - ls;
@@ -2272,7 +2294,7 @@ impl Deck {
             }
         }
         let s = self.centre_step();
-        lat + need_o * tempo + need_i * self.shift_cur + self.stretch_bias * s * (self.tempo() / s - 1.0).clamp(-0.05, 0.05)
+        lat + need_o * tempo + need_i * self.lat_step + self.stretch_bias * s * (self.tempo() / s - 1.0).clamp(-0.05, 0.05)
     }
 
     /// The step the frames now in the middle of the stretcher were read with.
@@ -2301,6 +2323,14 @@ impl Deck {
         let n = self.lat_hist.len();
         let s = self.shift_cur;
         self.lat_shifted = if s != 1.0 { n } else { self.lat_shifted.saturating_sub(1) };
+        if out < 16 && self.lat_n > 0 {
+            // (Tiny blocks go together: 512 of them would not reach back far enough.)
+            let last = &mut self.lat_hist[(self.lat_head + n - 1) % n];
+            if last.0 as usize + out <= 32 {
+                *last = (last.0 + out as u32, last.1 + (inp as f64 * s) as f32, last.2 + inp as f32);
+                return;
+            }
+        }
         self.lat_hist[self.lat_head] = (out as u32, (inp as f64 * s) as f32, inp as f32);
         self.lat_head = (self.lat_head + 1) % n;
         self.lat_n = (self.lat_n + 1).min(n);
@@ -2322,6 +2352,7 @@ impl Deck {
         self.lat_tempo = tempo;
         let step = self.shift_step;
         self.shift_cur = step;
+        self.lat_step = step;
         self.key_rd.tune(step);
         (self.pre_at, self.pre_n) = (0, 0);
         self.step_ring.fill(step as f32);
@@ -2665,7 +2696,11 @@ impl Deck {
                 return;
             }
             self.primes_left = self.primes_left.saturating_sub(self.prime_bursts() + self.tail_due as u32);
-            (self.lane_old, self.lane_left) = (if self.tail_due { self.read_head } else { f64::NAN }, self.xf_len);
+            self.lane_old = if self.tail_due { self.read_head } else { f64::NAN };
+            // (In frames of the stretcher's input: as long as the deck's own fade is, which may be on its way to a stop. An
+            // octave up it was cut half way.)
+            self.lane_len = ((self.xf_len as f64 * self.tempo() / self.shift_step) as usize).clamp(8, self.xf_len);
+            self.lane_left = self.lane_len;
             self.lane_dry = self.xf_len;
             if std::mem::take(&mut self.tail_due) {
                 self.take_tail();
@@ -2741,9 +2776,10 @@ impl Deck {
             let wet = self.lane_wet(f);
             if lanes {
                 let to = if self.fade_target > 0.0 { 1.0 } else { 0.0 };
-                self.lane_in += (to - self.lane_in).clamp(-self.fade_step, self.fade_step);
+                let by = (self.fade_step * (step / tempo.max(0.01)) as f32).max(self.fade_step);
+                self.lane_in += (to - self.lane_in).clamp(-by, by);
                 if self.lane_left > 0 {
-                    edge.0 = fade_in(1.0 - self.lane_left as f32 / self.xf_len as f32);
+                    edge.0 = fade_in(1.0 - self.lane_left as f32 / self.lane_len as f32);
                     self.lane_left -= 1;
                     if let (true, Some(st)) = (self.lane_old >= 0.0 && self.lane_old < frames, &lset) {
                         was = self.key_rd.read_stems_raw(&track.samples, st, track.frames, self.lane_old, step);
@@ -2813,8 +2849,11 @@ impl Deck {
                     self.in_buf[2 * f] = 0.0;
                     self.in_buf[2 * f + 1] = 0.0;
                     for k in 0..crate::fx::LANES {
-                        self.lane_buf[k][2 * f] = 0.0;
-                        self.lane_buf[k][2 * f + 1] = 0.0;
+                        // (Beside the track after a jump: the old place still goes out.)
+                        let co = if edge.0 < 1.0 { crate::stems::target_coefs(self.lane_mask[k], &self.stems.gains()) } else { [0.0; 4] };
+                        let l = lane_edge([0.0; 2], &co, &was, edge);
+                        self.lane_buf[k][2 * f] = l[0];
+                        self.lane_buf[k][2 * f + 1] = l[1];
                     }
                 }
             } else if let (true, Some(st)) = (h >= 0.0 && i < track.frames, &lset) {
@@ -2862,8 +2901,11 @@ impl Deck {
                 self.in_buf[2 * f] = 0.0;
                 self.in_buf[2 * f + 1] = 0.0;
                 for k in 0..crate::fx::LANES {
-                    self.lane_buf[k][2 * f] = 0.0;
-                    self.lane_buf[k][2 * f + 1] = 0.0;
+                    // (Beside the track after a jump: the old place still goes out.)
+                    let co = if edge.0 < 1.0 { crate::stems::target_coefs(self.lane_mask[k], &self.stems.gains()) } else { [0.0; 4] };
+                    let l = lane_edge([0.0; 2], &co, &was, edge);
+                    self.lane_buf[k][2 * f] = l[0];
+                    self.lane_buf[k][2 * f + 1] = l[1];
                 }
             }
             h += step;

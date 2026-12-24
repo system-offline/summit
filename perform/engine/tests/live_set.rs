@@ -3,7 +3,7 @@
 //! audio thread, no click the music doesn't have, stopped decks silent, decks move as their tempo says. At the end
 //! everything goes home: the tails die, and the engine plays a track bit for bit as a new one does.
 //!
-//! `SET_SEED=7 SET_MODE=wild` replays one run; `SET_RUNS=300 ... -- --ignored --nocapture` is the long hunt (every
+//! `SET_SEED=7 SET_MODE=wild` (or `smooth`, `wide`) replays one run; `SET_RUNS=300 ... -- --ignored --nocapture` is the long hunt (every
 //! failure is shrunk to the few commands that make it).
 mod common;
 #[path = "live_set/rig.rs"]
@@ -18,7 +18,7 @@ fn hunt(runs: std::ops::RangeInclusive<u64>, steps: usize, shrink: bool) -> Vec<
     let only = std::env::var("SET_MODE").ok();
     let mut out: Vec<(String, String)> = Vec::new();
     for seed in runs {
-        for mode in [Mode::Wild, Mode::Smooth] {
+        for mode in [Mode::Wild, Mode::Smooth, Mode::Wide] {
             if only.as_ref().is_some_and(|m| *m != format!("{mode:?}").to_lowercase()) {
                 continue;
             }
