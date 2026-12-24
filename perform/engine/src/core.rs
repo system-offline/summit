@@ -1341,9 +1341,10 @@ impl Core {
             // getting its last block, over and over).
             if live[d] && d >= 2 {
                 let was = self.rings[d];
-                self.rings[d] = crate::simd::peak(&self.buf[d][..2 * n]) > 1e-7;
+                self.rings[d] = self.decks[d].loaded() || crate::simd::peak(&self.buf[d][..2 * n]) > 1e-7;
                 if !self.rings[d] && was {
                     self.buf[d].fill(0.0);
+                    self.decks[d].settle();
                 }
             }
             if live[d] {

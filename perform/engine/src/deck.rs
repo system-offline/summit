@@ -791,7 +791,7 @@ impl Deck {
     }
     /// Position the deck will be at once any pending jump lands.
     fn target_pos(&self) -> f64 {
-        self.pending_jump.unwrap_or(self.pos + self.pending_shift)
+        self.pending_jump.unwrap_or(self.pos + self.pending_shift).clamp(0.0, self.frames())
     }
     pub fn is_running(&self) -> bool {
         self.running
@@ -824,6 +824,12 @@ impl Deck {
         self.playing = false;
         self.preview = false;
     }
+    /// The deck is empty and nothing of it is heard any more: its EQ and filter forget the last track.
+    pub fn settle(&mut self) {
+        self.iso.reset();
+        self.dj.settle();
+    }
+
     /// A jump still to land was one in the track that goes (the next one started that far in).
     fn forget_jump(&mut self) {
         (self.pending_jump, self.pending_shift) = (None, 0.0);
