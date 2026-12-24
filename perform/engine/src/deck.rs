@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::command::{HotcueAction, JogMode};
 use crate::dsp::{eq_gain_in, fader_gain, Isolator, Smooth};
 use crate::interp::{self, SincTable};
+use crate::phases::Phases;
 use crate::state::DeckSnap;
 use crate::track::Track;
 use crate::grid::{Grid, GridMode, GridSet};
@@ -165,6 +166,8 @@ pub struct Deck {
     // resampler
     sinc: Arc<SincTable>,
     taps: Vec<f32>,
+    /// [perf] The reader under a key shift.
+    pub key_rd: Phases,
     /// Crossfade from an old read position after a seam (loop wrap / jump): frames left, length.
     xf_pos: f64,
     xf_left: usize,
@@ -381,26 +384,26 @@ fn shift_step(semitones: f64) -> f64 {
 /// The stem mix (or the plain track) at fractional frame `p`, band-limited for reading `step` times faster.
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn read_at(table: &interp::SincTable, taps: &mut [f32], mix: &[f32], frames: usize, set: Option<&crate::stems::StemSet>, co: &[f32; 4], p: f64, step: f64) -> [f32; 2] {
+fn read_at(key: &mut Phases, mix: &[f32], frames: usize, set: Option<&crate::stems::StemSet>, co: &[f32; 4], p: f64, step: f64) -> [f32; 2] {
     match set {
-        Some(s) => interp::read_stems(table, mix, s, co, frames, p, step, taps),
-        None => interp::read(table, mix, frames, p, step, taps),
+        Some(s) => key.read_stems(mix, s, co, frames, p, step),
+        None => key.read(mix, frames, p, step),
     }
 }
 
 /// `looped_frame` between frames (`xl` in source frames).
 #[allow(clippy::too_many_arguments)]
-fn looped_read(table: &interp::SincTable, taps: &mut [f32], mix: &[f32], frames: usize, set: Option<&crate::stems::StemSet>, co: &[f32; 4], v: f64, lp: (f64, f64), xl: f64, step: f64) -> [f32; 2] {
+fn looped_read(key: &mut Phases, mix: &[f32], frames: usize, set: Option<&crate::stems::StemSet>, co: &[f32; 4], v: f64, lp: (f64, f64), xl: f64, step: f64) -> [f32; 2] {
     let (s, e) = lp;
     if v < e {
-        return read_at(table, taps, mix, frames, set, co, v, step);
+        return read_at(key, mix, frames, set, co, v, step);
     }
     let over = (v - e).rem_euclid(e - s);
-    let y = read_at(table, taps, mix, frames, set, co, s + over, step);
+    let y = read_at(key, mix, frames, set, co, s + over, step);
     if over >= xl {
         return y;
     }
-    let (old, g) = (read_at(table, taps, mix, frames, set, co, e + over, step), fade_in((over / xl) as f32));
+    let (old, g) = (read_at(key, mix, frames, set, co, e + over, step), fade_in((over / xl) as f32));
     [old[0] + (y[0] - old[0]) * g, old[1] + (y[1] - old[1]) * g]
 }
 
@@ -486,6 +489,7 @@ impl Deck {
             bypass_fx: false,
             sinc: SincTable::get(),
             taps: vec![0f32; interp::MAX_TAPS + 4],
+            key_rd: Phases::new(),
             xf_pos: 0.0,
             xf_left: 0,
             wrap_late: 0.0,
@@ -2261,6 +2265,7 @@ impl Deck {
         self.lat_tempo = tempo;
         let step = self.shift_step;
         self.shift_cur = step;
+        self.key_rd.tune(step);
         (self.pre_at, self.pre_n) = (0, 0);
         self.step_ring.fill(step as f32);
         let head = (self.pos + lat).round().max(0.0);
@@ -2290,8 +2295,8 @@ impl Deck {
             for (j, f) in buf.chunks_exact_mut(2).enumerate() {
                 let v = pre_head - (prime - j) as f64 * step;
                 let y = match lp {
-                    Some(lp) => looped_read(&self.sinc, &mut self.taps, &track.samples, track.frames, set.as_deref(), &co, v, lp, xl * step, step),
-                    None => read_at(&self.sinc, &mut self.taps, &track.samples, track.frames, set.as_deref(), &co, v, step),
+                    Some(lp) => looped_read(&mut self.key_rd, &track.samples, track.frames, set.as_deref(), &co, v, lp, xl * step, step),
+                    None => read_at(&mut self.key_rd, &track.samples, track.frames, set.as_deref(), &co, v, step),
                 };
                 f.copy_from_slice(&y);
             }
@@ -2326,8 +2331,8 @@ impl Deck {
                     let y = if step != 1.0 {
                         let v = rh + f as f64 * step;
                         match lp {
-                            Some(lp) => looped_read(&self.sinc, &mut self.taps, &track.samples, track.frames, set, &co, v, lp, xl * step, step),
-                            None => read_at(&self.sinc, &mut self.taps, &track.samples, track.frames, set, &co, v, step),
+                            Some(lp) => looped_read(&mut self.key_rd, &track.samples, track.frames, set, &co, v, lp, xl * step, step),
+                            None => read_at(&mut self.key_rd, &track.samples, track.frames, set, &co, v, step),
                         }
                     } else if let Some(lp) = lp {
                         looped_frame(&track.samples, track.frames, set, &co, i as f64, lp, xl)
@@ -2385,7 +2390,7 @@ impl Deck {
                 // (Heard only 60 ms on: the plain mix will do.)
                 let y = if shifted {
                     hf += step;
-                    interp::read(&self.sinc, &track.samples, track.frames, hf - step, step, &mut self.taps)
+                    self.key_rd.read(&track.samples, track.frames, hf - step, step)
                 } else if h < track.frames { [track.samples[2 * h], track.samples[2 * h + 1]] } else { [0.0; 2] };
                 self.in_buf[2 * f] = y[0];
                 self.in_buf[2 * f + 1] = y[1];
@@ -2566,20 +2571,20 @@ impl Deck {
             let y = match set {
                 Some(set) => {
                     let co = gains.advance();
-                    match interp::read_stems_sums(&self.sinc, &track.samples, set, track.frames, self.pre_h, step, &mut self.taps) {
+                    match self.key_rd.read_stems_sums(&track.samples, set, track.frames, self.pre_h, step) {
                         Some((sums, norm)) => {
                             (self.pre_raw[i], self.pre_norm[i], self.pre_kind[i]) = (sums, norm, 1);
                             interp::mix_sums(&sums, norm, &co, set.unit)
                         }
                         None => {
                             self.pre_kind[i] = 2;
-                            interp::read_stems(&self.sinc, &track.samples, set, &co, track.frames, self.pre_h, step, &mut self.taps)
+                            self.key_rd.read_stems(&track.samples, set, &co, track.frames, self.pre_h, step)
                         }
                     }
                 }
                 None => {
                     self.pre_kind[i] = 0;
-                    interp::read(&self.sinc, &track.samples, track.frames, self.pre_h, step, &mut self.taps)
+                    self.key_rd.read(&track.samples, track.frames, self.pre_h, step)
                 }
             };
             self.pre_buf[2 * i] = y[0];
@@ -2623,6 +2628,7 @@ impl Deck {
             }
         }
         if self.shift_cur != self.shift_step {
+            self.key_rd.tune(self.shift_step);
             // The key changed while playing: glide there (a step in pitch is a splice in every partial).
             let d = self.shift_step - self.shift_cur;
             self.shift_cur = if d.abs() < 1e-5 { self.shift_step } else { self.shift_cur + d * (1.0 - (-(m as f64) / (0.008 * self.sr)).exp()) };
@@ -2678,9 +2684,9 @@ impl Deck {
                 if let (true, Some(st)) = (inside, &lset) {
                     let co = self.stems.advance();
                     let g = self.stems.gains();
-                    let mut raw = interp::read_stems_raw(&self.sinc, &track.samples, st, track.frames, h, step, &mut self.taps);
+                    let mut raw = self.key_rd.read_stems_raw(&track.samples, st, track.frames, h, step);
                     if let Some((_, gx, o)) = xf {
-                        let old = interp::read_stems_raw(&self.sinc, &track.samples, st, track.frames, o, step, &mut self.taps);
+                        let old = self.key_rd.read_stems_raw(&track.samples, st, track.frames, o, step);
                         for (r, q) in raw.iter_mut().flatten().zip(old.iter().flatten()) {
                             *r = q + (*r - q) * gx;
                         }
@@ -2707,9 +2713,9 @@ impl Deck {
                         (0, None, None) => [self.pre_buf[2 * i], self.pre_buf[2 * i + 1]],
                         (1, Some(st), None) => interp::mix_sums(&self.pre_raw[i], self.pre_norm[i], &co, st.unit),
                         _ => {
-                            let mut y = read_at(&self.sinc, &mut self.taps, &track.samples, track.frames, stems, &co, h, step);
+                            let mut y = read_at(&mut self.key_rd, &track.samples, track.frames, stems, &co, h, step);
                             if let Some((_, gx, o)) = xf {
-                                let old = read_at(&self.sinc, &mut self.taps, &track.samples, track.frames, stems, &co, o, step);
+                                let old = read_at(&mut self.key_rd, &track.samples, track.frames, stems, &co, o, step);
                                 y = [old[0] + (y[0] - old[0]) * gx, old[1] + (y[1] - old[1]) * gx];
                             }
                             y
@@ -2720,9 +2726,9 @@ impl Deck {
                     self.in_buf[2 * f + 1] = y[1];
                 } else if inside {
                     let co = if stems.is_some() { self.stems.advance() } else { [1.0, 0.0, 0.0, 0.0] };
-                    let mut y = read_at(&self.sinc, &mut self.taps, &track.samples, track.frames, stems, &co, h, step);
+                    let mut y = read_at(&mut self.key_rd, &track.samples, track.frames, stems, &co, h, step);
                     if let Some((_, gx, o)) = xf {
-                        let old = read_at(&self.sinc, &mut self.taps, &track.samples, track.frames, stems, &co, o, step);
+                        let old = read_at(&mut self.key_rd, &track.samples, track.frames, stems, &co, o, step);
                         y = [old[0] + (y[0] - old[0]) * gx, old[1] + (y[1] - old[1]) * gx];
                     }
                     self.in_buf[2 * f] = y[0];

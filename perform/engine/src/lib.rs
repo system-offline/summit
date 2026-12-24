@@ -20,6 +20,7 @@ pub mod health; // [rec] Recording & Reliability
 pub mod record; // [rec]
 pub mod resident;
 pub mod interp;
+pub mod phases; // [perf] the key shift's reader
 pub mod midi;
 pub mod output;
 pub mod peakshave; // [sound] takes back the peaks key lock grows (not in the deck yet)
