@@ -80,6 +80,7 @@ import SwiftUI
             for (c, k) in zip(cells, ["deck.eq_high", "deck.eq_mid", "deck.eq_low", "deck.filter"]) { c.knob.hardware = { CtlPickups.shared.hardware(k, d) } }   // [ctlview]
             cells[3].onTitle = { [weak self] v in
                 guard let self else { return }
+                if PKPopover.justClosed(v) { return }
                 PKPopover.show(PKFilterSound(), state: self.state, from: v, below: true, width: 260)
             }
             cells[3].uiAnchor("perf.filter.\(d)")
