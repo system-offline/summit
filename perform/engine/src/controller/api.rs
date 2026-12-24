@@ -16,6 +16,8 @@
 //! | `learn.arm` | `{action, deck?, params?, layer?, label?}` | `true` |
 //! | `learn.cancel` | – | `true` |
 //! | `connect` | `{port, map?}` | `true` (map applied first) |
+//! | `units.set` | `{dir?, prefs: {port: {auto, jog_ticks?, leave_levels}}}` | `true` (known units connect by themselves from here on) |
+//! | `jog.measure` | `{on}` | the ticks counted (one turn of the jog; nothing plays meanwhile) |
 //! | `events` | – | controller requests for the app (load, browse) — also merged into `take_controller_events` |
 
 use std::path::Path;
@@ -88,6 +90,8 @@ impl Engine {
                     "shift": r.shift,
                     "vinyl": r.vinyl,
                     "learn": r.learn_state(),
+                    "jog_measure": r.jog_measured(),
+                    "jog_ticks": m.options.jog_ticks_per_rev,
                 }))
             }
             "map.get" => Ok(serde_json::to_value(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).map()).unwrap_or_default()),
@@ -114,6 +118,33 @@ impl Engine {
             "learn.cancel" => {
                 inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).learn_cancel();
                 Ok(json!(true))
+            }
+            "units.set" => {
+                let prefs: std::collections::HashMap<String, super::units::UnitPrefs> =
+                    serde_json::from_value(p.get("prefs").cloned().unwrap_or(json!({}))).map_err(|e| format!("bad unit settings: {e}"))?;
+                let port = inner.mapped_port.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let now = port.and_then(|p| prefs.get(&p).cloned());
+                {
+                    let mut u = inner.units.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(d) = p.get("dir").and_then(|v| v.as_str()) {
+                        u.dir = Some(d.into());
+                    }
+                    u.prefs = prefs;
+                    u.ready = true;
+                }
+                // The unit in use follows at once.
+                if let Some(x) = now {
+                    let mut r = inner.mapper.lock().unwrap_or_else(|e| e.into_inner());
+                    r.leave_levels = x.leave_levels;
+                    if let Some(t) = x.jog_ticks.filter(|t| super::units::JOG_TICKS.contains(t)) {
+                        r.set_jog_ticks(t);
+                    }
+                }
+                Ok(json!(true))
+            }
+            "jog.measure" => {
+                let on = param(p, "on")?.as_bool().ok_or("on must be true or false")?;
+                Ok(json!(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).measure_jog(on)))
             }
             "connect" => {
                 if p.get("map").is_some_and(|m| !m.is_null()) {

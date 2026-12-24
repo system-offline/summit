@@ -30,6 +30,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **The filter keeps its volume as you sweep:** what is left comes up as the rest goes, so thinning a track out doesn't make it small.
 - **DDJ-FLX10: jog wheels, channel faders and crossfader work.** They were missing from its imported map; so were those of the DDJ-1000, 800, RB, RR, RZ, RZX and WeGO4, and the DDJ-200's jogs.
 - **TRIM knobs** follow the whole drag: an invisible layer lay over them.
+- **Effects strip:** the X-PAD, LOW / MID / HI, a second knob, quantize and tap tempo are right on it, and your effect settings survive stopping and starting the audio. Mobius goes down to 1/16 beat. At 6 decks, a hidden knob no longer takes clicks meant for MID and HI.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

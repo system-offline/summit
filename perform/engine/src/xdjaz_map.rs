@@ -90,9 +90,9 @@ pub enum CtlEvent {
     Back,
     /// [ctlview] SHIFT + browse: the zoomed waveforms (± steps; + = closer).
     Zoom { delta: i32 },
-    /// [ctlview] A Beat FX position was chosen on the controller: what the engine doesn't report back (frequency
-    /// ranges, second knob), so the app shows them right.
-    FxPosition { unit: u8, name: String, kind: String, bands: Option<u8>, param: Option<f64> },
+    /// [ctlview] A fader or knob waits until it passes the value in use (`value`): where the hardware stands, 0..1.
+    /// `hardware` none: it has taken over.
+    Pickup { control: String, deck: u8, hardware: Option<f64>, value: f64 },
     /// TRACK SEARCH forward: load the next track of the current list.
     NextTrack { deck: u8 },
     /// SYNC held: instant double. The engine already copied `from`'s track, position and state to
@@ -112,6 +112,8 @@ pub struct AzMapper {
     range_index: [usize; DECKS],
     /// Stems pads solo instead of mute (pad 4 toggles).
     stem_solo: [bool; DECKS],
+    /// [sampler] The slot each held sampler pad started.
+    sampler_down: [[Option<u8>; 8]; DECKS],
     running: Option<u8>,
     partial: Vec<u8>,
     pub log: VecDeque<MidiLogEntry>,
@@ -323,7 +325,12 @@ impl AzMapper {
                 }
                 if (0x11..=0x12).contains(&off) && pad < 8 {
                     // [sampler] SHIFT + pad stops it.
-                    let slot = crate::sampler::pad_slot(snap.sampler.bank, deck, pad as u8);
+                    let mut slot = crate::sampler::pad_slot(snap.sampler.bank, deck, pad as u8);
+                    if off == 0x11 {
+                        // (Let go in another bank: the slot it was pressed on.)
+                        let held = &mut self.sampler_down[deck as usize][pad];
+                        slot = if press { *held.insert(slot) } else { held.take().unwrap_or(slot) };
+                    }
                     return match (off, press) {
                         (0x11, _) => (vec![Command::SamplerPad { slot, down: press, deck }], press.then(|| format!("sampler slot {}", slot + 1))),
                         (_, true) => (vec![Command::SamplerStop { slot }], Some(format!("sampler slot {}: stop", slot + 1))),
