@@ -221,6 +221,7 @@ import SwiftUI
         decks?.setActive(on)
         stage?.setActive(on)
         if on { panel?.screenShown() }   // [sw-bugs]
+        if on { prebuildSoon() }
         // [swlib] Visited part-built: the next part waits in the idle queue, which stops for 0.5 s after each input. Go on
         // at once, one part per run-loop turn (the queued one finds itself outdated).
         if on, !pending.isEmpty { runNextStep() }
@@ -388,6 +389,28 @@ import SwiftUI
         prepare(h)
         c.addSubview(h)
         return h
+    }
+    /// [r36] The pages not opened yet (Rig, Pixel bars, Videos) are made once the screen rests, away with their picture.
+    private var prebuilt = false
+    private func prebuildSoon() {
+        guard RowStage.live, !prebuilt else { return }
+        prebuilt = true
+        Prewarm.idleLater("lighting pages", after: 1.2) { [weak self] in
+            guard let self, self.window != nil else { return false }
+            guard self.screenActive, self.pending.isEmpty else { self.prebuilt = false; return false }
+            // One page at a time: each comes in over several frames, and two at once shared them (35 ms).
+            if self.panel?.prebuild() == true { self.prebuilt = false; self.prebuildSoon(); return false }
+            if self.videos == nil, !self.videosNext, let key = self.key {
+                let h = KeptHostingView(rootView: self.wrap(SVPVideosView(stage: LightPanelStage(last: 1))))
+                self.prepare(h)
+                self.addSubview(h, positioned: .below, relativeTo: self.logic)
+                self.videos = h
+                let y = LightScreenLayout.controlBarHeight(width: key.size.width, videos: true) + 1
+                h.frame = CGRect(x: 0, y: y, width: key.size.width, height: max(0, key.size.height - y))
+                h.away(true)
+            }
+            return false
+        }
     }
     private func prepare(_ h: KeptHostingView) {
         h.sizingOptions = []   // sized by frames; never asks the window for min / max sizes

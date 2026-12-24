@@ -200,6 +200,35 @@ import SwiftUI
         needsLayout = true
     }
 
+    /// [r36] The tabs not opened yet are made at idle, away with their picture: the first click on them drew everything.
+    /// One page per call (true while more are left); the first call loads their data.
+    private var loadedAhead = false
+    func prebuild() -> Bool {
+        guard RowStage.live, window != nil, !staging, shownSide != nil, content.bounds.width > 0 else { return false }
+        func put(_ h: KeptHostingView) {
+            h.frame = CGRect(x: 0, y: 0, width: applied ?? bounds.width, height: content.bounds.height)
+            h.away(true)
+            // A hidden page saves its updates up for the next click, which then paid for all of them (35 ms): each part
+            // is laid out as it comes in.
+            for k in 1...12 { ShellRunLoop.after(0.014 * Double(k)) { [weak h] in if let h, NSView.isVeiled(h) { h.layoutSubtreeIfNeeded() } } }
+        }
+        if !loadedAhead {   // their data first: parts without data are empty, and the page then fills in one go
+            loadedAhead = true
+            LightRigModel.shared.loadSoon(); LightPixelModel.shared.loadSoon()
+            return true
+        }
+        if rig == nil, building != "rig" {
+            let h = hostSoon { LightRigPanel(stage: LightPanelStage(last: 5)) }; rig = h; put(h)
+            return true
+        }
+        if pixels == nil, building != "pixels" {
+            let st = LightPanelStage(last: 7); st.shown = false; pixelStage = st
+            let h = hostSoon { LightPixelPanel(stage: st) }; pixels = h; put(h)
+            return true
+        }
+        return false
+    }
+
     private var building: String?
     private let turn = RowStage.Turn()
     private func sideChanged() {

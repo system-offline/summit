@@ -14,6 +14,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 
 **Screens**
 - **Lighting's View, energy and panel tabs, and Songs' sort** answer in the frame of the click; the page changes in the next one.
+- **Lighting's Rig, Pixel bars and Videos pages** are made while the app rests, so the first click on them only shows them.
+- **Fixed:** a hidden Rig page saved up its updates for the next click anywhere on Lighting, which could then take 35 ms.
 - **Fixed:** after a change of deck count, clicks on the new LOAD letters could miss until the list was scrolled.
 
 ## Release 35 · 2026-12-23 · 19fc4c8a

@@ -465,7 +465,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         }
         if left, !panesFollow {
             panesFollow = true
-            Prewarm.idle("library tabs follow") { [weak self] in self?.followPanes() ?? false }
+            Prewarm.idleLater("library tabs follow") {   // [r36] not queued by the click: hidden screens were redrawn in its frame
+                 [weak self] in self?.followPanes() ?? false }
         }
     }
     private var paneRect = NSRect.zero
