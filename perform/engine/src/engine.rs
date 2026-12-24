@@ -169,6 +169,8 @@ pub(crate) struct Inner {
     midi_out_queue: Mutex<Vec<u8>>,
     /// [units] Ends the port scan's wait (a controller was added or switched on, the engine is closing).
     pub(crate) scan_wake: crate::wake::Waker,
+    /// [ctlview] Known controllers and the user's settings per unit.
+    pub(crate) known: Mutex<crate::controller::known::Units>,
     /// [perf] Ends the housekeeping thread's wait (the engine is closing).
     hk_wake: crate::wake::Waker,
     /// [memory] Ends the wait of the thread that keeps the decks' audio in RAM: something was loaded.
@@ -297,6 +299,27 @@ impl Inner {
         r
     }
 
+    /// [ctlview] Unit `u` is about to be connected at `port`: the user's settings for that controller.
+    #[cfg_attr(not(all(feature = "midi", not(target_os = "android"))), allow(dead_code))]
+    pub(crate) fn unit_connects(&self, u: &crate::controller::units::Unit, port: &str) {
+        let prefs = self.known.lock().unwrap_or_else(|e| e.into_inner()).prefs(port);
+        u.runner().leave_levels = prefs.leave_levels;
+        *u.mapped.lock().unwrap_or_else(|e| e.into_inner()) = Some(port.to_string());
+    }
+
+    /// [ctlview] What to connect now: the port the user chose if it is there, else the first known unit.
+    #[cfg_attr(not(all(feature = "midi", not(target_os = "android"))), allow(dead_code))]
+    pub(crate) fn next_unit(&self, ports: &[String], picked: Option<String>, connected: &[String]) -> Option<(String, Option<crate::controller::ControllerMap>)> {
+        let mut u = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = picked.filter(|p| !connected.contains(p)) {
+            // Its map may be one the user is editing: kept while it is this port's.
+            let same = self.main.mapped.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(p.as_str());
+            let m = if same { None } else { u.map_for(&p) };
+            return Some((p, m));
+        }
+        u.candidates(ports, connected).into_iter().next().map(|(p, m)| (p, Some(m)))
+    }
+
     /// LED bytes that changed since the last call.
     fn led_updates(&self) -> Vec<u8> {
         self.unit_leds(&self.main)
@@ -323,7 +346,9 @@ impl Engine {
 
         let snap = handle.snap_shared.clone();
         let frame_pub = handle.frame_pub.clone();
-        let main = Arc::new(Unit::new(0, "", Mapper::new(), false, config.midi_autoconnect));
+        let mut runner = Mapper::new();
+        runner.live = true; // [ctlview]
+        let main = Arc::new(Unit::new(0, "", runner, false, config.midi_autoconnect));
         let inner = Arc::new(Inner {
             sr,
             core: Mutex::new(handle),
@@ -331,6 +356,7 @@ impl Engine {
             meta: MetaCell::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() }), frame_pub.clone()),
             units: std::sync::RwLock::new(vec![main.clone()]),
             main,
+            known: Default::default(),
             output: output.clone(),
             stop: AtomicBool::new(false),
             gen: AtomicU64::new(0),
@@ -1032,18 +1058,44 @@ fn port_scan(inner: Arc<Inner>) {
         for u in inner.units().iter().filter(|u| u.virt.is_none() && u.on.load(Ordering::SeqCst)) {
             // A port belongs to one unit (the main one finds its own by a part of the name).
             let taken: Vec<String> = inner.units().iter().filter(|o| o.id != u.id).filter_map(|o| if o.id == 0 { o.connection().1 } else { Some(o.port.clone()) }).collect();
-            let (dropped, connected) = {
+            let (dropped, free, there, picked) = {
                 let mut m = u.midi.lock().unwrap_or_else(|e| e.into_inner());
                 let dropped = m.check_alive(&ports);
-                let there = ports.iter().any(|p| m.matches(p) && !taken.contains(p));
-                (dropped, there && !m.connected() && m.auto() && m.try_connect(Arc::downgrade(&inner), u).is_ok())
+                (dropped, !m.connected() && m.auto(), ports.iter().any(|p| m.matches(p) && !taken.contains(p)), m.picked_in(&ports))
             };
             let lost = dropped.any();
             drop(dropped); // close vanished connections outside the lock
             if lost {
                 inner.unit_gone(u);
             }
+            // [ctlview] The main unit takes the known controller that is plugged in, with its own map.
+            let known = u.id == 0 && inner.known.lock().unwrap_or_else(|e| e.into_inner()).ready;
+            let mut connected = false;
+            if free && known {
+                if let Some((port, map)) = inner.next_unit(&ports, picked, &taken) {
+                    if let Some(m) = map {
+                        // The map goes in first: connecting sends its hello bytes.
+                        inner.unit_gone(u);
+                        u.runner().set_map(m);
+                    }
+                    let mut m = u.midi.lock().unwrap_or_else(|e| e.into_inner());
+                    if m.picked_in(&ports).as_deref() != Some(port.as_str()) {
+                        m.aim(&port);
+                    }
+                    connected = m.try_connect(Arc::downgrade(&inner), u).is_ok();
+                }
+            } else if free && there {
+                connected = u.midi.lock().unwrap_or_else(|e| e.into_inner()).try_connect(Arc::downgrade(&inner), u).is_ok();
+            }
             changed |= lost || connected;
+        }
+        // [units] With the main one there, every other known controller goes beside it.
+        if inner.main.port_now().is_some() {
+            let have: Vec<String> = inner.units().iter().filter_map(|u| u.port_now()).collect();
+            let more = inner.known.lock().unwrap_or_else(|e| e.into_inner()).candidates(&ports, &have);
+            for (port, map) in more {
+                let _ = inner.unit_add(&port, map, false); // connected in the next round, at once
+            }
         }
         // [akdecks] the Controllers screen follows plug / unplug through ctl_gen
         if changed {

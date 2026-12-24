@@ -90,9 +90,9 @@ pub enum CtlEvent {
     Back,
     /// [ctlview] SHIFT + browse: the zoomed waveforms (± steps; + = closer).
     Zoom { delta: i32 },
-    /// [ctlview] A Beat FX position was chosen on the controller: what the engine doesn't report back (frequency
-    /// ranges, second knob), so the app shows them right.
-    FxPosition { unit: u8, name: String, kind: String, bands: Option<u8>, param: Option<f64> },
+    /// [ctlview] A fader or knob waits until it passes the value in use (`value`): where the hardware stands, 0..1.
+    /// `hardware` none: it has taken over.
+    Pickup { control: String, deck: u8, hardware: Option<f64>, value: f64 },
     /// TRACK SEARCH forward: load the next track of the current list.
     NextTrack { deck: u8 },
     /// SYNC held: instant double. The engine already copied `from`'s track, position and state to

@@ -395,6 +395,7 @@ fn midimix_first_dump_changes_nothing_that_sounds() {
     let mut s = quiet();
     s.decks[4].playing = true;
     s.fx[1].on = true;
+    r.live = true; // as in the app
     r.connected(true);
     // SEND ALL: every knob and fader standing at 10.
     let dump: Vec<u8> = (16..=31).chain(46..=62).flat_map(|c| [0xB0, c, 10]).collect();

@@ -31,6 +31,9 @@ pub struct Script {
     /// Neutral mixer (unity master/headphones, master only in the headphones). Default true.
     #[serde(default = "yes")]
     pub unity_mixer: bool,
+    /// [audit] Put the master's look-ahead limiter in the path, as a real output has it. Default false.
+    #[serde(default)]
+    pub output_limiter: bool,
 }
 
 fn default_sr() -> u32 {
@@ -254,6 +257,9 @@ pub fn render(script: &Script) -> Result<Rendered, String> {
     let (mut core, mut h) = Core::new(sr);
     core.set_measure(false);
     core.set_legacy_resampler(script.legacy_resampler);
+    if script.output_limiter {
+        core.set_output_limiter(true);
+    }
     if script.unity_mixer {
         for c in [
             Command::MasterVolume { value: 1.0 },

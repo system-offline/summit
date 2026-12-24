@@ -25,6 +25,8 @@ pub(crate) struct Unit {
     pub on: AtomicBool,
     /// The port wanted. Unit 0 follows the port the engine or the app chose (`MidiIo`).
     pub port: String,
+    /// The port its map is for (none: the start map).
+    pub mapped: Mutex<Option<String>>,
     /// No real port (tests, simulated units): connected or not, and what would have been sent to it.
     pub virt: Option<Mutex<Virtual>>,
     #[cfg(all(feature = "midi", not(target_os = "android")))]
@@ -46,6 +48,7 @@ impl Unit {
             force_leds: AtomicBool::new(false),
             on: AtomicBool::new(true),
             port: port.into(),
+            mapped: Mutex::new(None),
             virt: virt.then(Default::default),
             #[cfg(all(feature = "midi", not(target_os = "android")))]
             midi: Mutex::new(if port.is_empty() { crate::midi_io::MidiIo::new(auto) } else { crate::midi_io::MidiIo::exactly(port, auto) }),
@@ -74,6 +77,11 @@ impl Unit {
 }
 
 impl Unit {
+    /// The port this unit has or waits for.
+    pub fn port_now(&self) -> Option<String> {
+        self.connection().1.or_else(|| (!self.port.is_empty()).then(|| self.port.clone())).or_else(|| self.last_port())
+    }
+
     /// The port a switched-off unit had.
     pub fn last_port(&self) -> Option<String> {
         #[cfg(all(feature = "midi", not(target_os = "android")))]
@@ -150,19 +158,17 @@ impl Inner {
         let force = u.force_leds.swap(false, Ordering::SeqCst);
         u.runner().led_updates(&snap, force)
     }
-}
 
-impl Engine {
     /// Add a controller on `port` (its exact name) with its own map; it connects now or when it is plugged in, and
     /// again after every replug. The unit already on that port is returned as it is. `virt`: no real port is opened.
-    pub fn unit_add(&self, port: &str, map: ControllerMap, virt: bool) -> Result<u32, String> {
+    pub(crate) fn unit_add(&self, port: &str, map: ControllerMap, virt: bool) -> Result<u32, String> {
         if port.is_empty() {
             return Err("a controller needs a port name".into());
         }
         if port.to_uppercase().contains("XDJ-AZ") {
             return Err("the XDJ-AZ connects by itself".into());
         }
-        let inner = &self.inner;
+        let inner = self;
         if inner.main.connection().1.as_deref() == Some(port) {
             return Err(format!("\"{port}\" is already the main controller"));
         }
@@ -176,13 +182,20 @@ impl Engine {
             }
             let id = units.iter().map(|u| u.id).max().unwrap_or(0) + 1;
             let mut r = Runner::with_map(map);
-            r.careful = true;
+            r.live = true;
             units.push(Arc::new(Unit::new(id, port, r, virt, !virt)));
             id
         };
         inner.scan_wake.notify();
         inner.ctl_changed();
         Ok(id)
+    }
+}
+
+impl Engine {
+    /// See `Inner::unit_add`.
+    pub fn unit_add(&self, port: &str, map: ControllerMap, virt: bool) -> Result<u32, String> {
+        self.inner.unit_add(port, map, virt)
     }
 
     /// Take a controller away (not unit 0).
@@ -192,6 +205,12 @@ impl Engine {
         }
         let u = self.inner.unit(id)?;
         self.unit_switch(id, false)?;
+        // Not back by itself a second later.
+        let mut k = self.inner.known.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = k.prefs(&u.port);
+        p.auto = false;
+        k.prefs.insert(u.port.clone(), p);
+        drop(k);
         self.inner.units.write().unwrap_or_else(|e| e.into_inner()).retain(|x| x.id != u.id);
         self.inner.ctl_changed();
         Ok(())

@@ -221,7 +221,6 @@ fn fx_select_params(unit: u8, name: &str) -> Option<Value> {
         "MOBIUSTRI" => p["param"] = json!(0.2),
         _ => return Some(p),
     }
-    p["name"] = json!(name);
     Some(p)
 }
 

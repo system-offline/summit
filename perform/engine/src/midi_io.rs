@@ -24,6 +24,8 @@ pub struct MidiIo {
     /// The target is the whole name (added units), not a part of it.
     exact: bool,
     auto: bool,
+    /// The user chose `target` in the app (it wins over what would connect by itself).
+    picked: bool,
     input: Option<MidiInputConnection<()>>,
     output: Option<MidiOutputConnection>,
     pub port: Option<String>,
@@ -49,7 +51,7 @@ pub fn list_ports() -> Vec<String> {
 
 impl MidiIo {
     pub fn new(auto: bool) -> MidiIo {
-        MidiIo { target: DEFAULT_MATCH.into(), exact: false, auto, input: None, output: None, port: None, last: None, goodbye: GOODBYE.to_vec() }
+        MidiIo { target: DEFAULT_MATCH.into(), exact: false, auto, picked: false, input: None, output: None, port: None, last: None, goodbye: GOODBYE.to_vec() }
     }
 
     /// [units] For one port, by its whole name.
@@ -60,6 +62,16 @@ impl MidiIo {
     pub fn set_target(&mut self, name: Option<&str>) {
         self.target = name.unwrap_or(DEFAULT_MATCH).to_string();
         self.auto = true;
+        self.picked = name.is_some();
+    }
+    /// [ctlview] The port housekeeping connects next (a known unit; not the user's choice).
+    pub fn aim(&mut self, port: &str) {
+        self.target = port.to_string();
+        self.picked = false;
+    }
+    /// The user's chosen port, if it is there.
+    pub fn picked_in(&self, ports: &[String]) -> Option<String> {
+        ports.iter().find(|p| self.picked && self.matches(p)).cloned()
     }
 
     pub fn auto(&self) -> bool {
@@ -103,6 +115,7 @@ impl MidiIo {
         let name = mi.port_name(&port).map_err(|e| e.to_string())?;
         // [units] A fresh start before the first message: the controller answers the hello with where its knobs are.
         if let Some(i) = inner.upgrade() {
+            i.unit_connects(unit, &name);
             i.unit_back(unit);
         }
         let unit = Arc::downgrade(unit);
