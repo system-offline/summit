@@ -127,6 +127,17 @@ pub struct Runner {
     /// [ctlview] Connected while the music plays: every fader and knob waits until it passes the value in use, so
     /// plugging a controller in (or swapping it) never moves anything by itself.
     pickup_all: bool,
+    /// [ctlview] In the app: a control takes over at once where nobody hears it, and waits where it would be heard (its
+    /// first move included). Off: only controls moved on the screen wait (the reference mapper's rule).
+    pub live: bool,
+    /// Controls the app shows as waiting.
+    waiting: Vec<String>,
+    /// Both-edge buttons held right now (status, data): let go for them when the controller goes away.
+    held: Vec<(u8, u8)>,
+    /// Counting the jog's ticks for one turn (nothing is played meanwhile).
+    jog_measure: Option<f64>,
+    /// The unit's own level knobs are left to the unit.
+    pub leave_levels: bool,
     taps: Vec<f64>,
     /// The unit's effect was chosen with fewer frequency ranges (LOW CUT ECHO).
     ranged: [bool; crate::fx::FX_UNITS],
@@ -176,6 +187,11 @@ impl Runner {
             events: Vec::new(),
             extra: Vec::new(),
             pickup_all: false,
+            live: false,
+            waiting: Vec::new(),
+            held: Vec::new(),
+            jog_measure: None,
+            leave_levels: false,
             taps: Vec::new(),
             ranged: [false; crate::fx::FX_UNITS],
             epoch: std::time::Instant::now(),
@@ -240,12 +256,45 @@ impl Runner {
         self.leds_sent.clear();
         self.shift = false;
         self.touch = [false; MAX_DECKS];
+        self.held.clear();
+        self.jog_measure = None;
+        for k in std::mem::take(&mut self.waiting) {
+            let mut p = k.split('/');
+            let control = p.next().unwrap_or("").to_string();
+            let deck = p.next_back().and_then(|d| d.parse().ok()).unwrap_or(0);
+            self.events.push(CtlEvent::Pickup { control, deck, hardware: None, value: 0.0 });
+        }
     }
 
     /// [ctlview] A fresh connection; `playing`: a deck plays, so nothing may jump to where the hardware stands.
     pub fn connected(&mut self, playing: bool) {
         self.reset_connection();
         self.pickup_all = playing;
+    }
+
+    /// [ctlview] What is held on the controller, let go: it went away (a hand on the jog would keep the deck stopped).
+    pub fn release_held(&mut self, snap: &Snapshot) -> Vec<Command> {
+        let mut out = Vec::new();
+        for (st, d1) in std::mem::take(&mut self.held) {
+            let (c, _, _) = self.map_inner(&[st, d1, 0], snap);
+            out.extend(c);
+            out.append(&mut self.extra);
+        }
+        self.jog_measure = None;
+        out
+    }
+
+    /// [ctlview] Count the jog's ticks for one turn. `false`: stop, and the ticks counted.
+    pub fn measure_jog(&mut self, on: bool) -> Option<f64> {
+        let was = self.jog_measure;
+        self.jog_measure = on.then_some(0.0);
+        was.map(f64::abs)
+    }
+    pub fn jog_measured(&self) -> Option<f64> {
+        self.jog_measure.map(f64::abs)
+    }
+    pub fn set_jog_ticks(&mut self, ticks: f64) {
+        self.map.options.jog_ticks_per_rev = ticks;
     }
 
     /// Something other than the controller changed a value the controller also owns: the control
@@ -577,9 +626,11 @@ impl Runner {
         (None, Some(format!("unmapped: {s}")))
     }
 
-    fn absolute(&mut self, key: String, hw: f64, engine: f64, thr: f64, enabled: bool) -> Result<(), String> {
-        let t = self.takeover.entry(key).or_insert(Takeover { last_hw: None, needs_pickup: self.pickup_all });
-        let accept = if !enabled || !t.needs_pickup {
+    fn absolute(&mut self, key: String, hw: f64, engine: f64, thr: f64, enabled: bool, heard: bool) -> Result<(), String> {
+        let live = self.live;
+        let first = self.pickup_all || (live && heard);
+        let t = self.takeover.entry(key).or_insert(Takeover { last_hw: None, needs_pickup: first });
+        let accept = if !enabled || !t.needs_pickup || (live && !heard) {
             true
         } else {
             let near = (hw - engine).abs() <= thr;
@@ -618,6 +669,21 @@ impl Runner {
         let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "deck.slip_reverse");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
+        }
+        if both_edges {
+            if let Ok(k) = key_of(&b.midi) {
+                let m = ((k >> 8) as u8, k as u8);
+                self.held.retain(|h| *h != m);
+                if press {
+                    self.held.push(m);
+                }
+            }
+        }
+        if self.jog_measure.is_some() && action == "deck.jog_touch" && press {
+            return (None, Some("measuring the jog wheel".into()));
+        }
+        if self.leave_levels && b.params.get("unit_own").is_some() {
+            return (None, Some("left to the unit".into()));
         }
         let cmd = |c: Command| (Some(c), note.clone());
         match action {
@@ -811,6 +877,13 @@ impl Runner {
                 self.events.push(CtlEvent::Browse { delta: delta.round() as i32 });
                 (None, Some(format!("browse {delta:+}")))
             }
+            "deck.jog" if self.jog_measure.is_some() => {
+                let t = self.rel_delta(&b, d2);
+                if let Some(n) = self.jog_measure.as_mut() {
+                    *n += t;
+                }
+                (None, Some("measuring the jog wheel".into()))
+            }
             "deck.jog" => {
                 let delta = self.rel_delta(&b, d2) * ENGINE_TICKS_PER_REV / self.map.options.jog_ticks_per_rev;
                 let mode = match b.params.get("mode").and_then(|v| v.as_str()).unwrap_or("auto") {
@@ -955,7 +1028,30 @@ impl Runner {
             _ => return (None, Some(format!("unhandled action {action}"))),
         };
         let thr = if pitch { self.map.options.pitch_takeover } else { self.map.options.takeover };
-        match self.absolute(key, v, engine, thr, b.takeover.unwrap_or(true) || action == "deck.trim") {
+        let heard = heard(&c, snap);
+        let waiting = |hardware| CtlEvent::Pickup {
+            control: key.split('/').next().unwrap_or("").to_string(),
+            deck: match c {
+                Command::FxDepth { unit, .. } => unit,
+                _ => c.deck().unwrap_or(0),
+            },
+            hardware,
+            value: engine,
+        };
+        let waited = self.waiting.contains(&key);
+        let r = self.absolute(key.clone(), v, engine, thr, b.takeover.unwrap_or(true) || action == "deck.trim", heard);
+        if self.live && (r.is_err() || waited) {
+            // Only the newest per control: a fast fader must not fill the queue.
+            let e = waiting(r.is_err().then_some(v));
+            let same = |x: &CtlEvent| matches!((x, &e), (CtlEvent::Pickup { control: a, deck: b, .. }, CtlEvent::Pickup { control: c, deck: d, .. }) if a == c && b == d);
+            self.events.retain(|x| !same(x));
+            self.events.push(e);
+            self.waiting.retain(|k| *k != key);
+            if r.is_err() {
+                self.waiting.push(key);
+            }
+        }
+        match r {
             Ok(()) => {
                 self.extra.append(&mut more);
                 (Some(c), b.note.clone())
@@ -1033,6 +1129,31 @@ impl Runner {
 }
 
 // ------------------------------------------------------------------ [fx]
+
+/// [ctlview] Whether a jump of what `c` sets could be heard (in the room or the headphones).
+fn heard(c: &Command, s: &Snapshot) -> bool {
+    let runs = |d: usize| s.decks.get(d).is_some_and(|x| x.playing || x.running);
+    let through = |d: usize| {
+        let x = &s.decks[d];
+        x.volume > 0.0 && !(x.xf_assign == 0 && s.crossfader >= 0.999) && !(x.xf_assign == 2 && s.crossfader <= 0.001)
+    };
+    let any = |f: &dyn Fn(usize) -> bool| (0..s.decks.len()).any(|d| runs(d) && f(d));
+    match *c {
+        Command::Volume { deck, .. } => {
+            let x = &s.decks[deck as usize];
+            runs(deck as usize) && !(x.xf_assign == 0 && s.crossfader >= 0.999) && !(x.xf_assign == 2 && s.crossfader <= 0.001)
+        }
+        Command::Pitch { deck, .. } => runs(deck as usize) || s.decks[deck as usize].synced,
+        Command::Crossfader { .. } => any(&|d| s.decks[d].volume > 0.0 && s.decks[d].xf_assign != 1),
+        Command::MasterVolume { .. } => any(&through),
+        Command::HeadphoneVolume { .. } | Command::CueMix { .. } => any(&|_| true),
+        Command::FxDepth { unit, .. } => s.fx[unit as usize].on,
+        _ => match c.deck() {
+            Some(d) => runs(d as usize) && (through(d as usize) || s.decks[d as usize].pfl),
+            None => true,
+        },
+    }
+}
 
 /// [ctlview] See `Runner::only_on`.
 fn only_on(l: &super::map::Led) -> bool {

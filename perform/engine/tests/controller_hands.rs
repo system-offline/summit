@@ -306,3 +306,74 @@ fn ddj_flx4_buttons() {
         buttons(m, false);
     }
 }
+
+// ---------------------------------------------------------------- taking over, and the size of a turn
+
+/// In the app: a fader nobody hears takes over at once; one that is heard waits, and the app is told where it stands.
+#[test]
+fn a_fader_waits_only_where_it_is_heard() {
+    let Some(m) = unit("DDJ-FLX10") else { return };
+    let mut rig = Rig::new(m);
+    rig.r.live = true;
+    rig.r.connected(false);
+    // Deck 2 stands still: its fader is where the hand is at once.
+    rig.midi(&[0xB1, 0x13, 40, 0xB1, 0x33, 0]);
+    assert!((rig.h.snapshot().decks[1].volume - 40.0 / 128.0).abs() < 0.01);
+    assert!(rig.r.take_events().is_empty());
+    // Deck 1 plays at full volume; the fader stands at a third.
+    rig.h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut rig.core, secs(0.2));
+    for v in [40u8, 60, 80] {
+        assert!(rig.midi(&[0xB0, 0x13, v, 0xB0, 0x33, 0]).is_empty(), "no jump at {v}");
+    }
+    let ev = rig.r.take_events();
+    let CtlEvent::Pickup { control, deck: 0, hardware: Some(h), value } = &ev[..][0] else { panic!("{ev:?}") };
+    assert!(ev.len() == 1 && control == "deck.volume" && (h - 80.0 / 128.0).abs() < 0.01 && *value == 1.0, "{ev:?}");
+    rig.midi(&[0xB0, 0x13, 127, 0xB0, 0x33, 127]);
+    let ev = rig.r.take_events();
+    assert!(matches!(ev[..], [CtlEvent::Pickup { hardware: None, .. }]), "{ev:?}");
+    rig.midi(&[0xB0, 0x13, 64, 0xB0, 0x33, 0]);
+    assert!((rig.h.snapshot().decks[0].volume - 0.5).abs() < 0.01, "and follows");
+    // Crossfaded away: not heard, so the fader needs no pickup even after the screen moved it.
+    rig.h.command(Command::Crossfader { value: 1.0 }).unwrap();
+    render(&mut rig.core, secs(0.1));
+    let c = Command::Volume { deck: 0, value: 1.0 };
+    rig.r.note_external(&c);
+    rig.h.command(c).unwrap();
+    render(&mut rig.core, secs(0.1));
+    rig.midi(&[0xB0, 0x13, 20, 0xB0, 0x33, 0]);
+    assert!(rig.h.snapshot().decks[0].volume < 0.2);
+}
+
+/// One turn of the wheel is counted without touching the track, and sets the size of a turn.
+#[test]
+fn one_turn_sets_the_jog() {
+    let Some(m) = unit("DDJ-FLX10") else { return };
+    let mut rig = Rig::new(m);
+    rig.r.measure_jog(true);
+    rig.midi(&[0x90, 0x36, 0x7F]);
+    for _ in 0..150 {
+        assert!(rig.midi(&[0xB0, 0x22, 0x40 + 10]).is_empty());
+    }
+    rig.midi(&[0x90, 0x36, 0]);
+    assert_eq!(rig.r.jog_measured(), Some(1500.0));
+    assert_eq!(rig.r.measure_jog(false), Some(1500.0));
+    let turn = |r: &mut Rig| {
+        let c = r.midi(&[0xB0, 0x22, 0x41]);
+        let [Command::Jog { delta, .. }] = c[..] else { panic!("{c:?}") };
+        delta
+    };
+    let before = turn(&mut rig);
+    rig.r.set_jog_ticks(1500.0);
+    assert!((turn(&mut rig) / before - 720.0 / 1500.0).abs() < 1e-9);
+}
+
+/// The unit's own level knobs: followed, unless the user leaves them to the unit.
+#[test]
+fn flx4_level_knobs_can_be_left_to_the_unit() {
+    let Some(m) = unit("DDJ-FLX4") else { return };
+    let mut rig = Rig::new(m);
+    assert!(!rig.midi(&[0xB6, 0x08, 0x20, 0xB6, 0x28, 0]).is_empty());
+    rig.r.leave_levels = true;
+    assert!(rig.midi(&[0xB6, 0x08, 0x40, 0xB6, 0x28, 0, 0xB6, 0x0D, 0x40, 0xB6, 0x2D, 0]).is_empty());
+}
