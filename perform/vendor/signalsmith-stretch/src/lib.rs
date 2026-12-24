@@ -178,11 +178,11 @@ impl Stretch {
         usize::try_from(unsafe { sys::signalsmith_stretch_frames_to_block(self.inner) }).ok()
     }
 
-    /// [Summit] The next block comes after `input_frames` more input: which of those it still has to be told
+    /// [Summit] The next block comes after `input_frames` more input and `calls` more `work_ahead`s: which of those it still has to be told
     /// (first, count).
-    pub fn ahead_wanted(&mut self, input_frames: usize) -> Option<(usize, usize)> {
+    pub fn ahead_wanted(&mut self, input_frames: usize, calls: usize) -> Option<(usize, usize)> {
         let mut offset = 0;
-        let n = unsafe { sys::signalsmith_stretch_ahead_wanted(self.inner, input_frames as _, &mut offset) };
+        let n = unsafe { sys::signalsmith_stretch_ahead_wanted(self.inner, input_frames as _, calls as _, &mut offset) };
         Some((offset as usize, usize::try_from(n).ok()?))
     }
 

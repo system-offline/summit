@@ -124,8 +124,8 @@ int signalsmith_stretch_frames_to_block(signalsmith_stretch_t *handle) {
     return handle->instance.samplesToBlock();
 }
 
-int signalsmith_stretch_ahead_wanted(signalsmith_stretch_t *handle, int input_length, int *offset) {
-    return handle->instance.aheadWanted(input_length, *offset);
+int signalsmith_stretch_ahead_wanted(signalsmith_stretch_t *handle, int input_length, int calls, int *offset) {
+    return handle->instance.aheadWanted(input_length, calls, *offset);
 }
 
 void signalsmith_stretch_work_ahead(signalsmith_stretch_t *handle, float *input, size_t input_length, int calls) {

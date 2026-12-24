@@ -188,10 +188,12 @@ struct SignalsmithStretch {
 		if (formantMultiplier != 1 || formantCompensation) return -1; // (keeps state from block to block)
 		return int(stft.defaultInterval() - blockProcess.samplesSinceLast);
 	}
-	/// The next block comes after `inputSamples` more input. Returns how many of them it hasn't been told yet, and the
-	/// place of the first of those in `offset`. If the answer isn't what it was, starts again.
-	int aheadWanted(int inputSamples, int &offset) {
+	/// The next block comes after `inputSamples` more input, and `calls` calls of `.workAhead()`. Returns how many of them it hasn't been told yet, and the
+	/// place of the first of those in `offset`. If the answer isn't what it was, starts again,
+	/// but not with little time left: several of these catching up at once would cost more than one block when it's due.
+	int aheadWanted(int inputSamples, int calls, int &offset) {
 		if (!aheadActive || aheadEnd != inputTotal + inputSamples) {
+			if (calls < aheadMinCalls || aheadPause > 0) return -1; // (what's there may still turn out right)
 			aheadActive = false;
 			int inputInterval = inputSamples - prevInputOffset;
 			// (Very slow playback uses random numbers: only in their turn.)
@@ -249,7 +251,7 @@ struct SignalsmithStretch {
 				}
 				if (aheadActive) { // is it what we were told?
 					size_t told = aheadKnown > inputTotal ? size_t(aheadKnown - inputTotal) : 0;
-					if (offset != prevCopiedInput || stft.inputDiffers(c, std::min<size_t>(told, length), tmpBuffer.data())) aheadActive = false;
+					if (offset != prevCopiedInput || stft.inputDiffers(c, std::min<size_t>(told, length), tmpBuffer.data())) aheadFailed();
 				}
 				stft.writeInput(c, length, tmpBuffer.data());
 			}
@@ -328,6 +330,8 @@ struct SignalsmithStretch {
 				// [Summit] Computed ahead, and with the input we were told: only the rest is left to do
 				bool ready = aheadActive && aheadEnd == inputTotal && !didSeek;
 				aheadActive = false;
+				if (ready && aheadKnown >= aheadEnd) aheadLastPause = 1;
+				if (aheadPause > 0) --aheadPause;
 				if (!ready) startBlock(inputInterval);
 				didSeek = false;
 			}
@@ -470,6 +474,16 @@ private:
 
 	// [Summit] Working ahead: positions count all input since the start
 	int maxAhead = 0;
+	static constexpr int aheadMinCalls = 8; // a block isn't started with fewer calls left to spread it over
+	// While the input keeps turning out different (somebody rides a stem's level), working ahead is wasted: it pauses
+	// for 2 blocks, then 4, up to 16, until a block comes out right.
+	int aheadPause = 0, aheadLastPause = 1;
+	void aheadFailed() {
+		if (!aheadActive) return;
+		aheadActive = false;
+		aheadLastPause = std::min(aheadLastPause*2, 16);
+		aheadPause = aheadLastPause + 1; // (this one too)
+	}
 	bool aheadActive = false;
 	unsigned long long inputTotal = 0, aheadKnown = 0, aheadEnd = 0;
 	std::vector<Sample> blockTime; // each channel's synthesised block, until it's added to the output

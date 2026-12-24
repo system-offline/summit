@@ -258,6 +258,8 @@ pub struct Deck {
     /// [perf] `stretch_ahead`'s input.
     #[cfg(feature = "keylock")]
     ahead_buf: Vec<f32>,
+    #[cfg(feature = "keylock")]
+    ahead_tempo: f64,
     /// [perf] Engine frame at which the stretcher's next call is due if it runs every chunk
     /// since priming (its burst phase holds only then).
     st_next: u64,
@@ -459,6 +461,8 @@ impl Deck {
             stagger_out: vec![0f32; 2 * CTRL],
             #[cfg(feature = "keylock")]
             ahead_buf: vec![0f32; 2 * AHEAD_FRAMES],
+            #[cfg(feature = "keylock")]
+            ahead_tempo: 0.0,
             st_next: 0,
             primes_left: u32::MAX,
             primes_full: u32::MAX,
@@ -1989,9 +1993,14 @@ impl Deck {
     /// [perf] A share of the stretcher's next block now, instead of all of it in the callback where it is due: the
     /// track is in memory, so what the stretcher will be fed is known, as long as nothing changes (tempo, stems, a
     /// loop's seam). If something does, the stretcher notices (it compares) and computes the block when it is due:
-    /// what is heard is the same bit for bit, only the work moves. (Not with stem lanes: their FX aren't known ahead.)
+    /// what is heard is the same bit for bit, only the work moves. (With stem lanes, whose FX aren't known ahead, it
+    /// does the part that only needs what it already has.)
     #[cfg(feature = "keylock")]
-    fn stretch_ahead(&mut self, m: usize, tempo: f64) {
+    fn stretch_ahead(&mut self, m: usize, tempo: f64, lanes: bool) {
+        // (Sync corrects the tempo by a few parts in 100,000 all the time: its average says better where that ends up.)
+        let off = tempo - self.ahead_tempo;
+        self.ahead_tempo = if self.sync_drive && off.abs() < 1e-3 { self.ahead_tempo + off / 16.0 } else { tempo };
+        let tempo = self.ahead_tempo;
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         let Some(mut left) = st.frames_to_block() else { return };
         if self.head_xf_left > 0 || self.read_head < 0.0 {
@@ -2011,22 +2020,22 @@ impl Deck {
         if self.loop_.is_some_and(|(_, le)| self.read_head + input as f64 >= le) {
             return;
         }
-        let Some((from, wanted)) = st.ahead_wanted(input) else { return };
+        let Some((from, wanted)) = st.ahead_wanted(input, calls) else { return };
         // The input in a few portions, but all of it while there is still time to spread the rest.
-        let n = wanted.min(if calls > 4 { AHEAD_FRAMES / 4 } else { AHEAD_FRAMES });
+        let n = if lanes { 0 } else { wanted.min(if calls > 4 { AHEAD_FRAMES / 4 } else { AHEAD_FRAMES }) };
         let (a, b) = (h + from, h + from + n);
         let known = b.min(track.frames).max(a);
         if n == 0 || (known == b && !self.stems.active()) {
             st.work_ahead(&track.samples[2 * a.min(track.frames)..2 * b.min(track.frames)], calls);
             return;
         }
-        let co = self.stems.coefs();
+        let mut gains = self.stems.gains_ahead(from);
         let set = if self.stems.active() { self.stems.set.as_deref() } else { None };
         let buf = &mut self.ahead_buf[..2 * n];
         for (f, i) in buf.chunks_exact_mut(2).zip(a..b) {
             f.copy_from_slice(&match set {
                 _ if i >= track.frames => [0.0, 0.0],
-                Some(s) => crate::stems::frame(&track.samples, s, &co, i),
+                Some(s) => crate::stems::frame(&track.samples, s, &gains.advance(), i),
                 None => [track.samples[2 * i], track.samples[2 * i + 1]],
             });
         }
@@ -2160,9 +2169,7 @@ impl Deck {
         if let Some(st) = self.stretch.as_mut() {
             st.process(&self.in_buf[..2 * in_n], &mut chunk[..2 * m]);
         }
-        if !lanes {
-            self.stretch_ahead(m, tempo);
-        }
+        self.stretch_ahead(m, tempo, lanes);
         for f in 0..m.min(self.tail_left) {
             let g = fade_in(1.0 - self.tail_left as f32 / self.xf_len as f32);
             let o = self.xf_len - self.tail_left;

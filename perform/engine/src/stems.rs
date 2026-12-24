@@ -212,6 +212,18 @@ impl DeckStems {
         self.coefs()
     }
 
+    /// [perf] The gain ramps as `advance` will run them `frames` from now, if no command comes: for working ahead.
+    pub fn gains_ahead(&self, frames: usize) -> GainsAhead {
+        let mut g = GainsAhead { cur: self.cur, target: std::array::from_fn(|k| self.target(k)), step: self.step };
+        for _ in 0..frames {
+            if g.cur == g.target {
+                break;
+            }
+            g.advance();
+        }
+        g
+    }
+
     /// [fx] Current (ramping) gains per stem: vocals, drums, bass, inst.
     #[inline]
     pub fn gains(&self) -> [f32; 4] {
@@ -250,6 +262,28 @@ impl DeckStems {
             self.prime[2 * j + 1] = y[1];
         }
         &self.prime[..2 * (end - start)]
+    }
+}
+
+/// See `DeckStems::gains_ahead`.
+pub struct GainsAhead {
+    cur: [f32; 4],
+    target: [f32; 4],
+    step: f32,
+}
+
+impl GainsAhead {
+    /// As `DeckStems::advance`.
+    #[inline]
+    pub fn advance(&mut self) -> [f32; 4] {
+        for k in 0..4 {
+            let (t, c) = (self.target[k], self.cur[k]);
+            if c != t {
+                self.cur[k] = if c < t { (c + self.step).min(t) } else { (c - self.step).max(t) };
+            }
+        }
+        let gi = self.cur[INST];
+        [gi, self.cur[VOCALS] - gi, self.cur[DRUMS] - gi, self.cur[BASS] - gi]
     }
 }
 
