@@ -2,7 +2,8 @@
 //! give two flavours of the effect. Post EQ, pre fader. The type is global (`ColourKind`), the
 //! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
 
-use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
+use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Reverb, Ring, Shifter, REV_RUN};
+use super::modulation::Hue;
 use super::smash::Smash;
 use super::{Clock, ColourKind};
 use crate::djfilter::{DjFilter, Shape};
@@ -21,9 +22,9 @@ pub struct ColourFx {
     param_by: [f64; 9],
     param: Smooth,
     kfade: Ramp,
-    lp: Svf,
     hp: Svf,
-    bp: Svf,
+    /// Sweep and Noise.
+    hue: Hue,
     /// The Filter: the same as the deck's.
     dj: DjFilter,
     smash: Smash,
@@ -34,7 +35,6 @@ pub struct ColourFx {
     dub_lp: OnePole,
     dub_hp: OnePole,
     shifter: Shifter,
-    rng: Rng,
     hold: [f32; 2],
     hold_n: f32,
     tail: bool,
@@ -61,9 +61,8 @@ impl ColourFx {
             param_by: [0.5; 9],
             param: Smooth::new(0.5, sr, 20.0),
             kfade,
-            lp: Svf::new(18000.0, 0.8, sr),
             hp: Svf::new(20.0, 0.8, sr),
-            bp: Svf::new(1000.0, 2.0, sr),
+            hue: Hue::new(sr, seed),
             dj: DjFilter::new(sr),
             smash: Smash::new(sr),
             rev_hp: OnePole::new(170.0, sr),
@@ -72,7 +71,6 @@ impl ColourFx {
             dub_lp: OnePole::new(1200.0, sr),
             dub_hp: OnePole::new(900.0, sr),
             shifter: Shifter::new(sr),
-            rng: Rng::new(seed),
             hold: [0.0; 2],
             hold_n: 0.0,
             tail: false,
@@ -103,9 +101,8 @@ impl ColourFx {
         self.kind = k;
         self.next = None;
         self.param = Smooth::new(self.param_by[k.index()] as f32, self.sr, 20.0);
-        self.lp.reset();
         self.hp.reset();
-        self.bp.reset();
+        self.hue.reset();
         self.dj.reset();
         self.smash.reset();
         self.rev_hp.reset();
@@ -197,9 +194,8 @@ impl ColourFx {
         if !self.warm {
             // Coming on again: what the filters and the shifter held is from another place in the track.
             self.warm = true;
-            self.lp.reset();
             self.hp.reset();
-            self.bp.reset();
+            self.hue.reset();
         self.dj.reset();
         self.smash.reset();
         self.rev_hp.reset();
@@ -233,19 +229,9 @@ impl ColourFx {
                 a = self.amt.value;
                 let x = a.abs();
                 match self.kind {
-                    ColourKind::Noise => {
-                        let q = 0.75 + 1.4 * x;
-                        if a < 0.0 {
-                            self.lp.set(18000.0 * (70.0f32 / 18000.0).powf(x), q, sr);
-                        } else {
-                            self.hp.set(20.0 * (9000.0f32 / 20.0).powf(x), q, sr);
-                        }
-                    }
+                    ColourKind::Noise => self.hue.set_noise(a),
                     // Left a notch that widens, right a band that narrows; PARAMETER says where.
-                    ColourKind::Sweep => {
-                        let q = if a < 0.0 { 6.0 * (0.25f32 / 6.0).powf(x) } else { 0.3 * (8.0f32 / 0.3).powf(x) };
-                        self.bp.set(200.0 * (8000.0f32 / 200.0).powf(self.param.value), q, sr);
-                    }
+                    ColourKind::Sweep => self.hue.set_sweep(a, self.param.value),
                     ColourKind::Crush => self.hp.set(20.0 * (2500.0f32 / 20.0).powf(x), 0.7, sr),
                     ColourKind::Space => self.rev.set((1.2 + 3.5 * x) * 2f32.powf(3.0 * self.param.value - 1.5), if a < 0.0 { 0.75 } else { 0.1 }),
                     _ => {}
@@ -267,10 +253,7 @@ impl ColourFx {
                 ColourKind::Filter => {} // (done above, a block at a time)
                 ColourKind::Sweep => {
                     for c in 0..2 {
-                        let s = self.bp.tick(c, x[c]);
-                        // Left: notch sweep; right: band-pass sweep.
-                        let v = if a < 0.0 { x[c] - s.band } else { s.band * (1.0 + 1.5 * x_amt) };
-                        y[c] = x[c] + (v - x[c]) * w;
+                        y[c] = x[c] + (self.hue.sweep(c, x[c]) - x[c]) * w;
                     }
                 }
                 ColourKind::Space => {
@@ -298,9 +281,7 @@ impl ColourFx {
                 }
                 ColourKind::Noise => {
                     for c in 0..2 {
-                        let nz = self.rng.next();
-                        let v = if a < 0.0 { self.lp.tick(c, nz).low } else { self.hp.tick(c, nz).high };
-                        y[c] = x[c] + v * 0.6 * p * w * x_amt.sqrt();
+                        y[c] = x[c] + self.hue.noise(c) * 0.6 * p * w * x_amt.sqrt();
                     }
                 }
                 ColourKind::Crush => {
