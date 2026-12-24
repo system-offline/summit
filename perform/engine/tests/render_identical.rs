@@ -28,12 +28,12 @@ fn hash(decks: usize, l: Load) -> u64 {
 fn the_render_is_bit_identical() {
     let plain = Load { limiter: false, ..FULL };
     let cases = [
-        ("1 deck", 1, plain, 0xb8897ba2d4cf03e6u64),
-        ("4 decks", 4, plain, 0xe3aefcbbfeeb29ef),
-        ("8 decks", 8, plain, 0x80e5eaa406ede0f0),
-        ("4 decks, no key lock", 4, Load { keylock: false, ..plain }, 0x837b1a17ff77417c),
+        ("1 deck", 1, plain, 0x460d4d8593f664d2u64),
+        ("4 decks", 4, plain, 0x8e49ac3837e086b9),
+        ("8 decks", 8, plain, 0x4afb45df54cf8830),
+        ("4 decks, no key lock", 4, Load { keylock: false, ..plain }, 0xce24f22c6abda6bb),
         ("2 decks, nothing moving, no FX", 2, Load { twiddle: false, fx: false, ..plain }, 0x1439ee4bf530cebd),
-        ("4 decks through the limiter", 4, FULL, 0x4ca9479a34cee1b1),
+        ("4 decks through the limiter", 4, FULL, 0x42903cd03f29d6a2),
     ];
     let bless = std::env::var_os("SUMMIT_BLESS").is_some();
     let mut wrong = vec![];

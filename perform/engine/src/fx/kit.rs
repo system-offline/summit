@@ -72,6 +72,22 @@ impl Ring {
     pub fn tap(&self, d: f64) -> [f32; 2] {
         self.read_abs(self.w as f64 - d)
     }
+    /// `tap`, with `x` (the live signal) standing in until the ring reaches back that far, then a 3 ms
+    /// crossfade: a delay line that has just started doesn't cut in.
+    #[inline]
+    pub fn tap_or(&self, d: f64, x: [f32; 2]) -> [f32; 2] {
+        const FADE: f64 = 144.0;
+        let have = self.valid as f64 - d - 2.0;
+        if have <= 0.0 {
+            return x;
+        }
+        let y = self.tap(d);
+        if have >= FADE {
+            return y;
+        }
+        let g = smoothstep((have / FADE) as f32);
+        [x[0] + (y[0] - x[0]) * g, x[1] + (y[1] - x[1]) * g]
+    }
     /// Read at absolute (fractional) frame position `p`.
     #[inline]
     pub fn read_abs(&self, p: f64) -> [f32; 2] {
@@ -376,8 +392,8 @@ impl Shifter {
         self.ring.write(l, r);
         self.phase = (self.phase + (1.0 - ratio) / self.win).rem_euclid(1.0);
         let p2 = (self.phase + 0.5).rem_euclid(1.0);
-        let a = self.ring.tap(2.0 + self.phase * self.win);
-        let b = self.ring.tap(2.0 + p2 * self.win);
+        let a = self.ring.tap_or(2.0 + self.phase * self.win, [l, r]);
+        let b = self.ring.tap_or(2.0 + p2 * self.win, [l, r]);
         let ga = sin_pi_sq(self.phase) as f32;
         let gb = 1.0 - ga;
         [a[0] * ga + b[0] * gb, a[1] * ga + b[1] * gb]
