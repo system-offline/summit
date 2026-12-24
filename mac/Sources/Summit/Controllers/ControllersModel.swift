@@ -417,7 +417,10 @@ final class CtlModel {
         let m = bestMap(for: port)
         let main = units.first { $0.unit == 0 }
         do {
-            if let p = main?.port, p != port {
+            // A box for decks C to F is never the main controller (as in the engine's own connecting).
+            let decks = (m.routing ?? []).compactMap { $0 }
+            let box = !decks.isEmpty && !decks.contains { $0 < 2 }
+            if box || (main?.port != nil && main?.port != port) {
                 let id = try ControllerAPI.call(e, "unit.add", ["port": port, "map": try mapObject(m)], as: Int.self)
                 select(id)
             } else {
