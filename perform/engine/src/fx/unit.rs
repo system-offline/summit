@@ -99,6 +99,8 @@ pub struct FxUnit {
     time_frames: f64,
     /// Processed this block (the core's bookkeeping).
     pub processed: bool,
+    /// Last heard on stems inside a deck, before its fader (the core's bookkeeping too).
+    pub in_lane: bool,
 }
 
 impl FxUnit {
@@ -161,6 +163,7 @@ impl FxUnit {
             clock: Clock::free(sr as f64),
             time_frames: 0.0,
             processed: false,
+            in_lane: false,
         }
     }
 

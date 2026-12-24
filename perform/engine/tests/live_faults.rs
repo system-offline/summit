@@ -160,3 +160,27 @@ fn a_roll_changed_at_once_is_not_silent() {
         assert!(quietest > 0.05, "build {build}: down to {quietest}");
     }
 }
+
+/// Echo out on the vocals, then the next track on that deck (its stems come later): the echo was cut dead by the load.
+#[test]
+fn a_stem_echo_rings_on_over_the_next_track() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    let (mix, zero) = (sine(300.0, 10.0, 0.4), sine(300.0, 10.0, 0.0));
+    h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+    h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+    send(&mut h, &[
+        Command::FxChannel { unit: 0, channel: 0 },
+        Command::FxPart { unit: 0, part: 1 },
+        Command::FxDepth { unit: 0, value: 0.8 },
+        Command::FxOn { unit: 0, on: true },
+        Command::Play { deck: 0 },
+    ]);
+    render(&mut c, secs(2.0));
+    send(&mut h, &[Command::FxOn { unit: 0, on: false }]);
+    render(&mut c, secs(0.1));
+    h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(zero, SR, Some(120.0))), gen: 2 }).unwrap();
+    render(&mut c, secs(0.1));
+    let y = rms(&render(&mut c, secs(0.5)));
+    assert!(y > 0.02, "nothing left of the echo: {y}");
+}

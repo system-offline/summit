@@ -193,6 +193,7 @@ impl crate::fx::LaneFx for LaneHook<'_> {
         c.beat += self.done[lane][i] * c.bpf;
         self.done[lane][i] += n as f64;
         self.units[lane].process(buf, n, c);
+        self.units[lane].in_lane = true;
     }
 }
 
@@ -1350,6 +1351,7 @@ impl Core {
                 for u in 0..FX_UNITS {
                     if live[d] && on_channel(&self.fx[u], d) {
                         self.fx[u].process(&mut self.buf[d][..2 * n], n, out_c[d]);
+                        self.fx[u].in_lane = false;
                     }
                 }
             }
@@ -1405,6 +1407,7 @@ impl Core {
                     for u in 0..FX_UNITS {
                         if on_channel(&self.fx[u], d) {
                             self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                        self.fx[u].in_lane = false;
                         }
                     }
                     crate::simd::add(&mut self.mixbus[..2 * n], &self.tmp[..2 * n]);
@@ -1431,6 +1434,7 @@ impl Core {
                 for u in 0..FX_UNITS {
                     if on_channel(&self.fx[u], d) {
                         self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                        self.fx[u].in_lane = false;
                     }
                 }
                 crate::simd::add(&mut self.mixbus[..2 * n], &self.tmp[..2 * n]);
@@ -1471,6 +1475,21 @@ impl Core {
                 self.tmp[..2 * n].fill(0.0);
                 let ch = (self.fx[u].channel as usize).min(DECKS - 1);
                 self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[ch]);
+                // What still rings is heard to its end: an echo on the vocals was cut dead by the next track's load.
+                if self.fx[u].kind.has_tail() {
+                    let t = &mut self.tmp[..2 * n];
+                    if self.fx[u].in_lane {
+                        // (It came through the deck's fader.)
+                        for (t, g) in t.chunks_exact_mut(2).zip(&self.gbuf[ch * mb..ch * mb + n]) {
+                            t[0] *= g;
+                            t[1] *= g;
+                        }
+                    }
+                    crate::simd::add(&mut self.mixbus[..2 * n], t);
+                    if bypass {
+                        crate::simd::add(&mut self.buf[ch][..2 * n], t);
+                    }
+                }
             }
         }
         crate::simd::gain_into(&mut self.mbuf[..2 * n], &self.mixbus[..2 * n], &self.mpar[..n]);
