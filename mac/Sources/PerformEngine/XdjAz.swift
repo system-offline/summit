@@ -17,6 +17,10 @@ public enum ControllerEvent: Equatable, Sendable {
     case browse(delta: Int)
     case browsePress
     case back
+    /// SHIFT + browse: zoom the waveforms (steps, + = closer).
+    case zoom(delta: Int)
+    /// A fader or knob of the controller waits (where it stands, 0...1) or has taken over (nil).
+    case pickup(control: String, deck: Int, hardware: Double?)
 }
 
 /// One message from the controller and what it did ("controller check" view).
@@ -141,6 +145,8 @@ extension Engine {
             case "browse": return .browse(delta: e["delta"] as? Int ?? 0)
             case "browse_press": return .browsePress
             case "back": return .back
+            case "zoom": return .zoom(delta: e["delta"] as? Int ?? 0)
+            case "pickup": return .pickup(control: e["control"] as? String ?? "", deck: deck, hardware: e["hardware"] as? Double)
             default: return nil
             }
         }

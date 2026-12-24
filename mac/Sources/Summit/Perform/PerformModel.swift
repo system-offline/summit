@@ -40,6 +40,8 @@ struct PerformDecks: RandomAccessCollection {
         var eqMid = 0.5
         var eqLow = 0.5
         var filter = 0.5
+        /// [ctlview] The filter is off its center (changes rarely, so a view may follow it).
+        var filterOn = false
         var trim = 0.5
         var pitch = 0.0
         /// [livelayer] The tempo readouts (BPM, pitch %): they drift with sync's phase correction and move with every
@@ -98,6 +100,8 @@ struct PerformDecks: RandomAccessCollection {
             if n.eqMid != _eqMid { eqMid = n.eqMid }
             if n.eqLow != _eqLow { eqLow = n.eqLow }
             if n.filter != _filter { filter = n.filter }
+            let fon = abs(n.filter - 0.5) > 0.01
+            if fon != _filterOn { filterOn = fon }
             if n.trim != _trim { trim = n.trim }
             if n.pitch != _pitch { pitch = n.pitch }
             if n.rate != _rate { rate = n.rate; tempoMovedAt = nil }
@@ -408,7 +412,8 @@ final class PerformModel {
     @ObservationIgnored private var pendingEngine: PendingEngine?
 
     /// UI tests never open the real output, however they were launched (uiqa.sh, a debugger, a bare test binary).
-    private static var nullOutput: Bool {
+    /// [ctlview] A test or a snapshot: no sound device, and no controller of the Mac's is looked for.
+    static var nullOutput: Bool {
         let env = ProcessInfo.processInfo.environment
         return isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
     }

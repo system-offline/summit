@@ -18,6 +18,7 @@
 //! | `connect` | `{port, map?}` | `true` (map applied first) |
 //! | `units.set` | `{dir?, prefs: {port: {auto, jog_ticks?, leave_levels}}}` | `true` (known units connect by themselves from here on) |
 //! | `jog.measure` | `{on}` | the ticks counted (one turn of the jog; nothing plays meanwhile) |
+//! | `jog.ticks` | – | the count so far (null: not counting) |
 //! | `events` | – | controller requests for the app (load, browse) — also merged into `take_controller_events` |
 
 use std::path::Path;
@@ -63,7 +64,7 @@ impl Engine {
     pub fn controller_call(&self, method: &str, p: &Value) -> Result<Value, String> {
         let r = self.controller_call_inner(method, p);
         // [akdecks] an edit (map, bindings, learn, connect…) moves the Controllers change counter
-        if !matches!(method, "state" | "monitor" | "map.get" | "events") {
+        if !matches!(method, "state" | "monitor" | "map.get" | "events" | "jog.ticks") {
             self.inner.ctl_changed();
         }
         r
@@ -146,6 +147,7 @@ impl Engine {
                 let on = param(p, "on")?.as_bool().ok_or("on must be true or false")?;
                 Ok(json!(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).measure_jog(on)))
             }
+            "jog.ticks" => Ok(json!(inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).jog_measured())),
             "connect" => {
                 if p.get("map").is_some_and(|m| !m.is_null()) {
                     let m = map_param(p)?;

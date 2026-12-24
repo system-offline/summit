@@ -180,6 +180,15 @@ fn buttons(map: ControllerMap, flx10: bool) {
     let ev = rig.r.take_events();
     assert!(matches!(ev[..], [CtlEvent::Load { deck: 0 }, CtlEvent::Load { deck: 1 }]), "{ev:?}");
 
+    // LOAD twice: the other deck's track at the same place (asked of the app). Not on a deck that plays.
+    press(&mut rig, 0x96, 0x47);
+    let ev = rig.r.take_events();
+    assert!(matches!(ev[..], [CtlEvent::InstantDouble { deck: 1, from: 0 }]), "{ev:?}");
+    press(&mut rig, 0x96, 0x46);
+    press(&mut rig, 0x96, 0x46);
+    let ev = rig.r.take_events();
+    assert!(matches!(ev[..], [CtlEvent::Load { deck: 0 }, CtlEvent::Load { deck: 0 }]), "{ev:?}");
+
     // LOOP: nothing is sent for the light until a loop runs; then the unit's buttons send 1/2 and 2X.
     let says = |r: &mut Rig, force: bool| {
         let s = r.h.snapshot();
@@ -376,4 +385,18 @@ fn flx4_level_knobs_can_be_left_to_the_unit() {
     assert!(!rig.midi(&[0xB6, 0x08, 0x20, 0xB6, 0x28, 0]).is_empty());
     rig.r.leave_levels = true;
     assert!(rig.midi(&[0xB6, 0x08, 0x40, 0xB6, 0x28, 0, 0xB6, 0x0D, 0x40, 0xB6, 0x2D, 0]).is_empty());
+}
+
+/// What each unit reaches, for the feature map: `cargo test … -- --ignored --nocapture reach`.
+#[test]
+#[ignore]
+fn print_reach() {
+    for u in ["DDJ-FLX10", "DDJ-FLX4"] {
+        let Some(m) = unit(u) else { continue };
+        let r = import_file(&Path::new(DEFAULT_DIR).join(format!("{u}.midi.csv"))).unwrap();
+        for x in &r.map.unmapped { println!("UNMAPPED|{u}|{}|{}|{}", x.function, x.midi, x.reason); }
+        for b in m.inputs.iter().filter(|b| b.deck.unwrap_or(0) == 0) {
+            println!("{u}|{}|{}|{:?}|{}|{}|{}", b.midi, b.action, b.layer, b.params, b.label, b.note.clone().unwrap_or_default());
+        }
+    }
 }

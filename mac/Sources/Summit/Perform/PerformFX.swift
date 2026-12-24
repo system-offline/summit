@@ -180,6 +180,12 @@ final class PerformFXModel {
         if s.ms > 0 || abs(s.beats - b) > 1e-6 { setBeats(u, b) }
     }
 
+    /// [ctlview] A position of the unit's BEAT FX selector.
+    func pick(_ u: Int, _ p: CtlLayout.Pick) {
+        select(u, p.kind)
+        if unit(u).bands != p.bands { send("fx_bands", ["unit": u, "bands": p.bands], unit: u) { $0.bands = p.bands } }
+        if let v = p.param { setParam(u, v) }
+    }
     /// At least one range stays on: turning the last one off brings all back.
     func toggleBand(_ u: Int, _ bit: Int) {
         let left = fresh(u).bands ^ bit, b = left == 0 ? 7 : left

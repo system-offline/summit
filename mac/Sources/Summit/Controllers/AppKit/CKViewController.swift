@@ -637,18 +637,37 @@ extension ShellScreens {
     private let az = CKWrap(CtlS.azNote, font: PKFont.body(10), color: PKColor.faint)
     private var port = ""
     private var on = false
+    /// [ctlview] The unit's settings, under its name.
+    private let auto = PKFlatButton(CtlUnitS.auto, kind: .outline) { }
+    private let jog = PKFlatButton(CtlUnitS.jog, kind: .outline) { }
+    private let levels = PKFlatButton(CtlUnitS.levels, kind: .outline) { }
+    private var unit = CtlUnitPrefs()
+    private var seen = false
 
     override init(frame: NSRect) {
         connect = PKFlatButton(CtlS.connect, kind: .outline) { }
         super.init(frame: frame)
         layerContentsRedrawPolicy = .never
         connect.action = { [weak self] in if let p = self?.port { CtlModel.shared.connect(p) } }
-        [led, name, connected, connect, az].forEach(addSubview)
+        auto.help = CtlUnitS.autoHelp; jog.help = CtlUnitS.jogHelp; levels.help = CtlUnitS.levelsHelp
+        auto.uiAnchor("ctl.unit.auto"); jog.uiAnchor("ctl.unit.jog"); levels.uiAnchor("ctl.unit.levels")
+        auto.action = { [weak self] in if let p = self?.port { CtlUnits.shared.change(p) { $0.auto.toggle() } } }
+        levels.action = { [weak self] in if let p = self?.port { CtlUnits.shared.change(p) { $0.leaveLevels.toggle() } } }
+        jog.action = { [weak self] in
+            guard let self else { return }
+            JogTurnView.open(self.port, state: PKScreenState(), from: self.jog, below: true)
+        }
+        [led, name, connected, connect, az, auto, jog, levels].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     func set(port p: String, on o: Bool) {
-        guard p != port || o != on else { return }
+        let u = CtlUnits.shared.of(p)
+        guard !seen || p != port || o != on || u != unit else { return }
+        seen = true
+        unit = u
+        auto.active = u.auto; levels.active = !u.leaveLevels
+        show(auto, !CtlModel.isXdjAz(p)); show(jog, !CtlModel.isXdjAz(p) && o); show(levels, CtlUnits.hasOwnLevels(p))
         port = p; on = o
         name.set(p, color: o ? PKColor.hi : PKColor.text, font: PKFont.body(12, o ? .medium : .regular))
         led.set(on: o, busy: false)
@@ -664,11 +683,27 @@ extension ShellScreens {
         return max(name.ideal.height, az ? 0 : on ? connected.ideal.height : connect.idealHeight)
     }
     func height(width: CGFloat) -> CGFloat {
-        lineH + (CtlModel.isXdjAz(port) ? 2 + az.height(for: width - 14) : 0)
+        lineH + (CtlModel.isXdjAz(port) ? 2 + az.height(for: width - 14) : CGFloat(unitRows(width).count) * (auto.idealHeight + 4))
+    }
+    /// The settings' buttons, as many to a row as fit.
+    private func unitRows(_ width: CGFloat) -> [[PKFlatButton]] {
+        var rows: [[PKFlatButton]] = [], x: CGFloat = 0
+        for b in [auto, jog, levels] where !b.isHidden {
+            if rows.isEmpty || x + b.idealWidth > width { rows.append([]); x = 14 }
+            rows[rows.count - 1].append(b)
+            x += b.idealWidth + 6
+        }
+        return rows
     }
     override func layout() {
         super.layout()
         let w = bounds.width, lh = lineH, mid = lh / 2
+        var ry = lh + 4
+        for r in unitRows(w) {
+            var x: CGFloat = 14
+            for b in r { place(b, CGRect(x: x, y: ry, width: min(b.idealWidth, w - x), height: b.idealHeight)); x += b.idealWidth + 6 }
+            ry += auto.idealHeight + 4
+        }
         place(led, CGRect(x: 0, y: mid - 3.5, width: 7, height: 7))
         var right = w
         if !connect.isHidden {
