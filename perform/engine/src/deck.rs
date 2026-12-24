@@ -806,6 +806,7 @@ impl Deck {
         }
         self.pending_load = Some((track, gen));
         self.pending_unload = false;
+        self.forget_jump();
         if !self.running {
             // Silent already: swap now, so commands queued right behind the load apply to it.
             self.apply_pending();
@@ -816,8 +817,13 @@ impl Deck {
             self.push_garbage(old);
         }
         self.pending_unload = true;
+        self.forget_jump();
         self.playing = false;
         self.preview = false;
+    }
+    /// A jump still to land was one in the track that goes (the next one started that far in).
+    fn forget_jump(&mut self) {
+        (self.pending_jump, self.pending_shift) = (None, 0.0);
     }
     fn push_garbage(&mut self, t: Arc<Track>) {
         for slot in self.garbage.iter_mut() {

@@ -169,6 +169,19 @@ fn a_roll_on_the_next_deck_rolls_that_deck() {
     assert!(corner(&y) < 0.003, "deck 1 in deck 2's roll: a corner of {}", corner(&y));
 }
 
+/// A beat jump and at once another track: the jump was made in the new one.
+#[test]
+fn a_jump_does_not_land_in_the_next_track() {
+    let (mut c, mut h) = core();
+    load(&mut h, 0, sine(100.0, 20.0, 0.5), Some(120.0));
+    send(&mut h, &[Command::Play { deck: 0 }]);
+    render(&mut c, secs(1.0));
+    send(&mut h, &[Command::BeatJump { deck: 0, beats: 16.0 }]);
+    load(&mut h, 0, sine(100.0, 20.0, 0.5), Some(120.0));
+    render(&mut c, secs(0.1));
+    assert_eq!(h.snapshot().decks[0].position, 0.0);
+}
+
 /// A roll begun with next to nothing recorded (just chosen, or a build knob flung over), then made shorter: its loop lay
 /// before the recording, and it rolled silence.
 #[test]
