@@ -115,7 +115,13 @@ struct TagChipGrid: NSViewRepresentable {
     }
 }
 
-@MainActor final class TagChipGridView: NSView, NSTextFieldDelegate {
+@MainActor final class TagChipGridView: NSView, NSTextFieldDelegate, NSViewToolTipOwner {
+    nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        MainActor.assumeIsolated {
+            for c in chips { if c.more.contains(point) { return TagMS.actionsHelp }; if c.dot.insetBy(dx: -3, dy: -3).contains(point) { return TagMS.color } }
+            return ""
+        }
+    }
     weak var app: AppModel?
     private var tags: [TagInfo] = []
     private var key: [String] = []
@@ -178,7 +184,7 @@ struct TagChipGrid: NSViewRepresentable {
         super.layout()
         layoutChips(bounds.width)
         removeAllToolTips()
-        for c in chips { addToolTip(c.dot.insetBy(dx: -3, dy: -3), owner: TagMS.color as NSString, userData: nil); addToolTip(c.more, owner: TagMS.actionsHelp as NSString, userData: nil) }
+        for c in chips { addTip(c.dot.insetBy(dx: -3, dy: -3)); addTip(c.more) }
         rebuildAX()
     }
 

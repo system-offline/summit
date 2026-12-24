@@ -846,7 +846,7 @@ final class PerformLoadButtonsCell: NSTableCellView {
         if tipsFor != bounds.size {
             tipsFor = bounds.size
             removeAllToolTips()
-            for k in 0..<decks { addToolTip(buttonRect(k), owner: self, userData: nil) }
+            for k in 0..<decks { addTip(buttonRect(k)) }
         }
     }
 }

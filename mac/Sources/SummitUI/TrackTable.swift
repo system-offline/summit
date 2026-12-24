@@ -1074,7 +1074,7 @@ final class IceRowView: FastRowView {
     /// The row's cells carry no tips except the Liked column's: the heart's box is the only tooltip rect.
     override func refreshTips() {
         removeAllToolTips()
-        if !tipRect.isNull { addToolTip(tipRect, owner: self, userData: nil) }
+        if !tipRect.isNull { addTip(tipRect) }
     }
     override var stage: RowStage? { (superview as? IceTableView)?.stage }
     private var toolTipsReset = false

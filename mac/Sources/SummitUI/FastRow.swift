@@ -307,7 +307,7 @@ open class FastRowView: NSTableRowView {
     /// Registers the row's tooltip areas (`RowTips` calls it when things are quiet).
     func refreshTips() {
         removeAllToolTips()
-        addToolTip(bounds, owner: self, userData: nil)
+        addTip(bounds)
     }
 
     // [r32] Staged redraws (`RowStage`).
@@ -325,7 +325,7 @@ open class FastRowView: NSTableRowView {
 }
 
 extension FastRowView: NSViewToolTipOwner {
-    public func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+    @objc open func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
         if let table = superview as? NSTableView {
             for c in cells {
                 let col = table.column(withIdentifier: c.column)

@@ -659,7 +659,10 @@ final class PLTreeRowView: FastRowView {
 }
 
 /// One outline row: chevron / art / icon, the name (a native field for renaming), marks, the count, hover buttons.
-final class PLTreeCell: NSTableCellView {
+final class PLTreeCell: NSTableCellView, NSViewToolTipOwner {
+    nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        MainActor.assumeIsolated { lastTips.first { $0.rect.contains(point) }?.text ?? "" }
+    }
     static let id = NSUserInterfaceItemIdentifier("pl.cell")
     weak var coordinator: PLTreeCoordinator?
     // [akplaylists] One view per row: the chevron, icon / art, name, "· flow", mirror mark, lock and count are drawn here
@@ -822,7 +825,7 @@ final class PLTreeCell: NSTableCellView {
         if tips != lastTips {   // re-registered only when they change (a reused row re-laid out on scroll keeps them)
             lastTips = tips
             removeAllToolTips()
-            for t in tips { addToolTip(t.rect, owner: t.text as NSString, userData: nil) }
+            for t in tips { addTip(t.rect) }
         }
         needsDisplay = true
     }

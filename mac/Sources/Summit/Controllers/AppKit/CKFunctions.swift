@@ -254,7 +254,10 @@ import SummitUI
         FastRowView.Cell(column: nameColumn, text: title, font: nameFont, color: PKColor.text, pad: Tokens.s4, textInset: 0,
                          centredBox: PKFont.lineHeight(nameFont))
     }
-    private let tips = CKTips()
+    private var tips: [(CGRect, String)] = []
+    override func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        tips.first { $0.0.contains(point) }?.1 ?? super.view(view, stringForToolTip: tag, point: point, userData: data)
+    }
     var model: CtlModel { CtlModel.shared }
     private(set) var row: CtlFunctionTable.Row?
     private var hover: Int?   // cell index
@@ -409,11 +412,11 @@ import SummitUI
 
     private func rebuildTips() {
         removeAllToolTips()
-        tips.text = []
+        tips = []
         for c in slots {
             for (tr, b, _) in c.chips where !(b.label ?? "").isEmpty {
-                tips.text.append((tr, b.label ?? ""))
-                addToolTip(tr, owner: tips, userData: nil)
+                tips.append((tr, b.label ?? ""))
+                addTip(tr)
             }
         }
     }
@@ -440,14 +443,6 @@ import SummitUI
             }
         }
         return names + cellAX
-    }
-}
-
-/// A row's per-control tooltips (FastRowView owns the row's own).
-@MainActor final class CKTips: NSObject, NSViewToolTipOwner {
-    var text: [(CGRect, String)] = []
-    nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        MainActor.assumeIsolated { text.first { $0.0.contains(point) }?.1 ?? "" }
     }
 }
 

@@ -11,21 +11,15 @@ import SwiftUI
 
 /// A tooltip computed when it shows (the output tooltip reads the engine load: refreshing it on every change would
 /// make the header follow a value that ticks).
-@MainActor final class PKTipOwner: NSObject, NSViewToolTipOwner {
-    let text: () -> String
-    init(_ t: @escaping () -> String) { text = t }
+@MainActor class PKTipView: PKView, NSViewToolTipOwner {
     nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        MainActor.assumeIsolated { text() }
+        MainActor.assumeIsolated { tip?() ?? "" }
     }
-}
-
-@MainActor class PKTipView: PKView {
     var tip: (() -> String)? { didSet { retip() } }
     /// [int] A click (the output status opens the Audio output menu, as the SwiftUI header did in release 28).
     var onClick: (() -> Void)?
     override func mouseDown(with e: NSEvent) { if let onClick { onClick() } else { super.mouseDown(with: e) } }
     override func accessibilityPerformPress() -> Bool { guard let onClick else { return false }; onClick(); return true }
-    private var owner: PKTipOwner?
     override func setFrameSize(_ s: NSSize) {
         let changed = s != frame.size
         super.setFrameSize(s)
@@ -33,8 +27,7 @@ import SwiftUI
     }
     private func retip() {
         removeAllToolTips()
-        owner = tip.map(PKTipOwner.init)
-        if let o = owner { addToolTip(bounds, owner: o, userData: nil) }
+        if tip != nil { addTip(bounds) }
     }
 }
 

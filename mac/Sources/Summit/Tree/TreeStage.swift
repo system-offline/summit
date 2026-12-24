@@ -371,9 +371,8 @@ struct StageEvents: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] e in
-                guard let self, let tree = self.tree, e.window === self.window else { return e }
+                guard let self, let tree = self.tree, e.window === self.window, self.takes(e.locationInWindow) else { return e }
                 let p = self.convert(e.locationInWindow, from: nil)
-                guard self.bounds.contains(p) else { return e }
                 // SwiftUI coordinates: origin top-left.
                 let sp = CGPoint(x: p.x, y: self.isFlipped ? p.y : self.bounds.height - p.y)
                 MainActor.assumeIsolated {
@@ -392,6 +391,10 @@ struct StageEvents: NSViewRepresentable {
                 return nil
             }
         }
+
+        /// A scroll or pinch at this window point is the tree's. [r37] Tree is kept in the window, hidden, behind the other
+        /// screens: hidden, it takes nothing. (It swallowed every scroll and pinch over the other screens here.)
+        func takes(_ p: NSPoint) -> Bool { !isHiddenOrVeiled && bounds.contains(convert(p, from: nil)) }
 
         override func removeFromSuperview() {
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
