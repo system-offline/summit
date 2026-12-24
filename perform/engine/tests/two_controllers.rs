@@ -481,3 +481,33 @@ fn the_xdj_az_and_a_box_do_not_disturb_each_other() {
     e.unit_midi_in(mix, &[0x90, 3, 0, 0x90, 3, 127], None).unwrap();
     wait(&e, "the box still works", |s| !s.decks[4].playing);
 }
+
+#[test]
+fn pump_gate_freeze_and_filter_types_from_the_box() {
+    use perform_engine::djfilter::Character;
+    let mut r = Runner::with_map(akai_midimix());
+    let mut s = quiet();
+    let pump = r.feed(&[0x90, 9, 127, 0x90, 9, 0], &s);
+    assert_eq!(
+        pump,
+        [
+            Command::FxChannel { unit: 2, channel: MASTER },
+            Command::FxPart { unit: 2, part: 0 },
+            Command::FxSelect { unit: 2, kind: FxKind::Pump },
+            Command::FxOn { unit: 2, on: true }
+        ]
+    );
+    s.fx[2].kind = FxKind::Pump;
+    s.fx[2].on = true;
+    assert!(r.leds(&s).contains(&(0x90, 9, 127)), "PUMP lit");
+    assert_eq!(r.feed(&[0x90, 9, 127], &s), [Command::FxOn { unit: 2, on: false }]);
+    assert_eq!(r.feed(&[0x90, 25, 127], &s), [Command::FxFreeze { unit: 1, on: true }]);
+    assert_eq!(r.let_go(), [Command::FxFreeze { unit: 1, on: false }], "unplugged with FREEZE held");
+    r.feed(&[0xB0, 50, 0, 0xB0, 51, 0], &s);
+    assert_eq!(r.feed(&[0xB0, 50, 127], &s), [Command::FilterCharacter { character: Character::Acid }]);
+    assert_eq!(r.feed(&[0xB0, 51, 127], &s), [Command::FxSteps { unit: 1, pattern: perform_engine::fx::pump::PATTERNS[5].1 }]);
+    // Deck E is a channel of its own, though the first maps' "4" is the master.
+    let m = map(json!([{"midi": "90 01", "action": "fx.channel", "params": {"deck": 4}}, {"midi": "90 02", "action": "fx.channel", "params": {"channel": 4}}]), json!({}));
+    let c = Runner::with_map(m).feed(&[0x90, 1, 127, 0x90, 2, 127], &s);
+    assert_eq!(c, [Command::FxChannel { unit: 0, channel: 4 }, Command::FxChannel { unit: 0, channel: MASTER }]);
+}

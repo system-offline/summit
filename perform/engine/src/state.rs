@@ -120,6 +120,10 @@ pub struct KnobSnap {
     pub colour_param: f64,
     /// Resonance, width, drive.
     pub filter: [f64; 3],
+    pub filter_character: crate::djfilter::Character,
+    /// Per unit: the step gate's pattern, and whether the reverb is frozen.
+    pub fx_steps: [u8; crate::fx::FX_UNITS],
+    pub fx_frozen: [bool; crate::fx::FX_UNITS],
 }
 
 // ------------------------------------------------------------------ host clock

@@ -284,45 +284,57 @@
   },
   {
    "midi": "B0 1A",
-   "enc": "button",
-   "action": "none",
-   "label": "PUMP DEPTH (free)",
-   "press_only": true
+   "enc": "abs7",
+   "action": "fx.depth",
+   "params": {
+    "unit": 2
+   },
+   "label": "PUMP DEPTH"
   },
   {
    "midi": "90 09",
    "enc": "button",
-   "action": "none",
-   "label": "PUMP (free)",
-   "press_only": true
+   "action": "fx.kind_toggle",
+   "params": {
+    "unit": 2,
+    "kind": "pump",
+    "channel": 255
+   },
+   "label": "PUMP (all sound)"
   },
   {
    "midi": "90 0C",
    "enc": "button",
-   "action": "none",
-   "label": "GATE (free)",
-   "press_only": true
+   "action": "fx.kind_toggle",
+   "params": {
+    "unit": 1,
+    "kind": "gate"
+   },
+   "label": "GATE (on FX 2)"
   },
   {
    "midi": "B0 32",
-   "enc": "button",
-   "action": "none",
-   "label": "FILTER TYPE (free)",
-   "press_only": true
+   "enc": "abs7",
+   "action": "filter.character_pick",
+   "label": "FILTER TYPE"
   },
   {
    "midi": "B0 33",
-   "enc": "button",
-   "action": "none",
-   "label": "GATE PATTERN (free)",
-   "press_only": true
+   "enc": "abs7",
+   "action": "fx.steps_pick",
+   "params": {
+    "unit": 1
+   },
+   "label": "GATE PATTERN"
   },
   {
    "midi": "90 19",
    "enc": "button",
-   "action": "none",
-   "label": "FREEZE (free)",
-   "press_only": true
+   "action": "fx.freeze_hold",
+   "params": {
+    "unit": 1
+   },
+   "label": "FREEZE (hold; FX 2 on Reverb)"
   },
   {
    "midi": "B0 16",
@@ -481,6 +493,29 @@
   {
    "midi": "90 12",
    "state": "fx.quantize"
+  },
+  {
+   "midi": "90 09",
+   "state": "fx.kind_on",
+   "params": {
+    "unit": 2,
+    "kind": "pump"
+   }
+  },
+  {
+   "midi": "90 0C",
+   "state": "fx.kind_on",
+   "params": {
+    "unit": 1,
+    "kind": "gate"
+   }
+  },
+  {
+   "midi": "90 19",
+   "state": "fx.frozen",
+   "params": {
+    "unit": 1
+   }
   }
  ],
  "fallbacks": [
@@ -493,6 +528,7 @@
  "notes": [
   "Decks E and F, the second FX unit, second knobs and the filter's sound, beside a DDJ-FLX10, XDJ-AZ or DDJ-FLX4.",
   "Numbers: the unit's factory settings, as in Ardour's and Zynthian's MIDImix drivers and Spectrasonics' setup page. Not yet tried on a real unit.",
+  "PUMP runs on the pad effects' unit (a pad effect takes it over), GATE on FX 2.",
   "For decks C and D (DDJ-FLX4) set the routing to [2, 3]."
  ]
 }

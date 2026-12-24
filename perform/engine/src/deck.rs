@@ -1385,6 +1385,9 @@ impl Deck {
     pub fn set_filter_shape(&mut self, s: crate::djfilter::Shape) {
         self.dj.set_shape(s);
     }
+    pub fn set_filter_character(&mut self, c: crate::djfilter::Character) {
+        self.dj.set_character(c);
+    }
     pub fn set_pfl(&mut self, on: bool) {
         self.pfl = on;
         self.pfl_s.set(if on { 1.0 } else { 0.0 });

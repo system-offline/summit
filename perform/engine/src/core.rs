@@ -154,6 +154,7 @@ pub struct Core {
     meters: crate::meter::Meters,
     /// [units] As last set (every deck and colour filter has the same).
     filter_shape: crate::djfilter::Shape,
+    filter_character: crate::djfilter::Character,
     mbuf: Vec<f32>,
     /// Look-ahead limiters: master, cue. `limiting`: they are in the path (`set_output_limiter`).
     limiting: bool,
@@ -303,6 +304,7 @@ impl Core {
             cuebus: vec![0.0; 2 * MAX_BLOCK],
             tmp: vec![0.0; 2 * MAX_BLOCK],
             filter_shape: Default::default(),
+            filter_character: Default::default(),
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
             limiting: false,
@@ -542,6 +544,13 @@ impl Core {
             FxOn { unit, on } => self.fx[unit as usize].set_on(on),
             FxChannel { unit, channel } => self.fx[unit as usize].channel = channel,
             FxParam { unit, value } => self.fx[unit as usize].set_param(value),
+            FxSteps { unit, pattern } => self.fx[unit as usize].set_steps(pattern),
+            FxFreeze { unit, on } => self.fx[unit as usize].set_freeze(on),
+            FilterCharacter { character } => {
+                self.filter_character = character;
+                self.decks.iter_mut().for_each(|d| d.set_filter_character(character));
+                self.colour.iter_mut().for_each(|c| c.set_filter_character(character));
+            }
             FxBands { unit, bands } => self.fx[unit as usize].set_bands(bands),
             FxQuantize { on } => self.fx.iter_mut().for_each(|u| u.quantize = on),
             FxTempo { bpm } => self.fx.iter_mut().for_each(|u| u.tempo = bpm),
@@ -1088,6 +1097,9 @@ impl Core {
             fx_tempo: self.fx[0].tempo,
             colour_param: self.colour[0].param_of(self.colour_kind),
             filter: [s.resonance, s.width, s.drive],
+            filter_character: self.filter_character,
+            fx_steps: std::array::from_fn(|u| self.fx[u].steps()),
+            fx_frozen: std::array::from_fn(|u| self.fx[u].frozen()),
         }
     }
 

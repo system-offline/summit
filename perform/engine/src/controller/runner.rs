@@ -719,7 +719,7 @@ impl Runner {
         let d = deck.unwrap_or(0);
         let ds = &snap.decks[d as usize];
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
-        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "deck.slip_reverse");
+        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "fx.freeze_hold" | "deck.slip_reverse");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
         }
@@ -829,6 +829,32 @@ impl Runner {
                 cmd(Command::FxBandToggle { unit: fx_unit(&b.params), bands })
             }
             "fx.quantize_toggle" => cmd(Command::FxQuantize { on: !snap.knobs.fx_quantize }),
+            // One button for one effect: on with it, off again; a unit busy with another effect changes to this one.
+            "fx.kind_toggle" => {
+                let u = fx_unit(&b.params);
+                let kind = match fx_kind(&b.params) {
+                    Ok(k) => k,
+                    Err(n) => return (None, Some(n)),
+                };
+                let fx = &snap.fx[u as usize];
+                if fx.on && fx.kind == kind {
+                    return cmd(Command::FxOn { unit: u, on: false });
+                }
+                if let Some(channel) = fx_channel(&b.params) {
+                    self.before.push(Command::FxChannel { unit: u, channel });
+                    self.before.push(Command::FxPart { unit: u, part: 0 });
+                }
+                let c = Command::FxSelect { unit: u, kind };
+                self.note_external(&c);
+                self.before.push(c);
+                cmd(Command::FxOn { unit: u, on: true })
+            }
+            "fx.freeze_hold" => cmd(Command::FxFreeze { unit: fx_unit(&b.params), on: press }),
+            "fx.steps" => cmd(Command::FxSteps { unit: fx_unit(&b.params), pattern: param("pattern").unwrap_or(255.0) as u8 }),
+            "filter.character" => match character(&b.params) {
+                Some(character) => cmd(Command::FilterCharacter { character }),
+                None => (None, Some("filter type: unknown name".into())),
+            },
             "eq.isolator_toggle" => cmd(Command::EqIsolator { on: !snap.decks[0].isolator }),
             "fx.kind_step" | "fx.beat_step" | "fx.channel_step" => {
                 let u = fx_unit(&b.params);
@@ -1048,6 +1074,8 @@ impl Runner {
         let n = match b.action.as_str() {
             "fx.kind_pick" => crate::fx::FX_KINDS,
             "fx.channel_pick" => shown_decks(&b.params) as usize + 1,
+            "fx.steps_pick" => crate::fx::pump::PATTERNS.len(),
+            "filter.character_pick" => crate::djfilter::Character::ALL.len(),
             _ => beats.len(),
         };
         let x = v * n as f64;
@@ -1065,6 +1093,8 @@ impl Runner {
         let c = match b.action.as_str() {
             "fx.kind_pick" => Command::FxSelect { unit: u, kind: crate::fx::FxKind::from_index(i) },
             "fx.channel_pick" => Command::FxChannel { unit: u, channel: if i + 1 == n { crate::fx::MASTER } else { i as u8 } },
+            "fx.steps_pick" => Command::FxSteps { unit: u, pattern: crate::fx::pump::PATTERNS[i].1 },
+            "filter.character_pick" => Command::FilterCharacter { character: crate::djfilter::Character::ALL[i] },
             _ => Command::FxBeats { unit: u, beats: beats[i] },
         };
         if pad && self.pad_touch[u as usize] != Some(true) {
@@ -1114,7 +1144,7 @@ impl Runner {
             _ => d2 as f64 / 127.0,
         };
         let raw = if b.invert { 1.0 - raw } else { raw };
-        if matches!(action, "fx.kind_pick" | "fx.beat_pick" | "fx.channel_pick" | "fx.xpad") {
+        if matches!(action, "fx.kind_pick" | "fx.beat_pick" | "fx.channel_pick" | "fx.xpad" | "fx.steps_pick" | "filter.character_pick") {
             return self.pick(b, raw, snap);
         }
         let zone = self.map.options.center_zone;
@@ -1248,6 +1278,13 @@ impl Runner {
                 "fx.quantize" => snap.knobs.fx_quantize,
                 "fx.tapped" => snap.knobs.fx_tempo > 0.0,
                 "eq.isolator" => snap.decks[0].isolator,
+                "fx.kind_on" => {
+                    let fx = &snap.fx[fx_unit(&l.params) as usize];
+                    fx.on && fx_kind(&l.params) == Ok(fx.kind)
+                }
+                "fx.frozen" => snap.knobs.fx_frozen[fx_unit(&l.params) as usize],
+                "fx.steps" => p("pattern") == Some(snap.knobs.fx_steps[fx_unit(&l.params) as usize] as f64),
+                "filter.character" => character(&l.params) == Some(snap.knobs.filter_character),
                 _ => continue,
             };
             let val = if on { l.on.unwrap_or(o.led_on) } else { l.off.unwrap_or(o.led_off) };
@@ -1283,11 +1320,22 @@ fn release_of(c: &Command, action: &str) -> Option<Command> {
     Some(match *c {
         Command::Cue { deck, down: true } => Command::Cue { deck, down: false },
         Command::JogTouch { deck, down: true } => Command::JogTouch { deck, down: false },
+        Command::FxFreeze { unit, on: true } => Command::FxFreeze { unit, on: false },
         Command::SlipReverse { deck, on: true } => Command::SlipReverse { deck, on: false },
         Command::FxPad { unit, deck, kind, beats, part, down: true } => Command::FxPad { unit, deck, kind, beats, part, down: false },
         Command::FxOn { unit, on: true } if matches!(action, "fx.on_hold" | "fx.xpad_touch") => Command::FxOn { unit, on: false },
         _ => return None,
     })
+}
+
+fn character(p: &Value) -> Option<crate::djfilter::Character> {
+    serde_json::from_value(p.get("character")?.clone()).ok()
+}
+
+/// The channel an action or light names: `deck` 0..5, or `channel` as in the first maps (4 = the master there).
+fn fx_channel(p: &Value) -> Option<u8> {
+    let n = |k: &str| p.get(k).and_then(|v| v.as_u64());
+    n("deck").filter(|d| *d < MAX_DECKS as u64).map(|d| d as u8).or_else(|| n("channel").map(crate::fx::channel_from_client))
 }
 
 /// Decks a channel knob goes through before the master (`decks`, default all six).
@@ -1361,7 +1409,7 @@ fn fx_button(action: &str, p: &Value, d: u8, press: bool, snap: &Snapshot) -> Re
         "fx.beat_up" => Command::FxBeatStep { unit: u, dir: 1 },
         "fx.channel" => Command::FxChannel {
             unit: u,
-            channel: crate::fx::channel_from_client(p.get("channel").and_then(|v| v.as_u64()).unwrap_or(crate::fx::MASTER as u64)),
+            channel: fx_channel(p).unwrap_or(crate::fx::MASTER),
         },
         "fx.part_toggle" => Command::FxPart { unit: u, part: (fx.part ^ part) & 15 },
         "fx.pad" => Command::FxPad {
@@ -1391,7 +1439,7 @@ fn fx_led(state: &str, p: &Value, d: usize, snap: &Snapshot) -> bool {
     let part = pf("part").unwrap_or(0.0) as u8;
     match state {
         "fx.on" => fx.on,
-        "fx.channel" => fx.channel as f64 == pf("channel").unwrap_or(-1.0),
+        "fx.channel" => fx_channel(p) == Some(fx.channel),
         "fx.part" => part != 0 && fx.part & part == part,
         "fx.kind" => fx_kind(p).is_ok_and(|k| k == fx.kind),
         "fx.pad" => {

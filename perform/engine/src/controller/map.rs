@@ -198,7 +198,8 @@ pub struct Led {
     /// `deck.loaded`, `deck.hotcue` {index}, `deck.loop` {beats}, `deck.loop_active`, `deck.master`,
     /// `deck.quantize`, `deck.key_sync`; [fx] `fx.on` {unit}, `fx.channel` {unit, channel},
     /// `fx.part` {unit, part}, `fx.kind` {unit, kind}, `fx.pad` {unit, kind, beats}, `colour.kind`
-    /// {kind}, `deck.stem_on` {part}; `fx.band` {unit, bands}, `fx.quantize`, `fx.tapped`, `eq.isolator`.
+    /// {kind}, `deck.stem_on` {part}; `fx.band` {unit, bands}, `fx.quantize`, `fx.tapped`, `eq.isolator`,
+    /// `fx.kind_on` {unit, kind}, `fx.frozen` {unit}, `fx.steps` {unit, pattern}, `filter.character` {character}.
     ///
     /// With `lo` and `hi` in `params` it is a light that shows a value (a ring, a meter): the message's value goes
     /// from `lo` to `hi` with `fx.depth` / `fx.param` / `fx.beat` / `fx.kind_at` / `fx.channel_at` {unit},
@@ -366,6 +367,12 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("filter.resonance", Ab, false, "", "fx", "Filter resonance", ""),
     a("filter.width", Ab, false, "", "fx", "Filter width", ""),
     a("filter.drive", Ab, false, "", "fx", "Filter drive", ""),
+    a("fx.kind_toggle", Bt, false, "kind", "fx", "Beat FX with one effect on/off (Pump, Gate …)", ""),
+    a("fx.freeze_hold", Bt, false, "unit", "fx", "Reverb freeze (while held)", ""),
+    a("fx.steps", Bt, false, "pattern", "fx", "Step gate pattern", ""),
+    a("fx.steps_pick", Ab, false, "unit", "fx", "Step gate pattern (normal knob)", ""),
+    a("filter.character", Bt, false, "character", "fx", "Filter type", ""),
+    a("filter.character_pick", Ab, false, "", "fx", "Filter type (normal knob)", ""),
     a("eq.isolator_toggle", Bt, false, "", "mixer", "EQ / Isolator", ""),
     a("deck.stem_toggle", Bt, true, "part", "stems", "Stem mute", "ステム ミュート"),
     a("deck.stem_solo", Bt, true, "part", "stems", "Stem solo", "ステム ソロ"),
