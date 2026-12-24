@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - Knob
 
-/// A rotary knob: drag vertically (Shift = fine) or scroll to turn, double-click to reset, value readout below.
+/// A rotary knob: drag up or right to raise, down or left to lower (Shift = fine) or scroll to turn, double-click to reset, value readout below.
 /// `Knob("Low", value: $eq, range: -1...1, defaultValue: 0, format: { String(format: "%+.1f", $0) })`
 public struct Knob: View {
     let label: String
@@ -70,7 +70,7 @@ public struct Knob: View {
                 .onChanged { g in
                     if dragStart == nil { dragStart = frac }
                     let fine = NSEvent.modifierFlags.contains(.shift) ? 0.2 : 1
-                    set(frac: (dragStart ?? frac) - Double(g.translation.height) / 160 * fine)
+                    set(frac: (dragStart ?? frac) - Double(g.translation.height - g.translation.width) / 160 * fine)
                 }
                 .onEnded { _ in dragStart = nil })
             // Simultaneous: the drag (minimumDistance 0) claims every press, so a plain tap gesture never sees a double-click.

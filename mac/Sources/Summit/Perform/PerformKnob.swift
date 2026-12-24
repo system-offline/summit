@@ -111,7 +111,8 @@ final class PerformKnobView: NSView, PerformFrameSink {
     private let text = PerformKnobLabel(labelWithString: "")
     private var drawn: (v: Double, x: Double, lit: Bool, w: CGFloat, color: NSColor)?
     private var hover = false { didSet { if hover != oldValue { redraw() } } }
-    private var dragStart: (frac: Double, y: CGFloat)?
+    private var held = false
+    private var hand = PerformHand()
 
     init() {
         super.init(frame: .zero)
@@ -172,11 +173,13 @@ final class PerformKnobView: NSView, PerformFrameSink {
 
     func render(_ m: PerformModel) { redraw() }
 
-    private var value: Double { self.getter() }
+    /// In the hand the dial shows the hand's value: the engine reports it a moment later, which made it twitch.
+    private var inHand: Double?
+    private var value: Double { inHand ?? self.getter() }
     private var frac: Double { min(max(value, 0), 1) }
 
     private func redraw() {
-        let v = value, lit = hover || dragStart != nil, x = extra()
+        let v = value, lit = hover || held, x = extra()
         if let d = drawn, d.v == v, d.x == x, d.lit == lit, d.w == bounds.width, d.color == color { return }
         drawn = (v, x, lit, bounds.width, color)
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -223,36 +226,41 @@ final class PerformKnobView: NSView, PerformFrameSink {
 
     // MARK: input (Knob's gestures)
 
-    private func setFrac(_ f: Double) { set(min(max(f, 0), 1)); redraw() }
+    private func setFrac(_ f: Double) {
+        let f = min(max(f, 0), 1)
+        if held { inHand = f }
+        set(f); redraw()
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard knobEnabled else { return nil }
-        let p = convert(point, from: superview)
-        let c = CGPoint(x: beside ? size / 2 : bounds.width / 2, y: size / 2)
-        return hypot(p.x - c.x, p.y - c.y) <= size / 2 ? self : nil   // the dial only (contentShape(Circle()))
+        return bounds.contains(convert(point, from: superview)) ? self : nil   // the dial and its number: all that lights up under the pointer
     }
 
+    /// Up or right turns it up, down or left turns it down.
+    private func turn(_ e: NSEvent) -> Double { let p = reach.at(e); return Double(p.x - p.y) }
+    private var reach = PerformReach()
     override func mouseDown(with e: NSEvent) {
-        if e.clickCount == 2 { set(defaultValue); dragStart = nil; redraw(); return }
-        dragStart = (frac, convert(e.locationInWindow, from: nil).y)
-        dragFine = e.modifierFlags.contains(.shift)
+        held = true
+        inHand = nil
+        reach.begin(e)
+        hand.begin(frac, at: turn(e), clicks: e.clickCount, fine: e.modifierFlags.contains(.shift))
         redraw()
     }
     override func mouseDragged(with e: NSEvent) {
-        guard let s = dragStart else { return }
-        let isFine = e.modifierFlags.contains(.shift), y = convert(e.locationInWindow, from: nil).y
-        // [swperf] Shift pressed or let go mid-drag goes on from here: rescaling the whole drag made the value jump.
-        if isFine != dragFine { dragFine = isFine; dragStart = (frac, y); return }
-        let fine = isFine ? 0.2 : 1
-        let dy = y - s.y   // down = positive (flipped)
-        setFrac(s.frac - Double(dy) / 160 * fine)
+        guard held, let f = hand.move(to: turn(e), now: frac, per: 160, fine: e.modifierFlags.contains(.shift)) else { return }
+        setFrac(f)
     }
-    override func mouseUp(with e: NSEvent) { dragStart = nil; redraw() }
+    override func mouseUp(with e: NSEvent) {
+        held = false
+        inHand = nil
+        if hand.end() { set(defaultValue) }
+        redraw()
+    }
     override func scrollWheel(with e: NSEvent) {
         let d = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 8
         setFrac(scroll.next(from: frac, by: Double(e.isDirectionInvertedFromDevice ? -d : d) / 300))
     }
-    private var dragFine = false
     private var scroll = PerformScrollTravel()
 
     private var tracking: NSTrackingArea?
@@ -267,6 +275,49 @@ final class PerformKnobView: NSView, PerformFrameSink {
 
     override func accessibilityPerformIncrement() -> Bool { setFrac(frac + 0.05); return true }
     override func accessibilityPerformDecrement() -> Bool { setFrac(frac - 0.05); return true }
+}
+
+/// [r37] Where a drag has got to (y down). At the edge of the screen the pointer stops but the hand goes on: the
+/// mouse's own movement counts from there, so a knob near the top of a full screen window still turns all the way.
+struct PerformReach {
+    private var last = CGPoint.zero, past = CGPoint.zero
+
+    mutating func begin(_ e: NSEvent) { last = e.locationInWindow; past = .zero }
+    mutating func at(_ e: NSEvent) -> CGPoint {
+        let p = e.locationInWindow
+        if e.type == .leftMouseDragged {
+            if p.x == last.x { past.x += e.deltaX }
+            if p.y == last.y { past.y += e.deltaY }
+        }
+        last = p
+        return CGPoint(x: p.x + past.x, y: past.y - p.y)
+    }
+}
+
+/// [r37] A hand on a knob: the value moves with it from where it was, never jumping at the press. A double click
+/// (two presses without moving) resets on its release; letting go and grabbing again quickly is a drag, not a reset (both
+/// came with a click count of 2, and the second drag used to throw the control to its default and then do nothing).
+struct PerformHand {
+    private var from = 0.0, at = 0.0, start = 0.0
+    private var fine = false, moved = false, double = false, wasClick = false
+    static let slop = 3.0
+
+    mutating func begin(_ frac: Double, at p: Double, clicks: Int, fine f: Bool) {
+        double = clicks == 2 && wasClick
+        from = frac; at = p; start = p; fine = f; moved = false
+    }
+    /// The new value, or nil: nothing to do (a double click's small shake).
+    mutating func move(to p: Double, now: Double, per length: Double, fine f: Bool) -> Double? {
+        if abs(p - start) >= Self.slop { if double, !moved { at = p; from = now }; moved = true }
+        if double, !moved { return nil }
+        if f != fine { fine = f; from = now; at = p; return nil }   // Shift pressed or let go: on from here
+        return min(max(from + (p - at) / length * (f ? 0.2 : 1), 0), 1)
+    }
+    /// True: a double click ended (reset).
+    mutating func end() -> Bool {
+        defer { wasClick = !moved && !double; double = false }
+        return double && !moved
+    }
 }
 
 /// [perfwave] A label that never reports an intrinsic size (its string changes per frame while a knob sweeps).

@@ -199,6 +199,61 @@ extension UIQA {
         #expect(x == 1, "the reset was undone by a 1 px move: \(x)")
     }
 
+    @Test func quickSecondGrabDoesntResetTheKnob() throws {
+        let v = PerformKnobView(); v.frame = CGRect(x: 0, y: 0, width: 60, height: 60)
+        var x = 0.2
+        v.configure(label: "t", get: { x }, set: { x = $0 }, defaultValue: 0.5, size: 40, color: .white, format: { "\($0)" })
+        for n in 1...2 {
+            v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 20, y: 30), clicks: n))
+            v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: 20, y: 14), clicks: n))
+            v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 20, y: 14), clicks: n))
+        }
+        #expect(abs(x - 0.4) < 1e-9, "two quick drags of a tenth each: \(x)")
+        for n in 1...2 {
+            v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 20, y: 30), clicks: n)); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 20, y: 30), clicks: n))
+        }
+        #expect(x == 0.5, "a double click resets: \(x)")
+    }
+
+    /// Any way a hand turns it: up or right raises, down or left lowers; caught by the dial's corner or the number too.
+    @Test func knobTurnsUpwardsAndSideways() throws {
+        let v = PerformKnobView(); v.frame = CGRect(x: 0, y: 0, width: 60, height: 60)
+        let parent = NSView(frame: v.frame); parent.addSubview(v)
+        var x = 0.5
+        v.configure(label: "t", get: { x }, set: { x = $0 }, defaultValue: 0.5, size: 40, color: .white, format: { "\($0)" })
+        for (dx, dy, want) in [(0.0, -16.0, 0.6), (16, 0, 0.6), (0, 16, 0.4), (-16, 0, 0.4), (8, -8, 0.6)] {
+            x = 0.5
+            v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 30, y: 20)))
+            #expect(x == 0.5, "the press moved it")
+            v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: 30 + dx, y: 20 + dy)))
+            v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 30 + dx, y: 20 + dy)))
+            #expect(abs(x - want) < 1e-9, "dragged by (\(dx), \(dy)): \(x), not \(want)")
+        }
+        for p in [CGPoint(x: 30, y: 20), CGPoint(x: 13, y: 3), CGPoint(x: 30, y: 50)] { #expect(v.hitTest(parent.convert(p, from: v)) === v, "can't be caught at \(p)") }
+    }
+
+    /// The pointer stops at the edge of the screen; the knob goes on turning. And a late report from the engine doesn't pull it back.
+    @Test func knobGoesOnAtTheScreensEdge() throws {
+        let v = PerformKnobView(); v.frame = CGRect(x: 0, y: 0, width: 60, height: 60)
+        var sent = 0.2
+        v.configure(label: "t", get: { 0.2 }, set: { sent = $0 }, defaultValue: 0.5, size: 40, color: .white, format: { "\($0)" })
+        func drag(_ y: CGFloat, _ dy: Double) throws {
+            let e = try Self.mouse(.leftMouseDragged, v, CGPoint(x: 30, y: y))
+            let c = try #require(e.cgEvent?.copy()); c.setDoubleValueField(.mouseEventDeltaY, value: dy)
+            let real = try #require(NSEvent(cgEvent: c))
+            try #require(real.deltaY == dy)
+            var r = PerformReach(); r.begin(real)
+            #expect(r.at(real).y == dy - real.locationInWindow.y)
+        }
+        try drag(4, -16)
+        v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 30, y: 20)))
+        v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: 30, y: 4)))
+        #expect(abs(sent - 0.3) < 1e-9)
+        #expect(v.accessibilityValue() as? String == "\(sent)", "the dial follows the hand, not the engine's last report")
+        v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 30, y: 4)))
+        #expect(v.accessibilityValue() as? String == "0.2")
+    }
+
     @Test func shiftMidDragDoesntJumpTheKnob() throws {
         let v = PerformKnobView()
         v.frame = CGRect(x: 0, y: 0, width: 60, height: 60)

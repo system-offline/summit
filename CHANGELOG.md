@@ -6,6 +6,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 
 - **Fixed: scrolling and pinching did nothing** on Perform and other pages. The Tree page, kept ready in the background, went on taking every scroll and pinch.
 - **Fixed: a crash when the pointer came to rest on something with a tooltip.** The tooltip's text could already be gone from memory.
+- **Knobs turn the way you'd expect.** Drag up or right to raise, down or left to lower. You can grab the whole knob and its number, not just the dial. Letting go and quickly grabbing again carries on, where it used to throw the knob back to its default. At the edge of the screen it keeps turning with your hand, and the dial no longer twitches while you drag.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
 
