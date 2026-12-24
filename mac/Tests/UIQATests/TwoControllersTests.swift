@@ -49,10 +49,15 @@ extension UIQA {
                 let b = PerformSetTests.find(r, PKFlatButton.self).first { $0.title == t && !$0.isHidden }
                 return try #require(b, "no \(t)")
             }
+            /// On its name, as a person does (the buttons below have their own jobs).
+            @MainActor func pick(_ port: String) throws {
+                let r = try row(port)
+                try hand.send(.leftMouseDown, r, CGPoint(x: 40, y: 10)); try hand.send(.leftMouseUp, r, CGPoint(x: 40, y: 10)); h.pump(0.3)
+            }
             #expect(rows().count == 2)
 
             // Pick the box: its own map, on decks E and F.
-            try hand.click(try row("MIDI Mix"), 0.3)
+            try pick("MIDI Mix")
             let box = c.unit
             #expect(box > 0 && c.map?.id == c.units.first { $0.unit == box }?.map.id)
             #expect(c.map?.routing == [4, 5] && c.deckPair == 2)
@@ -83,7 +88,7 @@ extension UIQA {
             #expect(c.saved.first { $0.id == c.map?.id }?.ports?.contains("MIDI Mix") == true, "and is found again by its port")
 
             // The other one: its own map and monitor.
-            try hand.click(try row("DDJ-FLX4"), 0.3)
+            try pick("DDJ-FLX4")
             #expect(c.unit == flx && c.map?.inputs.contains { $0.midi == "9F 7B" } == false && c.deckPair == 0)
             shot("flx4")
 

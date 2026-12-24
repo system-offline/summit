@@ -671,12 +671,12 @@ extension ShellScreens {
         let u = i.unit, live = u?.connected == true
         name.set(i.port, color: live ? PKColor.hi : PKColor.text, font: PKFont.body(12, live ? .medium : .regular))
         led.set(on: live, busy: false)
-        sub.set(u.map { $0.connected ? $0.map.name : $0.on ? CtlS.notPlugged : CtlS.isOff } ?? "")
+        sub.set(u.map { $0.connected ? ($0.map.name == i.port && $0.map.source == "rekordbox" ? CtlS.mapFromRekordbox : $0.map.name) : $0.on ? CtlS.notPlugged : CtlS.isOff } ?? "")
         auto.active = p.auto; levels.active = !p.leaveLevels
         show(az, isAz)
         show(connect, !isAz && !live && i.present)
         show(sub, pickable)
-        show(auto, !isAz); show(jog, !isAz && live); show(levels, CtlUnits.hasOwnLevels(i.port))
+        show(auto, !isAz); show(jog, !isAz && live && (s || o)); show(levels, CtlUnits.hasOwnLevels(i.port) && (s || o))   // the rest of the settings: for the one shown
         show(mark, pickable && s && !o)
         toolTip = pickable && !s ? CtlS.showUnit : nil
         setAccessibilityLabel([i.port, sub.stringValue].filter { !$0.isEmpty }.joined(separator: ", "))

@@ -34,7 +34,7 @@ extension UIQA {
             #expect(notice.shown && !notice.isHiddenOrVeiled)
             // What sounds before, sounds after.
             m.setFilter(0, 0.3); fx.setOn(1, true); h.pump(0.3)
-            func sound() -> [String] {
+            @MainActor func sound() -> [String] {
                 let s = e.fxState()
                 return (0..<2).map { "\(m.decks[$0].playing) \(m.decks[$0].filter) \(m.decks[$0].volume) \(s.units[$0].on) \(s.units[$0].kind) \(s.units[$0].channel)" }
             }

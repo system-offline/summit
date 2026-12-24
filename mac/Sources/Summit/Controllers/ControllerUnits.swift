@@ -75,8 +75,8 @@ final class CtlUnits {
     static var autoHelp: String { L("ctl.unit.auto.h", en: "On: this controller connects as soon as it is plugged in. Nothing that plays changes when it does. Off: it is disconnected and waits for Connect.") }
     static var jog: String { L("ctl.unit.jog", en: "Set jog wheels…") }
     static var jogHelp: String { L("ctl.unit.jog.h", en: "One turn of the wheel tells Summit its size, so a scratch moves the track as far as your hand") }
-    static var levels: String { L("ctl.unit.levels", en: "MASTER and PHONES knobs turn Summit") }
-    static var levelsHelp: String { L("ctl.unit.levels.h", en: "Turn this off if the knobs turn the sound down twice: then only the controller's own volume follows them") }
+    static var levels: String { L("ctl.unit.levels", en: "Its level knobs turn Summit") }
+    static var levelsHelp: String { L("ctl.unit.levels.h", en: "MASTER and PHONES on the controller also turn Summit. Turn this off if the knobs turn the sound down twice: then only the controller's own volume follows them") }
     static func offer(_ p: String) -> String { L("ctl.unit.offer", en: "{p} is connected. Set its jog wheels with one turn, so scratches match your hand.", ["p": p]) }
     static var setNow: String { L("ctl.unit.setnow", en: "Set jog wheels") }
     static var close: String { L("ctl.unit.close", en: "Close. You can set them later in Controllers.") }

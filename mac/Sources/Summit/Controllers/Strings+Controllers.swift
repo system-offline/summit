@@ -11,6 +11,7 @@ enum CtlS {
     static var connect: String { L("ctl.connect", en: "Connect") }
     static var connected: String { L("ctl.connected", en: "Connected") }
     static var notPlugged: String { L("ctl.notplugged", en: "Not plugged in") }
+    static var mapFromRekordbox: String { L("ctl.rbmap", en: "Map from rekordbox") }
     static var isOff: String { L("ctl.isoff", en: "Off") }
     static var showUnit: String { L("ctl.showunit", en: "Click to see and change its mapping") }
     static var learnDecks: String { L("ctl.learndecks", en: "Decks") }
