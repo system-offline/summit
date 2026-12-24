@@ -1056,8 +1056,11 @@ impl Runner {
     }
 
     /// A knob whose value belongs to the effect chosen: it takes over where that one stands, never jumping there.
-    fn waiting(&mut self, key: String) -> String {
-        self.takeover.entry(key.clone()).or_insert(Takeover { last_hw: None, needs_pickup: true });
+    /// `kind` = that effect now: another one than last time, whoever chose it, waits again.
+    fn waiting(&mut self, key: String, kind: usize) -> String {
+        if self.picks.insert(key.clone(), kind) != Some(kind) {
+            self.takeover.entry(key.clone()).or_default().needs_pickup = true;
+        }
         key
     }
 
@@ -1222,11 +1225,11 @@ impl Runner {
             }
             "fx.param" => {
                 let u = fx_unit(&b.params);
-                (Command::FxParam { unit: u, value: v }, snap.fx[u as usize].param, self.waiting(format!("fx.param/{u}")))
+                (Command::FxParam { unit: u, value: v }, snap.fx[u as usize].param, self.waiting(format!("fx.param/{u}"), snap.fx[u as usize].kind.index()))
             }
             "colour.parameter" if snap.colour.kind == crate::fx::ColourKind::Off => return (None, Some("no color effect chosen".into())),
             "colour.parameter" => {
-                (Command::ColourParam { kind: snap.colour.kind, value: v }, snap.colour.param, self.waiting("colour.parameter".into()))
+                (Command::ColourParam { kind: snap.colour.kind, value: v }, snap.colour.param, self.waiting("colour.parameter".into(), snap.colour.kind.index()))
             }
             "filter.resonance" => (Command::FilterKnob { knob: 0, value: v }, snap.knobs.filter[0], action.into()),
             "filter.width" => (Command::FilterKnob { knob: 1, value: v }, snap.knobs.filter[1], action.into()),
