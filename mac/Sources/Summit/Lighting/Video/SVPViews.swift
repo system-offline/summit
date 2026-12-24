@@ -24,7 +24,7 @@ struct SVPMakeButton: View {
 }
 
 struct SVPVideosView: View {
-    /// [r33] The header first, the list a frame later; nil: all there.
+    /// [r33] The header first, the list a frame later; nil: all there. [r37] Before both an empty page: the host's own making.
     var stage: LightPanelStage?
     @Environment(AppModel.self) private var app
     @State private var anchor: String?
@@ -60,9 +60,9 @@ struct SVPVideosView: View {
 
     private var list: some View {
         VStack(spacing: 0) {
-            header
+            if (stage?.n ?? 2) < 1 { Color.clear.frame(height: 40) } else { header }
             Hairline()
-            if (stage?.n ?? 1) < 1 { Color.clear.frame(maxHeight: .infinity) }
+            if (stage?.n ?? 2) < 2 { Color.clear.frame(maxHeight: .infinity) }
             else if q.films.isEmpty && q.jobs.isEmpty {
                 EmptyState(SVPS.emptyTitle, symbol: "film", message: SVPS.emptyMsg,
                            actionTitle: LightModel.shared.selectedID != nil ? SVPS.emptyAction : nil) {

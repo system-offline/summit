@@ -401,7 +401,7 @@ import SwiftUI
             // One page at a time: each comes in over several frames, and two at once shared them (35 ms).
             if self.panel?.prebuild() == true { self.prebuilt = false; self.prebuildSoon(); return false }
             if self.videos == nil, !self.videosNext, let key = self.key {
-                let h = KeptHostingView(rootView: self.wrap(SVPVideosView(stage: LightPanelStage(last: 1))))
+                let h = KeptHostingView(rootView: self.wrap(SVPVideosView(stage: LightPanelStage(last: 2))))
                 self.prepare(h)
                 self.addSubview(h, positioned: .below, relativeTo: self.logic)
                 self.videos = h
@@ -491,7 +491,7 @@ import SwiftUI
                 SummitVeilActing(0.3)
                 ShellRunLoop.after(0.012) { [weak self] in self?.key = nil; self?.relayout() }
             } else if videos == nil {
-                let h = KeptHostingView(rootView: wrap(SVPVideosView(stage: LightPanelStage(last: 1))))
+                let h = KeptHostingView(rootView: wrap(SVPVideosView(stage: LightPanelStage(last: 2))))
                 prepare(h)
                 addSubview(h, positioned: .below, relativeTo: logic)
                 videos = h
