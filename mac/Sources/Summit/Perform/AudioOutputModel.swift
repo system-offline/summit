@@ -41,6 +41,13 @@ struct AudioOutputChoice: Codable, Equatable {
 /// Pure decisions (unit-tested with fake device lists).
 @MainActor
 enum AudioOutputLogic {
+    /// [audit] The rate a new engine would run at for this output, when that isn't the engine's now (so the sound
+    /// is converted once more on the way out); nil when a new engine wouldn't help (the engine runs 44.1 to 96 kHz).
+    static func betterRate(engine: Int, device: Int?, resampling: Bool, fallback: String?) -> Int? {
+        guard resampling, fallback == nil, let device, (44_100...96_000).contains(device), device != engine else { return nil }
+        return device
+    }
+
     /// A known controller that just appeared in `new` (not in `old`) and isn't already the pick.
     static func autoSwitchTarget(old: [OutputDeviceEntry], new: [OutputDeviceEntry], choice: AudioOutputChoice) -> OutputDeviceEntry? {
         let before = Set(old.map(\.uid))
@@ -211,6 +218,19 @@ final class AudioOutputModel {
         player?.setOutputDevice(uid: AudioOutputLogic.playerUID(setting: playerSetting, choice: choice, devices: devices))
     }
 
+    /// [audit] The picked device is live: its rate is kept with the pick, for a start without it (the engine then
+    /// starts at that rate, and plugging the device in needs no second conversion).
+    func rememberRate(_ o: PerformOutputInfo) {
+        guard let uid = choice.uid, o.uid == uid, o.fallback == nil, let r = o.deviceSampleRate, r > 0 else { return }
+        if let last = lastRate, last == (uid, r) { return }
+        lastRate = (uid, r)
+        var all = prefs.dictionary(forKey: "rates") as? [String: Int] ?? [:]
+        if all[uid] != r { all[uid] = r; prefs.set(all, forKey: "rates") }
+    }
+    /// The picked device's rate as last seen live (0 = never, or the system default is picked).
+    var rememberedRate: Int { choice.uid.flatMap { (prefs.dictionary(forKey: "rates") as? [String: Int])?[$0] } ?? 0 }
+    @ObservationIgnored private var lastRate: (String, Int)?
+
     /// The engine's live output changed: tell the user once when the pick went missing.
     func outputChanged(_ o: PerformOutputInfo) {
         if o.bufferNote != seenBufferNote {
@@ -288,6 +308,11 @@ enum AudioOutS {
     static func phonesPair(_ p: String) -> String { t("phonesPair", "phones {p}", ["p": p]) }
     static func channels(_ n: Int) -> String { t("channels", "{n} ch", ["n": n]) }
     static var knownController: String { t("knownController", "controller") }
+    /// [audit] The output runs at another rate than the engine. `soon`: it changes over once nothing is loaded.
+    static func converting(engine: Int, device: Int, soon: Bool) -> String {
+        let s = t("converting", "Summit runs at {e} kHz and this output at {d} kHz, so the sound is converted on the way out.", ["e": FidS.khz(Double(engine)), "d": FidS.khz(Double(device))])
+        return soon ? s + " " + t("convertingSoon", "It changes over by itself once the decks are empty and nothing is recording.") : s
+    }
     static func notConnected(_ n: String) -> String { t("notConnected", "{n} (not connected)", ["n": n]) }
     static var fallbackShort: String { t("fallbackShort", "picked device missing") }
     /// [sw-bugs] The engine: "X won't open: playing on Y until it does".

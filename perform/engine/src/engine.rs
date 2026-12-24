@@ -440,6 +440,7 @@ impl Engine {
         // [audioout] The saved device pick applies to the first open (no extra open on the default).
         if let Some(p) = crate::output::take_initial_pick() {
             *output.pick.lock().unwrap_or_else(|e| e.into_inner()) = p;
+            output.pick_rate.store(crate::output::take_initial_pick_rate(), std::sync::atomic::Ordering::SeqCst);
         }
         let out_shared = output.clone();
         let cfg = config.clone();

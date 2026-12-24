@@ -425,7 +425,10 @@ final class PerformModel {
     private func engineConfig() -> Engine.Config {
         let null = Self.nullOutput
         let out = AudioOutputModel.shared   // [audioout] first open already on the picked device
-        if !null { Engine.setInitialOutputPick(device: out.choice.uid, pairs: out.choice.pairs) }
+        if !null {
+            Engine.setInitialOutputPick(device: out.choice.uid, pairs: out.choice.pairs)
+            Engine.setInitialOutputRate(out.rememberedRate)   // [audit] the controller isn't plugged in yet: its rate
+        }
         return null ? .null : Engine.Config(bufferFrames: out.buffer)   // [r35] nil = the engine's default
     }
 
@@ -465,6 +468,41 @@ final class PerformModel {
         guard audioOn, engine != nil, let player, player.isPlaying else { return }
         player.pause()
         toasts?.show(PerfS.playerPaused)
+    }
+
+    /// [audit] Nothing is loaded, loading, sounding or recording: safe to swap the engine for one at another rate.
+    var idleForNewEngine: Bool {
+        guard engine != nil, pendingEngine == nil, !RecModel.shared.isRecording else { return false }
+        guard trackIDs.allSatisfy({ $0 == nil }), loadingIDs.allSatisfy({ $0 == nil }) else { return false }
+        let l = frame?.masterLevel ?? (left: 0, right: 0)
+        return max(l.left, l.right) < 1e-4   // (a sampler pad or a tail still sounding)
+    }
+
+    /// [audit] The output runs at another rate than the engine and nothing is loaded: a new engine at the output's
+    /// rate, so nothing is converted twice. Never while anything is loaded, sounding or recording. Tried once for
+    /// each output and rate.
+    func matchOutputRateIfIdle(_ out: PerformOutputInfo) {
+        guard let rate = AudioOutputLogic.betterRate(engine: out.sampleRate, device: out.deviceSampleRate, resampling: out.resampling, fallback: out.fallback) else {
+            if !out.resampling { rateTried = nil }
+            return
+        }
+        let key = "\(out.uid ?? "")|\(rate)"
+        guard rateTried != key, idleForNewEngine else { return }
+        rateTried = key
+        restartEngine()
+    }
+    @ObservationIgnored private var rateTried: String?
+
+    /// A new engine in place of the running one, quietly (the caller made sure nothing is loaded or sounding).
+    func restartEngine() {
+        guard engine != nil, pendingEngine == nil else { return }
+        driver?.stop()
+        driver = nil
+        engine = nil
+        frame = nil
+        az = nil
+        slowTimer?.invalidate(); slowTimer = nil
+        startAudio()
     }
 
     /// Stop audio: drop the engine (frees the sound card, empties both decks). Undo starts it again and reloads.
@@ -850,6 +888,10 @@ final class PerformModel {
         // header (and with it the window) for nothing. A load change counts from 2 points.
         var same = out; same.load = output.load; same.loadMax = output.loadMax
         if same != output || abs(out.load - output.load) >= 0.02 || abs(out.loadMax - output.loadMax) >= 0.02 { output = out }
+        AudioOutputModel.shared.rememberRate(out)   // [audit]
+        if out.resampling || rateTried != nil {   // (after this pass: it may swap the engine)
+            onMainLoop { [weak self] in self?.matchOutputRateIfIdle(out) }
+        }
         if out.fallback != AudioOutputModel.shared.lastSeenFallback || out.bufferNote != AudioOutputModel.shared.seenBufferNote { AudioOutputModel.shared.outputChanged(out) }   // [audioout]
         var m = midi
         m.connected = st.midi.connected
