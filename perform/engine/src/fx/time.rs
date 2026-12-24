@@ -185,6 +185,8 @@ struct Head {
     k_up: f32,
     k_down: f32,
     armed: bool,
+    /// Its ring holds what it reads (0..1).
+    there: f32,
 }
 
 impl Head {
@@ -214,12 +216,14 @@ impl Head {
             k_up: k(12.0),
             k_down: k(room.hold),
             armed: true,
+            there: 0.0,
         }
     }
 
     fn reset(&mut self, w: i64) {
         self.at = w as f64 - self.lo - 0.3 * (self.hi - self.lo);
         self.x = 1.0;
+        self.there = 0.0;
         self.hit = i64::MIN / 2;
         (self.fast, self.slow, self.armed) = (0.0, 0.0, true);
     }
@@ -329,7 +333,7 @@ impl Head {
             let floor = self.xf * (ratio - 1.0).max(0.0) + TAPS as f64 / 2.0 + 2.0;
             if ratio > 1.0 && d < floor + 2.0 {
                 // Back, but if it can be helped not over an attack just played.
-                let mut most = self.hi;
+                let mut most = self.hi.min((age - 2 * TAPS as i64) as f64);
                 let since = w as f64 - self.hit as f64 - 2.5 * ms;
                 if since > d + self.hop {
                     most = most.min(since);
@@ -354,9 +358,11 @@ impl Head {
             let (a, b) = fade(self.x, self.rho);
             y = [z[0] * a + y[0] * b, z[1] * a + y[1] * b];
         }
-        let have = age as f32 - (w as f64 - self.at) as f32 - TAPS as f32;
-        if have < 144.0 {
-            let g = smoothstep(have / 144.0);
+        // Just switched on, there is nothing yet where the head reads: the live sound stands in.
+        let have = age as f64 > w as f64 - self.at + TAPS as f64;
+        self.there = (self.there + if have { 1.0 / 240.0 } else { -1.0 / 240.0 }).clamp(0.0, 1.0);
+        if self.there < 1.0 {
+            let g = smoothstep(self.there);
             y = [x[0] + (y[0] - x[0]) * g, x[1] + (y[1] - x[1]) * g];
         }
         y
