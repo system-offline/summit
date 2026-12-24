@@ -79,6 +79,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   </dict></array>
 </dict></plist>
 PLIST
-codesign --force --deep -s - "$APP"
+# One fixed local signature when this Mac has one (~/summit-wt/.signing: a self-signed certificate in its own keychain
+# file): macOS then remembers "Allow" for Music and the media library across builds. Ad-hoc otherwise (every build asks).
+SIGN_DIR="${SUMMIT_SIGN_DIR:-$HOME/summit-wt/.signing}"
+if [ -f "$SIGN_DIR/summit.keychain-db" ] && security unlock-keychain -p "$(cat "$SIGN_DIR/pw")" "$SIGN_DIR/summit.keychain-db" 2>/dev/null \
+   && codesign --force --deep --keychain "$SIGN_DIR/summit.keychain-db" -s "Summit Local Build" "$APP"; then
+  echo "signed: Summit Local Build"
+else
+  codesign --force --deep -s - "$APP"
+fi
 "$APP/Contents/MacOS/Summit" --changelog-check   # [changelog] fails the bundle if the notes are missing or don't parse
 echo "built $PWD/$APP"
