@@ -188,11 +188,17 @@ final class BrowseModel {
     private func startJob(_ tab: Tab, _ key: ListKey, _ job: ListJob) {
         guard listJobs[tab] != key else { return }
         listJobs[tab] = key
+        let asked = CACurrentMediaTime()
         run(job) { [weak self] r in
-            guard let self, let r, self.listJobs[tab] == key else { return }
-            self.listCache[tab] = (key, r)
-            self.listJobs[tab] = nil
-            self.listToken &+= 1
+            let land = {
+                guard let self, let r, self.listJobs[tab] == key else { return }
+                self.listCache[tab] = (key, r)
+                self.listJobs[tab] = nil
+                self.listToken &+= 1
+            }
+            // [r37] A short list (Liked) is found at once: its rows then came in the frame that draws the letter typed.
+            let early = 0.009 - (CACurrentMediaTime() - asked)
+            if RowStage.live, early > 0 { ShellRunLoop.after(early) { land() } } else { land() }
         }
     }
     /// Off the main thread, back through the run loop (a Task on the main actor waits while an event is being handled).
