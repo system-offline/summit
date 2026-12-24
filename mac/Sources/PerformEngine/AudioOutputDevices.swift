@@ -41,6 +41,11 @@ extension Engine {
         pe_set_initial_output_pick(device, Int32(pairs?.master ?? -1), Int32(pairs?.phones ?? -1))
     }
 
+    /// The device buffer in frames (nil = Summit's default). Returns at once; the engine reopens the stream itself.
+    public func setOutputBuffer(_ frames: Int?) {
+        _ = pe_set_output_buffer(h, UInt32(clamping: frames ?? 0))
+    }
+
     /// Output device (nil = the system default; else a CoreAudio UID or name) and layout:
     /// `pairs` nil = the stereo headphone mix on 1–2; else master and phones on their own pairs
     /// (0-based first channels). Returns at once; the engine reopens the stream itself.

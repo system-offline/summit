@@ -352,7 +352,7 @@ pub extern "C" fn pe_host_time() -> f64 {
     host_seconds(host_ticks())
 }
 
-/// Start the engine. `cfg` NULL = default output, 256 frames, MIDI autoconnect. Returns NULL on
+/// Start the engine. `cfg` NULL = default output, 128 frames, MIDI autoconnect. Returns NULL on
 /// failure (see `pe_last_error`). Blocks until the output is open (normally a few ms).
 #[no_mangle]
 pub unsafe extern "C" fn pe_create(cfg: *const PEConfig) -> *mut PEEngine {
@@ -980,6 +980,17 @@ pub unsafe extern "C" fn pe_set_output_pick(h: *const PEEngine, device: *const c
     let pick = perform_engine::OutputPick { device: (!d.is_empty()).then_some(d), layout };
     guard(|| {
         e.set_output_pick(pick);
+        PE_OK
+    })
+}
+
+/// [r35] Device buffer in frames; 0 = Summit's default (128). Returns at once: the output thread reopens the
+/// stream if that changes it. Pass a saved size to `pe_create` (`PEConfig.buffer_frames`).
+#[no_mangle]
+pub unsafe extern "C" fn pe_set_output_buffer(h: *const PEEngine, frames: u32) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    guard(|| {
+        e.set_output_buffer(frames);
         PE_OK
     })
 }

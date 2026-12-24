@@ -38,7 +38,7 @@ pub struct OutputConfig {
 
 impl Default for OutputConfig {
     fn default() -> Self {
-        OutputConfig { device: OutputDevice::Default, sample_rate: None, buffer_frames: Some(256), midi_autoconnect: true }
+        OutputConfig { device: OutputDevice::Default, sample_rate: None, buffer_frames: Some(crate::buffer::DEFAULT_FRAMES), midi_autoconnect: true }
     }
 }
 
@@ -182,6 +182,7 @@ pub struct Engine {
     threads: Vec<JoinHandle<()>>,
     /// Controller thread started later (virtual XDJ-AZ).
     extra: Mutex<Vec<JoinHandle<()>>>,
+    cfg: OutputConfig,
 }
 
 impl Inner {
@@ -373,7 +374,7 @@ impl Engine {
                     .map_err(|e| e.to_string())?,
             );
         }
-        Ok(Engine { inner, threads, extra: Mutex::new(Vec::new()) })
+        Ok(Engine { inner, threads, extra: Mutex::new(Vec::new()), cfg: config })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -583,18 +584,17 @@ impl Engine {
     }
 
     /// Drive a virtual XDJ-AZ (tests, development without the unit) with the same thread the
-    /// hardware uses. Returns the queue its "MIDI from the unit" is read from: push messages
-    /// there. Only for engines created without MIDI autoconnect (no hardware AZ thread).
+    /// hardware uses. Returns the inlet for its "MIDI from the unit". Only for engines created without MIDI autoconnect (no hardware AZ thread).
     #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
-    pub fn start_virtual_xdjaz(&self, sim: perform_xdjaz::sim::SimHandle) -> Result<crate::xdjaz::MidiQueue, String> {
+    pub fn start_virtual_xdjaz(&self, sim: perform_xdjaz::sim::SimHandle) -> Result<crate::xdjaz::MidiInlet, String> {
         let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
         if !extra.is_empty() || (cfg!(target_os = "macos") && self.threads.len() > 3) {
             return Err("an XDJ-AZ thread is already running".into());
         }
-        let q: crate::xdjaz::MidiQueue = Default::default();
+        let q = crate::xdjaz::MidiInlet(Arc::downgrade(&self.inner));
         self.inner.az.enabled.store(true, Ordering::SeqCst);
         let inner = self.inner.clone();
-        let src = crate::xdjaz::Source::Virtual { sim, midi: q.clone() };
+        let src = crate::xdjaz::Source::Virtual { sim };
         extra.push(
             std::thread::Builder::new()
                 .name("perform-xdjaz-virtual".into())
@@ -618,6 +618,13 @@ impl Engine {
     /// decks carry on. Never blocks the caller (the output thread does the work).
     pub fn set_output_pick(&self, p: crate::output::OutputPick) {
         self.inner.output.set_pick(p)
+    }
+
+    /// [r35] Device buffer, frames (0 = Summit's default). The stream reopens if that changes it.
+    pub fn set_output_buffer(&self, frames: u32) {
+        if self.inner.output.buffer.pick(frames, self.cfg.buffer_frames) && self.cfg.device != OutputDevice::Null {
+            self.inner.output.request_reopen("audio buffer changed");
+        }
     }
 
     pub fn output_pick(&self) -> crate::output::OutputPick {
@@ -820,8 +827,9 @@ impl Engine {
         };
         let decks: Vec<DeckState> = (0..crate::command::DECKS).map(deck).collect();
         drop(meta);
-        let mapper = self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner());
+        // [r35] Before the mapper's lock: connecting a controller holds `midi` for tens of ms and then wants the mapper.
         let (connected, port) = self.midi_connection();
+        let mapper = self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner());
         let midi = MidiState {
             connected,
             port,

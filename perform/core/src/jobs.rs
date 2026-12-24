@@ -657,3 +657,18 @@ fn background_priority() {
         }
     }
 }
+
+/// [r35] A library scan (every changed file is read and hashed, on several threads) runs below the UI and the decks:
+/// new threads start at the default class, right under the UI, and don't inherit their parent's.
+pub(crate) fn utility_priority() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn pthread_set_qos_class_self_np(qos: u32, rel: i32) -> i32;
+        }
+        // SAFETY: changes only the calling thread's scheduling class (QOS_CLASS_UTILITY).
+        unsafe {
+            pthread_set_qos_class_self_np(0x11, 0);
+        }
+    }
+}

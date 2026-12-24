@@ -163,3 +163,36 @@ impl MidiIo {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    /// [r35] The housekeeping thread holds `midi` while it connects a controller (CoreMIDI, tens of ms) and then takes
+    /// the mapper for the hello bytes. `state()` took them the other way round: a deadlock on a replug, and until then
+    /// every controller event waited behind the UI's poll.
+    #[test]
+    fn a_state_poll_during_a_connect_never_blocks_the_controller() {
+        let e = Arc::new(crate::Engine::new(crate::OutputConfig::null(48000)).unwrap());
+        let connecting = e.inner.midi.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let poll = {
+            let e = e.clone();
+            std::thread::spawn(move || drop(e.state()))
+        };
+        std::thread::sleep(Duration::from_millis(100)); // the poll now waits for `midi`
+        let event = {
+            let e = e.clone();
+            std::thread::spawn(move || {
+                e.midi_in(&[0xB1, 0x00, 0x40]);
+                let _ = tx.send(());
+            })
+        };
+        let through = rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        drop(connecting);
+        poll.join().unwrap();
+        event.join().unwrap();
+        assert!(through, "the event waited for the poll, the poll for the connect");
+    }
+}

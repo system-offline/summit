@@ -297,8 +297,12 @@ import SwiftUI
         if let hold {
             if let reason { onRefuse(reason) } else { hold(true) }
             heldDown = reason == nil
+        } else if onPress {
+            click()
         }
     }
+    /// [r35] Acts as the mouse goes down, as a deck's button does (a click takes ~80 ms to come back up).
+    var onPress = false
     private var heldDown = false
     override func mouseDragged(with e: NSEvent) {
         if hold == nil { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) }
@@ -311,7 +315,7 @@ import SwiftUI
             heldDown = false
             return
         }
-        if inside { click() }
+        if inside, !onPress { click() }
     }
     func click() { if let reason { onRefuse(reason) } else { action() } }
     override func accessibilityPerformPress() -> Bool {
@@ -451,9 +455,17 @@ import SwiftUI
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with e: NSEvent) { pressed = true }
+    /// [r35] A set pad sounds as it goes down; setting and clearing one still wait for the button to come up.
+    private var fired = false
+    override func mouseDown(with e: NSEvent) {
+        pressed = true
+        let p = convert(e.locationInWindow, from: nil)
+        fired = at != nil && reason == nil && e.modifierFlags.isDisjoint(with: [.shift, .option, .control]) && !(hover && !compact && xRect.contains(p))
+        if fired { press([]) }
+    }
     override func mouseUp(with e: NSEvent) {
         pressed = false
+        if fired { fired = false; return }
         let p = convert(e.locationInWindow, from: nil)
         guard bounds.contains(p), let m = model else { return }
         if hover, at != nil, !compact, xRect.contains(p) { m.clearHotcue(d, i); return }

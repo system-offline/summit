@@ -117,6 +117,7 @@ final class RecModel {
         }
     }
 
+    @ObservationIgnored private var reopening = false
     private func pollHealth(_ e: Engine) {
         guard let h = e.health() else { return }
         if h != health { health = h }
@@ -125,6 +126,9 @@ final class RecModel {
         // newest events not yet shown (the log keeps 32)
         let fresh = h.events.suffix(min(h.eventSeq - seen, h.events.count))
         for ev in fresh {
+            // [r35] The stream reopened for another buffer size: AudioOutputModel says why, nothing was lost.
+            if ev.kind == "lost" { reopening = ev.message.lowercased().hasPrefix("audio buffer") }
+            if reopening, ev.kind == "lost" || ev.kind == "recovered" { continue }
             switch ev.kind {
             case "lost": toasts?.error(RecS.deviceLost(ev.message))
             case "recovered":

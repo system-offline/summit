@@ -250,6 +250,8 @@ pub struct OutputShared {
     opens: AtomicU64,
     /// Recording & Reliability: dropout counters and the watchdog's loss/recovery events.
     pub health: Arc<crate::health::Health>,
+    /// [r35] The buffer to ask for: the user's size, and a raise after dropouts.
+    pub buffer: crate::buffer::BufferChoice,
     /// [perf] Ends the output thread's wait (reopen requests, stop, a queued command while the device is stopped).
     pub wake: std::sync::OnceLock<Arc<crate::wake::OutputWake>>,
     /// Test hook: let the null output stop while nothing is loaded, after this long.
@@ -497,8 +499,16 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     let mut last_pick_poll = Instant::now();
     let mut last_try = Instant::now() - Duration::from_secs(10);
     let mut trouble = Trouble::default();
+    let mut step_up = crate::buffer::StepUp::default(); // [r35]
     while !shared.stop.load(Ordering::SeqCst) {
         let mut why: Option<String> = None;
+        // [r35] Real dropouts keep coming: the next buffer size (crate::buffer).
+        if let Some(live) = &current {
+            if step_up.look(Instant::now(), live.opened, shared.health.dropouts.load(Ordering::Relaxed)) {
+                let (now, rate) = shared.info.lock().map(|i| (i.buffer_frames, i.device_sample_rate)).unwrap_or_default();
+                why = now.or(cfg.buffer_frames).and_then(|f| shared.buffer.raise(f, rate.unwrap_or(sr)));
+            }
+        }
         if shared.reopen.swap(false, Ordering::SeqCst) {
             why = shared.reason.lock().ok().and_then(|mut r| r.take()).or(Some("stream error".into()));
         }
@@ -519,12 +529,14 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             why = Some("watchdog: the audio device stopped responding".into());
             shared.health.mark_lost(why.as_deref().unwrap_or_default());
         }
+        let want = shared.buffer.frames(cfg.buffer_frames);
         // [audioout] A picked device: reopen when it vanishes (onto the system default) and when it is back.
         let pick = shared.pick();
         // [sw-bugs] The pick changed. Another device: check that it opens first (the music plays on meanwhile).
         // The system default, another layout on the same device, or a device that isn't there: reopen now.
         if shared.repick.swap(false, Ordering::SeqCst) {
             trouble = Trouble::default();
+            shared.buffer.forget_raise();
             if shared.route() == Route::Default && why.is_none() {
                 let to = find_device(&pick, &shared.devices()).cloned();
                 match (&current, to) {
@@ -535,7 +547,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         }
         if current.is_some() && why.is_none() && shared.route() == Route::Default {
             if let Some(d) = trouble.moving_to.clone() {
-                match trouble.check(&shared, &d, sr, cfg.buffer_frames) {
+                match trouble.check(&shared, &d, sr, want) {
                     Some(true) => why = Some(format!("switching to {}", d.name)),
                     Some(false) if trouble.failed >= OPEN_TRIES => {
                         // It won't open: stay on what plays, say so, keep checking.
@@ -578,7 +590,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                             trouble.next = None;
                         }
                         trouble.listed = true;
-                        if trouble.check(&shared, d, sr, cfg.buffer_frames) == Some(true) {
+                        if trouble.check(&shared, d, sr, want) == Some(true) {
                             why = Some(format!("{} is back", d.name));
                         }
                     }
@@ -631,11 +643,11 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         let again = if pick.device.is_some() && trouble.failed > 0 { OPEN_RETRY } else { Duration::from_millis(500) };
         if current.is_none() && (why.is_some() || last_try.elapsed() >= again) {
             last_try = Instant::now();
-            let mut r = open(&shared, &core, sr, cfg.buffer_frames, trouble.refused);
+            let mut r = open(&shared, &core, sr, want, trouble.refused);
             if matches!(&r, Err(e) if e.picked) {
                 trouble.fail();
                 if trouble.refused {
-                    r = open(&shared, &core, sr, cfg.buffer_frames, true); // the last try failed: the default plays now
+                    r = open(&shared, &core, sr, want, true); // the last try failed: the default plays now
                 }
             }
             match r {
@@ -643,7 +655,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                     let n = shared.opens.fetch_add(1, Ordering::SeqCst);
                     let mut i = shared.info.lock().unwrap_or_else(|e| e.into_inner());
                     let switches = if n == 0 { 0 } else { i.switches + 1 };
-                    *i = OutputInfo { switches, last_event: why.clone().or(i.last_event.clone()), ..info };
+                    *i = OutputInfo { switches, last_event: why.clone().or(i.last_event.clone()), buffer_note: info.buffer_note.clone().or(shared.buffer.note()), ..info };
                     shared.health.stream_opened(); // [rec]
                     current = Some(live);
                     clock.reset();

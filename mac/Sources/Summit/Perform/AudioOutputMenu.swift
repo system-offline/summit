@@ -40,6 +40,18 @@ enum AudioOutputMenu {
         return menu
     }
 
+    /// [r35] Settings › Audio output › Buffer.
+    static func bufferMenu(_ m: AudioOutputModel, rate: Int) -> NSMenu {
+        let menu = NSMenu(title: AudioOutS.buffer)
+        menu.autoenablesItems = false
+        for f in AudioOutputLogic.bufferSizes {
+            let standard = f == 128
+            menu.addItem(item(AudioOutputLogic.bufferLabel(f, rate: rate) + (standard ? " · " + AudioOutS.bufferDefault : ""),
+                              on: (m.buffer ?? 128) == f) { m.setBuffer(standard ? nil : f) })
+        }
+        return menu
+    }
+
     private static func addPlayer(_ menu: NSMenu, _ m: AudioOutputModel) {
         menu.addItem(header(AudioOutS.playerTitle))
         menu.addItem(item(AudioOutS.systemDefault, on: m.playerSetting == "") { m.playerSetting = "" })
@@ -54,7 +66,10 @@ enum AudioOutputMenu {
     /// Pop the menu up under the pointer (the button that was just clicked).
     /// Under `v`, the control that opened it: at the mouse it could land anywhere (pressed with the keyboard or VoiceOver).
     static func show(_ m: AudioOutputModel, player: Bool = false, under v: NSView?) {
-        let menu = make(m, player: player)
+        pop(make(m, player: player), under: v)
+    }
+
+    static func pop(_ menu: NSMenu, under v: NSView?) {
         guard let v, v.window != nil else { menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil); return }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: v.isFlipped ? v.bounds.height + 2 : -2), in: v)
     }

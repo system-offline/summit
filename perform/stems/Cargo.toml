@@ -16,3 +16,5 @@ flacenc = { version = "0.5", default-features = false, features = ["par"] }
 
 [dev-dependencies]
 libc = "0.2"
+# [r35] background_cadence.rs: analysis beside six decks
+summit_analysis = { path = "../analysis" }

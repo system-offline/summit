@@ -403,14 +403,14 @@ impl Scanner {
         let out = Mutex::new(Vec::new());
         std::thread::scope(|s| {
             for _ in 0..threads {
-                s.spawn(|| loop {
+                s.spawn(|| { crate::jobs::utility_priority(); loop {
                     let Some((path, md)) = queue.lock().unwrap().next() else {
                         break;
                     };
                     let p = probe(&path, &md);
                     self.done.fetch_add(1, Ordering::Relaxed);
                     out.lock().unwrap().push(p);
-                });
+                } });
             }
         });
         let mut v = out.into_inner().unwrap();
@@ -717,6 +717,7 @@ impl Watcher {
         let thread = std::thread::Builder::new()
             .name("summit-core-watch".into())
             .spawn(move || {
+                crate::jobs::utility_priority();
                 let mut dirty: HashSet<i64> = HashSet::new();
                 while !stop2.load(Ordering::Relaxed) {
                     match rx.recv_timeout(Duration::from_millis(1500)) {

@@ -1,6 +1,7 @@
 //! Summit: Perform — the real-time two-deck DJ engine shared by the Mac (PyO3) and Android (JNI)
 //! apps. See perform/DESIGN.md for the contract.
 
+pub mod buffer; // [r35]
 pub mod command;
 pub mod controller;
 pub mod controller_sim;
@@ -45,4 +46,4 @@ pub use xdjaz_map::{AzState, CtlEvent, TrackInfo};
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub use perform_xdjaz;
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
-pub use xdjaz::MidiQueue;
+pub use xdjaz::MidiInlet;

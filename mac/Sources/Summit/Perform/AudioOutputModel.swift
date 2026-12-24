@@ -47,6 +47,14 @@ enum AudioOutputLogic {
         return new.first { $0.controller != nil && !before.contains($0.uid) && $0.uid != choice.uid }
     }
 
+    /// [r35] Buffers offered, frames (engine/src/buffer.rs SIZES).
+    static let bufferSizes = [64, 128, 256, 512]
+
+    /// "128 frames · 2.7 ms".
+    static func bufferLabel(_ frames: Int, rate: Int) -> String {
+        "\(frames) frames · " + String(format: "%.1f ms", Double(frames) * 1000 / Double(rate > 0 ? rate : 48000))
+    }
+
     /// Stereo pairs a `channels`-channel device offers, as 0-based first channels: 0, 2, 4…
     static func pairs(channels: Int) -> [Int] { stride(from: 0, to: max(channels - 1, 0), by: 2).map { $0 } }
 
@@ -97,6 +105,10 @@ final class AudioOutputModel {
     /// The master's look-ahead limiter, and tracks brought to one loudness as they load. Both on by default.
     var limiter: Bool { didSet { prefs.set(limiter, forKey: "limiter"); sendLevels() } }
     var autoGain: Bool { didSet { prefs.set(autoGain, forKey: "autoGain"); sendLevels() } }
+    /// [r35] Device buffer in frames; nil = Summit's default (128).
+    private(set) var buffer: Int?
+    /// What a raised buffer said last (one toast for each raise).
+    @ObservationIgnored private(set) var seenBufferNote: String?
     /// The normal player: "" = system default, "perform" = same as Perform, else a CoreAudio UID.
     var playerSetting: String { didSet { prefs.set(playerSetting, forKey: "player"); applyPlayer() } }
 
@@ -118,6 +130,7 @@ final class AudioOutputModel {
         limiter = p.object(forKey: "limiter") as? Bool ?? true
         autoGain = p.object(forKey: "autoGain") as? Bool ?? true
         autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
+        buffer = (p.object(forKey: "buffer") as? Int).flatMap { AudioOutputLogic.bufferSizes.contains($0) ? $0 : nil }
         playerSetting = p.string(forKey: "player") ?? ""
     }
 
@@ -144,6 +157,12 @@ final class AudioOutputModel {
         choice = c
         if let data = try? JSONEncoder().encode(c) { prefs.set(data, forKey: "choice") }
         apply()
+    }
+
+    func setBuffer(_ frames: Int?) {
+        buffer = frames
+        prefs.set(frames, forKey: "buffer")
+        engine?.setOutputBuffer(frames)
     }
 
     /// The picked device's entry (nil when following the system default or unplugged).
@@ -177,6 +196,10 @@ final class AudioOutputModel {
 
     /// The engine's live output changed: tell the user once when the pick went missing.
     func outputChanged(_ o: PerformOutputInfo) {
+        if o.bufferNote != seenBufferNote {
+            seenBufferNote = o.bufferNote
+            if let n = o.bufferNote { toasts?.show(n) }
+        }
         guard o.fallback != lastSeenFallback else { return }
         lastSeenFallback = o.fallback
         if let f = o.fallback { toasts?.show(f) }
@@ -253,6 +276,9 @@ enum AudioOutS {
     /// [sw-bugs] The engine: "X won't open: playing on Y until it does".
     static var wontOpenShort: String { t("wontOpenShort", "picked device won't open") }
     static var autoSwitch: String { t("autoSwitch", "Switch to a controller when it's plugged in") }
+    static var buffer: String { t("buffer", "Buffer") }
+    static var bufferDefault: String { t("bufferDefault", "recommended") }
+    static var bufferHelp: String { t("bufferHelp", "Smaller is quicker under your hands. If sound drops out, Summit moves to the next size by itself and tells you.") }
     static var limiter: String { t("limiter", "Limit the master so loud mixes never clip") }
     static var autoGain: String { t("autoGain", "Match track loudness on load") }
     static var autoGainHelp: String { t("autoGainHelp", "Applies to the next track you load. A track already on a deck keeps its level.") }

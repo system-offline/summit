@@ -12,7 +12,7 @@
 //! - **Decks:** `want_on_deck` attaches a track's stems to a deck as soon as both the deck's load and
 //!   the stems are ready (preparing them first if asked).
 
-mod qos; // [perflib]
+pub mod qos; // [perflib]
 pub mod native;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};

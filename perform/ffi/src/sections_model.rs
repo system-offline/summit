@@ -37,6 +37,7 @@ fn separator() -> &'static Mutex<mpsc::Sender<Job>> {
         std::thread::Builder::new()
             .name("summit-sections-stems".into())
             .spawn(move || {
+                perform_stems::qos::set(perform_stems::qos::UTILITY); // [r35] below the UI, like batch stems
                 let mut model: Option<perform_stems::native::Model> = None;
                 for (pcm, reply) in rx {
                     let r = (|| {
@@ -321,6 +322,7 @@ pub fn ensure(core: &summit_core::Core, params: &str) -> Result<serde_json::Valu
         std::thread::Builder::new()
             .name("summit-sections-lazy".into())
             .spawn(move || {
+                perform_stems::qos::set(perform_stems::qos::UTILITY); // [r35] new threads start just under the UI
                 let _ = db;
                 loop {
                     // held while a deck plays (PerformBackgroundHold pauses the queue) or in Live mode

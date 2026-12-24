@@ -300,3 +300,36 @@ fn the_picture_follows_the_devices_latency() {
     let d = e.frame().snap.decks[0];
     assert!((d.position - d.heard).abs() < 1e-3 && d.heard_rate == 0.0, "stopped: {} {}", d.position, d.heard);
 }
+
+/// [r35] Dropouts that keep coming raise the buffer a step, with a plain note; the user's own pick is a clean start.
+#[test]
+fn repeated_dropouts_raise_the_buffer_and_say_so() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let rig = FakeRig::new(vec![mac()]);
+    let c = OutputConfig { device: perform_engine::engine::OutputDevice::Fake(rig.clone()), midi_autoconnect: false, ..Default::default() };
+    let e = Engine::new(c).unwrap();
+    let o = wait(&e, "on the Mac", 3, on(MAC));
+    assert_eq!((o.buffer_frames, o.buffer_note), (Some(128), None), "the default");
+    play(&e);
+    std::thread::sleep(Duration::from_millis(2100));
+    let drop_out = |n: usize| {
+        for _ in 0..n {
+            e.health().dropouts.fetch_add(1, Relaxed);
+            std::thread::sleep(Duration::from_millis(130));
+        }
+    };
+    drop_out(2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(e.state().output.buffer_frames, Some(128), "two gaps are no reason");
+    drop_out(1);
+    let o = wait(&e, "a step up", 2, |o| o.buffer_frames == Some(256));
+    assert_eq!(o.buffer_note.as_deref(), Some("Audio buffer raised to 256 frames (5.3 ms) after dropouts"));
+    assert!(sounds(&rig, MAC), "the deck plays on");
+    assert!(e.state().decks[0].playing);
+    e.set_output_buffer(64);
+    let o = wait(&e, "the user's size", 2, |o| o.buffer_frames == Some(64));
+    assert_eq!(o.buffer_note, None);
+    e.set_output_buffer(0);
+    wait(&e, "the default again", 2, |o| o.buffer_frames == Some(128));
+    assert!(sounds(&rig, MAC));
+}
