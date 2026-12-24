@@ -205,10 +205,12 @@ final class ZLRun {
         TagsUI.shared.install(app, load: false)
     }
 
+    static let decks = Int(T.env["SUMMIT_ZEROLAG_DECKS"] ?? "") ?? 4
     static func make() async throws -> ZLRun {
         let m = PerformModel.shared
-        m.deckCount = 4
-        try await UIQA.PerformLayoutTests.load(4)
+        // [r36] SUMMIT_ZEROLAG_DECKS=6: everything beside six playing decks (the deck switches always go to six).
+        m.deckCount = decks
+        try await UIQA.PerformLayoutTests.load(6)
         UserDefaults.standard.set(true, forKey: "perform.fx.open")
         LightEnergy.shared.set(.high)
         let app = AppModel(route: Route(.perform), snapshot: true)
@@ -221,7 +223,7 @@ final class ZLRun {
         dog?.stop(); driver?.stop(); probe?.stop(); burner?.stop()
         if let a = activity { ProcessInfo.processInfo.endActivity(a) }
         let m = PerformModel.shared
-        for d in 0..<4 where m.decks[d].playing { m.togglePlay(d) }
+        for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }
         LightEnergy.shared.set(.off)
         h?.close()
     }
@@ -942,13 +944,21 @@ final class ZLRun {
     /// The real switch: Summit refuses to go to 2 decks while C or D plays, and for a long time only that refusal was measured.
     func deckSwitch(_ s: Screen) {
         let m = PerformModel.shared
-        for d in 2..<4 where m.decks[d].playing { m.togglePlay(d) }
+        for d in 2..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }
         spin(0.4)
+        if m.deckCount != 4 { m.setDeckCount(4); spin(0.6) }
         measure(s, "deck switch", "4 → 2 decks", settle: 0.6) { m.setDeckCount(2) }
         #expect(m.deckCount == 2, "the switch to 2 decks was refused: nothing measured")
         measure(s, "deck switch", "2 → 4 decks", settle: 0.6) { m.setDeckCount(4) }
         #expect(m.deckCount == 4)
-        for d in 2..<4 where !m.decks[d].playing { m.togglePlay(d) }
+        measure(s, "deck switch", "4 → 6 decks", settle: 0.6) { m.setDeckCount(6) }
+        #expect(m.deckCount == 6)
+        measure(s, "deck switch", "6 → 4 decks", settle: 0.6) { m.setDeckCount(4) }
+        measure(s, "deck switch", "4 → 2 decks again", settle: 0.6) { m.setDeckCount(2) }
+        measure(s, "deck switch", "2 → 6 decks", settle: 0.6) { m.setDeckCount(6) }
+        measure(s, "deck switch", "6 → 2 decks", settle: 0.6) { m.setDeckCount(2) }
+        m.setDeckCount(Self.decks); spin(0.6)
+        for d in 2..<Self.decks where !m.decks[d].playing { m.togglePlay(d) }
         spin(0.3)
     }
 

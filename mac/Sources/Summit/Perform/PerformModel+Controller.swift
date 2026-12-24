@@ -48,7 +48,7 @@ extension PerformModel {
         switch e {
         case .load(let d):
             guard PerformModel.isDeck(d) else { return }   // [crashproof] maps can name any deck number
-            if d >= deckCount { deckCount = 4 }
+            if d >= deckCount { deckCount = Self.countShowing(d) }
             guard let id = browserSelectionFirst() else {
                 refuse(d, PerfS.selectToLoad)
                 return
@@ -100,7 +100,7 @@ extension PerformModel {
     /// The engine doubled `from` onto `d`: the deck now holds `from`'s track.
     private func adoptDouble(_ d: Int, from: Int) {
         guard PerformModel.isDeck(d), PerformModel.isDeck(from), let id = trackIDs[from] else { return }
-        if d >= deckCount { deckCount = 4 }
+        if d >= deckCount { deckCount = Self.countShowing(d) }
         setDoubled(d, id: id)
         toasts?.show(PerfS.doubled(from, d))
     }
@@ -127,12 +127,13 @@ extension PerformModel {
         do { try engine.send(json: json) } catch { toasts?.error(PerfS.commandRefused) }
     }
 
-    /// 2 or 4 decks on screen. Going back to 2 is refused while deck C or D plays.
+    /// 2, 4 or 6 decks on screen. Going back is refused while a deck that would go away plays.
     func setDeckCount(_ n: Int) {
-        if n == 2, (2..<PerformModel.maxDecks).contains(where: { decks[$0].playing }) {
-            refuse(nil, PerfS.cdPlaying)
+        guard Self.deckCounts.contains(n) else { return }
+        if let d = (n..<PerformModel.maxDecks).first(where: { decks[$0].playing }) {
+            refuse(nil, PerfS.deckStillPlaying(d, n))
             return
         }
-        deckCount = n == 4 ? 4 : 2
+        deckCount = n
     }
 }

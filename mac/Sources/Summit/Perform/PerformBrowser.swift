@@ -694,11 +694,8 @@ struct PerformBrowserPane: View {
     private func menuItems(_ ids: [String], editable: Playlist?) -> [TrackMenuItem] {
         var extra: [TrackMenuItem] = []
         if let first = ids.first {
-            extra.append(.action(PerfS.loadOn(0), symbol: "a.square") { model.load(first, deck: 0) })
-            extra.append(.action(PerfS.loadOn(1), symbol: "b.square") { model.load(first, deck: 1) })
-            if model.deckCount == 4 {   // [xdjaz]
-                extra.append(.action(PerfS.loadOn(2), symbol: "c.square") { model.load(first, deck: 2) })
-                extra.append(.action(PerfS.loadOn(3), symbol: "d.square") { model.load(first, deck: 3) })
+            for d in 0..<model.deckCount {
+                extra.append(.action(PerfS.loadOn(d), symbol: "\(performDeckLetter(d).lowercased()).square") { model.load(first, deck: d) })
             }
             extra.append(.action(PerfS.newFromSelection(ids.count), symbol: "plus.rectangle.on.rectangle") { newPlaylist(ids) })
         }

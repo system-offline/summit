@@ -725,10 +725,14 @@ final class PerformLoadButtonsCell: NSTableCellView {
 
     func configure(decks: Int, _ load: @escaping (Int) -> Void) {
         onLoad = load
-        if decks != self.decks { self.decks = decks; needsDisplay = true; tipsFor = .zero; needsLayout = true; axButtons = nil }
+        if decks != self.decks { self.decks = decks; setFrameSize(frame.size); needsDisplay = true; tipsFor = .zero; needsLayout = true; axButtons = nil }
     }
 
-    /// The first row's cell names its buttons for UI tests ("br.load.0" … "br.load.3": deck A … D).
+    /// [r36] As wide as its buttons, always: the table gave the cells on screen the old count's width until a scroll, and
+    /// clicks beyond it missed the new letters.
+    override func setFrameSize(_ s: NSSize) { super.setFrameSize(NSSize(width: Self.width(decks), height: s.height)) }
+
+    /// The first row's cell names its buttons for UI tests ("br.load.0" … "br.load.5": deck A … F).
     func anchorButtons() {
         for k in 0..<PerformModel.maxDecks {
             uiAnchor("br.load.\(k)") { [weak self] in

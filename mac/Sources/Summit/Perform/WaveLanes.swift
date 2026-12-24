@@ -188,8 +188,10 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
         // when it leaves the window mid-frame, and NSView must not be deallocated off the main thread.
         st.queue.async {
             let started = stats == nil ? 0 : CACurrentMediaTime()
+            let asked = CACurrentMediaTime()
             guard let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflight.signal(); return }
-            let got = stats == nil ? 0 : CACurrentMediaTime()
+            let got = CACurrentMediaTime()
+            st.waited(got - asked, now: got)
             PerformWaveView.encode(r, lanes, st, cb: cb, target: drawable.texture, size: size)
             if let trace {
                 for (l, raw) in zip(lanes, raw) {
@@ -255,6 +257,9 @@ final class OverviewLayers {
     private var slipPx = Int.min, hoverPx = Int.min
     /// Playhead moves committed (tests).
     private(set) var moves = 0
+    /// Frames a playing deck's next step waits (0 = none).
+    var turn = 0
+    private var waited = 0
 
     init(deck: Int) {
         accent = SIMD4(hex: PerformColors.deck[max(deck, 0) % PerformColors.deck.count])
@@ -293,6 +298,10 @@ final class OverviewLayers {
         let ph = px(playhead), sl = px(s), hv = px(h.map { Double($0 * scale) - Double(scale) / 2 })
         let resized = size != self.size || scale != self.scale
         guard resized || ph != phPx || sl != slipPx || hv != hoverPx else { return }
+        // [r36] Decks started together step their playheads in the same frame, which then reached the glass late: a step
+        // of a pixel or two while playing waits for the deck's turn (at most five frames, after the times' turns).
+        if turn > waited, !resized, sl == slipPx, hv == hoverPx, abs(ph - phPx) <= 2 { waited += 1; return }
+        waited = 0
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let H = size.height, s2 = scale
         func rect(_ x0: Int, _ w: CGFloat, _ height: CGFloat) -> CGRect { CGRect(x: CGFloat(x0) / s2, y: 0, width: w, height: height) }

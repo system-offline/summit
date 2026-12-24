@@ -75,7 +75,7 @@ extension UIQA {
         return l
     }
 
-    @Test(arguments: [2, 4])
+    @Test(arguments: ProcessInfo.processInfo.environment["WAVESMOOTH_DECKS"].flatMap(Int.init).map { [$0] } ?? [2, 4, 6])
     func playingWaveformsScrollEvenlyOnTheGlass(decks: Int) async throws {
         guard let screen = UIHost.builtInScreen, screen.maximumFramesPerSecond >= 100 else {
             print("[wavesmooth] SKIPPED: no built-in display at ≥ 100 Hz (needs the 14\" MacBook Pro's ProMotion screen)")
@@ -110,7 +110,14 @@ extension UIQA {
                                                              reason: "waveform smoothness measurement")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         h.pump(0.8)
-        for d in 0..<decks { m.send(.play(deck: d)) }
+        // To find what costs a frame: WAVESMOOTH_PLAY=n decks play, WAVESMOOTH_HIDE=class,class hides those views.
+        let env = ProcessInfo.processInfo.environment
+        for d in 0..<min(decks, env["WAVESMOOTH_PLAY"].flatMap(Int.init) ?? decks) { m.send(.play(deck: d)) }
+        if let hide = env["WAVESMOOTH_HIDE"]?.split(separator: ",").map(String.init) {
+            var n = 0
+            func walk(_ v: NSView) { for x in v.subviews { if hide.contains(String(describing: type(of: x))) { x.alphaValue = 0; x.layer?.isHidden = true; n += 1 } else { walk(x) } } }
+            walk(h.host); print("[wavesmooth] hidden \(n) views")
+        }
         h.pump(1.5)   // warm-up: zoom tables, first drawables
         let secs = ProcessInfo.processInfo.environment["WAVESMOOTH_SECONDS"].flatMap(Double.init) ?? 10
         if let out = ProcessInfo.processInfo.environment["WAVESMOOTH_VIDEO"] {   // screen video of the test window

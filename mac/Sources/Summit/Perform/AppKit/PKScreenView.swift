@@ -268,7 +268,7 @@ import SwiftUI
     private func refresh() {
         if let v = fxStrip {
             let open = ui.fxOverride ?? PKPrefs.shared.fxOpen
-            let why = !(model.deckCount == 4 && ui.height < 860)   // [fixperf] short 4-deck: the why is the tooltip
+            let why = !(model.deckCount >= 6 || model.deckCount == 4 && ui.height < 860)   // [fixperf] short 4-deck: the why is the tooltip
             v.open = open; v.whyLine = why
             let h = PerformFXStripView.height(open: open, whyLine: why)
             if h != fxStripHeight {
@@ -286,9 +286,10 @@ import SwiftUI
 
     /// [r32] A 2 ⇄ 4 switch, one part per frame (all in one frame it was 15-25 ms): 0 = the screen's new layout, deck A
     /// and the lanes, and what goes away; 1 = the mixer (and deck B, or C and D go); 2 = decks C and D with their mixer (or deck B).
-    private var stage = PKScreenView.allStages
+    private var stage = 99
     /// [r34] 0: the waveforms, the browser, and deck A moved as it is; 1: deck A anew; 2: its mixer; 3: the rest.
-    private static let allStages = 3
+    /// [r36] …and 4: decks E and F with theirs.
+    private var allStages: Int { deckCount >= 6 ? 4 : 3 }
     private var stageTimer: Timer?
     private var pairMixerWidth: [Bool: CGFloat] = [:]
     private func startStages() {
@@ -300,7 +301,7 @@ import SwiftUI
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.stage += 1
-                if self.stage >= Self.allStages { self.stage = Self.allStages; self.stageTimer?.invalidate(); self.stageTimer = nil }
+                if self.stage >= self.allStages { self.stageTimer?.invalidate(); self.stageTimer = nil }
                 self.needsLayout = true
             }
         }
@@ -370,7 +371,7 @@ import SwiftUI
         let px = PKHairline.px(self)
         lineIndex = 0
         let n = deckCount
-        let four = n >= 4
+        let four = n >= 4, six = n >= 6
         let compact = H < 640 || W < 900
         if ui.width != W { ui.width = W }
         if ui.height != H { ui.height = H }
@@ -404,8 +405,9 @@ import SwiftUI
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         // deck rows
         let pairs = (n + 1) / 2
-        let tight = four && H < 860
-        let rh: CGFloat = four ? (tight ? 170 : 184) : compact ? 178 : 290
+        let tight = four && (six || H < 860)
+        let dense = six && W >= 1260   // [r36] six on a full screen: the times stand beside the transport keys
+        let rh: CGFloat = dense ? 146 : four ? (tight ? 170 : 184) : compact ? 178 : 290
         for p in 0..<max(pairs, rows.count) {
             let on = p < pairs
             if !on {
@@ -419,21 +421,21 @@ import SwiftUI
             let r = row(p)
             show(r, true)
             place(r, CGRect(x: 0, y: y, width: W, height: rh))
-            let mx = mixer(p), now = p == 0 ? stage >= 2 : stage >= Self.allStages
+            let mx = mixer(p), now = stage >= 2 + p
             let known = pairMixerWidth[compact]   // two decks: the mixer's own width places deck A's edge
             if now || (!four && known == nil) {
                 mx.compact = compact || four
                 mx.deckCount = n
             }
             if now { show(mx, true) }
-            let mw = four ? PKMixerView.fourDeckWidth : now ? mx.idealWidth : known ?? mx.idealWidth
+            let mw = six ? PKMixerView.sixDeckWidth : four ? PKMixerView.fourDeckWidth : now ? mx.idealWidth : known ?? mx.idealWidth
             if !four, p == 0 { pairMixerWidth[compact] = mw }
             let dw = ((W - mw - 2 * px) / 2).rounded(.down)
             if p == 0, stage < 1, let a = decks.first, a.frame.height > 0 {
                 place(a, CGRect(origin: CGPoint(x: 0, y: y), size: a.frame.size))
             } else if p == 0 || now {
                 let a = deck(2 * p)
-                a.compact = compact || four; a.four = four; a.features = !tight
+                a.compact = compact || four; a.four = four; a.dense = dense; a.features = !tight
                 show(a, true)
                 place(a, CGRect(x: 0, y: y, width: dw, height: rh))
             }
@@ -441,9 +443,9 @@ import SwiftUI
             if now { place(mx, CGRect(x: dw + px, y: y, width: mw, height: rh)) }
             line(CGRect(x: dw + px + mw, y: y, width: px, height: rh))
             let bx = dw + 2 * px + mw
-            if 2 * p + 1 < n, four ? !now : stage < Self.allStages {} else if 2 * p + 1 < n {
+            if 2 * p + 1 < n, four ? !now : stage < allStages {} else if 2 * p + 1 < n {
                 let b = deck(2 * p + 1)
-                b.compact = compact || four; b.four = four; b.features = !tight
+                b.compact = compact || four; b.four = four; b.dense = dense; b.features = !tight
                 show(b, true)
                 place(b, CGRect(x: bx, y: y, width: W - bx, height: rh))
             } else if 2 * p + 1 < decks.count { show(decks[2 * p + 1], false) }
@@ -466,7 +468,7 @@ import SwiftUI
             slide(lowerSlot, fromTop: oldLower)
         }
         for k in lineIndex..<lines.count { show(lines[k], false) }
-        if !otherWarmed, stage == Self.allStages { otherWarmed = true; warmOtherLayout(W: W, H: H, n: n) }
+        if !otherWarmed, stage >= allStages { otherWarmed = true; warmOtherLayout(W: W, H: H, n: n) }
     }
     private var otherWarmed = false
     /// [r32] The layout for the other deck count, once per deck and mixer at an idle moment and straight back (one
@@ -476,7 +478,7 @@ import SwiftUI
         let four = n < 4, small = H < 640 || W < 900, tight = four && H < 860   // the other one's
         let rh: CGFloat = four ? (tight ? 170 : 184) : small ? 178 : 290
         Prewarm.idle("perform other mixer") { [weak self] in
-            guard let self, self.stage == Self.allStages, self.deckCount == n, let mx = self.mixers.first else { return false }
+            guard let self, self.stage >= self.allStages, self.deckCount == n, let mx = self.mixers.first else { return false }
             let old = (mx.frame, mx.compact, mx.deckCount)
             mx.compact = small || four; mx.deckCount = four ? 4 : 2
             let w = four ? PKMixerView.fourDeckWidth : mx.idealWidth
@@ -490,7 +492,7 @@ import SwiftUI
         var d = 0, part = 0
         let parts = 4
         Prewarm.idle("perform other deck") { [weak self] in
-            guard let self, self.stage == Self.allStages, self.deckCount == n, d < min(2, self.decks.count) else { return false }
+            guard let self, self.stage >= self.allStages, self.deckCount == n, d < min(2, self.decks.count) else { return false }
             let v = self.decks[d], old = (v.frame, v.compact, v.four, v.features)
             v.compact = small || four; v.four = four; v.features = !tight
             v.frame.size.height = rh; v.layoutSubtreeIfNeeded()

@@ -107,6 +107,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         let d = m.decks[deck]
         let px = Double(bounds.width * scale), per = px / max(d.duration, 0.001)
         let slip = d.loaded ? d.slipPosition.flatMap { abs($0 - m.playhead[deck]) > 0.02 ? $0 * per : nil } : nil
+        still.turn = d.playing ? 3 + deck % 3 : 0
         still.move(playhead: d.status == .empty ? nil : m.playhead[deck] * per, slip: slip, hover: hover ? hoverX : nil, size: bounds.size, scale: scale)
     }
 
@@ -638,6 +639,27 @@ final class WaveRenderState: @unchecked Sendable {
     let inflight = DispatchSemaphore(value: 2)
     /// [perfwave] The render queue: drawable waits never hold up the main thread or the waveform clock.
     let queue = DispatchQueue(label: "perform.waveform", qos: .userInteractive)
+
+    /// [r36] The frames can end up one or two refreshes behind (the first ones of a new layout, a hitch) and stay there:
+    /// one is made per refresh and one is shown. Every frame then waits for a drawable and the next hitch is a held
+    /// frame, again and again (six decks: 13-19 in 10 s). So after a few late ones in a row one frame is left out, and
+    /// the line is short again. Asked less and less often where it doesn't help.
+    private let lateLock = NSLock()
+    private var late = 0, good = 0, leaveOut = false, leftOutAt = 0.0, pause = 0.25
+    /// Render queue: how long this frame waited for its drawable.
+    func waited(_ s: Double, now: Double) {
+        lateLock.lock(); defer { lateLock.unlock() }
+        if s < 0.003 { late = 0; good += 1; if good > 240 { pause = 0.25 }; return }
+        late += 1; good = 0
+        if late >= 6, !leaveOut, now - leftOutAt > pause { leaveOut = true; leftOutAt = now; late = 0; pause = min(pause * 2, 60) }
+    }
+    /// The clock: leave this frame out?
+    func takeLeaveOut() -> Bool {
+        lateLock.lock(); defer { lateLock.unlock() }
+        guard leaveOut else { return false }
+        leaveOut = false
+        return true
+    }
 
     init?(_ device: MTLDevice, lanes n: Int, buffers: Int) {
         capacity = 2 * PerformWaveView.maxRects * max(n, 1) + 8

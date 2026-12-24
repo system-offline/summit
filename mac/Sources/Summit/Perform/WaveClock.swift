@@ -140,7 +140,7 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
             }
             work.append(lane)
         }
-        guard moving else { return }
+        guard moving, !p.state.takeLeaveOut() else { return }
         if p.state.inflight.wait(timeout: .now()) == .timedOut {
             stats?.skip()
             if let trace { for l in work where l.version == 0 { trace.skip(l.input.deck) } }

@@ -13,7 +13,7 @@ extension UIQA {
         try await SharedStateGate.run {
         UIQAEnv.setUp()
         for size in UIHost.fullScreenSizes {
-            for decks in screen == .perform || screen == .lighting ? [2, 4] : [2] {
+            for decks in screen == .perform || screen == .lighting ? [2, 4, 6] : [2] {
                 PerformModel.shared.deckCount = decks
                 let app = AppModel(route: Route(screen), snapshot: true)
                 app.library.apply(try UIQALibrary.payload())

@@ -174,7 +174,7 @@ import SwiftUI
     /// recordings button slid onto the 2 | 4 switch while recording.
     private(set) var recSize: CGSize? { didSet { if recSize != oldValue { needsLayout = true } } }
     var recFrames: (rec: CGRect, decks: CGRect) { (rec.frame, decks.frame) }
-    private let decks = PKSegmented(["2", "4"], compact: true)
+    private let decks = PKSegmented(PerformModel.deckCounts.map(String.init), compact: true)
     private let status = PKTipView()
     private let statusText = PKLabel("", font: PKFont.body(11), color: PKColor.muted)
     private let statusLED = PKLEDView()
@@ -206,7 +206,7 @@ import SwiftUI
         rec.onResize = { [weak self] in self?.needsLayout = true }
         decks.toolTip = PerfS.decksHelp
         decks.setAccessibilityLabel(PerfS.decksHelp)
-        decks.onPick = { [weak model] k in model?.setDeckCount(k == 1 ? 4 : 2) }
+        decks.onPick = { [weak model, weak me = self] k in model?.setDeckCount(PerformModel.deckCounts[k]); if let model { me?.decks.selected = PerformModel.deckCounts.firstIndex(of: model.deckCount) ?? 0 } }
         status.layerContentsRedrawPolicy = .never
         status.setAccessibilityElement(true)
         // [audioout] What's live ("DDJ-FLX10 · master 1–2 · phones 3–4"); click: the Audio output picker.
@@ -288,7 +288,7 @@ import SwiftUI
         let audioOn = model.audioOn
         let live = model.az?.live == true, connected = model.midi.connected
         let open = panelOpen
-        decks.selected = model.deckCount == 4 ? 1 : 0
+        decks.selected = PerformModel.deckCounts.firstIndex(of: model.deckCount) ?? 0
         // sound output
         let o = model.output
         let led = PerformOutputLED.state(audioOn: audioOn, device: o.device, error: o.error)

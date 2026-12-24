@@ -285,8 +285,8 @@ enum PerfS {
     static func doubled(_ from: Int, _ to: Int) -> String {
         t("doubled", "Deck {to} now plays deck {from}'s track, in step", ["from": deck(from), "to": deck(to)])
     }
-    static var cdPlaying: String { t("cdPlaying", "Deck C or D is playing: stop it before going back to 2 decks") }
-    static var decksHelp: String { t("decksHelp", "Show 2 or 4 decks. Decks C and D sit under A and B; on the mixer C is on the crossfader's A side and D on B.") }
+    static func deckStillPlaying(_ d: Int, _ n: Int) -> String { "Deck \(performDeckLetter(d)) is playing: stop it before going to \(n) decks" }
+    static var decksHelp: String { t("decksHelp", "Show 2, 4 or 6 decks. C and D sit under A and B, E and F under them; on the mixer C is on the crossfader's A side and D on B.") }
     static var slipTitle: String { t("slipTitle", "SLIP") }
     static var slipHelp: String { t("slipHelp", "Slip: scratch, loop, reverse or pause, and when you let go the track carries on where it would have been") }
     static var quantizeTitle: String { t("quantizeTitle", "Q") }

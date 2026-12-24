@@ -35,8 +35,19 @@ final class PerformLiveLabel: NSTextField, PerformFrameSink {
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override func invalidateIntrinsicContentSize() {}
 
+    /// [r36] A deck's times: decks started together change them in the same frame (twelve labels with six decks), and that
+    /// frame reached the glass late. While the deck plays, a new time waits for its deck's turn, at most two frames.
+    var turnOf: Int?
+    private var waited = 0
+    private func notYet(_ m: PerformModel) -> Bool {
+        guard let d = turnOf, d % 3 > waited, m.decks[d].playing else { waited = 0; return false }
+        waited += 1
+        return true
+    }
+
     func render(_ m: PerformModel) {
         guard let (s, c) = provider?(m) else { return }
+        if s != text, !text.isEmpty, notYet(m) { return }
         if c !== lastColor, c != lastColor { textColor = c; lastColor = c; cgColor = nil }
         if s != text { text = s; draw() } else if cgColor == nil { draw() }
     }

@@ -14,7 +14,10 @@ import SwiftUI
     let pair: Int
     let state: PKScreenState
     var compact = false { didSet { if compact != oldValue { configure(); needsLayout = true } } }
-    var deckCount = 2 { didSet { if deckCount != oldValue { needsLayout = true } } }
+    var deckCount = 2 { didSet { if deckCount != oldValue { configure(); attachFidelity(!isHidden && showOutputNow); needsLayout = true } } }
+    /// [r36] Six decks: three low mixers. The first has the crossfader, the second master / phones / cue mix, the third
+    /// the phones mode and the master line.
+    private var dense: Bool { deckCount >= 6 }
 
     private let top = PKView()
     /// The padded content (SwiftUI's VStack), centred vertically in the row like the HStack placed it.
@@ -56,7 +59,7 @@ import SwiftUI
             knobs.append(cells)
             // The track's gain: what the automatic gain chose, plus the knob.
             // (C's and D's stand one above the other, so they say whose they are.)
-            let t = PKKnobCell(label: pair == 1 ? "\(PerfS.trim) \(performDeckLetter(d))" : PerfS.trim, get: { m.decks.knobs(d).peek(.trim) }, set: { m.setTrim(d, $0) }, def: 0.5,
+            let t = PKKnobCell(label: pair >= 1 ? "\(PerfS.trim) \(performDeckLetter(d))" : PerfS.trim, get: { m.decks.knobs(d).peek(.trim) }, set: { m.setTrim(d, $0) }, def: 0.5,
                                color: PKColor.deck(d), help: PerfS.trimHelp(d),
                                format: { PerfS.gainDB(m.decks.knobs(d).peekAutoGain() + ($0 - 0.5) * 24) }, titleColor: PKColor.faint,
                                extra: { m.decks.knobs(d).peekAutoGain() })
@@ -111,14 +114,14 @@ import SwiftUI
         if on, f.superview !== inner { inner.addSubview(f) } else if !on, f.superview != nil { f.removeFromSuperview() }
     }
     override var isHidden: Bool { didSet { if isHidden != oldValue { attachFidelity(!isHidden && showOutputNow) } } }
-    private var showOutputNow: Bool { pair == 1 || deckCount < 4 }
+    private var showOutputNow: Bool { showMode }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
         if window != nil, fidelity == nil {
             let i = PKFidelityMaster(state: state)
-            i.compact = compact || pair == 1
+            i.compact = compact || pair >= 1
             i.onResize = { [weak self] in self?.needsLayout = true }
             fidelity = i
             inner.addSubview(i)
@@ -136,9 +139,9 @@ import SwiftUI
     private func configure() {
         let size: CGFloat = compact ? 22 : 30
         for side in knobs { for k in side { k.size = size } }
-        for t in trims { t.size = 22; t.beside = !compact }
+        for t in trims { t.size = 22; t.beside = !compact || dense && pair == 0 }
         for f in faders { f.length = compact ? 70 : 112 }
-        for k in outKnobs { k.size = compact ? 20 : 24 }
+        for k in outKnobs { k.size = dense ? 22 : compact ? 20 : 24; k.beside = dense }
     }
 
     // MARK: layout
@@ -165,10 +168,13 @@ import SwiftUI
         outKnobs.reduce(0) { $0 + $1.idealWidth } + 3 * 4 + max(modeTitle.ideal.width, mode.idealWidth)
     }
     private var showOutput: Bool { pair == 1 || deckCount < 4 }
+    private var showMode: Bool { dense ? pair == 2 : showOutput }
+    static let sixDeckWidth: CGFloat = 300
     /// 4 decks: fixed, so both rows line up; wide enough for the master line's longest reading (PerformLayoutTests).
     static let fourDeckWidth: CGFloat = 264
     /// The width the mixer wants (2 decks: its ideal; 4 decks: the screen gives it `fourDeckWidth`).
     var idealWidth: CGFloat {
+        if dense { return Self.sixDeckWidth }
         var w = topWidth
         if pair == 0 { w = max(w, xfW) }
         if showOutput { w = max(w, outputW, fidelity?.fit.width ?? 0) }
@@ -226,7 +232,7 @@ import SwiftUI
                 let w = trims[side].idealWidth, gx = side == 0 ? 0 : tw - gridW(1)
                 inner.place(trims[side], CGRect(x: topX + gx + ((gridW(side) - w) / 2).rounded(), y: y + th - tr, width: w, height: tr))
             }
-        } else if pair == 1 {
+        } else if pair >= 1 {
             // C and D: one above the other between their faders (that pair has no meters).
             let mx = topX + gridW(0) + faders[0].idealWidth + 2 * topSpacing
             for side in 0..<2 {
@@ -241,8 +247,8 @@ import SwiftUI
         for v in [xA, xB, xfader, xReadout] as [NSView] { show(v, showX) }
         if showX {
             y += gap
-            let len: CGFloat = compact ? 130 : 190
             let a = xA.ideal, b = xB.ideal
+            let len: CGFloat = dense ? W - 8 - 2 * trims[0].idealWidth - a.width - b.width - 24 : compact ? 130 : 190
             let rowW = a.width + 6 + len + 6 + b.width
             // 4 decks: A's and B's TRIM at the two ends of this row, under their knobs.
             let rowH = compact ? tr : 20, xy = y + ((rowH - 20) / 2).rounded()
@@ -263,6 +269,7 @@ import SwiftUI
             y += rowH
         }
 
+        if dense { return finish(y + layDense(y: y, gap: gap, W: W) + padV, IW) }
         // master / phones / cue mix / phones mode
         let out = showOutput
         for v in outKnobs as [NSView] + [modeTitle, mode] { show(v, out) }
@@ -291,7 +298,43 @@ import SwiftUI
                 y += fs.height
             }
         }
-        y += padV
+        return finish(y + padV, IW)
+    }
+
+    /// Six decks: what the second and the third mixer have under their channels; its height.
+    private func layDense(y y0: CGFloat, gap: CGFloat, W: CGFloat) -> CGFloat {
+        var y = y0
+        for v in outKnobs as [NSView] { show(v, pair == 1) }
+        for v in [modeTitle, mode] as [NSView] { show(v, pair == 2) }
+        attachFidelity(pair == 2 && !isHidden)
+        if pair == 1 {
+            y += gap
+            let ow = outKnobs.reduce(0) { $0 + $1.idealWidth } + CGFloat(outKnobs.count - 1) * 6
+            var x = ((W - ow) / 2).rounded(), h: CGFloat = 0
+            for k in outKnobs {
+                inner.place(k, CGRect(x: x, y: y, width: k.idealWidth, height: k.idealHeight))
+                x += k.idealWidth + 6; h = max(h, k.idealHeight)
+            }
+            y += h
+        } else if pair == 2 {
+            y += gap
+            let t = modeTitle.ideal, h = mode.idealHeight
+            let x = ((W - t.width - 8 - mode.idealWidth) / 2).rounded()
+            modeTitle.place(in: CGRect(x: x, y: y + ((h - t.height) / 2).rounded(), width: t.width, height: t.height))
+            inner.place(mode, CGRect(x: x + t.width + 8, y: y, width: mode.idealWidth, height: h))
+            y += h
+            if let f = fidelity {
+                if !f.compact { f.compact = true }
+                y += gap
+                let fs = f.fit
+                inner.place(f, CGRect(x: ((W - fs.width) / 2).rounded(), y: y, width: fs.width, height: fs.height))
+                y += fs.height
+            }
+        }
+        return y - y0
+    }
+
+    private func finish(_ y: CGFloat, _ IW: CGFloat) -> CGFloat {
         let iy = max(((bounds.height - y) / 2).rounded(), 0)
         // content wider than the column overflows both sides, centred, like the SwiftUI frame did
         place(inner, CGRect(x: ((bounds.width - IW) / 2).rounded(), y: iy, width: IW, height: y))
@@ -342,8 +385,8 @@ import SwiftUI
         return w
     }
     private var knobH: CGFloat { size + 3 + (knobMetrics ? PerformKnobView.knobTextH : PerformKnobView.textH) }
-    private static let besideW: CGFloat = 46   // "−12.1 dB"
-    var idealWidth: CGFloat { beside ? size + 2 + Self.besideW : max(labelText.isEmpty ? 0 : title.ideal.width, knobW) }
+    private var besideW: CGFloat { max(46, title.ideal.width) }   // "−12.1 dB"
+    var idealWidth: CGFloat { beside ? size + 4 + besideW : max(labelText.isEmpty ? 0 : title.ideal.width, knobW) }
     var idealHeight: CGFloat { beside ? size : (labelText.isEmpty ? 0 : title.ideal.height + 3) + knobH }
 
     override func layout() {

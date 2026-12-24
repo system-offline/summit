@@ -43,7 +43,7 @@ extension UIQA {
         let m = PerformModel.shared, was = RowStage.live
         defer { m.deckCount = 2; RowStage.live = was }
         m.deckCount = 2
-        try await PerformLayoutTests.load(4)
+        try await PerformLayoutTests.load(6)
         let app = AppModel(route: Route(.perform), snapshot: true)
         app.library.apply(try UIQALibrary.payload())
         let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
@@ -68,11 +68,11 @@ extension UIQA {
             return (Set(o), rep)
         }
         RowStage.live = false
-        _ = look(4, "x"); _ = look(2, "x")
-        let four = look(4, "one-go-4"), two = look(2, "one-go-2")
+        _ = look(6, "x"); _ = look(4, "x"); _ = look(2, "x")
+        let six = look(6, "one-go-6"), four = look(4, "one-go-4"), two = look(2, "one-go-2")
         RowStage.live = true
         for round in 0..<2 {
-            for (n, ref) in [(4, four), (2, two)] {
+            for (n, ref) in [(4, four), (6, six), (4, four), (2, two), (6, six), (2, two)] {
                 let got = look(n, "staged-\(n)")
                 let gone = ref.0.subtracting(got.0).sorted(), new = got.0.subtracting(ref.0).sorted()
                 #expect(gone.isEmpty && new.isEmpty, "round \(round), \(n) decks: only in one go \(gone.prefix(6)); only staged \(new.prefix(6))")
@@ -110,7 +110,7 @@ extension UIQA {
             while Date() < end { _ = Self.switchTime(h, to: n); n = 6 - n }
         }
         var times: [(Int, Double)] = []
-        for n in [4, 2, 4, 2] {
+        for n in [4, 2, 4, 2, 6, 2, 6, 4, 6, 2] {
             let t = Self.switchTime(h, to: n)
             times.append((n, t))
             h.pump(0.3)
@@ -122,7 +122,7 @@ extension UIQA {
         // [akdecks] Deck panels, lanes and mixers are AppKit views made once; a switch shows / hides them and lays
         // out once. Every switch after the first must be inside the budget.
         for (i, (n, t)) in times.enumerated() {
-            let limit = i == 0 ? Self.firstBudget : Self.budget
+            let limit = i == 0 || i == 4 ? Self.firstBudget : Self.budget
             #expect(t < limit, "switch to \(n) decks took \(Int(t * 1000)) ms (budget \(Int(limit * 1000)) ms): \(report)")
         }
         }

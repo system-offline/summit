@@ -82,7 +82,7 @@ import SwiftUI
     /// Makes the next deck; false when the row is complete.
     @discardableResult func buildStep() -> Bool {
         guard !complete else { return false }
-        let n = count > 2 ? 4 : 2
+        let n = max(2, count)
         if decks.count < n {
             let v = LightMiniDeckView(d: decks.count, ctx: ctx)
             addSubview(v)
@@ -102,14 +102,14 @@ import SwiftUI
     static func xfWidth(_ compact: Bool) -> CGFloat { compact ? 120 : 140 }
 
     private func ensureDecks() {
-        let n = count > 2 ? 4 : 2
+        let n = max(2, count)
         while decks.count < n {
             let v = LightMiniDeckView(d: decks.count, ctx: ctx)
             addSubview(v)
             decks.append(v)
         }
         for (i, v) in decks.enumerated() { show(v, i < n); v.compact = compact || n > 2 }
-        let nl = n > 2 ? 3 : 1
+        let nl = n > 2 ? n - 1 : 1
         while lines.count < nl { let l = PKHairline(); addSubview(l); lines.append(l) }
         for (i, l) in lines.enumerated() { show(l, i < nl) }
     }
@@ -159,14 +159,19 @@ import SwiftUI
         layoutXF(col)
         let dw = (decksW - px) / 2
         if four {
-            let dh = (b.height - px) / 2
-            for i in 0..<4 {
-                let r = i / 2, c = i % 2
-                place(decks[i], CGRect(x: c == 0 ? 0 : dw + px, y: r == 0 ? 0 : dh + px, width: dw, height: dh))
+            // [r36] Two rows of two, or of three: the row keeps its height.
+            let cols = max(2, count / 2)
+            let dw = ((decksW - CGFloat(cols - 1) * px) / CGFloat(cols)), dh = (b.height - px) / 2
+            for i in 0..<count {
+                let r = i / cols, c = i % cols
+                place(decks[i], CGRect(x: CGFloat(c) * (dw + px), y: r == 0 ? 0 : dh + px, width: dw, height: dh))
             }
-            place(lines[0], CGRect(x: dw, y: 0, width: px, height: dh))
-            place(lines[1], CGRect(x: 0, y: dh, width: decksW, height: px))
-            place(lines[2], CGRect(x: dw, y: dh + px, width: px, height: dh))
+            place(lines[0], CGRect(x: 0, y: dh, width: decksW, height: px))
+            for c in 1..<cols {
+                let x = CGFloat(c) * (dw + px) - px
+                place(lines[2 * c - 1], CGRect(x: x, y: 0, width: px, height: dh))
+                place(lines[2 * c], CGRect(x: x, y: dh + px, width: px, height: dh))
+            }
         } else {
             place(decks[0], CGRect(x: 0, y: 0, width: dw, height: b.height))
             place(lines[0], CGRect(x: dw, y: 0, width: px, height: b.height))

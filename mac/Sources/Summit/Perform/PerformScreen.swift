@@ -47,6 +47,7 @@ struct PerformScreen: View {
     /// [fixperf] Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (UIQA
     /// PerformLayoutTests): 2 decks 76 pt (52 below 900 pt), 4 decks 36 / 30 below 1000 / 18 below 860.
     static func zoomLaneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
+        if decks >= 6 { return height < 860 ? 18 : height < 900 ? 20 : 24 }   // [r36]
         if decks >= 4 { return height < 860 ? 18 : height < 1000 ? 30 : 36 }
         return compact ? 44 : height < 900 ? 52 : 76
     }
@@ -75,6 +76,7 @@ struct PerformScreen: View {
         if let f = snap.fxOpen { ui.fxOverride = f }
         if flags.contains("drag") { model.demoDrag = true }
         if flags.contains("decks4") { model.deckCount = 4 }   // [decks] snapshots
+        if flags.contains("decks6") { model.deckCount = 6 }
         if flags.contains("decks2") { model.deckCount = 2 }
         // [warmups] Off the main thread unless a demo below loads tracks now (load starts / waits for it anyway).
         if flags.contains("demo") { model.startAudio() } else if !model.audioOffPref {
@@ -109,7 +111,7 @@ struct PerformScreen: View {
         let a = pool[pool.count / 3], b = pool[pool.count / 3 + 7 < pool.count ? pool.count / 3 + 7 : 1]
         model.load(a.id, deck: 0, announce: false)
         model.load(b.id, deck: 1, announce: false)
-        if model.deckCount == 4, pool.count > 20 {   // [decks]
+        if model.deckCount >= 4, pool.count > 20 {   // [decks]
             model.load(pool[pool.count / 2].id, deck: 2, announce: false)
             model.load(pool[pool.count / 2 + 5].id, deck: 3, announce: false)
         }
@@ -205,7 +207,7 @@ struct PerformFXSlot: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         PerformFXStrip(model: model, width: ui.width, override: Binding(get: { ui.fxOverride }, set: { ui.fxOverride = $0 }),
-                       whyLine: !(model.deckCount == 4 && ui.height < 860))   // [fixperf] short 4-deck: the why is the tooltip
+                       whyLine: !(model.deckCount >= 6 || model.deckCount == 4 && ui.height < 860))   // [fixperf] short 4-deck: the why is the tooltip
             .frame(width: ui.width > 0 ? ui.width : nil)
             .background(Tokens.bg)
     }

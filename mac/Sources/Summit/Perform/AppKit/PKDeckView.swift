@@ -20,6 +20,8 @@ import SwiftUI
     /// Set by the screen: 4-deck layout, compact (short window / 4 decks), the feature row shown.
     var four = false { didSet { if four != oldValue { modeChanged() } } }
     var compact = false { didSet { if compact != oldValue { modeChanged() } } }
+    /// [r36] Six decks: no row of its own for the times.
+    var dense = false { didSet { if dense != oldValue { needsLayout = true } } }
     var features = true { didSet { if features != oldValue { modeChanged() } } }
 
     // header
@@ -183,6 +185,7 @@ import SwiftUI
         overview.toolTip = PerfS.overviewHelp
         addSubview(overview)
         elapsed.model = m
+        elapsed.turnOf = d; remaining.turnOf = d
         elapsed.provider = { m in (PerformTimeText.precise(m.playhead[d]), NSTokens.text) }
         elapsed.toolTip = PerfS.elapsedHelp
         remaining.model = m
@@ -563,7 +566,7 @@ import SwiftUI
         let W = bounds.width, H = bounds.height
         let compact = self.compact, four = self.four
         let padH: CGFloat = compact ? Tokens.s2 : Tokens.s3
-        let padV: CGFloat = compact ? 6 : Tokens.s2
+        let padV: CGFloat = dense ? 4 : compact ? 6 : Tokens.s2
         let colW: CGFloat = compact ? 34 : 42
         let left = d % 2 == 0
         let cx0 = left ? padH + colW + Tokens.s3 : padH
@@ -579,8 +582,11 @@ import SwiftUI
         place(overview, CGRect(x: cx0, y: y, width: cw, height: oh))
         place(ribbon, CGRect(x: cx0, y: y + oh + 1, width: cw, height: 3))   // in the gap under the overview: moves nothing
         y += oh + gap
-        y += layoutTime(x: cx0, y: y, w: cw) + gap
-        y += layoutTransport(x: cx0, y: y, w: cw) + gap
+        show(rate, !dense)
+        if !dense { y += layoutTime(x: cx0, y: y, w: cw) + gap }
+        let th = layoutTransport(x: cx0, y: y, w: cw)
+        if dense { layoutTimeBeside(y: y, h: th) }
+        y += th + gap
         let showFeatures = !four && features && !compact
         let showMore = !four && s.more && !compact
         for v in [fRail, fGrid, memRail] as [NSView] { show(v, showFeatures) }
@@ -732,6 +738,19 @@ import SwiftUI
         return hh
     }
 
+    /// Where the transport row has room left (see `layoutTransport`).
+    private var transportRoom: (from: CGFloat, to: CGFloat) = (0, 0)
+    /// The times and the status after the transport keys; the tempo change shows under the tempo fader.
+    private func layoutTimeBeside(y: CGFloat, h: CGFloat) {
+        let st = status.ideal, from = transportRoom.from + Tokens.s2, to = transportRoom.to - Tokens.s2
+        func cy(_ hh: CGFloat) -> CGFloat { y + ((h - hh) / 2).rounded() }
+        place(elapsed, CGRect(x: from, y: cy(16), width: 54, height: 16))
+        place(remaining, CGRect(x: from + 54 + Tokens.s2, y: cy(16), width: 58, height: 16))
+        let sx = from + 54 + 58 + 2 * Tokens.s2
+        status.place(in: CGRect(x: sx, y: cy(st.height), width: max(min(st.width, to - sx), 0), height: st.height))
+        show(section, false)
+    }
+
     private func layoutTime(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
         let compact = self.compact
         let rh = LiveFont.textHeight(11)
@@ -801,6 +820,7 @@ import SwiftUI
         if !chosen.compactRow { r -= rangePicker.idealWidth; place(rangePicker, CGRect(x: r, y: cy(20), width: rangePicker.idealWidth, height: 20)); r -= 6 }
         show(overflow, four)
         if four { r -= overflow.ideal.width; place(overflow, CGRect(x: r, y: cy(overflow.ideal.height), width: overflow.ideal.width, height: overflow.ideal.height)) }
+        transportRoom = (lx, r)
         if showGridT { tGrid.uiAnchor("perf.grid.\(d)") }
         (showMaster ? tMaster : fMaster).uiAnchor("perf.master.\(d)")
         return h

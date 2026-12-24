@@ -363,7 +363,7 @@ extension SIMD4 where Scalar == Float {
 }
 
 enum PerformColors {
-    static let deck: [UInt32] = [0x7CC8FF, 0x6FFFE0, 0xA48BFF, 0xFFB86B]
+    static let deck: [UInt32] = [0x7CC8FF, 0x6FFFE0, 0xA48BFF, 0xFFB86B, 0xFF8FC7, 0xC4F25C]
     static let pads: [UInt32] = [0x2F7BFF, 0x6FFFE0, 0x7CC8FF, 0xA48BFF, 0xD8F6FF, 0x38B6FF, 0x3DFFC0, 0x7A7DFF]
     static let cue: UInt32 = 0xFFD84D
     static let bg: UInt32 = 0x03060F

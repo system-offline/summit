@@ -29,7 +29,7 @@ extension UIQA {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let m = PerformModel.shared
         defer { m.deckCount = 2 }
-        for decks in [2, 4] {
+        for decks in [2, 4, 6] {
             m.deckCount = decks
             try await PerformLayoutTests.load(decks)
             for size in Self.sizes {

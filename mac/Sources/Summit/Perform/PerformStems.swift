@@ -12,7 +12,7 @@ final class PerformStemsModel {
     static let shared = PerformStemsModel()
 
     /// One slot per engine deck (4), whatever the layout shows: 4-deck mode loads onto C and D.
-    static let decks = 4
+    static let decks = PerformModel.maxDecks
     private(set) var deck = [StemsDeckState](repeating: .empty, count: decks)
     private(set) var track = [StemsTrackStatus](repeating: .none, count: decks)
     private(set) var status: StemsStatus?

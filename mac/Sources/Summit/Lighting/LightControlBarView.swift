@@ -1461,7 +1461,7 @@ extension LPopUp {
     var holdIconOnly = false { didSet { if holdIconOnly != oldValue { refresh(); onResize() } } }
     var isAutoMode = true { didSet { if isAutoMode != oldValue { hold.isHidden = false; setAccessibilityElement(false); chipsView.setAccessibilityElement(isAutoMode) } } }
     var onResize: () -> Void = {}
-    static var slotW: CGFloat { CGFloat(min(Lighting.decks, PerformModel.maxDecks)) * 25 - 5 }
+    static var slotW: CGFloat { CGFloat(min(Lighting.decks, max(4, PerformModel.shared.deckCount))) * 25 - 5 }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
