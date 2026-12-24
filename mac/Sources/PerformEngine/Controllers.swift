@@ -213,6 +213,8 @@ public struct ControllerMapSummary: Codable, Equatable, Sendable {
     public var decks: Int
     public var inputs: Int
     public var outputs: Int
+    /// It has a jog wheel.
+    public var jogs: Bool?
 }
 
 public struct ControllerEngineState: Codable, Equatable, Sendable {

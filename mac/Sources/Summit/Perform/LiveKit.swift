@@ -153,6 +153,8 @@ final class PerformLiveFaderView: PerformLiveView {
         setAccessibilityValue(String(format: "%.0f%%", f * 100))
     }
 
+    /// The controller's fader waits: its place is drawn.
+    var waits: Bool { ghostAt != nil }
     private func drawGhost(_ hw: Double?, cap f: Double) {
         ghostAt = hw
         CATransaction.begin(); CATransaction.setDisableActions(true)

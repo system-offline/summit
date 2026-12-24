@@ -112,6 +112,8 @@ struct CtlLayout: Equatable, Sendable {
 
     /// Tests and snapshots: a port name as if that unit were plugged in.
     var pretend: String?
+    /// Tests and pictures: the XDJ-AZ mixes.
+    var pretendMixer = false
     var port: String? { let m = PerformModel.shared.midi; return pretend ?? (m.connected ? m.port : nil) }
     /// The unit that is plugged in now.
     var connected: CtlLayout? {
@@ -124,7 +126,7 @@ struct CtlLayout: Equatable, Sendable {
     /// The table the screen follows; nil: FULL.
     var now: CtlLayout? { on ? layout : nil }
     /// The music goes through the XDJ-AZ's own mixer: Summit's isn't in the way of the sound.
-    var mixerIsOwn: Bool { on && layout.id == CtlLayout.xdjaz.id && PerformModel.shared.az.map { $0.live && $0.audio } == true }
+    var mixerIsOwn: Bool { on && layout.id == CtlLayout.xdjaz.id && (pretendMixer || PerformModel.shared.az.map { $0.live && $0.audio } == true) }
 
     func set(_ v: Bool) {
         if v { hint() }

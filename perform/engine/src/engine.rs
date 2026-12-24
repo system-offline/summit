@@ -748,7 +748,9 @@ impl Engine {
     pub fn take_controller_events(&self) -> Vec<crate::xdjaz_map::CtlEvent> {
         let mut ev = self.inner.az.take_events();
         for u in self.inner.units() {
-            ev.extend(u.runner().take_events()); // Controllers agent: generic maps' load/browse
+            // [ctlview] The screen shows the main controller's pad modes, not those of a box beside it.
+            let main = u.id == 0;
+            ev.extend(u.runner().take_events().into_iter().filter(|e| main || !matches!(e, crate::xdjaz_map::CtlEvent::PadMode { .. })));
         }
         ev
     }

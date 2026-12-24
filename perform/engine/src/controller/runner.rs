@@ -286,6 +286,7 @@ impl Runner {
         self.leds_sent.clear();
         self.shift = false;
         self.touch = [false; MAX_DECKS];
+        self.pad_mode = [None; MAX_DECKS];
         self.taps.clear();
         self.steps.clear();
         self.picks.clear();
@@ -306,6 +307,7 @@ impl Runner {
     pub fn let_go(&mut self) -> Vec<Command> {
         self.shift = false;
         self.touch = [false; MAX_DECKS];
+        self.pad_mode = [None; MAX_DECKS];
         self.pad_touch = Default::default();
         self.pad_beat = Default::default();
         self.xpad_was_on = Default::default();

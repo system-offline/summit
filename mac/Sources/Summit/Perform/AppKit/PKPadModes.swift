@@ -333,12 +333,13 @@ enum PadTable {
         let words = PadS.name(mode).split(separator: " ").map(String.init)
         let lines = b.height >= 22 ? words : [words.joined(separator: " ")]
         var f = PKFont.label(9)
-        let room = b.width - 9
+        let below = b.height >= 22 && words.count == 1   // one word: the arrow under it, not on it
+        let room = b.width - (below ? 2 : 9)
         for z in [8.5, 8, 7.5] where lines.contains(where: { PKFont.width($0, f) > room }) { f = PKFont.label(z) }
         let h = PKFont.box(f)
-        var y = b.midY - h * CGFloat(lines.count - 1) / 2
+        var y = below ? b.midY - 4 : b.midY - h * CGFloat(lines.count - 1) / 2
         for l in lines { PKDraw.text(l, f, color: c, x: 0, midY: y); y += h }
-        PKDraw.symbol("chevron.down", 6.5, .bold, color: c, center: CGPoint(x: b.maxX - 5, y: b.midY))
+        PKDraw.symbol("chevron.down", 6.5, .bold, color: c, center: below ? CGPoint(x: 5, y: b.midY + 7) : CGPoint(x: b.maxX - 5, y: b.midY))
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     private func open() { menuNow().popUp(positioning: nil, at: CGPoint(x: 0, y: bounds.maxY + 4), in: self) }

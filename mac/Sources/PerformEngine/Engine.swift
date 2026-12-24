@@ -232,6 +232,8 @@ public final class Engine: @unchecked Sendable {
 
     /// The engine owns CoreMIDI and connects to the DJControl by itself; this feeds bytes by hand
     /// (tests, other transports).
+    /// `midiIn` counts as a connected controller until this says it is gone.
+    public func midiExternal(_ on: Bool) { _ = pe_midi_external_connected(h, on) }
     public func midiIn(_ bytes: [UInt8]) {
         bytes.withUnsafeBufferPointer { b in _ = pe_midi_in(h, b.baseAddress, b.count) }
     }
