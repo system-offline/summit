@@ -22,8 +22,8 @@ pub const SOURCES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 /// `random.Random(0).randint(0, 22050)`. Fixed so stems are reproducible and match the worker's.
 pub const SHIFT: i32 = 12623;
 pub const OVERLAP: f64 = 0.25;
-/// Segments per forward. demucs-mlx's auto-tune picks 2 on an M4 Pro (20-core GPU).
-pub const BATCH: i32 = 2;
+/// Segments per forward. [memory] demucs-mlx's auto-tune picks 2 on an M4 Pro: 10 % faster, 0.6 GB more at the peak.
+pub const BATCH: i32 = 1;
 
 const ABI: i32 = 1;
 

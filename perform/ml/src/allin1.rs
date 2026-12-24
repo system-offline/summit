@@ -227,9 +227,45 @@ fn sigmoid(v: &[f32]) -> Vec<f32> {
     v.iter().map(|x| 1.0 / (1.0 + (-x).exp())).collect()
 }
 
+/// [memory] What one fold needs while it runs (measured: 0.80 GB for 36,000 frames, 6 minutes).
+const BYTES_PER_FRAME: usize = 23_000;
+
+/// Folds side by side for a song of `frames`: together they stay within a tenth of the Mac's memory (24 GB: 2 or 3
+/// at a time for a 6-minute song instead of 8, which took 6 GB).
+pub fn parallel_for(frames: usize, ram: usize) -> usize {
+    (ram / 10 / (frames.max(1) * BYTES_PER_FRAME)).clamp(1, DEFAULT_PARALLEL)
+}
+
+fn ram() -> usize {
+    extern "C" {
+        fn sysconf(name: i32) -> isize;
+    }
+    #[cfg(target_os = "macos")]
+    const NAMES: (i32, i32) = (200, 29); // _SC_PHYS_PAGES, _SC_PAGESIZE
+    #[cfg(not(target_os = "macos"))]
+    const NAMES: (i32, i32) = (85, 30);
+    // SAFETY: two plain queries.
+    let (pages, page) = unsafe { (sysconf(NAMES.0), sysconf(NAMES.1)) };
+    if pages > 0 && page > 0 { pages as usize * page as usize } else { 8 << 30 }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn folds_side_by_side_fit_the_mac() {
+        const GB: usize = 1 << 30;
+        assert_eq!(parallel_for(36_000, 24 * GB), 3);
+        assert_eq!(parallel_for(360_000, 8 * GB), 1, "an hour-long mix");
+        assert_eq!(parallel_for(18_000, 128 * GB), 8);
+        assert!((4 * GB..4096 * GB).contains(&ram()), "{}", ram());
+    }
+}
+
 /// The model on ready spectrograms (`4 × frames × 81`), with the installed folds.
 pub fn run_spec(spec: &[f32], frames: usize) -> Result<Activations, String> {
-    let parallel = std::env::var("SUMMIT_ALLIN1_PARALLEL").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_PARALLEL);
+    let parallel = std::env::var("SUMMIT_ALLIN1_PARALLEL").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| parallel_for(frames, ram()));
     run_spec_with(spec, frames, &folds(), parallel)
 }
 

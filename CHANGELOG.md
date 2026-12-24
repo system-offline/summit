@@ -4,6 +4,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 
 ## Release 38 · 2026-12-24 · 290f833b
 
+- **Fixed: Summit filled the Mac's memory.** Analyzing songs and separating stems left their working memory behind: 12 GB after an hour and a half, 24 GB overnight. It is now given back after every song, and a song needs about half as much while it is being worked on. Finding a new song's sections takes a little longer.
 - **Waveforms line up ahead.** Each one is drawn at its deck's tempo, so the beats of synced decks meet along the whole width and you can see where two points will meet.
 - **The filter sings.** It starts with a high resonance and some drive, as picked in the blind taste test. The FILTER label under the knob opens its settings; your own stay.
 - **Echo and Ping Pong are clean:** no saturation. Dub Echo and Spiral keep theirs.

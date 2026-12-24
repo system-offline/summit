@@ -796,6 +796,16 @@ void shd_free(shd_model *m) { delete m; }
 int shd_separate(shd_model *m, const float *interleaved, int64_t frames64, float *out, int shift,
                  double overlap, int batch, shd_progress_fn progress, void *user,
                  const volatile int32_t *cancel, char *err, size_t errlen) {
+  // [memory] MLX keeps every freed GPU buffer for reuse, without a limit: ~6 GB stayed with the app after the
+  // first separation. A small pool while a track is separated (as fast as
+  // a large one), none after it (also on an error or a cancel).
+  struct Pool {
+    size_t before = mx::set_cache_limit((size_t)128 << 20);
+    ~Pool() {
+      mx::clear_cache();
+      mx::set_cache_limit(before);
+    }
+  } pool;
   try {
     if (!m || !interleaved || !out) throw std::runtime_error("null argument");
     if (frames64 <= 0) throw std::runtime_error("no audio");

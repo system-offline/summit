@@ -111,6 +111,14 @@ fn session_with(path: &Path, ep: Ep, threads: usize, units: ort::ep::coreml::Com
         .map_err(e)?
         .with_config_entry("session.inter_op.allow_spinning", "0")
         .map_err(e)?;
+    // [memory] No memory pool: ONNX Runtime's grows in powers of two to fit the longest song and is never given
+    // back. The 8 section models alone held 4 GB after a few songs and 16 GB overnight. Now memory goes back
+    // to the system as each step of a run finishes.
+    b = b
+        .with_memory_pattern(false)
+        .map_err(e)?
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+        .map_err(e)?;
     if ep == Ep::CoreMl {
         use ort::ep::coreml::{CoreML, ModelFormat};
         let cache = models_dir().join("cache").join("coreml");
