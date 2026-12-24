@@ -214,6 +214,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             // Unplugged (or the session broke) with a hand on it: let go for it.
             let r = releases(&inner.snapshot());
             inner.controller_commands(r);
+            inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         s.was_live = live;
 
