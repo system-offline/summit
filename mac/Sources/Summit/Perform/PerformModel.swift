@@ -278,7 +278,11 @@ final class PerformModel {
         let n = (FastPrefs.store.object(forKey: "perform.decks") as? Int) ?? UserDefaults.standard.integer(forKey: "perform.decks")
         return PerformModel.deckCounts.contains(n) ? n : 2
     }() {
-        didSet { if !Self.isSnapshot && deckCount != oldValue { FastPrefs.store.set(deckCount, forKey: "perform.decks") } }
+        didSet {
+            guard deckCount != oldValue else { return }
+            if !Self.isSnapshot { FastPrefs.store.set(deckCount, forKey: "perform.decks") }
+            updateReference()
+        }
     }
     /// [xdjaz] XDJ-AZ status and its controller-check log (refreshed while the controller panel shows).
     private(set) var az: XdjAzState?
@@ -817,14 +821,15 @@ final class PerformModel {
     private func updateReference() {
         var best: Int?
         var bestGain = 0.0
-        for d in 0..<Self.maxDecks where decks[d].playing && decks[d].loaded {
+        // Only decks on screen: "Green = fits deck D" beside A and B alone says nothing.
+        for d in 0..<deckCount where decks[d].playing && decks[d].loaded {
             let x = mixerNow.crossfader
             let xf = d % 2 == 0 ? (x <= 0.5 ? 1 : cos((x - 0.5) * .pi)) : (x >= 0.5 ? 1 : cos((0.5 - x) * .pi))
             let g = decks[d].volume * decks[d].volume * xf
             if best == nil || g > bestGain { best = d; bestGain = g }
         }
-        if best == nil, let l = lastLoaded, decks[l].loaded { best = l }
-        if best == nil { best = (0..<Self.maxDecks).first { decks[$0].loaded } }
+        if best == nil, let l = lastLoaded, l < deckCount, decks[l].loaded { best = l }
+        if best == nil { best = (0..<deckCount).first { decks[$0].loaded } }
         if best != reference { reference = best }
     }
 
@@ -875,7 +880,7 @@ final class PerformModel {
                 // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
                 guard self.engine === engine else { self.slowBusy = false; return }
                 self.applySlow(st, ports: ports)
-                if let az, self.az != az { self.az = az }
+                if let az, self.az != az { self.az = az; if az.live { CtlPads.shared.follow(az: az.padMode) } }
             }
         }
     }

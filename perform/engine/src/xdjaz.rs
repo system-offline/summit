@@ -97,6 +97,7 @@ struct Session {
     _midi_in: Option<midir::MidiInputConnection<()>>,
     /// What each deck shows: (load gen, info pointer) it was built from.
     shown: [Option<(u64, usize, usize)>; NDECK],
+    heads: [Head; NDECK],
     was_live: bool,
 }
 
@@ -114,7 +115,7 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
             let sim = sim.clone();
             let az = XdjAz::with_opener(Box::new(move || sim.open().map(|t| Box::new(t) as Box<dyn Transport>)))
                 .map_err(|e| e.to_string())?;
-            Ok(Session { az, _midi_in: None, shown: [None; NDECK], was_live: false })
+            Ok(Session { az, _midi_in: None, shown: [None; NDECK], heads: [Head::default(); NDECK], was_live: false })
         }
     }
 }
@@ -134,7 +135,7 @@ fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
         }, ())
         .map_err(|e| e.to_string())?;
     let az = XdjAz::open().map_err(|e| e.to_string())?;
-    Ok(Session { az, _midi_in: Some(conn), shown: [None; NDECK], was_live: false })
+    Ok(Session { az, _midi_in: Some(conn), shown: [None; NDECK], heads: [Head::default(); NDECK], was_live: false })
 }
 
 pub(crate) fn run(inner: Arc<Inner>, src: Source) {
@@ -281,6 +282,8 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                         continue;
                     }
                     let pos = if ds.running { (ds.heard + ds.heard_rate * age).clamp(0.0, ds.duration) } else { ds.heard };
+                    let moving = if ds.running { ds.heard_rate } else { 0.0 };
+                    let pos = s.heads[d].follow(pos, moving, now).clamp(0.0, ds.duration.max(0.0));
                     s.az.set_position(d as u8 + 1, (pos * 1000.0).round() as i64);
                     if ds.bpm > 0.0 {
                         // [sync] The tempo playing now (dynamic grids: the local tempo).
@@ -320,6 +323,38 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
     }
     if routed {
         inner.output.set_route(Route::Default);
+    }
+}
+
+/// The play head the unit shows. The engine's position comes from the last audio callback, and those are not evenly spaced
+/// (a loaded Mac: many ms late); sent as it was, the waveform on the unit twitched, even backwards. This one runs on at the
+/// deck's speed and takes the difference in slowly; a jump, a stop or a change of direction shows at once.
+#[derive(Default, Clone, Copy)]
+struct Head {
+    at: f64,
+    speed: f64,
+    when: Option<Instant>,
+}
+
+impl Head {
+    /// Further off than this it isn't jitter: a jump, a loop's seam, a hot cue.
+    const JUMP: f64 = 0.05;
+    fn follow(&mut self, pos: f64, speed: f64, now: Instant) -> f64 {
+        let dt = self.when.map_or(1.0, |w| now.saturating_duration_since(w).as_secs_f64());
+        let run = self.at + speed * dt;
+        let off = pos - run;
+        // (A scratch changes speed all the time: there the hand's own position counts.)
+        let steady = speed != 0.0 && (speed - self.speed).abs() < 0.02 && dt < 0.1 && off.abs() < Self::JUMP;
+        self.at = if steady {
+            // At most a tenth of the way travelled, so it never stands still or turns round.
+            let most = 0.1 * (speed * dt).abs();
+            run + (off * 0.1).clamp(-most, most)
+        } else {
+            pos
+        };
+        self.speed = speed;
+        self.when = Some(now);
+        self.at
     }
 }
 
@@ -484,6 +519,30 @@ pub(crate) fn az_track_grid(t: &Track, info: Option<&TrackInfo>, g: Option<&crat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shown_play_head_ignores_late_callbacks_and_follows_jumps() {
+        let t0 = Instant::now();
+        let mut h = Head::default();
+        let (mut last, mut worst) = (0.0, 0.0f64);
+        for i in 0..500 {
+            let t = i as f64 * 0.008;
+            let late = [0.0, 0.004, 0.019, 0.011, 0.0][i % 5];   // what a callback that came late takes off
+            let p = h.follow(10.0 + t - late, 1.0, t0 + Duration::from_secs_f64(t));
+            if i > 100 {
+                worst = worst.max((p - last - 0.008).abs());
+            }
+            assert!(i == 0 || p > last, "backwards at {i}");
+            last = p;
+        }
+        assert!(worst < 0.001, "steps off by {worst}");
+        assert!((last - (10.0 + 499.0 * 0.008)).abs() < 0.02);
+        // A hot cue, a stop, and reverse show at once.
+        let t = t0 + Duration::from_secs_f64(4.0);
+        assert_eq!(h.follow(30.0, 1.0, t), 30.0);
+        assert_eq!(h.follow(30.01, 0.0, t + Duration::from_millis(8)), 30.01);
+        assert_eq!(h.follow(30.0, -1.0, t + Duration::from_millis(16)), 30.0);
+    }
 
     #[test]
     fn track_conversion() {

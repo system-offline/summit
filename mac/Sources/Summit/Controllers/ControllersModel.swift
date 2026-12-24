@@ -109,8 +109,8 @@ final class CtlModel {
     }
 
     /// Simulated controllers beside the main one (tests and snapshots).
-    func demoUnits(_ e: Engine) {
-        for port in ["MIDI Mix", "DDJ-FLX4"] {
+    func demoUnits(_ e: Engine, _ ports: [String] = ["MIDI Mix", "DDJ-FLX4"]) {
+        for port in ports {
             guard let m = try? mapObject(bestMap(for: port)) else { continue }
             _ = try? ControllerAPI.call(e, "unit.add", ["port": port, "map": m, "virtual": true], as: Int.self)
         }

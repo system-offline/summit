@@ -90,6 +90,8 @@ pub enum CtlEvent {
     Back,
     /// [ctlview] SHIFT + browse: the zoomed waveforms (± steps; + = closer).
     Zoom { delta: i32 },
+    /// [ctlview] A deck's pads were put in another mode on the unit (`rekordbox::PAD_MODES`).
+    PadMode { deck: u8, mode: String },
     /// [ctlview] A fader or knob waits until it passes the value in use (`value`): where the hardware stands, 0..1.
     /// `hardware` none: it has taken over.
     Pickup { control: String, deck: u8, hardware: Option<f64>, value: f64 },

@@ -31,20 +31,28 @@ struct CtlLayout: Equatable, Sendable {
     let colorKnobs: Bool
     let missing: Set<DeckKey>
     let outs: Set<Out>
+    /// The unit's pad modes, in the order of its buttons (the SHIFT ones after).
+    var padModes: [PadMode] = [.hotCue, .padFX1, .beatJump, .sampler, .stems, .padFX2, .beatLoop, .keyShift]
+    /// Sampler controls besides the pads.
+    enum SamplerKey: Sendable { case bank, level, cue }
+    var sampler: Set<SamplerKey> = []
+    /// What its TEMPO RANGE button steps through (`xdjaz_map.rs` TEMPO_RANGES).
+    var ranges: [Double] = [6, 10, 16, 100]
 
     static let all: [CtlLayout] = [flx10, xdjaz, flx4]
     static let flx10 = CtlLayout(
         id: "flx10", name: "DDJ-FLX10", short: "FLX10", port: "FLX10", decks: [2, 4], fxNames: ["BEAT FX"],
         picks: [Pick(name: "LOW CUT ECHO", kind: "echo", bands: 6), Pick(name: "ECHO", kind: "echo"), Pick(name: "MT DELAY", kind: "ping_pong"),
                 Pick(name: "SPIRAL", kind: "spiral"), Pick(name: "REVERB", kind: "reverb"), Pick(name: "TRANS", kind: "trans"),
-                Pick(name: "ENIGMA JET", kind: "flanger"), Pick(name: "FLANGER", kind: "flanger"), Pick(name: "PHASER", kind: "phaser"),
+                Pick(name: "ENIGMA JET", kind: "endless_phaser"), Pick(name: "FLANGER", kind: "flanger"), Pick(name: "PHASER", kind: "phaser"),
                 Pick(name: "STRETCH", kind: "vinyl_brake"), Pick(name: "SLIP ROLL", kind: "roll"), Pick(name: "ROLL", kind: "roll"),
                 Pick(name: "MOBIUS SAW", kind: "mobius", param: 0.8), Pick(name: "MOBIUS TRI", kind: "mobius", param: 0.2)],
         fxChannels: true, fxParts: [1, 2, 12], tapTempo: true,
-        colors: ["space", "dub_echo", "crush", "pitch", "noise", "filter"], colorKnobs: true, missing: [.grid], outs: [])
+        colors: ["space", "dub_echo", "crush", "pitch", "noise", "filter"], colorKnobs: true, missing: [.grid], outs: [], sampler: [.bank, .level, .cue])
     static let xdjaz = CtlLayout(
         id: "xdjaz", name: "XDJ-AZ", short: "XDJ-AZ", port: "XDJ-AZ", decks: [2, 4], fxNames: [], picks: [], fxChannels: false, fxParts: [],
-        tapTempo: false, colors: [], colorKnobs: false, missing: [.grid], outs: [])
+        tapTempo: false, colors: [], colorKnobs: false, missing: [.grid], outs: [],
+        padModes: [.hotCue, .beatLoop, .padFX1, .padFX2, .beatJump, .stems, .keyShift, .sampler])
     static let flx4 = CtlLayout(
         id: "flx4", name: "DDJ-FLX4", short: "FLX4", port: "FLX4", decks: [2], fxNames: ["CH 1", "CH 2"],
         // The engine's order for its one SELECT button (runner.rs FX_CYCLE).
@@ -104,6 +112,8 @@ struct CtlLayout: Equatable, Sendable {
 
     /// Tests and snapshots: a port name as if that unit were plugged in.
     var pretend: String?
+    /// Tests and pictures: the XDJ-AZ mixes.
+    var pretendMixer = false
     var port: String? { let m = PerformModel.shared.midi; return pretend ?? (m.connected ? m.port : nil) }
     /// The unit that is plugged in now.
     var connected: CtlLayout? {
@@ -116,7 +126,7 @@ struct CtlLayout: Equatable, Sendable {
     /// The table the screen follows; nil: FULL.
     var now: CtlLayout? { on ? layout : nil }
     /// The music goes through the XDJ-AZ's own mixer: Summit's isn't in the way of the sound.
-    var mixerIsOwn: Bool { on && layout.id == CtlLayout.xdjaz.id && PerformModel.shared.az.map { $0.live && $0.audio } == true }
+    var mixerIsOwn: Bool { on && layout.id == CtlLayout.xdjaz.id && (pretendMixer || PerformModel.shared.az.map { $0.live && $0.audio } == true) }
 
     func set(_ v: Bool) {
         if v { hint() }

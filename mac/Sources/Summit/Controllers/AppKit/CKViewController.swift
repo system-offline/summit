@@ -676,7 +676,7 @@ extension ShellScreens {
         show(az, isAz)
         show(connect, !isAz && !live && i.present)
         show(sub, pickable)
-        show(auto, !isAz); show(jog, !isAz && live && (s || o)); show(levels, CtlUnits.hasOwnLevels(i.port) && (s || o))   // the rest of the settings: for the one shown
+        show(auto, !isAz); show(jog, !isAz && live && u?.map.jogs == true && (s || o)); show(levels, CtlUnits.hasOwnLevels(i.port) && (s || o))   // the rest of the settings: for the one shown
         show(mark, pickable && s && !o)
         toolTip = pickable && !s ? CtlS.showUnit : nil
         setAccessibilityLabel([i.port, sub.stringValue].filter { !$0.isEmpty }.joined(separator: ", "))

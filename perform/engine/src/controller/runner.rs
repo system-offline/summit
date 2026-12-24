@@ -120,6 +120,8 @@ pub struct Runner {
     leds_sent: HashMap<u16, u8>,
     /// [sampler] The slot each held sampler pad started (by binding).
     sampler_down: HashMap<usize, u8>,
+    /// [ctlview] Each controller deck's pad mode, once a mode button or a pad has told it.
+    pad_mode: [Option<&'static str>; MAX_DECKS],
     /// [ctlview] LEDs only sent while lit, then cleared once.
     only_on: std::collections::HashSet<u16>,
     monitor: VecDeque<MonitorEntry>,
@@ -198,6 +200,7 @@ impl Runner {
             leds_sent: HashMap::new(),
             only_on: Default::default(),
             sampler_down: HashMap::new(),
+            pad_mode: [None; MAX_DECKS],
             monitor: VecDeque::new(),
             seq: 0,
             learn: None,
@@ -283,6 +286,7 @@ impl Runner {
         self.leds_sent.clear();
         self.shift = false;
         self.touch = [false; MAX_DECKS];
+        self.pad_mode = [None; MAX_DECKS];
         self.taps.clear();
         self.steps.clear();
         self.picks.clear();
@@ -303,6 +307,7 @@ impl Runner {
     pub fn let_go(&mut self) -> Vec<Command> {
         self.shift = false;
         self.touch = [false; MAX_DECKS];
+        self.pad_mode = [None; MAX_DECKS];
         self.pad_touch = Default::default();
         self.pad_beat = Default::default();
         self.xpad_was_on = Default::default();
@@ -771,6 +776,12 @@ impl Runner {
         }
         let d = deck.unwrap_or(0);
         let ds = &snap.decks[d as usize];
+        // A pad's own message tells the mode too (chosen before Summit was opened).
+        if let (true, Ok(k)) = (press && action != "app.pad_mode", key_of(&b.midi)) {
+            if (0x97..=0x9E).contains(&(k >> 8)) && k & 0xFF < 0x80 && self.map.inputs.iter().any(|x| x.action == "app.pad_mode") {
+                self.pads(b.deck, d, crate::controller::rekordbox::PAD_MODES[(k as usize >> 4) & 7], false);
+            }
+        }
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
         let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "fx.freeze_hold" | "deck.slip_reverse" | "sampler.pad");
         if info.kind == ActionKind::Button && !both_edges && !press {
@@ -1111,6 +1122,11 @@ impl Runner {
                 self.events.push(CtlEvent::BrowsePress);
                 (None, Some("browse press".into()))
             }
+            "app.pad_mode" => {
+                let mode = b.params.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+                self.pads(b.deck, d, mode, true);
+                (None, Some(format!("pads: {}", mode.replace('_', " "))))
+            }
             "app.back" => {
                 self.events.push(CtlEvent::Back);
                 (None, Some("back".into()))
@@ -1147,6 +1163,16 @@ impl Runner {
                 cmd(Command::Jog { deck: d, delta, mode })
             }
             _ => self.exec_absolute(&b, d, d2, snap, lsb),
+        }
+    }
+
+    /// [ctlview] The pads of a controller deck are in `mode`. `pressed`: its button, even when it is that mode already.
+    fn pads(&mut self, cd: Option<u8>, deck: u8, mode: &str, pressed: bool) {
+        let Some(mode) = crate::controller::rekordbox::PAD_MODES.iter().find(|m| **m == mode) else { return };
+        let now = &mut self.pad_mode[(cd.unwrap_or(0) as usize).min(MAX_DECKS - 1)];
+        if pressed || *now != Some(*mode) {
+            *now = Some(*mode);
+            self.events.push(CtlEvent::PadMode { deck, mode: (*mode).into() });
         }
     }
 
@@ -1438,6 +1464,10 @@ impl Runner {
                 "vinyl" => self.vinyl,
                 "sampler.pad" => crate::sampler::pad_light(snap, crate::sampler::pad_slot(snap.sampler.bank, l.deck.unwrap_or(0), p("index").unwrap_or(0.0) as u8)),
                 "sampler.cue" => snap.sampler.cue,
+                "pad_mode" => match self.pad_mode[(l.deck.unwrap_or(0) as usize).min(MAX_DECKS - 1)] {
+                    Some(m) => l.params.get("mode").and_then(|v| v.as_str()) == Some(m),
+                    None => continue, // not known yet: the unit's lights stay as they are
+                },
                 "shift" => self.shift,
                 "deck.playing" => s.playing,
                 "deck.at_cue" => s.loaded && (s.position - s.cue_point).abs() < 0.02 && !s.playing,
