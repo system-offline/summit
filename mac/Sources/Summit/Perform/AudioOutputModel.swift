@@ -197,6 +197,7 @@ final class AudioOutputModel {
     private func sendLevels() {
         try? engine?.send(json: #"{"type":"limiter","on":\#(limiter)}"#)
         try? engine?.send(json: #"{"type":"auto_gain","on":\#(autoGain)}"#)
+        PerformFXModel.shared.sendExtras()
         try? engine?.send(json: #"{"type":"filter_shape","resonance":\#(filterShape.resonance),"width":\#(filterShape.width),"drive":\#(filterShape.drive)}"#)
         try? engine?.send(json: #"{"type":"eq_isolator","on":\#(eqIsolator)}"#)
     }

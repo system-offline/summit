@@ -176,6 +176,8 @@ final class PerformKnobView: NSView, PerformFrameSink {
     /// In the hand the dial shows the hand's value: the engine reports it a moment later, which made it twitch.
     private var inHand: Double?
     private var value: Double { inHand ?? self.getter() }
+    var shownValue: Double { frac }
+    var isHeld: Bool { held }
     private var frac: Double { min(max(value, 0), 1) }
 
     private func redraw() {
@@ -243,7 +245,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
     /// The pointer hides and stays on the knob meanwhile: there is no edge to run into, and it is where it was after.
     override func mouseDown(with e: NSEvent) {
         press(e)
-        guard let w = window, NSEvent.pressedMouseButtons & 1 != 0 else { return }   // (a test calling the methods itself)
+        guard let w = window, Self.buttonDown() else { return }   // (a test calling the methods itself)
         let lock = Self.locksPointer
         if lock { CGAssociateMouseAndMouseCursorPosition(0); NSCursor.hide() }
         defer { if lock { CGAssociateMouseAndMouseCursorPosition(1); NSCursor.unhide() } }
@@ -252,7 +254,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
             guard let n = w.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(timeIntervalSinceNow: 0.25),
                                       inMode: .eventTracking, dequeue: true) else {
                 // (The button came up where we don't hear of it: another app took over.)
-                if NSEvent.pressedMouseButtons & 1 == 0 { letGo(); return }
+                if !Self.buttonDown() { letGo(); return }
                 continue
             }
             if n.type == .leftMouseUp { letGo(); return }
@@ -261,6 +263,8 @@ final class PerformKnobView: NSView, PerformFrameSink {
     }
     override func mouseDragged(with e: NSEvent) { drag(e) }
     override func mouseUp(with e: NSEvent) { letGo() }
+    /// (Tests: events they post are the only button there is.)
+    static var buttonDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
     private static let locksPointer = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] == nil && !UITest.isRequested
 
     private func press(_ e: NSEvent) {

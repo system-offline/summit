@@ -45,8 +45,17 @@ pub fn channel_from_client(c: u64) -> u8 {
 }
 /// Beat fractions the beat ◀ ▶ buttons step through (Pioneer: 1/16 … 16, with 3/4).
 pub const BEATS: [f64; 10] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0];
+/// Of the effects that move in a cycle.
+pub const CYCLES: [f64; 12] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+pub const TRIPLETS: [f64; 7] = [1.0 / 12.0, 1.0 / 6.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 8.0 / 3.0, 4.0];
+/// Mobius: falling (slow to fast), then rising (fast to slow).
+pub const MOBIUS: [f64; 14] = [-64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+pub const FX_KINDS: usize = 17;
 /// Longest free time (ms mode).
 pub const MAX_MS: f64 = 4000.0;
+pub const MAX_CYCLE_MS: f64 = 32000.0;
+/// Frequency range bits (`fx_bands`): low, mid, high; all three = the whole sound.
+pub const ALL_BANDS: u8 = 7;
 /// Stem part bits (`fx_part`): vocals, drums, bass, inst. 0 = the whole channel.
 pub const PART_VOCALS: u8 = 1;
 pub const PART_DRUMS: u8 = 2;
@@ -74,10 +83,15 @@ pub enum FxKind {
     VinylBrake,
     Helix,
     Noise,
+    // [xdjaz] Last: clients know the others by their number.
+    TripletFilter,
+    TripletRoll,
+    /// An endless rising or falling tone (negative beats: falling).
+    Mobius,
 }
 
 impl FxKind {
-    pub const ALL: [FxKind; 14] = [
+    pub const ALL: [FxKind; FX_KINDS] = [
         FxKind::Echo,
         FxKind::PingPong,
         FxKind::Delay,
@@ -92,6 +106,9 @@ impl FxKind {
         FxKind::VinylBrake,
         FxKind::Helix,
         FxKind::Noise,
+        FxKind::TripletFilter,
+        FxKind::TripletRoll,
+        FxKind::Mobius,
     ];
     pub fn index(self) -> usize {
         FxKind::ALL.iter().position(|&k| k == self).unwrap_or(0)
@@ -115,6 +132,9 @@ impl FxKind {
             FxKind::VinylBrake => "vinyl_brake",
             FxKind::Helix => "helix",
             FxKind::Noise => "noise",
+            FxKind::TripletFilter => "triplet_filter",
+            FxKind::TripletRoll => "triplet_roll",
+            FxKind::Mobius => "mobius",
         }
     }
     /// Effects that keep ringing after OFF (the input stops, the tail decays: "spillover").
@@ -123,7 +143,7 @@ impl FxKind {
     }
     /// Effects that need the recent dry signal when they start (they record while armed).
     pub fn captures(self) -> bool {
-        matches!(self, FxKind::Roll | FxKind::VinylBrake | FxKind::Helix)
+        matches!(self, FxKind::Roll | FxKind::TripletRoll | FxKind::VinylBrake | FxKind::Helix)
     }
     /// The beat selector means something for this effect (Pitch uses only the depth knob).
     pub fn uses_time(self) -> bool {
@@ -137,6 +157,29 @@ impl FxKind {
             FxKind::Flanger | FxKind::Phaser | FxKind::Filter => 8.0,
             FxKind::Roll | FxKind::Trans => 0.25,
             FxKind::Pitch | FxKind::VinylBrake => 1.0,
+            FxKind::TripletFilter => 4.0,
+            FxKind::TripletRoll => 1.0 / 3.0,
+            FxKind::Mobius => 16.0,
+        }
+    }
+    /// It moves in a cycle (so the cycle may be long), instead of holding that much sound.
+    pub fn cycles(self) -> bool {
+        matches!(self, FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius)
+    }
+    pub fn max_ms(self) -> f64 {
+        if self.cycles() {
+            MAX_CYCLE_MS
+        } else {
+            MAX_MS
+        }
+    }
+    /// The beat values ◀ ▶ step through.
+    pub fn beat_list(self) -> &'static [f64] {
+        match self {
+            FxKind::TripletFilter | FxKind::TripletRoll => &TRIPLETS,
+            FxKind::Mobius => &MOBIUS,
+            k if k.cycles() && k != FxKind::Trans => &CYCLES,
+            _ => &BEATS,
         }
     }
 }
@@ -192,20 +235,15 @@ impl ColourKind {
     }
 }
 
-/// The step after `beats` in `BEATS` (dir > 0) or before it; clamps at the ends.
+/// The step after `beats` in `list` (dir > 0) or before it; clamps at the ends. Not on the list: from the nearest entry.
+pub fn step_in(list: &[f64], beats: f64, dir: i8) -> f64 {
+    let far = |b: f64| if (b < 0.0) == (beats < 0.0) { (b.abs().ln() - beats.abs().max(1e-6).ln()).abs() } else { f64::MAX };
+    let i = (0..list.len()).fold(0, |best, k| if far(list[k]) < far(list[best]) { k } else { best });
+    list[if dir > 0 { (i + 1).min(list.len() - 1) } else if dir < 0 { i.saturating_sub(1) } else { i }]
+}
+
 pub fn beat_step(beats: f64, dir: i8) -> f64 {
-    let i = BEATS.iter().position(|&b| (b - beats).abs() < 1e-9).unwrap_or_else(|| {
-        // Not on the list: the nearest entry (log distance).
-        let mut best = 0;
-        for (k, &b) in BEATS.iter().enumerate() {
-            if (b.ln() - beats.max(1e-6).ln()).abs() < (BEATS[best].ln() - beats.max(1e-6).ln()).abs() {
-                best = k;
-            }
-        }
-        best
-    });
-    let j = if dir > 0 { (i + 1).min(BEATS.len() - 1) } else if dir < 0 { i.saturating_sub(1) } else { i };
-    BEATS[j]
+    step_in(&BEATS, beats, dir)
 }
 
 /// The beat clock a unit follows for one block: beat position at the block start and beats per
@@ -409,7 +447,7 @@ pub fn fidelity_items(d: &crate::state::DeckSnap, _deck: usize) -> Vec<(String, 
         };
         let sev = match kind {
             FxKind::Pitch | FxKind::VinylBrake | FxKind::Helix => 0.3,
-            FxKind::Roll | FxKind::Trans | FxKind::Noise => 0.2,
+            FxKind::Roll | FxKind::TripletRoll | FxKind::Trans | FxKind::Noise | FxKind::Mobius => 0.2,
             _ => 0.1,
         };
         let mut name = format!("{unit} {}", kind.name().replace('_', " ").to_uppercase());

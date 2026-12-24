@@ -179,7 +179,7 @@ fn stems_pad(i: usize) -> Option<(&'static str, Value)> {
 }
 
 /// rekordbox Beat FX names (FX select) → Summit effects. Summit has no LOW CUT ECHO, MT DELAY,
-/// ENIGMA JET, STRETCH, SLIP ROLL or MOBIUS: the nearest Summit effect stands in.
+/// ENIGMA JET, STRETCH or SLIP ROLL: the nearest Summit effect stands in.
 pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
     Some(match name {
         "ECHO" | "LOWCUTECHO" => "echo",
@@ -191,7 +191,9 @@ pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
         "PHASER" => "phaser",
         "ROLL" | "SLIPROLL" => "roll",
         "STRETCH" => "vinyl_brake",
-        "MOBIUSSAW" | "MOBIUSTRI" => "helix",
+        "MOBIUSSAW" | "MOBIUSTRI" | "MOBIUS" => "mobius",
+        "TRIPLETFILTER" => "triplet_filter",
+        "TRIPLETROLL" => "triplet_roll",
         "PINGPONG" => "ping_pong",
         "PITCH" => "pitch",
         "FILTER" => "filter",

@@ -76,6 +76,54 @@ final class PerformFXModel {
     func toggle(_ u: Int) { send("fx_on", ["unit": u, "on": !unit(u).on], unit: u) }
     func channel(_ u: Int, _ c: Int) { send("fx_channel", ["unit": u, "channel": c], unit: u) }
     func part(_ u: Int, _ p: Int) { send("fx_part", ["unit": u, "part": p], unit: u) }
+    // MARK: [xdjaz] what the XDJ-AZ has beside the unit: X-PAD, frequency ranges, second knob, quantize, tapped tempo
+
+    /// The ranges each unit works on (1 low, 2 mid, 4 high).
+    private(set) var bands = [7, 7, 7]
+    /// The second knob: per unit and effect, 0.5 = as the effect is made.
+    private(set) var params: [String: Double] = [:]
+    var quantize = true { didSet { if quantize != oldValue { sendExtras() } } }
+    /// A tapped tempo; 0 = each track's own.
+    var tempo = 0.0 { didSet { if tempo != oldValue { sendExtras() } } }
+    private(set) var colourParams: [String: Double] = [:]
+    @ObservationIgnored private var taps: [Double] = []
+
+    /// At least one range stays on: turning the last one off brings all back.
+    func toggleBand(_ u: Int, _ bit: Int) {
+        let b = bands[u] ^ bit
+        bands[u] = b == 0 ? 7 : b
+        send("fx_bands", ["unit": u, "bands": bands[u]], unit: u)
+    }
+    func param(_ u: Int) -> Double { params["\(u) \(unit(u).kind)"] ?? 0.5 }
+    func setParam(_ u: Int, _ v: Double) {
+        params["\(u) \(unit(u).kind)"] = v
+        focus = u; focusColour = false
+        engine?.fx("fx_param", ["unit": u, "value": v])
+    }
+    func tap(at now: Double = CACurrentMediaTime()) {
+        if let l = taps.last, now - l > 2.5 { taps = [] }
+        taps = taps.suffix(7) + [now]
+        guard taps.count > 1 else { return }
+        tempo = min(max(60 * Double(taps.count - 1) / (now - taps[0]), 20), 400)
+    }
+    var colourParam: Double {
+        get { state.colour.kind == "filter" ? AudioOutputModel.shared.filterShape.resonance : colourParams[state.colour.kind] ?? 0.5 }
+        set {
+            focusColour = true
+            guard state.colour.kind != "filter" else { AudioOutputModel.shared.filterShape.resonance = newValue; return }
+            colourParams[state.colour.kind] = newValue
+            engine?.fx("colour_param", ["kind": state.colour.kind, "value": newValue])
+        }
+    }
+    /// The settings the engine doesn't report back (again after it started).
+    func sendExtras() {
+        guard let e = engine else { return }
+        e.fx("fx_quantize", ["on": quantize])
+        e.fx("fx_tempo", ["bpm": tempo])
+        for u in bands.indices { e.fx("fx_bands", ["unit": u, "bands": bands[u]]) }
+        for (k, v) in colourParams { e.fx("colour_param", ["kind": k, "value": v]) }
+    }
+
     func colourSelect(_ k: String) { focusColour = true; engine?.fx("colour_select", ["kind": k]); poll() }
     func colour(_ d: Int, _ v: Double) {
         if state.colour.value.indices.contains(d) { state.colour.value[d] = v }
@@ -100,8 +148,8 @@ enum PerformFXS {
     private static func t(_ k: String, _ en: String, _ v: [String: CustomStringConvertible] = [:]) -> String {
         L("perform.fx." + k, en: en, v)
     }
-    static let kinds = ["echo", "ping_pong", "delay", "reverb", "spiral", "flanger", "phaser", "filter", "roll", "trans",
-                        "pitch", "vinyl_brake", "helix", "noise"]
+    static let kinds = ["echo", "ping_pong", "delay", "reverb", "spiral", "flanger", "phaser", "filter", "triplet_filter", "trans",
+                        "roll", "triplet_roll", "helix", "mobius", "noise", "pitch", "vinyl_brake"]
     static let colours = ["filter", "sweep", "space", "dub_echo", "noise", "crush", "pitch", "smash"]
 
     static func name(_ k: String) -> String {
@@ -120,6 +168,9 @@ enum PerformFXS {
         case "vinyl_brake": return t("vinylBrake", "VINYL BRAKE")
         case "helix": return t("helix", "HELIX")
         case "noise": return t("noise", "NOISE")
+        case "triplet_filter": return t("tripletFilter", "TRIPLET FILTER")
+        case "triplet_roll": return t("tripletRoll", "TRIPLET ROLL")
+        case "mobius": return t("mobius", "MOBIUS")
         default: return k.uppercased()
         }
     }
@@ -139,6 +190,9 @@ enum PerformFXS {
         case "pitch": return t("pitchWhy", "Pitch shifts the sound up or down (±12 semitones) without changing the tempo. Knob center = no change.")
         case "vinyl_brake": return t("vinylBrakeWhy", "Vinyl brake slows the sound to a stop over the beat value, like hitting stop on a turntable. A hard ending.")
         case "helix": return t("helixWhy", "Helix catches the current beat value and holds it as a repeating loop that rises in pitch; let go to release it.")
+        case "triplet_filter": return t("tripletFilterWhy", "Triplet filter sweeps like Filter, but in thirds of the beat: it rolls across a straight groove.")
+        case "triplet_roll": return t("tripletRollWhy", "Triplet roll loops the last sound in thirds of the beat while it is on. Fills that pull against the kick.")
+        case "mobius": return t("mobiusWhy", "Mobius plays a tone that rises forever without arriving; negative beats fall. Tension before a drop.")
         case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.")
         default: return ""
         }
@@ -162,17 +216,63 @@ enum PerformFXS {
     static func colourWhy(_ k: String) -> String {
         switch k {
         case "filter": return t("cFilterWhy", "Color filter: turn a channel's knob left for low-pass, right for high-pass; center is off.")
-        case "sweep": return t("cSweepWhy", "Sweep: left cuts a notch, right keeps a narrow band; center is off.")
+        case "sweep": return t("cSweepWhy", "Sweep: left cuts a hole that widens, right keeps a band that narrows; PARAM moves it up and down.")
         case "space": return t("cSpaceWhy", "Space sends the channel into a reverb (left darker, right brighter); the tail rings when you turn back.")
         case "dub_echo": return t("cDubEchoWhy", "Dub echo: a 3/4-beat echo, darker left, thinner right; repeats keep going when you turn back.")
         case "noise": return t("cNoiseWhy", "Noise adds filtered noise: left low, right high.")
-        case "crush": return t("cCrushWhy", "Crush: left lowers the bit depth, right lowers the sample rate.")
+        case "crush": return t("cCrushWhy", "Crush: left breaks the sound up, right breaks it up and thins it out.")
         case "pitch": return t("cPitchWhy", "Pitch: left lowers, right raises the pitch (up to an octave).")
         case "smash": return t("cSmashWhy", "Smash: left dirties the bass, mids and highs separately, right squeezes them so everything is up front. The loudness stays about the same.")
         default: return t("cOffWhy", "Color FX are off. Pick a type: each channel then gets one knob for it.")
         }
     }
 
+    /// What the second knob does; nil: this effect has none.
+    static func param(_ k: String) -> (name: String, help: String)? {
+        switch k {
+        case "echo", "ping_pong", "delay", "spiral": return (t("pTone", "TONE"), t("pToneHelp", "Left: the repeats get darker. Right: they get thinner"))
+        case "reverb": return (t("pFilter", "FILTER"), t("pFilterHelp", "Left: a dark room. Right: a thin, airy one"))
+        case "flanger", "phaser": return (t("pSpread", "SPREAD"), t("pSpreadHelp", "How far left and right move apart"))
+        case "filter", "triplet_filter", "noise": return (t("pRange", "RANGE"), t("pRangeHelp", "Where the sweep lies: lower or higher"))
+        case "trans": return (t("pOpen", "OPEN"), t("pOpenHelp", "How long the sound stays open in each step"))
+        case "mobius": return (t("pEdge", "EDGE"), t("pEdgeHelp", "From a pure tone to a buzzing one"))
+        default: return nil
+        }
+    }
+    static func colourParam(_ k: String) -> String? {
+        switch k {
+        case "filter": return t("cpFilter", "Resonance: how much the filter sings at its edge")
+        case "space", "dub_echo": return t("cpFeedback", "Feedback: how long it rings")
+        case "sweep": return t("cpSweep", "Where the hole or the band lies")
+        case "noise": return t("cpNoise", "How loud the noise is")
+        case "crush": return t("cpCrush", "How hard it crushes")
+        case "smash": return t("cpSmash", "How much of it is mixed in")
+        default: return nil
+        }
+    }
+    static func beatList(_ k: String) -> [Double] {
+        let base = [1.0 / 16, 1.0 / 8, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16]
+        switch k {
+        case "triplet_filter", "triplet_roll": return [1.0 / 12, 1.0 / 6, 1.0 / 3, 2.0 / 3, 4.0 / 3, 8.0 / 3, 4]
+        case "mobius": return [-64, -32, -16, -8, -4, -2, -1, 1, 2, 4, 8, 16, 32, 64]
+        case "flanger", "phaser", "filter", "noise": return base + [32, 64]
+        default: return base
+        }
+    }
+    static func maxMs(_ k: String) -> Double { ["flanger", "phaser", "filter", "triplet_filter", "trans", "noise", "mobius"].contains(k) ? 32000 : 4000 }
+    static var more: String { t("more", "X-PAD, frequency ranges, second knob, quantize and tap") }
+    static var xpad: String { t("xpad", "X-PAD") }
+    static var xpadHelp: String { t("xpadHelp", "Press to play the effect, slide to change the beat, let go to stop. If the effect is already on, it stays on") }
+    static var low: String { t("low", "LOW") }
+    static var mid: String { t("mid", "MID") }
+    static var hi: String { t("hi", "HI") }
+    static var bandsHelp: String { t("bandsHelp", "The effect works on the lit ranges only; the others stay dry") }
+    static var quantize: String { t("quantize", "QUANTIZE") }
+    static var quantizeHelp: String { t("quantizeHelp", "On: effects follow the track's beat grid. Off: they start the moment you turn them on") }
+    static var tap: String { t("tap", "TAP") }
+    static var tapHelp: String { t("tapHelp", "Tap the tempo for the effects by hand") }
+    static var auto: String { t("autoBpm", "AUTO") }
+    static var autoHelp: String { t("autoBpmHelp", "Effects take each track's own tempo") }
     static var beatFX: String { t("title", "BEAT FX") }
     static var colourFX: String { t("colour", "COLOR") }
     static var on: String { t("on", "ON") }
@@ -215,6 +315,9 @@ enum PerformFXS {
         case 0.25: return "1/4"
         case 0.5: return "1/2"
         case 0.75: return "3/4"
+        case _ where b < 0: return "−" + beatLabel(-b)
+        case _ where b < 5 && abs(b * 3 - (b * 3).rounded()) < 1e-6 && abs(b - b.rounded()) > 1e-6: return "\(Int((b * 3).rounded()))/3"
+        case _ where b < 0.3 && abs(b * 12 - (b * 12).rounded()) < 1e-6: return b < 0.1 ? "1/12" : "1/6"
         default: return b >= 1 ? String(format: "%g", b) : String(format: "%.3g", b)
         }
     }
@@ -597,6 +700,6 @@ extension PerformFXModel {
     static func freeMs(_ s: FXUnitState, heard: Double?) -> Double {
         if s.time_ms >= 1 { return s.time_ms.rounded() }
         let bpm = s.bpm > 0 ? s.bpm : (heard ?? 120)
-        return min(max((s.beats * 60_000 / max(bpm, 1)).rounded(), 1), 4000)
+        return min(max((abs(s.beats) * 60_000 / max(bpm, 1)).rounded(), 1), PerformFXS.maxMs(s.kind))
     }
 }

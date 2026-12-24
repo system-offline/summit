@@ -9,13 +9,18 @@
 //! Switching the effect while it plays fades the unit out, swaps, and fades back in.
 
 use super::kit::{flush, smoothstep, warm, Wow, Line, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
-use super::{beat_step, Clock, FxKind, FxSnap, FX_UNITS, MASTER, MAX_MS};
-use crate::dsp::{Smooth, Svf};
+use super::{step_in, Clock, FxKind, FxSnap, ALL_BANDS, FX_KINDS, FX_UNITS, MASTER};
+use crate::dsp::{Isolator, Smooth, Svf};
 
 /// On/off and effect-switch ramps.
 pub const FADE_MS: f32 = 10.0;
 /// Delay ring: 2^19 frames (10.9 s at 48 kHz): 16 beats down to 88 BPM; longer times clamp.
 pub const RING_FRAMES: usize = 1 << 19;
+/// Frames the frequency ranges are split in at a time.
+const SPLIT: usize = 256;
+/// Mobius: voices an octave apart, from this frequency.
+const VOICES: usize = 9;
+const LOWEST: f32 = 32.0;
 /// A send tail counts as finished below this peak (−100 dBFS) for `QUIET_S`.
 const QUIET_PEAK: f32 = 1e-5;
 const QUIET_S: f32 = 0.25;
@@ -57,7 +62,23 @@ pub struct FxUnit {
     pub index: usize,
     pub kind: FxKind,
     next_kind: Option<FxKind>,
-    beats_by: [f64; 14],
+    beats_by: [f64; FX_KINDS],
+    /// The second knob (the XDJ-AZ's X-PAD parameter), per effect; 0.5 = as the effect is made.
+    param_by: [f64; FX_KINDS],
+    param_s: Smooth,
+    /// FX QUANTIZE: runs on the track's grid; off: from the moment it is switched on.
+    pub quantize: bool,
+    /// A tapped tempo (0 = the track's).
+    pub tempo: f64,
+    /// FX FREQUENCY: the ranges the effect works on; the others pass by it.
+    bands: u8,
+    split: Ramp,
+    band_s: [Smooth; 3],
+    iso: Isolator,
+    beside: [f32; 2 * SPLIT],
+    rev_lp: OnePole,
+    /// Mobius: its voices' phases (cycles).
+    osc: [f32; VOICES],
     pub ms: f64,
     pub depth: f64,
     pub on: bool,
@@ -117,6 +138,17 @@ impl FxUnit {
             kind: FxKind::Echo,
             next_kind: None,
             beats_by: std::array::from_fn(|i| FxKind::from_index(i).default_beats()),
+            param_by: [0.5; FX_KINDS],
+            param_s: Smooth::new(0.5, sr, 20.0),
+            quantize: true,
+            tempo: 0.0,
+            bands: ALL_BANDS,
+            split: Ramp::new(sr, FADE_MS),
+            band_s: [Smooth::new(1.0, sr, 8.0); 3],
+            iso: Isolator::new(sr),
+            beside: [0.0; 2 * SPLIT],
+            rev_lp: OnePole::new(20000.0, sr),
+            osc: [0.0; VOICES],
             ms: 0.0,
             depth: 0.5,
             on: false,
@@ -187,6 +219,9 @@ impl FxUnit {
     fn switch_to(&mut self, k: FxKind) {
         self.kind = k;
         self.next_kind = None;
+        self.param_s = Smooth::new(self.param_by[k.index()] as f32, self.sr, 20.0);
+        self.rev_lp.reset();
+        self.ms = self.ms.min(k.max_ms());
         self.ring.reset_valid();
         self.rev.clear();
         for l in self.ap.iter_mut() {
@@ -213,17 +248,19 @@ impl FxUnit {
 
     pub fn set_beats(&mut self, beats: f64) {
         let k = self.next_kind.unwrap_or(self.kind).index();
-        self.beats_by[k] = beats.clamp(1.0 / 64.0, 64.0);
+        let b = beats.abs().clamp(1.0 / 64.0, 64.0);
+        self.beats_by[k] = if beats < 0.0 && FxKind::from_index(k) == FxKind::Mobius { -b } else { b };
         self.ms = 0.0;
     }
 
     pub fn beat_step(&mut self, dir: i8) {
-        let b = beat_step(self.beats_by[self.next_kind.unwrap_or(self.kind).index()], dir);
+        let k = self.next_kind.unwrap_or(self.kind);
+        let b = step_in(k.beat_list(), self.beats_by[k.index()], dir);
         self.set_beats(b);
     }
 
     pub fn set_ms(&mut self, ms: f64) {
-        self.ms = if ms > 0.0 { ms.clamp(1.0, MAX_MS) } else { 0.0 };
+        self.ms = if ms > 0.0 { ms.clamp(1.0, self.next_kind.unwrap_or(self.kind).max_ms()) } else { 0.0 };
     }
 
     pub fn set_depth(&mut self, v: f64) {
@@ -231,14 +268,33 @@ impl FxUnit {
         self.depth_s.set(self.depth as f32);
     }
 
+    /// The second knob of the effect chosen.
+    pub fn set_param(&mut self, v: f64) {
+        let k = self.next_kind.unwrap_or(self.kind);
+        self.param_by[k.index()] = v.clamp(0.0, 1.0);
+        if k == self.kind {
+            self.param_s.set(v.clamp(0.0, 1.0) as f32);
+        }
+    }
+
+    pub fn set_bands(&mut self, bands: u8) {
+        self.bands = if bands & ALL_BANDS == 0 { ALL_BANDS } else { bands & ALL_BANDS };
+        for (i, s) in self.band_s.iter_mut().enumerate() {
+            s.set((self.bands >> i & 1) as f32);
+        }
+    }
+
     pub fn set_on(&mut self, on: bool) {
+        if on && !self.on && !self.quantize {
+            self.phase = 0.0;
+        }
         self.on = on;
     }
 
     /// Wants processing this block: on, fading, a tail ringing, or armed (capture effects keep
     /// recording the dry signal so a roll / brake / helix can start on the last beat).
     pub fn wants_process(&self) -> bool {
-        self.on || self.env.v > 0.0 || self.tail || self.kind.captures() || self.next_kind.is_some()
+        self.on || self.env.v > 0.0 || self.tail || self.kind.captures() || self.next_kind.is_some() || self.split.v > 0.0
     }
 
     /// Audible right now (on, fading, or a tail ringing).
@@ -266,13 +322,47 @@ impl FxUnit {
 
     // ------------------------------------------------------------------ processing
 
-    /// Process `n` frames of `buf` (interleaved stereo) in place, on `clock`.
+    /// Process `n` frames of `buf` (interleaved stereo) in place, on `clock`: the whole sound, or the ranges chosen
+    /// with the others passing by.
     pub fn process(&mut self, buf: &mut [f32], n: usize, clock: Clock) {
         self.processed = true;
+        let clock = if self.tempo > 0.0 {
+            Clock { beat: f64::NAN, bpf: self.tempo / 60.0 / self.sr as f64, bpm: self.tempo, locked: false }
+        } else {
+            clock
+        };
+        let part = self.bands != ALL_BANDS && (self.audible() || self.kind.captures());
+        self.split.target = part as u8 as f32;
+        if self.split.v == 0.0 {
+            if !part {
+                return self.run(buf, n, clock);
+            }
+            self.iso.reset();
+        }
+        let mut done = 0;
+        while done < n {
+            let m = (n - done).min(SPLIT);
+            let x = &mut buf[2 * done..2 * (done + m)];
+            for (fr, by) in x.chunks_exact_mut(2).zip(self.beside.chunks_exact_mut(2)) {
+                let s = self.split.next();
+                let g = [self.band_s[0].next(), self.band_s[1].next(), self.band_s[2].next()];
+                for c in 0..2 {
+                    let (l, mid, h) = self.iso.split(c, fr[c]);
+                    by[c] = s * (l * (1.0 - g[0]) + mid * (1.0 - g[1]) + h * (1.0 - g[2]));
+                    fr[c] = fr[c] * (1.0 - s) + s * (l * g[0] + mid * g[1] + h * g[2]);
+                }
+            }
+            self.run(x, m, Clock { beat: clock.beat + done as f64 * clock.bpf, ..clock });
+            crate::simd::add(x, &self.beside[..2 * m]);
+            done += m;
+        }
+    }
+
+    fn run(&mut self, buf: &mut [f32], n: usize, clock: Clock) {
         let bpf = if clock.bpf.is_finite() && clock.bpf > 0.0 { clock.bpf } else { 2.0 / self.sr as f64 };
         self.clock = Clock { bpf, ..clock };
         // Follow the clock's beat: jump when far (seek, new deck), else pull in over ~50 ms.
-        if clock.locked && clock.beat.is_finite() {
+        if clock.locked && clock.beat.is_finite() && self.quantize {
             let err = clock.beat - self.phase;
             if !self.phase_ok || err.abs() > 0.25 {
                 self.phase = clock.beat;
@@ -286,8 +376,10 @@ impl FxUnit {
             self.switch_to(k);
         }
         let beats = self.beats();
-        let max_t = (self.ring.len() / 2 - 64) as f64;
-        let t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { beats / bpf };
+        // What the ring can hold; an effect that only moves in a cycle takes as long as it likes. (Everything used to stop at
+        // half the ring, 5.5 s: 16 beats at 128 BPM is 7.5.)
+        let max_t = if self.kind.cycles() || self.kind == FxKind::Reverb { f64::MAX } else { (self.ring.len() - 8192) as f64 };
+        let t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { beats.abs() / bpf };
         let t = t.clamp(16.0, max_t);
         self.time_frames = t;
         self.env.target = if self.on && self.next_kind.is_none() { 1.0 } else { 0.0 };
@@ -314,16 +406,20 @@ impl FxUnit {
             self.ph_last = [0.0; 2];
             self.fl_last = [0.0; 2];
         }
+        (0..n).for_each(|_| {
+            self.param_s.next();
+        });
         let mut peak = 0f32;
         match self.kind {
             FxKind::Echo | FxKind::Delay | FxKind::Spiral => self.echo(buf, n, t, &mut peak),
             FxKind::PingPong => self.ping_pong(buf, n, t, &mut peak),
             FxKind::Reverb => self.reverb(buf, n, t, &mut peak),
             FxKind::Helix => self.helix(buf, n, t, &mut peak),
-            FxKind::Roll => self.roll(buf, n, t, bpf),
+            FxKind::Roll | FxKind::TripletRoll => self.roll(buf, n, t, bpf),
+            FxKind::Mobius => self.mobius(buf, n, t, bpf),
             FxKind::VinylBrake => self.brake(buf, n, t),
             FxKind::Pitch => self.pitch(buf, n),
-            FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::Trans | FxKind::Noise => {
+            FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise => {
                 self.modulated(buf, n, t, bpf)
             }
         }
@@ -380,12 +476,19 @@ impl FxUnit {
         self.delay_s += (t - self.delay_s) * k;
     }
 
+    /// The second knob of the echoes: left the repeats darken faster, right they thin out.
+    fn tone(&mut self, bright: f32) {
+        let p = self.param_s.value - 0.5;
+        self.fb_lp.set(bright * 2f32.powf(4.0 * p), self.sr);
+        self.fb_hp.set(120.0 * 2f32.powf(8.0 * p.max(0.0)), self.sr);
+    }
+
     fn echo(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
         let kind = self.kind;
         let step = self.delay_step(if kind == FxKind::Spiral { 0.3 } else { 0.06 });
         // Echo and Spiral are tape: each repeat a little darker, rounder and unsteady. Delay is one clean copy.
         let tape = kind != FxKind::Delay;
-        self.fb_lp.set(if tape { 4500.0 } else { 7000.0 }, self.sr);
+        self.tone(if tape { 4500.0 } else { 7000.0 });
         let wow = if tape { 0.00022 * self.sr } else { 0.0 };
         for f in 0..n {
             let d = self.depth_s.next();
@@ -427,7 +530,7 @@ impl FxUnit {
 
     fn ping_pong(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
         let step = self.delay_step(0.06);
-        self.fb_lp.set(4500.0, self.sr);
+        self.tone(4500.0);
         let wow = 0.00022 * self.sr;
         for f in 0..n {
             let d = self.depth_s.next();
@@ -451,6 +554,10 @@ impl FxUnit {
         // Beat time sets the decay (RT60), the knob the amount.
         let rt = (t / self.sr as f64).clamp(0.4, 10.0) as f32;
         self.rev.set(rt, 0.35);
+        // The second knob filters what goes in: left the highs away, right the lows.
+        let p = self.param_s.value - 0.5;
+        self.rev_hp.set(170.0 * 2f32.powf(9.0 * p.max(0.0)), self.sr);
+        self.rev_lp.set(20000.0 * 2f32.powf(11.0 * p.min(0.0)), self.sr);
         // [perf] The reverb takes its frames sixteen at a time; the controls go along beside them.
         let mut wet = [0f32; 2 * REV_RUN];
         let mut gain = [(0f32, 0f32); REV_RUN];
@@ -459,7 +566,8 @@ impl FxUnit {
                 let d = self.depth_s.next();
                 let m = self.env.next();
                 let kf = self.kfade.next();
-                (w[0], w[1]) = (self.rev_hp.hp(0, x[0]) * m * kf, self.rev_hp.hp(1, x[1]) * m * kf);
+                let (l, r) = (self.rev_lp.lp(0, x[0]), self.rev_lp.lp(1, x[1]));
+                (w[0], w[1]) = (self.rev_hp.hp(0, l) * m * kf, self.rev_hp.hp(1, r) * m * kf);
                 *g = (d, kf);
             }
             if buf.len() == wet.len() {
@@ -517,7 +625,7 @@ impl FxUnit {
     fn roll(&mut self, buf: &mut [f32], n: usize, t: f64, bpf: f64) {
         let len = t.round() as i64;
         let xf = ((ROLL_XF_MS * 0.001 * self.sr) as i64).max(8).min(len / 4);
-        let lap_guard = self.ring.len() as i64 - 2 * len - 4 * xf - 1024;
+        let lap_guard = self.ring.len() as i64 - 4 * xf - 1024; // (all it needs: that the loop's start stays)
         for f in 0..n {
             let x = [buf[2 * f], buf[2 * f + 1]];
             let r = &self.roll;
@@ -628,11 +736,50 @@ impl FxUnit {
         }
     }
 
+    /// An endless scale: voices an octave apart climb together (or fall), quiet at both ends of their way, so it never
+    /// arrives. One octave per beat value. The second knob goes from a pure tone to a buzzing one.
+    fn mobius(&mut self, buf: &mut [f32], n: usize, t: f64, bpf: f64) {
+        let period = (t * bpf).max(1e-3) * self.beats().signum();
+        let edge = self.param_s.value;
+        let (mut amp, mut hz) = ([0f32; VOICES], [0f32; VOICES]);
+        for f in 0..n {
+            if f % 16 == 0 {
+                let c = (self.phase + f as f64 * bpf) / period;
+                for v in 0..VOICES {
+                    let p = (v as f64 + c).rem_euclid(VOICES as f64) as f32;
+                    let x = (p - 0.45 * VOICES as f32) / 1.7;
+                    // (To nothing at both ends, where a voice goes from the top back to the bottom.)
+                    amp[v] = (-0.5 * x * x).exp() * smoothstep(p.min(VOICES as f32 - p).min(1.0));
+                    hz[v] = LOWEST * 2f32.powf(p) / self.sr;
+                }
+            }
+            let d = self.depth_s.next();
+            let m = self.env.next() * self.kfade.next();
+            let mut y = 0f32;
+            for v in 0..VOICES {
+                let o = &mut self.osc[v];
+                *o += hz[v];
+                *o -= (*o >= 0.5) as u8 as f32;
+                // A parabola is a sine to within 6 % of its harmonics.
+                let s = 8.0 * *o * (1.0 - 2.0 * o.abs());
+                // (High voices stay plain: their harmonics would fold back.)
+                let e = edge * (1.0 - hz[v] * 8.0).max(0.0);
+                y += amp[v] * (s + (warm(3.0 * s) - s + 0.5 * s * s - 0.25) * e);
+            }
+            let y = y * 0.12 * d * m;
+            buf[2 * f] += y;
+            buf[2 * f + 1] += y;
+        }
+    }
+
     /// LFO-driven inserts: flanger, phaser, filter sweep, trans gate, noise sweep.
     fn modulated(&mut self, buf: &mut [f32], n: usize, t: f64, bpf: f64) {
         let sr = self.sr;
         let period = (t * bpf).max(1e-3); // beats per LFO cycle
         let gate_k = 1.0 - (-1.0 / (0.0012 * sr)).exp();
+        let p = self.param_s.value;
+        let side = 0.5 * p as f64; // flanger, phaser: how far right runs behind left (0 = mono, half a turn = widest)
+        let oct = 2f32.powf(4.0 * p - 2.0); // filter, noise: where the sweep lies
         let mut lfo = [0f32; 2]; // (right a quarter turn behind left: flanger and phaser turn in the stereo field)
         let mut lfo_step = [0f32; 2]; // (flanger: its delay glides between the LFO's points)
         let mut ap_a = [0f32; 2];
@@ -642,11 +789,11 @@ impl FxUnit {
             let m = self.env.next() * self.kfade.next();
             let ph = ((self.phase + f as f64 * bpf) / period).rem_euclid(1.0);
             if f % 16 == 0 {
-                lfo = [wave(ph), wave(ph - 0.25)];
+                lfo = [wave(ph), wave(ph - side)];
                 match self.kind {
                     FxKind::Flanger => {
                         let next = ph + 16.0 * bpf / period;
-                        lfo_step = [(wave(next) - lfo[0]) / 16.0, (wave(next - 0.25) - lfo[1]) / 16.0];
+                        lfo_step = [(wave(next) - lfo[0]) / 16.0, (wave(next - side) - lfo[1]) / 16.0];
                     }
                     FxKind::Phaser => {
                         ap_a = lfo.map(|l| {
@@ -654,13 +801,14 @@ impl FxUnit {
                             (tn - 1.0) / (tn + 1.0)
                         });
                     }
-                    FxKind::Filter => {
-                        let fc = 200.0 * (14000.0f32 / 200.0).powf(lfo[0]);
+                    FxKind::Filter | FxKind::TripletFilter => {
+                        let low = 200.0 * oct;
+                        let fc = low * (14000.0 / low).powf(lfo[0]);
                         self.svf.set(fc, 1.3 + 5.0 * d, sr);
                         self.svf1.set(fc, 0.54, sr);
                     }
                     FxKind::Noise => {
-                        let fc = 400.0 * (9000.0f32 / 400.0).powf(lfo[0]);
+                        let fc = 400.0 * oct.sqrt() * (9000.0f32 / 400.0).powf(lfo[0]);
                         self.nsvf.set(fc, 1.5, sr);
                     }
                     _ => {}
@@ -697,7 +845,7 @@ impl FxUnit {
                         buf[2 * f + c] = x + (wet - x) * m * (0.5 + 0.5 * d);
                     }
                 }
-                FxKind::Filter => {
+                FxKind::Filter | FxKind::TripletFilter => {
                     for c in 0..2 {
                         let x = buf[2 * f + c];
                         let first = self.svf1.tick(c, x).low;
@@ -706,7 +854,7 @@ impl FxUnit {
                     }
                 }
                 FxKind::Trans => {
-                    let open = ph < 0.5;
+                    let open = ph < 0.1 + 0.8 * p as f64; // (the second knob: how long it stays open)
                     let tg = if open { 1.0 } else { 1.0 - d };
                     self.gate += (tg - self.gate) * gate_k;
                     let g = 1.0 - m + m * self.gate;

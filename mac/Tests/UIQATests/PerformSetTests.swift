@@ -254,6 +254,52 @@ extension UIQA {
         #expect(v.accessibilityValue() as? String == "0.2")
     }
 
+    /// The whole way a real drag goes: events posted to the app, through the window, to every knob in the mixer, with
+    /// decks playing. (The tests above call the knob itself: they passed while a drag in the app died after a few points.)
+    @Test(arguments: [2, 4, 6]) func everyKnobFollowsAWholeDrag(_ decks: Int) async throws {
+        try await Self.onScreen { h, app, m in
+            app.router.go(.perform); h.pump(0.8)
+            try await PerformLayoutTests.load(decks)
+            m.setDeckCount(decks); h.pump(1)
+            defer { for d in 0..<decks where m.decks[d].playing { m.togglePlay(d) }; m.deckCount = 2 }
+            for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
+            let root = try #require(h.window.contentView)
+            let knobs = Self.find(root, PerformKnobView.self).filter { !$0.isHiddenOrVeiled && $0.knobEnabled && $0.visibleRect.height > 10 }
+            #expect(knobs.count >= 5 * decks)
+            let w = h.window, high = root.bounds.height
+            func ev(_ t: NSEvent.EventType, _ p: CGPoint) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(with: t, location: NSPoint(x: p.x, y: high - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: w.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            }
+            let real = PerformKnobView.buttonDown
+            defer { PerformKnobView.buttonDown = real }
+            for k in knobs {
+                let name = k.accessibilityLabel() ?? "?", box = k.convert(k.bounds, to: nil)
+                let p = CGPoint(x: box.midX, y: high - box.midY)
+                // Once with the knob holding the mouse, once event by event through the window.
+                for holds in [true, false] {
+                    let was = k.shownValue, way: CGFloat = was > 0.5 ? 60 : -60   // up or down, drifting left like a hand does
+                    let path = (1...20).map { CGPoint(x: p.x - 12 * CGFloat($0) / 20, y: p.y + way * CGFloat($0) / 20) }
+                    PerformKnobView.buttonDown = { holds }
+                    if holds {
+                        for q in path { NSApp.postEvent(try ev(.leftMouseDragged, q), atStart: false) }
+                        NSApp.postEvent(try ev(.leftMouseUp, path[19]), atStart: false)
+                        w.sendEvent(try ev(.leftMouseDown, p))
+                    } else {
+                        w.sendEvent(try ev(.leftMouseDown, p))
+                        for q in path { w.sendEvent(try ev(.leftMouseDragged, q)); h.pump(0.012) }
+                        w.sendEvent(try ev(.leftMouseUp, path[19]))
+                    }
+                    let moved = abs(k.shownValue - was)
+                    print("[knobdrag] \(decks) decks, \(name), \(holds ? "held" : "by event"): \(was) moved \(moved)")
+                    #expect(abs(moved - 0.375) < 0.02, "\(decks) decks, \(name), holds \(holds): a 60 pt drag turned it by \(moved)")
+                    #expect(!k.isHeld, "\(name): still held after the release")
+                    h.pump(0.02)
+                }
+            }
+        }
+    }
+
     @Test func shiftMidDragDoesntJumpTheKnob() throws {
         let v = PerformKnobView()
         v.frame = CGRect(x: 0, y: 0, width: 60, height: 60)

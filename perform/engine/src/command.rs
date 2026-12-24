@@ -211,6 +211,16 @@ pub enum Command {
     /// [fx] Momentary pad FX: `down` sets the unit to `kind`/`beats`/`part` on `deck` and turns it
     /// on; `up` turns it off (if the unit still runs that pad's effect).
     FxPad { unit: u8, deck: u8, kind: crate::fx::FxKind, beats: f64, part: u8, down: bool },
+    /// [xdjaz] The unit's second knob (the X-PAD's parameter), 0..1; 0.5 = as the effect is made.
+    FxParam { unit: u8, value: f64 },
+    /// [xdjaz] FX FREQUENCY: the ranges the effect works on (bits 1 low, 2 mid, 4 high; 7 = all).
+    FxBands { unit: u8, bands: u8 },
+    /// [xdjaz] FX QUANTIZE for all units: on the track's grid, or from the moment of switching on.
+    FxQuantize { on: bool },
+    /// [xdjaz] A tapped tempo for all units; 0 = each track's own.
+    FxTempo { bpm: f64 },
+    /// [xdjaz] The PARAMETER knob of one colour effect, 0..1; 0.5 = as the effect is made.
+    ColourParam { kind: crate::fx::ColourKind, value: f64 },
     /// [fx] Colour FX type for all channels.
     ColourSelect { kind: crate::fx::ColourKind },
     /// [fx] Colour FX knob of a channel: 0..1, 0.5 = off.
@@ -272,8 +282,12 @@ impl Command {
             Command::FxSelect { unit, .. } | Command::FxOn { unit, .. } | Command::FxBeatStep { unit, .. } => {
                 (unit as usize) < crate::fx::FX_UNITS
             }
-            Command::FxBeats { unit, beats } => (unit as usize) < crate::fx::FX_UNITS && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats),
-            Command::FxTime { unit, ms } => (unit as usize) < crate::fx::FX_UNITS && ms.is_finite() && (0.0..=crate::fx::MAX_MS).contains(&ms),
+            Command::FxBeats { unit, beats } => (unit as usize) < crate::fx::FX_UNITS && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats.abs()),
+            Command::FxTime { unit, ms } => (unit as usize) < crate::fx::FX_UNITS && ms.is_finite() && (0.0..=crate::fx::MAX_CYCLE_MS).contains(&ms),
+            Command::FxParam { unit, value } => (unit as usize) < crate::fx::FX_UNITS && value.is_finite(),
+            Command::FxBands { unit, bands } => (unit as usize) < crate::fx::FX_UNITS && bands <= 7,
+            Command::FxTempo { bpm } => bpm == 0.0 || (20.0..=400.0).contains(&bpm),
+            Command::ColourParam { value, .. } => value.is_finite(),
             Command::FxDepth { unit, value } => (unit as usize) < crate::fx::FX_UNITS && value.is_finite(),
             Command::FxChannel { unit, channel } => {
                 (unit as usize) < crate::fx::FX_UNITS && ((channel as usize) < DECKS || channel == crate::fx::MASTER)
@@ -383,6 +397,10 @@ impl Command {
             | Command::FxPart { .. }
             | Command::FxPad { .. }
             | Command::Colour { .. }
+            | Command::FxParam { .. }
+            | Command::FxBands { .. }
+            | Command::FxTempo { .. }
+            | Command::ColourParam { .. }
             | Command::StemPart { .. } => {
                 if !self.is_valid() {
                     return Err(format!(

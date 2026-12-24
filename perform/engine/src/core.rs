@@ -502,6 +502,11 @@ impl Core {
             FxDepth { unit, value } => self.fx[unit as usize].set_depth(value),
             FxOn { unit, on } => self.fx[unit as usize].set_on(on),
             FxChannel { unit, channel } => self.fx[unit as usize].channel = channel,
+            FxParam { unit, value } => self.fx[unit as usize].set_param(value),
+            FxBands { unit, bands } => self.fx[unit as usize].set_bands(bands),
+            FxQuantize { on } => self.fx.iter_mut().for_each(|u| u.quantize = on),
+            FxTempo { bpm } => self.fx.iter_mut().for_each(|u| u.tempo = bpm),
+            ColourParam { kind, value } => self.colour.iter_mut().for_each(|c| c.set_param(kind, value)),
             FxPart { unit, part } => self.fx[unit as usize].part = part,
             FxPad { unit, deck, kind, beats, part, down } => {
                 let u = &mut self.fx[unit as usize];

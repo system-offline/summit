@@ -12,6 +12,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **New color effect: Smash.** Left dirties the bass, mids and highs separately; right squeezes them so everything is up front. The loudness stays about the same.
 - **Warmer echoes.** Echo, Ping Pong, Spiral and Dub Echo repeat like tape: each repeat a little darker and rounder. Delay stays clean.
 - **Cleaner reverb, wider flanger and phaser.** Reverb and Space leave the bass out of the room; flanger and phaser move between left and right and can be pushed harder.
+- **All of the XDJ-AZ's effects.** New: Triplet Filter, Triplet Roll and Mobius. The sliders button beside each unit's ON opens an X-PAD, LOW / MID / HI ranges, a second knob for the effect, Quantize and Tap. Color FX have a PARAM knob. Long effects (16 to 64 beats) now really last that long.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

@@ -17,6 +17,9 @@ pub struct ColourFx {
     next: Option<ColourKind>,
     pub value: f64,
     amt: Smooth,
+    /// The PARAMETER knob, per effect; 0.5 = as the effect is made.
+    param_by: [f64; 9],
+    param: Smooth,
     kfade: Ramp,
     lp: Svf,
     hp: Svf,
@@ -55,6 +58,8 @@ impl ColourFx {
             next: None,
             value: 0.5,
             amt: Smooth::new(0.0, sr, 15.0),
+            param_by: [0.5; 9],
+            param: Smooth::new(0.5, sr, 20.0),
             kfade,
             lp: Svf::new(18000.0, 0.8, sr),
             hp: Svf::new(20.0, 0.8, sr),
@@ -97,6 +102,7 @@ impl ColourFx {
     fn switch(&mut self, k: ColourKind) {
         self.kind = k;
         self.next = None;
+        self.param = Smooth::new(self.param_by[k.index()] as f32, self.sr, 20.0);
         self.lp.reset();
         self.hp.reset();
         self.bp.reset();
@@ -124,6 +130,15 @@ impl ColourFx {
         self.value = v.clamp(0.0, 1.0);
         self.amt.set(Self::signed(self.value));
         self.dj.set_knob(self.value);
+    }
+
+    /// PARAMETER of one effect: Space and Dub Echo feedback, Sweep's centre, Noise's volume, how hard Crush crushes, how
+    /// much Smash. (The Filter's is its resonance: `set_filter_shape`.)
+    pub fn set_param(&mut self, k: ColourKind, v: f64) {
+        self.param_by[k.index()] = v.clamp(0.0, 1.0);
+        if k == self.kind {
+            self.param.set(v.clamp(0.0, 1.0) as f32);
+        }
     }
 
     /// Resonance, width and drive of the Filter.
@@ -154,7 +169,7 @@ impl ColourFx {
     /// [perf] Space, `REV_RUN` frames at once (the same as frame by frame).
     fn space_run(&mut self, buf: &mut [f32; 2 * REV_RUN], peak: &mut f32) {
         let a = self.amt.value;
-        self.rev.set(1.2 + 3.5 * a.abs(), if a < 0.0 { 0.75 } else { 0.1 });
+        self.rev.set((1.2 + 3.5 * a.abs()) * 2f32.powf(3.0 * self.param.value - 1.5), if a < 0.0 { 0.75 } else { 0.1 });
         let mut wet = [0f32; 2 * REV_RUN];
         let mut fade = [0f32; REV_RUN];
         for ((w, x), kf) in wet.chunks_exact_mut(2).zip(buf.chunks_exact(2)).zip(&mut fade) {
@@ -226,11 +241,17 @@ impl ColourFx {
                             self.hp.set(20.0 * (9000.0f32 / 20.0).powf(x), q, sr);
                         }
                     }
-                    ColourKind::Sweep => self.bp.set(250.0 * (7000.0f32 / 250.0).powf(x), 1.8 + 3.0 * x, sr),
-                    ColourKind::Space => self.rev.set(1.2 + 3.5 * x, if a < 0.0 { 0.75 } else { 0.1 }),
+                    // Left a notch that widens, right a band that narrows; PARAMETER says where.
+                    ColourKind::Sweep => {
+                        let q = if a < 0.0 { 6.0 * (0.25f32 / 6.0).powf(x) } else { 0.3 * (8.0f32 / 0.3).powf(x) };
+                        self.bp.set(200.0 * (8000.0f32 / 200.0).powf(self.param.value), q, sr);
+                    }
+                    ColourKind::Crush => self.hp.set(20.0 * (2500.0f32 / 20.0).powf(x), 0.7, sr),
+                    ColourKind::Space => self.rev.set((1.2 + 3.5 * x) * 2f32.powf(3.0 * self.param.value - 1.5), if a < 0.0 { 0.75 } else { 0.1 }),
                     _ => {}
                 }
             }
+            let p = self.param.next();
             let a_now = self.amt.next();
             let x_amt = a_now.abs();
             let kf = self.kfade.next();
@@ -248,7 +269,7 @@ impl ColourFx {
                     for c in 0..2 {
                         let s = self.bp.tick(c, x[c]);
                         // Left: notch sweep; right: band-pass sweep.
-                        let v = if a < 0.0 { x[c] - s.band } else { s.band * 1.6 };
+                        let v = if a < 0.0 { x[c] - s.band } else { s.band * (1.0 + 1.5 * x_amt) };
                         y[c] = x[c] + (v - x[c]) * w;
                     }
                 }
@@ -260,7 +281,7 @@ impl ColourFx {
                 ColourKind::DubEcho => {
                     self.delay_s += (t - self.delay_s) * 0.0005;
                     let tap = self.ring.tap(self.delay_s);
-                    let fb = 0.35 + 0.5 * x_amt;
+                    let fb = (0.35 + 0.5 * x_amt + 0.7 * (p - 0.5)).clamp(0.0, 0.98); // (the warmth in the loop holds it)
                     let mut wv = [0f32; 2];
                     // (At the centre the tail keeps the side it was on.)
                     let to = if a < 0.0 { 0.0 } else if a > 0.0 { 1.0 } else { self.side };
@@ -279,17 +300,18 @@ impl ColourFx {
                     for c in 0..2 {
                         let nz = self.rng.next();
                         let v = if a < 0.0 { self.lp.tick(c, nz).low } else { self.hp.tick(c, nz).high };
-                        y[c] = x[c] + v * 0.3 * w * x_amt.sqrt();
+                        y[c] = x[c] + v * 0.6 * p * w * x_amt.sqrt();
                     }
                 }
                 ColourKind::Crush => {
-                    // Left: fewer bits; right: lower sample rate (hold), both with the amount.
-                    if crush_of.0 != x_amt {
-                        let bits = 16.0 - 12.0 * x_amt;
-                        crush_of = (x_amt, 2f32.powf(bits - 1.0));
+                    // Left: fewer bits; right: a lower sample rate (hold) through a high-pass that climbs. PARAMETER: how hard.
+                    let hard = x_amt * (0.5 + p);
+                    if crush_of.0 != hard {
+                        let bits = (16.0 - 12.0 * hard).max(1.5);
+                        crush_of = (hard, 2f32.powf(bits - 1.0));
                     }
                     let q = crush_of.1;
-                    let hold = 1.0 + 15.0 * x_amt;
+                    let hold = 1.0 + 15.0 * hard;
                     self.hold_n += 1.0;
                     if self.hold_n >= hold || a < 0.0 {
                         self.hold_n = 0.0;
@@ -297,13 +319,14 @@ impl ColourFx {
                     }
                     for c in 0..2 {
                         let v = (self.hold[c] * q).round() / q;
+                        let v = if a > 0.0 { self.hp.tick(c, v).high } else { v };
                         y[c] = x[c] + (v - x[c]) * w;
                     }
                 }
                 ColourKind::Smash => {
                     let v = self.smash.tick(x, a_now);
                     for c in 0..2 {
-                        y[c] = x[c] + (v[c] - x[c]) * w;
+                        y[c] = x[c] + (v[c] - x[c]) * w * (2.0 * p).min(1.0);
                     }
                 }
                 ColourKind::Pitch => {

@@ -67,6 +67,7 @@ final class PerformFXStripView: RailBox {
     private var units: [FXUnitViews] = []
     private let colourLabel = RailLabel()
     private let colourMenu = RailPullDownKey()
+    private let colourParam = PerformKnobView()
     private var colourKnobs: [PerformKnobView] = []
     private let padDot = CALayer()
     private let padLabel = RailLabel()
@@ -103,6 +104,11 @@ final class PerformFXStripView: RailBox {
             k.setAccessibilityLabel(PerformFXS.colourKnob(performDeckLetter(d)))
             colourKnobs.append(k); addSubview(k)
         }
+        let fx = self.fx
+        colourParam.configure(label: "", get: { fx.colourParam }, set: { fx.colourParam = $0 }, defaultValue: 0.5, size: 22, color: NSTokens.faint,
+                              format: { _ in "PAR" })
+        colourParam.textDY = PerformKnobView.knobTextDY
+        addSubview(colourParam)
         padDot.cornerRadius = 2.5
         padDot.backgroundColor = NSTokens.sign.cgColor
         layer?.addSublayer(padDot)
@@ -292,6 +298,11 @@ final class PerformFXStripView: RailBox {
 
     private func configureColour(_ c: FXColourState, deckCount: Int) {
         colourMenu.title = RailText.attr(PerformFXS.colourName(c.kind), RailText.label(10.5), c.kind == "off" ? NSTokens.faint : NSTokens.text)
+        let par = PerformFXS.colourParam(c.kind)
+        colourParam.knobEnabled = par != nil
+        colourParam.alphaValue = par == nil ? 0.45 : 1
+        colourParam.toolTip = par
+        colourParam.setColor(par == nil ? NSTokens.faint : NSColor(Tokens.cyan))
         for (d, k) in colourKnobs.enumerated() {
             let on = c.active.indices.contains(d) && c.active[d]
             k.setColor(on ? NSColor(Tokens.cyan) : NSTokens.faint)
@@ -310,6 +321,7 @@ final class PerformFXStripView: RailBox {
         }
         items.append(Item(view: colourMenu, w: compact ? 76 : 96, h: 20))
         for d in 0..<deckCount { items.append(Item(view: colourKnobs[d], w: 22, h: Self.knobHeight)) }
+        items.append(Item(view: colourParam, w: 24, h: Self.knobHeight, gap: 10))
         return items
     }
 
@@ -384,6 +396,7 @@ final class PerformFXStripView: RailBox {
         let beat = RailGroup()
         let knob = PerformKnobView()
         let on = RailKey()
+        let more = RailKey()
         let channels = RailGroup()
         let parts = RailGroup()
         let partsMenu = RailPullDownKey()
@@ -398,7 +411,7 @@ final class PerformFXStripView: RailBox {
             self.u = u
             // Below the colour label: the order the strip's init had (its units, then the colour row), also when a
             // unit comes later ([margins] sliced build).
-            for v in [label, picker, beat, knob, on, channels, parts, partsMenu, prep, prepX] as [NSView] {
+            for v in [label, picker, beat, knob, on, more, channels, parts, partsMenu, prep, prepX] as [NSView] {
                 if strip.colourLabel.superview === strip { strip.addSubview(v, positioned: .below, relativeTo: strip.colourLabel) } else { strip.addSubview(v) }
             }
             picker.help = PerformFXS.pickHelp
@@ -421,6 +434,12 @@ final class PerformFXStripView: RailBox {
             knob.setAccessibilityLabel(PerformFXS.depthHelp)
             on.help = PerformFXS.onHelp(u)
             on.action = { fx.toggle(u) }
+            more.help = PerformFXS.more
+            more.setAccessibilityLabel(PerformFXS.more)
+            more.action = { [weak more] in
+                guard let more else { return }
+                PKPopover.show(PKFXPanel(u: u), state: PKScreenState(), from: more, below: false, width: 420)
+            }
             partsMenu.help = PerformFXS.allHelp
             partsMenu.indicator = false
             partsMenu.build = { [weak self] m in self?.buildParts(m) }
@@ -433,7 +452,7 @@ final class PerformFXStripView: RailBox {
         private func step(_ dir: Int) {
             let opt = NSEvent.modifierFlags.contains(.option)
             if s.ms > 0 {
-                fx.setMs(u, dir < 0 ? max(1, opt ? s.ms - 10 : s.ms / 2) : min(4000, opt ? s.ms + 10 : s.ms * 2))
+                fx.setMs(u, dir < 0 ? max(1, opt ? s.ms - 10 : s.ms / 2) : min(PerformFXS.maxMs(s.kind), opt ? s.ms + 10 : s.ms * 2))
             } else { fx.beatStep(u, dir) }
         }
         private func toggleMs() { if s.ms > 0 { fx.setBeats(u, s.beats) } else { fx.setMs(u, PerformFXModel.freeMs(s)) } }
@@ -462,6 +481,7 @@ final class PerformFXStripView: RailBox {
             beat.keys[3].face = RailKey.Face(title: PerformFXS.ms, lit: msMode, width: 28, height: 24)
             knob.setColor(s.on ? NSTokens.sign : NSTokens.faint)
             on.face = RailKey.Face(title: PerformFXS.on, lit: s.on, width: 34, height: 24)
+            more.face = RailKey.Face(icon: "slider.horizontal.3", lit: fx.bands[u] != 7 || fx.tempo > 0 || !fx.quantize || fx.param(u) != 0.5, width: 24, height: 24)
             channels.setCount(deckCount + 1)
             for d in 0...deckCount {
                 let k = channels.keys[d], master = d == deckCount
@@ -518,6 +538,7 @@ final class PerformFXStripView: RailBox {
             r.append(Item(view: beat, w: beat.groupWidth, h: 24))
             r.append(Item(view: knob, w: 22, h: PerformFXStripView.knobHeight))
             r.append(Item(view: on, w: on.keyWidth, h: 24))
+            r.append(Item(view: more, w: 24, h: 24))
             r.append(Item(view: channels, w: channels.groupWidth, h: 24))
             if prepping {
                 // HStack(spacing 4) of PREPARE and ×: one item whose width includes the gap; place both.
