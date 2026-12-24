@@ -554,6 +554,7 @@ impl Core {
             }
             BuildSelect { kind } => self.build.iter_mut().for_each(|b| b.set_kind(kind)),
             Build { deck, value } => self.build[deck as usize].set_value(value),
+            BuildHold { deck, beats } => self.build[deck as usize].hold(beats),
             BuildRelease { deck } => self.build[deck as usize].release(),
             StemPart { deck, part, action } => self.decks[deck as usize].stems.command_part(part, action),
             Colour { deck, value } => {

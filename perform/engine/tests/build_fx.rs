@@ -1,5 +1,7 @@
 //! Build (fx/build.rs): as loud as the track all along, no clicks, and a drop that is the track itself on the beat.
-use perform_engine::fx::{Build, BuildKind, Clock};
+mod common;
+use perform_engine::fx::{Build, BuildKind, Clock, ColourKind, FxKind};
+use perform_engine::Command;
 use std::f64::consts::PI;
 
 const SR: u32 = 48000;
@@ -222,6 +224,42 @@ fn off_is_off_and_letting_go_works_anywhere() {
     }
 }
 
+/// A pad: up by itself in the beats asked for, and away on the beat when it is let go; the knob (at home) stays out of it.
+#[test]
+fn a_held_pad_builds_by_itself() {
+    let x = song(24, SR, true);
+    for beats in [8.0, -8.0] {
+        let mut b = Build::new(SR, 7);
+        b.set_kind(BuildKind::Pump);
+        let mut y = x.clone();
+        for (i, c) in y.chunks_mut(2 * 240).enumerate() {
+            let i = i * 240;
+            if i == 240 * 400 {
+                b.hold(beats); // beat 4.17
+            }
+            let now = i as f64 / SR as f64 * BPM / 60.0;
+            if (8.1..8.12).contains(&now) {
+                assert!((b.amount() - 0.49).abs() < 0.06, "{}", b.amount());
+            }
+            if (13.0..13.02).contains(&now) {
+                assert!(b.amount() > 0.98);
+            }
+            if i == at(15.5, SR) / 240 * 240 {
+                b.release();
+                assert!(b.waiting() && !b.spent());
+            }
+            let n = c.len() / 2;
+            b.process(c, n, clock(i, SR, true), true, true);
+        }
+        let r = 2 * (at(16.0, SR) - 250)..x.len();
+        assert_eq!(y[r.clone()], x[r]);
+        assert!(!b.sounding());
+    }
+    for bad in ["0.0", "0.5", "65", "-65"] {
+        assert!(Command::from_json(&format!(r#"{{"type":"build_hold","deck":0,"beats":{bad}}}"#)).is_err());
+    }
+}
+
 #[test]
 fn tame_and_cheap() {
     for sr in [44100, 48000, 96000] {
@@ -239,6 +277,9 @@ fn tame_and_cheap() {
             if k % 31 == 0 {
                 b.set_kind(BuildKind::ALL[k / 31 % 4]);
             }
+            if k % 53 == 0 {
+                b.hold(if k % 2 == 0 { 4.0 } else { -1.0 });
+            }
             if k % 47 == 0 {
                 b.release();
             }
@@ -255,5 +296,64 @@ fn tame_and_cheap() {
             std::hint::black_box(run(kind, &x, SR, 256, true, |_| Some(v)));
             println!("[cpu] build {} at {v}: {:.2} % of a core", kind.name(), t.elapsed().as_secs_f64() / (40.0 * 60.0 / BPM) * 100.0);
         }
+    }
+}
+
+/// Through the whole engine: the commands as the app sends them, the drop on the track's own beat, beside a colour and a
+/// beat effect, and on the outputs for a hardware mixer (an XDJ-AZ).
+#[test]
+fn in_the_engine() {
+    for (kind, hardware, others) in [("pump", false, false), ("roll", true, false), ("lift", false, true)] {
+        let play = |build: bool| {
+            let (mut core, mut h) = common::core();
+            common::unity_mixer(&mut h);
+            core.set_bypass_fx(hardware);
+            common::load(&mut h, 0, song(24, common::SR, true), Some(BPM));
+            let mut out = common::render(&mut core, 512);
+            out.clear();
+            if others {
+                h.command(Command::ColourSelect { kind: ColourKind::Space }).unwrap();
+                h.command(Command::Colour { deck: 0, value: 0.8 }).unwrap();
+                h.command(Command::FxSelect { unit: 0, kind: FxKind::Flanger }).unwrap();
+                h.command(Command::FxChannel { unit: 0, channel: 0 }).unwrap();
+                h.command(Command::FxOn { unit: 0, on: true }).unwrap();
+            }
+            let send = |h: &mut perform_engine::core::CoreHandle, s: &str| h.command(Command::from_json(s).unwrap()).unwrap();
+            send(&mut h, &format!(r#"{{"type":"build_select","kind":"{kind}"}}"#));
+            h.command(Command::Play { deck: 0 }).unwrap();
+            let per = 60.0 / BPM * common::SR as f64;
+            let until = |b: f64| (b * per) as usize;
+            out.extend(common::render(&mut core, until(4.0)));
+            if build {
+                send(&mut h, r#"{"type":"build","deck":0,"value":0.95}"#);
+            }
+            out.extend(common::render(&mut core, until(11.5) - until(4.0)));
+            let s = common::snap(&mut h);
+            assert_eq!(s.build.active[0], build);
+            assert!(!build || s.build.amount[0] > 0.8);
+            if build {
+                send(&mut h, r#"{"type":"build_release","deck":0}"#);
+            }
+            out.extend(common::render(&mut core, 256));
+            assert_eq!(common::snap(&mut h).build.waiting[0], build);
+            out.extend(common::render(&mut core, until(20.0) - until(11.5)));
+            let s = common::snap(&mut h);
+            assert!(!s.build.active[0] && s.build.spent[0] == build);
+            out
+        };
+        let (dry, wet) = (play(false), play(true));
+        let w = dry.len() / (dry.len() / 2) / 2; // (stereo)
+        assert_eq!(w, 1);
+        let per = 60.0 / BPM * common::SR as f64;
+        let part = |a: f64, b: f64| 2 * (a * per) as usize..2 * (b * per) as usize;
+        let differ = |a: f64, b: f64| { let r = part(a, b); let d: Vec<f32> = wet[r.clone()].iter().zip(&dry[r]).map(|(a, b)| a - b).collect(); peak(&d) };
+        println!("[build] {kind}, hardware mixer {hardware}, others {others}: before {:.5}, building {:.3}, beat 12 {:.5}, beat 19 {:.6}", differ(0.0, 3.9), differ(5.0, 11.9), differ(12.0, 12.2), differ(19.0, 19.9));
+        assert_eq!(differ(0.0, 3.9), 0.0);
+        assert!(differ(5.0, 11.9) > 0.1);
+        if !others {
+            assert!(differ(12.0, 13.0) < if kind == "pump" { 1e-6 } else { 0.03 });
+            assert!(differ(13.0, 19.9) < 1e-6);
+        }
+        assert!(differ(19.0, 19.9) < 0.02);
     }
 }

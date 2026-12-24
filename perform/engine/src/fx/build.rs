@@ -4,6 +4,9 @@
 //! **The knob** has its centre in the middle, like every colour knob: off. To the right the sound thins out from below, to
 //! the left it closes down from above; the flavor does the rest, more of it the further from the centre.
 //!
+//! **A pad** can play it too, where no knob is to be had (XDJ-AZ): held down, the build goes up by itself over so many beats
+//! (`hold`); let go, it lets go.
+//!
 //! **The flavors** are different ideas, not one chain with other numbers:
 //! - **Lift**: into the air. A hall opens behind, an endless phaser climbs through the music (falls, to the left) and a
 //!   band of noise rises with it.
@@ -18,7 +21,9 @@
 //! beat just gone, and lets go at once; so it does without a grid to trust, or when the deck stops.
 //!
 //! **Loudness**: what comes out is held to the loudness of what went in (measured roughly as BS.1770 does, over 0.3 s),
-//! going down by 1 dB as the knob opens: a build must never be louder than its drop.
+//! going down by 1 dB as the knob opens: a build must never be louder than its drop. Its peaks are held near the track's own,
+//! or the thinned-out sound, all attacks, would lean on the master's limiter. (Closing down to the left gets quieter: the
+//! bass alone can't carry the loudness of the whole.)
 //!
 //! What it follows: the "one knob, then let go" of Pioneer's Merge FX and the RMX-1000, and Dada Life's Endless Smile
 //! (reviewers: each preset soon sounds familiar, hence flavors that share as little as they can). It only ever works on its
@@ -51,6 +56,9 @@ const TRIM_DB: f32 = -1.0;
 /// Loudness is made up by this much at most (dB).
 const MOST_DB: f32 = 12.0;
 
+/// Peaks may stand this far over the track's own (1.5 dB).
+const PEAK: f32 = 1.19;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildKind {
@@ -75,7 +83,7 @@ impl BuildKind {
     fn tail(self) -> f32 {
         match self {
             BuildKind::Lift => 0.3,
-            BuildKind::Echo => 0.35,
+            BuildKind::Echo => 0.22,
             BuildKind::Roll | BuildKind::Pump => 0.0,
         }
     }
@@ -179,6 +187,8 @@ pub struct Build {
     /// Let go: frames it may still wait for the beat.
     waiting: Option<f64>,
     spent: bool,
+    /// A held pad turns the knob: this much a frame, for one beat a frame of the clock (0 = no pad).
+    auto: f32,
     /// Built against dry, and the change of flavor.
     mix: Ramp,
     k: Ramp,
@@ -220,6 +230,11 @@ pub struct Build {
     dry_l: Loud,
     out_l: Loud,
     loud_k: f32,
+    /// Peaks: the track's lately, the build's now.
+    top: f32,
+    out_top: f32,
+    guard: f32,
+    guard_k: [f32; 3],
 }
 
 fn mix_hz(a: f32, b: f32, x: f32) -> f32 {
@@ -262,6 +277,7 @@ impl Build {
             side: 1.0,
             waiting: None,
             spent: false,
+            auto: 0.0,
             mix: Ramp::new(sr, BACK_S as f32 * 1000.0),
             k: up(10.0),
             wet: 0.0,
@@ -299,6 +315,10 @@ impl Build {
             dry_l: Loud::new(sr),
             out_l: Loud::new(sr),
             loud_k: 1.0 - (-1.0 / (0.3 * sr)).exp(),
+            top: 0.0,
+            out_top: 0.0,
+            guard: 1.0,
+            guard_k: [2.5, 0.06, 0.0007].map(|s| 1.0 - (-1.0 / (s * sr)).exp()),
         }
     }
 
@@ -322,14 +342,29 @@ impl Build {
     pub fn set_value(&mut self, v: f64) {
         self.value = v.clamp(0.0, 1.0);
         self.knob = super::ColourFx::signed(self.value);
+        self.auto = 0.0; // (the hand wins)
         if self.knob == 0.0 {
             self.spent = false;
         }
     }
 
+    /// Go up by itself over `beats` from where it is, to the right (negative: to the left), until `release`.
+    pub fn hold(&mut self, beats: f64) {
+        self.auto = (1.0 / beats) as f32;
+        self.spent = false;
+        if self.knob * self.auto <= 0.0 {
+            self.knob = 1e-4f32.copysign(self.auto);
+        }
+    }
+
     /// Let go now, on the next beat, wherever the knob is.
     pub fn release(&mut self) {
-        if self.knob != 0.0 || self.mix.v > 0.0 {
+        if self.auto != 0.0 {
+            // The pad is up: the real knob counts again, once it has been home.
+            (self.auto, self.knob) = (0.0, super::ColourFx::signed(self.value));
+            self.spent = self.knob != 0.0;
+            self.let_go();
+        } else if self.knob != 0.0 || self.mix.v > 0.0 {
             self.spent = self.knob != 0.0;
             self.let_go();
         }
@@ -384,6 +419,7 @@ impl Build {
         (self.phaser.value, self.depth.value) = (0.0, 0.0);
         self.dry_l.reset();
         self.out_l.reset();
+        (self.top, self.out_top, self.guard) = (0.0, 0.0, 1.0);
         (self.tail, self.quiet, self.wet) = (false, 0.0, 0.0);
     }
 
@@ -422,6 +458,9 @@ impl Build {
             (self.kind, self.mix.v) = (to, mix);
             self.k.target = 1.0;
         }
+        if self.auto != 0.0 && running {
+            self.knob = (self.knob + self.auto * (TICK as f64 * self.bpf) as f32).clamp(-1.0, 1.0);
+        }
         let want = if self.spent || !running { 0.0 } else { self.knob };
         if want != 0.0 && (self.mix.v == 0.0 || self.waiting.is_none()) && (self.mix.v == 0.0 || want.signum() == self.side) {
             if self.mix.v == 0.0 && self.mix.target == 0.0 {
@@ -458,7 +497,7 @@ impl Build {
         let (mut noise, mut room, mut send, mut body) = (0.0, 0.0, 0.0, 1.0);
         let hz = match (kind, up) {
             (BuildKind::Lift, true) => mix_hz(22.0, 620.0, a.powf(1.15)),
-            (BuildKind::Lift, false) => mix_hz(16000.0, 420.0, a.powf(0.85)),
+            (BuildKind::Lift, false) => mix_hz(16000.0, 700.0, a.powf(0.9)),
             (BuildKind::Echo, true) => mix_hz(22.0, 260.0, a),
             (BuildKind::Echo, false) => mix_hz(16000.0, 1300.0, a),
             (BuildKind::Roll, true) => mix_hz(22.0, 380.0, a),
@@ -636,7 +675,7 @@ impl Build {
             }
         }
         let tail = kind.tail();
-        let (rise, fall) = (1.0 / (0.01 * self.sr), 1.0 / (0.02 * self.sr));
+        let (rise, fall) = (1.0 / (0.01 * self.sr), 1.0 / (0.008 * self.sr));
         for (f, ((x, b), w)) in x.chunks_exact_mut(2).zip(body.chunks_exact(2)).zip(wets.chunks_exact(2)).enumerate() {
             if f == go {
                 self.mix.target = 0.0;
@@ -650,7 +689,14 @@ impl Build {
                 let y = [b[0] + w[0] * self.wet, b[1] + w[1] * self.wet];
                 self.dry_l.put(dry, self.loud_k);
                 self.out_l.put(y, self.loud_k);
+                // Peaks no higher than the track's.
+                let (d, o) = (dry[0].abs().max(dry[1].abs()), g * y[0].abs().max(y[1].abs()));
+                self.top = d.max(self.top - self.top * self.guard_k[0]);
+                self.out_top = o.max(self.out_top - self.out_top * self.guard_k[1]);
+                let to = if self.out_top > PEAK * self.top && self.top > 1e-4 { PEAK * self.top / self.out_top } else { 1.0 };
+                self.guard += (to - self.guard) * self.guard_k[2];
             }
+            let g = g * self.guard;
             let s = smoothstep(m) * k;
             for c in 0..2 {
                 // (At nought the track itself, bit for bit, and what still rings.)
