@@ -61,6 +61,7 @@ struct SignalsmithStretch {
 		}
 		
 		prevInputOffset = -1;
+		aheadActive = false;
 		clearBands();
 		silenceCounter = 0;
 		didSeek = false;
@@ -80,12 +81,16 @@ struct SignalsmithStretch {
 	void configure(int nChannels, int blockSamples, int intervalSamples, bool splitComputation=false) {
 		_splitComputation = splitComputation;
 		channels = nChannels;
-		stft.configure(channels, channels, blockSamples, intervalSamples + 1);
+		// [Summit] Room for the input of the next block while the last one's is still there: see `aheadWanted()`.
+		maxAhead = splitComputation ? 0 : 2*intervalSamples;
+		aheadActive = false;
+		stft.configure(channels, channels, blockSamples, intervalSamples + 1 + maxAhead);
 		stft.setInterval(intervalSamples, stft.kaiser);
 		stft.reset(0.1);
 		stashedInput = stft.input;
 		stashedOutput = stft.output;
 		tmpBuffer.resize(blockSamples + intervalSamples);
+		blockTime.assign(channels*stft.fftSamples(), 0);
 
 		bands = int(stft.bands());
 		bandStride = size_t(bands) + 2*bandPad;
@@ -96,6 +101,7 @@ struct SignalsmithStretch {
 		smoothedEnergy.resize(bands);
 		outputMap.resize(bands);
 		predEnergy.assign(channels*bandStride, 0);
+		workEnergy.assign(channels*bandStride, 0);
 		predR.assign(channels*bandStride, 0);
 		predI.assign(channels*bandStride, 0);
 		for (auto *v : {&shortR, &shortI, &longR, &longI, &upShortR, &upShortI, &upLongR, &upLongI}) v->assign(channels*bandStride, 0);
@@ -108,6 +114,7 @@ struct SignalsmithStretch {
 
 	/// Frequency multiplier, and optional tonality limit (as multiple of sample-rate)
 	void setTransposeFactor(Sample multiplier, Sample tonalityLimit=0) {
+		aheadActive = false;
 		freqMultiplier = multiplier;
 		if (tonalityLimit > 0) {
 			freqTonalityLimit = tonalityLimit/std::sqrt(multiplier); // compromise between input and output limits
@@ -121,10 +128,12 @@ struct SignalsmithStretch {
 	}
 	// Sets a custom frequency map - should be monotonically increasing
 	void setFreqMap(std::function<Sample(Sample)> inputToOutput) {
+		aheadActive = false;
 		customFreqMap = inputToOutput;
 	}
 
 	void setFormantFactor(Sample multiplier, bool compensatePitch=false) {
+		aheadActive = false;
 		formantMultiplier = multiplier;
 		invFormantMultiplier = 1/multiplier;
 		formantCompensation = compensatePitch;
@@ -140,6 +149,7 @@ struct SignalsmithStretch {
 	// Provide previous input ("pre-roll"), without affecting the speed calculation.  You should ideally feed it one block-length + one interval
 	template<class Inputs>
 	void seek(Inputs &&inputs, int inputSamples, double playbackRate) {
+		aheadActive = false;
 		tmpBuffer.resize(0);
 		tmpBuffer.resize(stft.blockSamples() + stft.defaultInterval());
 
@@ -166,6 +176,61 @@ struct SignalsmithStretch {
 		seekTimeFactor = (playbackRate*stft.defaultInterval() > 1) ? 1/playbackRate : stft.defaultInterval();
 	}
 	
+	// [Summit] Working ahead. Every interval a whole block is analysed, predicted and synthesised at once. A caller who
+	// knows its next input (a player with the track in memory) can have that done bit by bit between `.process()`
+	// calls instead, without any delay: it says what the input up to the next block will be, and `.process()` checks
+	// that this is what it then gets. If not (or if nothing was said), the block is computed there and then, as
+	// always. The output is the same bit for bit either way.
+
+	/// Output samples before the next block, or -1 if there's nothing to do ahead.
+	int samplesToBlock() const {
+		if (!maxAhead || didSeek || silenceCounter >= 2*stft.blockSamples() || blockProcess.samplesSinceLast > stft.defaultInterval()) return -1;
+		if (formantMultiplier != 1 || formantCompensation) return -1; // (keeps state from block to block)
+		return int(stft.defaultInterval() - blockProcess.samplesSinceLast);
+	}
+	/// The next block comes after `inputSamples` more input. Returns how many of them it hasn't been told yet, and the
+	/// place of the first of those in `offset`. If the answer isn't what it was, starts again.
+	int aheadWanted(int inputSamples, int &offset) {
+		if (!aheadActive || aheadEnd != inputTotal + inputSamples) {
+			aheadActive = false;
+			int inputInterval = inputSamples - prevInputOffset;
+			// (Very slow playback uses random numbers: only in their turn.)
+			if (inputSamples < 0 || inputSamples > maxAhead || inputInterval <= 0 || stft.defaultInterval() > maxCleanStretch*inputInterval) return -1;
+			aheadActive = true;
+			aheadEnd = inputTotal + inputSamples;
+			aheadKnown = inputTotal;
+			startBlock(inputInterval);
+		}
+		aheadKnown = std::max(aheadKnown, inputTotal);
+		offset = int(aheadKnown - inputTotal);
+		return int(aheadEnd - aheadKnown);
+	}
+	/// Takes the next `inputSamples` of what was wanted, and does this call's share of the work if `calls` more like it
+	/// (this one included) come before the block.
+	template<class Inputs>
+	void workAhead(Inputs &&inputs, int inputSamples, int calls) {
+		if (!aheadActive) return;
+		size_t offset = size_t(aheadKnown - inputTotal);
+		inputSamples = std::min<int>(inputSamples, int(aheadEnd - aheadKnown));
+		if (inputSamples > 0) {
+			tmpBuffer.resize(inputSamples);
+			for (int c = 0; c < channels; ++c) {
+				auto &&inputChannel = inputs[c];
+				for (int i = 0; i < inputSamples; ++i) tmpBuffer[i] = inputChannel[i];
+				stft.writeInput(c, offset, inputSamples, tmpBuffer.data());
+			}
+			aheadKnown += inputSamples;
+		}
+		size_t end = blockProcess.steps - 1 - channels; // all but adding it to the output
+		size_t left = end - std::min(end, blockProcess.step);
+		size_t share = (left + std::max(calls, 1) - 1)/std::max(calls, 1);
+		for (; share > 0; --share) {
+			bool past = blockProcess.reanalysePrev && blockProcess.step < size_t(channels);
+			if (aheadKnown + (past ? stft.defaultInterval() : 0) < aheadEnd) return; // needs input we don't know yet
+			blockStep(blockProcess.step++, size_t(aheadEnd - inputTotal));
+		}
+	}
+
 	template<class Inputs, class Outputs>
 	void process(Inputs &&inputs, int inputSamples, Outputs &&outputs, int outputSamples) {
 #ifdef SIGNALSMITH_STRETCH_PROFILE_PROCESS_START
@@ -182,9 +247,14 @@ struct SignalsmithStretch {
 				for (int i = 0; i < length; ++i) {
 					tmpBuffer[i] = inputBuffer[i + offset];
 				}
+				if (aheadActive) { // is it what we were told?
+					size_t told = aheadKnown > inputTotal ? size_t(aheadKnown - inputTotal) : 0;
+					if (offset != prevCopiedInput || stft.inputDiffers(c, std::min<size_t>(told, length), tmpBuffer.data())) aheadActive = false;
+				}
 				stft.writeInput(c, length, tmpBuffer.data());
 			}
 			stft.moveInput(length);
+			inputTotal += toIndex - prevCopiedInput;
 			prevCopiedInput = toIndex;
 		};
 
@@ -201,9 +271,10 @@ struct SignalsmithStretch {
 			if (silenceCounter >= 2*stft.blockSamples()) {
 				if (silenceFirst) { // first block of silence processing
 					silenceFirst = false;
+					aheadActive = false;
 					//stft.reset();
 					blockProcess = {};
-					for (auto *v : {&inputR, &inputI, &prevR, &prevI, &outputR, &outputI, &inputEnergy}) {
+					for (auto *v : {&prevR, &prevI, &outputR, &outputI, &inputEnergy}) {
 						for (auto &x : *v) x = 0;
 					}
 				}
@@ -236,11 +307,10 @@ struct SignalsmithStretch {
 			silenceFirst = true;
 		}
 		
-		for (int outputIndex = 0; outputIndex < outputSamples; ++outputIndex) {
+		int outputIndex = 0;
+		while (outputIndex < outputSamples) {
 			bool newBlock = blockProcess.samplesSinceLast >= stft.defaultInterval();
 			if (newBlock) {
-				blockProcess.step = 0;
-				blockProcess.steps = 0; // how many processing steps this block will have
 				blockProcess.samplesSinceLast = 0;
 				
 				// Time to process a spectrum!  Where should it come from in the input?
@@ -255,26 +325,11 @@ struct SignalsmithStretch {
 					stft.moveOutput(stft.defaultInterval()); // the actual input jumps forward in time by one interval, ready for the synthesis
 				}
 
-				blockProcess.newSpectrum = didSeek || (inputInterval > 0);
-				blockProcess.mappedFrequencies = customFreqMap || freqMultiplier != 1;
-				if (blockProcess.newSpectrum) {
-					// make sure the previous input is the correct distance in the past (give or take 1 sample)
-					blockProcess.reanalysePrev = didSeek || std::abs(inputInterval - int(stft.defaultInterval())) > 1;
-					if (blockProcess.reanalysePrev) blockProcess.steps += stft.analyseSteps() + 1;
-
-					// analyse a new input
-					blockProcess.steps += stft.analyseSteps() + 1;
-				}
-				
-				blockProcess.processFormants = formantMultiplier != 1 || (formantCompensation && blockProcess.mappedFrequencies);
-
-				blockProcess.timeFactor = didSeek ? seekTimeFactor : stft.defaultInterval()/std::max<Sample>(1, inputInterval);
+				// [Summit] Computed ahead, and with the input we were told: only the rest is left to do
+				bool ready = aheadActive && aheadEnd == inputTotal && !didSeek;
+				aheadActive = false;
+				if (!ready) startBlock(inputInterval);
 				didSeek = false;
-
-				updateProcessSpectrumSteps();
-				blockProcess.steps += processSpectrumSteps;
-
-				blockProcess.steps += stft.synthesiseSteps() + 1;
 			}
 			
 			size_t processToStep = newBlock ? blockProcess.steps : 0;
@@ -288,66 +343,26 @@ struct SignalsmithStretch {
 #ifdef SIGNALSMITH_STRETCH_PROFILE_PROCESS_STEP
 				SIGNALSMITH_STRETCH_PROFILE_PROCESS_STEP(step, blockProcess.steps);
 #endif
-				if (blockProcess.newSpectrum) {
-					if (blockProcess.reanalysePrev) {
-						// analyse past input
-						if (step < stft.analyseSteps()) {
-							if (_splitComputation) stashedInput.swap(stft.input);
-							stft.analyseStep(step, stft.defaultInterval(), channelOf(prevR, step), channelOf(prevI, step));
-							if (_splitComputation) stashedInput.swap(stft.input);
-							continue;
-						}
-						step -= stft.analyseSteps();
-						if (step < 1) {
-							continue; // [Summit] (the analysis wrote our bands directly)
-						}
-						step -= 1;
-					}
-
-					// Analyse latest (stashed) input
-					if (step < stft.analyseSteps()) {
-						if (_splitComputation) stashedInput.swap(stft.input);
-						stft.analyseStep(step, 0, channelOf(inputR, step), channelOf(inputI, step));
-						if (_splitComputation) stashedInput.swap(stft.input);
-						continue;
-					}
-					step -= stft.analyseSteps();
-					if (step < 1) {
-						continue; // [Summit] (written directly, as above)
-					}
-					step -= 1;
-				}
-
-				if (step < processSpectrumSteps) {
-					processSpectrum(step);
-					continue;
-				}
-				step -= processSpectrumSteps;
-
-				if (step < 1) {
-					continue; // [Summit] (the synthesis reads our bands directly)
-				}
-				step -= 1;
-				
-				if (step < stft.synthesiseSteps()) {
-					stft.synthesiseStep(step, channelOf(outputR, step), channelOf(outputI, step));
-					continue;
-				}
+				blockStep(step, 0);
 			}
 #ifdef SIGNALSMITH_STRETCH_PROFILE_PROCESS_ENDSTEP
 			SIGNALSMITH_STRETCH_PROFILE_PROCESS_ENDSTEP();
 #endif
 
-			++blockProcess.samplesSinceLast;
+			// [Summit] All the output up to the next block at once (split: the steps go sample by sample)
+			int length = 1;
+			if (!_splitComputation) length = int(std::min<size_t>(outputSamples - outputIndex, stft.defaultInterval() - blockProcess.samplesSinceLast));
+			blockProcess.samplesSinceLast += length;
 			if (_splitComputation) stashedOutput.swap(stft.output);
+			tmpBuffer.resize(length);
 			for (int c = 0; c < channels; ++c) {
 				auto &&outputChannel = outputs[c];
-				Sample v = 0;
-				stft.readOutput(c, 1, &v);
-				outputChannel[outputIndex] = v;
+				stft.readOutput(c, length, tmpBuffer.data());
+				for (int i = 0; i < length; ++i) outputChannel[outputIndex + i] = tmpBuffer[i];
 			}
-			stft.moveOutput(1);
+			stft.moveOutput(length);
 			if (_splitComputation) stashedOutput.swap(stft.output);
+			outputIndex += length;
 		}
 		
 		copyInput(inputSamples);
@@ -452,6 +467,88 @@ struct SignalsmithStretch {
 
 private:
 	bool _splitComputation = false;
+
+	// [Summit] Working ahead: positions count all input since the start
+	int maxAhead = 0;
+	bool aheadActive = false;
+	unsigned long long inputTotal = 0, aheadKnown = 0, aheadEnd = 0;
+	std::vector<Sample> blockTime; // each channel's synthesised block, until it's added to the output
+
+	// Plans the steps for a block whose input is `inputInterval` after the last one's
+	void startBlock(int inputInterval) {
+		blockProcess.step = 0;
+		blockProcess.steps = 0; // how many processing steps this block will have
+		blockProcess.newSpectrum = didSeek || (inputInterval > 0);
+		blockProcess.mappedFrequencies = customFreqMap || freqMultiplier != 1;
+		blockProcess.reanalysePrev = false;
+		if (blockProcess.newSpectrum) {
+			// make sure the previous input is the correct distance in the past (give or take 1 sample)
+			blockProcess.reanalysePrev = didSeek || std::abs(inputInterval - int(stft.defaultInterval())) > 1;
+			if (blockProcess.reanalysePrev) blockProcess.steps += stft.analyseSteps();
+
+			// analyse a new input
+			blockProcess.steps += stft.analyseSteps();
+		}
+		
+		blockProcess.processFormants = formantMultiplier != 1 || (formantCompensation && blockProcess.mappedFrequencies);
+
+		blockProcess.timeFactor = didSeek ? seekTimeFactor : stft.defaultInterval()/std::max<Sample>(1, inputInterval);
+
+		updateProcessSpectrumSteps();
+		blockProcess.steps += processSpectrumSteps;
+
+		blockProcess.steps += channels + 1 + channels;
+	}
+
+	// One step of the block. [Summit] Up to the last `1 + channels`, they only write scratch space, so that a block
+	// computed ahead can be dropped. `samplesAhead`: how much of the block's input `stft` hasn't moved over yet.
+	void blockStep(size_t step, size_t samplesAhead) {
+		if (blockProcess.newSpectrum) {
+			if (blockProcess.reanalysePrev) {
+				// analyse past input
+				if (step < stft.analyseSteps()) {
+					if (_splitComputation) stashedInput.swap(stft.input);
+					stft.analyseStep(step, stft.defaultInterval(), channelOf(turnedR, step), channelOf(turnedI, step), samplesAhead);
+					if (_splitComputation) stashedInput.swap(stft.input);
+					return;
+				}
+				step -= stft.analyseSteps();
+			}
+
+			// Analyse latest (stashed) input
+			if (step < stft.analyseSteps()) {
+				if (_splitComputation) stashedInput.swap(stft.input);
+				stft.analyseStep(step, 0, channelOf(inputR, step), channelOf(inputI, step), samplesAhead);
+				if (_splitComputation) stashedInput.swap(stft.input);
+				return;
+			}
+			step -= stft.analyseSteps();
+		}
+
+		if (step < processSpectrumSteps) {
+			processSpectrum(step);
+			return;
+		}
+		step -= processSpectrumSteps;
+
+		if (step < size_t(channels)) {
+			stft.synthesiseBlock(channelOf(workR, step), channelOf(workI, step), blockTime.data() + step*stft.fftSamples());
+			return;
+		}
+		step -= channels;
+
+		if (step-- == 0) {
+			// The block is final: what the next one starts from
+			outputR.swap(workR);
+			outputI.swap(workI);
+			prevR.swap(inputR);
+			prevI.swap(inputI);
+			predEnergy.swap(workEnergy);
+			return;
+		}
+		stft.synthesiseAdd(step, blockTime.data() + step*stft.fftSamples());
+	}
+
 	struct {
 		size_t samplesSinceLast = std::numeric_limits<size_t>::max();
 		size_t steps = 0;
@@ -500,12 +597,16 @@ private:
 	// maths (operations, their order, which of them are fused) is upstream's: the output is the same bit for bit.
 	static constexpr size_t bandPad = 4;
 	size_t bandStride = 0;
-	std::vector<Sample> inputR, inputI, prevR, prevI, outputR, outputI, inputEnergy;
+	// The last block's: its input spectrum, its output, and the energy that was predicted for it
+	std::vector<Sample> prevR, prevI, outputR, outputI, predEnergy;
+	// This block's: input, output, energy, and the input one interval before it (from the last block, or analysed again)
+	std::vector<Sample> inputR, inputI, workR, workI, workEnergy, turnedR, turnedI;
+	std::vector<Sample> inputEnergy;
 	Sample * channelOf(std::vector<Sample> &v, size_t channel) {
 		return v.data() + channel*bandStride + bandPad;
 	}
 	void clearBands() {
-		for (auto *v : {&inputR, &inputI, &prevR, &prevI, &outputR, &outputI, &inputEnergy}) v->assign(channels*bandStride, 0);
+		for (auto *v : {&inputR, &inputI, &prevR, &prevI, &outputR, &outputI, &workR, &workI, &turnedR, &turnedI, &inputEnergy}) v->assign(channels*bandStride, 0);
 	}
 
 	// Splits fractional band positions into the band below and the rest
@@ -566,8 +667,8 @@ private:
 	};
 	std::vector<PitchMapPoint> outputMap;
 	
-	// What the phase-vocoder prediction works from: each output band's energy and (mapped) input
-	std::vector<Sample> predEnergy, predR, predI;
+	// What the phase-vocoder prediction works from: each output band's (mapped) input
+	std::vector<Sample> predR, predI;
 	// The main prediction's inputs which don't depend on its results: how the phase turns from one band (short) or
 	// `longVerticalStep` bands (long) below, and what the bands above add
 	std::vector<Sample> shortR, shortI, longR, longI, upShortR, upShortI, upLongR, upLongI;
@@ -605,8 +706,8 @@ private:
 		}
 		processSpectrumSteps += 1; // updating the output map
 		processSpectrumSteps += channels; // preliminary phase-vocoder prediction
+		processSpectrumSteps += 2*channels; // what the main prediction needs
 		processSpectrumSteps += splitMainPrediction;
-		if (blockProcess.newSpectrum) processSpectrumSteps += 1; // .input -> .prevInput
 		if (blockProcess.processFormants) processSpectrumSteps += 3;
 	}
 	void processSpectrum(size_t step) {
@@ -621,8 +722,9 @@ private:
 		if (blockProcess.newSpectrum) {
 			if (step < size_t(channels)) {
 				int channel = int(step);
-				Sample * SIGNALSMITH_RESTRICT outR = channelOf(outputR, channel), * SIGNALSMITH_RESTRICT outI = channelOf(outputI, channel);
-				Sample * SIGNALSMITH_RESTRICT preR = channelOf(prevR, channel), * SIGNALSMITH_RESTRICT preI = channelOf(prevI, channel);
+				const Sample *outR = channelOf(outputR, channel), *outI = channelOf(outputI, channel);
+				const Sample *preR = channelOf(blockProcess.reanalysePrev ? turnedR : prevR, channel), *preI = channelOf(blockProcess.reanalysePrev ? turnedI : prevI, channel);
+				Sample *toR = channelOf(workR, channel), *toI = channelOf(workI, channel), *turnR = channelOf(turnedR, channel), *turnI = channelOf(turnedI, channel);
 
 				Complex rot = std::polar(Sample(1), bandToFreq(0)*stft.defaultInterval()*Sample(2*M_PI));
 				Sample freqStep = bandToFreq(1) - bandToFreq(0);
@@ -643,14 +745,19 @@ private:
 #pragma clang loop vectorize(assume_safety)
 				for (int b = 0; b < bands; ++b) {
 					Sample oR = outR[b], oI = outI[b], pR = preR[b], pI = preI[b];
-					outR[b] = oR*rR[b] - oI*rI[b];
-					outI[b] = oR*rI[b] + oI*rR[b];
-					preR[b] = pR*rR[b] - pI*rI[b];
-					preI[b] = pR*rI[b] + pI*rR[b];
+					toR[b] = oR*rR[b] - oI*rI[b];
+					toI[b] = oR*rI[b] + oI*rR[b];
+					turnR[b] = pR*rR[b] - pI*rI[b];
+					turnI[b] = pR*rI[b] + pI*rR[b];
 				}
 				return;
 			}
 			step -= channels;
+		} else if (step == 0) { // the same input again
+			for (auto *v : {&inputR, &turnedR}) *v = prevR;
+			for (auto *v : {&inputI, &turnedI}) *v = prevI;
+			workR = outputR;
+			workI = outputI;
 		}
 		if (blockProcess.mappedFrequencies) {
 			if (step < smoothEnergySteps) {
@@ -691,6 +798,12 @@ private:
 		}
 		step -= channels;
 
+		if (step < size_t(2*channels)) {
+			if (!randomTimeFactor) prepareMainPrediction(int(step/2), step%2, timeFactor, longVerticalStep);
+			return;
+		}
+		step -= 2*channels;
+
 		if (step < splitMainPrediction) {
 			// Re-predict using phase differences between frequencies
 			size_t chunk = step;
@@ -699,7 +812,6 @@ private:
 			if (randomTimeFactor) {
 				mainPredictionRandom(startB, endB, longVerticalStep, [&]{return timeFactorDist(randomEngine);});
 			} else {
-				if (chunk == 0) prepareMainPrediction(timeFactor, longVerticalStep);
 				if (channels == 2) {
 					mainPredictionStereo(startB, endB, longVerticalStep);
 				} else {
@@ -707,14 +819,6 @@ private:
 				}
 			}
 			return;
-		}
-		step -= splitMainPrediction;
-
-		if (blockProcess.newSpectrum) {
-			if (step-- == 0) {
-				std::copy(inputR.begin(), inputR.end(), prevR.begin());
-				std::copy(inputI.begin(), inputI.end(), prevI.begin());
-			}
 		}
 	}
 
@@ -747,14 +851,15 @@ private:
 			for (int b = start; b < end; ++b) to[b] = e[b] + (e[b + 1] - e[b])*f[b];
 		});
 		readFractional(bands, mapLow.data(), frac, channelOf(inputR, c), channelOf(inputI, c), channelOf(predR, c), channelOf(predI, c));
-		readFractional(bands, mapLow.data(), frac, channelOf(prevR, c), channelOf(prevI, c), preR, preI);
+		readFractional(bands, mapLow.data(), frac, channelOf(turnedR, c), channelOf(turnedI, c), preR, preI);
 
 		const Sample * SIGNALSMITH_RESTRICT ne = newEnergy, * SIGNALSMITH_RESTRICT pR = channelOf(predR, c), * SIGNALSMITH_RESTRICT pI = channelOf(predI, c);
 		const Sample * SIGNALSMITH_RESTRICT qR = preR, * SIGNALSMITH_RESTRICT qI = preI;
-		Sample * SIGNALSMITH_RESTRICT pe = channelOf(predEnergy, c), * SIGNALSMITH_RESTRICT outR = channelOf(outputR, c), * SIGNALSMITH_RESTRICT outI = channelOf(outputI, c);
+		const Sample * SIGNALSMITH_RESTRICT last = channelOf(predEnergy, c);
+		Sample * SIGNALSMITH_RESTRICT pe = channelOf(workEnergy, c), * SIGNALSMITH_RESTRICT outR = channelOf(workR, c), * SIGNALSMITH_RESTRICT outI = channelOf(workI, c);
 #pragma clang loop vectorize(assume_safety)
 		for (int b = 0; b < bands; ++b) {
-			Sample prevEnergy = pe[b], grad = map[b].freqGrad;
+			Sample prevEnergy = last[b], grad = map[b].freqGrad;
 			Sample energy = ne[b]*(0 < grad ? grad : Sample(0)); // scale the energy according to local stretch factor
 			pe[b] = energy;
 			Sample twistR = qR[b]*pR[b] + qI[b]*pI[b];
@@ -769,30 +874,26 @@ private:
 	}
 
 	// Everything in the main prediction that doesn't depend on the bands it has already done, all bands at once
-	void prepareMainPrediction(Sample timeFactor, int longStep) {
+	void prepareMainPrediction(int c, bool isLong, Sample timeFactor, int longStep) {
 		const PitchMapPoint * SIGNALSMITH_RESTRICT map = outputMap.data();
-		for (int c = 0; c < channels; ++c) {
-			for (bool isLong : {false, true}) {
-				Sample * SIGNALSMITH_RESTRICT position = tmpA.data();
-				Sample distance = isLong ? longStep*timeFactor : timeFactor;
-				if (isLong) {
+		Sample * SIGNALSMITH_RESTRICT position = tmpA.data();
+		// (Two loops: `longStep*timeFactor` is fused with the subtraction)
+		if (isLong) {
 #pragma clang loop vectorize(assume_safety)
-					for (int b = 0; b < bands; ++b) position[b] = map[b].inputBin - longStep*timeFactor;
-				} else {
+			for (int b = 0; b < bands; ++b) position[b] = map[b].inputBin - longStep*timeFactor;
+		} else {
 #pragma clang loop vectorize(assume_safety)
-					for (int b = 0; b < bands; ++b) position[b] = map[b].inputBin - distance;
-				}
-				splitPositions(bands, position, mapLow.data(), mapFrac.data());
-				readFractional(bands, mapLow.data(), mapFrac.data(), channelOf(inputR, c), channelOf(inputI, c), tmpC.data(), tmpD.data());
-				Sample *twistR = channelOf(isLong ? longR : shortR, c), *twistI = channelOf(isLong ? longI : shortI, c);
-				multiplyConj(0, bands, channelOf(predR, c), channelOf(predI, c), tmpC.data(), tmpD.data(), twistR, twistI);
-				// The bands above still have their preliminary prediction when a band looks at them
-				int step = isLong ? longStep : 1;
-				Sample *upR = channelOf(isLong ? upLongR : upShortR, c), *upI = channelOf(isLong ? upLongI : upShortI, c);
-				for (int b = bands - step; b < bands; ++b) upR[b] = upI[b] = 0; // (nothing above the last bands)
-				multiplyConj(0, bands - step, channelOf(outputR, c) + step, channelOf(outputI, c) + step, twistR + step, twistI + step, upR, upI);
-			}
+			for (int b = 0; b < bands; ++b) position[b] = map[b].inputBin - timeFactor;
 		}
+		splitPositions(bands, position, mapLow.data(), mapFrac.data());
+		readFractional(bands, mapLow.data(), mapFrac.data(), channelOf(inputR, c), channelOf(inputI, c), tmpC.data(), tmpD.data());
+		Sample *twistR = channelOf(isLong ? longR : shortR, c), *twistI = channelOf(isLong ? longI : shortI, c);
+		multiplyConj(0, bands, channelOf(predR, c), channelOf(predI, c), tmpC.data(), tmpD.data(), twistR, twistI);
+		// The bands above still have their preliminary prediction when a band looks at them
+		int step = isLong ? longStep : 1;
+		Sample *upR = channelOf(isLong ? upLongR : upShortR, c), *upI = channelOf(isLong ? upLongI : upShortI, c);
+		for (int b = bands - step; b < bands; ++b) upR[b] = upI[b] = 0; // (nothing above the last bands)
+		multiplyConj(0, bands - step, channelOf(workR, c) + step, channelOf(workI, c) + step, twistR + step, twistI + step, upR, upI);
 	}
 
 	// Sums the phase predictions for band b of the loudest channel, from the bands around it
@@ -826,17 +927,17 @@ private:
 		for (int b = startB; b < endB; ++b) {
 			int maxChannel = loudestChannel(b);
 			size_t o = maxChannel*bandStride + bandPad;
-			Complex phase = bandPhase(o, b, longStep, outputR.data(), outputI.data(), shortR.data(), shortI.data(), longR.data(), longI.data(), upShortR.data(), upShortI.data(), upLongR.data(), upLongI.data());
+			Complex phase = bandPhase(o, b, longStep, workR.data(), workI.data(), shortR.data(), shortI.data(), longR.data(), longI.data(), upShortR.data(), upShortI.data(), upLongR.data(), upLongI.data());
 			finishBand(b, maxChannel, phase);
 		}
 	}
 	// The usual case. Each band waits for the one below, so this is a chain of dependent operations: the bands just
 	// done stay in registers, and which channel is louder is a branch (it guesses well; a select would wait for both).
 	void mainPredictionStereo(int startB, int endB, int longStep) {
-		Sample * SIGNALSMITH_RESTRICT outR = outputR.data(), * SIGNALSMITH_RESTRICT outI = outputI.data();
+		Sample * SIGNALSMITH_RESTRICT outR = workR.data(), * SIGNALSMITH_RESTRICT outI = workI.data();
 		const Sample *sR = shortR.data(), *sI = shortI.data(), *lR = longR.data(), *lI = longI.data();
 		const Sample *usR = upShortR.data(), *usI = upShortI.data(), *ulR = upLongR.data(), *ulI = upLongI.data();
-		const Sample *pR = predR.data(), *pI = predI.data(), *pe = predEnergy.data();
+		const Sample *pR = predR.data(), *pI = predI.data(), *pe = workEnergy.data();
 		const size_t first = bandPad, second = bandPad + bandStride;
 		Complex below[2] = {{outR[first + startB - 1], outI[first + startB - 1]}, {outR[second + startB - 1], outI[second + startB - 1]}};
 		auto band = [&](int b, size_t loud, size_t quiet, Complex &loudBelow, Complex &quietBelow) {
@@ -871,7 +972,7 @@ private:
 	void mainPredictionRandom(int startB, int endB, int longVerticalStep, RandomFactor &&randomFactor) {
 		for (int b = startB; b < endB; ++b) {
 			int maxChannel = loudestChannel(b);
-			const Sample *outR = channelOf(outputR, maxChannel), *outI = channelOf(outputI, maxChannel);
+			const Sample *outR = channelOf(workR, maxChannel), *outI = channelOf(workI, maxChannel);
 			const Sample *pR = channelOf(predR, maxChannel), *pI = channelOf(predI, maxChannel);
 			auto output = [&](int i) {return Complex{outR[i], outI[i]};};
 			auto input = [&](int i) {return Complex{pR[i], pI[i]};};
@@ -910,9 +1011,9 @@ private:
 	}
 	int loudestChannel(int b) {
 		int maxChannel = 0;
-		Sample maxEnergy = channelOf(predEnergy, 0)[b];
+		Sample maxEnergy = channelOf(workEnergy, 0)[b];
 		for (int c = 1; c < channels; ++c) {
-			Sample e = channelOf(predEnergy, c)[b];
+			Sample e = channelOf(workEnergy, c)[b];
 			if (e > maxEnergy) {
 				maxChannel = c;
 				maxEnergy = e;
@@ -922,17 +1023,17 @@ private:
 	}
 	void finishBand(int b, int maxChannel, Complex phase) {
 		Complex input{channelOf(predR, maxChannel)[b], channelOf(predI, maxChannel)[b]};
-		Complex output = makeOutput(channelOf(predEnergy, maxChannel)[b], input, phase);
-		channelOf(outputR, maxChannel)[b] = output.real();
-		channelOf(outputI, maxChannel)[b] = output.imag();
+		Complex output = makeOutput(channelOf(workEnergy, maxChannel)[b], input, phase);
+		channelOf(workR, maxChannel)[b] = output.real();
+		channelOf(workI, maxChannel)[b] = output.imag();
 		// All other channels are locked in phase
 		for (int c = 0; c < channels; ++c) {
 			if (c == maxChannel) continue;
 			Complex channelInput{channelOf(predR, c)[b], channelOf(predI, c)[b]};
 			Complex channelPhase = _impl::mul(output, _impl::mul<true>(channelInput, input));
-			Complex channelOutput = makeOutput(channelOf(predEnergy, c)[b], channelInput, channelPhase);
-			channelOf(outputR, c)[b] = channelOutput.real();
-			channelOf(outputI, c)[b] = channelOutput.imag();
+			Complex channelOutput = makeOutput(channelOf(workEnergy, c)[b], channelInput, channelPhase);
+			channelOf(workR, c)[b] = channelOutput.real();
+			channelOf(workI, c)[b] = channelOutput.imag();
 		}
 	}
 	

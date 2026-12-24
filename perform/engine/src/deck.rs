@@ -255,6 +255,9 @@ pub struct Deck {
     stretch_iv: usize,
     pub stagger: bool,
     stagger_out: Vec<f32>,
+    /// [perf] `stretch_ahead`'s input.
+    #[cfg(feature = "keylock")]
+    ahead_buf: Vec<f32>,
     /// [perf] Engine frame at which the stretcher's next call is due if it runs every chunk
     /// since priming (its burst phase holds only then).
     st_next: u64,
@@ -284,6 +287,9 @@ const PRIME_DUE: u64 = u64::MAX;
 /// together they give the first milliseconds after a jump their full level (tests/keylock_moves.rs).
 const PRIME_WEIGHT: f32 = 0.002;
 const PRIME_LEAD_S: f64 = 0.010;
+/// Most input the stretcher is told ahead in one go.
+#[cfg(feature = "keylock")]
+const AHEAD_FRAMES: usize = 2048;
 
 /// Raised-cosine fade-in, `x` in 0..1.
 #[inline]
@@ -451,6 +457,8 @@ impl Deck {
             },
             stagger: true,
             stagger_out: vec![0f32; 2 * CTRL],
+            #[cfg(feature = "keylock")]
+            ahead_buf: vec![0f32; 2 * AHEAD_FRAMES],
             st_next: 0,
             primes_left: u32::MAX,
             primes_full: u32::MAX,
@@ -1978,6 +1986,53 @@ impl Deck {
         self.pos = p.min(self.frames());
     }
 
+    /// [perf] A share of the stretcher's next block now, instead of all of it in the callback where it is due: the
+    /// track is in memory, so what the stretcher will be fed is known, as long as nothing changes (tempo, stems, a
+    /// loop's seam). If something does, the stretcher notices (it compares) and computes the block when it is due:
+    /// what is heard is the same bit for bit, only the work moves. (Not with stem lanes: their FX aren't known ahead.)
+    #[cfg(feature = "keylock")]
+    fn stretch_ahead(&mut self, m: usize, tempo: f64) {
+        let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
+        let Some(mut left) = st.frames_to_block() else { return };
+        if self.head_xf_left > 0 || self.read_head < 0.0 {
+            return;
+        }
+        // The input `render_stretch` will have fed it by then, chunk by chunk (f32 where the stretcher uses it).
+        let calls = left / m + 1;
+        let (mut frac, mut input) = (self.stretch_frac, 0usize);
+        while left >= m {
+            let inf = frac + m as f64 * tempo;
+            frac = inf - inf.floor();
+            input += inf as usize;
+            left -= m;
+        }
+        input += (left as f32 * (frac + m as f64 * tempo).floor() as f32 / m as f32).round() as usize;
+        let h = self.read_head as usize;
+        if self.loop_.is_some_and(|(_, le)| self.read_head + input as f64 >= le) {
+            return;
+        }
+        let Some((from, wanted)) = st.ahead_wanted(input) else { return };
+        // The input in a few portions, but all of it while there is still time to spread the rest.
+        let n = wanted.min(if calls > 4 { AHEAD_FRAMES / 4 } else { AHEAD_FRAMES });
+        let (a, b) = (h + from, h + from + n);
+        let known = b.min(track.frames).max(a);
+        if n == 0 || (known == b && !self.stems.active()) {
+            st.work_ahead(&track.samples[2 * a.min(track.frames)..2 * b.min(track.frames)], calls);
+            return;
+        }
+        let co = self.stems.coefs();
+        let set = if self.stems.active() { self.stems.set.as_deref() } else { None };
+        let buf = &mut self.ahead_buf[..2 * n];
+        for (f, i) in buf.chunks_exact_mut(2).zip(a..b) {
+            f.copy_from_slice(&match set {
+                _ if i >= track.frames => [0.0, 0.0],
+                Some(s) => crate::stems::frame(&track.samples, s, &co, i),
+                None => [track.samples[2 * i], track.samples[2 * i + 1]],
+            });
+        }
+        st.work_ahead(buf, calls);
+    }
+
     #[cfg(feature = "keylock")]
     fn render_stretch<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
         // [perf] The stretcher skipped chunks since it was primed (primed on a chunk the deck
@@ -2104,6 +2159,9 @@ impl Deck {
         self.read_head = h;
         if let Some(st) = self.stretch.as_mut() {
             st.process(&self.in_buf[..2 * in_n], &mut chunk[..2 * m]);
+        }
+        if !lanes {
+            self.stretch_ahead(m, tempo);
         }
         for f in 0..m.min(self.tail_left) {
             let g = fade_in(1.0 - self.tail_left as f32 / self.xf_len as f32);

@@ -172,6 +172,27 @@ impl Stretch {
         }
     }
 
+    /// [Summit] Output frames before the next block is due (its whole computation falls into that `process` call), if
+    /// it can be worked on ahead: `ahead_wanted`, then `work_ahead`. The output is the same bit for bit.
+    pub fn frames_to_block(&self) -> Option<usize> {
+        usize::try_from(unsafe { sys::signalsmith_stretch_frames_to_block(self.inner) }).ok()
+    }
+
+    /// [Summit] The next block comes after `input_frames` more input: which of those it still has to be told
+    /// (first, count).
+    pub fn ahead_wanted(&mut self, input_frames: usize) -> Option<(usize, usize)> {
+        let mut offset = 0;
+        let n = unsafe { sys::signalsmith_stretch_ahead_wanted(self.inner, input_frames as _, &mut offset) };
+        Some((offset as usize, usize::try_from(n).ok()?))
+    }
+
+    /// [Summit] Tells it the next of the wanted input, and does this call's share of the block; `calls`: how many calls
+    /// (with this one) come before it is due. A wrong guess only costs the work: `process` checks.
+    pub fn work_ahead(&mut self, input: &[f32], calls: usize) {
+        debug_assert_eq!(0, input.len() % self.channel_count);
+        unsafe { sys::signalsmith_stretch_work_ahead(self.inner, input.as_ptr() as _, input.len() / self.channel_count, calls as _) }
+    }
+
     /// Process a complete audio buffer all in one go.
     pub fn exact(&mut self, input: impl AsRef<[f32]>, mut output: impl AsMut<[f32]>) -> bool {
         let input = input.as_ref();

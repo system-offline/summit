@@ -7,6 +7,7 @@ fn main() {
     println!("cargo::rerun-if-changed=src/wrapper.h");
     println!("cargo::rerun-if-changed=src/wrapper.cpp");
     println!("cargo::rerun-if-changed=signalsmith-stretch/signalsmith-stretch.h");
+    println!("cargo::rerun-if-changed=signalsmith-linear"); // [Summit]
 
     cc::Build::new()
         .file(src_path.join("wrapper.cpp"))

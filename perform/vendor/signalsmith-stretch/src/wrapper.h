@@ -59,6 +59,14 @@ void signalsmith_stretch_process(signalsmith_stretch_t *handle,
                                  float *output, size_t output_length);
 
 
+// [Summit] Working ahead (see signalsmith-stretch.h). Output frames before the next block, or -1.
+int signalsmith_stretch_frames_to_block(signalsmith_stretch_t *handle);
+// The next block comes after `input_length` more input frames: how many of those it still wants to be told, the first
+// of them at `offset` (or -1: can't work ahead).
+int signalsmith_stretch_ahead_wanted(signalsmith_stretch_t *handle, int input_length, int *offset);
+// Tells it `input_length` of them, and does this call's share of the work (`calls` more, with this one, before the block).
+void signalsmith_stretch_work_ahead(signalsmith_stretch_t *handle, float *input, size_t input_length, int calls);
+
 // Process a complete audio buffer all in one go.
 bool signalsmith_stretch_exact(signalsmith_stretch_t *handle,
                                float *input, size_t input_length,
