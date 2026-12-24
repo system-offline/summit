@@ -100,6 +100,9 @@ pub struct Deck {
     pub track: Option<Arc<Track>>,
     /// Automatic gain for the next track, this track's (dB), the trim, and both as a gain.
     pub auto_gain: bool,
+    /// The master limiter is in the path and on: the next track may take its `gain_over_db` too.
+    /// (Read at load only: a playing track's level never changes.)
+    pub limiter_behind: bool,
     auto_db: f64,
     trim_db: f64,
     trim_knob: bool,
@@ -354,6 +357,7 @@ impl Deck {
             sr: sample_rate as f64,
             track: None,
             auto_gain: true,
+            limiter_behind: false,
             auto_db: 0.0,
             trim_db: 0.0,
             trim_knob: false,
@@ -721,7 +725,7 @@ impl Deck {
     fn apply_pending(&mut self) {
         if let Some((t, gen)) = self.pending_load.take() {
             // (Silent here: the deck faded out first.)
-            self.auto_db = if self.auto_gain { t.gain_db } else { 0.0 };
+            self.auto_db = if self.auto_gain { t.gain_db + if self.limiter_behind { t.gain_over_db } else { 0.0 } } else { 0.0 };
             if !self.trim_knob {
                 self.trim_db = 0.0;
             }
