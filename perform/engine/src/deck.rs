@@ -2153,8 +2153,12 @@ impl Deck {
                     self.pos -= le - ls;
                     self.scratch_target -= le - ls; // (the hand goes round with it)
                     self.start_xfade(old);
-                } else if step < 0.0 && self.pos < ls && p >= ls {
+                } else if step < 0.0 && self.pos < ls && p >= ls - self.wrap_late {
                     // Reverse or scratching back through the loop start: wrap to the end.
+                    if self.xf_left > 0 && self.pos + step > 0.0 {
+                        self.wrap_late = ls - self.pos - step; // (as above)
+                        continue;
+                    }
                     let old = self.pos;
                     self.pos += le - ls;
                     self.scratch_target += le - ls;

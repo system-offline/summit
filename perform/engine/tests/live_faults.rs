@@ -561,3 +561,21 @@ fn an_echo_rings_out_on_an_ejected_decks_own_channel() {
     channels(&mut c, 4000, 256);
     assert!(rms(&channels(&mut c, 20, 256)[4]) == 0.0, "and ends");
 }
+
+/// LOOP OUT and slip reverse in the same moment: back to the loop's start and at once over it, a splice in a splice.
+#[test]
+fn a_loop_closed_while_going_into_reverse_does_not_click() {
+    let mut worst = 0f32;
+    for k in 0..24 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 6.0, 0.4), Some(120.0));
+        send(&mut h, &[Command::Quantize { deck: 0, on: false }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(0.3));
+        send(&mut h, &[Command::LoopIn { deck: 0 }]);
+        render(&mut c, secs(0.5 + 0.0017 * k as f64));
+        send(&mut h, &[Command::SlipReverse { deck: 0, on: true }, Command::LoopOut { deck: 0 }]);
+        worst = worst.max(corner(&render(&mut c, secs(0.3))));
+    }
+    assert!(worst < 0.01, "a corner of {worst}");
+}
