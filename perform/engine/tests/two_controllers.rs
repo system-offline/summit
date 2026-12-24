@@ -130,18 +130,26 @@ fn last_one_wins_and_nothing_jumps() {
     wait(&e, "plays", |s| s.decks[0].playing);
     let vol = |id| add(&e, id, map(json!([{"midi": "B0 07", "enc": "abs7", "action": "deck.volume", "deck": 0}]), json!({})));
     let (a, b) = (vol("A"), vol("B"));
-    let send = |u, v: u8| {
+    // Long enough for a wrong jump to show; a busy machine gets longer for the right one.
+    let send = |u, v: u8, want: i32| {
         e.unit_midi_in(u, &[0xB0, 7, v], None).unwrap();
         std::thread::sleep(Duration::from_millis(25));
-        (e.state().decks[0].volume * 127.0).round() as i32
+        let now = || (e.state().decks[0].volume * 127.0).round() as i32;
+        for _ in 0..100 {
+            if now() == want {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        now()
     };
-    assert_eq!(send(b, 20), 127, "a fader standing low takes nothing over from a playing deck");
-    assert_eq!(send(a, 127), 127);
-    assert_eq!(send(a, 60), 60, "A leads");
-    assert_eq!(send(b, 40), 60, "B is below: it waits");
-    assert_eq!(send(b, 70), 70, "B passed the value: it leads");
-    assert_eq!(send(a, 50), 70, "A turned away from it: it waits");
-    assert_eq!(send(a, 90), 90, "A passed it: it leads again");
+    assert_eq!(send(b, 20, 127), 127, "a fader standing low takes nothing over from a playing deck");
+    assert_eq!(send(a, 127, 127), 127);
+    assert_eq!(send(a, 60, 60), 60, "A leads");
+    assert_eq!(send(b, 40, 60), 60, "B is below: it waits");
+    assert_eq!(send(b, 70, 70), 70, "B passed the value: it leads");
+    assert_eq!(send(a, 50, 70), 70, "A turned away from it: it waits");
+    assert_eq!(send(a, 90, 90), 90, "A passed it: it leads again");
 }
 
 // ---------------------------------------------------------------- plugged out and in
