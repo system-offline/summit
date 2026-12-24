@@ -149,6 +149,8 @@ pub struct Core {
     echo_onto: [Option<usize>; crate::fx::FX_UNITS],
     /// Each channel before its colour FX (only filled while one with a tail is on).
     dry: Vec<f32>,
+    /// Channels with something still coming out of their EQ, filter or colour FX.
+    rings: [bool; DECKS],
     colour_kind: crate::fx::ColourKind,
     filter_shape: crate::djfilter::Shape,
     gbuf: Vec<f32>,
@@ -302,6 +304,7 @@ impl Core {
                 c
             }),
             dry: vec![0.0; DECKS * 2 * MAX_BLOCK],
+            rings: [false; DECKS],
             colour_kind: crate::fx::ColourKind::Filter,
             filter_shape: Default::default(),
             echo_onto: [None; crate::fx::FX_UNITS],
@@ -1260,7 +1263,7 @@ impl Core {
             && !self.sampler.active()
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())
-            && self.colour.iter().chain(&self.colour_out).all(|c| !c.active())
+            && self.colour.iter().chain(&self.colour_out).all(|c| !c.ringing()) // (a knob left turned plays nothing)
             && self.build.iter().all(|b| !b.sounding())
     }
 
@@ -1298,7 +1301,7 @@ impl Core {
             let mut hook = LaneHook { units: &mut self.fx, out: out_c, src: src_c, done: [[0.0; 2]; FX_UNITS] };
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
-                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding();
+                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding() || self.rings[d];
                 if live[d] {
                     deck.primes_left = self.primes_left;
                     deck.primes_full = self.primes_full;
@@ -1324,6 +1327,15 @@ impl Core {
                     self.dry[2 * d * MAX_BLOCK..][..2 * n].copy_from_slice(&self.buf[d][..2 * n]);
                 }
                 self.colour[d].process(&mut self.buf[d][..2 * n], n, out_c[d]);
+            }
+            // An ejected deck runs until its filters are silent; then its channel is empty (an external mixer went on
+            // getting its last block, over and over).
+            if live[d] && d >= 2 {
+                let was = self.rings[d];
+                self.rings[d] = crate::simd::peak(&self.buf[d][..2 * n]) > 1e-7;
+                if !self.rings[d] && was {
+                    self.buf[d].fill(0.0);
+                }
             }
             if live[d] {
                 self.meters.feed(d, &self.buf[d][..2 * n]); // [fidelity] pre-fader channel meter (after colour FX)
@@ -1376,8 +1388,13 @@ impl Core {
                 if !bypass && self.colour[d].ringing() {
                     self.tmp[..2 * n].fill(0.0);
                     self.colour[d].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                } else {
+                    self.colour[d].settle();
                 }
                 let ringing = !bypass && self.colour_out[d].ringing();
+                if !ringing {
+                    self.colour_out[d].settle();
+                }
                 if has_fx || ringing {
                     // An empty deck's channel FX still rings out.
                     self.tmp[..2 * n].fill(0.0);

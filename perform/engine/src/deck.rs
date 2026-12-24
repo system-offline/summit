@@ -920,8 +920,7 @@ impl Deck {
         self.shift_step = 1.0;
         self.resync = self.synced; // SYNC stays on for the next track; the core matches its tempo
         self.stems.detach(); // stems belong to the old track (the keeper frees them)
-        self.iso.reset();
-        self.dj.reset();
+        // (The EQ and filter ring out by themselves: wiped here, a closed filter's bass stopped dead, a click.)
     }
 
     fn want_stretch(&self) -> bool {

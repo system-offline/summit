@@ -1,0 +1,76 @@
+//! Faults found by the random set (live_set.rs) and by hand on 2026-12-24, each as few commands as show it.
+mod common;
+use common::*;
+use perform_engine::command::DECKS;
+use perform_engine::core::{Core, CoreHandle, Msg};
+use perform_engine::fx::FxKind;
+use perform_engine::stems::StemSet;
+use perform_engine::{Command, Track};
+use std::sync::Arc;
+
+fn send(h: &mut CoreHandle, v: &[Command]) {
+    v.iter().for_each(|&c| h.command(c).unwrap());
+}
+
+/// Each deck's own channel, as an external mixer gets it.
+fn channels(c: &mut Core, blocks: usize, n: usize) -> Vec<Vec<f32>> {
+    let mut all = vec![Vec::new(); DECKS];
+    let (mut out, mut ch) = (vec![0f32; 2 * n], vec![vec![0f32; 2 * n]; DECKS]);
+    for _ in 0..blocks {
+        let mut s: Vec<&mut [f32]> = ch.iter_mut().map(|c| &mut c[..]).collect();
+        c.render_with_stems(&mut out, Some(&mut s));
+        all.iter_mut().zip(&ch).for_each(|(a, c)| a.extend_from_slice(c));
+    }
+    all
+}
+
+/// The largest corner (second difference) in a signal.
+fn corner(x: &[f32]) -> f32 {
+    left(x).windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
+}
+
+/// Eject on decks 3 to 6 while playing: an external mixer (XDJ-AZ) went on getting the deck's last block for ever.
+#[test]
+fn an_ejected_deck_leaves_its_channel_empty() {
+    for (deck, n) in [(2u8, 256), (5, 64), (3, 441)] {
+        let (mut c, mut h) = core();
+        load(&mut h, deck, sine(100.0, 5.0, 0.5), None);
+        send(&mut h, &[Command::VinylTimes { deck, touch: 0.0, release: 0.0, brake: 0.0, start: 0.0 }, Command::Play { deck }]);
+        channels(&mut c, 20, n);
+        send(&mut h, &[Command::Eject { deck }]);
+        channels(&mut c, 100, n);
+        let y = channels(&mut c, 20, 1024);
+        assert!(y[deck as usize].iter().all(|&x| x == 0.0), "deck {}, blocks of {n}: still sounds, {}", deck + 1, max_abs(&y[deck as usize]));
+    }
+}
+
+fn max_abs(x: &[f32]) -> f32 {
+    x.iter().fold(0.0, |m, x| m.max(x.abs()))
+}
+
+/// A colour knob left turned on an ejected deck kept the engine (and the sound device) running for ever.
+#[test]
+fn a_turned_knob_on_an_empty_deck_is_nothing_to_play() {
+    let (mut c, mut h) = core();
+    load(&mut h, 4, sine(100.0, 5.0, 0.5), None);
+    send(&mut h, &[Command::Colour { deck: 4, value: 1.0 }, Command::Play { deck: 4 }]);
+    render(&mut c, secs(0.5));
+    send(&mut h, &[Command::Eject { deck: 4 }]);
+    render(&mut c, secs(4.0));
+    h.collect_garbage();
+    render(&mut c, 256);
+    assert!(c.nothing_to_play());
+}
+
+/// A new track on a playing deck with its filter closed: the bass in the filter was cut off dead.
+#[test]
+fn loading_over_a_closed_filter_does_not_click() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(50.0, 5.0, 0.5), None);
+    send(&mut h, &[Command::Filter { deck: 0, value: 0.0 }, Command::Play { deck: 0 }]);
+    render(&mut c, secs(1.0));
+    load(&mut h, 0, sine(50.0, 5.0, 0.5), None);
+    let y = render(&mut c, secs(0.3));
+    assert!(corner(&y) < 0.002, "a corner of {}", corner(&y));
+}
