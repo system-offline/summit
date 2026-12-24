@@ -237,21 +237,45 @@ final class PerformKnobView: NSView, PerformFrameSink {
         return bounds.contains(convert(point, from: superview)) ? self : nil   // the dial and its number: all that lights up under the pointer
     }
 
-    /// Up or right turns it up, down or left turns it down.
-    private func turn(_ e: NSEvent) -> Double { let p = reach.at(e); return Double(p.x - p.y) }
     private var reach = PerformReach()
+    /// [r37] The press takes the mouse and keeps it until the button comes up (as NSSlider does): the drag's events are
+    /// read here, so nothing else in the window (a gesture of a parent, a view that changes meanwhile) can end it early.
+    /// The pointer hides and stays on the knob meanwhile: there is no edge to run into, and it is where it was after.
     override func mouseDown(with e: NSEvent) {
+        press(e)
+        guard let w = window, NSEvent.pressedMouseButtons & 1 != 0 else { return }   // (a test calling the methods itself)
+        let lock = Self.locksPointer
+        if lock { CGAssociateMouseAndMouseCursorPosition(0); NSCursor.hide() }
+        defer { if lock { CGAssociateMouseAndMouseCursorPosition(1); NSCursor.unhide() } }
+        reach.locked = lock
+        while true {
+            guard let n = w.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(timeIntervalSinceNow: 0.25),
+                                      inMode: .eventTracking, dequeue: true) else {
+                // (The button came up where we don't hear of it: another app took over.)
+                if NSEvent.pressedMouseButtons & 1 == 0 { letGo(); return }
+                continue
+            }
+            if n.type == .leftMouseUp { letGo(); return }
+            drag(n)
+        }
+    }
+    override func mouseDragged(with e: NSEvent) { drag(e) }
+    override func mouseUp(with e: NSEvent) { letGo() }
+    private static let locksPointer = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] == nil && !UITest.isRequested
+
+    private func press(_ e: NSEvent) {
         held = true
         inHand = nil
         reach.begin(e)
-        hand.begin(frac, at: turn(e), clicks: e.clickCount, fine: e.modifierFlags.contains(.shift))
+        hand.begin(frac, at: 0, clicks: e.clickCount, fine: e.modifierFlags.contains(.shift))
         redraw()
     }
-    override func mouseDragged(with e: NSEvent) {
-        guard held, let f = hand.move(to: turn(e), now: frac, per: 160, fine: e.modifierFlags.contains(.shift)) else { return }
+    private func drag(_ e: NSEvent) {
+        guard held, let f = hand.move(to: reach.travel(e), now: frac, per: 160, fine: e.modifierFlags.contains(.shift)) else { return }
         setFrac(f)
     }
-    override func mouseUp(with e: NSEvent) {
+    private func letGo() {
+        guard held else { return }
         held = false
         inHand = nil
         if hand.end() { set(defaultValue) }
@@ -277,20 +301,26 @@ final class PerformKnobView: NSView, PerformFrameSink {
     override func accessibilityPerformDecrement() -> Bool { setFrac(frac - 0.05); return true }
 }
 
-/// [r37] Where a drag has got to (y down). At the edge of the screen the pointer stops but the hand goes on: the
-/// mouse's own movement counts from there, so a knob near the top of a full screen window still turns all the way.
+/// [r37] How far a drag has turned a knob, in points: up raises, down lowers. Going clearly sideways counts too (right
+/// raises, left lowers), but never against the up-and-down: a hand going up drifts to the side, and that used to cancel out.
 struct PerformReach {
-    private var last = CGPoint.zero, past = CGPoint.zero
+    private var last = CGPoint.zero, sum = 0.0
+    private var across = 0.0, along = 0.0
+    /// The pointer is held in place: only the mouse's own movement tells.
+    var locked = false
 
-    mutating func begin(_ e: NSEvent) { last = e.locationInWindow; past = .zero }
-    mutating func at(_ e: NSEvent) -> CGPoint {
+    mutating func begin(_ e: NSEvent) { self = PerformReach(); last = e.locationInWindow }
+    mutating func travel(_ e: NSEvent) -> Double {
         let p = e.locationInWindow
-        if e.type == .leftMouseDragged {
-            if p.x == last.x { past.x += e.deltaX }
-            if p.y == last.y { past.y += e.deltaY }
-        }
+        var dx = Double(p.x - last.x), dy = Double(p.y - last.y)   // (y up)
         last = p
-        return CGPoint(x: p.x + past.x, y: past.y - p.y)
+        if e.type == .leftMouseDragged {
+            if locked || dx == 0 { dx = Double(e.deltaX) }   // (at the screen's edge the pointer stops, the hand goes on)
+            if locked || dy == 0 { dy = -Double(e.deltaY) }
+        }
+        across = across * 0.8 + abs(dx); along = along * 0.8 + abs(dy)
+        sum += across > 2 * along ? dx : dy
+        return sum
     }
 }
 

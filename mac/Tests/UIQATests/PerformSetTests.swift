@@ -221,7 +221,7 @@ extension UIQA {
         let parent = NSView(frame: v.frame); parent.addSubview(v)
         var x = 0.5
         v.configure(label: "t", get: { x }, set: { x = $0 }, defaultValue: 0.5, size: 40, color: .white, format: { "\($0)" })
-        for (dx, dy, want) in [(0.0, -16.0, 0.6), (16, 0, 0.6), (0, 16, 0.4), (-16, 0, 0.4), (8, -8, 0.6)] {
+        for (dx, dy, want) in [(0.0, -16.0, 0.6), (16, 0, 0.6), (0, 16, 0.4), (-16, 0, 0.4), (8, -16, 0.6), (-14, -16, 0.6)] {
             x = 0.5
             v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 30, y: 20)))
             #expect(x == 0.5, "the press moved it")
@@ -243,7 +243,7 @@ extension UIQA {
             let real = try #require(NSEvent(cgEvent: c))
             try #require(real.deltaY == dy)
             var r = PerformReach(); r.begin(real)
-            #expect(r.at(real).y == dy - real.locationInWindow.y)
+            #expect(r.travel(real) == -dy)
         }
         try drag(4, -16)
         v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 30, y: 20)))
