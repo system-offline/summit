@@ -512,7 +512,7 @@ import SwiftUI
     private let track = CALayer()
     private let knob = CALayer()
     private var dragging = false
-    private var grab: CGFloat = 0
+
     private var knobD: CGFloat { small ? 16 : 13 }
     private var trackH: CGFloat { small ? 4 : 3 }
 
@@ -564,19 +564,32 @@ import SwiftUI
     private func setValue(_ v: Double) { doubleValue = v; place(); set(v) }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    private var hand = PerformHand()
+    private var before = 0.0
     override func mouseDown(with e: NSEvent) {
-        if e.clickCount == 2, let d = defaultValue { setValue(d); return }
+        before = doubleValue
         let p = convert(e.locationInWindow, from: nil)
         let kx = fraction * span
         // on the knob: drag from where it was taken; on the track: the knob jumps there (NSSlider)
-        if p.x >= kx, p.x <= kx + knobD { grab = p.x - kx } else { grab = knobD / 2; setValue(value(atKnobX: p.x - grab)) }
+        if e.clickCount != 2, p.x < kx || p.x > kx + knobD { setValue(value(atKnobX: p.x - knobD / 2)) }
+        hand.begin(Double(fraction), at: Double(p.x), clicks: defaultValue == nil ? 1 : e.clickCount, fine: e.modifierFlags.contains(.shift))
         dragging = true
+        PerformHold.follow(self, active: { dragging }, drag: { mouseDragged(with: $0) }, end: { how in   // [r37]
+            if how == .cancelled { setValue(before) }
+            letGo()
+        })
     }
     override func mouseDragged(with e: NSEvent) {
-        let p = convert(e.locationInWindow, from: nil)
-        setValue(value(atKnobX: p.x - grab))
+        let x = Double(convert(e.locationInWindow, from: nil).x)
+        guard dragging, let f = hand.move(to: x, now: Double(fraction), per: Double(max(span, 1)), fine: e.modifierFlags.contains(.shift)) else { return }
+        setValue(minValue + f * (maxValue - minValue))
     }
-    override func mouseUp(with e: NSEvent) { dragging = false }
+    override func mouseUp(with e: NSEvent) { letGo() }
+    private func letGo() {
+        guard dragging else { return }
+        dragging = false
+        if hand.end(), let d = defaultValue { setValue(d) }
+    }
     override func accessibilityPerformIncrement() -> Bool { setValue(min(maxValue, doubleValue + (maxValue - minValue) / 20)); return true }
     override func accessibilityPerformDecrement() -> Bool { setValue(max(minValue, doubleValue - (maxValue - minValue) / 20)); return true }
 }

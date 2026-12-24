@@ -327,6 +327,7 @@ import SwiftUI
         // tempo column
         fader.get = { -m.decks.knobs(d).peek(.pitch) }
         fader.set = { m.setPitch(d, -$0) }
+        fader.jumps = false
         fader.range = -1...1
         fader.defaultValue = 0
         fader.color = PKColor.deck(d)
