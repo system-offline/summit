@@ -60,6 +60,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Search in Perform:** Return goes to the first track found, Return again loads it, and clicking a row takes the keyboard out of the search. A second click on a popover's button closes it.
 - **Sync you can trust:** a synced deck you can hear no longer jumps when the master is scratched, stopped, ended or changed. It keeps its place and eases back onto the beat. Clicks are gone from Pitch an octave up, Build, loops closed in reverse, and effects left ringing on stems.
 - **Hot cues can't be deleted by a stray click** any more: Shift-click or right-click clears one. A sampler sound still playing after you close the sampler can be stopped from the header, an effect left on a hidden deck stays visible, the bottom bar names the decks that are playing, and in the Library a click on a song takes the keyboard out of the search.
+- **Smoother:** going from four to six decks and opening a deck's sound details no longer skip a frame, and Lighting's Videos page opens more smoothly.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
