@@ -236,3 +236,32 @@ fn stems_cpu_is_small() {
     assert!(st < 0.25, "stems deck uses {:.1} % of a core", st * 100.0);
     eprintln!("varispeed deck: mix {:.2} %, stems {:.2} % of a core", base * 100.0, st * 100.0);
 }
+
+/// [review] An effect on a stem while the key is an octave down and the deck runs as fast as it goes: the stretcher
+/// reads two frames per frame, the lane's buffer holds them all (it was half as long: a panic in the callback).
+#[test]
+fn stem_fx_an_octave_down_at_full_speed() {
+    let (mix, stems) = synth();
+    let mut r = rig(&mix, &stems, true);
+    for c in [
+        Command::Seek { deck: 0, seconds: 1.0 },
+        Command::Keylock { deck: 0, on: true },
+        Command::KeyShift { deck: 0, semitones: -12.0 },
+        Command::PitchRange { deck: 0, percent: 100.0 },
+        Command::Pitch { deck: 0, value: 1.0 },
+        Command::FxSelect { unit: 0, kind: perform_engine::fx::FxKind::Echo },
+        Command::FxChannel { unit: 0, channel: 0 },
+        Command::FxPart { unit: 0, part: 1 },
+        Command::FxDepth { unit: 0, value: 1.0 },
+        Command::FxOn { unit: 0, on: true },
+        Command::Play { deck: 0 },
+    ] {
+        r.h.command(c).unwrap();
+    }
+    for _ in 0..200 {
+        r.h.command(Command::Jog { deck: 0, delta: 20.0, mode: JogMode::Nudge }).unwrap();
+        let out = render(&mut r.core, 256);
+        assert!(out.iter().all(|x| x.is_finite()));
+    }
+    assert!(snap(&mut r.h).decks[0].playing);
+}
