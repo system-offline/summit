@@ -86,7 +86,7 @@ import SwiftUI
             for c in cells { top.addSubview(c) }
             knobs.append(cells)
             let fx = PerformFXModel.shared
-            let col = PKKnobCell(label: CtlViewS.colorKnob, get: { fx.state.colour.value.indices.contains(d) ? fx.state.colour.value[d] : 0.5 }, set: { fx.colour(d, $0) }, def: 0.5,
+            let col = PKKnobCell(label: CtlViewS.colorKnob, get: { fx.knob(d) }, set: { fx.turn(d, $0) }, def: 0.5,
                                  color: PKColor.cyan, help: PerformFXS.colourKnob(performDeckLetter(d)), format: { PerfS.filterText($0, off: off) })
             col.knob.hardware = { CtlPickups.shared.hardware("colour.param", d) }
             col.uiAnchor("perf.color.\(d)")

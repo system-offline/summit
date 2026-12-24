@@ -325,6 +325,65 @@ fn fx_action_for(n: &str, comment: &str) -> Option<(&'static str, Value)> {
     None
 }
 
+/// [build] The one-knob build on the DDJ-FLX10 and DDJ-FLX4: their colour knobs, chosen with the colour buttons. (Never on
+/// the crossfader: effects over two tracks driven by it are patented.)
+fn build_controls(
+    name: &str,
+    inputs: &mut Vec<Binding>,
+    outputs: &mut Vec<Led>,
+    seen: &mut HashSet<u16>,
+    unmapped: &mut Vec<Unmapped>,
+    notes: &mut Vec<String>,
+) {
+    let n = name.to_uppercase();
+    let flavors = [(0x08u8, "lift"), (0x09, "echo"), (0x0A, "pump"), (0x0B, "roll")];
+    let mut put: Vec<(u8, u8, &str, Value, &str)> = Vec::new();
+    if n.contains("FLX10") {
+        for (d1, kind) in flavors {
+            put.push((0x96, d1, "build.select", json!({"kind": kind}), "SHIFT + SOUND COLOR FX: Build"));
+            // The colour button's own light says which flavor is on.
+            for l in outputs.iter_mut().filter(|l| l.state == "colour.kind" && l.midi == hex(&[0x96, d1 - 8])) {
+                l.params["build"] = json!(kind);
+            }
+        }
+        put.push((0x94, 0x43, "build.release", Value::Null, "SHIFT + BEAT FX ON/OFF: Build lets go"));
+        notes.push("Build: SHIFT + SPACE (Lift), D.ECHO (Echo), CRUSH (Pump) or PITCH (Roll), then the COLOR knobs; SHIFT + BEAT FX ON/OFF lets go on the beat; a color button alone goes back.".into());
+    } else if n.contains("FLX4") {
+        put.push((0x96, 0x00, "build.toggle", Value::Null, "SMART CFX: Build"));
+        outputs.push(Led { midi: "96 00".into(), deck: None, state: "build.on".into(), params: Value::Null, on: None, off: None });
+        put.push((0x96, 0x08, "build.next", Value::Null, "SHIFT + SMART CFX: next Build flavor"));
+        put.push((0x94, 0x43, "build.release", Value::Null, "SHIFT + BEAT FX ON/OFF: Build lets go"));
+        put.push((0x95, 0x43, "build.release", Value::Null, "SHIFT + BEAT FX ON/OFF: Build lets go"));
+        notes.push("Build: SMART CFX turns it on, SHIFT + SMART CFX is the next flavor, then the CFX knobs; SHIFT + BEAT FX ON/OFF lets go on the beat.".into());
+    } else {
+        return;
+    }
+    for (st, d1, action, params, label) in put {
+        let midi = hex(&[st, d1]);
+        inputs.retain(|b| b.midi != midi);
+        unmapped.retain(|u| u.midi != midi);
+        seen.insert(msg_key(st, d1));
+        inputs.push(Binding {
+            midi,
+            lsb: None,
+            enc: Encoding::Button,
+            layer: Layer::Any,
+            deck: None,
+            action: action.into(),
+            params,
+            label: label.into(),
+            note: None,
+            invert: false,
+            takeover: None,
+            scale: None,
+            press_only: false,
+        });
+    }
+    for b in inputs.iter_mut().filter(|b| b.label.starts_with("CFXParameterCH")) {
+        b.params = json!({"build": true});
+    }
+}
+
 /// rekordbox function name → (Summit action, params). None = not supported.
 fn action_for(name: &str) -> Option<(&'static str, Value)> {
     let n = name.trim();
@@ -651,6 +710,7 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
         }
         notes_fx.push("CFX knobs drive Summit's colour FX (the type buttons choose it; pressing the lit one turns it off).".to_string());
     }
+    build_controls(&name, &mut inputs, &mut outputs, &mut seen, &mut unmapped, &mut notes_fx);
     // [ctlview] DDJ-FLX4: its CH SELECT switch decides whether the Beat FX buttons send FX1 (channel 1) or FX2 (channel 2)
     // messages; its own messages (rows without a name) put the unit on that channel, and so does ON.
     if inputs.iter().any(|b| b.action == "fx.next") {

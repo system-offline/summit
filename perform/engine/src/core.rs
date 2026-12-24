@@ -143,6 +143,7 @@ pub struct Core {
     pub colour: [crate::fx::ColourFx; DECKS],
     /// [build] The one-knob build of each deck.
     pub build: [crate::fx::Build; DECKS],
+    build_knobs: bool,
     /// Space and Dub Echo as the master hears them: after the fader, so the tail outlives it (`fx::colour`).
     colour_out: [crate::fx::ColourFx; DECKS],
     /// [fx] Echo out: the deck each Beat FX unit's echo has gone over to (`echo_follow`).
@@ -298,6 +299,7 @@ impl Core {
             rec: crate::record::Tap::new(sample_rate),
             fx: std::array::from_fn(|u| crate::fx::FxUnit::new(u, sample_rate)),
             colour: std::array::from_fn(|d| crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977)),
+            build_knobs: false,
             build: std::array::from_fn(|d| crate::fx::Build::new(sample_rate, 0x3C6E_F35F + d as u32 * 6151)),
             colour_out: std::array::from_fn(|d| {
                 let mut c = crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977);
@@ -606,6 +608,16 @@ impl Core {
             Build { deck, value } => self.build[deck as usize].set_value(value),
             BuildHold { deck, beats } => self.build[deck as usize].hold(beats),
             BuildRelease { deck } => self.build[deck as usize].release(),
+            BuildKnobs { on } => {
+                self.build_knobs = on;
+                if !on {
+                    // (No knob is left to turn it home with: it is home.)
+                    for b in self.build.iter_mut().filter(|b| b.value != 0.5) {
+                        b.release();
+                        b.set_value(0.5);
+                    }
+                }
+            }
             StemPart { deck, part, action } => self.decks[deck as usize].stems.command_part(part, action),
             Colour { deck, value } => {
                 self.colour[deck as usize].set_value(value);
@@ -1609,6 +1621,7 @@ impl Core {
             colour: self.colour_snap(),
             build: crate::fx::BuildSnap {
                 kind: self.build[0].kind(),
+                knobs: self.build_knobs,
                 value: std::array::from_fn(|d| self.build[d].value),
                 amount: std::array::from_fn(|d| self.build[d].amount()),
                 active: std::array::from_fn(|d| self.build[d].sounding()),

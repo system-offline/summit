@@ -81,6 +81,36 @@ extension UIQA {
     }
 
     /// A deck that plays beyond the unit's decks stays on screen and playing.
+    /// [build] The unit's color knobs have two jobs: both are in its view, inside the one row it has.
+    @Test(arguments: ["DDJ-FLX10", "DDJ-FLX4"]) func buildIsInReach(_ port: String) async throws {
+        let l = try #require(CtlLayout.of(port: port))
+        Self.reset(); defer { Self.reset(); PerformFXModel.shared.buildKnobs(false) }
+        try await FXStripTests.onStrip(l.decks.last!) { hand, strip, e, m in
+            let h = hand.h, fx = PerformFXModel.shared
+            CtlView.shared.pretend = port; h.pump(0.3)
+            fx.colourSelect("filter"); for d in 0..<PerformModel.maxDecks { fx.colour(d, 0.5) }
+            try Self.switchView(hand, 0)
+            for size in FXStripTests.sizes {
+                h.resize(size); fx.buildKnobs(false); h.pump(0.5)
+                try hand.click(FXStripTests.key(strip, PerformFXS.build), 0.4)
+                #expect(h.soon { e.fxState().build.knobs })
+                let v = strip.subviews.filter { !$0.isHidden && !($0 is RailHairline) && !($0 is RailLabel) }
+                for a in v {
+                    #expect(strip.bounds.insetBy(dx: -4, dy: -1).contains(a.frame), "\(size): \(type(of: a)) \(a.frame) outside \(strip.bounds)")
+                    for b in v where a !== b { let x = a.frame.intersection(b.frame); #expect(x.isNull || x.width < 1 || x.height < 1, "\(size): \(a.frame) on \(b.frame)") }
+                }
+                let root = hand.w.contentView!
+                let knob = try #require(PerformSetTests.find(root, PerformKnobView.self).first {
+                    !$0.isHiddenOrVeiled && $0.toolTip == (l.colorKnobs ? PerformFXS.colourKnob("A") : PerformFXS.buildKnob("A")) }, "\(size): no knob")
+                try hand.turn(knob, 60)
+                #expect(h.soon { e.fxState().build.active[0] && e.fxState().build.value[0] > 0.7 && e.fxState().colour.value[0] == 0.5 }, "\(e.fxState().build)")
+                if let dir = ProcessInfo.processInfo.environment["FXSTRIP_SHOTS"] { h.savePNG("\(dir)/view-\(l.id)-\(Int(size.width))x\(Int(size.height))-build.png") }
+                try hand.click(FXStripTests.key(strip, PerformFXS.drop), 1)
+                #expect(h.soon { !e.fxState().build.active[0] && knob.shownValue == 0.5 })
+            }
+        }
+    }
+
     @Test func aPlayingDeckIsNeverPutAway() async throws {
         Self.reset(); defer { Self.reset() }
         try await FXStripTests.onStrip(4) { hand, _, _, m in

@@ -244,6 +244,14 @@ typedef struct {
     double colour_value[PE_DECKS];
     double colour_param; /* PARAMETER of the type chosen */
     double tempo; /* tapped, 0 = the tracks' */
+    /* [build] the one-knob build */
+    double build_value[PE_DECKS]; /* 0.5 = off */
+    bool build_active[PE_DECKS]; /* to be heard */
+    bool build_waiting[PE_DECKS]; /* let go, waiting for the beat */
+    bool build_spent[PE_DECKS]; /* let go, the knob still turned */
+    uint8_t build_kind; /* pe_fx_build_name(build_kind) */
+    bool build_knobs; /* the colour knobs turn it now */
+    uint8_t _pad2[6];
 } PEFxFrame;
 
 typedef struct {
@@ -261,6 +269,7 @@ const PEShared *pe_shared(const PEEngine *h);
 /* Static names for PEFxUnit.kind / PEFxFrame.colour_kind; NULL when out of range. Do not free. */
 const char *pe_fx_kind_name(uint32_t i);
 const char *pe_fx_colour_name(uint32_t i);
+const char *pe_fx_build_name(uint32_t i);
 
 /* Seqlock read helpers (inlined into the caller: no library call). The data of version v is d[v & 1]. */
 static inline uint64_t pe_seq_begin(const uint64_t *seq) {

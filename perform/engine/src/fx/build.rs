@@ -22,8 +22,8 @@
 //!
 //! **Loudness**: what comes out is held to the loudness of what went in (measured roughly as BS.1770 does, over 0.3 s),
 //! going down by 1 dB as the knob opens: a build must never be louder than its drop. Its peaks are held near the track's own,
-//! or the thinned-out sound, all attacks, would lean on the master's limiter. (Closing down to the left gets quieter: the
-//! bass alone can't carry the loudness of the whole.)
+//! or the thinned-out sound, all attacks, would lean on the master's limiter. (Closing down to the left it stops at 1.8 kHz and
+//! is driven a little: the bass alone can't carry the loudness of the whole under that ceiling.)
 //!
 //! What it follows: the "one knob, then let go" of Pioneer's Merge FX and the RMX-1000, and Dada Life's Endless Smile
 //! (reviewers: each preset soon sounds familiar, hence flavors that share as little as they can). It only ever works on its
@@ -51,13 +51,23 @@ const EARLY_S: f64 = 0.006;
 const LATE: f64 = 0.2;
 /// The knob's way home, no faster than this (beats for all of it): a flick keeps the build up until the beat.
 const HOME_BEATS: f64 = 2.0;
-/// The level at the end of the knob (dB).
-const TRIM_DB: f32 = -1.0;
+/// The level at the end of the knob, right and left (dB): closed down it has less to be loud with.
+const TRIM_DB: [f32; 2] = [-1.0, -0.4];
 /// Loudness is made up by this much at most (dB).
 const MOST_DB: f32 = 12.0;
 
-/// Peaks may stand this far over the track's own (1.5 dB).
-const PEAK: f32 = 1.19;
+/// Peaks over the track's own: turned down from `GUARD` on, rounded off from `PEAK`, never past `CEIL` (1.8 dB).
+const GUARD: f32 = 1.4;
+const PEAK: f32 = 1.122;
+const CEIL: f32 = 1.23;
+
+/// Straight up to `knee`, then rounded off; never past `top`.
+#[inline]
+fn round_off(x: f32, knee: f32, top: f32) -> f32 {
+    let (a, room) = (x.abs(), top - knee);
+    if a <= knee || room <= 0.0 { return x }
+    (knee + room * (1.0 - 1.0 / (1.0 + (a - knee) / room))).copysign(x)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +103,8 @@ impl BuildKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuildSnap {
     pub kind: BuildKind,
+    /// The colour knobs turn Build now.
+    pub knobs: bool,
     /// The knob, 0..1 (0.5 = off).
     pub value: [f64; crate::command::DECKS],
     /// How far it is built now, 0..1.
@@ -108,7 +120,7 @@ pub struct BuildSnap {
 impl Default for BuildSnap {
     fn default() -> Self {
         const N: usize = crate::command::DECKS;
-        BuildSnap { kind: BuildKind::Lift, value: [0.5; N], amount: [0.0; N], active: [false; N], waiting: [false; N], spent: [false; N] }
+        BuildSnap { kind: BuildKind::Lift, knobs: false, value: [0.5; N], amount: [0.0; N], active: [false; N], waiting: [false; N], spent: [false; N] }
     }
 }
 
@@ -116,6 +128,7 @@ impl Default for BuildSnap {
 #[derive(Serialize, Clone, Debug)]
 pub struct BuildState {
     pub kind: &'static str,
+    pub knobs: bool,
     pub value: [f64; crate::command::DECKS],
     pub amount: [f32; crate::command::DECKS],
     pub active: [bool; crate::command::DECKS],
@@ -125,7 +138,7 @@ pub struct BuildState {
 
 impl From<&BuildSnap> for BuildState {
     fn from(s: &BuildSnap) -> BuildState {
-        BuildState { kind: s.kind.name(), value: s.value, amount: s.amount, active: s.active, waiting: s.waiting, spent: s.spent }
+        BuildState { kind: s.kind.name(), knobs: s.knobs, value: s.value, amount: s.amount, active: s.active, waiting: s.waiting, spent: s.spent }
     }
 }
 
@@ -318,7 +331,7 @@ impl Build {
             top: 0.0,
             out_top: 0.0,
             guard: 1.0,
-            guard_k: [2.5, 0.06, 0.0007].map(|s| 1.0 - (-1.0 / (s * sr)).exp()),
+            guard_k: [2.5, 0.025, 0.0007].map(|s| 1.0 - (-1.0 / (s * sr)).exp()),
         }
     }
 
@@ -497,7 +510,7 @@ impl Build {
         let (mut noise, mut room, mut send, mut body) = (0.0, 0.0, 0.0, 1.0);
         let hz = match (kind, up) {
             (BuildKind::Lift, true) => mix_hz(22.0, 620.0, a.powf(1.15)),
-            (BuildKind::Lift, false) => mix_hz(16000.0, 700.0, a.powf(0.9)),
+            (BuildKind::Lift, false) => mix_hz(16000.0, 1800.0, a.powf(0.9)),
             (BuildKind::Echo, true) => mix_hz(22.0, 260.0, a),
             (BuildKind::Echo, false) => mix_hz(16000.0, 1300.0, a),
             (BuildKind::Roll, true) => mix_hz(22.0, 380.0, a),
@@ -509,11 +522,14 @@ impl Build {
         match kind {
             BuildKind::Lift => {
                 shape.resonance = 0.3;
+                if !up {
+                    shape.drive = 0.7 * a as f64; // (denser: the peaks leave no other room to be loud in)
+                }
                 room = 0.95 * a.powf(1.4);
-                noise = level * mix_hz(0.02, 0.42, a) * smoothstep(a * 5.0);
+                noise = level * mix_hz(0.02, if up { 0.42 } else { 0.6 }, a) * smoothstep(a * 5.0);
                 self.phaser.set(0.75 * smoothstep((a - 0.08) / 0.6));
                 // From the bottom to the top as it goes up; the other way it sinks.
-                let fc = if up { mix_hz(700.0, 9500.0, a) } else { mix_hz(6000.0, 500.0, a) };
+                let fc = if up { mix_hz(700.0, 9500.0, a) } else { mix_hz(6000.0, 1500.0, a) };
                 self.n_lp.set(fc, 1.4, self.sr);
                 self.n_hp.set((0.35 * fc).max(200.0), 0.7, self.sr);
                 noise *= (self.sr / (3.0 * fc)).sqrt().min(5.0);
@@ -568,7 +584,7 @@ impl Build {
         if on && self.mix.target > 0.0 {
             let most = 10f32.powf(MOST_DB / 20.0);
             let made = ((self.dry_l.ms + 1e-9) / (self.out_l.ms + 1e-9)).sqrt().clamp(0.4, most);
-            let to = made * 10f32.powf(TRIM_DB * a / 20.0);
+            let to = made * 10f32.powf(TRIM_DB[!up as usize] * a / 20.0);
             let k = 1.0 - (-(TICK as f32) / (0.04 * self.sr)).exp();
             self.gain.aim(self.gain.v + (to - self.gain.v) * k);
         } else {
@@ -693,7 +709,7 @@ impl Build {
                 let (d, o) = (dry[0].abs().max(dry[1].abs()), g * y[0].abs().max(y[1].abs()));
                 self.top = d.max(self.top - self.top * self.guard_k[0]);
                 self.out_top = o.max(self.out_top - self.out_top * self.guard_k[1]);
-                let to = if self.out_top > PEAK * self.top && self.top > 1e-4 { PEAK * self.top / self.out_top } else { 1.0 };
+                let to = if self.out_top > GUARD * self.top && self.top > 1e-4 { GUARD * self.top / self.out_top } else { 1.0 };
                 self.guard += (to - self.guard) * self.guard_k[2];
             }
             let g = g * self.guard;
@@ -701,7 +717,9 @@ impl Build {
             for c in 0..2 {
                 // (At nought the track itself, bit for bit, and what still rings.)
                 let v = if s == 0.0 { dry[c] } else { dry[c] + (g * b[c] - dry[c]) * s };
-                x[c] = flush(v + g * w[c] * self.wet * k);
+                let v = v + g * w[c] * self.wet * k;
+                let v = if s > 0.0 && self.top > 1e-4 { v + (round_off(v, PEAK * self.top, CEIL * self.top) - v) * s } else { v };
+                x[c] = flush(v);
             }
         }
         if self.mix.v == 0.0 && self.mix.target == 0.0 {

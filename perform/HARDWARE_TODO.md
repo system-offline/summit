@@ -55,3 +55,7 @@ firmware or settings messages. On the real controller, check:
 - **Jog displays and jog ring LEDs:** HID only (perform/PIONEER.md); nothing about FX is shown there yet.
 - **Beat FX on the FLX10 itself:** does the DDJ run any FX in hardware when driven by Summit (it shouldn't: rekordbox does
   them in software)? Listen for doubled effects.
+- **Build (DDJ-FLX10: 96 08–0B, 94 43, COLOR knobs; DDJ-FLX4: 96 00, 96 08, 94 43 / 95 43, CFX knobs; XDJ-AZ: SHIFT + pads
+  1–4 in PAD FX, note offset 08):** only tried with made-up messages. FLX10: does SHIFT + a SOUND COLOR FX button send 96 08–0B
+  while Summit drives it, and does the light on 96 00–03 follow? FLX4: does the SMART CFX light follow 96 00? AZ: rekordbox's
+  file leaves SHIFT + pads 1–4 without a function; check that the unit sends them, and what it sends when SHIFT comes up first.
