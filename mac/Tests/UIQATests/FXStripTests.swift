@@ -35,6 +35,10 @@ extension UIQA {
                         h.savePNG("\(dir)/fx-\(decks)-\(Int(size.width))x\(Int(size.height))-\(open ? "open" : "closed").png")
                     }
                     PKPrefs.shared.fxOpen = true
+                    ShellPrefs.collapsed = true
+                    h.pump(0.8)
+                    h.savePNG("\(dir)/fx-\(decks)-\(Int(size.width))x\(Int(size.height))-wide.png")
+                    ShellPrefs.collapsed = false
                     h.close()
                 }
             }
@@ -80,7 +84,7 @@ extension UIQA {
             for d in 0..<2 where !m.decks[d].playing { m.togglePlay(d) }
             let fx = PerformFXModel.shared
             for u in 0..<2 {
-                fx.select(u, "echo"); fx.setOn(u, false); fx.setParam(u, 0.5); fx.setBeats(u, 0.5)
+                fx.select(u, "echo"); fx.setOn(u, false); fx.part(u, 0); fx.channel(u, u); fx.setParam(u, 0.5); fx.setBeats(u, 0.5)
                 while fx.unit(u).bands != 7 { fx.toggleBand(u, 7 ^ fx.unit(u).bands) }
             }
             fx.quantize = true; fx.autoTempo()
@@ -104,52 +108,52 @@ extension UIQA {
                 let l = PerformFXS.beatList("echo")
                 // Hold, slide, let go far away.
                 try hand.send(.leftMouseDown, pad, at(1)); h.pump(0.1)
-                #expect(e.fxState().units[u].on && e.fxState().units[u].beats == l[1], "press")
+                #expect(h.soon { e.fxState().units[u].on && e.fxState().units[u].beats == l[1] }, "press")
                 for c in 2...6 { try hand.send(.leftMouseDragged, pad, at(c)); h.pump(0.02) }
                 h.pump(0.1)
-                #expect(e.fxState().units[u].on && e.fxState().units[u].beats == l[6], "slide")
+                #expect(h.soon { e.fxState().units[u].on && e.fxState().units[u].beats == l[6] }, "slide")
                 try hand.send(.leftMouseUp, pad, CGPoint(x: at(6).x, y: -200)); h.pump(0.1)
-                #expect(!e.fxState().units[u].on && e.fxState().units[u].beats == l[6], "let go")
+                #expect(h.soon { !e.fxState().units[u].on && e.fxState().units[u].beats == l[6] }, "let go")
                 #expect(!fx.unit(u).on && pad.face.at == 6)
                 // A tap shorter than any poll: it must not stay on. (The pad holding the mouse, as in the app.)
                 PerformHold.buttonDown = { true }
                 NSApp.postEvent(try hand.ev(.leftMouseUp, pad, at(3)), atStart: false)
                 try hand.send(.leftMouseDown, pad, at(3)); h.pump(0.2)
                 PerformHold.buttonDown = { false }
-                #expect(!pad.held && !e.fxState().units[u].on && !fx.unit(u).on, "a quick tap left the effect on")
+                #expect(h.soon { !pad.held && !e.fxState().units[u].on && !fx.unit(u).on }, "a quick tap left the effect on")
                 // On already: it stays on.
                 try hand.click(Self.key(strip, PerformFXS.on, i))
-                #expect(e.fxState().units[u].on)
+                #expect(h.soon { e.fxState().units[u].on })
                 try hand.click(pad)
-                #expect(e.fxState().units[u].on && fx.unit(u).on, "the X-PAD turned off what was on before")
+                #expect(h.soon { e.fxState().units[u].on && fx.unit(u).on }, "the X-PAD turned off what was on before")
                 try hand.click(Self.key(strip, PerformFXS.on, i))
-                #expect(!e.fxState().units[u].on)
+                #expect(h.soon { !e.fxState().units[u].on })
                 // Ranges.
                 for (name, left) in [(PerformFXS.low, 6), (PerformFXS.mid, 4), (PerformFXS.hi, 7)] {
                     try hand.click(Self.key(strip, name, i))
-                    #expect(e.fxState().units[u].bands == left, "\(name)")
+                    #expect(h.soon { e.fxState().units[u].bands == left }, "\(name)")
                 }
                 // The second knob, each effect its own.
                 let knob = try #require(PerformSetTests.find(strip, PerformKnobView.self).filter { $0.accessibilityLabel() == "TONE" && !$0.isHiddenOrVeiled }
                     .sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }.first { i == 0 || $0.convert($0.bounds, to: nil).minX > pad.convert(pad.bounds, to: nil).minX })
                 try hand.turn(knob, 48)
-                #expect(abs(e.fxState().units[u].param - 0.8) < 0.02, "\(e.fxState().units[u].param)")
+                #expect(h.soon { abs(e.fxState().units[u].param - 0.8) < 0.02 }, "\(e.fxState().units[u].param)")
                 fx.select(u, "flanger"); h.pump(0.2)
-                #expect(e.fxState().units[u].param == 0.5 && knob.shownValue == 0.5)
+                #expect(h.soon { e.fxState().units[u].param == 0.5 && knob.shownValue == 0.5 })
                 fx.select(u, "echo"); h.pump(0.2)
-                #expect(abs(e.fxState().units[u].param - 0.8) < 0.02 && abs(knob.shownValue - 0.8) < 0.02)
+                #expect(h.soon { abs(e.fxState().units[u].param - 0.8) < 0.02 && abs(knob.shownValue - 0.8) < 0.02 })
                 fx.select(u, "pitch"); h.pump(0.2)
                 try hand.click(pad)   // the middle: no shift
-                #expect(abs(e.fxState().units[u].depth - 0.5) < 1e-9)
+                #expect(h.soon { abs(e.fxState().units[u].depth - 0.5) < 1e-9 })
                 fx.select(u, "echo"); fx.setDepth(u, 0.5); h.pump(0.2)
             }
             try hand.click(Self.key(strip, strip.mode < 2 ? PerformFXS.quantize : "Q"))
-            #expect(!e.fxState().units[0].quantize && !e.fxState().units[1].quantize)
+            #expect(h.soon { !e.fxState().units[0].quantize && !e.fxState().units[1].quantize })
             let tap = try Self.key(strip, PerformFXS.tap)
             for _ in 0..<4 { try hand.click(tap, 0.4) }
-            #expect((110...150).contains(e.fxState().units[1].tempo), "\(e.fxState().units[1].tempo)")
+            #expect(h.soon { (110...150).contains(e.fxState().units[1].tempo) }, "\(e.fxState().units[1].tempo)")
             try hand.click(Self.key(strip, PerformFXS.auto))
-            #expect(e.fxState().units[0].tempo == 0)
+            #expect(h.soon { e.fxState().units[0].tempo == 0 })
             // PARAM of every color effect that has one.
             let par = try #require(PerformSetTests.find(strip, PerformKnobView.self).filter { !$0.isHiddenOrVeiled }
                 .max { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX })
@@ -159,10 +163,10 @@ extension UIQA {
                 fx.colourSelect(k); h.pump(0.15)
                 let was = e.fxState().colour.param
                 try hand.turn(par, was > 0.5 ? -32 : 32)
-                #expect(abs(abs(e.fxState().colour.param - was) - 0.2) < 0.02, "\(k): \(was) → \(e.fxState().colour.param)")
-                #expect(abs(par.shownValue - e.fxState().colour.param) < 1e-6, "\(k)")
+                #expect(h.soon { abs(abs(e.fxState().colour.param - was) - 0.2) < 0.02 }, "\(k): \(was) → \(e.fxState().colour.param)")
+                #expect(h.soon { abs(par.shownValue - e.fxState().colour.param) < 1e-6 }, "\(k)")
             }
-            #expect(fx.colourParam == e.fxState().colour.param)
+            #expect(h.soon { fx.colourParam == e.fxState().colour.param })
             // A controller's changes, straight to the engine.
             e.fx("fx_select", ["unit": 0, "kind": "mobius"]); e.fx("fx_bands", ["unit": 0, "bands": 1]); e.fx("fx_param", ["unit": 0, "value": 0.9])
             e.fx("fx_quantize", ["on": true]); e.fx("colour_select", ["kind": "filter"]); h.pump(0.4)
@@ -233,4 +237,12 @@ extension UIQA {
         }
     }
 }
+}
+
+extension UIHost {
+    /// Waits for the engine (at most a second: the machine may be busy).
+    func soon(_ ok: () -> Bool) -> Bool {
+        for _ in 0..<50 where !ok() { pump(0.02) }
+        return ok()
+    }
 }

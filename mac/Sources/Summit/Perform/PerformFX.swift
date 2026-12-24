@@ -44,7 +44,12 @@ final class PerformFXModel {
         }
         if e !== told { restore(e) }
         guard CACurrentMediaTime() >= quietUntil else { return }
-        let s = e.fxState()
+        var s = e.fxState()
+        if CACurrentMediaTime() < turning, s.colour.value.count == state.colour.value.count {   // a knob in the hand is ahead of the engine: it doesn't twitch back
+            for u in s.units.indices where s.units[u].kind == state.units[u].kind { s.units[u].depth = state.units[u].depth; s.units[u].param = state.units[u].param }
+            s.colour.value = state.colour.value
+            if s.colour.kind == state.colour.kind, s.colour.kind != "filter" { s.colour.param = state.colour.param }
+        }
         follow(s, e)
         if Self.shown(s) != Self.shown(state) { state = s }
     }
@@ -59,6 +64,8 @@ final class PerformFXModel {
     @ObservationIgnored private var colourParams: [String: Double] = [:]
     /// What we just sent isn't in the engine's state yet: no polling back over it.
     @ObservationIgnored private var quietUntil = 0.0
+    @ObservationIgnored private var turning = 0.0
+    private func turned() { turning = CACurrentMediaTime() + 0.05 }
     @ObservationIgnored private var resonance: (app: Double, synced: Bool) = (-1, false)
     @ObservationIgnored private var known = false
 
@@ -156,7 +163,7 @@ final class PerformFXModel {
     func setDepth(_ u: Int, _ v: Double) {
         if state.units.indices.contains(u) { state.units[u].depth = v }
         focus = u; focusColour = false
-        engine?.fx("fx_depth", ["unit": u, "value": v])
+        engine?.fx("fx_depth", ["unit": u, "value": v]); turned()
     }
     func setOn(_ u: Int, _ on: Bool) { send("fx_on", ["unit": u, "on": on], unit: u) { [ready = engine != nil] in $0.on = on && ready } }
     func toggle(_ u: Int) { setOn(u, !fresh(u).on) }
@@ -181,7 +188,7 @@ final class PerformFXModel {
     func setParam(_ u: Int, _ v: Double) {
         if state.units.indices.contains(u) { state.units[u].param = v }
         focus = u; focusColour = false
-        engine?.fx("fx_param", ["unit": u, "value": v])
+        engine?.fx("fx_param", ["unit": u, "value": v]); turned()
     }
 
     @ObservationIgnored private var taps: [Double] = []
@@ -208,7 +215,7 @@ final class PerformFXModel {
             focusColour = true
             guard state.colour.kind != "filter" else { AudioOutputModel.shared.filterShape.resonance = newValue; return }
             state.colour.param = newValue
-            engine?.fx("colour_param", ["kind": state.colour.kind, "value": newValue])
+            engine?.fx("colour_param", ["kind": state.colour.kind, "value": newValue]); turned()
         }
     }
     static func colourParamDefault(_ k: String) -> Double { k == "filter" ? AudioOutputModel.FilterShape().resonance : 0.5 }
@@ -226,7 +233,7 @@ final class PerformFXModel {
     func colour(_ d: Int, _ v: Double) {
         if state.colour.value.indices.contains(d) { state.colour.value[d] = v }
         focusColour = true
-        engine?.fx("colour", ["deck": d, "value": v])
+        engine?.fx("colour", ["deck": d, "value": v]); turned()
     }
 
     /// Snapshot showcase (SUMMIT_PERFORM_DEMO=…,fx): echo on A's vocal, roll on the master, colour filter on B.

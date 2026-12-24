@@ -610,7 +610,7 @@ final class PerformFXStripView: RailBox {
             if paramKind != s.kind {
                 paramKind = s.kind
                 let fx = self.fx, u = self.u, name = p?.name ?? ""
-                param.configure(label: name, get: { fx.unit(u).param }, set: { fx.setParam(u, $0) }, defaultValue: 0.5, size: 24, color: NSTokens.sign,
+                param.configure(label: name, get: { fx.unit(u).param }, set: { fx.setParam(u, $0) }, defaultValue: 0.5, size: 22, color: NSTokens.sign,
                                 format: { [weak param] in param?.isHeld == true ? "\(Int((($0 - 0.5) * 200).rounded()))" : name })
                 param.toolTip = p?.help
             }
@@ -627,13 +627,13 @@ final class PerformFXStripView: RailBox {
                 for k in [prepX, prep] { x1 -= k.keyWidth; show(k, CGRect(x: x1, y: y, width: k.keyWidth, height: 24)); x1 -= k === prepX ? 4 : 6 }
             }
             if let p = PerformFXS.param(s.kind) {
-                let w = 24 + 4 + max(RailText.width(p.name, PerformKnobView.font), 24) + 2
+                let w = 22 + 4 + max(RailText.width(p.name, PerformKnobView.font), 24) + 2
                 x1 -= w
-                show(param, CGRect(x: x1, y: r.minY, width: w, height: 24))
+                show(param, CGRect(x: x1, y: r.minY, width: w, height: 22))
                 x1 -= 6
             }
             let name = RailText.width(PerformFXS.xpad, RailText.label(9), tracking: 0.6)
-            show(padName, CGRect(x: r.minX - 2, y: r.minY + (r.height - 14) / 2, width: name + 6, height: 14))
+            show(padName, CGRect(x: r.minX - 2, y: r.minY + (r.height - 14) / 2 + 1, width: name + 6, height: 14))
             let x0 = r.minX + name + 6
             show(pad, CGRect(x: x0, y: r.minY, width: max(x1 - x0, 0), height: r.height))
         }
