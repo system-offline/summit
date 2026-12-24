@@ -9,7 +9,7 @@
 //! Switching the effect while it plays fades the unit out, swaps, and fades back in.
 
 use super::delays::{Ctl, Delays, Voice};
-use super::kit::{flush, smoothstep, warm, OnePole, Ring, Shifter, REV_RUN};
+use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Ring, Shifter, REV_RUN};
 use super::modulation::{Beat, Modulation};
 use super::reverb::Reverb;
 use super::{step_in, Clock, FxKind, FxSnap, ALL_BANDS, FX_KINDS, FX_UNITS, MASTER};
@@ -401,7 +401,7 @@ impl FxUnit {
                 self.quiet = 0.0;
             } else if peak < QUIET_PEAK {
                 self.quiet += n as f32 / self.sr;
-                if self.quiet > QUIET_S {
+                if self.quiet > QUIET_S + if matches!(self.kind, FxKind::Reverb) { 0.0 } else { (t / self.sr as f64) as f32 } {
                     self.tail = false;
                     self.quiet = 0.0;
                     self.delay_init = false;
