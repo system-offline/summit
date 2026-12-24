@@ -840,7 +840,8 @@ impl Core {
         let lead = &self.decks[o];
         let me = &self.decks[d];
         let lead_moving = lead.is_running() && (lead.playing || lead.preview) && vm > 1e-3;
-        let me_moving = (me.playing || me.preview) && !me.scratch;
+        // (CUE held is a listen from the cue point, the same at every press: in phase only once PLAY makes it a start.)
+        let me_moving = me.playing && !me.scratch;
         if !lead_moving || !me_moving {
             // Tempo only (the master's set tempo at its local grid tempo), phase on the restart.
             let r = m * lead.rate * lf / lm;
@@ -1017,7 +1018,8 @@ impl Core {
         if self.decks[o].is_running() || self.decks[o].playing {
             // Lock now (aligns the phase this block if this deck plays too).
             self.drive_sync(d, o, 1);
-            if !self.decks[d].playing {
+            // (Not off its cue point: the next press of CUE would set the cue there. PLAY comes in on the beat by itself.)
+            if !self.decks[d].playing && !self.decks[d].at_cue() {
                 self.align_paused(d, o);
             }
         }

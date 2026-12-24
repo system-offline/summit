@@ -1069,20 +1069,24 @@ impl Deck {
         }
     }
 
+    /// At the cue point, within 10 ms.
+    pub fn at_cue(&self) -> bool {
+        (self.target_pos() - self.cue_point).abs() <= 0.01 * self.sr
+    }
+
     /// CDJ cue. Playing: back to cue and stop. Stopped at cue: preview while held. Stopped
     /// elsewhere: set the cue here. Release while previewing: back to cue.
     pub fn cue(&mut self, down: bool) {
         if !self.loaded() {
             return;
         }
-        let tol = 0.01 * self.sr; // 10 ms
         if down {
             if self.playing {
                 self.playing = false;
                 self.preview = false;
                 self.leave_loop_for(self.cue_point);
                 self.jump(self.cue_point);
-            } else if (self.target_pos() - self.cue_point).abs() <= tol {
+            } else if self.at_cue() {
                 self.jump(self.cue_point);
                 self.preview = true;
             } else {
