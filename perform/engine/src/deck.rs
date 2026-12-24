@@ -139,6 +139,8 @@ pub struct Deck {
     pub range: f64,
     pub keylock: bool,
     pub synced: bool,
+    /// A new track came in with SYNC on: its tempo isn't matched yet (`Core::follow_master`).
+    pub resync: bool,
     bend: f64,
     pub scratch: bool,
     scratch_target: f64,
@@ -377,6 +379,7 @@ impl Deck {
             range: 0.08,
             keylock: false,
             synced: false,
+            resync: false,
             bend: 0.0,
             scratch: false,
             scratch_target: 0.0,
@@ -795,7 +798,7 @@ impl Deck {
         self.slip_pos = None;
         self.slip_paused = false;
         self.key_shift = 0.0;
-        self.synced = false;
+        self.resync = self.synced; // SYNC stays on for the next track; the core matches its tempo
         self.stems.detach(); // stems belong to the old track (the keeper frees them)
         self.iso.reset();
         self.dj.reset();
