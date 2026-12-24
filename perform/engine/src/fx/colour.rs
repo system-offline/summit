@@ -2,13 +2,14 @@
 //! give two flavours of the effect. Post EQ, pre fader. The type is global (`ColourKind`), the
 //! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
 
+use super::crush::Crush;
 use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Ring, Shifter, REV_RUN};
 use super::modulation::Hue;
 use super::reverb::Reverb;
 use super::smash::Smash;
 use super::{Clock, ColourKind};
 use crate::djfilter::{DjFilter, Shape};
-use crate::dsp::{Smooth, Svf, EQ_BLOCK};
+use crate::dsp::{Smooth, EQ_BLOCK};
 
 /// Knob dead zone around the centre (0..0.5 scale).
 pub const DEAD: f64 = 0.02;
@@ -23,12 +24,12 @@ pub struct ColourFx {
     param_by: [f64; 9],
     param: Smooth,
     kfade: Ramp,
-    hp: Svf,
     /// Sweep and Noise.
     hue: Hue,
     /// The Filter: the same as the deck's.
     dj: DjFilter,
     smash: Smash,
+    crush: Crush,
     /// Keeps the bass out of Space.
     rev_hp: OnePole,
     rev: Reverb,
@@ -36,8 +37,6 @@ pub struct ColourFx {
     dub_lp: OnePole,
     dub_hp: OnePole,
     shifter: Shifter,
-    hold: [f32; 2],
-    hold_n: f32,
     tail: bool,
     quiet: f32,
     delay_s: f64,
@@ -62,18 +61,16 @@ impl ColourFx {
             param_by: [0.5; 9],
             param: Smooth::new(0.5, sr, 20.0),
             kfade,
-            hp: Svf::new(20.0, 0.8, sr),
             hue: Hue::new(sr, seed),
             dj: DjFilter::new(sr),
             smash: Smash::new(sr),
+            crush: Crush::new(sr, seed),
             rev_hp: OnePole::new(170.0, sr),
             rev: Reverb::new(sr),
             ring: Ring::new(1 << 17),
             dub_lp: OnePole::new(1200.0, sr),
             dub_hp: OnePole::new(900.0, sr),
             shifter: Shifter::new(sr),
-            hold: [0.0; 2],
-            hold_n: 0.0,
             tail: false,
             quiet: 0.0,
             delay_s: 0.0,
@@ -102,10 +99,10 @@ impl ColourFx {
         self.kind = k;
         self.next = None;
         self.param = Smooth::new(self.param_by[k.index()] as f32, self.sr, 20.0);
-        self.hp.reset();
         self.hue.reset();
         self.dj.reset();
         self.smash.reset();
+        self.crush.reset();
         self.rev_hp.reset();
         self.rev.clear();
         self.ring.reset_valid();
@@ -201,10 +198,10 @@ impl ColourFx {
         if !self.warm {
             // Coming on again: what the filters and the shifter held is from another place in the track.
             self.warm = true;
-            self.hp.reset();
             self.hue.reset();
         self.dj.reset();
         self.smash.reset();
+        self.crush.reset();
         self.rev_hp.reset();
             self.shifter.reset();
             self.side = if self.amt.target < 0.0 { 0.0 } else { 1.0 };
@@ -222,7 +219,7 @@ impl ColourFx {
         let mut peak = 0f32;
         let mut a = self.amt.value;
         // [perf] Of the last amount seen: the maths library only while the knob moves.
-        let (mut step_of, mut crush_of, mut ratio_of) = ((f32::NAN, 0f32), (f32::NAN, 0f32), (f32::NAN, 0f64));
+        let (mut step_of, mut mix_of, mut ratio_of) = ((f32::NAN, 0f32), (f32::NAN, 0f32), (f32::NAN, 0f64));
         for f in 0..n {
             if self.kind == ColourKind::Space {
                 if f % REV_RUN == 0 {
@@ -233,12 +230,11 @@ impl ColourFx {
             }
             if f % 16 == 0 {
                 a = self.amt.value;
-                let x = a.abs();
                 match self.kind {
                     ColourKind::Noise => self.hue.set_noise(a),
                     // Left a notch that widens, right a band that narrows; PARAMETER says where.
                     ColourKind::Sweep => self.hue.set_sweep(a, self.param.value),
-                    ColourKind::Crush => self.hp.set(20.0 * (2500.0f32 / 20.0).powf(x), 0.7, sr),
+                    ColourKind::Crush => self.crush.set(a, self.param.value),
                     _ => {}
                 }
             }
@@ -285,31 +281,20 @@ impl ColourFx {
                         y[c] = x[c] + self.hue.noise(c) * 0.6 * p * w * x_amt.sqrt();
                     }
                 }
+                // (Both come in within the first few % of travel: what they do to the phase is not to be mixed with the dry.)
                 ColourKind::Crush => {
-                    // Left: fewer bits; right: a lower sample rate (hold) through a high-pass that climbs. PARAMETER: how hard.
-                    let hard = x_amt * (0.5 + p);
-                    if crush_of.0 != hard {
-                        let bits = (16.0 - 12.0 * hard).max(1.5);
-                        crush_of = (hard, 2f32.powf(bits - 1.0));
-                    }
-                    let q = crush_of.1;
-                    let hold = 1.0 + 15.0 * hard;
-                    self.hold_n += 1.0;
-                    if self.hold_n >= hold || a < 0.0 {
-                        self.hold_n = 0.0;
-                        self.hold = x;
-                    }
-                    for c in 0..2 {
-                        let v = (self.hold[c] * q).round() / q;
-                        let v = if a > 0.0 { self.hp.tick(c, v).high } else { v };
-                        y[c] = x[c] + (v - x[c]) * w;
-                    }
+                    let v = self.crush.tick(x);
+                    let w = smoothstep(x_amt * 40.0) * kf;
+                    y = [x[0] + (v[0] - x[0]) * w, x[1] + (v[1] - x[1]) * w];
                 }
+                // PARAMETER: how much is mixed in (0.5 = 70 %).
                 ColourKind::Smash => {
-                    let v = self.smash.tick(x, a_now);
-                    for c in 0..2 {
-                        y[c] = x[c] + (v[c] - x[c]) * w * (2.0 * p).min(1.0);
+                    if mix_of.0 != p {
+                        mix_of = (p, (p * std::f32::consts::FRAC_PI_2).sin());
                     }
+                    let v = self.smash.tick(x, a_now, mix_of.1);
+                    let w = smoothstep(x_amt * 40.0) * kf;
+                    y = [x[0] + (v[0] - x[0]) * w, x[1] + (v[1] - x[1]) * w];
                 }
                 ColourKind::Pitch => {
                     if ratio_of.0 != a_now {

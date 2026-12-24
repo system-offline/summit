@@ -206,7 +206,7 @@ impl DjFilter {
             return;
         }
         // The settings glide too, one step a block (between the steps they are drawn straight).
-        let mut step = |s: &mut Smooth| {
+        let step = |s: &mut Smooth| {
             let was = s.value;
             (0..m).for_each(|_| {
                 s.next();

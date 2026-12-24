@@ -22,6 +22,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Volume, tempo, crossfader and lighting sliders** keep hold of the mouse until you let go, like the knobs. Letting go and grabbing again quickly carries on instead of resetting. Clicking beside the tempo handle no longer moves the tempo: drag it. Esc during a drag puts the old value back.
 - **Hot cues with a hand on the jog wheel** no longer make an "eeeeh" as the sound races back.
 - **Flanger, Phaser, Filter, Trans, Noise and Mobius rebuilt:** much deeper sweeps that peak on the beat, with your bass and volume left alone. Color Sweep now really cuts a hole on the left and narrows to a band on the right.
+- **Smash and Crush are new.** Smash right makes a drop denser without touching the kick or the loudness; left goes from warm to filthy with the bass kept solid. Crush sounds like an old sampler (crunchy to the left, thin and glassy to the right) instead of dropping in level.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
