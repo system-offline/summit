@@ -632,4 +632,8 @@ import SwiftUI
         model.load(id, deck: d)
         return true
     }
+
+    // Over the deck letter and the messages (the waveform itself takes its own).
+    override func scrollWheel(with e: NSEvent) { PerformWaveZoom.scroll(e) }
+    override func magnify(with e: NSEvent) { PerformWaveZoom.pinch(e) }
 }
