@@ -1217,7 +1217,7 @@ extension ShellScreens {
     override var isFlipped: Bool { true }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
+        guard area == nil else { return }
         let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(a); area = a
     }

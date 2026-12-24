@@ -402,9 +402,10 @@ import SwiftUI
 }
 
 @MainActor enum PKHover {
-    /// One hover tracking area that follows the view's bounds.
+    /// One hover tracking area that follows the view's bounds by itself (.inVisibleRect): kept, a new one at every
+    /// update made AppKit go through the whole window's areas again, at every step of a scroll.
     static func track(_ v: NSView) {
-        for t in v.trackingAreas where t.owner === v { v.removeTrackingArea(t) }
+        guard !v.trackingAreas.contains(where: { $0.owner === v }) else { return }
         v.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: v))
     }
 }

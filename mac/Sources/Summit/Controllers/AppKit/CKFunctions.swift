@@ -384,7 +384,7 @@ import SummitUI
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        for t in trackingAreas where t.owner === self { removeTrackingArea(t) }
+        guard !trackingAreas.contains(where: { $0.owner === self }) else { return }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect], owner: self))
     }
     private func cellAt(_ p: CGPoint) -> Int? { slots.firstIndex { $0.rect.contains(CGPoint(x: p.x, y: min(p.y, $0.rect.midY))) } }

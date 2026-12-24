@@ -163,7 +163,7 @@ private struct SettingsIndexBox: NSViewRepresentable {
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
+        guard area == nil else { return }
         let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(a); area = a
     }

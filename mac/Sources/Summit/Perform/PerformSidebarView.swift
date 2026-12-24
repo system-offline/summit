@@ -430,7 +430,7 @@ final class SidebarTable: NSTableView {
     private var area: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let a = area { removeTrackingArea(a) }
+        guard area == nil else { return }
         let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(a); area = a
     }
@@ -676,7 +676,7 @@ final class SidebarIconButton: RailBox {
     private var area: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let a = area { removeTrackingArea(a) }
+        guard area == nil else { return }
         let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(a); area = a
     }

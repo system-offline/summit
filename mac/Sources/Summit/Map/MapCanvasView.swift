@@ -137,7 +137,7 @@ final class MapCanvasView: NSView, NSDraggingSource {
 
     private var tracking: NSTrackingArea?
     private func installTracking() {
-        if let t = tracking { removeTrackingArea(t) }
+        guard tracking == nil else { return }
         let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
                                owner: self, userInfo: nil)
         addTrackingArea(t); tracking = t

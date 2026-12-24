@@ -181,7 +181,7 @@ final class LightShowsTableView: NSTableView {
     // .clear draws the same nothing.
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
+        guard area == nil else { return }
         let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(a); area = a
     }
@@ -222,6 +222,7 @@ final class LightShowRowView: NSTableRowView {
     }
     override func drawSelection(in dirtyRect: NSRect) { drawBackground(in: dirtyRect) }
     override var isEmphasized: Bool { get { false } set {} }
+    override func accessibilityLabel() -> String? { content.spoken }
 }
 
 /// One row's content, drawn by its row view (no cell view, no text fields, no subviews, no Auto Layout): setting a row
@@ -279,14 +280,24 @@ enum LightShowCell {
                 state = LightNames.state(s, available: avail); stateFont = LightShowCell.small
                 stateColor = s == nil ? NSTokens.faint : NSTokens.muted; progress = nil
             }
-            let help = (job != nil || (s == nil && m.importErrors[t.id] != nil) ? tip : nil) ?? L("light.row.help", en: "Click to see its show · double-click to load it on a free deck · right-click to generate")
+            // Only what the list's own tooltip doesn't say: a tooltip is a tracking area per row that scrolls in.
+            let help = job != nil || (s == nil && m.importErrors[t.id] != nil) ? tip : nil
             if owner?.toolTip != help { owner?.toolTip = help }
-            owner?.setAccessibilityLabel("\(t.title), \(t.artist)\(deck.isEmpty ? "" : ", deck \(deck)"), \(state)")
             owner?.needsDisplay = true
         }
 
+        /// Said when asked for, not made for every row that scrolls past.
+        var spoken: String { "\(title), \(artist)\(deck.isEmpty ? "" : ", deck \(deck)"), \(state)" }
+
         private static let tail: NSParagraphStyle = { let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail; return p }()
-        private func size(_ s: String, _ f: NSFont) -> CGSize { (s as NSString).size(withAttributes: [.font: f]) }
+        /// The few states, percentages and deck letters, each measured once.
+        private static var sizes: [NSFont: [String: CGSize]] = [:]
+        private func size(_ s: String, _ f: NSFont) -> CGSize {
+            if let z = Self.sizes[f]?[s] { return z }
+            let z = (s as NSString).size(withAttributes: [.font: f])
+            Self.sizes[f, default: [:]][s] = z
+            return z
+        }
         private static func lineHeight(_ f: NSFont) -> CGFloat { ceil(f.ascender - f.descender + f.leading) }
 
         /// A cached line, its top at `top` in a flipped context (where NSString's line-fragment drawing put it).

@@ -630,7 +630,7 @@ final class PLTreeRowView: FastRowView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
+        guard tracking == nil else { return }
         let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(t); tracking = t
     }

@@ -491,7 +491,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
+        guard tracking == nil else { return }
         let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
                                owner: self, userInfo: nil)
         addTrackingArea(t)

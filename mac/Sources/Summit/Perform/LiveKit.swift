@@ -232,7 +232,7 @@ final class PerformLiveFaderView: PerformLiveView {
     private var tracking: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
+        guard tracking == nil else { return }
         let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(t); tracking = t
     }

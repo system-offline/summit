@@ -130,7 +130,7 @@ struct TagFilterGrid: NSViewRepresentable {
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+        guard !trackingAreas.contains(where: { $0.owner === self }) else { return }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
     }
     private func tip(_ t: TagInfo) -> String {
