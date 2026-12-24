@@ -133,7 +133,7 @@ extension UIQA {
             let lanes = try #require(PerformSetTests.find(h.window.contentView, PerformWaveLanesView.self).first)
             let views = PerformSetTests.find(h.window.contentView, PerformWaveView.self)
             #expect(lanes.layer is CAMetalLayer && !views.contains { $0.layer is CAMetalLayer }, "a lane or an overview still has a Metal layer of its own")
-            #expect(views.count == 8)
+            #expect(views.count == 2 * PerformModel.maxDecks)
             for d in 0..<4 { m.togglePlay(d) }
             h.pump(1)
             let stills = views.map(\.stillsMade).reduce(0, +), inputs = lanes.inputsMade

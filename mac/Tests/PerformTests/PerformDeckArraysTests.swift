@@ -7,8 +7,8 @@ import Testing
 
 @MainActor
 @Suite struct PerformDeckArraysTests {
-    @Test func maxDecksIsFour() {
-        #expect(PerformModel.maxDecks == 4)
+    @Test func maxDecksIsSix() {
+        #expect(PerformModel.maxDecks == 6)
         #expect(PerformStemsModel.decks == PerformModel.maxDecks)
     }
 

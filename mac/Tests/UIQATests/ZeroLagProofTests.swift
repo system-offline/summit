@@ -444,6 +444,10 @@ final class ZLRun {
         spin(settle)
         let t1 = Self.now
         let w = probe.window(t0, t1)
+        if ZLProbe.passLog != nil {
+            let p = probe.longPasses.filter { $0.start >= t0 && $0.start <= t1 }
+            if !p.isEmpty { print("[pass] \(label): " + p.map { String(format: "@%.0f ms %.1f (cpu %.1f)", ($0.start - t0) * 1000, $0.ms, $0.cpu) }.joined(separator: ", ")) }
+        }
         // [aklower] Harness self-check: its own main-thread time per frame (driver, menu script, probe bookkeeping)
         // and run-loop passes per frame.
         let ownMs = (ZLDriver.ownCPU - own0) * 1000 / Double(Swift.max(1, w.frames))

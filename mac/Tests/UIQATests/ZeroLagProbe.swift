@@ -31,7 +31,10 @@ final class ZLProbe: NSObject {
     private(set) var passes: [(start: Double, ms: Double)] = []
     private var pending: [Double] = []
     private var drainedAt = 0.0
-    private var passStart = 0.0
+    private var passStart = 0.0, passCPU = 0.0
+    /// SUMMIT_ZEROLAG_PASSES=<ms>: every longer pass with its CPU (this thread) and when it came.
+    static let passLog = Double(ProcessInfo.processInfo.environment["SUMMIT_ZEROLAG_PASSES"] ?? "")
+    private(set) var longPasses: [(start: Double, ms: Double, cpu: Double)] = []
     private var lastCPU = 0.0
     private var observer: CFRunLoopObserver?
     private let layer = CAMetalLayer()
@@ -71,7 +74,8 @@ final class ZLProbe: NSObject {
                 let c0 = ZLProbe.threadCPU()
                 defer { ZLDriver.ownCPU += ZLProbe.threadCPU() - c0 }
                 let now = CACurrentMediaTime()
-                if a == .afterWaiting { self.passStart = now; self.wokeAt = now } else {
+                if a == .afterWaiting { self.passStart = now; self.wokeAt = now; if Self.passLog != nil { self.passCPU = Self.threadCPU() } } else {
+                    if let lim = Self.passLog, self.passStart > 0, (now - self.passStart) * 1000 > lim { self.longPasses.append((self.passStart, (now - self.passStart) * 1000, (Self.threadCPU() - self.passCPU) * 1000)) }
                     self.drainedAt = now; self.sleptAt = now
                     if self.passStart > 0 { self.passes.append((self.passStart, (now - self.passStart) * 1000)); self.passStart = 0 }
                 }
