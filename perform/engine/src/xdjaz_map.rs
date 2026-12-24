@@ -115,6 +115,8 @@ pub struct AzMapper {
     pub events_done: usize,
     leds_sent: std::collections::HashMap<(u8, u8), u8>,
     ring_sent: [Option<u8>; 2 * DECKS],
+    /// [units] What lets go of the buttons held right now.
+    held: Vec<Command>,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -169,6 +171,7 @@ impl AzMapper {
             if self.partial.len() == need {
                 let msg = std::mem::take(&mut self.partial);
                 let (cmds, note) = self.map(&msg, snap);
+                cmds.iter().for_each(|c| self.hold(c));
                 // Jog ticks are many per second: log only the first of a run.
                 let jog = msg[0] & 0xF0 == 0xB0 && matches!(msg[1], 0x21 | 0x22);
                 let repeat = jog && self.log.back().is_some_and(|e| e.bytes.get(..5) == Some(&hex(&msg)[..5]));
@@ -179,6 +182,27 @@ impl AzMapper {
             }
         }
         out
+    }
+
+    /// [units] Keep the release of a press until the button comes up.
+    fn hold(&mut self, c: &Command) {
+        let up = match *c {
+            Command::Cue { deck, .. } => Command::Cue { deck, down: false },
+            Command::JogTouch { deck, .. } => Command::JogTouch { deck, down: false },
+            Command::FxPad { unit, deck, kind, beats, part, .. } => Command::FxPad { unit, deck, kind, beats, part, down: false },
+            _ => return,
+        };
+        self.held.retain(|h| *h != up);
+        if *c != up {
+            self.held.push(up);
+        }
+    }
+
+    /// [units] The unit went away: commands that let go of everything it held.
+    pub fn let_go(&mut self) -> Vec<Command> {
+        self.touch = [false; DECKS];
+        self.shift = [false; DECKS];
+        std::mem::take(&mut self.held)
     }
 
     fn push_log(&mut self, msg: &[u8], cmd: Option<&Command>, note: Option<String>) {

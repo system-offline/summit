@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::command::Command;
 use crate::core::{CoreHandle, Msg};
 // Controllers agent: the data-driven controller runner (controller/) replaces midi::Mapper.
+use crate::controller::units::Unit;
 use crate::controller::Runner as Mapper;
 use crate::output::{output_thread, OutputShared, OutputTestEvent};
 use crate::state::*;
@@ -152,7 +153,9 @@ pub(crate) struct Inner {
     /// [perf] Lock-free copy of the audio thread's snapshot (frame reads, MIDI mapping).
     snap: Arc<crate::seqlock::SeqLock<crate::state::Snapshot>>,
     meta: MetaCell,
-    pub(crate) mapper: Mutex<Mapper>,
+    /// [units] The controllers. `main` = unit 0, always there and also first in `units`.
+    pub(crate) main: Arc<Unit>,
+    pub(crate) units: std::sync::RwLock<Vec<Arc<Unit>>>,
     pub(crate) output: Arc<OutputShared>,
     pub(crate) stop: AtomicBool,
     pub(crate) az: Arc<crate::xdjaz_map::AzShared>,
@@ -164,9 +167,8 @@ pub(crate) struct Inner {
     /// MIDI comes from outside (Android/Kotlin): LED bytes are queued for `take_midi_out`.
     external_midi: AtomicBool,
     midi_out_queue: Mutex<Vec<u8>>,
-    pub(crate) force_leds: AtomicBool,
-    #[cfg(all(feature = "midi", not(target_os = "android")))]
-    pub(crate) midi: Mutex<crate::midi_io::MidiIo>,
+    /// [units] Ends the port scan's wait (a controller was added or switched on, the engine is closing).
+    pub(crate) scan_wake: crate::wake::Waker,
     /// [perf] Ends the housekeeping thread's wait (the engine is closing).
     hk_wake: crate::wake::Waker,
     /// [memory] Ends the wait of the thread that keeps the decks' audio in RAM: something was loaded.
@@ -271,16 +273,7 @@ impl Inner {
     /// [perf] Raw MIDI that arrived at host time `t` (seconds): its commands are applied at the
     /// matching sample of the audio block (constant one-buffer latency, no buffer-edge jitter).
     pub(crate) fn midi_in_at(&self, bytes: &[u8], t: f64) {
-        let snap = self.snapshot();
-        let cmds = self.mapper.lock().unwrap_or_else(|e| e.into_inner()).feed(bytes, &snap);
-        self.ctl_changed();
-        if cmds.is_empty() {
-            return;
-        }
-        let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
-        for c in cmds {
-            let _ = core.command_at(c, t);
-        }
+        self.unit_midi_in(&self.main, bytes, t);
     }
 
     /// The Controllers screen's state may have changed (see `ctl_gen`).
@@ -290,7 +283,9 @@ impl Inner {
 
     fn command(&self, c: Command) -> Result<(), String> {
         c.validate()?;
-        self.mapper.lock().unwrap_or_else(|e| e.into_inner()).note_external(&c);
+        for u in self.units.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            u.runner().note_external(&c);
+        }
         let r = self.core.lock().unwrap_or_else(|e| e.into_inner()).command(c);
         if let Command::Eject { deck } = c {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
@@ -304,9 +299,7 @@ impl Inner {
 
     /// LED bytes that changed since the last call.
     fn led_updates(&self) -> Vec<u8> {
-        let snap = self.snapshot();
-        let force = self.force_leds.swap(false, Ordering::SeqCst);
-        self.mapper.lock().unwrap_or_else(|e| e.into_inner()).led_updates(&snap, force)
+        self.unit_leds(&self.main)
     }
 }
 
@@ -330,21 +323,21 @@ impl Engine {
 
         let snap = handle.snap_shared.clone();
         let frame_pub = handle.frame_pub.clone();
+        let main = Arc::new(Unit::new(0, "", Mapper::new(), false, config.midi_autoconnect));
         let inner = Arc::new(Inner {
             sr,
             core: Mutex::new(handle),
             snap,
             meta: MetaCell::new(std::array::from_fn(|_| DeckMeta { status: "empty", ..Default::default() }), frame_pub.clone()),
-            mapper: Mutex::new(Mapper::new()),
+            units: std::sync::RwLock::new(vec![main.clone()]),
+            main,
             output: output.clone(),
             stop: AtomicBool::new(false),
             gen: AtomicU64::new(0),
             ctl_gen: Arc::new(AtomicU64::new(1)),
             external_midi: AtomicBool::new(false),
             midi_out_queue: Mutex::new(Vec::new()),
-            force_leds: AtomicBool::new(false),
-            #[cfg(all(feature = "midi", not(target_os = "android")))]
-            midi: Mutex::new(crate::midi_io::MidiIo::new(config.midi_autoconnect)),
+            scan_wake: Default::default(),
             az: Arc::new(crate::xdjaz_map::AzShared::new(config.midi_autoconnect)),
             hk_wake: Default::default(),
             ram_wake: Default::default(),
@@ -361,6 +354,13 @@ impl Engine {
 
         #[allow(unused_mut)]
         let mut threads = vec![hk, out_thread];
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        {
+            let scan_inner = inner.clone();
+            threads.push(
+                std::thread::Builder::new().name("perform-ports".into()).spawn(move || port_scan(scan_inner)).map_err(|e| e.to_string())?,
+            );
+        }
         let ram_inner = inner.clone();
         // [memory] Without this thread everything works as before, only unprotected against swapping.
         threads.extend(std::thread::Builder::new().name("perform-resident".into()).spawn(move || keep_resident(ram_inner)).ok());
@@ -556,14 +556,17 @@ impl Engine {
 
     /// [zerocopy] Whether `take_controller_events` has anything (no allocation; a busy lock counts as "maybe").
     pub fn controller_events_pending(&self) -> bool {
-        self.inner.az.has_events() || self.inner.mapper.try_lock().map(|m| m.has_events()).unwrap_or(true)
+        self.inner.az.has_events()
+            || self.inner.units.read().unwrap_or_else(|e| e.into_inner()).iter().any(|u| u.mapper.try_lock().map(|m| m.has_events()).unwrap_or(true))
     }
 
     /// Controller requests the app handles (LOAD, browse, next track, instant double): drains
     /// the queue. Poll with the display frame.
     pub fn take_controller_events(&self) -> Vec<crate::xdjaz_map::CtlEvent> {
         let mut ev = self.inner.az.take_events();
-        ev.extend(self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).take_events()); // Controllers agent: generic maps' load/browse
+        for u in self.inner.units() {
+            ev.extend(u.runner().take_events()); // Controllers agent: generic maps' load/browse
+        }
         ev
     }
 
@@ -588,7 +591,7 @@ impl Engine {
     #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
     pub fn start_virtual_xdjaz(&self, sim: perform_xdjaz::sim::SimHandle) -> Result<crate::xdjaz::MidiInlet, String> {
         let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
-        if !extra.is_empty() || (cfg!(target_os = "macos") && self.threads.len() > 3) {
+        if !extra.is_empty() || (cfg!(target_os = "macos") && self.cfg.midi_autoconnect) {
             return Err("an XDJ-AZ thread is already running".into());
         }
         let q = crate::xdjaz::MidiInlet(Arc::downgrade(&self.inner));
@@ -687,12 +690,13 @@ impl Engine {
         self.inner.ctl_changed();
         let mut q = self.inner.midi_out_queue.lock().unwrap_or_else(|e| e.into_inner());
         if connected {
-            self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
-            let hello = self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).hello(); // Controllers agent: the map's hello
+            self.inner.unit_back(&self.inner.main);
+            let hello = self.inner.main.runner().hello(); // Controllers agent: the map's hello
             q.extend_from_slice(&hello);
-            self.inner.force_leds.store(true, Ordering::SeqCst);
         } else {
             q.clear();
+            self.inner.unit_gone(&self.inner.main);
+            self.inner.main.runner().careful = true; // [units] back in the middle of a set: no jumps
         }
     }
 
@@ -725,15 +729,17 @@ impl Engine {
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
             let weak = Arc::downgrade(&self.inner);
-            let r = {
-                let mut m = self.inner.midi.lock().unwrap_or_else(|e| e.into_inner());
-                m.set_target(name);
-                m.try_connect(weak)
-            };
-            if r.is_ok() {
-                self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
-                self.inner.force_leds.store(true, Ordering::SeqCst);
+            let u = &self.inner.main;
+            // [units] The box beside it can become the main controller: its own unit goes.
+            if let Some(o) = self.inner.units().iter().find(|o| o.id != 0 && Some(o.port.as_str()) == name) {
+                self.unit_remove(o.id)?;
             }
+            u.on.store(true, Ordering::SeqCst);
+            let r = {
+                let mut m = u.midi.lock().unwrap_or_else(|e| e.into_inner());
+                m.set_target(name);
+                m.try_connect(weak, u)
+            };
             self.inner.ctl_changed();
             r
         }
@@ -829,7 +835,7 @@ impl Engine {
         drop(meta);
         // [r35] Before the mapper's lock: connecting a controller holds `midi` for tens of ms and then wants the mapper.
         let (connected, port) = self.midi_connection();
-        let mapper = self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner());
+        let mapper = self.inner.main.runner();
         let midi = MidiState {
             connected,
             port,
@@ -885,12 +891,9 @@ impl Engine {
     }
 
     pub(crate) fn midi_connection(&self) -> (bool, Option<String>) {
-        #[cfg(all(feature = "midi", not(target_os = "android")))]
-        {
-            let m = self.inner.midi.lock().unwrap_or_else(|e| e.into_inner());
-            if m.connected() {
-                return (true, m.port.clone());
-            }
+        let c = self.inner.main.connection();
+        if c.0 {
+            return c;
         }
         if self.inner.external_midi.load(Ordering::SeqCst) {
             return (true, Some("external".into()));
@@ -903,13 +906,16 @@ impl Drop for Engine {
     fn drop(&mut self) {
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
-            let conns = self.inner.midi.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
-            drop(conns);
+            for u in self.inner.units() {
+                let conns = u.midi.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+                drop(conns);
+            }
         }
         self.inner.stop.store(true, Ordering::SeqCst);
         self.inner.output.stop.store(true, Ordering::SeqCst);
         self.inner.output.wake_thread();
         self.inner.hk_wake.notify();
+        self.inner.scan_wake.notify();
         self.inner.ram_wake.notify();
         for t in self.threads.drain(..) {
             let _ = t.join();
@@ -974,9 +980,6 @@ fn keep_resident(inner: Arc<Inner>) {
 }
 
 fn housekeeping(inner: Arc<Inner>) {
-    let mut last_scan = Instant::now() - Duration::from_secs(10);
-    #[cfg(all(feature = "midi", not(target_os = "android")))]
-    let mut last_ports: Vec<String> = Vec::new();
     while !inner.stop.load(Ordering::SeqCst) {
         // [perf] Take the finished tracks under the lock, free them (possibly hundreds of MB)
         // after it: frame reads lock the core handle too and must never wait on a free.
@@ -1000,45 +1003,57 @@ fn housekeeping(inner: Arc<Inner>) {
         let mut leds = false;
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
-            if last_scan.elapsed() >= Duration::from_secs(1) {
-                last_scan = Instant::now();
-                let weak = Arc::downgrade(&inner);
-                // [perf] One look at the ports per second for everything below (each one makes a CoreMIDI client).
-                let ports = crate::midi_io::list_ports();
-                let (dropped, connected_now) = {
-                    let mut m = inner.midi.lock().unwrap_or_else(|e| e.into_inner());
-                    let dropped = m.check_alive(&ports);
-                    let there = ports.iter().any(|p| m.matches(p));
-                    let connected_now = if there && !m.connected() && m.auto() { m.try_connect(weak).is_ok() } else { false };
-                    (dropped, connected_now)
-                };
-                let lost = dropped.any();
-                drop(dropped); // close vanished connections outside the lock
-                // [akdecks] the Controllers screen follows plug / unplug through ctl_gen
-                if ports != last_ports || lost || connected_now {
-                    last_ports = ports;
-                    inner.ctl_changed();
-                }
-                if connected_now {
-                    inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
-                    inner.force_leds.store(true, Ordering::SeqCst);
+            // [units] Each unit's lights. One that is being connected (its lock is taken) waits for the next round
+            // instead of holding up the others'.
+            for u in inner.units() {
+                let Ok(has_out) = u.midi.try_lock().map(|m| m.has_output()) else { continue };
+                leds |= has_out;
+                if has_out {
+                    let bytes = inner.unit_leds(&u);
+                    if !bytes.is_empty() {
+                        u.midi.lock().unwrap_or_else(|e| e.into_inner()).send(&bytes);
+                    }
                 }
             }
-            let has_out = inner.midi.lock().unwrap_or_else(|e| e.into_inner()).has_output();
-            leds = has_out;
-            if has_out {
-                let bytes = inner.led_updates();
-                if !bytes.is_empty() {
-                    inner.midi.lock().unwrap_or_else(|e| e.into_inner()).send(&bytes);
-                }
-            }
-        }
-        #[cfg(not(all(feature = "midi", not(target_os = "android"))))]
-        {
-            let _ = &mut last_scan;
         }
         // [perf] 15 ms while a controller's LEDs follow the decks, else only garbage and hot-plugs.
         inner.hk_wake.wait(Duration::from_millis(if leds { 15 } else { 100 }));
+    }
+}
+
+/// [units] Plugging in and out, once a second, on a thread of its own: opening a port takes CoreMIDI tens of ms, and
+/// neither the other units' lights nor anything else waits for it.
+#[cfg(all(feature = "midi", not(target_os = "android")))]
+fn port_scan(inner: Arc<Inner>) {
+    let mut last_ports: Vec<String> = Vec::new();
+    while !inner.stop.load(Ordering::SeqCst) {
+        // [perf] One look at the ports per second for everything below (each one makes a CoreMIDI client).
+        let ports = crate::midi_io::list_ports();
+        let mut changed = ports != last_ports;
+        for u in inner.units().iter().filter(|u| u.virt.is_none() && u.on.load(Ordering::SeqCst)) {
+            // A port belongs to one unit (the main one finds its own by a part of the name).
+            let taken: Vec<String> = inner.units().iter().filter(|o| o.id != u.id).filter_map(|o| if o.id == 0 { o.connection().1 } else { Some(o.port.clone()) }).collect();
+            let (dropped, connected) = {
+                let mut m = u.midi.lock().unwrap_or_else(|e| e.into_inner());
+                let dropped = m.check_alive(&ports);
+                let there = ports.iter().any(|p| m.matches(p) && !taken.contains(p));
+                (dropped, there && !m.connected() && m.auto() && m.try_connect(Arc::downgrade(&inner), u).is_ok())
+            };
+            let lost = dropped.any();
+            drop(dropped); // close vanished connections outside the lock
+            if lost {
+                inner.unit_gone(u);
+                // Back in the middle of a set: a knob moved meanwhile must not jump.
+                u.runner().careful = true;
+            }
+            changed |= lost || connected;
+        }
+        // [akdecks] the Controllers screen follows plug / unplug through ctl_gen
+        if changed {
+            last_ports = ports;
+            inner.ctl_changed();
+        }
+        inner.scan_wake.wait(Duration::from_secs(1));
     }
 }
 

@@ -163,6 +163,11 @@ impl ColourFx {
         }
     }
 
+    /// [units] PARAMETER of `k` as set.
+    pub fn param_of(&self, k: ColourKind) -> f64 {
+        self.param_by[k.index()]
+    }
+
     /// Resonance, width and drive of the Filter.
     pub fn set_filter_shape(&mut self, s: Shape) {
         self.dj.set_shape(s);

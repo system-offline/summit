@@ -103,6 +103,23 @@ pub struct Snapshot {
     pub colour: crate::fx::ColourSnap,
     /// [fidelity] True peak / overs / limiter / LUFS meters (crate::meter).
     pub meters: crate::meter::MeterSnap,
+    /// [units] What the controllers' knobs and lights need beyond the above. Additive.
+    pub knobs: KnobSnap,
+}
+
+/// [units] Settings a hardware knob or light shows: effect ranges and second knobs, the filter's sound.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KnobSnap {
+    /// Per unit: the second knob of the effect chosen (0.5 = as made) and the ranges (bits 1 low, 2 mid, 4 high).
+    pub fx_param: [f64; crate::fx::FX_UNITS],
+    pub fx_bands: [u8; crate::fx::FX_UNITS],
+    pub fx_quantize: bool,
+    /// Tapped tempo, 0 = the track's.
+    pub fx_tempo: f64,
+    /// The PARAMETER of the colour effect chosen.
+    pub colour_param: f64,
+    /// Resonance, width, drive.
+    pub filter: [f64; 3],
 }
 
 // ------------------------------------------------------------------ host clock

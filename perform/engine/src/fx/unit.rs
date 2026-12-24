@@ -215,6 +215,14 @@ impl FxUnit {
         }
     }
 
+    /// [units] The second knob and the ranges, for controllers' lights and soft takeover.
+    pub fn param(&self) -> f64 {
+        self.param_by[self.next_kind.unwrap_or(self.kind).index()]
+    }
+    pub fn bands(&self) -> u8 {
+        self.bands
+    }
+
     pub fn set_bands(&mut self, bands: u8) {
         self.bands = if bands & ALL_BANDS == 0 { ALL_BANDS } else { bands & ALL_BANDS };
         for (i, s) in self.band_s.iter_mut().enumerate() {
