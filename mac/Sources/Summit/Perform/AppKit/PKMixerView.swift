@@ -31,6 +31,25 @@ import SwiftUI
     private let xB = PKLabel("B", font: PKFont.display(9), color: PKColor.deck(1))
     private let xReadout = PerformLiveLabel(font: LiveFont.mono(8.5), align: .center)
     private var outKnobs: [PKKnobCell] = []
+    /// [ctlview] All three; `outKnobs` is those the view shows. The channels' FILTER and COLOR knobs share a place.
+    private var allOut: [PKKnobCell] = [], filters: [PKKnobCell] = [], colors: [PKKnobCell] = []
+    private var phonesMode = true, table: CtlLayout?
+    private func follow(_ t: CtlLayout?) {
+        table = t
+        let color = t?.colorKnobs == true, m = model.mixerNow
+        for side in 0..<2 {
+            let c = color ? colors[side] : filters[side], o = color ? filters[side] : colors[side]
+            knobs[side][3] = c; show(c, true); show(o, false)
+        }
+        // A knob the unit has none for stays while it is off its usual place.
+        let vals: [(CtlLayout.Out, Bool)] = [(.master, abs(m.master - 0.8) > 0.005), (.phones, abs(m.phones - 0.8) > 0.005), (.cueMix, abs(m.cueMix - 0.5) > 0.005)]
+        outKnobs = zip(allOut, vals).filter { t?.outs.contains($1.0) != false || $1.1 }.map(\.0)
+        for k in allOut where !outKnobs.contains(where: { $0 === k }) { show(k, false) }
+        phonesMode = t?.outs.contains(.mode) != false || model.mixer.mode == .split
+        configure()
+        needsLayout = true
+        superview?.needsLayout = true
+    }
     private let modeTitle = PKLabel(PerfS.phonesMode.uppercased(), font: PKFont.label(9), color: PKColor.muted, kern: 1)
     private let mode = PKSegmented([PerfS.blend, PerfS.split], compact: true)
     private var fidelity: PKFidelityMaster?
@@ -58,6 +77,7 @@ import SwiftUI
             ]
             cells[0].uiAnchor("perf.hi.\(d)")
             for c in cells.prefix(3) { c.eqMenu = true }
+            for (c, k) in zip(cells, ["deck.eq_high", "deck.eq_mid", "deck.eq_low", "deck.filter"]) { c.knob.hardware = { CtlPickups.shared.hardware(k, d) } }   // [ctlview]
             cells[3].onTitle = { [weak self] v in
                 guard let self else { return }
                 PKPopover.show(PKFilterSound(), state: self.state, from: v, below: true, width: 260)
@@ -65,6 +85,14 @@ import SwiftUI
             cells[3].uiAnchor("perf.filter.\(d)")
             for c in cells { top.addSubview(c) }
             knobs.append(cells)
+            let fx = PerformFXModel.shared
+            let col = PKKnobCell(label: CtlViewS.colorKnob, get: { fx.state.colour.value.indices.contains(d) ? fx.state.colour.value[d] : 0.5 }, set: { fx.colour(d, $0) }, def: 0.5,
+                                 color: PKColor.cyan, help: PerformFXS.colourKnob(performDeckLetter(d)), format: { PerfS.filterText($0, off: off) })
+            col.knob.hardware = { CtlPickups.shared.hardware("colour.param", d) }
+            col.uiAnchor("perf.color.\(d)")
+            col.isHidden = true
+            top.addSubview(col)
+            filters.append(cells[3]); colors.append(col)
             // The track's gain: what the automatic gain chose, plus the knob.
             // (C's and D's stand one above the other, so they say whose they are.)
             let t = PKKnobCell(label: pair >= 1 ? "\(PerfS.trim) \(performDeckLetter(d))" : PerfS.trim, get: { m.decks.knobs(d).peek(.trim) }, set: { m.setTrim(d, $0) }, def: 0.5,
@@ -72,6 +100,7 @@ import SwiftUI
                                format: { PerfS.gainDB(m.decks.knobs(d).peekAutoGain() + ($0 - 0.5) * 24) }, titleColor: PKColor.faint,
                                extra: { m.decks.knobs(d).peekAutoGain() })
             t.uiAnchor("perf.trim.\(d)")
+            t.knob.hardware = { CtlPickups.shared.hardware("deck.trim", d) }
             inner.addSubview(t)
             trims.append(t)
             let f = PKChannelFader(d: d, model: m)
@@ -87,6 +116,7 @@ import SwiftUI
         xfader.set = { m.setCrossfader($0) }
         xfader.defaultValue = 0.5
         xfader.vertical = false
+        xfader.hardware = { CtlPickups.shared.hardware("crossfader") }
         xfader.color = PKColor.tube
         xfader.toolTip = PerfS.crossfaderHelp
         xfader.label = ""
@@ -104,6 +134,8 @@ import SwiftUI
                        help: PerfS.cueMixHelp, format: PerfS.cueMixText, knobMetrics: true),
         ]
         for k in outKnobs { inner.addSubview(k) }
+        allOut = outKnobs
+        for (k, n) in zip(outKnobs, ["master_volume", "headphone_volume", "cue_mix"]) { k.knob.hardware = { CtlPickups.shared.hardware(n) } }
         mode.toolTip = PerfS.modeHelp
         mode.setAccessibilityLabel(PerfS.phonesMode)
         mode.onPick = { k in m.setHeadphoneMode(k == 0 ? .blend : .split) }
@@ -142,14 +174,16 @@ import SwiftUI
         let a: CGFloat = on ? 1 : 0.45
         if alphaValue != a { alphaValue = a }
         mode.selected = model.mixer.mode == .split ? 1 : 0
+        let t = CtlView.shared.now
+        if t != table || t != nil && !phonesMode && model.mixer.mode == .split { follow(t) }
     }
 
     private func configure() {
         let size: CGFloat = compact ? 22 : 30
-        for side in knobs { for k in side { k.size = size } }
+        for k in knobs.flatMap({ $0 }) + filters + colors { k.size = size }
         for t in trims { t.size = 22; t.beside = !compact || dense && pair == 0 }
         for f in faders { f.length = compact ? 70 : 112 }
-        for k in outKnobs { k.size = dense ? 22 : compact ? 20 : 24; k.beside = dense }
+        for k in allOut { k.size = dense ? 22 : compact ? 20 : 24; k.beside = dense }
     }
 
     // MARK: layout
@@ -173,7 +207,7 @@ import SwiftUI
     var topWidth: CGFloat { gridW(0) + faders[0].idealWidth + middleW + faders[1].idealWidth + gridW(1) + 4 * topSpacing }
     private var xfW: CGFloat { (compact ? 130 : 190) + 12 + xA.ideal.width + xB.ideal.width }
     private var outputW: CGFloat {
-        outKnobs.reduce(0) { $0 + $1.idealWidth } + 3 * 4 + max(modeTitle.ideal.width, mode.idealWidth)
+        outKnobs.reduce(0) { $0 + $1.idealWidth } + 3 * 4 + (phonesMode ? max(modeTitle.ideal.width, mode.idealWidth) : 0)
     }
     private var showOutput: Bool { pair == 1 || deckCount < 4 }
     private var showMode: Bool { dense ? pair == 2 : showOutput }
@@ -280,10 +314,11 @@ import SwiftUI
         if dense { return finish(y + layDense(y: y, gap: gap, W: W) + padV, IW) }
         // master / phones / cue mix / phones mode
         let out = showOutput
-        for v in outKnobs as [NSView] + [modeTitle, mode] { show(v, out) }
+        for v in outKnobs as [NSView] { show(v, out) }
+        for v in [modeTitle, mode] as [NSView] { show(v, out && phonesMode) }
         attachFidelity(out && !isHidden)
         if out {
-            y += gap
+            if !outKnobs.isEmpty || phonesMode { y += gap }
             let ow = outputW
             var ox = ((W - ow) / 2).rounded()
             var oh: CGFloat = 0
@@ -292,11 +327,13 @@ import SwiftUI
                 ox += k.idealWidth + 4
                 oh = max(oh, k.idealHeight)
             }
+            if phonesMode {
             let mt = modeTitle.ideal
             let colW = max(mt.width, mode.idealWidth)
             modeTitle.place(in: CGRect(x: ox + ((colW - mt.width) / 2).rounded(), y: y, width: mt.width, height: mt.height))
             inner.place(mode, CGRect(x: ox + ((colW - mode.idealWidth) / 2).rounded(), y: y + mt.height + 3, width: mode.idealWidth, height: mode.idealHeight))
             oh = max(oh, mt.height + 3 + mode.idealHeight)
+            }
             y += oh
             if let f = fidelity {
                 if f.compact != (compact || pair == 1) { f.compact = compact || pair == 1 }
@@ -313,7 +350,7 @@ import SwiftUI
     private func layDense(y y0: CGFloat, gap: CGFloat, W: CGFloat) -> CGFloat {
         var y = y0
         for v in outKnobs as [NSView] { show(v, pair == 1) }
-        for v in [modeTitle, mode] as [NSView] { show(v, pair == 2) }
+        for v in [modeTitle, mode] as [NSView] { show(v, pair == 2 && phonesMode) }
         attachFidelity(pair == 2 && !isHidden)
         if pair == 1 {
             y += gap
@@ -459,6 +496,7 @@ import SwiftUI
         fader.set = { m.setVolume(d, $0) }
         fader.defaultValue = 0.8
         fader.color = PKColor.deck(d)
+        fader.hardware = { CtlPickups.shared.hardware("deck.volume", d) }
         fader.toolTip = PerfS.volumeHelp(d)
         readout.model = m
         readout.provider = { m in ("\(Int((m.decks.knobs(d).peek(.volume) * 100).rounded()))", NSTokens.muted) }
