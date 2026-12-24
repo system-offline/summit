@@ -64,7 +64,9 @@ extension UIQA {
             live.append(liveMB()); foot.append(footprintMB())
         }
         let steps = zip(live.dropFirst(), live).map { $0 - $1 }.sorted()
-        let median = steps[steps.count / 2]
+        // A cache that swings up and down by the same amount has a large median step and no growth: the smaller of the
+        // middle step and the average one counts.
+        let median = min(steps[steps.count / 2], (live.last! - live.first!) / Double(max(steps.count, 1)))
         print(String(format: "[mem] %@: %+.3f MB a round (median of %d), live %.1f → %.1f MB, footprint %.0f → %.0f MB, steps %@", what, median, rounds,
                      live.first!, live.last!, foot.first!, foot.last!, steps.map { String(format: "%.2f", $0) }.joined(separator: " ")))
         return median

@@ -373,6 +373,7 @@ import SwiftUI
         // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)
         let avail = max(x - Tokens.s2 - sp - Tokens.s3, 0)
         let hi = hint.ideal
+        hint.isHidden = avail < hi.width   // whole or not at all
         hint.place(in: CGRect(x: Tokens.s3, y: ((H - hi.height) / 2).rounded(), width: min(hi.width, avail), height: hi.height))
     }
 }

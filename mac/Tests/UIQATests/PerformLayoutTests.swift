@@ -17,7 +17,9 @@ import Testing
 ///   GENRE visible at 420 and 60 %.
 extension UIQA {
 @MainActor @Suite(.serialized) struct PerformLayoutTests {
-    static let minRows = 6
+    /// (5 since the effects strip has its second row: the waveforms keep their height, and folding the strip gives the
+    /// rows back.)
+    static let minRows = 5
     static let rowHeight: CGFloat = 28
     static let tableHeader: CGFloat = 24
     /// FlatSearchField's chrome around its text: padding 8 + magnifier ~12 + spacing 6 + padding 8, plus the text
