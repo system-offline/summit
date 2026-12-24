@@ -414,3 +414,28 @@ fn a_ringing_stem_echo_stays_on_its_channel() {
     assert!(rms(&y) < 0.01 + 1.5 * was, "the bass the filter held back came out: {} after {was}", rms(&y));
 }
 
+/// A ringing echo moved to another place in the chain, a roll on the master between the two: it was a step.
+#[test]
+fn a_ringing_echo_moved_past_another_effect_does_not_click() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(71.0, 12.0, 0.3), Some(120.0));
+    send(&mut h, &[
+        Command::FxSelect { unit: 0, kind: FxKind::Roll },
+        Command::FxDepth { unit: 0, value: 1.0 },
+        Command::FxSelect { unit: 1, kind: FxKind::Echo },
+        Command::FxChannel { unit: 1, channel: 0 },
+        Command::FxDepth { unit: 1, value: 0.8 },
+        Command::FxOn { unit: 1, on: true },
+        Command::Play { deck: 0 },
+    ]);
+    render(&mut c, secs(2.03));
+    send(&mut h, &[Command::FxOn { unit: 0, on: true }]);
+    let mut y = render(&mut c, secs(0.3));
+    for ch in [255, 0, 255] {
+        send(&mut h, &[Command::FxChannel { unit: 1, channel: ch }]);
+        y.extend(render(&mut c, secs(0.137)));
+    }
+    assert!(corner(&y) < 0.01, "a corner of {}", corner(&y));
+}
+
