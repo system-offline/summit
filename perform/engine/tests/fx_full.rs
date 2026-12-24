@@ -301,9 +301,10 @@ fn freeze_goes_in_and_out_without_a_click_and_only_on_reverb() {
     assert!(click(&y[2 * s..]) < -66.0);
     // Another effect chosen: nothing happens, now or when the reverb comes back.
     let x = pink(2 * s, 0.2, 5);
-    let mut plain = unit(FxKind::Echo, sr, 0.5, 0.7, 0.5);
+    // (Spiral: Echo, Ping Pong and Delay have a freeze of their own now, `tails_out.rs`.)
+    let mut plain = unit(FxKind::Spiral, sr, 0.5, 0.7, 0.5);
     let want = run(&mut plain, &x, sr, 256);
-    let mut u = unit(FxKind::Echo, sr, 0.5, 0.7, 0.5);
+    let mut u = unit(FxKind::Spiral, sr, 0.5, 0.7, 0.5);
     u.set_on(true);
     u.set_freeze(true);
     assert!(!u.frozen());
