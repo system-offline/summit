@@ -127,8 +127,7 @@ impl Inner {
         self.unit_gone(u);
         {
             let mut r = u.runner();
-            r.reset_connection();
-            r.careful |= u.id != 0;
+            r.connected(self.snapshot().decks.iter().any(|d| d.playing));
         }
         u.force_leds.store(true, Ordering::SeqCst);
         self.ctl_changed();

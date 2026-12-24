@@ -696,7 +696,6 @@ impl Engine {
         } else {
             q.clear();
             self.inner.unit_gone(&self.inner.main);
-            self.inner.main.runner().careful = true; // [units] back in the middle of a set: no jumps
         }
     }
 
@@ -1043,8 +1042,6 @@ fn port_scan(inner: Arc<Inner>) {
             drop(dropped); // close vanished connections outside the lock
             if lost {
                 inner.unit_gone(u);
-                // Back in the middle of a set: a knob moved meanwhile must not jump.
-                u.runner().careful = true;
             }
             changed |= lost || connected;
         }

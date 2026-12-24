@@ -178,12 +178,13 @@ fn stems_pad(i: usize) -> Option<(&'static str, Value)> {
     })
 }
 
-/// rekordbox Beat FX names (FX select) → Summit effects. Summit has no LOW CUT ECHO, MT DELAY,
-/// ENIGMA JET, STRETCH or SLIP ROLL: the nearest Summit effect stands in.
+/// rekordbox Beat FX names (FX select) → Summit effects. What Summit has no effect of the same name for plays the nearest
+/// one: LOW CUT ECHO = Echo on mids and highs only, MT DELAY = Ping Pong (repeats that move), ENIGMA JET = Flanger,
+/// STRETCH = Vinyl Brake, SLIP ROLL = Roll, MOBIUS SAW / TRI = Mobius with a buzzing / a pure edge.
 pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
     Some(match name {
         "ECHO" | "LOWCUTECHO" => "echo",
-        "MTDELAY" | "DELAY" => "delay",
+        "DELAY" => "delay",
         "SPIRAL" => "spiral",
         "REVERB" => "reverb",
         "TRANS" => "trans",
@@ -194,7 +195,7 @@ pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
         "MOBIUSSAW" | "MOBIUSTRI" | "MOBIUS" => "mobius",
         "TRIPLETFILTER" => "triplet_filter",
         "TRIPLETROLL" => "triplet_roll",
-        "PINGPONG" => "ping_pong",
+        "PINGPONG" | "MTDELAY" => "ping_pong",
         "PITCH" => "pitch",
         "FILTER" => "filter",
         "NOISE" => "noise",
@@ -202,6 +203,26 @@ pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
         "VINYLBRAKE" => "vinyl_brake",
         _ => return None,
     })
+}
+
+/// [ctlview] Controls some of rekordbox's files have commented out although the unit sends them (rekordbox reads them
+/// another way on those units; the same messages are ordinary rows in its files for the units next to them). Skipping
+/// them left the DDJ-FLX10, 1000, 800 … without jogs, channel faders and crossfader. Only these rows, by exact name;
+/// every other '#' row stays a comment.
+const COMMENTED_OUT: [&str; 8] =
+    ["JogScratch", "JogPitchBend", "JogSearch", "JogTouch", "WheelPitchBend", "WheelSearch", "CrossFader", "ChannelFader"];
+
+/// [ctlview] An FX select position: the effect, and what comes with it (frequency ranges, second knob).
+fn fx_select_params(unit: u8, name: &str) -> Option<Value> {
+    let mut p = json!({"unit": unit, "kind": rekordbox_fx(name)?});
+    match name {
+        "LOWCUTECHO" => p["bands"] = json!(6),
+        "MOBIUSSAW" => p["param"] = json!(0.8),
+        "MOBIUSTRI" => p["param"] = json!(0.2),
+        _ => return Some(p),
+    }
+    p["name"] = json!(name);
+    Some(p)
 }
 
 /// [fx] Colour FX type from the CSV comment ("CFX SPACE On/Off").
@@ -237,9 +258,16 @@ fn fx_action_for(n: &str, comment: &str) -> Option<(&'static str, Value)> {
             "BeatUp" => Some(("fx.beat_up", u)),
             "-1" => Some(("fx.depth", u)),
             "-1On" => Some(("fx.on_toggle", u)),
+            "TapBeat" => Some(("fx.tap", Value::Null)),
+            "AutoBeat" => Some(("fx.tempo_auto", Value::Null)),
+            // DDJ-FLX4 (and others with one FX SELECT button).
+            "-1BeatDown" => Some(("fx.beat_down", u)),
+            "-1BeatUp" => Some(("fx.beat_up", u)),
+            "-1Select" => Some(("fx.next", u)),
+            "-1SelectBack" => Some(("fx.previous", u)),
             _ => {
                 if let Some(name) = rest.strip_prefix("-1Select.") {
-                    rekordbox_fx(name).map(|k| ("fx.select", json!({"unit": unit, "kind": k})))
+                    fx_select_params(unit, name).map(|p| ("fx.select", p))
                 } else if let Some(ch) = rest.strip_prefix("Assign.") {
                     let c = match ch {
                         "CH1" => 0,
@@ -276,15 +304,20 @@ fn fx_action_for(n: &str, comment: &str) -> Option<(&'static str, Value)> {
     if let Some(rest) = n.strip_prefix("PAD") {
         let (num, what) = rest.split_once('_')?;
         let i = num.parse::<usize>().ok()?.checked_sub(1)?;
-        let what = what.trim_end_matches("+Shift");
+        // SHIFT + pads 1–8 = slots 9–16 (as the DDJ-FLX4's and the XDJ-AZ's own numbering).
+        let (what, i) = match what.strip_suffix("+Shift") {
+            Some(w) if i < 8 && matches!(w, "PadMode2" | "PadMode5" | "PadMode6" | "Keyboard") => (w, i + 8),
+            Some(w) => (w, i),
+            None => (what, i),
+        };
         let bank = match what {
-            "PadMode2" => &PAD_FX1,
-            "PadMode6" => &PAD_FX2,
-            "PadMode5" => return stems_pad(i),
+            "PadMode2" | "PadFx1" => &PAD_FX1,
+            "PadMode6" | "PadFx2" => &PAD_FX2,
+            "PadMode5" | "Keyboard" => return stems_pad(i),
             // Pioneer pad layout: 3 = beat jump, 7 = beat loop, 8 = key shift (pads 1–8).
             "PadMode3" if i < 8 => return Some(("deck.beat_jump", json!({"beats": PAD_JUMP_BEATS[i]}))),
             "PadMode7" if i < 8 => return Some(("deck.loop", json!({"beats": 2f64.powi(i as i32 - 2)}))),
-            "PadMode8" if i < 8 => return Some(("deck.key_shift", json!({"semitones": PAD_KEY_SHIFT[i]}))),
+            "PadMode8" if i < 8 => return Some(("deck.key_shift", json!({"semitones": PAD_KEY_SHIFT[i], "toggle": true}))),
             _ => return None,
         };
         let (kind, beats) = *bank.get(i)?;
@@ -300,9 +333,25 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         "PlayPause" => Some("deck.play_toggle"),
         "Cue" => Some("deck.cue"),
         "JumpToTrackStart" => Some("deck.start"),
-        "Sync" => Some("deck.sync"),
+        "Sync" => Some("deck.sync_toggle"),   // the button is BEAT SYNC on / off, as on the XDJ-AZ
         "Master" => Some("deck.master"),
-        "TempoRange" => Some("deck.pitch_range_cycle"),
+        "TempoRange" => return Some(("deck.pitch_range_cycle", json!({"ranges": crate::xdjaz_map::TEMPO_RANGES}))),
+        "TempoReset" => Some("deck.pitch_reset"),
+        "Slip" => Some("deck.slip_toggle"),
+        "SlipReverse" => Some("deck.slip_reverse"),
+        "Reverse" => Some("deck.reverse_toggle"),
+        "Memory" => Some("deck.memory_set"),
+        "Delete" => Some("deck.memory_delete"),
+        "Parameter1Left_HotCue" => return Some(("deck.call_cue", json!({"direction": -1}))),
+        "Parameter1Right_HotCue" => return Some(("deck.call_cue", json!({"direction": 1}))),
+        "CrossfaderAssign.A" => return Some(("deck.xf_assign", json!({"side": "a"}))),
+        "CrossfaderAssign.Thru" => return Some(("deck.xf_assign", json!({"side": "thru"}))),
+        "CrossfaderAssign.B" => return Some(("deck.xf_assign", json!({"side": "b"}))),
+        "PartIsolatorVocal" => return Some(("deck.part_level", json!({"part": crate::fx::PART_VOCALS}))),
+        "PartIsolatorDrums" => return Some(("deck.part_level", json!({"part": crate::fx::PART_DRUMS}))),
+        "PartIsolatorInst" => return Some(("deck.part_level", json!({"part": crate::fx::PART_INST3}))),
+        "Zoom" => Some("app.zoom"),
+        "ForwardAndLoad" => Some("app.load"),
         "MasterTempo" => Some("deck.keylock_toggle"),
         "KeySync" => Some("deck.key_sync_toggle"),
         "Quantize" => Some("deck.quantize_toggle"),
@@ -375,7 +424,7 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
             "BeatJump" if i < 8 => Some(("deck.beat_jump", json!({"beats": PAD_JUMP_BEATS[i]}))),
             // rekordbox numbers beat-loop pads 5..12 = 1/4 … 32 beats.
             "BeatLoop" if (5..=12).contains(&pad) => Some(("deck.loop", json!({"beats": 2f64.powi(pad as i32 - 7)}))),
-            "KeyShift" if i < 8 => Some(("deck.key_shift", json!({"semitones": PAD_KEY_SHIFT[i]}))),
+            "KeyShift" if i < 8 => Some(("deck.key_shift", json!({"semitones": PAD_KEY_SHIFT[i], "toggle": true}))),
             _ => None,
         };
     }
@@ -389,7 +438,7 @@ fn encoding_for(kind: &str, action: &str) -> Option<Encoding> {
         "KnobSliderHiRes" => Encoding::Abs14,
         "JogRotate" | "Difference" => Encoding::RelOffset,
         "Rotary" => {
-            if action == "app.browse" {
+            if matches!(action, "app.browse" | "app.zoom") {
                 Encoding::RelTwos
             } else {
                 Encoding::RelOffset
@@ -404,6 +453,11 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
     if name == "LoadedIndicator" {
         return Some(("deck.loaded", Value::Null));
     }
+    // [ctlview] LoopState: the unit's own LOOP IN / OUT (or CALL) buttons send ½ and 2X only while this is lit. An
+    // "Indicator" in rekordbox's files; not confirmed on a real unit. `only_on`: sent for a loop and cleared after it.
+    if name == "GetLoopActive" {
+        return Some(("deck.loop_active", json!({"only_on": true})));
+    }
     if name == "DDJFX1-1State" {
         return Some(("fx.on", json!({"unit": 0})));
     }
@@ -411,7 +465,11 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
     let s = match *a {
         "deck.play_toggle" => "deck.playing",
         "deck.cue" => "deck.at_cue",
-        "deck.sync" => "deck.synced",
+        "deck.sync" | "deck.sync_toggle" => "deck.synced",
+        "deck.slip_toggle" => "deck.slip",
+        "deck.slip_reverse" | "deck.reverse_toggle" => "deck.reverse",
+        "deck.pitch_reset" => "deck.pitch_off_zero",
+        "deck.key_shift" => return Some(("deck.key_shift", p.clone())),
         "deck.master" => "deck.master",
         "deck.keylock_toggle" => "deck.keylock",
         "deck.key_sync_toggle" => "deck.key_sync",
@@ -443,7 +501,9 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
     let mut seen_led: HashSet<u16> = HashSet::new();
     let mut decks = 0u8;
     let mut midi_out_interval: Option<String> = None;
-    for line in text.lines() {
+    // The commented-out control rows come last: whatever an ordinary row uses stays with that row.
+    let commented = text.lines().filter_map(|l| l.strip_prefix('#')).filter(|l| COMMENTED_OUT.contains(&l.split(',').next().unwrap_or("").trim()));
+    for line in text.lines().chain(commented) {
         let line = line.trim_end_matches('\r');
         if let Some(rest) = line.strip_prefix("@file") {
             if let Some(n) = rest.split(',').nth(2).filter(|s| !s.is_empty()) {
@@ -472,7 +532,14 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
         let out_cols = &f[9..13];
         let output = f[8].trim();
         let comment = f.get(14).map(|c| c.trim()).unwrap_or("");
-        let act = fx_action_for(fname, comment).or_else(|| action_for(fname));
+        // [ctlview] "No function assigned here" (DDJ-FLX4): the unit's MASTER and HEADPHONES knobs may turn its sound
+        // themselves; no document settles it. Followed unless the user says so (`UnitPrefs::leave_levels`): at worst they
+        // count twice, which is quieter than expected, never louder.
+        let own = comment.starts_with("No function") && matches!(fname, "MasterLevel" | "HeadphonesMix" | "HeadphonesVolume");
+        let mut act = fx_action_for(fname, comment).or_else(|| action_for(fname));
+        if let (true, Some((_, p))) = (own, act.as_mut()) {
+            *p = json!({"unit_own": true});
+        }
         // Inputs.
         let msgs = expand(input, in_cols);
         for (cd, _, _) in &msgs {
@@ -574,6 +641,33 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
             b.action = "colour.param".into();
         }
         notes_fx.push("CFX knobs drive Summit's colour FX (the type buttons choose it; pressing the lit one turns it off).".to_string());
+    }
+    // [ctlview] DDJ-FLX4: its CH SELECT switch decides whether the Beat FX buttons send FX1 (channel 1) or FX2 (channel 2)
+    // messages; its own messages (rows without a name) put the unit on that channel, and so does ON.
+    if inputs.iter().any(|b| b.action == "fx.next") {
+        for b in inputs.iter_mut().filter(|b| b.action == "fx.on_toggle") {
+            b.params["channel"] = b.params["unit"].clone();
+        }
+        for (st, d1, u) in [(0x94u8, 0x10u8, 0u8), (0x94, 0x11, 1), (0x95, 0x11, 1)] {
+            if seen.insert(msg_key(st, d1)) {
+                inputs.push(Binding {
+                    midi: hex(&[st, d1]),
+                    lsb: None,
+                    enc: Encoding::Button,
+                    layer: Layer::Any,
+                    deck: None,
+                    action: "fx.channel".into(),
+                    params: json!({"unit": u, "channel": u}),
+                    label: format!("BEAT FX CH SELECT {}", u + 1),
+                    note: None,
+                    invert: false,
+                    takeover: None,
+                    scale: None,
+                    press_only: false,
+                });
+            }
+        }
+        notes_fx.push("Beat FX on channel 1 is FX1, on channel 2 FX2 (the unit's CH SELECT switch).".to_string());
     }
     // [fx] DDJ-FLX10: rekordbox's CSV has the Beat FX ON button commented out (`#FX1-1On`, 94 47);
     // bind it as a toggle, next to the DDJ's own FX state message (94 46).

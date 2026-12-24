@@ -121,6 +121,8 @@ pub enum Command {
     VinylTimes { deck: u8, touch: f64, release: f64, brake: f64, start: f64 },
     /// Reverse playback (XDJ-AZ SHIFT + SLIP REV).
     Reverse { deck: u8, on: bool },
+    /// [ctlview] SLIP REVERSE held (DDJ-FLX10): backwards while held; let go: on from where the track would have been.
+    SlipReverse { deck: u8, on: bool },
     /// Latched beat sync (CDJ BEAT SYNC): match the master deck's tempo and phase now, and keep
     /// following its tempo until turned off (moving this deck's pitch also turns it off).
     SyncMode { deck: u8, on: bool },
@@ -244,7 +246,7 @@ impl Command {
             | Jog { deck, .. } | JogTouch { deck, .. } | Pitch { deck, .. } | PitchRange { deck, .. }
             | Keylock { deck, .. } | Sync { deck } | Volume { deck, .. } | Eq { deck, .. }
             | Filter { deck, .. } | Pfl { deck, .. } | Hotcue { deck, .. } | Loop { deck, .. }
-            | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. }
+            | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. } | SlipReverse { deck, .. }
             | SyncMode { deck, .. } | Master { deck } | KeySync { deck, .. } | Key { deck, .. }
             | KeyShift { deck, .. } | BeatJump { deck, .. } | LoopIn { deck } | LoopOut { deck }
             | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } | Slip { deck, .. }

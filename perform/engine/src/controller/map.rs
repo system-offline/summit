@@ -354,8 +354,6 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("fx.param", Ab, false, "unit", "fx", "Beat FX second knob", ""),
     a("fx.band_toggle", Bt, false, "bands", "fx", "Beat FX range on/off (low / mid / high)", ""),
     a("fx.quantize_toggle", Bt, false, "", "fx", "FX quantize", ""),
-    a("fx.tap", Bt, false, "", "fx", "FX tap tempo", ""),
-    a("fx.tap_reset", Bt, false, "", "fx", "FX tempo back to the track's", ""),
     a("fx.kind_step", Rl, false, "unit", "fx", "Beat FX type (endless knob)", ""),
     a("fx.beat_step", Rl, false, "unit", "fx", "Beat FX beat (endless knob)", ""),
     a("fx.channel_step", Rl, false, "unit", "fx", "Beat FX channel (endless knob)", ""),
@@ -372,6 +370,21 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("deck.stem_toggle", Bt, true, "part", "stems", "Stem mute", "ステム ミュート"),
     a("deck.stem_solo", Bt, true, "part", "stems", "Stem solo", "ステム ソロ"),
     a("deck.stem_reset", Bt, true, "", "stems", "All stems back", "全ステムを戻す"),
+    // [ctlview] Pioneer controls the first maps left out.
+    a("deck.slip_toggle", Bt, true, "", "loops", "Slip on/off", ""),
+    a("deck.slip_reverse", Bt, true, "", "transport", "Slip reverse (while held)", ""),
+    a("deck.reverse_toggle", Bt, true, "", "transport", "Reverse on/off", ""),
+    a("deck.pitch_reset", Bt, true, "", "tempo", "Tempo reset", ""),
+    a("deck.memory_set", Bt, true, "", "cues", "Store memory cue", ""),
+    a("deck.memory_delete", Bt, true, "", "cues", "Delete memory cue", ""),
+    a("deck.call_cue", Bt, true, "direction", "cues", "Call memory cue", ""),
+    a("deck.xf_assign", Bt, true, "side", "mixer", "Crossfader side (A / THRU / B)", ""),
+    a("deck.part_level", Ab, true, "part", "stems", "Stem level", ""),
+    a("fx.next", Bt, false, "unit", "fx", "Next beat FX", ""),
+    a("fx.previous", Bt, false, "unit", "fx", "Previous beat FX", ""),
+    a("fx.tap", Bt, false, "", "fx", "Beat FX tap tempo", ""),
+    a("fx.tempo_auto", Bt, false, "", "fx", "Beat FX tempo from the track", ""),
+    a("app.zoom", Rl, false, "", "browser", "Waveform zoom", ""),
     a("shift", Bt, false, "", "controller", "Shift", "シフト"),
     a("app.load", Bt, true, "", "browser", "Load selected track", "選択曲をロード"),
     a("app.browse", Rl, false, "", "browser", "Browse", "ブラウズ"),
@@ -435,11 +448,17 @@ impl ControllerMap {
 
 /// The built-in maps (checked in, reviewed).
 pub fn builtin_maps() -> Vec<ControllerMap> {
-    vec![djcontrol_mix()]
+    vec![djcontrol_mix(), akai_midimix()]
 }
 
 /// Hercules DJControl MIX (perform/DESIGN.md table), the engine's default map.
 pub fn djcontrol_mix() -> ControllerMap {
     static JSON: &str = include_str!("maps/djcontrol_mix.json");
     ControllerMap::from_json(JSON).expect("built-in DJControl MIX map")
+}
+
+/// [units] Akai MIDImix as the box beside the main controller: decks E and F, the second FX unit, second knobs.
+pub fn akai_midimix() -> ControllerMap {
+    static JSON: &str = include_str!("maps/akai_midimix.json");
+    ControllerMap::from_json(JSON).expect("built-in MIDImix map")
 }
