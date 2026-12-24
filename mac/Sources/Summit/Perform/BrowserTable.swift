@@ -598,6 +598,12 @@ final class PerformBrowserNSTable: NSTableView {
         return menu
     }
 
+    /// A table gives a press to a view in a cell only if it is an NSControl: the deck letters (one plain view) got none,
+    /// a click on one only picked the row.
+    override func validateProposedFirstResponder(_ r: NSResponder, for e: NSEvent?) -> Bool {
+        r is PerformLoadButtonsCell || super.validateProposedFirstResponder(r, for: e)
+    }
+
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 36, 76: MainActor.assumeIsolated { coordinator?.activateSelection() }
