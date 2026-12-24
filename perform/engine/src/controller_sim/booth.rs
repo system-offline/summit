@@ -393,7 +393,10 @@ impl Booth {
                 let snap = self.h.snapshot();
                 let releases = match &mut self.brain {
                     Brain::Map(r) => r.release_held(),
-                    Brain::Az(_) => crate::xdjaz::releases(&snap),
+                    Brain::Az(m) => {
+                        m.reset_connection();
+                        crate::xdjaz::releases(&snap)
+                    }
                 };
                 for c in releases {
                     self.h.command(c).unwrap();
@@ -466,7 +469,7 @@ impl Booth {
                     self.fault(format!("{name}: jumps to where the knob stands when touched ({} → {c:?})", hex(bytes)));
                 }
             }
-            if matches!(c, Command::TogglePlay { .. } | Command::Play { .. } | Command::Pause { .. } | Command::Cue { .. }) {
+            if matches!(c, Command::TogglePlay { .. } | Command::Play { .. } | Command::Pause { .. } | Command::Cue { .. } | Command::CallCue { .. }) {
                 self.transport_until = t + 0.4;
             }
             self.h.command(*c).unwrap();
@@ -625,6 +628,9 @@ impl Booth {
         for d in 0..s.decks.len() {
             let (a, b) = (&self.was.decks[d], &s.decks[d]);
             if a.playing && !b.playing && t > self.transport_until && b.position < b.duration - 0.1 {
+                if std::env::var("SEED").is_ok() {
+                    println!("deck {} stops at {t:.2} s, position {:.2} -> {:.2}, cue {:.2}", d + 1, a.position, b.position, b.cue_point);
+                }
                 self.fault(format!("deck {} stops by itself", d + 1));
             }
         }
@@ -702,6 +708,9 @@ impl Booth {
     }
 
     /// 99th percentile of render time / buffer length, and how many buffers were late.
+    ///
+    /// Wall clock: on a busy machine a buffer can be late through no fault of the engine. Play the
+    /// same set twice and compare `load` buffer by buffer to tell.
     pub fn load_stats(&self) -> (f32, usize) {
         let mut l = self.load.clone();
         l.sort_by(|a, b| a.total_cmp(b));

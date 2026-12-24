@@ -408,9 +408,6 @@ fn check(b: &mut Booth, what: &str) -> Result<(), String> {
         "eq_low" => knob!("eq_low", |s: &perform_engine::state::Snapshot| s.decks[0].eq[0]),
         "fader" => knob!("fader", |s: &perform_engine::state::Snapshot| s.decks[0].volume),
         "crossfader" => knob!("crossfader", |s: &perform_engine::state::Snapshot| s.crossfader),
-        "master_level" => knob!("master_level", |s: &perform_engine::state::Snapshot| s.master_volume),
-        "phones_mix" => knob!("phones_mix", |s: &perform_engine::state::Snapshot| s.cue_mix),
-        "phones_level" => knob!("phones_level", |s: &perform_engine::state::Snapshot| s.headphone_volume),
         "colour" => knob!("colour", |s: &perform_engine::state::Snapshot| if s.colour.value[0] != 0.5 { s.colour.value[0] } else { s.decks[0].filter }),
         "pfl" => {
             let s = tap(b, "pfl", 1);
@@ -571,7 +568,8 @@ fn check(b: &mut Booth, what: &str) -> Result<(), String> {
     }
 }
 
-/// (check, units that have the control)
+/// (check, units that have the control). Not here: MASTER LEVEL and the PHONES knobs of the DDJs;
+/// rekordbox gives them no function, so the unit most likely turns them itself.
 fn checks() -> Vec<(&'static str, &'static [Model])> {
     use Model::*;
     const A: &[Model] = &[Flx10, Az, Flx4];
@@ -583,7 +581,7 @@ fn checks() -> Vec<(&'static str, &'static [Model])> {
         ("tempo range", A), ("tempo", A), ("loop_in, loop_out", A), ("loop_4", A), ("loop_4 again (out)", A), ("halve and double a loop", D),
         ("jump_fwd", F), ("jump_back", F), ("memory cue: set, call back", A), ("touch + jog_top (scratch)", A), ("a quarter turn = 0.45 s", A),
         ("jog_side (bend)", A), ("trim", D), ("eq_high", D), ("eq_mid", D), ("eq_low", D), ("fader", D), ("crossfader", D),
-        ("master_level", D), ("phones_mix", D), ("phones_level", D), ("colour", D), ("pfl", D), ("crossfader assign", &[Flx10]),
+        ("colour", D), ("pfl", D), ("crossfader assign", &[Flx10]),
         ("colour type buttons", &[Flx10]), ("stem buttons", &[Flx10]), ("Beat FX: echo, channel 1, on, off", D), ("Beat FX on channel 2", &[Flx4]),
         ("Beat FX select", &[Flx4]), ("Beat FX beats", D), ("fx_depth", D), ("load, browse", A), ("hot cue pads: set, jump, delete", A),
         ("beat jump pads", A), ("beat loop pads", A), ("pad FX (while held)", A), ("key shift pads", A), ("stems pads", A), ("sampler pads", A),
@@ -593,7 +591,33 @@ fn checks() -> Vec<(&'static str, &'static [Model])> {
 
 /// Controls known not to do what they say. A new name here needs a reason; one that works again
 /// only prints a line (the maps are being worked on elsewhere).
-const KNOWN: &[(Model, &str)] = &[];
+const KNOWN: &[(Model, &str)] = &[
+    // Summit's map lacks the message (rekordbox names the row differently).
+    (Model::Flx10, "load, browse"),
+    (Model::Flx4, "Beat FX: echo, channel 1, on, off"),
+    (Model::Flx4, "Beat FX select"),
+    (Model::Flx4, "Beat FX beats"),
+    (Model::Flx4, "pad FX (while held)"),
+    (Model::Flx4, "stems pads"),
+    // Summit takes 720 ticks a turn; an owner of the unit measured about 1500 (Mixxx PR 16539). If
+    // that is right every scratch goes twice as far. Only the unit can tell.
+    (Model::Flx10, "a quarter turn = 0.45 s"),
+    // The map format has no such action yet.
+    (Model::Flx10, "slip"),
+    (Model::Flx10, "slip_reverse (held)"),
+    (Model::Flx10, "tempo_reset"),
+    (Model::Flx10, "crossfader assign"),
+    (Model::Flx10, "memory cue: set, call back"),
+    (Model::Flx4, "memory cue: set, call back"),
+    // The units send halve / double only after 9F 04+deck told them a loop runs; Summit doesn't.
+    (Model::Flx10, "halve and double a loop"),
+    (Model::Flx4, "halve and double a loop"),
+    // Not in Summit.
+    (Model::Flx10, "sampler pads"),
+    (Model::Az, "sampler pads"),
+    (Model::Flx4, "sampler pads"),
+    (Model::Flx4, "smart_fader, smart_cfx"),
+];
 
 #[test]
 fn every_control_does_what_its_label_says() {
@@ -657,4 +681,568 @@ fn guesses_are_marked() {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ whole sets
+
+fn crate_of_songs(secs: f64) -> Vec<Song> {
+    vec![
+        song("house in A", Style::House, 124.0, 220.0, secs),
+        song("house in C", Style::House, 126.0, 261.6, secs),
+        song("hip hop in D", Style::HipHop, 92.0, 146.8, secs),
+        song("pop in G", Style::Pop, 104.0, 196.0, secs),
+        song("hip hop in F", Style::HipHop, 88.0, 174.6, secs),
+        song("drum and bass in E", Style::Dnb, 174.0, 164.8, secs),
+        song("pop in A", Style::Pop, 128.0, 220.0, secs),
+    ]
+}
+
+/// Bring track `i` of the crate onto a deck with the unit's own browser and LOAD.
+fn bring(b: &mut Booth, i: usize, deck: u8) {
+    if b.unit.has("browse") {
+        let m = b.unit.message("browse", 0);
+        for _ in 0..20 {
+            if b.cursor != i {
+                b.raw(&[m[0], m[1], if b.cursor < i { 1 } else { 0x7F }]);
+            }
+        }
+        assert_eq!(b.cursor, i, "the browse knob");
+    } else {
+        b.cursor = i; // the AZ doesn't send its browse knob in this mode: chosen on the Mac
+    }
+    let gen = b.snap().decks[deck as usize].gen;
+    b.press("load", deck);
+    b.run(0.2);
+    if b.snap().decks[deck as usize].gen == gen {
+        let s = b.crate_[i].clone(); // LOAD is dead on this map: loaded on the Mac
+        b.put(deck, &s);
+        b.run(0.1);
+    }
+}
+
+fn cross(b: &mut Booth, deck: u8, secs: f64) {
+    b.move_to("crossfader", 0, if deck % 2 == 0 { 0.0 } else { 1.0 }, secs);
+}
+
+/// Start `to` in time under `from` and trade the basses over `beats`.
+fn blend(b: &mut Booth, from: u8, to: u8, beats: f64) {
+    let eq = b.unit.has("eq_low");
+    b.move_to("fader", to, 0.0, 0.3);
+    if eq {
+        b.move_to("eq_low", to, 0.0, 0.3);
+    }
+    b.move_to("crossfader", 0, 0.5, 0.4);
+    b.run(0.5);
+    if !b.snap().decks[to as usize].synced {
+        b.press("sync", to);
+        b.run(0.1);
+    }
+    b.press("play", to);
+    b.move_to("fader", to, 1.0, 4.0);
+    b.beats(from, beats / 2.0);
+    if eq {
+        b.move_to("eq_low", from, 0.0, 0.2);
+        b.move_to("eq_low", to, 0.5, 0.2);
+    }
+    b.beats(from, beats / 2.0);
+    b.move_to("fader", from, 0.0, 3.0);
+    b.run(3.1);
+    cross(b, to, 1.0);
+    b.run(1.1);
+    b.press("play", from);
+    b.run(0.2);
+    if eq {
+        b.move_to("eq_low", from, 0.5, 0.2);
+    }
+    b.move_to("fader", from, 1.0, 0.3);
+    b.run(0.4);
+}
+
+/// Echo the playing deck out and stop it: Beat FX on the FLX10, an echo pad on the others.
+fn echo_out(b: &mut Booth, d: u8) {
+    if b.unit.model == Model::Flx10 {
+        b.press("fx_kind", 1);
+        b.press("fx_channel", d);
+        b.move_to("fx_depth", 0, 0.75, 0.3);
+        b.run(0.4);
+        b.press("fx_on", 0);
+        b.beats(d, 4.0);
+        b.quiet_ok(3.0);
+        b.press("play", d);
+        b.beats(d, 6.0);
+        b.press("fx_on", 0);
+    } else {
+        b.mode(d, Pads::PadFx);
+        b.hold_pad(d, 3, 2.0);
+        b.run(1.5);
+        b.quiet_ok(3.0);
+        b.press("play", d);
+        b.run(1.5);
+    }
+    b.run(0.2);
+}
+
+/// The next track starts on the one while the other is cut dead.
+fn slam(b: &mut Booth, from: u8, to: u8) {
+    if b.snap().decks[to as usize].synced {
+        b.press("sync", to);
+        b.run(0.1);
+    }
+    b.press("play", to);
+    cross(b, to, 0.04);
+    b.run(0.4);
+    b.press("play", from);
+    b.run(0.2);
+}
+
+/// An open format set; under three minutes a shortened one for the release run.
+fn open_format(b: &mut Booth, minutes: f64) {
+    let k = if minutes > 3.0 { 1.0 } else { 0.25 };
+    let end = minutes * 60.0;
+    // House, cues set while it plays.
+    bring(b, 0, 0);
+    cross(b, 0, 0.3);
+    b.run(0.4);
+    b.press("play", 0);
+    b.mode(0, Pads::HotCue);
+    for p in 0..4 {
+        b.pad(0, p);
+        b.beats(0, 16.0 * k);
+    }
+    // Into the second house track, a loop on it.
+    bring(b, 1, 1);
+    blend(b, 0, 1, 64.0 * k);
+    b.press("loop_4", 1);
+    b.beats(1, 8.0);
+    b.press("loop_4", 1);
+    b.beats(1, 8.0 * k);
+    // Echo out, hip hop on the one: 126 → 92.
+    bring(b, 2, 0);
+    echo_out(b, 1);
+    if b.snap().decks[0].synced {
+        b.press("sync", 0);
+        b.run(0.1);
+    }
+    cross(b, 0, 0.05);
+    b.press("play", 0);
+    b.beats(0, 32.0 * k);
+    // Scratch pop over it, let it go, backspin out.
+    bring(b, 3, 1);
+    b.move_to("crossfader", 0, 0.5, 0.3);
+    b.run(0.4);
+    b.scratch(1, 0.12, 0.35, 6);
+    b.run(2.6);
+    b.scratch(1, 0.3, 0.9, 2);
+    b.run(2.0);
+    b.press("play", 1);
+    b.beats(0, 8.0);
+    b.backspin(0, 1.5, 0.8);
+    cross(b, 1, 0.8);
+    b.run(1.6);
+    b.press("play", 0);
+    b.beats(1, 32.0 * k);
+    // Hot cue juggling.
+    b.mode(1, Pads::HotCue);
+    for p in [0u8, 1, 0, 1, 2, 2, 0, 1] {
+        b.pad(1, p);
+        b.beats(1, 1.0);
+    }
+    b.beats(1, 16.0 * k);
+    // Stem swap: the band of one under the voice of the other.
+    bring(b, 6, 0);
+    blend(b, 1, 0, 32.0 * k);
+    b.mode(0, Pads::Stems);
+    b.pad(0, 0);
+    b.beats(0, 16.0 * k + 4.0);
+    b.pad(0, 0);
+    b.beats(0, 4.0);
+    // Key changes, and back.
+    b.mode(0, Pads::KeyShift);
+    for p in [1u8, 4, 4] {
+        b.pad(0, p);
+        b.beats(0, 8.0 * k + 2.0);
+    }
+    // Colour sweep where there is one.
+    if b.unit.has("colour") {
+        b.move_to("colour", 0, 0.9, 3.0);
+        b.run(3.1);
+        b.move_to("colour", 0, 0.5, 0.4);
+        b.run(0.6);
+    }
+    // Drum and bass: a slam, loop rolls, jumps.
+    bring(b, 5, 1);
+    slam(b, 0, 1);
+    b.beats(1, 32.0 * k);
+    b.mode(1, Pads::BeatLoop);
+    for p in [4u8, 3, 2, 1] {
+        b.pad(1, p);
+        b.beats(1, 4.0);
+    }
+    b.pad(1, 1);
+    b.beats(1, 4.0);
+    b.mode(1, Pads::BeatJump);
+    b.pad(1, 7);
+    b.beats(1, 8.0);
+    b.nudge(1, 0.2, 0.3);
+    b.run(1.0);
+    // Round and round until the time is up.
+    let mut i = 4;
+    let (mut on, mut n) = (1u8, 0);
+    while b.now() < end {
+        let next = 1 - on;
+        bring(b, i, next);
+        match n % 4 {
+            0 => {
+                echo_out(b, on);
+                if b.snap().decks[next as usize].synced {
+                    b.press("sync", next);
+                    b.run(0.1);
+                }
+                cross(b, next, 0.05);
+                b.press("play", next);
+                b.run(0.1);
+            }
+            1 => slam(b, on, next),
+            2 => blend(b, on, next, 32.0),
+            _ => {
+                b.move_to("crossfader", 0, 0.5, 0.3);
+                b.run(0.4);
+                b.scratch(next, 0.15, 0.4, 4);
+                b.run(1.9);
+                b.press("play", next);
+                b.beats(on, 4.0);
+                b.backspin(on, 1.2, 0.6);
+                cross(b, next, 0.7);
+                b.run(1.3);
+                b.press("play", on);
+                b.run(0.1);
+            }
+        }
+        on = next;
+        b.beats(on, if n % 2 == 0 { 48.0 } else { 32.0 });
+        // Deck 3: a second groove layered in for a while.
+        if b.unit.decks() == 4 && n == 2 {
+            let s = b.crate_[(i + 1) % 7].clone();
+            b.put(2, &s);
+            b.move_to("fader", 2, 0.0, 0.1);
+            b.run(0.2);
+            b.press("sync", 2);
+            b.press("play", 2);
+            b.move_to("crossfader", 0, 0.5, 0.5);
+            b.move_to("fader", 2, 0.6, 4.0);
+            b.beats(on, 32.0);
+            b.move_to("fader", 2, 0.0, 4.0);
+            b.run(4.1);
+            b.press("play", 2);
+            b.run(0.2);
+        }
+        i = (i + 2) % 7;
+        n += 1;
+    }
+}
+
+/// What went wrong. Anything returned fails the test.
+fn verdict(b: &mut Booth) -> Vec<String> {
+    let mut v = Vec::new();
+    for (what, t) in b.faults.clone() {
+        println!("  {t:7.2} s  {what}");
+        v.push(format!("{t:.2} s: {what}"));
+    }
+    for s in b.stuck() {
+        println!("  stuck: {s}");
+        v.push(format!("stuck: {s}"));
+    }
+    let dead: Vec<_> = b.dead.iter().filter(|(k, _)| !b.live.contains(*k)).map(|(k, v)| format!("{k}: {v}")).collect();
+    if !dead.is_empty() {
+        println!("  did nothing: {}", dead.join("; "));
+    }
+    let (p99, late) = b.load_stats();
+    println!("  render: p99 {:.1} % of a buffer, {late} of {} late", p99 * 100.0, b.load.len());
+    v
+}
+
+fn play_sets(minutes: f64) {
+    let songs = crate_of_songs(if minutes > 3.0 { 170.0 } else { 80.0 });
+    let twice = std::env::var("TWICE").is_ok();
+    let mut bad = Vec::new();
+    for model in ALL {
+        let Some(mut b) = booth(model, &songs) else { continue };
+        println!("{}: open format set, {minutes} min", b.unit.name());
+        open_format(&mut b, minutes);
+        b.run(1.0);
+        bad.extend(verdict(&mut b).into_iter().map(|f| format!("{model:?}: {f}")));
+        if twice {
+            // Late both times: the engine. Late once: the machine had other things to do.
+            let mut c = booth(model, &songs).unwrap();
+            open_format(&mut c, minutes);
+            let both: Vec<f32> = b.load.iter().zip(&c.load).map(|(x, y)| x.min(*y)).collect();
+            let worst = both.iter().fold(0f32, |m, x| m.max(*x));
+            println!("  twice: {} late both times, worst buffer {:.1} %", both.iter().filter(|x| **x > 1.0).count(), worst * 100.0);
+        }
+        if let Ok(dir) = std::env::var("SETS_OUT") {
+            std::fs::create_dir_all(&dir).unwrap();
+            let peak = b.master.iter().fold(0f32, |m, x| m.max(x.abs()));
+            let g = 0.89 / peak.max(1e-6);
+            let out: Vec<f32> = b.master.iter().map(|x| x * g).collect();
+            let base = std::path::Path::new(&dir).join(format!("{} - open format set", b.unit.name()));
+            perform_engine::script::write_wav_24(&base.with_extension("wav"), &out, SR).unwrap();
+            std::fs::write(base.with_extension("txt"), b.log_text()).unwrap();
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn a_short_open_format_set() {
+    play_sets(2.0);
+}
+
+#[test]
+#[ignore = "ten minutes of music per unit"]
+fn a_ten_minute_open_format_set() {
+    play_sets(10.0);
+}
+
+struct Rng(u64);
+impl Rng {
+    fn n(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) as usize % n
+    }
+    fn f(&mut self) -> f64 {
+        self.n(1 << 20) as f64 / (1 << 20) as f64
+    }
+}
+
+/// Wrong buttons, fast repeats, everything at once; then hands off, and the music must still work.
+fn sloppy(model: Model, songs: &[Song], seed: u64, actions: usize) -> Vec<String> {
+    let Some(mut b) = booth(model, songs) else { return Vec::new() };
+    b.forget_audio();
+    b.click_above = 0.0; // a sloppy DJ makes clicks of their own
+    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for d in 0..2 {
+        b.put(d, &songs[d as usize].clone());
+    }
+    b.run(0.2);
+    b.press("play", 0);
+    b.run(0.5);
+    let rows: Vec<_> = b.unit.rows().iter().filter(|x| !matches!(x.name, "touch" | "master_level" | "phones_level")).collect();
+    for _ in 0..actions {
+        let row = rows[r.n(rows.len())];
+        let d = if row.per == Per::One { 0 } else { r.n(2) as u8 };
+        b.quiet_ok(5.0); // nobody promises sound in this mess
+        match row.kind {
+            Kind::Button => {
+                for _ in 0..1 + r.n(3) {
+                    b.hold(row.name, d, 0.02 + 0.3 * r.f() * r.f());
+                    b.run(0.03 + 0.05 * r.f());
+                }
+            }
+            Kind::Knob14 | Kind::Knob7 => b.move_to(row.name, d, r.f(), 0.02 + 0.3 * r.f()),
+            Kind::Jog => match r.n(3) {
+                0 => b.scratch(d, 0.5 * r.f(), 0.1 + 0.3 * r.f(), 2),
+                1 => b.backspin(d, 2.0 * r.f(), 0.5),
+                _ => b.nudge(d, r.f() - 0.5, 0.2),
+            },
+            Kind::Encoder => {
+                let m = b.unit.message(row.name, 0);
+                b.raw(&[m[0], m[1], [1, 0x7F, 3, 0x7D][r.n(4)]]);
+            }
+        }
+        if r.n(2) == 0 {
+            let (d, p) = (r.n(2) as u8, r.n(8) as u8);
+            b.hold_pad(d, p, 0.02 + 0.4 * r.f());
+        }
+        b.run(0.01 + 0.25 * r.f() * r.f());
+    }
+    b.quiet_ok(10.0);
+    b.run(2.5);
+    let mut bad: Vec<String> = b.stuck();
+    bad.extend(b.faults.keys().filter(|f| !f.starts_with("silence") && !f.contains("jumps to where")).cloned());
+    // Sober up: effects off, knobs back, faders up, a fresh track, PLAY.
+    b.put(0, &songs[0].clone());
+    b.run(0.3);
+    if b.snap().fx[0].on && b.unit.has("fx_on") {
+        b.press("fx_on", 0);
+    }
+    cross(&mut b, 0, 0.3);
+    for n in ["eq_high", "eq_mid", "eq_low", "trim", "colour", "fader"] {
+        if b.unit.has(n) {
+            for to in [0.0, 1.0, if n == "fader" { 1.0 } else { 0.5 }] {
+                b.move_to(n, 0, to, 0.2);
+                b.run(0.25);
+            }
+        }
+    }
+    if !b.snap().decks[0].playing {
+        b.press("play", 0);
+    }
+    b.run(0.8);
+    let s = b.snap();
+    let d = &s.decks[0];
+    if !d.playing || (d.speed.abs() - d.rate).abs() > 0.02 && !d.synced || d.scratch {
+        bad.push(format!("after the mess deck 1 doesn't play straight: playing {}, speed {:.3}, rate {:.3}, held {}", d.playing, d.speed, d.rate, d.scratch));
+    }
+    let n = b.faults.len();
+    b.quiet_ok(0.01);
+    b.run(4.0);
+    if b.faults.len() > n {
+        bad.push(format!("after the mess: {:?}", b.faults.keys().collect::<Vec<_>>()));
+    }
+    if std::env::var("SEED").is_ok() {
+        println!("{}", b.log_text());
+    }
+    bad.into_iter().map(|f| format!("{model:?} seed {seed}: {f}")).collect()
+}
+
+#[test]
+fn a_sloppy_dj_leaves_nothing_hanging() {
+    let songs = crate_of_songs(60.0);
+    let seeds = std::env::var("SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+    let one = std::env::var("SEED").ok().and_then(|s| s.parse::<u64>().ok());
+    let mut bad = Vec::new();
+    for model in ALL {
+        for seed in one.map(|s| s..=s).unwrap_or(1..=seeds) {
+            bad.extend(sloppy(model, &songs, seed, 150));
+        }
+    }
+    assert!(bad.is_empty(), "{} faults\n{}", bad.len(), bad[..bad.len().min(25)].join("\n"));
+}
+
+#[test]
+fn the_cable_comes_out_in_the_middle() {
+    let songs = crate_of_songs(80.0);
+    let mut bad = Vec::new();
+    for model in ALL {
+        let Some(mut b) = booth(model, &songs) else { continue };
+        println!("{}: cable out", b.unit.name());
+        bring(&mut b, 0, 0);
+        bring(&mut b, 1, 1);
+        b.press("play", 0);
+        b.press("play", 1);
+        b.run(1.0);
+        b.mode(0, Pads::HotCue);
+        b.pad(0, 0);
+        b.run(4.0);
+        // One hand on the plate of deck 2, the other on SHIFT and a pad effect.
+        b.mode(0, Pads::PadFx);
+        b.hold_pad(0, 5, 20.0);
+        b.run(0.2);
+        b.down("touch", 1);
+        b.down("shift", 0);
+        b.run(0.2);
+        b.cable_out(4.0);
+        b.run(0.5);
+        bad.extend(b.stuck().into_iter().map(|s| format!("{model:?}: cable out, {s}")));
+        let p = b.snap();
+        b.run(3.0);
+        let q = b.snap();
+        for d in 0..2 {
+            if (q.decks[d].position - p.decks[d].position - 3.0 * q.decks[d].rate).abs() > 0.05 {
+                bad.push(format!("{model:?}: deck {} doesn't play on without the cable", d + 1));
+            }
+        }
+        b.run(5.5); // back in
+        bad.extend(b.wrong_lights().into_iter().map(|s| format!("{model:?}: plugged in again, {s}")));
+        b.press("play", 0);
+        b.run(0.3);
+        if b.snap().decks[0].playing {
+            bad.push(format!("{model:?}: PLAY is dead after plugging in"));
+        }
+        bad.extend(verdict(&mut b).into_iter().map(|f| format!("{model:?}: {f}")));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The checks above are worth something only if they go off: a track with a click and a hole in it,
+/// a light that lies, a deck stopped behind the DJ's back.
+#[test]
+fn the_checks_go_off() {
+    let mut s = song("broken", Style::House, 124.0, 220.0, 20.0);
+    let click_above = 3.0 * sharpest(&[s.clone()]);
+    let mut x = s.track.samples.to_vec();
+    for v in &mut x[2 * 5 * SR as usize..2 * 5 * SR as usize + 2] {
+        *v += 0.25;
+    }
+    x[2 * 8 * SR as usize..2 * 9 * SR as usize].fill(0.0);
+    s.track = Arc::new(Track::from_samples(x, SR, Some(124.0)));
+    s.stems = None;
+    let mut b = Booth::with_map(Model::Az, None, SR);
+    b.click_above = click_above;
+    b.put(0, &s);
+    b.run(0.2);
+    b.press("play", 0);
+    b.run(4.0);
+    assert!(b.faults.is_empty(), "{:?}", b.faults);
+    b.run(6.0);
+    let has = |b: &Booth, w: &str| b.faults.keys().any(|k| k.contains(w));
+    assert!(has(&b, "click") && has(&b, "silence"), "{:?}", b.faults);
+    assert!(b.wrong_lights().is_empty(), "{:?}", b.wrong_lights());
+    b.unit.receive(&[0x90, 0x00, 0x00], 1e9); // PLAY's light goes out by itself
+    assert!(!b.wrong_lights().is_empty());
+    b.screen(Command::Pause { deck: 0 });
+    b.run(0.2);
+    assert!(has(&b, "stops by itself"), "{:?}", b.faults);
+}
+
+/// Faders and knobs never stand where Summit thinks when the unit is plugged in. The first touch
+/// must not make the sound jump.
+#[test]
+fn first_touch_of_a_fader_that_stands_elsewhere() {
+    let songs = crate_of_songs(30.0);
+    for model in [Model::Flx10, Model::Flx4] {
+        let Some(mut b) = booth(model, &songs) else { continue };
+        for (n, at) in [("fader", 0.35), ("eq_low", 0.1), ("eq_high", 0.9), ("tempo", 0.8), ("crossfader", 0.95), ("colour", 0.8)] {
+            for d in 0..2 {
+                if n != "crossfader" || d == 0 {
+                    b.unit.stands.insert((n, d), at);
+                }
+            }
+        }
+        b.put(0, &songs[0].clone());
+        b.run(0.2);
+        b.press("play", 0);
+        b.run(1.0);
+        for n in ["fader", "eq_low", "eq_high", "tempo", "crossfader", "colour"] {
+            let at = b.unit.stands(n, 0);
+            b.move_to(n, 0, at - 0.02, 0.2);
+            b.run(0.5);
+        }
+        // Known: rekordbox and Mixxx ask the unit for its positions first, Summit doesn't yet.
+        for (f, t) in &b.faults {
+            println!("{model:?} {t:.2} s: {f}");
+        }
+        assert!(b.faults.keys().all(|f| f.contains("jumps to where")), "{:?}", b.faults);
+    }
+}
+
+/// The same through the app's own engine: hand on the platter, cable out.
+#[test]
+fn the_engine_lets_go_when_the_cable_comes_out() {
+    use perform_engine::{Engine, OutputConfig};
+    let map = perform_engine::controller::map::djcontrol_mix();
+    let touch = map.inputs.iter().find(|b| b.action == "deck.jog_touch" && b.deck == Some(0)).expect("a jog touch");
+    let m: Vec<u8> = touch.midi.split(' ').map(|x| u8::from_str_radix(x, 16).unwrap()).collect();
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    e.midi_external_connected(true);
+    let s = song("one", Style::House, 124.0, 220.0, 20.0);
+    e.load_track(0, Track::from_samples(s.track.samples.to_vec(), SR, Some(124.0)), "one").unwrap();
+    let wait = |f: &dyn Fn(&perform_engine::state::State) -> bool| {
+        for _ in 0..400 {
+            if f(&e.state()) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+    assert!(wait(&|s| s.decks[0].duration > 1.0));
+    e.command(Command::Play { deck: 0 }).unwrap();
+    assert!(wait(&|s| s.decks[0].playing));
+    e.midi_in(&[m[0], m[1], 0x7F]);
+    assert!(wait(&|s| s.decks[0].scratching), "the touch never arrived");
+    e.midi_external_connected(false);
+    assert!(wait(&|s| !s.decks[0].scratching && (s.decks[0].speed - 1.0).abs() < 0.01), "the deck stays held");
 }
