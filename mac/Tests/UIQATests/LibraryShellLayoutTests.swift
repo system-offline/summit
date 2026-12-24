@@ -162,7 +162,7 @@ extension UIQA {
                 defer { h.close() }
                 await Task.yield()
                 h.pump(0.7)
-                func click(_ anchor: String) throws {
+                @MainActor func click(_ anchor: String) throws {
                     let f = try #require(h.frame(anchor), "no \(anchor)")
                     #expect(CGRect(origin: .zero, size: size).contains(f), "\(anchor) is off screen: \(f)")
                     for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
