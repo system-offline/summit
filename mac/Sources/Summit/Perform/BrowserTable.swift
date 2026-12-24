@@ -598,6 +598,13 @@ final class PerformBrowserNSTable: NSTableView {
         return menu
     }
 
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil), r = row(at: p), c = column(at: p)
+        if r >= 0, c >= 0, !e.modifierFlags.contains(.control),
+           let v = view(atColumn: c, row: r, makeIfNecessary: false) as? PerformLoadButtonsCell, v.track(e) { return }
+        super.mouseDown(with: e)
+    }
+
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 36, 76: MainActor.assumeIsolated { coordinator?.activateSelection() }
@@ -829,15 +836,21 @@ final class PerformLoadButtonsCell: NSTableCellView {
         for k in 0..<decks where buttonRect(k).contains(p) { return k }
         return -1
     }
-    override func mouseDown(with e: NSEvent) {
+    /// A press on a letter, followed to its release: loads when it comes up on the same letter. False: not on a letter.
+    /// (The table calls it: AppKit gives a table's own cell view no mouse events, the table takes them.)
+    func track(_ e: NSEvent) -> Bool {
         let k = hit(e)
-        guard k >= 0 else { super.mouseDown(with: e); return }
+        guard k >= 0 else { return false }
         pressed = k; needsDisplay = true
-    }
-    override func mouseUp(with e: NSEvent) {
-        let k = pressed
+        var on = true
+        while let n = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            on = hit(n) == k
+            if pressed != (on ? k : -1) { pressed = on ? k : -1; needsDisplay = true }
+            if n.type == .leftMouseUp { break }
+        }
         pressed = -1; needsDisplay = true
-        if k >= 0, hit(e) == k { onLoad?(k) }
+        if on { onLoad?(k) }
+        return true
     }
 
     private var tipsFor: CGSize = .zero
