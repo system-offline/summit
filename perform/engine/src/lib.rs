@@ -16,6 +16,7 @@ pub mod meter; // [fidelity] real-time true-peak / LUFS meters
 pub mod grid; // [sync] static/dynamic beat grids
 pub mod health; // [rec] Recording & Reliability
 pub mod record; // [rec]
+pub mod resident;
 pub mod interp;
 pub mod midi;
 pub mod output;

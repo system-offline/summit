@@ -1562,8 +1562,9 @@ impl MultiResampler {
         for f in 0..out.len() / ch {
             while self.frac >= 1.0 {
                 if self.src_pos >= self.src_len {
-                    source(&mut self.src);
-                    self.src_len = self.src.len() / ch;
+                    let n = frames_due(self.frac, self.step, out.len() / ch - f).min(self.src.len() / ch);
+                    source(&mut self.src[..ch * n]);
+                    self.src_len = n;
                     self.src_pos = 0;
                 }
                 self.hist.copy_within(ch.., 0);
@@ -1579,6 +1580,12 @@ impl MultiResampler {
             self.frac += self.step;
         }
     }
+}
+
+/// Engine frames the next `left` device frames use up. [latency] The resamplers rendered whole blocks of 256 whatever
+/// the device asked for: with a 64-frame buffer every fourth callback did the work of four.
+fn frames_due(frac: f64, step: f64, left: usize) -> usize {
+    ((frac + step * left.saturating_sub(1) as f64) as usize).max(1)
 }
 
 /// Streaming rate converter for the output stage (engine rate → device rate), 4-point Hermite.
@@ -1609,8 +1616,9 @@ impl OutputResampler {
         for f in 0..out.len() / 2 {
             while self.frac >= 1.0 {
                 if self.src_pos >= self.src_len {
-                    source(&mut self.src);
-                    self.src_len = self.src.len() / 2;
+                    let n = frames_due(self.frac, self.step, out.len() / 2 - f).min(self.src.len() / 2);
+                    source(&mut self.src[..2 * n]);
+                    self.src_len = n;
                     self.src_pos = 0;
                 }
                 self.hist = [self.hist[1], self.hist[2], self.hist[3], [self.src[2 * self.src_pos], self.src[2 * self.src_pos + 1]]];

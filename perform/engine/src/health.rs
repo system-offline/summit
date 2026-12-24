@@ -54,6 +54,8 @@ pub struct Health {
     pub last_callback: AtomicU64,
     /// Worst render time / buffer duration since the last read, ×1000.
     pub worst_load_milli: AtomicU64,
+    /// The same since the log last looked (`HealthLog`).
+    recent_load_milli: AtomicU64,
     /// Device lost / reopen requested and not yet back: the host ticks of the loss (0 = fine).
     lost_at: AtomicU64,
     lost_flag: AtomicBool,
@@ -211,6 +213,115 @@ impl Health {
     }
 }
 
+/// The rest of a log line: what was going on.
+pub struct LogContext {
+    pub decks_playing: usize,
+    pub buffer_frames: Option<u32>,
+    pub rate: Option<u32>,
+    pub engine_rate: u32,
+    pub device: Option<String>,
+}
+
+/// At most one line of counters per this long (what happens in between is added up in the next line).
+const LOG_EVERY: Duration = Duration::from_secs(2);
+/// Past this size the file is moved to `<name>.old` and a new one begun.
+const LOG_MAX: u64 = 4 << 20;
+
+/// Writes what went wrong with the sound to a local text file, one plain line per event. Called by the engine's
+/// housekeeping thread, never by the audio thread. A file that can't be written is no error: the counters remain.
+pub struct HealthLog {
+    path: std::path::PathBuf,
+    seen: [u64; 5],
+    seq: Option<u64>,
+    pending: [u64; 5],
+    worst: u64,
+    last: Option<Instant>,
+}
+
+impl HealthLog {
+    pub fn new(path: std::path::PathBuf) -> HealthLog {
+        HealthLog { path, seen: [0; 5], seq: None, pending: [0; 5], worst: 0, last: None }
+    }
+
+    pub fn poll(&mut self, h: &Health, ctx: impl FnOnce() -> LogContext) {
+        const WHAT: [(&str, &str); 5] = [
+            ("dropout", "dropouts"),
+            ("silent buffer (engine busy)", "silent buffers (engine busy)"),
+            ("overrun", "overruns"),
+            ("device xrun", "device xruns"),
+            ("silent buffer (engine error)", "silent buffers (engine error)"),
+        ];
+        let load = h.recent_load_milli.swap(0, Ordering::Relaxed);
+        for (k, c) in [&h.dropouts, &h.starved, &h.overruns, &h.xruns, &h.render_panics].into_iter().enumerate() {
+            let v = c.load(Ordering::Relaxed);
+            // (Smaller than before: the counters were reset.)
+            self.pending[k] += if v >= self.seen[k] { v - self.seen[k] } else { v };
+            self.seen[k] = v;
+        }
+        let counted = self.pending.iter().any(|&n| n > 0);
+        if counted {
+            self.worst = self.worst.max(load);
+        }
+        let mut lines = Vec::new();
+        let seq = h.event_seq.load(Ordering::SeqCst);
+        let new = seq - self.seq.replace(seq).unwrap_or(0).min(seq);
+        if new > 0 {
+            let q = h.events.lock().unwrap_or_else(|e| e.into_inner());
+            // Dropouts and engine errors are in the counters.
+            let other = |e: &&HealthEvent| e.kind != "dropout" && e.kind != "render_panic";
+            lines.extend(q.iter().skip(q.len().saturating_sub(new as usize)).filter(other).map(|e| format!("{}: {}", e.kind, e.message)));
+        }
+        if counted && self.last.is_none_or(|t| t.elapsed() >= LOG_EVERY) {
+            let n = std::mem::take(&mut self.pending);
+            let what: Vec<String> = (0..5).filter(|&k| n[k] > 0).map(|k| format!("{} {}", n[k], if n[k] == 1 { WHAT[k].0 } else { WHAT[k].1 })).collect();
+            lines.push(format!("{}, worst load {:.0} %", what.join(", "), std::mem::take(&mut self.worst) as f64 / 10.0));
+            self.last = Some(Instant::now());
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let c = ctx();
+        let or = |v: Option<u32>| v.map_or("?".into(), |v| v.to_string());
+        let mut text = String::new();
+        for l in lines {
+            text += &format!(
+                "{} audio: {l}, {} deck{} playing, {} frames at {} Hz (engine {} Hz), {}\n",
+                local_time(),
+                c.decks_playing,
+                if c.decks_playing == 1 { "" } else { "s" },
+                or(c.buffer_frames),
+                or(c.rate),
+                c.engine_rate,
+                c.device.as_deref().unwrap_or("no device")
+            );
+        }
+        use std::io::Write;
+        if std::fs::metadata(&self.path).is_ok_and(|m| m.len() > LOG_MAX) {
+            let mut old = self.path.clone().into_os_string();
+            old.push(".old");
+            let _ = std::fs::rename(&self.path, old);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+            let _ = f.write_all(text.as_bytes());
+        }
+    }
+}
+
+fn local_time() -> String {
+    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    #[cfg(unix)]
+    {
+        // SAFETY: localtime_r fills the struct we pass.
+        unsafe {
+            let mut t: libc::tm = std::mem::zeroed();
+            if !libc::localtime_r(&(s as libc::time_t), &mut t).is_null() {
+                return format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+            }
+        }
+    }
+    format!("{s}")
+}
+
 /// Run the calling thread at user-interactive QoS (macOS): the output watchdog / silent clock.
 /// The audio callback itself is CoreAudio's real-time thread and needs nothing.
 pub fn raise_thread_qos() {
@@ -282,6 +393,7 @@ impl CallbackClock {
                 if milli > h.worst_load_milli.load(Ordering::Relaxed) {
                     h.worst_load_milli.store(milli, Ordering::Relaxed);
                 }
+                h.recent_load_milli.fetch_max(milli, Ordering::Relaxed);
             }
         }
     }
