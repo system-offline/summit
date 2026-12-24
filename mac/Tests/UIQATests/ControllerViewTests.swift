@@ -34,7 +34,7 @@ extension UIQA {
             #expect(notice.shown && !notice.isHiddenOrVeiled)
             // What sounds before, sounds after.
             m.setFilter(0, 0.3); fx.setOn(1, true); h.pump(0.3)
-            func sound() -> [String] {
+            @MainActor func sound() -> [String] {
                 let s = e.fxState()
                 return (0..<2).map { "\(m.decks[$0].playing) \(m.decks[$0].filter) \(m.decks[$0].volume) \(s.units[$0].on) \(s.units[$0].kind) \(s.units[$0].channel)" }
             }
@@ -98,13 +98,22 @@ extension UIQA {
     @Test func theSwitchIsQuick() async throws {
         Self.reset(); defer { Self.reset() }
         try await FXStripTests.onStrip(2) { hand, _, _, _ in
-            var worst: [Double] = []
+            let was = RowStage.live
+            RowStage.live = true; defer { RowStage.live = was }
+            var worst: [Double] = [], idle: [Double] = []
+            for _ in 0..<12 {
+                var most = 0.0
+                for _ in 0..<14 { let a = CACurrentMediaTime(); hand.h.pump(0.001); most = max(most, CACurrentMediaTime() - a) }
+                idle.append(most * 1000)
+            }
+            idle.sort()
+            print("[ctlview] no switch, longest turn ms: median \(idle[6]) worst \(idle[11])")
             for k in 0..<12 {
                 let t = CACurrentMediaTime()
                 CtlView.shared.set(k % 2 == 0)
                 hand.h.window.contentView?.layoutSubtreeIfNeeded()
                 var most = CACurrentMediaTime() - t
-                for _ in 0..<6 { let a = CACurrentMediaTime(); hand.h.pump(0.001); most = max(most, CACurrentMediaTime() - a) }
+                for _ in 0..<14 { let a = CACurrentMediaTime(); hand.h.pump(0.001); most = max(most, CACurrentMediaTime() - a) }
                 worst.append(most * 1000)
             }
             worst.sort()

@@ -71,10 +71,35 @@ struct CtlLayout: Equatable, Sendable {
     /// The line that offers the view was answered or closed.
     private(set) var hinted: Bool = FastPrefs.read(CtlView.hintKey) ?? false
     @ObservationIgnored private var fitted: String?
+    /// What the mixer and each deck follow: a switch reaches them one after the other, a frame apart (all in one took several).
+    private(set) var forMixer: CtlLayout?
+    let forDeck = (0..<PerformModel.maxDecks).map { _ in Step() }
+    @Observable final class Step { fileprivate(set) var table: CtlLayout? }
+    @ObservationIgnored private var steps: [() -> Void] = []
+    @ObservationIgnored private var stepper: Timer?
+    @ObservationIgnored private var sent: CtlLayout?
+    private func spread() {
+        let t = now
+        guard t != sent else { return }
+        sent = t
+        steps = [{ self.forMixer = t }] + forDeck.map { s in { s.table = t } }
+        guard RowStage.live else { while !steps.isEmpty { steps.removeFirst()() }; return }
+        guard stepper == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 110, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if !self.steps.isEmpty { self.steps.removeFirst()() }
+                if self.steps.isEmpty { self.stepper?.invalidate(); self.stepper = nil }
+            }
+        }
+        stepper = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
 
     func reload() {
         on = FastPrefs.read(Self.onKey) ?? false; chosen = FastPrefs.read(Self.unitKey) ?? CtlLayout.flx10.id
         hinted = FastPrefs.read(Self.hintKey) ?? false; fitted = nil
+        spread()
     }
 
     /// Tests and snapshots: a port name as if that unit were plugged in.
@@ -100,6 +125,7 @@ struct CtlLayout: Equatable, Sendable {
         FastPrefs.store.set(v, forKey: Self.onKey)
         fitted = nil
         fit()
+        spread()
     }
     func choose(_ id: String) {
         if id != chosen { chosen = id; FastPrefs.store.set(id, forKey: Self.unitKey) }
@@ -110,6 +136,7 @@ struct CtlLayout: Equatable, Sendable {
 
     /// Once per unit: no more decks than it has. Decks that play stay (never cut, never refused aloud).
     func fit() {
+        spread()
         guard let l = now, fitted != l.id else { return }
         fitted = l.id
         if connected != nil, l.id != chosen { chosen = l.id; FastPrefs.store.set(l.id, forKey: Self.unitKey) }
@@ -138,7 +165,7 @@ struct CtlLayout: Equatable, Sendable {
         return out
     }
     /// A deck key the unit lacks: shown while it does something.
-    func hides(_ k: CtlLayout.DeckKey, active: Bool) -> Bool { !active && now?.missing.contains(k) == true }
+    func hides(_ d: Int, _ k: CtlLayout.DeckKey, active: Bool) -> Bool { !active && forDeck[d].table?.missing.contains(k) == true }
 }
 
 @MainActor enum CtlViewS {
