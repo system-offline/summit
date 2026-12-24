@@ -15,6 +15,10 @@ use crate::output::{output_thread, OutputShared, OutputTestEvent};
 use crate::state::*;
 use crate::track::{load_track, Track, WAVEFORM_BINS_PER_SECOND};
 
+/// All lights are sent again this long after a controller is plugged in: some ignore what arrives
+/// while they start (an owner measured about a second on a DDJ-FLX10), and only changes follow.
+pub const RELIGHT_AFTER: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3000)];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutputDevice {
     /// The system default output (CoreAudio on the Mac, AAudio on Android).
@@ -693,6 +697,9 @@ impl Engine {
             self.inner.force_leds.store(true, Ordering::SeqCst);
         } else {
             q.clear();
+            drop(q);
+            let held = self.inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).release_held();
+            self.inner.controller_commands(held);
         }
     }
 
@@ -977,6 +984,8 @@ fn housekeeping(inner: Arc<Inner>) {
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     #[cfg(all(feature = "midi", not(target_os = "android")))]
     let mut last_ports: Vec<String> = Vec::new();
+    #[cfg(all(feature = "midi", not(target_os = "android")))]
+    let (mut relight, mut leds_were): (Vec<Instant>, bool) = (Vec::new(), false);
     while !inner.stop.load(Ordering::SeqCst) {
         // [perf] Take the finished tracks under the lock, free them (possibly hundreds of MB)
         // after it: frame reads lock the core handle too and must never wait on a free.
@@ -1023,8 +1032,21 @@ fn housekeeping(inner: Arc<Inner>) {
                     inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
                     inner.force_leds.store(true, Ordering::SeqCst);
                 }
+                if lost {
+                    let held = inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).release_held();
+                    inner.controller_commands(held);
+                }
             }
             let has_out = inner.midi.lock().unwrap_or_else(|e| e.into_inner()).has_output();
+            if has_out && !leds_were {
+                relight = RELIGHT_AFTER.iter().map(|d| Instant::now() + *d).collect();
+            }
+            leds_were = has_out;
+            let due = relight.len();
+            relight.retain(|t| *t > Instant::now());
+            if relight.len() < due {
+                inner.force_leds.store(true, Ordering::SeqCst);
+            }
             leds = has_out;
             if has_out {
                 let bytes = inner.led_updates();

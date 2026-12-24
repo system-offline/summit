@@ -115,6 +115,8 @@ pub struct Runner {
     learned: Option<LearnResult>,
     refine: Option<Refine>,
     events: Vec<CtlEvent>,
+    /// What to send when the unit goes away with a button held: its release never comes.
+    held: Vec<(u16, Command)>,
     /// Bumped whenever the map changes (set, learn, edit): the app saves on change.
     pub revision: u64,
 }
@@ -157,6 +159,7 @@ impl Runner {
             learned: None,
             refine: None,
             events: Vec::new(),
+            held: Vec::new(),
             revision: 0,
         };
         r.reindex();
@@ -211,6 +214,29 @@ impl Runner {
         self.leds_sent.clear();
         self.shift = false;
         self.touch = [false; MAX_DECKS];
+    }
+
+    /// The unit went away: the commands that let go of everything it was holding (platter, CUE,
+    /// pad FX). Without them a deck stays under a hand that is no longer there.
+    pub fn release_held(&mut self) -> Vec<Command> {
+        self.shift = false;
+        self.touch = [false; MAX_DECKS];
+        self.held.drain(..).map(|(_, c)| c).collect()
+    }
+
+    fn note_held(&mut self, key: u16, cmd: &Command) {
+        let (down, up) = match *cmd {
+            Command::JogTouch { deck, down } => (down, Command::JogTouch { deck, down: false }),
+            Command::Cue { deck, down } => (down, Command::Cue { deck, down: false }),
+            Command::FxPad { unit, deck, kind, beats, part, down } => {
+                (down, Command::FxPad { unit, deck, kind, beats, part, down: false })
+            }
+            _ => return,
+        };
+        self.held.retain(|(k, _)| *k != key);
+        if down {
+            self.held.push((key, up));
+        }
     }
 
     /// Something other than the controller changed a value the controller also owns: the control
@@ -275,6 +301,7 @@ impl Runner {
                 let (cmd, note, hit) = self.map_inner(&msg, snap);
                 self.record(&msg, cmd.as_ref(), note, hit);
                 if let Some(c) = cmd {
+                    self.note_held(msg_key(msg[0], msg.get(1).copied().unwrap_or(0)), &c);
                     out.push(c);
                 }
             }
