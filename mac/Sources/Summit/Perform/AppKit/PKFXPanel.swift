@@ -26,6 +26,34 @@ struct PKFXPanel: View {
                 PerformKnob(label: PerformFXS.depth, get: { fx.unit(u).depth }, set: { fx.setDepth(u, $0) }, size: 30, color: Tokens.sign,
                             help: PerformFXS.depthHelp, format: { "\(Int(($0 * 100).rounded()))" })
             }
+            if s.kind == "gate" {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 3) {
+                        ForEach(0..<8, id: \.self) { i in
+                            FlatButton("\(i + 1)", kind: fx.steps[u] >> i & 1 != 0 ? .primary : .ghost, compact: true) { fx.setSteps(u, fx.steps[u] ^ (1 << i)) }
+                        }
+                    }
+                    HStack(spacing: 3) {
+                        ForEach(PerformFXS.patterns, id: \.bits) { p in
+                            FlatButton(p.name, kind: fx.steps[u] == p.bits ? .primary : .ghost, compact: true) { fx.setSteps(u, p.bits) }
+                        }
+                    }
+                }
+                .tip(PerformFXS.stepsHelp)
+                .uiAnchor("fx.steps.\(u)")
+            }
+            if s.kind == "reverb" {
+                Text(PerformFXS.freeze).labelStyle(10, tracking: 1.2)
+                    .foregroundStyle(fx.frozen[u] ? Tokens.hi : Tokens.text)
+                    .frame(maxWidth: .infinity, minHeight: 26)
+                    .background(fx.frozen[u] ? Tokens.sign.opacity(0.45) : .clear)
+                    .overlay(Rectangle().stroke(Tokens.line, lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { _ in fx.freeze(u, true) }.onEnded { _ in fx.freeze(u, false) })
+                    .tip(PerformFXS.freezeHelp)
+                    .accessibilityLabel(PerformFXS.freeze)
+                    .uiAnchor("fx.freeze.\(u)")
+            }
             HStack(spacing: 6) {
                 FlatButton(PerformFXS.quantize, kind: fx.quantize ? .primary : .ghost, compact: true) { fx.quantize.toggle() }.tip(PerformFXS.quantizeHelp)
                 Spacer()
