@@ -55,6 +55,8 @@ extension SamplerPad {
     private(set) var sounds: [SamplerSound] = Array(repeating: SamplerSound(), count: Engine.samplerSlots)
     private(set) var bank = 0
     private(set) var cue = false
+    /// Something sounds or waits for its beat (the header shows it while the strip is closed).
+    private(set) var sounding = false
     @ObservationIgnored private(set) var volume = 0.8
     @ObservationIgnored private weak var engine: Engine?
     @ObservationIgnored private var gen: UInt64 = .max
@@ -146,8 +148,10 @@ extension SamplerPad {
 
     /// This frame's state: what the controller changed is taken over.
     func poll(_ each: (Int, Float) -> Void) -> SamplerNow {
-        guard let engine else { return SamplerNow() }
+        guard let engine else { if sounding { sounding = false }; return SamplerNow() }
         let n = engine.samplerNow((bank * Self.perBank)..<((bank + 1) * Self.perBank), each: each)
+        let on = n.playing | n.waiting != 0
+        if on != sounding { sounding = on }
         if n.gen != gen {
             gen = n.gen
             let s = engine.samplerSounds()
@@ -277,6 +281,7 @@ extension SamplerPad {
     static var cue: String { t("cue", "Cue") }
     static var cueHelp: String { t("cueHelp", "Hear the sampler in the headphones") }
     static var stop: String { t("stop", "Stop") }
+    static var stopClosed: String { t("stopClosed", "Stop sampler") }
     static var stopHelp: String { t("stopHelp", "Stop every sound of the sampler") }
     static var empty: String { t("empty", "Drop a sound") }
     static var emptyHelp: String { t("emptyHelp", "Drop an audio file from Finder or a track from the list here, or click to choose one or to keep a deck's running loop. The sounds are your own files (any sample pack you have): Summit only reads them") }

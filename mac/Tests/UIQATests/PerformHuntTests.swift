@@ -38,5 +38,30 @@ extension UIQA {
             fx.setOn(0, false); fx.channel(1, 1); h.pump(0.1)
         }
     }
+
+    /// The strip closed over a running loop: the header says so and stops it.
+    @Test func aClosedSamplerStillStops() async throws {
+        try await SamplerTests.onSampler { hand, view, e, m in
+            let h = hand.h, s = SamplerModel.shared
+            let key = try #require(PerformSetTests.find(h.window.contentView, PKFlatButton.self).first { $0.title == SamplerS.title })
+            try hand.click(key, 0.5)
+            #expect(SamplerTests.drop(SamplerTests.Drag(files: [try SamplerTests.sounds()[3]]), view.pads[0]))
+            #expect(h.soon { s.sounds[0].status == .ready })
+            try SamplerTests.pick(view.pads[0], SamplerS.modeItem(.loop)); h.pump(0.1)
+            @MainActor func stop() -> PKFlatButton? {
+                PerformDragTests.shown(h, PKFlatButton.self).first { $0.help == SamplerS.stopHelp && !$0.isDescendant(of: view) }
+            }
+            try hand.click(view.pads[0], 0.4)
+            #expect(h.soon { e.samplerNow().playing & 1 != 0 })
+            #expect(stop() == nil, "the strip has its own")
+            try hand.click(key, 0.5)
+            #expect(view.isHidden && e.samplerNow().playing & 1 != 0, "closing the strip changed the sound")
+            let b = try #require(stop(), "no sign of the sound")
+            #expect(PerformSweepTests.problems(h).isEmpty, "\(PerformSweepTests.problems(h).prefix(4))")
+            try hand.click(b, 0.3)
+            #expect(h.soon { e.samplerNow().playing == 0 })
+            #expect(h.soon { stop() == nil }, "still there with nothing sounding")
+        }
+    }
 }
 }
