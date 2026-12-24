@@ -96,7 +96,8 @@ import SwiftUI
                       { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.makeTable() },
                       { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable(force: false) },
                       { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmTable() },
-                { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmHeader() },
+                { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmHeader(0) }, { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmHeader(1) },
+                { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.warmHeader(2) },
                 { [unowned self] in (self.lowerSlot as? PerformBrowserPaneView)?.refresh() },   // [margins] its first refresh's cold costs (header, footer) ahead of the window's (2.7-4.1 ms)
                 { PKDeckView.warmParts() }]   // [margins]
         }
@@ -356,9 +357,11 @@ import SwiftUI
         }
         return lanes[d]
     }
+    private var premadeMixers: [Int: PKMixerView] = [:]
     private func mixer(_ p: Int) -> PKMixerView {
         while mixers.count <= p {
-            let v = PKMixerView(model: model, pair: mixers.count, state: state)
+            let v = premadeMixers.removeValue(forKey: mixers.count) ?? PKMixerView(model: model, pair: mixers.count, state: state)
+            v.finishBuild()
             mixers.append(v)
             addSubview(v)
             if !state.shown { suspendSinks(v, true) }
@@ -512,79 +515,138 @@ import SwiftUI
             slide(lowerSlot, fromTop: oldLower)
         }
         for k in lineIndex..<lines.count { show(lines[k], false) }
-        if !otherWarmed, stage >= allStages { otherWarmed = true; warmOtherLayout(W: W, H: H, n: n); warmMixers(W: W) }
+        if !otherWarmed, stage >= allStages { otherWarmed = true; warmMixers(W: W, H: H, n: n); warmOtherLayout(W: W, H: H, n: n) }
     }
     private var otherWarmed = false
-    /// [r37] The mixers not shown yet, made, laid out and drawn once at idle: the third one's making was in the first frame
-    /// that showed six decks (with deck E's and F's: 16 ms).
-    private func warmMixers(W: CGFloat) {
+    /// [r37] The mixers not shown yet, made, laid out and drawn at idle: the third one's making was in the first frame
+    /// that showed six decks (with deck E's and F's: 16 ms). [r38] A few controls at a time (one mixer is 7 ms to make).
+    private func warmMixers(W: CGFloat, H: CGFloat, n: Int) {
         guard Prewarm.enabled else { return }
-        var part = 0
-        Prewarm.idle("perform more mixers") { [weak self] in
-            guard let self, self.stage >= self.allStages, self.window != nil else { return false }
-            let p = 2
-            guard (self.deckCount + 1) / 2 <= p, p < self.rows.count else { return false }   // on screen already
-            if part == 0 {
-                guard self.mixers.count <= p else { return false }
-                let more = self.mixers.count < p
-                self.show(self.mixer(self.mixers.count), false)
-                if !more { part = 1 }
-                return true
+        var steps: [(PKScreenView) -> Bool] = []   // true: the same one again
+        for p in (n + 1) / 2..<(PerformModel.maxDecks + 1) / 2 {
+            steps.append { s in
+                guard s.mixers.count <= p else { return false }
+                let v = s.premadeMixers[p] ?? PKMixerView(model: s.model, pair: p, state: s.state, staged: true)
+                s.premadeMixers[p] = v
+                return v.buildStep()
             }
-            let mx = self.mixers[p]
-            if part == 1 {
+            steps.append { s in
+                guard s.mixers.count == p else { return false }
+                s.premadeMixers[p]?.isHidden = true   // before it goes in: its master line comes in the next step
+                s.show(s.mixer(p), false)
+                return false
+            }
+            steps.append { s in
+                if p < s.mixers.count { s.mixers[p].makeFidelity() }
+                return false
+            }
+            guard p == 2 else { continue }
+            var draw: UnseenDrawing?
+            steps.append { s in
+                guard p < s.mixers.count, s.mixers[p].isHidden else { return false }
+                let mx = s.mixers[p]
                 mx.compact = true; mx.deckCount = PerformModel.maxDecks
                 mx.frame.size = CGSize(width: PKMixerView.sixDeckWidth, height: W >= Self.denseWidth ? 146 : 170)
                 mx.layoutSubtreeIfNeeded()
-            } else { Self.drawUnseen(mx, part - 2, 3) }
-            part += 1
-            return part < 5
+                draw = UnseenDrawing(mx)
+                return false
+            }
+            steps.append { _ in draw?.step() ?? false }
+        }
+        run("perform more mixers", steps, n: n)
+    }
+    private func run(_ name: String, _ list: [(PKScreenView) -> Bool], n: Int) {
+        var steps = list
+        Prewarm.idle(name) { [weak self] in
+            guard let self, self.stage >= self.allStages, self.deckCount == n, self.window != nil, !steps.isEmpty else { return false }
+            if !steps[0](self) { steps.removeFirst() }
+            return !steps.isEmpty
         }
     }
     /// [r32] The layout for the other deck count, once per deck and mixer at an idle moment and straight back (one
     /// run-loop turn: never on screen). Its first use made the layers and texts of every part only it shows: 18 ms.
+    /// [r38] First on a hidden mixer and deck, which can stay in that layout from step to step: they take the costs of
+    /// the first use (fonts, symbols, sizes) a part at a time. The shown ones then only change over and back.
     private func warmOtherLayout(W: CGFloat, H: CGFloat, n: Int) {
         guard Prewarm.enabled else { return }
         let four = n < 4, small = H < 640 || W < 900, tight = four && H < 860   // the other one's
         let rh: CGFloat = four ? (tight ? 170 : 184) : small ? 178 : 290
-        Prewarm.idle("perform other mixer") { [weak self] in
-            guard let self, self.stage >= self.allStages, self.deckCount == n, let mx = self.mixers.first else { return false }
-            let old = (mx.frame, mx.compact, mx.deckCount)
+        func set(_ mx: PKMixerView) {
             mx.compact = small || four; mx.deckCount = four ? 4 : 2
-            let w = four ? PKMixerView.fourDeckWidth : mx.idealWidth
-            if !four { self.pairMixerWidth[small] = w }
-            mx.frame.size = CGSize(width: w, height: rh); mx.layoutSubtreeIfNeeded()
-            Self.drawUnseen(mx, 0, 1)
+            mx.frame.size = CGSize(width: four ? PKMixerView.fourDeckWidth : mx.idealWidth, height: rh)
+        }
+        func set(_ v: PKDeckView) { v.compact = small || four; v.four = four; v.features = !tight; v.frame.size.height = rh }
+        var steps: [(PKScreenView) -> Bool] = []
+        let hiddenMixer = (n + 1) / 2, hiddenDeck = n
+        var draw: UnseenDrawing?
+        steps.append { s in
+            guard hiddenMixer < s.mixers.count, s.mixers[hiddenMixer].isHidden else { return false }
+            let mx = s.mixers[hiddenMixer]
+            set(mx); mx.layoutSubtreeIfNeeded()
+            draw = UnseenDrawing(mx)
+            return false
+        }
+        steps.append { _ in draw?.step() ?? false }
+        steps.append { s in
+            guard let mx = s.mixers.first else { return false }
+            let old = (mx.frame, mx.compact, mx.deckCount)
+            set(mx)
+            if !four { s.pairMixerWidth[small] = mx.frame.width }
+            mx.layoutSubtreeIfNeeded()
             mx.compact = old.1; mx.deckCount = old.2; mx.frame = old.0; mx.needsLayout = true
             return false
         }
-        // Laid out, then drawn a quarter at a time (the first drawing of its texts and icons was 7 ms of the switch).
-        var d = 0, part = 0
-        let parts = 4
-        Prewarm.idle("perform other deck") { [weak self] in
-            guard let self, self.stage >= self.allStages, self.deckCount == n, d < min(2, self.decks.count) else { return false }
-            let v = self.decks[d], old = (v.frame, v.compact, v.four, v.features)
-            v.compact = small || four; v.four = four; v.features = !tight
-            v.frame.size.height = rh; v.layoutSubtreeIfNeeded()
-            if part > 0 { Self.drawUnseen(v, part - 1, parts) }
-            v.compact = old.1; v.four = old.2; v.features = old.3; v.frame = old.0; v.needsLayout = true   // back in place before this turn is drawn
+        run("perform other mixer", steps, n: n)
+
+        steps = []
+        var part = 0, deckDraw: UnseenDrawing?
+        steps.append { s in
+            guard hiddenDeck < s.decks.count, s.decks[hiddenDeck].isHidden, let a = s.decks.first else { return false }
+            let v = s.decks[hiddenDeck]
+            v.frame.size.width = a.frame.width
+            set(v)
             part += 1
-            if part > parts || d > 0 { d += 1; part = 0 }   // deck B's texts are deck A's
-            return d < min(2, self.decks.count)
+            v.layoutParts = part; v.needsLayout = true
+            v.layoutSubtreeIfNeeded()
+            v.layoutParts = 4
+            if part < 4 { return true }
+            deckDraw = UnseenDrawing(v)
+            return false
         }
-    }
-    /// [r34] Draws a part of the view's small pieces (keys, pads, icons, labels) into a picture nobody sees.
-    private static func drawUnseen(_ root: NSView, _ part: Int, _ of: Int) {
-        var all: [NSView] = []
-        func walk(_ v: NSView) {
-            for s in v.subviews where !s.isHidden && !s.bounds.isEmpty {
-                if s.subviews.isEmpty { if s.bounds.width < 400, s.bounds.height < 60, !(s.layer is CAMetalLayer) { all.append(s) } } else { walk(s) }
+        steps.append { _ in deckDraw?.step() ?? false }
+        for d in 0..<2 {
+            var part = 0
+            steps.append { s in
+                guard d < s.decks.count else { return false }
+                part += 1
+                let v = s.decks[d], old = (v.frame, v.compact, v.four, v.features)
+                set(v)
+                v.layoutParts = part; v.layoutSubtreeIfNeeded(); v.layoutParts = 4
+                v.compact = old.1; v.four = old.2; v.features = old.3; v.frame = old.0; v.needsLayout = true   // back in place before this turn is drawn
+                return part < 4
             }
         }
-        walk(root)
-        for i in stride(from: part, to: all.count, by: of) {
-            let v = all[i]
-            if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep) }
+        run("perform other deck", steps, n: n)
+    }
+    /// [r34] Draws the view's small pieces (keys, pads, icons, labels) into a picture nobody sees, [r38] as many per
+    /// `step()` as fit in 1.5 ms.
+    @MainActor private final class UnseenDrawing {
+        private var left: [NSView] = []
+        init(_ root: NSView) {
+            func walk(_ v: NSView) {
+                for s in v.subviews where !s.isHidden && !s.bounds.isEmpty {
+                    if s.subviews.isEmpty { if s.bounds.width < 400, s.bounds.height < 60, !(s.layer is CAMetalLayer) { left.append(s) } } else { walk(s) }
+                }
+            }
+            walk(root)
+        }
+        func step() -> Bool {
+            let end = CACurrentMediaTime() + 0.0015
+            while let v = left.popLast() {
+                if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep) }
+                if CACurrentMediaTime() > end { break }
+            }
+            return !left.isEmpty
         }
     }
 

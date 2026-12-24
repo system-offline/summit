@@ -55,13 +55,27 @@ import SwiftUI
     private var fidelity: PKFidelityMaster?
     private var obs: PKObservation?
 
-    init(model: PerformModel, pair: Int, state: PKScreenState) {
+    /// [r38] `staged`: made a few controls per `buildStep()` (Prewarm: all at once is 7 ms); `finishBuild()` makes what is left.
+    init(model: PerformModel, pair: Int, state: PKScreenState, staged: Bool = false) {
         self.model = model; self.pair = pair; self.state = state
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .never
-        let m = model
         for side in 0..<2 {
-            let d = 2 * pair + side
+            parts += [{ [unowned self] in makeKnobs(side) }, { [unowned self] in makeColor(side) }, { [unowned self] in makeFader(side) }]
+        }
+        parts += [{ [unowned self] in makeCross() }, { [unowned self] in makeOutputs() }, { [unowned self] in makeMode() }]
+        if !staged { finishBuild() }
+    }
+    private var parts: [() -> Void] = []
+    /// The next few controls; false once all are there.
+    func buildStep() -> Bool {
+        if !parts.isEmpty { parts.removeFirst()() }
+        return !parts.isEmpty
+    }
+    func finishBuild() { while buildStep() {} }
+
+    private func makeKnobs(_ side: Int) {
+            let m = model, d = 2 * pair + side
             let off = PerfS.filterOff
             let eqText: (Double) -> String = { PerfS.eqDB($0, isolator: AudioOutputModel.shared.eqIsolator) }
             let eqMode: () -> Double = { AudioOutputModel.shared.eqIsolator ? 1 : 0 }   // (the readout follows the mode)
@@ -86,7 +100,10 @@ import SwiftUI
             cells[3].uiAnchor("perf.filter.\(d)")
             for c in cells { top.addSubview(c) }
             knobs.append(cells)
-            let fx = PerformFXModel.shared
+            filters.append(cells[3])
+    }
+    private func makeColor(_ side: Int) {
+            let d = 2 * pair + side, fx = PerformFXModel.shared, off = PerfS.filterOff
             let col = PKKnobCell(label: CtlViewS.colorKnob, get: { fx.knob(d) }, set: { fx.turn(d, $0) }, def: 0.5,
                                  color: PKColor.cyan, help: PerformFXS.colourKnob(performDeckLetter(d)),
                                  format: { fx.state.build.knobs ? PerformFXS.buildText($0, off: off) : PerfS.filterText($0, off: off) },
@@ -95,7 +112,10 @@ import SwiftUI
             col.uiAnchor("perf.color.\(d)")
             col.isHidden = true
             top.addSubview(col)
-            filters.append(cells[3]); colors.append(col)
+            colors.append(col)
+    }
+    private func makeFader(_ side: Int) {
+            let m = model, d = 2 * pair + side
             // The track's gain: what the automatic gain chose, plus the knob.
             // (C's and D's stand one above the other, so they say whose they are.)
             let t = PKKnobCell(label: pair >= 1 ? "\(PerfS.trim) \(performDeckLetter(d))" : PerfS.trim, get: { m.decks.knobs(d).peek(.trim) }, set: { m.setTrim(d, $0) }, def: 0.5,
@@ -109,7 +129,9 @@ import SwiftUI
             let f = PKChannelFader(d: d, model: m)
             top.addSubview(f)
             faders.append(f)
-        }
+    }
+    private func makeCross() {
+        let m = model
         top.addSubview(meters)
         meters.model = m
         top.uiAnchor("perfmix.top.\(pair)")
@@ -127,6 +149,9 @@ import SwiftUI
         xReadout.provider = { m in (PerfS.crossfaderText(m.mixerNow.crossfader), NSTokens.faint) }
         for v in [xA, xB, xfader, xReadout] as [NSView] { inner.addSubview(v) }
 
+    }
+    private func makeOutputs() {
+        let m = model
         let pct: (Double) -> String = { "\(Int(($0 * 100).rounded()))" }
         outKnobs = [
             PKKnobCell(label: PerfS.master, get: { m.mixerNow.master }, set: { m.setMaster($0) }, def: 0.8, color: PKColor.tube,
@@ -139,6 +164,9 @@ import SwiftUI
         for k in outKnobs { inner.addSubview(k) }
         allOut = outKnobs
         for (k, n) in zip(outKnobs, ["master_volume", "headphone_volume", "cue_mix"]) { k.knob.hardware = { CtlPickups.shared.hardware(n) } }
+    }
+    private func makeMode() {
+        let m = model
         mode.toolTip = PerfS.modeHelp
         mode.setAccessibilityLabel(PerfS.phonesMode)
         mode.onPick = { k in m.setHeadphoneMode(k == 0 ? .blend : .split) }
@@ -156,20 +184,23 @@ import SwiftUI
         guard let f = fidelity else { return }
         if on, f.superview !== inner { inner.addSubview(f) } else if !on, f.superview != nil { f.removeFromSuperview() }
     }
-    override var isHidden: Bool { didSet { if isHidden != oldValue { attachFidelity(!isHidden && showOutputNow) } } }
+    override var isHidden: Bool { didSet { if isHidden != oldValue { if !isHidden { makeFidelity() }; attachFidelity(!isHidden && showOutputNow) } } }
     private var showOutputNow: Bool { showMode }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil, obs == nil { obs = PKObservation { [weak self] in self?.refresh() } }
-        if window != nil, fidelity == nil {
-            let i = PKFidelityMaster(state: state)
-            i.compact = compact || pair >= 1
-            i.onResize = { [weak self] in self?.needsLayout = true }
-            fidelity = i
-            inner.addSubview(i)
-            needsLayout = true
-        }
+        if !isHidden { makeFidelity() }
+    }
+    /// [r38] A mixer put in hidden gets its line in a step of its own (`PKScreenView.warmMixers`), or when it shows.
+    func makeFidelity() {
+        guard window != nil, fidelity == nil else { return }
+        let i = PKFidelityMaster(state: state)
+        i.compact = compact || pair >= 1
+        i.onResize = { [weak self] in self?.needsLayout = true }
+        fidelity = i
+        if !isHidden { inner.addSubview(i) }
+        needsLayout = true
     }
 
     private func refresh() {

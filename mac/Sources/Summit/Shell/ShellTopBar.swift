@@ -154,11 +154,12 @@ import SwiftUI
         case 0: ed.font = search.field.font; ed.string = "deep house 12"
         case 1: if let lm = ed.layoutManager, let tc = ed.textContainer { lm.ensureLayout(for: tc) }
         case 2: ed.string = ""; _ = ed.inputContext
-        case 3, 4:
-            let (c, code): (String, UInt16) = piece == 3 ? ("d", 2) : ("\u{7F}", 51)
+        case 3: ed.insertText("d", replacementRange: NSRange(location: NSNotFound, length: 0))   // [r38] the text system's part of the first key, then the key's own
+        case 4, 5:
+            let (c, code): (String, UInt16) = piece == 4 ? ("d", 2) : ("\u{7F}", 51)
             if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
                                         context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code) { ed.interpretKeyEvents([e]) }
-        case 5:
+        case 6:
             ed.string = ""
             ed.undoManager?.removeAllActions(withTarget: ed.textStorage as Any)
         default:

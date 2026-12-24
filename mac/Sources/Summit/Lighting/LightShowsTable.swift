@@ -135,8 +135,11 @@ struct LightShowsTable: NSViewRepresentable {
         /// [aklight] FastRow: no cell views; the row view draws the row's content in one pass (one layer per row).
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { nil }
 
+        private static let rowID = NSUserInterfaceItemIdentifier("light.show.row")
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-            let v = LightShowRowView()
+            // [r38] A row scrolled away is used again: a new view and layer for every row was most of a fast scroll's work.
+            let v = tableView.makeView(withIdentifier: Self.rowID, owner: nil) as? LightShowRowView ?? LightShowRowView()
+            v.identifier = Self.rowID
             v.isPicked = rows[row].id == m.selectedID
             v.hover = (tableView as? LightShowsTableView)?.hoverRow == row
             v.content.set(rows[row], selected: rows[row].id == m.selectedID)
