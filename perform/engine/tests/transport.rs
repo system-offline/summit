@@ -281,9 +281,9 @@ fn no_clicks() {
     unity_mixer(&mut h);
     load(&mut h, 0, sine(440.0, 30.0, amp), Some(120.0));
     render(&mut core, secs(0.5));
-    // A sine's own largest step, plus 25% for the filter's resonance (Q 0.9 lifts 440 Hz while
+    // A sine's own largest step, plus 5 dB for the filter's resonance (it lifts 440 Hz while
     // the low-pass sits near it). An unfaded jump would be ~15× this.
-    let bound = 2.0 * std::f32::consts::PI * 440.0 / SR as f32 * amp * 1.25;
+    let bound = 2.0 * std::f32::consts::PI * 440.0 / SR as f32 * amp * 1.75;
     let mut all = Vec::new();
     let steps: Vec<Command> = vec![
         Command::Play { deck: 0 },
@@ -393,4 +393,40 @@ fn end_of_track_stops_and_eject() {
     render(&mut core, 256);
     assert!(!snap(&mut h).decks[0].loaded);
     h.collect_garbage();
+}
+
+/// [r37] Beat jump in a loop moves the loop: same length, same place in it, key lock on or off, and it keeps looping there.
+#[test]
+fn beat_jump_moves_the_loop() {
+    for keylock in [false, true] {
+        for beats in [4.0, -4.0, 1.0] {
+            let (mut core, mut h) = core();
+            unity_mixer(&mut h);
+            load(&mut h, 0, clicks(120.0, 0.0, 40.0), Some(120.0));
+            render(&mut core, 256);
+            h.command(Command::Keylock { deck: 0, on: keylock }).unwrap();
+            h.command(Command::Seek { deck: 0, seconds: 10.0 }).unwrap();
+            h.command(Command::Play { deck: 0 }).unwrap();
+            render(&mut core, 2048);
+            h.command(Command::Loop { deck: 0, beats: 4.0 }).unwrap();
+            render(&mut core, 4800);
+            let a = snap(&mut h).decks[0].clone();
+            h.command(Command::BeatJump { deck: 0, beats }).unwrap();
+            render(&mut core, 480);
+            let b = snap(&mut h).decks[0].clone();
+            let by = beats * 0.5;
+            assert!((b.loop_start - a.loop_start - by).abs() < 1e-3 && (b.loop_end - a.loop_end - by).abs() < 1e-3, "{beats}: loop {} to {}", a.loop_start, b.loop_start);
+            assert!((b.position - a.position - by - 0.01).abs() < 0.004, "{beats}: from {} to {}", a.position, b.position);
+            assert_eq!(b.loop_beats, 4.0);
+            for _ in 0..500 {
+                render(&mut core, 480);
+                let p = pos(&mut h, 0);
+                assert!(p >= b.loop_start - 0.02 && p <= b.loop_end + 0.02, "left the loop: {p}");
+            }
+            // No room: the loop stays where it is.
+            h.command(Command::BeatJump { deck: 0, beats: -128.0 }).unwrap();
+            render(&mut core, 480);
+            assert_eq!(snap(&mut h).decks[0].loop_start, b.loop_start);
+        }
+    }
 }

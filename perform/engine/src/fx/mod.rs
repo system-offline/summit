@@ -14,6 +14,7 @@
 
 pub mod colour;
 pub mod kit;
+pub mod smash;
 pub mod unit;
 
 use serde::{Deserialize, Serialize};
@@ -154,10 +155,12 @@ pub enum ColourKind {
     Noise,
     Crush,
     Pitch,
+    /// [r37] Three-band dynamics (right) and dirt (left). Last: clients know the others by their number.
+    Smash,
 }
 
 impl ColourKind {
-    pub const ALL: [ColourKind; 8] = [
+    pub const ALL: [ColourKind; 9] = [
         ColourKind::Off,
         ColourKind::Filter,
         ColourKind::Space,
@@ -166,6 +169,7 @@ impl ColourKind {
         ColourKind::Noise,
         ColourKind::Crush,
         ColourKind::Pitch,
+        ColourKind::Smash,
     ];
     pub fn index(self) -> usize {
         ColourKind::ALL.iter().position(|&k| k == self).unwrap_or(0)
@@ -183,6 +187,7 @@ impl ColourKind {
             ColourKind::Noise => "noise",
             ColourKind::Crush => "crush",
             ColourKind::Pitch => "pitch",
+            ColourKind::Smash => "smash",
         }
     }
 }
@@ -422,7 +427,7 @@ pub fn fidelity_items(d: &crate::state::DeckSnap, _deck: usize) -> Vec<(String, 
     }
     if let Some(c) = d.fx_path.colour {
         let sev = match c {
-            ColourKind::Crush | ColourKind::Pitch => 0.3,
+            ColourKind::Crush | ColourKind::Pitch | ColourKind::Smash => 0.3,
             _ => 0.1,
         };
         v.push((format!("Colour FX {}", c.name().replace('_', " ").to_uppercase()), sev));

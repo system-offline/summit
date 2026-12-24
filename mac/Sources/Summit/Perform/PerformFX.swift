@@ -102,7 +102,7 @@ enum PerformFXS {
     }
     static let kinds = ["echo", "ping_pong", "delay", "reverb", "spiral", "flanger", "phaser", "filter", "roll", "trans",
                         "pitch", "vinyl_brake", "helix", "noise"]
-    static let colours = ["filter", "sweep", "space", "dub_echo", "noise", "crush", "pitch"]
+    static let colours = ["filter", "sweep", "space", "dub_echo", "noise", "crush", "pitch", "smash"]
 
     static func name(_ k: String) -> String {
         switch k {
@@ -153,6 +153,7 @@ enum PerformFXS {
         case "noise": return t("cNoise", "NOISE")
         case "crush": return t("cCrush", "CRUSH")
         case "pitch": return t("cPitch", "PITCH")
+        case "smash": return t("cSmash", "SMASH")
         case "off": return t("cOff", "OFF")
         default: return k.uppercased()
         }
@@ -167,6 +168,7 @@ enum PerformFXS {
         case "noise": return t("cNoiseWhy", "Noise adds filtered noise: left low, right high.")
         case "crush": return t("cCrushWhy", "Crush: left lowers the bit depth, right lowers the sample rate.")
         case "pitch": return t("cPitchWhy", "Pitch: left lowers, right raises the pitch (up to an octave).")
+        case "smash": return t("cSmashWhy", "Smash: left dirties the bass, mids and highs separately, right squeezes them so everything is up front. The loudness stays about the same.")
         default: return t("cOffWhy", "Color FX are off. Pick a type: each channel then gets one knob for it.")
         }
     }

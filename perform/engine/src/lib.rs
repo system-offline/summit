@@ -7,6 +7,7 @@ pub mod controller;
 pub mod controller_sim;
 pub mod core;
 pub mod deck;
+pub mod djfilter;
 pub mod dsp;
 pub mod engine;
 pub mod fx; // [fx] beat FX, stem FX, colour FX

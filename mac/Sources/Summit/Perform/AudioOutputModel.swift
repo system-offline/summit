@@ -105,6 +105,11 @@ final class AudioOutputModel {
     /// The master's look-ahead limiter, and tracks brought to one loudness as they load. Both on by default.
     var limiter: Bool { didSet { prefs.set(limiter, forKey: "limiter"); sendLevels() } }
     var autoGain: Bool { didSet { prefs.set(autoGain, forKey: "autoGain"); sendLevels() } }
+    /// [r37] The mixer's EQ knobs all the way down: gone (isolator), or 26 dB down and still there a little (EQ, the default).
+    /// The sound of every deck's FILTER knob and the color filter, 0…1 each (width 1 = open).
+    var filterShape: FilterShape { didSet { if filterShape != oldValue { prefs.set([filterShape.resonance, filterShape.width, filterShape.drive], forKey: "filterShape"); sendLevels() } } }
+    struct FilterShape: Equatable { var resonance = 0.4, width = 1.0, drive = 0.1 }
+    var eqIsolator: Bool { didSet { prefs.set(eqIsolator, forKey: "eqIsolator"); sendLevels() } }
     /// [r35] Device buffer in frames; nil = Summit's default (128).
     private(set) var buffer: Int?
     /// What a raised buffer said last (one toast for each raise).
@@ -129,6 +134,10 @@ final class AudioOutputModel {
         choice = (p.data(forKey: "choice")).flatMap { try? JSONDecoder().decode(AudioOutputChoice.self, from: $0) } ?? AudioOutputChoice()
         limiter = p.object(forKey: "limiter") as? Bool ?? true
         autoGain = p.object(forKey: "autoGain") as? Bool ?? true
+        filterShape = (p.array(forKey: "filterShape") as? [Double]).flatMap { a in
+            a.count == 3 && a.allSatisfy { (0...1).contains($0) } ? FilterShape(resonance: a[0], width: a[1], drive: a[2]) : nil
+        } ?? FilterShape()
+        eqIsolator = p.object(forKey: "eqIsolator") as? Bool ?? false
         autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
         buffer = (p.object(forKey: "buffer") as? Int).flatMap { AudioOutputLogic.bufferSizes.contains($0) ? $0 : nil }
         playerSetting = p.string(forKey: "player") ?? ""
@@ -188,6 +197,8 @@ final class AudioOutputModel {
     private func sendLevels() {
         try? engine?.send(json: #"{"type":"limiter","on":\#(limiter)}"#)
         try? engine?.send(json: #"{"type":"auto_gain","on":\#(autoGain)}"#)
+        try? engine?.send(json: #"{"type":"filter_shape","resonance":\#(filterShape.resonance),"width":\#(filterShape.width),"drive":\#(filterShape.drive)}"#)
+        try? engine?.send(json: #"{"type":"eq_isolator","on":\#(eqIsolator)}"#)
     }
 
     private func applyPlayer() {
@@ -282,6 +293,10 @@ enum AudioOutS {
     static var limiter: String { t("limiter", "Limit the master so loud mixes never clip") }
     static var autoGain: String { t("autoGain", "Match track loudness on load") }
     static var autoGainHelp: String { t("autoGainHelp", "Applies to the next track you load. A track already on a deck keeps its level.") }
+    static var eqTitle: String { t("eqTitle", "EQ knobs all the way down") }
+    static var eqMode: String { t("eqMode", "EQ (−26 dB)") }
+    static var isolatorMode: String { t("isolatorMode", "Isolator (full cut)") }
+    static var eqModeHelp: String { t("eqModeHelp", "EQ leaves a little of the band in, for blending. Isolator takes it out completely. Also in the right-click menu of the mixer's HI, MID and LOW knobs.") }
     static func switched(_ n: String, _ s: String) -> String { t("switched", "{n} plugged in: playing on {s}", ["n": n, "s": s]) }
     static var playerTitle: String { t("playerTitle", "Normal player output") }
     static var playerSame: String { t("playerSame", "Same as Perform") }

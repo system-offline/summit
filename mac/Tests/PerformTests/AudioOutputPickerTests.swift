@@ -36,6 +36,12 @@ import Testing
         m.limiter = false
         let again = AudioOutputModel(prefs: prefs)
         #expect(!again.limiter && again.autoGain)
+        #expect(!again.eqIsolator, "EQ knobs leave a little in unless asked not to")
+        again.eqIsolator = true
+        again.filterShape.width = 0.3
+        #expect(AudioOutputModel(prefs: prefs).filterShape == .init(resonance: 0.4, width: 0.3, drive: 0.1))
+        #expect(AudioOutputModel(prefs: prefs).eqIsolator)
+        #expect(PerfS.eqDB(0, isolator: false) == "−26 dB" && PerfS.eqDB(0, isolator: true) == "kill")
     }
 
     /// The master line names the limiter while it works, in dB.

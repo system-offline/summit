@@ -170,6 +170,10 @@ pub enum Command {
     },
     /// Bring tracks to one loudness as they load (on by default; a loaded track keeps its gain).
     AutoGain { on: bool },
+    /// The sound of every filter knob, each 0..1: resonance, width (1 = open, less = a band around the cutoff), drive.
+    FilterShape { resonance: f64, width: f64, drive: f64 },
+    /// The EQ knobs of every deck: isolator (all the way down is silence) or EQ (−26 dB).
+    EqIsolator { on: bool },
     /// The master's look-ahead limiter (on by default; off = the old soft clip).
     Limiter { on: bool },
     /// Memory cues (up to 32 per deck, kept sorted).
@@ -279,6 +283,7 @@ impl Command {
                 (unit as usize) < crate::fx::FX_UNITS && part <= 15 && beats.is_finite() && (1.0 / 64.0..=64.0).contains(&beats)
             }
             Command::Colour { value, .. } => value.is_finite(),
+            Command::FilterShape { resonance, width, drive } => [resonance, width, drive].iter().all(|v| v.is_finite()),
             Command::StemPart { part, .. } => (1..=15).contains(&part),
             Command::MemoryCue { seconds, .. } => seconds.is_none_or(|s| s.is_finite() && s >= 0.0),
             Command::Pitch { value, .. }

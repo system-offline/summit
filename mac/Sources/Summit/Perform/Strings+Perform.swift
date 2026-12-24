@@ -164,19 +164,20 @@ enum PerfS {
     static var filter: String { t("filter", "FILTER") }
     static func eqHelp(_ b: EQBand, _ d: Int) -> String {
         switch b {
-        case .high: return t("eqHi", "Deck {d} highs (hats, air): drag or scroll; double-click = flat; all the way down kills them", ["d": deck(d)])
-        case .mid: return t("eqMid", "Deck {d} mids (vocals, synths): drag or scroll; double-click = flat; all the way down kills them", ["d": deck(d)])
-        case .low: return t("eqLow", "Deck {d} lows (kick, bass): drag or scroll; double-click = flat; all the way down kills them. Controller: LOW knob", ["d": deck(d)])
+        case .high: return t("eqHi", "Deck {d} highs (hats, air): drag or scroll; double-click = flat; right-click: EQ or isolator", ["d": deck(d)])
+        case .mid: return t("eqMid", "Deck {d} mids (vocals, synths): drag or scroll; double-click = flat; right-click: EQ or isolator", ["d": deck(d)])
+        case .low: return t("eqLow", "Deck {d} lows (kick, bass): drag or scroll; double-click = flat; right-click: EQ or isolator. Controller: LOW knob", ["d": deck(d)])
         }
     }
-    nonisolated static func eqDB(_ v: Double) -> String {
-        if v < 0.02 { return "kill" }
+    nonisolated static func eqDB(_ v: Double) -> String { eqDB(v, isolator: true) }
+    /// The engine's gain at this knob position (dsp.rs `eq_gain_in`).
+    nonisolated static func eqDB(_ v: Double, isolator: Bool) -> String {
+        if isolator, v < 0.02 { return "kill" }
         if abs(v - 0.5) < 0.01 { return "0 dB" }
-        // 0 → kill, 0.5 → 0 dB, 1 → +6 dB (approximate readout).
-        let db = v < 0.5 ? -24 * (0.5 - v) / 0.5 : 6 * (v - 0.5) / 0.5
+        let db = v >= 0.5 ? 6 * (v - 0.5) / 0.5 : isolator ? 40 * log10(2 * v) : -26 * (0.5 - max(v, 0)) / 0.5
         return String(format: db < 0 ? "−%.0f dB" : "+%.1f dB", abs(db))
     }
-    static func filterHelp(_ d: Int) -> String { t("filterHelp", "Deck {d} filter: left = low-pass, right = high-pass, middle = off. Controller: FILTER knob", ["d": deck(d)]) }
+    static func filterHelp(_ d: Int) -> String { t("filterHelp", "Deck {d} filter: left = low-pass, right = high-pass, middle = off. Click its name for resonance, width and drive. Controller: FILTER knob", ["d": deck(d)]) }
     static var trim: String { t("trim", "Trim") }
     static func trimHelp(_ d: Int) -> String { t("trimHelp", "Deck {d} gain: chosen automatically so every track is equally loud. Drag to change it for this track; double-click goes back to automatic. Controller: TRIM or GAIN knob", ["d": deck(d)]) }
     /// The track's whole gain: the automatic part plus the knob's.
@@ -184,6 +185,15 @@ enum PerfS {
         let r = (db * 10).rounded() / 10
         return r == 0 ? "0 dB" : String(format: r < 0 ? "−%.1f dB" : "+%.1f dB", abs(r))
     }
+    static var filterSound: String { t("filterSound", "FILTER SOUND") }
+    static var filterSoundHelp: String { t("filterSoundHelp", "For every deck's FILTER knob and the color filter.") }
+    static var resonance: String { t("resonance", "Resonance") }
+    static var resonanceHelp: String { t("resonanceHelp", "How much the filter sings at its edge") }
+    static var width: String { t("filterWidth", "Width") }
+    static var widthHelp: String { t("filterWidthHelp", "All the way up: a plain low-pass or high-pass. Lower: only a band around the edge is left") }
+    static var drive: String { t("filterDrive", "Drive") }
+    static var driveHelp: String { t("filterDriveHelp", "Warm distortion while the filter is on") }
+    static var filterReset: String { t("filterReset", "Reset") }
     static var filterOff: String { t("filterOff", "off") }
     nonisolated static func filterText(_ v: Double, off: String = "off") -> String {
         if abs(v - 0.5) < 0.02 { return off }

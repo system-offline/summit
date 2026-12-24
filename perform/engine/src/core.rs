@@ -413,6 +413,12 @@ impl Core {
                 self.xf_s[1].set(b);
             }
             Trim { deck, db, knob } => self.decks[deck as usize].set_trim(db, knob),
+            FilterShape { resonance, width, drive } => {
+                let s = crate::djfilter::Shape { resonance, width, drive };
+                self.decks.iter_mut().for_each(|d| d.set_filter_shape(s));
+                self.colour.iter_mut().for_each(|c| c.set_filter_shape(s));
+            }
+            EqIsolator { on } => self.decks.iter_mut().for_each(|d| d.set_isolator(on)),
             AutoGain { on } => self.decks.iter_mut().for_each(|d| d.auto_gain = on),
             Limiter { on } => self.lim.iter_mut().for_each(|l| l.on = on),
             MasterVolume { value } => {

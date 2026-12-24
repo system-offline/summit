@@ -154,12 +154,12 @@ impl DeckSource for EngineSource {
 
 /// [mixlight] The deck's channel strip as the lights' mix brain reads it.
 fn deck_mix(d: &perform_engine::state::DeckSnap) -> perform_lighting::DeckMix {
-    use perform_engine::dsp::{eq_gain, FILTER_DEAD};
+    use perform_engine::dsp::{eq_gain_in, FILTER_DEAD};
     let f = d.filter.clamp(0.0, 1.0) - 0.5;
     let filter = if f.abs() <= FILTER_DEAD { 0.0 } else { (f.signum() * (f.abs() - FILTER_DEAD) / (0.5 - FILTER_DEAD)) as f32 };
     let st = &d.stems;
     perform_lighting::DeckMix {
-        eq: [eq_gain(d.eq[0]), eq_gain(d.eq[1]), eq_gain(d.eq[2])],
+        eq: d.eq.map(|v| eq_gain_in(v, d.isolator)),
         filter,
         stems: if st.ready { std::array::from_fn(|k| if st.on[k] { st.level[k] } else { 0.0 }) } else { [1.0; 4] },
         xf_side: match d.xf_assign {

@@ -8,7 +8,7 @@
 //!
 //! Switching the effect while it plays fades the unit out, swaps, and fades back in.
 
-use super::kit::{flush, smoothstep, Line, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
+use super::kit::{flush, smoothstep, warm, Wow, Line, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
 use super::{beat_step, Clock, FxKind, FxSnap, FX_UNITS, MASTER, MAX_MS};
 use crate::dsp::{Smooth, Svf};
 
@@ -77,10 +77,14 @@ pub struct FxUnit {
     delay_init: bool,
     fb_lp: OnePole,
     fb_hp: OnePole,
+    wow: Wow,
+    /// Keeps the bass out of the reverb.
+    rev_hp: OnePole,
     /// Beat position the unit runs on (follows the clock; free running without a grid).
     phase: f64,
     phase_ok: bool,
     svf: Svf,
+    svf1: Svf,
     nsvf: Svf,
     ph: [[f32; 2]; 6],
     ph_last: [f32; 2],
@@ -136,9 +140,12 @@ impl FxUnit {
             delay_init: false,
             fb_lp: OnePole::new(7000.0, sr),
             fb_hp: OnePole::new(120.0, sr),
+            wow: Wow::new(0.6, sr),
+            rev_hp: OnePole::new(170.0, sr),
             phase: 0.0,
             phase_ok: false,
             svf: Svf::new(1000.0, 0.8, sr),
+            svf1: Svf::new(1000.0, 0.54, sr),
             nsvf: Svf::new(1000.0, 1.5, sr),
             ph: [[0.0; 2]; 6],
             ph_last: [0.0; 2],
@@ -187,6 +194,8 @@ impl FxUnit {
         }
         self.shifter.reset();
         self.svf.reset();
+        self.svf1.reset();
+        self.rev_hp.reset();
         self.nsvf.reset();
         self.ph = [[0.0; 2]; 6];
         self.ph_last = [0.0; 2];
@@ -300,6 +309,7 @@ impl FxUnit {
             self.ring.reset_valid();
             self.shifter.reset();
             self.svf.reset();
+            self.svf1.reset();
             self.ph = [[0.0; 2]; 6];
             self.ph_last = [0.0; 2];
             self.fl_last = [0.0; 2];
@@ -373,6 +383,10 @@ impl FxUnit {
     fn echo(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
         let kind = self.kind;
         let step = self.delay_step(if kind == FxKind::Spiral { 0.3 } else { 0.06 });
+        // Echo and Spiral are tape: each repeat a little darker, rounder and unsteady. Delay is one clean copy.
+        let tape = kind != FxKind::Delay;
+        self.fb_lp.set(if tape { 4500.0 } else { 7000.0 }, self.sr);
+        let wow = if tape { 0.00022 * self.sr } else { 0.0 };
         for f in 0..n {
             let d = self.depth_s.next();
             let m = self.env.next();
@@ -383,7 +397,7 @@ impl FxUnit {
                 FxKind::Delay => (0.12 * d, d),
                 _ => (0.55 + 0.4 * d, d), // spiral
             };
-            let tap = self.ring.tap(self.delay_s);
+            let tap = self.ring.tap((self.delay_s + (wow * self.wow.next()) as f64).max(4.0));
             let mut w = [0f32; 2];
             for c in 0..2 {
                 let mut v = self.fb_hp.hp(c, self.fb_lp.lp(c, tap[c]));
@@ -396,6 +410,9 @@ impl FxUnit {
                         line.push(u);
                         v = z - 0.5 * u;
                     }
+                }
+                if tape {
+                    v = warm(1.4 * v) / 1.4;
                 }
                 w[c] = buf[2 * f + c] * m * kf + v * fb;
             }
@@ -410,17 +427,19 @@ impl FxUnit {
 
     fn ping_pong(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
         let step = self.delay_step(0.06);
+        self.fb_lp.set(4500.0, self.sr);
+        let wow = 0.00022 * self.sr;
         for f in 0..n {
             let d = self.depth_s.next();
             let m = self.env.next();
             let kf = self.kfade.next();
             self.smooth_delay(t, step);
             let fb = 0.4 + 0.45 * d;
-            let tap = self.ring.tap(self.delay_s);
+            let tap = self.ring.tap((self.delay_s + (wow * self.wow.next()) as f64).max(4.0));
             let mono = 0.5 * (buf[2 * f] + buf[2 * f + 1]) * m * kf;
             // Left line feeds the right one and back: L, R, L, R ... (fb per bounce).
-            let l = self.fb_lp.lp(0, tap[1]);
-            let r = self.fb_lp.lp(1, tap[0]);
+            let l = warm(1.4 * self.fb_hp.hp(0, self.fb_lp.lp(0, tap[1]))) / 1.4;
+            let r = warm(1.4 * self.fb_hp.hp(1, self.fb_lp.lp(1, tap[0]))) / 1.4;
             self.ring.write(mono + fb * l, fb * r);
             *peak = peak.max(tap[0].abs()).max(tap[1].abs());
             buf[2 * f] += tap[0] * d * kf;
@@ -440,7 +459,7 @@ impl FxUnit {
                 let d = self.depth_s.next();
                 let m = self.env.next();
                 let kf = self.kfade.next();
-                (w[0], w[1]) = (x[0] * m * kf, x[1] * m * kf);
+                (w[0], w[1]) = (self.rev_hp.hp(0, x[0]) * m * kf, self.rev_hp.hp(1, x[1]) * m * kf);
                 *g = (d, kf);
             }
             if buf.len() == wet.len() {
@@ -614,31 +633,34 @@ impl FxUnit {
         let sr = self.sr;
         let period = (t * bpf).max(1e-3); // beats per LFO cycle
         let gate_k = 1.0 - (-1.0 / (0.0012 * sr)).exp();
-        let mut lfo = 0f32;
-        let mut lfo_step = 0f32; // (flanger: its delay glides between the LFO's points)
-        let mut ap_a = 0f32;
+        let mut lfo = [0f32; 2]; // (right a quarter turn behind left: flanger and phaser turn in the stereo field)
+        let mut lfo_step = [0f32; 2]; // (flanger: its delay glides between the LFO's points)
+        let mut ap_a = [0f32; 2];
+        let wave = |ph: f64| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph).cos()) as f32;
         for f in 0..n {
             let d = self.depth_s.next();
             let m = self.env.next() * self.kfade.next();
             let ph = ((self.phase + f as f64 * bpf) / period).rem_euclid(1.0);
             if f % 16 == 0 {
-                lfo = (0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph).cos()) as f32;
+                lfo = [wave(ph), wave(ph - 0.25)];
                 match self.kind {
                     FxKind::Flanger => {
                         let next = ph + 16.0 * bpf / period;
-                        lfo_step = ((0.5 - 0.5 * (2.0 * std::f64::consts::PI * next).cos()) as f32 - lfo) / 16.0;
+                        lfo_step = [(wave(next) - lfo[0]) / 16.0, (wave(next - 0.25) - lfo[1]) / 16.0];
                     }
                     FxKind::Phaser => {
-                        let fc = 200.0 * (4000.0f32 / 200.0).powf(lfo);
-                        let tn = (std::f32::consts::PI * fc / sr).tan();
-                        ap_a = (tn - 1.0) / (tn + 1.0);
+                        ap_a = lfo.map(|l| {
+                            let tn = (std::f32::consts::PI * 200.0 * (4000.0f32 / 200.0).powf(l) / sr).tan();
+                            (tn - 1.0) / (tn + 1.0)
+                        });
                     }
                     FxKind::Filter => {
-                        let fc = 300.0 * (14000.0f32 / 300.0).powf(lfo);
-                        self.svf.set(fc, 0.8 + 6.0 * d, sr);
+                        let fc = 200.0 * (14000.0f32 / 200.0).powf(lfo[0]);
+                        self.svf.set(fc, 1.3 + 5.0 * d, sr);
+                        self.svf1.set(fc, 0.54, sr);
                     }
                     FxKind::Noise => {
-                        let fc = 400.0 * (9000.0f32 / 400.0).powf(lfo);
+                        let fc = 400.0 * (9000.0f32 / 400.0).powf(lfo[0]);
                         self.nsvf.set(fc, 1.5, sr);
                     }
                     _ => {}
@@ -646,11 +668,11 @@ impl FxUnit {
             }
             match self.kind {
                 FxKind::Flanger => {
-                    let dl = (0.0003 + 0.0045 * (lfo + lfo_step * (f % 16) as f32)) as f64 * sr as f64;
-                    let fb = 0.7 * d;
+                    let dl = |c: usize| ((0.0003 + 0.0045 * (lfo[c] + lfo_step[c] * (f % 16) as f32)) as f64 * sr as f64).max(1.0);
+                    let fb = 0.8 * d;
                     let x = [buf[2 * f], buf[2 * f + 1]];
-                    let tap = self.ring.tap_or(dl.max(1.0), x);
-                    self.ring.write(x[0] + fb * self.fl_last[0], x[1] + fb * self.fl_last[1]);
+                    let tap = [self.ring.tap_or(dl(0), x)[0], self.ring.tap_or(dl(1), x)[1]];
+                    self.ring.write(x[0] + fb * warm(self.fl_last[0]), x[1] + fb * warm(self.fl_last[1]));
                     self.fl_last = [flush(tap[0]), flush(tap[1])];
                     let mm = m * (0.5 + 0.5 * d);
                     for c in 0..2 {
@@ -659,10 +681,11 @@ impl FxUnit {
                     }
                 }
                 FxKind::Phaser => {
-                    let fb = 0.6 * d;
+                    let fb = 0.75 * d;
                     for c in 0..2 {
+                        let ap_a = ap_a[c];
                         let x = buf[2 * f + c];
-                        let mut v = x + fb * self.ph_last[c];
+                        let mut v = x + fb * warm(self.ph_last[c]);
                         for s in 0..6 {
                             let z = self.ph[s][c];
                             let y = ap_a * v + z;
@@ -677,7 +700,8 @@ impl FxUnit {
                 FxKind::Filter => {
                     for c in 0..2 {
                         let x = buf[2 * f + c];
-                        let lp = self.svf.tick(c, x).low;
+                        let first = self.svf1.tick(c, x).low;
+                        let lp = warm(self.svf.tick(c, first).low);
                         buf[2 * f + c] = x + (lp - x) * m;
                     }
                 }

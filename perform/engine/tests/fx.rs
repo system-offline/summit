@@ -434,7 +434,7 @@ fn master_fx_and_colour_fx() {
             assert!(d2(&y, 0, y.len() / 2) < d2(&dry, 0, dry.len() / 2) * 3.0 + 0.05, "{kind:?} {v}");
         }
     }
-    assert_eq!(snap(&mut h).colour.kind, ColourKind::Pitch);
+    assert_eq!(snap(&mut h).colour.kind, ColourKind::Smash);
     h.command(Command::FxChannel { unit: 1, channel: MASTER }).unwrap();
     h.command(Command::FxSelect { unit: 1, kind: FxKind::Reverb }).unwrap();
     h.command(Command::FxOn { unit: 1, on: true }).unwrap();

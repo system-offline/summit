@@ -32,6 +32,12 @@ struct AudioOutputSection: View {
             Toggle(AudioOutS.limiter, isOn: Binding(get: { m.limiter }, set: { m.limiter = $0 }))
                 .toggleStyle(.checkbox).font(Typo.body(12.5))
                 .uiAnchor("settings.audioOutput.limiter")
+            HStack(spacing: 12) {
+                Text(AudioOutS.eqTitle).font(Typo.body(12.5))
+                Segmented(selection: Binding(get: { m.eqIsolator }, set: { m.eqIsolator = $0 }), options: [(false, AudioOutS.eqMode), (true, AudioOutS.isolatorMode)], compact: true)
+                    .uiAnchor("settings.audioOutput.eqMode")
+            }
+            Text(AudioOutS.eqModeHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { m.startListening() }
     }

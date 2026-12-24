@@ -214,6 +214,34 @@ impl OnePole {
     }
 }
 
+/// tanh, near enough (Padé), for inside feedback loops: repeats get warmer and can't run away.
+#[inline]
+pub fn warm(x: f32) -> f32 {
+    let x = x.clamp(-3.0, 3.0);
+    x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
+}
+
+/// A slow sine, one step a frame (a tape's wow).
+#[derive(Clone, Copy, Debug)]
+pub struct Wow {
+    s: f32,
+    c: f32,
+    k: f32,
+}
+
+impl Wow {
+    pub fn new(hz: f32, sr: f32) -> Wow {
+        Wow { s: 0.0, c: 1.0, k: 2.0 * std::f32::consts::PI * hz / sr }
+    }
+    #[inline]
+    pub fn next(&mut self) -> f32 {
+        // (The coupled form: it neither grows nor dies.)
+        self.s += self.k * self.c;
+        self.c -= self.k * self.s;
+        self.s
+    }
+}
+
 /// xorshift32 white noise in −1..1.
 #[derive(Clone, Copy, Debug)]
 pub struct Rng(u32);

@@ -1,0 +1,253 @@
+//! [r37] The DJ filter: one knob, left low-pass, right high-pass, centre off. The deck's FILTER knob and the
+//! Colour FX Filter are both this.
+//!
+//! - Two state-variable stages (24 dB/octave), the second one resonant. The louder what passes the resonance, the more
+//!   it is damped (the way the diodes in an analogue filter do it), so a high resonance sings and doesn't shriek.
+//! - WIDTH closes in from the other side (low-pass plus high-pass: a band around the cutoff), with the level made up.
+//! - DRIVE warms what goes in, at about the same loudness (anti-aliased `Drive`).
+//! - In the centre the sound is untouched, bit for bit.
+
+use crate::dsp::{high_pass_hz, low_pass_hz, Smooth, Svf, Svf2, EQ_BLOCK, FILTER_DEAD};
+use crate::simd::V4;
+
+/// The three settings every filter knob shares (as the mixer's one PARAMETER knob does), each 0..1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub resonance: f64,
+    /// 1 = open: a plain low- or high-pass.
+    pub width: f64,
+    pub drive: f64,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Shape { resonance: 0.4, width: 1.0, drive: 0.0 }
+    }
+}
+
+/// tanh waveshaper with first-order antiderivative anti-aliasing, stereo.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drive {
+    u: [f64; 2],
+    f: [f64; 2],
+}
+
+impl Drive {
+    pub fn reset(&mut self) {
+        *self = Drive::default();
+    }
+    /// `x` driven by `g` (≥ 1), turned down again by about what the drive adds.
+    #[inline]
+    pub fn tick(&mut self, c: usize, x: f32, g: f32) -> f32 {
+        let u = (x * g) as f64;
+        // ∫ tanh = ln cosh u = |u| + ln(1 + e^(−2|u|)) − ln 2
+        let f = u.abs() + (-2.0 * u.abs()).exp().ln_1p() - std::f64::consts::LN_2;
+        let du = u - self.u[c];
+        let y = if du.abs() > 1e-4 { (f - self.f[c]) / du } else { (0.5 * (u + self.u[c])).tanh() };
+        (self.u[c], self.f[c]) = (u, f);
+        y as f32
+    }
+    /// The level to give back after `tick` at drive `g`.
+    pub fn makeup(g: f32) -> f32 {
+        g.max(1.0).powf(-0.75)
+    }
+}
+
+/// How much the resonance is damped by its own level.
+const DAMP: f32 = 0.35;
+/// Q of the first stage; of the second at resonance 0 and 1.
+const Q1: f32 = 0.54;
+const Q2: (f32, f32) = (0.95, 12.0);
+
+pub struct DjFilter {
+    sr: f32,
+    knob: f64,
+    shape: Shape,
+    lp: [Svf; 2],
+    hp: [Svf; 2],
+    /// WIDTH: what closes in on the low-pass from below, on the high-pass from above.
+    skirt: [Svf; 2],
+    wet: [Smooth; 2],
+    fc: [f32; 2],
+    /// tan(π·fc/sr) at the start and end of the block: low-pass, high-pass.
+    g: [[f32; 2]; 2],
+    /// [perf] The knob position the cutoffs have fully reached.
+    rest: Option<f64>,
+    res: Smooth,
+    narrow: Smooth,
+    drive: Smooth,
+    dist: Drive,
+}
+
+impl DjFilter {
+    pub fn new(sr: f32) -> DjFilter {
+        let s = Shape::default();
+        let pair = |fc| [Svf::new(fc, Q1, sr), Svf::new(fc, 1.0, sr)];
+        DjFilter {
+            sr,
+            knob: 0.5,
+            shape: s,
+            lp: pair(18000.0),
+            hp: pair(20.0),
+            skirt: [Svf::new(20.0, 0.71, sr), Svf::new(18000.0, 0.71, sr)],
+            wet: [Smooth::new(0.0, sr, 10.0); 2],
+            fc: [18000.0, 20.0],
+            g: [[Svf::g_for(18000.0, sr); 2], [Svf::g_for(20.0, sr); 2]],
+            rest: None,
+            res: Smooth::new(s.resonance as f32, sr, 15.0),
+            narrow: Smooth::new(0.0, sr, 15.0),
+            drive: Smooth::new(0.0, sr, 15.0),
+            dist: Drive::default(),
+        }
+    }
+    pub fn reset(&mut self) {
+        self.lp.iter_mut().chain(&mut self.hp).chain(&mut self.skirt).for_each(|f| f.reset());
+        self.dist.reset();
+    }
+    pub fn set_knob(&mut self, v: f64) {
+        self.knob = v.clamp(0.0, 1.0);
+        let d = self.knob - 0.5;
+        self.wet[0].set((d < -FILTER_DEAD) as u8 as f32);
+        self.wet[1].set((d > FILTER_DEAD) as u8 as f32);
+    }
+    pub fn set_shape(&mut self, s: Shape) {
+        self.shape = s;
+        self.res.set(s.resonance.clamp(0.0, 1.0) as f32);
+        self.narrow.set(1.0 - s.width.clamp(0.0, 1.0) as f32);
+        self.drive.set(s.drive.clamp(0.0, 1.0) as f32);
+    }
+    /// Off and settled: the sound goes through untouched.
+    pub fn idle(&self) -> bool {
+        self.wet.iter().all(|w| w.value == 0.0 && w.target == 0.0)
+    }
+
+    /// One control block (interleaved stereo, at most `EQ_BLOCK` frames). It also runs while off, so that its
+    /// filters are warm when the knob moves.
+    pub fn process(&mut self, x: &mut [f32]) {
+        let m = x.len() / 2;
+        debug_assert!(m <= EQ_BLOCK);
+        self.glide(m);
+        let off = self.idle();
+        let sweeping = self.g.iter().any(|g| g[0] != g[1]);
+        // [uifix] Silence through filters at rest is silence: skip the work.
+        if !sweeping
+            && self.wet.iter().all(|w| w.settled())
+            && x.iter().all(|&v| v == 0.0)
+            && self.lp.iter_mut().chain(&mut self.hp).chain(&mut self.skirt).all(|f| f.settle_quiet())
+        {
+            return;
+        }
+        // The settings glide too, one step a block (between the steps they are drawn straight).
+        let mut step = |s: &mut Smooth| {
+            let was = s.value;
+            (0..m).for_each(|_| {
+                s.next();
+            });
+            (was, s.value - was)
+        };
+        let (res, narrow, drive) = (step(&mut self.res), step(&mut self.narrow), step(&mut self.drive));
+        let k_of = |r: f32| 1.0 / (Q2.0 * (Q2.1 / Q2.0).powf(r));
+        let (k0, k1) = (k_of(res.0), k_of(res.0 + res.1));
+        let mut wet = [[0f32; 2]; EQ_BLOCK];
+        for w in &mut wet[..m] {
+            *w = [self.wet[0].next(), self.wet[1].next()];
+        }
+        if !off && (drive.0 > 0.0 || drive.1 != 0.0) {
+            for (f, fr) in x.chunks_exact_mut(2).enumerate() {
+                let d = drive.0 + drive.1 * f as f32 / m as f32;
+                let g = 1.0 + 7.0 * d;
+                let mix = (d * 6.0).min(1.0) * (wet[f][0] + wet[f][1]).min(1.0);
+                let lvl = Drive::makeup(g);
+                for c in 0..2 {
+                    fr[c] += (self.dist.tick(c, fr[c], g) * lvl - fr[c]) * mix;
+                }
+            }
+        }
+        let mut s1 = Svf2::load(&self.lp[0], &self.hp[0]);
+        let mut s2 = Svf2::load(&self.lp[1], &self.hp[1]);
+        let four = |a: f32, b: f32| V4::new([a, a, b, b]);
+        let (g0, g1) = (four(self.g[0][0], self.g[1][0]), four(self.g[0][1], self.g[1][1]));
+        s1.set_g(g1);
+        s2.k = V4::splat(k1);
+        s2.set_g(g1);
+        for (f, fr) in x.chunks_exact_mut(2).enumerate() {
+            let t = (f + 1) as f32 / m as f32;
+            let mut g = g1;
+            if sweeping {
+                g = g0 + (g1 - g0) * V4::splat(t);
+                s1.set_g(g);
+            }
+            if off {
+                if sweeping {
+                    s2.set_g(g);
+                }
+            } else {
+                // The resonance, damped by how loud it is.
+                s2.k = V4::splat(k0 + (k1 - k0) * t) + s2.band * s2.band * V4::splat(DAMP);
+                s2.set_g(g);
+            }
+            let v = V4::pair([fr[0], fr[1]]);
+            let (low, band) = s1.tick(v);
+            let first = low.lo_hi(s1.high(v, low, band));
+            let (low, band) = s2.tick(first);
+            s2.band = band;
+            let [wl, wh] = wet[f];
+            if wl != 0.0 || wh != 0.0 {
+                let high = s2.high(first, low, band);
+                // (A high resonance is turned down a little, so the sweep doesn't jump out.)
+                let lvl = 1.0 / (1.0 + 0.6 * (res.0 + res.1 * t - 0.4).max(0.0));
+                let y = v * V4::splat(1.0 - wl - wh) + low * V4::splat(wl * lvl) + high.hi_hi(high) * V4::splat(wh * lvl);
+                fr.copy_from_slice(&y.low2());
+            }
+        }
+        let (a, b) = (s1.state(), s2.state());
+        (self.lp[0].ic1, self.lp[0].ic2) = a[0];
+        (self.hp[0].ic1, self.hp[0].ic2) = a[1];
+        (self.lp[1].ic1, self.lp[1].ic2) = b[0];
+        (self.hp[1].ic1, self.hp[1].ic2) = b[1];
+        if !off && (narrow.0 > 0.0 || narrow.1 != 0.0) {
+            self.narrow_in(x, &wet, narrow);
+        } else {
+            self.skirt.iter_mut().for_each(|s| s.reset());
+        }
+    }
+
+    /// WIDTH: from open (seven octaves away) to a third of an octave from the cutoff, up to 6 dB made up.
+    fn narrow_in(&mut self, x: &mut [f32], wet: &[[f32; 2]; EQ_BLOCK], narrow: (f32, f32)) {
+        let m = x.len() / 2;
+        let w = 1.0 - (narrow.0 + narrow.1);
+        let ratio = 2f32.powf(0.3 + 6.7 * w * w);
+        self.skirt[0].set(self.fc[0] / ratio, 0.71, self.sr);
+        self.skirt[1].set(self.fc[1] * ratio, 0.71, self.sr);
+        for (f, fr) in x.chunks_exact_mut(2).enumerate() {
+            let n = narrow.0 + narrow.1 * f as f32 / m as f32;
+            let on = crate::fx::kit::smoothstep((n * 8.0).min(1.0));
+            let [wl, wh] = wet[f];
+            let lvl = 1.0 + n * (wl + wh).min(1.0);
+            for c in 0..2 {
+                let y = fr[c];
+                let y = y + (self.skirt[0].tick(c, y).high - y) * on * wl;
+                let y = y + (self.skirt[1].tick(c, y).low - y) * on * wh;
+                fr[c] = y * lvl;
+            }
+        }
+    }
+
+    /// The cutoffs glide to where the knob is (~12 ms, by pitch, not by hertz).
+    fn glide(&mut self, m: usize) {
+        if self.rest == Some(self.knob) {
+            return;
+        }
+        let d = self.knob - 0.5;
+        let a = ((d.abs() - FILTER_DEAD) / (0.5 - FILTER_DEAD)).max(0.0) as f32;
+        let to = if d < 0.0 { [low_pass_hz(a), 20.0] } else { [18000.0, high_pass_hz(a)] };
+        let k = 1.0 - (-(m as f32) / (0.012 * self.sr)).exp();
+        let was = self.fc;
+        for i in 0..2 {
+            self.fc[i] = (self.fc[i].ln() + (to[i].ln() - self.fc[i].ln()) * k).exp();
+            self.g[i] = [self.g[i][1], Svf::g_for(self.fc[i], self.sr)];
+        }
+        let still = was == self.fc && self.g.iter().all(|g| g[0] == g[1]);
+        self.rest = still.then_some(self.knob);
+    }
+}

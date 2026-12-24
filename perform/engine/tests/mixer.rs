@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use perform_engine::dsp::{crossfader_gains, eq_gain, fader_gain, headphone_mix, Isolator};
+use perform_engine::dsp::{crossfader_gains, eq_gain, eq_gain_in, fader_gain, headphone_mix, Isolator};
 use perform_engine::{Command, EqBand, HeadphoneMode};
 
 #[test]
@@ -175,4 +175,141 @@ fn cue_bus_and_split_routing() {
     render(&mut core, secs(0.1));
     let out = left(&render(&mut core, secs(0.25)));
     assert!((dominant_freq(&out, 300.0, 1200.0, 10.0) - 1000.0).abs() < 15.0);
+}
+
+/// Level of a sine through the deck's strip after `cmds`, dB against the plain deck.
+fn strip_db(hz: f64, cmds: &[Command]) -> f64 {
+    let run = |cmds: &[Command]| {
+        let (mut core, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(hz, 3.0, 0.2), None);
+        render(&mut core, 256);
+        cmds.iter().for_each(|c| h.command(*c).unwrap());
+        h.command(Command::Play { deck: 0 }).unwrap();
+        render(&mut core, secs(0.5));
+        rms(&left(&render(&mut core, secs(1.0)))) as f64
+    };
+    20.0 * (run(cmds) / run(&[])).log10()
+}
+
+/// [r37] The mixer's two modes: EQ leaves a band 26 dB down, isolator takes it out.
+#[test]
+fn eq_mode_and_isolator_mode() {
+    assert!((20.0 * eq_gain_in(0.0, false).log10() + 26.0).abs() < 0.01);
+    assert_eq!(eq_gain_in(0.0, true), 0.0);
+    assert_eq!((eq_gain_in(0.5, false), eq_gain_in(1.0, false)), (1.0, eq_gain(1.0)));
+    for (band, hz) in [(EqBand::Low, 50.0), (EqBand::Mid, 800.0), (EqBand::High, 9000.0)] {
+        let cut = Command::Eq { deck: 0, band, value: 0.0 };
+        let (eq, iso) = (strip_db(hz, &[Command::EqIsolator { on: false }, cut]), strip_db(hz, &[Command::EqIsolator { on: true }, cut]));
+        println!("[eq] {hz} Hz all the way down: EQ {eq:.1} dB, isolator {iso:.1} dB");
+        assert!((eq + 26.0).abs() < 2.0, "{hz} Hz, EQ: {eq:.1} dB");
+        assert!(iso < -35.0, "{hz} Hz, isolator: {iso:.1} dB");
+        // Switched while a knob is down: the same as switched before.
+        let after = strip_db(hz, &[cut, Command::EqIsolator { on: false }]);
+        assert!((after - eq).abs() < 0.1);
+    }
+}
+
+/// [r37] The DJ filter: 24 dB/octave with a body at the cutoff; the deck's knob and the colour FX are the same filter.
+#[test]
+fn filter_is_steep_and_has_a_body() {
+    use perform_engine::dsp::{high_pass_hz, low_pass_hz};
+    for (v, colour) in [(0.25, false), (0.75, false), (0.25, true), (0.75, true)] {
+        let a = ((f64::abs(v - 0.5) - 0.02) / 0.48) as f32;
+        let fc = if v < 0.5 { low_pass_hz(a) } else { high_pass_hz(a) } as f64;
+        let turn = |shape: (f64, f64, f64)| {
+            let shape = Command::FilterShape { resonance: shape.0, width: shape.1, drive: shape.2 };
+            if colour {
+                vec![shape, Command::ColourSelect { kind: perform_engine::fx::ColourKind::Filter }, Command::Colour { deck: 0, value: v }]
+            } else {
+                vec![shape, Command::Filter { deck: 0, value: v }]
+            }
+        };
+        let out = |oct: f64| fc * if v < 0.5 { 2f64.powf(oct) } else { 2f64.powf(-oct) };
+        let at = |oct: f64, s: (f64, f64, f64)| strip_db(out(oct), &turn(s));
+        let plain = (0.4, 1.0, 0.0);
+        let (body, one, two, pass) = (at(0.0, plain), at(1.0, plain), at(2.0, plain), at(-3.0, plain));
+        println!("[filter] knob {v} colour {colour}: {fc:.0} Hz: at the cutoff {body:+.1} dB, an octave out {one:.1}, two {two:.1}, passed {pass:+.1}");
+        assert!((1.0..6.0).contains(&body), "body {body}");
+        assert!((18.0..32.0).contains(&(one - two)), "slope {}", one - two);
+        assert!(pass.abs() < 0.7, "what passes is as loud as before: {pass}");
+        // Resonance: from none to a lot, but held in check.
+        let (dry, wet) = (at(0.0, (0.0, 1.0, 0.0)), at(0.0, (1.0, 1.0, 0.0)));
+        println!("[filter]   at the cutoff: resonance 0 {dry:+.1} dB, full {wet:+.1} dB");
+        assert!(dry < 0.5 && wet > body && wet < 14.0, "{dry} {wet}");
+        // Width: a band around the cutoff, that much louder; what a plain filter lets through goes.
+        let (mid, far) = (at(0.0, (0.4, 0.1, 0.0)), at(-3.0, (0.4, 0.1, 0.0)));
+        println!("[filter]   width 0.1: at the cutoff {mid:+.1} dB, three octaves in {far:.1} dB");
+        assert!(far < -18.0 && mid > -3.0, "{mid} {far}");
+        // Drive: warmer, about as loud.
+        let hot = at(-3.0, (0.4, 1.0, 1.0));
+        assert!(hot.abs() < 5.0, "drive changes the level by {hot}");
+    }
+}
+
+/// [r37] The filter in the centre is not there at all, whatever its settings; and nothing it can be set to blows up.
+#[test]
+fn filter_off_is_bit_exact_and_on_is_tame() {
+    let run = |cmds: &[Command]| {
+        let (mut core, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, clicks(126.0, 0.0, 6.0), None);
+        render(&mut core, 256);
+        cmds.iter().for_each(|c| h.command(*c).unwrap());
+        h.command(Command::Play { deck: 0 }).unwrap();
+        let mut out = render(&mut core, secs(0.5));
+        for i in 0..80 {
+            if cmds.len() > 1 {
+                h.command(Command::Filter { deck: 0, value: [0.0, 1.0, 0.3, 0.8, 0.5][i % 5] }).unwrap();
+            }
+            out.extend(render(&mut core, 1500));
+        }
+        out
+    };
+    let shape = |r, w, d| Command::FilterShape { resonance: r, width: w, drive: d };
+    assert_eq!(run(&[]), run(&[shape(1.0, 0.0, 1.0)]));
+    for s in [shape(1.0, 0.0, 1.0), shape(1.0, 1.0, 0.0), shape(0.0, 0.5, 0.3)] {
+        let x = run(&[s, Command::Volume { deck: 0, value: 1.0 }]);
+        let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        println!("[filter] thrown about with {s:?}: peak {peak:.2}");
+        assert!(x.iter().all(|v| v.is_finite()) && peak < 4.0, "{s:?}: {peak}");
+    }
+}
+
+/// [r37] Smash: denser (the quiet between the beats comes up, or it is dirtier), about as loud, gone in the centre.
+#[test]
+fn smash_is_denser_not_louder() {
+    let run = |v: f64| {
+        let (mut core, mut h) = core();
+        unity_mixer(&mut h);
+        let mut x = sine(300.0, 6.0, 0.02);
+        for (i, f) in x.chunks_exact_mut(2).enumerate() {
+            let t = i as f64 / SR as f64 % 0.5;
+            let y = (0.6 * (-t * 12.0).exp() * (2.0 * std::f64::consts::PI * 700.0 * t).sin()) as f32;
+            f[0] += y;
+            f[1] += y;
+        }
+        load(&mut h, 0, x, None);
+        render(&mut core, 256);
+        h.command(Command::ColourSelect { kind: perform_engine::fx::ColourKind::Smash }).unwrap();
+        h.command(Command::Colour { deck: 0, value: v }).unwrap();
+        h.command(Command::Play { deck: 0 }).unwrap();
+        render(&mut core, secs(2.0));
+        left(&render(&mut core, secs(2.0)))
+    };
+    let crest = |x: &[f32]| 20.0 * (x.iter().fold(0f32, |m, v| m.max(v.abs())) / rms(x)).log10();
+    let dry = run(0.5);
+    for v in [0.0, 0.25, 0.75, 1.0] {
+        let y = run(v);
+        let louder = 20.0 * (rms(&y) / rms(&dry)).log10();
+        println!("[smash] knob {v}: {louder:+.1} dB, crest {:.1} dB (dry {:.1})", crest(&y), crest(&dry));
+        assert!(y.iter().all(|x| x.is_finite()) && louder.abs() < 3.0, "{v}: {louder} dB");
+        // The quiet just before each beat against the beat itself.
+        let depth = |x: &[f32]| {
+            let lv: Vec<f32> = x.chunks(480).map(rms).collect();
+            20.0 * (lv.iter().fold(0f32, |m, v| m.max(*v)) / lv.iter().fold(9f32, |m, v| m.min(*v))).log10()
+        };
+        println!("[smash]   loudest to quietest 10 ms: {:.1} dB (dry {:.1})", depth(&y), depth(&dry));
+        assert!(depth(&y) < depth(&dry) - 2.0 && crest(&y) < crest(&dry) + 1.5, "{v}: no denser, or its hits stick out");
+    }
 }

@@ -25,6 +25,8 @@ pub struct DeckSnap {
     pub synced: bool,
     pub volume: f64,
     pub eq: [f64; 3],
+    /// The EQ knobs cut completely (isolator), not to −26 dB.
+    pub isolator: bool,
     pub filter: f64,
     pub pfl: bool,
     pub cue_point: f64,

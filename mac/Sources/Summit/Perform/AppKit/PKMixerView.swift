@@ -44,17 +44,25 @@ import SwiftUI
         for side in 0..<2 {
             let d = 2 * pair + side
             let off = PerfS.filterOff
+            let eqText: (Double) -> String = { PerfS.eqDB($0, isolator: AudioOutputModel.shared.eqIsolator) }
+            let eqMode: () -> Double = { AudioOutputModel.shared.eqIsolator ? 1 : 0 }   // (the readout follows the mode)
             let cells = [
                 PKKnobCell(label: PerfS.hi, get: { m.decks.knobs(d).peek(.eqHigh) }, set: { m.setEQ(d, .high, $0) }, def: 0.5,
-                           color: PKColor.deck(d), help: PerfS.eqHelp(.high, d), format: PerfS.eqDB),
+                           color: PKColor.deck(d), help: PerfS.eqHelp(.high, d), format: eqText, extra: eqMode),
                 PKKnobCell(label: PerfS.mid, get: { m.decks.knobs(d).peek(.eqMid) }, set: { m.setEQ(d, .mid, $0) }, def: 0.5,
-                           color: PKColor.deck(d), help: PerfS.eqHelp(.mid, d), format: PerfS.eqDB),
+                           color: PKColor.deck(d), help: PerfS.eqHelp(.mid, d), format: eqText, extra: eqMode),
                 PKKnobCell(label: PerfS.low, get: { m.decks.knobs(d).peek(.eqLow) }, set: { m.setEQ(d, .low, $0) }, def: 0.5,
-                           color: PKColor.deck(d), help: PerfS.eqHelp(.low, d), format: PerfS.eqDB),
+                           color: PKColor.deck(d), help: PerfS.eqHelp(.low, d), format: eqText, extra: eqMode),
                 PKKnobCell(label: PerfS.filter, get: { m.decks.knobs(d).peek(.filter) }, set: { m.setFilter(d, $0) }, def: 0.5,
                            color: PKColor.violet, help: PerfS.filterHelp(d), format: { PerfS.filterText($0, off: off) }),
             ]
             cells[0].uiAnchor("perf.hi.\(d)")
+            for c in cells.prefix(3) { c.eqMenu = true }
+            cells[3].onTitle = { [weak self] v in
+                guard let self else { return }
+                PKPopover.show(PKFilterSound(), state: self.state, from: v, below: true, width: 260)
+            }
+            cells[3].uiAnchor("perf.filter.\(d)")
             for c in cells { top.addSubview(c) }
             knobs.append(cells)
             // The track's gain: what the automatic gain chose, plus the knob.
@@ -371,6 +379,27 @@ import SwiftUI
         configureKnob()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// A click on the knob's name (FILTER: its sound).
+    var onTitle: ((NSView) -> Void)? { didSet { window?.invalidateCursorRects(for: self) } }
+    override func resetCursorRects() { if onTitle != nil { addCursorRect(title.frame, cursor: .pointingHand) } }
+    override func mouseDown(with e: NSEvent) {
+        guard let onTitle, title.frame.insetBy(dx: -4, dy: -3).contains(convert(e.locationInWindow, from: nil)) else { return super.mouseDown(with: e) }
+        onTitle(title)
+    }
+
+    /// HI, MID, LOW: right-click chooses what all the way down does.
+    var eqMenu = false
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard eqMenu else { return super.menu(for: event) }
+        let m = AudioOutputModel.shared, menu = NSMenu()
+        for (on, title) in [(false, AudioOutS.eqMode), (true, AudioOutS.isolatorMode)] {
+            let i = PKMenuItem(title) { m.eqIsolator = on }
+            i.state = m.eqIsolator == on ? .on : .off
+            menu.addItem(i)
+        }
+        return menu
+    }
 
     private func configureKnob() {
         knob.configure(label: labelText, get: get, set: set, defaultValue: def, size: size, color: color, format: format)

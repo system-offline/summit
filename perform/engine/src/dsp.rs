@@ -76,8 +76,8 @@ pub struct Svf {
     a2: f32,
     a3: f32,
     k: f32,
-    ic1: [f32; 2],
-    ic2: [f32; 2],
+    pub(crate) ic1: [f32; 2],
+    pub(crate) ic2: [f32; 2],
 }
 
 pub struct SvfOut {
@@ -207,30 +207,32 @@ impl Isolator {
 }
 
 /// [perf] Four SVF channels in one step: two stereo filters side by side.
-struct Svf2 {
+pub(crate) struct Svf2 {
     a1: V4,
     a2: V4,
     a3: V4,
-    k: V4,
+    pub(crate) k: V4,
     ic1: V4,
     ic2: V4,
+    /// The last band output (the DJ filter damps its resonance by it).
+    pub(crate) band: V4,
 }
 
 impl Svf2 {
     #[inline(always)]
-    fn load(a: &Svf, b: &Svf) -> Svf2 {
+    pub(crate) fn load(a: &Svf, b: &Svf) -> Svf2 {
         let two = |x: f32, y: f32| V4::new([x, x, y, y]);
         let st = |x: [f32; 2], y: [f32; 2]| V4::new([x[0], x[1], y[0], y[1]]);
-        Svf2 { a1: two(a.a1, b.a1), a2: two(a.a2, b.a2), a3: two(a.a3, b.a3), k: two(a.k, b.k), ic1: st(a.ic1, b.ic1), ic2: st(a.ic2, b.ic2) }
+        Svf2 { a1: two(a.a1, b.a1), a2: two(a.a2, b.a2), a3: two(a.a3, b.a3), k: two(a.k, b.k), ic1: st(a.ic1, b.ic1), ic2: st(a.ic2, b.ic2), band: st(a.ic1, b.ic1) }
     }
     #[inline(always)]
-    fn state(&self) -> [([f32; 2], [f32; 2]); 2] {
+    pub(crate) fn state(&self) -> [([f32; 2], [f32; 2]); 2] {
         let (p, q) = (self.ic1.array(), self.ic2.array());
         [([p[0], p[1]], [q[0], q[1]]), ([p[2], p[3]], [q[2], q[3]])]
     }
     /// `Svf::set_g` for both, `g` per lane.
     #[inline(always)]
-    fn set_g(&mut self, g: V4) {
+    pub(crate) fn set_g(&mut self, g: V4) {
         let one = V4::splat(1.0);
         self.a1 = one / (one + g * (g + self.k));
         self.a2 = g * self.a1;
@@ -238,7 +240,7 @@ impl Svf2 {
     }
     /// `Svf::tick` on all four: (low, band).
     #[inline(always)]
-    fn tick(&mut self, v0: V4) -> (V4, V4) {
+    pub(crate) fn tick(&mut self, v0: V4) -> (V4, V4) {
         let v3 = v0 - self.ic2;
         let v1 = self.a1 * self.ic1 + self.a2 * v3;
         let v2 = self.ic2 + self.a2 * self.ic1 + self.a3 * v3;
@@ -247,7 +249,7 @@ impl Svf2 {
         (v2, v1)
     }
     #[inline(always)]
-    fn high(&self, v0: V4, low: V4, band: V4) -> V4 {
+    pub(crate) fn high(&self, v0: V4, low: V4, band: V4) -> V4 {
         v0 - self.k * band - low
     }
 }
@@ -255,34 +257,18 @@ impl Svf2 {
 /// Longest block `EqFilter::run` takes.
 pub const EQ_BLOCK: usize = 64;
 
-/// [perf] The per-frame controls of a block of EQ and filter.
-pub struct EqMoves<'a> {
-    /// Low, mid, high gain, and how much of the EQ.
-    pub eq: &'a [[f32; 4]; EQ_BLOCK],
-    /// How much low-pass and high-pass (the other two are not used).
-    pub wet: &'a [[f32; 4]; EQ_BLOCK],
-    /// The filters' gains at the start and end of the block (low-pass, high-pass), when they move.
-    pub sweep: Option<([f32; 2], [f32; 2])>,
-}
-
-/// [perf] The channel strip on one block (interleaved stereo, at most `EQ_BLOCK` frames): the isolator, then
-/// the low-pass and high-pass. Both channels and two filters at a time; sample for sample what
-/// `Isolator::split` and `Svf::tick` give. The filters always run, so they are warm when a knob moves.
-pub fn eq_filter(iso: &mut Isolator, lp: &mut Svf, hp: &mut Svf, x: &mut [f32], mv: &EqMoves) {
+/// [perf] The channel's EQ on one block (interleaved stereo, at most `EQ_BLOCK` frames; `eq`: low, mid, high gain and
+/// how much of the EQ, per frame). Both channels and two filters at a time; sample for sample what `Isolator::split`
+/// gives. It always runs, so it is warm when a knob moves.
+pub fn isolator_eq(iso: &mut Isolator, x: &mut [f32], eq: &[[f32; 4]; EQ_BLOCK]) {
     let m = x.len() / 2;
     debug_assert!(m <= EQ_BLOCK);
     let mut s1 = Svf2::load(&iso.x1, &iso.x1);
     let mut s2 = Svf2::load(&iso.x1_lo, &iso.x1_hi);
     let mut s3 = Svf2::load(&iso.ap2, &iso.x2);
     let mut s4 = Svf2::load(&iso.x2_lo, &iso.x2_hi);
-    let mut s5 = Svf2::load(lp, hp);
     let one = V4::splat(1.0);
     for (f, fr) in x.chunks_exact_mut(2).enumerate().take(EQ_BLOCK) {
-        if let Some((l, h)) = mv.sweep {
-            let t = (f + 1) as f32 / m as f32;
-            let (gl, gh) = (l[0] + (l[1] - l[0]) * t, h[0] + (h[1] - h[0]) * t);
-            s5.set_g(V4::new([gl, gl, gh, gh]));
-        }
         let v = V4::pair([fr[0], fr[1]]);
         let (low, band) = s1.tick(v);
         let split = low.lo_hi(s1.high(v, low, band));
@@ -295,32 +281,18 @@ pub fn eq_filter(iso: &mut Isolator, lp: &mut Svf, hp: &mut Svf, x: &mut [f32], 
         let (low, band) = s4.tick(split);
         let mids = low;
         let tops = s4.high(split, low, band);
-        let [gl, gm, gh, em] = mv.eq[f];
-        let mut y = v;
+        let [gl, gm, gh, em] = eq[f];
         if em != 0.0 {
             let tops = tops.hi_hi(tops);
             let wet = bass * V4::splat(gl) + mids * V4::splat(gm) + tops * V4::splat(gh);
             let em = V4::splat(em);
-            y = v * (one - em) + wet * em;
-            y = y.lo_lo(y);
+            fr.copy_from_slice(&(v * (one - em) + wet * em).low2());
         }
-        let (low, band) = s5.tick(y);
-        let [wl, wh, ..] = mv.wet[f];
-        if wl != 0.0 || wh != 0.0 {
-            let high = s5.high(y, low, band);
-            y = y * V4::splat(1.0 - wl - wh) + low * V4::splat(wl) + high.hi_hi(high) * V4::splat(wh);
-        }
-        fr.copy_from_slice(&y.low2());
     }
     (iso.x1.ic1, iso.x1.ic2) = s1.state()[0];
     [(iso.x1_lo.ic1, iso.x1_lo.ic2), (iso.x1_hi.ic1, iso.x1_hi.ic2)] = s2.state();
     [(iso.ap2.ic1, iso.ap2.ic2), (iso.x2.ic1, iso.x2.ic2)] = s3.state();
     [(iso.x2_lo.ic1, iso.x2_lo.ic2), (iso.x2_hi.ic1, iso.x2_hi.ic2)] = s4.state();
-    [(lp.ic1, lp.ic2), (hp.ic1, hp.ic2)] = s5.state();
-    if let Some((l, h)) = mv.sweep {
-        lp.set_g(l[0] + (l[1] - l[0]) * 1.0);
-        hp.set_g(h[0] + (h[1] - h[0]) * 1.0);
-    }
 }
 
 /// EQ knob (0 kill, 0.5 flat, 1 = +6 dB) → linear gain.
@@ -331,6 +303,18 @@ pub fn eq_gain(v: f64) -> f32 {
         x * x
     } else {
         10f32.powf(6.0 * (v - 0.5) * 2.0 / 20.0)
+    }
+}
+
+/// [r37] How far an EQ knob cuts in EQ mode (XDJ-AZ, DJM: −26 dB), where the band still comes through a little.
+pub const EQ_FLOOR_DB: f32 = -26.0;
+
+/// The EQ knob's gain in either of the mixer's two modes: isolator (all the way down is silence) or EQ.
+pub fn eq_gain_in(v: f64, isolator: bool) -> f32 {
+    if isolator || v >= 0.5 {
+        eq_gain(v)
+    } else {
+        10f32.powf(EQ_FLOOR_DB * (1.0 - 2.0 * v.clamp(0.0, 1.0) as f32) / 20.0)
     }
 }
 
@@ -377,22 +361,15 @@ pub fn soft_clip(x: f32) -> f32 {
     }
 }
 
-/// Filter knob → (low-pass cutoff, high-pass cutoff, lp wet, hp wet).
-pub const FILTER_DEAD: f64 = 0.02;
-pub fn filter_params(v: f64) -> (f32, f32, f32, f32) {
-    let d = v.clamp(0.0, 1.0) - 0.5;
-    if d < -FILTER_DEAD {
-        let a = ((-d - FILTER_DEAD) / (0.5 - FILTER_DEAD)) as f32; // 0..1
-        let fc = 18000.0 * (60.0f32 / 18000.0).powf(a);
-        (fc, 20.0, 1.0, 0.0)
-    } else if d > FILTER_DEAD {
-        let a = ((d - FILTER_DEAD) / (0.5 - FILTER_DEAD)) as f32;
-        let fc = 20.0 * (9000.0f32 / 20.0).powf(a);
-        (18000.0, fc, 0.0, 1.0)
-    } else {
-        (18000.0, 20.0, 0.0, 0.0)
-    }
+/// Knob travel from the centre (0..1) → cutoff. The high-pass takes its time through the bass and low mids.
+pub fn low_pass_hz(a: f32) -> f32 {
+    18000.0 * (60.0f32 / 18000.0).powf(a)
 }
+pub fn high_pass_hz(a: f32) -> f32 {
+    20.0 * (7000.0f32 / 20.0).powf(a.powf(1.3))
+}
+/// Half the width of the filter knob's dead zone around the centre.
+pub const FILTER_DEAD: f64 = 0.02;
 
 /// 4-point, 3rd-order Hermite interpolation.
 #[inline]

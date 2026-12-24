@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::command::{HotcueAction, JogMode};
-use crate::dsp::{eq_gain, fader_gain, filter_params, Isolator, Smooth, Svf};
+use crate::dsp::{eq_gain_in, fader_gain, Isolator, Smooth};
 use crate::interp::{self, SincTable};
 use crate::state::DeckSnap;
 use crate::track::Track;
@@ -197,20 +197,12 @@ pub struct Deck {
     pub vol_s: Smooth,
     pub pfl_s: Smooth,
     eq_s: [Smooth; 3],
+    /// The EQ knobs cut a band completely (isolator); off: down to −26 dB (EQ).
+    pub isolator: bool,
     /// 0 = EQ bypassed (all knobs flat: bit-exact input), 1 = EQ path. Crossfaded.
     eq_mix: Smooth,
-    lp_wet: Smooth,
-    hp_wet: Smooth,
-    lp_fc: f32,
-    hp_fc: f32,
-    /// [perf] The filter knob position whose cutoffs `lp_fc` / `hp_fc` have fully reached.
-    fc_rest: Option<f64>,
-    /// Filter gains (tan(π·fc/sr)) at the start and end of the current control block.
-    lp_g: [f32; 2],
-    hp_g: [f32; 2],
     iso: Isolator,
-    lp: Svf,
-    hp: Svf,
+    dj: crate::djfilter::DjFilter,
 
     /// Seconds per 1× of the ramp in progress (start, brake or release); 0 = instant.
     ramp_t: f64,
@@ -333,7 +325,6 @@ fn looped_frame(mix: &[f32], frames: usize, set: Option<&crate::stems::StemSet>,
 /// than a 128-frame callback, so at most one deck's FFT burst per callback).
 pub const STRETCH_SLOTS: usize = 8;
 
-const FILTER_Q: f32 = 0.9;
 
 impl Deck {
     pub fn new(sample_rate: u32) -> Deck {
@@ -427,17 +418,10 @@ impl Deck {
             vol_s: Smooth::new(fader_gain(1.0), sr, 8.0),
             pfl_s: Smooth::new(0.0, sr, 8.0),
             eq_s: [Smooth::new(1.0, sr, 8.0); 3],
+            isolator: true,
             eq_mix: Smooth::new(0.0, sr, 10.0),
-            lp_wet: Smooth::new(0.0, sr, 15.0),
-            hp_wet: Smooth::new(0.0, sr, 15.0),
-            lp_fc: 18000.0,
-            hp_fc: 20.0,
-            fc_rest: None,
-            lp_g: [Svf::g_for(18000.0, sr); 2],
-            hp_g: [Svf::g_for(20.0, sr); 2],
             iso: Isolator::new(sr),
-            lp: Svf::new(18000.0, FILTER_Q, sr),
-            hp: Svf::new(20.0, FILTER_Q, sr),
+            dj: crate::djfilter::DjFilter::new(sr),
             #[cfg(feature = "keylock")]
             stretch,
             using_stretch: false,
@@ -814,8 +798,7 @@ impl Deck {
         self.synced = false;
         self.stems.detach(); // stems belong to the old track (the keeper frees them)
         self.iso.reset();
-        self.lp.reset();
-        self.hp.reset();
+        self.dj.reset();
     }
 
     fn want_stretch(&self) -> bool {
@@ -1040,10 +1023,21 @@ impl Deck {
         }
     }
 
-    /// Jump by `beats` (±) of this deck's grid; 120 BPM without one.
+    /// Jump by `beats` (±) of this deck's grid; 120 BPM without one. In a loop, the loop moves by that much and
+    /// goes on from the same place in it (CDJ, XDJ-AZ: Loop Move); past either end of the track it stays.
     pub fn beat_jump(&mut self, beats: f64) {
         if self.loaded() {
             let p = self.target_pos();
+            if let Some((s, e)) = self.loop_.filter(|&(s, e)| p >= s && p < e) {
+                let (ns, ne) = (self.beats_from(s, beats), self.beats_from(e, beats));
+                if ns < 0.0 || ne > self.frames() || ne - ns < MIN_LOOP_FRAMES {
+                    return;
+                }
+                self.loop_ = Some((ns, ne));
+                self.last_loop = Some((ns, ne, self.loop_beats));
+                self.shift(wrap_into(ns + (p - s), ns, ne) - p);
+                return;
+            }
             self.shift(self.beats_from(p, beats) - p);
         }
     }
@@ -1310,15 +1304,20 @@ impl Deck {
     }
     pub fn set_eq(&mut self, band: usize, v: f64) {
         self.eq[band] = v.clamp(0.0, 1.0);
-        self.eq_s[band].set(eq_gain(self.eq[band]));
+        self.eq_s[band].set(eq_gain_in(self.eq[band], self.isolator));
         let flat = self.eq.iter().all(|&v| v == 0.5);
         self.eq_mix.set(if flat { 0.0 } else { 1.0 });
     }
+    pub fn set_isolator(&mut self, on: bool) {
+        self.isolator = on;
+        (0..3).for_each(|b| self.set_eq(b, self.eq[b]));
+    }
     pub fn set_filter(&mut self, v: f64) {
         self.filter = v.clamp(0.0, 1.0);
-        let (_, _, lw, hw) = filter_params(self.filter);
-        self.lp_wet.set(lw);
-        self.hp_wet.set(hw);
+        self.dj.set_knob(self.filter);
+    }
+    pub fn set_filter_shape(&mut self, s: crate::djfilter::Shape) {
+        self.dj.set_shape(s);
     }
     pub fn set_pfl(&mut self, on: bool) {
         self.pfl = on;
@@ -1474,7 +1473,7 @@ impl Deck {
                     _ => q.min(self.frames()),
                 });
             }
-            self.bend_and_filter(m);
+            self.bend_and_speed(m);
             return;
         }
         #[cfg(feature = "keylock")]
@@ -1524,7 +1523,7 @@ impl Deck {
                 }
             }
         }
-        self.bend_and_filter(m);
+        self.bend_and_speed(m);
     }
 
     /// Key lock on or off (or a hand on the platter, reverse) while playing: the new path comes in under a
@@ -1548,7 +1547,7 @@ impl Deck {
         }
         let ready = if to_stretch { self.may_prime(0) && self.xf_left == 0 && self.tail_left == 0 } else { self.primes_left > 0 };
         if !ready && !self.scratch {
-            self.bend_and_filter(m);
+            self.bend_and_speed(m);
             return true;
         }
         if to_stretch {
@@ -1560,7 +1559,7 @@ impl Deck {
         self.apply_pending();
         self.tail_left = self.xf_len;
         self.tail_ready = to_stretch;
-        self.bend_and_filter(m);
+        self.bend_and_speed(m);
         true
     }
 
@@ -1593,8 +1592,8 @@ impl Deck {
         }
     }
 
-    /// The rest of a control block: nudge, platter speed, filter cutoffs.
-    fn bend_and_filter(&mut self, m: usize) {
+    /// The rest of a control block: nudge, platter speed.
+    fn bend_and_speed(&mut self, m: usize) {
         // Nudge decays back to the set tempo (~60 ms).
         if self.bend != 0.0 {
             self.bend *= (-(m as f64) / (0.06 * self.sr)).exp();
@@ -1603,21 +1602,6 @@ impl Deck {
             }
         }
         self.update_speed(m);
-        // [perf] The cutoffs have arrived and the knob hasn't moved: nothing to compute.
-        if self.fc_rest == Some(self.filter) {
-            return;
-        }
-        // Filter cutoffs, smoothed in the log domain per control block.
-        let was = (self.lp_fc, self.hp_fc);
-        let (lpf, hpf, _, _) = filter_params(self.filter);
-        let k = 1.0 - (-(m as f32) / (0.012 * self.sr as f32)).exp(); // ~12 ms glide
-        self.lp_fc = (self.lp_fc.ln() + (lpf.ln() - self.lp_fc.ln()) * k).exp();
-        self.hp_fc = (self.hp_fc.ln() + (hpf.ln() - self.hp_fc.ln()) * k).exp();
-        let sr = self.sr as f32;
-        self.lp_g = [self.lp_g[1], Svf::g_for(self.lp_fc, sr)];
-        self.hp_g = [self.hp_g[1], Svf::g_for(self.hp_fc, sr)];
-        let still = m == CTRL && was == (self.lp_fc, self.hp_fc) && self.lp_g[0] == self.lp_g[1] && self.hp_g[0] == self.hp_g[1];
-        self.fc_rest = still.then_some(self.filter);
     }
 
     /// Platter physics for one control block: sets `vel_prev` → `vel`.
@@ -2319,33 +2303,20 @@ impl Deck {
     }
 
     fn fx(&mut self, chunk: &mut [f32], m: usize) {
-        let sweeping = self.lp_g[0] != self.lp_g[1] || self.hp_g[0] != self.hp_g[1];
-        if !sweeping {
-            self.lp.set_g(self.lp_g[1]);
-            self.hp.set_g(self.hp_g[1]);
-        }
-        // [uifix] A silent block through filters at rest gives exactly silence: skip the work. (A loaded, paused deck
-        // otherwise ran its EQ / filter on zeros forever: ~3 % of a core per idle app.)
-        if !sweeping
-            && self.eq_s.iter().all(|s| s.settled())
+        let chunk = &mut chunk[..2 * m];
+        // [uifix] A silent block through an EQ at rest gives exactly silence: skip the work. (A loaded, paused deck
+        // otherwise ran its EQ and filter on zeros forever: ~3 % of a core per idle app.)
+        let quiet = self.eq_s.iter().all(|s| s.settled())
             && self.eq_mix.settled()
-            && self.lp_wet.settled()
-            && self.hp_wet.settled()
-            && chunk[..2 * m].iter().all(|&x| x == 0.0)
-            && self.iso.settle_quiet()
-            && self.lp.settle_quiet()
-            && self.hp.settle_quiet()
-        {
-            return;
+            && chunk.iter().all(|&x| x == 0.0)
+            && self.iso.settle_quiet();
+        if !quiet {
+            let mut eq = [[0f32; 4]; crate::dsp::EQ_BLOCK];
+            let [gl, gm, gh] = &mut self.eq_s;
+            Smooth::fill4([gl, gm, gh, &mut self.eq_mix], &mut eq[..m]);
+            crate::dsp::isolator_eq(&mut self.iso, chunk, &eq);
         }
-        const N: usize = crate::dsp::EQ_BLOCK;
-        let (mut eq, mut wet) = ([[0f32; 4]; N], [[0f32; 4]; N]);
-        let [gl, gm, gh] = &mut self.eq_s;
-        Smooth::fill4([gl, gm, gh, &mut self.eq_mix], &mut eq[..m]);
-        let (mut a, mut b) = (self.lp_wet, self.hp_wet); // (two spare lanes)
-        Smooth::fill4([&mut self.lp_wet, &mut self.hp_wet, &mut a, &mut b], &mut wet[..m]);
-        let moves = crate::dsp::EqMoves { eq: &eq, wet: &wet, sweep: sweeping.then_some((self.lp_g, self.hp_g)) };
-        crate::dsp::eq_filter(&mut self.iso, &mut self.lp, &mut self.hp, &mut chunk[..2 * m], &moves);
+        self.dj.process(chunk);
     }
 
     pub fn snap(&self) -> DeckSnap {
@@ -2377,6 +2348,7 @@ impl Deck {
             synced: self.synced,
             volume: self.volume,
             eq: self.eq,
+            isolator: self.isolator,
             filter: self.filter,
             pfl: self.pfl,
             cue_point: self.cue_point / sr,
