@@ -313,3 +313,68 @@ fn smash_is_denser_not_louder() {
         assert!(depth(&y) < depth(&dry) - 2.0 && crest(&y) < crest(&dry) + 1.5, "{v}: no denser, or its hits stick out");
     }
 }
+
+/// A sine through the DJ filter on its own: (level at that frequency, everything else), dB against what went in.
+fn dj_sine(knob: f64, shape: (f64, f64, f64), hz: f64, amp: f32) -> (f64, f64) {
+    use perform_engine::djfilter::{DjFilter, Shape};
+    let sr = 48_000.0f64;
+    let mut f = DjFilter::new(sr as f32);
+    f.set_shape(Shape { resonance: shape.0, width: shape.1, drive: shape.2 });
+    f.set_knob(knob);
+    let w = |i: usize| i as f64 * hz / sr * std::f64::consts::TAU;
+    let mut x: Vec<f32> = (0..2 * sr as usize).flat_map(|i| [(w(i).sin() as f32) * amp; 2]).collect();
+    x.chunks_mut(128).for_each(|c| f.process(c));
+    let y: Vec<(usize, f64)> = x.chunks(2).enumerate().skip(sr as usize).map(|(i, c)| (i, c[0] as f64)).collect();
+    let n = y.len() as f64;
+    let (a, b) = y.iter().fold((0.0, 0.0), |(a, b), (i, v)| (a + v * w(*i).sin(), b + v * w(*i).cos()));
+    let (a, b) = (2.0 * a / n, 2.0 * b / n);
+    let rest = (y.iter().map(|(i, v)| (v - a * w(*i).sin() - b * w(*i).cos()).powi(2)).sum::<f64>() / n).sqrt();
+    let db = |v: f64| 20.0 * (v / amp as f64).max(1e-9).log10();
+    (db(a.hypot(b)), db(rest * std::f64::consts::SQRT_2))
+}
+
+/// [sfx] The resonance sings at any cutoff and level: a quiet sound gets a big peak, a loud one about none; and high
+/// up, where the harmonics of a bent wave would fold back as noise, it makes next to none (it was −3 dB of noise
+/// at 11 kHz, full resonance, a full-level sound).
+#[test]
+fn filter_resonance_is_held_cleanly() {
+    use perform_engine::dsp::{high_pass_hz, low_pass_hz};
+    for knob in [0.1, 0.3, 0.44, 0.7, 0.9, 1.0] {
+        let a = ((f64::abs(knob - 0.5) - 0.02) / 0.48) as f32;
+        let fc = (if knob < 0.5 { low_pass_hz(a) } else { high_pass_hz(a) } as f64).round();
+        let (quiet, _) = dj_sine(knob, (1.0, 1.0, 0.0), fc, 0.03);
+        let (loud, noise) = dj_sine(knob, (1.0, 1.0, 0.0), fc, 1.0);
+        println!("[filter] knob {knob} ({fc} Hz), full resonance: quiet {quiet:+.1} dB, loud {loud:+.1} dB, the rest {noise:.1} dB");
+        assert!(loud < 2.0 && loud > -4.0, "{knob}: {loud}");
+        if fc < 9000.0 {
+            assert!(quiet > 9.0 && quiet < 16.0, "{knob}: {quiet}");
+        }
+        if fc > 6000.0 {
+            // (Every harmonic is above half the sample rate: the rest is what folded back.)
+            assert!(noise < -35.0, "{knob}: {noise}");
+        }
+    }
+}
+
+/// [sfx] Just off the centre the filter is plain: no resonant bump under the bass or at the very top.
+#[test]
+fn filter_is_plain_next_to_the_centre() {
+    for (knob, hz) in [(0.53, 25.0), (0.53, 35.0), (0.53, 60.0), (0.47, 12000.0), (0.47, 16000.0)] {
+        let (at, _) = dj_sine(knob, (1.0, 1.0, 0.0), hz, 0.1);
+        println!("[filter] knob {knob}, full resonance, {hz} Hz: {at:+.1} dB");
+        assert!(at < 1.0 && at > -6.0, "{knob} {hz}: {at}");
+    }
+}
+
+/// [sfx] Drive: a loud sound keeps its body (it fell 12 dB), a quiet one comes up, the top stays, little folds back.
+#[test]
+fn filter_drive_keeps_the_level() {
+    let hot = |hz: f64, amp: f32| dj_sine(0.45, (0.0, 1.0, 1.0), hz, amp);
+    let (mid, quiet, full) = (hot(1000.0, 0.5).0, hot(1000.0, 0.05).0, hot(1000.0, 1.0).0);
+    // (9 kHz: every harmonic is above half the sample rate, so the rest is what folded back.)
+    let (top, folded) = (hot(9000.0, 0.05).0, hot(9001.0, 0.5).1);
+    println!("[filter] full drive: 1 kHz at 0.05 {quiet:+.1} dB, at 0.5 {mid:+.1} dB, at 1.0 {full:+.1} dB; 9 kHz {top:+.1} dB; folded back {folded:.1} dB");
+    assert!(mid.abs() < 2.5 && quiet > 3.0 && quiet < 10.0 && full > -8.0, "{quiet} {mid} {full}");
+    assert!(top > quiet - 2.0, "the top is dulled: {top} against {quiet}");
+    assert!(folded < -30.0, "{folded}");
+}

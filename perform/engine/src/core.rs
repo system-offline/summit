@@ -590,6 +590,11 @@ impl Core {
                 continue;
             };
             if self.decks[d].synced {
+                // A new track on a synced deck: its own tempo match (and ×½ / ×2), once its grid is there. It stays
+                // where it stands (its start or cue); playing it locks the phase.
+                if self.decks[d].resync && self.match_tempo(d, o) {
+                    self.decks[d].resync = false;
+                }
                 self.drive_sync(d, o, n);
             } else {
                 self.lock[d].err = f64::NAN;
@@ -759,8 +764,23 @@ impl Core {
             }
             return;
         };
-        let (Some(gf), Some(gm)) = (self.decks[d].grid(), self.decks[o].grid()) else {
+        if !self.match_tempo(d, o) {
             return;
+        }
+        self.decks[d].resync = false;
+        if self.decks[o].is_running() || self.decks[o].playing {
+            // Lock now (aligns the phase this block if this deck plays too).
+            self.drive_sync(d, o, 1);
+            if !self.decks[d].playing {
+                self.align_paused(d, o);
+            }
+        }
+    }
+
+    /// Follower `d` at the leader's tempo (×½ / ×2 when closer), SYNC on, phase to be locked afresh. False: no grid.
+    fn match_tempo(&mut self, d: usize, o: usize) -> bool {
+        let (Some(gf), Some(gm)) = (self.decks[d].grid(), self.decks[o].grid()) else {
+            return false;
         };
         let my_bpm = gf.bpm_at(self.decks[d].audible());
         let their_bpm = gm.bpm_at(self.decks[o].audible());
@@ -778,13 +798,7 @@ impl Core {
         self.decks[d].set_rate(rate);
         self.decks[d].synced = true;
         self.lock[d] = SyncLock { leader: Some(o), ..SyncLock::default() };
-        if self.decks[o].is_running() || self.decks[o].playing {
-            // Lock now (aligns the phase this block if this deck plays too).
-            self.drive_sync(d, o, 1);
-            if !self.decks[d].playing {
-                self.align_paused(d, o);
-            }
-        }
+        true
     }
 
     /// A paused follower is moved into phase with the playing master right away (as before).

@@ -142,7 +142,7 @@ public final class Engine: @unchecked Sendable {
     /// `out` (cleared; capacity kept, so no allocation per frame).
     public func gridBeats(deck: Int, from: Double, to: Double, into out: inout [GridBeat]) {
         out.removeAll(keepingCapacity: true)
-        withUnsafeTemporaryAllocation(of: PEBeat.self, capacity: 512) { buf in
+        withUnsafeTemporaryAllocation(of: PEBeat.self, capacity: 2048) { buf in
             let n = Int(pe_grid_beats(h, Int32(deck), from, to, buf.baseAddress, buf.count))
             for i in 0..<max(0, n) { out.append(GridBeat(time: buf[i].time, inBar: Int(buf[i].beat_in_bar), unsure: buf[i].unsure)) }
         }

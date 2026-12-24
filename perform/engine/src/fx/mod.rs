@@ -13,7 +13,11 @@
 //!   ring out after OFF ("spillover"), and an idle unit costs nothing.
 
 pub mod colour;
+pub mod crush;
+pub mod delays;
 pub mod kit;
+pub mod modulation;
+pub mod reverb;
 pub mod smash;
 pub mod unit;
 

@@ -13,6 +13,17 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Warmer echoes.** Echo, Ping Pong, Spiral and Dub Echo repeat like tape: each repeat a little darker and rounder. Delay stays clean.
 - **Cleaner reverb, wider flanger and phaser.** Reverb and Space leave the bass out of the room; flanger and phaser move between left and right and can be pushed harder.
 - **All of the XDJ-AZ's effects.** New: Triplet Filter, Triplet Roll and Mobius. The sliders button beside each unit's ON opens an X-PAD, LOW / MID / HI ranges, a second knob for the effect, Quantize and Tap. Color FX have a PARAM knob. Long effects (16 to 64 beats) now really last that long.
+- **Hide the left sidebar.** There is now a "Hide sidebar" button at the bottom of the sidebar, and "Show sidebar" at the top left brings it back (⌃⌘S does both).
+- **Waveforms zoom out twice as far** (about two minutes across), with bar lines all the way. **Hot cues stand out:** thicker lines and bigger numbers with a dark edge.
+- **Dropping a track works on the whole deck.** The upper part often did nothing, because an invisible list of another screen caught the track.
+- **SYNC stays on when you load the next track,** and matches the new track's tempo.
+- **Cleaner, fuller filter.** The resonance stays smooth at any cutoff, nothing changes just off the center, and Drive keeps the track's body and top end instead of making it quieter and duller.
+- **New, much bigger reverb** (Reverb and Space): a dense, smooth, wide wash with no metallic ring, the bass kept out, and equally loud at every beat value. Turn Space back to the center and the tail rings out.
+- **Volume, tempo, crossfader and lighting sliders** keep hold of the mouse until you let go, like the knobs. Letting go and grabbing again quickly carries on instead of resetting. Clicking beside the tempo handle no longer moves the tempo: drag it. Esc during a drag puts the old value back.
+- **Hot cues with a hand on the jog wheel** no longer make an "eeeeh" as the sound races back.
+- **Flanger, Phaser, Filter, Trans, Noise and Mobius rebuilt:** much deeper sweeps that peak on the beat, with your bass and volume left alone. Color Sweep now really cuts a hole on the left and narrows to a band on the right.
+- **Smash and Crush are new.** Smash right makes a drop denser without touching the kick or the loudness; left goes from warm to filthy with the bass kept solid. Crush sounds like an old sampler (crunchy to the left, thin and glassy to the right) instead of dropping in level.
+- **New Echo, Ping Pong, Spiral and Dub Echo:** warm tape repeats that stay clear and on the beat, sit back under the track, and come forward when you pull the fader, with much longer tails at high depth. Change the beats mid-echo and Echo, Ping Pong and Delay land on the new time cleanly, while Spiral bends like tape.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

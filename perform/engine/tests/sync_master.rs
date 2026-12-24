@@ -346,3 +346,35 @@ fn synced_follower_fader_is_ignored_until_it_leads() {
     let s = snap(&mut h);
     assert!(!s.decks[0].synced && (s.decks[0].rate - 1.0).abs() < 1e-9);
 }
+
+/// SYNC is a deck setting: the next track loaded there keeps it, at the master's tempo (×½ / ×2 picked anew), starting
+/// from its own start; and off stays off.
+#[test]
+fn sync_stays_on_for_the_next_track() {
+    let (mut core, mut h) = core();
+    load(&mut h, 0, clicks(120.0, 0.0, 60.0), Some(120.0));
+    load(&mut h, 1, clicks(126.0, 0.1, 60.0), Some(126.0));
+    render(&mut core, 256);
+    h.command(Command::Play { deck: 0 }).unwrap();
+    h.command(Command::SyncMode { deck: 1, on: true }).unwrap();
+    render(&mut core, secs(0.2));
+    for (bpm, plays) in [(128.0, 120.0), (62.0, 60.0)] {
+        load(&mut h, 1, clicks(bpm, 0.1, 60.0), Some(bpm));
+        render(&mut core, secs(0.2));
+        let s = snap(&mut h);
+        assert!(s.decks[1].synced, "{bpm}: SYNC went off with the load");
+        assert!((s.decks[1].bpm * s.decks[1].rate - plays).abs() < 0.05, "{bpm}: {}", s.decks[1].bpm * s.decks[1].rate);
+        assert!(s.decks[1].position < 1e-3, "{bpm}: the load moved it to {}", s.decks[1].position);
+        h.command(Command::Play { deck: 1 }).unwrap();
+        render(&mut core, secs(0.4));
+        let s = snap(&mut h);
+        assert!(s.decks[1].sync_error_ms.abs() < 0.5, "{bpm}: {} ms off the beat", s.decks[1].sync_error_ms);
+        h.command(Command::Pause { deck: 1 }).unwrap();
+        render(&mut core, secs(0.3));
+    }
+    h.command(Command::SyncMode { deck: 1, on: false }).unwrap();
+    render(&mut core, 256);
+    load(&mut h, 1, clicks(126.0, 0.1, 60.0), Some(126.0));
+    render(&mut core, 256);
+    assert!(!snap(&mut h).decks[1].synced);
+}

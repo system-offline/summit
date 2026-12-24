@@ -102,6 +102,14 @@ impl Ring {
         }
         o
     }
+    /// `read_abs` of one channel.
+    #[inline]
+    pub fn read_c(&self, p: f64, c: usize) -> f32 {
+        let i = p.floor();
+        let t = (p - i) as f32;
+        let i = i as i64;
+        hermite(self.at(i - 1, c), self.at(i, c), self.at(i + 1, c), self.at(i + 2, c), t)
+    }
     /// Integer read at absolute index (no interpolation).
     #[inline]
     pub fn get(&self, a: i64) -> [f32; 2] {

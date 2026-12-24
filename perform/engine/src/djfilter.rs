@@ -3,9 +3,21 @@
 //!
 //! - Two state-variable stages (24 dB/octave), the second one resonant. The louder what passes the resonance, the more
 //!   it is damped (the way the diodes in an analogue filter do it), so a high resonance sings and doesn't shriek.
+//!   The damping follows the resonance's level over about a millisecond: in the bass that is fast enough to bend
+//!   the wave itself (a little third harmonic: warm), higher up it only turns the peak down, so it makes no
+//!   harmonics that could fold back (no oversampling needed). A filter's passband keeps its full level at any
+//!   resonance (a state-variable filter, not a ladder, which thins the bass as the resonance comes up).
+//! - The resonance comes in over the first part of the knob's travel: just off the centre the filter is plain
+//!   (nothing rings at 18 kHz, and no bump below 40 Hz for the amplifiers to waste power on).
 //! - WIDTH closes in from the other side (low-pass plus high-pass: a band around the cutoff), with the level made up.
-//! - DRIVE warms what goes in, at about the same loudness (anti-aliased `Drive`).
+//! - DRIVE warms what goes in, at about the same loudness (`Soft`, anti-aliased).
 //! - In the centre the sound is untouched, bit for bit.
+//!
+//! What it follows: the one-knob filter with width and a "clean non-linear" resonance of Cytomic's Syndicate
+//! Filter (https://cytomic.com/collab-with-deadmau5-syndicate-filter/), the state-variable form of A. Simper,
+//! "Linear trapezoidal integrated SVF" (https://cytomic.com/files/dsp/SvfLinearTrapOptimised2.pdf), and for the
+//! drive, antiderivative anti-aliasing (Parker, Zavalishin, Le Bivic, "Reducing the aliasing of nonlinear
+//! waveshaping using continuous-time convolution", DAFx-16).
 
 use crate::dsp::{high_pass_hz, low_pass_hz, Smooth, Svf, Svf2, EQ_BLOCK, FILTER_DEAD};
 use crate::simd::V4;
@@ -53,8 +65,55 @@ impl Drive {
     }
 }
 
-/// How much the resonance is damped by its own level.
-const DAMP: f32 = 0.35;
+/// The filter's drive: x/√(1+x²), a softer knee than tanh (it goes on rounding where tanh is already flat), with
+/// first-order antiderivative anti-aliasing. The antiderivative is √(1+x²), and (F₁−F₀)/(x₁−x₀) = (x₁+x₀)/(F₁+F₀):
+/// no logarithm, and nothing to go wrong when two samples are alike. What that averaging takes off the top
+/// (−8 dB at 18 kHz) is put back by `LIFT`.
+#[derive(Clone, Copy, Debug)]
+pub struct Soft {
+    u: [f32; 2],
+    f: [f32; 2],
+    y: [f32; 2],
+}
+
+impl Default for Soft {
+    fn default() -> Self {
+        Soft { u: [0.0; 2], f: [1.0; 2], y: [0.0; 2] }
+    }
+}
+
+impl Soft {
+    const LIFT: f32 = 0.6;
+    /// The level the drive is matched at (about what a loud track's body sits at).
+    const REF: f32 = 0.4;
+    pub fn reset(&mut self) {
+        *self = Soft::default();
+    }
+    /// `u` (the sound times the drive), shaped.
+    #[inline]
+    pub fn tick(&mut self, c: usize, u: f32) -> f32 {
+        let u = u.clamp(-64.0, 64.0);
+        let f = (1.0 + u * u).sqrt();
+        let w = (u + self.u[c]) / (f + self.f[c]);
+        (self.u[c], self.f[c]) = (u, f);
+        self.y[c] = (1.0 + Self::LIFT) * w - Self::LIFT * self.y[c];
+        self.y[c]
+    }
+    /// The level to give back at drive `g`: what sits at `REF` stays as loud; quieter comes up, peaks come down.
+    #[inline]
+    pub fn makeup(g: f32) -> f32 {
+        (1.0 + g * g * Self::REF * Self::REF).sqrt() / (g * (1.0 + Self::REF * Self::REF).sqrt())
+    }
+}
+
+/// How much the resonance is damped by its own level, and how fast that level is followed.
+const DAMP: f32 = 0.5;
+const DAMP_MS: f32 = 1.0;
+/// The most drive: 1 + this (16 dB).
+const DRIVE: f32 = 5.0;
+/// Octaves of travel from the knob's centre over which the resonance comes in: low-pass (from 18 kHz), high-pass
+/// (from 20 Hz: there by 50 Hz, so the kick gets its bump as the bass goes).
+const RES_IN: (f32, f32) = (1.5, 1.3);
 /// Q of the first stage; of the second at resonance 0 and 1.
 const Q1: f32 = 0.54;
 const Q2: (f32, f32) = (0.95, 12.0);
@@ -76,7 +135,12 @@ pub struct DjFilter {
     res: Smooth,
     narrow: Smooth,
     drive: Smooth,
-    dist: Drive,
+    dist: Soft,
+    /// The resonance's level, as its damping follows it (four lanes, as `Svf2`), and how fast.
+    env: [f32; 4],
+    env_k: f32,
+    /// Where the last block left the resonance's damping and the level that goes with it.
+    last: Option<(f32, f32)>,
 }
 
 impl DjFilter {
@@ -97,12 +161,16 @@ impl DjFilter {
             res: Smooth::new(s.resonance as f32, sr, 15.0),
             narrow: Smooth::new(0.0, sr, 15.0),
             drive: Smooth::new(0.0, sr, 15.0),
-            dist: Drive::default(),
+            dist: Soft::default(),
+            env: [0.0; 4],
+            env_k: 1.0 - (-1.0 / (DAMP_MS * 0.001 * sr)).exp(),
+            last: None,
         }
     }
     pub fn reset(&mut self) {
         self.lp.iter_mut().chain(&mut self.hp).chain(&mut self.skirt).for_each(|f| f.reset());
         self.dist.reset();
+        self.env = [0.0; 4];
     }
     pub fn set_knob(&mut self, v: f64) {
         self.knob = v.clamp(0.0, 1.0);
@@ -138,7 +206,7 @@ impl DjFilter {
             return;
         }
         // The settings glide too, one step a block (between the steps they are drawn straight).
-        let mut step = |s: &mut Smooth| {
+        let step = |s: &mut Smooth| {
             let was = s.value;
             (0..m).for_each(|_| {
                 s.next();
@@ -146,8 +214,14 @@ impl DjFilter {
             (was, s.value - was)
         };
         let (res, narrow, drive) = (step(&mut self.res), step(&mut self.narrow), step(&mut self.drive));
-        let k_of = |r: f32| 1.0 / (Q2.0 * (Q2.1 / Q2.0).powf(r));
-        let (k0, k1) = (k_of(res.0), k_of(res.0 + res.1));
+        // The resonance comes in with the knob's travel (by where the cutoff is now, so it glides with it).
+        let near = |oct: f32, span: f32| crate::fx::kit::smoothstep((oct / span).clamp(0.0, 1.0));
+        let come = near((18000.0 / self.fc[0]).log2(), RES_IN.0).max(near((self.fc[1] / 20.0).log2(), RES_IN.1));
+        let r = (res.0 + res.1) * come;
+        // (A high resonance is turned down a little, so the sweep doesn't jump out.)
+        let now = (1.0 / (Q2.0 * (Q2.1 / Q2.0).powf(r)), 1.0 / (1.0 + 0.3 * (r - 0.4).max(0.0)));
+        let ((k0, lvl0), (k1, lvl1)) = (self.last.unwrap_or(now), now);
+        self.last = Some(now);
         let mut wet = [[0f32; 2]; EQ_BLOCK];
         for w in &mut wet[..m] {
             *w = [self.wet[0].next(), self.wet[1].next()];
@@ -155,11 +229,11 @@ impl DjFilter {
         if !off && (drive.0 > 0.0 || drive.1 != 0.0) {
             for (f, fr) in x.chunks_exact_mut(2).enumerate() {
                 let d = drive.0 + drive.1 * f as f32 / m as f32;
-                let g = 1.0 + 7.0 * d;
+                let g = 1.0 + DRIVE * d;
                 let mix = (d * 6.0).min(1.0) * (wet[f][0] + wet[f][1]).min(1.0);
-                let lvl = Drive::makeup(g);
+                let lvl = Soft::makeup(g);
                 for c in 0..2 {
-                    fr[c] += (self.dist.tick(c, fr[c], g) * lvl - fr[c]) * mix;
+                    fr[c] += (self.dist.tick(c, fr[c] * g) * lvl - fr[c]) * mix;
                 }
             }
         }
@@ -170,6 +244,10 @@ impl DjFilter {
         s1.set_g(g1);
         s2.k = V4::splat(k1);
         s2.set_g(g1);
+        let (mut env, env_k, damp) = (V4::new(self.env), V4::splat(self.env_k), V4::splat(DAMP));
+        if off {
+            env = V4::splat(0.0);
+        }
         for (f, fr) in x.chunks_exact_mut(2).enumerate() {
             let t = (f + 1) as f32 / m as f32;
             let mut g = g1;
@@ -183,7 +261,8 @@ impl DjFilter {
                 }
             } else {
                 // The resonance, damped by how loud it is.
-                s2.k = V4::splat(k0 + (k1 - k0) * t) + s2.band * s2.band * V4::splat(DAMP);
+                env = env + (s2.band * s2.band - env) * env_k;
+                s2.k = V4::splat(k0 + (k1 - k0) * t) + env * damp;
                 s2.set_g(g);
             }
             let v = V4::pair([fr[0], fr[1]]);
@@ -194,12 +273,12 @@ impl DjFilter {
             let [wl, wh] = wet[f];
             if wl != 0.0 || wh != 0.0 {
                 let high = s2.high(first, low, band);
-                // (A high resonance is turned down a little, so the sweep doesn't jump out.)
-                let lvl = 1.0 / (1.0 + 0.6 * (res.0 + res.1 * t - 0.4).max(0.0));
+                let lvl = lvl0 + (lvl1 - lvl0) * t;
                 let y = v * V4::splat(1.0 - wl - wh) + low * V4::splat(wl * lvl) + high.hi_hi(high) * V4::splat(wh * lvl);
                 fr.copy_from_slice(&y.low2());
             }
         }
+        self.env = env.flush().array();
         let (a, b) = (s1.state(), s2.state());
         (self.lp[0].ic1, self.lp[0].ic2) = a[0];
         (self.hp[0].ic1, self.hp[0].ic2) = a[1];
