@@ -204,6 +204,13 @@ pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
     })
 }
 
+/// [ctlview] Controls some of rekordbox's files have commented out although the unit sends them (rekordbox reads them
+/// another way on those units; the same messages are ordinary rows in its files for the units next to them). Skipping
+/// them left the DDJ-FLX10, 1000, 800 … without jogs, channel faders and crossfader. Only these rows, by exact name;
+/// every other '#' row stays a comment.
+const COMMENTED_OUT: [&str; 8] =
+    ["JogScratch", "JogPitchBend", "JogSearch", "JogTouch", "WheelPitchBend", "WheelSearch", "CrossFader", "ChannelFader"];
+
 /// [fx] Colour FX type from the CSV comment ("CFX SPACE On/Off").
 fn colour_from_comment(c: &str) -> Option<&'static str> {
     let c = c.to_uppercase();
@@ -443,7 +450,9 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
     let mut seen_led: HashSet<u16> = HashSet::new();
     let mut decks = 0u8;
     let mut midi_out_interval: Option<String> = None;
-    for line in text.lines() {
+    // The commented-out control rows come last: whatever an ordinary row uses stays with that row.
+    let commented = text.lines().filter_map(|l| l.strip_prefix('#')).filter(|l| COMMENTED_OUT.contains(&l.split(',').next().unwrap_or("").trim()));
+    for line in text.lines().chain(commented) {
         let line = line.trim_end_matches('\r');
         if let Some(rest) = line.strip_prefix("@file") {
             if let Some(n) = rest.split(',').nth(2).filter(|s| !s.is_empty()) {
