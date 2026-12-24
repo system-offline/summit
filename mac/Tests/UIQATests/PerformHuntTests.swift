@@ -112,5 +112,42 @@ extension UIQA {
             #expect(letters() == ["A", "B"], "\(letters())")
         }
     }
+
+    /// Library and Playlists: after typing in a search, a click on a song (or Return, ↓ in the Library's own) gives the
+    /// list the keys.
+    @Test(arguments: ["library", "playlists"]) func aClickOnASongTakesTheKeys(_ screen: String) async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let b = BrowseModel.shared
+            b.filter = ""; b.trackFilter = TrackFilter(); defer { b.filter = "" }
+            let app = AppModel(route: screen == "library" ? Route(.library, "songs") : Route(.playlists, "1"), snapshot: true)
+            var p = try ResponsivenessTests.payload(3_000)
+            p.playlists = [Playlist(id: 1, name: "Playlist 1", ids: (0..<60).map { "t\($0)" })]
+            app.library.apply(p)
+            let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(1.5)
+            let hand = PerformDragTests.Hand(h: h)
+            let table = try #require(ResponsivenessTests.table(h)), field = try #require(
+                PerformSetTests.find(h.window.contentView, NSTextField.self).first { $0.isEditable && !$0.isHiddenOrVeiled && $0.visibleRect.width > 20 && (screen == "library" ? $0 is LibFilterTextField : true) })
+            @MainActor func type(_ s: String, _ k: UInt16) { NSApp.sendEvent(hand.key(s, k)); NSApp.sendEvent(hand.key(s, k, .keyUp)); h.pump(0.1) }
+            @MainActor func click(row: Int) {
+                let r = table.rect(ofRow: row), w = table.convert(CGPoint(x: r.minX + 260, y: r.midY), to: nil)
+                PerformScriptedSetTests.tableClick(hand, CGPoint(x: w.x, y: h.host.bounds.height - w.y)); h.pump(0.2)
+            }
+            #expect(h.window.makeFirstResponder(field)); type("1", 18)
+            h.pump(0.4)
+            #expect(h.window.firstResponder is NSText)
+            click(row: 1)
+            #expect(h.window.firstResponder === table && table.selectedRow == 1, "\(String(describing: h.window.firstResponder.map { Swift.type(of: $0) })) row \(table.selectedRow)")
+            guard screen == "library" else { return }
+            for (c, k) in [("\r", 36), ("\u{F701}", 125)] as [(String, UInt16)] {
+                table.deselectAll(nil)
+                #expect(h.window.makeFirstResponder(field)); type("2", 19)
+                type(c, k); h.pump(0.5)
+                #expect(h.window.firstResponder === table && table.selectedRow == 0 && table.numberOfRows < 3_000, "key \(k): \(String(describing: h.window.firstResponder.map { Swift.type(of: $0) })) row \(table.selectedRow) of \(table.numberOfRows)")
+            }
+        }
+    }
 }
 }
