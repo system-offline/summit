@@ -24,6 +24,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Flanger, Phaser, Filter, Trans, Noise and Mobius rebuilt:** much deeper sweeps that peak on the beat, with your bass and volume left alone. Color Sweep now really cuts a hole on the left and narrows to a band on the right.
 - **Smash and Crush are new.** Smash right makes a drop denser without touching the kick or the loudness; left goes from warm to filthy with the bass kept solid. Crush sounds like an old sampler (crunchy to the left, thin and glassy to the right) instead of dropping in level.
 - **New Echo, Ping Pong, Spiral and Dub Echo:** warm tape repeats that stay clear and on the beat, sit back under the track, and come forward when you pull the fader, with much longer tails at high depth. Change the beats mid-echo and Echo, Ping Pong and Delay land on the new time cleanly, while Spiral bends like tape.
+- **Roll, Helix, Vinyl Brake and Pitch rebuilt.** Rolls lock to the grid with the kick's attack whole, and halve or double instantly. Pitch keeps drums tight and single. Helix climbs an octave with every halving and freezes at full depth. Vinyl Brake slows like a real platter and drops back in clean.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

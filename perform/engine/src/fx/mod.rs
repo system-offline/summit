@@ -19,6 +19,7 @@ pub mod kit;
 pub mod modulation;
 pub mod reverb;
 pub mod smash;
+pub mod time;
 pub mod unit;
 
 use serde::{Deserialize, Serialize};
