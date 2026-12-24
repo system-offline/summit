@@ -377,6 +377,16 @@ fn check(b: &mut Booth, what: &str) -> Result<(), String> {
             let s = b.snap();
             ok(held && !d0(&s).scratch && d0(&s).playing, format!("held {held}, at {p:.2}"))
         }
+        "VINYL off with a hand on the platter" => {
+            b.down("touch", 0);
+            b.run(0.1);
+            b.press("vinyl", 0);
+            b.run(0.1);
+            b.up("touch", 0);
+            b.run(1.0);
+            let s = b.snap();
+            ok(!d0(&s).scratch && d0(&s).speed > 0.9, format!("the deck stays held: speed {:.2}", d0(&s).speed))
+        }
         "a quarter turn = 0.45 s" => {
             b.down("touch", 1);
             b.run(0.1);
@@ -580,6 +590,7 @@ fn checks() -> Vec<(&'static str, &'static [Model])> {
         ("key_sync", F), ("keylock", &[Az]), ("quantize", F), ("slip", F), ("slip_reverse (held)", &[Flx10]), ("tempo_reset", F),
         ("tempo range", A), ("tempo", A), ("loop_in, loop_out", A), ("loop_4", A), ("loop_4 again (out)", A), ("halve and double a loop", D),
         ("jump_fwd", F), ("jump_back", F), ("memory cue: set, call back", A), ("touch + jog_top (scratch)", A), ("a quarter turn = 0.45 s", A),
+        ("VINYL off with a hand on the platter", &[Az]),
         ("jog_side (bend)", A), ("trim", D), ("eq_high", D), ("eq_mid", D), ("eq_low", D), ("fader", D), ("crossfader", D),
         ("colour", D), ("pfl", D), ("crossfader assign", &[Flx10]),
         ("colour type buttons", &[Flx10]), ("stem buttons", &[Flx10]), ("Beat FX: echo, channel 1, on, off", D), ("Beat FX on channel 2", &[Flx4]),
@@ -602,6 +613,9 @@ const KNOWN: &[(Model, &str)] = &[
     // Summit takes 720 ticks a turn; an owner of the unit measured about 1500 (Mixxx PR 16539). If
     // that is right every scratch goes twice as far. Only the unit can tell.
     (Model::Flx10, "a quarter turn = 0.45 s"),
+    // 90 20 7F, 90 12 7F, 90 20 00: the release is dropped because VINYL is off by then
+    // (xdjaz_map.rs), and the deck stays silent.
+    (Model::Az, "VINYL off with a hand on the platter"),
     // The map format has no such action yet.
     (Model::Flx10, "slip"),
     (Model::Flx10, "slip_reverse (held)"),
