@@ -367,7 +367,7 @@ extension UIQA {
             defer { P.show(); (P.allowed, P.onHide, P.onShow, PerformHold.buttonDown) = was }
             var hides = 0, shows = 0, ok = true
             P.allowed = { ok }; P.onHide = { hides += 1 }; P.onShow = { shows += 1 }
-            let k = try #require(PerformDragTests.shown(h, PerformKnobView.self).first { $0.accessibilityLabel() == PerfS.filter })
+            let k = try #require(PerformDragTests.filterKnob(h, m))
             let p = hand.middle(k), way = PerformDragTests.line(p, CGVector(dx: 0, dy: -30), 24), nc = NotificationCenter.default
 
             /// One drag, with something happening at its 8th move; the pointer afterwards, and right after that moment.

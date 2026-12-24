@@ -71,6 +71,14 @@ extension UIQA {
         }
     }
 
+    /// Deck A's FILTER knob: the one that follows it (the first in the view tree can be another deck's).
+    static func filterKnob(_ h: UIHost, _ m: PerformModel) -> PerformKnobView? {
+        let was = m.decks[0].filter
+        m.setFilter(0, 0.83); h.pump(0.05)
+        defer { m.setFilter(0, was); h.pump(0.05) }
+        return shown(h, PerformKnobView.self).first { $0.accessibilityLabel() == PerfS.filter && abs($0.shownValue - 0.83) < 0.005 }
+    }
+
     @Test(arguments: [2, 4, 6]) func everyFaderFollowsAWholeDrag(_ decks: Int) async throws {
         try await Self.perform(decks) { h, hand, m in
             let faders = Self.shown(h, PerformLiveFaderView.self)
@@ -96,7 +104,7 @@ extension UIQA {
     /// Straight, slanted, in a curve, in many small pulls, quickly caught again: the knob goes all the way with the hand.
     @Test func aKnobGoesAlongWithAnyHand() async throws {
         try await Self.perform(4) { h, hand, m in
-            let k = try #require(Self.shown(h, PerformKnobView.self).first { $0.accessibilityLabel() == PerfS.filter })
+            let k = try #require(Self.filterKnob(h, m))
             let p = hand.middle(k)
             @MainActor func at(_ x: Double) { m.setFilter(0, x); h.pump(0.02) }
             at(0.5); hand.hold(Self.line(p, CGVector(dx: -40, dy: -60)))
@@ -129,7 +137,7 @@ extension UIQA {
     @Test func theAppRunsOnWhileAKnobIsHeld() async throws {
         final class Counter: PerformFrameSink { var n = 0; func render(_ m: PerformModel) { n += 1 } }
         try await Self.perform(4) { h, hand, m in
-            let k = try #require(Self.shown(h, PerformKnobView.self).first { $0.accessibilityLabel() == PerfS.filter })
+            let k = try #require(Self.filterKnob(h, m))
             let p = hand.middle(k)
             let c = Counter(); m.addSink(c); defer { m.removeSink(c) }
             var keys = 0, rights = 0

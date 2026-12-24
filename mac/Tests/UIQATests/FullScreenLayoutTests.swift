@@ -23,7 +23,8 @@ extension UIQA {
                 let tag = "\(screen.rawValue) \(Int(size.width))×\(Int(size.height)) \(decks) decks"
                 #expect(h.actualSize == size, "\(tag): window is \(h.actualSize)")
                 let all = UIAnchors.frames.filter { $0.value.width > 0 && $0.value.height > 0 }
-                let out = UIGeometry.outside(all, bounds: CGRect(origin: .zero, size: size))
+                // (Settings is one long page that scrolls: below the fold is not off screen.)
+                let out = UIGeometry.outside(all, bounds: CGRect(origin: .zero, size: size)).filter { screen != .settings || all[$0]!.minX < 0 || all[$0]!.maxX > size.width }
                 #expect(out.isEmpty, "\(tag): off screen: \(out.map { "\($0) \(all[$0]!)" })")
                 if screen == .perform {
                     for d in 0..<decks {

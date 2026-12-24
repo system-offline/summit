@@ -110,7 +110,7 @@ extension UIQA {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
             let out = AudioOutputModel.shared, before = out.choice, m = PerformModel()
-            defer { out.set(before); m.stopAudio(); out.engine = PerformModel.shared.engine }
+            defer { out.set(before); m.stopAudio(); out.engine = PerformModel.shared.engine; PerformModel.shared.engine.map(SamplerModel.shared.engineStarted) }
             out.engine = nil
             m.startAudioInBackground()
             out.choose(OutputDeviceEntry(uid: "test-uid", name: "Test interface", channels: 4))
@@ -305,7 +305,7 @@ extension UIQA {
             let api = APIClient(base: URL(string: "http://test.invalid/")!, configuration: cfg)
             let m = PerformModel()
             m.api = api
-            defer { m.stopAudio(); AudioOutputModel.shared.engine = PerformModel.shared.engine }
+            defer { m.stopAudio(); AudioOutputModel.shared.engine = PerformModel.shared.engine; PerformModel.shared.engine.map(SamplerModel.shared.engineStarted) }   // (the app has one PerformModel; this second one took the sampler)
             m.startAudio()
             m.load("x", deck: 0)
             #expect(m.loadingIDs[0] == "x")

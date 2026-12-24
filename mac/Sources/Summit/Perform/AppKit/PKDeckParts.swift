@@ -458,7 +458,7 @@ import SwiftUI
         }
     }
     override func hitTest(_ p: NSPoint) -> NSView? {
-        guard shown, let sv = superview else { return nil }
+        guard shown, !isHidden, let sv = superview else { return nil }   // (no room in the header: hidden, over Eject)
         let q = convert(p, from: sv)
         if role.frame.contains(q), let h = role.hitTest(q) { return h }
         return q.x >= bounds.width - buttonW && bounds.contains(q) ? self : nil

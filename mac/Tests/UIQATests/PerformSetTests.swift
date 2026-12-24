@@ -25,6 +25,12 @@ extension UIQA {
                 let m = PerformModel.shared
                 defer { for d in 0..<PerformModel.maxDecks where m.decks[d].playing { m.togglePlay(d) }; h.pump(0.2) }
                 if m.engine == nil { m.startAudio(); h.pump(0.3) }   // (an earlier suite pressed Stop Audio, which is remembered)
+                // Every test starts from decks at rest: SYNC and the knobs stay as an earlier one left them (as they do for a DJ).
+                for d in 0..<PerformModel.maxDecks {
+                    if m.decks[d].synced { m.sync(d) }
+                    m.setFilter(d, 0.5); m.setPitch(d, 0)
+                }
+                h.pump(0.1)
                 try await body(h, app, m)
             }
         }

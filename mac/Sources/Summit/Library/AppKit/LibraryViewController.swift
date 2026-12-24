@@ -822,7 +822,7 @@ final class LibPaneDivider: LKView {
     }
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let s = superview else { return nil }
+        guard !isHidden, let s = superview else { return nil }
         let p = convert(point, from: s)
         return p.x >= -3 && p.x <= 4 && p.y >= 0 && p.y <= bounds.height ? self : nil
     }
