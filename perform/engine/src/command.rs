@@ -233,6 +233,15 @@ pub enum Command {
     ColourSelect { kind: crate::fx::ColourKind },
     /// [fx] Colour FX knob of a channel: 0..1, 0.5 = off.
     Colour { deck: u8, value: f64 },
+    /// [units] Encoder steps, counted in the engine: two clicks inside one audio block are two steps.
+    /// The effect `dir` places on in `FxKind::ALL` (wraps).
+    FxKindStep { unit: u8, dir: i8 },
+    /// [units] The channel `dir` places on: decks 0..`decks`-1, then the master (wraps).
+    FxChannelStep { unit: u8, dir: i8, decks: u8 },
+    /// [units] Flip these ranges (bits 1 low, 2 mid, 4 high). The last one lit stays on.
+    FxBandToggle { unit: u8, bands: u8 },
+    /// [units] One of the three `FilterShape` values, the others stay: `knob` 0 resonance, 1 width, 2 drive.
+    FilterKnob { knob: u8, value: f64 },
     /// [build] The flavor of the one-knob build, for all decks.
     BuildSelect { kind: crate::fx::BuildKind },
     /// [build] The build knob of a deck: 0..1, 0.5 = off; right thins out, left closes down. Turned home it lets go on
@@ -326,6 +335,10 @@ impl Command {
             Command::FxBands { unit, bands } => (unit as usize) < crate::fx::FX_UNITS && bands <= 7,
             Command::FxTempo { bpm } => bpm == 0.0 || (20.0..=400.0).contains(&bpm),
             Command::ColourParam { value, .. } => value.is_finite(),
+            Command::FxKindStep { unit, .. } => (unit as usize) < crate::fx::FX_UNITS,
+            Command::FxChannelStep { unit, decks, .. } => (unit as usize) < crate::fx::FX_UNITS && (1..=DECKS as u8).contains(&decks),
+            Command::FxBandToggle { unit, bands } => (unit as usize) < crate::fx::FX_UNITS && (1..=7).contains(&bands),
+            Command::FilterKnob { knob, value } => knob <= 2 && value.is_finite(),
             Command::FxDepth { unit, value } => (unit as usize) < crate::fx::FX_UNITS && value.is_finite(),
             Command::FxChannel { unit, channel } => {
                 (unit as usize) < crate::fx::FX_UNITS && ((channel as usize) < DECKS || channel == crate::fx::MASTER)
@@ -459,6 +472,10 @@ impl Command {
             | Command::FxBands { .. }
             | Command::FxTempo { .. }
             | Command::ColourParam { .. }
+            | Command::FxKindStep { .. }
+            | Command::FxChannelStep { .. }
+            | Command::FxBandToggle { .. }
+            | Command::FilterKnob { .. }
             | Command::StemPart { .. } => {
                 if !self.is_valid() {
                     return Err(format!(

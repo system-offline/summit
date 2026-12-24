@@ -134,6 +134,12 @@ fn runner_matches_mapper() {
             let cut = if r.below(5) == 0 { r.below(bytes.len() as u64) as usize } else { bytes.len() };
             let a = [old.feed(&bytes[..cut], &s), old.feed(&bytes[cut..], &s)].concat();
             let b = [new.feed(&bytes[..cut], &s), new.feed(&bytes[cut..], &s)].concat();
+            // [units] The old one left the platter held when vinyl mode was switched off under the hand; now every
+            // press that went out is let go.
+            let let_go = |c: &Command| matches!(c, Command::JogTouch { down: false, .. } | Command::Cue { down: false, .. });
+            if a != b && b.iter().filter(|c| !a.contains(c)).all(let_go) && a.iter().all(|c| b.contains(c)) {
+                continue;
+            }
             assert_eq!(a, b, "seed {seed} step {step}: {bytes:02X?}");
             let (la, lb) = (old.log.back(), new.log.back());
             if let (Some(la), Some(lb)) = (la, lb) {

@@ -3,6 +3,7 @@
 //! JSON API the app's Controllers screen calls ([`api`]). See perform/CONTROLLERS.md.
 
 pub mod api;
+pub mod known;
 pub mod map;
 pub mod rekordbox;
 pub mod runner;

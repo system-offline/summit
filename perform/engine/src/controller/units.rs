@@ -1,174 +1,295 @@
-//! [ctlview] Which plugged-in controller connects by itself, with which map, and the user's settings per unit. Only
-//! names and files: no MIDI here, and nothing that assumes one controller at a time (`candidates` lists every unit that
-//! should be connected and isn't).
+//! [units] Several controllers at the same time. Each [`Unit`] has its own map and [`Runner`] (shift, held buttons, soft
+//! takeover, 14-bit pairs, MIDI learn), its own port and its own lights. Unit 0 is always there: the controller the
+//! engine finds by itself, or the one the app connects. More are added by the app (`unit.add`): the box beside it.
+//! The XDJ-AZ has its own path (xdjaz.rs) and runs next to any of them.
+//!
+//! What one unit does reaches the others only as "this value moved": their knob for it must pass the new value before it
+//! takes over (last one wins, no jump). That note is given after the unit's own commands are on their way, and no thread
+//! ever holds two units' locks, so a unit's delay does not depend on the others. Nothing here runs on the audio thread.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use serde::{Deserialize, Serialize};
+use super::map::ControllerMap;
+use super::Runner;
+use crate::engine::{Engine, Inner};
 
-use super::map::{builtin_maps, ControllerMap};
-use super::rekordbox::{self, CsvFile};
+/// Most controllers at once (unit 0 included).
+pub const MAX_UNITS: usize = 8;
 
-/// The user's settings for one unit, by its port name.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UnitPrefs {
-    /// Connect when it is plugged in.
-    pub auto: bool,
-    /// Measured jog ticks per turn (none: the map's).
-    pub jog_ticks: Option<f64>,
-    /// The unit's MASTER LEVEL and HEADPHONES knobs turn its own sound: Summit leaves its levels alone.
-    pub leave_levels: bool,
+pub(crate) struct Unit {
+    pub id: u32,
+    pub mapper: Mutex<Runner>,
+    pub force_leds: AtomicBool,
+    /// When all its lights are sent once more (`RELIGHT_AFTER`).
+    pub relight: Mutex<Vec<std::time::Instant>>,
+    /// Off: its port is closed and its messages are dropped until it is switched on again.
+    pub on: AtomicBool,
+    /// The port wanted. Unit 0 follows the port the engine or the app chose (`MidiIo`).
+    pub port: String,
+    /// The port its map is for (none: the start map).
+    pub mapped: Mutex<Option<String>>,
+    /// No real port (tests, simulated units): connected or not, and what would have been sent to it.
+    pub virt: Option<Mutex<Virtual>>,
+    #[cfg(all(feature = "midi", not(target_os = "android")))]
+    pub midi: Mutex<crate::midi_io::MidiIo>,
 }
-
-impl Default for UnitPrefs {
-    fn default() -> UnitPrefs {
-        UnitPrefs { auto: true, jog_ticks: None, leave_levels: false }
-    }
-}
-
-/// Plausible jog ticks per turn (a measurement outside is a slip of the hand).
-pub const JOG_TICKS: std::ops::RangeInclusive<f64> = 100.0..=40000.0;
 
 #[derive(Default)]
-pub struct Units {
-    /// The app has said how it wants it (`units.set`); before that only the built-in controller connects.
-    pub ready: bool,
-    /// The user's saved maps.
-    pub dir: Option<PathBuf>,
-    /// rekordbox's bundled maps (none: where rekordbox installs them).
-    pub rekordbox_dir: Option<PathBuf>,
-    pub prefs: HashMap<String, UnitPrefs>,
-    files: Option<Vec<CsvFile>>,
+pub(crate) struct Virtual {
+    pub connected: bool,
+    pub out: Vec<u8>,
 }
 
-/// The XDJ-AZ has its own connection (`xdjaz.rs`).
-fn own_connection(port: &str) -> bool {
-    port.to_uppercase().contains("XDJ-AZ")
-}
-
-fn has_port(m: &ControllerMap, port: &str) -> bool {
-    let p = port.to_lowercase();
-    m.ports.iter().any(|x| !x.is_empty() && p.contains(&x.to_lowercase()))
-}
-
-fn saved(dir: &Path) -> Vec<ControllerMap> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
-    files.sort();
-    files.iter().filter_map(|p| ControllerMap::from_json(&std::fs::read_to_string(p).ok()?).ok()).collect()
-}
-
-impl Units {
-    pub fn prefs(&self, port: &str) -> UnitPrefs {
-        self.prefs.get(port).cloned().unwrap_or_default()
+impl Unit {
+    pub fn new(id: u32, port: &str, runner: Runner, virt: bool, auto: bool) -> Unit {
+        let _ = auto;
+        Unit {
+            id,
+            mapper: Mutex::new(runner),
+            force_leds: AtomicBool::new(false),
+            relight: Default::default(),
+            on: AtomicBool::new(true),
+            port: port.into(),
+            mapped: Mutex::new(None),
+            virt: virt.then(Default::default),
+            #[cfg(all(feature = "midi", not(target_os = "android")))]
+            midi: Mutex::new(if port.is_empty() { crate::midi_io::MidiIo::new(auto) } else { crate::midi_io::MidiIo::exactly(port, auto) }),
+        }
     }
 
-    /// The map a controller gets: the user's own, a built-in one, or rekordbox's for exactly this unit. None: unknown.
-    pub fn map_for(&mut self, port: &str) -> Option<ControllerMap> {
-        if own_connection(port) {
-            return None;
+    pub fn runner(&self) -> MutexGuard<'_, Runner> {
+        self.mapper.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Connected, and the port's name.
+    pub fn connection(&self) -> (bool, Option<String>) {
+        if let Some(v) = &self.virt {
+            let c = v.lock().unwrap_or_else(|e| e.into_inner()).connected;
+            return (c, c.then(|| self.port.clone()));
         }
-        let mine = self.dir.as_deref().map(saved).unwrap_or_default();
-        let mut m = match mine.into_iter().chain(builtin_maps()).find(|m| has_port(m, port)) {
-            Some(m) => m,
-            None => {
-                let dir = self.rekordbox_dir.clone();
-                let files = self.files.get_or_insert_with(|| rekordbox::list(dir.as_deref()).unwrap_or_default());
-                let p = port.to_lowercase();
-                // The longest name: "DDJ-SX2" is not a "DDJ-SX".
-                let f = files.iter().filter(|f| !f.name.is_empty() && p.contains(&f.name.to_lowercase())).max_by_key(|f| f.name.len())?;
-                let mut m = rekordbox::import_file(Path::new(&f.path)).ok()?.map;
-                m.ports = vec![port.to_string()];
-                m
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        {
+            let m = self.midi.lock().unwrap_or_else(|e| e.into_inner());
+            if m.connected() {
+                return (true, m.port.clone());
             }
+        }
+        (false, None)
+    }
+}
+
+impl Unit {
+    /// All lights again a moment after it was plugged in: some ignore what arrives while they start.
+    pub fn relight_when_due(&self) {
+        let mut l = self.relight.lock().unwrap_or_else(|e| e.into_inner());
+        let (n, now) = (l.len(), std::time::Instant::now());
+        l.retain(|t| *t > now);
+        if l.len() < n {
+            self.force_leds.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The port this unit has or waits for.
+    pub fn port_now(&self) -> Option<String> {
+        self.connection().1.or_else(|| (!self.port.is_empty()).then(|| self.port.clone())).or_else(|| self.last_port())
+    }
+
+    /// The port a switched-off unit had.
+    pub fn last_port(&self) -> Option<String> {
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        if !self.on.load(Ordering::SeqCst) {
+            return self.midi.lock().unwrap_or_else(|e| e.into_inner()).last.clone();
+        }
+        None
+    }
+}
+
+impl Inner {
+    pub(crate) fn units(&self) -> Vec<Arc<Unit>> {
+        self.units.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn unit(&self, id: u32) -> Result<Arc<Unit>, String> {
+        self.units.read().unwrap_or_else(|e| e.into_inner()).iter().find(|u| u.id == id).cloned().ok_or_else(|| format!("no controller {id}"))
+    }
+
+    /// Raw MIDI from unit `u` that arrived at host time `t` (seconds).
+    pub(crate) fn unit_midi_in(&self, u: &Unit, bytes: &[u8], t: f64) {
+        let snap = self.snapshot();
+        let keys: Vec<String> = {
+            // The lock is kept until the commands are sent: a press can't overtake `unit_gone`'s release.
+            let mut r = u.runner();
+            if !u.on.load(Ordering::SeqCst) {
+                return;
+            }
+            let cmds = r.feed_at(bytes, &snap, t);
+            let keys = cmds.iter().flat_map(Runner::takeover_keys).collect();
+            self.controller_commands_at(cmds, t);
+            keys
         };
-        if let Some(t) = self.prefs(port).jog_ticks.filter(|t| JOG_TICKS.contains(t)) {
-            m.options.jog_ticks_per_rev = t;
-        }
-        Some(m)
+        self.ctl_changed();
+        self.tell_units(&keys, Some(u.id));
     }
 
-    /// Every plugged-in known unit that should be connected and isn't, in port order.
-    pub fn candidates(&mut self, ports: &[String], connected: &[String]) -> Vec<(String, ControllerMap)> {
-        if !self.ready {
-            return Vec::new();
+    /// Every other unit's knobs for what moved (`Runner::takeover_keys`) wait until they pass the new value.
+    pub(crate) fn tell_units(&self, keys: &[String], from: Option<u32>) {
+        if keys.is_empty() {
+            return;
         }
-        let mut v = Vec::new();
-        for p in ports {
-            if !connected.contains(p) && self.prefs(p).auto {
-                if let Some(m) = self.map_for(p) {
-                    v.push((p.clone(), m));
-                }
+        let units = self.units.read().unwrap_or_else(|e| e.into_inner());
+        for o in units.iter().filter(|o| Some(o.id) != from) {
+            let mut r = o.runner();
+            keys.iter().for_each(|k| r.note_other(k));
+        }
+    }
+
+    /// Unit `u` is gone (unplugged, switched off, removed): what its buttons held is let go, the music plays on.
+    pub(crate) fn unit_gone(&self, u: &Unit) {
+        {
+            let mut r = u.runner();
+            let up = r.let_go();
+            self.controller_commands(up);
+        }
+        self.ctl_changed();
+    }
+
+    /// Unit `u` is there (again): fresh state, all its lights.
+    pub(crate) fn unit_back(&self, u: &Unit) {
+        self.unit_gone(u);
+        {
+            let mut r = u.runner();
+            r.connected(self.snapshot().decks.iter().any(|d| d.playing));
+        }
+        u.force_leds.store(true, Ordering::SeqCst);
+        *u.relight.lock().unwrap_or_else(|e| e.into_inner()) = crate::engine::RELIGHT_AFTER.iter().map(|d| std::time::Instant::now() + *d).collect();
+        self.ctl_changed();
+    }
+
+    /// Light bytes of unit `u` that changed since the last call.
+    pub(crate) fn unit_leds(&self, u: &Unit) -> Vec<u8> {
+        let snap = self.snapshot();
+        let force = u.force_leds.swap(false, Ordering::SeqCst);
+        u.runner().led_updates(&snap, force)
+    }
+
+    /// Add a controller on `port` (its exact name) with its own map; it connects now or when it is plugged in, and
+    /// again after every replug. The unit already on that port is returned as it is. `virt`: no real port is opened.
+    pub(crate) fn unit_add(&self, port: &str, map: ControllerMap, virt: bool) -> Result<u32, String> {
+        if port.is_empty() {
+            return Err("a controller needs a port name".into());
+        }
+        if port.to_uppercase().contains("XDJ-AZ") {
+            return Err("the XDJ-AZ connects by itself".into());
+        }
+        let inner = self;
+        if inner.main.connection().1.as_deref() == Some(port) {
+            return Err(format!("\"{port}\" is already the main controller"));
+        }
+        let id = {
+            let mut units = inner.units.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(u) = units.iter().find(|u| u.id != 0 && u.port == port) {
+                return Ok(u.id);
             }
-        }
-        v
+            if units.len() >= MAX_UNITS {
+                return Err(format!("at most {MAX_UNITS} controllers"));
+            }
+            let id = units.iter().map(|u| u.id).max().unwrap_or(0) + 1;
+            let mut r = Runner::with_map(map);
+            r.live = true;
+            units.push(Arc::new(Unit::new(id, port, r, virt, !virt)));
+            id
+        };
+        inner.scan_wake.notify();
+        inner.ctl_changed();
+        Ok(id)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::command::Command;
-
-    fn v(s: &[&str]) -> Vec<String> {
-        s.iter().map(|s| s.to_string()).collect()
-    }
-    fn have() -> bool {
-        Path::new(rekordbox::DEFAULT_DIR).exists()
+impl Engine {
+    /// See `Inner::unit_add`.
+    pub fn unit_add(&self, port: &str, map: ControllerMap, virt: bool) -> Result<u32, String> {
+        self.inner.unit_add(port, map, virt)
     }
 
-    #[test]
-    fn known_units_are_picked_and_others_left_alone() {
-        let mut u = Units::default();
-        let ports = v(&["IAC Driver Bus 1", "DDJ-FLX10", "XDJ-AZ", "DJControl Mix Ultra", "DDJ-FLX4"]);
-        assert!(u.candidates(&ports, &[]).is_empty(), "nothing before the app has said how");
-        u.ready = true;
-        let names = |u: &mut Units, c: &[String]| u.candidates(&ports, c).into_iter().map(|(p, _)| p).collect::<Vec<_>>();
-        if !have() {
-            assert_eq!(names(&mut u, &[]), v(&["DJControl Mix Ultra"]));
-            return;
+    /// Take a controller away (not unit 0).
+    pub fn unit_remove(&self, id: u32) -> Result<(), String> {
+        if id == 0 {
+            return Err("the main controller stays; switch it off instead".into());
         }
-        assert_eq!(names(&mut u, &[]), v(&["DDJ-FLX10", "DJControl Mix Ultra", "DDJ-FLX4"]), "the XDJ-AZ has its own connection");
-        assert_eq!(names(&mut u, &v(&["DDJ-FLX10"])), v(&["DJControl Mix Ultra", "DDJ-FLX4"]), "more than one at a time");
-        u.prefs.insert("DDJ-FLX10".into(), UnitPrefs { auto: false, ..Default::default() });
-        u.prefs.insert("DDJ-FLX4".into(), UnitPrefs { jog_ticks: Some(1500.0), ..Default::default() });
-        assert_eq!(names(&mut u, &[]), v(&["DJControl Mix Ultra", "DDJ-FLX4"]), "switched off for one unit");
-        assert_eq!(u.map_for("DDJ-FLX4").unwrap().options.jog_ticks_per_rev, 1500.0);
-        assert_eq!(u.map_for("DDJ-FLX10").unwrap().options.jog_ticks_per_rev, 720.0);
-        assert_eq!(u.map_for("DDJ-FLX10").unwrap().decks, 4);
+        let u = self.inner.unit(id)?;
+        self.unit_switch(id, false)?;
+        // Not back by itself a second later.
+        let mut k = self.inner.known.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = k.prefs(&u.port);
+        p.auto = false;
+        k.prefs.insert(u.port.clone(), p);
+        drop(k);
+        self.inner.units.write().unwrap_or_else(|e| e.into_inner()).retain(|x| x.id != u.id);
+        self.inner.ctl_changed();
+        Ok(())
     }
 
-    /// Connecting, swapping and unplugging on a silent engine: nothing moves, and what was held is let go.
-    #[test]
-    fn plugging_in_and_out_moves_nothing() {
-        if !have() {
-            return;
+    /// Switch a controller off (lights out, port closed, nothing stays held) or on again.
+    pub fn unit_switch(&self, id: u32, on: bool) -> Result<(), String> {
+        let u = self.inner.unit(id)?;
+        if u.on.swap(on, Ordering::SeqCst) == on {
+            return Ok(());
         }
-        let e = crate::Engine::new(crate::OutputConfig::null(48000)).unwrap();
-        e.command(Command::Volume { deck: 0, value: 0.8 }).unwrap();
-        let map = |p: &str| Units::default().map_for(p);
-        let state = |e: &crate::Engine| serde_json::to_value(e.state()).unwrap()["decks"][0].clone();
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let before = state(&e);
-        e.inner.unit_connects("DDJ-FLX10", map("DDJ-FLX10"));
-        e.inner.midi_in_at(&[0x90, 0x36, 0x7F], crate::state::host_seconds(crate::state::host_ticks()));
-        assert_eq!(e.inner.mapper.lock().unwrap().release_held(&e.inner.snapshot()), vec![Command::JogTouch { deck: 0, down: false }], "the hand on the jog");
-        e.inner.unit_gone();
-        e.inner.unit_connects("DDJ-FLX4", map("DDJ-FLX4"));
-        assert_eq!(e.inner.mapper.lock().unwrap().map().decks, 2);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let after = state(&e);
-        for k in ["volume", "eq", "filter", "pitch", "playing", "pfl"] {
-            assert_eq!(before[k], after[k], "{k}");
+        if on {
+            if u.virt.is_some() {
+                self.inner.unit_back(&u);
+            }
+            self.inner.scan_wake.notify();
+        } else {
+            #[cfg(all(feature = "midi", not(target_os = "android")))]
+            {
+                let closing = u.midi.lock().unwrap_or_else(|e| e.into_inner()).close();
+                drop(closing); // outside the lock: closing waits for a callback that may be running
+            }
+            self.inner.unit_gone(&u);
         }
-        // The user's own choice comes first; its map is kept while it is the one in use.
-        e.inner.units.lock().unwrap().ready = true;
-        let ports = v(&["DDJ-FLX10", "DDJ-FLX4"]);
-        let n = e.inner.next_unit(&ports, Some("DDJ-FLX4".into()), &[]).unwrap();
-        assert!(n.0 == "DDJ-FLX4" && n.1.is_none());
-        let n = e.inner.next_unit(&ports, None, &[]).unwrap();
-        assert!(n.0 == "DDJ-FLX10" && n.1.is_some());
+        self.inner.ctl_changed();
+        Ok(())
+    }
+
+    /// A simulated unit was plugged in or pulled out.
+    pub fn unit_plug(&self, id: u32, connected: bool) -> Result<(), String> {
+        let u = self.inner.unit(id)?;
+        let v = u.virt.as_ref().ok_or("not a simulated controller")?;
+        {
+            let mut v = v.lock().unwrap_or_else(|e| e.into_inner());
+            v.connected = connected;
+            v.out.clear();
+            if connected {
+                v.out.extend(u.runner().hello());
+            }
+        }
+        if connected { self.inner.unit_back(&u) } else { self.inner.unit_gone(&u) }
+        Ok(())
+    }
+
+    /// Raw MIDI from a simulated unit, at host time `t` (seconds; None = now).
+    pub fn unit_midi_in(&self, id: u32, bytes: &[u8], t: Option<f64>) -> Result<(), String> {
+        let u = self.inner.unit(id)?;
+        let v = u.virt.as_ref().ok_or("not a simulated controller")?;
+        if v.lock().unwrap_or_else(|e| e.into_inner()).connected {
+            let t = t.unwrap_or_else(|| crate::state::host_seconds(crate::state::host_ticks()));
+            self.inner.unit_midi_in(&u, bytes, t);
+        }
+        Ok(())
+    }
+
+    /// What would have been sent to a simulated unit since the last call.
+    pub fn unit_take_out(&self, id: u32) -> Result<Vec<u8>, String> {
+        let u = self.inner.unit(id)?;
+        let v = u.virt.as_ref().ok_or("not a simulated controller")?;
+        let mut v = v.lock().unwrap_or_else(|e| e.into_inner());
+        if v.connected && u.on.load(Ordering::SeqCst) {
+            u.relight_when_due();
+            let leds = self.inner.unit_leds(&u);
+            v.out.extend(leds);
+        }
+        Ok(std::mem::take(&mut v.out))
     }
 }

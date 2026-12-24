@@ -234,6 +234,14 @@ impl FxUnit {
         }
     }
 
+    /// [units]
+    pub fn bands(&self) -> u8 {
+        self.bands
+    }
+    pub fn steps(&self) -> u8 {
+        self.pulse.steps
+    }
+
     /// The step gate's pattern (bit 0 = the first of its eight steps).
     pub fn set_steps(&mut self, pattern: u8) {
         self.pulse.steps = pattern;

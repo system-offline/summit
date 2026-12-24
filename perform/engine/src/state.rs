@@ -108,8 +108,21 @@ pub struct Snapshot {
     pub build: crate::fx::BuildSnap,
     /// [fidelity] True peak / overs / limiter / LUFS meters (crate::meter).
     pub meters: crate::meter::MeterSnap,
+    /// [units] What the controllers' knobs and lights need beyond the above. Additive.
+    pub knobs: KnobSnap,
     /// [sampler] Additive.
     pub sampler: crate::sampler::SamplerSnap,
+}
+
+/// [units] Settings a hardware knob or light shows and the effects' own snapshots don't have.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KnobSnap {
+    /// Resonance, width, drive.
+    pub filter: [f64; 3],
+    pub filter_character: crate::djfilter::Character,
+    /// Per unit: the step gate's pattern, and whether the reverb is frozen.
+    pub fx_steps: [u8; crate::fx::FX_UNITS],
+    pub fx_frozen: [bool; crate::fx::FX_UNITS],
 }
 
 // ------------------------------------------------------------------ host clock
