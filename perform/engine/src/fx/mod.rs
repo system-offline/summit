@@ -451,6 +451,8 @@ pub const LANES: usize = FX_UNITS;
 /// frames) in place through the unit that owns lane `lane`. `src` = the frames are source frames
 /// (keylock: the lane is processed before the time-stretcher, so the clock is the track's grid).
 pub trait LaneFx {
+    /// The deck's gain (automatic and trim) that lane is heard at.
+    fn level(&mut self, _lane: usize, _gain: f32) {}
     fn lane(&mut self, deck: usize, lane: usize, buf: &mut [f32], n: usize, src: bool);
 }
 

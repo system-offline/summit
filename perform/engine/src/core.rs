@@ -89,6 +89,8 @@ pub struct Core {
     pub decks: [Deck; DECKS],
     /// Crossfader side per channel.
     xf_assign: [XfSide; DECKS],
+    /// How much of each side (A, THRU, B) a channel is on: moving the switch fades over (it was a step in level).
+    xf_on: [[Smooth; 3]; DECKS],
     crossfader: f64,
     master_volume: f64,
     headphone_volume: f64,
@@ -150,6 +152,8 @@ pub struct Core {
     echo_onto: [Option<usize>; crate::fx::FX_UNITS],
     /// Each channel before its colour FX (only filled while one with a tail is on).
     dry: Vec<f32>,
+    /// Channels with something still coming out of their EQ, filter or colour FX.
+    rings: [bool; DECKS],
     colour_kind: crate::fx::ColourKind,
     filter_shape: crate::djfilter::Shape,
     gbuf: Vec<f32>,
@@ -195,6 +199,11 @@ impl crate::fx::LaneFx for LaneHook<'_> {
         c.beat += self.done[lane][i] * c.bpf;
         self.done[lane][i] += n as f64;
         self.units[lane].process(buf, n, c);
+        self.units[lane].in_lane = true;
+        self.units[lane].rise = if src { 0.0 } else { 1.0 };
+    }
+    fn level(&mut self, lane: usize, gain: f32) {
+        self.units[lane].lane_gain = gain;
     }
 }
 
@@ -263,6 +272,7 @@ impl Core {
             sr: sample_rate,
             decks: std::array::from_fn(|_| Deck::new(sample_rate)),
             xf_assign: std::array::from_fn(|d| if d % 2 == 0 { XfSide::A } else { XfSide::B }),
+            xf_on: std::array::from_fn(|d| std::array::from_fn(|s| Smooth::new((s == if d % 2 == 0 { 0 } else { 2 }) as u8 as f32, sr, 4.0))),
             crossfader: 0.5,
             master_volume: 0.8,
             headphone_volume: 0.8,
@@ -307,6 +317,7 @@ impl Core {
                 c
             }),
             dry: vec![0.0; DECKS * 2 * MAX_BLOCK],
+            rings: [false; DECKS],
             colour_kind: crate::fx::ColourKind::Filter,
             echo_onto: [None; crate::fx::FX_UNITS],
             gbuf: vec![0.0; DECKS * MAX_BLOCK],
@@ -558,7 +569,11 @@ impl Core {
             Slip { deck, on } => self.decks[deck as usize].set_slip(on),
             MemoryCue { deck, action, seconds } => self.decks[deck as usize].memory_cue(action, seconds),
             CallCue { deck, direction } => self.decks[deck as usize].call_cue(direction),
-            CrossfaderAssign { deck, side } => self.xf_assign[deck as usize] = side,
+            CrossfaderAssign { deck, side } => {
+                self.xf_assign[deck as usize] = side;
+                let to = [XfSide::A, XfSide::Thru, XfSide::B].map(|s| (s == side) as u8 as f32);
+                self.xf_on[deck as usize].iter_mut().zip(to).for_each(|(s, to)| s.set(to));
+            }
             FxSelect { unit, kind } => self.fx[unit as usize].set_kind(kind),
             FxBeats { unit, beats } => self.fx[unit as usize].set_beats(beats),
             FxBeatStep { unit, dir } => self.fx[unit as usize].beat_step(dir),
@@ -582,14 +597,14 @@ impl Core {
                 self.handle(FilterShape { resonance: s.resonance, width: s.width, drive: s.drive });
             }
             ColourParam { kind, value } => self.colour.iter_mut().chain(&mut self.colour_out).for_each(|c| c.set_param(kind, value)),
-            FxPart { unit, part } => self.fx[unit as usize].part = part,
+            FxPart { unit, part } => self.fx[unit as usize].set_part(part),
             FxPad { unit, deck, kind, beats, part, down } => {
                 let u = &mut self.fx[unit as usize];
                 if down {
                     u.set_kind(kind);
                     u.set_beats(beats);
                     u.set_channel(deck);
-                    u.part = part;
+                    u.set_part(part);
                     u.set_on(true);
                 } else if u.on && u.snap().kind == kind && u.snap().channel == deck && (u.beats() - beats).abs() < 1e-9 {
                     u.set_on(false);
@@ -1125,7 +1140,8 @@ impl Core {
             Some((beat, bpf_src, tempo)) => {
                 let bpf = bpf_src * tempo.max(0.25);
                 let c = crate::fx::Clock { beat, bpf, bpm: bpf * 60.0 * sr, locked: true };
-                (c, crate::fx::Clock { bpf: bpf_src, ..c })
+                // (Under a key shift the stem lanes are read that much faster than the track.)
+                (c, crate::fx::Clock { bpf: bpf_src * self.decks[d].lane_step(), ..c })
             }
             None => (crate::fx::Clock::free(sr), crate::fx::Clock::free(sr)),
         }
@@ -1315,7 +1331,7 @@ impl Core {
             && !self.sampler.active()
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())
-            && self.colour.iter().chain(&self.colour_out).all(|c| !c.active())
+            && self.colour.iter().chain(&self.colour_out).all(|c| !c.ringing()) // (a knob left turned plays nothing)
             && self.build.iter().all(|b| !b.sounding())
     }
 
@@ -1340,7 +1356,11 @@ impl Core {
             unit.begin_block();
             let (ch, part) = (unit.channel as usize, unit.part);
             let stem_target = part != 0 && ch < DECKS;
-            unit.needs_stems = stem_target && self.decks[ch].stems.set.is_none();
+            let without = stem_target && self.decks[ch].stems.set.is_none();
+            if unit.needs_stems && !without {
+                unit.fade_in(); // (the stems have come while it was on)
+            }
+            unit.needs_stems = without;
             let want = unit.wants_process();
             for d in 0..DECKS {
                 self.decks[d].lane_mask[u] = if stem_target && d == ch && want && !unit.needs_stems { part } else { 0 };
@@ -1349,11 +1369,12 @@ impl Core {
         let beat = self.sampler_beat(); // [sampler] before the decks move on
         // Decks 3/4 cost nothing while empty and silent.
         let mut live = [false; DECKS];
+        let mut lane_end = [0usize; FX_UNITS];
         {
             let mut hook = LaneHook { units: &mut self.fx, out: out_c, src: src_c, done: [[0.0; 2]; FX_UNITS] };
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
-                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding();
+                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding() || self.rings[d];
                 if live[d] {
                     deck.primes_left = self.primes_left;
                     deck.primes_full = self.primes_full;
@@ -1363,6 +1384,11 @@ impl Core {
                     // An external mixer goes on being sent this: without it, the deck's last block over and over.
                     self.buf[d].fill(0.0);
                 }
+            }
+            // A lane that ended inside this block (the deck swapped its track): the effect goes on below from there.
+            for u in 0..FX_UNITS {
+                let done = hook.done[u];
+                lane_end[u] = if done[1] == 0.0 && done[0] > 0.0 && (done[0] as usize) < n { done[0] as usize } else { 0 };
             }
         }
         self.was_live = live;
@@ -1384,6 +1410,16 @@ impl Core {
                 }
                 self.colour[d].process(&mut self.buf[d][..2 * n], n, out_c[d]);
             }
+            // An ejected deck runs until its filters are silent; then its channel is empty (an external mixer went on
+            // getting its last block, over and over).
+            if live[d] && d >= 2 {
+                let was = self.rings[d];
+                self.rings[d] = self.decks[d].loaded() || crate::simd::peak(&self.buf[d][..2 * n]) > 1e-7;
+                if !self.rings[d] && was {
+                    self.buf[d].fill(0.0);
+                    self.decks[d].settle();
+                }
+            }
             if live[d] {
                 self.meters.feed(d, &self.buf[d][..2 * n]); // [fidelity] pre-fader channel meter (after colour FX)
             }
@@ -1396,6 +1432,7 @@ impl Core {
                 for u in 0..FX_UNITS {
                     if live[d] && on_channel(&self.fx[u], d) {
                         self.fx[u].process(&mut self.buf[d][..2 * n], n, out_c[d]);
+                        self.fx[u].in_lane = false;
                     }
                 }
             }
@@ -1411,6 +1448,13 @@ impl Core {
                 let g = &mut self.gbuf[d * mb..d * mb + n];
                 self.decks[d].vol_s.fill(g);
                 self.decks[d].pfl_s.fill(&mut self.pbuf[d * mb..d * mb + n]);
+                if self.xf_on[d].iter().any(|s| !s.settled()) {
+                    for ((g, a), b) in g.iter_mut().zip(&xa[..n]).zip(&xb[..n]) {
+                        let [wa, wt, wb] = &mut self.xf_on[d];
+                        *g *= wa.next() * a + wt.next() + wb.next() * b;
+                    }
+                    continue;
+                }
                 let x: &[f32] = match self.xf_assign[d] {
                     XfSide::A => &xa[..n],
                     XfSide::Thru => continue,
@@ -1435,8 +1479,13 @@ impl Core {
                 if !bypass && self.colour[d].ringing() {
                     self.tmp[..2 * n].fill(0.0);
                     self.colour[d].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                } else {
+                    self.colour[d].settle();
                 }
                 let ringing = !bypass && self.colour_out[d].ringing();
+                if !ringing {
+                    self.colour_out[d].settle();
+                }
                 if has_fx || ringing {
                     // An empty deck's channel FX still rings out.
                     self.tmp[..2 * n].fill(0.0);
@@ -1446,6 +1495,7 @@ impl Core {
                     for u in 0..FX_UNITS {
                         if on_channel(&self.fx[u], d) {
                             self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                        self.fx[u].in_lane = false;
                         }
                     }
                     crate::simd::add(&mut self.mixbus[..2 * n], &self.tmp[..2 * n]);
@@ -1472,6 +1522,7 @@ impl Core {
                 for u in 0..FX_UNITS {
                     if on_channel(&self.fx[u], d) {
                         self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                        self.fx[u].in_lane = false;
                     }
                 }
                 crate::simd::add(&mut self.mixbus[..2 * n], &self.tmp[..2 * n]);
@@ -1508,10 +1559,39 @@ impl Core {
         }
         // Units with nowhere to play (no stems, deck not rendered): advance on silence.
         for u in 0..FX_UNITS {
-            if !self.fx[u].processed && self.fx[u].wants_process() {
-                self.tmp[..2 * n].fill(0.0);
+            let from = lane_end[u];
+            if (!self.fx[u].processed || from > 0) && self.fx[u].wants_process() {
+                let m = n - from;
+                self.tmp[..2 * m].fill(0.0);
                 let ch = (self.fx[u].channel as usize).min(DECKS - 1);
-                self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[ch]);
+                self.fx[u].process(&mut self.tmp[..2 * m], m, crate::fx::Clock { beat: out_c[ch].beat + from as f64 * out_c[ch].bpf, ..out_c[ch] });
+                // What still rings is heard to its end: an echo on the vocals was cut dead by the next track's load.
+                // (All but what makes a sound of its own: with nothing coming in, the others only ring out.)
+                if !matches!(self.fx[u].kind, crate::fx::FxKind::Noise | crate::fx::FxKind::Mobius) {
+                    let t = &mut self.tmp[..2 * m];
+                    if self.fx[u].rise < 1.0 {
+                        // (It went through the stretcher, which is behind and faded out with the deck.)
+                        let step = 1.0 / (0.004 * self.sr as f32);
+                        for t in t.chunks_exact_mut(2) {
+                            let g = (self.fx[u].rise + step).min(1.0);
+                            self.fx[u].rise = g;
+                            t[0] *= g;
+                            t[1] *= g;
+                        }
+                    }
+                    if self.fx[u].in_lane {
+                        // (It came through the deck's fader, and at its own track's gain, not the next one's.)
+                        let k = self.fx[u].lane_gain;
+                        for (t, g) in t.chunks_exact_mut(2).zip(&self.gbuf[ch * mb + from..ch * mb + n]) {
+                            t[0] *= g * k;
+                            t[1] *= g * k;
+                        }
+                    }
+                    crate::simd::add(&mut self.mixbus[2 * from..2 * n], t);
+                    if bypass {
+                        crate::simd::add(&mut self.buf[ch][2 * from..2 * n], t);
+                    }
+                }
             }
         }
         crate::simd::gain_into(&mut self.mbuf[..2 * n], &self.mixbus[..2 * n], &self.mpar[..n]);

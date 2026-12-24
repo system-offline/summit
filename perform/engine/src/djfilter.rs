@@ -338,6 +338,11 @@ impl DjFilter {
         (self.loud, self.shelf, self.rumble) = ([0.0; 2], [0.0; 4], [0.0; 4]);
         self.env = [0.0; 4];
     }
+    /// Not in use: the knob is where it was sent, the filters are empty.
+    pub fn settle(&mut self) {
+        self.reset();
+        self.wet.iter_mut().for_each(|w| w.value = w.target);
+    }
     pub fn set_knob(&mut self, v: f64) {
         self.knob = v.clamp(0.0, 1.0);
         let d = self.knob - 0.5;

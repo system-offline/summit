@@ -477,6 +477,26 @@ impl Roll {
         self.rho = (ab / (aa * bb).sqrt()).clamp(0.0, 1.0);
     }
 
+    /// On to a loop still being recorded: its head is on the live sound, `to` into a loop from `anchor`.
+    fn live(&mut self, ring: &Ring, anchor: i64, to: i64, xf: i64) {
+        let (from, now) = (self.anchor + self.pos, anchor + to);
+        (self.anchor, self.pos) = (anchor, to);
+        if from == now {
+            return; // (it is on it already)
+        }
+        (self.from, self.xf) = (from, xf.max(1));
+        self.left = self.xf;
+        // (How alike the two are is judged by what came just before: the rest isn't there yet.)
+        let (mut ab, mut aa, mut bb) = (0f32, 1e-9f32, 1e-9f32);
+        for i in (0..self.xf).step_by(2) {
+            let (a, b) = (ring.get(from - i), ring.get(now - i));
+            ab += a[0] * b[0] + a[1] * b[1];
+            aa += a[0] * a[0] + a[1] * a[1];
+            bb += b[0] * b[0] + b[1] * b[1];
+        }
+        self.rho = (ab / (aa * bb).sqrt()).clamp(0.0, 1.0);
+    }
+
     /// How long before the loop's start its first attack begins.
     fn find_early(&mut self, ring: &Ring, sr: f32) {
         const HOPS: usize = 44;
@@ -537,9 +557,10 @@ impl Roll {
                     self.size = size;
                     self.free = to as f64;
                     if self.anchor + to > w - 1 {
-                        // Not recorded yet: from the longer loop's own start.
-                        self.anchor = w - 1 - to;
-                        self.pos = to;
+                        // Not recorded yet: from the longer loop's own start, or as far back as there is anything (a loop
+                        // begun before the recording was silence, over and over).
+                        let to = to.min(w - 1 - first).max(0);
+                        self.live(ring, w - 1 - to, to, ms(CUT_MS).min(whole / 4));
                         self.early = -1;
                     } else if (to - self.pos).abs() > 1 && self.anchor + to >= first {
                         self.go(ring, to, ms(CUT_MS).min(whole / 4));

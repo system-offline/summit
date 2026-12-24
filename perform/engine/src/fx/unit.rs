@@ -57,6 +57,8 @@ pub struct FxUnit {
     pub channel: u8,
     /// The channel it is going to: what goes in fades out first (10 ms), so the move puts no edge into a tail.
     next_channel: Option<u8>,
+    /// The same for the stem part.
+    next_part: Option<u8>,
     /// Echo out onto the next track: beats per frame of the deck now heard (0 = its own clock). Set by the mixer each
     /// block, only while this unit's own channel has left the mix (`Core::echo_follow`).
     pub follow_bpf: f64,
@@ -97,6 +99,12 @@ pub struct FxUnit {
     time_frames: f64,
     /// Processed this block (the core's bookkeeping).
     pub processed: bool,
+    /// Last heard on stems inside a deck, before its fader (the core's bookkeeping too).
+    pub in_lane: bool,
+    /// The deck's gain it was heard at there.
+    pub lane_gain: f32,
+    /// Coming up again on the deck's channel after a lane before the stretcher.
+    pub rise: f32,
 }
 
 impl FxUnit {
@@ -125,6 +133,7 @@ impl FxUnit {
             on: false,
             channel: if index == 1 { 1 } else if index < FX_UNITS - 1 { MASTER } else { 0 },
             next_channel: None,
+            next_part: None,
             rev_open: 1.0,
             follow_bpf: 0.0,
             part: 0,
@@ -158,6 +167,9 @@ impl FxUnit {
             clock: Clock::free(sr as f64),
             time_frames: 0.0,
             processed: false,
+            in_lane: false,
+            lane_gain: 1.0,
+            rise: 1.0,
         }
     }
 
@@ -270,10 +282,41 @@ impl FxUnit {
     pub fn set_channel(&mut self, channel: u8) {
         if channel == self.channel {
             self.next_channel = None;
-        } else if self.env.v == 0.0 {
+        } else if self.may_move() {
             (self.channel, self.next_channel) = (channel, None);
+            self.moved();
         } else {
             self.next_channel = Some(channel);
+        }
+    }
+
+    /// Choose the stem part, the same way.
+    pub fn set_part(&mut self, part: u8) {
+        if part == self.part {
+            self.next_part = None;
+        } else if self.may_move() {
+            (self.part, self.next_part) = (part, None);
+            self.moved();
+        } else {
+            self.next_part = Some(part);
+        }
+    }
+
+    /// Nothing of the sound it is on goes through it: neither into the effect nor through the frequency ranges.
+    fn may_move(&self) -> bool {
+        self.env.v == 0.0 && (self.split.v == 0.0 || self.heard.v == 0.0)
+    }
+
+    /// On another sound now: what a roll, a brake or a helix has recorded belongs to the one before. (A roll pad on deck 2
+    /// right after one on deck 1 repeated a piece of deck 1.)
+    fn moved(&mut self) {
+        self.iso.reset();
+        // (A helix let go and ringing takes nothing in: it rings on.)
+        if self.kind.captures() && (self.kind != FxKind::Helix || self.on || !self.audible()) {
+            self.ring.reset_valid();
+            self.helix = Helix::default();
+            self.roll = Roll::default();
+            self.brake = Brake::default();
         }
     }
 
@@ -281,9 +324,19 @@ impl FxUnit {
     /// unit would run twice in it).
     pub fn begin_block(&mut self) {
         self.processed = false;
-        if let Some(ch) = self.next_channel.filter(|_| self.env.v == 0.0) {
+        if let Some(ch) = self.next_channel.filter(|_| self.may_move()) {
             (self.channel, self.next_channel) = (ch, None);
+            self.moved();
         }
+        if let Some(part) = self.next_part.filter(|_| self.may_move()) {
+            (self.part, self.next_part) = (part, None);
+            self.moved();
+        }
+    }
+
+    /// What it works on has only now begun: from nothing, as when it is switched on.
+    pub fn fade_in(&mut self) {
+        self.env.v = 0.0;
     }
 
     pub fn set_on(&mut self, on: bool) {
@@ -297,7 +350,7 @@ impl FxUnit {
     /// Wants processing this block: on, fading, a tail ringing, or armed (capture effects keep
     /// recording the dry signal so a roll / brake / helix can start on the last beat).
     pub fn wants_process(&self) -> bool {
-        self.on || self.env.v > 0.0 || self.tail || self.kind.captures() || self.next_kind.is_some() || self.next_channel.is_some() || self.split.v > 0.0
+        self.on || self.env.v > 0.0 || self.tail || self.kind.captures() || self.next_kind.is_some() || self.next_channel.is_some() || self.next_part.is_some() || self.split.v > 0.0
     }
 
     /// Audible right now (on, fading, or a tail ringing).
@@ -314,7 +367,7 @@ impl FxUnit {
             depth: self.depth,
             on: self.on,
             channel: self.next_channel.unwrap_or(self.channel),
-            part: self.part,
+            part: self.next_part.unwrap_or(self.part),
             active: self.audible(),
             needs_stems: self.needs_stems,
             bpm: self.clock.bpm,
@@ -351,7 +404,8 @@ impl FxUnit {
         while done < n {
             let m = (n - done).min(SPLIT);
             let x = &mut buf[2 * done..2 * (done + m)];
-            self.heard.target = if self.audible() { 1.0 } else { 0.0 };
+            let moving = self.next_channel.is_some() || self.next_part.is_some();
+            self.heard.target = if self.audible() && !moving { 1.0 } else { 0.0 };
             let live = self.heard.v < 1.0 || self.heard.target < 1.0;
             if live {
                 self.dry[..2 * m].copy_from_slice(x);
@@ -416,7 +470,7 @@ impl FxUnit {
         }
         let t = t.clamp(16.0, max_t);
         self.time_frames = t;
-        self.env.target = if self.on && self.next_kind.is_none() && self.next_channel.is_none() { 1.0 } else { 0.0 };
+        self.env.target = if self.on && self.next_kind.is_none() && self.next_channel.is_none() && self.next_part.is_none() { 1.0 } else { 0.0 };
 
         // Idle capture effect: just record the dry signal (armed).
         if !self.on && self.env.v == 0.0 && !self.tail && self.next_kind.is_none() && !self.roll.active && !self.brake.active {

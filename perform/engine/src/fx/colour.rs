@@ -210,6 +210,20 @@ impl ColourFx {
         self.kind != ColourKind::Off && (self.amt.value != 0.0 || self.amt.target != 0.0 || self.tail || self.kind == ColourKind::Filter && !self.dj.idle()) || self.next.is_some()
     }
 
+    /// Nothing comes through this channel and nothing rings: every control is where it was sent, and the next track finds
+    /// nothing of the last one in the filters.
+    pub fn settle(&mut self) {
+        if let Some(k) = self.next {
+            self.switch(k);
+            self.kfade.v = 1.0;
+        }
+        if self.warm || self.amt.value != self.amt.target {
+            self.amt.value = self.amt.target;
+            (self.warm, self.tail) = (false, false);
+            self.dj.settle();
+        }
+    }
+
     /// [perf] Space, up to `REV_RUN` frames at once. (The reverb itself: `fx::reverb`.)
     fn space_run(&mut self, buf: &mut [f32], peak: &mut f32) {
         // Left a dark room, right an airy one; PARAMETER how long it rings. Back at the centre the tail keeps the room it had.

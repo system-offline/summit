@@ -144,7 +144,7 @@ pub fn dot_stereo(src: &[f32], w: &[f32]) -> [f32; 2] {
 
 /// Kernel values for the taps from `lo` up of a read at `pos`; returns their sum.
 #[inline]
-fn weights(table: &SincTable, pos: f64, lo: i64, fcf: f32, w: &mut [f32]) -> f32 {
+pub(crate) fn weights(table: &SincTable, pos: f64, lo: i64, fcf: f32, w: &mut [f32]) -> f32 {
     let mut sum = 0f32;
     let mut done = 0;
     // [perf] Four taps at a time, the same arithmetic as `SincTable::at`: positions and table steps in
@@ -236,7 +236,7 @@ fn dot_sources(mix: &[f32], d: [&[i16]; 3], w: &[f32]) -> [[f32; 2]; 4] {
 /// The sums `stems::read` / `read_raw` need for the kernel window at `lo`, or None near the end of a set
 /// shorter than its track.
 #[inline]
-fn stem_sums(mix: &[f32], set: &StemSet, lo: usize, wv: &[f32]) -> Option<[[f32; 2]; 4]> {
+pub(crate) fn stem_sums(mix: &[f32], set: &StemSet, lo: usize, wv: &[f32]) -> Option<[[f32; 2]; 4]> {
     let n = wv.len();
     let at = |k: usize| &set.data[k][2 * lo..2 * (lo + n)];
     (lo + n <= set.frames).then(|| dot_sources(&mix[2 * lo..2 * (lo + n)], [at(0), at(1), at(2)], wv))
