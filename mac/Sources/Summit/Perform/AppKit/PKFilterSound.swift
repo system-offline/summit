@@ -13,6 +13,13 @@ struct PKFilterSound: View {
                 FlatButton(PerfS.filterReset, kind: .ghost, compact: true) { m.filterShape = .init() }
                     .disabled(m.filterShape == .init())
             }
+            HStack(spacing: 4) {
+                ForEach(AudioOutputModel.filterCharacters, id: \.self) { c in
+                    FlatButton(PerfS.filterCharacter(c), kind: m.filterCharacter == c ? .primary : .ghost, compact: true) { m.filterCharacter = c }
+                        .tip(PerfS.filterCharacterHelp(c))
+                }
+            }
+            .uiAnchor("filterSound.character")
             HStack(alignment: .top, spacing: 26) {
                 knob(PerfS.resonance, PerfS.resonanceHelp, \.resonance, "filterSound.resonance")
                 knob(PerfS.width, PerfS.widthHelp, \.width, "filterSound.width")

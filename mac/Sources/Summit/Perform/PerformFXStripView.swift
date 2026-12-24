@@ -438,6 +438,10 @@ final class PerformFXStripView: RailBox {
         /// The second row: X-PAD, the effect's second knob, LOW / MID / HI.
         let padName = RailLabel()
         let pad: FXPadView
+        /// [full] The step gate: its steps stand where the X-PAD is, its patterns behind the name; the reverb: FREEZE.
+        let steps: FXStepsView
+        let patterns = RailPullDownKey()
+        let freeze: FXFreezeView
         let param = PerformKnobView()
         let bands = RailGroup()
         private var paramKind = ""
@@ -454,9 +458,11 @@ final class PerformFXStripView: RailBox {
         init(_ u: Int, in strip: PerformFXStripView) {
             self.u = u
             pad = FXPadView(u)
+            steps = FXStepsView(u)
+            freeze = FXFreezeView(u)
             // Below the colour label: the order the strip's init had (its units, then the colour row), also when a
             // unit comes later ([margins] sliced build).
-            for v in [label, picker, beat, knob, on, channels, parts, partsMenu, padName, pad, param, bands, prep, prepX] as [NSView] {
+            for v in [label, picker, beat, knob, on, channels, parts, partsMenu, padName, patterns, pad, steps, freeze, param, bands, prep, prepX] as [NSView] {
                 if strip.colourLabel.superview === strip { strip.addSubview(v, positioned: .below, relativeTo: strip.colourLabel) } else { strip.addSubview(v) }
             }
             picker.build = { [weak self] m in self?.buildPicker(m) }
@@ -473,6 +479,13 @@ final class PerformFXStripView: RailBox {
             bands.setCount(3)
             for (k, bit) in zip(bands.keys, [1, 2, 4]) { k.help = PerformFXS.bandsHelp; k.action = { PerformFXModel.shared.toggleBand(u, bit) } }
             param.beside = true
+            patterns.title = RailText.attr(PerformFXS.steps, RailText.label(9), NSTokens.muted, tracking: 0.6)
+            patterns.help = PerformFXS.patternsHelp
+            patterns.build = { [weak self] m in
+                for p in PerformFXS.patterns {
+                    m.addItem(RailMenuItem(p.name, checked: PerformFXModel.shared.steps[u] == p.bits) { self?.steps.set(p.bits) })
+                }
+            }
             padName.set(RailText.attr(PerformFXS.xpad, RailText.label(9), NSTokens.faint, tracking: 0.6))
             let fx = PerformFXModel.shared
             knob.configure(label: "", get: { fx.unit(u).depth }, set: { fx.setDepth(u, $0) }, defaultValue: 0.5, size: 22,
@@ -630,6 +643,17 @@ final class PerformFXStripView: RailBox {
                 let w = 22 + 4 + max(RailText.width(p.name, PerformKnobView.font), 24) + 2
                 x1 -= w
                 show(param, CGRect(x: x1, y: r.minY, width: w, height: 22))
+                x1 -= 6
+            }
+            if s.kind == "gate" {
+                let w = RailText.width(PerformFXS.steps, RailText.label(9), tracking: 0.6) + 18
+                show(patterns, CGRect(x: r.minX - 2, y: r.minY + (r.height - 20) / 2, width: w, height: 20))
+                show(steps, CGRect(x: r.minX + w + 2, y: r.minY, width: max(x1 - r.minX - w - 2, 0), height: r.height))
+                return
+            }
+            if s.kind == "reverb" {
+                x1 -= FXFreezeView.width
+                show(freeze, CGRect(x: x1, y: y, width: FXFreezeView.width, height: 24))
                 x1 -= 6
             }
             let name = RailText.width(PerformFXS.xpad, RailText.label(9), tracking: 0.6)

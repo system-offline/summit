@@ -11,6 +11,7 @@
 use super::delays::{Ctl as EchoCtl, Delays, Voice};
 use super::kit::{flush, smoothstep, OnePole, Ramp, Ring, Shifter, REV_RUN};
 use super::modulation::{Beat, Modulation};
+use super::pump::Pulse;
 use super::reverb::Reverb;
 use super::time::{Brake, Ctl, Helix, HelixPhase, Roll, RollTime};
 use super::{step_in, Clock, FxKind, FxSnap, ALL_BANDS, FX_KINDS, FX_UNITS, MASTER};
@@ -75,6 +76,8 @@ pub struct FxUnit {
     phase_ok: bool,
     /// Flanger, phaser, filters, trans, noise, mobius.
     modulation: Modulation,
+    /// Pump and step gate.
+    pulse: Pulse,
     roll: Roll,
     brake: Brake,
     helix: Helix,
@@ -133,6 +136,7 @@ impl FxUnit {
             phase: 0.0,
             phase_ok: false,
             modulation: Modulation::new(sr, 0x9E37_79B9 ^ (index as u32 * 7919)),
+            pulse: Pulse::new(sr),
             roll: Roll::default(),
             brake: Brake::default(),
             helix: Helix::default(),
@@ -174,6 +178,7 @@ impl FxUnit {
         self.delays.reset();
         self.shifter.reset();
         self.modulation.reset();
+        self.pulse.reset();
         self.rev_hp.reset();
         self.roll = Roll::default();
         self.brake = Brake::default();
@@ -213,6 +218,21 @@ impl FxUnit {
         if k == self.kind {
             self.param_s.set(v.clamp(0.0, 1.0) as f32);
         }
+    }
+
+    /// The step gate's pattern (bit 0 = the first of its eight steps).
+    pub fn set_steps(&mut self, pattern: u8) {
+        self.pulse.steps = pattern;
+    }
+
+    /// Reverb freeze: hold the tail that is ringing now as an endless pad (LEVEL/DEPTH stays its volume). Only on
+    /// Reverb, and only with a tail to hold; anything else: nothing happens. Letting go always lets go.
+    pub fn set_freeze(&mut self, on: bool) {
+        let can = self.kind == FxKind::Reverb && self.next_kind.is_none() && self.audible();
+        self.rev.set_freeze(on && can);
+    }
+    pub fn frozen(&self) -> bool {
+        self.rev.frozen()
     }
 
     pub fn set_bands(&mut self, bands: u8) {
@@ -361,6 +381,7 @@ impl FxUnit {
             self.ring.reset_valid();
             self.shifter.reset();
             self.modulation.reset();
+            self.pulse.reset();
         }
         (0..n).for_each(|_| {
             self.param_s.next();
@@ -386,6 +407,11 @@ impl FxUnit {
                 }
             }
             FxKind::Pitch => self.pitch(buf, n),
+            FxKind::Pump | FxKind::Gate => {
+                let at = Beat { beat: self.phase, bpf, period: (t * bpf).max(1e-3) };
+                let bass = self.bands == 1;
+                self.pulse.process(self.kind, &mut buf[..2 * n], n, at, self.param_s.target, bass, &mut self.depth_s, &mut self.env, &mut self.kfade)
+            }
             FxKind::Flanger | FxKind::Phaser | FxKind::Filter | FxKind::TripletFilter | FxKind::Trans | FxKind::Noise | FxKind::Mobius => {
                 let period = (t * bpf).max(1e-3).copysign(if self.kind == FxKind::Mobius { beats } else { 1.0 });
                 let at = Beat { beat: self.phase, bpf, period };

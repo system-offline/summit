@@ -230,13 +230,15 @@ fn filter_is_steep_and_has_a_body() {
         let plain = (0.4, 1.0, 0.0);
         let (body, one, two, pass) = (at(0.0, plain), at(1.0, plain), at(2.0, plain), at(-3.0, plain));
         println!("[filter] knob {v} colour {colour}: {fc:.0} Hz: at the cutoff {body:+.1} dB, an octave out {one:.1}, two {two:.1}, passed {pass:+.1}");
-        assert!((1.0..6.0).contains(&body), "body {body}");
+        // (A lone tone at the cutoff is all there is: it is held at the dry sound's loudness. In music the resonance
+        // is a part of the whole and stands out of it: tests/fx_full.rs.)
+        assert!((-0.5..0.7).contains(&body), "body {body}");
         assert!((18.0..32.0).contains(&(one - two)), "slope {}", one - two);
         assert!(pass.abs() < 0.7, "what passes is as loud as before: {pass}");
         // Resonance: from none to a lot, but held in check.
         let (dry, wet) = (at(0.0, (0.0, 1.0, 0.0)), at(0.0, (1.0, 1.0, 0.0)));
         println!("[filter]   at the cutoff: resonance 0 {dry:+.1} dB, full {wet:+.1} dB");
-        assert!(dry < 0.5 && wet > body && wet < 14.0, "{dry} {wet}");
+        assert!(dry < 0.5 && wet > dry && wet < 1.0, "{dry} {wet}");
         // Width: a band around the cutoff, that much louder; what a plain filter lets through goes.
         let (mid, far) = (at(0.0, (0.4, 0.1, 0.0)), at(-3.0, (0.4, 0.1, 0.0)));
         println!("[filter]   width 0.1: at the cutoff {mid:+.1} dB, three octaves in {far:.1} dB");
@@ -333,7 +335,7 @@ fn dj_sine(knob: f64, shape: (f64, f64, f64), hz: f64, amp: f32) -> (f64, f64) {
     (db(a.hypot(b)), db(rest * std::f64::consts::SQRT_2))
 }
 
-/// [sfx] The resonance sings at any cutoff and level: a quiet sound gets a big peak, a loud one about none; and high
+/// [sfx] The resonance at any cutoff and level: a lone tone on it is never louder than it was dry; and high
 /// up, where the harmonics of a bent wave would fold back as noise, it makes next to none (it was −3 dB of noise
 /// at 11 kHz, full resonance, a full-level sound).
 #[test]
@@ -347,7 +349,7 @@ fn filter_resonance_is_held_cleanly() {
         println!("[filter] knob {knob} ({fc} Hz), full resonance: quiet {quiet:+.1} dB, loud {loud:+.1} dB, the rest {noise:.1} dB");
         assert!(loud < 2.0 && loud > -4.0, "{knob}: {loud}");
         if fc < 9000.0 {
-            assert!(quiet > 9.0 && quiet < 16.0, "{knob}: {quiet}");
+            assert!(quiet > -1.0 && quiet < 0.7, "{knob}: {quiet}");
         }
         if fc > 6000.0 {
             // (Every harmonic is above half the sample rate: the rest is what folded back.)
@@ -366,7 +368,7 @@ fn filter_is_plain_next_to_the_centre() {
     }
 }
 
-/// [sfx] Drive: a loud sound keeps its body (it fell 12 dB), a quiet one comes up, the top stays, little folds back.
+/// [sfx] Drive: loud or quiet, the sound keeps its level; the top stays, next to nothing folds back.
 #[test]
 fn filter_drive_keeps_the_level() {
     let hot = |hz: f64, amp: f32| dj_sine(0.45, (0.0, 1.0, 1.0), hz, amp);
@@ -374,7 +376,7 @@ fn filter_drive_keeps_the_level() {
     // (9 kHz: every harmonic is above half the sample rate, so the rest is what folded back.)
     let (top, folded) = (hot(9000.0, 0.05).0, hot(9001.0, 0.5).1);
     println!("[filter] full drive: 1 kHz at 0.05 {quiet:+.1} dB, at 0.5 {mid:+.1} dB, at 1.0 {full:+.1} dB; 9 kHz {top:+.1} dB; folded back {folded:.1} dB");
-    assert!(mid.abs() < 2.5 && quiet > 3.0 && quiet < 10.0 && full > -8.0, "{quiet} {mid} {full}");
+    assert!(mid.abs() < 2.5 && quiet.abs() < 1.5 && full > -8.0, "{quiet} {mid} {full}");
     assert!(top > quiet - 2.0, "the top is dulled: {top} against {quiet}");
-    assert!(folded < -30.0, "{folded}");
+    assert!(folded < -60.0, "{folded}");
 }

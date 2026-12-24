@@ -185,6 +185,18 @@ final class PerformFXModel {
         let left = fresh(u).bands ^ bit, b = left == 0 ? 7 : left
         send("fx_bands", ["unit": u, "bands": b], unit: u) { $0.bands = b }
     }
+    /// [full] The step gate's pattern per unit (bit 0 = the first of its eight steps), and the reverb's freeze while held.
+    private(set) var steps = [0x55, 0x55, 0x55]
+    private(set) var frozen = [false, false, false]
+    func setSteps(_ u: Int, _ pattern: Int) {
+        steps[u] = pattern & 0xFF
+        send("fx_steps", ["unit": u, "pattern": steps[u]], unit: u)
+    }
+    func freeze(_ u: Int, _ on: Bool) {
+        guard frozen[u] != on else { return }
+        frozen[u] = on
+        send("fx_freeze", ["unit": u, "on": on], unit: u)
+    }
     func setParam(_ u: Int, _ v: Double) {
         if state.units.indices.contains(u) { state.units[u].param = v }
         focus = u; focusColour = false
@@ -221,7 +233,10 @@ final class PerformFXModel {
     static func colourParamDefault(_ k: String) -> Double { k == "filter" ? AudioOutputModel.FilterShape().resonance : 0.5 }
 
     /// An engine started (audio on, or on again): it gets what was chosen.
-    func sendExtras() { poll() }
+    func sendExtras() {
+        for u in 0..<min(steps.count, state.units.count) { engine?.fx("fx_steps", ["unit": u, "pattern": steps[u]]) }
+        poll()
+    }
 
     func colourSelect(_ k: String) {
         focusColour = true
@@ -254,7 +269,17 @@ enum PerformFXS {
         L("perform.fx." + k, en: en, v)
     }
     static let kinds = ["echo", "ping_pong", "delay", "reverb", "spiral", "flanger", "phaser", "filter", "triplet_filter", "trans",
-                        "roll", "triplet_roll", "helix", "mobius", "noise", "pitch", "vinyl_brake"]
+                        "roll", "triplet_roll", "helix", "mobius", "noise", "pitch", "vinyl_brake", "pump", "gate"]
+    /// [full] The step gate's named patterns (as `fx::pump::PATTERNS`).
+    static var patterns: [(name: String, bits: Int)] {
+        [(t("gStraight", "STRAIGHT"), 0x55), (t("gGallop", "GALLOP"), 0xDD), (t("gTresillo", "TRESILLO"), 0x5B),
+         (t("gStutter", "STUTTER"), 0xF5), (t("gHalf", "HALF"), 0x0F), (t("gOffbeat", "OFFBEAT"), 0xAA)]
+    }
+    static var stepsHelp: String { t("stepsHelp", "The gate's eight steps: a lit step lets the sound through. Click a step to switch it, or pick a pattern") }
+    static var steps: String { t("steps", "STEPS") }
+    static var patternsHelp: String { t("patternsHelp", "Ready-made patterns for the gate") }
+    static var freeze: String { t("freeze", "FREEZE") }
+    static var freezeHelp: String { t("freezeHelp", "Hold to keep the reverb's tail ringing as an endless pad while the track moves on; let go and it fades. The reverb must be on first") }
     static let colours = ["filter", "sweep", "space", "dub_echo", "noise", "crush", "pitch", "smash"]
 
     static func name(_ k: String) -> String {
@@ -276,6 +301,8 @@ enum PerformFXS {
         case "triplet_filter": return t("tripletFilter", "TRIPLET FILTER")
         case "triplet_roll": return t("tripletRoll", "TRIPLET ROLL")
         case "mobius": return t("mobius", "MOBIUS")
+        case "pump": return t("pump", "PUMP")
+        case "gate": return t("gate", "STEP GATE")
         default: return k.uppercased()
         }
     }
@@ -298,6 +325,8 @@ enum PerformFXS {
         case "triplet_filter": return t("tripletFilterWhy", "Triplet filter sweeps like Filter, but in thirds of the beat: it rolls across a straight groove.")
         case "triplet_roll": return t("tripletRollWhy", "Triplet roll loops the last sound in thirds of the beat while it is on. Fills that pull against the kick.")
         case "mobius": return t("mobiusWhy", "Mobius plays a tone that rises forever without arriving; negative beats fall. Tension before a drop.")
+        case "pump": return t("pumpWhy", "Pump ducks the sound on every beat and lets it swell back, like a sidechain; the bass and the kick stay. Makes a breakdown or a pad breathe with the beat.")
+        case "gate": return t("gateWhy", "Step gate chops the sound in a pattern of eight steps over the beat value. Turns a held chord or a vocal into a rhythm.")
         case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.")
         default: return ""
         }
@@ -340,6 +369,8 @@ enum PerformFXS {
         case "flanger", "phaser": return (t("pSpread", "SPREAD"), t("pSpreadHelp", "How far left and right move apart"))
         case "filter", "triplet_filter", "noise": return (t("pRange", "RANGE"), t("pRangeHelp", "Where the sweep lies: lower or higher"))
         case "trans": return (t("pOpen", "OPEN"), t("pOpenHelp", "How long the sound stays open in each step"))
+        case "pump": return (t("pShape", "SHAPE"), t("pShapeHelp", "Left: a short, tight dip. Right: a long, lazy swell"))
+        case "gate": return (t("pLength", "LENGTH"), t("pLengthHelp", "How long each step stays open; all the way right, steps next to each other join"))
         case "mobius": return (t("pEdge", "EDGE"), t("pEdgeHelp", "From a pure tone to a buzzing one"))
         default: return nil
         }
@@ -361,10 +392,12 @@ enum PerformFXS {
         case "triplet_filter", "triplet_roll": return [1.0 / 12, 1.0 / 6, 1.0 / 3, 2.0 / 3, 4.0 / 3, 8.0 / 3, 4]
         case "mobius": return [-64, -32, -16, -8, -4, -2, -1, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
         case "flanger", "phaser", "filter", "noise": return base + [32, 64]
+        case "pump": return [0.5, 1, 2, 4]
+        case "gate": return [0.5, 1, 2, 4, 8]
         default: return base
         }
     }
-    static func maxMs(_ k: String) -> Double { ["flanger", "phaser", "filter", "triplet_filter", "trans", "noise", "mobius"].contains(k) ? 32000 : 4000 }
+    static func maxMs(_ k: String) -> Double { ["flanger", "phaser", "filter", "triplet_filter", "trans", "noise", "mobius", "pump", "gate"].contains(k) ? 32000 : 4000 }
     /// The X-PAD's cells for Pitch, in semitones.
     static let pitches = [-12, -7, -5, -3, -1, 0, 1, 3, 5, 7, 12]
     static var xpad: String { t("xpad", "X-PAD") }

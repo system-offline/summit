@@ -520,6 +520,12 @@ impl Core {
             FxOn { unit, on } => self.fx[unit as usize].set_on(on),
             FxChannel { unit, channel } => self.fx[unit as usize].channel = channel,
             FxParam { unit, value } => self.fx[unit as usize].set_param(value),
+            FxSteps { unit, pattern } => self.fx[unit as usize].set_steps(pattern),
+            FxFreeze { unit, on } => self.fx[unit as usize].set_freeze(on),
+            FilterCharacter { character } => {
+                self.decks.iter_mut().for_each(|d| d.set_filter_character(character));
+                self.colour.iter_mut().for_each(|c| c.set_filter_character(character));
+            }
             FxBands { unit, bands } => self.fx[unit as usize].set_bands(bands),
             FxQuantize { on } => self.fx.iter_mut().for_each(|u| u.quantize = on),
             FxTempo { bpm } => self.fx.iter_mut().for_each(|u| u.tempo = bpm),
