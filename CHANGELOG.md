@@ -2,6 +2,20 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 36 · 2026-12-23 · 5dba95ad
+
+**Six decks**
+- **Perform shows 2, 4 or 6 decks:** the new 2 | 4 | 6 switch in the header. Six decks stand in three rows, each with its hot cues, loops, beat jump, tempo, EQ and filter.
+- **Decks E and F** have their own colors (pink and lime), waveforms, LOAD buttons, stems and FX buttons, and a place on the Lighting page.
+- **A deck that is playing is never hidden:** Summit refuses to show fewer decks while one that would go away plays.
+- **With six decks** the times stand beside PLAY, the three mixers share the crossfader, output knobs and phones mode, and BEAT FX shows one unit at a time. The section countdown and the exact tempo percentage are hidden.
+- **Smooth waveforms with six decks playing:** the decks take turns updating their times and overview playheads. All at once, they made the waveforms stutter.
+- **Known:** controllers reach decks A to D only.
+
+**Screens**
+- **Lighting's View, energy and panel tabs, and Songs' sort** answer in the frame of the click; the page changes in the next one.
+- **Fixed:** after a change of deck count, clicks on the new LOAD letters could miss until the list was scrolled.
+
 ## Release 35 · 2026-12-23 · 19fc4c8a
 
 **Sound**
