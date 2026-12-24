@@ -54,6 +54,8 @@ pub struct FxUnit {
     pub depth: f64,
     pub on: bool,
     pub channel: u8,
+    /// The channel it is going to: what goes in fades out first (10 ms), so the move puts no edge into a tail.
+    next_channel: Option<u8>,
     pub part: u8,
     /// Set by the core: part selected but no stems on the deck.
     pub needs_stems: bool,
@@ -112,6 +114,7 @@ impl FxUnit {
             depth: 0.5,
             on: false,
             channel: if index == 1 { 1 } else if index < FX_UNITS - 1 { MASTER } else { 0 },
+            next_channel: None,
             part: 0,
             needs_stems: false,
             depth_s: Smooth::new(0.5, sr, 20.0),
@@ -222,6 +225,26 @@ impl FxUnit {
         }
     }
 
+    /// Move to another channel. A tail goes along and rings on there; what goes in changes over a short fade.
+    pub fn set_channel(&mut self, channel: u8) {
+        if channel == self.channel {
+            self.next_channel = None;
+        } else if self.env.v == 0.0 {
+            (self.channel, self.next_channel) = (channel, None);
+        } else {
+            self.next_channel = Some(channel);
+        }
+    }
+
+    /// Before a block is routed: a channel move whose fade is done happens here (never in the middle of a block: the
+    /// unit would run twice in it).
+    pub fn begin_block(&mut self) {
+        self.processed = false;
+        if let Some(ch) = self.next_channel.filter(|_| self.env.v == 0.0) {
+            (self.channel, self.next_channel) = (ch, None);
+        }
+    }
+
     pub fn set_on(&mut self, on: bool) {
         // Without a grid to follow (quantize off, a tapped tempo, a track without one) it counts from here.
         if on && !self.on && (!self.quantize || !self.clock.locked) {
@@ -233,7 +256,7 @@ impl FxUnit {
     /// Wants processing this block: on, fading, a tail ringing, or armed (capture effects keep
     /// recording the dry signal so a roll / brake / helix can start on the last beat).
     pub fn wants_process(&self) -> bool {
-        self.on || self.env.v > 0.0 || self.tail || self.kind.captures() || self.next_kind.is_some() || self.split.v > 0.0
+        self.on || self.env.v > 0.0 || self.tail || self.kind.captures() || self.next_kind.is_some() || self.next_channel.is_some() || self.split.v > 0.0
     }
 
     /// Audible right now (on, fading, or a tail ringing).
@@ -249,7 +272,7 @@ impl FxUnit {
             ms: self.ms,
             depth: self.depth,
             on: self.on,
-            channel: self.channel,
+            channel: self.next_channel.unwrap_or(self.channel),
             part: self.part,
             active: self.audible(),
             needs_stems: self.needs_stems,
@@ -339,7 +362,8 @@ impl FxUnit {
         let t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { size / bpf };
         let t = t.clamp(16.0, max_t);
         self.time_frames = t;
-        self.env.target = if self.on && self.next_kind.is_none() { 1.0 } else { 0.0 };
+        self.env.target = if self.on && self.next_kind.is_none() && self.next_channel.is_none() { 1.0 } else { 0.0 };
+
         // Idle capture effect: just record the dry signal (armed).
         if !self.on && self.env.v == 0.0 && !self.tail && self.next_kind.is_none() && !self.roll.active && !self.brake.active {
             if self.kind.captures() && self.helix.phase != HelixPhase::Released {

@@ -515,7 +515,7 @@ impl Core {
             FxTime { unit, ms } => self.fx[unit as usize].set_ms(ms),
             FxDepth { unit, value } => self.fx[unit as usize].set_depth(value),
             FxOn { unit, on } => self.fx[unit as usize].set_on(on),
-            FxChannel { unit, channel } => self.fx[unit as usize].channel = channel,
+            FxChannel { unit, channel } => self.fx[unit as usize].set_channel(channel),
             FxParam { unit, value } => self.fx[unit as usize].set_param(value),
             FxBands { unit, bands } => self.fx[unit as usize].set_bands(bands),
             FxQuantize { on } => self.fx.iter_mut().for_each(|u| u.quantize = on),
@@ -527,10 +527,10 @@ impl Core {
                 if down {
                     u.set_kind(kind);
                     u.set_beats(beats);
-                    u.channel = deck;
+                    u.set_channel(deck);
                     u.part = part;
                     u.set_on(true);
-                } else if u.on && u.snap().kind == kind && u.channel == deck && (u.beats() - beats).abs() < 1e-9 {
+                } else if u.on && u.snap().kind == kind && u.snap().channel == deck && (u.beats() - beats).abs() < 1e-9 {
                     u.set_on(false);
                 }
             }
@@ -1181,7 +1181,7 @@ impl Core {
         let master_c = self.master_clock(&out_c);
         for u in 0..FX_UNITS {
             let unit = &mut self.fx[u];
-            unit.processed = false;
+            unit.begin_block();
             let (ch, part) = (unit.channel as usize, unit.part);
             let stem_target = part != 0 && ch < DECKS;
             unit.needs_stems = stem_target && self.decks[ch].stems.set.is_none();
