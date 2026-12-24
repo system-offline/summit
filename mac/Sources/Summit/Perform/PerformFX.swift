@@ -311,6 +311,7 @@ enum PerformFXS {
         case "mobius": return t("mobius", "MOBIUS")
         case "pump": return t("pump", "PUMP")
         case "gate": return t("gate", "GATE")
+        case "endless_phaser": return t("endlessPhaser", "ENDLESS PHASER")
         default: return k.uppercased()
         }
     }
@@ -335,6 +336,7 @@ enum PerformFXS {
         case "mobius": return t("mobiusWhy", "Mobius plays a tone that rises forever without arriving; negative beats fall. Tension before a drop.")
         case "pump": return t("pumpWhy", "Pump ducks the sound on every beat and lets it swell back, like a sidechain; the bass and the kick stay. Makes a breakdown or a pad breathe with the beat.")
         case "gate": return t("gateWhy", "Gate chops the sound in a pattern of eight steps over the beat value. Turns a held chord or a vocal into a rhythm.")
+        case "endless_phaser": return t("endlessPhaserWhy", "Endless phaser climbs through the sound and never arrives; negative beats sink. Tension that can last as long as you like.")
         case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.")
         default: return ""
         }
@@ -398,14 +400,14 @@ enum PerformFXS {
         let base = [1.0 / 16, 1.0 / 8, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16]
         switch k {
         case "triplet_filter", "triplet_roll": return [1.0 / 12, 1.0 / 6, 1.0 / 3, 2.0 / 3, 4.0 / 3, 8.0 / 3, 4]
-        case "mobius": return [-64, -32, -16, -8, -4, -2, -1, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
+        case "mobius", "endless_phaser": return [-64, -32, -16, -8, -4, -2, -1, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
         case "flanger", "phaser", "filter", "noise": return base + [32, 64]
         case "pump": return [0.5, 1, 2, 4]
         case "gate": return [0.5, 1, 2, 4, 8]
         default: return base
         }
     }
-    static func maxMs(_ k: String) -> Double { ["flanger", "phaser", "filter", "triplet_filter", "trans", "noise", "mobius", "pump", "gate"].contains(k) ? 32000 : 4000 }
+    static func maxMs(_ k: String) -> Double { ["flanger", "phaser", "filter", "triplet_filter", "trans", "noise", "mobius", "pump", "gate", "endless_phaser"].contains(k) ? 32000 : 4000 }
     /// The X-PAD's cells for Pitch, in semitones.
     static let pitches = [-12, -7, -5, -3, -1, 0, 1, 3, 5, 7, 12]
     static var xpad: String { t("xpad", "X-PAD") }

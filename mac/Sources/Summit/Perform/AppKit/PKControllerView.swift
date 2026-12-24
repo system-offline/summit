@@ -37,7 +37,7 @@ struct CtlLayout: Equatable, Sendable {
         id: "flx10", name: "DDJ-FLX10", short: "FLX10", port: "FLX10", decks: [2, 4], fxNames: ["BEAT FX"],
         picks: [Pick(name: "LOW CUT ECHO", kind: "echo", bands: 6), Pick(name: "ECHO", kind: "echo"), Pick(name: "MT DELAY", kind: "ping_pong"),
                 Pick(name: "SPIRAL", kind: "spiral"), Pick(name: "REVERB", kind: "reverb"), Pick(name: "TRANS", kind: "trans"),
-                Pick(name: "ENIGMA JET", kind: "flanger"), Pick(name: "FLANGER", kind: "flanger"), Pick(name: "PHASER", kind: "phaser"),
+                Pick(name: "ENIGMA JET", kind: "endless_phaser"), Pick(name: "FLANGER", kind: "flanger"), Pick(name: "PHASER", kind: "phaser"),
                 Pick(name: "STRETCH", kind: "vinyl_brake"), Pick(name: "SLIP ROLL", kind: "roll"), Pick(name: "ROLL", kind: "roll"),
                 Pick(name: "MOBIUS SAW", kind: "mobius", param: 0.8), Pick(name: "MOBIUS TRI", kind: "mobius", param: 0.2)],
         fxChannels: true, fxParts: [1, 2, 12], tapTempo: true,

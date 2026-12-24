@@ -179,7 +179,7 @@ fn stems_pad(i: usize) -> Option<(&'static str, Value)> {
 }
 
 /// rekordbox Beat FX names (FX select) → Summit effects. What Summit has no effect of the same name for plays the nearest
-/// one: LOW CUT ECHO = Echo on mids and highs only, MT DELAY = Ping Pong (repeats that move), ENIGMA JET = Flanger,
+/// one: LOW CUT ECHO = Echo on mids and highs only, MT DELAY = Ping Pong (repeats that move), ENIGMA JET = Endless Phaser,
 /// STRETCH = Vinyl Brake, SLIP ROLL = Roll, MOBIUS SAW / TRI = Mobius with a buzzing / a pure edge.
 pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -188,7 +188,9 @@ pub fn rekordbox_fx(name: &str) -> Option<&'static str> {
         "SPIRAL" => "spiral",
         "REVERB" => "reverb",
         "TRANS" => "trans",
-        "FLANGER" | "ENIGMAJET" => "flanger",
+        "FLANGER" => "flanger",
+        // The manual: "the pitch continues to rise or fall", −64 … +64 beats. That is the endless phaser, not a flanger.
+        "ENIGMAJET" => "endless_phaser",
         "PHASER" => "phaser",
         "ROLL" | "SLIPROLL" => "roll",
         "STRETCH" => "vinyl_brake",

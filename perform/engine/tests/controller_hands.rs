@@ -400,3 +400,37 @@ fn print_reach() {
         }
     }
 }
+
+/// The unit's pad mode reaches the app from its mode buttons, or from the first pad hit; its button then lights.
+#[test]
+fn pad_modes_are_followed() {
+    for u in ["DDJ-FLX10", "DDJ-FLX4"] {
+        let Some(m) = unit(u) else { continue };
+        let mut rig = Rig::new(m);
+        let modes = |r: &mut Runner| -> Vec<(u8, String)> {
+            r.take_events().into_iter().filter_map(|e| if let CtlEvent::PadMode { deck, mode } = e { Some((deck, mode)) } else { None }).collect()
+        };
+        let lit = |rig: &mut Rig, note: u8| {
+            let s = rig.h.snapshot();
+            rig.r.leds(&s).into_iter().find(|l| (l.0, l.1) == (0x91, note)).map(|l| l.2 > 0)
+        };
+        assert_eq!(lit(&mut rig, 0x1B), None, "{u}: not known yet, so its lights are left alone");
+        for (note, mode) in [(0x1E, "pad_fx1"), (0x20, "beat_jump"), (0x22, "sampler"), (0x69, "stems"), (0x6B, "pad_fx2"), (0x6D, "beat_loop"), (0x6F, "key_shift"), (0x1B, "hot_cue")] {
+            assert!(rig.midi(&[0x91, note, 0x7F, 0x91, note, 0]).is_empty(), "{u} {mode}: the button itself plays nothing");
+            assert_eq!(modes(&mut rig.r), [(1, mode.to_string())], "{u}");
+            assert_eq!(lit(&mut rig, note), Some(true), "{u} {mode}");
+        }
+        assert_eq!(lit(&mut rig, 0x1E), Some(false), "{u}");
+        // Chosen before Summit was opened: the first pad says it, once.
+        rig.midi(&[0x97, 0x20, 0x7F, 0x97, 0x20, 0, 0x97, 0x21, 0x7F]);
+        assert_eq!(modes(&mut rig.r), [(0, "beat_jump".to_string())], "{u}");
+    }
+}
+
+/// ENIGMA JET "continues to rise or fall" (the manual): the endless phaser; FLANGER stays a flanger.
+#[test]
+fn enigma_jet_is_the_endless_phaser() {
+    let Some(m) = unit("DDJ-FLX10") else { return };
+    let kinds: Vec<_> = m.inputs.iter().filter(|b| b.action == "fx.select").filter_map(|b| b.params["kind"].as_str()).collect();
+    assert!(kinds.contains(&"endless_phaser") && kinds.contains(&"flanger"), "{kinds:?}");
+}
