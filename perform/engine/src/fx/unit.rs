@@ -8,13 +8,15 @@
 //!
 //! Switching the effect while it plays fades the unit out, swaps, and fades back in.
 
-use super::kit::{flush, smoothstep, warm, Wow, Line, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
+use super::delays::{Ctl, Delays, Voice};
+use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
 use super::{step_in, Clock, FxKind, FxSnap, ALL_BANDS, FX_KINDS, FX_UNITS, MASTER};
 use crate::dsp::{Isolator, Smooth, Svf};
 
 /// On/off and effect-switch ramps.
 pub const FADE_MS: f32 = 10.0;
-/// Delay ring: 2^19 frames (10.9 s at 48 kHz): 16 beats down to 88 BPM; longer times clamp.
+/// Delay ring: 2^19 frames (10.9 s at 48 kHz): 16 beats down to 90 BPM (twice as many above 64 kHz);
+/// longer times are halved, so they stay on the beat.
 pub const RING_FRAMES: usize = 1 << 19;
 /// Frames the frequency ranges are split in at a time.
 const SPLIT: usize = 256;
@@ -92,13 +94,9 @@ pub struct FxUnit {
     ring: Ring,
     rev: Reverb,
     shifter: Shifter,
-    ap: [Line; 4],
-    ap_len: [usize; 2],
+    delays: Delays,
     delay_s: f64,
     delay_init: bool,
-    fb_lp: OnePole,
-    fb_hp: OnePole,
-    wow: Wow,
     /// Keeps the bass out of the reverb.
     rev_hp: OnePole,
     /// Beat position the unit runs on (follows the clock; free running without a grid).
@@ -130,8 +128,6 @@ pub struct FxUnit {
 impl FxUnit {
     pub fn new(index: usize, sample_rate: u32) -> FxUnit {
         let sr = sample_rate as f32;
-        let k = sr / 48000.0;
-        let ap_len = [(337.0 * k) as usize, (241.0 * k) as usize];
         FxUnit {
             sr,
             index,
@@ -163,16 +159,12 @@ impl FxUnit {
                 r.target = 1.0;
                 r
             },
-            ring: Ring::new(RING_FRAMES),
+            ring: Ring::new(if sr > 64000.0 { 2 * RING_FRAMES } else { RING_FRAMES }),
             rev: Reverb::new(sr),
             shifter: Shifter::new(sr),
-            ap: [Line::new(ap_len[0] + 2), Line::new(ap_len[1] + 2), Line::new(ap_len[0] + 2), Line::new(ap_len[1] + 2)],
-            ap_len,
+            delays: Delays::new(sr, 0x51ED_270B ^ (index as u32 * 104_729)),
             delay_s: 0.0,
             delay_init: false,
-            fb_lp: OnePole::new(7000.0, sr),
-            fb_hp: OnePole::new(120.0, sr),
-            wow: Wow::new(0.6, sr),
             rev_hp: OnePole::new(170.0, sr),
             phase: 0.0,
             phase_ok: false,
@@ -224,9 +216,7 @@ impl FxUnit {
         self.ms = self.ms.min(k.max_ms());
         self.ring.reset_valid();
         self.rev.clear();
-        for l in self.ap.iter_mut() {
-            l.clear();
-        }
+        self.delays.reset();
         self.shifter.reset();
         self.svf.reset();
         self.svf1.reset();
@@ -235,8 +225,6 @@ impl FxUnit {
         self.ph = [[0.0; 2]; 6];
         self.ph_last = [0.0; 2];
         self.fl_last = [0.0; 2];
-        self.fb_lp.reset();
-        self.fb_hp.reset();
         self.roll = Roll::default();
         self.brake = Brake::default();
         self.helix = HelixPhase::Armed;
@@ -380,6 +368,8 @@ impl FxUnit {
         // half the ring, 5.5 s: 16 beats at 128 BPM is 7.5.)
         let max_t = if self.kind.cycles() || self.kind == FxKind::Reverb { f64::MAX } else { (self.ring.len() - 8192) as f64 };
         let t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { beats.abs() / bpf };
+        // Longer than the ring: half of it, as often as needed, is still on the beat.
+        let t = if t > max_t && t.is_finite() && self.ms == 0.0 { t * 0.5f64.powf((t / max_t).log2().ceil()) } else { t };
         let t = t.clamp(16.0, max_t);
         self.time_frames = t;
         self.env.target = if self.on && self.next_kind.is_none() { 1.0 } else { 0.0 };
@@ -411,8 +401,10 @@ impl FxUnit {
         });
         let mut peak = 0f32;
         match self.kind {
-            FxKind::Echo | FxKind::Delay | FxKind::Spiral => self.echo(buf, n, t, &mut peak),
-            FxKind::PingPong => self.ping_pong(buf, n, t, &mut peak),
+            FxKind::Echo => self.echo(Voice::Echo, buf, n, t, &mut peak),
+            FxKind::Delay => self.echo(Voice::Delay, buf, n, t, &mut peak),
+            FxKind::Spiral => self.echo(Voice::Spiral, buf, n, t, &mut peak),
+            FxKind::PingPong => self.echo(Voice::PingPong, buf, n, t, &mut peak),
             FxKind::Reverb => self.reverb(buf, n, t, &mut peak),
             FxKind::Helix => self.helix(buf, n, t, &mut peak),
             FxKind::Roll | FxKind::TripletRoll => self.roll(buf, n, t, bpf),
@@ -438,6 +430,7 @@ impl FxUnit {
                     self.tail = false;
                     self.quiet = 0.0;
                     self.delay_init = false;
+                    self.delays.reset();
                     if self.kind != FxKind::Helix {
                         self.ring.reset_valid();
                     }
@@ -476,78 +469,16 @@ impl FxUnit {
         self.delay_s += (t - self.delay_s) * k;
     }
 
-    /// The second knob of the echoes: left the repeats darken faster, right they thin out.
-    fn tone(&mut self, bright: f32) {
-        let p = self.param_s.value - 0.5;
-        self.fb_lp.set(bright * 2f32.powf(4.0 * p), self.sr);
-        self.fb_hp.set(120.0 * 2f32.powf(8.0 * p.max(0.0)), self.sr);
-    }
-
-    fn echo(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
-        let kind = self.kind;
-        let step = self.delay_step(if kind == FxKind::Spiral { 0.3 } else { 0.06 });
-        // Echo and Spiral are tape: each repeat a little darker, rounder and unsteady. Delay is one clean copy.
-        let tape = kind != FxKind::Delay;
-        self.tone(if tape { 4500.0 } else { 7000.0 });
-        let wow = if tape { 0.00022 * self.sr } else { 0.0 };
-        for f in 0..n {
-            let d = self.depth_s.next();
-            let m = self.env.next();
-            let kf = self.kfade.next();
-            self.smooth_delay(t, step);
-            let (fb, level) = match kind {
-                FxKind::Echo => (0.25 + 0.55 * d, d),
-                FxKind::Delay => (0.12 * d, d),
-                _ => (0.55 + 0.4 * d, d), // spiral
-            };
-            let tap = self.ring.tap((self.delay_s + (wow * self.wow.next()) as f64).max(4.0));
-            let mut w = [0f32; 2];
-            for c in 0..2 {
-                let mut v = self.fb_hp.hp(c, self.fb_lp.lp(c, tap[c]));
-                if kind == FxKind::Spiral {
-                    // Two all-pass diffusers in the loop smear the repeats into a swirl.
-                    for s in 0..2 {
-                        let line = &mut self.ap[2 * c + s];
-                        let z = line.read(self.ap_len[s]);
-                        let u = v + 0.5 * z;
-                        line.push(u);
-                        v = z - 0.5 * u;
-                    }
-                }
-                if tape {
-                    v = warm(1.4 * v) / 1.4;
-                }
-                w[c] = buf[2 * f + c] * m * kf + v * fb;
-            }
-            self.ring.write(w[0], w[1]);
-            for c in 0..2 {
-                let wet = tap[c] * level * kf;
-                *peak = peak.max(tap[c].abs());
-                buf[2 * f + c] += wet;
-            }
-        }
-    }
-
-    fn ping_pong(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
-        let step = self.delay_step(0.06);
-        self.tone(4500.0);
-        let wow = 0.00022 * self.sr;
-        for f in 0..n {
-            let d = self.depth_s.next();
-            let m = self.env.next();
-            let kf = self.kfade.next();
-            self.smooth_delay(t, step);
-            let fb = 0.4 + 0.45 * d;
-            let tap = self.ring.tap((self.delay_s + (wow * self.wow.next()) as f64).max(4.0));
-            let mono = 0.5 * (buf[2 * f] + buf[2 * f + 1]) * m * kf;
-            // Left line feeds the right one and back: L, R, L, R ... (fb per bounce).
-            let l = warm(1.4 * self.fb_hp.hp(0, self.fb_lp.lp(0, tap[1]))) / 1.4;
-            let r = warm(1.4 * self.fb_hp.hp(1, self.fb_lp.lp(1, tap[0]))) / 1.4;
-            self.ring.write(mono + fb * l, fb * r);
-            *peak = peak.max(tap[0].abs()).max(tap[1].abs());
-            buf[2 * f] += tap[0] * d * kf;
-            buf[2 * f + 1] += tap[1] * d * kf;
-        }
+    /// Echo, Ping Pong, Delay, Spiral: `delays.rs`.
+    fn echo(&mut self, voice: Voice, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
+        let p = self.param_s.value;
+        let (depth, env, kfade) = (&mut self.depth_s, &mut self.env, &mut self.kfade);
+        self.delays.run(voice, &mut buf[..2 * n], &mut self.ring, t, voice.tone(p), smoothstep(((p - 0.5).abs() * 20.0).min(1.0)), peak, || {
+            let (d, m, kf) = (depth.next(), env.next(), kfade.next());
+            // (Delay's knob is its level as it reads; the others come up quicker, they stand behind the track.)
+            let level = if voice == Voice::Delay { d } else { d * (1.6 - 0.6 * d) };
+            Ctl { send: m * kf, feedback: voice.feedback(d), level: level * kf }
+        });
     }
 
     fn reverb(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {

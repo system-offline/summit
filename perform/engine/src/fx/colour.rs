@@ -2,7 +2,8 @@
 //! give two flavours of the effect. Post EQ, pre fader. The type is global (`ColourKind`), the
 //! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
 
-use super::kit::{flush, smoothstep, warm, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
+use super::delays::{Ctl, Delays, Voice};
+use super::kit::{flush, smoothstep, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
 use super::smash::Smash;
 use super::{Clock, ColourKind};
 use crate::djfilter::{DjFilter, Shape};
@@ -31,17 +32,15 @@ pub struct ColourFx {
     rev_hp: OnePole,
     rev: Reverb,
     ring: Ring,
-    dub_lp: OnePole,
-    dub_hp: OnePole,
     shifter: Shifter,
     rng: Rng,
     hold: [f32; 2],
     hold_n: f32,
     tail: bool,
     quiet: f32,
-    delay_s: f64,
-    /// Dub echo's feedback filter: 0 = low-pass (knob left), 1 = high-pass (right), gliding.
-    side: f32,
+    delays: Delays,
+    /// Dub Echo's high cut and low cut (Hz): the tail keeps them when the knob is back at the centre.
+    dub_tone: (f32, f32),
     /// Processed the last block (its filters and delay lines hold what came just before).
     warm: bool,
 }
@@ -69,16 +68,14 @@ impl ColourFx {
             rev_hp: OnePole::new(170.0, sr),
             rev: Reverb::new(sr),
             ring: Ring::new(1 << 17),
-            dub_lp: OnePole::new(1200.0, sr),
-            dub_hp: OnePole::new(900.0, sr),
             shifter: Shifter::new(sr),
             rng: Rng::new(seed),
             hold: [0.0; 2],
             hold_n: 0.0,
             tail: false,
             quiet: 0.0,
-            delay_s: 0.0,
-            side: 0.0,
+            delays: Delays::new(sr, seed ^ 0x2C1B_3C6D),
+            dub_tone: (4500.0, 130.0),
             warm: false,
         }
     }
@@ -111,6 +108,7 @@ impl ColourFx {
         self.rev_hp.reset();
         self.rev.clear();
         self.ring.reset_valid();
+        self.delays.reset();
         self.shifter.reset();
         self.tail = false;
         self.kfade.target = 1.0;
@@ -185,6 +183,24 @@ impl ColourFx {
         }
     }
 
+    /// Dub Echo (`delays.rs`): 3/4 beat of this channel's tempo. The further from the centre, the more goes in and the longer
+    /// it rings; left it sinks into the dark, right it thins out.
+    fn dub(&mut self, buf: &mut [f32], n: usize, clock: Clock, peak: &mut f32) {
+        let t = (0.75 / clock.bpf.max(1e-9)).clamp(64.0, (self.ring.len() / 2) as f64);
+        let a = self.amt.value;
+        if a != 0.0 {
+            self.dub_tone = if a < 0.0 { (4500.0 * 0.2f32.powf(-a), 110.0) } else { (6500.0, 130.0 * 9f32.powf(a)) };
+        }
+        let (amt, param, kfade) = (&mut self.amt, &mut self.param, &mut self.kfade);
+        self.delays.run(Voice::Dub, &mut buf[..2 * n], &mut self.ring, t, self.dub_tone, 1.0, peak, || {
+            let (x, p, kf) = (amt.next().abs(), param.next(), kfade.next());
+            Ctl { send: x * (1.6 - 0.6 * x) * kf, feedback: (0.35 + 0.5 * x + 0.7 * (p - 0.5)).clamp(0.0, 0.98), level: kf }
+        });
+        for v in buf[..2 * n].iter_mut() {
+            *v = flush(*v);
+        }
+    }
+
     pub fn process(&mut self, buf: &mut [f32], n: usize, clock: Clock) {
         if self.next.is_some() && self.kfade.v == 0.0 {
             let k = self.next.unwrap();
@@ -204,19 +220,18 @@ impl ColourFx {
         self.smash.reset();
         self.rev_hp.reset();
             self.shifter.reset();
-            self.side = if self.amt.target < 0.0 { 0.0 } else { 1.0 };
         }
         if self.kind == ColourKind::Filter {
             self.tail = false;
             return self.filter(buf, n);
         }
         let sr = self.sr;
-        // Dub echo: 3/4 beat of this channel's tempo (BPM synced), smoothed.
-        let t = (0.75 / clock.bpf.max(1e-9)).clamp(64.0, (self.ring.len() / 2) as f64);
-        if self.delay_s == 0.0 {
-            self.delay_s = t;
-        }
         let mut peak = 0f32;
+        if self.kind == ColourKind::DubEcho {
+            self.dub(buf, n, clock, &mut peak);
+        }
+        let n_all = n;
+        let n = if self.kind == ColourKind::DubEcho { 0 } else { n };
         let mut a = self.amt.value;
         // [perf] Of the last amount seen: the maths library only while the knob moves.
         let (mut step_of, mut crush_of, mut ratio_of) = ((f32::NAN, 0f32), (f32::NAN, 0f32), (f32::NAN, 0f64));
@@ -278,24 +293,7 @@ impl ColourFx {
                     peak = peak.max(r[0].abs()).max(r[1].abs());
                     y = [x[0] + r[0] * 1.2 * kf, x[1] + r[1] * 1.2 * kf];
                 }
-                ColourKind::DubEcho => {
-                    self.delay_s += (t - self.delay_s) * 0.0005;
-                    let tap = self.ring.tap(self.delay_s);
-                    let fb = (0.35 + 0.5 * x_amt + 0.7 * (p - 0.5)).clamp(0.0, 0.98); // (the warmth in the loop holds it)
-                    let mut wv = [0f32; 2];
-                    // (At the centre the tail keeps the side it was on.)
-                    let to = if a < 0.0 { 0.0 } else if a > 0.0 { 1.0 } else { self.side };
-                    let step = 1.0 / (0.010 * sr);
-                    self.side += (to - self.side).clamp(-step, step);
-                    for c in 0..2 {
-                        let (lo, hi) = (self.dub_lp.lp(c, tap[c]), self.dub_hp.hp(c, tap[c]));
-                        let v = lo + (hi - lo) * self.side;
-                        wv[c] = x[c] * x_amt * kf + warm(1.4 * v) * (fb / 1.4);
-                        peak = peak.max(tap[c].abs());
-                        y[c] = x[c] + tap[c] * kf;
-                    }
-                    self.ring.write(wv[0], wv[1]);
-                }
+                ColourKind::DubEcho => {} // (done above)
                 ColourKind::Noise => {
                     for c in 0..2 {
                         let nz = self.rng.next();
@@ -348,11 +346,11 @@ impl ColourFx {
                 self.tail = true;
                 self.quiet = 0.0;
             } else if peak < 1e-5 {
-                self.quiet += n as f32 / sr;
+                self.quiet += n_all as f32 / sr;
                 if self.quiet > 0.25 {
                     self.tail = false;
                     self.ring.reset_valid();
-                    self.delay_s = 0.0;
+                    self.delays.reset();
                 }
             } else {
                 self.quiet = 0.0;
