@@ -198,6 +198,9 @@ impl crate::fx::LaneFx for LaneHook<'_> {
         self.units[lane].in_lane = true;
         self.units[lane].rise = if src { 0.0 } else { 1.0 };
     }
+    fn level(&mut self, lane: usize, gain: f32) {
+        self.units[lane].lane_gain = gain;
+    }
 }
 
 /// Non-real-time side of a core: send messages, read snapshots, collect old tracks.
@@ -1518,10 +1521,11 @@ impl Core {
                         }
                     }
                     if self.fx[u].in_lane {
-                        // (It came through the deck's fader.)
+                        // (It came through the deck's fader, and at its own track's gain, not the next one's.)
+                        let k = self.fx[u].lane_gain;
                         for (t, g) in t.chunks_exact_mut(2).zip(&self.gbuf[ch * mb + from..ch * mb + n]) {
-                            t[0] *= g;
-                            t[1] *= g;
+                            t[0] *= g * k;
+                            t[1] *= g * k;
                         }
                     }
                     crate::simd::add(&mut self.mixbus[2 * from..2 * n], t);

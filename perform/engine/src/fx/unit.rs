@@ -101,6 +101,8 @@ pub struct FxUnit {
     pub processed: bool,
     /// Last heard on stems inside a deck, before its fader (the core's bookkeeping too).
     pub in_lane: bool,
+    /// The deck's gain it was heard at there.
+    pub lane_gain: f32,
     /// Coming up again on the deck's channel after a lane before the stretcher.
     pub rise: f32,
 }
@@ -166,6 +168,7 @@ impl FxUnit {
             time_frames: 0.0,
             processed: false,
             in_lane: false,
+            lane_gain: 1.0,
             rise: 1.0,
         }
     }

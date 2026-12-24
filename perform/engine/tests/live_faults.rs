@@ -360,3 +360,28 @@ fn stems_that_come_and_go_under_an_effect_do_not_click() {
         }
     }
 }
+
+/// The next track's automatic gain is not the old one's: the echo still ringing on a stem took a step in level.
+#[test]
+fn a_ringing_stem_echo_keeps_its_level_under_the_next_track() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    let (mix, zero) = (sine(71.0, 10.0, 0.3), sine(71.0, 10.0, 0.0));
+    h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+    h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+    // (The trim goes home with a new track, as the automatic gain changes.)
+    send(&mut h, &[
+        Command::Trim { deck: 0, db: -9.0, knob: false },
+        Command::FxChannel { unit: 0, channel: 0 },
+        Command::FxPart { unit: 0, part: 1 },
+        Command::FxDepth { unit: 0, value: 0.9 },
+        Command::FxOn { unit: 0, on: true },
+        Command::Play { deck: 0 },
+    ]);
+    render(&mut c, secs(2.0));
+    let was = rms(&render(&mut c, secs(0.2)));
+    h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(zero, SR, Some(120.0))), gen: 2 }).unwrap();
+    let y = render(&mut c, secs(0.3));
+    assert!(corner(&y) < 0.01, "a corner of {}", corner(&y));
+    assert!(rms(&y) < 1.3 * was, "louder than with the track: {} after {was}", rms(&y));
+}
