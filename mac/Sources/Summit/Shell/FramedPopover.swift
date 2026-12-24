@@ -22,7 +22,12 @@ import SwiftUI
         p.appearance = NSAppearance(named: .darkAqua)
         p.delegate = self
         popover = p
-        let edge: NSRectEdge = below == v.isFlipped ? .maxY : .minY
+        Self.stage(p, content, from: v, edge: below == v.isFlipped ? .maxY : .minY, alive: { [weak self, weak p] in p != nil && self?.popover === p },
+                   lost: { [weak self] in self?.popoverDidClose(Notification(name: NSPopover.didCloseNotification)) })
+    }
+
+    /// Shows `p` with `content` in it, a part per frame. `alive` false: given up meanwhile; `lost`: its place went away.
+    static func stage(_ p: NSPopover, _ content: AnyView, from v: NSView, edge: NSRectEdge, alive: @escaping () -> Bool, lost: @escaping () -> Void) {
         func host() -> FramedPopoverContent {
             let vc = FramedPopoverContent(rootView: content)
             vc.sizingOptions = [.preferredContentSize]
@@ -53,7 +58,7 @@ import SwiftUI
                 if let w = box.view.window, w.firstResponder === w || w.firstResponder == nil || w.firstResponder === box.view, let f = Self.firstField(vc.view) { w.makeFirstResponder(f) }
             },
         ]
-        run(steps[...], p, v)
+        run(steps[...], v, alive, lost)
     }
     private static func firstField(_ v: NSView) -> NSTextField? {
         for s in v.subviews where !s.isHidden {
@@ -62,14 +67,14 @@ import SwiftUI
         }
         return nil
     }
-    private func run(_ steps: ArraySlice<@MainActor () -> Void>, _ p: NSPopover, _ v: NSView) {
+    private static func run(_ steps: ArraySlice<@MainActor () -> Void>, _ v: NSView, _ alive: @escaping () -> Bool, _ lost: @escaping () -> Void) {
         guard let step = steps.first else { return }
         SummitVeilActing(0.1)
-        ShellRunLoop.after(0.009) { [weak self, weak v] in
-            guard let self, self.popover === p else { return }
-            guard let v, v.window != nil else { self.popoverDidClose(Notification(name: NSPopover.didCloseNotification)); return }
+        ShellRunLoop.after(0.009) { [weak v] in
+            guard alive() else { return }
+            guard let v, v.window != nil else { lost(); return }
             step()
-            self.run(steps.dropFirst(), p, v)
+            run(steps.dropFirst(), v, alive, lost)
         }
     }
     func close() {

@@ -317,8 +317,8 @@ import SwiftUI
     /// and the lanes, and what goes away; 1 = the mixer (and deck B, or C and D go); 2 = decks C and D with their mixer (or deck B).
     private var stage = 99
     /// [r34] 0: the waveforms, the browser, and deck A moved as it is; 1: deck A anew; 2: its mixer; 3: the rest.
-    /// [r36] …and 4: decks E and F with theirs.
-    private var allStages: Int { deckCount >= 6 ? 4 : 3 }
+    /// [r36] …and 4: deck E and the third mixer. [r37] 5: deck F.
+    private var allStages: Int { deckCount >= 6 ? 5 : 3 }
     private var stageTimer: Timer?
     private var pairMixerWidth: [Bool: CGFloat] = [:]
     private func startStages() {
@@ -480,7 +480,7 @@ import SwiftUI
             if now, !mixerIsOwn { place(mx, CGRect(x: dw + px, y: y, width: mw, height: rh)) }
             line(CGRect(x: dw + px + mw, y: y, width: px, height: rh))
             let bx = dw + 2 * px + mw
-            if 2 * p + 1 < n, four ? !now : stage < allStages {} else if 2 * p + 1 < n {
+            if 2 * p + 1 < n, four ? stage < (p == 2 ? 5 : 2 + p) : stage < allStages {} else if 2 * p + 1 < n {
                 let b = deck(2 * p + 1)
                 b.compact = compact || four; b.four = four; b.dense = dense; b.features = !tight
                 show(b, true)
@@ -512,9 +512,35 @@ import SwiftUI
             slide(lowerSlot, fromTop: oldLower)
         }
         for k in lineIndex..<lines.count { show(lines[k], false) }
-        if !otherWarmed, stage >= allStages { otherWarmed = true; warmOtherLayout(W: W, H: H, n: n) }
+        if !otherWarmed, stage >= allStages { otherWarmed = true; warmOtherLayout(W: W, H: H, n: n); warmMixers(W: W) }
     }
     private var otherWarmed = false
+    /// [r37] The mixers not shown yet, made, laid out and drawn once at idle: the third one's making was in the first frame
+    /// that showed six decks (with deck E's and F's: 16 ms).
+    private func warmMixers(W: CGFloat) {
+        guard Prewarm.enabled else { return }
+        var part = 0
+        Prewarm.idle("perform more mixers") { [weak self] in
+            guard let self, self.stage >= self.allStages, self.window != nil else { return false }
+            let p = 2
+            guard (self.deckCount + 1) / 2 <= p, p < self.rows.count else { return false }   // on screen already
+            if part == 0 {
+                guard self.mixers.count <= p else { return false }
+                let more = self.mixers.count < p
+                self.show(self.mixer(self.mixers.count), false)
+                if !more { part = 1 }
+                return true
+            }
+            let mx = self.mixers[p]
+            if part == 1 {
+                mx.compact = true; mx.deckCount = PerformModel.maxDecks
+                mx.frame.size = CGSize(width: PKMixerView.sixDeckWidth, height: W >= Self.denseWidth ? 146 : 170)
+                mx.layoutSubtreeIfNeeded()
+            } else { Self.drawUnseen(mx, part - 2, 3) }
+            part += 1
+            return part < 5
+        }
+    }
     /// [r32] The layout for the other deck count, once per deck and mixer at an idle moment and straight back (one
     /// run-loop turn: never on screen). Its first use made the layers and texts of every part only it shows: 18 ms.
     private func warmOtherLayout(W: CGFloat, H: CGFloat, n: Int) {
