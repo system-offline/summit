@@ -115,6 +115,9 @@ pub struct Runner {
     learned: Option<LearnResult>,
     refine: Option<Refine>,
     events: Vec<CtlEvent>,
+    /// [fx] The unit was on already when its X-PAD was touched (letting go leaves it on); the FX tempo's taps.
+    xpad_was_on: [Option<bool>; crate::fx::FX_UNITS],
+    taps: Vec<std::time::Instant>,
     /// Bumped whenever the map changes (set, learn, edit): the app saves on change.
     pub revision: u64,
 }
@@ -157,6 +160,8 @@ impl Runner {
             learned: None,
             refine: None,
             events: Vec::new(),
+            xpad_was_on: Default::default(),
+            taps: Vec::with_capacity(8),
             revision: 0,
         };
         r.reindex();
@@ -579,7 +584,7 @@ impl Runner {
         let d = deck.unwrap_or(0);
         let ds = &snap.decks[d as usize];
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
-        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad");
+        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
         }
@@ -607,6 +612,49 @@ impl Runner {
                     Ok(c) => cmd(c),
                     Err(n) => (None, Some(n)),
                 }
+            }
+            "fx.xpad_touch" => {
+                let u = fx_unit(&b.params);
+                let was = &mut self.xpad_was_on[u as usize];
+                if press {
+                    was.get_or_insert(snap.fx[u as usize].on);
+                    cmd(Command::FxOn { unit: u, on: true })
+                } else if was.take() == Some(true) {
+                    (None, Some("it was on before: it stays on".into()))
+                } else {
+                    cmd(Command::FxOn { unit: u, on: false })
+                }
+            }
+            "fx.band_toggle" => {
+                let bit = match b.params.get("band").and_then(|v| v.as_str()) {
+                    Some("low") => 1,
+                    Some("mid") => 2,
+                    Some("hi") => 4,
+                    _ => return (None, Some("no band".into())),
+                };
+                let u = fx_unit(&b.params);
+                let left = snap.fx[u as usize].bands ^ bit;
+                cmd(Command::FxBands { unit: u, bands: if left == 0 { crate::fx::ALL_BANDS } else { left } })
+            }
+            "fx.quantize_toggle" => cmd(Command::FxQuantize { on: !snap.fx[0].quantize }),
+            "fx.tempo_auto" => {
+                self.taps.clear();
+                cmd(Command::FxTempo { bpm: 0.0 })
+            }
+            "fx.tap" => {
+                let now = std::time::Instant::now();
+                if self.taps.last().is_some_and(|t| (now - *t).as_secs_f64() > 2.5) {
+                    self.taps.clear();
+                }
+                if self.taps.len() >= 8 {
+                    self.taps.remove(0);
+                }
+                self.taps.push(now);
+                let s = (now - self.taps[0]).as_secs_f64();
+                if s <= 0.0 {
+                    return (None, Some("tap again".into()));
+                }
+                cmd(Command::FxTempo { bpm: (60.0 * (self.taps.len() - 1) as f64 / s).clamp(20.0, 400.0) })
             }
             "deck.play_toggle" => cmd(Command::TogglePlay { deck: d }),
             "deck.play" => cmd(Command::Play { deck: d }),
@@ -723,6 +771,12 @@ impl Runner {
         }
     }
 
+    /// A knob whose value belongs to the effect chosen: it takes over where that one stands, never jumping there.
+    fn waiting(&mut self, key: String) -> String {
+        self.takeover.entry(key.clone()).or_insert(Takeover { last_hw: None, needs_pickup: true });
+        key
+    }
+
     fn rel_delta(&self, b: &Binding, v: u8) -> f64 {
         let enc = if b.enc.is_relative() { b.enc } else { Encoding::RelTwos };
         let mut x = enc.delta(v) * b.scale.unwrap_or(1.0);
@@ -791,6 +845,28 @@ impl Runner {
                 let u = fx_unit(&b.params);
                 (Command::FxDepth { unit: u, value: v }, snap.fx[u as usize].depth, format!("fx.depth/{u}"))
             }
+            "fx.param" => {
+                let u = fx_unit(&b.params);
+                let f = &snap.fx[u as usize];
+                (Command::FxParam { unit: u, value: v }, f.param, self.waiting(format!("fx.param/{u}/{}", f.kind.name())))
+            }
+            "fx.xpad" => {
+                let u = fx_unit(&b.params);
+                let f = &snap.fx[u as usize];
+                if !f.kind.uses_time() {
+                    return (Some(Command::FxDepth { unit: u, value: v }), None);
+                }
+                let list = f.kind.beat_list();
+                let beats = list[((v * list.len() as f64) as usize).min(list.len() - 1)];
+                if f.ms == 0.0 && f.beats == beats {
+                    return (None, None);
+                }
+                return (Some(Command::FxBeats { unit: u, beats }), None);
+            }
+            "colour.parameter" => {
+                let k = snap.colour.kind;
+                (Command::ColourParam { kind: k, value: v }, snap.colour.param, self.waiting(format!("colour.parameter/{}", k.name())))
+            }
             "crossfader" => (Command::Crossfader { value: v }, snap.crossfader, action.into()),
             "master_volume" => (Command::MasterVolume { value: v }, snap.master_volume, action.into()),
             "headphone_volume" => (Command::HeadphoneVolume { value: v }, snap.headphone_volume, action.into()),
@@ -839,7 +915,7 @@ impl Runner {
                     i < 8 && !s.hotcues[i].is_nan()
                 }
                 "deck.loop" => s.loop_beats == p("beats").unwrap_or(-1.0),
-                "fx.on" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "deck.stem_on" => {
+                "fx.on" | "fx.band" | "fx.quantize" | "fx.tempo" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "deck.stem_on" => {
                     fx_led(&l.state, &l.params, deck.unwrap_or(0), snap)
                 }
                 _ => continue,
@@ -918,6 +994,13 @@ fn fx_led(state: &str, p: &Value, d: usize, snap: &Snapshot) -> bool {
     let part = pf("part").unwrap_or(0.0) as u8;
     match state {
         "fx.on" => fx.on,
+        "fx.band" => match p.get("band").and_then(|v| v.as_str()) {
+            Some("low") => fx.bands & 1 != 0,
+            Some("mid") => fx.bands & 2 != 0,
+            _ => fx.bands & 4 != 0,
+        },
+        "fx.quantize" => fx.quantize,
+        "fx.tempo" => fx.tempo > 0.0,
         "fx.channel" => fx.channel as f64 == pf("channel").unwrap_or(-1.0),
         "fx.part" => part != 0 && fx.part & part == part,
         "fx.kind" => fx_kind(p).is_ok_and(|k| k == fx.kind),
