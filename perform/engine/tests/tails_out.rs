@@ -272,3 +272,180 @@ fn an_echo_out_lands_on_the_next_tracks_beat() {
     close(time(128.0, 120.0, true, &fader), 60000.0 / 128.0, "two others playing");
     close(time(128.0, 120.0, false, &[C::Volume { deck: 0, value: 0.0 }, C::Volume { deck: 1, value: 0.0 }]), 60000.0 / 128.0, "no one heard");
 }
+
+/// How much of `x` is a tone at `hz` (dB).
+fn tone(x: &[f32], hz: f64) -> f64 {
+    let (mut re, mut im) = (0f64, 0f64);
+    for (i, v) in x.iter().enumerate() {
+        let w = 2.0 * std::f64::consts::PI * hz * i as f64 / SR as f64;
+        re += *v as f64 * w.cos();
+        im += *v as f64 * w.sin();
+    }
+    20.0 * (2.0 * (re * re + im * im).sqrt() / x.len() as f64).max(1e-12).log10()
+}
+
+/// Echo and Spiral are wide, the bass stays in the middle: the 60 Hz of a kick has no side to speak of, the 440 Hz has.
+#[test]
+fn wide_repeats_keep_the_bass_in_the_middle() {
+    for kind in [FxKind::Echo, FxKind::Spiral] {
+        let mut out = Vec::new();
+        for with in [true, false] {
+            let (mut c, _h) = rig(Fx::Beat(kind, 0), 0, with);
+            out.push(render(&mut c, secs(4.0) / 256 * 256));
+        }
+        let wet: Vec<f32> = out[0].iter().zip(&out[1]).map(|(a, b)| a - b).collect();
+        let mid: Vec<f32> = wet.chunks(2).map(|x| 0.5 * (x[0] + x[1])).collect();
+        let side: Vec<f32> = wet.chunks(2).map(|x| 0.5 * (x[0] - x[1])).collect();
+        let (low, high) = (tone(&side, 60.0) - tone(&mid, 60.0), tone(&side, 440.0) - tone(&mid, 440.0));
+        println!("[wide] {kind:?}: side against middle {low:.1} dB at 60 Hz, {high:.1} dB at 440 Hz");
+        assert!(low < -40.0, "{kind:?}: bass on the sides ({low:.1} dB)");
+        assert!(high > -14.0, "{kind:?}: not wide ({high:.1} dB)");
+    }
+}
+
+// ------------------------------------------------------------------ clean on a big system
+
+/// Stereo pink noise (a common part and a smaller one of its own on each side), about −17 dBFS.
+fn pink(len: f64, seed: u32) -> Vec<f32> {
+    let mut s = [seed | 1, seed.wrapping_mul(2654435761) | 1, seed.wrapping_mul(40503) | 1];
+    let mut z = [[0f32; 3]; 3];
+    let mut v = Vec::with_capacity(2 * secs(len));
+    for _ in 0..secs(len) {
+        let mut p = [0f32; 3];
+        for k in 0..3 {
+            s[k] ^= s[k] << 13;
+            s[k] ^= s[k] >> 17;
+            s[k] ^= s[k] << 5;
+            let w = s[k] as f32 / u32::MAX as f32 - 0.5;
+            // (Paul Kellet's economy pinking filter.)
+            z[k][0] = 0.99765 * z[k][0] + w * 0.0990460;
+            z[k][1] = 0.96300 * z[k][1] + w * 0.2965164;
+            z[k][2] = 0.57000 * z[k][2] + w * 1.0526913;
+            p[k] = z[k][0] + z[k][1] + z[k][2] + w * 0.1848;
+        }
+        v.extend([0.25 * (p[0] + 0.4 * p[1]), 0.25 * (p[0] + 0.4 * p[2])]);
+    }
+    v
+}
+
+/// One channel through a 24 dB/octave band (0 = open on that side).
+fn band(x: &[f32], lo: f32, hi: f32) -> Vec<f32> {
+    use perform_engine::dsp::Svf;
+    let q = std::f32::consts::FRAC_1_SQRT_2;
+    let (mut h, mut l) = (Svf::new(lo.max(5.0), q, SR as f32), Svf::new(if hi > 0.0 { hi } else { 20000.0 }, q, SR as f32));
+    x.iter()
+        .map(|&v| {
+            let v = if lo > 0.0 { let a = h.tick(0, v).high; h.tick(1, a).high } else { v };
+            if hi > 0.0 { let a = l.tick(0, v).low; l.tick(1, a).low } else { v }
+        })
+        .collect()
+}
+
+/// The wet sound of `fx` on pink noise, and the dry: (wet, dry), interleaved; `set` goes to both sets before it starts.
+fn wet_on_noise(fx: Fx, set: &[C], len: f64) -> (Vec<f32>, Vec<f32>) {
+    let mut out = Vec::new();
+    for with in [true, false] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, pink(len + 2.0, 7), Some(BPM));
+        render(&mut c, 256);
+        let mut m = vec![C::Volume { deck: 0, value: 1.0 }];
+        match fx {
+            Fx::Beat(kind, unit) => m.extend([C::FxSelect { unit, kind }, C::FxChannel { unit, channel: 0 }, C::FxDepth { unit, value: 0.5 }]),
+            Fx::Colour(kind) => m.push(C::ColourSelect { kind }),
+        }
+        m.extend(set.iter().cloned());
+        m.push(C::Play { deck: 0 });
+        if with {
+            m.push(match fx {
+                Fx::Beat(_, unit) => C::FxOn { unit, on: true },
+                Fx::Colour(_) => C::Colour { deck: 0, value: 0.75 },
+            });
+        }
+        m.iter().for_each(|m| h.command(m.clone()).unwrap());
+        out.push(render(&mut c, secs(len) / 256 * 256));
+    }
+    let wet = out[0].iter().zip(&out[1]).map(|(a, b)| a - b).collect();
+    (wet, out.pop().unwrap())
+}
+
+/// What a big system shows of a wet path, on its last 4 s: level against the dry (dB), the part under 150 Hz and the
+/// part over 10 kHz against the wet's own 300 Hz to 5 kHz, and side against middle under 100 Hz.
+fn big_system(wet: &[f32], dry: &[f32]) -> [f64; 4] {
+    let from = wet.len() - 2 * secs(4.0);
+    let (wet, dry) = (&wet[from..], &dry[from..]);
+    let mid: Vec<f32> = wet.chunks(2).map(|x| 0.5 * (x[0] + x[1])).collect();
+    let side: Vec<f32> = wet.chunks(2).map(|x| 0.5 * (x[0] - x[1])).collect();
+    let body = db(&band(&mid, 300.0, 5000.0));
+    [db(wet) - db(dry), db(&band(&mid, 0.0, 150.0)) - body, db(&band(&mid, 10000.0, 0.0)) - body, db(&band(&side, 0.0, 100.0)) - db(&band(&mid, 0.0, 100.0))]
+}
+
+#[test]
+#[ignore]
+fn measure_the_wet_paths() {
+    println!("| effect | setting | wet against dry | under 150 Hz | over 10 kHz | side/mid under 100 Hz |");
+    for beats in [0.25, 1.0, 4.0, 8.0, 16.0] {
+        let (w, d) = wet_on_noise(Fx::Beat(FxKind::Reverb, 0), &[C::FxBeats { unit: 0, beats }], 14.0);
+        let m = big_system(&w, &d);
+        println!("| Reverb | {beats} beats | {:.1} | {:.1} | {:.1} | {:.1} |", m[0], m[1], m[2], m[3]);
+    }
+    for p in [0.0, 0.25, 0.75, 1.0] {
+        let (w, d) = wet_on_noise(Fx::Beat(FxKind::Reverb, 0), &[C::FxParam { unit: 0, value: p }], 14.0);
+        let m = big_system(&w, &d);
+        println!("| Reverb | 4 beats, second knob {p} | {:.1} | {:.1} | {:.1} | {:.1} |", m[0], m[1], m[2], m[3]);
+    }
+    for (kind, name) in [(FxKind::Echo, "Echo"), (FxKind::PingPong, "Ping Pong"), (FxKind::Spiral, "Spiral"), (FxKind::Delay, "Delay")] {
+        let (w, d) = wet_on_noise(Fx::Beat(kind, 0), &[], 14.0);
+        let m = big_system(&w, &d);
+        println!("| {name} | 1/2 beat | {:.1} | {:.1} | {:.1} | {:.1} |", m[0], m[1], m[2], m[3]);
+    }
+    for (kind, name) in [(ColourKind::Space, "Space"), (ColourKind::DubEcho, "Dub Echo")] {
+        for p in [0.0, 0.5, 1.0] {
+            let (w, d) = wet_on_noise(Fx::Colour(kind), &[C::ColourParam { kind, value: p }], 14.0);
+            let m = big_system(&w, &d);
+            println!("| {name} | knob 0.75, parameter {p} | {:.1} | {:.1} | {:.1} | {:.1} |", m[0], m[1], m[2], m[3]);
+        }
+    }
+}
+
+/// Echo freeze: the loop repeats unchanged for a minute (the level of every repeat the same, the very same samples a
+/// loop later), nothing of the track gets in, going in and out doesn't click, and let go it rings out and ends.
+#[test]
+fn a_frozen_echo_repeats_unchanged_and_lets_go() {
+    for kind in [FxKind::Echo, FxKind::PingPong, FxKind::Delay] {
+        let (mut c, mut h) = rig(Fx::Beat(kind, 0), 0, true);
+        let before = render(&mut c, secs(0.5) / 256 * 256);
+        h.command(C::FxFreeze { unit: 0, on: true }).unwrap();
+        let into = render(&mut c, secs(0.5) / 256 * 256);
+        assert!(snap(&mut h).fx[0].active);
+        // The track goes (fader down): only the loop is left. Another track at another tempo comes onto the deck.
+        h.command(C::Volume { deck: 0, value: 0.0 }).unwrap();
+        render(&mut c, secs(1.0) / 256 * 256);
+        load(&mut h, 0, music(60.0, 93.0), Some(93.0));
+        h.command(C::Play { deck: 0 }).unwrap();
+        let y = left(&render(&mut c, secs(60.0) / 256 * 256));
+        // (Half a beat at 128: 11250 frames; a ping pong is back on its side after two.)
+        let p = 22500;
+        let lv: Vec<f64> = y.chunks_exact(p).map(|w| 20.0 * (rms(w) as f64).max(1e-9).log10()).collect();
+        let (lo, hi) = (lv.iter().cloned().fold(f64::MAX, f64::min), lv.iter().cloned().fold(f64::MIN, f64::max));
+        let same = y[..p].iter().zip(&y[y.len() / p * p - p..]).all(|(a, b)| a == b);
+        println!("[freeze] {kind:?}: loop at {lo:.2} .. {hi:.2} dB over 60 s, the same samples at the end: {same}; going in {:.1} against {:.1} before", rough(&into), rough(&before));
+        assert!(lo > -60.0, "{kind:?}: nothing held ({lo:.1} dB)");
+        assert!(hi - lo < 0.01 && same, "{kind:?}: the loop changes ({lo} .. {hi} dB, same samples: {same})");
+        assert!(rough(&into) < rough(&before) + 3.0, "{kind:?}: freezing clicks");
+        // Let go with the effect off: it rings out and ends.
+        h.command(C::FxOn { unit: 0, on: false }).unwrap();
+        h.command(C::FxFreeze { unit: 0, on: false }).unwrap();
+        let out = render(&mut c, secs(0.5) / 256 * 256);
+        assert!(rough(&out) < rough(&before) + 3.0, "{kind:?}: letting go clicks");
+        let end = render(&mut c, secs(20.0) / 256 * 256);
+        assert!(end[end.len() - 2 * secs(1.0)..].iter().all(|v| *v == 0.0), "{kind:?}: still ringing 20 s after letting go");
+    }
+    // Not on an effect that has nothing to hold.
+    let (mut c, mut h) = rig(Fx::Beat(FxKind::Spiral, 0), 0, true);
+    h.command(C::FxFreeze { unit: 0, on: true }).unwrap();
+    h.command(C::Volume { deck: 0, value: 0.0 }).unwrap();
+    h.command(C::FxOn { unit: 0, on: false }).unwrap();
+    let y = render(&mut c, secs(40.0) / 256 * 256);
+    assert!(y[y.len() - 2 * secs(1.0)..].iter().all(|v| *v == 0.0));
+}

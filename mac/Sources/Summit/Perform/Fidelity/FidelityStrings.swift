@@ -232,8 +232,14 @@ enum FidS {
         return f + khz(Double(engine)) + " kHz " + t("engine", "engine") + " → " + (device.map { khz(Double($0)) + " kHz " } ?? "— ") + t("device", "device")
     }
     static func channelPeak(_ d: FidelityDeck) -> String {
-        t("chPeak", "Channel (pre-fader) {t10} dBTP (10 s) · {t60} dBTP (60 s)",
-          ["t10": db1(Double(d.tp10s)), "t60": db1(Double(d.tp60s))])
+        let s = t("chPeak", "Channel (pre-fader) {t10} dBTP (10 s) · {t60} dBTP (60 s)",
+                  ["t10": db1(Double(d.tp10s)), "t60": db1(Double(d.tp60s))])
+        guard let lean = d.leanDb, lean >= 0.05 else { return s }
+        return s + " · " + leanLine(lean)
+    }
+    /// A dynamic track's automatic gain goes past what its peaks allow; the limiter takes those peaks.
+    static func leanLine(_ db: Double) -> String {
+        t("leanLine", "{n} dB of this track's gain leans on the limiter", ["n": String(format: "%.1f", db)])
     }
     static var deckWord: String { t("deckWord", "Deck") }
     static var masterWord: String { t("masterWord", "Master") }

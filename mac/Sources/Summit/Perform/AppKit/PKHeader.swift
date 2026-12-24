@@ -169,11 +169,15 @@ import SwiftUI
     var recFrames: (rec: CGRect, decks: CGRect) { (rec.frame, decks.frame) }
     private let turn = RowStage.Turn()
     private let decks = PKSegmented(PerformModel.deckCounts.map(String.init), compact: true)
+    private let views = PKViewSwitch()   // [ctlview] FLX10 | FULL
+    private var deckOptions = PerformModel.deckCounts
     private let status = PKTipView()
     private let statusText = PKLabel("", font: PKFont.body(11), color: PKColor.muted)
     private let statusLED = PKLEDView()
     private let statusChevron = PKLabel("⌄", font: PKFont.body(9), color: PKColor.faint)   // [audioout] it's a menu
     private let ctl: PKFlatButton
+    /// [sampler] Shows / hides the sampler strip.
+    private let samplerKey: PKFlatButton
     private let sideIcon: PKIconButton
     private let sideFlat: PKFlatButton
     private let audio: PKFlatButton
@@ -187,6 +191,7 @@ import SwiftUI
         weak var me: PKHeaderView?
         rec = state.island(PKRecSlot(ui: ui) { s in me?.recSize = s })
         ctl = PKFlatButton("", kind: .outline) { }
+        samplerKey = PKFlatButton(SamplerS.title, icon: "square.grid.4x3.fill", kind: .ghost) { PKPrefs.shared.sampler.toggle() }
         sideIcon = PKIconButton("sidebar.left", size: 11, help: PerfS.sidebarHelp) { }
         sideFlat = PKFlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost) { }
         audio = PKFlatButton("", kind: .primary) { }
@@ -204,8 +209,9 @@ import SwiftUI
             // [r36] The button answers in this frame, the decks (or the refusal) come in the next.
             turn.next {
                 guard let model else { return }
-                model.setDeckCount(PerformModel.deckCounts[k])
-                me?.decks.selected = PerformModel.deckCounts.firstIndex(of: model.deckCount) ?? 0
+                guard let me, me.deckOptions.indices.contains(k) else { return }
+                model.setDeckCount(me.deckOptions[k])
+                me.decks.selected = me.deckOptions.firstIndex(of: model.deckCount) ?? -1
             }
         }
         status.layerContentsRedrawPolicy = .never
@@ -231,7 +237,9 @@ import SwiftUI
         sideFlat.help = PerfS.sidebarHelp
         audio.action = { [weak self] in self?.audioPressed() }
         audio.uiAnchor("perform.audio")
-        for v in [hint, rec, decks, status, ctl, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
+        samplerKey.help = SamplerS.buttonHelp
+        samplerKey.uiAnchor("perform.samplerKey")
+        for v in [hint, rec, views, decks, status, ctl, samplerKey, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -289,7 +297,10 @@ import SwiftUI
         let audioOn = model.audioOn
         let live = model.az?.live == true, connected = model.midi.connected
         let open = panelOpen
-        if !turn.pending { decks.selected = PerformModel.deckCounts.firstIndex(of: model.deckCount) ?? 0 }
+        let opts = CtlView.shared.now?.decks ?? PerformModel.deckCounts   // [ctlview]
+        if opts != deckOptions { deckOptions = opts; decks.options = opts.map(String.init) }
+        show(decks, opts.count > 1 || opts.first != model.deckCount)
+        if !turn.pending { decks.selected = opts.firstIndex(of: model.deckCount) ?? -1 }
         // sound output
         let o = model.output
         let led = PerformOutputLED.state(audioOn: audioOn, device: o.device, error: o.error)
@@ -312,6 +323,8 @@ import SwiftUI
         sideIcon.active = side
         sideFlat.active = side
         let ss = !n || !open
+        samplerKey.active = PKPrefs.shared.sampler
+        samplerKey.title = n ? "" : SamplerS.title
         // audio
         audio.title = n ? "" : audioOn ? PerfS.stopAudio : PerfS.startAudio
         audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
@@ -320,7 +333,7 @@ import SwiftUI
         if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
         narrow = n; showSide = ss; showStatusText = st
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
-        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, audio.idealWidth, statusText.ideal.width]
+        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
         if sig != layoutSig { layoutSig = sig; needsLayout = true }
     }
     private var layoutSig: [CGFloat] = []
@@ -341,6 +354,7 @@ import SwiftUI
         if showSide {
             if narrow { right(sideIcon, sideIcon.ideal.width, sideIcon.ideal.height) } else { right(sideFlat, sideFlat.idealWidth, sideFlat.idealHeight) }
         }
+        right(samplerKey, samplerKey.idealWidth, samplerKey.idealHeight)
         right(ctl, ctl.idealWidth, ctl.idealHeight)
         // status: LED · text (6 apart)
         show(statusText, showStatusText)
@@ -352,7 +366,8 @@ import SwiftUI
         status.place(statusLED, CGRect(x: 0, y: ((sh - 7) / 2).rounded(), width: 7, height: 7))
         if showStatusText { statusText.place(in: CGRect(x: 13, y: 0, width: tw.width, height: tw.height)) }
         statusChevron.place(in: CGRect(x: sw - cw.width, y: ((sh - cw.height) / 2).rounded(), width: cw.width, height: cw.height))
-        right(decks, decks.idealWidth, decks.idealHeight)
+        if !decks.isHidden { right(decks, decks.idealWidth, decks.idealHeight) }
+        right(views, views.idealWidth, views.idealHeight)
         let rf = recSize ?? rec.fit
         right(rec, rf.width, rf.height)
         // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)

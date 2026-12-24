@@ -65,7 +65,7 @@ final class FXStepsView: NSView {
     }
 }
 
-/// [full] Hold: the reverb's tail hangs as an endless pad; let go and it fades.
+/// [full] Hold: the reverb's tail hangs as an endless pad, an echo's loop goes round unchanged; let go and it fades.
 @MainActor
 final class FXFreezeView: NSView {
     let u: Int
@@ -73,6 +73,7 @@ final class FXFreezeView: NSView {
     private static func text(_ hi: Bool) -> NSAttributedString {
         RailText.attr(PerformFXS.freeze, RailText.label(10), hi ? NSTokens.hi : NSTokens.text, tracking: 1)
     }
+    var compact = false { didSet { if compact != oldValue { needsDisplay = true } } }
     static var width: CGFloat { (text(true).size().width + 16).rounded(.up) }
 
     init(_ u: Int) {
@@ -99,6 +100,14 @@ final class FXFreezeView: NSView {
         (held ? NSTokens.sign : NSColor(PerformDeckInk.railBorder)).setStroke()
         box.lineWidth = 1
         box.stroke()
+        if compact {
+            let c = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold).applying(.init(paletteColors: [held ? NSTokens.hi : NSTokens.text]))
+            if let i = NSImage(systemSymbolName: "snowflake", accessibilityDescription: nil)?.withSymbolConfiguration(c) {
+                i.draw(in: CGRect(x: (bounds.width - i.size.width) / 2, y: (bounds.height - i.size.height) / 2, width: i.size.width, height: i.size.height),
+                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            return
+        }
         let t = Self.text(held), z = t.size()
         t.draw(at: CGPoint(x: (bounds.width - z.width) / 2, y: ((bounds.height - z.height) / 2).rounded()))
     }

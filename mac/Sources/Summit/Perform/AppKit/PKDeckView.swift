@@ -122,6 +122,7 @@ import SwiftUI
         var lightShown = false
         var emptyHint = false
         var audioOn = false
+        var hideSlip = false, hideQ = false, hideLock = false, hideGrid = false   // [ctlview]
     }
 
     init(d: Int, model: PerformModel, state: PKScreenState, overview: PerformWaveView? = nil) {
@@ -329,6 +330,7 @@ import SwiftUI
         fader.set = { m.setPitch(d, -$0) }
         fader.jumps = false
         fader.range = -1...1
+        fader.hardware = { CtlPickups.shared.hardware("deck.pitch", d).map { (1 - $0) / 2 } }   // [ctlview] the slider: down is faster
         fader.defaultValue = 0
         fader.color = PKColor.deck(d)
         pitchReadout.model = m
@@ -406,6 +408,11 @@ import SwiftUI
         n.dynamic = deck.gridDynamic && deck.hasDynamicGrid; n.gridCheck = deck.loaded && d < m.gridCheck.count ? m.gridCheck[d] : nil; n.more = more; n.audioOn = audioOn
         n.masterShown = deck.master && deck.loaded && (0..<PerformModel.maxDecks).contains { $0 != d && m.decks[$0].loaded }
         n.jump = PerformModel.jumpSizes.contains(m.jumpBeats[d]) ? Int(m.jumpBeats[d]) : 4
+
+        let cv = CtlView.shared
+        n.hideSlip = cv.hides(d, .slip, active: deck.slip); n.hideQ = cv.hides(d, .quantize, active: deck.quantize)
+        n.hideLock = cv.hides(d, .keylock, active: deck.keylock); n.hideGrid = cv.hides(d, .grid, active: n.dynamic)
+        if n.hideSlip != s.hideSlip || n.hideQ != s.hideQ { fRail.set((n.hideSlip ? [] : [slipKey]) + (n.hideQ ? [] : [qKey]) + [fMaster]) }
 
         // header
         art.cache = app?.art
@@ -590,7 +597,7 @@ import SwiftUI
         y += th + gap
         let showFeatures = !four && features && !compact
         let showMore = !four && s.more && !compact
-        for v in [fRail, fGrid, memRail] as [NSView] { show(v, showFeatures) }
+        for v in [fRail, fGrid, memRail] as [NSView] { show(v, showFeatures && !(v === fGrid && s.hideGrid)) }
         if !showFeatures { show(memCount, false) }
         if showFeatures { y += layoutFeature(x: cx0, y: y, w: cw) + gap }
         let padsShown = four || showMore
@@ -783,13 +790,13 @@ import SwiftUI
             : [V(compactRow: false), V(compactRow: false, rangeLabel: false), V(compactRow: false, rangeLabel: false, keylockIcon: true),
                V(compactRow: false, rangeLabel: false, keylockIcon: true, smallKeys: true), V(compactRow: true)]
         let showMaster = four || compact
-        let showGridT = four || compact
+        let showGridT = (four || compact) && !s.hideGrid
         func setup(_ v: V) -> CGFloat {
             let kw: CGFloat = v.compactRow || v.smallKeys ? 38 : 44
             var cf = cueKey.face; cf.width = kw; cueKey.face = cf
             var pf = playKey.face; pf.width = kw; playKey.face = pf
             let iconLock = v.compactRow || v.keylockIcon
-            tRail.set([syncKey] + (showMaster ? [tMaster] : []) + [pflKey] + [iconLock ? lockIcon : lockWord])
+            tRail.set([syncKey] + (showMaster ? [tMaster] : []) + [pflKey] + (s.hideLock ? [] : [iconLock ? lockIcon : lockWord]))
             rangePicker.label = v.rangeLabel
             rangePicker.narrow = v.smallKeys
             var items: [CGFloat] = [cueKey.idealWidth + 6 + playKey.idealWidth, tRail.idealWidth]
@@ -835,7 +842,7 @@ import SwiftUI
             g.title = short ? "" : (s.dynamic ? PerfS.gridDynamic : PerfS.gridStatic) + (s.gridCheck == nil ? "" : "?")
             g.icon = short ? (s.gridCheck != nil ? "questionmark" : s.dynamic ? "waveform.path" : "minus") : nil
             fGrid.face = g
-            var items = [fRail.idealWidth, fGrid.idealWidth, memRail.idealWidth]
+            var items = [fRail.idealWidth, s.hideGrid ? 0 : fGrid.idealWidth, memRail.idealWidth]
             if !short && s.memory > 0 { items.append(memCount.ideal.width) }
             return items.reduce(0, +) + CGFloat(items.count - 1) * 4 + 4   // + Spacer(minLength: 4)
         }

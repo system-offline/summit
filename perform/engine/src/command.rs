@@ -233,6 +233,15 @@ pub enum Command {
     ColourSelect { kind: crate::fx::ColourKind },
     /// [fx] Colour FX knob of a channel: 0..1, 0.5 = off.
     Colour { deck: u8, value: f64 },
+    /// [units] Encoder steps, counted in the engine: two clicks inside one audio block are two steps.
+    /// The effect `dir` places on in `FxKind::ALL` (wraps).
+    FxKindStep { unit: u8, dir: i8 },
+    /// [units] The channel `dir` places on: decks 0..`decks`-1, then the master (wraps).
+    FxChannelStep { unit: u8, dir: i8, decks: u8 },
+    /// [units] Flip these ranges (bits 1 low, 2 mid, 4 high). The last one lit stays on.
+    FxBandToggle { unit: u8, bands: u8 },
+    /// [units] One of the three `FilterShape` values, the others stay: `knob` 0 resonance, 1 width, 2 drive.
+    FilterKnob { knob: u8, value: f64 },
     /// [build] The flavor of the one-knob build, for all decks.
     BuildSelect { kind: crate::fx::BuildKind },
     /// [build] The build knob of a deck: 0..1, 0.5 = off; right thins out, left closes down. Turned home it lets go on
@@ -246,6 +255,22 @@ pub enum Command {
     /// [build] The colour knobs (the app's and a controller's) turn Build instead of the colour effect. Off again: what
     /// is still built lets go on the beat.
     BuildKnobs { on: bool },
+    /// [sampler] A sampler pad goes down / up. `slot` 0..63 (16 a bank); `deck`: whose pad (255 = the screen), the
+    /// channel it plays on with an external mixer.
+    SamplerPad { slot: u8, down: bool, #[serde(default = "no_deck")] deck: u8 },
+    /// [sampler] Stop a slot (255 = all).
+    SamplerStop { slot: u8 },
+    SamplerMode { slot: u8, mode: crate::sampler::SampleMode },
+    SamplerLevel { slot: u8, value: f64 },
+    SamplerVolume { value: f64 },
+    /// [sampler] The sampler in the headphones (before its level).
+    SamplerCue { on: bool },
+    /// [sampler] The bank the pads play, 0..3.
+    SamplerBank { bank: u8 },
+}
+
+fn no_deck() -> u8 {
+    crate::sampler::NONE
 }
 
 impl Command {
@@ -313,6 +338,10 @@ impl Command {
             Command::FxBands { unit, bands } => (unit as usize) < crate::fx::FX_UNITS && bands <= 7,
             Command::FxTempo { bpm } => bpm == 0.0 || (20.0..=400.0).contains(&bpm),
             Command::ColourParam { value, .. } => value.is_finite(),
+            Command::FxKindStep { unit, .. } => (unit as usize) < crate::fx::FX_UNITS,
+            Command::FxChannelStep { unit, decks, .. } => (unit as usize) < crate::fx::FX_UNITS && (1..=DECKS as u8).contains(&decks),
+            Command::FxBandToggle { unit, bands } => (unit as usize) < crate::fx::FX_UNITS && (1..=7).contains(&bands),
+            Command::FilterKnob { knob, value } => knob <= 2 && value.is_finite(),
             Command::FxDepth { unit, value } => (unit as usize) < crate::fx::FX_UNITS && value.is_finite(),
             Command::FxChannel { unit, channel } => {
                 (unit as usize) < crate::fx::FX_UNITS && ((channel as usize) < DECKS || channel == crate::fx::MASTER)
@@ -323,6 +352,11 @@ impl Command {
             }
             Command::Colour { value, .. } | Command::Build { value, .. } => value.is_finite(),
             Command::BuildHold { beats, .. } => beats.is_finite() && (1.0..=64.0).contains(&beats.abs()),
+            Command::SamplerPad { slot, .. } | Command::SamplerMode { slot, .. } => (slot as usize) < crate::sampler::SLOTS,
+            Command::SamplerStop { slot } => (slot as usize) < crate::sampler::SLOTS || slot == crate::sampler::NONE,
+            Command::SamplerLevel { slot, value } => (slot as usize) < crate::sampler::SLOTS && value.is_finite(),
+            Command::SamplerVolume { value } => value.is_finite(),
+            Command::SamplerBank { bank } => (bank as usize) < crate::sampler::BANKS,
             Command::FilterShape { resonance, width, drive } => [resonance, width, drive].iter().all(|v| v.is_finite()),
             Command::StemPart { part, .. } => (1..=15).contains(&part),
             Command::MemoryCue { seconds, .. } => seconds.is_none_or(|s| s.is_finite() && s >= 0.0),
@@ -413,6 +447,16 @@ impl Command {
                     return Err(format!("stem must be 0..3 (vocals, drums, bass, inst) with a finite level, got {stem}"));
                 }
             }
+            Command::SamplerPad { .. }
+            | Command::SamplerStop { .. }
+            | Command::SamplerMode { .. }
+            | Command::SamplerLevel { .. }
+            | Command::SamplerVolume { .. }
+            | Command::SamplerBank { .. } => {
+                if !self.is_valid() {
+                    return Err(format!("bad sampler command (slot 0..63, bank 0..3, finite values): {}", self.to_json()));
+                }
+            }
             Command::FxSelect { .. }
             | Command::FxOn { .. }
             | Command::FxBeatStep { .. }
@@ -431,6 +475,10 @@ impl Command {
             | Command::FxBands { .. }
             | Command::FxTempo { .. }
             | Command::ColourParam { .. }
+            | Command::FxKindStep { .. }
+            | Command::FxChannelStep { .. }
+            | Command::FxBandToggle { .. }
+            | Command::FilterKnob { .. }
             | Command::StemPart { .. } => {
                 if !self.is_valid() {
                     return Err(format!(

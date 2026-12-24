@@ -197,6 +197,55 @@ fn a_kick_does_not_pump_the_pad() {
     assert!(20.0 * g.log10() > -0.75);
 }
 
+/// [audit] Short peaks on every beat (a dynamic record pushed up, a key-locked master) are taken and let
+/// go: the music between them stays where it was. A bass note is still held without distortion.
+#[test]
+fn short_peaks_do_not_sink_the_mix() {
+    let beat = secs(60.0 / 126.0);
+    let v: Vec<f32> = (0..secs(12.0)).flat_map(|i| {
+        let (t, at) = (i as f64 / SR as f64, (i % beat) as f64 / SR as f64);
+        let click = if at < 0.0015 { 1.3 * (2.0 * std::f64::consts::PI * 2000.0 * at).sin() } else { 0.0 };
+        [(click + 0.5 * (2.0 * std::f64::consts::PI * 50.0 * t).sin() + 0.1 * (2.0 * std::f64::consts::PI * 3000.0 * t).sin()) as f32; 2]
+    }).collect();
+    let (out, low) = limit(&v, 128);
+    assert!(true_peak(&out) <= -1.0, "{}", true_peak(&out));
+    let d = Limiter::new(SR).delay();
+    // Half a beat after each click, from the tenth beat on.
+    let (mut a, mut b) = (0.0, 0.0);
+    for k in 10..24 {
+        let at = k * beat + beat / 2;
+        a += rms(&out[2 * (at + d)..2 * (at + d + beat / 4)]);
+        b += rms(&v[2 * at..2 * (at + beat / 4)]);
+    }
+    let down = -20.0 * (a / b).log10();
+    println!("[limiter] a click on every beat, {:.1} dB over: the music between is {down:.2} dB down (was 4.5)", -20.0 * low.log10());
+    assert!(down < 0.5, "{down}");
+
+    // 50 Hz, 6 dB over: held flat, under 0.2 % of anything added.
+    let v: Vec<f32> = (0..secs(8.0)).flat_map(|i| [1.78 * (2.0 * std::f32::consts::PI * 50.0 * i as f32 / SR as f32).sin(); 2]).collect();
+    let (out, _) = limit(&v, 128);
+    let r = residual(&out, &[50.0]);
+    println!("[limiter] 50 Hz 6 dB over: {r:.1} dB added");
+    assert!(r < -54.0, "{r}");
+}
+
+/// [audit] The gain coming to rest and a new peak in one block: the peak was let through untouched.
+#[test]
+fn a_peak_right_after_the_gain_comes_to_rest_is_caught() {
+    let mut worst = 0f32;
+    for first in (4800..4800 + 512).step_by(73) {
+        for gap in (secs(0.55)..secs(0.75)).step_by(13) {
+            let v: Vec<f32> = (0..first + gap + 2400).flat_map(|i| {
+                let hit = (first..first + 4).contains(&i) || (first + gap..first + gap + 4).contains(&i);
+                [0.2 * (i as f32 * 0.1).sin() + if hit { 1.1 } else { 0.0 }; 2]
+            }).collect();
+            let (out, _) = limit(&v, 512);
+            worst = out.iter().fold(worst, |m, x| m.max(x.abs()));
+        }
+    }
+    assert!(worst <= 10f32.powf(-1.0 / 20.0), "a sample at {worst}");
+}
+
 fn hot_core(peak: f32) -> (Core, CoreHandle) {
     let (mut c, mut h) = core();
     c.set_output_limiter(true);
@@ -435,4 +484,42 @@ fn two_hot_tracks_before_and_after() {
         let g = 10f32.powf(((level(&lim) - level(&clip)) as f32).min(0.0) / 20.0);
         wav(&dir.join("A2 - old soft clip, same loudness as B.wav"), &clip.iter().map(|x| x * g).collect::<Vec<_>>());
     }
+}
+
+/// [audit] A dynamic track (peaks far over its loudness) gets up to 4 dB more than its peaks allow, but
+/// only with the master limiter behind it, and never while it plays.
+#[test]
+fn dynamic_tracks_lean_on_the_limiter() {
+    use perform_engine::limiter::{auto_gain_over_db, BOOST_OVER_DB};
+    // (LUFS, dBTP, safe gain, extra)
+    for (l, p, safe, over) in [(-16.0, -0.5, 0.0, 4.0), (-14.0, -1.5, 0.5, 2.5), (-12.0, -0.2, 0.0, 1.0), (-20.0, -12.0, 6.0, 0.0), (-8.5, 1.0, -2.5, 0.0), (-11.0, 0.5, 0.0, 0.0)] {
+        assert!((auto_gain_db(Some(l), Some(p)) - safe).abs() < 1e-9, "{l} {p}");
+        assert!((auto_gain_over_db(Some(l), Some(p)) - over).abs() < 1e-9, "{l} {p}: {}", auto_gain_over_db(Some(l), Some(p)));
+    }
+    assert_eq!(auto_gain_over_db(Some(-20.0), None), 0.0);
+    assert_eq!(auto_gain_over_db(None, Some(-3.0)), 0.0);
+    assert!(BOOST_OVER_DB <= 4.0);
+
+    let gain = |limiter_path: bool, limiter_on: bool| {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        c.set_output_limiter(limiter_path);
+        h.command(Command::Limiter { on: limiter_on }).unwrap();
+        render(&mut c, 256);
+        let mut t = perform_engine::Track::from_samples(sine(440.0, 4.0, 0.1), SR, None);
+        (t.gain_db, t.gain_over_db) = (1.0, 3.0);
+        h.send(perform_engine::core::Msg::Load { deck: 0, track: std::sync::Arc::new(t), gen: 1 }).unwrap();
+        render(&mut c, 256);
+        let at_load = snap(&mut h).decks[0].gain_db;
+        // The snapshot says how much of it leans on the limiter (the app and the ledger show it).
+        assert_eq!(snap(&mut h).decks[0].lean_db, at_load - 1.0);
+        // Switching the limiter afterwards leaves the loaded track where it is.
+        h.command(Command::Limiter { on: !limiter_on }).unwrap();
+        render(&mut c, 256);
+        assert_eq!(snap(&mut h).decks[0].gain_db, at_load);
+        at_load
+    };
+    assert!((gain(true, true) - 4.0).abs() < 1e-9);
+    assert!((gain(true, false) - 1.0).abs() < 1e-9);
+    assert!((gain(false, true) - 1.0).abs() < 1e-9, "offline renders and an external mixer have no limiter behind them");
 }

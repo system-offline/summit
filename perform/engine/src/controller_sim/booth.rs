@@ -88,7 +88,17 @@ pub fn summit_map(model: Model) -> Option<ControllerMap> {
     p.exists().then(|| rekordbox::import_file(&p).ok().map(|r| r.map)).flatten()
 }
 
+/// [units] A second controller beside the first, as `units.rs` runs it: its own runner; what one moves, the other's
+/// knob waits for.
+pub struct Beside {
+    pub unit: Unit,
+    pub runner: Runner,
+    pub plugged: bool,
+    since: f64,
+}
+
 pub struct Booth {
+    pub beside: Option<Beside>,
     pub unit: Unit,
     core: Core,
     h: CoreHandle,
@@ -151,6 +161,7 @@ impl Booth {
         core.set_measure(false);
         core.set_bypass_fx(model == Model::Az); // its own mixer has the EQ and the filter
         let mut b = Booth {
+            beside: None,
             unit: Unit::new(model),
             core,
             h,
@@ -222,6 +233,14 @@ impl Booth {
         self.h.command(Command::Key { deck, key: s.key }).unwrap();
         self.songs[deck as usize] = Some(s.clone());
         self.transport_until = self.now() + 0.3;
+    }
+
+    /// Put a one-second one-shot in a sampler slot, as the app's loader does.
+    pub fn sample(&mut self, slot: u8) {
+        let sr = self.sr;
+        let x: Vec<f32> = (0..sr).flat_map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / sr as f32).sin() * 0.2; 2]).collect();
+        let audio = Some(Arc::new(crate::sampler::SampleAudio::new(x, sr, None, None)));
+        self.h.send(Msg::Sample { slot, audio, mode: Default::default(), level: 1.0 }).unwrap();
     }
 
     // ---------------------------------------------------------------- hands
@@ -389,17 +408,64 @@ impl Booth {
         }
     }
 
+    /// [units] Plug a second controller in, now.
+    pub fn plug_beside(&mut self, model: Model, map: ControllerMap) {
+        self.beside = Some(Beside { unit: Unit::new(model), runner: Runner::with_map(map), plugged: false, since: 0.0 });
+        self.beside_in();
+    }
+    pub fn beside_in(&mut self) {
+        let (playing, t) = (self.h.snapshot().decks.iter().any(|d| d.playing), self.now());
+        let b = self.beside.as_mut().unwrap();
+        (b.plugged, b.since, b.runner.live) = (true, t, true);
+        b.runner.connected(playing);
+        let hello = b.unit.hello();
+        for m in hello.chunks(3) {
+            let m = m.to_vec();
+            self.on_beside("plugged in", |_| m);
+        }
+    }
+    /// Its cable comes out, whatever it holds.
+    pub fn beside_out(&mut self) {
+        let b = self.beside.as_mut().unwrap();
+        b.plugged = false;
+        b.unit.unplug();
+        for c in b.runner.let_go() {
+            self.h.command(c).unwrap();
+        }
+        self.log.push(Entry { t: self.now(), what: "SECOND CABLE OUT".into(), bytes: String::new(), did: vec![], note: String::new() });
+    }
+    /// A hand on the second controller: the bytes it sends, through its own runner. What they did.
+    pub fn on_beside(&mut self, what: &str, f: impl FnOnce(&mut Unit) -> Vec<u8>) -> Vec<Command> {
+        let b = self.beside.as_mut().unwrap();
+        let bytes = f(&mut b.unit);
+        if !b.plugged || bytes.is_empty() {
+            return Vec::new();
+        }
+        let did = b.runner.feed(&bytes, &self.h.snapshot());
+        for c in &did {
+            if matches!(c, Command::TogglePlay { .. } | Command::Play { .. } | Command::Pause { .. } | Command::Cue { .. } | Command::CallCue { .. }) {
+                self.transport_until = self.n as f64 * BUFFER as f64 / self.sr as f64 + 0.4;
+            }
+            if let Brain::Map(r) = &mut self.brain {
+                Runner::takeover_keys(c).iter().for_each(|k| r.note_other(k));
+            }
+            self.h.command(*c).unwrap();
+        }
+        self.log.push(Entry { t: self.now(), what: format!("second: {what}"), bytes: hex(&bytes), did: did.clone(), note: String::new() });
+        did
+    }
+
     fn act(&mut self, a: Act) {
         match a {
             Act::Unplug => {
                 self.plugged = false;
                 self.unit.unplug();
-                let snap = self.h.snapshot();
                 let releases = match &mut self.brain {
-                    Brain::Map(r) => r.release_held(&snap),
+                    Brain::Map(r) => r.let_go(),
                     Brain::Az(m) => {
+                        let up = m.let_go();
                         m.reset_connection();
-                        crate::xdjaz::releases(&snap)
+                        up
                     }
                 };
                 for c in releases {
@@ -477,6 +543,9 @@ impl Booth {
                 self.transport_until = t + 0.4;
             }
             self.h.command(*c).unwrap();
+            if let Some(b) = &mut self.beside {
+                Runner::takeover_keys(c).iter().for_each(|k| b.runner.note_other(k));
+            }
         }
         let mut acted = !did.is_empty();
         for e in &events {
@@ -566,6 +635,13 @@ impl Booth {
                 }
             };
             self.unit.receive(&bytes, since);
+            if let Some(b) = self.beside.as_mut().filter(|b| b.plugged) {
+                let since = self.n as f64 * BUFFER as f64 / self.sr as f64 - b.since;
+                let step = (LIGHTS_EVERY as usize * BUFFER) as f64 / self.sr as f64;
+                let again = crate::engine::RELIGHT_AFTER.iter().any(|a| since >= a.as_secs_f64() && since < a.as_secs_f64() + step);
+                let bytes = b.runner.led_updates(&s, again);
+                b.unit.receive(&bytes, since);
+            }
         }
     }
 

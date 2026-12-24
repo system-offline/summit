@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 6 /* [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
+#define PE_ABI_VERSION 7 /* 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -88,6 +88,7 @@ typedef struct PEDeckFrame {
     double gain_db;          /* gain on the track: automatic plus trim */
     double trim_db;          /* the trim alone (0 = automatic) */
     double heard_rate;       /* how fast `position` moves now; behind `rate` by the output's latency */
+    double lean_db;          /* the part of gain_db that leans on the master limiter (0 for most tracks) */
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
@@ -114,8 +115,8 @@ typedef struct PEFrame {
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
-_Static_assert(sizeof(PEDeckFrame) == 272, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 2264, "PEFrame layout");
+_Static_assert(sizeof(PEDeckFrame) == 280, "PEDeckFrame layout");
+_Static_assert(sizeof(PEFrame) == 2328, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */
@@ -637,6 +638,28 @@ void pe_set_initial_output_pick(const char *device, int32_t master, int32_t phon
 char *pe_output_devices_json(void);
 /* Instant double: `deck` takes `from`'s track, position, play state, tempo, cues and loop at once. */
 int32_t pe_instant_double(const PEEngine *h, int32_t deck, int32_t from);
+
+/* [sampler] 4 banks of 16 slots (0..63). Playing goes through commands: sampler_pad {slot, down, deck?}, sampler_stop
+ * {slot; 255 = all}, sampler_mode {slot, mode: one_shot|hold|loop}, sampler_level {slot, value}, sampler_volume {value},
+ * sampler_cue {on}, sampler_bank {bank 0..3} (pe_command_json). */
+typedef struct {
+    uint64_t gen;                        /* moves when pe_sampler_json has changed */
+    uint64_t loaded, playing, waiting;   /* one bit per slot */
+    double volume;
+    int32_t bank;
+    bool cue;
+    float progress[64];
+} PESampler;
+/* Fill a slot from a file (opened read-only, decoded on a worker thread). bpm / beats NAN = work them out; mode 0 one-shot,
+ * 1 hold, 2 loop; level 0..1. */
+int32_t pe_sampler_load(const PEEngine *h, int32_t slot, const char *path, double bpm, double beats, int32_t mode, double level);
+int32_t pe_sampler_clear(const PEEngine *h, int32_t slot);
+/* Cut deck's running loop into a new WAV at path (refused if it exists). *beats, *seconds: its length. */
+int32_t pe_sampler_capture(const PEEngine *h, int32_t deck, const char *path, double *beats, double *seconds);
+/* Every slot: [{"status": empty|loading|ready|error, "path", "error", "seconds", "beats", "loop_seconds", "peaks"}]. Free
+ * with pe_string_free. */
+char *pe_sampler_json(const PEEngine *h);
+int32_t pe_sampler_now(const PEEngine *h, PESampler *out);
 
 /* ---- Stems (perform/STEMS.md; perform/ffi/src/stems.rs) ----------------------------------------
  * Separation (HTDemucs on MLX, in process: perform/stems/native), cache under ~/summit/data/cache/stems, stems on

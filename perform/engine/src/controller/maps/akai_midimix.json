@@ -1,0 +1,534 @@
+{
+ "format": "summit.controller-map/1",
+ "id": "akai-midimix",
+ "name": "Akai MIDImix (side box)",
+ "source": "builtin",
+ "ports": [
+  "MIDI Mix",
+  "MIDImix"
+ ],
+ "decks": 2,
+ "routing": [
+  4,
+  5
+ ],
+ "options": {
+  "vinyl_default": true,
+  "jog_ticks_per_rev": 248.0,
+  "takeover": 0.03,
+  "pitch_takeover": 0.05,
+  "led_on": 127,
+  "led_off": 0,
+  "center_zone": 0.02
+ },
+ "inputs": [
+  {
+   "midi": "B0 10",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.eq_high",
+   "label": "HI E"
+  },
+  {
+   "midi": "B0 11",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.eq_mid",
+   "label": "MID E"
+  },
+  {
+   "midi": "B0 12",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.eq_low",
+   "label": "LOW E"
+  },
+  {
+   "midi": "B0 13",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.volume",
+   "label": "Volume E"
+  },
+  {
+   "midi": "90 01",
+   "enc": "button",
+   "deck": 0,
+   "action": "deck.pfl_toggle",
+   "label": "Headphone cue E"
+  },
+  {
+   "midi": "90 03",
+   "enc": "button",
+   "deck": 0,
+   "action": "deck.play_toggle",
+   "label": "Play E"
+  },
+  {
+   "midi": "B0 14",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.trim",
+   "label": "TRIM E"
+  },
+  {
+   "midi": "B0 15",
+   "enc": "abs7",
+   "deck": 0,
+   "action": "deck.filter",
+   "label": "FILTER E"
+  },
+  {
+   "midi": "90 04",
+   "enc": "button",
+   "deck": 0,
+   "action": "app.load",
+   "label": "Load E"
+  },
+  {
+   "midi": "90 06",
+   "enc": "button",
+   "deck": 0,
+   "action": "deck.sync_toggle",
+   "label": "Sync E"
+  },
+  {
+   "midi": "B0 3A",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.eq_high",
+   "label": "HI F"
+  },
+  {
+   "midi": "B0 3B",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.eq_mid",
+   "label": "MID F"
+  },
+  {
+   "midi": "B0 3C",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.eq_low",
+   "label": "LOW F"
+  },
+  {
+   "midi": "B0 3D",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.volume",
+   "label": "Volume F"
+  },
+  {
+   "midi": "90 16",
+   "enc": "button",
+   "deck": 1,
+   "action": "deck.pfl_toggle",
+   "label": "Headphone cue F"
+  },
+  {
+   "midi": "90 18",
+   "enc": "button",
+   "deck": 1,
+   "action": "deck.play_toggle",
+   "label": "Play F"
+  },
+  {
+   "midi": "B0 36",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.trim",
+   "label": "TRIM F"
+  },
+  {
+   "midi": "B0 37",
+   "enc": "abs7",
+   "deck": 1,
+   "action": "deck.filter",
+   "label": "FILTER F"
+  },
+  {
+   "midi": "90 13",
+   "enc": "button",
+   "deck": 1,
+   "action": "app.load",
+   "label": "Load F"
+  },
+  {
+   "midi": "90 15",
+   "enc": "button",
+   "deck": 1,
+   "action": "deck.sync_toggle",
+   "label": "Sync F"
+  },
+  {
+   "midi": "B0 18",
+   "enc": "abs7",
+   "action": "fx.param",
+   "params": {
+    "unit": 0
+   },
+   "label": "FX 1 2ND"
+  },
+  {
+   "midi": "B0 19",
+   "enc": "abs7",
+   "action": "colour.parameter",
+   "label": "COLOR PARAM"
+  },
+  {
+   "midi": "B0 1C",
+   "enc": "abs7",
+   "action": "fx.kind_pick",
+   "params": {
+    "unit": 1
+   },
+   "label": "FX 2 EFFECT"
+  },
+  {
+   "midi": "B0 1D",
+   "enc": "abs7",
+   "action": "fx.beat_pick",
+   "params": {
+    "unit": 1
+   },
+   "label": "FX 2 BEAT"
+  },
+  {
+   "midi": "B0 1E",
+   "enc": "abs7",
+   "action": "fx.param",
+   "params": {
+    "unit": 1
+   },
+   "label": "FX 2 2ND"
+  },
+  {
+   "midi": "B0 1F",
+   "enc": "abs7",
+   "action": "fx.depth",
+   "params": {
+    "unit": 1
+   },
+   "label": "FX 2 DEPTH"
+  },
+  {
+   "midi": "B0 2E",
+   "enc": "abs7",
+   "action": "filter.resonance",
+   "label": "Filter RESONANCE"
+  },
+  {
+   "midi": "B0 2F",
+   "enc": "abs7",
+   "action": "filter.width",
+   "label": "Filter WIDTH"
+  },
+  {
+   "midi": "B0 30",
+   "enc": "abs7",
+   "action": "filter.drive",
+   "label": "Filter DRIVE"
+  },
+  {
+   "midi": "90 07",
+   "enc": "button",
+   "action": "fx.band_toggle",
+   "params": {
+    "unit": 0,
+    "band": "low"
+   },
+   "label": "FX 1 LOW"
+  },
+  {
+   "midi": "90 0A",
+   "enc": "button",
+   "action": "fx.band_toggle",
+   "params": {
+    "unit": 0,
+    "band": "mid"
+   },
+   "label": "FX 1 MID"
+  },
+  {
+   "midi": "90 0D",
+   "enc": "button",
+   "action": "fx.band_toggle",
+   "params": {
+    "unit": 0,
+    "band": "hi"
+   },
+   "label": "FX 1 HI"
+  },
+  {
+   "midi": "90 0F",
+   "enc": "button",
+   "action": "fx.tap",
+   "label": "TAP"
+  },
+  {
+   "midi": "90 10",
+   "enc": "button",
+   "action": "fx.on_toggle",
+   "params": {
+    "unit": 1
+   },
+   "label": "FX 2 ON"
+  },
+  {
+   "midi": "90 12",
+   "enc": "button",
+   "action": "fx.quantize_toggle",
+   "label": "FX QUANTIZE"
+  },
+  {
+   "midi": "B0 1A",
+   "enc": "abs7",
+   "action": "fx.depth",
+   "params": {
+    "unit": 2
+   },
+   "label": "PUMP DEPTH"
+  },
+  {
+   "midi": "90 09",
+   "enc": "button",
+   "action": "fx.kind_toggle",
+   "params": {
+    "unit": 2,
+    "kind": "pump",
+    "channel": 255
+   },
+   "label": "PUMP (all sound)"
+  },
+  {
+   "midi": "90 0C",
+   "enc": "button",
+   "action": "fx.kind_toggle",
+   "params": {
+    "unit": 1,
+    "kind": "gate"
+   },
+   "label": "GATE (on FX 2)"
+  },
+  {
+   "midi": "B0 32",
+   "enc": "abs7",
+   "action": "filter.character_pick",
+   "label": "FILTER TYPE"
+  },
+  {
+   "midi": "B0 33",
+   "enc": "abs7",
+   "action": "fx.steps_pick",
+   "params": {
+    "unit": 1
+   },
+   "label": "GATE PATTERN"
+  },
+  {
+   "midi": "90 19",
+   "enc": "button",
+   "action": "fx.freeze_hold",
+   "params": {
+    "unit": 1
+   },
+   "label": "FREEZE (hold; FX 2 on Reverb)"
+  },
+  {
+   "midi": "B0 16",
+   "enc": "button",
+   "action": "none",
+   "label": "Column 2 bottom knob (free)",
+   "press_only": true
+  },
+  {
+   "midi": "B0 17",
+   "enc": "button",
+   "action": "none",
+   "label": "Column 2 fader (free)",
+   "press_only": true
+  },
+  {
+   "midi": "B0 1B",
+   "enc": "button",
+   "action": "none",
+   "label": "Column 3 fader (free)",
+   "press_only": true
+  },
+  {
+   "midi": "B0 31",
+   "enc": "button",
+   "action": "none",
+   "label": "Column 5 fader (free)",
+   "press_only": true
+  },
+  {
+   "midi": "B0 34",
+   "enc": "button",
+   "action": "none",
+   "label": "Column 6 bottom knob (free)",
+   "press_only": true
+  },
+  {
+   "midi": "B0 35",
+   "enc": "button",
+   "action": "none",
+   "label": "Column 6 fader (free)",
+   "press_only": true
+  },
+  {
+   "midi": "B0 38",
+   "enc": "button",
+   "action": "none",
+   "label": "Column 7 bottom knob (free)",
+   "press_only": true
+  },
+  {
+   "midi": "B0 39",
+   "enc": "button",
+   "action": "none",
+   "label": "Column 7 fader (free)",
+   "press_only": true
+  },
+  {
+   "midi": "B0 3E",
+   "enc": "button",
+   "action": "none",
+   "label": "MASTER fader (free)",
+   "press_only": true
+  },
+  {
+   "midi": "90 1A",
+   "enc": "button",
+   "action": "none",
+   "label": "BANK RIGHT (free)",
+   "press_only": true
+  },
+  {
+   "midi": "90 1B",
+   "enc": "button",
+   "action": "none",
+   "label": "SOLO (free)",
+   "press_only": true
+  }
+ ],
+ "outputs": [
+  {
+   "midi": "90 01",
+   "deck": 0,
+   "state": "deck.pfl"
+  },
+  {
+   "midi": "90 03",
+   "deck": 0,
+   "state": "deck.playing"
+  },
+  {
+   "midi": "90 04",
+   "deck": 0,
+   "state": "deck.loaded"
+  },
+  {
+   "midi": "90 06",
+   "deck": 0,
+   "state": "deck.synced"
+  },
+  {
+   "midi": "90 16",
+   "deck": 1,
+   "state": "deck.pfl"
+  },
+  {
+   "midi": "90 18",
+   "deck": 1,
+   "state": "deck.playing"
+  },
+  {
+   "midi": "90 13",
+   "deck": 1,
+   "state": "deck.loaded"
+  },
+  {
+   "midi": "90 15",
+   "deck": 1,
+   "state": "deck.synced"
+  },
+  {
+   "midi": "90 07",
+   "state": "fx.band",
+   "params": {
+    "unit": 0,
+    "band": "low"
+   }
+  },
+  {
+   "midi": "90 0A",
+   "state": "fx.band",
+   "params": {
+    "unit": 0,
+    "band": "mid"
+   }
+  },
+  {
+   "midi": "90 0D",
+   "state": "fx.band",
+   "params": {
+    "unit": 0,
+    "band": "hi"
+   }
+  },
+  {
+   "midi": "90 0F",
+   "state": "fx.tempo"
+  },
+  {
+   "midi": "90 10",
+   "state": "fx.on",
+   "params": {
+    "unit": 1
+   }
+  },
+  {
+   "midi": "90 12",
+   "state": "fx.quantize"
+  },
+  {
+   "midi": "90 09",
+   "state": "fx.kind_on",
+   "params": {
+    "unit": 2,
+    "kind": "pump"
+   }
+  },
+  {
+   "midi": "90 0C",
+   "state": "fx.kind_on",
+   "params": {
+    "unit": 1,
+    "kind": "gate"
+   }
+  },
+  {
+   "midi": "90 19",
+   "state": "fx.frozen",
+   "params": {
+    "unit": 1
+   }
+  }
+ ],
+ "fallbacks": [
+  {
+   "status": "90",
+   "label": "SOLO held + a column's upper button",
+   "press_only": true
+  }
+ ],
+ "notes": [
+  "Decks E and F, the second FX unit, second knobs and the filter's sound, beside a DDJ-FLX10, XDJ-AZ or DDJ-FLX4.",
+  "Numbers: the unit's factory settings, as in Ardour's and Zynthian's MIDImix drivers and Spectrasonics' setup page. Not yet tried on a real unit.",
+  "PUMP runs on the pad effects' unit (a pad effect takes it over), GATE on FX 2.",
+  "For decks C and D (DDJ-FLX4) set the routing to [2, 3]."
+ ]
+}

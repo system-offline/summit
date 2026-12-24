@@ -410,6 +410,11 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         "PartIsolatorInst" => return Some(("deck.part_level", json!({"part": crate::fx::PART_INST3}))),
         "Zoom" => Some("app.zoom"),
         "ForwardAndLoad" => Some("app.load"),
+        // [sampler]
+        "SamplerVolume" => Some("sampler.volume"),
+        "SamplerCue" => Some("sampler.cue_toggle"),
+        "PageLeft_PadMode4" => return Some(("sampler.bank", json!({"dir": -1}))),
+        "PageRight_PadMode4" => return Some(("sampler.bank", json!({"dir": 1}))),
         "MasterTempo" => Some("deck.keylock_toggle"),
         "KeySync" => Some("deck.key_sync_toggle"),
         "Quantize" => Some("deck.quantize_toggle"),
@@ -479,6 +484,8 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         return match what {
             "HotCue" | "PadMode1" if i < 8 => Some(("deck.hotcue", json!({"index": i}))),
             "HotCue+Shift" | "PadMode1+Shift" if i < 8 => Some(("deck.hotcue_clear", json!({"index": i}))),
+            "Sampler" | "PadMode4" if i < 16 => Some(("sampler.pad", json!({"index": i}))),
+            "Sampler+Shift" | "PadMode4+Shift" if i < 16 => Some(("sampler.stop", json!({"index": i}))),
             "BeatJump" if i < 8 => Some(("deck.beat_jump", json!({"beats": PAD_JUMP_BEATS[i]}))),
             // rekordbox numbers beat-loop pads 5..12 = 1/4 … 32 beats.
             "BeatLoop" if (5..=12).contains(&pad) => Some(("deck.loop", json!({"beats": 2f64.powi(pad as i32 - 7)}))),
@@ -536,6 +543,8 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
         "vinyl_toggle" => "vinyl",
         "deck.reloop" | "deck.loop_in" | "deck.loop_out" => "deck.loop_active",
         "deck.hotcue" => return Some(("deck.hotcue", p.clone())),
+        "sampler.pad" => return Some(("sampler.pad", p.clone())),
+        "sampler.cue_toggle" => "sampler.cue",
         "fx.on_toggle" | "fx.on_hold" => return Some(("fx.on", p.clone())),
         "fx.tap" => return Some(("fx.tempo", Value::Null)),
         "fx.channel" => return Some(("fx.channel", p.clone())),

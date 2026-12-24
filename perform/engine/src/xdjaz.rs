@@ -73,8 +73,11 @@ fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
         })
         .collect();
     m.events_done = m.events.len();
-    drop(m);
+    // [units] Sent under the mapper's lock, like the other units': a press can't overtake `let_go`.
+    let keys: Vec<String> = cmds.iter().flat_map(crate::controller::Runner::takeover_keys).collect();
     inner.controller_commands_at(cmds, t); // each at its own sample ([perf] timed)
+    drop(m);
+    inner.tell_units(&keys, None);
     // Instant doubles happen here, at once (the app only updates its bookkeeping).
     for (deck, from) in doubles {
         let _ = inner.instant_double(deck, from);
@@ -211,9 +214,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         if !live && s.was_live {
-            // Unplugged (or the session broke) with a hand on it: let go for it.
-            let r = releases(&inner.snapshot());
-            inner.controller_commands(r);
+            let_go(&inner);
             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         s.was_live = live;
@@ -352,7 +353,15 @@ impl Timing {
     }
 }
 
+/// [units] The unit is gone: nothing its buttons held stays held.
+fn let_go(inner: &Inner) {
+    let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+    let up = m.let_go();
+    inner.controller_commands(up);
+}
+
 fn close(inner: &Inner, mut s: Session) {
+    let_go(inner);
     let off = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).all_off();
     let _ = s.az.send_midi(&off);
     for d in 1..=NDECK as u8 {

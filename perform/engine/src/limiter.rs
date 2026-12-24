@@ -7,6 +7,14 @@
 //!
 //! Release follows the programme: a lone peak is let go in ~60 ms; under sustained limiting a slow
 //! average of the reduction takes over, so the level settles instead of breathing with every kick.
+//! What counts as sustained is how much of the last ~20 ms asked for reduction (`dense`): a click or a
+//! snare's first millisecond asks for a few percent of that time and never reaches the slow average;
+//! a bass note or a kick's body asks for a third of it or more and is held as before. Before, every
+//! peak fed the slow average, so short peaks on each beat (a dynamic record pushed up, a key-locked
+//! master) kept the whole mix 1 to 4 dB down for seconds.
+//! The method is the textbook two-time-constant ("automatic") release of analogue bus compressors, as
+//! described in Giannoulis, Massberg and Reiss, "Digital dynamic range compressor design", JAES 2012,
+//! with the slow stage fed by the duty cycle of the detector; nothing here is taken from a patent.
 //!
 //! Limit of the method: full-band white noise driven 12 dB over reaches -0.21 dBTP (measured), 0.8 dB past
 //! the ceiling, as a 4x detector reads the very top octave low. Never full scale: the last clamp still
@@ -27,6 +35,12 @@ const FAST_S: f64 = 0.06;
 const MEDIUM_S: f64 = 0.4;
 const SLOW_S: f64 = 2.0;
 const HOLD_S: f64 = 3.0;
+/// The share of the last `DENSE_S` that asked for reduction: under `DENSE_LO` a peak is let go fast and
+/// leaves nothing behind, over `DENSE_HI` it is held as sustained (measured: a 1.5 ms click 0.07, a kick's
+/// 55 Hz body 0.3 and more, a bass note 2 dB over 0.4).
+const DENSE_S: f64 = 0.02;
+const DENSE_LO: f32 = 0.03;
+const DENSE_HI: f32 = 0.12;
 /// Detector: 4x, `TAPS`-tap windowed sinc per phase, looking at the gap `TAPS / 2` samples back.
 const TAPS: usize = 32;
 /// Frames the gain rests at its lowest on either side of the peak.
@@ -55,6 +69,9 @@ pub struct Limiter {
     slow: f32,
     top: f32,
     k: [f32; 4],
+    /// How much of the last `DENSE_S` asked for reduction (0..1).
+    dense: f32,
+    k_dense: f32,
     boxes: [BoxAvg; 2],
     /// Frames since anything was asked of the limiter; idle once the averages have run out.
     calm: usize,
@@ -131,6 +148,8 @@ impl Limiter {
             slow: 0.0,
             top: 0.0,
             k: [k(FAST_S), k(MEDIUM_S), k(SLOW_S), k(HOLD_S)],
+            dense: 0.0,
+            k_dense: k(DENSE_S),
             boxes: [BoxAvg::new(b), BoxAvg::new(b)],
             calm: 0,
             idle: true,
@@ -152,7 +171,7 @@ impl Limiter {
     }
 
     fn rest(&mut self) {
-        (self.fast, self.medium, self.slow, self.top) = (0.0, 0.0, 0.0, 0.0);
+        (self.fast, self.medium, self.slow, self.top, self.dense) = (0.0, 0.0, 0.0, 0.0, 0.0);
         self.boxes.iter_mut().for_each(|b| b.clear());
         self.q_len = 0;
         self.calm = 0;
@@ -191,6 +210,10 @@ impl Limiter {
         if !self.idle {
             for i in 0..n {
                 let want = if asks && self.peak[i] > self.ceiling { 1.0 - self.ceiling / self.peak[i] } else { 0.0 };
+                if want > 0.0 {
+                    // (the gain may have come to rest earlier in this very block)
+                    self.idle = false;
+                }
                 let g = 1.0 - self.reduction(want);
                 low = low.min(g);
                 x[2 * i] *= g;
@@ -257,9 +280,14 @@ impl Limiter {
         self.now += 1;
         let held = if self.q_len > 0 { self.q[self.q_head].1 } else { 0.0 };
         self.fast = held.max(self.fast * self.k[0]);
-        self.medium = held.max(self.medium * self.k[1]);
+        let asked = if want > 0.0 { 1.0 } else { 0.0 };
+        self.dense = asked + (self.dense - asked) * self.k_dense;
+        // Only what keeps asking reaches the slow stages.
+        let w = ((self.dense - DENSE_LO) / (DENSE_HI - DENSE_LO)).clamp(0.0, 1.0);
+        let body = self.fast * w;
+        self.medium = body.max(self.medium * self.k[1]);
         self.slow = self.medium + (self.slow - self.medium) * self.k[2];
-        self.top = held.max(self.top * self.k[3]);
+        self.top = body.max(self.top * self.k[3]);
         let r = self.fast.max((1.5 * self.slow).min(self.top));
         let r = if r < 1e-5 && held == 0.0 { 0.0 } else { r };
         if r == 0.0 {
@@ -283,10 +311,35 @@ pub const TARGET_LUFS: f64 = -11.0;
 const MAX_CUT_DB: f64 = 12.0;
 const MAX_BOOST_DB: f64 = 6.0;
 
-/// Gain (dB) for a track of this loudness and true peak: never boosted past the ceiling, 0 when the
-/// loudness isn't known, and no boost when the peak isn't.
+/// How far a boost may push a track's own peaks past the ceiling, for the limiter to take (dB).
+///
+/// A track needs this only when its peaks stand more than 10 dB over its loudness (records from before
+/// the loudness war, live and acoustic music): few, short peaks, which the limiter lets go of quickly.
+/// Measured on nine such tracks (peak 12 to 16 dB over loudness; fidelity/sound_audit.py `boost`): 4 dB
+/// over gives 1.7 to 3.5 dB of real loudness (the more dynamic the track, the more), the limiter rests
+/// 0.2 to 2.3 dB down, moves 1.0 to 1.8 dB with the music, and what it adds stays 38 to 44 dB under the
+/// music. Past 4 dB the limiter takes most of it back (6 dB over: +0.2 to +0.6 dB more, added sound
+/// up to 35 dB under), so that is the cap.
+pub const BOOST_OVER_DB: f64 = 4.0;
+
+fn boost_parts(lufs: Option<f64>, true_peak_db: Option<f64>) -> (f64, f64) {
+    let Some(l) = lufs.filter(|l| l.is_finite() && (-50.0..=6.0).contains(l)) else { return (0.0, 0.0) };
+    let want = (TARGET_LUFS - l).clamp(-MAX_CUT_DB, MAX_BOOST_DB);
+    // No boost at all when the peak isn't known.
+    let Some(p) = true_peak_db.filter(|p| p.is_finite()) else { return (want.min(0.0), 0.0) };
+    let room = (CEILING_DB as f64 - p).max(0.0);
+    let safe = want.min(room);
+    (safe, (want - safe).clamp(0.0, BOOST_OVER_DB))
+}
+
+/// Gain (dB) for a track of this loudness and true peak, with nothing behind it to catch peaks: never
+/// boosted past the ceiling, 0 when the loudness isn't known, and no boost when the peak isn't.
 pub fn auto_gain_db(lufs: Option<f64>, true_peak_db: Option<f64>) -> f64 {
-    let Some(l) = lufs.filter(|l| l.is_finite() && (-50.0..=6.0).contains(l)) else { return 0.0 };
-    let room = true_peak_db.filter(|p| p.is_finite()).map(|p| (CEILING_DB as f64 - p).max(0.0)).unwrap_or(0.0);
-    (TARGET_LUFS - l).clamp(-MAX_CUT_DB, MAX_BOOST_DB).min(room)
+    boost_parts(lufs, true_peak_db).0
+}
+
+/// The boost on top of `auto_gain_db` that a dynamic track gets when the master limiter is in the path
+/// and on (dB, 0..`BOOST_OVER_DB`): its peaks go that far over the ceiling and the limiter takes them.
+pub fn auto_gain_over_db(lufs: Option<f64>, true_peak_db: Option<f64>) -> f64 {
+    boost_parts(lufs, true_peak_db).1
 }

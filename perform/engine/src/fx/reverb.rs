@@ -51,7 +51,21 @@ const OUT: f32 = 0.75;
 pub fn takeover(d: f32) -> (f32, f32) {
     let up = (2.0 * d - 1.0).clamp(0.0, 1.0);
     let s = up * up * (3.0 - 2.0 * up);
-    (if d <= 0.5 { 2.0 * d } else { 1.0 + 1.1 * up }, 1.0 - 0.645 * s)
+    // (1.25: what the room steps back under a steady track, `clean::Wet`, so it stands where it stood.)
+    (1.25 * if d <= 0.5 { 2.0 * d } else { 1.0 + 1.1 * up }, 1.0 - 0.645 * s)
+}
+
+/// After the mix, four of its outputs change places, so that no line gets back the very sum that is sent out.
+/// The Hadamard mix gives its first output the plain sum of all lines, and its second the sum of the even ones less
+/// the odd ones: left as they were, line 0 (31 ms) was a copy of the whole left output and line 1 (41 ms) of the
+/// right one, a third as loud: a comb on the tail, measured as a repeat of 0.30 at 31 ms where noise has 0.04
+/// (`tests/tank_measure.rs`). With the left output = the even lines, the right = the odd ones with every other one
+/// turned over, the sums the left is made of now go into odd lines and those of the right into even ones. Still a
+/// lossless mix (a permutation of one), and no work.
+#[inline]
+fn cross(o: &mut [[f32; RUN]; N]) {
+    let (a, b, c, d) = (o[0], o[1], o[2], o[3]);
+    (o[1], o[3], o[0], o[2]) = (a, b, c, d);
 }
 
 #[derive(Clone, Copy, Default)]
@@ -393,7 +407,8 @@ impl Reverb {
         let g = OUT * 0.5;
         for (i, f) in io.chunks_exact_mut(2).enumerate() {
             let l = o[0][i] + o[2][i] + o[4][i] + o[6][i] + EARLY * (ch[0][i] + ch[2][i] + ch[4][i] + ch[6][i]);
-            let r = o[1][i] + o[3][i] + o[5][i] + o[7][i] + EARLY * (ch[1][i] + ch[3][i] + ch[5][i] + ch[7][i]);
+            // (Lines 3 and 7 turned over: see `cross` below.)
+            let r = o[1][i] - o[3][i] + o[5][i] - o[7][i] + EARLY * (ch[1][i] + ch[3][i] + ch[5][i] + ch[7][i]);
             (f[0], f[1]) = (flush(l * g), flush(r * g));
         }
         // Frozen: what goes round is read at each line's own whole length.
@@ -408,6 +423,7 @@ impl Reverb {
         }
         // Around: mix, decay by frequency, and what came in on top.
         hadamard(&mut o);
+        cross(&mut o);
         let c = self.cur;
         let (al, ah) = (V4::splat(self.al), V4::splat(c.ah));
         for k in 0..2 {

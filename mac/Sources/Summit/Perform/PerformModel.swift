@@ -40,8 +40,12 @@ struct PerformDecks: RandomAccessCollection {
         var eqMid = 0.5
         var eqLow = 0.5
         var filter = 0.5
+        /// [ctlview] The filter is off its center (changes rarely, so a view may follow it).
+        var filterOn = false
         var trim = 0.5
         var pitch = 0.0
+        /// The part of the automatic gain that leans on the limiter (dB): observed apart, it changes only on a load.
+        var leanDb = 0.0
         /// [livelayer] The tempo readouts (BPM, pitch %): they drift with sync's phase correction and move with every
         /// tempo-fader step, so they are observed apart too (a deck panel isn't re-evaluated for them); live labels
         /// read them untracked (`peekRate` / `peekBPM`).
@@ -73,6 +77,7 @@ struct PerformDecks: RandomAccessCollection {
         }
         func peekRate() -> Double { _rate }
         func peekAutoGain() -> Double { _value.autoGainDb }
+        func peekLean() -> Double { _leanDb }
         func peekBPM() -> Double? { _effectiveBPM }
 
         enum Knob { case volume, eqHigh, eqMid, eqLow, filter, trim, pitch }
@@ -98,6 +103,8 @@ struct PerformDecks: RandomAccessCollection {
             if n.eqMid != _eqMid { eqMid = n.eqMid }
             if n.eqLow != _eqLow { eqLow = n.eqLow }
             if n.filter != _filter { filter = n.filter }
+            let fon = abs(n.filter - 0.5) > 0.01
+            if fon != _filterOn { filterOn = fon }
             if n.trim != _trim { trim = n.trim }
             if n.pitch != _pitch { pitch = n.pitch }
             if n.rate != _rate { rate = n.rate; tempoMovedAt = nil }
@@ -408,7 +415,8 @@ final class PerformModel {
     @ObservationIgnored private var pendingEngine: PendingEngine?
 
     /// UI tests never open the real output, however they were launched (uiqa.sh, a debugger, a bare test binary).
-    private static var nullOutput: Bool {
+    /// [ctlview] A test or a snapshot: no sound device, and no controller of the Mac's is looked for.
+    static var nullOutput: Bool {
         let env = ProcessInfo.processInfo.environment
         return isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
     }
@@ -433,6 +441,7 @@ final class PerformModel {
             // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
             out.attach(engine: e)
             audioOn = true
+            SamplerModel.shared.engineStarted(e)   // [sampler]
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
             engineError = nil
             audioOffPref = false
@@ -707,6 +716,8 @@ final class PerformModel {
             n.filter = held("flt\(d)") ? old.filter : x.filter
             n.trim = held("trim\(d)") ? old.trim : (min(max(x.trimDb / 24 + 0.5, 0), 1) * 1e6).rounded() / 1e6
             n.autoGainDb = ((x.gainDb - x.trimDb) * 100).rounded() / 100
+            let lean = (x.leanDb * 10).rounded() / 10
+            if decks.knobs(d).peekLean() != lean { decks.knobs(d).leanDb = lean }
             n.master = x.isMaster
             n.slip = x.slip
             n.slipPosition = x.slip ? x.slipPosition : nil

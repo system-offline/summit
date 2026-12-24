@@ -32,7 +32,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **TRIM knobs** follow the whole drag: an invisible layer lay over them.
 - **The tempo slider** moves only when you drag it, never from a stray click.
 - **Effects strip:** the X-PAD, LOW / MID / HI, a second knob, quantize and tap tempo are right on it, and your effect settings survive stopping and starting the audio. Mobius goes down to 1/16 beat. At 6 decks, a hidden knob no longer takes clicks meant for MID and HI.
-- **New effects:** Pump (the sidechain breathing, with the kick left whole) and an eight-step gate with six patterns. FREEZE holds the reverb's tail as an endless pad while you change the track.
+- **New effects:** Pump (the sidechain breathing, with the kick left whole) and an eight-step gate with six patterns. FREEZE holds the reverb's tail as an endless pad, or an Echo, Ping Pong or Delay loop, while you change the track.
 - **Filter characters:** Smooth, Classic, Warm and Acid. The filter is never clearly louder than the track it filters, and its Drive stays at the same loudness.
 - **DDJ-FLX10 and DDJ-FLX4:** buttons that did nothing now work: LOAD, SLIP, tempo reset, crossfader assign and memory cues, and the FLX4's effect select, beat and channel switches.
 - **Echo out onto the next track:** an echo left ringing over the next track moves onto that track's beat by itself. Echoes have wider, brighter repeats and end within about 8 beats of OFF, and moving an effect unit to another channel no longer clicks.
@@ -40,6 +40,16 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **XDJ-AZ:** pressing VINYL with a hand on the platter no longer leaves the deck silent.
 - **Flanger:** the end of its second knob goes through zero, for the real jet sound.
 - **Controllers:** pulling the XDJ-AZ's cable with a hand on the platter no longer leaves the deck silent, CALL finds memory cues behind you when paused, and SLIP REVERSE at the very start of a track no longer stops the music. Lights are sent again a moment after plugging in.
+- **Automatic gain:** quiet, dynamic records come in up to 4 dB louder.
+- **Smash** is heard from the first quarter of the knob, and the **isolator's** low kill really takes the bass out.
+- **Two views of Perform:** one shows only what your DDJ-FLX10, XDJ-AZ or DDJ-FLX4 reaches by hand, the other everything.
+- **Known controllers connect by themselves** when they are plugged in. A fader nobody hears takes over at once; one that is heard waits, and the screen shows where it stands.
+- **Key lock** no longer makes loud tracks peak 3 to 4 dB hotter, so the limiter stops pulling the whole mix down when it is on.
+- **Key shift and key sync** keep bass notes in tune (they could be up to half a semitone off).
+- **Tails on a big system:** the bass of echoes and reverb stays in the middle, the reverb steps back a little under the track, and a faint metallic repeat in every reverb tail is gone.
+- **Sampler:** 16 pads in four banks for your own horns, shouts, drops and loops. Drop a file or track on a pad, or keep a deck's running loop, then play it from the screen or the SAMPLER pads of the DDJ-FLX10, XDJ-AZ and DDJ-FLX4. Loops start on the beat and follow the master tempo.
+- **Limiter:** short peaks no longer pull the whole mix down for seconds; only real bass is held. A rare full-level peak after a quiet passage is fixed, and TRIM's help says when a dynamic track's gain leans on the limiter.
+- **Several controllers at once:** each keeps its own mapping, lights and MIDI learn, and pulling one out never touches the music or the others. Maps reach decks E and F and the rest of the effect and filter controls, and there is a map for the Akai MIDImix (not yet tried on a real one).
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

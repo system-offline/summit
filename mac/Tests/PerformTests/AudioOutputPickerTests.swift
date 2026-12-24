@@ -21,6 +21,20 @@ import Testing
         return d
     }
 
+    /// [audit] A dynamic track's gain goes past what its peaks allow: the trim's help and the ledger say by how much.
+    @Test func gainLeaningOnTheLimiterIsSaid() throws {
+        #expect(PerfS.trimHelp(0, lean: 0) == PerfS.trimHelp(0))
+        #expect(PerfS.trimHelp(0, lean: 2.5).hasSuffix("2.5 dB of its gain leans on the limiter, which takes its loudest peaks."))
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        func deck(_ lean: String) throws -> FidelityDeck {
+            try d.decode(FidelityDeck.self, from: Data(#"{"deck":0,"loaded":true,"level":"info","items":[],"file_rate":44100,"tp_10s":-3.0,"tp_60s":-2.0\#(lean)}"#.utf8))
+        }
+        #expect(FidS.channelPeak(try deck(#","lean_db":2.5"#)).hasSuffix("2.5 dB of this track's gain leans on the limiter"))
+        #expect(!FidS.channelPeak(try deck(#","lean_db":0.0"#)).contains("limiter"))
+        #expect(!FidS.channelPeak(try deck("")).contains("limiter"))
+    }
+
     func model() -> (AudioOutputModel, ToastCenter) {
         let m = AudioOutputModel(prefs: Self.scratch())
         let t = ToastCenter()

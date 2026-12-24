@@ -32,8 +32,11 @@ final class PerformFXStripView: RailBox {
     }
 
     /// Strip height for a state (the host gives the strip a fixed frame).
-    static func height(open: Bool, whyLine: Bool) -> CGFloat {
-        open ? 5 + rowHeight + rowGap + padHeight + (whyLine ? 4 + whyTextHeight + 5 : 5) : 24
+    /// [ctlview] `unit`: the controller view's table: no second row (a DDJ has no X-PAD, second knob or ranges), no strip
+    /// at all where the effects are the unit's own.
+    static func height(open: Bool, whyLine: Bool, unit: CtlLayout? = nil) -> CGFloat {
+        if let unit { return unit.fxNames.isEmpty ? 0 : open ? 5 + rowHeight + (whyLine ? 4 + whyTextHeight + 5 : 5) : 24 }
+        return open ? 5 + rowHeight + rowGap + padHeight + (whyLine ? 4 + whyTextHeight + 5 : 5) : 24
     }
     /// Under the row: what is played (X-PAD, the second knob, LOW / MID / HI).
     static let padHeight: CGFloat = 24, rowGap: CGFloat = 2
@@ -62,6 +65,9 @@ final class PerformFXStripView: RailBox {
     private var model: PerformModel { PerformModel.shared }
     private var stems: PerformStemsModel { PerformStemsModel.shared }
     private var tab: Int { PerformFXTab.value }
+
+    /// [ctlview] The controller view's table (nil: the full strip), as of this refresh.
+    private var table: CtlLayout?
 
     // MARK: views
 
@@ -209,6 +215,8 @@ final class PerformFXStripView: RailBox {
 
     private func apply() {
         refreshes += 1
+        table = CtlView.shared.now
+        if table?.fxNames.isEmpty == true { for v in subviews where !v.isHidden { v.isHidden = true }; return }
         laidWidth = bounds.width
         shownTab = tab
         let st = fx.state
@@ -237,13 +245,14 @@ final class PerformFXStripView: RailBox {
             configureColour(st.colour, st.build, deckCount: deckCount)
             let avail = bounds.width - 2 * Tokens.s3
             var chosen = 3
+            if table != nil { chosen = 2 }
             for m in 0..<3 where rowWidth(mode: m, deckCount: deckCount) <= avail { chosen = m; break }
             mode = chosen
             layoutRow(mode: chosen, deckCount: deckCount, spare: max(avail - rowWidth(mode: chosen, deckCount: deckCount), 0), show: show, layers: &allLayers)
             if whyLine {
                 let (text, caution) = whyText()
                 why.set(RailText.attr(text, RailText.labelRegular(10.5), caution ? NSColor(PerformDeckInk.caution) : NSTokens.muted))
-                show(why, CGRect(x: Tokens.s3 - 2, y: Self.padY + Self.padHeight + 4, width: bounds.width - 2 * Tokens.s3 + 4, height: Self.whyTextHeight + 4))   // [swperf] + 4 of the 5 below: the text cell cut the tails of g, p, y
+                show(why, CGRect(x: Tokens.s3 - 2, y: table != nil ? 5 + Self.rowHeight + 4 : Self.padY + Self.padHeight + 4, width: bounds.width - 2 * Tokens.s3 + 4, height: Self.whyTextHeight + 4))   // [swperf] + 4 of the 5 below: the text cell cut the tails of g, p, y
             }
             toolTip = whyLine ? nil : whyText().0
         }
@@ -255,12 +264,14 @@ final class PerformFXStripView: RailBox {
 
     // MARK: row (`mode`)
 
-    private func unitIndices(_ mode: Int) -> [Int] { mode == 3 ? [tab] : [0, 1] }
+    private func unitIndices(_ mode: Int) -> [Int] { if let t = table { return Array(t.fxNames.indices) }; return mode == 3 ? [tab] : [0, 1] }
 
     private func groups(mode: Int, deckCount: Int) -> [[Item]] {
         let compact = mode != 0
         styleClock(roomy: mode < 2)
-        var g: [[Item]] = [[Item(view: toggle, w: max(toggle.width, clock.groupWidth), h: 14)]]
+        clock.keys[0].isHidden = table != nil
+        var g: [[Item]] = [[Item(view: toggle, w: table != nil ? toggle.width : max(toggle.width, clock.groupWidth), h: 14)]]
+        if table?.tapTempo == true { g[0].append(Item(view: clock, w: clock.groupWidth, h: 22, gap: 12)) }
         if mode == 3 {
             for (u, k) in tabs.keys.enumerated() {
                 k.face = RailKey.Face(title: PerformFXS.unitName(u), lit: tab == u, badge: fx.unit(u).on ? "circle.fill" : nil, height: 24)
@@ -273,6 +284,7 @@ final class PerformFXStripView: RailBox {
             if i > 0 { g.append([Item(view: hairlines[0], w: 1, h: 36)]) }
             g.append(units[u].items(compact: compact, chips: mode < 2 || mode == 3, label: us.count > 1))
         }
+        if let t = table, t.colors.isEmpty { return g }
         g.append([Item(view: hairlines[1], w: 1, h: 36)])
         g.append(colourItems(compact: compact, deckCount: deckCount))
         return g
@@ -310,6 +322,7 @@ final class PerformFXStripView: RailBox {
                 if let l = it.layerDot { l.frame = r; layers.append(l) }
                 x += it.w
             }
+            if table != nil { continue }
             if gi == 0 {
                 show(clock, CGRect(x: x0, y: Self.padY + 1, width: clock.groupWidth, height: 22))
             } else if let i = us.indices.first(where: { first + 2 * $0 == gi }) {
@@ -352,7 +365,7 @@ final class PerformFXStripView: RailBox {
     private func configureColour(_ c: FXColourState, _ b: FXBuildState, deckCount: Int) {
         // A dot: the job not shown is still at work.
         let decks = 0..<deckCount, colouring = c.kind != "off" && decks.contains { c.active[$0] }, building = decks.contains { b.active[$0] }
-        jobs.keys[0].face = RailKey.Face(title: PerformFXS.colourFX, lit: !b.knobs, titleColor: b.knobs && colouring ? NSColor(Tokens.cyan) : nil)
+        jobs.keys[0].face = RailKey.Face(title: table.map { !$0.colorKnobs } == true ? PerformFXS.colourName("filter") : PerformFXS.colourFX, lit: !b.knobs, titleColor: b.knobs && colouring ? NSColor(Tokens.cyan) : nil)
         jobs.keys[1].face = RailKey.Face(title: PerformFXS.build, lit: b.knobs, titleColor: !b.knobs && building ? NSTokens.sign : nil)
         for k in jobs.keys { k.face.height = 22 }
         jobs.needsLayout = true
@@ -392,8 +405,17 @@ final class PerformFXStripView: RailBox {
 
     private func colourItems(compact: Bool, deckCount: Int) -> [Item] {
         var items: [Item] = []
-        // The same width for both jobs: nothing moves when they change.
         let build = fx.state.build.knobs
+        if let t = table {   // [ctlview] one row: the job first; the knobs are in the mixer (the FLX4's filter there can't show Build)
+            items.append(Item(view: jobs, w: jobs.groupWidth, h: 22))
+            if t.colorKnobs || build { items.append(Item(view: colourMenu, w: build ? 56 : compact ? 76 : 96, h: 20)) }
+            if build {
+                if !t.colorKnobs { for d in 0..<deckCount { items.append(Item(view: colourKnobs[d], w: 22, h: Self.knobHeight)) } }
+                items.append(Item(view: drop, w: 50, h: 24, gap: 8))
+            }
+            return items
+        }
+        // The same width for both jobs: nothing moves when they change.
         items.append(Item(view: colourMenu, w: (compact ? 76 : 96) - (build ? 20 : 0), h: 20))
         for d in 0..<deckCount { items.append(Item(view: colourKnobs[d], w: 22, h: Self.knobHeight)) }
         items.append(build ? Item(view: drop, w: 50, h: 24, gap: 8) : Item(view: colourParam, w: 30, h: Self.knobHeight, gap: 8))
@@ -410,7 +432,7 @@ final class PerformFXStripView: RailBox {
             return
         }
         let kind = fx.state.colour.kind
-        for k in PerformFXS.colours {
+        for k in table?.colors ?? PerformFXS.colours {
             let i = RailMenuItem(PerformFXS.colourName(k), checked: k == kind) { [fx] in fx.colourSelect(k) }
             i.toolTip = PerformFXS.colourWhy(k)
             m.addItem(i)
@@ -456,7 +478,8 @@ final class PerformFXStripView: RailBox {
     // MARK: why
 
     private func whyText() -> (String, Bool) {
-        let s = fx.unit(fx.focus)
+        let at = table.map { min(fx.focus, $0.fxNames.count - 1) } ?? fx.focus, s = fx.unit(at)
+        let unit = table?.fxNames[at] ?? PerformFXS.unitName(at)
         if fx.focusColour, fx.state.build.knobs {
             return ("\(PerformFXS.build) \(PerformFXS.buildName(fx.state.build.kind)): \(PerformFXS.buildWhy(fx.state.build.kind)) \(PerformFXS.buildHow)", false)
         } else if fx.focusColour {
@@ -466,7 +489,8 @@ final class PerformFXStripView: RailBox {
             return (PerformFXS.needsStems(performDeckLetter(s.channel)), true)
         }
         let target = s.part != 0 && s.channel >= 0 && s.channel < PerformModel.maxDecks ? "\(channelLabel(s.channel)) · \(partsLong(s.part))" : channelLabel(s.channel)
-        return ("\(PerformFXS.unitName(fx.focus)) \(PerformFXS.name(s.kind)) → \(target) · \(PerformFXS.clock(s)). \(PerformFXS.why(s.kind))", false)
+        let named = table?.pick(s)?.name ?? ""
+        return ("\(unit) \(named.isEmpty ? PerformFXS.name(s.kind) : named) → \(target) · \(PerformFXS.clock(s)). \(PerformFXS.why(s.kind))", false)
     }
 
     func channelLabel(_ c: Int) -> String { !FXChannel.isDeck(c) ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
@@ -500,6 +524,7 @@ final class PerformFXStripView: RailBox {
         let prepX = RailKey()
         private var s = FXUnitState.off
         private var deckCount = 4
+        private var unitName = ""
         private var prepping = false
         private var fx: PerformFXModel { PerformFXModel.shared }
 
@@ -518,7 +543,7 @@ final class PerformFXStripView: RailBox {
             beat.keys[0].face = RailKey.Face(icon: "chevron.left", width: 20, height: 24)
             beat.keys[0].help = PerformFXS.beatDownHelp
             beat.keys[0].action = { [weak self] in self?.step(-1) }
-            beat.keys[1].action = { [weak self] in self?.toggleMs() }
+            beat.keys[1].action = { [weak self] in if CtlView.shared.now == nil || (self?.s.ms ?? 0) > 0 { self?.toggleMs() } }
             beat.keys[2].face = RailKey.Face(icon: "chevron.right", width: 20, height: 24)
             beat.keys[2].help = PerformFXS.beatUpHelp
             beat.keys[2].action = { [weak self] in self?.step(1) }
@@ -562,6 +587,15 @@ final class PerformFXStripView: RailBox {
 
         private func buildPicker(_ m: NSMenu) {
             let kind = fx.unit(u).kind
+            if let t = CtlView.shared.now {   // [ctlview] the unit's own positions, in its order
+                let now = t.pick(fx.unit(u))
+                for p in t.picks {
+                    let i = RailMenuItem(p.name.isEmpty ? PerformFXS.name(p.kind) : p.name, checked: p == now) { [u] in PerformFXModel.shared.pick(u, p) }
+                    i.toolTip = PerformFXS.why(p.kind)
+                    m.addItem(i)
+                }
+                return
+            }
             for k in PerformFXS.kinds {
                 let i = RailMenuItem(PerformFXS.name(k), checked: k == kind) { [u] in PerformFXModel.shared.select(u, k) }
                 i.toolTip = PerformFXS.why(k)
@@ -579,8 +613,11 @@ final class PerformFXStripView: RailBox {
         func configure(_ s: FXUnitState, deckCount: Int, trackIDs: [String?], ready: [Bool], busy: [Bool]) {
             self.s = s; self.deckCount = deckCount
             let lab = RailText.label(9.5)
-            label.set(RailText.attr(PerformFXS.unitName(u), lab, s.on ? NSTokens.sign : NSTokens.faint, tracking: 1, upper: true))
-            picker.title = RailText.attr(PerformFXS.name(s.kind), RailText.label(10.5), NSTokens.text, tracking: 0.8)
+            let table = CtlView.shared.now
+            unitName = table.flatMap { $0.fxNames.indices.contains(self.u) ? $0.fxNames[self.u] : nil } ?? PerformFXS.unitName(self.u)
+            label.set(RailText.attr(unitName, lab, s.on ? NSTokens.sign : NSTokens.faint, tracking: 1, upper: true))
+            let pickName = table?.pick(s)?.name ?? ""
+            picker.title = RailText.attr(pickName.isEmpty ? PerformFXS.name(s.kind) : pickName, RailText.label(10.5), NSTokens.text, tracking: 0.8)
             picker.help = "\(PerformFXS.why(s.kind))\n\(PerformFXS.pickHelp)"
             let msMode = s.ms > 0
             beat.keys[1].face = RailKey.Face(title: msMode ? "\(Int(s.ms.rounded()))" : PerformFXS.beatLabel(s.beats), width: 38, height: 24,
@@ -615,15 +652,16 @@ final class PerformFXStripView: RailBox {
                 prep.help = reason.map { "\(h)\n\($0)" } ?? h
                 prep.action = { PerformStemsModel.shared.prepareDeck(d) }
             }
-            parts.setCount(5)
+            let bits = table.map { t in fxPartsNS.compactMap { p in t.fxParts.first { $0 & p.0 != 0 && $0 & (p.0 - 1) == 0 }.map { ($0, $0 == 12 ? "I" : p.1, p.2) } } } ?? fxPartsNS
+            parts.setCount(bits.count + 1)
             parts.keys[0].face = RailKey.Face(title: PerformFXS.all, lit: s.part == 0, width: 32, height: 24)
             parts.keys[0].help = PerformFXS.allHelp
             let u = self.u
             parts.keys[0].action = { PerformFXModel.shared.part(u, 0) }
-            for (i, p) in fxPartsNS.enumerated() {
+            for (i, p) in bits.enumerated() {
                 let k = parts.keys[i + 1]
                 k.face = RailKey.Face(title: p.1, lit: s.part & p.0 != 0, color: p.2, enabled: refuse == nil, width: 20, height: 24)
-                let h = PerformFXS.partHelp(fxPartNameNS(p.0))
+                let h = PerformFXS.partHelp(p.0 == 12 ? CtlViewS.inst : fxPartNameNS(p.0))
                 k.help = refuse.map { "\(h)\n\($0)" } ?? h
                 let part = s.part
                 k.action = { PerformFXModel.shared.part(u, part ^ p.0) }
@@ -638,15 +676,22 @@ final class PerformFXStripView: RailBox {
             var r: [Item] = []
             if showLabel {
                 let f = RailText.label(9.5)
-                r.append(Item(view: label, w: RailText.width(PerformFXS.unitName(u), f, tracking: 1, upper: true), h: 14))
+                r.append(Item(view: label, w: RailText.width(unitName, f, tracking: 1, upper: true), h: 14))
             }
+            let table = CtlView.shared.now
             r.append(Item(view: picker, w: !compact ? 104 : chips ? 84 : 78, h: 20))
-            if beat.keys[3].isHidden != compact { beat.keys[3].isHidden = compact }
+            let noMs = compact || CtlView.shared.now != nil   // [ctlview] no unit has free time
+            if beat.keys[3].isHidden != noMs { beat.keys[3].isHidden = noMs }
             beat.needsLayout = true
             r.append(Item(view: beat, w: beat.groupWidth, h: 24))
             r.append(Item(view: knob, w: 22, h: PerformFXStripView.knobHeight))
             r.append(Item(view: on, w: on.keyWidth, h: 24))
-            r.append(Item(view: channels, w: channels.groupWidth, h: 24))
+            if table?.fxChannels != false { r.append(Item(view: channels, w: channels.groupWidth, h: 24)) }
+            if let table {
+                if !table.fxParts.isEmpty { r.append(Item(view: parts, w: parts.groupWidth, h: 24)) }
+                if prepping { r.append(Item(view: prep, w: prep.keyWidth, h: 24)); r.append(Item(view: prepX, w: prepX.keyWidth, h: 24)) }
+                return r
+            }
             if chips { r.append(Item(view: parts, w: parts.groupWidth, h: 24)) } else { r.append(Item(view: partsMenu, w: 36, h: 20)) }
             return r
         }
@@ -701,9 +746,12 @@ final class PerformFXStripView: RailBox {
                 show(steps, CGRect(x: r.minX + w + 2, y: r.minY, width: max(x1 - r.minX - w - 2, 0), height: r.height))
                 return
             }
-            if s.kind == "reverb" {
-                x1 -= FXFreezeView.width
-                show(freeze, CGRect(x: x1, y: y, width: FXFreezeView.width, height: 24))
+            if PerformFXS.freezes.contains(s.kind) {
+                // A snowflake where the word would squeeze the X-PAD.
+                freeze.compact = x1 - r.minX - FXFreezeView.width < 240
+                let w = freeze.compact ? 24 : FXFreezeView.width
+                x1 -= w
+                show(freeze, CGRect(x: x1, y: y, width: w, height: 24))
                 x1 -= 6
             }
             let name = RailText.width(PerformFXS.xpad, RailText.label(9), tracking: 0.6)
@@ -732,6 +780,7 @@ final class PerformFXStripView: RailBox {
         for k in store.dictionaryRepresentation().keys where k.hasPrefix("perform.") || k.hasPrefix("library.") || k.hasPrefix("tracks.") || k.hasPrefix("tagPanel.") || k.hasPrefix("summit.pl.") { store.removeObject(forKey: k) }   // [akplaylists] the Playlists tree width
         PerformFXTab.reload()
         PKPrefs.shared.reload()
+        CtlView.shared.reload(); CtlUnits.shared.reload()   // [ctlview]
         PerformColumnWeights.reset()   // [aklower]
         TagPanelPrefs.state.reload()
     }

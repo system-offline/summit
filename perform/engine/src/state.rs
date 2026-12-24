@@ -9,6 +9,9 @@ pub struct DeckSnap {
     /// Automatic gain plus trim, and the trim alone, dB.
     pub gain_db: f64,
     pub trim_db: f64,
+    /// The part of the automatic gain that leans on the master limiter: the track's own peaks go this far
+    /// past the ceiling and the limiter takes them (0 for most tracks; up to 4 for dynamic ones).
+    pub lean_db: f64,
     /// Where the track is heard right now (s) and how fast it moves there: `position` as it was one
     /// output latency ago (crate::heard). For pictures and lights; the engine itself uses `position`.
     pub heard: f64,
@@ -105,6 +108,21 @@ pub struct Snapshot {
     pub build: crate::fx::BuildSnap,
     /// [fidelity] True peak / overs / limiter / LUFS meters (crate::meter).
     pub meters: crate::meter::MeterSnap,
+    /// [units] What the controllers' knobs and lights need beyond the above. Additive.
+    pub knobs: KnobSnap,
+    /// [sampler] Additive.
+    pub sampler: crate::sampler::SamplerSnap,
+}
+
+/// [units] Settings a hardware knob or light shows and the effects' own snapshots don't have.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KnobSnap {
+    /// Resonance, width, drive.
+    pub filter: [f64; 3],
+    pub filter_character: crate::djfilter::Character,
+    /// Per unit: the step gate's pattern, and whether the reverb is frozen.
+    pub fx_steps: [u8; crate::fx::FX_UNITS],
+    pub fx_frozen: [bool; crate::fx::FX_UNITS],
 }
 
 // ------------------------------------------------------------------ host clock

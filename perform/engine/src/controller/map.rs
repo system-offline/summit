@@ -72,11 +72,14 @@ pub struct Options {
     /// LED values.
     pub led_on: u8,
     pub led_off: u8,
+    /// Knobs without a click at the center: this far around it (0..0.5) counts as the exact center (EQ, trim,
+    /// filter, color, second knobs).
+    pub center_zone: f64,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { vinyl_default: true, jog_ticks_per_rev: 248.0, takeover: 0.03, pitch_takeover: 0.05, led_on: 0x7F, led_off: 0 }
+        Options { vinyl_default: true, jog_ticks_per_rev: 248.0, takeover: 0.03, pitch_takeover: 0.05, led_on: 0x7F, led_off: 0, center_zone: 0.0 }
     }
 }
 
@@ -194,8 +197,15 @@ pub struct Led {
     /// `vinyl`, `shift`, `deck.playing`, `deck.at_cue`, `deck.synced`, `deck.pfl`, `deck.keylock`,
     /// `deck.loaded`, `deck.hotcue` {index}, `deck.loop` {beats}, `deck.loop_active`, `deck.master`,
     /// `deck.quantize`, `deck.key_sync`; [fx] `fx.on` {unit}, `fx.channel` {unit, channel},
+    /// `sampler.pad` {index}, `sampler.cue`,
     /// `fx.part` {unit, part}, `fx.kind` {unit, kind}, `fx.pad` {unit, kind, beats}, `colour.kind`
-    /// {kind; build: also lit while Build is on with that flavor}, `build.on`, `deck.stem_on` {part}.
+    /// {kind; build: lit while Build is on with that flavor}, `build.on`, `deck.stem_on` {part}; `fx.band` {unit, band}, `fx.quantize`, `fx.tempo`, `eq.isolator`,
+    /// `fx.kind_on` {unit, kind}, `fx.frozen` {unit}, `fx.steps` {unit, pattern}, `filter.character` {character}.
+    ///
+    /// With `lo` and `hi` in `params` it is a light that shows a value (a ring, a meter): the message's value goes
+    /// from `lo` to `hi` with `fx.depth` / `fx.param` / `fx.beat` / `fx.kind_at` / `fx.channel_at` {unit},
+    /// `colour.parameter`, `filter.resonance` / `.width` / `.drive`, `deck.volume`, `deck.trim`, `deck.eq_low` /
+    /// `_mid` / `_high`, `deck.filter`, `colour.param`, `crossfader`, `master_volume`, `headphone_volume`, `cue_mix`.
     pub state: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
@@ -355,6 +365,23 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("build.toggle", Bt, false, "", "fx", "Knobs: color or Build", ""),
     a("build.next", Bt, false, "", "fx", "Next Build flavor", ""),
     a("build.release", Bt, false, "", "fx", "Build: let go on the beat", ""),
+    // [units] The rest of the effects, for a side box beside the controller.
+    a("fx.kind_step", Rl, false, "unit", "fx", "Beat FX type (endless knob)", ""),
+    a("fx.beat_step", Rl, false, "unit", "fx", "Beat FX beat (endless knob)", ""),
+    a("fx.channel_step", Rl, false, "unit", "fx", "Beat FX channel (endless knob)", ""),
+    a("fx.kind_pick", Ab, false, "unit", "fx", "Beat FX type (normal knob)", ""),
+    a("fx.beat_pick", Ab, false, "unit", "fx", "Beat FX beat (normal knob)", ""),
+    a("fx.channel_pick", Ab, false, "unit", "fx", "Beat FX channel (normal knob)", ""),
+    a("filter.resonance", Ab, false, "", "fx", "Filter resonance", ""),
+    a("filter.width", Ab, false, "", "fx", "Filter width", ""),
+    a("filter.drive", Ab, false, "", "fx", "Filter drive", ""),
+    a("fx.kind_toggle", Bt, false, "kind", "fx", "Beat FX with one effect on/off (Pump, Gate …)", ""),
+    a("fx.freeze_hold", Bt, false, "unit", "fx", "Reverb freeze (while held)", ""),
+    a("fx.steps", Bt, false, "pattern", "fx", "Step gate pattern", ""),
+    a("fx.steps_pick", Ab, false, "unit", "fx", "Step gate pattern (normal knob)", ""),
+    a("filter.character", Bt, false, "character", "fx", "Filter type", ""),
+    a("filter.character_pick", Ab, false, "", "fx", "Filter type (normal knob)", ""),
+    a("eq.isolator_toggle", Bt, false, "", "mixer", "EQ / Isolator", ""),
     a("deck.stem_toggle", Bt, true, "part", "stems", "Stem mute", "ステム ミュート"),
     a("deck.stem_solo", Bt, true, "part", "stems", "Stem solo", "ステム ソロ"),
     a("deck.stem_reset", Bt, true, "", "stems", "All stems back", "全ステムを戻す"),
@@ -371,6 +398,12 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("fx.next", Bt, false, "unit", "fx", "Next beat FX", ""),
     a("fx.previous", Bt, false, "unit", "fx", "Previous beat FX", ""),
     a("app.zoom", Rl, false, "", "browser", "Waveform zoom", ""),
+    // [sampler] Left decks play slots 1–8 of the bank, right decks 9–16.
+    a("sampler.pad", Bt, true, "index", "sampler", "Sampler pad", ""),
+    a("sampler.stop", Bt, true, "index", "sampler", "Stop sampler pad", ""),
+    a("sampler.bank", Bt, false, "dir", "sampler", "Sampler bank (previous / next)", ""),
+    a("sampler.volume", Ab, false, "", "sampler", "Sampler level", ""),
+    a("sampler.cue_toggle", Bt, false, "", "sampler", "Sampler headphone cue", ""),
     a("shift", Bt, false, "", "controller", "Shift", "シフト"),
     a("app.load", Bt, true, "", "browser", "Load selected track", "選択曲をロード"),
     a("app.browse", Rl, false, "", "browser", "Browse", "ブラウズ"),
@@ -434,11 +467,17 @@ impl ControllerMap {
 
 /// The built-in maps (checked in, reviewed).
 pub fn builtin_maps() -> Vec<ControllerMap> {
-    vec![djcontrol_mix()]
+    vec![djcontrol_mix(), akai_midimix()]
 }
 
 /// Hercules DJControl MIX (perform/DESIGN.md table), the engine's default map.
 pub fn djcontrol_mix() -> ControllerMap {
     static JSON: &str = include_str!("maps/djcontrol_mix.json");
     ControllerMap::from_json(JSON).expect("built-in DJControl MIX map")
+}
+
+/// [units] Akai MIDImix as the box beside the main controller: decks E and F, the second FX unit, second knobs.
+pub fn akai_midimix() -> ControllerMap {
+    static JSON: &str = include_str!("maps/akai_midimix.json");
+    ControllerMap::from_json(JSON).expect("built-in MIDImix map")
 }

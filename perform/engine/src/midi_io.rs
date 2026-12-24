@@ -1,22 +1,18 @@
 //! CoreMIDI (via midir) connection to the controller, with auto-reconnect. Mac / desktop only;
 //! on Android, Kotlin owns BLE MIDI and forwards raw bytes to `Engine::midi_in`.
 
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 
 use crate::engine::Inner;
-use crate::midi::{GOODBYE, HELLO};
+use crate::controller::units::Unit;
+use crate::midi::GOODBYE;
 
 /// Controllers agent: the active map's hello/goodbye (DJControl's `B0 7F 7F`/`B0 7F 00` by default).
-fn map_bytes(inner: &Weak<Inner>, hello: bool) -> Vec<u8> {
-    match inner.upgrade() {
-        Some(i) => {
-            let r = i.mapper.lock().unwrap_or_else(|e| e.into_inner());
-            if hello { r.hello() } else { r.goodbye() }
-        }
-        None => if hello { HELLO.to_vec() } else { GOODBYE.to_vec() },
-    }
+fn map_bytes(unit: &Unit, hello: bool) -> Vec<u8> {
+    let r = unit.runner();
+    if hello { r.hello() } else { r.goodbye() }
 }
 
 const CLIENT: &str = "Summit Perform";
@@ -25,12 +21,16 @@ pub const DEFAULT_MATCH: &str = "DJControl";
 pub struct MidiIo {
     /// Port name to look for: exact name, or a substring ("DJControl").
     target: String,
+    /// The target is the whole name (added units), not a part of it.
+    exact: bool,
     auto: bool,
     /// The user chose `target` in the app (it wins over what would connect by itself).
     picked: bool,
     input: Option<MidiInputConnection<()>>,
     output: Option<MidiOutputConnection>,
     pub port: Option<String>,
+    /// The port connected last (kept while the unit is switched off).
+    pub last: Option<String>,
     goodbye: Vec<u8>,
 }
 
@@ -51,7 +51,12 @@ pub fn list_ports() -> Vec<String> {
 
 impl MidiIo {
     pub fn new(auto: bool) -> MidiIo {
-        MidiIo { target: DEFAULT_MATCH.into(), auto, picked: false, input: None, output: None, port: None, goodbye: GOODBYE.to_vec() }
+        MidiIo { target: DEFAULT_MATCH.into(), exact: false, auto, picked: false, input: None, output: None, port: None, last: None, goodbye: GOODBYE.to_vec() }
+    }
+
+    /// [units] For one port, by its whole name.
+    pub fn exactly(port: &str, auto: bool) -> MidiIo {
+        MidiIo { target: port.into(), exact: true, ..MidiIo::new(auto) }
     }
 
     pub fn set_target(&mut self, name: Option<&str>) {
@@ -80,10 +85,10 @@ impl MidiIo {
     }
 
     pub fn matches(&self, name: &str) -> bool {
-        name == self.target || name.to_lowercase().contains(&self.target.to_lowercase())
+        name == self.target || !self.exact && name.to_lowercase().contains(&self.target.to_lowercase())
     }
 
-    pub fn try_connect(&mut self, inner: Weak<Inner>) -> Result<(), String> {
+    pub fn try_connect(&mut self, inner: Weak<Inner>, unit: &Arc<Unit>) -> Result<(), String> {
         if self.input.is_some() {
             // Reconnect (maybe to a different port).
             let old = (self.input.take(), self.output.take());
@@ -94,16 +99,26 @@ impl MidiIo {
             }
             drop(old.0);
         }
-        let hello = map_bytes(&inner, true);
-        self.goodbye = map_bytes(&inner, false);
+        let hello = map_bytes(unit, true);
+        self.goodbye = map_bytes(unit, false);
         let mi = MidiInput::new(CLIENT).map_err(|e| e.to_string())?;
         let ports = mi.ports();
+        // [units] Never a port another unit has: every message would count twice.
+        let taken: Vec<String> = inner.upgrade().map_or_else(Vec::new, |i| {
+            i.units().iter().filter(|u| u.id != unit.id && !u.port.is_empty()).map(|u| u.port.clone()).collect()
+        });
         let port = ports
             .iter()
-            .find(|p| mi.port_name(p).map(|n| self.matches(&n)).unwrap_or(false))
+            .find(|p| mi.port_name(p).map(|n| self.matches(&n) && !taken.contains(&n)).unwrap_or(false))
             .ok_or_else(|| format!("no MIDI input matching \"{}\"", self.target))?
             .clone();
         let name = mi.port_name(&port).map_err(|e| e.to_string())?;
+        // [units] A fresh start before the first message: the controller answers the hello with where its knobs are.
+        if let Some(i) = inner.upgrade() {
+            i.unit_connects(unit, &name);
+            i.unit_back(unit);
+        }
+        let unit = Arc::downgrade(unit);
         let conn = mi
             .connect(
                 &port,
@@ -111,8 +126,8 @@ impl MidiIo {
                 move |ts_us, msg, _| {
                     // [crashaudit] CoreMIDI calls this from C: a panic in the mapping / command code must not
                     // unwind out of it (that aborts the app mid-set). Drop the message instead.
-                    if let Some(inner) = inner.upgrade() {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.midi_in_at(msg, crate::state::host_seconds_from_midir(ts_us))));
+                    if let (Some(inner), Some(unit)) = (inner.upgrade(), unit.upgrade()) {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.unit_midi_in(&unit, msg, crate::state::host_seconds_from_midir(ts_us))));
                     }
                 },
                 (),
@@ -138,6 +153,7 @@ impl MidiIo {
         }
         self.input = Some(conn);
         self.output = out;
+        self.last = Some(name.clone());
         self.port = Some(name);
         Ok(())
     }
@@ -164,12 +180,17 @@ impl MidiIo {
 
     /// On exit: LEDs off, close everything.
     pub fn shutdown(&mut self) -> Closing {
+        self.auto = false;
+        self.close()
+    }
+
+    /// [units] Lights off and the port closed; `auto` stays (switched off by the user, not gone).
+    pub fn close(&mut self) -> Closing {
         if let Some(o) = self.output.as_mut() {
             for m in self.goodbye.chunks(3) {
                 let _ = o.send(m);
             }
         }
-        self.auto = false;
         self.port = None;
         Closing(self.input.take(), self.output.take())
     }
@@ -187,7 +208,7 @@ mod tests {
     #[test]
     fn a_state_poll_during_a_connect_never_blocks_the_controller() {
         let e = Arc::new(crate::Engine::new(crate::OutputConfig::null(48000)).unwrap());
-        let connecting = e.inner.midi.lock().unwrap();
+        let connecting = e.inner.main.midi.lock().unwrap();
         let (tx, rx) = mpsc::channel();
         let poll = {
             let e = e.clone();
