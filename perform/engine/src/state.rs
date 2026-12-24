@@ -103,6 +103,8 @@ pub struct Snapshot {
     pub colour: crate::fx::ColourSnap,
     /// [fidelity] True peak / overs / limiter / LUFS meters (crate::meter).
     pub meters: crate::meter::MeterSnap,
+    /// [sampler] Additive.
+    pub sampler: crate::sampler::SamplerSnap,
 }
 
 // ------------------------------------------------------------------ host clock

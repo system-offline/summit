@@ -23,6 +23,7 @@ pub mod interp;
 pub mod midi;
 pub mod output;
 pub mod output_fake; // [sw-bugs] fake output devices for tests
+pub mod sampler; // [sampler]
 pub mod script;
 pub mod seqlock; // [perf] lock-free state publication for UI reads
 pub mod simd; // [perf] four floats at a time for the render loop
@@ -38,7 +39,7 @@ pub mod xdjaz_map;
 pub mod xdjaz;
 
 pub use command::{Command, EqBand, HeadphoneMode, HotcueAction, JogMode, VinylMethod};
-pub use engine::{Engine, OutputConfig, OutputDevice, Waveform};
+pub use engine::{Engine, SampleMeta, SampleSpec, OutputConfig, OutputDevice, Waveform};
 pub use output::OutputTestEvent;
 pub use state::State;
 pub use track::Track;
