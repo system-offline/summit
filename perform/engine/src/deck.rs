@@ -716,6 +716,11 @@ impl Deck {
         if f < self.lane_dry { fade_in(1.0 - (self.lane_dry - f) as f32 / self.xf_len as f32) } else { 1.0 }
     }
 
+    /// The effect in lane `k` works on this deck's stems now.
+    pub fn has_lane(&self, k: usize) -> bool {
+        self.lane_mask[k] != 0 && self.lanes_on()
+    }
+
     fn run_lanes<L: crate::fx::LaneFx>(&mut self, dst: &mut [f32], m: usize, fx: &mut L, src: bool) {
         // What the effects send out goes down to nothing before the way into the stretcher or out of it changes, and
         // comes up after it: a filter or an echo on a stem was cut there.

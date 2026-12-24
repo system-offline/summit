@@ -1653,8 +1653,11 @@ impl Core {
         // Units with nowhere to play (no stems, deck not rendered): advance on silence.
         for u in 0..FX_UNITS {
             if !self.fx[u].processed && self.fx[u].wants_process() {
-                self.tmp[..2 * n].fill(0.0);
                 let ch = (self.fx[u].channel as usize).min(DECKS - 1);
+                if self.fx[u].in_lane && self.fx[u].part != 0 && live[ch] && self.decks[ch].has_lane(u) {
+                    continue; // (Before the stretcher, which took nothing in this block: it waits with it.)
+                }
+                self.tmp[..2 * n].fill(0.0);
                 self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[ch]);
                 // What still rings from a whole channel is heard to its end. (All but what makes a sound of its own: with
                 // nothing coming in, the others only ring out.)

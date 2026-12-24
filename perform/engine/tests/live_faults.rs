@@ -617,3 +617,27 @@ fn a_key_change_as_the_track_goes_leaves_no_step_in_a_stem_effect() {
     }
     assert!(worst < 0.012, "a corner of {worst}");
 }
+
+/// A stem effect taken elsewhere as the key is turned: in blocks where the stretcher took nothing in, the effect went
+/// straight to the master.
+#[test]
+fn a_stem_effect_under_a_key_shift_waits_for_the_stretcher() {
+    for n in [1, 16, 64, 256] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        let (mix, zero) = (sine(71.0, 6.0, 0.4), sine(71.0, 6.0, 0.0));
+        h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+        h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+        send(&mut h, &[Command::FxChannel { unit: 0, channel: 0 }, Command::FxPart { unit: 0, part: 1 }, Command::FxOn { unit: 0, on: true }, Command::Play { deck: 0 }]);
+        render(&mut c, secs(1.5));
+        send(&mut h, &[Command::FxChannel { unit: 0, channel: 2 }, Command::KeyShift { deck: 0, semitones: 3.0 }]);
+        let mut y = vec![];
+        let mut b = vec![0f32; 2 * n];
+        for _ in 0..9600 / n {
+            c.render(&mut b);
+            y.extend(&b);
+        }
+        println!("blocks of {n}: {}", corner(&y));
+        assert!(corner(&y) < 0.01, "blocks of {n}: a corner of {}", corner(&y));
+    }
+}
