@@ -65,6 +65,21 @@ controller sends plus noise, running status, split packets, realtime bytes, note
 to both the old `midi::Mapper` and the `Runner`: identical commands, why-notes, LED bytes, shift and vinyl state.
 (A one-word change in the JSON makes it fail.) `midi::Mapper` stays as the reference.
 
+- Values: a light with a state such as `fx.depth`, `fx.param`, `deck.volume`, `filter.resonance`, `crossfader` sends the
+  value itself (`lo`..`hi` in its `params`, default 0..127), for rings around a knob.
+- Steps: `fx.kind_step`, `fx.beat_step`, `fx.channel_step` take a relative encoder, or a button with `scale` 1 / -1.
+  `fx.kind_pick`, `fx.beat_pick`, `fx.channel_pick`, `fx.steps_pick`, `filter.character_pick` take a normal knob: its first
+  position is only noted. `options.center_zone`: how far around the middle a knob still counts as the middle.
+
+## Several controllers (`engine/src/controller/units.rs`)
+
+Unit 0 is the main controller; `unit.add` puts others beside it, each with its own map, `Runner` (shift, held buttons,
+soft takeover, 14-bit pairs, learn), port and lights. A knob moved on one makes the same knob on the others wait until it
+passes the new value. A unit that is unplugged or switched off lets go of what it held; the rest plays on. Ports are
+looked at once a second on a thread of their own. No thread holds two units' locks, and none of it runs on the audio
+thread. Two units with exactly the same port name can't be told apart. The app remembers its controllers (preference
+`controllers.units`) and adds them again at the next start. Decks A to F are 0 to 5 in `routing`.
+
 ## MIDI learn and the monitor
 
 - `learn.arm {action, deck, params?, layer?}` → the next press (buttons: note-on > 0) or move is bound and **not

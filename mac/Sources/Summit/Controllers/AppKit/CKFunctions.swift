@@ -14,6 +14,8 @@ import SummitUI
     }
     private(set) var items: [Item] = []
     private let title = CK.caps(CtlS.functions, 9.5)
+    /// [units] Which two decks the columns are.
+    let decks = PKSegmented(["A B", "C D", "E F"])
     private let help = CKWrap(CtlS.functionsHelp, font: PKFont.body(10.5), color: PKColor.faint, lines: 2)
     private let armed = PKLabel(CtlS.learnArmed, font: PKFont.body(11.5, .medium), color: PKColor.sign)
     private let cancel = PKFlatButton(CtlS.cancel, kind: .outline) { CtlModel.shared.cancelLearn() }
@@ -60,7 +62,10 @@ import SummitUI
         }
         help.uiAnchor("ctl.functionsHelp")
         table.uiAnchor("ctl.functions", fit: false)
-        [title, help, armed, cancel, line, scroll].forEach(addSubview)
+        decks.uiAnchor("ctl.decks")
+        decks.setAccessibilityLabel(CtlS.learnDecks)
+        decks.onPick = { CtlModel.shared.deckPair = $0 }
+        [title, decks, help, armed, cancel, line, scroll].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -89,6 +94,7 @@ import SummitUI
     func refreshCells() {
         _ = model.map?.inputs
         _ = model.map?.routing
+        decks.selected = model.deckPair
         let learning = model.learning
         show(armed, learning != nil); show(cancel, learning != nil)
         needsLayout = true
@@ -132,7 +138,7 @@ import SummitUI
             right -= 8 + armed.ideal.width
         }
         let tw = title.ideal.width
-        let hx = pad + tw + 8
+        let hx = pad + tw + 12 + decks.idealWidth + 12
         let hw = max(0, (cancel.isHidden ? right : right - 8) - hx)
         let natural = PKFont.width(CtlS.functionsHelp, help.font!)
         let helpW = min(natural, hw)
@@ -140,6 +146,7 @@ import SummitUI
         let headH = max(32, hh, title.ideal.height, cancel.isHidden ? 0 : cancel.idealHeight) + 4
         let mid = headH / 2
         title.put(x: pad, midY: mid)
+        place(decks, CGRect(x: pad + tw + 12, y: mid - decks.idealHeight / 2, width: decks.idealWidth, height: decks.idealHeight))
         help.put(x: hx, y: (mid - hh / 2).rounded(), width: helpW)
         if !cancel.isHidden {
             place(cancel, CGRect(x: w - pad - cancel.idealWidth, y: mid - cancel.idealHeight / 2, width: cancel.idealWidth, height: cancel.idealHeight))
@@ -299,7 +306,7 @@ import SummitUI
         let learning = model.learning
         let pad = Tokens.s4
         var x = pad + 220
-        let defs: [(Int?, String, CGFloat)] = r.action.deck ? [(0, "A", 190), (1, "B", 190)] : [(nil, CtlS.global, 380)]
+        let defs: [(Int?, String, CGFloat)] = r.action.deck ? [0, 1].map { d in let k = model.deckPair * 2 + d; return (k, String("ABCDEF".dropFirst(k).prefix(1)), 190) } : [(nil, CtlS.global, 380)]
         slots = defs.map { d in
             let rect = CGRect(x: x, y: 0, width: d.2, height: CKFunctionsView.rowH)
             x += d.2
@@ -307,7 +314,7 @@ import SummitUI
             return Slot(deck: d.0, title: d.1, rect: rect, bound: model.bindings(r.action.id, deck: d.0, params: r.params), armed: armed)
         }
         // Redrawn only when what it shows changed (a refresh of every row follows any map change).
-        let sig = slots.map { "\($0.armed)|" + $0.bound.map { chipText($0) + ($0.label ?? "") }.joined(separator: ",") }.joined(separator: ";") + "\(r.id)|\(hover ?? -1)"
+        let sig = slots.map { "\($0.armed)|\($0.title)|" + $0.bound.map { chipText($0) + ($0.label ?? "") }.joined(separator: ",") }.joined(separator: ";") + "\(r.id)|\(hover ?? -1)"
         guard sig != shownSig else { return }
         shownSig = sig
         layoutChips()

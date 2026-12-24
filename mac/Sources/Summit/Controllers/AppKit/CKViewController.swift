@@ -527,15 +527,12 @@ extension ShellScreens {
     /// Reads the model (in the root's observation scope) and updates the rows.
     func refresh() {
         let on = model.audioOn
-        let st = model.state
-        let plist = st?.ports ?? []
+        let plist = model.portList, active = model.unit
+        let several = model.units.filter { $0.port != nil }.count > 1
         devNote.set(!on ? CtlS.audioOffShort : plist.isEmpty ? CtlS.noPorts : "")
         while ports.count < plist.count { let r = CKPortRow(); ports.append(r); addSubview(r) }
         for (i, r) in ports.enumerated() {
-            if i < plist.count {
-                let p = plist[i]
-                r.set(port: p, on: st?.connected == true && st?.port == p)
-            }
+            if i < plist.count { r.set(plist[i], selected: plist[i].unit?.unit == active, alone: !several) }
         }
         for (i, r) in ports.enumerated() { show(r, i < plist.count) }
         exportB.enabled = model.map != nil
@@ -628,58 +625,88 @@ extension ShellScreens {
     }
 }
 
-/// A MIDI port: LED, name, connected / Connect, the XDJ-AZ note.
+/// A MIDI port: LED, name, Connect; once connected its map under the name, Turn off / on, × for an added one.
+/// Click: the right side shows this controller.
 @MainActor final class CKPortRow: PKView {
     private let led = PKLEDView()
     private let name = CK.text("", PKFont.body(12), PKColor.text)
-    private let connected = PKLabel(CtlS.connected, font: PKFont.body(10.5), color: PKColor.green)
-    private let connect: PKFlatButton
+    private let sub = CK.text("", PKFont.body(10.5), PKColor.faint)
+    private let button = PKFlatButton(CtlS.connect, kind: .outline) { }
+    private let remove = PKIconButton("xmark", size: 8, help: nil) { }
     private let az = CKWrap(CtlS.azNote, font: PKFont.body(10), color: PKColor.faint)
-    private var port = ""
-    private var on = false
+    private let mark = PKHairline(PKColor.sign)
+    private(set) var item: CtlModel.Port?
+    private var selected = false, alone = false
 
     override init(frame: NSRect) {
-        connect = PKFlatButton(CtlS.connect, kind: .outline) { }
         super.init(frame: frame)
         layerContentsRedrawPolicy = .never
-        connect.action = { [weak self] in if let p = self?.port { CtlModel.shared.connect(p) } }
-        [led, name, connected, connect, az].forEach(addSubview)
+        button.action = { [weak self] in
+            guard let i = self?.item else { return }
+            if let u = i.unit { CtlModel.shared.setOn(u.unit, !u.on) } else { CtlModel.shared.connect(i.port) }
+        }
+        remove.action = { [weak self] in if let u = self?.item?.unit { CtlModel.shared.forget(u.unit) } }
+        remove.setAccessibilityLabel(CtlS.forget)
+        remove.toolTip = CtlS.forget
+        [mark, led, name, sub, button, remove, az].forEach(addSubview)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func set(port p: String, on o: Bool) {
-        guard p != port || o != on else { return }
-        port = p; on = o
-        name.set(p, color: o ? PKColor.hi : PKColor.text, font: PKFont.body(12, o ? .medium : .regular))
-        led.set(on: o, busy: false)
-        let isAz = CtlModel.isXdjAz(p)
+    private var isAz: Bool { item.map { CtlModel.isXdjAz($0.port) } ?? false }
+    private var pickable: Bool { item?.unit != nil && !isAz }
+
+    /// `selected`: the right side shows it; `alone`: the only one there is (nothing to mark).
+    func set(_ i: CtlModel.Port, selected s: Bool, alone o: Bool) {
+        guard i != item || s != selected || o != alone else { return }
+        item = i; selected = s; alone = o
+        let u = i.unit, live = u?.connected == true
+        name.set(i.port, color: live ? PKColor.hi : PKColor.text, font: PKFont.body(12, live ? .medium : .regular))
+        led.set(on: live, busy: false)
+        sub.set(u.map { !$0.on ? CtlS.isOff : !$0.connected ? CtlS.notPlugged : $0.map.name } ?? "")
+        button.title = u.map { $0.on ? CtlS.turnOff : CtlS.turnOn } ?? CtlS.connect
         show(az, isAz)
-        show(connected, !isAz && o)
-        show(connect, !isAz && !o)
-        setAccessibilityElement(false)
+        show(button, !isAz)
+        show(sub, pickable)
+        show(remove, pickable && u?.unit != 0)
+        show(mark, pickable && s && !o)
+        toolTip = pickable && !s ? CtlS.showUnit : nil
+        setAccessibilityLabel([i.port, sub.stringValue].filter { !$0.isEmpty }.joined(separator: ", "))
+        setAccessibilitySelected(s)
         needsLayout = true
     }
-    private var lineH: CGFloat {
-        let az = CtlModel.isXdjAz(port)
-        return max(name.ideal.height, az ? 0 : on ? connected.ideal.height : connect.idealHeight)
-    }
+    private var lineH: CGFloat { max(name.ideal.height, isAz ? 0 : button.idealHeight) }
     func height(width: CGFloat) -> CGFloat {
-        lineH + (CtlModel.isXdjAz(port) ? 2 + az.height(for: width - 14) : 0)
+        lineH + (isAz ? 2 + az.height(for: width - 14) : pickable ? sub.ideal.height : 0)
     }
     override func layout() {
         super.layout()
         let w = bounds.width, lh = lineH, mid = lh / 2
+        if !mark.isHidden { place(mark, CGRect(x: -8, y: 2, width: 2, height: bounds.height - 4)) }
         place(led, CGRect(x: 0, y: mid - 3.5, width: 7, height: 7))
         var right = w
-        if !connect.isHidden {
-            place(connect, CGRect(x: w - connect.idealWidth, y: mid - connect.idealHeight / 2, width: connect.idealWidth, height: connect.idealHeight))
-            right = connect.frame.minX - 8
-        } else if !connected.isHidden {
-            let b = connected.put(x: w - connected.ideal.width, midY: mid)
-            right = b.minX - 8
+        if !remove.isHidden {
+            place(remove, CGRect(x: right - remove.ideal.width + 6, y: mid - remove.ideal.height / 2, width: remove.ideal.width, height: remove.ideal.height))
+            right = remove.frame.minX - 2
+        }
+        if !button.isHidden {
+            place(button, CGRect(x: right - button.idealWidth, y: mid - button.idealHeight / 2, width: button.idealWidth, height: button.idealHeight))
+            right = button.frame.minX - 8
         }
         name.put(x: 14, midY: mid, maxWidth: right - 14)
+        if !sub.isHidden { sub.put(x: 14, y: lh - 2, maxWidth: w - 14) }
         if !az.isHidden { az.put(x: 14, y: lh + 2, width: w - 14) }
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { if !pickable { super.mouseDown(with: e) } }
+    override func mouseUp(with e: NSEvent) {
+        if bounds.contains(convert(e.locationInWindow, from: nil)) { _ = accessibilityPerformPress() }
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard pickable, let u = item?.unit else { return false }
+        CtlModel.shared.select(u.unit)
+        return true
     }
 }
 

@@ -73,6 +73,17 @@ impl Unit {
     }
 }
 
+impl Unit {
+    /// The port a switched-off unit had.
+    pub fn last_port(&self) -> Option<String> {
+        #[cfg(all(feature = "midi", not(target_os = "android")))]
+        if !self.on.load(Ordering::SeqCst) {
+            return self.midi.lock().unwrap_or_else(|e| e.into_inner()).last.clone();
+        }
+        None
+    }
+}
+
 impl Inner {
     pub(crate) fn units(&self) -> Vec<Arc<Unit>> {
         self.units.read().unwrap_or_else(|e| e.into_inner()).clone()

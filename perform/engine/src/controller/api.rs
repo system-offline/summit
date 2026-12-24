@@ -20,6 +20,8 @@
 //! | `unit.add` | `{port, map, virtual?}` | the new unit's number (0 is the main controller) |
 //! | `unit.remove` | `{unit}` | `true` |
 //! | `unit.on` | `{unit, on}` | `true` (off: lights out, port closed, nothing stays held) |
+//! | `unit.midi` | `{unit, bytes}` | `true` (simulated units only: a message from it) |
+//! | `unit.plug` | `{unit, on}` | `true` (simulated units only: plugged in or pulled out) |
 //! | `events` | – | controller requests for the app (load, browse) — also merged into `take_controller_events` |
 //!
 //! `state`, `map.*`, `monitor` and `learn.*` take `unit` (default 0): each controller has its own.
@@ -73,6 +75,8 @@ impl Engine {
                     .iter()
                     .map(|u| {
                         let (connected, port) = if u.id == 0 { self.midi_connection() } else { u.connection() };
+                        // Switched off, its port is closed: the name it had, so it can be switched on again.
+                        let port = port.or_else(|| u.last_port());
                         let r = u.runner();
                         let m = r.map();
                         json!({
@@ -101,6 +105,15 @@ impl Engine {
             "unit.on" => (|| {
                 let on = param(p, "on")?.as_bool().ok_or("on must be true or false")?;
                 self.unit_switch(id, on).map(|_| json!(true))
+            })(),
+            "unit.midi" => (|| {
+                let b = param(p, "bytes")?.as_array().ok_or("bytes must be a list")?;
+                let b: Vec<u8> = b.iter().filter_map(|v| v.as_u64()).map(|v| v as u8).collect();
+                self.unit_midi_in(id, &b, None).map(|_| json!(true))
+            })(),
+            "unit.plug" => (|| {
+                let on = param(p, "on")?.as_bool().ok_or("on must be true or false")?;
+                self.unit_plug(id, on).map(|_| json!(true))
             })(),
             _ => return None,
         })
@@ -174,13 +187,13 @@ impl Engine {
                 Ok(json!(true))
             }
             "connect" => {
+                if id != 0 {
+                    return Err("only the main controller changes its port; add another with unit.add".into());
+                }
                 if p.get("map").is_some_and(|m| !m.is_null()) {
                     let m = map_param(p)?;
                     inner.unit_gone(&unit);
                     unit.runner().set_map(m);
-                }
-                if id != 0 {
-                    return Err("only the main controller changes its port; add another with unit.add".into());
                 }
                 let port = p.get("port").and_then(|v| v.as_str());
                 self.connect_midi(port)?;

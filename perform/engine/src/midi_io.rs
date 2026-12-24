@@ -27,6 +27,8 @@ pub struct MidiIo {
     input: Option<MidiInputConnection<()>>,
     output: Option<MidiOutputConnection>,
     pub port: Option<String>,
+    /// The port connected last (kept while the unit is switched off).
+    pub last: Option<String>,
     goodbye: Vec<u8>,
 }
 
@@ -47,7 +49,7 @@ pub fn list_ports() -> Vec<String> {
 
 impl MidiIo {
     pub fn new(auto: bool) -> MidiIo {
-        MidiIo { target: DEFAULT_MATCH.into(), exact: false, auto, input: None, output: None, port: None, goodbye: GOODBYE.to_vec() }
+        MidiIo { target: DEFAULT_MATCH.into(), exact: false, auto, input: None, output: None, port: None, last: None, goodbye: GOODBYE.to_vec() }
     }
 
     /// [units] For one port, by its whole name.
@@ -89,9 +91,13 @@ impl MidiIo {
         self.goodbye = map_bytes(unit, false);
         let mi = MidiInput::new(CLIENT).map_err(|e| e.to_string())?;
         let ports = mi.ports();
+        // [units] Never a port another unit has: every message would count twice.
+        let taken: Vec<String> = inner.upgrade().map_or_else(Vec::new, |i| {
+            i.units().iter().filter(|u| u.id != unit.id && !u.port.is_empty()).map(|u| u.port.clone()).collect()
+        });
         let port = ports
             .iter()
-            .find(|p| mi.port_name(p).map(|n| self.matches(&n)).unwrap_or(false))
+            .find(|p| mi.port_name(p).map(|n| self.matches(&n) && !taken.contains(&n)).unwrap_or(false))
             .ok_or_else(|| format!("no MIDI input matching \"{}\"", self.target))?
             .clone();
         let name = mi.port_name(&port).map_err(|e| e.to_string())?;
@@ -134,6 +140,7 @@ impl MidiIo {
         }
         self.input = Some(conn);
         self.output = out;
+        self.last = Some(name.clone());
         self.port = Some(name);
         Ok(())
     }
