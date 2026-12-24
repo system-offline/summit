@@ -139,6 +139,10 @@ pub struct Core {
     /// buffers (per-frame channel / cue gains, master params, master and cue buses, a scratch).
     pub fx: [crate::fx::FxUnit; crate::fx::FX_UNITS],
     pub colour: [crate::fx::ColourFx; DECKS],
+    /// Space and Dub Echo as the master hears them: after the fader, so the tail outlives it (`fx::colour`).
+    colour_out: [crate::fx::ColourFx; DECKS],
+    /// Each channel before its colour FX (only filled while one with a tail is on).
+    dry: Vec<f32>,
     colour_kind: crate::fx::ColourKind,
     gbuf: Vec<f32>,
     pbuf: Vec<f32>,
@@ -283,6 +287,12 @@ impl Core {
             rec: crate::record::Tap::new(sample_rate),
             fx: std::array::from_fn(|u| crate::fx::FxUnit::new(u, sample_rate)),
             colour: std::array::from_fn(|d| crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977)),
+            colour_out: std::array::from_fn(|d| {
+                let mut c = crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977);
+                c.set_kind(crate::fx::ColourKind::Off);
+                c
+            }),
+            dry: vec![0.0; DECKS * 2 * MAX_BLOCK],
             colour_kind: crate::fx::ColourKind::Filter,
             gbuf: vec![0.0; DECKS * MAX_BLOCK],
             pbuf: vec![0.0; DECKS * MAX_BLOCK],
@@ -510,7 +520,7 @@ impl Core {
             FxBands { unit, bands } => self.fx[unit as usize].set_bands(bands),
             FxQuantize { on } => self.fx.iter_mut().for_each(|u| u.quantize = on),
             FxTempo { bpm } => self.fx.iter_mut().for_each(|u| u.tempo = bpm),
-            ColourParam { kind, value } => self.colour.iter_mut().for_each(|c| c.set_param(kind, value)),
+            ColourParam { kind, value } => self.colour.iter_mut().chain(&mut self.colour_out).for_each(|c| c.set_param(kind, value)),
             FxPart { unit, part } => self.fx[unit as usize].part = part,
             FxPad { unit, deck, kind, beats, part, down } => {
                 let u = &mut self.fx[unit as usize];
@@ -529,9 +539,15 @@ impl Core {
                 for c in self.colour.iter_mut() {
                     c.set_kind(kind);
                 }
+                for c in self.colour_out.iter_mut() {
+                    c.set_kind(if kind.has_tail() { kind } else { crate::fx::ColourKind::Off });
+                }
             }
             StemPart { deck, part, action } => self.decks[deck as usize].stems.command_part(part, action),
-            Colour { deck, value } => self.colour[deck as usize].set_value(value),
+            Colour { deck, value } => {
+                self.colour[deck as usize].set_value(value);
+                self.colour_out[deck as usize].set_value(value);
+            }
             SyncGrid { deck, mode } => {
                 let d = deck as usize;
                 self.decks[d].set_grid_mode(mode);
@@ -1035,7 +1051,7 @@ impl Core {
         crate::fx::ColourSnap {
             kind: self.colour_kind,
             value: std::array::from_fn(|d| self.colour[d].value),
-            active: std::array::from_fn(|d| self.colour[d].active()),
+            active: std::array::from_fn(|d| self.colour[d].active() || self.colour_out[d].active()),
         }
     }
 
@@ -1144,7 +1160,7 @@ impl Core {
             && !self.rec.armed()
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())
-            && self.colour.iter().all(|c| !c.active())
+            && self.colour.iter().chain(&self.colour_out).all(|c| !c.active())
     }
 
     fn render_block(&mut self, out: &mut [f32], n: usize) {
@@ -1190,8 +1206,14 @@ impl Core {
             }
         }
         let bypass = self.decks[0].bypass_fx;
+        // Channels whose colour FX has a tail: the master takes it after the fader, from the sound kept here.
+        let mut post = [false; DECKS];
         for d in 0..DECKS {
             if live[d] && !bypass {
+                post[d] = self.colour[d].tail_on() || self.colour_out[d].active();
+                if post[d] {
+                    self.dry[2 * d * MAX_BLOCK..][..2 * n].copy_from_slice(&self.buf[d][..2 * n]);
+                }
                 self.colour[d].process(&mut self.buf[d][..2 * n], n, out_c[d]);
             }
             if live[d] {
@@ -1240,9 +1262,18 @@ impl Core {
         for d in 0..DECKS {
             let has_fx = !bypass && (0..FX_UNITS).any(|u| on_channel(&self.fx[u], d));
             if !live[d] {
-                if has_fx {
+                // (Not to be heard, but it has to run dry: else it would come out with the next track.)
+                if !bypass && self.colour[d].ringing() {
+                    self.tmp[..2 * n].fill(0.0);
+                    self.colour[d].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                }
+                let ringing = !bypass && self.colour_out[d].ringing();
+                if has_fx || ringing {
                     // An empty deck's channel FX still rings out.
                     self.tmp[..2 * n].fill(0.0);
+                    if ringing {
+                        self.colour_out[d].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                    }
                     for u in 0..FX_UNITS {
                         if on_channel(&self.fx[u], d) {
                             self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[d]);
@@ -1254,8 +1285,21 @@ impl Core {
             }
             let src = &self.buf[d][..2 * n];
             let g = &self.gbuf[d * mb..d * mb + n];
-            if has_fx {
-                crate::simd::gain_into(&mut self.tmp[..2 * n], src, g);
+            if has_fx || post[d] {
+                if post[d] {
+                    let dry = &self.dry[2 * d * mb..][..2 * n];
+                    crate::simd::gain_into(&mut self.tmp[..2 * n], dry, g);
+                    self.colour_out[d].process(&mut self.tmp[..2 * n], n, out_c[d]);
+                    if !self.colour[d].rings() {
+                        // Going from or to an effect without a tail: what that one does to the sound, under the fader.
+                        for (((t, s), x), g) in self.tmp[..2 * n].chunks_exact_mut(2).zip(src.chunks_exact(2)).zip(dry.chunks_exact(2)).zip(g) {
+                            t[0] += (s[0] - x[0]) * g;
+                            t[1] += (s[1] - x[1]) * g;
+                        }
+                    }
+                } else {
+                    crate::simd::gain_into(&mut self.tmp[..2 * n], src, g);
+                }
                 for u in 0..FX_UNITS {
                     if on_channel(&self.fx[u], d) {
                         self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[d]);
@@ -1349,7 +1393,7 @@ impl Core {
                 p.units[u] = Some((s.kind, s.part, s.channel == crate::fx::MASTER));
             }
         }
-        if self.colour[d].active() {
+        if self.colour[d].active() || self.colour_out[d].active() {
             p.colour = Some(self.colour_kind);
         }
         p

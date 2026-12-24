@@ -25,6 +25,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Smash and Crush are new.** Smash right makes a drop denser without touching the kick or the loudness; left goes from warm to filthy with the bass kept solid. Crush sounds like an old sampler (crunchy to the left, thin and glassy to the right) instead of dropping in level.
 - **New Echo, Ping Pong, Spiral and Dub Echo:** warm tape repeats that stay clear and on the beat, sit back under the track, and come forward when you pull the fader, with much longer tails at high depth. Change the beats mid-echo and Echo, Ping Pong and Delay land on the new time cleanly, while Spiral bends like tape.
 - **Roll, Helix, Vinyl Brake and Pitch rebuilt.** Rolls lock to the grid with the kick's attack whole, and halve or double instantly. Pitch keeps drums tight and single. Helix climbs an octave with every halving and freezes at full depth. Vinyl Brake slows like a real platter and drops back in clean.
+- **Space and Dub Echo ring on** when you pull the channel fader or crossfade away, so you can leave a track with its echo. Short echo throws at long beat values no longer lose their first repeat.
+- **Hot cues near the start of a synced track** no longer buzz: they come in clean and on the beat. Jumping out of a loop ends it (RELOOP brings it back), and a loop near the end of a track is shortened to fit, so the deck doesn't stop.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

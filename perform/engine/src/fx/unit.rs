@@ -399,7 +399,7 @@ impl FxUnit {
                 self.quiet = 0.0;
             } else if peak < QUIET_PEAK {
                 self.quiet += n as f32 / self.sr;
-                if self.quiet > QUIET_S {
+                if self.quiet > QUIET_S + if matches!(self.kind, FxKind::Reverb) { 0.0 } else { (t / self.sr as f64) as f32 } {
                     self.tail = false;
                     self.quiet = 0.0;
                     self.delay_init = false;
