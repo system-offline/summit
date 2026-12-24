@@ -208,7 +208,6 @@ impl crate::fx::LaneFx for LaneHook<'_> {
         self.done[lane][i] += n as f64;
         self.units[lane].process(buf, n, c);
         self.units[lane].in_lane = true;
-        self.units[lane].rise = if src { 0.0 } else { 1.0 };
     }
     fn rest(&mut self, deck: usize, lane: usize, buf: &mut [f32], n: usize, gain: f32) {
         use crate::fx::FxKind::{Mobius, Noise};
@@ -235,8 +234,9 @@ impl crate::fx::LaneFx for LaneHook<'_> {
             b[1] += t[1] * k * u.rise;
         }
     }
-    fn level(&mut self, lane: usize, gain: f32) {
+    fn level(&mut self, lane: usize, gain: f32, up: f32) {
         self.units[lane].lane_gain = gain;
+        self.units[lane].rise = up; // (`rest` goes on from there)
     }
 }
 

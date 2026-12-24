@@ -451,8 +451,9 @@ pub const LANES: usize = FX_UNITS;
 /// frames) in place through the unit that owns lane `lane`. `src` = the frames are source frames
 /// (keylock: the lane is processed before the time-stretcher, so the clock is the track's grid).
 pub trait LaneFx {
-    /// The deck's gain (automatic and trim) that lane is heard at.
-    fn level(&mut self, _lane: usize, _gain: f32) {}
+    /// The deck's gain (automatic and trim) that lane is heard at, and how far it is up (0..1: it goes down while the
+    /// deck's way through the stretcher changes).
+    fn level(&mut self, _lane: usize, _gain: f32, _up: f32) {}
     /// `lane` has no stem to work on (any more) in these `n` frames: what it still rings with, into `buf`, before the
     /// deck's gain (`gain` now).
     fn rest(&mut self, _deck: usize, _lane: usize, _buf: &mut [f32], _n: usize, _gain: f32) {}

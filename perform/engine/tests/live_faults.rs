@@ -596,3 +596,24 @@ fn build_from_one_end_to_the_other_does_not_click() {
     }
     assert!(worst < 0.012, "a corner of {worst}");
 }
+
+/// Another track loaded, and the key turned while the old one fades: the stem effect's rest came back at full level.
+#[test]
+fn a_key_change_as_the_track_goes_leaves_no_step_in_a_stem_effect() {
+    let mut worst = 0f32;
+    for kind in [FxKind::EndlessPhaser, FxKind::Echo, FxKind::Filter] {
+        for k in 0..6 {
+            let (mut c, mut h) = core();
+            unity_mixer(&mut h);
+            let (mix, zero) = (sine(71.0, 6.0, 0.4), sine(71.0, 6.0, 0.0));
+            h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+            h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+            send(&mut h, &[Command::FxSelect { unit: 0, kind }, Command::FxChannel { unit: 0, channel: 0 }, Command::FxPart { unit: 0, part: 1 }, Command::FxOn { unit: 0, on: true }, Command::Play { deck: 0 }]);
+            render(&mut c, secs(0.7 + 0.0031 * k as f64));
+            h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(zero.clone(), SR, Some(120.0))), gen: 2 }).unwrap();
+            send(&mut h, &[Command::KeyShift { deck: 0, semitones: 12.0 }]);
+            worst = worst.max(corner(&render(&mut c, secs(0.4))));
+        }
+    }
+    assert!(worst < 0.012, "a corner of {worst}");
+}

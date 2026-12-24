@@ -728,7 +728,7 @@ impl Deck {
             }
             let b = &mut self.lane_buf[k][..2 * m];
             fx.lane(self.index, k, b, m, src);
-            fx.level(k, self.gain_s.value);
+            fx.level(k, self.gain_s.value, if src { 0.0 } else { g1 });
             if src && self.lane_dry > 0 {
                 for (f, (d, x)) in dst[..2 * m].chunks_exact_mut(2).zip(b.chunks_exact(2)).enumerate() {
                     let g = if f < self.lane_dry { fade_in(1.0 - (self.lane_dry - f) as f32 / self.xf_len as f32) } else { 1.0 };
