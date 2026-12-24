@@ -243,6 +243,9 @@ pub enum Command {
     /// [build] For a pad: build up by itself over `beats` (1..64; negative = closing down, as the knob to the left).
     /// `build_release` as the pad comes up.
     BuildHold { deck: u8, beats: f64 },
+    /// [build] The colour knobs (the app's and a controller's) turn Build instead of the colour effect. Off again: what
+    /// is still built lets go on the beat.
+    BuildKnobs { on: bool },
 }
 
 impl Command {

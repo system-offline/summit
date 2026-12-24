@@ -177,6 +177,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
     private var inHand: Double?
     private var value: Double { inHand ?? self.getter() }
     var shownValue: Double { frac }
+    var readout: String { text.stringValue }
     var isHeld: Bool { held }
     private var frac: Double { min(max(value, 0), 1) }
 

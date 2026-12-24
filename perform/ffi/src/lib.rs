@@ -672,6 +672,12 @@ pub extern "C" fn pe_fx_colour_name(i: u32) -> *const c_char {
     guard_val(ptr::null(), || shared::colour_name(i as usize).map(|c| c.as_ptr()).unwrap_or(ptr::null()))
 }
 
+/// [build] Name of build flavor `i` (`PEFxFrame.build_kind`), static; NULL when out of range.
+#[no_mangle]
+pub extern "C" fn pe_fx_build_name(i: u32) -> *const c_char {
+    guard_val(ptr::null(), || shared::build_name(i as usize).map(|c| c.as_ptr()).unwrap_or(ptr::null()))
+}
+
 /// Full state JSON (DESIGN.md): MIDI log, output device, errors, paths. Free with `pe_string_free`.
 /// Heavier than `pe_frame` (allocates, serialises); call it a few times a second at most.
 #[no_mangle]

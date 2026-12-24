@@ -103,6 +103,8 @@ impl BuildKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuildSnap {
     pub kind: BuildKind,
+    /// The colour knobs turn Build now.
+    pub knobs: bool,
     /// The knob, 0..1 (0.5 = off).
     pub value: [f64; crate::command::DECKS],
     /// How far it is built now, 0..1.
@@ -118,7 +120,7 @@ pub struct BuildSnap {
 impl Default for BuildSnap {
     fn default() -> Self {
         const N: usize = crate::command::DECKS;
-        BuildSnap { kind: BuildKind::Lift, value: [0.5; N], amount: [0.0; N], active: [false; N], waiting: [false; N], spent: [false; N] }
+        BuildSnap { kind: BuildKind::Lift, knobs: false, value: [0.5; N], amount: [0.0; N], active: [false; N], waiting: [false; N], spent: [false; N] }
     }
 }
 
@@ -126,6 +128,7 @@ impl Default for BuildSnap {
 #[derive(Serialize, Clone, Debug)]
 pub struct BuildState {
     pub kind: &'static str,
+    pub knobs: bool,
     pub value: [f64; crate::command::DECKS],
     pub amount: [f32; crate::command::DECKS],
     pub active: [bool; crate::command::DECKS],
@@ -135,7 +138,7 @@ pub struct BuildState {
 
 impl From<&BuildSnap> for BuildState {
     fn from(s: &BuildSnap) -> BuildState {
-        BuildState { kind: s.kind.name(), value: s.value, amount: s.amount, active: s.active, waiting: s.waiting, spent: s.spent }
+        BuildState { kind: s.kind.name(), knobs: s.knobs, value: s.value, amount: s.amount, active: s.active, waiting: s.waiting, spent: s.spent }
     }
 }
 

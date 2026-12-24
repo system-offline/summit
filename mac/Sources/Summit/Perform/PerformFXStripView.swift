@@ -70,7 +70,10 @@ final class PerformFXStripView: RailBox {
     /// QUANTIZE, TAP, AUTO: for both units.
     private let clock = RailGroup()
     private var units: [FXUnitViews] = []
-    private let colourLabel = RailLabel()
+    private let colourLabel = RailLabel()   // (never shown: it marks where the color row starts in the view order)
+    /// [build] What the knobs play: COLOR or BUILD; and DROP, in PARAM's place.
+    private let jobs = RailGroup()
+    private let drop = RailKey()
     private let colourMenu = RailPullDownKey()
     private let colourParam = PerformKnobView()
     private var colourKnobs: [PerformKnobView] = []
@@ -108,17 +111,25 @@ final class PerformFXStripView: RailBox {
         for d in 0..<PerformModel.maxDecks {
             let k = PerformKnobView()
             let fx = self.fx
-            k.configure(label: "", get: { fx.state.colour.value.indices.contains(d) ? fx.state.colour.value[d] : 0.5 },
-                        set: { fx.colour(d, $0) }, defaultValue: 0.5, size: 22, color: NSTokens.faint, format: { _ in performDeckLetter(d) })
+            k.configure(label: "", get: { fx.knob(d) }, set: { fx.turn(d, $0) }, defaultValue: 0.5, size: 22, color: NSTokens.faint, format: { _ in performDeckLetter(d) })
             k.textDY = PerformKnobView.knobTextDY
-            k.toolTip = PerformFXS.colourKnob(performDeckLetter(d))
-            k.setAccessibilityLabel(PerformFXS.colourKnob(performDeckLetter(d)))
             colourKnobs.append(k); addSubview(k)
         }
         let fx = self.fx
         configureColourParam("filter")
         colourParam.textDY = PerformKnobView.knobTextDY
         addSubview(colourParam)
+        jobs.setCount(2)
+        jobs.keys[0].help = PerformFXS.colourHelp
+        jobs.keys[0].action = { fx.buildKnobs(false) }
+        jobs.keys[1].help = PerformFXS.buildHelp
+        jobs.keys[1].action = { fx.buildKnobs(true) }
+        jobs.uiAnchor("fx.knobs")
+        addSubview(jobs)
+        drop.help = PerformFXS.dropHelp
+        drop.action = { fx.letGo() }
+        drop.uiAnchor("fx.drop")
+        addSubview(drop)
         padDot.cornerRadius = 2.5
         padDot.backgroundColor = NSTokens.sign.cgColor
         layer?.addSublayer(padDot)
@@ -201,7 +212,7 @@ final class PerformFXStripView: RailBox {
         laidWidth = bounds.width
         shownTab = tab
         let st = fx.state
-        let anyOn = st.units.contains { $0.on } || st.colour.kind != "off" && st.colour.active.contains(true)
+        let anyOn = st.units.contains { $0.on } || st.colour.kind != "off" && st.colour.active.contains(true) || st.build.active.contains(true)
         toggle.set(open: open, lit: anyOn)
         let deckCount = decksFollow.value(model.deckCount, after: 0.03) { [weak self] in self?.refresh() }
         let trackIDs = model.trackIDs
@@ -223,7 +234,7 @@ final class PerformFXStripView: RailBox {
             for (u, uv) in units.enumerated() {
                 uv.configure(fx.unit(u), deckCount: deckCount, trackIDs: trackIDs, ready: deckReady, busy: deckBusy)
             }
-            configureColour(st.colour, deckCount: deckCount)
+            configureColour(st.colour, st.build, deckCount: deckCount)
             let avail = bounds.width - 2 * Tokens.s3
             var chosen = 3
             for m in 0..<3 where rowWidth(mode: m, deckCount: deckCount) <= avail { chosen = m; break }
@@ -281,6 +292,9 @@ final class PerformFXStripView: RailBox {
         let spacing: CGFloat = mode == 2 ? 6 : 10
         let midY = 5 + Self.rowHeight / 2
         let us = unitIndices(mode), first = us.count > 1 ? 1 : 2   // the units' groups, a hairline between
+        // [build] Under the knobs: COLOR | BUILD, then the PAD FX held; the last group gets the room for it first.
+        let last = g[g.count - 1], lastW = last.enumerated().reduce(0) { $0 + $1.element.w + ($1.offset > 0 ? $1.element.gap ?? 6 : 0) }
+        let spare = spare - min(spare, max(jobs.groupWidth + 154 - lastW, 0))
         let wider = (min(spare, 220 * CGFloat(us.count)) / CGFloat(us.count)).rounded(.down)
         var x = Tokens.s3
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -301,7 +315,10 @@ final class PerformFXStripView: RailBox {
             } else if let i = us.indices.first(where: { first + 2 * $0 == gi }) {
                 x += wider   // the X-PAD takes what room is left
                 units[us[i]].layoutPad(CGRect(x: x0, y: Self.padY, width: x - x0, height: Self.padHeight), label: us.count > 1, show: show)
-            } else if gi == g.count - 1, fx.unit(2).on {   // under the color knobs, so nothing moves when a pad is hit
+            } else if gi == g.count - 1 {   // under the color knobs, so nothing moves when a pad is hit
+                show(jobs, CGRect(x: x0, y: Self.padY + 1, width: jobs.groupWidth, height: 22))
+                guard fx.unit(2).on else { continue }
+                let x0 = x0 + jobs.groupWidth + 8
                 let s = fx.unit(2), f = RailText.label(9.5)
                 padLabel.set(RailText.attr("\(PerformFXS.pad) \(PerformFXS.name(s.kind)) \(PerformFXS.beatLabel(s.beats)) → \(channelLabel(s.channel))", f, NSTokens.text, tracking: 0.8, upper: true))
                 padDot.frame = CGRect(x: x0, y: Self.padY + Self.padHeight / 2 - 2.5, width: 5, height: 5); layers.append(padDot)
@@ -331,7 +348,32 @@ final class PerformFXStripView: RailBox {
                               color: NSTokens.faint, format: { [weak colourParam] in colourParam?.isHeld == true ? "\(Int(($0 * 100).rounded()))" : PerformFXS.param })
     }
 
-    private func configureColour(_ c: FXColourState, deckCount: Int) {
+    private var knobsBuild: Bool?
+    private func configureColour(_ c: FXColourState, _ b: FXBuildState, deckCount: Int) {
+        // A dot: the job not shown is still at work.
+        let decks = 0..<deckCount, colouring = c.kind != "off" && decks.contains { c.active[$0] }, building = decks.contains { b.active[$0] }
+        jobs.keys[0].face = RailKey.Face(title: PerformFXS.colourFX, lit: !b.knobs, titleColor: b.knobs && colouring ? NSColor(Tokens.cyan) : nil)
+        jobs.keys[1].face = RailKey.Face(title: PerformFXS.build, lit: b.knobs, titleColor: !b.knobs && building ? NSTokens.sign : nil)
+        for k in jobs.keys { k.face.height = 22 }
+        jobs.needsLayout = true
+        if knobsBuild != b.knobs {
+            knobsBuild = b.knobs
+            for (d, k) in colourKnobs.enumerated() {
+                let h = b.knobs ? PerformFXS.buildKnob(performDeckLetter(d)) : PerformFXS.colourKnob(performDeckLetter(d))
+                k.toolTip = h; k.setAccessibilityLabel(h)
+            }
+            colourMenu.help = b.knobs ? PerformFXS.buildPick : PerformFXS.colourPick
+        }
+        if b.knobs {
+            colourMenu.title = RailText.attr(PerformFXS.buildName(b.kind), RailText.label(10.5), NSTokens.text)
+            let waiting = decks.contains { b.waiting[$0] }, up = building || decks.contains { b.value[$0] != 0.5 }
+            drop.face = RailKey.Face(title: PerformFXS.drop, lit: waiting, color: NSColor(PerformDeckInk.caution), enabled: up, width: 50, height: 24)
+            for (d, k) in colourKnobs.enumerated() {
+                k.setColor(b.waiting[d] ? NSColor(PerformDeckInk.caution) : b.active[d] ? NSTokens.sign : NSTokens.faint)
+                if !k.knobEnabled { k.alphaValue = 1; k.knobEnabled = true }
+            }
+            return
+        }
         colourMenu.title = RailText.attr(PerformFXS.colourName(c.kind), RailText.label(10.5), c.kind == "off" ? NSTokens.faint : NSTokens.text)
         let par = PerformFXS.colourParam(c.kind)
         configureColourParam(c.kind)
@@ -349,20 +391,24 @@ final class PerformFXStripView: RailBox {
     }
 
     private func colourItems(compact: Bool, deckCount: Int) -> [Item] {
-        let c = fx.state.colour
         var items: [Item] = []
-        if !compact {
-            let f = RailText.label(9.5)
-            colourLabel.set(RailText.attr(PerformFXS.colourFX, f, c.kind == "off" ? NSTokens.faint : NSColor(Tokens.cyan), tracking: 1, upper: true))
-            items.append(Item(view: colourLabel, w: RailText.width(PerformFXS.colourFX, f, tracking: 1, upper: true), h: 14))
-        }
-        items.append(Item(view: colourMenu, w: compact ? 76 : 96, h: 20))
+        // The same width for both jobs: nothing moves when they change.
+        let build = fx.state.build.knobs
+        items.append(Item(view: colourMenu, w: (compact ? 76 : 96) - (build ? 20 : 0), h: 20))
         for d in 0..<deckCount { items.append(Item(view: colourKnobs[d], w: 22, h: Self.knobHeight)) }
-        items.append(Item(view: colourParam, w: 30, h: Self.knobHeight, gap: 8))
+        items.append(build ? Item(view: drop, w: 50, h: 24, gap: 8) : Item(view: colourParam, w: 30, h: Self.knobHeight, gap: 8))
         return items
     }
 
     private func buildColourMenu(_ m: NSMenu) {
+        if fx.state.build.knobs {
+            for k in PerformFXS.builds {
+                let i = RailMenuItem(PerformFXS.buildName(k), checked: k == fx.state.build.kind) { [fx] in fx.buildSelect(k) }
+                i.toolTip = PerformFXS.buildWhy(k)
+                m.addItem(i)
+            }
+            return
+        }
         let kind = fx.state.colour.kind
         for k in PerformFXS.colours {
             let i = RailMenuItem(PerformFXS.colourName(k), checked: k == kind) { [fx] in fx.colourSelect(k) }
@@ -411,7 +457,9 @@ final class PerformFXStripView: RailBox {
 
     private func whyText() -> (String, Bool) {
         let s = fx.unit(fx.focus)
-        if fx.focusColour {
+        if fx.focusColour, fx.state.build.knobs {
+            return ("\(PerformFXS.build) \(PerformFXS.buildName(fx.state.build.kind)): \(PerformFXS.buildWhy(fx.state.build.kind)) \(PerformFXS.buildHow)", false)
+        } else if fx.focusColour {
             let k = fx.state.colour.kind
             return ("\(PerformFXS.colourFX) \(PerformFXS.colourName(k)): \(PerformFXS.colourWhy(k))", false)
         } else if s.needs_stems && s.channel >= 0 && s.channel < PerformModel.maxDecks {
@@ -624,7 +672,9 @@ final class PerformFXStripView: RailBox {
                 paramKind = s.kind
                 let fx = self.fx, u = self.u, name = p?.name ?? ""
                 param.configure(label: name, get: { fx.unit(u).param }, set: { fx.setParam(u, $0) }, defaultValue: 0.5, size: 22, color: NSTokens.sign,
-                                format: { [weak param] in param?.isHeld == true ? "\(Int((($0 - 0.5) * 200).rounded()))" : name })
+                                format: { [weak param, jet = s.kind == "flanger"] in   // [build] the flanger's last quarter goes through zero
+                                    jet && $0 >= 0.75 ? PerformFXS.jet : param?.isHeld == true ? "\(Int((($0 - 0.5) * 200).rounded()))" : name
+                                })
                 param.toolTip = p?.help
             }
             param.setColor(s.on ? NSTokens.sign : NSTokens.faint)

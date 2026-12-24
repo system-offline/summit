@@ -48,6 +48,7 @@ final class PerformFXModel {
         if CACurrentMediaTime() < turning, s.colour.value.count == state.colour.value.count {   // a knob in the hand is ahead of the engine: it doesn't twitch back
             for u in s.units.indices where s.units[u].kind == state.units[u].kind { s.units[u].depth = state.units[u].depth; s.units[u].param = state.units[u].param }
             s.colour.value = state.colour.value
+            s.build.value = state.build.value
             if s.colour.kind == state.colour.kind, s.colour.kind != "filter" { s.colour.param = state.colour.param }
         }
         follow(s, e)
@@ -89,6 +90,8 @@ final class PerformFXModel {
         e.fx("fx_quantize", ["on": quantize])
         e.fx("fx_tempo", ["bpm": tempo])
         e.fx("colour_select", ["kind": state.colour.kind])
+        e.fx("build_select", ["kind": state.build.kind])
+        e.fx("build_knobs", ["on": state.build.knobs])
         settle()
     }
 
@@ -199,6 +202,7 @@ final class PerformFXModel {
     }
     func setParam(_ u: Int, _ v: Double) {
         if state.units.indices.contains(u) { state.units[u].param = v }
+        params["\(u) \(unit(u).kind)"] = v   // [build] (turned right after the choice: an older value came back over it)
         focus = u; focusColour = false
         engine?.fx("fx_param", ["unit": u, "value": v]); turned()
     }
@@ -251,6 +255,45 @@ final class PerformFXModel {
         engine?.fx("colour", ["deck": d, "value": v]); turned()
     }
 
+    // MARK: [build] the color knobs' other job
+
+    /// Color FX, or Build: what the knobs (a controller's too) turn. Back to color: what is built lets go on the beat.
+    func buildKnobs(_ on: Bool) {
+        focusColour = true
+        guard state.build.knobs != on else { return }
+        state.build.knobs = on
+        if !on { state.build.value = state.build.value.map { _ in 0.5 } }
+        engine?.fx("build_knobs", ["on": on])
+        settle()
+    }
+    func buildSelect(_ k: String) {
+        focusColour = true
+        state.build.kind = k
+        engine?.fx("build_select", ["kind": k])
+        settle()
+    }
+    /// Lets go of every deck's build on its next beat, and turns its knob home.
+    func letGo() {
+        focusColour = true
+        for d in state.build.value.indices where state.build.value[d] != 0.5 || state.build.active[d] {
+            engine?.fx("build_release", ["deck": d])
+            engine?.fx("build", ["deck": d, "value": 0.5])
+            state.build.value[d] = 0.5
+        }
+        settle()
+    }
+    /// The knob of deck `d`, whichever job it has now.
+    func knob(_ d: Int) -> Double {
+        let v = state.build.knobs ? state.build.value : state.colour.value
+        return v.indices.contains(d) ? v[d] : 0.5
+    }
+    func turn(_ d: Int, _ v: Double) {
+        guard state.build.knobs else { return colour(d, v) }
+        if state.build.value.indices.contains(d) { state.build.value[d] = v }
+        focusColour = true
+        engine?.fx("build", ["deck": d, "value": v]); turned()
+    }
+
     /// Snapshot showcase (SUMMIT_PERFORM_DEMO=…,fx): echo on A's vocal, roll on the master, colour filter on B.
     func showcase(stemsReady: Bool) {
         guard engine != nil else { return }
@@ -269,7 +312,7 @@ enum PerformFXS {
         L("perform.fx." + k, en: en, v)
     }
     static let kinds = ["echo", "ping_pong", "delay", "reverb", "spiral", "flanger", "phaser", "filter", "triplet_filter", "trans",
-                        "roll", "triplet_roll", "helix", "mobius", "noise", "pitch", "vinyl_brake", "pump", "gate"]
+                        "roll", "triplet_roll", "helix", "mobius", "noise", "pitch", "vinyl_brake", "pump", "gate", "endless_phaser"]
     /// [full] The step gate's named patterns (as `fx::pump::PATTERNS`).
     static var patterns: [(name: String, bits: Int)] {
         [(t("gStraight", "STRAIGHT"), 0x55), (t("gGallop", "GALLOP"), 0xDD), (t("gTresillo", "TRESILLO"), 0x5B),
@@ -280,6 +323,33 @@ enum PerformFXS {
     static var patternsHelp: String { t("patternsHelp", "Ready-made patterns for the gate") }
     static var freeze: String { t("freeze", "FREEZE") }
     static var freezeHelp: String { t("freezeHelp", "Hold to keep the reverb's tail ringing as an endless pad while the track moves on; let go and it fades. The reverb must be on first") }
+    /// [build] The one-knob build's flavors.
+    static let builds = ["lift", "echo", "roll", "pump"]
+    static func buildName(_ k: String) -> String {
+        switch k {
+        case "lift": return t("bLift", "LIFT")
+        case "echo": return t("bEcho", "ECHO")
+        case "roll": return t("bRoll", "ROLL")
+        default: return t("bPump", "PUMP")
+        }
+    }
+    static func buildWhy(_ k: String) -> String {
+        switch k {
+        case "lift": return t("bLiftWhy", "Lift takes the track up into the air: a hall opens, a phaser climbs and noise rises.")
+        case "echo": return t("bEchoWhy", "Echo dissolves the track into its own repeats, faster the further you turn.")
+        case "roll": return t("bRollWhy", "Roll loops the track in shorter and shorter pieces, down to a sixteenth of a beat.")
+        default: return t("bPumpWhy", "Pump keeps the bass and makes the rest breathe with the beat, faster and rougher the further you turn.")
+        }
+    }
+    static var build: String { t("build", "BUILD") }
+    static var buildHow: String { t("buildHow", "Turn a deck's knob right to thin it out, left to close it down. DROP brings the track back on the beat.") }
+    static var buildHelp: String { t("buildHelp", "The knobs build tension: right thins the track out, left closes it down. DROP brings it back on the next beat") }
+    static var colourHelp: String { t("colourHelp", "The knobs play the color effect") }
+    static var buildPick: String { t("buildPick", "How it builds (one for all decks)") }
+    static func buildKnob(_ d: String) -> String { t("buildKnob", "Build on deck {d}: center is off (double-click: back on the beat)", ["d": d]) }
+    static var drop: String { t("drop", "DROP") }
+    static var dropHelp: String { t("dropHelp", "Let go: every deck you are building comes back whole on its next beat. Lit while it waits for the beat") }
+    static var jet: String { t("jet", "JET") }
     static let colours = ["filter", "sweep", "space", "dub_echo", "noise", "crush", "pitch", "smash"]
 
     static func name(_ k: String) -> String {
@@ -291,6 +361,7 @@ enum PerformFXS {
         case "spiral": return t("spiral", "SPIRAL")
         case "flanger": return t("flanger", "FLANGER")
         case "phaser": return t("phaser", "PHASER")
+        case "endless_phaser": return t("endlessPhaser", "ENDLESS PHASER")
         case "filter": return t("filter", "FILTER")
         case "roll": return t("roll", "ROLL")
         case "trans": return t("trans", "TRANS")
@@ -315,6 +386,7 @@ enum PerformFXS {
         case "reverb": return t("reverbWhy", "Reverb puts the sound in a room; the beat value sets the size. The tail rings after OFF: a smooth way out of a track.")
         case "spiral": return t("spiralWhy", "Spiral is an echo that smears into a rising wash while the knob is up. Build-ups and breakdowns.")
         case "flanger": return t("flangerWhy", "Flanger sweeps a jet-like comb over the sound once per beat value. Classic on hats and full mixes.")
+        case "endless_phaser": return t("endlessPhaserWhy", "Endless phaser climbs through the sound and never arrives; negative beats sink. Tension that can last as long as you like.")
         case "phaser": return t("phaserWhy", "Phaser swirls notches through the sound on the beat. Softer than the flanger; good on pads and vocals.")
         case "filter": return t("filterWhy", "Filter sweeps a resonant low-pass up and down on the beat. LEVEL/DEPTH sets the resonance.")
         case "roll": return t("rollWhy", "Roll loops the last beat value of audio on the grid while it is on; the track keeps playing underneath (slip). Drum fills.")
@@ -366,7 +438,8 @@ enum PerformFXS {
         switch k {
         case "echo", "ping_pong", "delay", "spiral": return (t("pTone", "TONE"), t("pToneHelp", "Left: the repeats get darker. Right: they get thinner"))
         case "reverb": return (t("pFilter", "FILTER"), t("pFilterHelp", "Left: a dark room. Right: a thin, airy one"))
-        case "flanger", "phaser": return (t("pSpread", "SPREAD"), t("pSpreadHelp", "How far left and right move apart"))
+        case "flanger": return (t("pSpread", "SPREAD"), t("pJetHelp", "How far left and right move apart. The last quarter is JET: it sweeps through zero, like two tape machines"))
+        case "phaser", "endless_phaser": return (t("pSpread", "SPREAD"), t("pSpreadHelp", "How far left and right move apart"))
         case "filter", "triplet_filter", "noise": return (t("pRange", "RANGE"), t("pRangeHelp", "Where the sweep lies: lower or higher"))
         case "trans": return (t("pOpen", "OPEN"), t("pOpenHelp", "How long the sound stays open in each step"))
         case "pump": return (t("pShape", "SHAPE"), t("pShapeHelp", "Left: a short, tight dip. Right: a long, lazy swell"))
@@ -390,14 +463,14 @@ enum PerformFXS {
         let base = [1.0 / 16, 1.0 / 8, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16]
         switch k {
         case "triplet_filter", "triplet_roll": return [1.0 / 12, 1.0 / 6, 1.0 / 3, 2.0 / 3, 4.0 / 3, 8.0 / 3, 4]
-        case "mobius": return [-64, -32, -16, -8, -4, -2, -1, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
+        case "mobius", "endless_phaser": return [-64, -32, -16, -8, -4, -2, -1, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
         case "flanger", "phaser", "filter", "noise": return base + [32, 64]
         case "pump": return [0.5, 1, 2, 4]
         case "gate": return [0.5, 1, 2, 4, 8]
         default: return base
         }
     }
-    static func maxMs(_ k: String) -> Double { ["flanger", "phaser", "filter", "triplet_filter", "trans", "noise", "mobius", "pump", "gate"].contains(k) ? 32000 : 4000 }
+    static func maxMs(_ k: String) -> Double { ["flanger", "phaser", "filter", "triplet_filter", "trans", "noise", "mobius", "pump", "gate", "endless_phaser"].contains(k) ? 32000 : 4000 }
     /// The X-PAD's cells for Pitch, in semitones.
     static let pitches = [-12, -7, -5, -3, -1, 0, 1, 3, 5, 7, 12]
     static var xpad: String { t("xpad", "X-PAD") }
