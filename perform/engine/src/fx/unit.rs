@@ -323,6 +323,11 @@ impl FxUnit {
         }
     }
 
+    /// What it works on has only now begun: from nothing, as when it is switched on.
+    pub fn fade_in(&mut self) {
+        self.env.v = 0.0;
+    }
+
     pub fn set_on(&mut self, on: bool) {
         // Without a grid to follow (quantize off, a tapped tempo, a track without one) it counts from here.
         if on && !self.on && (!self.quantize || !self.clock.locked) {

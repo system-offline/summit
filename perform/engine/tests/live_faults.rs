@@ -320,3 +320,43 @@ fn key_lock_under_a_stem_effect_does_not_click() {
         assert!(corner(&y) < 0.02, "{kind:?}: a corner of {}", corner(&y));
     }
 }
+
+/// An effect held on a stem while the stems arrive, and while the next track is loaded.
+#[test]
+fn stems_that_come_and_go_under_an_effect_do_not_click() {
+    let mix = sine(71.0, 10.0, 0.4);
+    let zero = sine(71.0, 10.0, 0.0);
+    let set = Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t"));
+    for kind in [FxKind::Filter, FxKind::Flanger, FxKind::Phaser, FxKind::Echo] {
+        for n in [32usize, 1024] {
+            let (mut c, mut h) = core();
+            unity_mixer(&mut h);
+            let track = |g| Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: g };
+            h.send(track(1)).unwrap();
+            send(&mut h, &[
+                Command::VinylTimes { deck: 0, touch: 0.0, release: 0.0, brake: 0.0, start: 0.0 },
+                Command::FxSelect { unit: 0, kind },
+                Command::FxChannel { unit: 0, channel: 0 },
+                Command::FxPart { unit: 0, part: 1 },
+                Command::FxBeats { unit: 0, beats: 0.5 },
+                Command::FxDepth { unit: 0, value: 0.8 },
+                Command::FxOn { unit: 0, on: true },
+                Command::Play { deck: 0 },
+            ]);
+            let mut y = Vec::new();
+            let mut go = |c: &mut Core, s: f64| {
+                let mut b = vec![0f32; 2 * n];
+                for _ in 0..secs(s) / n {
+                    c.render(&mut b);
+                    y.extend_from_slice(&b);
+                }
+            };
+            go(&mut c, 0.5);
+            h.send(Msg::Stems { deck: 0, gen: 1, set: set.clone() }).unwrap();
+            go(&mut c, 0.7);
+            h.send(track(2)).unwrap();
+            go(&mut c, 0.5);
+            assert!(corner(&y) < 0.012, "{kind:?}, blocks of {n}: a corner of {}", corner(&y));
+        }
+    }
+}

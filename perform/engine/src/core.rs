@@ -1298,7 +1298,11 @@ impl Core {
             unit.begin_block();
             let (ch, part) = (unit.channel as usize, unit.part);
             let stem_target = part != 0 && ch < DECKS;
-            unit.needs_stems = stem_target && self.decks[ch].stems.set.is_none();
+            let without = stem_target && self.decks[ch].stems.set.is_none();
+            if unit.needs_stems && !without {
+                unit.fade_in(); // (the stems have come while it was on)
+            }
+            unit.needs_stems = without;
             let want = unit.wants_process();
             for d in 0..DECKS {
                 self.decks[d].lane_mask[u] = if stem_target && d == ch && want && !unit.needs_stems { part } else { 0 };
@@ -1307,6 +1311,7 @@ impl Core {
         let beat = self.sampler_beat(); // [sampler] before the decks move on
         // Decks 3/4 cost nothing while empty and silent.
         let mut live = [false; DECKS];
+        let mut lane_end = [0usize; FX_UNITS];
         {
             let mut hook = LaneHook { units: &mut self.fx, out: out_c, src: src_c, done: [[0.0; 2]; FX_UNITS] };
             for d in 0..DECKS {
@@ -1318,6 +1323,11 @@ impl Core {
                     deck.render_fx(&mut self.buf[d][..2 * n], n, &mut hook);
                     self.primes_left = deck.primes_left;
                 }
+            }
+            // A lane that ended inside this block (the deck swapped its track): the effect goes on below from there.
+            for u in 0..FX_UNITS {
+                let done = hook.done[u];
+                lane_end[u] = if done[1] == 0.0 && done[0] > 0.0 && (done[0] as usize) < n { done[0] as usize } else { 0 };
             }
         }
         // [build] The deck's own macro, before anything on the channel (also when a hardware mixer mixes).
@@ -1487,14 +1497,16 @@ impl Core {
         }
         // Units with nowhere to play (no stems, deck not rendered): advance on silence.
         for u in 0..FX_UNITS {
-            if !self.fx[u].processed && self.fx[u].wants_process() {
-                self.tmp[..2 * n].fill(0.0);
+            let from = lane_end[u];
+            if (!self.fx[u].processed || from > 0) && self.fx[u].wants_process() {
+                let m = n - from;
+                self.tmp[..2 * m].fill(0.0);
                 let ch = (self.fx[u].channel as usize).min(DECKS - 1);
-                self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[ch]);
+                self.fx[u].process(&mut self.tmp[..2 * m], m, crate::fx::Clock { beat: out_c[ch].beat + from as f64 * out_c[ch].bpf, ..out_c[ch] });
                 // What still rings is heard to its end: an echo on the vocals was cut dead by the next track's load.
                 // (All but what makes a sound of its own: with nothing coming in, the others only ring out.)
                 if !matches!(self.fx[u].kind, crate::fx::FxKind::Noise | crate::fx::FxKind::Mobius) {
-                    let t = &mut self.tmp[..2 * n];
+                    let t = &mut self.tmp[..2 * m];
                     if self.fx[u].rise < 1.0 {
                         // (It went through the stretcher, which is behind and faded out with the deck.)
                         let step = 1.0 / (0.004 * self.sr as f32);
@@ -1507,14 +1519,14 @@ impl Core {
                     }
                     if self.fx[u].in_lane {
                         // (It came through the deck's fader.)
-                        for (t, g) in t.chunks_exact_mut(2).zip(&self.gbuf[ch * mb..ch * mb + n]) {
+                        for (t, g) in t.chunks_exact_mut(2).zip(&self.gbuf[ch * mb + from..ch * mb + n]) {
                             t[0] *= g;
                             t[1] *= g;
                         }
                     }
-                    crate::simd::add(&mut self.mixbus[..2 * n], t);
+                    crate::simd::add(&mut self.mixbus[2 * from..2 * n], t);
                     if bypass {
-                        crate::simd::add(&mut self.buf[ch][..2 * n], t);
+                        crate::simd::add(&mut self.buf[ch][2 * from..2 * n], t);
                     }
                 }
             }
