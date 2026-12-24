@@ -387,7 +387,6 @@ enum PerformFXS {
         case "mobius": return t("mobius", "MOBIUS")
         case "pump": return t("pump", "PUMP")
         case "gate": return t("gate", "GATE")
-        case "endless_phaser": return t("endlessPhaser", "ENDLESS PHASER")
         default: return k.uppercased()
         }
     }
@@ -413,7 +412,6 @@ enum PerformFXS {
         case "mobius": return t("mobiusWhy", "Mobius plays a tone that rises forever without arriving; negative beats fall. Tension before a drop.")
         case "pump": return t("pumpWhy", "Pump ducks the sound on every beat and lets it swell back, like a sidechain; the bass and the kick stay. Makes a breakdown or a pad breathe with the beat.")
         case "gate": return t("gateWhy", "Gate chops the sound in a pattern of eight steps over the beat value. Turns a held chord or a vocal into a rhythm.")
-        case "endless_phaser": return t("endlessPhaserWhy", "Endless phaser climbs through the sound and never arrives; negative beats sink. Tension that can last as long as you like.")
         case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.")
         default: return ""
         }

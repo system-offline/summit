@@ -101,7 +101,7 @@ extension UIQA {
                 }
                 let root = hand.w.contentView!
                 let knob = try #require(PerformSetTests.find(root, PerformKnobView.self).first {
-                    !$0.isHiddenOrVeiled && $0.toolTip == (l.colorKnobs ? PerformFXS.colourKnob("A") : PerformFXS.buildKnob("A")) }, "\(size): no knob")
+                    !$0.isHiddenOrVeiled && $0.toolTip == PerformFXS.buildKnob("A") }, "\(size): no knob")
                 try hand.turn(knob, 60)
                 #expect(h.soon { e.fxState().build.active[0] && e.fxState().build.value[0] > 0.7 && e.fxState().colour.value[0] == 0.5 }, "\(e.fxState().build)")
                 if let dir = ProcessInfo.processInfo.environment["FXSTRIP_SHOTS"] { h.savePNG("\(dir)/view-\(l.id)-\(Int(size.width))x\(Int(size.height))-build.png") }
