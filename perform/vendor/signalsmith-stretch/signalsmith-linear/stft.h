@@ -282,7 +282,8 @@ struct DynamicSTFT {
 	size_t analyseSteps() const {
 		return splitComputation ? _analysisChannels*(fft.steps() + 1) : _analysisChannels;
 	}
-	void analyseStep(size_t step, std::size_t samplesInPast=0) {
+	/// [Summit] `outR`/`outI`: write the spectrum there, as separate real and imaginary parts, not to `.spectrum()`.
+	void analyseStep(size_t step, std::size_t samplesInPast=0, Sample *outR=nullptr, Sample *outI=nullptr) {
 		size_t fftSteps = splitComputation ? fft.steps() : 0;
 		size_t channel = step/(fftSteps + 1);
 		step -= channel*(fftSteps + 1);
@@ -327,7 +328,11 @@ struct DynamicSTFT {
 		if (splitComputation) {
 			fft.fft(step, timeBuffer.data(), spectrum(channel));
 		} else {
-			fft.fft(timeBuffer.data(), spectrum(channel));
+			if (outR) {
+				fft.fft(timeBuffer.data(), outR, outI);
+			} else {
+				fft.fft(timeBuffer.data(), spectrum(channel));
+			}
 		}
 	}
 
@@ -339,7 +344,8 @@ struct DynamicSTFT {
 	size_t synthesiseSteps() const {
 		return splitComputation ? (_synthesisChannels*(fft.steps() + 1) + 1) : _synthesisChannels;
 	}
-	void synthesiseStep(size_t step) {
+	/// [Summit] `inR`/`inI`: take the spectrum from there instead of `.spectrum()`.
+	void synthesiseStep(size_t step, const Sample *inR=nullptr, const Sample *inI=nullptr) {
 		if (step == 0) { // Extra first step which adds in the effective gain for a pure analysis-synthesis cycle
 			addWindowProduct();
 			if (splitComputation) return;
@@ -356,7 +362,11 @@ struct DynamicSTFT {
 				return;
 			}
 		} else {
-			fft.ifft(spectrum(channel), timeBuffer.data());
+			if (inR) {
+				fft.ifft(inR, inI, timeBuffer.data());
+			} else {
+				fft.ifft(spectrum(channel), timeBuffer.data());
+			}
 		}
 		
 		// extra step after each channel's FFT
@@ -397,7 +407,7 @@ struct DynamicSTFT {
 		name(std::forward<Args>(args)...); \
 	}
 	COMPAT_SPELLING(analyse, analyze);
-	COMPAT_SPELLING(analyseStep, analyseStep);
+	COMPAT_SPELLING(analyseStep, analyzeStep); // [Summit] (was itself: a call that needed a conversion recursed for ever)
 	COMPAT_SPELLING(analyseSteps, analyzeSteps);
 	COMPAT_SPELLING(synthesise, synthesize);
 	COMPAT_SPELLING(synthesiseStep, synthesizeStep);

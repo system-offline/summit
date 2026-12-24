@@ -13,6 +13,15 @@
 #	define M_PI 3.14159265358979323846
 #endif
 
+// [Summit] For loops over separate buffers, so that they vectorise without run-time overlap checks.
+#if defined(__clang__) || defined(__GNUC__)
+#	define SIGNALSMITH_RESTRICT __restrict__
+#	define SIGNALSMITH_INLINE inline __attribute__((always_inline))
+#else
+#	define SIGNALSMITH_RESTRICT
+#	define SIGNALSMITH_INLINE inline
+#endif
+
 namespace signalsmith { namespace linear {
 
 namespace _impl {
@@ -32,6 +41,7 @@ namespace _impl {
 	}
 	template<class V>
 	void complexMul(V *ar, V *ai, const V *br, const V *bi, const V *cr, const V *ci, size_t size) {
+#pragma clang loop vectorize(assume_safety)
 		for (size_t i = 0; i < size; ++i) {
 			V rr = br[i]*cr[i] - bi[i]*ci[i];
 			V ri = br[i]*ci[i] + bi[i]*cr[i];
@@ -41,6 +51,7 @@ namespace _impl {
 	}
 	template<class V>
 	void complexMulConj(V *ar, V *ai, const V *br, const V *bi, const V *cr, const V *ci, size_t size) {
+#pragma clang loop vectorize(assume_safety)
 		for (size_t i = 0; i < size; ++i) {
 			V rr = cr[i]*br[i] + ci[i]*bi[i];
 			V ri = cr[i]*bi[i] - ci[i]*br[i];
@@ -51,7 +62,8 @@ namespace _impl {
 
 	// Input: aStride elements next to each other -> output with bStride
 	template<size_t aStride, class V>
-	void interleaveCopy(const V *a, V *b, size_t bStride) {
+	void interleaveCopy(const V * SIGNALSMITH_RESTRICT a, V * SIGNALSMITH_RESTRICT b, size_t bStride) {
+#pragma clang loop vectorize(assume_safety)
 		for (size_t bi = 0; bi < bStride; ++bi) {
 			const V *offsetA = a + bi*aStride;
 			V *offsetB = b + bi;
@@ -114,6 +126,15 @@ struct SimpleFFT {
 			twiddles[i] = std::polar(Sample(1), twiddlePhase);
 		}
 		working.resize(size);
+		// [Summit] The last (stride 1) pass reads its three twiddle factors in order: side by side, so it vectorises.
+		size_t quarter = size/4;
+		splitTwiddles.resize(quarter*6);
+		for (size_t i = 0; i < quarter; ++i) {
+			for (size_t k = 0; k < 3; ++k) {
+				splitTwiddles[i + 2*k*quarter] = twiddles[i*(k + 1)].real();
+				splitTwiddles[i + (2*k + 1)*quarter] = twiddles[i*(k + 1)].imag();
+			}
+		}
 	}
 	
 	void fft(const Complex *time, Complex *freq) {
@@ -157,6 +178,7 @@ struct SimpleFFT {
 private:
 	std::vector<Complex> twiddles;
 	std::vector<Complex> working;
+	std::vector<Sample> splitTwiddles;
 	
 	template<bool conjB>
 	static Complex mul(const Complex &a, const Complex &b) {
@@ -244,39 +266,92 @@ private:
 		}
 	}
 
+	// [Summit] One radix-4 butterfly, on plain values: the same operations in the same order as the interleaved
+	// version (so the same bits), in loops the compiler turns into SIMD.
+	template<bool inverse>
+	static SIGNALSMITH_INLINE void butterfly4(
+		Sample ar, Sample ai, Sample ibr, Sample ibi, Sample icr, Sample ici, Sample idr, Sample idi,
+		Sample tbr, Sample tbi, Sample tcr, Sample tci, Sample tdr, Sample tdi,
+		Sample &oar, Sample &oai, Sample &obr, Sample &obi, Sample &ocr, Sample &oci, Sample &odr, Sample &odi
+	) {
+		Sample br = inverse ? (ibr*tbr + ibi*tbi) : (ibr*tbr - ibi*tbi);
+		Sample bi = inverse ? (ibi*tbr - ibr*tbi) : (ibi*tbr + ibr*tbi);
+		Sample cr = inverse ? (icr*tcr + ici*tci) : (icr*tcr - ici*tci);
+		Sample ci = inverse ? (ici*tcr - icr*tci) : (ici*tcr + icr*tci);
+		Sample dr = inverse ? (idr*tdr + idi*tdi) : (idr*tdr - idi*tdi);
+		Sample di = inverse ? (idi*tdr - idr*tdi) : (idi*tdr + idr*tdi);
+		butterfly4<inverse>(ar, ai, br, bi, cr, ci, dr, di, oar, oai, obr, obi, ocr, oci, odr, odi);
+	}
+	template<bool inverse>
+	static SIGNALSMITH_INLINE void butterfly4(
+		Sample ar, Sample ai, Sample br, Sample bi, Sample cr, Sample ci, Sample dr, Sample di,
+		Sample &oar, Sample &oai, Sample &obr, Sample &obi, Sample &ocr, Sample &oci, Sample &odr, Sample &odi
+	) {
+		Sample ac0r = ar + cr, ac0i = ai + ci;
+		Sample ac1r = ar - cr, ac1i = ai - ci;
+		Sample bd0r = br + dr, bd0i = bi + di;
+		Sample bd1r = inverse ? (br - dr) : (dr - br);
+		Sample bd1i = inverse ? (bi - di) : (di - bi);
+		oar = ac0r + bd0r;
+		oai = ac0i + bd0i;
+		obr = ac1r - bd1i;
+		obi = ac1i + bd1r;
+		ocr = ac0r - bd0r;
+		oci = ac0i - bd0i;
+		odr = ac1r + bd1i;
+		odi = ac1i - bd1r;
+	}
+
+	// One block of [count] butterflies which share their twiddles
+	template<bool inverse>
+	static void combineRow(size_t count, size_t inStep, size_t outStep, const Sample * SIGNALSMITH_RESTRICT inR, const Sample * SIGNALSMITH_RESTRICT inI, Sample * SIGNALSMITH_RESTRICT outR, Sample * SIGNALSMITH_RESTRICT outI, Complex tB, Complex tC, Complex tD) {
+		Sample tbr = tB.real(), tbi = tB.imag(), tcr = tC.real(), tci = tC.imag(), tdr = tD.real(), tdi = tD.imag();
+#pragma clang loop vectorize(assume_safety)
+		for (size_t s = 0; s < count; ++s) {
+			butterfly4<inverse>(
+				inR[s], inI[s], inR[s + inStep], inI[s + inStep], inR[s + 2*inStep], inI[s + 2*inStep], inR[s + 3*inStep], inI[s + 3*inStep],
+				tbr, tbi, tcr, tci, tdr, tdi,
+				outR[s], outI[s], outR[s + outStep], outI[s + outStep], outR[s + 2*outStep], outI[s + 2*outStep], outR[s + 3*outStep], outI[s + 3*outStep]
+			);
+		}
+	}
+	// The same with twiddles of 1 (every block's first row)
+	template<bool inverse>
+	static void combineRow1(size_t count, size_t inStep, size_t outStep, const Sample * SIGNALSMITH_RESTRICT inR, const Sample * SIGNALSMITH_RESTRICT inI, Sample * SIGNALSMITH_RESTRICT outR, Sample * SIGNALSMITH_RESTRICT outI) {
+#pragma clang loop vectorize(assume_safety)
+		for (size_t s = 0; s < count; ++s) {
+			butterfly4<inverse>(
+				inR[s], inI[s], inR[s + inStep], inI[s + inStep], inR[s + 2*inStep], inI[s + 2*inStep], inR[s + 3*inStep], inI[s + 3*inStep],
+				outR[s], outI[s], outR[s + outStep], outI[s + outStep], outR[s + 2*outStep], outI[s + 2*outStep], outR[s + 3*outStep], outI[s + 3*outStep]
+			);
+		}
+	}
+
 	// Combine interleaved results into a single spectrum
 	template<bool inverse>
-	void combine4(size_t size, size_t stride, const Sample *inputR, const Sample *inputI, Sample *outputR, Sample *outputI) const {
+	void combine4(size_t size, size_t stride, const Sample * SIGNALSMITH_RESTRICT inputR, const Sample * SIGNALSMITH_RESTRICT inputI, Sample * SIGNALSMITH_RESTRICT outputR, Sample * SIGNALSMITH_RESTRICT outputI) const {
+		size_t quarter = size/4, outStep = quarter*stride;
+		if (stride == 1) {
+			const Sample * SIGNALSMITH_RESTRICT tw = splitTwiddles.data();
+#pragma clang loop vectorize(assume_safety)
+			for (size_t i = 0; i < quarter; ++i) {
+				butterfly4<inverse>(
+					inputR[4*i], inputI[4*i], inputR[4*i + 1], inputI[4*i + 1], inputR[4*i + 2], inputI[4*i + 2], inputR[4*i + 3], inputI[4*i + 3],
+					tw[i], tw[i + quarter], tw[i + 2*quarter], tw[i + 3*quarter], tw[i + 4*quarter], tw[i + 5*quarter],
+					outputR[i], outputI[i], outputR[i + outStep], outputI[i + outStep], outputR[i + 2*outStep], outputI[i + 2*outStep], outputR[i + 3*outStep], outputI[i + 3*outStep]
+				);
+			}
+			return;
+		}
 		auto twiddleStep = working.size()/size;
-		for (size_t i = 0; i < size/4; ++i) {
-			Complex twiddleB = twiddles[i*twiddleStep];
-			Complex twiddleC = twiddles[i*2*twiddleStep];
-			Complex twiddleD = twiddles[i*3*twiddleStep];
-			
-			const Sample *inputAr = inputR + 4*i*stride, *inputAi = inputI + 4*i*stride;
-			const Sample *inputBr = inputR + (4*i + 1)*stride, *inputBi = inputI + (4*i + 1)*stride;
-			const Sample *inputCr = inputR + (4*i + 2)*stride, *inputCi = inputI + (4*i + 2)*stride;
-			const Sample *inputDr = inputR + (4*i + 3)*stride, *inputDi = inputI + (4*i + 3)*stride;
-			Sample *outputAr = outputR + i*stride, *outputAi = outputI + i*stride;
-			Sample *outputBr = outputR + (i + size/4)*stride, *outputBi = outputI + (i + size/4)*stride;
-			Sample *outputCr = outputR + (i + size/4*2)*stride, *outputCi = outputI + (i + size/4*2)*stride;
-			Sample *outputDr = outputR + (i + size/4*3)*stride, *outputDi = outputI + (i + size/4*3)*stride;
-			for (size_t s = 0; s < stride; ++s) {
-				Complex a = {inputAr[s], inputAi[s]};
-				Complex b = mul<inverse>({inputBr[s], inputBi[s]}, twiddleB);
-				Complex c = mul<inverse>({inputCr[s], inputCi[s]}, twiddleC);
-				Complex d = mul<inverse>({inputDr[s], inputDi[s]}, twiddleD);
-				Complex ac0 = a + c, ac1 = a - c;
-				Complex bd0 = b + d, bd1 = inverse ? (b - d) : (d - b);
-				Complex bd1i = {-bd1.imag(), bd1.real()};
-				outputAr[s] = ac0.real() + bd0.real();
-				outputAi[s] = ac0.imag() + bd0.imag();
-				outputBr[s] = ac1.real() + bd1i.real();
-				outputBi[s] = ac1.imag() + bd1i.imag();
-				outputCr[s] = ac0.real() - bd0.real();
-				outputCi[s] = ac0.imag() - bd0.imag();
-				outputDr[s] = ac1.real() - bd1i.real();
-				outputDi[s] = ac1.imag() - bd1i.imag();
+		combineRow1<inverse>(stride, stride, outStep, inputR, inputI, outputR, outputI);
+		for (size_t i = 1; i < quarter; ++i) {
+			Complex tB = twiddles[i*twiddleStep], tC = twiddles[i*2*twiddleStep], tD = twiddles[i*3*twiddleStep];
+			// (Constant counts, so that short rows have no loop overhead.)
+			if (stride == 4) {
+				combineRow<inverse>(4, 4, outStep, inputR + 16*i, inputI + 16*i, outputR + 4*i, outputI + 4*i, tB, tC, tD);
+			} else {
+				combineRow<inverse>(stride, stride, outStep, inputR + 4*i*stride, inputI + 4*i*stride, outputR + i*stride, outputI + i*stride, tB, tC, tD);
 			}
 		}
 	}
@@ -751,13 +826,14 @@ private:
 		}
 	}
 	template<bool inverse>
-	void finalPass3(Sample *f0r, Sample *f0i) {
+	void finalPass3(Sample *f0r, Sample *f0i) const {
 		auto *f1r = f0r + innerSize;
 		auto *f1i = f0i + innerSize;
 		auto *f2r = f0r + innerSize*2;
 		auto *f2i = f0i + innerSize*2;
 		const Sample tw1r = -0.5, tw1i = -std::sqrt(0.75)*(inverse ? -1 : 1);
 		
+#pragma clang loop vectorize(assume_safety)
 		for (size_t i = 0; i < innerSize; ++i) {
 			Sample ar = f0r[i], ai = f0i[i], br = f1r[i], bi = f1i[i], cr = f2r[i], ci = f2i[i];
 
@@ -794,6 +870,7 @@ private:
 		auto *f2i = f0i + innerSize*2;
 		auto *f3r = f0r + innerSize*3;
 		auto *f3i = f0i + innerSize*3;
+#pragma clang loop vectorize(assume_safety)
 		for (size_t i = 0; i < innerSize; ++i) {
 			Sample ar = f0r[i], ai = f0i[i], br = f1r[i], bi = f1i[i], cr = f2r[i], ci = f2i[i], dr = f3r[i], di = f3i[i];
 			
@@ -841,7 +918,7 @@ private:
 		}
 	}
 	template<bool inverse>
-	void finalPass5(Sample *f0r, Sample *f0i) {
+	void finalPass5(Sample *f0r, Sample *f0i) const {
 		auto *f1r = f0r + innerSize;
 		auto *f1i = f0i + innerSize;
 		auto *f2r = f0r + innerSize*2;
@@ -855,6 +932,7 @@ private:
 		const Sample tw1i = -0.9510565162951535*(inverse ? -1 : 1);
 		const Sample tw2r = -0.8090169943749473;
 		const Sample tw2i = -0.5877852522924732*(inverse ? -1 : 1);
+#pragma clang loop vectorize(assume_safety)
 		for (size_t i = 0; i < innerSize; ++i) {
 			Sample ar = f0r[i], ai = f0i[i], br = f1r[i], bi = f1i[i], cr = f2r[i], ci = f2i[i], dr = f3r[i], di = f3i[i], er = f4r[i], ei = f4i[i];
 
@@ -1003,14 +1081,16 @@ struct RealFFT {
 			if (step-- == 0) {
 				size_t hSize = complexFft.size();
 				if (halfBinShift) {
-					for (size_t i = 0; i < hSize; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+				for (size_t i = 0; i < hSize; ++i) {
 						Sample tr = time[2*i], ti = time[2*i + 1];
 						Complex twist = halfBinTwists[i];
 						tmpTimeR[i] = tr*twist.real() - ti*twist.imag();
 						tmpTimeI[i] = ti*twist.real() + tr*twist.imag();
 					}
 				} else {
-					for (size_t i = 0; i < hSize; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+				for (size_t i = 0; i < hSize; ++i) {
 						tmpTimeR[i] = time[2*i];
 						tmpTimeI[i] = time[2*i + 1];
 					}
@@ -1032,7 +1112,8 @@ struct RealFFT {
 						startI = (startI + endI)/2;
 					}
 				}
-				for (size_t i = startI; i < endI; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+			for (size_t i = startI; i < endI; ++i) {
 					size_t conjI = halfBinShift ? (hSize - 1 - i) : (hSize - i);
 					Complex twiddle = twiddles[i];
 
@@ -1051,7 +1132,8 @@ struct RealFFT {
 			if (step-- == 0) {
 				size_t hSize = complexFft.size();
 				if (halfBinShift) {
-					for (size_t i = 0; i < hSize; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+				for (size_t i = 0; i < hSize; ++i) {
 						Sample tr = time[2*i], ti = time[2*i + 1];
 						Complex twist = halfBinTwists[i];
 						tmpTime[i] = {
@@ -1060,7 +1142,8 @@ struct RealFFT {
 						};
 					}
 				} else {
-					for (size_t i = 0; i < hSize; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+				for (size_t i = 0; i < hSize; ++i) {
 						tmpTime[i] = {time[2*i], time[2*i + 1]};
 					}
 				}
@@ -1085,7 +1168,8 @@ struct RealFFT {
 						startI = (startI + endI)/2;
 					}
 				}
-				for (size_t i = startI; i < endI; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+			for (size_t i = startI; i < endI; ++i) {
 					size_t conjI = halfBinShift ? (hSize - 1 - i) : (hSize - i);
 					Complex twiddle = twiddles[i];
 
@@ -1114,6 +1198,7 @@ struct RealFFT {
 		if (step-- == 0) {
 			size_t hSize = complexFft.size();
 			if (halfBinShift) {
+#pragma clang loop vectorize(assume_safety)
 				for (size_t i = 0; i < hSize; ++i) {
 					Sample tr = inR[2*i], ti = inR[2*i + 1];
 					Complex twist = halfBinTwists[i];
@@ -1121,6 +1206,7 @@ struct RealFFT {
 					tmpTimeI[i] = ti*twist.real() + tr*twist.imag();
 				}
 			} else {
+#pragma clang loop vectorize(assume_safety)
 				for (size_t i = 0; i < hSize; ++i) {
 					tmpTimeR[i] = inR[2*i];
 					tmpTimeI[i] = inR[2*i + 1];
@@ -1144,6 +1230,7 @@ struct RealFFT {
 					startI = (startI + endI)/2;
 				}
 			}
+#pragma clang loop vectorize(assume_safety)
 			for (size_t i = startI; i < endI; ++i) {
 				size_t conjI = halfBinShift ? (hSize - 1 - i) : (hSize - i);
 				Complex twiddle = twiddles[i];
@@ -1190,7 +1277,8 @@ struct RealFFT {
 						startI = (startI + endI)/2;
 					}
 				}
-				for (size_t i = startI; i < endI; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+			for (size_t i = startI; i < endI; ++i) {
 					size_t conjI = halfBinShift ? (hSize - 1 - i) : (hSize - i);
 					Complex twiddle = twiddles[i];
 
@@ -1211,14 +1299,16 @@ struct RealFFT {
 			} else {
 				size_t hSize = complexFft.size();
 				if (halfBinShift) {
-					for (size_t i = 0; i < hSize; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+				for (size_t i = 0; i < hSize; ++i) {
 						Sample tr = tmpTimeR[i], ti = tmpTimeI[i];
 						Complex twist = halfBinTwists[i];
 						time[2*i] = 	tr*twist.real() + ti*twist.imag();
 						time[2*i + 1] = ti*twist.real() - tr*twist.imag();
 					}
 				} else {
-					for (size_t i = 0; i < hSize; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+				for (size_t i = 0; i < hSize; ++i) {
 						time[2*i] = tmpTimeR[i];
 						time[2*i + 1] = tmpTimeI[i];
 					}
@@ -1244,7 +1334,8 @@ struct RealFFT {
 						startI = (startI + endI)/2;
 					}
 				}
-				for (size_t i = startI; i < endI; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+			for (size_t i = startI; i < endI; ++i) {
 					size_t conjI = halfBinShift ? (hSize - 1 - i) : (hSize - i);
 					Complex twiddle = twiddles[i];
 
@@ -1264,14 +1355,16 @@ struct RealFFT {
 			} else {
 				size_t hSize = complexFft.size();
 				if (halfBinShift) {
-					for (size_t i = 0; i < hSize; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+				for (size_t i = 0; i < hSize; ++i) {
 						Complex t = tmpTime[i];
 						Complex twist = halfBinTwists[i];
 						time[2*i] = 	t.real()*twist.real() + t.imag()*twist.imag();
 						time[2*i + 1] = t.imag()*twist.real() - t.real()*twist.imag();
 					}
 				} else {
-					for (size_t i = 0; i < hSize; ++i) {
+	#pragma clang loop vectorize(assume_safety)
+				for (size_t i = 0; i < hSize; ++i) {
 						time[2*i] = tmpTime[i].real();
 						time[2*i + 1] = tmpTime[i].imag();
 					}
@@ -1305,6 +1398,7 @@ struct RealFFT {
 					startI = (startI + endI)/2;
 				}
 			}
+#pragma clang loop vectorize(assume_safety)
 			for (size_t i = startI; i < endI; ++i) {
 				size_t conjI = halfBinShift ? (hSize - 1 - i) : (hSize - i);
 				Complex twiddle = twiddles[i];
@@ -1328,6 +1422,7 @@ struct RealFFT {
 			complexFft.ifft(step, tmpFreqR, tmpFreqI, tmpTimeR, tmpTimeI);
 		} else {
 			if (halfBinShift) {
+#pragma clang loop vectorize(assume_safety)
 				for (size_t i = 0; i < hSize; ++i) {
 					Sample tr = tmpTimeR[i], ti = tmpTimeI[i];
 					Complex twist = halfBinTwists[i];
@@ -1335,6 +1430,7 @@ struct RealFFT {
 					outR[2*i + 1] = ti*twist.real() - tr*twist.imag();
 				}
 			} else {
+#pragma clang loop vectorize(assume_safety)
 				for (size_t i = 0; i < hSize; ++i) {
 					outR[2*i] = tmpTimeR[i];
 					outR[2*i + 1] = tmpTimeI[i];
