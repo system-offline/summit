@@ -1810,6 +1810,9 @@ impl Deck {
     }
 
     fn end_of_track(&mut self) {
+        if self.reverse && self.slip_running && self.slip_pos.is_some() {
+            return; // backwards into the start with slip on: the song goes on underneath, wait for it
+        }
         self.playing = false;
         self.preview = false;
     }
