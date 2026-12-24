@@ -53,6 +53,10 @@ pub enum Garbage {
 #[derive(Clone, Copy, Debug)]
 struct SyncLock {
     leader: Option<usize>,
+    /// Whom the deck that has just become master followed until then (`relead`).
+    last: Option<usize>,
+    /// Bending back onto the beat from afar: the deck is heard, and the master is what moved.
+    glide: bool,
     /// Integral of the phase error, seconds².
     integ: f64,
     /// Feed-forward speed, low-passed over about a bar on live grids.
@@ -69,7 +73,7 @@ struct SyncLock {
 
 impl Default for SyncLock {
     fn default() -> Self {
-        SyncLock { leader: None, integ: 0.0, ff: 0.0, offset: 0.0, nudging: false, align: true, err: f64::NAN }
+        SyncLock { leader: None, last: None, glide: false, integ: 0.0, ff: 0.0, offset: 0.0, nudging: false, align: true, err: f64::NAN }
     }
 }
 
@@ -78,6 +82,9 @@ impl Default for SyncLock {
 pub const SYNC_TAU_P: f64 = 0.35;
 /// Largest speed correction (fraction): 1 % pulls in 10 ms in about a second.
 pub const SYNC_U_MAX: f64 = 0.01;
+/// Furthest a deck that is heard bends when the master has moved away from it (scratched, started, another master):
+/// under key lock, and without (where the pitch goes with it). Half a beat at 120 BPM takes 6 or 12 s.
+pub const SYNC_GLIDE: [f64; 2] = [0.04, 0.02];
 /// Live (jittery) grids with keylock off: correction over two bars, at most 0.3 %.
 pub const SYNC_U_MAX_LIVE: f64 = 0.003;
 /// Above this error (s) the follower jumps into phase instead of bending (master hot cue, an
@@ -568,7 +575,11 @@ impl Core {
                     // The old master follows the new one if it was synced (CDJ hand-over). The new
                     // master must be set first: sync() follows the leader, and the old master had none.
                     if let Some(old) = old.filter(|&o| o != d && self.decks[o].synced) {
-                        self.sync(old);
+                        if self.heard(old) && self.decks[old].playing && self.decks[d].playing {
+                            self.relead(old, d); // (heard: it keeps its place)
+                        } else {
+                            self.sync(old);
+                        }
                     }
                 }
             }
@@ -711,11 +722,19 @@ impl Core {
         }
     }
 
-    /// Auto master (CDJ): keep the current master while it is loaded and playing (or nothing else
-    /// plays); otherwise hand over to a playing deck with a grid, preferring one not synced.
+    /// Deck `d` comes out of the master now (channel fader and crossfader up): it must not jump by itself.
+    fn heard(&self, d: usize) -> bool {
+        self.gbuf[d * MAX_BLOCK] > 0.01 && self.decks[d].is_running()
+    }
+
+    /// Auto master (CDJ): keep the current master while it is loaded and playing (or nothing else plays); otherwise
+    /// hand over to a playing deck with a grid: one that is heard, and of those one that followed the old master. It goes
+    /// on at the tempo and on the beat the others are on. (A deck beside them, not synced, used to be taken first: the
+    /// synced ones went to its tempo and jumped up to half a beat onto its grid.)
     fn update_master(&mut self) {
         let ok = |c: &Core, i: usize| c.decks[i].loaded() && c.decks[i].bpm().is_some();
         let playing = |c: &Core, i: usize| ok(c, i) && (c.decks[i].playing || c.decks[i].preview);
+        let old = self.master;
         if let Some(m) = self.master {
             if !ok(self, m) {
                 self.master = None;
@@ -725,10 +744,38 @@ impl Core {
         }
         let pick = (0..DECKS)
             .filter(|&i| playing(self, i))
-            .min_by_key(|&i| self.decks[i].synced as u8)
+            .min_by_key(|&i| {
+                let followed = old.is_some() && self.decks[i].synced && self.lock[i].leader == old;
+                (!self.heard(i), !followed, self.decks[i].synced)
+            })
             .or_else(|| if self.master.is_none() { (0..DECKS).find(|&i| ok(self, i)) } else { None });
         if pick.is_some() {
             self.master = pick;
+        }
+    }
+
+    /// Deck `d` goes over to the master `o`. Two that were in step stay as they are, to what was set by ear (one followed
+    /// the other, or both the same deck); else `d` takes `o`'s tempo, and its beat by bending where it is heard.
+    fn relead(&mut self, d: usize, o: usize) {
+        let (me, lead) = (self.lock[d], self.lock[o]);
+        let theirs = lead.leader.or(lead.last).filter(|_| self.decks[o].synced);
+        let mine = me.leader.or(me.last);
+        let (mo, heard) = (self.sync_mult[o], self.heard(d));
+        let set = if theirs == Some(d) {
+            Some((1.0 / mo, -lead.offset / mo)) // it was this deck's follower
+        } else if mine.is_some() && mine == theirs {
+            let m = self.sync_mult[d] / mo;
+            Some((m, me.offset - m * lead.offset))
+        } else {
+            None
+        };
+        if let Some((m, offset)) = set.filter(|(m, _)| (0.4..=2.1).contains(m)) {
+            self.sync_mult[d] = m;
+            self.lock[d] = SyncLock { leader: Some(o), offset, align: false, glide: heard, ..SyncLock::default() };
+        } else if self.match_tempo(d, o) {
+            (self.lock[d].align, self.lock[d].glide) = (!heard, heard);
+        } else {
+            self.lock[d].leader = Some(o);
         }
     }
 
@@ -738,7 +785,7 @@ impl Core {
             self.decks[d].sync_drive = false;
             let Some(o) = self.leader(d) else {
                 self.lock[d].err = f64::NAN;
-                self.lock[d].leader = None;
+                self.lock[d].last = self.lock[d].leader.take(); // (for this block: the others go over to it)
                 continue;
             };
             if self.decks[d].synced {
@@ -770,19 +817,23 @@ impl Core {
     /// correction slowed to two bars, so the pitch doesn't wobble beat to beat. Errors over
     /// 20 ms (and every (re)start) jump into phase. Scratching, vinyl ramps and reverse on either
     /// deck pause the loop; a nudge of the follower is kept as a phase offset.
+    /// A deck that is heard does not jump for what happens to the master (stopped, scratched, started, another one):
+    /// it bends back, at most `SYNC_GLIDE`. It does jump when its own SYNC, start, cue or jog asks for it, and with a
+    /// jump of the master's own (hot cue, beat jump without quantize, a grid switch).
     fn drive_sync(&mut self, d: usize, o: usize, n: usize) {
         let sr = self.sr as f64;
-        let m = self.sync_mult[d];
-        let (Some(gf), Some(gm)) = (self.decks[d].grid(), self.decks[o].grid()) else {
+        if self.decks[d].grid().is_none() || self.decks[o].grid().is_none() {
             self.lock[d].err = f64::NAN;
             return;
-        };
-        if self.lock[d].leader != Some(o) {
-            // New master: keep the lock, restart the integrator; a big error jumps.
-            self.lock[d].leader = Some(o);
-            self.lock[d].integ = 0.0;
-            self.lock[d].ff = 0.0;
         }
+        if self.lock[d].leader != Some(o) {
+            self.relead(d, o);
+        }
+        let m = self.sync_mult[d];
+        let (Some(gf), Some(gm)) = (self.decks[d].grid(), self.decks[o].grid()) else { return };
+        // The master is what stopped, was held or started again: this deck, if it is heard, keeps its place and bends back.
+        // Its own start and its own scratch jump into phase.
+        let stays = self.heard(d) && self.decks[d].playing && !self.decks[d].scratch && !self.decks[d].in_ramp() && !self.decks[d].reverse;
         let (pm, pf) = (self.decks[o].audible(), self.decks[d].audible());
         let (lm, lf) = (gm.period_at(pm), gf.period_at(pf));
         let vm = self.decks[o].speed_ahead(n);
@@ -800,15 +851,21 @@ impl Core {
             l.err = f64::NAN;
             l.integ = 0.0;
             l.ff = 0.0;
-            l.align = true;
+            (l.align, l.glide) = (!stays, stays);
             return;
         }
-        if me.in_ramp() || lead.in_ramp() || lead.scratch || me.reverse || lead.reverse {
+        // (Just let go, the platter is still on its way to its speed: that isn't the tempo. The other deck went along with it.)
+        let loose = (vm / lead.rate.max(1e-3) - 1.0).abs() > 0.25 && lead.bend() == 0.0;
+        if me.in_ramp() || lead.in_ramp() || lead.scratch || me.reverse || lead.reverse || loose {
+            if stays {
+                let r = m * lead.rate * lf / lm;
+                self.decks[d].set_rate(r);
+            }
             let l = &mut self.lock[d];
             l.err = f64::NAN;
             l.integ = 0.0;
             l.ff = 0.0;
-            l.align = true;
+            (l.align, l.glide) = (!stays, stays);
             return;
         }
         let (bm, bf) = (gm.beat_at(pm), gf.beat_at(pf));
@@ -859,6 +916,22 @@ impl Core {
             (l.integ, l.ff, l.err) = (0.0, v_ff, f64::NAN);
             self.decks[d].set_rate(v_ff);
             return;
+        }
+        // Drifted that far without a jump (a hand on the master): the same. A jump of the master's own takes it along.
+        if !l.align && !l.glide && stays && e_s.abs() > SYNC_REALIGN_S && (e_s - l.err).abs() < 0.5 * SYNC_REALIGN_S {
+            l.glide = true;
+        }
+        if l.glide && !l.align {
+            if e_s.abs() > 0.001 {
+                let most = SYNC_GLIDE[!(me.keylock || me.key_shift != 0.0) as usize];
+                let u = (-e_s / SYNC_TAU_P).clamp(-most, most);
+                (l.integ, l.ff, l.err) = (0.0, v_ff, e_s);
+                let deck = &mut self.decks[d];
+                deck.set_rate(v_ff * (1.0 + u));
+                deck.sync_drive = true;
+                return;
+            }
+            l.glide = false;
         }
         if l.align || e_s.abs() > SYNC_REALIGN_S {
             // Jump into phase (a 3 ms crossfade on the varispeed path), then lock.
