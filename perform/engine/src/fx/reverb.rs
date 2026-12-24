@@ -51,7 +51,8 @@ const OUT: f32 = 0.75;
 pub fn takeover(d: f32) -> (f32, f32) {
     let up = (2.0 * d - 1.0).clamp(0.0, 1.0);
     let s = up * up * (3.0 - 2.0 * up);
-    (if d <= 0.5 { 2.0 * d } else { 1.0 + 1.1 * up }, 1.0 - 0.645 * s)
+    // (1.25: what the room steps back under a steady track, `clean::Wet`, so it stands where it stood.)
+    (1.25 * if d <= 0.5 { 2.0 * d } else { 1.0 + 1.1 * up }, 1.0 - 0.645 * s)
 }
 
 #[derive(Clone, Copy, Default)]

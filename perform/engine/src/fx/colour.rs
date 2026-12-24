@@ -38,6 +38,7 @@ pub struct ColourFx {
     /// Keeps the bass out of Space.
     rev_hp: OnePole,
     rev: Reverb,
+    rev_out: super::clean::Wet,
     ring: Ring,
     shifter: Shifter,
     tail: bool,
@@ -74,6 +75,7 @@ impl ColourFx {
             crush: Crush::new(sr, seed),
             rev_hp: OnePole::new(170.0, sr),
             rev: Reverb::new(sr),
+            rev_out: super::clean::Wet::new(sr),
             ring: Ring::new(1 << 17),
             shifter: Shifter::new(sr),
             tail: false,
@@ -127,6 +129,7 @@ impl ColourFx {
         self.crush.reset();
         self.rev_hp.reset();
         self.rev.clear();
+        self.rev_out.reset();
         self.ring.reset_valid();
         self.delays.reset();
         self.shifter.reset();
@@ -198,6 +201,7 @@ impl ColourFx {
         if a != 0.0 {
             self.rev.set((1.2 + 3.5 * a.abs()) * 2f32.powf(3.0 * self.param.value - 1.5), a.signum());
             self.rev.set_input(if a < 0.0 { 110.0 } else { 350.0 }, if a < 0.0 { 3500.0 } else { 20000.0 });
+            self.rev_out.set_ceiling(if a < 0.0 { 10000.0 } else { 13000.0 });
         }
         let mut wet = [0f32; 2 * REV_RUN];
         let wet = &mut wet[..buf.len()];
@@ -214,6 +218,7 @@ impl ColourFx {
         }
         self.rev.process(wet);
         *peak = peak.max(crate::simd::peak(wet));
+        self.rev_out.process(wet, buf, 1.0);
         for ((x, w), (wet_g, dry_g)) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&fade) {
             x[0] = flush(x[0] * dry_g + w[0] * wet_g);
             x[1] = flush(x[1] * dry_g + w[1] * wet_g);

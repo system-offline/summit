@@ -24,7 +24,7 @@
 //! saturation, random wow), strymon.net El Capistan manual (tape age = bandwidth, low end contour),
 //! fabfilter.com/help/timeless/using/delaycontrols (tape against clean time changes), Soundtoys EchoBoy manual.
 
-use super::kit::{flush, smoothstep, warm, Line, OnePole, Ring, Rng};
+use super::kit::{flush, smoothstep, warm, Line, Ring, Rng};
 use crate::dsp::Svf;
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
@@ -171,8 +171,11 @@ pub struct Delays {
     /// Width: the repeats' middle, 3 ms late and without its lows, goes to the left as it is and to the right turned over.
     side: Line,
     side_len: usize,
-    side_hp: OnePole,
+    /// (Its two channels one after the other on the one signal: 24 dB an octave.)
+    side_hp: Svf,
     side_on: bool,
+    /// Bass in the middle (`clean.rs`): the drift, the sides of a ping pong and the track's own wide bass.
+    mono: super::clean::BassMono,
 }
 
 impl Delays {
@@ -214,8 +217,9 @@ impl Delays {
             end: 0.0,
             side: Line::new((0.003 * sr) as usize + 2),
             side_len: (0.003 * sr) as usize,
-            side_hp: OnePole::new(300.0, sr),
+            side_hp: Svf::new(300.0, FRAC_1_SQRT_2, sr),
             side_on: false,
+            mono: super::clean::BassMono::new(sr),
         }
     }
 
@@ -227,6 +231,7 @@ impl Delays {
 
     /// Forget everything that was playing (the ring is the caller's).
     pub fn reset(&mut self) {
+        self.mono.reset();
         if std::mem::take(&mut self.side_on) {
             self.side.clear();
             self.side_hp.reset();
@@ -408,7 +413,8 @@ impl Delays {
             }
             if s.wide > 0.0 {
                 let z = self.side.read(self.side_len);
-                self.side.push(self.side_hp.hp(0, 0.5 * (wet[0] + wet[1])));
+                let m = self.side_hp.tick(0, 0.5 * (wet[0] + wet[1])).high;
+                self.side.push(self.side_hp.tick(1, m).high);
                 wet = [wet[0] + s.wide * z, wet[1] - s.wide * z];
                 self.side_on = true;
             }
@@ -416,9 +422,13 @@ impl Delays {
                 // Not hard to the sides: half the room would miss every other repeat.
                 wet = [0.97 * wet[0] + 0.24 * wet[1], 0.97 * wet[1] + 0.24 * wet[0]];
             }
+            if !clean {
+                wet = self.mono.tick(wet);
+            }
             x[0] += wet[0] * c.level;
             x[1] += wet[1] * c.level;
         }
+        self.mono.settle();
         self.dry = flush(self.dry);
         self.dry_slow = flush(self.dry_slow);
         self.held = flush(self.held);

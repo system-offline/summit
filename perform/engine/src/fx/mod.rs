@@ -12,6 +12,7 @@
 //!   locks or frees. Parameters are smoothed, every effect fades in and out, echo / reverb tails
 //!   ring out after OFF ("spillover"), and an idle unit costs nothing.
 
+pub mod clean;
 pub mod colour;
 pub mod crush;
 pub mod delays;
