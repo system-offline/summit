@@ -16,6 +16,9 @@
 
 use std::sync::{Arc, OnceLock};
 
+use crate::simd::V4;
+use crate::stems::StemSet;
+
 /// Zero crossings of the sinc on each side of the centre (kernel length at 1× ≈ 2·ZEROS/CUTOFF).
 pub const ZEROS: usize = 16;
 /// Table points per zero crossing.
@@ -139,6 +142,135 @@ pub fn dot_stereo(src: &[f32], w: &[f32]) -> [f32; 2] {
     }
 }
 
+/// Kernel values for the taps from `lo` up of a read at `pos`; returns their sum.
+#[inline]
+fn weights(table: &SincTable, pos: f64, lo: i64, fcf: f32, w: &mut [f32]) -> f32 {
+    let mut sum = 0f32;
+    let mut done = 0;
+    // [perf] Four taps at a time, the same arithmetic as `SincTable::at`: positions and table steps in
+    // NEON, the table's (value, next value) pairs loaded one by one.
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is baseline; the index is held to the table's last pair (both zero, as `at` gives
+    // past the window), and `w` is walked in whole fours.
+    unsafe {
+        use std::arch::aarch64::*;
+        const LAST: usize = ZEROS * OVERSAMPLE;
+        assert!(table.k.len() >= LAST + 2);
+        let k = table.k.as_ptr();
+        let p = vdupq_n_f64(pos);
+        let first = lo as f64;
+        let mut i01 = vaddq_f64(vdupq_n_f64(first), vld1q_f64([0.0, 1.0].as_ptr()));
+        let mut i23 = vaddq_f64(i01, vdupq_n_f64(2.0));
+        let four = vdupq_n_f64(4.0);
+        let (fcf, over) = (vdupq_n_f32(fcf), vdupq_n_f32(OVERSAMPLE as f32));
+        for wj in w.chunks_exact_mut(4) {
+            let d = vcvt_high_f32_f64(vcvt_f32_f64(vsubq_f64(p, i01)), vsubq_f64(p, i23));
+            i01 = vaddq_f64(i01, four);
+            i23 = vaddq_f64(i23, four);
+            let x = vmulq_f32(vabsq_f32(vmulq_f32(d, fcf)), over);
+            let i = vminq_u32(vcvtq_u32_f32(x), vdupq_n_u32(LAST as u32));
+            let t = vsubq_f32(x, vcvtq_f32_u32(i));
+            let (lo2, hi2) = (vgetq_lane_u64::<0>(vreinterpretq_u64_u32(i)), vgetq_lane_u64::<1>(vreinterpretq_u64_u32(i)));
+            let at = |i: u64| vld1_f32(k.add(i as usize));
+            let q0 = vcombine_f32(at(lo2 & 0xffff_ffff), at(lo2 >> 32));
+            let q1 = vcombine_f32(at(hi2 & 0xffff_ffff), at(hi2 >> 32));
+            let (a, b) = (vuzp1q_f32(q0, q1), vuzp2q_f32(q0, q1));
+            let v = vaddq_f32(a, vmulq_f32(vsubq_f32(b, a), t));
+            vst1q_f32(wj.as_mut_ptr(), v);
+            sum += vgetq_lane_f32::<0>(v);
+            sum += vgetq_lane_f32::<1>(v);
+            sum += vgetq_lane_f32::<2>(v);
+            sum += vgetq_lane_f32::<3>(v);
+        }
+        done = w.len() & !3;
+    }
+    for (j, wj) in w.iter_mut().enumerate().skip(done) {
+        let d = (pos - (lo + j as i64) as f64) as f32;
+        let v = table.at((d * fcf).abs());
+        *wj = v;
+        sum += v;
+    }
+    sum
+}
+
+/// [perf] Σ w[j]·frame j of the mix and the three stems at once (`[mix, vocals, drums, bass]`), added up
+/// in frame order, as `stems::read` and `stems::read_raw` do one by one.
+#[inline]
+fn dot_sources(mix: &[f32], d: [&[i16]; 3], w: &[f32]) -> [[f32; 2]; 4] {
+    let n = w.len();
+    let mix = &mix[..2 * n];
+    let d = d.map(|d| &d[..2 * n]);
+    let (mut a, mut b) = (V4::splat(0.0), V4::splat(0.0));
+    let mut done = 0;
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is baseline; every slice holds 2n values and j + 4 ≤ n.
+    unsafe {
+        use std::arch::aarch64::*;
+        let wide = |s: &[i16], j: usize| {
+            let v = vld1q_s16(s.as_ptr().add(2 * j));
+            [V4(vcvtq_f32_s32(vmovl_s16(vget_low_s16(v)))), V4(vcvtq_f32_s32(vmovl_high_s16(v)))]
+        };
+        while done + 4 <= n {
+            let j = done;
+            let m = [V4(vld1q_f32(mix.as_ptr().add(2 * j))), V4(vld1q_f32(mix.as_ptr().add(2 * j + 4)))];
+            let (v, r, s) = (wide(d[0], j), wide(d[1], j), wide(d[2], j));
+            for h in 0..2 {
+                let (w0, w1) = (V4(vld1q_dup_f32(w.as_ptr().add(j + 2 * h))), V4(vld1q_dup_f32(w.as_ptr().add(j + 2 * h + 1))));
+                a = a + m[h].lo_lo(v[h]) * w0 + m[h].hi_hi(v[h]) * w1;
+                b = b + r[h].lo_lo(s[h]) * w0 + r[h].hi_hi(s[h]) * w1;
+            }
+            done += 4;
+        }
+    }
+    for j in done..n {
+        let wj = V4::splat(w[j]);
+        let at = |k: usize| [d[k][2 * j] as f32, d[k][2 * j + 1] as f32];
+        let ([vl, vr], [rl, rr], [sl, sr]) = (at(0), at(1), at(2));
+        a = a + V4::new([mix[2 * j], mix[2 * j + 1], vl, vr]) * wj;
+        b = b + V4::new([rl, rr, sl, sr]) * wj;
+    }
+    let (a, b) = (a.array(), b.array());
+    [[a[0], a[1]], [a[2], a[3]], [b[0], b[1]], [b[2], b[3]]]
+}
+
+/// The sums `stems::read` / `read_raw` need for the kernel window at `lo`, or None near the end of a set
+/// shorter than its track.
+#[inline]
+fn stem_sums(mix: &[f32], set: &StemSet, lo: usize, wv: &[f32]) -> Option<[[f32; 2]; 4]> {
+    let n = wv.len();
+    let at = |k: usize| &set.data[k][2 * lo..2 * (lo + n)];
+    (lo + n <= set.frames).then(|| dot_sources(&mix[2 * lo..2 * (lo + n)], [at(0), at(1), at(2)], wv))
+}
+
+/// [perf] `stems::read`, all sources in one pass (the same result, bit for bit).
+#[allow(clippy::too_many_arguments)]
+pub fn read_stems(table: &SincTable, mix: &[f32], set: &StemSet, co: &[f32; 4], frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> [f32; 2] {
+    let Some((lo, skip, n, norm)) = kernel(table, frames, pos, speed, w) else { return [0.0, 0.0] };
+    let Some(s) = stem_sums(mix, set, lo, &w[skip..skip + n]) else {
+        return crate::stems::read(table, mix, set, co, frames, pos, speed, w);
+    };
+    let (mut l, mut r) = (s[0][0] * co[0], s[0][1] * co[0]);
+    for k in 1..4 {
+        if co[k] != 0.0 {
+            let cu = co[k] * set.unit;
+            l += s[k][0] * cu;
+            r += s[k][1] * cu;
+        }
+    }
+    [l * norm, r * norm]
+}
+
+/// [perf] `stems::read_raw`, all sources in one pass (the same result, bit for bit).
+pub fn read_stems_raw(table: &SincTable, mix: &[f32], set: &StemSet, frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> [[f32; 2]; 4] {
+    let Some((lo, skip, n, norm)) = kernel(table, frames, pos, speed, w) else { return [[0.0; 2]; 4] };
+    let Some(s) = stem_sums(mix, set, lo, &w[skip..skip + n]) else {
+        return crate::stems::read_raw(table, mix, set, frames, pos, speed, w);
+    };
+    let k2 = set.unit * norm;
+    let g = [norm, k2, k2, k2];
+    std::array::from_fn(|k| [s[k][0] * g[k], s[k][1] * g[k]])
+}
+
 /// `read` with the source behind a closure: `dot(lo, weights)` returns Σ weights[j] · frame(lo + j)
 /// for frames `lo..lo + weights.len()` (all inside the track). Stems mix several buffers here
 /// (engine/src/stems.rs).
@@ -180,13 +312,7 @@ pub fn kernel(table: &SincTable, frames: usize, pos: f64, speed: f64, w: &mut [f
     debug_assert!(n_all <= w.len());
     // Weights over the full window (normalised over it, so DC gain is exactly 1 at every phase).
     let fcf = fc as f32;
-    let mut sum = 0f32;
-    for (j, wj) in w[..n_all].iter_mut().enumerate() {
-        let d = (pos - (lo + j as i64) as f64) as f32;
-        let v = table.at((d * fcf).abs());
-        *wj = v;
-        sum += v;
-    }
+    let sum = weights(table, pos, lo, fcf, &mut w[..n_all]);
     let norm = if sum.abs() > 1e-6 { 1.0 / sum } else { 0.0 };
     // Clip the window to the track (outside reads as zero).
     let skip = if lo < 0 { (-lo) as usize } else { 0 };
@@ -253,6 +379,44 @@ mod tests {
             peak = peak.max(y.abs());
         }
         assert!(peak < 1e-3, "15 kHz at 2× leaked {peak}");
+    }
+
+    /// The one-pass stem reads give what the plain ones give, bit for bit, edges included.
+    #[test]
+    fn stem_reads_are_identical() {
+        let t = SincTable::get();
+        let noise = |seed: u32| {
+            let mut x = seed;
+            (0..4000).map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                x as i32 as f32 / i32::MAX as f32 * 0.9
+            }).collect::<Vec<f32>>()
+        };
+        let mix = noise(1);
+        // (a set a little shorter than the track)
+        let set = StemSet::from_f32([&noise(2)[..3900], &noise(3)[..3900], &noise(4)[..3900]], 48000, "t");
+        let (mut w, mut v) = (vec![0f32; MAX_TAPS], vec![0f32; MAX_TAPS]);
+        for i in 0..3000 {
+            let (pos, speed) = (-60.0 + i as f64 * 0.7093, [1.0, 1.03, 0.5, -2.7, 6.1][i % 5]);
+            let co = [[1.0, -0.4, 0.0, 0.25], [0.0, 1.0, 1.0, 1.0], [0.3, 0.0, 0.0, 0.0]][i % 3];
+            let a = read_stems(&t, &mix, &set, &co, 2000, pos, speed, &mut w);
+            let b = crate::stems::read(&t, &mix, &set, &co, 2000, pos, speed, &mut v);
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "at {pos} × {speed}");
+            let a = read_stems_raw(&t, &mix, &set, 2000, pos, speed, &mut w);
+            let b = crate::stems::read_raw(&t, &mix, &set, 2000, pos, speed, &mut v);
+            assert_eq!(a.as_flattened().iter().map(|x| x.to_bits()).collect::<Vec<_>>(), b.as_flattened().iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+            // the weights against the table read one by one
+            let fc = (CUTOFF / f64::clamp(f64::abs(speed), 1.0, MAX_SPEED)) as f32;
+            let lo = pos.floor() as i64 - 20;
+            let sum = weights(&t, pos, lo, fc, &mut w[..43]);
+            let mut want = 0f32;
+            for (j, x) in w[..43].iter().enumerate() {
+                let y = t.at((((pos - (lo + j as i64) as f64) as f32) * fc).abs());
+                assert_eq!(x.to_bits() << 1, y.to_bits() << 1);
+                want += y;
+            }
+            assert_eq!(sum.to_bits(), want.to_bits());
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! give two flavours of the effect. Post EQ, pre fader. The type is global (`ColourKind`), the
 //! knob per deck. Space and Dub Echo tails ring out after the knob comes back to the centre.
 
-use super::kit::{flush, smoothstep, OnePole, Ramp, Reverb, Ring, Rng, Shifter};
+use super::kit::{flush, smoothstep, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
 use super::{Clock, ColourKind};
 use crate::dsp::{Smooth, Svf};
 
@@ -111,6 +111,25 @@ impl ColourFx {
         self.kind != ColourKind::Off && (self.amt.value != 0.0 || self.amt.target != 0.0 || self.tail) || self.next.is_some()
     }
 
+    /// [perf] Space, `REV_RUN` frames at once (the same as frame by frame).
+    fn space_run(&mut self, buf: &mut [f32; 2 * REV_RUN], peak: &mut f32) {
+        let a = self.amt.value;
+        self.rev.set(1.2 + 3.5 * a.abs(), if a < 0.0 { 0.75 } else { 0.1 });
+        let mut wet = [0f32; 2 * REV_RUN];
+        let mut fade = [0f32; REV_RUN];
+        for ((w, x), kf) in wet.chunks_exact_mut(2).zip(buf.chunks_exact(2)).zip(&mut fade) {
+            let x_amt = self.amt.next().abs();
+            *kf = self.kfade.next();
+            (w[0], w[1]) = (x[0] * x_amt * *kf, x[1] * x_amt * *kf);
+        }
+        self.rev.run(&mut wet);
+        *peak = peak.max(crate::simd::peak(&wet));
+        for ((x, w), kf) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&fade) {
+            x[0] = flush(x[0] + w[0] * 1.2 * kf);
+            x[1] = flush(x[1] + w[1] * 1.2 * kf);
+        }
+    }
+
     pub fn process(&mut self, buf: &mut [f32], n: usize, clock: Clock) {
         if self.next.is_some() && self.kfade.v == 0.0 {
             let k = self.next.unwrap();
@@ -127,7 +146,17 @@ impl ColourFx {
         }
         let mut peak = 0f32;
         let mut a = self.amt.value;
+        // [perf] Of the last amount seen: the maths library only while the knob moves.
+        let (mut step_of, mut crush_of, mut ratio_of) = ((f32::NAN, 0f32), (f32::NAN, 0f32), (f32::NAN, 0f64));
         for f in 0..n {
+            if self.kind == ColourKind::Space && f % REV_RUN == 0 && n - f >= REV_RUN {
+                let run = (&mut buf[2 * f..2 * (f + REV_RUN)]).try_into().unwrap();
+                self.space_run(run, &mut peak);
+                continue;
+            }
+            if self.kind == ColourKind::Space && f < n / REV_RUN * REV_RUN {
+                continue; // (done by the run above)
+            }
             if f % 16 == 0 {
                 a = self.amt.value;
                 let x = a.abs();
@@ -149,7 +178,10 @@ impl ColourFx {
             let x_amt = a_now.abs();
             let kf = self.kfade.next();
             // Fade in over the first few % of travel so leaving the centre is seamless.
-            let w = smoothstep(x_amt * 12.0) * kf;
+            if step_of.0 != x_amt {
+                step_of = (x_amt, smoothstep(x_amt * 12.0));
+            }
+            let w = step_of.1 * kf;
             let x = [buf[2 * f], buf[2 * f + 1]];
             let mut y = x;
             match self.kind {
@@ -195,8 +227,11 @@ impl ColourFx {
                 }
                 ColourKind::Crush => {
                     // Left: fewer bits; right: lower sample rate (hold), both with the amount.
-                    let bits = 16.0 - 12.0 * x_amt;
-                    let q = 2f32.powf(bits - 1.0);
+                    if crush_of.0 != x_amt {
+                        let bits = 16.0 - 12.0 * x_amt;
+                        crush_of = (x_amt, 2f32.powf(bits - 1.0));
+                    }
+                    let q = crush_of.1;
                     let hold = 1.0 + 15.0 * x_amt;
                     self.hold_n += 1.0;
                     if self.hold_n >= hold || a < 0.0 {
@@ -209,7 +244,10 @@ impl ColourFx {
                     }
                 }
                 ColourKind::Pitch => {
-                    let ratio = 2f64.powf(a_now as f64);
+                    if ratio_of.0 != a_now {
+                        ratio_of = (a_now, 2f64.powf(a_now as f64));
+                    }
+                    let ratio = ratio_of.1;
                     let s = self.shifter.tick(x[0], x[1], ratio);
                     for c in 0..2 {
                         y[c] = x[c] + (s[c] - x[c]) * w;

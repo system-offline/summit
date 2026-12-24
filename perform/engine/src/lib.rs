@@ -22,6 +22,7 @@ pub mod output;
 pub mod output_fake; // [sw-bugs] fake output devices for tests
 pub mod script;
 pub mod seqlock; // [perf] lock-free state publication for UI reads
+pub mod simd; // [perf] four floats at a time for the render loop
 pub mod frame_pub; // [zerocopy] the audio thread publishes the resolved frame for in-place UI reads
 #[cfg(all(feature = "midi", not(target_os = "android")))]
 pub(crate) mod midi_io;

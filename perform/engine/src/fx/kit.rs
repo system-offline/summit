@@ -2,6 +2,8 @@
 //! linear ramps, one-pole filters, a feedback-delay-network reverb, a two-grain pitch shifter and
 //! white noise. All preallocated; nothing here allocates after `new`.
 
+use crate::simd::{deinterleave, transpose, V4};
+
 /// Snap tiny values to zero in feedback paths (no denormals).
 #[inline]
 pub fn flush(x: f32) -> f32 {
@@ -115,7 +117,29 @@ impl Line {
     pub fn clear(&mut self) {
         self.buf.fill(0.0);
     }
+    /// [perf] What `read(d)` returns over the next `REV_RUN` frames, as long as `d` is at least that.
+    #[inline(always)]
+    fn read_run(&self, d: usize) -> [f32; REV_RUN] {
+        let at = self.w.wrapping_sub(d) & self.mask;
+        match self.buf[at..].first_chunk() {
+            Some(c) => *c,
+            None => std::array::from_fn(|i| self.buf[(at + i) & self.mask]),
+        }
+    }
+    /// [perf] `push` for a run of frames.
+    #[inline(always)]
+    fn push_run(&mut self, x: &[f32; REV_RUN]) {
+        let at = self.w & self.mask;
+        self.w = self.w.wrapping_add(REV_RUN);
+        match self.buf[at..].first_chunk_mut() {
+            Some(c) => *c = *x,
+            None => x.iter().enumerate().for_each(|(i, x)| self.buf[(at + i) & self.mask] = *x),
+        }
+    }
 }
+
+/// Frames the reverb runs at once (shorter than its shortest line at any rate the engine runs at).
+pub const REV_RUN: usize = 16;
 
 /// Linear ramp 0..1 towards a target at a fixed rate (click-free on/off).
 #[derive(Clone, Copy, Debug)]
@@ -325,6 +349,92 @@ impl Reverb {
         }
     }
 
+    /// [perf] `tick` for the `REV_RUN` interleaved frames in `buf`, in place: every line is longer than the
+    /// run, so what comes out of them is all there already, and the frames go side by side. The same
+    /// operations in the same order for every sample.
+    pub fn run(&mut self, buf: &mut [f32; 2 * REV_RUN]) {
+        const Q: usize = REV_RUN / 4;
+        if self.dlen.iter().any(|&d| d < REV_RUN) {
+            for f in buf.chunks_exact_mut(2) {
+                f.copy_from_slice(&self.tick(f[0], f[1]));
+            }
+            return;
+        }
+        let quad = |x: &[f32; REV_RUN]| -> [V4; Q] { std::array::from_fn(|q| V4::load(&x[4 * q..])) };
+        let flat = |x: &[V4; Q]| {
+            let mut o = [0f32; REV_RUN];
+            x.iter().zip(o.chunks_exact_mut(4)).for_each(|(v, o)| v.store(o));
+            o
+        };
+        let half = V4::splat(0.5);
+        let (mut x, mut s) = ([half; Q], [half; Q]);
+        for q in 0..Q {
+            let (a, b) = (V4::load(&buf[8 * q..]), V4::load(&buf[8 * q + 4..]));
+            let [l, r] = deinterleave(a, b);
+            x[q] = half * (l + r);
+            s[q] = half * (l - r);
+        }
+        let g = V4::splat(0.6);
+        for i in 0..4 {
+            let x = if i < 2 { &mut x } else { &mut s };
+            let d = quad(&self.diff[i].read_run(self.dlen[i]));
+            let mut v = [half; Q];
+            for q in 0..Q {
+                v[q] = x[q] + g * d[q];
+                x[q] = d[q] - g * v[q];
+                v[q] = v[q].flush();
+            }
+            self.diff[i].push_run(&flat(&v));
+        }
+        let o: [[V4; Q]; FDN_N] = std::array::from_fn(|i| quad(&self.lines[i].read_run(self.len[i])));
+        // Hadamard, decay gain and the first half of the damping, frames side by side.
+        let norm = V4::splat(1.0 / (FDN_N as f32).sqrt());
+        let mut p = [[half; FDN_N]; Q];
+        for q in 0..Q {
+            let mut h: [V4; FDN_N] = std::array::from_fn(|i| o[i][q]);
+            for step in [1, 2, 4] {
+                for i in 0..FDN_N {
+                    if i & step == 0 {
+                        (h[i], h[i + step]) = (h[i] + h[i + step], h[i] - h[i + step]);
+                    }
+                }
+            }
+            for i in 0..FDN_N {
+                p[q][i] = h[i] * norm * V4::splat(self.gain[i]) * V4::splat(1.0 - self.damp[i]);
+            }
+        }
+        // The damping's memory runs frame by frame: lines side by side.
+        let mut z = [V4::load(&self.z), V4::load(&self.z[4..])];
+        let d = [V4::load(&self.damp), V4::load(&self.damp[4..])];
+        for p in p.iter_mut() {
+            for k in 0..2 {
+                let mut t = transpose([p[4 * k], p[4 * k + 1], p[4 * k + 2], p[4 * k + 3]]);
+                for t in t.iter_mut() {
+                    z[k] = (*t + z[k] * d[k]).flush();
+                    *t = z[k];
+                }
+                p[4 * k..4 * k + 4].copy_from_slice(&transpose(t));
+            }
+        }
+        z[0].store(&mut self.z);
+        z[1].store(&mut self.z[4..]);
+        let g = V4::splat(0.35);
+        for i in 0..FDN_N {
+            let sign = V4::splat(if i % 4 == 1 { 1.0 } else { -1.0 });
+            let v: [V4; Q] = std::array::from_fn(|q| (p[q][i] + if i % 2 == 0 { x[q] } else { s[q] * sign } * g).flush());
+            self.lines[i].push_run(&flat(&v));
+        }
+        let (quarter, g) = (V4::splat(0.25), V4::splat(0.6));
+        for q in 0..Q {
+            let o = |i: usize| o[i][q];
+            let lo = half * (o(0) + o(2) + o(4) + o(6)) - quarter * (o(1) - o(5));
+            let ro = half * (o(1) + o(3) + o(5) + o(7)) + quarter * (o(0) - o(4));
+            let (l, r) = ((lo * g).flush(), (ro * g).flush());
+            l.zip_lo(r).store(&mut buf[8 * q..]);
+            l.zip_hi(r).store(&mut buf[8 * q + 4..]);
+        }
+    }
+
     /// One stereo frame in, wet stereo out.
     #[inline]
     pub fn tick(&mut self, l: f32, r: f32) -> [f32; 2] {
@@ -415,7 +525,13 @@ mod approx_tests {
 /// Raised-cosine shaped value of a linear 0..1 position.
 #[inline]
 pub fn smoothstep(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
+    // [perf] (the ends exactly, without the cosine: a control at rest sits there)
+    if x >= 1.0 {
+        return 1.0;
+    }
+    if x <= 0.0 {
+        return 0.0;
+    }
     0.5 - 0.5 * (std::f32::consts::PI * x).cos()
 }
 
@@ -436,6 +552,30 @@ mod tests {
         assert_eq!(r.tap(500.0), [0.0, 0.0]);
         r.reset_valid();
         assert_eq!(r.tap(1.0), [0.0, 0.0]);
+    }
+
+    /// Runs of frames give what frame by frame gives, bit for bit.
+    #[test]
+    fn reverb_runs_are_identical() {
+        for sr in [22_050.0, 44_100.0, 48_000.0, 96_000.0] {
+            let (mut a, mut b) = (Reverb::new(sr), Reverb::new(sr));
+            let mut rng = Rng::new(7);
+            for k in 0..2000 {
+                for v in [&mut a, &mut b] {
+                    v.set(0.5 + (k % 40) as f32 * 0.1, if k % 300 < 100 { 0.1 } else { 0.75 });
+                }
+                if k % 7 == 3 {
+                    // (off the run's own boundaries too)
+                    assert_eq!(a.tick(0.1, 0.2), b.tick(0.1, 0.2));
+                }
+                let x: [f32; 2 * REV_RUN] = std::array::from_fn(|_| if k < 1000 { rng.next() } else { 0.0 });
+                let mut y = x;
+                a.run(&mut y);
+                for (x, y) in x.chunks(2).zip(y.chunks(2)) {
+                    assert_eq!(b.tick(x[0], x[1]).map(f32::to_bits), [y[0].to_bits(), y[1].to_bits()], "{sr} Hz, run {k}");
+                }
+            }
+        }
     }
 
     #[test]

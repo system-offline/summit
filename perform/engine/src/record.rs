@@ -105,6 +105,12 @@ impl Tap {
         self.live = self.shared.armed.load(Ordering::Acquire);
     }
 
+    /// This block is being recorded.
+    #[inline(always)]
+    pub fn live(&self) -> bool {
+        self.live
+    }
+
     /// Frame `f` of the block: the master and cue buses.
     #[inline(always)]
     pub fn put(&mut self, f: usize, master: [f32; 2], cue: [f32; 2]) {

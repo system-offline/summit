@@ -1185,42 +1185,28 @@ impl Core {
                             self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[d]);
                         }
                     }
-                    for i in 0..2 * n {
-                        self.mixbus[i] += self.tmp[i];
-                    }
+                    crate::simd::add(&mut self.mixbus[..2 * n], &self.tmp[..2 * n]);
                 }
                 continue;
             }
-            let src = &self.buf[d];
+            let src = &self.buf[d][..2 * n];
+            let g = &self.gbuf[d * mb..d * mb + n];
             if has_fx {
-                for f in 0..n {
-                    let g = self.gbuf[d * mb + f];
-                    self.tmp[2 * f] = src[2 * f] * g;
-                    self.tmp[2 * f + 1] = src[2 * f + 1] * g;
-                }
+                crate::simd::gain_into(&mut self.tmp[..2 * n], src, g);
                 for u in 0..FX_UNITS {
                     if on_channel(&self.fx[u], d) {
                         self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[d]);
                     }
                 }
-                for i in 0..2 * n {
-                    self.mixbus[i] += self.tmp[i];
-                }
+                crate::simd::add(&mut self.mixbus[..2 * n], &self.tmp[..2 * n]);
             } else {
-                for f in 0..n {
-                    let g = self.gbuf[d * mb + f];
-                    self.mixbus[2 * f] += src[2 * f] * g;
-                    self.mixbus[2 * f + 1] += src[2 * f + 1] * g;
-                }
+                crate::simd::gain_add(&mut self.mixbus[..2 * n], src, g);
             }
-            if self.pbuf[d * mb..d * mb + n].iter().all(|&q| q == 0.0) {
+            let q = &self.pbuf[d * mb..d * mb + n];
+            if q.iter().all(|&q| q == 0.0) {
                 continue; // not in the headphones
             }
-            for f in 0..n {
-                let q = self.pbuf[d * mb + f];
-                self.cuebus[2 * f] += src[2 * f] * q;
-                self.cuebus[2 * f + 1] += src[2 * f + 1] * q;
-            }
+            crate::simd::gain_add(&mut self.cuebus[..2 * n], src, q);
         }
         // Master FX (the part is ignored on the master bus).
         for u in 0..FX_UNITS {
@@ -1236,44 +1222,40 @@ impl Core {
                 self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[ch]);
             }
         }
-        let mut peaks = [[0f32; 2]; 2];
-        for f in 0..n {
-            for c in 0..2 {
-                self.mbuf[2 * f + c] = self.mixbus[2 * f + c] * self.mpar[f];
-            }
-        }
+        crate::simd::gain_into(&mut self.mbuf[..2 * n], &self.mixbus[..2 * n], &self.mpar[..n]);
         // The cue runs through its own limiter: the headphones get both, exactly as late as each other.
         if self.output_delay() > 0 {
             let g = self.lim[0].process(&mut self.mbuf[..2 * n]);
             self.lim[1].process(&mut self.cuebus[..2 * n]);
             self.meters.limiter(g);
         }
+        let (master, cue) = (&self.mbuf[..2 * n], &self.cuebus[..2 * n]);
+        let peaks = [crate::simd::peak_stereo(master), crate::simd::peak_stereo(cue)];
         self.rec.begin(); // [rec]
-        for f in 0..n {
-            let hg = self.mpar[mb + f];
-            let cm = self.mpar[2 * mb + f];
-            let sp = self.mpar[3 * mb + f];
-            let mut master = [0f32; 2];
-            let mut cue = [0f32; 2];
-            for c in 0..2 {
-                master[c] = self.mbuf[2 * f + c];
-                cue[c] = self.cuebus[2 * f + c];
-                peaks[0][c] = peaks[0][c].max(master[c].abs());
-                peaks[1][c] = peaks[1][c].max(cue[c].abs());
+        if self.rec.live() {
+            for (f, (m, c)) in master.chunks_exact(2).zip(cue.chunks_exact(2)).enumerate() {
+                self.rec.put(f, [m[0], m[1]], [c[0], c[1]]);
             }
-            self.rec.put(f, master, cue); // [rec]
-            let blend = headphone_mix(false, cm, master, cue);
-            let split = headphone_mix(true, cm, master, cue);
-            let mut pre = [0f32; 2];
-            for c in 0..2 {
-                let y = (blend[c] * (1.0 - sp) + split[c] * sp) * hg;
-                pre[c] = y;
-                out[2 * f + c] = soft_clip(y);
-            }
-            // [fidelity] master bus + what goes into the soft clip (the device output)
-            self.meters.master_frame(master, pre);
         }
-        self.rec.end(n); // [rec]
+        self.rec.end(n);
+        // The headphones: cue and master as set, blended or split. `tmp` keeps what goes into the soft clip.
+        let (hg, rest) = self.mpar[mb..].split_at(mb);
+        let (cm, sp) = rest.split_at(mb);
+        let pre = &mut self.tmp[..2 * n];
+        for (f, ((p, m), c)) in pre.chunks_exact_mut(2).zip(master.chunks_exact(2)).zip(cue.chunks_exact(2)).enumerate() {
+            let (m, c) = ([m[0], m[1]], [c[0], c[1]]);
+            let blend = headphone_mix(false, cm[f], m, c);
+            let split = headphone_mix(true, cm[f], m, c);
+            for k in 0..2 {
+                p[k] = (blend[k] * (1.0 - sp[f]) + split[k] * sp[f]) * hg[f];
+            }
+        }
+        out[..2 * n].copy_from_slice(pre);
+        if crate::simd::peak(pre) > 0.9 {
+            out[..2 * n].iter_mut().for_each(|x| *x = soft_clip(*x));
+        }
+        // [fidelity] master bus + what goes into the soft clip (the device output)
+        self.meters.master_block(master, pre);
         self.meters.feed(crate::meter::MASTER, &self.mbuf[..2 * n]); // [fidelity]
         self.meters.advance(n);
         let decay = self.level_decay.powi(n as i32);

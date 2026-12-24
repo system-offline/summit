@@ -2,6 +2,8 @@
 
 use std::f32::consts::PI;
 
+use crate::simd::V4;
+
 /// One-pole parameter smoother (~10 ms), per sample. No zipper noise.
 #[derive(Clone, Copy, Debug)]
 pub struct Smooth {
@@ -43,6 +45,27 @@ impl Smooth {
     #[inline]
     pub fn settled(&self) -> bool {
         self.value == self.target
+    }
+    /// [perf] `fill` for four smoothers at once, `[a, b, c, d]` a frame.
+    #[inline]
+    pub fn fill4(s: [&mut Smooth; 4], out: &mut [[f32; 4]]) {
+        let mut v = V4::new([s[0].value, s[1].value, s[2].value, s[3].value]);
+        if s.iter().all(|s| s.settled()) {
+            out.fill(v.array());
+            return;
+        }
+        let t = V4::new([s[0].target, s[1].target, s[2].target, s[3].target]);
+        let k = V4::new([s[0].coef, s[1].coef, s[2].coef, s[3].coef]);
+        let near = V4::splat(1e-4);
+        for o in out {
+            v = v + (t - v) * k;
+            v = V4::select_lt((t - v).abs(), near, t, v);
+            *o = v.array();
+        }
+        let v = v.array();
+        for (s, v) in s.into_iter().zip(v) {
+            s.value = v;
+        }
     }
 }
 
@@ -180,6 +203,123 @@ impl Isolator {
         let mid = self.x2_lo.tick(ch, s2.low).low;
         let high = self.x2_hi.tick(ch, s2.high).high;
         (low, mid, high)
+    }
+}
+
+/// [perf] Four SVF channels in one step: two stereo filters side by side.
+struct Svf2 {
+    a1: V4,
+    a2: V4,
+    a3: V4,
+    k: V4,
+    ic1: V4,
+    ic2: V4,
+}
+
+impl Svf2 {
+    #[inline(always)]
+    fn load(a: &Svf, b: &Svf) -> Svf2 {
+        let two = |x: f32, y: f32| V4::new([x, x, y, y]);
+        let st = |x: [f32; 2], y: [f32; 2]| V4::new([x[0], x[1], y[0], y[1]]);
+        Svf2 { a1: two(a.a1, b.a1), a2: two(a.a2, b.a2), a3: two(a.a3, b.a3), k: two(a.k, b.k), ic1: st(a.ic1, b.ic1), ic2: st(a.ic2, b.ic2) }
+    }
+    #[inline(always)]
+    fn state(&self) -> [([f32; 2], [f32; 2]); 2] {
+        let (p, q) = (self.ic1.array(), self.ic2.array());
+        [([p[0], p[1]], [q[0], q[1]]), ([p[2], p[3]], [q[2], q[3]])]
+    }
+    /// `Svf::set_g` for both, `g` per lane.
+    #[inline(always)]
+    fn set_g(&mut self, g: V4) {
+        let one = V4::splat(1.0);
+        self.a1 = one / (one + g * (g + self.k));
+        self.a2 = g * self.a1;
+        self.a3 = g * self.a2;
+    }
+    /// `Svf::tick` on all four: (low, band).
+    #[inline(always)]
+    fn tick(&mut self, v0: V4) -> (V4, V4) {
+        let v3 = v0 - self.ic2;
+        let v1 = self.a1 * self.ic1 + self.a2 * v3;
+        let v2 = self.ic2 + self.a2 * self.ic1 + self.a3 * v3;
+        self.ic1 = (v1 + v1) - self.ic1;
+        self.ic2 = (v2 + v2) - self.ic2;
+        (v2, v1)
+    }
+    #[inline(always)]
+    fn high(&self, v0: V4, low: V4, band: V4) -> V4 {
+        v0 - self.k * band - low
+    }
+}
+
+/// Longest block `EqFilter::run` takes.
+pub const EQ_BLOCK: usize = 64;
+
+/// [perf] The per-frame controls of a block of EQ and filter.
+pub struct EqMoves<'a> {
+    /// Low, mid, high gain, and how much of the EQ.
+    pub eq: &'a [[f32; 4]; EQ_BLOCK],
+    /// How much low-pass and high-pass (the other two are not used).
+    pub wet: &'a [[f32; 4]; EQ_BLOCK],
+    /// The filters' gains at the start and end of the block (low-pass, high-pass), when they move.
+    pub sweep: Option<([f32; 2], [f32; 2])>,
+}
+
+/// [perf] The channel strip on one block (interleaved stereo, at most `EQ_BLOCK` frames): the isolator, then
+/// the low-pass and high-pass. Both channels and two filters at a time; sample for sample what
+/// `Isolator::split` and `Svf::tick` give. The filters always run, so they are warm when a knob moves.
+pub fn eq_filter(iso: &mut Isolator, lp: &mut Svf, hp: &mut Svf, x: &mut [f32], mv: &EqMoves) {
+    let m = x.len() / 2;
+    debug_assert!(m <= EQ_BLOCK);
+    let mut s1 = Svf2::load(&iso.x1, &iso.x1);
+    let mut s2 = Svf2::load(&iso.x1_lo, &iso.x1_hi);
+    let mut s3 = Svf2::load(&iso.ap2, &iso.x2);
+    let mut s4 = Svf2::load(&iso.x2_lo, &iso.x2_hi);
+    let mut s5 = Svf2::load(lp, hp);
+    let one = V4::splat(1.0);
+    for (f, fr) in x.chunks_exact_mut(2).enumerate().take(EQ_BLOCK) {
+        if let Some((l, h)) = mv.sweep {
+            let t = (f + 1) as f32 / m as f32;
+            let (gl, gh) = (l[0] + (l[1] - l[0]) * t, h[0] + (h[1] - h[0]) * t);
+            s5.set_g(V4::new([gl, gl, gh, gh]));
+        }
+        let v = V4::pair([fr[0], fr[1]]);
+        let (low, band) = s1.tick(v);
+        let split = low.lo_hi(s1.high(v, low, band));
+        let (low, band) = s2.tick(split);
+        let a = low.lo_hi(s2.high(split, low, band)); // low4 | rest
+        let (low, band) = s3.tick(a);
+        let high = s3.high(a, low, band);
+        let bass = low - s3.k * band + high; // (the all-pass, in the first two lanes)
+        let split = low.hi_hi(high);
+        let (low, band) = s4.tick(split);
+        let mids = low;
+        let tops = s4.high(split, low, band);
+        let [gl, gm, gh, em] = mv.eq[f];
+        let mut y = v;
+        if em != 0.0 {
+            let tops = tops.hi_hi(tops);
+            let wet = bass * V4::splat(gl) + mids * V4::splat(gm) + tops * V4::splat(gh);
+            let em = V4::splat(em);
+            y = v * (one - em) + wet * em;
+            y = y.lo_lo(y);
+        }
+        let (low, band) = s5.tick(y);
+        let [wl, wh, ..] = mv.wet[f];
+        if wl != 0.0 || wh != 0.0 {
+            let high = s5.high(y, low, band);
+            y = y * V4::splat(1.0 - wl - wh) + low * V4::splat(wl) + high.hi_hi(high) * V4::splat(wh);
+        }
+        fr.copy_from_slice(&y.low2());
+    }
+    (iso.x1.ic1, iso.x1.ic2) = s1.state()[0];
+    [(iso.x1_lo.ic1, iso.x1_lo.ic2), (iso.x1_hi.ic1, iso.x1_hi.ic2)] = s2.state();
+    [(iso.ap2.ic1, iso.ap2.ic2), (iso.x2.ic1, iso.x2.ic2)] = s3.state();
+    [(iso.x2_lo.ic1, iso.x2_lo.ic2), (iso.x2_hi.ic1, iso.x2_hi.ic2)] = s4.state();
+    [(lp.ic1, lp.ic2), (hp.ic1, hp.ic2)] = s5.state();
+    if let Some((l, h)) = mv.sweep {
+        lp.set_g(l[0] + (l[1] - l[0]) * 1.0);
+        hp.set_g(h[0] + (h[1] - h[0]) * 1.0);
     }
 }
 

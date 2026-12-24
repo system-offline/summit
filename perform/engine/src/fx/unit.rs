@@ -8,7 +8,7 @@
 //!
 //! Switching the effect while it plays fades the unit out, swaps, and fades back in.
 
-use super::kit::{flush, smoothstep, Line, OnePole, Ramp, Reverb, Ring, Rng, Shifter};
+use super::kit::{flush, smoothstep, Line, OnePole, Ramp, Reverb, Ring, Rng, Shifter, REV_RUN};
 use super::{beat_step, Clock, FxKind, FxSnap, FX_UNITS, MASTER, MAX_MS};
 use crate::dsp::{Smooth, Svf};
 
@@ -327,24 +327,28 @@ impl FxUnit {
         }
     }
 
+    /// [perf] The per-frame step of a delay time glide (`smooth_delay`), worked out once a block.
+    fn delay_step(&self, tau_s: f64) -> f64 {
+        1.0 - (-1.0 / (tau_s * self.sr as f64)).exp()
+    }
+
     #[inline]
-    fn smooth_delay(&mut self, t: f64, tau_s: f64) {
+    fn smooth_delay(&mut self, t: f64, k: f64) {
         if !self.delay_init {
             self.delay_s = t;
             self.delay_init = true;
         }
-        let k = 1.0 - (-1.0 / (tau_s * self.sr as f64)).exp();
         self.delay_s += (t - self.delay_s) * k;
     }
 
     fn echo(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
         let kind = self.kind;
-        let tau = if kind == FxKind::Spiral { 0.3 } else { 0.06 };
+        let step = self.delay_step(if kind == FxKind::Spiral { 0.3 } else { 0.06 });
         for f in 0..n {
             let d = self.depth_s.next();
             let m = self.env.next();
             let kf = self.kfade.next();
-            self.smooth_delay(t, tau);
+            self.smooth_delay(t, step);
             let (fb, level) = match kind {
                 FxKind::Echo => (0.25 + 0.55 * d, d),
                 FxKind::Delay => (0.12 * d, d),
@@ -376,11 +380,12 @@ impl FxUnit {
     }
 
     fn ping_pong(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
+        let step = self.delay_step(0.06);
         for f in 0..n {
             let d = self.depth_s.next();
             let m = self.env.next();
             let kf = self.kfade.next();
-            self.smooth_delay(t, 0.06);
+            self.smooth_delay(t, step);
             let fb = 0.4 + 0.45 * d;
             let tap = self.ring.tap(self.delay_s);
             let mono = 0.5 * (buf[2 * f] + buf[2 * f + 1]) * m * kf;
@@ -398,14 +403,29 @@ impl FxUnit {
         // Beat time sets the decay (RT60), the knob the amount.
         let rt = (t / self.sr as f64).clamp(0.4, 10.0) as f32;
         self.rev.set(rt, 0.35);
-        for f in 0..n {
-            let d = self.depth_s.next();
-            let m = self.env.next();
-            let kf = self.kfade.next();
-            let w = self.rev.tick(buf[2 * f] * m * kf, buf[2 * f + 1] * m * kf);
-            *peak = peak.max(w[0].abs()).max(w[1].abs());
-            buf[2 * f] += w[0] * d * 1.4 * kf;
-            buf[2 * f + 1] += w[1] * d * 1.4 * kf;
+        // [perf] The reverb takes its frames sixteen at a time; the controls go along beside them.
+        let mut wet = [0f32; 2 * REV_RUN];
+        let mut gain = [(0f32, 0f32); REV_RUN];
+        for buf in buf[..2 * n].chunks_mut(2 * REV_RUN) {
+            for ((x, w), g) in buf.chunks_exact(2).zip(wet.chunks_exact_mut(2)).zip(&mut gain) {
+                let d = self.depth_s.next();
+                let m = self.env.next();
+                let kf = self.kfade.next();
+                (w[0], w[1]) = (x[0] * m * kf, x[1] * m * kf);
+                *g = (d, kf);
+            }
+            if buf.len() == wet.len() {
+                self.rev.run(&mut wet);
+            } else {
+                for w in wet[..buf.len()].chunks_exact_mut(2) {
+                    w.copy_from_slice(&self.rev.tick(w[0], w[1]));
+                }
+            }
+            *peak = peak.max(crate::simd::peak(&wet[..buf.len()]));
+            for ((x, w), (d, kf)) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&gain) {
+                x[0] += w[0] * d * 1.4 * kf;
+                x[1] += w[1] * d * 1.4 * kf;
+            }
         }
     }
 
@@ -417,11 +437,12 @@ impl FxUnit {
         } else if !self.on && self.helix == HelixPhase::Engaged {
             self.helix = HelixPhase::Released;
         }
+        let step = self.delay_step(0.2);
         for f in 0..n {
             let d = self.depth_s.next();
             let m = self.env.next();
             let kf = self.kfade.next();
-            self.smooth_delay(t, 0.2);
+            self.smooth_delay(t, step);
             let tap = self.ring.tap(self.delay_s);
             let x = [buf[2 * f], buf[2 * f + 1]];
             let (inp, fb) = match self.helix {
@@ -530,10 +551,14 @@ impl FxUnit {
     }
 
     fn pitch(&mut self, buf: &mut [f32], n: usize) {
+        let mut last = (f32::NAN, 1.0);
         for f in 0..n {
             let d = self.depth_s.next();
             let m = self.env.next() * self.kfade.next();
-            let ratio = 2f64.powf((d as f64 - 0.5) * 24.0 / 12.0);
+            if last.0 != d {
+                last = (d, 2f64.powf((d as f64 - 0.5) * 24.0 / 12.0)); // [perf] (only while the knob moves)
+            }
+            let ratio = last.1;
             let x = [buf[2 * f], buf[2 * f + 1]];
             let y = self.shifter.tick(x[0], x[1], ratio);
             for c in 0..2 {
