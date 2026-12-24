@@ -19,9 +19,9 @@ import SwiftUI
     /// the phones mode and the master line.
     private var dense: Bool { deckCount >= 6 }
 
-    private let top = PKView()
+    private let top = PKThrough()
     /// The padded content (SwiftUI's VStack), centred vertically in the row like the HStack placed it.
-    private let inner = PKView()
+    private let inner = PKThrough()
     private var knobs: [[PKKnobCell]] = []    // [side][4]
     private var trims: [PKKnobCell] = []
     private var faders: [PKChannelFader] = []
@@ -348,6 +348,13 @@ import SwiftUI
         place(inner, CGRect(x: ((bounds.width - IW) / 2).rounded(), y: iy, width: IW, height: y))
         return y
     }
+}
+
+/// A container that never takes the mouse itself, only its children do: the row of channels reaches over the TRIM knobs
+/// (they sit in the free space there). The window then took the empty row for the view pressed, and TRIM heard of a drag only
+/// while the pointer was still over it: it turned a little and stopped.
+@MainActor final class PKThrough: PKView {
+    override func hitTest(_ point: NSPoint) -> NSView? { let v = super.hitTest(point); return v === self ? nil : v }
 }
 
 /// One knob with its label above (PerformKnob): label (labelStyle 9, tracking 1), dial, value readout.
