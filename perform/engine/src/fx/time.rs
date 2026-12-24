@@ -537,7 +537,9 @@ impl Roll {
                     self.size = size;
                     self.free = to as f64;
                     if self.anchor + to > w - 1 {
-                        // Not recorded yet: from the longer loop's own start.
+                        // Not recorded yet: from the longer loop's own start, or as far back as there is anything (a loop
+                        // begun before the recording was silence, over and over).
+                        let to = to.min(w - 1 - first).max(0);
                         self.anchor = w - 1 - to;
                         self.pos = to;
                         self.early = -1;

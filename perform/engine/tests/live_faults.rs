@@ -74,3 +74,30 @@ fn loading_over_a_closed_filter_does_not_click() {
     let y = render(&mut c, secs(0.3));
     assert!(corner(&y) < 0.002, "a corner of {}", corner(&y));
 }
+
+/// A roll begun with next to nothing recorded (just chosen, or a build knob flung over), then made shorter: its loop lay
+/// before the recording, and it rolled silence.
+#[test]
+fn a_roll_changed_at_once_is_not_silent() {
+    use perform_engine::fx::BuildKind;
+    for build in [false, true] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(200.0, 10.0, 0.5), Some(120.0));
+        send(&mut h, &[Command::Play { deck: 0 }, Command::BuildSelect { kind: BuildKind::Roll }, Command::FxDepth { unit: 0, value: 1.0 }, Command::FxChannel { unit: 0, channel: 0 }]);
+        render(&mut c, secs(1.2));
+        if build {
+            send(&mut h, &[Command::Build { deck: 0, value: 1.0 }]);
+        } else {
+            send(&mut h, &[Command::FxSelect { unit: 0, kind: FxKind::Roll }, Command::FxBeats { unit: 0, beats: 0.25 }, Command::FxOn { unit: 0, on: true }]);
+            render(&mut c, 256);
+            send(&mut h, &[Command::FxBeats { unit: 0, beats: 1.0 }]);
+            render(&mut c, 256);
+            send(&mut h, &[Command::FxBeats { unit: 0, beats: 0.25 }]);
+        }
+        render(&mut c, secs(0.3));
+        let y = render(&mut c, secs(1.0));
+        let quietest = y.chunks(secs(0.05) * 2).map(rms).fold(1.0, f32::min);
+        assert!(quietest > 0.05, "build {build}: down to {quietest}");
+    }
+}
