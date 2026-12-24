@@ -278,6 +278,8 @@ pub struct Deck {
     tail_left: usize,
     tail_tempo: f64,
     tail_due: bool,
+    /// The tail is ready (varispeed's own, when key lock comes on): priming keeps it.
+    tail_ready: bool,
     /// Waiting (silent) for its turn to prime.
     prime_wait: bool,
 }
@@ -467,6 +469,7 @@ impl Deck {
             tail_left: 0,
             tail_tempo: 1.0,
             tail_due: false,
+            tail_ready: false,
             prime_wait: false,
         }
     }
@@ -505,6 +508,9 @@ impl Deck {
                     }
                 } else {
                     self.render_vari(chunk, m, lanes);
+                    if self.tail_left > 0 && !lanes {
+                        self.mix_tail(chunk, m);
+                    }
                     self.apply_fade(chunk, m, lanes);
                     if lanes {
                         self.run_lanes(chunk, m, fx, false);
@@ -754,6 +760,7 @@ impl Deck {
         if want_stretch != self.using_stretch {
             self.using_stretch = want_stretch;
             self.pending_resync = true;
+            (self.tail_left, self.tail_ready, self.tail_due) = (0, false, false);
         }
         if self.pending_resync {
             self.pending_resync = false;
@@ -1457,6 +1464,10 @@ impl Deck {
             self.bend_and_filter(m);
             return;
         }
+        #[cfg(feature = "keylock")]
+        if self.switch_path(m) {
+            return;
+        }
         // Jumps while playing on the varispeed path: splice with a short crossfade instead of
         // dipping to silence (no gap, no click).
         if self.running
@@ -1501,6 +1512,72 @@ impl Deck {
             }
         }
         self.bend_and_filter(m);
+    }
+
+    /// Key lock on or off (or a hand on the platter, reverse) while playing: the new path comes in under a
+    /// short crossfade from the old one, where the deck used to dip to silence for 8 ms. With no FFT burst
+    /// left in this callback the old path plays on and the switch lands a callback later.
+    #[cfg(feature = "keylock")]
+    fn switch_path(&mut self, m: usize) -> bool {
+        let to_stretch = self.want_stretch();
+        if !self.running
+            || to_stretch == self.using_stretch
+            || !self.stagger
+            || self.legacy_interp
+            || self.fade < 1.0
+            || self.fade_target < 1.0
+            || self.pending_load.is_some()
+            || self.pending_unload
+            || !self.want_running()
+            || self.lanes_on()
+        {
+            return false;
+        }
+        let ready = if to_stretch { self.may_prime(0) && self.xf_left == 0 && self.tail_left == 0 } else { self.primes_left > 0 };
+        if !ready && !self.scratch {
+            self.bend_and_filter(m);
+            return true;
+        }
+        if to_stretch {
+            self.vari_tail();
+        } else {
+            self.primes_left = self.primes_left.saturating_sub(1);
+            self.take_tail();
+        }
+        self.apply_pending();
+        self.tail_left = self.xf_len;
+        self.tail_ready = to_stretch;
+        self.bend_and_filter(m);
+        true
+    }
+
+    /// What varispeed plays next, kept to fade out under the stretcher.
+    #[cfg(feature = "keylock")]
+    fn vari_tail(&mut self) {
+        let Some(track) = self.track.as_ref() else { return };
+        let set = if self.stems.active() { self.stems.set.as_deref() } else { None };
+        let co = self.stems.coefs();
+        for f in 0..self.xf_len {
+            let p = self.pos + f as f64 * self.vel;
+            let y = match set {
+                Some(st) => crate::stems::read(&self.sinc, &track.samples, st, &co, track.frames, p, self.vel, &mut self.taps),
+                None => interp::read(&self.sinc, &track.samples, track.frames, p, self.vel, &mut self.taps),
+            };
+            self.tail[2 * f..2 * f + 2].copy_from_slice(&y);
+        }
+    }
+
+    /// The old place (or the old path) fading out under what plays now.
+    fn mix_tail(&mut self, chunk: &mut [f32], m: usize) {
+        for f in 0..m.min(self.tail_left) {
+            let g = fade_in(1.0 - self.tail_left as f32 / self.xf_len as f32);
+            let o = self.xf_len - self.tail_left;
+            for c in 0..2 {
+                let old = self.tail[2 * o + c];
+                chunk[2 * f + c] = old + (chunk[2 * f + c] - old) * g;
+            }
+            self.tail_left -= 1;
+        }
     }
 
     /// The rest of a control block: nudge, platter speed, filter cutoffs.
@@ -2036,7 +2113,7 @@ impl Deck {
             self.primes_left = self.primes_left.saturating_sub(self.prime_bursts() + self.tail_due as u32);
             if std::mem::take(&mut self.tail_due) {
                 self.take_tail();
-            } else {
+            } else if !std::mem::take(&mut self.tail_ready) {
                 self.tail_left = 0;
             }
             self.prime_stretch();
@@ -2155,15 +2232,7 @@ impl Deck {
         if let Some(st) = self.stretch.as_mut() {
             st.process(&self.in_buf[..2 * in_n], &mut chunk[..2 * m]);
         }
-        for f in 0..m.min(self.tail_left) {
-            let g = fade_in(1.0 - self.tail_left as f32 / self.xf_len as f32);
-            let o = self.xf_len - self.tail_left;
-            for c in 0..2 {
-                let old = self.tail[2 * o + c];
-                chunk[2 * f + c] = old + (chunk[2 * f + c] - old) * g;
-            }
-            self.tail_left -= 1;
-        }
+        self.mix_tail(chunk, m);
         self.lat_push(m, in_n);
         let mut p = self.read_head - if self.legacy_latency { self.stretch_latency(tempo) } else { self.stretch_latency_hist(self.lat_tempo) };
         if let Some((ls, le)) = self.loop_ {
