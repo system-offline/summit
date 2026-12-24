@@ -508,3 +508,23 @@ fn render_blocks(c: &mut Core, frames: usize, n: usize) {
     let mut b = vec![0f32; 2 * n];
     (0..frames / n).for_each(|_| c.render(&mut b));
 }
+
+/// A stem muted before the stems were there: when they came, playing, it was a step in level.
+#[test]
+fn stems_that_come_to_a_muted_deck_do_not_click() {
+    for keylock in [false, true] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        let (mix, zero) = (sine(71.0, 6.0, 0.4), sine(71.0, 6.0, 0.0));
+        h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(mix.clone(), SR, Some(120.0))), gen: 1 }).unwrap();
+        render(&mut c, 256);
+        send(&mut h, &[Command::Keylock { deck: 0, on: keylock }, Command::StemPart { deck: 0, part: 2, action: perform_engine::stems::StemAction::Solo }]);
+        render(&mut c, 2048);
+        send(&mut h, &[Command::Play { deck: 0 }]);
+        let mut y = render(&mut c, secs(0.7131));
+        h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&mix, &zero, &zero], SR, "t")) }).unwrap();
+        y.extend(render(&mut c, secs(0.3)));
+        assert!(corner(&y) < 0.01, "key lock {keylock}: a corner of {}", corner(&y));
+        assert!(rms(&y[y.len() - 4800..]) < 0.01, "(and it is muted then)");
+    }
+}

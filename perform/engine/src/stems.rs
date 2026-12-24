@@ -148,6 +148,11 @@ impl DeckStems {
     }
 
     pub fn attach(&mut self, set: Arc<StemSet>) {
+        if self.set.is_none() {
+            // What was heard until now is the whole mix: a mute or solo chosen before the stems were there comes in from
+            // it, over the usual ramp. (A step in level in the middle of the music.)
+            self.cur = [1.0; 4];
+        }
         self.set = Some(set);
     }
 
