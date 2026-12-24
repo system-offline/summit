@@ -496,6 +496,8 @@ final class PerformModel {
     /// A new engine in place of the running one, quietly (the caller made sure nothing is loaded or sounding).
     func restartEngine() {
         guard engine != nil, pendingEngine == nil else { return }
+        // The mixer as it stands (faders, EQ and filter knobs set before the first track) goes to the new engine.
+        let was = engine?.snapshot()
         driver?.stop()
         driver = nil
         engine = nil
@@ -503,6 +505,18 @@ final class PerformModel {
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
         startAudio()
+        guard let e = engine, let f = was else { return }
+        let cap = Self.volumeCap ?? 1
+        _ = e.trySend(.masterVolume(min(f.masterVolume, cap)))
+        _ = e.trySend(.headphoneVolume(min(f.headphoneVolume, cap)))
+        _ = e.trySend(.cueMix(f.cueMix))
+        _ = e.trySend(.crossfader(f.crossfader))
+        for d in 0..<Self.maxDecks {
+            let x = f.deck(d)
+            _ = e.trySend(.volume(deck: d, value: x.volume))
+            for band in [EQBand.low, .mid, .high] { _ = e.trySend(.eq(deck: d, band: band, value: x.eq(band))) }
+            _ = e.trySend(.filter(deck: d, value: x.filter))
+        }
     }
 
     /// Stop audio: drop the engine (frees the sound card, empties both decks). Undo starts it again and reloads.

@@ -76,9 +76,19 @@ import Testing
         m.matchOutputRateIfIdle(PerformOutputInfo(sampleRate: 48000, deviceSampleRate: 48000, resampling: false))
         m.matchOutputRateIfIdle(PerformOutputInfo(sampleRate: 48000, deviceSampleRate: 16000, resampling: true))
         #expect(m.engine === first)
+        // A fader and a knob set before the first track are still there afterwards.
+        _ = first.trySend(.volume(deck: 1, value: 0.25))
+        _ = first.trySend(.eq(deck: 0, band: .low, value: 0.1))
+        let t0 = Date()
+        while first.snapshot().deck(1).volume != 0.25, Date().timeIntervalSince(t0) < 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         let o = PerformOutputInfo(sampleRate: 48000, deviceSampleRate: 44100, resampling: true, uid: Self.flx.uid)
         m.matchOutputRateIfIdle(o)
         #expect(m.engine != nil && m.engine !== first && m.audioOn)
+        if let e = m.engine {
+            let t1 = Date()
+            while e.snapshot().deck(1).volume != 0.25, Date().timeIntervalSince(t1) < 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+            #expect(e.snapshot().deck(1).volume == 0.25 && e.snapshot().deck(0).eqLow == 0.1)
+        }
         // Once for each output and rate.
         let second = m.engine
         m.matchOutputRateIfIdle(o)
