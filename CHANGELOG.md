@@ -35,6 +35,9 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **New effects:** Pump (the sidechain breathing, with the kick left whole) and an eight-step gate with six patterns. FREEZE holds the reverb's tail as an endless pad while you change the track.
 - **Filter characters:** Smooth, Classic, Warm and Acid. The filter is never clearly louder than the track it filters, and its Drive stays at the same loudness.
 - **DDJ-FLX10 and DDJ-FLX4:** buttons that did nothing now work: LOAD, SLIP, tempo reset, crossfader assign and memory cues, and the FLX4's effect select, beat and channel switches.
+- **Echo out onto the next track:** an echo left ringing over the next track moves onto that track's beat by itself. Echoes have wider, brighter repeats and end within about 8 beats of OFF, and moving an effect unit to another channel no longer clicks.
+- **Reverb and Space take over at full** while the track steps back.
+- **XDJ-AZ:** pressing VINYL with a hand on the platter no longer leaves the deck silent.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
