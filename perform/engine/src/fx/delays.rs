@@ -239,8 +239,9 @@ impl Delays {
             let fl = s.flutter * (1.0 + 0.4 * amp) * ((2.0 * PI * self.ph[0]).sin() + 0.6 * (2.0 * PI * self.ph[1]).sin());
             // (Not more than a very short time can take.)
             let ms = 0.001 * self.sr * (self.at as f32 / (0.02 * self.sr)).min(1.0);
-            for (c, side) in [0.2, -0.2].into_iter().enumerate() {
-                let to = ms * (s.drift * (both + side * apart) + fl);
+            // (Left and right part by 10 µs a pass: wider as it rings, still whole in mono.)
+            for (c, side) in [0.01, -0.01].into_iter().enumerate() {
+                let to = ms * (s.drift * both + side * apart + fl);
                 self.wow_step[c] = (to - self.wow[c]) / CTL as f32;
             }
         } else {
