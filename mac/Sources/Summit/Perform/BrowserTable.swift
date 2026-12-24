@@ -604,6 +604,13 @@ final class PerformBrowserNSTable: NSTableView {
         r is PerformLoadButtonsCell || super.validateProposedFirstResponder(r, for: e)
     }
 
+    /// The rows draw their own text, so a press lands on the row view, which takes no focus: after a search the keys stayed
+    /// in the search field.
+    override func mouseDown(with e: NSEvent) {
+        if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
+        super.mouseDown(with: e)
+    }
+
     override func keyDown(with e: NSEvent) {
         switch e.keyCode {
         case 36, 76: MainActor.assumeIsolated { coordinator?.activateSelection() }
