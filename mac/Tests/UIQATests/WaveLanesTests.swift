@@ -58,6 +58,44 @@ extension UIQA {
         }
     }
 
+    /// Hot cues at the closest, usual and widest zoom, and in the overview: every one in view shows its color on a dark edge.
+    @Test func hotCuesStandOutAtEveryZoom() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            try await Self.waves(2)
+            let r = try #require(PerformWaveRenderer.shared), m = PerformModel.shared
+            let w = 2660, zooms: [Double] = [8, 32, 128, 0], lh = 98
+            var lanes: [WaveLane] = []
+            for (k, z) in zooms.enumerated() {
+                var d = m.decks[0]
+                for i in 0..<8 { d.hotcues[i] = 4 + Double(i) * 6.5 }
+                var inp = WaveInput(kind: z > 0 ? .zoom : .overview, deck: 0, d: d, ph: 30, zoom: max(z, 8), beatOffset: 0, loop: nil,
+                                    gen: m.waveGen[0], wave: m.waveforms[0], hover: false, hoverX: nil, scale: 2)
+                inp.offscreen = true
+                lanes.append(WaveLane(input: inp, y: Float(k * (lh + 2)), height: Float(lh)))
+            }
+            let H = zooms.count * (lh + 2) - 2
+            let px = [UInt8](try #require(PerformWaveView.pixels(r, lanes, width: w, height: H)))
+            if let dir = ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS"],
+               let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: H, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                          colorSpaceName: .deviceRGB, bytesPerRow: w * 4, bitsPerPixel: 32), let to = rep.bitmapData {
+                for i in 0..<(w * H) { to[i * 4] = px[i * 4 + 2]; to[i * 4 + 1] = px[i * 4 + 1]; to[i * 4 + 2] = px[i * 4]; to[i * 4 + 3] = 255 }
+                try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hot-cues.png"))
+            }
+            let dur = m.decks[0].duration
+            for (k, z) in zooms.enumerated() {
+                for i in 0..<8 {
+                    let t = 4 + Double(i) * 6.5, x = z > 0 ? Double(w) / 2 + (t - 30) / z * Double(w) : t / dur * Double(w)
+                    guard x > 20, x < Double(w) - 60, abs(t - 30) > 0.5 else { continue }
+                    let c = PerformColors.pads[i], at = ((k * (lh + 2) + lh / 4) * w + Int(x)) * 4   // on the line, above the flag
+                    let off = abs(Int(px[at + 2]) - Int(c >> 16 & 255)) + abs(Int(px[at + 1]) - Int(c >> 8 & 255)) + abs(Int(px[at]) - Int(c & 255))
+                    #expect(off < 40, "cue \(i + 1) at \(z) s: its line isn't its color (off by \(off))")
+                }
+            }
+        }
+    }
+
     @Test func aChangedLaneIsRedrawnAndAStillOneKept() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()

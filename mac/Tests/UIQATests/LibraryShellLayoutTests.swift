@@ -150,6 +150,40 @@ extension UIQA {
 
     // MARK: sidebar
 
+    /// Real clicks: "Hide sidebar" on the sidebar gives its room to the screen, "Show sidebar" brings it back.
+    @Test func hideAndShowSidebarByClicking() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            try await Self.withDefaults(["sidebar.width", "sidebar.collapsed"]) {
+                ShellPrefs.collapsed = false
+                let app = try Self.app(Route(.perform))
+                let size = UIHost.fullScreen1512
+                let h = UIHost(size: size) { RootView().environment(app) }
+                defer { h.close() }
+                await Task.yield()
+                h.pump(0.7)
+                func click(_ anchor: String) throws {
+                    let f = try #require(h.frame(anchor), "no \(anchor)")
+                    #expect(CGRect(origin: .zero, size: size).contains(f), "\(anchor) is off screen: \(f)")
+                    for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let e = try #require(NSEvent.mouseEvent(with: t, location: NSPoint(x: f.midX, y: size.height - f.midY), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                windowNumber: h.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                        h.window.sendEvent(e)
+                    }
+                    h.pump(0.6)
+                }
+                Self.shot(h, "sidebar-shown")
+                try click("sidebar.hide")
+                #expect(ShellPrefs.collapsed)
+                #expect((h.frame("sidebar.toggle")?.minX ?? 999) < 30, "the screen didn't take the sidebar's room")
+                Self.shot(h, "sidebar-hidden")
+                try click("sidebar.toggle")
+                #expect(!ShellPrefs.collapsed)
+                #expect((h.frame("sidebar.toggle")?.minX ?? 0) > 150, "the sidebar didn't come back")
+            }
+        }
+    }
+
     @Test func collapsedSidebarCanBeRestoredAndTopBarHasNoGap() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()
@@ -172,7 +206,8 @@ extension UIQA {
                     }
                     // No traffic lights in a full-screen (here: borderless) window: no 64 pt gap before Back.
                     if let b = h.frame("topbar.back") {
-                        #expect(b.minX < 60, "\(tag): Back starts at x = \(b.minX): a traffic-light gap is kept where there are none")
+                        #expect(b.minX < (h.frame("sidebar.toggle")?.maxX ?? 0) + 24, "\(tag): Back starts at x = \(b.minX): a traffic-light gap is kept where there are none")
+                        #expect((h.frame("sidebar.toggle")?.minX ?? 99) < 30, "\(tag): a traffic-light gap is kept where there are none")
                     }
                     h.close()
                 }

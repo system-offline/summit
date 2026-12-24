@@ -5,12 +5,13 @@ import QuartzCore
 import SummitUI
 import SwiftUI
 
-/// Zoom of the scrolling waveforms (seconds across the lane), shared by both decks so beats line up. 2–64 s.
+/// Zoom of the scrolling waveforms (seconds across the lane), shared by both decks so beats line up. 2–128 s.
 @MainActor
 enum PerformWaveZoom {
+    static let range = 2.0...128.0
     static var seconds: Double = {
         let v = (FastPrefs.read("perform.zoom") as Double?) ?? 0
-        return v >= 2 && v <= 64 ? v : 8
+        return range.contains(v) ? v : 8
     }() {
         didSet {
             guard seconds != oldValue else { return }
@@ -24,7 +25,7 @@ enum PerformWaveZoom {
         }
     }
     private static var save: Timer?
-    static func zoom(by factor: Double) { seconds = min(max(seconds * factor, 2), 64) }
+    static func zoom(by factor: Double) { seconds = min(max(seconds * factor, range.lowerBound), range.upperBound) }
 }
 
 /// One deck's waveform: `.zoom` (scrolling, playhead centred, beat grid) or `.overview` (whole track). Click jumps (on the
@@ -353,15 +354,16 @@ final class PerformWaveView: NSView, PerformFrameSink {
         swap(&rects, &under)   // `under` is done; `rects` is empty
         swap(&rects, &over)
 
-        // Beat grid (zoomed only; hidden above 200 beats in view).
+        // Beat grid (zoomed only; above 200 beats in view only the bars, fainter).
         if kind == .zoom, d.loaded, let beats = inp.beats {
             // [sync] Dynamic grid: each beat where it is; low-confidence beats greyed.
-            if beats.count <= 400 {
-                for b in beats where b.time >= 0 && b.time <= dur && rects.count < PerformWaveView.maxRects - 60 {
+            let barsOnly = beats.count > 400   // (the list reaches a screen to each side: twice what is in view)
+            if beats.count <= 2000 {
+                for b in beats where (!barsOnly || b.inBar == 1) && b.time >= 0 && b.time <= dur && rects.count < PerformWaveView.maxRects - 60 {
                     let bx = x(b.time)
                     let a: Float = b.unsure ? 0.35 : 1
                     if b.inBar == 1 {
-                        add(bx - 0.5 * s, 0, bx + 0.5 * s, H, SIMD4(1, 1, 1, 0.28 * a))
+                        add(bx - 0.5 * s, 0, bx + 0.5 * s, H, SIMD4(1, 1, 1, (barsOnly ? 0.16 : 0.28) * a))
                     } else {
                         add(bx - 0.5 * s, 0, bx + 0.5 * s, H * 0.14, SIMD4(1, 1, 1, 0.22 * a))
                         add(bx - 0.5 * s, H * 0.86, bx + 0.5 * s, H, SIMD4(1, 1, 1, 0.22 * a))
@@ -372,21 +374,23 @@ final class PerformWaveView: NSView, PerformFrameSink {
             let len = 60 / bpm
             let off = inp.beatOffset
             let tEnd = tStart + Double(W) * secPerPx
-            if (tEnd - tStart) / len <= 200 {
-                var n = Int(((tStart - off) / len).rounded(.up))
+            let inView = (tEnd - tStart) / len
+            if inView <= 1000 {
+                let step = inView > 200 ? 4 : 1
+                var n = Int(((tStart - off) / len / Double(step)).rounded(.up)) * step
                 while true {
                     let t = off + Double(n) * len
                     if t > tEnd || rects.count > PerformWaveView.maxRects - 60 { break }
                     if t >= 0 && t <= dur {
                         let bx = x(t)
                         if n % 4 == 0 {
-                            add(bx - 0.5 * s, 0, bx + 0.5 * s, H, SIMD4(1, 1, 1, 0.28))
+                            add(bx - 0.5 * s, 0, bx + 0.5 * s, H, SIMD4(1, 1, 1, step > 1 ? 0.16 : 0.28))
                         } else {
                             add(bx - 0.5 * s, 0, bx + 0.5 * s, H * 0.14, SIMD4(1, 1, 1, 0.22))
                             add(bx - 0.5 * s, H * 0.86, bx + 0.5 * s, H, SIMD4(1, 1, 1, 0.22))
                         }
                     }
-                    n += 1
+                    n += step
                 }
             }
         }
@@ -416,19 +420,22 @@ final class PerformWaveView: NSView, PerformFrameSink {
             if kind == .zoom { add(cx - tw, H - tw * 1.1, cx + tw, H, SIMD4<Float>(hex: PerformColors.cue), kind: 3) }
         }
 
-        // Hot cues: line + numbered flag.
+        // Hot cues: a solid line and a big numbered flag, both in the pad's color with a dark edge around them: the pads'
+        // blues and greens are the waveform's own colors, so without the edge the marks sank into it.
         if d.loaded {
-            let fh: Float = (kind == .zoom ? 13 : 10) * s
-            let fw: Float = (kind == .zoom ? 12 : 9) * s
+            let fh = min((kind == .zoom ? 17 : 12) * s, H * 0.7)
+            let fw = fh * 0.95, line: Float = (kind == .zoom ? 1.25 : 0.75) * s, edge: Float = (kind == .zoom ? 2 : 1) * s
+            let dark = SIMD4<Float>(hex: 0x020814)
             for i in 0..<8 {
                 guard let t = d.hotcues[i] else { continue }
                 let hx = x(t)
                 let c = SIMD4<Float>(hex: PerformColors.pads[i])
-                add(hx - 0.5 * s, 0, hx + 0.5 * s, H, c.alpha(0.7))
-                let fy: Float = kind == .zoom ? H - fh : H - fh
-                add(hx, fy, hx + fw, fy + fh, c)
-                add(hx + fw * 0.08, fy + fh * 0.05, hx + fw * 0.92, fy + fh * 0.95, SIMD4<Float>(hex: 0x020814), kind: 1,
-                    uv: PerformWaveRenderer.atlasUV(i))
+                let fy = H - fh, fx0 = hx - line
+                add(hx - line - edge, 0, hx + line + edge, H, dark.alpha(0.8))
+                add(fx0 - edge, fy - edge, fx0 + fw + edge, H, dark)
+                add(hx - line, 0, hx + line, H, c)
+                add(fx0, fy, fx0 + fw, H, c)
+                add(fx0 + fw * 0.06, fy + fh * 0.03, fx0 + fw * 0.94, fy + fh * 0.97, dark, kind: 1, uv: PerformWaveRenderer.atlasUV(i))
             }
         }
 
@@ -580,7 +587,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         PerformWaveZoom.zoom(by: pow(1.15, -Double(dy)))
     }
 
-    /// [fourdeck] Trackpad pinch on the zoom lanes: pinch out = zoom in (same 2–64 s clamp).
+    /// [fourdeck] Trackpad pinch on the zoom lanes: pinch out = zoom in (same 2–128 s clamp).
     override func magnify(with e: NSEvent) {
         model?.wake()   // [uifix] full frame rate while you touch it
         guard kind == .zoom else { super.magnify(with: e); return }

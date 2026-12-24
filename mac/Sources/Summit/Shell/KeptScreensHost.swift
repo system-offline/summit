@@ -483,6 +483,7 @@ struct ScreenFillLayout: Layout {
         registerControllers()   // [akdecks] Controllers
         // [akplaylists] Built ahead in the real window, hidden under the shown screen (`ahead`): the first visit is a
         // visibility toggle. (An off-screen prewarm window cost more to move the screen out of than a cold build.)
+        VeiledDrops.install()   // before any screen is built
         ShellScreens.register(.playlists) { PlaylistsViewController(app: $0, router: $1) }
         // [int] Built ahead, in this order: Lighting (aklight: its parts then come one `Prewarm.next` pass each), Library
         // (aklib), Search (aksearch), Playlists (akplaylists: its lists then grow in, `Prewarm` steps), Perform (when
@@ -518,6 +519,7 @@ extension NSView {
         }
         v.setAccessibilityElement(false)
         v.setAccessibilityHidden(on)
+        if !on { VeiledDrops.shown(v) }
     }
     nonisolated(unsafe) private static var holdKey = 0
     /// [sw-bugs] Keeps a veiled view's layer hidden. AppKit writes its own idea of isHidden into the layer whenever the

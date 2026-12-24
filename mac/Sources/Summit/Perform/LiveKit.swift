@@ -75,7 +75,7 @@ struct PerformScrollTravel {
 }
 
 /// A fader (SummitUI `Fader`'s look: 2 pt track, value fill, 22×6 cap; horizontal: 6×18 cap) drawn with CALayers by
-/// the frame loop. Click or drag puts the cap there (Shift: fine, relative), scroll nudges, double-click resets,
+/// the frame loop. Drag the cap (Shift: fine) or click beside it to put it there, scroll nudges, double-click resets,
 /// hover lights the cap. The value is read untracked (`get`) every frame and redrawn only when it changes.
 @MainActor
 final class PerformLiveFaderView: PerformLiveView {
@@ -91,7 +91,6 @@ final class PerformLiveFaderView: PerformLiveView {
     private var drawn: (f: Double, lit: Bool, size: CGSize)?
     private var hover = false { didSet { if hover != oldValue { redraw() } } }
     private var dragging = false
-    private var fineFrom: (frac: Double, at: CGPoint)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -146,26 +145,42 @@ final class PerformLiveFaderView: PerformLiveView {
         vertical ? 1 - Double(p.y / max(bounds.height, 1)) : Double(p.x / max(bounds.width, 1))
     }
 
+    /// Along the fader, in points: up / right raises.
+    private func along(_ e: NSEvent) -> Double { let p = convert(e.locationInWindow, from: nil); return vertical ? -Double(p.y) : Double(p.x) }
+    private var length: Double { Double(max(vertical ? bounds.height : bounds.width, 1)) }
+    private var hand = PerformHand()
+    private var before = 0.0
+    /// A press beside the cap puts it there. Off: a press never moves it (the tempo: a stray click threw the deck off beat).
+    var jumps = true
+    /// How near a press takes the cap as it is, without moving it.
+    static let grip = 9.0
+
+    /// [r37] The knobs' way of holding the mouse. Catching the cap never moves it, and letting go and grabbing again
+    /// quickly goes on (a click count of 2 used to throw the fader to its default and end the drag).
     override func mouseDown(with e: NSEvent) {
-        if e.clickCount == 2 { set(defaultValue); fineFrom = nil; redraw(); return }
         dragging = true
-        let p = convert(e.locationInWindow, from: nil)
-        if e.modifierFlags.contains(.shift) { fineFrom = (frac, p); redraw() } else { fineFrom = nil; set(frac: fracAt(p)) }
+        before = frac
+        let p = convert(e.locationInWindow, from: nil), shift = e.modifierFlags.contains(.shift)
+        if jumps, !shift, e.clickCount != 2, abs(fracAt(p) - frac) * length > Self.grip { set(frac: fracAt(p)) }
+        hand.begin(frac, at: along(e), clicks: e.clickCount, fine: shift)
+        redraw()
+        PerformHold.follow(self, active: { dragging }, drag: { mouseDragged(with: $0) }, end: { how in
+            if how == .cancelled { set(frac: before) }
+            letGo()
+        })
     }
     override func mouseDragged(with e: NSEvent) {
-        guard dragging else { return }   // [swperf] a hand that moves a pixel during the double-click undid the reset
-        let p = convert(e.locationInWindow, from: nil)
-        if e.modifierFlags.contains(.shift) {
-            if fineFrom == nil { fineFrom = (frac, p) }
-            guard let s = fineFrom else { return }
-            let d = vertical ? -Double(p.y - s.at.y) / Double(max(bounds.height, 1)) : Double(p.x - s.at.x) / Double(max(bounds.width, 1))
-            set(frac: s.frac + d * 0.2)
-        } else {
-            fineFrom = nil
-            set(frac: fracAt(p))
-        }
+        guard dragging, let f = hand.move(to: along(e), now: frac, per: length, fine: e.modifierFlags.contains(.shift)) else { return }
+        PerformModel.shared.wake()
+        set(frac: f)
     }
-    override func mouseUp(with e: NSEvent) { dragging = false; fineFrom = nil; redraw() }
+    override func mouseUp(with e: NSEvent) { letGo() }
+    private func letGo() {
+        guard dragging else { return }
+        dragging = false
+        if hand.end() { set(defaultValue) }
+        redraw()
+    }
     override func scrollWheel(with e: NSEvent) {
         let d = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 8
         let fine = e.modifierFlags.contains(.shift) ? 0.2 : 1

@@ -22,6 +22,8 @@ import SummitUI
     private let footLine = NSView()
     private let settingsRow: ShellNavRow
     private let badge = ShellConnectionBadge()
+    /// Hides this sidebar; the top bar's button brings it back.
+    private let hide = ShellIconButton(symbol: "chevron.left.2", size: 12)
     private var nodes: [Node] = []
     private var rows: [Screen: ShellNavRow] = [:]
     private var headers: [Int: ShellSectionHeader] = [:]
@@ -81,7 +83,11 @@ import SummitUI
 
         settingsRow.onClick = { [weak model] in model?.router.go(.settings) }
         settingsRow.menu = SummitMenu.lazy { [weak self] in self?.menuItems(.settings) ?? [] }
-        [scroll, brandIcon, brandText, footLine, settingsRow, badge].forEach(addSubview)
+        [scroll, brandIcon, brandText, footLine, settingsRow, hide, badge].forEach(addSubview)
+        hide.title = L("shell.hideSidebarWord", en: "Hide sidebar")
+        hide.help = L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)")
+        hide.action = { ShellPrefs.toggleCollapsed() }
+        hide.uiAnchor("sidebar.hide")
         rebuild()
 
         let r = model.router
@@ -129,6 +135,7 @@ import SummitUI
             settingsRow.compact = compact
             badge.compact = compact
             brandText.isHidden = compact
+            hide.title = compact ? nil : L("shell.hideSidebarWord", en: "Hide sidebar")
             for h in headers.values { h.compact = compact }
             outline.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<outline.numberOfRows))
         }
@@ -191,7 +198,9 @@ import SummitUI
         let badgeH: CGFloat = 14
         let badgeY = h - Tokens.s2 - badgeH
         put(badge, CGRect(x: compact ? 0 : Tokens.s4, y: badgeY, width: compact ? w : w - Tokens.s4 * 2, height: badgeH))
-        let settingsY = badgeY - Tokens.s2 - 30
+        let hs = hide.side, hideY = badgeY - Tokens.s2 - hs.height
+        put(hide, CGRect(x: compact ? ((w - hs.width) / 2).rounded() : Tokens.s4 - 8, y: hideY, width: hs.width, height: hs.height))
+        let settingsY = hideY - Tokens.s1 - 30
         put(settingsRow, CGRect(x: 0, y: settingsY, width: w, height: 30))
         let px = 1 / (window?.backingScaleFactor ?? 2)
         put(footLine, CGRect(x: 0, y: settingsY - Tokens.s1 - px, width: w, height: px))
