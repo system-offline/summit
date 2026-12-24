@@ -276,7 +276,7 @@ extension UIQA {
             #expect(!fx.frozen[0])
             // Another effect chosen while it is held (a controller): it lets go.
             try hand.send(.leftMouseDown, fr, CGPoint(x: 10, y: 12)); h.pump(0.1)
-            fx.select(0, "echo"); h.pump(0.2)
+            fx.select(0, "flanger"); h.pump(0.2)
             #expect(!fx.frozen[0], "the view went away: let go")
             fx.setOn(0, false); fx.setSteps(0, 0x55)
         }
