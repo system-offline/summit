@@ -489,7 +489,8 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     /// Return or ↓ in the filter: the first song found is picked and the list has the keys. A big library's list comes a
     /// moment after the last letter: wait for it, unless the hand has gone elsewhere.
     func filterToList(_ tries: Int = 40) -> Bool {
-        guard tab != .artists, let pane = currentPane else { return false }
+        if tab == .artists { return artists?.openFirst() ?? false }
+        guard let pane = currentPane else { return false }
         let r = browse.listResult(tab, library)
         if browse.listSettled(tab, library), let t = pane.displayed?.tableView, pane.tracks.count == r.tracks.count, t.numberOfRows == r.tracks.count {
             guard t.numberOfRows > 0 else { return true }

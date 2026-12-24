@@ -218,6 +218,33 @@ extension UIQA {
         }
     }
 
+    /// Artists: Return and ↓ in the filter open the first artist found and give the artist list the keys.
+    @Test func returnInTheArtistFilterOpensTheFirstFound() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let b = BrowseModel.shared, was = b.artist
+            b.filter = ""; b.artist = nil; defer { b.filter = ""; b.artist = was }
+            let app = AppModel(route: Route(.library, "artists"), snapshot: true)
+            app.library.apply(try ResponsivenessTests.payload(3_000))
+            let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+            defer { h.close() }
+            h.pump(1.5)
+            let hand = PerformDragTests.Hand(h: h), all = b.filterArtists(app.library, "")
+            try #require(all.count > 3)
+            for (want, c, k) in [(all[all.count - 1], "\r", 36), (all[1], "\u{F701}", 125)] as [(LibraryStore.Artist, String, UInt16)] {
+                let field = try #require(PerformSetTests.find(h.window.contentView, LibFilterTextField.self).first { !$0.isHiddenOrVeiled && $0.visibleRect.width > 20 })
+                #expect(h.window.makeFirstResponder(field))
+                (field.currentEditor() as? NSTextView)?.insertText(want.name, replacementRange: NSRange(location: 0, length: field.stringValue.utf16.count))
+                h.pump(0.4)
+                let first = try #require(b.filterArtists(app.library, b.filter).first)
+                #expect(b.filter == want.name)
+                NSApp.sendEvent(hand.key(c, k)); NSApp.sendEvent(hand.key(c, k, .keyUp)); h.pump(0.4)
+                #expect(b.artist == first.name, "key \(k)")
+                #expect(h.window.firstResponder is NSTableView, "key \(k): the keys are with \(String(describing: h.window.firstResponder))")
+            }
+        }
+    }
+
     /// Library and Playlists: after typing in a search, a click on a song (or Return, ↓ in the Library's own) gives the
     /// list the keys.
     @Test(arguments: ["library", "playlists"]) func aClickOnASongTakesTheKeys(_ screen: String) async throws {

@@ -139,6 +139,18 @@ final class LibArtistsPane: LKView {
         needsLayout = true
     }
 
+    /// Return or ↓ in the filter: the first artist found is opened, and the artist list has the keys.
+    func openFirst() -> Bool {
+        guard let app else { return false }
+        guard let a = browse.filterArtists(app.library, browse.filter).first else { return true }
+        if a.name != browse.artist {
+            browse.artist = a.name
+            owner?.router.go(.library, LibraryRoute.artist(a.name))
+        }
+        if let t = listCoordinator.table { window?.makeFirstResponder(t) }
+        return true
+    }
+
     /// Made ahead (hidden): both tables' visible rows made and drawn.
     func warm() {
         layoutSubtreeIfNeeded()
