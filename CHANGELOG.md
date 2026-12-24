@@ -53,6 +53,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Plug a controller in after starting Summit** and the sound is no longer converted twice, once Summit has seen that controller before. With empty decks Summit changes to a new output's rate by itself, and the sound output settings say when the sound is being converted.
 - **Smash** no longer clicks when the knob is flicked.
 - **Fixed:** sampler pads take dropped sounds every time and survive a damaged file; ejecting a playing deck on the XDJ-AZ goes silent; held pads and buttons always let go; a crash with effects on a stem at key -12 and high speed is gone.
+- **The A to F load buttons** in Perform's track list work with the mouse again. Pinching or scrolling zooms the waveforms over the zoom buttons and deck letters too, and the mouse pointer always comes back after a knob drag, whatever interrupts it.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
