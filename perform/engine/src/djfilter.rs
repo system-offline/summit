@@ -11,6 +11,7 @@
 //!   (nothing rings at 18 kHz, and no bump below 40 Hz for the amplifiers to waste power on).
 //! - WIDTH closes in from the other side (low-pass plus high-pass: a band around the cutoff), with the level made up.
 //! - DRIVE warms what goes in, at about the same loudness (`Soft`, anti-aliased).
+//! - What is left comes up a little as the rest is swept away (the mids stay loud, as in the Syndicate Filter).
 //! - In the centre the sound is untouched, bit for bit.
 //!
 //! What it follows: the one-knob filter with width and a "clean non-linear" resonance of Cytomic's Syndicate
@@ -114,6 +115,9 @@ const DRIVE: f32 = 5.0;
 /// Octaves of travel from the knob's centre over which the resonance comes in: low-pass (from 18 kHz), high-pass
 /// (from 20 Hz: there by 50 Hz, so the kick gets its bump as the bass goes).
 const RES_IN: (f32, f32) = (1.5, 1.3);
+/// The level given back through the sweep: at most this many dB, from this cutoff on, all of it so many octaves further.
+const BODY_LP: (f32, f32, f32) = (3.0, 2000.0, 4.5);
+const BODY_HP: (f32, f32, f32) = (5.0, 90.0, 4.5);
 /// Q of the first stage; of the second at resonance 0 and 1.
 const Q1: f32 = 0.54;
 const Q2: (f32, f32) = (0.95, 12.0);
@@ -220,6 +224,9 @@ impl DjFilter {
         let r = (res.0 + res.1) * come;
         // (A high resonance is turned down a little, so the sweep doesn't jump out.)
         let now = (1.0 / (Q2.0 * (Q2.1 / Q2.0).powf(r)), 1.0 / (1.0 + 0.3 * (r - 0.4).max(0.0)));
+        // Loudness through the sweep: what is left comes up as the rest goes, so it doesn't get thin and small.
+        let up = BODY_LP.0 * near((BODY_LP.1 / self.fc[0]).log2(), BODY_LP.2) + BODY_HP.0 * near((self.fc[1] / BODY_HP.1).log2(), BODY_HP.2);
+        let now = (now.0, now.1 * 10f32.powf(up / 20.0));
         let ((k0, lvl0), (k1, lvl1)) = (self.last.unwrap_or(now), now);
         self.last = Some(now);
         let mut wet = [[0f32; 2]; EQ_BLOCK];
