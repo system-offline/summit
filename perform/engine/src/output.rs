@@ -20,7 +20,6 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::core::{Core, CoreHandle};
-use crate::dsp::hermite;
 use crate::engine::{OutputConfig, OutputDevice};
 
 #[derive(Default, Clone, Debug)]
@@ -1243,6 +1242,7 @@ where
     let health = shared.health.clone(); // [rec]
     let health_err = shared.health.clone();
     let mut clk = crate::health::CallbackClock::new(config.sample_rate);
+    let mut dither = Dither::default();
     device
         .build_output_stream(
             *config,
@@ -1281,6 +1281,7 @@ where
                         },
                         None => out.fill(0.0),
                     }
+                    dither.for_device::<T>(&mut tmp[..2 * n]);
                     for f in 0..n {
                         let (l, r) = (tmp[2 * f], tmp[2 * f + 1]);
                         let o = &mut data[(done + f) * ch..(done + f + 1) * ch];
@@ -1354,6 +1355,7 @@ where
     let health = shared.health.clone(); // [rec]
     let health_err = shared.health.clone();
     let mut clk = crate::health::CallbackClock::new(config.sample_rate);
+    let mut dither = Dither::default();
     device
         .build_output_stream(
             *config,
@@ -1399,6 +1401,7 @@ where
                         Some(r) => r.fill(q, render4),
                         None => render4(q),
                     }
+                    dither.for_device::<T>(q);
                     for f in 0..n {
                         let o = &mut data[(done + f) * ch..(done + f + 1) * ch];
                         for s in o.iter_mut() {
@@ -1464,6 +1467,7 @@ where
     let health = shared.health.clone(); // [rec]
     let health_err = shared.health.clone();
     let mut clk = crate::health::CallbackClock::new(config.sample_rate);
+    let mut dither = Dither::default();
     device
         .build_output_stream(
             *config,
@@ -1502,6 +1506,7 @@ where
                             Some(r) => r.fill(q, render),
                             None => render(q),
                         }
+                        dither.for_device::<T>(q);
                         for f in 0..n {
                             let o = &mut data[(done + f) * ch..(done + f + 1) * ch];
                             write_frame(o, plan, [q[4 * f], q[4 * f + 1]], [q[4 * f + 2], q[4 * f + 3]]);
@@ -1544,104 +1549,125 @@ pub fn interleave_quad(q: &mut [f32], phones: &[f32], master: &[f32]) {
     }
 }
 
-/// N-channel version of [`OutputResampler`] (external-mixer mode). Preallocated; real-time safe.
+/// Streaming rate converter for the output stage (engine rate → device rate, `ch` interleaved channels):
+/// the decks' band-limited sinc (`interp`), so neither images nor aliases reach the device. Only used
+/// when a device refuses the engine rate. Preallocated; real-time safe. Delays by ~20 engine frames.
 pub struct MultiResampler {
     ch: usize,
     step: f64,
-    frac: f64,
-    hist: Vec<f32>,
-    src: Vec<f32>,
-    src_pos: usize,
-    src_len: usize,
+    table: Arc<crate::interp::SincTable>,
+    taps: Vec<f32>,
+    /// Frames the kernel reaches on either side.
+    half: usize,
+    block: usize,
+    /// The last frames pulled (`len` of them), and the next output's place in them.
+    buf: Vec<f32>,
+    len: usize,
+    pos: f64,
 }
 
 impl MultiResampler {
     pub fn new(from: u32, to: u32, block: usize, ch: usize) -> Self {
+        use crate::interp::{SincTable, CUTOFF, MAX_SPEED, MAX_TAPS, ZEROS};
+        let step = from as f64 / to as f64;
+        let half = (ZEROS as f64 / CUTOFF * step.clamp(1.0, MAX_SPEED)).ceil() as usize + 1;
         MultiResampler {
             ch,
-            step: from as f64 / to as f64,
-            frac: 0.0,
-            hist: vec![0.0; 4 * ch],
-            src: vec![0.0; ch * block],
-            src_pos: 0,
-            src_len: 0,
+            step,
+            table: SincTable::get(),
+            taps: vec![0.0; MAX_TAPS],
+            half,
+            block,
+            buf: vec![0.0; ch * (2 * half + 2 + step.ceil() as usize + block)],
+            len: half,
+            pos: half as f64,
         }
     }
 
     /// Fill `out` (interleaved, `ch` channels, device rate), pulling engine-rate audio.
     pub fn fill(&mut self, out: &mut [f32], mut source: impl FnMut(&mut [f32])) {
         let ch = self.ch;
-        for f in 0..out.len() / ch {
-            while self.frac >= 1.0 {
-                if self.src_pos >= self.src_len {
-                    let n = frames_due(self.frac, self.step, out.len() / ch - f).min(self.src.len() / ch);
-                    source(&mut self.src[..ch * n]);
-                    self.src_len = n;
-                    self.src_pos = 0;
+        let total = out.len() / ch;
+        for (f, o) in out.chunks_exact_mut(ch).enumerate() {
+            while self.pos as usize + self.half + 1 > self.len {
+                let drop = (self.pos as usize).saturating_sub(self.half).min(self.len);
+                self.buf.copy_within(ch * drop..ch * self.len, 0);
+                self.len -= drop;
+                self.pos -= drop as f64;
+                // [latency] Only what the rest of `out` uses up: whole blocks of 256 made every fourth callback of a
+                // 64-frame device do the work of four.
+                let last = self.pos + self.step * (total - f - 1) as f64;
+                let n = (last as usize + self.half + 1).saturating_sub(self.len).clamp(1, self.block);
+                source(&mut self.buf[ch * self.len..ch * (self.len + n)]);
+                self.len += n;
+            }
+            o.fill(0.0);
+            if let Some((lo, skip, n, norm)) = crate::interp::kernel(&self.table, self.len, self.pos, self.step, &mut self.taps) {
+                let (w, x) = (&self.taps[skip..skip + n], &self.buf[ch * lo..ch * (lo + n)]);
+                if ch == 2 {
+                    o.copy_from_slice(&crate::interp::dot_stereo(x, w));
+                } else {
+                    for (fr, w) in x.chunks_exact(ch).zip(w) {
+                        for (o, x) in o.iter_mut().zip(fr) {
+                            *o += x * w;
+                        }
+                    }
                 }
-                self.hist.copy_within(ch.., 0);
-                let at = 3 * ch;
-                self.hist[at..at + ch].copy_from_slice(&self.src[ch * self.src_pos..ch * (self.src_pos + 1)]);
-                self.src_pos += 1;
-                self.frac -= 1.0;
+                o.iter_mut().for_each(|o| *o *= norm);
             }
-            let t = self.frac as f32;
-            for c in 0..ch {
-                out[ch * f + c] = hermite(self.hist[c], self.hist[ch + c], self.hist[2 * ch + c], self.hist[3 * ch + c], t);
-            }
-            self.frac += self.step;
+            self.pos += self.step;
         }
     }
 }
 
-/// Engine frames the next `left` device frames use up. [latency] The resamplers rendered whole blocks of 256 whatever
-/// the device asked for: with a 64-frame buffer every fourth callback did the work of four.
-fn frames_due(frac: f64, step: f64, left: usize) -> usize {
-    ((frac + step * left.saturating_sub(1) as f64) as usize).max(1)
-}
-
-/// Streaming rate converter for the output stage (engine rate → device rate), 4-point Hermite.
-/// Preallocated; real-time safe. Only used when a device refuses the engine rate.
-pub struct OutputResampler {
-    step: f64,
-    frac: f64,
-    hist: [[f32; 2]; 4],
-    src: Vec<f32>,
-    src_pos: usize,
-    src_len: usize,
-}
+/// The stereo [`MultiResampler`].
+pub struct OutputResampler(MultiResampler);
 
 impl OutputResampler {
     pub fn new(from: u32, to: u32, block: usize) -> Self {
-        OutputResampler {
-            step: from as f64 / to as f64,
-            frac: 0.0,
-            hist: [[0.0; 2]; 4],
-            src: vec![0.0; 2 * block],
-            src_pos: 0,
-            src_len: 0,
-        }
+        OutputResampler(MultiResampler::new(from, to, block, 2))
     }
 
     /// Fill `out` (interleaved stereo at the device rate), pulling engine-rate audio from `source`.
-    pub fn fill(&mut self, out: &mut [f32], mut source: impl FnMut(&mut [f32])) {
-        for f in 0..out.len() / 2 {
-            while self.frac >= 1.0 {
-                if self.src_pos >= self.src_len {
-                    let n = frames_due(self.frac, self.step, out.len() / 2 - f).min(self.src.len() / 2);
-                    source(&mut self.src[..2 * n]);
-                    self.src_len = n;
-                    self.src_pos = 0;
-                }
-                self.hist = [self.hist[1], self.hist[2], self.hist[3], [self.src[2 * self.src_pos], self.src[2 * self.src_pos + 1]]];
-                self.src_pos += 1;
-                self.frac -= 1.0;
+    pub fn fill(&mut self, out: &mut [f32], source: impl FnMut(&mut [f32])) {
+        self.0.fill(out, source);
+    }
+}
+
+/// 16-bit dither (triangular, 2 LSB wide): rounding error becomes a steady hiss at -96 dBFS instead of
+/// distortion that follows the music. Silence stays silence. Deterministic.
+pub struct Dither(u32);
+
+impl Default for Dither {
+    fn default() -> Self {
+        Dither(0x2545_F491)
+    }
+}
+
+impl Dither {
+    #[inline]
+    fn uniform(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / 16_777_216.0
+    }
+    /// `x` as a 16-bit step count for full scale `m`.
+    #[inline]
+    pub fn step(&mut self, x: f32, m: f32) -> f32 {
+        if x == 0.0 || x.is_nan() {
+            return 0.0;
+        }
+        let d = self.uniform() - self.uniform();
+        (x.clamp(-1.0, 1.0) * m + d).round().clamp(-m, 32_767.0)
+    }
+    /// Before a device that takes 16-bit samples (the conversion itself cuts off the fraction).
+    #[inline]
+    pub fn for_device<T: cpal::SizedSample>(&mut self, x: &mut [f32]) {
+        if T::FORMAT == cpal::SampleFormat::I16 {
+            for v in x {
+                *v = self.step(*v, 32_768.0) / 32_768.0;
             }
-            let t = self.frac as f32;
-            for c in 0..2 {
-                out[2 * f + c] = hermite(self.hist[0][c], self.hist[1][c], self.hist[2][c], self.hist[3][c], t);
-            }
-            self.frac += self.step;
         }
     }
 }

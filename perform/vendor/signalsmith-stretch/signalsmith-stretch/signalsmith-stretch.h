@@ -66,6 +66,33 @@ struct SignalsmithStretch {
 		freqEstimateWeighted = freqEstimateWeight = 0;
 	}
 
+	// [Summit] Carry on exactly as `other` would from here. Both configured the same, without
+	// splitComputation; nothing is allocated (every buffer already has its size).
+	void copyState(const SignalsmithStretch &other) {
+		stft.input = other.stft.input;
+		stft.output = other.stft.output;
+		stashedInput = other.stashedInput;
+		stashedOutput = other.stashedOutput;
+		prevInputOffset = other.prevInputOffset;
+		didSeek = other.didSeek;
+		seekTimeFactor = other.seekTimeFactor;
+		silenceFirst = other.silenceFirst;
+		silenceCounter = other.silenceCounter;
+		channelBands.assign(other.channelBands.begin(), other.channelBands.end());
+		channelPredictions.assign(other.channelPredictions.begin(), other.channelPredictions.end()); // (the last block's energies)
+		blockProcess = other.blockProcess;
+		randomEngine = other.randomEngine;
+		freqMultiplier = other.freqMultiplier;
+		freqTonalityLimit = other.freqTonalityLimit;
+		formantCompensation = other.formantCompensation;
+		formantMultiplier = other.formantMultiplier;
+		invFormantMultiplier = other.invFormantMultiplier;
+		formantBaseFreq = other.formantBaseFreq;
+		freqEstimateWeighted = other.freqEstimateWeighted;
+		freqEstimateWeight = other.freqEstimateWeight;
+		freqEstimate = other.freqEstimate;
+	}
+
 	// Configures using a default preset
 	void presetDefault(int nChannels, Sample sampleRate, bool splitComputation=false) {
 		configure(nChannels, sampleRate*0.12, sampleRate*0.03, splitComputation);

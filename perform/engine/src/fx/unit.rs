@@ -32,6 +32,9 @@ struct Roll {
     /// Seam crossfade from an old read index (frames left).
     xf_from: i64,
     xf_left: i64,
+    /// Nothing was recorded before the loop (the effect was only just picked): its seam is faded after
+    /// the wrap, from what follows the loop, not before it into the lead-in.
+    bare: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -87,6 +90,9 @@ pub struct FxUnit {
     roll: Roll,
     brake: Brake,
     helix: HelixPhase,
+    helix_wet: f32,
+    /// It loops the live signal (not the tail of the last time, still ringing).
+    helix_live: bool,
     quiet: f32,
     tail: bool,
     /// Last block's clock and effect time (snapshot).
@@ -142,6 +148,8 @@ impl FxUnit {
             roll: Roll::default(),
             brake: Brake::default(),
             helix: HelixPhase::Armed,
+            helix_wet: 0.0,
+            helix_live: true,
             quiet: 0.0,
             tail: false,
             clock: Clock::free(sr as f64),
@@ -264,27 +272,37 @@ impl FxUnit {
                 self.phase += err * (n as f64 / (0.05 * self.sr as f64)).min(1.0);
             }
         }
+        // (Before the time is read: the new effect's first block used to run at the old one's.)
+        if let Some(k) = self.next_kind.filter(|_| self.kfade.v == 0.0) {
+            self.switch_to(k);
+        }
         let beats = self.beats();
         let max_t = (self.ring.len() / 2 - 64) as f64;
         let t = if self.ms > 0.0 { self.ms * 0.001 * self.sr as f64 } else { beats / bpf };
         let t = t.clamp(16.0, max_t);
         self.time_frames = t;
         self.env.target = if self.on && self.next_kind.is_none() { 1.0 } else { 0.0 };
-        if self.next_kind.is_some() && self.kfade.v == 0.0 {
-            let k = self.next_kind.unwrap();
-            self.switch_to(k);
-            self.env.target = if self.on { 1.0 } else { 0.0 };
-        }
         // Idle capture effect: just record the dry signal (armed).
         if !self.on && self.env.v == 0.0 && !self.tail && self.next_kind.is_none() && !self.roll.active && !self.brake.active {
             if self.kind.captures() && self.helix != HelixPhase::Released {
                 for f in 0..n {
-                    self.ring.write(buf[2 * f], buf[2 * f + 1]);
+                    let g = if self.kind == FxKind::Helix { self.ring_edge() } else { 1.0 };
+                    self.ring.write(buf[2 * f] * g, buf[2 * f + 1] * g);
                 }
                 self.helix = HelixPhase::Armed;
+                self.helix_wet = 0.0;
             }
             self.phase += n as f64 * bpf;
             return;
+        }
+        // An insert coming on again: what its delay line and filters held is from another place in the track.
+        if self.on && self.env.v == 0.0 && !self.kind.captures() && !self.kind.has_tail() {
+            self.ring.reset_valid();
+            self.shifter.reset();
+            self.svf.reset();
+            self.ph = [[0.0; 2]; 6];
+            self.ph_last = [0.0; 2];
+            self.fl_last = [0.0; 2];
         }
         let mut peak = 0f32;
         match self.kind {
@@ -324,6 +342,17 @@ impl FxUnit {
             }
         } else {
             self.tail = false;
+        }
+    }
+
+    /// A recording that starts fades in over 10 ms: played back whole, its edge would click.
+    #[inline]
+    fn ring_edge(&self) -> f32 {
+        let n = self.ring.valid as f32 / (0.010 * self.sr);
+        if n >= 1.0 {
+            1.0
+        } else {
+            smoothstep(n)
         }
     }
 
@@ -411,12 +440,14 @@ impl FxUnit {
 
     fn helix(&mut self, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
         if self.on && self.helix != HelixPhase::Engaged {
+            self.helix_live = self.helix == HelixPhase::Armed;
             self.helix = HelixPhase::Engaged;
             self.delay_s = t;
             self.delay_init = true;
         } else if !self.on && self.helix == HelixPhase::Engaged {
             self.helix = HelixPhase::Released;
         }
+        let wet_step = 1.0 / (FADE_MS * 0.001 * self.sr);
         for f in 0..n {
             let d = self.depth_s.next();
             let m = self.env.next();
@@ -424,12 +455,18 @@ impl FxUnit {
             self.smooth_delay(t, 0.2);
             let tap = self.ring.tap(self.delay_s);
             let x = [buf[2 * f], buf[2 * f + 1]];
+            // The ring goes over from the live signal to its own loop (and at release to the fading
+            // one) under the on/off ramp: a hard change is a click in the loop, back on every pass.
+            let layer = (1.0 - d) * 0.5 * m;
             let (inp, fb) = match self.helix {
-                HelixPhase::Engaged => ((1.0 - d) * 0.5 * m, 0.985),
-                _ => (0.0, 0.55),
+                HelixPhase::Engaged if self.helix_live => (layer + 1.0 - m, 0.985 * m),
+                _ => (layer, 0.55 + 0.435 * m),
             };
+            let inp = inp * self.ring_edge();
             self.ring.write(x[0] * inp + tap[0] * fb, x[1] * inp + tap[1] * fb);
-            let wet_g = m.max(if self.helix == HelixPhase::Released { 1.0 } else { 0.0 }) * kf;
+            let want = if self.helix == HelixPhase::Released { 1.0 } else { m };
+            self.helix_wet += (want - self.helix_wet).clamp(-wet_step, wet_step);
+            let wet_g = self.helix_wet * kf;
             for c in 0..2 {
                 *peak = peak.max(tap[c].abs());
                 buf[2 * f + c] = x[c] * (1.0 - m * kf * d * 0.9) + tap[c] * wet_g;
@@ -453,7 +490,9 @@ impl FxUnit {
                 // the first pass is the live signal (seamless), later passes repeat it.
                 let ph = if self.ms > 0.0 { 0.0 } else { ((self.phase + f as f64 * bpf) / self.beats()).rem_euclid(1.0) };
                 let pos = ((ph * len as f64).round() as i64).min(self.ring.valid as i64 - 1).max(0);
-                self.roll = Roll { active: true, anchor: self.ring.w as i64 - 1 - pos, len, pos, xf_from: 0, xf_left: 0 };
+                let anchor = self.ring.w as i64 - 1 - pos;
+                let bare = anchor - xf < self.ring.w as i64 - self.ring.valid as i64;
+                self.roll = Roll { active: true, anchor, len, pos, xf_from: 0, xf_left: 0, bare };
             }
             if self.roll.active && self.roll.len != len {
                 // New length: keep going from the same place in the beat, crossfade the jump.
@@ -470,7 +509,7 @@ impl FxUnit {
             if self.roll.active {
                 let r = &mut self.roll;
                 let mut y = self.ring.get(r.anchor + r.pos);
-                if r.pos >= r.len - xf {
+                if r.pos >= r.len - xf && !r.bare {
                     // Seam: fade into the lead-in before the loop start.
                     let g = smoothstep((r.pos - (r.len - xf)) as f32 / xf as f32);
                     let z = self.ring.get(r.anchor + r.pos - r.len);
@@ -486,6 +525,9 @@ impl FxUnit {
                 r.pos += 1;
                 if r.pos >= r.len {
                     r.pos = 0;
+                    if r.bare {
+                        (r.xf_from, r.xf_left) = (r.anchor + r.len, xf);
+                    }
                 }
                 for c in 0..2 {
                     buf[2 * f + c] = x[c] + (y[c] - x[c]) * mm;
@@ -548,6 +590,7 @@ impl FxUnit {
         let period = (t * bpf).max(1e-3); // beats per LFO cycle
         let gate_k = 1.0 - (-1.0 / (0.0012 * sr)).exp();
         let mut lfo = 0f32;
+        let mut lfo_step = 0f32; // (flanger: its delay glides between the LFO's points)
         let mut ap_a = 0f32;
         for f in 0..n {
             let d = self.depth_s.next();
@@ -556,6 +599,10 @@ impl FxUnit {
             if f % 16 == 0 {
                 lfo = (0.5 - 0.5 * (2.0 * std::f64::consts::PI * ph).cos()) as f32;
                 match self.kind {
+                    FxKind::Flanger => {
+                        let next = ph + 16.0 * bpf / period;
+                        lfo_step = ((0.5 - 0.5 * (2.0 * std::f64::consts::PI * next).cos()) as f32 - lfo) / 16.0;
+                    }
                     FxKind::Phaser => {
                         let fc = 200.0 * (4000.0f32 / 200.0).powf(lfo);
                         let tn = (std::f32::consts::PI * fc / sr).tan();
@@ -574,10 +621,10 @@ impl FxUnit {
             }
             match self.kind {
                 FxKind::Flanger => {
-                    let dl = (0.0003 + 0.0045 * lfo) as f64 * sr as f64;
-                    let tap = self.ring.tap(dl.max(1.0));
+                    let dl = (0.0003 + 0.0045 * (lfo + lfo_step * (f % 16) as f32)) as f64 * sr as f64;
                     let fb = 0.7 * d;
                     let x = [buf[2 * f], buf[2 * f + 1]];
+                    let tap = self.ring.tap_or(dl.max(1.0), x);
                     self.ring.write(x[0] + fb * self.fl_last[0], x[1] + fb * self.fl_last[1]);
                     self.fl_last = [flush(tap[0]), flush(tap[1])];
                     let mm = m * (0.5 + 0.5 * d);

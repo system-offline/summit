@@ -105,9 +105,9 @@ pub enum Kind {
 /// - `Limiter` 0.9: gain reduction by the look-ahead limiter; with it off, the soft clip (above −0.9
 ///   dBFS), a waveshaper: harmonic distortion.
 /// - `MasterHeadroom` 0.5: master within 1 dB of 0 dBTP: one hot transition from overs.
-/// - `OutputSrc` 0.8: the output resampler (device refuses the engine rate) is a 4-point Hermite:
-///   images and aliasing at −40…−50 dB, on everything.
-/// - `RecordFormat` 0.6: a 16-bit recording without dither (quantisation distortion near −96 dBFS).
+/// - `OutputSrc` 0.8: the output resampler (device refuses the engine rate) is a
+///   band-limited sinc: images and aliases below −80 dB, the last octave's top edge rounded off.
+/// - `RecordFormat` 0.6: a 16-bit recording (dithered: steady hiss at −96 dBFS).
 /// - `SourceCutoff` 0.8: a missing top octave can't be put back; most audible on hats and air.
 /// - `SourceLossy` 0.6: lossy coding (pre-echo, swirl); small at 256–320 kbps.
 /// - `Stretch` 0.7: phase-vocoder time-stretch (Signalsmith): smeared transients, phasey pads; grows
@@ -154,7 +154,7 @@ fn order(k: Kind) -> usize {
 /// Names of what runs (shown verbatim in the "why" popover).
 pub const ALGO_STRETCH: &str = if cfg!(target_os = "android") { "Signalsmith Stretch, cheaper preset" } else { "Signalsmith Stretch, default preset: 120 ms block, 30 ms hop" };
 pub const ALGO_VARISPEED: &str = "Kaiser-windowed sinc, 16 zero crossings";
-pub const ALGO_OUTPUT_SRC: &str = "4-point Hermite";
+pub const ALGO_OUTPUT_SRC: &str = "band-limited sinc";
 pub const ALGO_FILE_SRC: &str = "rubato FFT resampler, offline at load";
 pub const ALGO_STEMS: &str = "htdemucs (44.1 kHz)";
 
@@ -352,7 +352,7 @@ pub fn master_items(m: &crate::meter::MeterSnap, engine_rate: u32, device_rate: 
     }
     if let Some(dev) = device_rate {
         if dev != engine_rate {
-            v.push(item(Kind::OutputSrc, 0.6, engine_rate as f64).a(dev as f64).text(ALGO_OUTPUT_SRC));
+            v.push(item(Kind::OutputSrc, 0.1, engine_rate as f64).a(dev as f64).text(ALGO_OUTPUT_SRC));
         }
     }
     if let Some(r) = rec {

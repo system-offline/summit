@@ -148,6 +148,10 @@ fn output_resampler_spreads_the_work() {
         let mut out = vec![0f32; 128];
         let mut wide = vec![0f32; 256];
         let (mut worst, mut total) = ([0usize; 2], 0);
+        // The first callback also fetches what the filter looks ahead (once per opened device, under a buffer's worth).
+        let mut first = [0usize; 2];
+        rs.fill(&mut out, |b| first[0] += b.len() / 2);
+        multi.fill(&mut wide, |b| first[1] += b.len() / 4);
         for _ in 0..2000 {
             let mut n = [0; 2];
             rs.fill(&mut out, |b| n[0] += b.len() / 2);
@@ -157,6 +161,7 @@ fn output_resampler_spreads_the_work() {
         }
         let due = (64.0 * from as f64 / to as f64).ceil() as usize + 1;
         println!("[latency] {from} -> {to} Hz, 64 frames: at most {worst:?} engine frames per callback (due {due})");
+        assert!(first.iter().all(|&n| n <= due + 64), "{first:?} engine frames in the first callback, due {due}");
         assert!(worst[0] <= due && worst[1] <= due, "{worst:?} engine frames in one 64-frame callback, due {due}");
         assert!((total as f64 - 2000.0 * 64.0 * from as f64 / to as f64).abs() < 4.0);
     }

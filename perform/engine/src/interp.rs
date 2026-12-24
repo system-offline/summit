@@ -17,12 +17,12 @@
 use std::sync::{Arc, OnceLock};
 
 /// Zero crossings of the sinc on each side of the centre (kernel length at 1× ≈ 2·ZEROS/CUTOFF).
-pub const ZEROS: usize = 16;
+pub const ZEROS: usize = 24;
 /// Table points per zero crossing.
 const OVERSAMPLE: usize = 512;
-/// Cutoff at ≤1× as a fraction of Nyquist (half-amplitude point). Passband is flat to ~18 kHz at
-/// 48 kHz; the transition band ends just above Nyquist, so what does alias folds into 22–24 kHz.
-pub const CUTOFF: f64 = 0.9;
+/// Cutoff at ≤1× as a fraction of Nyquist (half-amplitude point). Passband is flat to 18 kHz at 44.1 kHz, 20 at
+/// 48 kHz; the transition band ends just above Nyquist, so what does alias folds into the top 1 kHz.
+pub const CUTOFF: f64 = 0.93;
 /// Kaiser β: ~80 dB stop-band.
 const BETA: f64 = 7.9;
 /// Largest speed the kernel is sized for (taps grow with speed above 1×).

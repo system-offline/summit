@@ -249,6 +249,8 @@ pub struct Deck {
     /// and at the start of the current control chunk.
     pub clock: u64,
     clock_now: u64,
+    /// The engine frame after the last chunk rendered.
+    clock_end: u64,
     /// [perf] Key-lock stagger: the stretcher's analysis interval (output frames; its FFT burst
     /// comes once per interval), and whether priming moves this deck's bursts to its own slot
     /// (`index` × interval / STRETCH_SLOTS) so decks never burst in the same callback.
@@ -267,6 +269,8 @@ pub struct Deck {
     /// short crossfade, as on the varispeed path) and the frames left of it.
     head_xf_pos: f64,
     head_xf_left: usize,
+    /// Frames the read head has been taken back by loop seams since it was in line with what is heard.
+    head_back: f64,
     /// A jump or a changed loop under key lock: what the stretcher would have played on from the old
     /// place, `tail_left` frames of it still to fade out under the new.
     tail: Vec<f32>,
@@ -274,6 +278,8 @@ pub struct Deck {
     tail_left: usize,
     tail_tempo: f64,
     tail_due: bool,
+    /// The tail is ready (varispeed's own, when key lock comes on): priming keeps it.
+    tail_ready: bool,
     /// Waiting (silent) for its turn to prime.
     prime_wait: bool,
 }
@@ -444,6 +450,7 @@ impl Deck {
             index: 0,
             clock: 0,
             clock_now: 0,
+            clock_end: 0,
             stretch_iv: {
                 // As the stretcher's presets compute it (C++: int(float sampleRate * double)).
                 let k = if cfg!(target_os = "android") { 0.04 } else { 0.03 };
@@ -456,11 +463,13 @@ impl Deck {
             primes_full: u32::MAX,
             head_xf_pos: 0.0,
             head_xf_left: 0,
+            head_back: 0.0,
             tail: vec![0f32; 2 * (((SEAM_XFADE_MS * 0.001 * sample_rate as f64) as usize).max(1) + CTRL)],
             tail_new: vec![0f32; 2 * (((SEAM_XFADE_MS * 0.001 * sample_rate as f64) as usize).max(1) + CTRL)],
             tail_left: 0,
             tail_tempo: 1.0,
             tail_due: false,
+            tail_ready: false,
             prime_wait: false,
         }
     }
@@ -499,6 +508,9 @@ impl Deck {
                     }
                 } else {
                     self.render_vari(chunk, m, lanes);
+                    if self.tail_left > 0 && !lanes {
+                        self.mix_tail(chunk, m);
+                    }
                     self.apply_fade(chunk, m, lanes);
                     if lanes {
                         self.run_lanes(chunk, m, fx, false);
@@ -532,6 +544,7 @@ impl Deck {
                 self.fx(chunk, m);
             }
             i += m;
+            self.clock_end = self.clock_now + m as u64;
         }
     }
 
@@ -747,6 +760,7 @@ impl Deck {
         if want_stretch != self.using_stretch {
             self.using_stretch = want_stretch;
             self.pending_resync = true;
+            (self.tail_left, self.tail_ready, self.tail_due) = (0, false, false);
         }
         if self.pending_resync {
             self.pending_resync = false;
@@ -1066,10 +1080,15 @@ impl Deck {
         }
         let p = self.target_pos();
         let ahead = p + self.stretch_latency(self.tempo()) + CTRL as f64;
-        let end = |l: Option<(f64, f64)>| l.filter(|&(s, e)| p >= s && p < e).map(|l| l.1).unwrap_or(f64::INFINITY);
-        if ahead >= end(was).min(end(self.loop_)) && self.pending_jump.is_none() {
-            self.pending_jump = Some(p.clamp(0.0, self.frames()));
-            self.pending_shift = 0.0;
+        // (Also a loop still ahead of what is heard, its end already behind the read head.)
+        let end = |l: Option<(f64, f64)>| l.filter(|&(_, e)| p < e).map(|l| l.1).unwrap_or(f64::INFINITY);
+        if ahead >= end(was).min(end(self.loop_)) {
+            if self.pending_jump.is_none() {
+                self.pending_jump = Some(p.clamp(0.0, self.frames()));
+                self.pending_shift = 0.0;
+            }
+        } else {
+            self.head_back = 0.0;
         }
     }
 
@@ -1233,6 +1252,36 @@ impl Deck {
         if !self.running {
             self.apply_pending();
         }
+    }
+
+    /// An instant double under key lock (after `copy_from` and the stems' copy) goes on from the source's
+    /// stretcher as it stands: the two decks are one signal. Primed afresh it would play the same
+    /// beats with other phases, and the pair would sum some 3 dB short, hollow like a phaser.
+    pub fn copy_stretch(&mut self, src: &Deck) {
+        #[cfg(feature = "keylock")]
+        {
+            let steady = src.running && src.using_stretch && src.stagger && self.stagger && src.st_next == src.clock_end;
+            let calm = src.pending_jump.is_none() && src.pending_shift == 0.0 && !src.prime_wait && !src.tail_due && src.fade >= 1.0;
+            if !steady || !calm || self.running || !self.playing || !self.want_stretch() {
+                return;
+            }
+            let (Some(st), Some(from)) = (self.stretch.as_mut(), src.stretch.as_ref()) else { return };
+            st.copy_state(from);
+            self.using_stretch = true;
+            self.pending_resync = false;
+            self.applied_shift = src.applied_shift;
+            self.pos = src.pos;
+            self.read_head = src.read_head;
+            self.stretch_frac = src.stretch_frac;
+            self.lat_hist.copy_from_slice(&src.lat_hist);
+            (self.lat_head, self.lat_n, self.lat_tempo) = (src.lat_head, src.lat_n, src.lat_tempo);
+            (self.head_xf_pos, self.head_xf_left, self.head_back) = (src.head_xf_pos, src.head_xf_left, src.head_back);
+            self.tail.copy_from_slice(&src.tail);
+            (self.tail_left, self.tail_tempo) = (src.tail_left, src.tail_tempo);
+            self.st_next = src.st_next;
+        }
+        #[cfg(not(feature = "keylock"))]
+        let _ = src;
     }
 
     pub fn set_keylock(&mut self, on: bool) {
@@ -1415,6 +1464,10 @@ impl Deck {
             self.bend_and_filter(m);
             return;
         }
+        #[cfg(feature = "keylock")]
+        if self.switch_path(m) {
+            return;
+        }
         // Jumps while playing on the varispeed path: splice with a short crossfade instead of
         // dipping to silence (no gap, no click).
         if self.running
@@ -1459,6 +1512,72 @@ impl Deck {
             }
         }
         self.bend_and_filter(m);
+    }
+
+    /// Key lock on or off (or a hand on the platter, reverse) while playing: the new path comes in under a
+    /// short crossfade from the old one, where the deck used to dip to silence for 8 ms. With no FFT burst
+    /// left in this callback the old path plays on and the switch lands a callback later.
+    #[cfg(feature = "keylock")]
+    fn switch_path(&mut self, m: usize) -> bool {
+        let to_stretch = self.want_stretch();
+        if !self.running
+            || to_stretch == self.using_stretch
+            || !self.stagger
+            || self.legacy_interp
+            || self.fade < 1.0
+            || self.fade_target < 1.0
+            || self.pending_load.is_some()
+            || self.pending_unload
+            || !self.want_running()
+            || self.lanes_on()
+        {
+            return false;
+        }
+        let ready = if to_stretch { self.may_prime(0) && self.xf_left == 0 && self.tail_left == 0 } else { self.primes_left > 0 };
+        if !ready && !self.scratch {
+            self.bend_and_filter(m);
+            return true;
+        }
+        if to_stretch {
+            self.vari_tail();
+        } else {
+            self.primes_left = self.primes_left.saturating_sub(1);
+            self.take_tail();
+        }
+        self.apply_pending();
+        self.tail_left = self.xf_len;
+        self.tail_ready = to_stretch;
+        self.bend_and_filter(m);
+        true
+    }
+
+    /// What varispeed plays next, kept to fade out under the stretcher.
+    #[cfg(feature = "keylock")]
+    fn vari_tail(&mut self) {
+        let Some(track) = self.track.as_ref() else { return };
+        let set = if self.stems.active() { self.stems.set.as_deref() } else { None };
+        let co = self.stems.coefs();
+        for f in 0..self.xf_len {
+            let p = self.pos + f as f64 * self.vel;
+            let y = match set {
+                Some(st) => crate::stems::read(&self.sinc, &track.samples, st, &co, track.frames, p, self.vel, &mut self.taps),
+                None => interp::read(&self.sinc, &track.samples, track.frames, p, self.vel, &mut self.taps),
+            };
+            self.tail[2 * f..2 * f + 2].copy_from_slice(&y);
+        }
+    }
+
+    /// The old place (or the old path) fading out under what plays now.
+    fn mix_tail(&mut self, chunk: &mut [f32], m: usize) {
+        for f in 0..m.min(self.tail_left) {
+            let g = fade_in(1.0 - self.tail_left as f32 / self.xf_len as f32);
+            let o = self.xf_len - self.tail_left;
+            for c in 0..2 {
+                let old = self.tail[2 * o + c];
+                chunk[2 * f + c] = old + (chunk[2 * f + c] - old) * g;
+            }
+            self.tail_left -= 1;
+        }
     }
 
     /// The rest of a control block: nudge, platter speed, filter cutoffs.
@@ -1809,6 +1928,7 @@ impl Deck {
         let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
         st.reset_weight(PRIME_WEIGHT);
         self.head_xf_left = 0;
+        self.head_back = 0.0;
         self.lat_n = 0;
         self.lat_tempo = tempo;
         let head = (self.pos + lat).round().max(0.0);
@@ -1824,7 +1944,7 @@ impl Deck {
         self.read_head = pre_head;
         self.stretch_frac = 0.0;
         // Playing inside a loop whose end lies within what the stretcher reads ahead: read it looped.
-        let lp = self.loop_.filter(|&(s, e)| self.pos >= s && self.pos < e && head >= e);
+        let lp = self.loop_.filter(|&(_, e)| self.pos < e && head >= e);
         let xl = self.xf_len as f64;
         let h = if lp.is_some() { pre_head as usize } else { (pre_head as usize).min(track.frames) };
         let prime = (3.0 * self.in_lat) as usize + 64;
@@ -1880,6 +2000,7 @@ impl Deck {
         }
         if let Some((s, e)) = lp.filter(|l| self.read_head >= l.1) {
             let over = (self.read_head - e).rem_euclid(e - s);
+            self.head_back = self.read_head - (s + over);
             self.read_head = s + over;
             if over < xl {
                 self.head_xf_pos = e + over;
@@ -1992,7 +2113,7 @@ impl Deck {
             self.primes_left = self.primes_left.saturating_sub(self.prime_bursts() + self.tail_due as u32);
             if std::mem::take(&mut self.tail_due) {
                 self.take_tail();
-            } else {
+            } else if !std::mem::take(&mut self.tail_ready) {
                 self.tail_left = 0;
             }
             self.prime_stretch();
@@ -2023,10 +2144,12 @@ impl Deck {
         let mut h = self.read_head;
         for f in 0..in_n {
             if let Some((ls, le)) = self.loop_ {
-                if h >= le {
+                // (Only crossing the end: a head already past it plays on, as varispeed does.)
+                if h >= le && h < le + 1.0 {
                     self.head_xf_pos = h;
                     self.head_xf_left = self.xf_len;
                     h -= le - ls;
+                    self.head_back += le - ls;
                 }
             }
             // The seam: what the head was playing fades out under what it plays now (a hard splice
@@ -2097,27 +2220,25 @@ impl Deck {
             self.in_buf = tmp;
         }
         if let Some((ls, le)) = self.loop_ {
-            if h >= le {
+            // The seam on the last frame of a chunk is crossfaded like any other.
+            if h >= le && h < le + 1.0 {
+                self.head_xf_pos = h;
+                self.head_xf_left = self.xf_len;
                 h -= le - ls;
+                self.head_back += le - ls;
             }
         }
         self.read_head = h;
         if let Some(st) = self.stretch.as_mut() {
             st.process(&self.in_buf[..2 * in_n], &mut chunk[..2 * m]);
         }
-        for f in 0..m.min(self.tail_left) {
-            let g = fade_in(1.0 - self.tail_left as f32 / self.xf_len as f32);
-            let o = self.xf_len - self.tail_left;
-            for c in 0..2 {
-                let old = self.tail[2 * o + c];
-                chunk[2 * f + c] = old + (chunk[2 * f + c] - old) * g;
-            }
-            self.tail_left -= 1;
-        }
+        self.mix_tail(chunk, m);
         self.lat_push(m, in_n);
         let mut p = self.read_head - if self.legacy_latency { self.stretch_latency(tempo) } else { self.stretch_latency_hist(self.lat_tempo) };
         if let Some((ls, le)) = self.loop_ {
-            if p < ls && self.read_head >= ls && self.read_head < le {
+            if p + self.head_back < ls {
+                p += self.head_back; // what is heard hasn't reached the loop yet
+            } else if p < ls && self.read_head >= ls && self.read_head < le {
                 // The stretcher's latency can span several passes of a short loop.
                 p = wrap_into(p, ls, le);
             }

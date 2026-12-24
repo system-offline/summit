@@ -30,6 +30,10 @@ pub struct ColourFx {
     tail: bool,
     quiet: f32,
     delay_s: f64,
+    /// Dub echo's feedback filter: 0 = low-pass (knob left), 1 = high-pass (right), gliding.
+    side: f32,
+    /// Processed the last block (its filters and delay lines hold what came just before).
+    warm: bool,
 }
 
 impl ColourFx {
@@ -59,6 +63,8 @@ impl ColourFx {
             tail: false,
             quiet: 0.0,
             delay_s: 0.0,
+            side: 0.0,
+            warm: false,
         }
     }
 
@@ -117,7 +123,17 @@ impl ColourFx {
             self.switch(k);
         }
         if !self.active() {
+            self.warm = false;
             return;
+        }
+        if !self.warm {
+            // Coming on again: what the filters and the shifter held is from another place in the track.
+            self.warm = true;
+            self.lp.reset();
+            self.hp.reset();
+            self.bp.reset();
+            self.shifter.reset();
+            self.side = if self.amt.target < 0.0 { 0.0 } else { 1.0 };
         }
         let sr = self.sr;
         // Dub echo: 3/4 beat of this channel's tempo (BPM synced), smoothed.
@@ -178,8 +194,13 @@ impl ColourFx {
                     let tap = self.ring.tap(self.delay_s);
                     let fb = 0.35 + 0.5 * x_amt;
                     let mut wv = [0f32; 2];
+                    // (At the centre the tail keeps the side it was on.)
+                    let to = if a < 0.0 { 0.0 } else if a > 0.0 { 1.0 } else { self.side };
+                    let step = 1.0 / (0.010 * sr);
+                    self.side += (to - self.side).clamp(-step, step);
                     for c in 0..2 {
-                        let v = if a < 0.0 { self.dub_lp.lp(c, tap[c]) } else { self.dub_hp.hp(c, tap[c]) };
+                        let (lo, hi) = (self.dub_lp.lp(c, tap[c]), self.dub_hp.hp(c, tap[c]));
+                        let v = lo + (hi - lo) * self.side;
                         wv[c] = x[c] * x_amt * kf + v * fb;
                         peak = peak.max(tap[c].abs());
                         y[c] = x[c] + tap[c] * kf;

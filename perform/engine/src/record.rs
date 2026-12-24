@@ -737,7 +737,7 @@ fn make_sampler(ctx: &WriterCtx, sr: u32) -> Sampler {
 
 enum Sink {
     Wav(WavWriter),
-    Flac { w: flac::FlacWriter<CountingWriter>, path: PathBuf, ibuf: Vec<i32>, bits: u32 },
+    Flac { w: flac::FlacWriter<CountingWriter>, path: PathBuf, ibuf: Vec<i32>, bits: u32, dither: crate::output::Dither },
 }
 
 impl Sink {
@@ -746,7 +746,7 @@ impl Sink {
             Format::Flac16 | Format::Flac24 => {
                 let f = File::create(path)?;
                 let cw = CountingWriter { w: BufWriter::with_capacity(1 << 20, f), n: 0 };
-                Sink::Flac { w: flac::FlacWriter::new(cw, sr, fmt.bits())?, path: path.to_path_buf(), ibuf: Vec::new(), bits: fmt.bits() }
+                Sink::Flac { w: flac::FlacWriter::new(cw, sr, fmt.bits())?, path: path.to_path_buf(), ibuf: Vec::new(), bits: fmt.bits(), dither: Default::default() }
             }
             _ => Sink::Wav(WavWriter::create(path, fmt, sr)?),
         })
@@ -756,11 +756,12 @@ impl Sink {
     fn write(&mut self, quad: &[f32], off: usize) -> io::Result<()> {
         match self {
             Sink::Wav(w) => w.write(quad, off),
-            Sink::Flac { w, ibuf, bits, .. } => {
+            Sink::Flac { w, ibuf, bits, dither, .. } => {
                 ibuf.clear();
                 for f in quad.chunks_exact(TAP_CH) {
-                    ibuf.push(quantize(f[off], *bits));
-                    ibuf.push(quantize(f[off + 1], *bits));
+                    for x in &f[off..off + 2] {
+                        ibuf.push(if *bits == 16 { dither.step(*x, 32_767.0) as i32 } else { quantize(*x, *bits) });
+                    }
                 }
                 w.write(ibuf)
             }
@@ -823,6 +824,7 @@ impl Seek for CountingWriter {
     }
 }
 
+/// (16-bit files are dithered instead: `output::Dither`.)
 /// f32 → integer PCM: clip to ±1, scale by 2^(bits−1) − 1, round half away from zero.
 #[inline]
 pub fn quantize(x: f32, bits: u32) -> i32 {
@@ -841,13 +843,14 @@ struct WavWriter {
     base: PathBuf,
     parts: Vec<PathBuf>,
     bytes_buf: Vec<u8>,
+    dither: crate::output::Dither,
 }
 
 impl WavWriter {
     fn create(path: &Path, fmt: Format, sr: u32) -> io::Result<WavWriter> {
         let mut f = BufWriter::with_capacity(1 << 20, File::create(path)?);
         f.write_all(&wav_header(fmt, sr, 0))?;
-        Ok(WavWriter { f, fmt, sr, data: 0, done_bytes: 0, base: path.to_path_buf(), parts: vec![path.to_path_buf()], bytes_buf: Vec::new() })
+        Ok(WavWriter { f, fmt, sr, data: 0, done_bytes: 0, base: path.to_path_buf(), parts: vec![path.to_path_buf()], bytes_buf: Vec::new(), dither: Default::default() })
     }
 
     fn write(&mut self, quad: &[f32], off: usize) -> io::Result<()> {
@@ -863,7 +866,7 @@ impl WavWriter {
                 let x = fr[off + c];
                 match self.fmt {
                     Format::WavF32 => b.extend_from_slice(&x.to_le_bytes()),
-                    Format::Wav16 => b.extend_from_slice(&(quantize(x, 16) as i16).to_le_bytes()),
+                    Format::Wav16 => b.extend_from_slice(&(self.dither.step(x, 32_767.0) as i16).to_le_bytes()),
                     _ => b.extend_from_slice(&quantize(x, 24).to_le_bytes()[..3]),
                 }
             }

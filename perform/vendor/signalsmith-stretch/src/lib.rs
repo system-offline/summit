@@ -65,6 +65,12 @@ impl Stretch {
         unsafe { sys::signalsmith_stretch_reset_weight(self.inner, product_weight) }
     }
 
+    /// [Summit] Carry on exactly as `other` (made with the same settings) would from here. Allocates nothing.
+    pub fn copy_state(&mut self, other: &Stretch) {
+        assert_eq!(self.channel_count, other.channel_count);
+        unsafe { sys::signalsmith_stretch_copy_state(self.inner, other.inner) }
+    }
+
     /// Get the current input latency, in frames. This is the delay between
     /// samples passed to process and the center of the any pitch-shift or
     /// stretch effect.
