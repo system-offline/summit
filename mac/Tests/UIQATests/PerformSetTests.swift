@@ -260,7 +260,8 @@ extension UIQA {
             let e = try Self.mouse(.leftMouseDragged, v, CGPoint(x: 30, y: y))
             let c = try #require(e.cgEvent?.copy()); c.setDoubleValueField(.mouseEventDeltaY, value: dy)
             let real = try #require(NSEvent(cgEvent: c))
-            try #require(real.deltaY == dy)
+            let read = Double(real.deltaY)
+            try #require(abs(read - dy) < 1e-6, "\(read)")
             var r = PerformReach(); r.begin(real)
             #expect(r.travel(real) == -dy)
         }
