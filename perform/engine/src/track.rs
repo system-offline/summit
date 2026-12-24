@@ -27,6 +27,20 @@ pub struct Track {
     /// More boost, dB, used only while the master limiter is there to take the peaks
     /// (`limiter::auto_gain_over_db`; 0 until the loader sets it).
     pub gain_over_db: f64,
+    /// [sound] The largest sample value in `samples`: the ceiling of the key-lock peak stage (`peakshave`).
+    pub peak: f32,
+}
+
+/// The largest sample value (four at a time: 25 million samples in a few milliseconds, on the loader's thread).
+pub fn sample_peak(x: &[f32]) -> f32 {
+    let mut m = [0f32; 8];
+    let mut c = x.chunks_exact(8);
+    for v in &mut c {
+        for k in 0..8 {
+            m[k] = m[k].max(v[k].abs());
+        }
+    }
+    c.remainder().iter().chain(m.iter()).fold(0f32, |a, v| a.max(v.abs()))
 }
 
 fn est_grid(bpm: Option<f64>, offset: f64, sr: u32) -> Option<crate::grid::Grid> {
@@ -44,7 +58,8 @@ impl Track {
             let w = waveform(&samples, sample_rate);
             (w, grid.join().unwrap_or(0.0))
         });
-        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0, gain_over_db: 0.0 }
+        let peak = sample_peak(&samples);
+        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0, gain_over_db: 0.0, peak }
     }
 
     /// Build from decoded audio at its own rate: resampling (both channels in parallel) and the
@@ -64,7 +79,8 @@ impl Track {
             None => std::mem::take(&mut d.samples),
         };
         let frames = samples.len() / 2;
-        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0, gain_over_db: 0.0 })
+        let peak = sample_peak(&samples);
+        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0, gain_over_db: 0.0, peak })
     }
 
     pub fn duration(&self) -> f64 {

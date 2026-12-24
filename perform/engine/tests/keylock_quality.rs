@@ -649,3 +649,442 @@ fn real_tracks() {
         }
     }
 }
+
+/// One deck of `Core` playing `track` from 60 s for `secs`, key lock on at `pitch` (fraction; range ±16 %):
+/// the master, with or without the output limiter, with or without the peak stage.
+fn through_core(track: &std::sync::Arc<perform_engine::Track>, pitch: f64, semi: f64, keylock: bool, stage: bool, limiter: bool, secs: f64) -> (Vec<f32>, Vec<f32>) {
+    use perform_engine::core::{Core, Msg};
+    use perform_engine::Command as C;
+    let (mut c, mut h) = Core::new(SR as u32);
+    c.set_measure(false);
+    c.set_output_limiter(limiter);
+    c.decks[0].keylock_peak = stage;
+    h.send(Msg::Load { deck: 0, track: track.clone(), gen: 1 }).unwrap();
+    for m in [
+        C::MasterVolume { value: 1.0 },
+        C::Crossfader { value: 0.5 },
+        C::Volume { deck: 0, value: 1.0 },
+        C::PitchRange { deck: 0, percent: 16.0 },
+        C::Keylock { deck: 0, on: keylock },
+        C::Pitch { deck: 0, value: pitch / 0.16 },
+        C::KeyShift { deck: 0, semitones: semi },
+        C::Seek { deck: 0, seconds: 60.0 },
+        C::Play { deck: 0 },
+    ] {
+        h.command(m).unwrap();
+    }
+    let mut out = vec![0f32; 2 * (secs * SR) as usize];
+    let (mut da, mut db_) = (out.clone(), out.clone());
+    for ((ch, a), b) in out.chunks_mut(2 * 128).zip(da.chunks_mut(2 * 128)).zip(db_.chunks_mut(2 * 128)) {
+        c.render_with_stems(ch, Some(&mut [a, b]));
+    }
+    (out, da)
+}
+
+/// [sound] The audit's worst fault, through `Core` with the limiter in the path: a loud master under key lock.
+/// Real tracks (read only): those with cached stems, or `KEYLOCK_TRACK=<file>`.
+#[test]
+#[ignore]
+fn loud_master() {
+    let home = std::env::var("HOME").unwrap();
+    let mut paths: Vec<String> = std::env::var("KEYLOCK_TRACK").ok().into_iter().collect();
+    if let Ok(dirs) = std::fs::read_dir(std::path::PathBuf::from(&home).join("summit/data/cache/stems")) {
+        for dir in dirs.flatten() {
+            if let Ok(meta) = std::fs::read_to_string(dir.path().join("meta.json")) {
+                let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
+                paths.push(meta["path"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    let clips = std::env::var("KEYLOCK_CLIPS").ok().map(std::path::PathBuf::from);
+    for (n, path) in paths.iter().enumerate() {
+        let Ok(track) = perform_engine::track::load_track(std::path::Path::new(path), SR as u32, None) else { continue };
+        let track = std::sync::Arc::new(track);
+        let name = std::path::Path::new(path).file_stem().unwrap().to_string_lossy().to_string();
+        println!("\n[sound] {name}: the file peaks at {:+.2} dBFS", db(track.peak as f64));
+        println!("setting              deck peak dBFS      limiter holds the mix down (median / most, dB)    level out (RMS dBFS)");
+        let secs = 24.0;
+        // What the limiter does: the master with it against without, in 100 ms pieces.
+        let held = |a: &[f32], b: &[f32]| {
+            let d = a.len() - b.len().min(a.len());
+            let _ = d;
+            let w = 2 * 4800;
+            let mut v: Vec<f64> = b[2 * 48000..].chunks_exact(w).zip(a[2 * 48000 + 2 * 240..].chunks_exact(w)).filter(|(x, _)| rms(x) > 1e-3).map(|(x, y)| db(rms(y) / rms(x))).collect();
+            v.sort_by(|p, q| p.partial_cmp(q).unwrap());
+            (v[v.len() / 2], v[0])
+        };
+        for (label, pitch, semi, keylock) in [("no key lock, +6 %", 0.06, 0.0, false), ("key lock -8 %", -0.08, 0.0, true), ("key lock +3 %", 0.03, 0.0, true), ("key lock +6 %", 0.06, 0.0, true), ("key lock +16 %", 0.16, 0.0, true), ("key +1, 0 %", 0.0, 1.0, true)] {
+            for stage in [false, true] {
+                if !keylock && stage {
+                    continue;
+                }
+                let (free, deck) = through_core(&track, pitch, semi, keylock, stage, false, secs);
+                let (lim, _) = through_core(&track, pitch, semi, keylock, stage, true, secs);
+                let (med, most) = held(&lim, &free);
+                println!(
+                    "{label:18} {}   {:+5.2}              {:+5.2} / {:+5.2}                                   {:+6.2}",
+                    if !keylock { "     " } else if stage { "new  " } else { "today" },
+                    peak_db(&deck[2 * 48000..]),
+                    med,
+                    most,
+                    db(rms(&lim[2 * 48000..]))
+                );
+                if let (Some(dir), 0, "key lock +6 %") = (&clips, n, label) {
+                    std::fs::create_dir_all(dir).unwrap();
+                    let short: String = name.split(" (").next().unwrap().trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ').to_string();
+                    write_wav24(&dir.join(format!("{short} plus 6 through the limiter, level NOT matched - {}.wav", if stage { "new" } else { "today" })), &lim[2 * 48000 * 2..2 * 48000 * 22]);
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ key shift in the deck
+
+mod deck_shift {
+    use super::*;
+    use perform_engine::core::{Core, CoreHandle, Msg};
+    use perform_engine::Command as C;
+    use std::sync::Arc;
+
+    /// (A/B: the stretcher primed where the deck starts, as before the stagger.)
+    pub static STAGGER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    pub fn start(x: Vec<f32>, pitch: f64, semi: f64, keylock: bool) -> (Core, CoreHandle) {
+        let (mut c, mut h) = Core::new(SR as u32);
+        c.set_measure(false);
+        c.set_keylock_stagger(STAGGER.load(std::sync::atomic::Ordering::Relaxed));
+        h.send(Msg::Load { deck: 0, track: Arc::new(perform_engine::Track::from_samples(x, SR as u32, Some(120.0))), gen: 1 }).unwrap();
+        for m in [
+            C::MasterVolume { value: 1.0 },
+            C::HeadphoneVolume { value: 1.0 },
+            C::CueMix { value: 1.0 },
+            C::Crossfader { value: 0.5 },
+            C::Volume { deck: 0, value: 1.0 },
+            C::PitchRange { deck: 0, percent: 16.0 },
+            C::Keylock { deck: 0, on: keylock },
+            C::Pitch { deck: 0, value: pitch / 0.16 },
+            C::KeyShift { deck: 0, semitones: semi },
+            C::Play { deck: 0 },
+        ] {
+            h.command(m).unwrap();
+        }
+        (c, h)
+    }
+
+    pub fn run(c: &mut Core, secs: f64) -> Vec<f32> {
+        let mut out = vec![0f32; 2 * (secs * SR) as usize];
+        for ch in out.chunks_mut(2 * 128) {
+            c.render(ch);
+        }
+        out
+    }
+
+    pub fn play(x: Vec<f32>, pitch: f64, semi: f64, secs: f64) -> Vec<f32> {
+        let (mut c, _h) = start(x, pitch, semi, true);
+        run(&mut c, secs)
+    }
+
+    #[test]
+    fn bass_is_in_tune_at_every_key_shift() {
+        println!("\n[sound] KEY SHIFT IN THE DECK, bass tuning in cents (through Core)");
+        println!("setting         41 Hz    55 Hz    61 Hz    82 Hz   110 Hz");
+        let mut worst = 0f64;
+        for (semi, pitch) in [(-7.0, 0.0), (-3.0, 0.0), (-2.0, 0.0), (-1.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0), (7.0, 0.0), (1.0, 0.06), (-1.0, -0.08), (7.0, -0.16), (-7.0, 0.16)] {
+            let mut s = format!("key {semi:+.0}, {:+3.0} %", pitch * 100.0);
+            for f in [41.2, 55.0, 61.0, 82.4, 110.0] {
+                let y = play(tone(f, 9.0, 0.5), pitch, semi, 7.0);
+                let (c, _) = tuning(&mono(&y), f * 2f64.powf(semi / 12.0));
+                s += &format!("  {c:+6.2}");
+                worst = worst.max(c.abs());
+            }
+            println!("{s}");
+        }
+        println!("[sound] worst: {worst:.2} cents (the stretcher's own shift: up to 58)");
+        assert!(worst < 2.0, "{worst} cents");
+    }
+
+    /// When each short burst of `x` comes out (s): peaks of the smoothed level.
+    fn bursts(y: &[f32]) -> Vec<f64> {
+        let e = hit_env_full(y);
+        let top = e.iter().fold(0f32, |m, &v| m.max(v));
+        let mut out = vec![];
+        let mut i = 0;
+        while i < e.len() {
+            if e[i] > 0.4 * top {
+                let end = (i + 4800).min(e.len());
+                let (k, _) = e[i..end].iter().enumerate().fold((0, 0f32), |m, (k, &v)| if v > m.1 { (k, v) } else { m });
+                out.push((i + k) as f64 / SR);
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn hit_env_full(x: &[f32]) -> Vec<f32> {
+        let k = 1.0 - (-1.0 / (0.001 * SR as f32)).exp();
+        let mut e: Vec<f32> = Vec::with_capacity(x.len());
+        let mut s = 0f32;
+        for v in x {
+            s += k * (v.abs() - s);
+            e.push(s);
+        }
+        s = 0.0;
+        for v in e.iter_mut().rev() {
+            s += k * (*v - s);
+            *v = s;
+        }
+        e
+    }
+
+    fn clicks() -> Vec<f32> {
+        let mut x = vec![0f32; 2 * (10.0 * SR) as usize];
+        let mut t = 1.0;
+        while t < 9.0 {
+            let c = t * SR;
+            for i in (c as usize - 300)..(c as usize + 300) {
+                let u = (i as f64 - c) / SR;
+                let v = (0.7 * (-(u / 0.0012).powi(2)).exp() * (2.0 * PI * 900.0 * u).cos()) as f32;
+                x[2 * i] = v;
+                x[2 * i + 1] = v;
+            }
+            t += 0.4371;
+        }
+        x
+    }
+
+    #[test]
+    fn hits_stay_in_place_under_a_key_shift() {
+        println!("\n[sound] KEY SHIFT IN THE DECK, where hits land against no shift (ms)");
+        for pitch in [0.0, 0.06, -0.16, 0.16] {
+            let base = bursts(&mono(&play(clicks(), pitch, 0.0, 6.0)));
+            for semi in [-7.0, -3.0, 1.0, 3.0, 7.0] {
+                let b = bursts(&mono(&play(clicks(), pitch, semi, 6.0)));
+                assert_eq!(b.len(), base.len(), "pitch {pitch}, key {semi}: {} hits of {}", b.len(), base.len());
+                let worst = b.iter().zip(&base).map(|(a, b)| (a - b) * 1000.0).fold(0f64, |m, d| if d.abs() > m.abs() { d } else { m });
+                println!("pitch {:+3.0} %, key {semi:+.0}: {worst:+.2} ms", pitch * 100.0);
+                assert!(worst.abs() < 1.5, "pitch {pitch}, key {semi}: {worst} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn hits_stay_in_place_when_the_key_changes_while_playing() {
+        for pitch in [0.0, 0.03, -0.08, 0.16] {
+            let base = bursts(&mono(&play(clicks(), pitch, 0.0, 8.0)));
+            for (from, to) in [(0.0, 1.0), (0.0, -3.0), (0.0, 7.0), (3.0, 0.0), (-7.0, 5.0)] {
+                let (mut c, mut h) = start(clicks(), pitch, from, true);
+                let mut y = run(&mut c, 1.3);
+                h.command(C::KeyShift { deck: 0, semitones: to }).unwrap();
+                y.extend(run(&mut c, 2.0));
+                h.command(C::KeyShift { deck: 0, semitones: from }).unwrap();
+                y.extend(run(&mut c, 4.7));
+                let b = bursts(&mono(&y));
+                let pos = h.snapshot().decks[0].position;
+                let worst = b.iter().zip(&base).map(|(a, b)| (a - b) * 1000.0).fold(0f64, |m, d| if d.abs() > m.abs() { d } else { m });
+                println!("[sound] pitch {:+3.0} %, key {from:+.0} → {to:+.0} → {from:+.0} while playing: hits land {worst:+.2} ms from where they do without ({} of {} hits), position {:.4} s", pitch * 100.0, b.len(), base.len(), pos);
+                // (The hit that falls into the change itself can be a few ms off; those after it are in place.)
+                assert!(b.len() == base.len() && worst.abs() < 4.0, "{worst} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_key_while_playing_does_not_click_or_jump() {
+        let (mut c, mut h) = start(tone(110.0, 30.0, 0.4), 0.03, 0.0, true);
+        run(&mut c, 1.0);
+        let steady = mono(&run(&mut c, 1.0));
+        let above = |m: &[f32]| db(highpass(m, 6000.0)[2400..].chunks(240).map(rms).fold(0f64, f64::max) / rms(m));
+        let before = above(&steady);
+        let mut y = vec![];
+        let mut worst_jump = 0f64;
+        let mut last = h.snapshot().decks[0].position;
+        for semi in [3.0, -7.0, 0.0, 7.0, 1.0, 0.0, -1.0] {
+            h.command(C::KeyShift { deck: 0, semitones: semi }).unwrap();
+            for _ in 0..75 {
+                y.extend(run(&mut c, 0.01));
+                let p = h.snapshot().decks[0].position;
+                worst_jump = worst_jump.max((p - last - 0.01 * 1.03).abs());
+                last = p;
+            }
+        }
+        // A click: energy above 6 kHz (the tone and its shifts are far below).
+        let m = mono(&y);
+        let click = above(&m);
+        println!("[sound] key changed 7 times while playing: loudest 5 ms above 6 kHz {click:+.1} dB against the tone (steady, no change: {before:+.1} dB), largest step of the position {:.3} ms", worst_jump * 1000.0);
+        assert!(click < -60.0);
+        // (Up to 0.85 ms is the deck's model of where the stretcher puts hits, which depends on its ratio.)
+        assert!(worst_jump < 0.001, "the position jumped by {} ms", worst_jump * 1000.0);
+    }
+
+    #[test]
+    fn stems_stay_aligned_to_the_sample_under_a_key_shift() {
+        // The mix is the vocal stem alone: with the vocals off, what is left is the misalignment.
+        let (_, mix) = drums_and_mix(10.0);
+        let zero = vec![0f32; mix.len()];
+        let mut level = vec![];
+        for off in [false, true] {
+            let (mut c, mut h) = start(mix.clone(), 0.06, 3.0, true);
+            let set = Arc::new(perform_engine::stems::StemSet::from_f32([&mix, &zero, &zero], SR as u32, "synth"));
+            h.send(Msg::Stems { deck: 0, gen: 1, set }).unwrap();
+            run(&mut c, 0.5);
+            if off {
+                h.command(C::Stem { deck: 0, stem: 0, action: perform_engine::stems::StemAction::Off, level: None }).unwrap();
+            }
+            run(&mut c, 1.0);
+            h.command(C::Loop { deck: 0, beats: 1.0 }).unwrap();
+            level.push(rms(&run(&mut c, 3.0)));
+        }
+        println!("[sound] key +3, +6 %, a loop: with the only stem off, {:+.1} dB is left", db(level[1] / level[0]));
+        assert!(db(level[1] / level[0]) < -60.0);
+    }
+
+    #[test]
+    fn highs_and_aliasing_at_the_ends() {
+        println!("\n[sound] KEY SHIFT IN THE DECK, a tone in → its level out (dB) / everything else (dB against the tone in)");
+        let band = |y: &[f32], f: f64| {
+            let m = mono(y);
+            let m = &m[(1.0 * SR) as usize..];
+            let (mut a, mut b) = (0.0, 0.0);
+            for (i, &v) in m.iter().enumerate() {
+                let p = 2.0 * PI * f * i as f64 / SR;
+                a += v as f64 * p.cos();
+                b += v as f64 * p.sin();
+            }
+            let amp = 2.0 * (a * a + b * b).sqrt() / m.len() as f64;
+            (amp, (rms(m).powi(2) - amp * amp / 2.0).max(0.0).sqrt())
+        };
+        for (semi, pitch) in [(7.0, 0.0), (7.0, -0.16), (-7.0, 0.0), (-7.0, 0.16)] {
+            let mut s = format!("key {semi:+.0}, {:+3.0} %:", pitch * 100.0);
+            for f in [1000.0, 5000.0, 10000.0, 13000.0, 17000.0, 20000.0] {
+                let out_f = f * 2f64.powf(semi / 12.0);
+                let y = play(tone(f, 6.0, 0.25), pitch, semi, 4.0);
+                if out_f < 0.5 * SR {
+                    // (The stretcher leaves a tone within a fraction of a Hz: look at the level near it.)
+                    let (amp, _) = [-1.0, -0.5, 0.0, 0.5, 1.0].iter().map(|d| band(&y, out_f + d)).fold((0.0, 0.0), |m, v| if v.0 > m.0 { v } else { m });
+                    let rest = (rms(&mono(&y)[(1.0 * SR) as usize..]).powi(2) - amp * amp / 2.0).max(0.0).sqrt();
+                    s += &format!("  {:.0}k {:+.1}/{:+.0}", f / 1000.0, db(amp / 0.25), db(rest / (0.25 / 2f64.sqrt())));
+                    if f <= 10000.0 {
+                        assert!(db(amp / 0.25).abs() < 1.0, "{f} Hz at key {semi}: {} dB", db(amp / 0.25));
+                    }
+                } else {
+                    // Would land above half the sample rate: it must be gone, not folded back.
+                    let left = db(rms(&mono(&y)[(1.0 * SR) as usize..]) / (0.25 / 2f64.sqrt()));
+                    s += &format!("  {:.0}k gone to {:+.0}", f / 1000.0, left);
+                    assert!(left < -55.0, "{f} Hz at key {semi} folds back at {left} dB");
+                }
+            }
+            println!("{s}");
+        }
+    }
+}
+
+/// [sound] Clips of the key shift: something with a clear bass line at key −3 and −7, the stretcher's own
+/// shift ("today") against reading the track slower ("new"), same loudness. `KEYLOCK_CLIPS=<folder>`,
+/// `KEYLOCK_BASS_TRACK=<file>` (read only).
+#[test]
+#[ignore]
+fn key_shift_clips() {
+    use perform_engine::core::{Core, Msg};
+    use perform_engine::Command as C;
+    let (Ok(dir), Ok(path)) = (std::env::var("KEYLOCK_CLIPS"), std::env::var("KEYLOCK_BASS_TRACK")) else { return println!("set KEYLOCK_CLIPS and KEYLOCK_BASS_TRACK") };
+    let track = std::sync::Arc::new(perform_engine::track::load_track(std::path::Path::new(&path), SR as u32, None).unwrap());
+    let name = std::path::Path::new(&path).file_stem().unwrap().to_string_lossy().split(" (").next().unwrap().to_string();
+    std::fs::create_dir_all(&dir).unwrap();
+    for semi in [-3.0, -7.0] {
+        let mut keep = vec![];
+        for legacy in [true, false] {
+            let (mut c, mut h) = Core::new(SR as u32);
+            c.set_measure(false);
+            c.decks[0].legacy_key_shift = legacy;
+            h.send(Msg::Load { deck: 0, track: track.clone(), gen: 1 }).unwrap();
+            for m in [C::MasterVolume { value: 1.0 }, C::Crossfader { value: 0.5 }, C::Volume { deck: 0, value: 1.0 }, C::KeyShift { deck: 0, semitones: semi }, C::Seek { deck: 0, seconds: 60.0 }, C::Play { deck: 0 }] {
+                h.command(m).unwrap();
+            }
+            let mut out = vec![0f32; 2 * (21.0 * SR) as usize];
+            let (mut da, mut db_) = (out.clone(), out.clone());
+            for ((ch, a), b) in out.chunks_mut(2 * 128).zip(da.chunks_mut(2 * 128)).zip(db_.chunks_mut(2 * 128)) {
+                c.render_with_stems(ch, Some(&mut [a, b]));
+            }
+            keep.push(da[2 * 48000..].to_vec());
+        }
+        let peak = keep.iter().flatten().fold(0f32, |m, v| m.max(v.abs())) as f64;
+        let (a, b) = (rms(&keep[0]), rms(&keep[1]));
+        let g = (0.85 / peak / (a / b).max(1.0)).min(1.0);
+        for (y, gain, which) in [(&keep[0], g, "today"), (&keep[1], g * a / b, "new")] {
+            let v: Vec<f32> = y.iter().map(|s| (*s as f64 * gain) as f32).collect();
+            write_wav24(&std::path::Path::new(&dir).join(format!("{name} key {semi:+.0} - {which}.wav")), &v);
+        }
+        println!("[sound] {name}, key {semi:+.0}: written (level new against today before matching {:+.2} dB)", db(b / a));
+    }
+}
+
+#[allow(dead_code)]
+#[path = "common/mod.rs"]
+mod common;
+#[allow(dead_code)]
+mod perf_rig;
+
+/// [perf] Six decks at festival load, 128-frame callbacks, thread CPU per callback; all variants in one
+/// run, three rounds each, the best round counted (other work loads this Mac).
+#[test]
+#[ignore]
+fn cpu_six_decks() {
+    use perf_rig::{cpu_us, Rig, FULL};
+    use perform_engine::Command as C;
+    let run = |peak: bool, semi: f64, legacy: bool| -> (f64, f64, f64) {
+        let mut best = (f64::MAX, f64::MAX, f64::MAX);
+        for _ in 0..3 {
+            let mut rig = Rig::with(6, FULL);
+            for (c, h) in rig.cores.iter_mut() {
+                for d in 0..6u8 {
+                    c.decks[d as usize].keylock_peak = peak;
+                    c.decks[d as usize].legacy_key_shift = legacy;
+                    h.command(C::KeyShift { deck: d, semitones: if semi == 0.0 { 0.0 } else { semi - d as f64 } }).unwrap();
+                }
+            }
+            let mut out = vec![0f32; 2 * 128];
+            for _ in 0..400 {
+                rig.twiddle();
+                rig.callback(&mut out);
+            }
+            let mut t = Vec::with_capacity(6000);
+            for _ in 0..6000 {
+                rig.twiddle();
+                let c0 = cpu_us();
+                rig.callback(&mut out);
+                t.push(cpu_us() - c0);
+                rig.gc();
+            }
+            let mean = t.iter().sum::<f64>() / t.len() as f64;
+            t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            best = (best.0.min(mean), best.1.min(t[t.len() * 99 / 100]), best.2.min(*t.last().unwrap()));
+        }
+        best
+    };
+    let b = 128.0 / 48000.0 * 1e6;
+    println!("\n[perf] six decks, festival load (key lock, stems, FX, sync, limiter), 128 frames = {b:.0} µs:");
+    println!("setting                                          mean          p99          max");
+    let mut rows = vec![];
+    for (name, peak, semi, legacy) in [
+        ("key lock, as before (no peak stage)", false, 0.0, false),
+        ("key lock + peak stage", true, 0.0, false),
+        ("key shift +3..-2, as before (stretcher's own)", false, 3.0, true),
+        ("key shift +3..-2 by reading + peak stage", true, 3.0, false),
+        ("key shift +7..+2 by reading + peak stage", true, 7.0, false),
+        ("key shift -2..-7 by reading + peak stage", true, -2.0, false),
+    ] {
+        let (mean, p99, max) = run(peak, semi, legacy);
+        println!("{name:46} {mean:6.0} µs {:4.1} %  {p99:6.0} µs {:4.1} %  {max:6.0} µs {:4.1} %", 100.0 * mean / b, 100.0 * p99 / b, 100.0 * max / b);
+        rows.push((mean, p99, max));
+    }
+    // No callback anywhere near a miss (perf_audio.rs: p99 under 75 % of the callback), and the key shift by reading
+    // costs no more than half again what the stretcher's own did. (Measured on a loaded Mac, 2026-12-24: key lock
+    // 435 → 468 µs with the peak stage; key shift 501 → 580 µs at +3..−2, 680 µs at +7..+2, 660 µs at −2..−7.)
+    let before = rows[2].0;
+    for (mean, p99, _) in &rows {
+        assert!(*mean < 1.5 * before && *p99 < 0.75 * b, "over budget: mean {mean:.0} µs (key shift before: {before:.0}), p99 {p99:.0} µs of {b:.0}");
+    }
+}

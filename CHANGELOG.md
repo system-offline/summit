@@ -44,6 +44,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Smash** is heard from the first quarter of the knob, and the **isolator's** low kill really takes the bass out.
 - **Two views of Perform:** one shows only what your DDJ-FLX10, XDJ-AZ or DDJ-FLX4 reaches by hand, the other everything.
 - **Known controllers connect by themselves** when they are plugged in. A fader nobody hears takes over at once; one that is heard waits, and the screen shows where it stands.
+- **Key lock** no longer makes loud tracks peak 3 to 4 dB hotter, so the limiter stops pulling the whole mix down when it is on.
+- **Key shift and key sync** keep bass notes in tune (they could be up to half a semitone off).
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
