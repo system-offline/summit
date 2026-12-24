@@ -22,7 +22,6 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Popovers** (Tools, tag filter, sound path, Recordings, Live health) open in two steps, so the click never waits for their content.
 - **The open tag panel** no longer redraws itself in every frame.
 - **Long lists:** the store of prepared row texts is renewed bit by bit; emptying it at once took about 8 ms.
-- **Lighting's list of shows** scrolls with less work.
 
 ## Release 34 · 2026-12-23 · 1bb9ed1e
 

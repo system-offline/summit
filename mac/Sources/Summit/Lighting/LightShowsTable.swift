@@ -78,7 +78,6 @@ struct LightShowsTable: NSViewRepresentable {
             scroll.autohidesScrollers = true
             scroll.scrollerStyle = .overlay
             scroll.drawsBackground = false
-            scroll.quietClip()
             scroll.appearance = NSAppearance(named: .darkAqua)
             t.hoverChanged = { [weak self] old, new in self?.hoverMoved(old, new) }
             scroll.uiAnchor("light.shows.list")
@@ -137,17 +136,12 @@ struct LightShowsTable: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { nil }
 
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-            // [r35] Rows that scrolled away come back: a new view (and a tooltip area) per song was most of a fast scroll.
-            let v = tableView.makeView(withIdentifier: Self.rowID, owner: nil) as? LightShowRowView ?? {
-                let n = LightShowRowView(); n.identifier = Self.rowID; return n
-            }()
+            let v = LightShowRowView()
             v.isPicked = rows[row].id == m.selectedID
             v.hover = (tableView as? LightShowsTableView)?.hoverRow == row
             v.content.set(rows[row], selected: rows[row].id == m.selectedID)
             return v
         }
-
-        private static let rowID = NSUserInterfaceItemIdentifier("light.show.row")
 
         @objc func click() {
             let t = table
@@ -233,10 +227,9 @@ final class LightShowRowView: NSTableRowView {
 enum LightShowCell {
     static let titleFont = Typo.nsBody(12.5), titleBold = Typo.nsBody(12.5, weight: .semibold)
     static let small = Typo.nsBody(11), mono = Typo.nsMono(10), label = Typo.nsLabel(9)
-    private struct SymbolKey: Hashable { var name: String, size: CGFloat, color: NSColor }
-    private static var symbols: [SymbolKey: NSImage] = [:]
+    private static var symbols: [String: NSImage] = [:]
     @MainActor static func symbol(_ n: String, _ size: CGFloat, _ c: NSColor) -> NSImage? {
-        let k = SymbolKey(name: n, size: size, color: c)
+        let k = "\(n)|\(size)|\(c)"
         if let i = symbols[k] { return i }
         let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: .regular).applying(.init(paletteColors: [c]))
         let i = NSImage(systemSymbolName: n, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
@@ -283,7 +276,7 @@ enum LightShowCell {
                 state = LightNames.state(s, available: avail); stateFont = LightShowCell.small
                 stateColor = s == nil ? NSTokens.faint : NSTokens.muted; progress = nil
             }
-            let help = (job != nil || (s == nil && m.importErrors[t.id] != nil) ? tip : nil) // nil: the table's own
+            let help = (job != nil || (s == nil && m.importErrors[t.id] != nil) ? tip : nil) ?? L("light.row.help", en: "Click to see its show · double-click to load it on a free deck · right-click to generate")
             if owner?.toolTip != help { owner?.toolTip = help }
             owner?.setAccessibilityLabel("\(t.title), \(t.artist)\(deck.isEmpty ? "" : ", deck \(deck)"), \(state)")
             owner?.needsDisplay = true

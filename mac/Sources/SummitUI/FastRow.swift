@@ -418,19 +418,6 @@ final class FastRowTextElement: NSAccessibilityElement {
     }
 }
 
-extension NSScrollView {
-    /// [r35] AppKit drew a list's clip view, a plain area behind its rows, again on every scroll step. Its colour (if it
-    /// has one) is the layer's instead, and nothing is drawn. (Lighting's shows list only: the track tables were no quicker.)
-    public func quietClip() {
-        let clip = contentView, colour = drawsBackground ? backgroundColor : nil
-        drawsBackground = false
-        clip.drawsBackground = false
-        clip.wantsLayer = true
-        clip.layerContentsRedrawPolicy = .never
-        clip.layer?.backgroundColor = colour?.cgColor
-    }
-}
-
 extension NSView {
     /// [r32] 8 bits a channel for what this view draws. AppKit draws into a sublayer of the view's layer, and on an XDR
     /// display gave it a half-float bitmap (1 MB a table row, slower to fill and to blend text into). For views that
