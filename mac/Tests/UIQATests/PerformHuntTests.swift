@@ -88,5 +88,29 @@ extension UIQA {
             #expect(m.decks[0].hotcues[0] == nil && m.toasts?.current?.actionTitle != nil, "no Undo")
         }
     }
+
+    /// Six decks: the bottom bar names the ones that play.
+    @Test func theBottomBarShowsThePlayingDecks() async throws {
+        try await PerformDragTests.perform(6, playing: 0) { h, _, m in
+            let bar = try #require(PerformSetTests.find(h.window.contentView, ShellPerformStripView.self).first)
+            @MainActor func letters() -> [String] { Self.strings(bar).filter { $0.count == 1 } }
+            #expect(letters() == ["A", "B"], "\(letters())")
+            for d in [2, 4, 5] { m.togglePlay(d) }
+            h.pump(0.5)
+            #expect(letters() == ["C", "E", "F"], "\(letters())")
+            for d in [0, 1, 3] { m.togglePlay(d) }
+            h.pump(0.5)
+            #expect(letters() == ["A", "B", "C", "D", "E", "F"], "\(letters())")
+            for size in FXStripTests.sizes {
+                h.resize(size); h.pump(0.3)
+                let f = bar.subviews.filter { !$0.isHidden && $0.frame.width > 2 }.map(\.frame).sorted { $0.minX < $1.minX }
+                for (a, b) in zip(f, f.dropFirst()) { #expect(a.maxX <= b.minX + 3, "\(size): \(a) over \(b)") }
+                #expect(f.last!.maxX <= bar.bounds.width)
+            }
+            for d in 0..<6 where m.decks[d].playing { m.togglePlay(d) }
+            h.pump(0.5)
+            #expect(letters() == ["A", "B"], "\(letters())")
+        }
+    }
 }
 }
