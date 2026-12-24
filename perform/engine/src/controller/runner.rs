@@ -1507,6 +1507,7 @@ fn release_of(c: &Command, action: &str) -> Option<Command> {
         Command::FxFreeze { unit, on: true } => Command::FxFreeze { unit, on: false },
         Command::SamplerPad { slot, down: true, deck } => Command::SamplerPad { slot, down: false, deck },
         Command::SlipReverse { deck, on: true } => Command::SlipReverse { deck, on: false },
+        Command::BuildHold { deck, .. } => Command::BuildRelease { deck },
         Command::FxPad { unit, deck, kind, beats, part, down: true } => Command::FxPad { unit, deck, kind, beats, part, down: false },
         Command::FxOn { unit, on: true } if matches!(action, "fx.on_hold" | "fx.xpad_touch") => Command::FxOn { unit, on: false },
         _ => return None,

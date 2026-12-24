@@ -54,6 +54,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Smash** no longer clicks when the knob is flicked.
 - **Fixed:** sampler pads take dropped sounds every time and survive a damaged file; ejecting a playing deck on the XDJ-AZ goes silent; held pads and buttons always let go; a crash with effects on a stem at key -12 and high speed is gone.
 - **The A to F load buttons** in Perform's track list work with the mouse again. Pinching or scrolling zooms the waveforms over the zoom buttons and deck letters too, and the mouse pointer always comes back after a knob drag, whatever interrupts it.
+- **Build:** one knob per deck raises the tension (Lift, Echo, Roll, Pump) and DROP brings the track back on the beat, with the mouse or on the DDJ-FLX10, DDJ-FLX4 and XDJ-AZ. New effect: Endless Phaser. The flanger now goes all the way to JET.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

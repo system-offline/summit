@@ -353,6 +353,11 @@ enum PerformFXS {
     static var buildHelp: String { t("buildHelp", "The knobs build tension: right thins the track out, left closes it down. DROP brings it back on the next beat") }
     static var colourHelp: String { t("colourHelp", "The knobs play the color effect") }
     static var buildPick: String { t("buildPick", "How it builds (one for all decks)") }
+    /// How far a build knob is turned: + thins out, - closes down.
+    static func buildText(_ v: Double, off: String) -> String {
+        let n = Int(((v - 0.5) * 200).rounded())
+        return n == 0 ? off : n > 0 ? "+\(n)" : "−\(-n)"
+    }
     static func buildKnob(_ d: String) -> String { t("buildKnob", "Build on deck {d}: center is off (double-click: back on the beat)", ["d": d]) }
     static var drop: String { t("drop", "DROP") }
     static var dropHelp: String { t("dropHelp", "Let go: every deck you are building comes back whole on its next beat. Lit while it waits for the beat") }

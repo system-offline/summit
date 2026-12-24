@@ -209,6 +209,7 @@ impl AzMapper {
             Command::Cue { deck, .. } => Command::Cue { deck, down: false },
             Command::JogTouch { deck, .. } => Command::JogTouch { deck, down: false },
             Command::FxPad { unit, deck, kind, beats, part, .. } => Command::FxPad { unit, deck, kind, beats, part, down: false },
+            Command::BuildHold { deck, .. } | Command::BuildRelease { deck } => Command::BuildRelease { deck },
             _ => return,
         };
         self.held.retain(|h| *h != up);

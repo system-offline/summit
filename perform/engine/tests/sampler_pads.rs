@@ -101,6 +101,23 @@ fn an_unplugged_az_lets_its_pads_go() {
     assert_eq!(m.let_go(), vec![]);
 }
 
+/// Unplugged in the middle of a build held on a pad: the track comes back.
+#[test]
+fn an_unplugged_az_lets_its_build_go() {
+    let mut m = AzMapper::new();
+    let s = snap(0);
+    let on = |c: &[Command]| c.iter().any(|c| matches!(c, Command::BuildHold { .. }));
+    // SHIFT + pad 1 in PAD FX mode, found by trying the modes' buttons.
+    let hit = (0u8..0x7F).find(|&b| {
+        m.reset_connection();
+        m.feed(&[0x90, b, 0x7F, 0x90, b, 0], &s);
+        [0x95u8, 0x96].iter().any(|&ch| (0..0x7F).any(|n| on(&m.feed(&[ch, n, 0x7F], &s))))
+    });
+    assert!(hit.is_some(), "no pad builds");
+    assert!(m.let_go().iter().any(|c| matches!(c, Command::BuildRelease { .. })));
+    assert_eq!(m.let_go(), vec![]);
+}
+
 /// SHIFT pressed while a button with another job on SHIFT is held: letting go still lets go.
 #[test]
 fn shift_in_the_middle_of_a_hold() {
