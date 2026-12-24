@@ -17,6 +17,7 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Waveforms zoom out twice as far** (about two minutes across), with bar lines all the way. **Hot cues stand out:** thicker lines and bigger numbers with a dark edge.
 - **Dropping a track works on the whole deck.** The upper part often did nothing, because an invisible list of another screen caught the track.
 - **SYNC stays on when you load the next track,** and matches the new track's tempo.
+- **Cleaner, fuller filter.** The resonance stays smooth at any cutoff, nothing changes just off the center, and Drive keeps the track's body and top end instead of making it quieter and duller.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad
