@@ -579,3 +579,20 @@ fn a_loop_closed_while_going_into_reverse_does_not_click() {
     }
     assert!(worst < 0.01, "a corner of {worst}");
 }
+
+/// The Build knob from one end to the other: the repeats of the first side recorded a bare edge of the second.
+#[test]
+fn build_from_one_end_to_the_other_does_not_click() {
+    use perform_engine::fx::BuildKind;
+    let mut worst = 0f32;
+    for k in 0..8 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 12.0, 0.3), Some(120.0));
+        send(&mut h, &[Command::BuildSelect { kind: BuildKind::Echo }, Command::Play { deck: 0 }, Command::Build { deck: 0, value: 1.0 }]);
+        render(&mut c, secs(2.0 + 0.013 * k as f64));
+        send(&mut h, &[Command::Build { deck: 0, value: 0.0 }]);
+        worst = worst.max(corner(&render(&mut c, secs(3.0))));
+    }
+    assert!(worst < 0.012, "a corner of {worst}");
+}

@@ -481,6 +481,9 @@ impl Build {
                     // (A tail of the last one may still ring: only what makes the new body starts afresh.)
                     self.dj.reset();
                     self.roll_ring.reset_valid();
+                    // What feeds the repeats and the hall opens from nothing again. (Still open from the last one, it let
+                    // the new body in with a step, and the repeats played that again and again.)
+                    (self.send, self.room) = (Line2::default(), Line2::default());
                 }
                 if !self.tail {
                     self.rest();
