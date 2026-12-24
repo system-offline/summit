@@ -363,3 +363,33 @@ fn cost() {
     println!("% of a core: idle {idle:.3}, 16 loops +{:.3}, 16 one-shots +{:.3}", loops - idle, shots - idle);
     assert!(loops - idle < 40.0);
 }
+
+/// An external mixer's channel after its deck was emptied in the middle of a loud track: silent, and a sample on it
+/// is the sample alone.
+#[test]
+fn an_emptied_decks_channel_is_silent() {
+    for n in [64usize, 200, 256, 512] {
+        let (mut c, mut h) = ready();
+        c.set_bypass_fx(true);
+        load(&mut h, 2, vec![0.5; 2 * secs(5.0)], None);
+        put(&mut h, 0, sine(220.0, 1.0, 0.25), SampleMode::OneShot, None);
+        h.command(Command::Play { deck: 2 }).unwrap();
+        let mut run = |c: &mut Core, blocks: usize| {
+            let (mut out, mut all) = (vec![0f32; 2 * n], Vec::new());
+            for _ in 0..blocks {
+                let mut st = vec![vec![0f32; 2 * n]; 4];
+                let mut s: Vec<&mut [f32]> = st.iter_mut().map(|v| &mut v[..]).collect();
+                c.render_with_stems(&mut out, Some(&mut s));
+                all.extend_from_slice(&st[2]);
+            }
+            all
+        };
+        assert!(rms(&run(&mut c, 48000 / n)) > 0.3);
+        h.command(Command::Eject { deck: 2 }).unwrap();
+        run(&mut c, 9600 / n);
+        assert_eq!(rms(&run(&mut c, 9600 / n)), 0.0, "blocks of {n}");
+        h.command(Command::SamplerPad { slot: 0, down: true, deck: 2 }).unwrap();
+        let peak = run(&mut c, 4800 / n).iter().fold(0f32, |a, x| a.max(x.abs()));
+        assert!(peak < 0.27, "blocks of {n}: {peak}");
+    }
+}

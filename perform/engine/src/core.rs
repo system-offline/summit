@@ -152,6 +152,8 @@ pub struct Core {
     colour_kind: crate::fx::ColourKind,
     filter_shape: crate::djfilter::Shape,
     gbuf: Vec<f32>,
+    /// The decks rendered in the last block.
+    was_live: [bool; DECKS],
     pbuf: Vec<f32>,
     mpar: Vec<f32>,
     mixbus: Vec<f32>,
@@ -306,6 +308,7 @@ impl Core {
             filter_shape: Default::default(),
             echo_onto: [None; crate::fx::FX_UNITS],
             gbuf: vec![0.0; DECKS * MAX_BLOCK],
+            was_live: [false; DECKS],
             pbuf: vec![0.0; DECKS * MAX_BLOCK],
             mpar: vec![0.0; 4 * MAX_BLOCK],
             mixbus: vec![0.0; 2 * MAX_BLOCK],
@@ -1304,9 +1307,13 @@ impl Core {
                     deck.primes_full = self.primes_full;
                     deck.render_fx(&mut self.buf[d][..2 * n], n, &mut hook);
                     self.primes_left = deck.primes_left;
+                } else if self.was_live[d] {
+                    // An external mixer goes on being sent this: without it, the deck's last block over and over.
+                    self.buf[d].fill(0.0);
                 }
             }
         }
+        self.was_live = live;
         // [build] The deck's own macro, before anything on the channel (also when a hardware mixer mixes).
         for d in 0..DECKS {
             if live[d] && self.build[d].active() {
