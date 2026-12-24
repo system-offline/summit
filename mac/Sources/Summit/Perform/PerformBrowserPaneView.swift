@@ -731,16 +731,23 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
 
     // MARK: header
 
-    /// [r31] The header's cold costs (symbols, texts) in a slice of their own, ahead of the first refresh.
-    func warmHeader() {
+    /// [r31] The header's cold costs (symbols, texts) in slices of their own, ahead of the first refresh. [r38] Three:
+    /// half the keys, the other half, their places (4.1 ms in one).
+    func warmHeader(_ part: Int) {
         guard headerShown == nil else { return }
         var hs = HeaderShown()
         hs.title = sourceName; hs.width = bounds.width
-        headerShown = hs
-        applyHeader(hs)
+        if part == 2 { headerShown = hs }
+        applyHeader(hs, part: part)
     }
 
-    private func applyHeader(_ hs: HeaderShown) {
+    /// `part` nil: all of it.
+    private func applyHeader(_ hs: HeaderShown, part: Int? = nil) {
+        if part ?? 0 == 0 { applyKeys(hs) }
+        if part ?? 1 == 1 { applyPairKeys(hs) }
+        if part ?? 2 == 2 { layoutHeader() }
+    }
+    private func applyKeys(_ hs: HeaderShown) {
         title.set(RailText.attr(hs.title, RailText.body(13, .semibold), NSTokens.hi))
         matches.face = RailKey.Face(title: PerfS.matchesTitle, icon: "checkmark.seal", lit: hs.matchesLit, color: NSColor(Tokens.green),
                                     enabled: hs.matchesReason == nil, height: 24)
@@ -750,6 +757,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         shiftKey.face = RailKey.Face(title: PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: hs.shiftLit, color: PerformShiftColor.ns,
                                      enabled: hs.shiftReason == nil, height: 24)
         shiftKey.help = hs.shiftReason.map { "\(PerfShiftS.help)\n\($0)" } ?? PerfShiftS.help
+    }
+    private func applyPairKeys(_ hs: HeaderShown) {
         pairs.face = RailKey.Face(title: PairS.filter, icon: "link.circle", lit: hs.pairsLit, color: NSColor(Tokens.cyan), enabled: hs.pairsReason == nil, height: 24)
         pairs.help = hs.pairsReason.map { "\(PairS.filterHelp)\n\($0)" } ?? PairS.filterHelp
         tags.active = hs.tagCount > 0
@@ -758,7 +767,6 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         pair.help = hs.pairReason.map { "\(hs.pairHelp)\n\($0)" } ?? hs.pairHelp
         legend.set(RailText.attr(hs.legend, RailText.body(11), hs.legendShift ? PerformShiftColor.ns : NSColor(Tokens.green)))
         legend.toolTip = hs.legendHelp.isEmpty ? nil : hs.legendHelp
-        layoutHeader()
     }
 
     private var labelsMode = true

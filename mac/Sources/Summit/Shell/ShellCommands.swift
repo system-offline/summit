@@ -339,7 +339,9 @@ struct ShellCommand: Identifiable {
     }
     private static func queue(_ steps: ArraySlice<(String, @MainActor () -> Void)>) {
         guard let (name, body) = steps.first else { return }
-        Prewarm.idle(name) { body(); queue(steps.dropFirst()); return false }
+        let step: @MainActor () -> Bool = { body(); queue(steps.dropFirst()); return false }
+        // [r38] Ordered out in the turn after it came in, the call waited for the window server's frame (up to 5.5 ms).
+        if name.hasSuffix("window out") { Prewarm.idleLater(name, after: 0.15, step) } else { Prewarm.idle(name, step) }
     }
 
     func open(_ app: AppModel, over window: NSWindow? = nil) {

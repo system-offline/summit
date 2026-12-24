@@ -79,6 +79,7 @@ import SwiftUI
         if !staged { while buildStep() {} }
     }
 
+    private var settled = false
     /// Makes the next deck; false when the row is complete.
     @discardableResult func buildStep() -> Bool {
         guard !complete else { return false }
@@ -89,9 +90,8 @@ import SwiftUI
             decks.append(v)
             return true
         }
+        if !settled { settled = true; ensureDecks(); refresh(); return true }   // [r38] apart from the first layout
         complete = true
-        ensureDecks()
-        refresh()
         obs = PKObservation { [weak self] in self?.follow() }
         needsLayout = true
         return false

@@ -120,6 +120,8 @@ struct LightTimeline: View {
     var compact: Bool
     /// [aklight] Built ahead in two passes (each under the 4 ms prewarm step): the header first, then the rest.
     var headerOnly = false
+    /// [r38] Before that, an empty 30 pt row: the view's own set-up without the header's texts.
+    var frameOnly = false
     /// [aklight] The empty state drawn by AppKit (LightScreenView's `LKEmptyState` over this space): what it should say,
     /// nil when it isn't shown. Nil here: the SwiftUI EmptyState (the SwiftUI screen).
     var appKitEmpty: ((LightTimelineEmpty?) -> Void)? = nil
@@ -143,8 +145,8 @@ struct LightTimeline: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         VStack(alignment: .leading, spacing: 0) {
-            header
-            if headerOnly {
+            if frameOnly { Color.clear.frame(height: 30) } else { header }
+            if headerOnly || frameOnly {
             } else if let id = m.selectedID, let doc {
                 lanes(doc, id: id)
                 whyLine(doc)

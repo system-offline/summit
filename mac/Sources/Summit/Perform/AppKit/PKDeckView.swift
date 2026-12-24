@@ -585,6 +585,8 @@ import SwiftUI
 
     // MARK: layout
 
+    /// [r38] The layout stops after this many of its parts (Prewarm: the first one with new sizes is 11 ms in all).
+    var layoutParts = 4
     override func layout() {
         super.layout()
         let W = bounds.width, H = bounds.height
@@ -597,20 +599,24 @@ import SwiftUI
         let cw = max(W - 2 * padH - colW - Tokens.s3, 0)
         layoutPitch(x: left ? padH : W - padH - colW, w: colW, top: padV, bottom: H - padV)
 
+        if layoutParts < 1 { return }
         let gap: CGFloat = four ? 4 : 7
         var y = padV
         // header
         let hh = layoutHeader(x: cx0, y: y, w: cw)
         y += hh + gap
+        if layoutParts < 2 { return }
         let oh: CGFloat = four ? 22 : compact ? 30 : 38
         place(overview, CGRect(x: cx0, y: y, width: cw, height: oh))
         place(ribbon, CGRect(x: cx0, y: y + oh + 1, width: cw, height: 3))   // in the gap under the overview: moves nothing
         y += oh + gap
         show(rate, !dense)
         if !dense { y += layoutTime(x: cx0, y: y, w: cw) + gap }
+        if layoutParts < 3 { return }
         let th = layoutTransport(x: cx0, y: y, w: cw)
         if dense { layoutTimeBeside(y: y, h: th) }
         y += th + gap
+        if layoutParts < 4 { return }
         let showFeatures = !four && features && !compact
         let showMore = !four && s.more && !compact
         for v in [fRail, fGrid, memRail] as [NSView] { show(v, showFeatures && !(v === fGrid && s.hideGrid)) }
