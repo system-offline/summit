@@ -83,6 +83,7 @@ pub mod fidelity; // [fidelity] pe_fidelity_json / pe_fidelity_set_source (the f
 #[cfg(feature = "stems")]
 pub mod stems;
 pub mod codec; // [codec] pe_codec_info: decoder / gapless trim per file (why views)
+pub mod sampler; // [sampler] pe_sampler_*
 pub mod shared; // [zerocopy] the shared frame region (pe_shared): in-place UI reads, no JSON
 
 #[repr(C)]
