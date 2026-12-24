@@ -36,8 +36,8 @@ extern "C" {
 const FRAMES: usize = 128;
 
 /// Per buffer, from the moment it was due to the moment it was done, % of the buffer, sorted; and those over 100.
-/// The third: how much of the worst buffer had gone before the thread ran at all.
-fn paced(secs: f64) -> (Vec<f64>, usize, f64) {
+/// The third, for the worst buffer: when the thread woke, and the CPU time its render took (both % of the buffer).
+fn paced(secs: f64) -> (Vec<f64>, usize, (f64, f64)) {
     std::thread::spawn(move || {
         let null = std::ptr::null_mut::<Opaque>();
         let mut tb = [0u32; 2];
@@ -49,7 +49,7 @@ fn paced(secs: f64) -> (Vec<f64>, usize, f64) {
         let mut token = Opaque([0; 256]);
         let n = (secs * 48000.0 / FRAMES as f64) as usize;
         let mut done = Vec::with_capacity(n);
-        let mut worst = (0.0, 0.0);
+        let mut worst = (0.0, (0.0, 0.0));
         unsafe {
             assert_eq!(thread_policy_set(pthread_mach_thread_np(libc::pthread_self()), 2, &c, 4), 0);
             let group = AudioWorkIntervalCreate(c"summit.background".as_ptr(), 32, null);
@@ -59,16 +59,16 @@ fn paced(secs: f64) -> (Vec<f64>, usize, f64) {
                 rig.twiddle();
                 rig.gc();
                 mach_wait_until(due);
-                let t0 = mach_absolute_time();
+                let (t0, cpu) = (mach_absolute_time(), cpu_us());
                 os_workgroup_interval_start(group, t0, due + period, null);
                 rig.callback(&mut out);
                 os_workgroup_interval_finish(group, null);
-                let t = mach_absolute_time();
+                let (t, cpu) = (mach_absolute_time(), cpu_us() - cpu);
                 if k >= 200 {
                     let at = |t: u64| 100.0 * (t - due) as f64 / period as f64;
                     done.push(at(t));
                     if at(t) > worst.0 {
-                        worst = (at(t), at(t0));
+                        worst = (at(t), (at(t0), 100.0 * cpu * 48000.0 / FRAMES as f64 / 1e6));
                     }
                 }
                 due = (due + period).max(t);
@@ -126,11 +126,11 @@ fn the_apps_own_work_never_costs_a_buffer() {
         }))
     };
     let weights = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("summit/models/stems/htdemucs.safetensors");
-    let separate = |stop: &Arc<AtomicBool>, rounds: &Arc<AtomicUsize>| {
+    let separate = |class: u32, stop: &Arc<AtomicBool>, rounds: &Arc<AtomicUsize>| {
         let (stop, rounds, w, m) = (stop.clone(), rounds.clone(), weights.clone(), mix.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let h = std::thread::spawn(move || {
-            qos::set(qos::USER_INITIATED); // a deck waits for its stems
+            qos::set(class);
             let model = perform_stems::native::Model::load(&w);
             let _ = tx.send(());
             let Ok(mut model) = model else { return println!("[background] no separator here: left out") };
@@ -143,7 +143,7 @@ fn the_apps_own_work_never_costs_a_buffer() {
         h
     };
     let has_model = weights.is_file();
-    for what in ["nothing", "loading tracks", "analysis", "analysis, old class", "separation", "all at once"] {
+    for what in ["nothing", "loading tracks", "analysis", "analysis, old class", "separation", "separation, utility", "all at once"] {
         if std::env::var("BACKGROUND_ONLY").is_ok_and(|v| v != what) {
             continue;
         }
@@ -159,15 +159,15 @@ fn the_apps_own_work_never_costs_a_buffer() {
         if what == "analysis, old class" {
             work.extend(spawn(&stop, &rounds, 0, 2, analyse.clone()));
         }
-        if has_model && (all || what == "separation") {
-            work.push(separate(&stop, &rounds));
+        if has_model && (all || what.starts_with("separation")) {
+            work.push(separate(if what.ends_with("utility") { qos::UTILITY } else { qos::USER_INITIATED }, &stop, &rounds));
         }
-        let (d, missed, late) = paced(secs);
+        let (d, missed, (woke, cpu)) = paced(secs);
         stop.store(true, Relaxed);
         work.into_iter().for_each(|w| w.join().unwrap());
         let q = |p: f64| d[((d.len() - 1) as f64 * p) as usize];
         println!(
-            "[background] {what:<20} buffer done at p50 {:4.1} %  p99 {:4.1}  p99.9 {:4.1}  max {:5.1} (woke at {late:.1}) | missed {missed} of {} | {} rounds of work",
+            "[background] {what:<20} buffer done at p50 {:4.1} %  p99 {:4.1}  p99.9 {:4.1}  max {:5.1} (woke at {woke:.1}, {cpu:.1} of CPU) | missed {missed} of {} | {} rounds of work",
             q(0.5), q(0.99), q(0.999), q(1.0), d.len(), rounds.load(Relaxed)
         );
         // (other programs may cost a buffer on a developer's Mac; the app's own work must not make it a pattern)
