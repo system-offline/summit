@@ -453,6 +453,9 @@ pub const LANES: usize = FX_UNITS;
 pub trait LaneFx {
     /// The deck's gain (automatic and trim) that lane is heard at.
     fn level(&mut self, _lane: usize, _gain: f32) {}
+    /// `lane` has no stem to work on (any more) in these `n` frames: what it still rings with, into `buf`, before the
+    /// deck's gain (`gain` now).
+    fn rest(&mut self, _deck: usize, _lane: usize, _buf: &mut [f32], _n: usize, _gain: f32) {}
     fn lane(&mut self, deck: usize, lane: usize, buf: &mut [f32], n: usize, src: bool);
 }
 

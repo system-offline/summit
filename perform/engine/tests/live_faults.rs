@@ -385,3 +385,32 @@ fn a_ringing_stem_echo_keeps_its_level_under_the_next_track() {
     assert!(corner(&y) < 0.01, "a corner of {}", corner(&y));
     assert!(rms(&y) < 1.3 * was, "louder than with the track: {} after {was}", rms(&y));
 }
+
+fn stem_deck(h: &mut CoreHandle, x: &[f32]) {
+    let zero = vec![0f32; x.len()];
+    h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(x.to_vec(), SR, Some(120.0))), gen: 1 }).unwrap();
+    h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([x, &zero, &zero], SR, "t")) }).unwrap();
+}
+
+/// An echo on a stem of a deck with a hand on its build (or its EQ, its filter): at the next track's load it went round
+/// them, a step.
+#[test]
+fn a_ringing_stem_echo_stays_on_its_channel() {
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    stem_deck(&mut h, &sine(71.0, 10.0, 0.3));
+    send(&mut h, &[
+        Command::Filter { deck: 0, value: 0.95 },
+        Command::FxChannel { unit: 0, channel: 0 },
+        Command::FxPart { unit: 0, part: 1 },
+        Command::FxDepth { unit: 0, value: 0.9 },
+        Command::FxOn { unit: 0, on: true },
+        Command::Play { deck: 0 },
+    ]);
+    render(&mut c, secs(2.0));
+    let was = rms(&render(&mut c, secs(0.2)));
+    h.send(Msg::Load { deck: 0, track: Arc::new(Track::from_samples(sine(71.0, 10.0, 0.0), SR, Some(120.0))), gen: 2 }).unwrap();
+    let y = render(&mut c, secs(0.3));
+    assert!(rms(&y) < 0.01 + 1.5 * was, "the bass the filter held back came out: {} after {was}", rms(&y));
+}
+

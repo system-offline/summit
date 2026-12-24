@@ -676,6 +676,13 @@ impl Deck {
                     self.run_lanes(chunk, m, fx, false);
                 }
             }
+            // An effect whose stem is gone (the next track, eject) rings out here: through the same EQ, filter, build and
+            // fader as before. (It went straight to the master, a step wherever one of those was not home.)
+            for k in 0..crate::fx::LANES {
+                if !lanes || self.lane_mask[k] == 0 {
+                    fx.rest(self.index, k, chunk, m, self.gain_s.value);
+                }
+            }
             // Automatic gain and trim.
             if self.gain_s.settled() {
                 let g = self.gain_s.value;

@@ -188,6 +188,7 @@ struct LaneHook<'a> {
     units: &'a mut [crate::fx::FxUnit; crate::fx::FX_UNITS],
     out: [crate::fx::Clock; DECKS],
     src: [crate::fx::Clock; DECKS],
+    sr: f32,
     /// Frames each unit already processed this block (out, src domain).
     done: [[f64; 2]; crate::fx::FX_UNITS],
 }
@@ -201,6 +202,31 @@ impl crate::fx::LaneFx for LaneHook<'_> {
         self.units[lane].process(buf, n, c);
         self.units[lane].in_lane = true;
         self.units[lane].rise = if src { 0.0 } else { 1.0 };
+    }
+    fn rest(&mut self, deck: usize, lane: usize, buf: &mut [f32], n: usize, gain: f32) {
+        use crate::fx::FxKind::{Mobius, Noise};
+        let u = &mut self.units[lane];
+        if !u.in_lane || u.part == 0 || u.channel as usize != deck || !u.wants_process() {
+            return;
+        }
+        let mut c = self.out[deck];
+        c.beat += self.done[lane][0] * c.bpf;
+        self.done[lane][0] += n as f64;
+        let mut t = [0f32; 2 * crate::deck::CTRL];
+        let t = &mut t[..2 * n];
+        u.process(t, n, c);
+        if matches!(u.kind, Noise | Mobius) {
+            return; // (With nothing coming in the others only ring out; these make a sound of their own.)
+        }
+        // At its own track's gain, not the next one's. (And coming up again where it went through the stretcher, which is
+        // behind and faded out with the deck.)
+        let k = u.lane_gain / gain.max(1e-3);
+        let step = 1.0 / (0.004 * self.sr);
+        for (b, t) in buf.chunks_exact_mut(2).zip(t.chunks_exact(2)) {
+            u.rise = (u.rise + step).min(1.0);
+            b[0] += t[0] * k * u.rise;
+            b[1] += t[1] * k * u.rise;
+        }
     }
     fn level(&mut self, lane: usize, gain: f32) {
         self.units[lane].lane_gain = gain;
@@ -1369,12 +1395,11 @@ impl Core {
         let beat = self.sampler_beat(); // [sampler] before the decks move on
         // Decks 3/4 cost nothing while empty and silent.
         let mut live = [false; DECKS];
-        let mut lane_end = [0usize; FX_UNITS];
         {
-            let mut hook = LaneHook { units: &mut self.fx, out: out_c, src: src_c, done: [[0.0; 2]; FX_UNITS] };
+            let mut hook = LaneHook { units: &mut self.fx, out: out_c, src: src_c, sr: self.sr as f32, done: [[0.0; 2]; FX_UNITS] };
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
-                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding() || self.rings[d];
+                live[d] = d < 2 || deck.loaded() || deck.is_running() || self.build[d].sounding() || self.rings[d] || hook.units.iter().any(|u| u.in_lane && u.part != 0 && u.channel as usize == d && u.wants_process());
                 if live[d] {
                     deck.primes_left = self.primes_left;
                     deck.primes_full = self.primes_full;
@@ -1384,11 +1409,6 @@ impl Core {
                     // An external mixer goes on being sent this: without it, the deck's last block over and over.
                     self.buf[d].fill(0.0);
                 }
-            }
-            // A lane that ended inside this block (the deck swapped its track): the effect goes on below from there.
-            for u in 0..FX_UNITS {
-                let done = hook.done[u];
-                lane_end[u] = if done[1] == 0.0 && done[0] > 0.0 && (done[0] as usize) < n { done[0] as usize } else { 0 };
             }
         }
         self.was_live = live;
@@ -1559,37 +1579,16 @@ impl Core {
         }
         // Units with nowhere to play (no stems, deck not rendered): advance on silence.
         for u in 0..FX_UNITS {
-            let from = lane_end[u];
-            if (!self.fx[u].processed || from > 0) && self.fx[u].wants_process() {
-                let m = n - from;
-                self.tmp[..2 * m].fill(0.0);
+            if !self.fx[u].processed && self.fx[u].wants_process() {
+                self.tmp[..2 * n].fill(0.0);
                 let ch = (self.fx[u].channel as usize).min(DECKS - 1);
-                self.fx[u].process(&mut self.tmp[..2 * m], m, crate::fx::Clock { beat: out_c[ch].beat + from as f64 * out_c[ch].bpf, ..out_c[ch] });
-                // What still rings is heard to its end: an echo on the vocals was cut dead by the next track's load.
-                // (All but what makes a sound of its own: with nothing coming in, the others only ring out.)
+                self.fx[u].process(&mut self.tmp[..2 * n], n, out_c[ch]);
+                // What still rings from a whole channel is heard to its end. (All but what makes a sound of its own: with
+                // nothing coming in, the others only ring out.)
                 if !matches!(self.fx[u].kind, crate::fx::FxKind::Noise | crate::fx::FxKind::Mobius) {
-                    let t = &mut self.tmp[..2 * m];
-                    if self.fx[u].rise < 1.0 {
-                        // (It went through the stretcher, which is behind and faded out with the deck.)
-                        let step = 1.0 / (0.004 * self.sr as f32);
-                        for t in t.chunks_exact_mut(2) {
-                            let g = (self.fx[u].rise + step).min(1.0);
-                            self.fx[u].rise = g;
-                            t[0] *= g;
-                            t[1] *= g;
-                        }
-                    }
-                    if self.fx[u].in_lane {
-                        // (It came through the deck's fader, and at its own track's gain, not the next one's.)
-                        let k = self.fx[u].lane_gain;
-                        for (t, g) in t.chunks_exact_mut(2).zip(&self.gbuf[ch * mb + from..ch * mb + n]) {
-                            t[0] *= g * k;
-                            t[1] *= g * k;
-                        }
-                    }
-                    crate::simd::add(&mut self.mixbus[2 * from..2 * n], t);
+                    crate::simd::add(&mut self.mixbus[..2 * n], &self.tmp[..2 * n]);
                     if bypass {
-                        crate::simd::add(&mut self.buf[ch][2 * from..2 * n], t);
+                        crate::simd::add(&mut self.buf[ch][..2 * n], &self.tmp[..2 * n]);
                     }
                 }
             }
