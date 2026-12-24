@@ -31,7 +31,10 @@ fn render_deck(stagger: bool, delay: usize, deck: u8, secs_: f64) -> (Vec<f32>, 
     for cmd in [
         Command::Keylock { deck, on: true },
         Command::Pitch { deck, value: 0.03 },
-        Command::KeyShift { deck, semitones: 1.0 },
+        // (No key shift here since the shift is done by reading the track faster: two renders primed at other
+        // places then differ in the phases of the pad's partials, which this test's waveform comparison reads as
+        // a shift in time. Where hits land under a key shift, with and without the stagger: keylock_quality.rs.)
+        Command::KeyShift { deck, semitones: 0.0 },
         Command::Play { deck },
     ] {
         h.command(cmd).unwrap();
@@ -91,7 +94,7 @@ fn keylock_stagger_is_inaudible_and_keeps_timing() {
         }
     }
     println!(
-        "[perf] stagger A/B (deck {}, keylock +3 %, +1 st): waveform residual {r_stag:.1} dB, \
+        "[perf] stagger A/B (deck {}, keylock +3 %): waveform residual {r_stag:.1} dB, \
          50 ms loudness max diff {worst:.2} dB, xcorr peak lag {} frames, position on − off {:.3} ms",
         deck + 1,
         best.0,

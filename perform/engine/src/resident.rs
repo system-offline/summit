@@ -332,6 +332,19 @@ fn unlock(_: usize, _: usize) {}
 #[cfg(not(unix))]
 fn touch(_: usize, _: usize) {}
 
+/// [sampler] Wire a whole sample; false: refused (it is read once instead). `release` undoes it.
+pub(crate) fn hold(v: &[f32]) -> bool {
+    let (a, n) = (v.as_ptr() as usize, std::mem::size_of_val(v));
+    let ok = n <= 64 << 20 && lock(a, n);
+    if !ok && n > 0 {
+        touch(a, n);
+    }
+    ok
+}
+pub(crate) fn release(v: &[f32]) {
+    unlock(v.as_ptr() as usize, std::mem::size_of_val(v));
+}
+
 /// The machine's memory, bytes.
 fn ram() -> usize {
     #[cfg(unix)]

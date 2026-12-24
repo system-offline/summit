@@ -70,6 +70,8 @@ pub struct FxUnit {
     kfade: Ramp,
     ring: Ring,
     rev: Reverb,
+    /// The reverb's way out (`clean.rs`).
+    rev_out: super::clean::Wet,
     shifter: Shifter,
     delays: Delays,
     /// Pitch: off its centre.
@@ -137,6 +139,7 @@ impl FxUnit {
             },
             ring: Ring::new(if sr > 50000.0 { 2 * RING_FRAMES } else { RING_FRAMES }),
             rev: Reverb::new(sr),
+            rev_out: super::clean::Wet::new(sr),
             shifter: Shifter::new(sr),
             delays: Delays::new(sr, 0x51ED_270B ^ (index as u32 * 104_729)),
             shifting: Ramp::new(sr, FADE_MS),
@@ -185,6 +188,7 @@ impl FxUnit {
         self.ms = self.ms.min(k.max_ms());
         self.ring.reset_valid();
         self.rev.clear();
+        self.rev_out.reset();
         self.delays.reset();
         self.shifter.reset();
         self.modulation.reset();
@@ -243,14 +247,16 @@ impl FxUnit {
         self.pulse.steps = pattern;
     }
 
-    /// Reverb freeze: hold the tail that is ringing now as an endless pad (LEVEL/DEPTH stays its volume). Only on
-    /// Reverb, and only with a tail to hold; anything else: nothing happens. Letting go always lets go.
+    /// Freeze. Reverb: hold the tail that is ringing now as an endless pad. Echo, Ping Pong, Delay: hold the loop as it
+    /// is, repeating unchanged. LEVEL/DEPTH stays its volume. Only with something to hold; on any other effect nothing
+    /// happens. Letting go always lets go.
     pub fn set_freeze(&mut self, on: bool) {
-        let can = self.kind == FxKind::Reverb && self.next_kind.is_none() && self.audible();
-        self.rev.set_freeze(on && can);
+        let can = self.next_kind.is_none() && self.audible();
+        self.rev.set_freeze(on && can && self.kind == FxKind::Reverb);
+        self.delays.set_freeze(on && can && matches!(self.kind, FxKind::Echo | FxKind::PingPong | FxKind::Delay));
     }
     pub fn frozen(&self) -> bool {
-        self.rev.frozen()
+        self.rev.frozen() || self.delays.frozen()
     }
 
     pub fn set_bands(&mut self, bands: u8) {
@@ -530,6 +536,8 @@ impl FxUnit {
         let p = self.param_s.value - 0.5;
         self.rev.set(rt, 2.0 * p);
         self.rev.set_input(200.0 * 2f32.powf(8.0 * p.max(0.0)), 20000.0 * 2f32.powf(10.0 * p.min(0.0)));
+        // The ceiling: 10 kHz as made, opening to 17 kHz with the knob to the airy side.
+        self.rev_out.set_ceiling(10000.0 * 2f32.powf(1.6 * p.max(0.0)));
         // [perf] The reverb takes its frames sixteen at a time; the controls go along beside them.
         let mut wet = [0f32; 2 * REV_RUN];
         let mut gain = [(0f32, 0f32); REV_RUN];
@@ -551,6 +559,8 @@ impl FxUnit {
             }
             self.rev.process(&mut wet[..buf.len()]);
             *peak = peak.max(crate::simd::peak(&wet[..buf.len()]));
+            // (A held pad doesn't step back: it lies over the track as it is.)
+            self.rev_out.process(&mut wet[..buf.len()], buf, self.rev_open);
             for ((x, w), (wet_g, dry_g)) in buf.chunks_exact_mut(2).zip(wet.chunks_exact(2)).zip(&gain) {
                 x[0] = x[0] * dry_g + w[0] * wet_g;
                 x[1] = x[1] * dry_g + w[1] * wet_g;

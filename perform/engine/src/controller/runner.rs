@@ -118,6 +118,8 @@ pub struct Runner {
     partial: Vec<u8>,
     pub log: VecDeque<MidiLogEntry>,
     leds_sent: HashMap<u16, u8>,
+    /// [sampler] The slot each held sampler pad started (by binding).
+    sampler_down: HashMap<usize, u8>,
     /// [ctlview] LEDs only sent while lit, then cleared once.
     only_on: std::collections::HashSet<u16>,
     monitor: VecDeque<MonitorEntry>,
@@ -195,6 +197,7 @@ impl Runner {
             log: VecDeque::new(),
             leds_sent: HashMap::new(),
             only_on: Default::default(),
+            sampler_down: HashMap::new(),
             monitor: VecDeque::new(),
             seq: 0,
             learn: None,
@@ -378,6 +381,7 @@ impl Runner {
             Command::FilterKnob { knob: 0, .. } => return vec![FILTER_KNOBS[0].into(), "colour.parameter".into()],
             Command::FilterKnob { knob, .. } => FILTER_KNOBS[(knob as usize).min(2)].into(),
             Command::FilterShape { .. } => return FILTER_KNOBS.into_iter().chain(["colour.parameter"]).map(String::from).collect(),
+            Command::SamplerVolume { .. } => "sampler.volume".into(),
             _ => return Vec::new(),
         }]
     }
@@ -763,7 +767,7 @@ impl Runner {
         let d = deck.unwrap_or(0);
         let ds = &snap.decks[d as usize];
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
-        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "fx.freeze_hold" | "deck.slip_reverse");
+        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "fx.freeze_hold" | "deck.slip_reverse" | "sampler.pad");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
         }
@@ -926,6 +930,24 @@ impl Runner {
                     }
                 }
             }
+            "sampler.pad" | "sampler.stop" => {
+                let mut slot = crate::sampler::pad_slot(snap.sampler.bank, b.deck.unwrap_or(0), param("index").unwrap_or(0.0) as u8);
+                if action == "sampler.pad" {
+                    // (Let go in another bank: the slot it was pressed on.)
+                    if press {
+                        self.sampler_down.insert(i, slot);
+                    } else {
+                        slot = self.sampler_down.remove(&i).unwrap_or(slot);
+                    }
+                }
+                cmd(if action == "sampler.pad" { Command::SamplerPad { slot, down: press, deck: d } } else { Command::SamplerStop { slot } })
+            }
+            "sampler.bank" => {
+                let n = crate::sampler::BANKS as i32;
+                let dir = if param("dir").unwrap_or(1.0) < 0.0 { -1 } else { 1 };
+                cmd(Command::SamplerBank { bank: (snap.sampler.bank as i32 + dir).rem_euclid(n) as u8 })
+            }
+            "sampler.cue_toggle" => cmd(Command::SamplerCue { on: !snap.sampler.cue }),
             "fx.xpad_touch" => {
                 let u = fx_unit(&b.params);
                 self.pad_touch[u as usize] = Some(press);
@@ -1295,6 +1317,7 @@ impl Runner {
             "crossfader" => (Command::Crossfader { value: v }, snap.crossfader, action.into()),
             "master_volume" => (Command::MasterVolume { value: v }, snap.master_volume, action.into()),
             "headphone_volume" => (Command::HeadphoneVolume { value: v }, snap.headphone_volume, action.into()),
+            "sampler.volume" => (Command::SamplerVolume { value: v }, snap.sampler.volume, action.into()),
             "cue_mix" => (Command::CueMix { value: v }, snap.cue_mix, action.into()),
             _ => return (None, Some(format!("unhandled action {action}"))),
         };
@@ -1357,6 +1380,8 @@ impl Runner {
             }
             let on = match l.state.as_str() {
                 "vinyl" => self.vinyl,
+                "sampler.pad" => crate::sampler::pad_light(snap, crate::sampler::pad_slot(snap.sampler.bank, l.deck.unwrap_or(0), p("index").unwrap_or(0.0) as u8)),
+                "sampler.cue" => snap.sampler.cue,
                 "shift" => self.shift,
                 "deck.playing" => s.playing,
                 "deck.at_cue" => s.loaded && (s.position - s.cue_point).abs() < 0.02 && !s.playing,
@@ -1424,6 +1449,7 @@ fn release_of(c: &Command, action: &str) -> Option<Command> {
         Command::Cue { deck, down: true } => Command::Cue { deck, down: false },
         Command::JogTouch { deck, down: true } => Command::JogTouch { deck, down: false },
         Command::FxFreeze { unit, on: true } => Command::FxFreeze { unit, on: false },
+        Command::SamplerPad { slot, down: true, deck } => Command::SamplerPad { slot, down: false, deck },
         Command::SlipReverse { deck, on: true } => Command::SlipReverse { deck, on: false },
         Command::FxPad { unit, deck, kind, beats, part, down: true } => Command::FxPad { unit, deck, kind, beats, part, down: false },
         Command::FxOn { unit, on: true } if matches!(action, "fx.on_hold" | "fx.xpad_touch") => Command::FxOn { unit, on: false },

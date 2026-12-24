@@ -284,8 +284,10 @@ enum PerformFXS {
     static var stepsHelp: String { t("stepsHelp", "The gate's eight steps: a lit step lets the sound through. Click a step to switch it, or pick a pattern") }
     static var steps: String { t("steps", "STEPS") }
     static var patternsHelp: String { t("patternsHelp", "Ready-made patterns for the gate") }
+    /// What FREEZE can hold.
+    static let freezes: Set<String> = ["reverb", "echo", "ping_pong", "delay"]
     static var freeze: String { t("freeze", "FREEZE") }
-    static var freezeHelp: String { t("freezeHelp", "Hold to keep the reverb's tail ringing as an endless pad while the track moves on; let go and it fades. The reverb must be on first") }
+    static var freezeHelp: String { t("freezeHelp", "FREEZE: hold to keep the reverb's tail ringing as an endless pad, or an echo going round, while the track moves on; let go and it fades. The effect must be on first") }
     static let colours = ["filter", "sweep", "space", "dub_echo", "noise", "crush", "pitch", "smash"]
 
     static func name(_ k: String) -> String {
@@ -308,7 +310,7 @@ enum PerformFXS {
         case "triplet_roll": return t("tripletRoll", "TRIPLET ROLL")
         case "mobius": return t("mobius", "MOBIUS")
         case "pump": return t("pump", "PUMP")
-        case "gate": return t("gate", "STEP GATE")
+        case "gate": return t("gate", "GATE")
         default: return k.uppercased()
         }
     }
@@ -332,7 +334,7 @@ enum PerformFXS {
         case "triplet_roll": return t("tripletRollWhy", "Triplet roll loops the last sound in thirds of the beat while it is on. Fills that pull against the kick.")
         case "mobius": return t("mobiusWhy", "Mobius plays a tone that rises forever without arriving; negative beats fall. Tension before a drop.")
         case "pump": return t("pumpWhy", "Pump ducks the sound on every beat and lets it swell back, like a sidechain; the bass and the kick stay. Makes a breakdown or a pad breathe with the beat.")
-        case "gate": return t("gateWhy", "Step gate chops the sound in a pattern of eight steps over the beat value. Turns a held chord or a vocal into a rhythm.")
+        case "gate": return t("gateWhy", "Gate chops the sound in a pattern of eight steps over the beat value. Turns a held chord or a vocal into a rhythm.")
         case "noise": return t("noiseWhy", "Noise adds a filtered white-noise sweep on the beat. Builds tension before a drop.")
         default: return ""
         }

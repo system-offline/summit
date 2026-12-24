@@ -112,6 +112,8 @@ pub struct AzMapper {
     range_index: [usize; DECKS],
     /// Stems pads solo instead of mute (pad 4 toggles).
     stem_solo: [bool; DECKS],
+    /// [sampler] The slot each held sampler pad started.
+    sampler_down: [[Option<u8>; 8]; DECKS],
     running: Option<u8>,
     partial: Vec<u8>,
     pub log: VecDeque<MidiLogEntry>,
@@ -348,6 +350,20 @@ impl AzMapper {
                     let c = Command::FxPad { unit: crate::fx::PAD_UNIT as u8, deck, kind, beats, part: 0, down: press };
                     return (vec![c], Some(format!("pad FX {name} {beats} beat{}", if press { "" } else { " off" })));
                 }
+                if (0x11..=0x12).contains(&off) && pad < 8 {
+                    // [sampler] SHIFT + pad stops it.
+                    let mut slot = crate::sampler::pad_slot(snap.sampler.bank, deck, pad as u8);
+                    if off == 0x11 {
+                        // (Let go in another bank: the slot it was pressed on.)
+                        let held = &mut self.sampler_down[deck as usize][pad];
+                        slot = if press { *held.insert(slot) } else { held.take().unwrap_or(slot) };
+                    }
+                    return match (off, press) {
+                        (0x11, _) => (vec![Command::SamplerPad { slot, down: press, deck }], press.then(|| format!("sampler slot {}", slot + 1))),
+                        (_, true) => (vec![Command::SamplerStop { slot }], Some(format!("sampler slot {}: stop", slot + 1))),
+                        _ => (Vec::new(), None),
+                    };
+                }
                 if !press {
                     return (Vec::new(), None);
                 }
@@ -396,7 +412,6 @@ impl AzMapper {
                         }
                         None => none("stems: no stem on this pad"),
                     },
-                    0x11 | 0x12 => none("sampler: not in the engine yet"),
                     _ => none("unmapped pad"),
                 }
             }
@@ -534,6 +549,7 @@ impl AzMapper {
                             Some(st) => s.stems.on[st as usize],
                             None => (pad == PAD_STEMS_MODE && self.stem_solo[i]) || pad == PAD_STEMS_RESET,
                         },
+                    PadMode::Sampler => crate::sampler::pad_light(snap, crate::sampler::pad_slot(snap.sampler.bank, d, pad as u8)),
                     _ => false,
                 };
                 let off = match self.pad_mode[i] {
@@ -542,6 +558,7 @@ impl AzMapper {
                     PadMode::BeatJump => 0x09,
                     PadMode::KeyShift => 0x0F,
                     PadMode::Stems => 0x0D,
+                    PadMode::Sampler => 0x11,
                     _ => continue,
                 };
                 v.push((pch, base + off, if lit { PAD_ON } else { 0 }));

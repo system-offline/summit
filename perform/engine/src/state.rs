@@ -107,6 +107,8 @@ pub struct Snapshot {
     pub meters: crate::meter::MeterSnap,
     /// [units] What the controllers' knobs and lights need beyond the above. Additive.
     pub knobs: KnobSnap,
+    /// [sampler] Additive.
+    pub sampler: crate::sampler::SamplerSnap,
 }
 
 /// [units] Settings a hardware knob or light shows and the effects' own snapshots don't have.

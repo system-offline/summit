@@ -685,9 +685,12 @@ final class PerformFXStripView: RailBox {
                 show(steps, CGRect(x: r.minX + w + 2, y: r.minY, width: max(x1 - r.minX - w - 2, 0), height: r.height))
                 return
             }
-            if s.kind == "reverb" {
-                x1 -= FXFreezeView.width
-                show(freeze, CGRect(x: x1, y: y, width: FXFreezeView.width, height: 24))
+            if PerformFXS.freezes.contains(s.kind) {
+                // A snowflake where the word would squeeze the X-PAD.
+                freeze.compact = x1 - r.minX - FXFreezeView.width < 240
+                let w = freeze.compact ? 24 : FXFreezeView.width
+                x1 -= w
+                show(freeze, CGRect(x: x1, y: y, width: w, height: 24))
                 x1 -= 6
             }
             let name = RailText.width(PerformFXS.xpad, RailText.label(9), tracking: 0.6)

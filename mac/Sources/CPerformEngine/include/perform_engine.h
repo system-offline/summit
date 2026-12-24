@@ -629,6 +629,28 @@ char *pe_output_devices_json(void);
 /* Instant double: `deck` takes `from`'s track, position, play state, tempo, cues and loop at once. */
 int32_t pe_instant_double(const PEEngine *h, int32_t deck, int32_t from);
 
+/* [sampler] 4 banks of 16 slots (0..63). Playing goes through commands: sampler_pad {slot, down, deck?}, sampler_stop
+ * {slot; 255 = all}, sampler_mode {slot, mode: one_shot|hold|loop}, sampler_level {slot, value}, sampler_volume {value},
+ * sampler_cue {on}, sampler_bank {bank 0..3} (pe_command_json). */
+typedef struct {
+    uint64_t gen;                        /* moves when pe_sampler_json has changed */
+    uint64_t loaded, playing, waiting;   /* one bit per slot */
+    double volume;
+    int32_t bank;
+    bool cue;
+    float progress[64];
+} PESampler;
+/* Fill a slot from a file (opened read-only, decoded on a worker thread). bpm / beats NAN = work them out; mode 0 one-shot,
+ * 1 hold, 2 loop; level 0..1. */
+int32_t pe_sampler_load(const PEEngine *h, int32_t slot, const char *path, double bpm, double beats, int32_t mode, double level);
+int32_t pe_sampler_clear(const PEEngine *h, int32_t slot);
+/* Cut deck's running loop into a new WAV at path (refused if it exists). *beats, *seconds: its length. */
+int32_t pe_sampler_capture(const PEEngine *h, int32_t deck, const char *path, double *beats, double *seconds);
+/* Every slot: [{"status": empty|loading|ready|error, "path", "error", "seconds", "beats", "loop_seconds", "peaks"}]. Free
+ * with pe_string_free. */
+char *pe_sampler_json(const PEEngine *h);
+int32_t pe_sampler_now(const PEEngine *h, PESampler *out);
+
 /* ---- Stems (perform/STEMS.md; perform/ffi/src/stems.rs) ----------------------------------------
  * Separation (HTDemucs on MLX, in process: perform/stems/native), cache under ~/summit/data/cache/stems, stems on
  * decks. Mute/solo/level are engine commands through pe_command_json:

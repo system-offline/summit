@@ -563,7 +563,26 @@ fn check(b: &mut Booth, what: &str) -> Result<(), String> {
             b.run(0.2);
             ok(off && d0(&b.snap()).stems.on[0], "pad 1 doesn't mute and bring back the vocal".into())
         }
-        "sampler pads" => Err("Summit has no sampler".into()),
+        "sampler pads" => {
+            // Deck 1's pads are slots 1 to 8, deck 2's 9 to 16.
+            b.sample(1);
+            b.sample(10);
+            b.run(0.05);
+            for (deck, slot) in [(0u8, 1u8), (1, 10)] {
+                b.mode(deck, Pads::Sampler);
+                b.pad(deck, 1);
+                b.run(0.2);
+                let on = b.snap().sampler.playing;
+                if on != 1 << slot {
+                    return Err(format!("pad 2 of deck {} plays slots {on:b}", deck + 1));
+                }
+                b.run(1.2);
+                if b.snap().sampler.playing != 0 {
+                    return Err("a one-shot doesn't end".into());
+                }
+            }
+            Ok(())
+        }
         "smart_fader, smart_cfx" => {
             let n = b.log.len();
             tap(b, "smart_fader", 0);
@@ -615,9 +634,6 @@ const KNOWN: &[(Model, &str)] = &[
     // that is right every scratch goes twice as far. Only the unit can tell.
     (Model::Flx10, "a quarter turn = 0.45 s"),
     // Not in Summit.
-    (Model::Flx10, "sampler pads"),
-    (Model::Az, "sampler pads"),
-    (Model::Flx4, "sampler pads"),
     (Model::Flx4, "smart_fader, smart_cfx"),
 ];
 

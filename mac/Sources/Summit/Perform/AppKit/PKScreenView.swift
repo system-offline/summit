@@ -29,6 +29,10 @@ import SwiftUI
     /// The FX slot's height (an island reports its fitting height; an AppKit replacement sets this).
     var fxHeight: (() -> CGFloat)?
 
+    /// [sampler] Under the FX strip, made with the screen (its frame poll keeps what a controller changes).
+    let sampler = PKSamplerView()
+    private var samplerOpen = false
+
     private var lanes: [PKZoomLane] = []
     /// [swcpu] Draws every zoomed lane, under them, in one Metal layer.
     let waves: PerformWaveLanesView
@@ -72,6 +76,9 @@ import SwiftUI
         displayHost.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(displayHost)
         addSubview(waves)
+        sampler.isHidden = true
+        addSubview(sampler)
+        SamplerModel.shared.open(data: state.app?.core.paths?.db.deletingLastPathComponent())
         zoomButtons = PKZoomButtons(model: model, state: state)
         addSubview(zoomButtons)
         // Same subview order as the one-block build: header, alert, FX, lower, lanes, zoom buttons, decks; rows below all.
@@ -292,6 +299,11 @@ import SwiftUI
             }
             fxWasOpen = open
         }
+        if PKPrefs.shared.sampler != samplerOpen {   // [sampler]
+            samplerOpen.toggle()
+            if window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { animateFX = true }
+            needsLayout = true
+        }
         CtlView.shared.fit()
         let own = CtlView.shared.mixerIsOwn
         if own != mixerIsOwn { mixerIsOwn = own; needsLayout = true }
@@ -472,6 +484,12 @@ import SwiftUI
         // FX strip
         let fh = fxHeight?() ?? 0
         place(fxSlot, CGRect(x: 0, y: y, width: W, height: fh)); y += fh
+        show(sampler, samplerOpen)   // [sampler]
+        if samplerOpen {
+            line(CGRect(x: 0, y: y, width: W, height: px)); y += px
+            let sh = PKSamplerView.height(room: H - y)
+            place(sampler, CGRect(x: 0, y: y, width: W, height: sh)); y += sh
+        }
         let anim = animateFX
         animateFX = false
         let lineBelow = lineIndex < lines.count ? lines[lineIndex] : nil
