@@ -114,8 +114,9 @@ extension UIAnchors {
     static var appKit: [String: [Weak]] = [:]
 
     /// Copies every live, visible AppKit anchor's frame into `frames` (and its fitting size into `ideals`); drops dead
-    /// or hidden ones. The harness calls this before reading frames.
-    static func collectAppKit() {
+    /// or hidden ones. The harness calls this before reading frames. [r38] `fits: false`: the frames only (a fitting size
+    /// is an Auto Layout solve per anchor; asking for one frame during a timed run must not cost the app's main thread that).
+    static func collectAppKit(fits: Bool = true) {
         for (id, all) in appKit {
             let live = all.filter { $0.view != nil }
             if live.count != all.count { appKit[id] = live.isEmpty ? nil : live }
@@ -125,7 +126,7 @@ extension UIAnchors {
                 let wa = a.element.view?.window?.windowNumber ?? 0, wb = b.element.view?.window?.windowNumber ?? 0
                 return wa != wb ? wa < wb : a.offset < b.offset
             }?.element ?? live.last ?? Weak(view: nil)
-            guard let v = w.view, let win = v.window, !v.isHiddenOrVeiled else {
+            guard !shown.isEmpty, let v = w.view, let win = v.window else {   // (a shown one, checked above)
                 if frames[id] != nil, owners[id] == nil { frames[id] = nil }
                 continue
             }
@@ -133,7 +134,7 @@ extension UIAnchors {
             let h = win.contentView?.bounds.height ?? win.frame.height
             frames[id] = CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height)
             owners[id] = nil
-            guard w.fit else { continue }
+            guard fits, w.fit else { continue }
             let fit = v.fittingSize
             if fit.width > 0 { ideals[id] = fit }
         }

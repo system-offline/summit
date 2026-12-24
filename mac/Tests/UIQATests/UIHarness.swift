@@ -256,7 +256,7 @@ final class UIHost {
     }
 
     /// Frame of the element tagged `.uiAnchor(id)` (window coordinates, top-left origin); nil = not on screen.
-    func frame(_ id: String) -> CGRect? { UIAnchors.collectAppKit(); return UIAnchors.frames[id] }
+    func frame(_ id: String) -> CGRect? { UIAnchors.collectAppKit(fits: false); return UIAnchors.frames[id] }
 
     /// Writes what the window shows to a PNG (2x), for before/after screenshots at exact full-screen sizes
     /// (`--snapshot` windows are clamped to the display). Layer-backed Metal views may come out blank.
