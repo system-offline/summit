@@ -31,7 +31,7 @@ fn the_render_is_bit_identical() {
         ("1 deck", 1, plain, 0x460d4d8593f664d2u64),
         ("4 decks", 4, plain, 0x8e49ac3837e086b9),
         ("8 decks", 8, plain, 0x4afb45df54cf8830),
-        ("4 decks, no key lock", 4, Load { keylock: false, ..plain }, 0xce24f22c6abda6bb),
+        ("4 decks, no key lock", 4, Load { keylock: false, ..plain }, 0x0d6b56b291746a1e),
         ("2 decks, nothing moving, no FX", 2, Load { twiddle: false, fx: false, ..plain }, 0x1439ee4bf530cebd),
         ("4 decks through the limiter", 4, FULL, 0x42903cd03f29d6a2),
     ];

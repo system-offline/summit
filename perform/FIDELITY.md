@@ -182,8 +182,8 @@ The AZ in standalone mode has none of the USB problems.
 All of this is in `perform/engine`. The engine API is unchanged; new commands and state fields are additive.
 
 **Band-limited varispeed** (`engine/src/interp.rs`, new)
-- Kaiser-windowed sinc (β 7.9, about 80 dB stop-band), 16 zero crossings, table of 512 points per crossing.
-- The cutoff is `0.9 · min(1, 1/|speed|)` of Nyquist, so above 1× the kernel stretches and nothing aliases. It is
+- Kaiser-windowed sinc (β 7.9, about 80 dB stop-band), 24 zero crossings, table of 512 points per crossing.
+- The cutoff is `0.93 · min(1, 1/|speed|)` of Nyquist, so above 1× the kernel stretches and nothing aliases. It is
   sized up to 8×.
 - Weights are normalised per read, so DC gain is exactly 1 at every phase.
 - Reversal and passing through zero speed need nothing special.
@@ -383,7 +383,7 @@ Captured files go under `~/summit/data/fidelity/`. Library music stays read-only
 | `AZ_VINYL_TIME_S` | `deck.rs` | [0.2, 0.4, 0.7, 1.1, 1.6] s | C1/C2 |
 | Ramp law (constant acceleration plus 8 ms glide, `GLIDE_S`, `RAMP_SNAP`) | `deck.rs` | linear | C1/C3 |
 | `SEAM_XFADE_MS` | `deck.rs` | 3 ms | C7/C8 |
-| `CUTOFF`, `ZEROS`, `BETA` | `interp.rs` | 0.9, 16, 7.9 | C4 |
+| `CUTOFF`, `ZEROS`, `BETA` | `interp.rs` | 0.93, 24, 7.9 | C4 |
 | Scratch servo (20 ms target follow, 0.35 velocity smoothing) and `MAX_SCRATCH` | `deck.rs` | 8× | C5 |
 | `nudge()` +0.02 per tick, 60 ms decay | `deck.rs` | | C10 |
 | EQ (`EQ_LOW_HZ`/`EQ_HIGH_HZ`, `eq_gain`), filter (`filter_params`, `FILTER_Q`), `fader_gain`, `crossfader_gains`, `soft_clip` | `dsp.rs` | | M1–M4 |
