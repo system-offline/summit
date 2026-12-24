@@ -143,6 +143,17 @@ extension UIQA {
         }
     }
 
+    /// Clicks while the strip is closed don't cost the pads their drops.
+    @Test func padsTakeDropsAfterTheStripWasClosed() async throws {
+        try await Self.onSampler { hand, view, _, _ in
+            let key = try #require(PerformSetTests.find(hand.h.window.contentView, PKFlatButton.self).first { $0.title == SamplerS.title })
+            #expect(view.isHidden)
+            VeiledDrops.sweep()   // what each mouse press does
+            try hand.click(key, 0.5)
+            #expect(!view.isHidden && view.pads.allSatisfy { $0.registeredDraggedTypes.contains(.fileURL) })
+        }
+    }
+
     @Test func theLoopOfADeckBecomesAPad() async throws {
         try await Self.onSampler { hand, view, e, m in
             let h = hand.h, s = SamplerModel.shared
