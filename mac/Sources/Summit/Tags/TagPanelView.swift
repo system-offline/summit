@@ -284,7 +284,9 @@ final class TagPanelList: LKView {
                 changed.append(NSRect(x: 0, y: out[i].1, width: bounds.width, height: out[i].2))
             }
         }
-        if all || changed.count > 40 { redrawAll() } else { changed.forEach { setNeedsDisplay($0) } }
+        // [r35] AppKit draws what is on screen, and the rest as it is scrolled in. (Marking the rest a slice a frame left it
+        // waiting for ever: AppKit came back to this list in every frame while the panel was open.)
+        if all || changed.count > 40 { needsDisplay = true } else { changed.forEach { setNeedsDisplay($0) } }
         if contentHeight != y { contentHeight = y; superview?.superview?.needsLayout = true }
     }
     private static func same(_ a: Line, _ aCursor: Int?, _ b: Line, _ bCursor: Int?) -> Bool {
@@ -294,30 +296,6 @@ final class TagPanelList: LKView {
             return t == t2 && c == c2 && n == n2 && (i != nil && i == aCursor) == (i2 != nil && i2 == bCursor)
         default: return false
         }
-    }
-    /// What is on screen now, the rest a slice per frame.
-    private func redrawAll() {
-        let vis = visibleRect
-        guard RowStage.live, vis.height > 0, bounds.height > vis.height * 1.5 else { needsDisplay = true; return }
-        setNeedsDisplay(vis)
-        later = [NSRect(x: 0, y: vis.maxY, width: bounds.width, height: bounds.maxY - vis.maxY), NSRect(x: 0, y: 0, width: bounds.width, height: vis.minY)]
-            .filter { $0.height > 0 }
-        if !slicing { slicing = true; nextSlice() }
-    }
-    private var later: [NSRect] = []
-    private var slicing = false
-    private func nextSlice() {
-        let t = Timer(timeInterval: 0.012, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                guard var r = self.later.first else { self.slicing = false; return }
-                self.setNeedsDisplay(NSRect(x: 0, y: r.minY, width: r.width, height: min(400, r.height)))
-                r.origin.y += 400; r.size.height -= 400
-                if r.height > 0 { self.later[0] = r } else { self.later.removeFirst() }
-                self.nextSlice()
-            }
-        }
-        RunLoop.main.add(t, forMode: .common)
     }
     /// The checkbox, drawn once per state (an NSButtonCell draw per row was most of the list's drawing).
     private static var boxes: [Int: NSImage] = [:]

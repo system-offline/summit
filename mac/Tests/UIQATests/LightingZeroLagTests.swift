@@ -232,12 +232,17 @@ extension UIQA {
                     for (k, v) in SummitLayoutTraceStacks() where k.contains("UICountingHost") || k.contains("KeptHosting") { print("[zerolag-stack] \(k)\n\(v)") }
                 }
             }
+            // [r35] What ran in a pass that took too long, by name.
+            let dog = ProcessInfo.processInfo.environment["LIGHT_ZL_STACKS"].flatMap(Double.init).map { MainHangWatchdog(threshold: $0 / 1000, period: 0.001, passive: true) }
+            dog?.label = name; dog?.start()
+            defer { dog?.stop(); for s in (dog?.stalls ?? []).sorted(by: { $0.ms > $1.ms }).prefix(3) { print("[zerolag-stall] \(s.description)") } }
             p.reset()
             p.onTick = body
             Self.run(seconds)
             p.onTick = nil
             let r = p.result()
             report.append("\(name): \(r)")
+            if dog != nil { print("[passes] \(name): \(p.passes.count), worst " + p.passes.enumerated().sorted { $0.element > $1.element }.prefix(8).map { String(format: "%.1f @%d", $0.element, $0.offset) }.joined(separator: ", ")) }
             if r.late > Self.lateBudget { fails.append("\(name): \(r.late) late frames (budget \(Self.lateBudget))") }
             if r.stall > Self.stallBudgetMs { fails.append("\(name): main thread busy \(String(format: "%.1f", r.stall)) ms in one pass (budget \(Self.stallBudgetMs))") }
         }
@@ -259,7 +264,14 @@ extension UIQA {
         if let sv = listSV {
             let maxY = (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height
             var dir: CGFloat = 1
+            var ticks = 0
+            let diagDrawn = ProcessInfo.processInfo.environment["LIGHT_ZL_STACKS"] != nil
             phase("shows list scroll 4,800 pt/s (\(Int(maxY)) pt)", 3) {
+                if diagDrawn {
+                    let d = SummitDrawnSinceLast(), n = d.values.reduce(0) { $0 + $1.intValue }
+                    ticks += 1
+                    if n > 5 || (p.passes.suffix(3).max() ?? 0) > 6 { print("[drawn] passes \(p.passes.suffix(4).map { String(format: "%.1f", $0) }) tick \(ticks): \(n) " + d.sorted { $0.value.intValue > $1.value.intValue }.prefix(5).map { "\($0.value) \($0.key)" }.joined(separator: ", ")) }
+                }
                 var y = sv.contentView.bounds.origin.y + 40 * dir
                 if y >= maxY || y <= 0 { dir = -dir; y = min(max(0, y), maxY) }
                 sv.contentView.scroll(to: NSPoint(x: 0, y: y))

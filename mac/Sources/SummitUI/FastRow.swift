@@ -15,6 +15,33 @@ import os
 //      `RowTextCache.shared.prefetch(_:)` typesets the text of the rows ahead off the main thread.
 
 /// CTLines cached per (text, font, colour, width): typeset once per track, truncated once per column width.
+/// [r35] What was used lately, in two halves: a full `new` becomes `old`, and the old `old` is freed on another thread.
+/// One big dictionary emptied at its limit freed 30,000 lines inside a frame (8 ms), and grew by moving all
+/// its entries at once.
+struct TwoHalves<K: Hashable, V> {
+    private struct Dead: @unchecked Sendable { var d: [K: V] }
+    private var new: [K: V] = [:], old: [K: V] = [:]
+    let half: Int
+    init(half: Int) { self.half = half; new.reserveCapacity(half) }
+    var count: Int { new.count + old.count }
+    mutating func get(_ k: K) -> V? {
+        if let v = new[k] { return v }
+        guard let v = old[k] else { return nil }
+        put(k, v)   // in use: it stays
+        return v
+    }
+    mutating func put(_ k: K, _ v: V) {
+        if new.count >= half {
+            let dead = Dead(d: old)
+            old = new
+            new = Dictionary(minimumCapacity: half)
+            DispatchQueue.global(qos: .utility).async { withExtendedLifetime(dead) {} }
+        }
+        new[k] = v
+    }
+    mutating func removeAll() { new = Dictionary(minimumCapacity: half); old = [:] }
+}
+
 public final class RowTextCache: @unchecked Sendable {
     public static let shared = RowTextCache()
 
@@ -26,8 +53,7 @@ public final class RowTextCache: @unchecked Sendable {
     }
 
     private let lock = OSAllocatedUnfairLock()
-    private var lines: [Key: CTLine] = [:]
-    private let limit = 30_000
+    private var lines = TwoHalves<Key, CTLine>(half: 6_000)   // a full screen of rows is under 500
 
     public init() {}
 
@@ -35,7 +61,7 @@ public final class RowTextCache: @unchecked Sendable {
     public func line(_ text: String, font: NSFont, color: CGColor, width: CGFloat?) -> CTLine {
         let w = width.map { max(1, Int(($0 * 2).rounded(.down))) } ?? 0
         let key = Key(text: text, font: font, color: color, width: w)
-        if let l = lock.withLock({ lines[key] }) { return l }
+        if let l = lock.withLock({ lines.get(key) }) { return l }
         let l: CTLine
         if w == 0 {
             l = Self.make(text, font, color)
@@ -49,8 +75,7 @@ public final class RowTextCache: @unchecked Sendable {
             }
         }
         lock.withLock {
-            if lines.count >= limit { lines.removeAll(keepingCapacity: true) }
-            lines[key] = l
+            lines.put(key, l)
         }
         return l
     }
@@ -67,13 +92,13 @@ public final class RowTextCache: @unchecked Sendable {
     public func removeAll() { lock.withLock { lines.removeAll(); attributed.removeAll() } }
 
     struct AKey: Hashable { let text: NSAttributedString; let width: Int }
-    private var attributed: [AKey: CTLine] = [:]
+    private var attributed = TwoHalves<AKey, CTLine>(half: 2_500)
     /// A line from an AppKit attributed string (font, foreground colour, baseline offset), cut with "…" (in the last
     /// run's font and colour) to fit `width`.
     public func line(_ a: NSAttributedString, width: CGFloat?) -> CTLine {
         let w = width.map { max(1, Int(($0 * 2).rounded(.down))) } ?? 0
         let key = AKey(text: a, width: w)
-        if let l = lock.withLock({ attributed[key] }) { return l }
+        if let l = lock.withLock({ attributed.get(key) }) { return l }
         let full: CTLine
         if w == 0 {
             full = CTLineCreateWithAttributedString(Self.coreText(a))
@@ -87,8 +112,7 @@ public final class RowTextCache: @unchecked Sendable {
             l = CTLineCreateTruncatedLine(full, Double(w) / 2, .end, token) ?? token
         }
         lock.withLock {
-            if attributed.count >= 5_000 { attributed.removeAll(keepingCapacity: true) }
-            attributed[key] = l
+            attributed.put(key, l)
         }
         return l
     }
@@ -391,6 +415,19 @@ final class FastRowTextElement: NSAccessibilityElement {
             // Parent space is unflipped (origin bottom-left).
             return row.isFlipped ? NSRect(x: r.minX, y: row.bounds.height - r.maxY, width: r.width, height: r.height) : r
         }
+    }
+}
+
+extension NSScrollView {
+    /// [r35] AppKit drew a list's clip view, a plain area behind its rows, again on every scroll step. Its colour (if it
+    /// has one) is the layer's instead, and nothing is drawn. (Lighting's shows list only: the track tables were no quicker.)
+    public func quietClip() {
+        let clip = contentView, colour = drawsBackground ? backgroundColor : nil
+        drawsBackground = false
+        clip.drawsBackground = false
+        clip.wantsLayer = true
+        clip.layerContentsRedrawPolicy = .never
+        clip.layer?.backgroundColor = colour?.cgColor
     }
 }
 

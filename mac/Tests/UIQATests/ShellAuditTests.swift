@@ -120,6 +120,59 @@ extension UIQA {
         }
     }
 
+    @MainActor @Observable final class Grow { var rows = 3 }
+    private struct Growing: View {
+        let g: Grow
+        @State var text = ""
+        var body: some View {
+            VStack(alignment: .leading) {
+                TextField("Name", text: $text).frame(width: 180)
+                ForEach(0..<g.rows, id: \.self) { Text("Row \($0)").frame(height: 20) }
+            }.padding(12)
+        }
+    }
+    /// [r35] A popover built over frames ends as AppKit's own: the content's size, following it, filled, focused alike.
+    @Test func framedPopoverEndsLikeAppKits() async throws {
+        try await SharedStateGate.run {
+            UIHost.onScreen = true
+            let (_, h) = try host(.library)
+            let was = RowStage.live
+            defer { UIHost.onScreen = false; RowStage.live = was; h.close() }
+            await wait(0.5, h)
+            var got: [(CGSize, CGSize, Bool)] = []
+            for live in [false, true] {
+                RowStage.live = live
+                let g = Grow(), p = FramedPopover()
+                let spot = NSView(frame: NSRect(x: 600, y: 400, width: 40, height: 20)); h.host.addSubview(spot)
+                defer { spot.removeFromSuperview() }
+                p.show(AnyView(Growing(g: g)), from: spot)
+                await wait(0.6, h)
+                let pop = try #require(p.popover), a = pop.contentSize
+                #expect(pop.isShown)
+                let field = pop.contentViewController?.view.window?.firstResponder is NSText
+                g.rows = 9; await wait(0.6, h)
+                got.append((a, pop.contentSize, field))
+                g.rows = 1; await wait(0.6, h)
+                #expect(pop.contentSize.height < a.height, "live \(live): it doesn't shrink with its content")
+                g.rows = 9; await wait(0.6, h)
+                let v = try #require(pop.contentViewController?.view), content = live ? v.subviews.first : v
+                #expect((v.subviews.count == 1) == live, "live \(live) took the other path")
+                #expect(v.bounds.size == pop.contentSize && content?.frame.size == v.bounds.size, "live \(live): the content doesn't fill it: \(v.subviews.map { "\(type(of: $0)) \($0.frame)" })")
+                if let dir = ProcessInfo.processInfo.environment["SUMMIT_R34_SHOTS"], let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                    v.cacheDisplay(in: v.bounds, to: r)
+                    try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/pop-\(live).png"))
+                }
+                p.close()
+                for _ in 0..<30 where p.isShown { await wait(0.1, h) }
+                #expect(!p.isShown, "live \(live): still there after 3 s")
+            }
+            print("popovers: \(got)")
+            #expect(got[0].0 == got[1].0 && got[0].1 == got[1].1, "sizes differ")
+            #expect(got[1].1.height > got[1].0.height + 100, "it doesn't follow its content")
+            #expect(got[0].2 == got[1].2, "the focus differs")
+        }
+    }
+
     /// ⌘→ in a text field moves the insertion point; the menu's Next Track doesn't get it.
     @Test func commandArrowsStayInTheTextField() async throws {
         try await SharedStateGate.run {

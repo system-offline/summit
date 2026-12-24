@@ -158,6 +158,23 @@ extension UIQA {
         return n
     }
 
+    /// [r35] The rows' text cache keeps up with any scroll: no lookup frees or moves everything it holds (at 30,000
+    /// lines it was emptied inside a frame).
+    @Test func rowTextCacheNeverStalls() {
+        let c = RowTextCache(), f = NSFont.systemFont(ofSize: 12), k = NSColor.white.cgColor
+        var ms: [Double] = []
+        for i in 0..<45_000 {
+            let t = CACurrentMediaTime()
+            _ = c.line("Track \(i)", font: f, color: k, width: 200)
+            ms.append((CACurrentMediaTime() - t) * 1000)
+        }
+        let worst = ms.sorted().suffix(4)   // (the odd one is the system's)
+        print("row text cache: 45,000 new lines, slowest \(worst.map { String(format: "%.2f", $0) }.joined(separator: " ")) ms")
+        #expect(worst.first! < 2)
+        let a = c.line("Track 44999", font: f, color: k, width: 200)
+        #expect(a === c.line("Track 44999", font: f, color: k, width: 200), "a line just used is typeset again")
+    }
+
     @Test func listsScrollAndMenusWithoutLag() async throws {
         try await SharedStateGate.run {
             UIQAEnv.setUp()

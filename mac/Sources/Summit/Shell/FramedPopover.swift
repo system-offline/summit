@@ -23,8 +23,8 @@ import SwiftUI
         p.delegate = self
         popover = p
         let edge: NSRectEdge = below == v.isFlipped ? .maxY : .minY
-        func host() -> NSHostingController<AnyView> {
-            let vc = NSHostingController(rootView: content)
+        func host() -> FramedPopoverContent {
+            let vc = FramedPopoverContent(rootView: content)
             vc.sizingOptions = [.preferredContentSize]
             return vc
         }
@@ -34,19 +34,33 @@ import SwiftUI
             return
         }
         // One step per frame, after the frame that answers the click: made, measured, laid out, its window.
-        var vc: NSHostingController<AnyView>!, size = CGSize.zero
+        var vc: FramedPopoverContent!, box: FramedPopoverBox!, size = CGSize.zero
         let steps: [@MainActor () -> Void] = [
             { vc = host(); _ = vc.view },
             { size = vc.view.fittingSize },
             { vc.view.setFrameSize(size); vc.view.layoutSubtreeIfNeeded() },
+            // [r35] The window at its size, and the content a frame later: both at once was 8-12 ms.
             { [weak v] in
                 guard let v else { return }
-                p.contentViewController = vc
+                box = FramedPopoverBox(size: size)
+                p.contentViewController = box
                 p.contentSize = size
                 p.show(relativeTo: v.bounds, of: v, preferredEdge: edge)
             },
+            {
+                box.fill(vc)
+                // AppKit focuses the first field as the window comes; there was none yet.
+                if let w = box.view.window, w.firstResponder === w || w.firstResponder == nil || w.firstResponder === box.view, let f = Self.firstField(vc.view) { w.makeFirstResponder(f) }
+            },
         ]
         run(steps[...], p, v)
+    }
+    private static func firstField(_ v: NSView) -> NSTextField? {
+        for s in v.subviews where !s.isHidden {
+            if let f = s as? NSTextField, f.isEditable, f.isEnabled { return f }
+            if let f = firstField(s) { return f }
+        }
+        return nil
     }
     private func run(_ steps: ArraySlice<@MainActor () -> Void>, _ p: NSPopover, _ v: NSView) {
         guard let step = steps.first else { return }
@@ -70,6 +84,37 @@ import SwiftUI
         let c = closed
         closed = {}
         c()
+    }
+}
+
+/// The popover's own controller: a plain view of the content's size, then the content in it. (Giving the popover the
+/// content's controller a frame later instead rebuilt its window: 12-17 ms.)
+private final class FramedPopoverBox: NSViewController {
+    init(size: CGSize) {
+        super.init(nibName: nil, bundle: nil)
+        view = NSView(frame: NSRect(origin: .zero, size: size))
+        preferredContentSize = size
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func fill(_ vc: FramedPopoverContent) {
+        addChild(vc)
+        vc.view.frame = view.bounds
+        vc.view.autoresizingMask = [.width, .height]
+        view.addSubview(vc.view)
+        vc.laidOut = { [weak self, weak vc] in
+            guard let self, let vc else { return }
+            let s = vc.preferredContentSize
+            guard s.width > 0, s.height > 0, s != self.preferredContentSize else { return }
+            ShellRunLoop.next { [weak self] in self?.preferredContentSize = s }   // not inside the layout that found it
+        }
+    }
+}
+/// SwiftUI keeps `preferredContentSize` up to date, but tells no parent controller: look after each layout.
+private final class FramedPopoverContent: NSHostingController<AnyView> {
+    var laidOut: () -> Void = {}
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        laidOut()
     }
 }
 
