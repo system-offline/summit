@@ -307,8 +307,17 @@ pub fn run_allin1(folds: &[usize], parallel: usize, threads: usize, spec: &[f32]
     }
     let mut sum = Allin1Logits::default();
     for group in folds.chunks(parallel.max(1)) {
+        let q = crate::qos::current(); // [r35] not inherited on macOS
         let outs: Vec<Result<Allin1Logits, String>> = std::thread::scope(|sc| {
-            let hs: Vec<_> = group.iter().map(|&f| sc.spawn(move || run_allin1_fold(f, threads, spec, frames))).collect();
+            let hs: Vec<_> = group
+                .iter()
+                .map(|&f| {
+                    sc.spawn(move || {
+                        crate::qos::set(q);
+                        run_allin1_fold(f, threads, spec, frames)
+                    })
+                })
+                .collect();
             hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("allin1: fold panicked".into()))).collect()
         });
         for o in outs {

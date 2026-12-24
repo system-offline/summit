@@ -634,7 +634,10 @@ pub fn reconcile(core: &Core, scan: bool) -> Result<Reconcile> {
     let mut scanning = core.scanner.progress().running;
     if scan && unseen && !scanning {
         let s = core.scanner.clone();
-        scanning = std::thread::Builder::new().name("summit-dl-scan".into()).spawn(move || drop(s.scan_all())).is_ok();
+        scanning = std::thread::Builder::new().name("summit-dl-scan".into()).spawn(move || {
+            crate::jobs::utility_priority();
+            drop(s.scan_all())
+        }).is_ok();
     }
     let status = core.db.read(|c| batch_status(c, None))?;
     Ok(Reconcile { imported, status, scanning })

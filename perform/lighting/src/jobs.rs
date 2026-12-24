@@ -80,6 +80,12 @@ impl Jobs {
                 // stems. Not in a batch (`"bulk": true` in the parameters): a library-wide Generate uses only
                 // stems that are already prepared.
                 let bulk = serde_json::from_str::<serde_json::Value>(&style).ok().is_some_and(|v| v.get("bulk").and_then(|b| b.as_bool()) == Some(true));
+                // [r35] A library-wide run stays below the UI and the decks.
+                #[cfg(target_os = "macos")]
+                if bulk {
+                    // SAFETY: changes only this thread's scheduling class.
+                    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+                }
                 let allow = if bulk { summit_analysis::sections_ml::Stems::Cached } else { summit_analysis::sections_ml::Stems::Separate };
                 set(&|s: &mut JobState| s.stage = "analyse".into());
                 let st2 = st.clone();

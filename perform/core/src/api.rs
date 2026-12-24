@@ -414,6 +414,7 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             std::thread::Builder::new()
                 .name("summit-core-scan".into())
                 .spawn(move || {
+                    crate::jobs::utility_priority();
                     let _ = match folder {
                         Some(f) => s.scan_folder_with(f, force),
                         None => s.scan_all_with(force),

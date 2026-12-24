@@ -40,7 +40,7 @@ typedef struct PEEngine PEEngine;
 typedef struct PEConfig {
     int32_t output;          /* 0 = system default output (follows device changes), 1 = null (no sound card) */
     uint32_t sample_rate;    /* 0 = default (device rate; 48000 for null) */
-    uint32_t buffer_frames;  /* 0 = default (256) */
+    uint32_t buffer_frames;  /* 0 = default (128) */
     bool midi_autoconnect;   /* watch for a DJControl CoreMIDI port and keep reconnecting */
 } PEConfig;
 
@@ -615,6 +615,9 @@ int32_t pe_set_output_route(const PEEngine *h, const char *device, const int32_t
 /* [audioout] Output device (NULL/"" = system default; else CoreAudio UID or name) and layout:
  * master < 0 = stereo headphone mix on 1-2; else master on master/master+1, phones on phones/phones+1. */
 int32_t pe_set_output_pick(const PEEngine *h, const char *device, int32_t master, int32_t phones);
+/* [r35] Device buffer in frames (64, 128, 256, 512; 0 = Summit's default, 128). Returns at once; the stream reopens
+ * if that changes it. Repeated dropouts raise it a step by themselves (state output.buffer_note says so). */
+int32_t pe_set_output_buffer(const PEEngine *h, uint32_t frames);
 /* [audioout] The same, for the next engine pe_create makes (its first open is on that device). */
 void pe_set_initial_output_pick(const char *device, int32_t master, int32_t phones);
 /* [audioout] Output devices, read-only: [{"uid","name","channels","is_default","controller"}]. Free with pe_string_free. */

@@ -26,8 +26,17 @@ pub struct Timings {
 pub fn clap(pcm48: &[f32]) -> Result<ClapResult, String> {
     let t0 = std::time::Instant::now();
     let starts = dsp::window_starts(pcm48.len());
+    let q = crate::qos::current(); // [r35] not inherited on macOS
     let mels: Vec<Vec<f32>> = std::thread::scope(|s| {
-        let hs: Vec<_> = starts.iter().map(|&st| s.spawn(move || dsp::clap_logmel(&dsp::window(pcm48, st)))).collect();
+        let hs: Vec<_> = starts
+            .iter()
+            .map(|&st| {
+                s.spawn(move || {
+                    crate::qos::set(q);
+                    dsp::clap_logmel(&dsp::window(pcm48, st))
+                })
+            })
+            .collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
     let prep = t0.elapsed().as_secs_f64() * 1e3;
@@ -124,8 +133,12 @@ pub fn track_until(samples: &[f32], rate: u32, channels: u16, cancelled: &(dyn F
     if cancelled() {
         return Err("cancelled".into());
     }
+    let q = crate::qos::current(); // [r35]
     let (c, e) = std::thread::scope(|s| {
-        let h = s.spawn(|| effnet_until(&x16, cancelled));
+        let h = s.spawn(|| {
+            crate::qos::set(q);
+            effnet_until(&x16, cancelled)
+        });
         let c = clap(&x48);
         (c, h.join().unwrap_or_else(|_| Err("effnet panicked".into())))
     });

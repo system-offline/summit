@@ -6,9 +6,8 @@
 //! The device is released (session ended, HID and MIDI closed, LEDs off) when the engine is
 //! dropped or `set_xdjaz_enabled(false)` is called.
 
-use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use perform_xdjaz::sim::SimHandle;
@@ -33,17 +32,49 @@ const RING_EVERY: Duration = Duration::from_millis(12); // rekordbox JogIndicato
 pub const STATE_EVERY: Duration = Duration::from_millis(8);
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 
-/// MIDI from the unit (hardware: midir callback; virtual: the test's script).
-/// MIDI from the unit, each message with its host time in seconds (`state::host_seconds` base;
-/// CoreMIDI's packet time through midir).
-pub type MidiQueue = Arc<Mutex<VecDeque<(f64, Vec<u8>)>>>;
+/// Where the unit's MIDI goes in (hardware: midir callback; virtual: the test's script).
+/// [r35] Mapped on the thread it arrives on: it used to wait for this module's thread, which sits in the HID run
+/// loop for up to 8 ms at a time.
+#[derive(Clone)]
+pub struct MidiInlet(pub(crate) Weak<Inner>);
+
+impl MidiInlet {
+    /// One message with its host time in seconds (`state::host_seconds` base; CoreMIDI's packet time through midir).
+    pub fn send(&self, t: f64, bytes: &[u8]) {
+        let Some(inner) = self.0.upgrade() else { return };
+        // CoreMIDI calls this from C: a panic must not unwind out of it.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| midi(&inner, t, bytes)));
+    }
+}
+
+fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
+    let snap = inner.snapshot();
+    let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+    let cmds = m.feed(bytes, &snap);
+    let doubles: Vec<(u8, u8)> = m
+        .events
+        .iter()
+        .skip(m.events_done)
+        .filter_map(|e| match *e {
+            crate::xdjaz_map::CtlEvent::InstantDouble { deck, from } => Some((deck, from)),
+            _ => None,
+        })
+        .collect();
+    m.events_done = m.events.len();
+    drop(m);
+    inner.controller_commands_at(cmds, t); // each at its own sample ([perf] timed)
+    // Instant doubles happen here, at once (the app only updates its bookkeeping).
+    for (deck, from) in doubles {
+        let _ = inner.instant_double(deck, from);
+    }
+}
 
 /// Where the AZ thread finds its unit.
 pub(crate) enum Source {
     /// The real XDJ-AZ (CoreMIDI port "XDJ-AZ" + IOHID 2B73:004B; macOS).
     Hardware,
-    /// A [`perform_xdjaz::sim::VirtualAz`]; MIDI input comes from `midi`.
-    Virtual { sim: SimHandle, midi: MidiQueue },
+    /// A [`perform_xdjaz::sim::VirtualAz`]; MIDI input goes in through a [`MidiInlet`].
+    Virtual { sim: SimHandle },
 }
 
 struct Session {
@@ -61,9 +92,9 @@ fn port_present(src: &Source) -> bool {
     }
 }
 
-fn open(src: &Source, queue: &MidiQueue) -> Result<Session, String> {
+fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
     match src {
-        Source::Hardware => open_hardware(queue),
+        Source::Hardware => open_hardware(inlet),
         Source::Virtual { sim, .. } => {
             let sim = sim.clone();
             let az = XdjAz::with_opener(Box::new(move || sim.open().map(|t| Box::new(t) as Box<dyn Transport>)))
@@ -73,8 +104,8 @@ fn open(src: &Source, queue: &MidiQueue) -> Result<Session, String> {
     }
 }
 
-fn open_hardware(queue: &MidiQueue) -> Result<Session, String> {
-    let q = queue.clone();
+fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
+    let inlet = inlet.clone();
     let mut mi = midir::MidiInput::new("Summit XDJ-AZ").map_err(|e| e.to_string())?;
     mi.ignore(midir::Ignore::None);
     let port = mi
@@ -84,11 +115,7 @@ fn open_hardware(queue: &MidiQueue) -> Result<Session, String> {
         .ok_or("no XDJ-AZ MIDI port")?;
     let conn = mi
         .connect(&port, "summit-xdjaz-in", move |ts_us, m, _| {
-            if let Ok(mut q) = q.lock() {
-                if q.len() < 4096 {
-                    q.push_back((crate::state::host_seconds_from_midir(ts_us), m.to_vec()));
-                }
-            }
+            inlet.send(crate::state::host_seconds_from_midir(ts_us), m);
         }, ())
         .map_err(|e| e.to_string())?;
     let az = XdjAz::open().map_err(|e| e.to_string())?;
@@ -96,10 +123,8 @@ fn open_hardware(queue: &MidiQueue) -> Result<Session, String> {
 }
 
 pub(crate) fn run(inner: Arc<Inner>, src: Source) {
-    let queue: MidiQueue = match &src {
-        Source::Virtual { midi, .. } => midi.clone(),
-        Source::Hardware => Arc::new(Mutex::new(VecDeque::new())),
-    };
+    crate::health::raise_thread_qos(); // [r35] the unit's jog rings and screens follow the decks from here
+    let inlet = MidiInlet(Arc::downgrade(&inner));
     let hardware = matches!(src, Source::Hardware);
     let mut sess: Option<Session> = None;
     let mut last_try = Instant::now() - RETRY_EVERY;
@@ -130,7 +155,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             if last_try.elapsed() >= RETRY_EVERY {
                 last_try = Instant::now();
                 if port_present(&src) {
-                    match open(&src, &queue) {
+                    match open(&src, &inlet) {
                         Ok(s) => {
                             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
                             sess = Some(s);
@@ -174,32 +199,6 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         s.was_live = live;
-
-        // MIDI from the unit → commands, each at its own sample ([perf] timed).
-        let msgs: Vec<(f64, Vec<u8>)> = queue.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
-        for (t, bytes) in msgs {
-            let snap = inner.snapshot();
-            let (cmds, doubles) = {
-                let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
-                let cmds = m.feed(&bytes, &snap);
-                let doubles: Vec<(u8, u8)> = m
-                    .events
-                    .iter()
-                    .skip(m.events_done)
-                    .filter_map(|e| match *e {
-                        crate::xdjaz_map::CtlEvent::InstantDouble { deck, from } => Some((deck, from)),
-                        _ => None,
-                    })
-                    .collect();
-                m.events_done = m.events.len();
-                (cmds, doubles)
-            };
-            inner.controller_commands_at(cmds, t);
-            // Instant doubles happen here, at once (the app only updates its bookkeeping).
-            for (deck, from) in doubles {
-                let _ = inner.instant_double(deck, from);
-            }
-        }
 
         // Audio: external-mixer mode while the unit is live.
         // (a virtual unit has no audio device)

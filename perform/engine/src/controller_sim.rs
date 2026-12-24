@@ -106,7 +106,7 @@ impl MidiPort for EngineMidi<'_> {
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub struct VirtualAzPort {
     pub sim: perform_xdjaz::sim::SimHandle,
-    pub midi: crate::xdjaz::MidiQueue,
+    pub midi: crate::xdjaz::MidiInlet,
     taken: usize,
 }
 
@@ -135,7 +135,7 @@ impl VirtualAzPort {
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 impl MidiPort for VirtualAzPort {
     fn send(&mut self, bytes: &[u8]) {
-        self.midi.lock().unwrap_or_else(|e| e.into_inner()).push_back((crate::state::host_seconds(crate::state::host_ticks()), bytes.to_vec()));
+        self.midi.send(crate::state::host_seconds(crate::state::host_ticks()), bytes);
     }
     fn take_output(&mut self) -> Vec<u8> {
         let l = self.sim.lock();

@@ -216,6 +216,7 @@ import SwiftUI
         playKey.help = PerfS.playHelp
         playKey.onRefuse = refuse
         playKey.action = { m.togglePlay(d) }
+        playKey.onPress = true
         playKey.uiAnchor("perf.play.\(d)")
         syncKey.face = PKKey.Face(title: PerfS.syncTitle, role: .toggle, color: PKColor.green)
         syncKey.help = PerfS.syncHelp

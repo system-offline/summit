@@ -408,7 +408,7 @@ final class PerformModel {
         let null = Self.isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
         let out = AudioOutputModel.shared   // [audioout] first open already on the picked device
         if !null { Engine.setInitialOutputPick(device: out.choice.uid, pairs: out.choice.pairs) }
-        return null ? .null : Engine.Config()
+        return null ? .null : Engine.Config(bufferFrames: out.buffer)   // [r35] nil = the engine's default
     }
 
     private func adopt(_ r: Result<Engine, Error>) {
@@ -826,7 +826,7 @@ final class PerformModel {
         // header (and with it the window) for nothing. A load change counts from 2 points.
         var same = out; same.load = output.load; same.loadMax = output.loadMax
         if same != output || abs(out.load - output.load) >= 0.02 || abs(out.loadMax - output.loadMax) >= 0.02 { output = out }
-        if out.fallback != AudioOutputModel.shared.lastSeenFallback { AudioOutputModel.shared.outputChanged(out) }   // [audioout]
+        if out.fallback != AudioOutputModel.shared.lastSeenFallback || out.bufferNote != AudioOutputModel.shared.seenBufferNote { AudioOutputModel.shared.outputChanged(out) }   // [audioout]
         var m = midi
         m.connected = st.midi.connected
         m.port = st.midi.port

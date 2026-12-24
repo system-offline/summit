@@ -7,6 +7,7 @@ struct AudioOutputSection: View {
     private var m: AudioOutputModel { AudioOutputModel.shared }
     @State private var performAnchor = LMenuAnchor.Box()
     @State private var playerAnchor = LMenuAnchor.Box()
+    @State private var bufferAnchor = LMenuAnchor.Box()
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
@@ -14,6 +15,11 @@ struct AudioOutputSection: View {
             Text(AudioOutS.help).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             row(L("audioOut.perform", en: "Perform"), current, performAnchor) { AudioOutputMenu.show(m, under: performAnchor.view) }
                 .uiAnchor("settings.audioOutput.perform")
+            row(AudioOutS.buffer, AudioOutputLogic.bufferLabel(m.buffer ?? 128, rate: PerformModel.shared.output.sampleRate), bufferAnchor) {
+                AudioOutputMenu.pop(AudioOutputMenu.bufferMenu(m, rate: PerformModel.shared.output.sampleRate), under: bufferAnchor.view)
+            }
+            .uiAnchor("settings.audioOutput.buffer")
+            Text(PerformModel.shared.output.bufferNote ?? AudioOutS.bufferHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             row(AudioOutS.playerTitle, player, playerAnchor) { AudioOutputMenu.show(m, player: true, under: playerAnchor.view) }
                 .uiAnchor("settings.audioOutput.player")
             Text(AudioOutS.playerNote).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)

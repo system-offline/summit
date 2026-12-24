@@ -2816,6 +2816,7 @@ dependencies = [
  "perform_engine",
  "serde",
  "serde_json",
+ "summit_analysis",
 ]
 
 [[package]]

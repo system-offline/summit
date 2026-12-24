@@ -206,9 +206,14 @@ fn accent_stems(path: &std::path::Path) -> Option<summit_analysis::core_adapter:
         p.samples.iter_mut().for_each(|x| *x *= inv);
         Some(p)
     };
+    let q = perform_stems::qos::current(); // [r35] not inherited on macOS
     let (v, (d, b)) = std::thread::scope(|sc| {
-        let hv = sc.spawn(|| load("vocals"));
-        let hd = sc.spawn(|| load("drums"));
+        let at = |name: &'static str| {
+            perform_stems::qos::set(q);
+            load(name)
+        };
+        let hv = sc.spawn(move || at("vocals"));
+        let hd = sc.spawn(move || at("drums"));
         let b = load("bass");
         (hv.join().ok().flatten(), (hd.join().ok().flatten(), b))
     });

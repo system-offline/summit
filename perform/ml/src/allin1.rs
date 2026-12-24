@@ -148,8 +148,17 @@ pub fn spectrogram(x: &[f32]) -> Vec<f32> {
 /// Stems of different lengths are cut to the shortest.
 pub fn stem_spectrograms(stems: [&[f32]; STEMS]) -> (Vec<f32>, usize) {
     let n = stems.iter().map(|s| s.len()).min().unwrap_or(0);
+    let q = crate::qos::current(); // [r35] not inherited on macOS
     let specs: Vec<Vec<f32>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = stems.iter().map(|s| sc.spawn(move || spectrogram(&s[..n]))).collect();
+        let hs: Vec<_> = stems
+            .iter()
+            .map(|s| {
+                sc.spawn(move || {
+                    crate::qos::set(q);
+                    spectrogram(&s[..n])
+                })
+            })
+            .collect();
         hs.into_iter().map(|h| h.join().expect("spectrogram")).collect()
     });
     let frames = n.div_ceil(HOP);

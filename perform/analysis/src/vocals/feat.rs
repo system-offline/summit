@@ -171,8 +171,12 @@ impl Base {
 /// Base features from decimated audio. `with_side` = false skips the side spectrum (stems).
 pub fn base(d: &Decimated, with_side: bool) -> Base {
     let (pm, ps) = if with_side {
+        let q = crate::qos::current(); // [r35] not inherited: ran beside the UI while the analysis was in the background
         std::thread::scope(|sc| {
-            let h = sc.spawn(|| power_frames(&d.side));
+            let h = sc.spawn(|| {
+                crate::qos::set(q);
+                power_frames(&d.side)
+            });
             let pm = power_frames(&d.mid);
             (pm, h.join().unwrap_or_default())
         })
