@@ -9,6 +9,9 @@ pub struct DeckSnap {
     /// Automatic gain plus trim, and the trim alone, dB.
     pub gain_db: f64,
     pub trim_db: f64,
+    /// The part of the automatic gain that leans on the master limiter: the track's own peaks go this far
+    /// past the ceiling and the limiter takes them (0 for most tracks; up to 4 for dynamic ones).
+    pub lean_db: f64,
     /// Where the track is heard right now (s) and how fast it moves there: `position` as it was one
     /// output latency ago (crate::heard). For pictures and lights; the engine itself uses `position`.
     pub heard: f64,

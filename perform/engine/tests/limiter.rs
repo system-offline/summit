@@ -511,6 +511,8 @@ fn dynamic_tracks_lean_on_the_limiter() {
         h.send(perform_engine::core::Msg::Load { deck: 0, track: std::sync::Arc::new(t), gen: 1 }).unwrap();
         render(&mut c, 256);
         let at_load = snap(&mut h).decks[0].gain_db;
+        // The snapshot says how much of it leans on the limiter (the app and the ledger show it).
+        assert_eq!(snap(&mut h).decks[0].lean_db, at_load - 1.0);
         // Switching the limiter afterwards leaves the loaded track where it is.
         h.command(Command::Limiter { on: !limiter_on }).unwrap();
         render(&mut c, 256);

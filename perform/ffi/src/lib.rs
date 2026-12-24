@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 6; // [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
+pub const PE_ABI_VERSION: u32 = 7; // 7: lean_db (the gain that leans on the limiter). [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -154,6 +154,8 @@ pub struct PEDeckFrame {
     pub trim_db: f64,
     /// How fast `position` moves right now (× normal); behind `rate` by the output's latency.
     pub heard_rate: f64,
+    /// The part of `gain_db` that leans on the master limiter, dB (0 for most tracks).
+    pub lean_db: f64,
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
@@ -635,6 +637,7 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             gain_db: d.gain_db,
             trim_db: d.trim_db,
             heard_rate: d.heard_rate,
+            lean_db: d.lean_db,
         }
     };
     PEFrame {

@@ -384,6 +384,8 @@ pub struct DeckLedger {
     pub tp_60s: f32,
     /// Automatic gain plus trim, dB.
     pub gain_db: f64,
+    /// The part of it that leans on the master limiter (the track's peaks go this far past the ceiling), dB.
+    pub lean_db: f64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -445,6 +447,7 @@ pub fn build(
                 tp_10s: m.tp_10s[d],
                 tp_60s: m.tp_60s[d],
                 gain_db: s.gain_db,
+                lean_db: if loaded { s.lean_db } else { 0.0 },
             }
         })
         .collect();

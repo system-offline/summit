@@ -181,6 +181,10 @@ enum PerfS {
     static func filterHelp(_ d: Int) -> String { t("filterHelp", "Deck {d} filter: left = low-pass, right = high-pass, middle = off. Click its name for resonance, width and drive. Controller: FILTER knob", ["d": deck(d)]) }
     static var trim: String { t("trim", "Trim") }
     static func trimHelp(_ d: Int) -> String { t("trimHelp", "Deck {d} gain: chosen automatically so every track is equally loud. Drag to change it for this track; double-click goes back to automatic. Controller: TRIM or GAIN knob", ["d": deck(d)]) }
+    /// The trim's help for a track whose automatic gain goes past what its peaks allow.
+    static func trimHelp(_ d: Int, lean: Double) -> String {
+        lean < 0.05 ? trimHelp(d) : trimHelp(d) + "\n" + t("trimLean", "This track is dynamic: {n} dB of its gain leans on the limiter, which takes its loudest peaks.", ["n": String(format: "%.1f", lean)])
+    }
     /// The track's whole gain: the automatic part plus the knob's.
     nonisolated static func gainDB(_ db: Double) -> String {
         let r = (db * 10).rounded() / 10
