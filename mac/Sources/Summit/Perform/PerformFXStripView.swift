@@ -722,7 +722,7 @@ final class PerformFXStripView: RailBox {
             if paramKind != s.kind {
                 paramKind = s.kind
                 let fx = self.fx, u = self.u, name = p?.name ?? ""
-                param.configure(label: name, get: { fx.unit(u).param }, set: { fx.setParam(u, $0) }, defaultValue: 0.5, size: 22, color: NSTokens.sign,
+                param.configure(label: name, get: { fx.unit(u).param }, set: { fx.setParam(u, $0) }, defaultValue: PerformFXModel.defaultParam(s.kind), size: 22, color: NSTokens.sign,
                                 format: { [weak param, jet = s.kind == "flanger"] in   // [build] the flanger's last quarter goes through zero
                                     jet && $0 >= 0.75 ? PerformFXS.jet : param?.isHeld == true ? "\(Int((($0 - 0.5) * 200).rounded()))" : name
                                 })

@@ -2,6 +2,13 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 38 · 2026-12-24 · 290f833b
+
+- **Waveforms line up ahead.** Each one is drawn at its deck's tempo, so the beats of synced decks meet along the whole width and you can see where two points will meet.
+- **The filter sings.** It starts with a high resonance and some drive, as picked in the blind taste test. The FILTER label under the knob opens its settings; your own stay.
+- **Echo and Ping Pong are clean:** no saturation. Dub Echo and Spiral keep theirs.
+- **Reverb starts longer and brighter:** 8 beats, a little to the bright side.
+
 ## Release 37 · 2026-12-24 · b13d78d0
 
 - **Fixed: scrolling and pinching did nothing** on Perform and other pages. The Tree page, kept ready in the background, went on taking every scroll and pinch.

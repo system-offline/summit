@@ -186,7 +186,8 @@ impl FxKind {
     pub fn default_beats(self) -> f64 {
         match self {
             FxKind::Echo | FxKind::PingPong | FxKind::Delay | FxKind::Spiral | FxKind::Helix => 0.5,
-            FxKind::Reverb | FxKind::Noise => 4.0,
+            FxKind::Reverb => 8.0,
+            FxKind::Noise => 4.0,
             FxKind::Flanger | FxKind::Phaser | FxKind::Filter => 8.0,
             FxKind::Roll | FxKind::Trans => 0.25,
             FxKind::Pitch | FxKind::VinylBrake => 1.0,
@@ -196,6 +197,10 @@ impl FxKind {
             FxKind::Pump => 1.0,
             FxKind::Gate => 2.0,
         }
+    }
+    /// The second knob at the start (0.5 = the middle). The reverb: a little to the bright side.
+    pub fn default_param(self) -> f64 {
+        if self == FxKind::Reverb { 0.6 } else { 0.5 }
     }
     /// It moves in a cycle (so the cycle may be long), instead of holding that much sound.
     pub fn cycles(self) -> bool {

@@ -61,6 +61,8 @@ final class PerformFXModel {
     @ObservationIgnored private weak var told: Engine?
     /// Second knobs, "unit kind" → value, and color PARAMETERs: what each effect had last. The engine keeps them while it runs.
     @ObservationIgnored private var params: [String: Double] = [:]
+    /// Where an effect's second knob starts (`FxKind::default_param` in the engine).
+    static func defaultParam(_ kind: String) -> Double { kind == "reverb" ? 0.6 : 0.5 }
     @ObservationIgnored private var asked: Set<String> = []
     @ObservationIgnored private var colourParams: [String: Double] = [:]
     /// What we just sent isn't in the engine's state yet: no polling back over it.
@@ -153,7 +155,7 @@ final class PerformFXModel {
 
     func select(_ u: Int, _ kind: String) {
         guard kind != unit(u).kind else { focus = u; focusColour = false; return }
-        send("fx_select", ["unit": u, "kind": kind], unit: u) { [params] in $0.kind = kind; $0.param = params["\(u) \(kind)"] ?? 0.5 }
+        send("fx_select", ["unit": u, "kind": kind], unit: u) { [params] in $0.kind = kind; $0.param = params["\(u) \(kind)"] ?? Self.defaultParam(kind) }
     }
     func beatStep(_ u: Int, _ dir: Int) {
         let s = unit(u), l = PerformFXS.beatList(s.kind)

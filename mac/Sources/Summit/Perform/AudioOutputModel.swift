@@ -115,7 +115,8 @@ final class AudioOutputModel {
     /// [r37] The mixer's EQ knobs all the way down: gone (isolator), or 26 dB down and still there a little (EQ, the default).
     /// The sound of every deck's FILTER knob and the color filter, 0…1 each (width 1 = open).
     var filterShape: FilterShape { didSet { if filterShape != oldValue { prefs.set([filterShape.resonance, filterShape.width, filterShape.drive], forKey: "filterShape"); sendLevels() } } }
-    struct FilterShape: Equatable { var resonance = 0.4, width = 1.0, drive = 0.1 }
+    /// The start is the blind taste test's pick: the edge sings, some dirt.
+    struct FilterShape: Equatable { var resonance = 0.9, width = 1.0, drive = 0.5 }
     /// [full] The filter's character under those three: "smooth", "classic" (as it always was), "warm", "acid".
     var filterCharacter: String { didSet { if filterCharacter != oldValue { prefs.set(filterCharacter, forKey: "filterCharacter"); sendLevels() } } }
     static let filterCharacters = ["smooth", "classic", "warm", "acid"]
@@ -145,7 +146,8 @@ final class AudioOutputModel {
         limiter = p.object(forKey: "limiter") as? Bool ?? true
         autoGain = p.object(forKey: "autoGain") as? Bool ?? true
         filterShape = (p.array(forKey: "filterShape") as? [Double]).flatMap { a in
-            a.count == 3 && a.allSatisfy { (0...1).contains($0) } ? FilterShape(resonance: a[0], width: a[1], drive: a[2]) : nil
+            // (The old start, saved as it was: nobody's choice.)
+            a != [0.4, 1, 0.1] && a.count == 3 && a.allSatisfy { (0...1).contains($0) } ? FilterShape(resonance: a[0], width: a[1], drive: a[2]) : nil
         } ?? FilterShape()
         filterCharacter = p.string(forKey: "filterCharacter").flatMap { Self.filterCharacters.contains($0) ? $0 : nil } ?? "classic"
         eqIsolator = p.object(forKey: "eqIsolator") as? Bool ?? false

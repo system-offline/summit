@@ -113,7 +113,12 @@ import Testing
         #expect(!again.eqIsolator, "EQ knobs leave a little in unless asked not to")
         again.eqIsolator = true
         again.filterShape.width = 0.3
-        #expect(AudioOutputModel(prefs: prefs).filterShape == .init(resonance: 0.4, width: 0.3, drive: 0.1))
+        #expect(AudioOutputModel(prefs: prefs).filterShape == .init(resonance: 0.9, width: 0.3, drive: 0.5))
+        // The old start was saved as it was: the new one takes its place. Any other setting stays.
+        prefs.set([0.4, 1, 0.1], forKey: "filterShape")
+        #expect(AudioOutputModel(prefs: prefs).filterShape == .init())
+        prefs.set([0.4, 1, 0.2], forKey: "filterShape")
+        #expect(AudioOutputModel(prefs: prefs).filterShape == .init(resonance: 0.4, width: 1, drive: 0.2))
         #expect(AudioOutputModel(prefs: prefs).eqIsolator)
         #expect(PerfS.eqDB(0, isolator: false) == "−26 dB" && PerfS.eqDB(0, isolator: true) == "kill")
     }

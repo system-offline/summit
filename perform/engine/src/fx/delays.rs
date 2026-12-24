@@ -42,6 +42,9 @@ const LONGEST: f32 = 90.0;
 /// Spiral's diffusers at 48 kHz, left and right.
 const SMEAR: [[usize; 3]; 2] = [[241, 337, 557], [263, 317, 593]];
 const SMEAR_G: f32 = 0.5;
+/// Echo and Ping Pong: no saturation to hear (the taste test's pick; Dub Echo and Spiral are the dirty ones). Not 0: it is
+/// divided by.
+const CLEAN: f32 = 0.02;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Voice {
@@ -74,8 +77,8 @@ struct Style {
 impl Voice {
     fn style(self) -> Style {
         match self {
-            Voice::Echo => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.55, bump: 0.26, glide: false, q: FRAC_1_SQRT_2, wide: 0.4 },
-            Voice::PingPong => Style { drive: 1.0, drift: 0.05, flutter: 0.004, duck: 0.5, bump: 0.2, glide: false, q: FRAC_1_SQRT_2, wide: 0.0 },
+            Voice::Echo => Style { drive: CLEAN, drift: 0.05, flutter: 0.004, duck: 0.55, bump: 0.26, glide: false, q: FRAC_1_SQRT_2, wide: 0.4 },
+            Voice::PingPong => Style { drive: CLEAN, drift: 0.05, flutter: 0.004, duck: 0.5, bump: 0.2, glide: false, q: FRAC_1_SQRT_2, wide: 0.0 },
             Voice::Delay => Style { drive: 0.0, drift: 0.0, flutter: 0.0, duck: 0.0, bump: 0.0, glide: false, q: FRAC_1_SQRT_2, wide: 0.0 },
             Voice::Spiral => Style { drive: 0.9, drift: 0.22, flutter: 0.006, duck: 0.5, bump: 0.0, glide: true, q: FRAC_1_SQRT_2, wide: 0.5 },
             Voice::Dub => Style { drive: 1.6, drift: 0.18, flutter: 0.012, duck: 0.4, bump: 0.3, glide: true, q: FRAC_1_SQRT_2, wide: 0.0 },

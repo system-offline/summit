@@ -119,7 +119,7 @@ impl FxUnit {
             kind: FxKind::Echo,
             next_kind: None,
             beats_by: std::array::from_fn(|i| FxKind::from_index(i).default_beats()),
-            param_by: [0.5; FX_KINDS],
+            param_by: std::array::from_fn(|i| FxKind::from_index(i).default_param()),
             param_s: Smooth::new(0.5, sr, 20.0),
             quantize: true,
             tempo: 0.0,
