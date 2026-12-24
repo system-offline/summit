@@ -871,7 +871,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             e.frame = CGRect(x: x, y: y, width: w, height: h); y += h
         }
         line1.frame = CGRect(x: x, y: y, width: w, height: px); y += px
-        let footH: CGFloat = 26
+        let low = b.height < 170, footH: CGFloat = low ? 0 : 26   // six decks in a low window: tracks before their count
+        if footer.isHidden != low { footer.isHidden = low; line2.isHidden = low }
         scroll.frame = CGRect(x: x, y: y, width: w, height: max(0, b.height - y - px - footH))
         empty?.frame = scroll.frame
         line2.frame = CGRect(x: x, y: scroll.frame.maxY, width: w, height: px)

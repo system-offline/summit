@@ -87,7 +87,7 @@ extension UIQA {
                     try ControllerViewTests.switchView(FXStripTests.Hand(h: h), 0)
                     m.setDeckCount(decks); h.pump(0.6)
                 }
-                for size in FXStripTests.sizes where decks < 6 || size.height > 900 {   // six decks don't fit 1440 × 869: the browser runs out of the window
+                for size in FXStripTests.sizes {
                     h.resize(size)
                     for (fx, smp, side) in [(true, false, false), (true, true, false), (false, false, false), (false, true, false), (true, true, true), (true, false, true)] {
                         PKPrefs.shared.fxOpen = fx; PKPrefs.shared.sampler = smp; ShellPrefs.collapsed = side

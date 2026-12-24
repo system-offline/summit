@@ -113,6 +113,22 @@ extension UIQA {
         }
     }
 
+    /// The smallest full-screen size with six decks: tracks to see and to click, effects open or not.
+    @Test func sixDecksLeaveRoomForTheList() async throws {
+        try await PerformDragTests.perform(6, playing: 0) { h, _, _ in
+            defer { PKPrefs.shared.sampler = false; PKPrefs.shared.fxOpen = true }
+            for size in FXStripTests.sizes {
+                h.resize(size)
+                for (fx, smp, want) in [(false, false, 2.5), (true, false, 2), (true, true, 1)] {
+                    PKPrefs.shared.fxOpen = fx; PKPrefs.shared.sampler = smp; h.pump(0.7)
+                    let t = try #require(PerformLayoutTests.browserTable(h)), rows = (t.visibleRect.height - (t.headerView?.frame.height ?? 0)) / (t.rowHeight + t.intercellSpacing.height)
+                    print("[hunt] 6 decks \(size) fx \(fx) sampler \(smp): \(String(format: "%.1f", rows)) rows")
+                    #expect(rows >= want, "\(size) fx \(fx) sampler \(smp): \(rows) rows")
+                }
+            }
+        }
+    }
+
     /// Library and Playlists: after typing in a search, a click on a song (or Return, ↓ in the Library's own) gives the
     /// list the keys.
     @Test(arguments: ["library", "playlists"]) func aClickOnASongTakesTheKeys(_ screen: String) async throws {
