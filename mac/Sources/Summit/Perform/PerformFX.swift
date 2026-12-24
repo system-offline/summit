@@ -1,5 +1,6 @@
 import AppKit
 import PerformEngine
+import QuartzCore
 import SummitUI
 import SwiftUI
 
@@ -37,9 +38,84 @@ final class PerformFXModel {
     }
 
     func poll() {
-        guard let e = engine else { return }
+        guard let e = engine else {   // no audio: nothing plays, what was chosen stays
+            if state.units.contains(where: { $0.on || $0.active }) { for u in state.units.indices { state.units[u].on = false; state.units[u].active = false } }
+            return
+        }
+        if e !== told { restore(e) }
+        guard CACurrentMediaTime() >= quietUntil else { return }
         let s = e.fxState()
+        follow(s, e)
         if Self.shown(s) != Self.shown(state) { state = s }
+    }
+
+    // MARK: [xdjaz] one truth: the engine's
+
+    /// The engine that has our settings. A new one (audio stopped and started) starts at its defaults and gets them again.
+    @ObservationIgnored private weak var told: Engine?
+    /// Second knobs, "unit kind" → value, and color PARAMETERs: what each effect had last. The engine keeps them while it runs.
+    @ObservationIgnored private var params: [String: Double] = [:]
+    @ObservationIgnored private var asked: Set<String> = []
+    @ObservationIgnored private var colourParams: [String: Double] = [:]
+    /// What we just sent isn't in the engine's state yet: no polling back over it.
+    @ObservationIgnored private var quietUntil = 0.0
+    @ObservationIgnored private var resonance: (app: Double, synced: Bool) = (-1, false)
+    @ObservationIgnored private var known = false
+
+    private func restore(_ e: Engine) {
+        told = e
+        asked = []
+        resonance = (-1, false)
+        for (k, v) in colourParams where k != "filter" { e.fx("colour_param", ["kind": k, "value": v]) }
+        guard known else { return }   // the first engine: its own defaults
+        for u in 0..<2 {
+            let s = unit(u)
+            e.fx("fx_select", ["unit": u, "kind": s.kind])
+            e.fx("fx_beats", ["unit": u, "beats": s.beats])
+            if s.ms > 0 { e.fx("fx_time", ["unit": u, "ms": s.ms]) }
+            e.fx("fx_depth", ["unit": u, "value": s.depth])
+            e.fx("fx_param", ["unit": u, "value": s.param])
+            e.fx("fx_channel", ["unit": u, "channel": s.channel])
+            e.fx("fx_part", ["unit": u, "part": s.part])
+            e.fx("fx_bands", ["unit": u, "bands": s.bands])
+        }
+        e.fx("fx_quantize", ["on": quantize])
+        e.fx("fx_tempo", ["bpm": tempo])
+        e.fx("colour_select", ["kind": state.colour.kind])
+        settle()
+    }
+
+    /// Remembers what the engine says, whoever changed it (a controller, the screen).
+    private func follow(_ s: FXState, _ e: Engine) {
+        known = true
+        for u in 0..<min(2, s.units.count) {
+            let k = "\(u) \(s.units[u].kind)"
+            if asked.insert(k).inserted, let v = params[k], abs(v - s.units[u].param) > 1e-6 {
+                e.fx("fx_param", ["unit": u, "value": v])   // first time this engine has that effect: as it was left
+            } else { params[k] = s.units[u].param }
+        }
+        guard s.colour.kind == "filter" else { colourParams[s.colour.kind] = s.colour.param; return }
+        // The Filter's PARAMETER is its resonance, kept with the filter's sound: a controller's turn goes there.
+        let app = AudioOutputModel.shared.filterShape.resonance
+        if app != resonance.app { resonance = (app, false) }
+        if abs(app - s.colour.param) < 1e-9 { resonance.synced = true }
+        else if resonance.synced {
+            resonance.app = s.colour.param
+            AudioOutputModel.shared.filterShape.resonance = s.colour.param
+        }
+    }
+
+    /// What was just sent is on screen at once; the engine's word counts again when it has had time to run it.
+    private func settle() {
+        quietUntil = CACurrentMediaTime() + 0.05
+        let t = Timer(timeInterval: 0.06, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        RunLoop.main.add(t, forMode: .common)
+    }
+
+    /// The unit as the engine has it now, not as it was at the last poll.
+    func fresh(_ u: Int) -> FXUnitState {
+        if CACurrentMediaTime() >= quietUntil { poll() }
+        return unit(u)
     }
 
     /// [livelayer] What the strip draws from the state: the clock (BPM and the beat's ms) drifts with a synced or
@@ -57,74 +133,96 @@ final class PerformFXModel {
 
     func unit(_ u: Int) -> FXUnitState { state.units.indices.contains(u) ? state.units[u] : .off }
 
-    private func send(_ type: String, _ f: [String: Any], unit u: Int? = nil) {
-        if let u { focus = u; focusColour = false }
+    /// `now`: the change as it will be, shown at once.
+    private func send(_ type: String, _ f: [String: Any], unit u: Int, _ now: (inout FXUnitState) -> Void = { _ in }) {
+        focus = u; focusColour = false
+        if state.units.indices.contains(u) { var s = state.units[u]; now(&s); if s != state.units[u] { state.units[u] = s } }
         engine?.fx(type, f)
-        poll()
+        settle()
     }
 
-    func select(_ u: Int, _ kind: String) { send("fx_select", ["unit": u, "kind": kind], unit: u) }
-    func beatStep(_ u: Int, _ dir: Int) { send("fx_beat_step", ["unit": u, "dir": dir], unit: u) }
+    func select(_ u: Int, _ kind: String) {
+        guard kind != unit(u).kind else { focus = u; focusColour = false; return }
+        send("fx_select", ["unit": u, "kind": kind], unit: u) { [params] in $0.kind = kind; $0.param = params["\(u) \(kind)"] ?? 0.5 }
+    }
+    func beatStep(_ u: Int, _ dir: Int) {
+        let s = unit(u), l = PerformFXS.beatList(s.kind)
+        guard let i = l.firstIndex(where: { abs($0 - s.beats) < 1e-6 }) else { return send("fx_beat_step", ["unit": u, "dir": dir], unit: u) }
+        send("fx_beat_step", ["unit": u, "dir": dir], unit: u) { $0.beats = l[min(max(i + dir, 0), l.count - 1)]; $0.ms = 0 }
+    }
     /// Free time mode: ms > 0; back to beats with 0 (keeps the beat).
-    func setMs(_ u: Int, _ ms: Double) { send("fx_time", ["unit": u, "ms": ms], unit: u) }
-    func setBeats(_ u: Int, _ b: Double) { send("fx_beats", ["unit": u, "beats": b], unit: u) }
+    func setMs(_ u: Int, _ ms: Double) { send("fx_time", ["unit": u, "ms": ms], unit: u) { $0.ms = ms } }
+    func setBeats(_ u: Int, _ b: Double) { send("fx_beats", ["unit": u, "beats": b], unit: u) { $0.beats = b; $0.ms = 0 } }
     func setDepth(_ u: Int, _ v: Double) {
         if state.units.indices.contains(u) { state.units[u].depth = v }
         focus = u; focusColour = false
         engine?.fx("fx_depth", ["unit": u, "value": v])
     }
-    func toggle(_ u: Int) { send("fx_on", ["unit": u, "on": !unit(u).on], unit: u) }
-    func channel(_ u: Int, _ c: Int) { send("fx_channel", ["unit": u, "channel": c], unit: u) }
-    func part(_ u: Int, _ p: Int) { send("fx_part", ["unit": u, "part": p], unit: u) }
+    func setOn(_ u: Int, _ on: Bool) { send("fx_on", ["unit": u, "on": on], unit: u) { [ready = engine != nil] in $0.on = on && ready } }
+    func toggle(_ u: Int) { setOn(u, !fresh(u).on) }
+    func channel(_ u: Int, _ c: Int) { send("fx_channel", ["unit": u, "channel": c], unit: u) { $0.channel = c } }
+    func part(_ u: Int, _ p: Int) { send("fx_part", ["unit": u, "part": p], unit: u) { $0.part = p } }
+
     // MARK: [xdjaz] what the XDJ-AZ has beside the unit: X-PAD, frequency ranges, second knob, quantize, tapped tempo
 
-    /// The ranges each unit works on (1 low, 2 mid, 4 high).
-    private(set) var bands = [7, 7, 7]
-    /// The second knob: per unit and effect, 0.5 = as the effect is made.
-    private(set) var params: [String: Double] = [:]
-    var quantize = true { didSet { if quantize != oldValue { sendExtras() } } }
-    /// A tapped tempo; 0 = each track's own.
-    var tempo = 0.0 { didSet { if tempo != oldValue { sendExtras() } } }
-    private(set) var colourParams: [String: Double] = [:]
-    @ObservationIgnored private var taps: [Double] = []
+    /// The X-PAD's cell `i`: a beat, or for Pitch (it has none) how far.
+    func padTo(_ u: Int, _ i: Int) {
+        let s = unit(u)
+        if s.kind == "pitch" { return setDepth(u, Double(PerformFXS.pitches[min(max(i, 0), PerformFXS.pitches.count - 1)]) / 24 + 0.5) }
+        let l = PerformFXS.beatList(s.kind), b = l[min(max(i, 0), l.count - 1)]
+        if s.ms > 0 || abs(s.beats - b) > 1e-6 { setBeats(u, b) }
+    }
 
     /// At least one range stays on: turning the last one off brings all back.
     func toggleBand(_ u: Int, _ bit: Int) {
-        let b = bands[u] ^ bit
-        bands[u] = b == 0 ? 7 : b
-        send("fx_bands", ["unit": u, "bands": bands[u]], unit: u)
+        let left = fresh(u).bands ^ bit, b = left == 0 ? 7 : left
+        send("fx_bands", ["unit": u, "bands": b], unit: u) { $0.bands = b }
     }
-    func param(_ u: Int) -> Double { params["\(u) \(unit(u).kind)"] ?? 0.5 }
     func setParam(_ u: Int, _ v: Double) {
-        params["\(u) \(unit(u).kind)"] = v
+        if state.units.indices.contains(u) { state.units[u].param = v }
         focus = u; focusColour = false
         engine?.fx("fx_param", ["unit": u, "value": v])
+    }
+
+    @ObservationIgnored private var taps: [Double] = []
+    /// Effects run on the grid; off: from the moment they are turned on.
+    var quantize: Bool {
+        get { unit(0).quantize }
+        set { for u in state.units.indices { state.units[u].quantize = newValue }; engine?.fx("fx_quantize", ["on": newValue]); settle() }
+    }
+    /// A tapped tempo; 0 = each track's own.
+    var tempo: Double {
+        get { unit(0).tempo }
+        set { for u in state.units.indices { state.units[u].tempo = newValue }; engine?.fx("fx_tempo", ["bpm": newValue]); settle() }
     }
     func tap(at now: Double = CACurrentMediaTime()) {
         if let l = taps.last, now - l > 2.5 { taps = [] }
         taps = taps.suffix(7) + [now]
-        guard taps.count > 1 else { return }
+        guard taps.count > 1, now > taps[0] else { return }
         tempo = min(max(60 * Double(taps.count - 1) / (now - taps[0]), 20), 400)
     }
+    func autoTempo() { taps = []; tempo = 0 }
     var colourParam: Double {
-        get { state.colour.kind == "filter" ? AudioOutputModel.shared.filterShape.resonance : colourParams[state.colour.kind] ?? 0.5 }
+        get { state.colour.kind == "filter" ? AudioOutputModel.shared.filterShape.resonance : state.colour.param }
         set {
             focusColour = true
             guard state.colour.kind != "filter" else { AudioOutputModel.shared.filterShape.resonance = newValue; return }
-            colourParams[state.colour.kind] = newValue
+            state.colour.param = newValue
             engine?.fx("colour_param", ["kind": state.colour.kind, "value": newValue])
         }
     }
-    /// The settings the engine doesn't report back (again after it started).
-    func sendExtras() {
-        guard let e = engine else { return }
-        e.fx("fx_quantize", ["on": quantize])
-        e.fx("fx_tempo", ["bpm": tempo])
-        for u in bands.indices { e.fx("fx_bands", ["unit": u, "bands": bands[u]]) }
-        for (k, v) in colourParams { e.fx("colour_param", ["kind": k, "value": v]) }
-    }
+    static func colourParamDefault(_ k: String) -> Double { k == "filter" ? AudioOutputModel.FilterShape().resonance : 0.5 }
 
-    func colourSelect(_ k: String) { focusColour = true; engine?.fx("colour_select", ["kind": k]); poll() }
+    /// An engine started (audio on, or on again): it gets what was chosen.
+    func sendExtras() { poll() }
+
+    func colourSelect(_ k: String) {
+        focusColour = true
+        state.colour.kind = k
+        state.colour.param = colourParams[k] ?? 0.5
+        engine?.fx("colour_select", ["kind": k])
+        settle()
+    }
     func colour(_ d: Int, _ v: Double) {
         if state.colour.value.indices.contains(d) { state.colour.value[d] = v }
         focusColour = true
@@ -254,21 +352,23 @@ enum PerformFXS {
         let base = [1.0 / 16, 1.0 / 8, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16]
         switch k {
         case "triplet_filter", "triplet_roll": return [1.0 / 12, 1.0 / 6, 1.0 / 3, 2.0 / 3, 4.0 / 3, 8.0 / 3, 4]
-        case "mobius": return [-64, -32, -16, -8, -4, -2, -1, 1, 2, 4, 8, 16, 32, 64]
+        case "mobius": return [-64, -32, -16, -8, -4, -2, -1, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
         case "flanger", "phaser", "filter", "noise": return base + [32, 64]
         default: return base
         }
     }
     static func maxMs(_ k: String) -> Double { ["flanger", "phaser", "filter", "triplet_filter", "trans", "noise", "mobius"].contains(k) ? 32000 : 4000 }
-    static var more: String { t("more", "X-PAD, frequency ranges, second knob, quantize and tap") }
+    /// The X-PAD's cells for Pitch, in semitones.
+    static let pitches = [-12, -7, -5, -3, -1, 0, 1, 3, 5, 7, 12]
     static var xpad: String { t("xpad", "X-PAD") }
-    static var xpadHelp: String { t("xpadHelp", "Press to play the effect, slide to change the beat, let go to stop. If the effect is already on, it stays on") }
+    static var xpadHelp: String { t("xpadHelp", "X-PAD: hold to play the effect, slide to change the beat, let go to stop. If the effect was already on, it stays on") }
     static var low: String { t("low", "LOW") }
     static var mid: String { t("mid", "MID") }
     static var hi: String { t("hi", "HI") }
-    static var bandsHelp: String { t("bandsHelp", "The effect works on the lit ranges only; the others stay dry") }
+    static var bandsHelp: String { t("bandsHelp", "FX frequency: the effect works on the lit ranges only, the others stay clean") }
     static var quantize: String { t("quantize", "QUANTIZE") }
     static var quantizeHelp: String { t("quantizeHelp", "On: effects follow the track's beat grid. Off: they start the moment you turn them on") }
+    static var param: String { t("param", "PARAM") }
     static var tap: String { t("tap", "TAP") }
     static var tapHelp: String { t("tapHelp", "Tap the tempo for the effects by hand") }
     static var auto: String { t("autoBpm", "AUTO") }
@@ -302,6 +402,9 @@ enum PerformFXS {
     static func noTrack(_ d: String) -> String { t("noTrack", "Deck {d} is empty: load a track to use stem FX", ["d": d]) }
     static var colourPick: String { t("colourPick", "Color FX type (one for all channels); pick the lit one again to turn color FX off") }
     static func colourKnob(_ d: String) -> String { t("colourKnob", "Color FX on channel {d}: center is off (double-click to center)", ["d": d]) }
+    static func clock(_ s: FXUnitState) -> String {
+        s.tempo > 0 ? t("clockTapped", "{b} BPM, tapped", ["b": String(format: "%.1f", s.tempo)]) : clock(s.bpm, s.time_ms, s.locked)
+    }
     static func clock(_ bpm: Double, _ ms: Double, _ locked: Bool) -> String {
         // [swperf] The engine times a unit only while it runs: an unlit one read "free 0 ms (no beat grid)" over a gridded track.
         if !locked && ms <= 0 { return t("clockOff", "off (takes the beat when you turn it on)") }
@@ -557,7 +660,7 @@ struct PerformFXStripLegacy: View {
                     .frame(width: 38, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(PerformFXS.clock(s.bpm, s.time_ms, s.locked) + "\n" + PerformFXS.msHelp)
+            .help(PerformFXS.clock(s) + "\n" + PerformFXS.msHelp)
             PerformDeckButton(icon: "chevron.right", help: PerformFXS.beatUpHelp, width: 20, height: 24) {
                 if msMode { fx.setMs(u, min(4000, NSEvent.modifierFlags.contains(.option) ? s.ms + 10 : s.ms * 2)) } else { fx.beatStep(u, 1) }
             }
@@ -681,7 +784,7 @@ struct PerformFXStripLegacy: View {
             text = PerformFXS.needsStems(performDeckLetter(s.channel))
         } else {
             let target = s.part != 0 && s.channel >= 0 && s.channel < PerformModel.maxDecks ? "\(channelLabel(s.channel)) · \(partsLong(s.part))" : channelLabel(s.channel)
-            text = "\(PerformFXS.unitName(fx.focus)) \(PerformFXS.name(s.kind)) → \(target) · \(PerformFXS.clock(s.bpm, s.time_ms, s.locked)). \(PerformFXS.why(s.kind))"
+            text = "\(PerformFXS.unitName(fx.focus)) \(PerformFXS.name(s.kind)) → \(target) · \(PerformFXS.clock(s)). \(PerformFXS.why(s.kind))"
         }
         return Text(text).font(Typo.label(10.5, .regular)).foregroundStyle(s.needs_stems && !fx.focusColour ? PerformDeckInk.caution : Tokens.muted)
             .lineLimit(1).truncationMode(.tail)
