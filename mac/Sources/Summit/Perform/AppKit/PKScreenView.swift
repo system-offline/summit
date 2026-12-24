@@ -54,6 +54,15 @@ import SwiftUI
         return n
     }()
 
+    /// [ctlview] A controller just connected has something to offer: one quiet line in the same place.
+    private lazy var unitNotice: PKUnitNotice = {
+        let n = PKUnitNotice(model: model, state: state)
+        n.uiAnchor("perform.unitNotice", fit: false)
+        n.onChange = { [weak self] in self?.needsLayout = true }
+        addSubview(n)
+        return n
+    }()
+
     /// [warmups] `sliced`: only the header, alert and zoom buttons now; the rest (FX strip, browser pane, each deck +
     /// lane, the rows) one `buildNext()` per call, so the shell can build Perform behind the loading screen in short
     /// run-loop turns (the whole build was 24 ms in one block). Anything that needs the parts finishes them first.
@@ -255,6 +264,9 @@ import SwiftUI
     private(set) var fxStrip: PerformFXStripView?
     private var fxStripHeight: CGFloat = 0
     private var fxWasOpen: Bool?
+    private var shownTable: CtlLayout?
+    /// [ctlview] The music runs through the XDJ-AZ's own mixer: the decks get this one's room.
+    private var mixerIsOwn = false
     private var animateFX = false
 
     /// Slides `v` from where its layer was to where it is now (`Tokens.smooth`: spring, response 0.28, damping 0.9).
@@ -277,7 +289,9 @@ import SwiftUI
             let open = ui.fxOverride ?? PKPrefs.shared.fxOpen
             let why = model.deckCount < 4 && ui.height >= 860   // [fixperf] with more decks or a short screen the browser needs the room: the why is the tooltip
             v.open = open; v.whyLine = why
-            let h = PerformFXStripView.height(open: open, whyLine: why)
+            let table = CtlView.shared.now   // [ctlview]
+            let h = PerformFXStripView.height(open: open, whyLine: why, unit: table)
+            if table != shownTable { shownTable = table; v.scheduleRefresh(); needsLayout = true }
             if h != fxStripHeight {
                 // opening / closing slides what is under the strip (Core Animation: runs in the render server)
                 if let o = fxWasOpen, o != open, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { animateFX = true }
@@ -290,6 +304,9 @@ import SwiftUI
             if window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { animateFX = true }
             needsLayout = true
         }
+        CtlView.shared.fit()
+        let own = CtlView.shared.mixerIsOwn
+        if own != mixerIsOwn { mixerIsOwn = own; needsLayout = true }
         let n = max(model.deckCount, 1)
         if n != deckCount { deckCount = n; startStages(); needsLayout = true }
         let a = PerformAlertBar.alert(model)
@@ -439,9 +456,9 @@ import SwiftUI
                 mx.compact = compact || four
                 mx.deckCount = n
             }
-            if now { show(mx, true) }
-            let mw = six ? PKMixerView.sixDeckWidth : four ? PKMixerView.fourDeckWidth : now ? mx.idealWidth : known ?? mx.idealWidth
-            if !four, p == 0 { pairMixerWidth[compact] = mw }
+            if now { show(mx, !mixerIsOwn) }
+            let mw = mixerIsOwn ? 0 : six ? PKMixerView.sixDeckWidth : four ? PKMixerView.fourDeckWidth : now ? mx.idealWidth : known ?? mx.idealWidth
+            if !four, p == 0, !mixerIsOwn { pairMixerWidth[compact] = mw }
             let dw = ((W - mw - 2 * px) / 2).rounded(.down)
             if p == 0, stage < 1, let a = decks.first, a.frame.height > 0 {
                 place(a, CGRect(origin: CGPoint(x: 0, y: y), size: a.frame.size))
@@ -452,7 +469,7 @@ import SwiftUI
                 place(a, CGRect(x: 0, y: y, width: dw, height: rh))
             }
             line(CGRect(x: dw, y: y, width: px, height: rh))
-            if now { place(mx, CGRect(x: dw + px, y: y, width: mw, height: rh)) }
+            if now, !mixerIsOwn { place(mx, CGRect(x: dw + px, y: y, width: mw, height: rh)) }
             line(CGRect(x: dw + px + mw, y: y, width: px, height: rh))
             let bx = dw + 2 * px + mw
             if 2 * p + 1 < n, four ? !now : stage < allStages {} else if 2 * p + 1 < n {
@@ -480,6 +497,7 @@ import SwiftUI
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         // browser area
         if lightNotice.shown { place(lightNotice, CGRect(x: 0, y: y, width: W, height: LightOutputNotice.height)); y += LightOutputNotice.height }
+        if unitNotice.shown { place(unitNotice, CGRect(x: 0, y: y, width: W, height: PKUnitNotice.height)); y += PKUnitNotice.height }
         place(lowerSlot, CGRect(x: 0, y: y, width: W, height: max(H - y, 0)))
         if anim {
             if let l = lineBelow { slide(l, fromTop: oldLine) }

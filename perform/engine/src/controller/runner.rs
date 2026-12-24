@@ -102,6 +102,8 @@ struct Refine {
 
 pub struct Runner {
     map: ControllerMap,
+    /// The last LOAD press: twice on one deck = instant double.
+    loaded_at: Option<(u8, std::time::Instant)>,
     index: HashMap<u16, Vec<usize>>,
     lsb_index: HashMap<u16, usize>,
     pub shift: bool,
@@ -171,6 +173,7 @@ impl Runner {
         let mut r = Runner {
             vinyl: map.options.vinyl_default,
             map,
+            loaded_at: None,
             index: HashMap::new(),
             lsb_index: HashMap::new(),
             shift: false,
@@ -913,6 +916,19 @@ impl Runner {
                 cmd(Command::HeadphoneMode { mode })
             }
             "app.load" => {
+                // Twice within half a second: instant double, from the tempo master, else the deck beside it (as the XDJ-AZ).
+                let twice = self.loaded_at.replace((d, std::time::Instant::now())).is_some_and(|(p, t)| p == d && t.elapsed().as_millis() < 500);
+                if twice && !snap.decks[d as usize].playing {
+                    let from = match snap.master {
+                        m if m >= 0 && m as u8 != d && snap.decks[m as usize].loaded => m as u8,
+                        _ => d ^ 1,
+                    };
+                    if snap.decks[from as usize].loaded {
+                        self.loaded_at = None;
+                        self.events.push(CtlEvent::InstantDouble { deck: d, from });
+                        return (None, Some(format!("LOAD twice: instant double from deck {}", (b'A' + from) as char)));
+                    }
+                }
                 self.events.push(CtlEvent::Load { deck: d });
                 (None, Some(format!("load to deck {}", (b'A' + d) as char)))
             }

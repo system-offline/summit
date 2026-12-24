@@ -148,6 +148,7 @@ final class CtlModel {
     /// UI QA (Prewarm off) keeps the synchronous path: a block published later lands in swift-testing's outer run
     /// loop (any view update there that posts an event ends the test process: status 0 mid-run, release 30's train).
     func engineStarted(_ e: Engine) {
+        CtlPickups.shared.clear()   // [ctlview] a new engine waits for nothing
         let dir = Self.dir
         guard Prewarm.enabled else {
             loadSaved()
@@ -155,14 +156,17 @@ final class CtlModel {
             if let user = saved.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
                 _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
             }
+            CtlUnits.push(e, CtlUnits.shared.prefs, dir: dir)
             return
         }
+        let units = CtlUnits.shared.prefs
         pollQueue.async {
             let list = Self.readSaved(dir)
             if let st = try? ControllerAPI.call(e, "state", as: ControllerEngineState.self),
                let user = list.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
                 _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
             }
+            CtlUnits.push(e, units, dir: dir)   // [ctlview] from here on known controllers connect by themselves
             RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { if CtlModel.shared.saved != list { CtlModel.shared.saved = list } } }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
