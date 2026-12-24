@@ -104,6 +104,8 @@ pub struct Deck {
     /// (Read at load only: a playing track's level never changes.)
     pub limiter_behind: bool,
     auto_db: f64,
+    /// The part of `auto_db` that pushes the track's peaks past the ceiling, for the master limiter (dB).
+    lean_db: f64,
     trim_db: f64,
     trim_knob: bool,
     gain_s: Smooth,
@@ -432,6 +434,7 @@ impl Deck {
             auto_gain: true,
             limiter_behind: false,
             auto_db: 0.0,
+            lean_db: 0.0,
             trim_db: 0.0,
             trim_knob: false,
             gain_s: Smooth::new(1.0, sr, 8.0),
@@ -826,7 +829,8 @@ impl Deck {
     fn apply_pending(&mut self) {
         if let Some((t, gen)) = self.pending_load.take() {
             // (Silent here: the deck faded out first.)
-            self.auto_db = if self.auto_gain { t.gain_db + if self.limiter_behind { t.gain_over_db } else { 0.0 } } else { 0.0 };
+            self.lean_db = if self.auto_gain && self.limiter_behind { t.gain_over_db } else { 0.0 };
+            self.auto_db = if self.auto_gain { t.gain_db + self.lean_db } else { 0.0 };
             if !self.trim_knob {
                 self.trim_db = 0.0;
             }
@@ -1404,6 +1408,7 @@ impl Deck {
         self.keylock = src.keylock;
         self.key = src.key;
         self.auto_db = src.auto_db;
+        self.lean_db = src.lean_db;
         self.trim_db = src.trim_db;
         self.trim_knob = src.trim_knob;
         (self.gain_s.value, self.gain_s.target) = (src.gain_s.value, src.gain_s.target);
@@ -2812,6 +2817,7 @@ impl Deck {
         DeckSnap {
             gain_db: self.gain_db(),
             trim_db: self.trim_db,
+            lean_db: self.lean_db,
             heard: 0.0, // (filled in by the core)
             heard_rate: 0.0,
             gen: self.gen,

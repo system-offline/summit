@@ -564,11 +564,11 @@ fn check(b: &mut Booth, what: &str) -> Result<(), String> {
             ok(off && d0(&b.snap()).stems.on[0], "pad 1 doesn't mute and bring back the vocal".into())
         }
         "sampler pads" => {
-            // Deck 1's pads are slots 1 to 8, deck 2's 9 to 16.
+            // Deck 1's pads are slots 0 to 7, deck 2's 8 to 15.
             b.sample(1);
-            b.sample(10);
+            b.sample(9);
             b.run(0.05);
-            for (deck, slot) in [(0u8, 1u8), (1, 10)] {
+            for (deck, slot) in [(0u8, 1u8), (1, 9)] {
                 b.mode(deck, Pads::Sampler);
                 b.pad(deck, 1);
                 b.run(0.2);

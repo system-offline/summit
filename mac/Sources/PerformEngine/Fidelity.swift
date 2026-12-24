@@ -48,9 +48,11 @@ public struct FidelityDeck: Decodable, Equatable, Sendable {
     public var fileRate: Int
     public var tp10s: Float
     public var tp60s: Float
+    /// The part of the track's gain that leans on the master limiter, dB.
+    public var leanDb: Double?
 
     // convertFromSnakeCase turns tp_10s into tp10S
-    enum CodingKeys: String, CodingKey { case deck, loaded, level, items, source, fileRate, tp10s = "tp10S", tp60s = "tp60S" }
+    enum CodingKeys: String, CodingKey { case deck, loaded, level, items, source, fileRate, tp10s = "tp10S", tp60s = "tp60S", leanDb }
 }
 
 public struct FidelityRec: Decodable, Equatable, Sendable {

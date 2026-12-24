@@ -107,6 +107,8 @@ public struct DeckFrame: Sendable {
     /// Gain on the track in dB (automatic plus trim), and the trim alone.
     public var gainDb: Double { raw.gain_db }
     public var trimDb: Double { raw.trim_db }
+    /// The part of the automatic gain that leans on the master limiter, dB (0 for most tracks).
+    public var leanDb: Double { raw.lean_db }
     /// How fast `position` moves right now: `rate`, one output latency ago.
     public var heardRate: Double { raw.heard_rate }
     /// Last decode + analysis time in ms.

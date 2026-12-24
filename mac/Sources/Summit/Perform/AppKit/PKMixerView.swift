@@ -176,6 +176,12 @@ import SwiftUI
         mode.selected = model.mixer.mode == .split ? 1 : 0
         let t = CtlView.shared.now
         if t != table || t != nil && !phonesMode && model.mixer.mode == .split { follow(t) }
+        // A dynamic track's gain leans on the limiter: the trim's help says by how much.
+        for (side, t) in trims.enumerated() {
+            let d = 2 * pair + side
+            let help = PerfS.trimHelp(d, lean: model.decks.knobs(d).leanDb)
+            if t.toolTip != help { t.toolTip = help; t.knob.toolTip = help }
+        }
     }
 
     private func configure() {
