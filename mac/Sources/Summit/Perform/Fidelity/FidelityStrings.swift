@@ -174,7 +174,7 @@ enum FidS {
                         why: t("fileSrcWhy", "{algo}: transparent.", ["algo": it.text ?? ""]), fix: nil)
         case "output_src":
             return Line(title: t("outSrc", "{a} → {b} kHz SRC at the output ({algo})", ["a": khz(v), "b": khz(a), "algo": it.text ?? ""]),
-                        why: t("outSrcWhy", "The device refused the engine rate; this converter adds images and aliasing near −45 dB on everything."),
+                        why: t("outSrcWhy", "The device refused the engine rate; this converter stays below −85 dB but rounds off the very top of the band."),
                         fix: t("outSrcFix", "Set the device to {a} kHz in Audio MIDI Setup.", ["a": khz(v)]))
         case "master_overs" where report:
             return Line(title: t("oversR", "Master {tp} dBTP: {n} inter-sample overs", ["tp": db1(v), "n": Int(a)]), why: "", fix: nil)

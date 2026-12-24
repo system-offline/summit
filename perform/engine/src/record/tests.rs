@@ -146,7 +146,9 @@ fn wav_pcm_matches_quantised_reference() {
         } else {
             data.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as i32).collect()
         };
-        let want: Vec<i32> = reference.iter().map(|&x| quantize(x, bits)).collect();
+        // 16 bits: dithered, the same way every time.
+        let mut dither = crate::output::Dither::default();
+        let want: Vec<i32> = reference.iter().map(|&x| if bits == 16 { dither.step(x, 32_767.0) as i32 } else { quantize(x, bits) }).collect();
         assert_eq!(got.len(), want.len());
         assert!(got == want, "{bits}-bit: first diff at {:?}", got.iter().zip(&want).position(|(a, b)| a != b));
     }

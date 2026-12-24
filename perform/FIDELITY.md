@@ -394,7 +394,7 @@ Captured files go under `~/summit/data/fidelity/`. Library music stays read-only
    already produces the signals.
 2. **The engine's rate for the AZ.** The engine renders at the default device's rate when it starts, often 48 kHz. With
    the AZ as the output it should start at 44.1 kHz so nothing gets converted. The output-stage fallback converter is
-   still Hermite and should switch to `interp::read` on a ring.
+   uses the decks' band-limited sinc (`output::MultiResampler`).
 3. **Keylock under reverse and during vinyl ramps:** both currently fall back to varispeed, with a dip-fade at the
    switch.
 4. **Slip mode** (scratch, loop, reverse, hot cue).
