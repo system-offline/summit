@@ -1146,8 +1146,9 @@ impl Deck {
     pub fn hold_for(&mut self, frames: f64) {
         self.hold = frames;
     }
-    pub fn holding(&self) -> bool {
-        self.hold > 0.0
+    /// Frames of that still to go (0 = not waiting).
+    pub fn holding(&self) -> f64 {
+        self.hold
     }
 
     /// Move by `frames` relative to wherever the deck is when the move lands.

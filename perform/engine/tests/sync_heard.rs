@@ -150,3 +150,32 @@ fn a_half_time_master_does_not_halve_the_others() {
     let after = snap(&mut h).decks[2].rate;
     assert!((after - before).abs() < 0.005 && jump < 1.0, "rate {before:.3} became {after:.3}, jumped {jump:.1} ms");
 }
+
+/// Started before its first beat can be in time it waits; the master jumps meanwhile: it still comes in on the beat.
+#[test]
+fn a_waiting_deck_comes_in_on_the_beat_after_the_master_jumped() {
+    let (mut worst, mut waited) = (0f64, 0);
+    for k in 0..12 {
+        let (mut c, mut h) = rig(false, [120.0, 124.0, 120.0]);
+        go(&mut h, &[Command::Quantize { deck: 0, on: false }, Command::Play { deck: 0 }, Command::Master { deck: 0 }, Command::SyncMode { deck: 1, on: true }]);
+        render(&mut c, secs(1.02 + 0.04 * k as f64));
+        go(&mut h, &[Command::Play { deck: 1 }]);
+        render(&mut c, 1024);
+        if snap(&mut h).decks[1].position > 0.0 {
+            continue; // (Its place in time was not before the track's start: nothing to wait for.)
+        }
+        waited += 1;
+        go(&mut h, &[Command::Seek { deck: 0, seconds: 7.11 + 0.03 * k as f64 }]);
+        for _ in 0..375 {
+            render(&mut c, 128);
+            if snap(&mut h).decks[1].position > 0.02 {
+                break;
+            }
+        }
+        let (at, (step, ..)) = (flam(&mut h, 0, 1), watch(&mut c, &mut h, 1, 0.5));
+        println!("{k}: {at:.2} ms beside the beat, then a step of {step:.2} ms");
+        worst = worst.max(at.abs()).max(step);
+    }
+    assert!(waited > 3);
+    assert!(worst < 4.5, "{worst:.1} ms beside the beat, or jumped");
+}
