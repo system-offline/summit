@@ -1021,6 +1021,17 @@ pub unsafe extern "C" fn pe_set_initial_output_pick(device: *const c_char, maste
     });
 }
 
+/// [audit] The rate (Hz) the device of `pe_set_initial_output_pick` had when it was last live; 0 = unknown.
+/// Call after `pe_set_initial_output_pick`, before `pe_create`: when that device isn't connected, the engine
+/// starts at this rate, so plugging it in later needs no second conversion.
+#[no_mangle]
+pub extern "C" fn pe_set_initial_output_rate(rate: u32) {
+    let _ = guard(|| {
+        perform_engine::output::set_initial_pick_rate(rate);
+        PE_OK
+    });
+}
+
 /// [audioout] Output devices, read-only (nothing is opened): JSON array of
 /// {"uid","name","channels","is_default","controller":{"master","phones"}|null}. Free with pe_string_free.
 #[no_mangle]

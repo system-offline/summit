@@ -19,6 +19,9 @@ use crate::dsp::{Smooth, EQ_BLOCK};
 /// Knob dead zone around the centre (0..0.5 scale).
 pub const DEAD: f64 = 0.02;
 
+/// Frames Smash runs unheard after the knob leaves the centre or changes side (its drive ramps to the music).
+const SMASH_SETTLE: u32 = 192;
+
 pub struct ColourFx {
     sr: f32,
     kind: ColourKind,
@@ -34,6 +37,10 @@ pub struct ColourFx {
     /// The Filter: the same as the deck's.
     dj: DjFilter,
     smash: Smash,
+    /// How much of Smash is in (0..1, slewed) and which side runs (-1 dirt, 1 squeeze).
+    smash_in: f32,
+    smash_side: f32,
+    smash_wait: u32,
     crush: Crush,
     /// Keeps the bass out of Space.
     rev_hp: OnePole,
@@ -72,6 +79,9 @@ impl ColourFx {
             hue: Hue::new(sr, seed),
             dj: DjFilter::new(sr),
             smash: Smash::new(sr),
+            smash_in: 0.0,
+            smash_side: 1.0,
+            smash_wait: 0,
             crush: Crush::new(sr, seed),
             rev_hp: OnePole::new(170.0, sr),
             rev: Reverb::new(sr),
@@ -126,6 +136,7 @@ impl ColourFx {
         self.hue.reset();
         self.dj.reset();
         self.smash.reset();
+        self.smash_in = 0.0;
         self.crush.reset();
         self.rev_hp.reset();
         self.rev.clear();
@@ -270,6 +281,7 @@ impl ColourFx {
             self.hue.reset();
         self.dj.reset();
         self.smash.reset();
+        self.smash_in = 0.0;
         self.crush.reset();
         self.rev_hp.reset();
             self.shifter.reset();
@@ -343,8 +355,27 @@ impl ColourFx {
                     if mix_of.0 != p {
                         mix_of = (p, (p * std::f32::consts::FRAC_PI_2).sin());
                     }
-                    let v = self.smash.tick(x, a_now, mix_of.1);
-                    let w = smoothstep(x_amt * 40.0) * kf;
+                    // A flick of the knob: it comes in (and goes out) over 8 ms at the least, and the other side
+                    // (dirt / squeeze run through different paths) waits until this one is out.
+                    let want = if a_now < 0.0 { -1.0 } else { 1.0 };
+                    let mut to = smoothstep(x_amt * 40.0);
+                    if self.smash_in <= 0.0 {
+                        // (Out: the side may change, and Smash gets a moment to settle its drive before it is heard.)
+                        if want != self.smash_side || to == 0.0 {
+                            self.smash_wait = SMASH_SETTLE;
+                        }
+                        self.smash_side = want;
+                        if self.smash_wait > 0 {
+                            self.smash_wait -= 1;
+                            to = 0.0;
+                        }
+                    } else if want != self.smash_side {
+                        to = 0.0;
+                    }
+                    let step = 1.0 / (0.008 * self.sr as f32);
+                    self.smash_in += (to - self.smash_in).clamp(-step, step);
+                    let v = self.smash.tick(x, if want == self.smash_side { a_now } else { self.smash_side * 1e-6 }, mix_of.1);
+                    let w = self.smash_in * kf;
                     y = [x[0] + (v[0] - x[0]) * w, x[1] + (v[1] - x[1]) * w];
                 }
                 ColourKind::Pitch => {

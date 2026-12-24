@@ -41,6 +41,12 @@ extension Engine {
         pe_set_initial_output_pick(device, Int32(pairs?.master ?? -1), Int32(pairs?.phones ?? -1))
     }
 
+    /// The rate that pick had when it was last live (0 = unknown): the next `Engine(...)` starts at it when the
+    /// device isn't connected yet. After `setInitialOutputPick`.
+    public static func setInitialOutputRate(_ hz: Int) {
+        pe_set_initial_output_rate(UInt32(clamping: hz))
+    }
+
     /// The device buffer in frames (nil = Summit's default). Returns at once; the engine reopens the stream itself.
     public func setOutputBuffer(_ frames: Int?) {
         _ = pe_set_output_buffer(h, UInt32(clamping: frames ?? 0))

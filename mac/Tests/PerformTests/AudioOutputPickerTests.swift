@@ -35,6 +35,66 @@ import Testing
         #expect(!FidS.channelPeak(try deck("")).contains("limiter"))
     }
 
+    /// [audit] The picked controller's rate is kept with the pick (for a start before it is plugged in); a new engine
+    /// is worth it only when it would run at the output's rate; the popover says when the sound is converted.
+    @Test func outputRateIsRememberedAndConversionIsSaid() {
+        let prefs = Self.scratch()
+        let m = AudioOutputModel(prefs: prefs)
+        #expect(m.rememberedRate == 0)
+        var o = PerformOutputInfo(device: "DDJ-FLX10", sampleRate: 48000, deviceSampleRate: 44100, resampling: true, uid: Self.flx.uid)
+        m.rememberRate(o)
+        #expect(m.rememberedRate == 0, "the system default is picked: nothing to remember")
+        m.choose(Self.flx)
+        o.fallback = "DDJ-FLX10 isn't connected"; o.uid = Self.mac.uid
+        m.rememberRate(o)
+        #expect(m.rememberedRate == 0, "another device plays for it")
+        o.fallback = nil; o.uid = Self.flx.uid
+        m.rememberRate(o)
+        #expect(m.rememberedRate == 44100)
+        let again = AudioOutputModel(prefs: prefs)
+        #expect(again.rememberedRate == 44100)
+        again.choose(Self.iface)
+        #expect(again.rememberedRate == 0)
+
+        #expect(AudioOutputLogic.betterRate(engine: 48000, device: 44100, resampling: true, fallback: nil) == 44100)
+        #expect(AudioOutputLogic.betterRate(engine: 48000, device: 48000, resampling: false, fallback: nil) == nil)
+        #expect(AudioOutputLogic.betterRate(engine: 48000, device: 16000, resampling: true, fallback: nil) == nil, "the engine doesn't run at 16 kHz")
+        #expect(AudioOutputLogic.betterRate(engine: 44100, device: 48000, resampling: true, fallback: "x") == nil, "the picked device is still missing")
+        #expect(AudioOutS.converting(engine: 48000, device: 44100, soon: false) == "Summit runs at 48 kHz and this output at 44.1 kHz, so the sound is converted on the way out.")
+        #expect(AudioOutS.converting(engine: 48000, device: 44100, soon: true).hasSuffix("It changes over by itself once the decks are empty and nothing is recording."))
+    }
+
+    /// [audit] A new engine in place of the running one when nothing is loaded: audio stays on, nothing is said.
+    @Test func anIdleEngineIsSwappedQuietly() {
+        guard PerformModel.nullOutput else { return }   // (never a real device)
+        let m = PerformModel()
+        defer { m.stopAudio(); AudioOutputModel.shared.engine = PerformModel.shared.engine }
+        m.startAudio()
+        guard let first = m.engine else { Issue.record("no engine"); return }
+        #expect(m.idleForNewEngine)
+        // Same rate, a missing pick, a rate the engine can't run at: left alone.
+        m.matchOutputRateIfIdle(PerformOutputInfo(sampleRate: 48000, deviceSampleRate: 48000, resampling: false))
+        m.matchOutputRateIfIdle(PerformOutputInfo(sampleRate: 48000, deviceSampleRate: 16000, resampling: true))
+        #expect(m.engine === first)
+        // A fader and a knob set before the first track are still there afterwards.
+        _ = first.trySend(.volume(deck: 1, value: 0.25))
+        _ = first.trySend(.eq(deck: 0, band: .low, value: 0.1))
+        let t0 = Date()
+        while first.snapshot().deck(1).volume != 0.25, Date().timeIntervalSince(t0) < 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        let o = PerformOutputInfo(sampleRate: 48000, deviceSampleRate: 44100, resampling: true, uid: Self.flx.uid)
+        m.matchOutputRateIfIdle(o)
+        #expect(m.engine != nil && m.engine !== first && m.audioOn)
+        if let e = m.engine {
+            let t1 = Date()
+            while e.snapshot().deck(1).volume != 0.25, Date().timeIntervalSince(t1) < 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+            #expect(e.snapshot().deck(1).volume == 0.25 && e.snapshot().deck(0).eqLow == 0.1)
+        }
+        // Once for each output and rate.
+        let second = m.engine
+        m.matchOutputRateIfIdle(o)
+        #expect(m.engine === second)
+    }
+
     func model() -> (AudioOutputModel, ToastCenter) {
         let m = AudioOutputModel(prefs: Self.scratch())
         let t = ToastCenter()

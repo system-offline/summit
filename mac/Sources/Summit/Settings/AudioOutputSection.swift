@@ -9,12 +9,24 @@ struct AudioOutputSection: View {
     @State private var playerAnchor = LMenuAnchor.Box()
     @State private var bufferAnchor = LMenuAnchor.Box()
 
+    /// The output runs at another rate than the engine: said in plain words.
+    private var converting: String? {
+        let o = PerformModel.shared.output
+        guard o.resampling, let d = o.deviceSampleRate, d != o.sampleRate, o.sampleRate > 0 else { return nil }
+        let soon = AudioOutputLogic.betterRate(engine: o.sampleRate, device: d, resampling: true, fallback: o.fallback) != nil
+        return AudioOutS.converting(engine: o.sampleRate, device: d, soon: soon)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
             SyncHead(AudioOutS.title)
             Text(AudioOutS.help).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
             row(L("audioOut.perform", en: "Perform"), current, performAnchor) { AudioOutputMenu.show(m, under: performAnchor.view) }
                 .uiAnchor("settings.audioOutput.perform")
+            if let c = converting {
+                Text(c).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+                    .uiAnchor("settings.audioOutput.converting")
+            }
             row(AudioOutS.buffer, AudioOutputLogic.bufferLabel(m.buffer ?? 128, rate: PerformModel.shared.output.sampleRate), bufferAnchor) {
                 AudioOutputMenu.pop(AudioOutputMenu.bufferMenu(m, rate: PerformModel.shared.output.sampleRate), under: bufferAnchor.view)
             }
