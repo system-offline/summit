@@ -266,6 +266,8 @@ pub struct Deck {
     lat_n: usize,
     /// Tempo the stretcher was primed at (fills the history before it has `out_lat` frames).
     lat_tempo: f64,
+    /// The step the frames before `lat_hist` begins were read with (primed with).
+    lat_step: f64,
     /// Test/A-B only: the old steady-tempo latency formula.
     pub legacy_latency: bool,
     /// [sound] Behind the stretcher: takes back the peaks it grows on a limited master (`peakshave`). Its delay
@@ -565,6 +567,7 @@ impl Deck {
             lat_head: 0,
             lat_n: 0,
             lat_tempo: 1.0,
+            lat_step: 1.0,
             legacy_latency: false,
             peak: crate::peakshave::PeakShave::new(sample_rate),
             keylock_peak: true,
@@ -1550,7 +1553,7 @@ impl Deck {
             self.read_head = src.read_head;
             self.stretch_frac = src.stretch_frac;
             self.lat_hist.copy_from_slice(&src.lat_hist);
-            (self.lat_head, self.lat_n, self.lat_tempo) = (src.lat_head, src.lat_n, src.lat_tempo);
+            (self.lat_head, self.lat_n, self.lat_tempo, self.lat_step) = (src.lat_head, src.lat_n, src.lat_tempo, src.lat_step);
             (self.head_xf_pos, self.head_xf_left, self.head_back) = (src.head_xf_pos, src.head_xf_left, src.head_back);
             self.tail.copy_from_slice(&src.tail);
             (self.tail_left, self.tail_tempo) = (src.tail_left, src.tail_tempo);
@@ -2281,7 +2284,7 @@ impl Deck {
             }
         }
         let s = self.centre_step();
-        lat + need_o * tempo + need_i * self.shift_cur + self.stretch_bias * s * (self.tempo() / s - 1.0).clamp(-0.05, 0.05)
+        lat + need_o * tempo + need_i * self.lat_step + self.stretch_bias * s * (self.tempo() / s - 1.0).clamp(-0.05, 0.05)
     }
 
     /// The step the frames now in the middle of the stretcher were read with.
@@ -2310,6 +2313,14 @@ impl Deck {
         let n = self.lat_hist.len();
         let s = self.shift_cur;
         self.lat_shifted = if s != 1.0 { n } else { self.lat_shifted.saturating_sub(1) };
+        if out < 16 && self.lat_n > 0 {
+            // (Tiny blocks go together: 512 of them would not reach back far enough.)
+            let last = &mut self.lat_hist[(self.lat_head + n - 1) % n];
+            if last.0 as usize + out <= 32 {
+                *last = (last.0 + out as u32, last.1 + (inp as f64 * s) as f32, last.2 + inp as f32);
+                return;
+            }
+        }
         self.lat_hist[self.lat_head] = (out as u32, (inp as f64 * s) as f32, inp as f32);
         self.lat_head = (self.lat_head + 1) % n;
         self.lat_n = (self.lat_n + 1).min(n);
@@ -2331,6 +2342,7 @@ impl Deck {
         self.lat_tempo = tempo;
         let step = self.shift_step;
         self.shift_cur = step;
+        self.lat_step = step;
         self.key_rd.tune(step);
         (self.pre_at, self.pre_n) = (0, 0);
         self.step_ring.fill(step as f32);

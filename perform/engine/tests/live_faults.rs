@@ -480,3 +480,31 @@ fn a_jump_past_the_end_under_a_stem_delay_does_not_click() {
         assert!(corner(&y) < 0.02, "key lock {on}, blocks of {n}: a corner of {}", corner(&y));
     }
 }
+
+/// The key changed a moment after the start: the deck's position went off by 3 to 5 ms, and under sync the sound after it.
+#[test]
+fn a_key_change_just_after_the_start_keeps_the_place() {
+    for (from, to) in [(12.0, -1.0), (-12.0, 5.0), (0.0, 12.0)] {
+        for n in [7usize, 64, 256] {
+            let (mut c, mut h) = core();
+            load(&mut h, 0, sine(71.0, 6.0, 0.4), Some(120.0));
+            send(&mut h, &[Command::Keylock { deck: 0, on: true }, Command::KeyShift { deck: 0, semitones: from }, Command::Play { deck: 0 }]);
+            render_blocks(&mut c, secs(0.066), n);
+            let mut last = snap(&mut h).decks[0].position;
+            send(&mut h, &[Command::KeyShift { deck: 0, semitones: to }]);
+            let mut off = 0f64;
+            for _ in 0..secs(0.3) / n {
+                render_blocks(&mut c, n, n);
+                let p = snap(&mut h).decks[0].position;
+                off += p - last - n as f64 / SR as f64;
+                last = p;
+                assert!(off.abs() < 0.003, "{from} to {to}, blocks of {n}: {:.1} ms off", off * 1e3);
+            }
+        }
+    }
+}
+
+fn render_blocks(c: &mut Core, frames: usize, n: usize) {
+    let mut b = vec![0f32; 2 * n];
+    (0..frames / n).for_each(|_| c.render(&mut b));
+}
