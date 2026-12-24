@@ -357,8 +357,8 @@ final class PerformWaveView: NSView, PerformFrameSink {
         // Beat grid (zoomed only; above 200 beats in view only the bars, fainter).
         if kind == .zoom, d.loaded, let beats = inp.beats {
             // [sync] Dynamic grid: each beat where it is; low-confidence beats greyed.
-            let barsOnly = beats.count > 200
-            if beats.count <= 1000 {
+            let barsOnly = beats.count > 400   // (the list reaches a screen to each side: twice what is in view)
+            if beats.count <= 2000 {
                 for b in beats where (!barsOnly || b.inBar == 1) && b.time >= 0 && b.time <= dur && rects.count < PerformWaveView.maxRects - 60 {
                     let bx = x(b.time)
                     let a: Float = b.unsure ? 0.35 : 1
