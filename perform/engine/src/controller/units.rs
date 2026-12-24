@@ -171,4 +171,19 @@ mod tests {
         let n = e.inner.next_unit(&ports, None, &[]).unwrap();
         assert!(n.0 == "DDJ-FLX10" && n.1.is_some());
     }
+
+    /// "Back to standard" for the jog counts on the unit in use at once, as a measured size does.
+    #[test]
+    fn the_measured_jog_goes_back_to_standard() {
+        let e = crate::Engine::new(crate::OutputConfig::null(48000)).unwrap();
+        let port = builtin_maps()[0].ports[0].clone();
+        let ticks = || e.inner.mapper.lock().unwrap().map().options.jog_ticks_per_rev;
+        let was = ticks();
+        *e.inner.mapped_port.lock().unwrap() = Some(port.clone());
+        let set = |p: serde_json::Value| e.controller_call("units.set", &serde_json::json!({ "prefs": { port.clone(): p } })).unwrap();
+        set(serde_json::json!({ "auto": false, "jog_ticks": 1500.0, "leave_levels": false }));
+        assert_eq!(ticks(), 1500.0);
+        set(serde_json::json!({ "auto": false, "leave_levels": false }));
+        assert_eq!(ticks(), was);
+    }
 }

@@ -124,14 +124,21 @@ impl Engine {
                 let prefs: std::collections::HashMap<String, super::units::UnitPrefs> =
                     serde_json::from_value(p.get("prefs").cloned().unwrap_or(json!({}))).map_err(|e| format!("bad unit settings: {e}"))?;
                 let port = inner.mapped_port.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let now = port.and_then(|p| prefs.get(&p).cloned());
-                {
+                let now = port.as_ref().and_then(|p| prefs.get(p).cloned());
+                let standard = {
                     let mut u = inner.units.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(d) = p.get("dir").and_then(|v| v.as_str()) {
                         u.dir = Some(d.into());
                     }
+                    let had = port.as_ref().is_some_and(|p| u.prefs(p).jog_ticks.is_some());
                     u.prefs = prefs;
                     u.ready = true;
+                    // The measured jog was taken back: the map's own size again.
+                    let none = now.as_ref().is_none_or(|x| x.jog_ticks.is_none());
+                    port.filter(|_| had && none).and_then(|p| u.map_for(&p)).map(|m| m.options.jog_ticks_per_rev)
+                };
+                if let Some(t) = standard {
+                    inner.mapper.lock().unwrap_or_else(|e| e.into_inner()).set_jog_ticks(t);
                 }
                 // The unit in use follows at once.
                 if let Some(x) = now {
