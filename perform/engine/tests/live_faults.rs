@@ -439,3 +439,44 @@ fn a_ringing_echo_moved_past_another_effect_does_not_click() {
     assert!(corner(&y) < 0.01, "a corner of {}", corner(&y));
 }
 
+/// A jump past the end with a Delay on a stem under a key shift: it took in the bare cut, and repeated it.
+#[test]
+fn a_jump_past_the_end_under_a_stem_delay_does_not_click() {
+    let mut worst = 0f32;
+    for k in 0..6 {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        stem_deck(&mut h, &sine(71.0, 4.0, 0.4));
+        send(&mut h, &[
+            Command::KeyShift { deck: 0, semitones: 12.0 },
+            Command::FxSelect { unit: 0, kind: FxKind::Delay },
+            Command::FxChannel { unit: 0, channel: 0 },
+            Command::FxPart { unit: 0, part: 1 },
+            Command::FxBeats { unit: 0, beats: 0.5 },
+            Command::FxDepth { unit: 0, value: 0.9 },
+            Command::FxOn { unit: 0, on: true },
+            Command::Play { deck: 0 },
+        ]);
+        let mut y = render(&mut c, secs(1.0 + 0.0017 * k as f64));
+        y.clear();
+        send(&mut h, &[Command::Seek { deck: 0, seconds: 9.0 }]);
+        for _ in 0..secs(0.6) / 7 {
+            y.extend(render(&mut c, 7));
+        }
+        worst = worst.max(corner(&y));
+    }
+    assert!(worst < 0.02, "a corner of {worst}");
+    // And without any effect, with key lock and without.
+    for (on, n) in [(false, 7), (true, 7), (false, 256), (true, 256)] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, sine(71.0, 4.0, 0.4), Some(120.0));
+        send(&mut h, &[Command::Keylock { deck: 0, on }, Command::Play { deck: 0 }]);
+        let mut y = render(&mut c, secs(1.0));
+        send(&mut h, &[Command::Seek { deck: 0, seconds: 9.0 }]);
+        for _ in 0..4800 / n {
+            y.extend(render(&mut c, n));
+        }
+        assert!(corner(&y) < 0.02, "key lock {on}, blocks of {n}: a corner of {}", corner(&y));
+    }
+}
