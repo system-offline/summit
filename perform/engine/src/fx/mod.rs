@@ -287,6 +287,11 @@ pub struct FxSnap {
     pub time_ms: f64,
     /// Tempo comes from a beat grid (false: 120 BPM, no grid).
     pub locked: bool,
+    /// The second knob of this effect, the ranges it works on, FX QUANTIZE and the tapped tempo (0 = the track's).
+    pub param: f64,
+    pub bands: u8,
+    pub quantize: bool,
+    pub tempo: f64,
 }
 
 impl Default for FxSnap {
@@ -304,6 +309,10 @@ impl Default for FxSnap {
             bpm: 120.0,
             time_ms: 0.0,
             locked: false,
+            param: 0.5,
+            bands: ALL_BANDS,
+            quantize: true,
+            tempo: 0.0,
         }
     }
 }
@@ -314,11 +323,13 @@ pub struct ColourSnap {
     pub kind: ColourKind,
     pub value: [f64; crate::command::DECKS],
     pub active: [bool; crate::command::DECKS],
+    /// PARAMETER of the type chosen (Filter: its resonance).
+    pub param: f64,
 }
 
 impl Default for ColourSnap {
     fn default() -> Self {
-        ColourSnap { kind: ColourKind::Filter, value: [0.5; crate::command::DECKS], active: [false; crate::command::DECKS] }
+        ColourSnap { kind: ColourKind::Filter, value: [0.5; crate::command::DECKS], active: [false; crate::command::DECKS], param: 0.5 }
     }
 }
 
@@ -338,6 +349,10 @@ pub struct FxUnitState {
     pub bpm: f64,
     pub time_ms: f64,
     pub locked: bool,
+    pub param: f64,
+    pub bands: u8,
+    pub quantize: bool,
+    pub tempo: f64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -345,6 +360,7 @@ pub struct ColourState {
     pub kind: &'static str,
     pub value: [f64; crate::command::DECKS],
     pub active: [bool; crate::command::DECKS],
+    pub param: f64,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -372,9 +388,13 @@ impl FxState {
                     bpm: u.bpm,
                     time_ms: u.time_ms,
                     locked: u.locked,
+                    param: u.param,
+                    bands: u.bands,
+                    quantize: u.quantize,
+                    tempo: u.tempo,
                 })
                 .collect(),
-            colour: ColourState { kind: colour.kind.name(), value: colour.value, active: colour.active },
+            colour: ColourState { kind: colour.kind.name(), value: colour.value, active: colour.active, param: colour.param },
             beats: BEATS,
         }
     }

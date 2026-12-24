@@ -21,17 +21,17 @@ fn seq_valid(p: *const u64, v: u64) -> bool {
 
 #[test]
 fn layout_matches_the_header() {
-    // perform_engine.h: PEFxUnit 48, PEFxFrame 224, PEShared = seq + PESharedData at offset 8.
-    assert_eq!(size_of::<PEFxUnit>(), 48);
-    assert_eq!(size_of::<PEFxFrame>(), 224);
-    assert_eq!(offset_of!(PEFxFrame, colour_value), 160);
+    // perform_engine.h: PEFxUnit 56, PEFxFrame 264, PEShared = seq + PESharedData at offset 8.
+    assert_eq!(size_of::<PEFxUnit>(), 56);
+    assert_eq!(size_of::<PEFxFrame>(), 264);
+    assert_eq!(offset_of!(PEFxFrame, colour_value), 184);
     assert_eq!(size_of::<PEFrame>(), 2264);
-    assert_eq!(size_of::<PESharedData>(), 2264 + 224 + 8);
-    assert_eq!(offset_of!(PESharedData, ctl_gen), 2264 + 224);
-    assert_eq!(size_of::<Region>(), 8 + 2 * (2264 + 224 + 8));
+    assert_eq!(size_of::<PESharedData>(), 2264 + 264 + 8);
+    assert_eq!(offset_of!(PESharedData, ctl_gen), 2264 + 264);
+    assert_eq!(size_of::<Region>(), 8 + 2 * (2264 + 264 + 8));
     let r = Region::new(PESharedData::default());
     let at = |v| r.slot_ptr(v) as usize - &r as *const _ as usize;
-    assert_eq!((at(0), at(1), at(2)), (8, 8 + 2264 + 224 + 8, 8), "seq first, then the two slots");
+    assert_eq!((at(0), at(1), at(2)), (8, 8 + 2264 + 264 + 8, 8), "seq first, then the two slots");
 }
 
 #[test]

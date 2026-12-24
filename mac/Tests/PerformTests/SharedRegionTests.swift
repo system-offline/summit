@@ -20,12 +20,12 @@ import Testing
     }
 
     @Test func layoutMatchesRust() {
-        #expect(MemoryLayout<PEFxUnit>.size == 48)
-        #expect(MemoryLayout<PEFxFrame>.size == 224)
+        #expect(MemoryLayout<PEFxUnit>.size == 56)
+        #expect(MemoryLayout<PEFxFrame>.size == 264)
         #expect(MemoryLayout<PEFrame>.size == 2264)
         #expect(MemoryLayout<PEShared>.offset(of: \PEShared.d) == 8)
-        #expect(MemoryLayout<PEShared>.size == 8 + 2 * (2264 + 224 + 8))
-        #expect(MemoryLayout<PESharedData>.offset(of: \PESharedData.ctl_gen) == 2264 + 224)   // [akdecks] Controllers change counter
+        #expect(MemoryLayout<PEShared>.size == 8 + 2 * (2264 + 264 + 8))
+        #expect(MemoryLayout<PESharedData>.offset(of: \PESharedData.ctl_gen) == 2264 + 264)   // [akdecks] Controllers change counter
         #expect(pe_abi_version() == 6)
         // the lighting region (Rust `PELightShared` inside a repr(C) SeqLock)
         #expect(MemoryLayout<PELightShared>.offset(of: \PELightShared.d) == 8)
