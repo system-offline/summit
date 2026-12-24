@@ -3,8 +3,11 @@
 set -e
 cd "$(dirname "$0")/.."
 SUMMIT_ENGINE_PROFILE=release scripts/build-engine.sh
-swift build -c release
 BIN=$(swift build -c release --show-bin-path)/Summit
+# SwiftPM doesn't notice a new engine library: with no Swift change it keeps the app linked with the old one.
+if [ -f "$BIN" ] && [ Engine/lib/libperform_ffi.a -nt "$BIN" ]; then rm -f "$BIN"; fi
+swift build -c release
+if [ Engine/lib/libperform_ffi.a -nt "$BIN" ]; then echo "bundle: the app was not linked with the new engine" >&2; exit 1; fi
 APP=build/Summit.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts"
