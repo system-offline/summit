@@ -130,8 +130,10 @@ extension UIQA {
                 #expect(h.soon { !e.fxState().units[u].on })
                 // Ranges.
                 for (name, left) in [(PerformFXS.low, 6), (PerformFXS.mid, 4), (PerformFXS.hi, 7)] {
-                    try hand.click(Self.key(strip, name, i))
-                    #expect(h.soon { e.fxState().units[u].bands == left }, "\(name)")
+                    let k = try Self.key(strip, name, i), at = k.convert(CGPoint(x: k.bounds.midX, y: k.bounds.midY), to: nil)
+                    let root = hand.w.contentView!, hit = root.hitTest(root.superview?.convert(at, from: nil) ?? at)
+                    try hand.click(k)
+                    #expect(h.soon { e.fxState().units[u].bands == left }, "\(name), unit \(u): \(e.fxState().units[u].bands), shown \(fx.unit(u).bands), under the pointer: \(hit.map { "\(type(of: $0))" } ?? "nothing"), same \(hit === k)")
                 }
                 // The second knob, each effect its own.
                 let knob = try #require(PerformSetTests.find(strip, PerformKnobView.self).filter { $0.accessibilityLabel() == "TONE" && !$0.isHiddenOrVeiled }
@@ -178,8 +180,48 @@ extension UIQA {
             for k in PerformFXS.kinds {   // the cells are the engine's own steps
                 fx.select(0, k); h.pump(0.1)
                 guard k != "pitch" else { continue }
-                for b in PerformFXS.beatList(k) { fx.setBeats(0, b); h.pump(0.02); #expect(abs(e.fxState().units[0].beats - b) < 1e-9, "\(k) \(b)") }
+                for b in PerformFXS.beatList(k) { fx.setBeats(0, b); #expect(h.soon { abs(e.fxState().units[0].beats - b) < 1e-9 }, "\(k) \(b)") }
             }
+        }
+    }
+
+    /// The word FILTER in the mixer opens resonance, width and drive; what is turned there reaches the engine, and PARAM agrees.
+    @Test func theFilterSoundOpensFromTheMixer() async throws {
+        try await Self.onStrip(4) { hand, _, e, _ in
+            let h = hand.h, out = AudioOutputModel.shared, was = out.filterShape
+            var pop: NSPopover?
+            let see = NotificationCenter.default.addObserver(forName: NSPopover.didShowNotification, object: nil, queue: nil) { n in
+                MainActor.assumeIsolated { pop = n.object as? NSPopover; pop?.contentViewController?.view.window?.alphaValue = 0 }
+            }
+            defer { NotificationCenter.default.removeObserver(see); pop?.close(); out.filterShape = was; PerformFXModel.shared.colourSelect("filter") }
+            PerformFXModel.shared.colourSelect("filter")
+            let cell = try #require(PerformSetTests.find(hand.w.contentView!, PKKnobCell.self).first { $0.onTitle != nil && !$0.isHiddenOrVeiled })
+            try hand.click(try #require(PerformSetTests.find(cell, PKLabel.self).first), 0.8)
+            let p = try #require(pop, "no popover"), view = try #require(p.contentViewController?.view), w = try #require(view.window)
+            #expect(p.behavior == .transient, "closes on Esc and a click outside")
+            let screen = hand.w.convertToScreen(cell.convert(cell.bounds, to: nil))
+            #expect(!w.frame.insetBy(dx: 14, dy: 14).intersects(NSRect(x: screen.midX - 10, y: screen.midY - 10, width: 20, height: 20)), "it covers its knob")
+            let knobs = PerformSetTests.find(view, PerformKnobView.self).sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+            #expect(knobs.count == 3)
+            if let dir = ProcessInfo.processInfo.environment["FXSTRIP_SHOTS"], let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/filter-sound.png"))
+            }
+            for (i, k) in [\AudioOutputModel.FilterShape.resonance, \.width, \.drive].enumerated() {
+                out.filterShape = .init(resonance: 0.5, width: 0.5, drive: 0.5); h.pump(0.1)
+                let v = knobs[i], c = CGPoint(x: v.bounds.midX, y: v.bounds.midY)
+                @MainActor func ev(_ t: NSEvent.EventType, _ dy: CGFloat) throws {
+                    w.sendEvent(try #require(NSEvent.mouseEvent(with: t, location: v.convert(CGPoint(x: c.x, y: c.y + (v.isFlipped ? -dy : dy)), to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                windowNumber: w.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+                    h.pump(0.01)
+                }
+                try ev(.leftMouseDown, 0)
+                for j in 1...8 { try ev(.leftMouseDragged, CGFloat(j) * 5) }
+                try ev(.leftMouseUp, 40)
+                #expect(out.filterShape[keyPath: k] > 0.55, "knob \(i) did nothing")
+            }
+            out.filterShape = .init(resonance: 0.73)
+            #expect(h.soon { abs(e.fxState().colour.param - 0.73) < 1e-6 && abs(PerformFXModel.shared.colourParam - 0.73) < 1e-6 })
         }
     }
 

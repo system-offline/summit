@@ -235,7 +235,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard knobEnabled else { return nil }
+        guard knobEnabled, !isHiddenOrHasHiddenAncestor else { return nil }   // AppKit leaves the hidden check to this method
         return bounds.contains(convert(point, from: superview)) ? self : nil   // the dial and its number: all that lights up under the pointer
     }
 
