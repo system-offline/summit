@@ -867,10 +867,24 @@ impl Core {
                 self.timed(c, t, now, total);
             }
         }
-        while let Ok(m) = self.rx.pop() {
+        loop {
+            // [perf] A load, stems or grids may hand something back to be freed. With no room for that the
+            // message stays queued (and those behind it, in order) for the next callback: the collector
+            // empties the queue every few ms, and nothing is ever freed here.
+            match self.rx.peek() {
+                Err(_) => break,
+                Ok(Msg::Cmd(_) | Msg::At(..)) => {}
+                Ok(_) => {
+                    if !self.take_garbage() || self.garbage.is_full() {
+                        break;
+                    }
+                }
+            }
+            let Ok(m) = self.rx.pop() else { break };
             match m {
                 Msg::Cmd(c) => self.timed(c, f64::NAN, now, total),
-                Msg::At(c, t) => self.timed(c, t, now, total),                Msg::Load { deck, track, gen } => {
+                Msg::At(c, t) => self.timed(c, t, now, total),
+                Msg::Load { deck, track, gen } => {
                     if (deck as usize) < DECKS {
                         self.decks[deck as usize].load(track, gen);
                         self.decks[deck as usize].key = -1; // a Key command follows when known
@@ -927,21 +941,28 @@ impl Core {
         }
     }
 
-    fn take_garbage(&mut self) {
-        for d in 0..DECKS {
-            for slot in 0..2 {
-                if let Some(t) = self.decks[d].garbage[slot].take() {
-                    if let Err(rtrb::PushError::Full(t)) = self.garbage.push(Garbage::Track(t)) {
-                        std::mem::forget(t);
+    /// Hand what the decks are done with to the collector. False: some of it has to wait for room (it
+    /// stays in the deck's slots, and is tried again after the next render).
+    fn take_garbage(&mut self) -> bool {
+        for deck in self.decks.iter_mut() {
+            for slot in deck.garbage.iter_mut() {
+                if let Some(t) = slot.take() {
+                    if let Err(rtrb::PushError::Full(Garbage::Track(t))) = self.garbage.push(Garbage::Track(t)) {
+                        *slot = Some(t);
+                        return false;
                     }
                 }
-                if let Some(g) = self.decks[d].grid_garbage[slot].take() {
-                    if let Err(rtrb::PushError::Full(g)) = self.garbage.push(Garbage::Grids(g)) {
-                        std::mem::forget(g);
+            }
+            for slot in deck.grid_garbage.iter_mut() {
+                if let Some(g) = slot.take() {
+                    if let Err(rtrb::PushError::Full(Garbage::Grids(g))) = self.garbage.push(Garbage::Grids(g)) {
+                        *slot = Some(g);
+                        return false;
                     }
                 }
             }
         }
+        true
     }
 
     /// [fx] Beat clock of deck `d` (output frames) and in its source frames (keylock lanes).
@@ -1078,6 +1099,7 @@ impl Core {
         self.decks.iter().all(|d| !d.loaded() && !d.is_running() && d.pending_load_gen().is_none())
             && self.rx.is_empty()
             && self.n_carry == 0
+            && self.decks.iter().all(|d| d.garbage.iter().all(|g| g.is_none()) && d.grid_garbage.iter().all(|g| g.is_none()))
             && !self.rec.armed()
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())

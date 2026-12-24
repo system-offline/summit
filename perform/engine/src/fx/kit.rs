@@ -234,6 +234,8 @@ pub struct Reverb {
     sr: f32,
     rt60: f32,
     hf: f32,
+    /// Something went in since the last `clear`.
+    used: bool,
 }
 
 impl Reverb {
@@ -252,6 +254,7 @@ impl Reverb {
             sr,
             rt60: 0.0,
             hf: 0.0,
+            used: false,
         };
         r.set(2.0, 0.35);
         r
@@ -270,6 +273,10 @@ impl Reverb {
         }
     }
     pub fn clear(&mut self) {
+        // [perf] ~100 KB a reverb: a change of effect on every channel at once was all memset.
+        if !std::mem::take(&mut self.used) {
+            return;
+        }
         for l in self.lines.iter_mut().chain(self.diff.iter_mut()) {
             l.clear();
         }
@@ -354,6 +361,7 @@ impl Reverb {
     /// operations in the same order for every sample.
     pub fn run(&mut self, buf: &mut [f32; 2 * REV_RUN]) {
         const Q: usize = REV_RUN / 4;
+        self.used = true;
         if self.dlen.iter().any(|&d| d < REV_RUN) {
             for f in buf.chunks_exact_mut(2) {
                 f.copy_from_slice(&self.tick(f[0], f[1]));
@@ -438,6 +446,7 @@ impl Reverb {
     /// One stereo frame in, wet stereo out.
     #[inline]
     pub fn tick(&mut self, l: f32, r: f32) -> [f32; 2] {
+        self.used = true;
         // Input diffusion (Schroeder all-passes, g = 0.6) on the mono sum and side.
         let mut x = 0.5 * (l + r);
         for i in 0..2 {
