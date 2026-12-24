@@ -408,7 +408,7 @@ final class PerformModel {
     @ObservationIgnored private var pendingEngine: PendingEngine?
 
     /// UI tests never open the real output, however they were launched (uiqa.sh, a debugger, a bare test binary).
-    private static var nullOutput: Bool {
+    static var nullOutput: Bool {
         let env = ProcessInfo.processInfo.environment
         return isSnapshot || env["SUMMIT_PERFORM_OUTPUT"] == "null" || env["SUMMIT_UIQA"] != nil
     }
@@ -433,6 +433,7 @@ final class PerformModel {
             // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
             out.attach(engine: e)
             audioOn = true
+            SamplerModel.shared.engineStarted(e)   // [sampler]
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
             engineError = nil
             audioOffPref = false

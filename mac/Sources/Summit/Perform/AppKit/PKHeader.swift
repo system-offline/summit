@@ -174,6 +174,8 @@ import SwiftUI
     private let statusLED = PKLEDView()
     private let statusChevron = PKLabel("⌄", font: PKFont.body(9), color: PKColor.faint)   // [audioout] it's a menu
     private let ctl: PKFlatButton
+    /// [sampler] Shows / hides the sampler strip.
+    private let samplerKey: PKFlatButton
     private let sideIcon: PKIconButton
     private let sideFlat: PKFlatButton
     private let audio: PKFlatButton
@@ -187,6 +189,7 @@ import SwiftUI
         weak var me: PKHeaderView?
         rec = state.island(PKRecSlot(ui: ui) { s in me?.recSize = s })
         ctl = PKFlatButton("", kind: .outline) { }
+        samplerKey = PKFlatButton(SamplerS.title, icon: "square.grid.4x3.fill", kind: .ghost) { PKPrefs.shared.sampler.toggle() }
         sideIcon = PKIconButton("sidebar.left", size: 11, help: PerfS.sidebarHelp) { }
         sideFlat = PKFlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost) { }
         audio = PKFlatButton("", kind: .primary) { }
@@ -231,7 +234,9 @@ import SwiftUI
         sideFlat.help = PerfS.sidebarHelp
         audio.action = { [weak self] in self?.audioPressed() }
         audio.uiAnchor("perform.audio")
-        for v in [hint, rec, decks, status, ctl, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
+        samplerKey.help = SamplerS.buttonHelp
+        samplerKey.uiAnchor("perform.samplerKey")
+        for v in [hint, rec, decks, status, ctl, samplerKey, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -312,6 +317,8 @@ import SwiftUI
         sideIcon.active = side
         sideFlat.active = side
         let ss = !n || !open
+        samplerKey.active = PKPrefs.shared.sampler
+        samplerKey.title = n ? "" : SamplerS.title
         // audio
         audio.title = n ? "" : audioOn ? PerfS.stopAudio : PerfS.startAudio
         audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
@@ -320,7 +327,7 @@ import SwiftUI
         if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
         narrow = n; showSide = ss; showStatusText = st
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
-        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, audio.idealWidth, statusText.ideal.width]
+        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width]
         if sig != layoutSig { layoutSig = sig; needsLayout = true }
     }
     private var layoutSig: [CGFloat] = []
@@ -341,6 +348,7 @@ import SwiftUI
         if showSide {
             if narrow { right(sideIcon, sideIcon.ideal.width, sideIcon.ideal.height) } else { right(sideFlat, sideFlat.idealWidth, sideFlat.idealHeight) }
         }
+        right(samplerKey, samplerKey.idealWidth, samplerKey.idealHeight)
         right(ctl, ctl.idealWidth, ctl.idealHeight)
         // status: LED · text (6 apart)
         show(statusText, showStatusText)
