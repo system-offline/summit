@@ -28,6 +28,8 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Space and Dub Echo ring on** when you pull the channel fader or crossfade away, so you can leave a track with its echo. Short echo throws at long beat values no longer lose their first repeat.
 - **Hot cues near the start of a synced track** no longer buzz: they come in clean and on the beat. Jumping out of a loop ends it (RELOOP brings it back), and a loop near the end of a track is shortened to fit, so the deck doesn't stop.
 - **The filter keeps its volume as you sweep:** what is left comes up as the rest goes, so thinning a track out doesn't make it small.
+- **DDJ-FLX10: jog wheels, channel faders and crossfader work.** They were missing from its imported map; so were those of the DDJ-1000, 800, RB, RR, RZ, RZX and WeGO4, and the DDJ-200's jogs.
+- **TRIM knobs** follow the whole drag: an invisible layer lay over them.
 - **Beat jump moves the loop.** With a loop on, a beat jump shifts the whole loop.
 
 ## Release 36 · 2026-12-23 · 5dba95ad

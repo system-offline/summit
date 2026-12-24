@@ -60,7 +60,7 @@ extension UIQA {
 
     /// Hot cues at the closest, usual and widest zoom, and in the overview: every one in view shows its color on a dark edge.
     @Test func hotCuesStandOutAtEveryZoom() async throws {
-        try await SharedStateGate.run {
+        try await SharedStateGate.run { () async throws -> Void in
             UIQAEnv.setUp()
             try await Self.waves(2)
             let r = try #require(PerformWaveRenderer.shared), m = PerformModel.shared
@@ -74,12 +74,12 @@ extension UIQA {
                 inp.offscreen = true
                 lanes.append(WaveLane(input: inp, y: Float(k * (lh + 2)), height: Float(lh)))
             }
-            let H: Int = zooms.count * (lh + 2) - 2
+            let H = zooms.count * (lh + 2) - 2
             let px = [UInt8](try #require(PerformWaveView.pixels(r, lanes, width: w, height: H)))
             if let dir = ProcessInfo.processInfo.environment["SUMMIT_UIQA_SHOTS"],
                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: H, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                           colorSpaceName: .deviceRGB, bytesPerRow: w * 4, bitsPerPixel: 32), let to = rep.bitmapData {
-                for i in 0..<(w * H) { to[i * 4] = px[i * 4 + 2]; to[i * 4 + 1] = px[i * 4 + 1]; to[i * 4 + 2] = px[i * 4]; to[i * 4 + 3] = 255 }
+                for i in 0..<(w * H) { let b = i * 4; to[b] = px[b + 2]; to[b + 1] = px[b + 1]; to[b + 2] = px[b]; to[b + 3] = 255 }
                 try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
                 try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hot-cues.png"))
             }
@@ -89,9 +89,9 @@ extension UIQA {
                     let t: Double = 4 + Double(i) * 6.5, W = Double(w)
                     let x: Double = z > 0 ? W / 2 + (t - 30) / z * W : t / dur * W
                     guard x > 20, x < Double(w) - 60, abs(t - 30) > 0.5 else { continue }
-                    let c = Int(PerformColors.pads[i]), row: Int = k * (lh + 2) + lh / 4, at: Int = (row * w + Int(x)) * 4   // on the line, above the flag
-                    let red: Int = abs(Int(px[at + 2]) - (c >> 16 & 255)), green: Int = abs(Int(px[at + 1]) - (c >> 8 & 255)), blue: Int = abs(Int(px[at]) - (c & 255))
-                    let off: Int = red + green + blue
+                    let c = PerformColors.pads[i], row: Int = k * (lh + 2) + lh / 4, at: Int = (row * w + Int(x)) * 4   // on the line, above the flag
+                    let red: Int = abs(Int(px[at + 2]) - Int(c >> 16 & 255)), green: Int = abs(Int(px[at + 1]) - Int(c >> 8 & 255)), blue: Int = abs(Int(px[at]) - Int(c & 255))
+                    let off = red + green + blue
                     #expect(off < 40, "cue \(i + 1) at \(z) s: its line isn't its color (off by \(off))")
                 }
             }
