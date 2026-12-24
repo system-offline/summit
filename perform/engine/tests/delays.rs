@@ -258,6 +258,20 @@ fn the_tail_comes_forward_when_the_fader_goes_down_and_stays_clear() {
     assert!(top > 0.15 && bottom < 0.15, "mush: {top} above, {bottom} below");
 }
 
+#[test]
+fn one_word_and_off_again_still_comes_back() {
+    // On for half a beat, then off and silence: the repeat 4 beats later has to be there.
+    let sr = 48000;
+    let beat = 60.0 / BPM * sr as f64;
+    for kind in ECHOES {
+        let x = bursts(&[2000], 4 * sr as usize, sr);
+        let y = wet(&mut unit(kind, 4.0, 0.8, sr), &x, sr, |u, i| if i as f64 > 0.5 * beat { u.set_on(false) });
+        let a = (4.0 * beat) as usize;
+        let e = rms(&y[2 * a..2 * (a + 6000)]);
+        assert!(e > 0.02, "{kind:?}: the repeat never came ({e})");
+    }
+}
+
 /// Not a test of anything: the numbers for a report (`--ignored --nocapture`).
 #[test]
 #[ignore]
