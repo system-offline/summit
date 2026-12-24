@@ -3,6 +3,8 @@
 
 #include "./fft.h"
 
+#include <cstring>
+
 namespace signalsmith { namespace linear {
 
 /// A self-normalising STFT, with variable position/window for output blocks
@@ -99,6 +101,12 @@ struct DynamicSTFT {
 	}
 	void writeInput(size_t channel, size_t length, Sample *inputArray) {
 		writeInput(channel, 0, length, inputArray);
+	}
+	/// [Summit] Whether what is in the input buffer from here on is something else (compares bits)
+	bool inputDiffers(size_t channel, size_t length, const Sample *inputArray) const {
+		const Sample *buffer = input.buffer.data() + channel*_inputLengthSamples;
+		size_t chunk1 = std::min(length, _inputLengthSamples - input.pos);
+		return std::memcmp(buffer + input.pos, inputArray, chunk1*sizeof(Sample)) || std::memcmp(buffer, inputArray + chunk1, (length - chunk1)*sizeof(Sample));
 	}
 	void moveInput(size_t samples, bool clearInput=false) {
 		if (clearInput) {
@@ -282,13 +290,15 @@ struct DynamicSTFT {
 	size_t analyseSteps() const {
 		return splitComputation ? _analysisChannels*(fft.steps() + 1) : _analysisChannels;
 	}
-	void analyseStep(size_t step, std::size_t samplesInPast=0) {
+	/// [Summit] `outR`/`outI`: write the spectrum there, as separate real and imaginary parts, not to `.spectrum()`.
+	/// `samplesAhead`: as if `.moveInput()` had already gone that much further (input written ahead of time).
+	void analyseStep(size_t step, std::size_t samplesInPast=0, Sample *outR=nullptr, Sample *outI=nullptr, size_t samplesAhead=0) {
 		size_t fftSteps = splitComputation ? fft.steps() : 0;
 		size_t channel = step/(fftSteps + 1);
 		step -= channel*(fftSteps + 1);
 		
 		if (step-- == 0) { // extra step at start of each channel: copy windowed input into buffer
-			size_t offsetPos = (_inputLengthSamples*2 + input.pos - _blockSamples - samplesInPast)%_inputLengthSamples;
+			size_t offsetPos = (_inputLengthSamples*2 + input.pos + samplesAhead - _blockSamples - samplesInPast)%_inputLengthSamples;
 			size_t inputWrapIndex = _inputLengthSamples - offsetPos;
 			size_t chunk1 = std::min(_analysisOffset, inputWrapIndex);
 			size_t chunk2 = std::max(_analysisOffset, std::min(_blockSamples, inputWrapIndex));
@@ -327,7 +337,11 @@ struct DynamicSTFT {
 		if (splitComputation) {
 			fft.fft(step, timeBuffer.data(), spectrum(channel));
 		} else {
-			fft.fft(timeBuffer.data(), spectrum(channel));
+			if (outR) {
+				fft.fft(timeBuffer.data(), outR, outI);
+			} else {
+				fft.fft(timeBuffer.data(), spectrum(channel));
+			}
 		}
 	}
 
@@ -338,6 +352,15 @@ struct DynamicSTFT {
 	}
 	size_t synthesiseSteps() const {
 		return splitComputation ? (_synthesisChannels*(fft.steps() + 1) + 1) : _synthesisChannels;
+	}
+	/// [Summit] The synthesis in two parts: the block (`.fftSamples()` values, any time before it's needed) ...
+	void synthesiseBlock(const Sample *inR, const Sample *inI, Sample *block) {
+		fft.ifft(inR, inI, block);
+	}
+	/// ... and adding it to the output, every channel in turn.
+	void synthesiseAdd(size_t channel, const Sample *block) {
+		if (channel == 0) addWindowProduct();
+		addBlock(channel, block);
 	}
 	void synthesiseStep(size_t step) {
 		if (step == 0) { // Extra first step which adds in the effective gain for a pure analysis-synthesis cycle
@@ -360,7 +383,10 @@ struct DynamicSTFT {
 		}
 		
 		// extra step after each channel's FFT
-		Sample *buffer = output.buffer.data() + channel*_blockSamples;
+		addBlock(channel, timeBuffer.data());
+	}
+	void addBlock(size_t channel, const Sample * SIGNALSMITH_RESTRICT block) {
+		Sample * SIGNALSMITH_RESTRICT buffer = output.buffer.data() + channel*_blockSamples;
 		size_t outputWrapIndex = _blockSamples - output.pos;
 		size_t chunk1 = std::min(_synthesisOffset, outputWrapIndex);
 		size_t chunk2 = std::min(_blockSamples, std::max(_synthesisOffset, outputWrapIndex));
@@ -369,25 +395,25 @@ struct DynamicSTFT {
 			Sample w = modified ? -_synthesisWindow[i] : _synthesisWindow[i];
 			size_t ti = i + (_fftSamples - _synthesisOffset);
 			size_t bi = output.pos + i;
-			buffer[bi] += timeBuffer[ti]*w;
+			buffer[bi] += block[ti]*w;
 		}
 		for (size_t i = chunk1; i < _synthesisOffset; ++i) {
 			Sample w = modified ? -_synthesisWindow[i] : _synthesisWindow[i];
 			size_t ti = i + (_fftSamples - _synthesisOffset);
 			size_t bi = i + output.pos - _blockSamples;
-			buffer[bi] += timeBuffer[ti]*w;
+			buffer[bi] += block[ti]*w;
 		}
 		for (size_t i = _synthesisOffset; i < chunk2; ++i) {
 			Sample w = _synthesisWindow[i];
 			size_t ti = i - _synthesisOffset;
 			size_t bi = output.pos + i;
-			buffer[bi] += timeBuffer[ti]*w;
+			buffer[bi] += block[ti]*w;
 		}
 		for (size_t i = chunk2; i < _blockSamples; ++i) {
 			Sample w = _synthesisWindow[i];
 			size_t ti = i - _synthesisOffset;
 			size_t bi = i + output.pos - _blockSamples;
-			buffer[bi] += timeBuffer[ti]*w;
+			buffer[bi] += block[ti]*w;
 		}
 	}
 
@@ -397,7 +423,7 @@ struct DynamicSTFT {
 		name(std::forward<Args>(args)...); \
 	}
 	COMPAT_SPELLING(analyse, analyze);
-	COMPAT_SPELLING(analyseStep, analyseStep);
+	COMPAT_SPELLING(analyseStep, analyzeStep); // [Summit] (was itself: a call that needed a conversion recursed for ever)
 	COMPAT_SPELLING(analyseSteps, analyzeSteps);
 	COMPAT_SPELLING(synthesise, synthesize);
 	COMPAT_SPELLING(synthesiseStep, synthesizeStep);

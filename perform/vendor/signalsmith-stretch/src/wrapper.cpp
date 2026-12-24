@@ -124,6 +124,19 @@ void signalsmith_stretch_process(signalsmith_stretch_t *handle,
     handle->instance.process(interleavedInput, input_length, interleavedOutput, output_length);
 }
 
+int signalsmith_stretch_frames_to_block(signalsmith_stretch_t *handle) {
+    return handle->instance.samplesToBlock();
+}
+
+int signalsmith_stretch_ahead_wanted(signalsmith_stretch_t *handle, int input_length, int calls, int *offset) {
+    return handle->instance.aheadWanted(input_length, calls, *offset);
+}
+
+void signalsmith_stretch_work_ahead(signalsmith_stretch_t *handle, float *input, size_t input_length, int calls) {
+    InterleavedBuffer interleaved(input, handle->channel_count);
+    handle->instance.workAhead(interleaved, static_cast<int>(input_length), calls);
+}
+
 bool signalsmith_stretch_exact(signalsmith_stretch_t *handle,
                                  float *input, size_t input_length,
                                  float *output, size_t output_length) {
