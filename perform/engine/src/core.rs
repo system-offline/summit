@@ -89,6 +89,8 @@ pub struct Core {
     pub decks: [Deck; DECKS],
     /// Crossfader side per channel.
     xf_assign: [XfSide; DECKS],
+    /// How much of each side (A, THRU, B) a channel is on: moving the switch fades over (it was a step in level).
+    xf_on: [[Smooth; 3]; DECKS],
     crossfader: f64,
     master_volume: f64,
     headphone_volume: f64,
@@ -262,6 +264,7 @@ impl Core {
             sr: sample_rate,
             decks: std::array::from_fn(|_| Deck::new(sample_rate)),
             xf_assign: std::array::from_fn(|d| if d % 2 == 0 { XfSide::A } else { XfSide::B }),
+            xf_on: std::array::from_fn(|d| std::array::from_fn(|s| Smooth::new((s == if d % 2 == 0 { 0 } else { 2 }) as u8 as f32, sr, 4.0))),
             crossfader: 0.5,
             master_volume: 0.8,
             headphone_volume: 0.8,
@@ -535,7 +538,11 @@ impl Core {
             Slip { deck, on } => self.decks[deck as usize].set_slip(on),
             MemoryCue { deck, action, seconds } => self.decks[deck as usize].memory_cue(action, seconds),
             CallCue { deck, direction } => self.decks[deck as usize].call_cue(direction),
-            CrossfaderAssign { deck, side } => self.xf_assign[deck as usize] = side,
+            CrossfaderAssign { deck, side } => {
+                self.xf_assign[deck as usize] = side;
+                let to = [XfSide::A, XfSide::Thru, XfSide::B].map(|s| (s == side) as u8 as f32);
+                self.xf_on[deck as usize].iter_mut().zip(to).for_each(|(s, to)| s.set(to));
+            }
             FxSelect { unit, kind } => self.fx[unit as usize].set_kind(kind),
             FxBeats { unit, beats } => self.fx[unit as usize].set_beats(beats),
             FxBeatStep { unit, dir } => self.fx[unit as usize].beat_step(dir),
@@ -1367,6 +1374,13 @@ impl Core {
                 let g = &mut self.gbuf[d * mb..d * mb + n];
                 self.decks[d].vol_s.fill(g);
                 self.decks[d].pfl_s.fill(&mut self.pbuf[d * mb..d * mb + n]);
+                if self.xf_on[d].iter().any(|s| !s.settled()) {
+                    for ((g, a), b) in g.iter_mut().zip(&xa[..n]).zip(&xb[..n]) {
+                        let [wa, wt, wb] = &mut self.xf_on[d];
+                        *g *= wa.next() * a + wt.next() + wb.next() * b;
+                    }
+                    continue;
+                }
                 let x: &[f32] = match self.xf_assign[d] {
                     XfSide::A => &xa[..n],
                     XfSide::Thru => continue,

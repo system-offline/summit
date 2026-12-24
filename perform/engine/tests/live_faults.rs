@@ -112,6 +112,22 @@ fn a_stem_echo_keeps_its_beat_under_a_key_shift() {
     }
 }
 
+/// The crossfader switch (A / THRU / B) of a playing channel.
+#[test]
+fn the_crossfader_switch_does_not_click() {
+    use perform_engine::command::XfSide;
+    let (mut c, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(50.0, 5.0, 0.5), None);
+    send(&mut h, &[Command::Crossfader { value: 1.0 }, Command::Play { deck: 0 }]);
+    let mut y = render(&mut c, secs(0.5));
+    for side in [XfSide::Thru, XfSide::A, XfSide::B, XfSide::Thru] {
+        send(&mut h, &[Command::CrossfaderAssign { deck: 0, side }]);
+        y.extend(render(&mut c, secs(0.101)));
+    }
+    assert!(corner(&y) < 0.01, "a corner of {}", corner(&y));
+}
+
 /// Roll pad on deck 1, then on deck 2: the loop had a piece of deck 1 in it.
 #[test]
 fn a_roll_on_the_next_deck_rolls_that_deck() {
