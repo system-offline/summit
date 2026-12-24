@@ -174,7 +174,7 @@ import SwiftUI
         let a: CGFloat = on ? 1 : 0.45
         if alphaValue != a { alphaValue = a }
         mode.selected = model.mixer.mode == .split ? 1 : 0
-        let t = CtlView.shared.now
+        let t = CtlView.shared.forMixer
         if t != table || t != nil && !phonesMode && model.mixer.mode == .split { follow(t) }
         // A dynamic track's gain leans on the limiter: the trim's help says by how much.
         for (side, t) in trims.enumerated() {

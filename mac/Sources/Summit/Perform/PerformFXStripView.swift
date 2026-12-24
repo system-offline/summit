@@ -424,7 +424,8 @@ final class PerformFXStripView: RailBox {
     // MARK: why
 
     private func whyText() -> (String, Bool) {
-        let s = fx.unit(fx.focus)
+        let at = table.map { min(fx.focus, $0.fxNames.count - 1) } ?? fx.focus, s = fx.unit(at)
+        let unit = table?.fxNames[at] ?? PerformFXS.unitName(at)
         if fx.focusColour {
             let k = fx.state.colour.kind
             return ("\(PerformFXS.colourFX) \(PerformFXS.colourName(k)): \(PerformFXS.colourWhy(k))", false)
@@ -432,7 +433,8 @@ final class PerformFXStripView: RailBox {
             return (PerformFXS.needsStems(performDeckLetter(s.channel)), true)
         }
         let target = s.part != 0 && s.channel >= 0 && s.channel < PerformModel.maxDecks ? "\(channelLabel(s.channel)) · \(partsLong(s.part))" : channelLabel(s.channel)
-        return ("\(PerformFXS.unitName(fx.focus)) \(PerformFXS.name(s.kind)) → \(target) · \(PerformFXS.clock(s)). \(PerformFXS.why(s.kind))", false)
+        let named = table?.pick(s)?.name ?? ""
+        return ("\(unit) \(named.isEmpty ? PerformFXS.name(s.kind) : named) → \(target) · \(PerformFXS.clock(s)). \(PerformFXS.why(s.kind))", false)
     }
 
     func channelLabel(_ c: Int) -> String { !FXChannel.isDeck(c) ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
@@ -485,7 +487,7 @@ final class PerformFXStripView: RailBox {
             beat.keys[0].face = RailKey.Face(icon: "chevron.left", width: 20, height: 24)
             beat.keys[0].help = PerformFXS.beatDownHelp
             beat.keys[0].action = { [weak self] in self?.step(-1) }
-            beat.keys[1].action = { [weak self] in self?.toggleMs() }
+            beat.keys[1].action = { [weak self] in if CtlView.shared.now == nil || (self?.s.ms ?? 0) > 0 { self?.toggleMs() } }
             beat.keys[2].face = RailKey.Face(icon: "chevron.right", width: 20, height: 24)
             beat.keys[2].help = PerformFXS.beatUpHelp
             beat.keys[2].action = { [weak self] in self?.step(1) }
@@ -622,7 +624,8 @@ final class PerformFXStripView: RailBox {
             }
             let table = CtlView.shared.now
             r.append(Item(view: picker, w: !compact ? 104 : chips ? 84 : 78, h: 20))
-            if beat.keys[3].isHidden != compact { beat.keys[3].isHidden = compact }
+            let noMs = compact || CtlView.shared.now != nil   // [ctlview] no unit has free time
+            if beat.keys[3].isHidden != noMs { beat.keys[3].isHidden = noMs }
             beat.needsLayout = true
             r.append(Item(view: beat, w: beat.groupWidth, h: 24))
             r.append(Item(view: knob, w: 22, h: PerformFXStripView.knobHeight))

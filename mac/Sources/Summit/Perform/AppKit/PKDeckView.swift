@@ -410,8 +410,8 @@ import SwiftUI
         n.jump = PerformModel.jumpSizes.contains(m.jumpBeats[d]) ? Int(m.jumpBeats[d]) : 4
 
         let cv = CtlView.shared
-        n.hideSlip = cv.hides(.slip, active: deck.slip); n.hideQ = cv.hides(.quantize, active: deck.quantize)
-        n.hideLock = cv.hides(.keylock, active: deck.keylock); n.hideGrid = cv.hides(.grid, active: n.dynamic)
+        n.hideSlip = cv.hides(d, .slip, active: deck.slip); n.hideQ = cv.hides(d, .quantize, active: deck.quantize)
+        n.hideLock = cv.hides(d, .keylock, active: deck.keylock); n.hideGrid = cv.hides(d, .grid, active: n.dynamic)
         if n.hideSlip != s.hideSlip || n.hideQ != s.hideQ { fRail.set((n.hideSlip ? [] : [slipKey]) + (n.hideQ ? [] : [qKey]) + [fMaster]) }
 
         // header
