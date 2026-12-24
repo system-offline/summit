@@ -5,7 +5,7 @@ import Testing
 
 /// [r37] Scrolls and pinches on a screen are that screen's. The test window can't post real trackpad events (they carry
 /// no window), so releases up to 36 shipped with Tree, kept hidden, taking every one of them; these check who would.
-extension UIQABatch {
+extension UIQA {
     @MainActor @Suite(.serialized) struct GestureOwnerTests {
         @Test func hiddenTreeTakesNoScrollOrPinch() async throws {
             try await PerformSetTests.onScreen { h, app, _ in
@@ -16,7 +16,9 @@ extension UIQABatch {
                 #expect(c.takes(mid), "Tree on screen: its own scrolls")
                 for s in [Screen.perform, .library, .playlists, .lighting] {
                     app.router.go(s); h.pump(0.8)
-                    for v in PerformSetTests.find(root, StageEvents.CatcherView.self) {
+                    let kept = PerformSetTests.find(root, StageEvents.CatcherView.self)
+                    print("[gesture] \(s.rawValue): \(kept.count) hidden Tree stages in the window, over the point: \(kept.filter { $0.bounds.contains($0.convert(mid, from: nil)) }.count)")
+                    for v in kept {
                         #expect(!v.takes(mid), "\(s.rawValue): the hidden Tree takes its scrolls")
                     }
                 }

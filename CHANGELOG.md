@@ -2,6 +2,11 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 37 · 2026-12-24 · ec2b5212
+
+- **Fixed: scrolling and pinching did nothing** on Perform and other pages. The Tree page, kept ready in the background, went on taking every scroll and pinch.
+- **Fixed: a crash when the pointer came to rest on something with a tooltip.** The tooltip's text could already be gone from memory.
+
 ## Release 36 · 2026-12-23 · 5dba95ad
 
 **Six decks**
