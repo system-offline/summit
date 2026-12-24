@@ -1090,7 +1090,8 @@ impl Core {
             Some((beat, bpf_src, tempo)) => {
                 let bpf = bpf_src * tempo.max(0.25);
                 let c = crate::fx::Clock { beat, bpf, bpm: bpf * 60.0 * sr, locked: true };
-                (c, crate::fx::Clock { bpf: bpf_src, ..c })
+                // (Under a key shift the stem lanes are read that much faster than the track.)
+                (c, crate::fx::Clock { bpf: bpf_src * self.decks[d].lane_step(), ..c })
             }
             None => (crate::fx::Clock::free(sr), crate::fx::Clock::free(sr)),
         }

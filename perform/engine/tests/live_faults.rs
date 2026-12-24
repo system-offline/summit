@@ -75,6 +75,43 @@ fn loading_over_a_closed_filter_does_not_click() {
     assert!(corner(&y) < 0.002, "a corner of {}", corner(&y));
 }
 
+/// An echo on the vocals alone, on a track shifted in key: its time went with the key (an octave up: twice as long).
+#[test]
+fn a_stem_echo_keeps_its_beat_under_a_key_shift() {
+    for semitones in [0.0, 12.0, -7.0] {
+        let (mut c, mut h) = core();
+        unity_mixer(&mut h);
+        // One burst of "vocals" at 2 s; 120 BPM.
+        let n = secs(8.0);
+        let mut voc = vec![0f32; 2 * n];
+        for i in 0..secs(0.03) {
+            let y = 0.7 * (std::f32::consts::PI * i as f32 / secs(0.03) as f32).sin() * (i as f32 * 0.13).sin();
+            (voc[2 * (secs(2.0) + i)], voc[2 * (secs(2.0) + i) + 1]) = (y, y);
+        }
+        let zero = vec![0f32; 2 * n];
+        let t = Arc::new(Track::from_samples(voc.clone(), SR, Some(120.0)));
+        h.send(Msg::Load { deck: 0, track: t, gen: 1 }).unwrap();
+        h.send(Msg::Stems { deck: 0, gen: 1, set: Arc::new(StemSet::from_f32([&voc, &zero, &zero], SR, "t")) }).unwrap();
+        send(&mut h, &[
+            Command::Keylock { deck: 0, on: true },
+            Command::KeyShift { deck: 0, semitones },
+            Command::FxSelect { unit: 0, kind: FxKind::Delay },
+            Command::FxBeats { unit: 0, beats: 1.0 },
+            Command::FxDepth { unit: 0, value: 0.8 },
+            Command::FxChannel { unit: 0, channel: 0 },
+            Command::FxPart { unit: 0, part: 1 },
+            Command::FxOn { unit: 0, on: true },
+            Command::Play { deck: 0 },
+        ]);
+        let y = left(&render(&mut c, secs(3.5)));
+        let at = |from: usize, to: usize| (from..to).max_by(|&a, &b| y[a].abs().total_cmp(&y[b].abs())).unwrap();
+        let first = at(0, y.len());
+        let second = at(first + secs(0.12), (first + secs(0.8)).min(y.len()));
+        let beat = (second - first) as f64 / SR as f64;
+        assert!((beat - 0.5).abs() < 0.02, "{semitones} semitones: the repeat comes {beat:.3} s later, not 0.5");
+    }
+}
+
 /// Roll pad on deck 1, then on deck 2: the loop had a piece of deck 1 in it.
 #[test]
 fn a_roll_on_the_next_deck_rolls_that_deck() {

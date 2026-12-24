@@ -593,6 +593,11 @@ impl Deck {
         Some((g.beat_at(p), 1.0 / g.period_at(p).max(1.0), self.tempo()))
     }
 
+    /// [fx] Track frames per frame of the stem lanes while they are taken before the stretcher (key shift).
+    pub fn lane_step(&self) -> f64 {
+        if self.using_stretch { self.shift_cur } else { 1.0 }
+    }
+
     /// [build] The grid here is one to time a drop by.
     pub fn grid_trusted(&self) -> bool {
         self.grid().is_some_and(|g| g.confidence >= 0.4 && !g.unsure_at(self.audible()))
