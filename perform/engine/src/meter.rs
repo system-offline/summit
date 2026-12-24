@@ -10,6 +10,8 @@
 //! History is kept in one-second buckets (a ring of [`BUCKETS`]), so the ledger can say "over the last
 //! 10 s / 60 s".
 
+use crate::simd::V4;
+
 /// ITU-R BS.1770-4 Annex 2 interpolation filter (4 phases × 12 taps; same table as
 /// `summit_analysis::fidelity::BS1770_TP`, checked by a test).
 pub const BS1770_TP: [[f32; 12]; 4] = [
@@ -117,33 +119,45 @@ impl Default for Chan {
 /// Block scratch for the true-peak filter: one channel's history + block, and the per-frame peak.
 struct Scratch {
     x: Box<[f32]>,
-    y: Box<[f32]>,
     peak: Box<[f32]>,
 }
 
 impl Scratch {
     fn new() -> Scratch {
         let n = crate::core::MAX_BLOCK;
-        Scratch { x: vec![0.0; n + 11].into_boxed_slice(), y: vec![0.0; n].into_boxed_slice(), peak: vec![0.0; n].into_boxed_slice() }
+        Scratch { x: vec![0.0; n + 11].into_boxed_slice(), peak: vec![0.0; n].into_boxed_slice() }
     }
 }
 
+/// The most the oversampled signal can exceed the samples by (the largest Σ|tap| of a phase is 2.02).
+const TP_WORST: f32 = 2.03;
+
 /// |oversampled| maximum per frame of one channel into `peak[..n]` (max-ed with what is there).
-/// Tap-outer, sample-inner loops: each tap is a vectorised multiply-add over the block.
+/// [perf] Eight frames at a time, all taps of a phase in registers.
 #[inline]
 fn tp_block(s: &mut Scratch, n: usize) {
-    for p in 0..4 {
-        let y = &mut s.y[..n];
-        y.fill(0.0);
-        for j in 0..12 {
-            let k = K[j][p];
-            let x = &s.x[j..j + n];
-            for (yi, xi) in y.iter_mut().zip(x) {
-                *yi += k * *xi;
+    let mut i = 0;
+    while i + 8 <= n {
+        let x: &[f32; 19] = s.x[i..].first_chunk().unwrap();
+        let pk: &mut [f32; 8] = s.peak[i..].first_chunk_mut().unwrap();
+        let mut m = [V4::load(&pk[..]), V4::load(&pk[4..])];
+        for p in 0..4 {
+            let mut y = [V4::splat(0.0); 2];
+            for j in 0..12 {
+                let k = V4::splat(K[j][p]);
+                y[0] = y[0] + k * V4::load(&x[j..]);
+                y[1] = y[1] + k * V4::load(&x[j + 4..]);
             }
+            m = [m[0].max(y[0].abs()), m[1].max(y[1].abs())];
         }
-        for (pk, yi) in s.peak[..n].iter_mut().zip(y.iter()) {
-            *pk = pk.max(yi.abs());
+        m[0].store(&mut pk[..]);
+        m[1].store(&mut pk[4..]);
+        i += 8;
+    }
+    for i in i..n {
+        for p in 0..4 {
+            let y = (0..12).fold(0f32, |y, j| y + K[j][p] * s.x[i + j]);
+            s.peak[i] = s.peak[i].max(y.abs());
         }
     }
 }
@@ -176,6 +190,33 @@ impl Bq {
         self.x[c] = [x, self.x[c][0]];
         self.y[c] = [y, self.y[c][0]];
         y
+    }
+}
+
+/// [perf] `Bq` with both channels in one step (the first two lanes).
+struct Bq2 {
+    b: [V4; 3],
+    a: [V4; 2],
+    x: [V4; 2],
+    y: [V4; 2],
+}
+
+impl Bq2 {
+    fn new(q: &Bq) -> Bq2 {
+        let st = |s: &[[f32; 2]; 2], k: usize| V4::pair([s[0][k], s[1][k]]);
+        Bq2 { b: q.b.map(V4::splat), a: q.a.map(V4::splat), x: [st(&q.x, 0), st(&q.x, 1)], y: [st(&q.y, 0), st(&q.y, 1)] }
+    }
+    #[inline(always)]
+    fn tick(&mut self, x: V4) -> V4 {
+        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
+        self.x = [x, self.x[0]];
+        self.y = [y, self.y[0]];
+        y
+    }
+    fn keep(&self, q: &mut Bq) {
+        for k in 0..2 {
+            ([q.x[0][k], q.x[1][k]], [q.y[0][k], q.y[1][k]]) = (self.x[k].low2(), self.y[k].low2());
+        }
     }
 }
 
@@ -341,8 +382,9 @@ impl Meters {
         }
         let c = &mut self.ch[m];
         let n = (x.len() / 2).min(crate::core::MAX_BLOCK);
-        let silent = x.iter().all(|v| *v == 0.0);
-        if silent {
+        // The samples themselves count too (the filter's phase 0 is not the identity).
+        let sp = crate::simd::peak(x);
+        if sp == 0.0 {
             if !c.quiet {
                 c.hist = [[0.0; 11]; 2];
                 c.over = false;
@@ -351,30 +393,42 @@ impl Meters {
             return;
         }
         c.quiet = false;
+        // [perf] Too quiet for a new peak, whatever lies between the samples: only the history moves on.
+        let before = crate::simd::peak(c.hist.as_flattened());
+        let bound = sp.max(before) * TP_WORST;
+        if bound <= 1.0 && bound <= c.cur.tp && n >= 11 {
+            for (i, f) in x[2 * (n - 11)..2 * n].chunks_exact(2).enumerate() {
+                (c.hist[0][i], c.hist[1][i]) = (f[0], f[1]);
+            }
+            c.over = false;
+            return;
+        }
         let s = &mut self.scratch;
         s.peak[..n].fill(0.0);
         for ch in 0..2 {
             s.x[..11].copy_from_slice(&c.hist[ch]);
-            for i in 0..n {
-                s.x[11 + i] = x[2 * i + ch];
+            for (y, f) in s.x[11..11 + n].iter_mut().zip(x.chunks_exact(2)) {
+                *y = f[ch];
             }
             c.hist[ch].copy_from_slice(&s.x[n..n + 11]);
             tp_block(s, n);
         }
-        let mut pk = c.cur.tp;
-        let mut over = c.over;
-        for &t in &s.peak[..n] {
-            let o = t > 1.0;
-            if o && !over {
-                c.cur.overs += 1;
+        let top = crate::simd::peak(&s.peak[..n]);
+        // [perf] (frame by frame only when something is over)
+        if top > 1.0 {
+            let mut over = c.over;
+            for &t in &s.peak[..n] {
+                let o = t > 1.0;
+                if o && !over {
+                    c.cur.overs += 1;
+                }
+                over = o;
             }
-            over = o;
-            pk = pk.max(t);
+            c.over = over;
+        } else {
+            c.over = false;
         }
-        // the samples themselves count too (the filter's phase 0 is not the identity)
-        let sp = x.iter().fold(0f32, |a, v| a.max(v.abs()));
-        c.over = over;
-        c.cur.tp = pk.max(sp);
+        c.cur.tp = c.cur.tp.max(top).max(sp);
     }
 
     /// The limiter's lowest gain in this block.
@@ -383,12 +437,57 @@ impl Meters {
         self.m_cur.reduction = self.m_cur.reduction.max(1.0 - gain);
     }
 
+    /// [perf] `master_frame` for a block: the master bus and what goes into the soft clip, interleaved.
+    pub fn master_block(&mut self, master: &[f32], pre: &[f32]) {
+        if !self.on {
+            return;
+        }
+        let quiet = !self.reducing && crate::simd::peak(pre) <= 0.9 && crate::simd::peak(master) <= 1.0;
+        if !quiet {
+            for (m, p) in master.chunks_exact(2).zip(pre.chunks_exact(2)) {
+                self.watch([m[0], m[1]], [p[0], p[1]]);
+            }
+        } else {
+            (self.clipping, self.limiting) = (false, false);
+        }
+        // The loudness filters, both channels side by side, up to the end of a sub-block at a time.
+        let mut m = master;
+        while !m.is_empty() {
+            let (now, rest) = m.split_at(m.len().min(2 * (self.sub_len - self.sub_n) as usize));
+            let (mut k1, mut k2) = (Bq2::new(&self.k1), Bq2::new(&self.k2));
+            for f in now.chunks_exact(2) {
+                let y = k2.tick(k1.tick(V4::pair([f[0], f[1]])));
+                let [l, r] = (y * y).low2();
+                self.sub_acc += (l + r) as f64;
+            }
+            k1.keep(&mut self.k1);
+            k2.keep(&mut self.k2);
+            self.sub_n += (now.len() / 2) as u32;
+            self.sub_done();
+            m = rest;
+        }
+    }
+
     /// Master-only, per frame: the master bus (pre soft clip) and the value going into `soft_clip`.
     #[inline(always)]
     pub fn master_frame(&mut self, master: [f32; 2], pre_clip: [f32; 2]) {
         if !self.on {
             return;
         }
+        self.watch(master, pre_clip);
+        let mut e = 0f32;
+        for (c, v) in master.into_iter().enumerate() {
+            let y = self.k2.tick(c, self.k1.tick(c, v));
+            e += y * y;
+        }
+        self.sub_acc += e as f64;
+        self.sub_n += 1;
+        self.sub_done();
+    }
+
+    /// Clipping and limiting, one frame.
+    #[inline(always)]
+    fn watch(&mut self, master: [f32; 2], pre_clip: [f32; 2]) {
         let over = master[0].abs() > 1.0 || master[1].abs() > 1.0;
         if over && !self.clipping {
             self.m_cur.clip_events += 1;
@@ -402,13 +501,11 @@ impl Meters {
             }
         }
         self.limiting = lim;
-        let mut e = 0f32;
-        for (c, v) in master.into_iter().enumerate() {
-            let y = self.k2.tick(c, self.k1.tick(c, v));
-            e += y * y;
-        }
-        self.sub_acc += e as f64;
-        self.sub_n += 1;
+    }
+
+    /// A 100 ms loudness sub-block that is full goes into the ring.
+    #[inline(always)]
+    fn sub_done(&mut self) {
         if self.sub_n >= self.sub_len {
             self.sub[self.sub_i] = self.sub_acc / self.sub_n as f64;
             self.sub_i = (self.sub_i + 1) % 30;
@@ -558,6 +655,37 @@ mod tests {
         let s = m.snap();
         assert!((s.lufs_s - -20.0).abs() < 0.1, "{}", s.lufs_s);
         assert!((s.lufs_m - -20.0).abs() < 0.1, "{}", s.lufs_m);
+    }
+
+    /// The shortcuts of `feed` and `master_block` give what a plain reading of the filters gives.
+    #[test]
+    fn blocks_read_as_frame_by_frame() {
+        let worst = (0..4).map(|p| BS1770_TP[p].iter().map(|k| k.abs()).sum::<f32>()).fold(0f32, f32::max);
+        assert!(worst * 1.001 < TP_WORST, "{worst}");
+        let mut rng = crate::fx::kit::Rng::new(3);
+        let (mut a, mut b) = (Meters::new(48_000), Meters::new(48_000));
+        let mut tp = TruePeak::default();
+        let (mut top, mut overs, mut over) = (0f32, 0u32, false);
+        for k in 0..400usize {
+            let n = [64, 128, 333, 5][k % 4];
+            let amp = [0.02, 0.3, 0.9, 1.2, 0.1][(k / 9) % 5];
+            let x: Vec<f32> = (0..2 * n).map(|_| rng.next() * amp).collect();
+            a.feed(0, &x);
+            for f in x.chunks(2) {
+                let t = tp.push(f[0], f[1]);
+                overs += (t > 1.0 && !over) as u32;
+                over = t > 1.0;
+                top = top.max(t).max(f[0].abs()).max(f[1].abs());
+            }
+            assert_eq!((a.ch[0].cur.tp.to_bits(), a.ch[0].cur.overs, a.ch[0].over), (top.to_bits(), overs, over), "block {k}");
+            let pre: Vec<f32> = x.iter().map(|v| v * 0.8).collect();
+            let mut b_frames = |m: &mut Meters| x.chunks(2).zip(pre.chunks(2)).for_each(|(m_, p)| m.master_frame([m_[0], m_[1]], [p[0], p[1]]));
+            b_frames(&mut b);
+            a.master_block(&x, &pre);
+            let (p, q) = (a.m_cur, b.m_cur);
+            assert_eq!((p.limited_frames, p.limiter_events, p.clip_events), (q.limited_frames, q.limiter_events, q.clip_events), "block {k}");
+            assert_eq!((a.sub_acc.to_bits(), a.sub_n, a.sub.map(f64::to_bits)), (b.sub_acc.to_bits(), b.sub_n, b.sub.map(f64::to_bits)), "block {k}");
+        }
     }
 
     #[test]

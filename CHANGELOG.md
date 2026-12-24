@@ -2,6 +2,28 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 35 · 2026-12-23 · 19fc4c8a
+
+**Sound**
+- **Loaded tracks stay in memory.** macOS could move the audio of a track that had sat unused out of memory, and the next play or cue jump then waited for it: up to 9.9 ms in the test, long enough for a dropout. Summit now holds loaded tracks (at most a quarter of the Mac's memory) until ten minutes after you last play or load something.
+- **Quicker under your hands:** the default audio buffer is 128 frames instead of 256, about 5 ms less from control to sound. Settings › Audio output has a new Buffer menu (64 to 512). If sound keeps dropping out, Summit moves to the next size and tells you.
+- **PLAY and set hot cues** on the screen act when you press, not when you let go.
+- **No clicks:** loops under key lock, and switching on Pitch, Helix, Roll or Flanger, no longer click.
+- **Key lock on or off while playing** no longer leaves a short hole in the sound.
+- **Instant double under key lock** is an exact copy of the deck it comes from. The two used to sum up to 3.8 dB too quiet.
+- **Clearer top end:** 44.1 kHz tracks stay flat to 18 kHz when you change the tempo without key lock.
+- **Sound cards that refuse Summit's sample rate** get a much cleaner conversion, and 16-bit devices and recordings are dithered.
+- **Lighter engine:** key lock is worked out ahead in small pieces instead of bursts, and mixing, EQ, filters and meters cost less. The sound of both is bit-identical.
+- **Dropouts are logged** on this Mac, in ~/Library/Logs/Summit.log, so a set can be checked afterwards.
+- **Fixed:** connecting a controller at the wrong moment could freeze the app.
+- **Known:** separating stems while six decks play can, rarely, still cost a buffer. Key lock on or off still dips while a stem effect runs.
+
+**Screens**
+- **Popovers** (Tools, tag filter, sound path, Recordings, Live health) open in two steps, so the click never waits for their content.
+- **The open tag panel** no longer redraws itself in every frame.
+- **Long lists:** the store of prepared row texts is renewed bit by bit; emptying it at once took about 8 ms.
+- **Lighting's list of shows** scrolls with less work.
+
 ## Release 34 · 2026-12-23 · 1bb9ed1e
 
 - **Lighting opens and switches on without a late frame:** the stage keeps one canvas for demo, live and pixels instead of making a new one, and the timeline wakes a moment after the switch.

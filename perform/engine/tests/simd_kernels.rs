@@ -35,6 +35,23 @@ fn fdn_reverb_per_frame() {
     assert!(ns < 60.0, "FDN reverb {ns:.1} ns/frame");
 }
 
+/// The same reverb sixteen frames at a time, as the effects run it.
+#[test]
+fn fdn_reverb_runs() {
+    use perform_engine::fx::kit::REV_RUN;
+    let mut r = perform_engine::fx::kit::Reverb::new(48000.0);
+    let runs = 3000;
+    let mut buf = [0f32; 2 * REV_RUN];
+    let ns = best_of(7, || {
+        for i in 0..runs {
+            buf[i % 32] += 0.3;
+            r.run(&mut buf);
+        }
+    }) / (runs * REV_RUN) as f64;
+    println!("[perf] FDN reverb, runs of {REV_RUN}: {ns:.1} ns/frame ({})", buf[0]);
+    assert!(ns < 40.0, "FDN reverb {ns:.1} ns/frame");
+}
+
 #[test]
 fn sinc_read_per_frame() {
     let t = SincTable::get();

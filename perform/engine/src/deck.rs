@@ -1596,9 +1596,11 @@ impl Deck {
     /// The rest of a control block: nudge, platter speed, filter cutoffs.
     fn bend_and_filter(&mut self, m: usize) {
         // Nudge decays back to the set tempo (~60 ms).
-        self.bend *= (-(m as f64) / (0.06 * self.sr)).exp();
-        if self.bend.abs() < 1e-5 {
-            self.bend = 0.0;
+        if self.bend != 0.0 {
+            self.bend *= (-(m as f64) / (0.06 * self.sr)).exp();
+            if self.bend.abs() < 1e-5 {
+                self.bend = 0.0;
+            }
         }
         self.update_speed(m);
         // [perf] The cutoffs have arrived and the knob hasn't moved: nothing to compute.
@@ -1766,10 +1768,10 @@ impl Deck {
                     let i = p as usize;
                     if i < frames { crate::stems::frame_raw(s, st, i) } else { [[0.0; 2]; 4] }
                 } else {
-                    crate::stems::read_raw(&self.sinc, s, st, frames, p, step, &mut self.taps)
+                    interp::read_stems_raw(&self.sinc, s, st, frames, p, step, &mut self.taps)
                 };
                 if self.xf_left > 0 {
-                    let old = crate::stems::read_raw(&self.sinc, s, st, frames, self.xf_pos, step, &mut self.taps);
+                    let old = interp::read_stems_raw(&self.sinc, s, st, frames, self.xf_pos, step, &mut self.taps);
                     let gx = 1.0 - self.xf_left as f32 / xl;
                     let gx = 0.5 - 0.5 * (std::f32::consts::PI * gx).cos();
                     for k in 0..4 {
@@ -1805,7 +1807,7 @@ impl Deck {
                         [0.0, 0.0]
                     }
                 } else {
-                    crate::stems::read(&self.sinc, s, st, &co, frames, p, step, &mut self.taps)
+                    interp::read_stems(&self.sinc, s, st, &co, frames, p, step, &mut self.taps)
                 }
             } else if step == 1.0 && p.fract() == 0.0 {
                 // Plain playback on whole frames: bit-exact.
@@ -1827,7 +1829,7 @@ impl Deck {
             if self.xf_left > 0 {
                 // Raised-cosine crossfade from the old read position (which keeps playing on).
                 let old = match &stems {
-                    Some(st) => crate::stems::read(&self.sinc, s, st, &co, frames, self.xf_pos, step, &mut self.taps),
+                    Some(st) => interp::read_stems(&self.sinc, s, st, &co, frames, self.xf_pos, step, &mut self.taps),
                     None => interp::read(&self.sinc, s, frames, self.xf_pos, step, &mut self.taps),
                 };
                 let g = 1.0 - self.xf_left as f32 / xl;
@@ -2336,31 +2338,14 @@ impl Deck {
         {
             return;
         }
-        for f in 0..m {
-            if sweeping {
-                let t = (f + 1) as f32 / m as f32;
-                self.lp.set_g(self.lp_g[0] + (self.lp_g[1] - self.lp_g[0]) * t);
-                self.hp.set_g(self.hp_g[0] + (self.hp_g[1] - self.hp_g[0]) * t);
-            }
-            let gl = self.eq_s[0].next();
-            let gm = self.eq_s[1].next();
-            let gh = self.eq_s[2].next();
-            let wl = self.lp_wet.next();
-            let wh = self.hp_wet.next();
-            let em = self.eq_mix.next();
-            for c in 0..2 {
-                let x = chunk[2 * f + c];
-                // Always run the crossover so it is warm when a knob moves off flat.
-                let (l, mi, h) = self.iso.split(c, x);
-                let mut y = if em == 0.0 { x } else { x * (1.0 - em) + (l * gl + mi * gm + h * gh) * em };
-                let lo = self.lp.tick(c, y).low;
-                let hi = self.hp.tick(c, y).high;
-                if wl != 0.0 || wh != 0.0 {
-                    y = y * (1.0 - wl - wh) + lo * wl + hi * wh;
-                }
-                chunk[2 * f + c] = y;
-            }
-        }
+        const N: usize = crate::dsp::EQ_BLOCK;
+        let (mut eq, mut wet) = ([[0f32; 4]; N], [[0f32; 4]; N]);
+        let [gl, gm, gh] = &mut self.eq_s;
+        Smooth::fill4([gl, gm, gh, &mut self.eq_mix], &mut eq[..m]);
+        let (mut a, mut b) = (self.lp_wet, self.hp_wet); // (two spare lanes)
+        Smooth::fill4([&mut self.lp_wet, &mut self.hp_wet, &mut a, &mut b], &mut wet[..m]);
+        let moves = crate::dsp::EqMoves { eq: &eq, wet: &wet, sweep: sweeping.then_some((self.lp_g, self.hp_g)) };
+        crate::dsp::eq_filter(&mut self.iso, &mut self.lp, &mut self.hp, &mut chunk[..2 * m], &moves);
     }
 
     pub fn snap(&self) -> DeckSnap {

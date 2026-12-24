@@ -16,6 +16,7 @@
 //! everything preallocated, no locks, constant work per frame.
 
 use crate::core::MAX_BLOCK;
+use crate::simd::V4;
 
 /// Peaks stay under this (dBTP); the detector aims `MARGIN_DB` lower for what 4x sampling misses.
 pub const CEILING_DB: f32 = -1.0;
@@ -43,7 +44,6 @@ pub struct Limiter {
     kernel: [[f32; TAPS]; 3],
     /// The most the oversampled signal can exceed the samples by.
     worst: f32,
-    y: Vec<f32>,
     peak: Vec<f32>,
     /// Held minimum: a queue of (frame, reduction), decreasing.
     q: Vec<(u64, f32)>,
@@ -121,7 +121,6 @@ impl Limiter {
             det: std::array::from_fn(|_| vec![0.0; TAPS - 1 + MAX_BLOCK]),
             kernel,
             worst,
-            y: vec![0.0; MAX_BLOCK],
             peak: vec![0.0; MAX_BLOCK],
             q: vec![(0, 0.0); window + 1],
             q_head: 0,
@@ -164,7 +163,7 @@ impl Limiter {
     /// Returns the lowest gain applied (1 = untouched).
     pub fn process(&mut self, x: &mut [f32]) -> f32 {
         let n = (x.len() / 2).min(MAX_BLOCK);
-        let max = x[..2 * n].iter().fold(0f32, |m, v| m.max(v.abs()));
+        let max = crate::simd::peak(&x[..2 * n]);
         if max == 0.0 && self.silent {
             return 1.0;
         }
@@ -179,7 +178,7 @@ impl Limiter {
         self.audio.copy_within(2 * n..2 * n + d, 0);
 
         // Nothing near the ceiling, in the history either: no need to look between the samples.
-        let near = self.det.iter().flat_map(|v| &v[..TAPS - 1 + n]).fold(0f32, |m, v| m.max(v.abs()));
+        let near = self.det.iter().fold(0f32, |m, v| m.max(crate::simd::peak(&v[..TAPS - 1 + n])));
         let asks = self.on && near * self.worst > self.ceiling;
         self.silent = max == 0.0 && self.audio[..d].iter().all(|v| *v == 0.0);
         let mut low = 1f32;
@@ -214,16 +213,27 @@ impl Limiter {
             self.peak[i] = m;
         }
         for c in 0..2 {
+            let det = &self.det[c][..n + TAPS - 1];
             for row in &self.kernel {
-                let y = &mut self.y[..n];
-                y.fill(0.0);
-                for (j, h) in row.iter().enumerate() {
-                    for (y, x) in y.iter_mut().zip(&self.det[c][j..j + n]) {
-                        *y += h * x;
+                // [perf] Eight frames at a time, all taps in registers.
+                let mut i = 0;
+                while i + 8 <= n {
+                    let x: &[f32; TAPS + 7] = det[i..].first_chunk().unwrap();
+                    let mut y = [V4::splat(0.0); 2];
+                    for (j, h) in row.iter().enumerate() {
+                        let h = V4::splat(*h);
+                        y[0] = y[0] + h * V4::load(&x[j..]);
+                        y[1] = y[1] + h * V4::load(&x[j + 4..]);
                     }
+                    let p = &mut self.peak[i..i + 8];
+                    V4::load(p).max(y[0].abs()).store(p);
+                    let p = &mut p[4..];
+                    V4::load(p).max(y[1].abs()).store(p);
+                    i += 8;
                 }
-                for (p, y) in self.peak[..n].iter_mut().zip(y.iter()) {
-                    *p = p.max(y.abs());
+                for i in i..n {
+                    let y = row.iter().zip(&det[i..]).fold(0f32, |y, (h, x)| y + h * x);
+                    self.peak[i] = self.peak[i].max(y.abs());
                 }
             }
         }

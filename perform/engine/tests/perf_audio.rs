@@ -198,6 +198,50 @@ fn audio_thread_never_allocates_1_2_4_8_decks() {
     }
 }
 
+/// Loads the core turns away while nobody empties the garbage queue: not one is freed on the audio
+/// thread, none is lost, and the commands behind them still arrive once there is room.
+#[test]
+fn a_full_garbage_queue_frees_nothing_on_the_audio_thread() {
+    use perform_engine::core::{Core, Msg};
+    let _serial = serial();
+    czone::install();
+    let (mut core, mut h) = Core::new(SR);
+    let mut out = vec![0f32; 256];
+    let mut weak = Vec::new();
+    for i in 0..300u64 {
+        let t = std::sync::Arc::new(perform_engine::Track::from_samples(vec![0.1; 2 * 4800], SR, Some(120.0)));
+        weak.push(std::sync::Arc::downgrade(&t));
+        // A deck that isn't there (turned away), a double of another deck's track (turned away), a real load.
+        let m = match i % 3 {
+            0 => Msg::Load { deck: 200, track: t, gen: i + 1 },
+            1 => Msg::Double { deck: 1, from: 0, track: t, gen: i + 1 },
+            _ => Msg::Load { deck: (i % 8) as u8, track: t, gen: i + 1 },
+        };
+        h.send(m).unwrap();
+    }
+    h.command(Command::Volume { deck: 0, value: 0.25 }).unwrap();
+    let mut render = |core: &mut Core| {
+        WATCH.with(|w| w.set(true));
+        czone::watch(true);
+        core.render(&mut out);
+        czone::watch(false);
+        WATCH.with(|w| w.set(false));
+        COUNT.with(|c| c.replace(0)) + czone::take()
+    };
+    for _ in 0..50 {
+        assert_eq!(render(&mut core), 0, "the audio thread freed a track");
+    }
+    assert!(weak.iter().all(|w| w.strong_count() > 0), "a track was freed with nobody collecting");
+    for _ in 0..50 {
+        h.collect_garbage();
+        assert_eq!(render(&mut core), 0, "the audio thread freed a track");
+    }
+    h.collect_garbage();
+    assert_eq!(h.snapshot().decks[0].volume, 0.25, "the command behind the loads arrived");
+    let left = weak.iter().filter(|w| w.strong_count() > 0).count();
+    assert!(left <= 8, "{left} tracks still held, for 8 decks");
+}
+
 /// Where the time goes (print only): 4 decks, 128 frames, full load with one part off at a time.
 #[test]
 fn audio_cost_attribution() {
