@@ -743,6 +743,7 @@ impl Deck {
             }
             self.reset_for_new_track();
         }
+        let was = self.pos;
         if let Some(p) = self.pending_jump.take() {
             self.pos = p.clamp(0.0, self.frames());
             self.pending_resync = true;
@@ -752,6 +753,8 @@ impl Deck {
             self.pending_shift = 0.0;
             self.pending_resync = true;
         }
+        // A hand on the platter comes along: left at the old place, it dragged the deck back there at 8x.
+        self.scratch_target += self.pos - was;
         let want_stretch = self.want_stretch();
         if want_stretch != self.using_stretch {
             self.using_stretch = want_stretch;
@@ -956,7 +959,7 @@ impl Deck {
         if down && !self.scratch {
             self.slip_begin();
             self.scratch = true;
-            self.scratch_target = self.target_pos();
+            self.scratch_target = self.pos; // (a jump still to land takes it along)
             // The platter keeps turning under the hand for `vinyl.touch` (0 = stops dead).
             self.touch_residual = if self.running && self.vinyl.touch > 0.0 { self.vel } else { 0.0 };
             self.scratch_vel = if self.running { self.vel } else { 0.0 };
@@ -1830,19 +1833,23 @@ impl Deck {
                 if step > 0.0 && self.pos >= le && p < le {
                     let old = self.pos;
                     self.pos -= le - ls;
+                    self.scratch_target -= le - ls; // (the hand goes round with it)
                     self.start_xfade(old);
                 } else if step < 0.0 && self.pos < ls && p >= ls {
                     // Reverse or scratching back through the loop start: wrap to the end.
                     let old = self.pos;
                     self.pos += le - ls;
+                    self.scratch_target += le - ls;
                     self.start_xfade(old);
                 }
             }
             if self.pos >= ff {
                 self.pos = ff;
+                self.scratch_target = ff;
                 ended = true;
             } else if self.pos < 0.0 {
                 self.pos = 0.0;
+                self.scratch_target = 0.0;
                 if self.reverse && !self.scratch {
                     ended = true;
                 }
