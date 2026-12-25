@@ -2,10 +2,6 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
-## Release 41 · 2026-12-25 · SHA
-
-- **The channel EQ is a true DJ EQ.** HI, MID and LOW now work like a club mixer's: a low shelf, a wide mid bell around 1 kHz and a high shelf that overlap gently, from −26 dB to +6 dB. Turned all the way down, all three still leave the track there, quietly. This is the default; the isolator (three full bands that cut to silence) is unchanged, in the knobs' right-click menu and Settings › Audio output. Switching between the two while a track plays makes no click.
-
 ## Release 40 · 2026-12-25 · d2a4ccbb
 
 - **Scrolling waveforms are off by default** (WAVES key in Perform's top bar, View › Scrolling Waveforms ⌥⌘L, Settings › Perform screen › Scrolling waveforms): the big lanes across the top are gone, the track list gets their room, and each deck's whole-track waveform is twice as tall. One click brings the lanes back as they were. While hidden nothing is drawn for them. With them hidden, Mix focus only hides the sidebar and the list stays whole.

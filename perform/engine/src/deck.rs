@@ -912,6 +912,7 @@ impl Deck {
     /// The deck is empty and nothing of it is heard any more: its EQ and filter forget the last track.
     pub fn settle(&mut self) {
         self.iso.reset();
+        self.djeq.reset();
         self.dj.settle();
     }
 

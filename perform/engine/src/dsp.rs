@@ -24,10 +24,12 @@ impl Smooth {
     #[inline]
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> f32 {
-        self.value += (self.target - self.value) * self.coef;
-        // Snap once within −80 dB of the target (f32 steps would otherwise stall short of it).
-        if (self.target - self.value).abs() < 1e-4 {
+        let next = self.value + (self.target - self.value) * self.coef;
+        // Snap once within −120 dB of the target, or as soon as f32 rounding stalls the step.
+        if (next - self.value).abs() < f32::MIN_POSITIVE || (self.target - next).abs() < 1e-6 {
             self.value = self.target;
+        } else {
+            self.value = next;
         }
         self.value
     }
@@ -56,10 +58,12 @@ impl Smooth {
         }
         let t = V4::new([s[0].target, s[1].target, s[2].target, s[3].target]);
         let k = V4::new([s[0].coef, s[1].coef, s[2].coef, s[3].coef]);
-        let near = V4::splat(1e-4);
+        let near = V4::splat(1e-6);
+        let tiny = V4::splat(f32::MIN_POSITIVE);
         for o in out {
-            v = v + (t - v) * k;
-            v = V4::select_lt((t - v).abs(), near, t, v);
+            let next = v + (t - v) * k;
+            let snapped = V4::select_lt((next - v).abs(), tiny, t, next);
+            v = V4::select_lt((t - snapped).abs(), near, t, snapped);
             *o = v.array();
         }
         let v = v.array();
@@ -309,9 +313,10 @@ pub fn isolator_eq(iso: &mut Isolator, x: &mut [f32], eq: &[[f32; 4]; EQ_BLOCK])
 /// [r41] The DJ channel EQ's corners, after the DJM club mixers' three-band EQ (their spec sheets quote the range,
 /// −26 dB to +6 dB, at 70 Hz, 1 kHz and 13 kHz on the DJM-800/900NXS and at 20 Hz, 1 kHz and 20 kHz on the
 /// 900NXS2: where the shelves have arrived, not their corners). A low shelf and a high shelf of 12 dB/octave
-/// (Butterworth) whose half-way points are 180 Hz and 5 kHz, and a wide bell at 1 kHz (Q 0.7). Measured, all the
-/// way down: LOW −24 dB at 70 Hz, −3 dB at 380 Hz, nothing above 1 kHz; MID −26 dB at 1 kHz, −3 dB at 150 Hz and
-/// 6.5 kHz; HI −3 dB at 2.4 kHz, −24 dB at 13 kHz. All three down: 13 to 26 dB down everywhere, never silence.
+/// (Butterworth) whose half-way points are 180 Hz and 5 kHz, and a wide bell at 1 kHz (Q 0.7). Measured at 48 kHz,
+/// all the way down: LOW −24.4 dB at 70 Hz, −3 dB at 380 Hz, nothing above 1 kHz; MID −26.0 dB at 1 kHz, −3 dB at
+/// 150 Hz and 6.2 kHz; HI −3 dB at 2.4 kHz, −25.4 dB at 13 kHz. All three down: 12.4 to 26.2 dB down everywhere,
+/// never silence.
 pub const DJ_EQ_LOW_HZ: f32 = 180.0;
 pub const DJ_EQ_MID_HZ: f32 = 1000.0;
 pub const DJ_EQ_HIGH_HZ: f32 = 5000.0;
@@ -325,6 +330,8 @@ pub const DJ_EQ_MID_Q: f32 = 0.7;
 pub struct DjEq {
     /// tan(π·fc/sr) of the low shelf, the bell and the high shelf.
     g0: [f32; 3],
+    /// Linear gain floor (`10^(EQ_FLOOR_DB / 20)`), hoisted out of the per-sample path.
+    floor: f32,
     ic1: [[f32; 2]; 3],
     ic2: [[f32; 2]; 3],
 }
@@ -334,7 +341,12 @@ type DjEqCoef = [f32; 6];
 
 impl DjEq {
     pub fn new(sample_rate: f32) -> Self {
-        DjEq { g0: [DJ_EQ_LOW_HZ, DJ_EQ_MID_HZ, DJ_EQ_HIGH_HZ].map(|hz| Svf::g_for(hz, sample_rate)), ic1: [[0.0; 2]; 3], ic2: [[0.0; 2]; 3] }
+        DjEq {
+            g0: [DJ_EQ_LOW_HZ, DJ_EQ_MID_HZ, DJ_EQ_HIGH_HZ].map(|hz| Svf::g_for(hz, sample_rate)),
+            floor: 10f32.powf(EQ_FLOOR_DB / 20.0),
+            ic1: [[0.0; 2]; 3],
+            ic2: [[0.0; 2]; 3],
+        }
     }
     pub fn reset(&mut self) {
         self.ic1 = [[0.0; 2]; 3];
@@ -354,14 +366,14 @@ impl DjEq {
     /// The three filters for the three knobs' gains (linear; held within the EQ's range).
     #[inline(always)]
     fn coefs(&self, gains: [f32; 3]) -> [DjEqCoef; 3] {
-        let floor = 10f32.powf(EQ_FLOOR_DB / 20.0);
         let svf = |g: f32, k: f32| {
             let a1 = 1.0 / (1.0 + g * (g + k));
-            [a1, g * a1, g * g * a1]
+            let a2 = g * a1;
+            [a1, a2, g * a2]
         };
         let ks = 1.0 / DJ_EQ_SHELF_Q;
         std::array::from_fn(|b| {
-            let gain = gains[b].clamp(floor, 2.0);
+            let gain = gains[b].clamp(self.floor, 2.0);
             let a = gain.sqrt();
             let (g, k, m) = match b {
                 0 => (self.g0[0] / a.sqrt(), ks, [1.0, ks * (a - 1.0), gain - 1.0]),

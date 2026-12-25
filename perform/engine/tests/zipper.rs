@@ -87,6 +87,8 @@ fn controls_glide_without_zipper_noise() {
         ("crossfader centre → B", vec![], Command::Crossfader { value: 0.95 }),
         ("EQ mid 0.5 → 0", vec![], Command::Eq { deck: 0, band: EqBand::Mid, value: 0.0 }),
         ("EQ low 0.5 → 1", vec![], Command::Eq { deck: 0, band: EqBand::Low, value: 1.0 }),
+        ("DJ EQ mid 0.5 → 0", vec![Command::EqIsolator { on: false }], Command::Eq { deck: 0, band: EqBand::Mid, value: 0.0 }),
+        ("DJ EQ → isolator (mid down)", vec![Command::EqIsolator { on: false }, Command::Eq { deck: 0, band: EqBand::Mid, value: 0.0 }], Command::EqIsolator { on: true }),
         ("filter off → LPF", vec![], Command::Filter { deck: 0, value: 0.25 }),
         ("filter off → HPF", vec![], Command::Filter { deck: 0, value: 0.75 }),
         (
