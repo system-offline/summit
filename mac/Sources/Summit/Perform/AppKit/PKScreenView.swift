@@ -209,6 +209,7 @@ import SwiftUI
         fxStrip?.active = on
         if displayHost.active != on { displayHost.active = on; displayHost.follow() }
         suspendSinks(self, !on)
+        suspendLanes()   // [mixfocus] hidden lanes stay off
         // The islands' sinks: held suspended while hidden (their own `setSink(suspended: !screenActive)` can't lift it).
         // Collected at idle after a show (walking the islands' views on the switch cost a frame), held / released here.
         if islandSinks == nil { islandSinks = collectIslandSinks() }
@@ -270,6 +271,13 @@ import SwiftUI
     private var mixerIsOwn = false
     /// [mixfocus] The controls a controller has are folded away / Mix focus is on; what the folded FX strip gave up.
     private var slim = false, focus = false, fxSaved: CGFloat = 0
+    /// [mixfocus] The scrolling lanes show. Off: no lane views, no lane drawing (their frame sinks are suspended).
+    private var lanesOn = true
+    private func suspendLanes() {
+        let off = !lanesOn || !state.shown
+        model.setSink(waves, suspended: off)
+        for l in lanes { model.setSink(l.wave, suspended: off) }
+    }
     /// [mixfocus] With the mixer folded away: the master level as one thin line at the right of the BEAT FX line, with
     /// the true peak / loudness reading (clipping stays in sight). Made when first needed.
     private(set) lazy var masterThin: PKMasterThin = {
@@ -329,7 +337,8 @@ import SwiftUI
         }
         let pf = PerformFocus.shared   // [mixfocus]
         pf.note(connected: pf.connected)
-        let sl = pf.controlsHidden, fo = pf.mixOn
+        let sl = pf.controlsHidden, fo = pf.mixOn, lo = pf.lanesOn
+        if lo != lanesOn { lanesOn = lo; suspendLanes(); needsLayout = true }
         if sl != slim || fo != focus { slim = sl; focus = fo; needsLayout = true }
         CtlView.shared.fit()
         let own = CtlView.shared.mixerIsOwn
@@ -380,6 +389,7 @@ import SwiftUI
             lanes.append(v)
             addSubview(v, positioned: .below, relativeTo: zoomButtons)
             if !state.shown { suspendSinks(v, true) }
+            if !lanesOn { model.setSink(v.wave, suspended: true) }   // [mixfocus]
         }
         return lanes[d]
     }
@@ -446,6 +456,7 @@ import SwiftUI
         }
         // zoom strip
         var lh = Self.laneHeight(decks: n, height: H, compact: compact)
+        let lanesOn = self.lanesOn
         if six {   // a low window: the lanes give way until the list keeps its header and two tracks
             let rows: CGFloat = W >= Self.denseWidth ? 3 * 146 : 3 * 170
             let strips: CGFloat = (fxHeight?() ?? 0) + (samplerOpen ? PKSamplerView.low : 0)
@@ -456,10 +467,13 @@ import SwiftUI
         let pairs = (n + 1) / 2
         let tight = four && (six || H < 860)
         let dense = six && W >= Self.denseWidth && !slim   // [r36] six on a full screen: the times stand beside the transport keys
-        let rhFull: CGFloat = six && W >= Self.denseWidth ? 146 : four ? (tight ? 170 : 184) : compact ? 178 : 290
-        let rh: CGFloat = slim ? min(rhFull, PerformFocus.deckRowHeight(four: four, compact: compact)) : rhFull
+        // No lanes: the whole-track waveform is twice as tall, and the row grows by that (plus a little air).
+        let taller: CGFloat = lanesOn ? 0 : PKDeckView.overviewHeight(four: four, compact: compact, tall: false) + (four ? 4 : 8)
+        let rhBase: CGFloat = six && W >= Self.denseWidth ? 146 : four ? (tight ? 170 : 184) : compact ? 178 : 290
+        let rhFull = rhBase + taller
+        let rh: CGFloat = slim ? min(rhFull, PerformFocus.deckRowHeight(four: four, compact: compact) + taller) : rhFull
         let noMixer = mixerIsOwn || slim
-        do {
+        if lanesOn {
             var gain: CGFloat = slim ? CGFloat(pairs) * (rhFull - rh) + fxSaved : 0
             if focus {
                 let fxH = fxHeight?() ?? 0
@@ -470,10 +484,11 @@ import SwiftUI
             }
             if gain > 0 { lh += (gain / CGFloat(n)).rounded(.down) }
         }
+        if !lanesOn { lh = 0 }
         laneHeightNow = lh
         let z0 = y
         for d in 0..<max(n, lanes.count) {
-            let on = d < n
+            let on = d < n && lanesOn
             if on {
                 if d > 0 { line(CGRect(x: 0, y: y, width: W, height: px), soft: true); y += px }
                 let l = lane(d)
@@ -483,11 +498,14 @@ import SwiftUI
                 y += lh
             } else if d < lanes.count { show(lanes[d], false) }
         }
-        let zb = zoomButtons.ideal
-        place(zoomButtons, CGRect(x: W - zb.width, y: y - zb.height, width: zb.width, height: zb.height))
-        place(waves, CGRect(x: PKZoomLane.letterWidth, y: z0, width: max(W - PKZoomLane.letterWidth, 0), height: y - z0))
-        waves.set(lanes.prefix(n).map { ($0.wave, $0.frame.minY - z0, $0.frame.height) })
-        line(CGRect(x: 0, y: y, width: W, height: px)); y += px
+        show(zoomButtons, lanesOn); show(waves, lanesOn)
+        if lanesOn {
+            let zb = zoomButtons.ideal
+            place(zoomButtons, CGRect(x: W - zb.width, y: y - zb.height, width: zb.width, height: zb.height))
+            place(waves, CGRect(x: PKZoomLane.letterWidth, y: z0, width: max(W - PKZoomLane.letterWidth, 0), height: y - z0))
+            waves.set(lanes.prefix(n).map { ($0.wave, $0.frame.minY - z0, $0.frame.height) })
+            line(CGRect(x: 0, y: y, width: W, height: px)); y += px
+        }
         // deck rows
         for p in 0..<max(pairs, rows.count) {
             let on = p < pairs
@@ -516,7 +534,7 @@ import SwiftUI
                 place(a, CGRect(origin: CGPoint(x: 0, y: y), size: a.frame.size))
             } else if p == 0 || now {
                 let a = deck(2 * p)
-                a.compact = compact || four; a.four = four; a.dense = dense; a.features = !tight; a.slim = slim
+                a.compact = compact || four; a.four = four; a.dense = dense; a.features = !tight; a.slim = slim; a.tallOverview = !lanesOn
                 show(a, true)
                 place(a, CGRect(x: 0, y: y, width: dw, height: rh))
             }
@@ -526,7 +544,7 @@ import SwiftUI
             let bx = dw + 2 * px + mw
             if 2 * p + 1 < n, four ? stage < (p == 2 ? 5 : 2 + p) : stage < allStages {} else if 2 * p + 1 < n {
                 let b = deck(2 * p + 1)
-                b.compact = compact || four; b.four = four; b.dense = dense; b.features = !tight; b.slim = slim
+                b.compact = compact || four; b.four = four; b.dense = dense; b.features = !tight; b.slim = slim; b.tallOverview = !lanesOn
                 show(b, true)
                 place(b, CGRect(x: bx, y: y, width: W - bx, height: rh))
             } else if 2 * p + 1 < decks.count { show(decks[2 * p + 1], false) }

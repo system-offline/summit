@@ -69,6 +69,7 @@ enum MainMenu {
                 ShellPrefs.toggleCollapsed()   // [akshell] FastPrefs suite
             },
             item(FocusS.menuMix, "f", [.command, .option]) { PerformFocus.shared.toggleMix() },   // [mixfocus] ⌥⌘F
+            item(FocusS.menuLanes, "l", [.command, .option]) { PerformFocus.shared.toggleLanes() },   // [mixfocus] ⌥⌘L
             item(FocusS.menuControls, "c", [.command, .option]) { PerformFocus.shared.toggleControls() },   // [mixfocus] ⌥⌘C
             .separator(),
             item("Back", "[") { (ShellWindows.shared?.activeRouter ?? r).back() },

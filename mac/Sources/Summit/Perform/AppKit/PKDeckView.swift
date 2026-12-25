@@ -26,6 +26,9 @@ import SwiftUI
     /// [mixfocus] The controls a controller has are folded: title, overview, times and one line of state.
     var slim = false { didSet { if slim != oldValue { slimChanged() } } }
     let stateLine: PKDeckStateLine
+    /// [mixfocus] No scrolling lanes: the whole-track waveform is the deck's only one, drawn twice as tall.
+    var tallOverview = false { didSet { if tallOverview != oldValue { needsLayout = true } } }
+    static func overviewHeight(four: Bool, compact: Bool, tall: Bool) -> CGFloat { (four ? 22 : compact ? 30 : 38) * (tall ? 2 : 1) }
     private var slimHid: [NSView] = []
 
     // header
@@ -622,7 +625,7 @@ import SwiftUI
             let cw = max(W - 2 * padH, 0), gap: CGFloat = four ? 4 : 7
             var y = padV
             y += layoutHeader(x: padH, y: y, w: cw) + gap
-            let oh: CGFloat = four ? 22 : compact ? 30 : 38
+            let oh = Self.overviewHeight(four: four, compact: compact, tall: tallOverview)
             place(overview, CGRect(x: padH, y: y, width: cw, height: oh))
             place(ribbon, CGRect(x: padH, y: y + oh + 1, width: cw, height: 3))
             y += oh + gap
@@ -645,7 +648,7 @@ import SwiftUI
         let hh = layoutHeader(x: cx0, y: y, w: cw)
         y += hh + gap
         if layoutParts < 2 { return }
-        let oh: CGFloat = four ? 22 : compact ? 30 : 38
+        let oh = Self.overviewHeight(four: four, compact: compact, tall: tallOverview)
         place(overview, CGRect(x: cx0, y: y, width: cw, height: oh))
         place(ribbon, CGRect(x: cx0, y: y + oh + 1, width: cw, height: 3))   // in the gap under the overview: moves nothing
         y += oh + gap

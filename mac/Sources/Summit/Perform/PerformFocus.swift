@@ -9,6 +9,7 @@ import SwiftUI
 @MainActor @Observable final class PerformFocus {
     static let shared = PerformFocus()
     static let controlsKey = "perform.focus.controls", mixKey = "perform.focus.mix", sidebarWasKey = "perform.focus.sidebarWas"
+    static let lanesKey = "perform.focus.lanes"
 
     /// "Hide controls my controller has".
     enum Hide: Int, CaseIterable, Sendable { case auto = 0, show = 1, hide = 2 }
@@ -22,6 +23,14 @@ import SwiftUI
     /// the setting changes, and at the next launch.
     private(set) var keyOverride: Bool?
     @ObservationIgnored private var lastConnected: Bool?
+    /// The big scrolling waveforms across the top ("Scrolling waveforms"). Off: each deck's whole-track waveform is
+    /// the only one and is drawn taller; the room goes to the track list, and nothing is drawn for the lanes.
+    var lanes: Bool { didSet { if lanes != oldValue { FastPrefs.store.set(lanes, forKey: Self.lanesKey) } } }
+    var lanesOverride: Bool?
+    var lanesOn: Bool { lanesOverride ?? lanes }
+    func toggleLanes() { if lanesOverride != nil { lanesOverride = !lanesOn } else { lanes.toggle() } }
+    /// Never touched: hidden in the app; a bare process (tests, snapshots) shows them, as the suites expect.
+    static let lanesUntouched = Bundle.main.bundleURL.pathExtension != "app"
     /// Snapshots and tests: in memory only, never written.
     var hideOverride: Bool?
     var mixOverride: Bool? { didSet { if mixOverride != oldValue { ShellPrefs.focusChanged() } } }
@@ -33,6 +42,7 @@ import SwiftUI
     private init() {
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
+        lanes = FastPrefs.read(Self.lanesKey) ?? Self.lanesUntouched
         // Release 38's live builds wrote the sidebar's own flag for Mix focus: put the user's back, once.
         if let was = FastPrefs.store.object(forKey: Self.sidebarWasKey) as? Bool {
             if mix, ShellPrefs.collapsed != was { ShellPrefs.collapsed = was }
@@ -43,7 +53,8 @@ import SwiftUI
     func reload() {
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
-        hideOverride = nil; mixOverride = nil; keyOverride = nil; lastConnected = nil
+        lanes = FastPrefs.read(Self.lanesKey) ?? Self.lanesUntouched
+        hideOverride = nil; mixOverride = nil; keyOverride = nil; lastConnected = nil; lanesOverride = nil
     }
 
     // MARK: the rule
@@ -117,7 +128,7 @@ import SwiftUI
     static var mix: String { L("perform.focus.mix", en: "Focus") }
     static func mixHelp(on: Bool) -> String {
         on ? L("perform.focus.mix.off", en: "Leave Mix focus: the sidebar and the full track list come back (⌥⌘F)")
-           : L("perform.focus.mix.on", en: "Mix focus: hide the sidebar here on Perform, keep five rows of the track list, give the rest to the waveforms (⌥⌘F). Show sidebar at the top left still opens it.")
+           : L("perform.focus.mix.on", en: "Mix focus: hide the sidebar here on Perform (⌥⌘F). With the scrolling waveforms shown it also keeps the track list to five rows and gives them the rest. Show sidebar at the top left still opens it.")
     }
     static var menuControls: String { L("perform.focus.menu.controls", en: "Show or Hide Deck Controls") }
     static var menuMix: String { L("perform.focus.menu.mix", en: "Mix Focus") }
@@ -132,7 +143,15 @@ import SwiftUI
         case .hide: return L("perform.focus.hide.always", en: "Always hide")
         }
     }
-    static var mixTitle: String { L("perform.focus.mixToggle", en: "Mix focus (on Perform: hide the sidebar, five rows of tracks, bigger waveforms)") }
+    static var mixTitle: String { L("perform.focus.mixToggle", en: "Mix focus (on Perform: hide the sidebar; with scrolling waveforms shown, five rows of tracks and bigger waveforms)") }
+    static var lanes: String { L("perform.focus.lanes", en: "Waves") }
+    static func lanesHelp(on: Bool) -> String {
+        on ? L("perform.focus.lanes.hide", en: "Hide the scrolling waveforms: the track list gets the room and each deck's whole-track waveform grows (⌥⌘L)")
+           : L("perform.focus.lanes.show", en: "Show the scrolling waveforms with the beat grid (⌥⌘L)")
+    }
+    static var menuLanes: String { L("perform.focus.menu.lanes", en: "Scrolling Waveforms") }
+    static var lanesTitle: String { L("perform.focus.lanesToggle", en: "Scrolling waveforms") }
+    static var lanesSettingHelp: String { L("perform.focus.lanesToggle.h", en: "The big waveforms across the top of Perform that scroll past the playhead, with the beat grid. Off: the track list gets their room, each deck's whole-track waveform is drawn taller, and nothing is drawn for them. The Waves key in Perform's top bar (⌥⌘L) switches it too.") }
     // the state line
     static var sync: String { L("perform.focus.sync", en: "SYNC") }
     static var keyLock: String { L("perform.focus.keylock", en: "KEY LOCK") }
@@ -295,6 +314,7 @@ struct PerformFocusSection: View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
             SyncHead(FocusS.section)
             Text(FocusS.sectionHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            PerformFocusLanesRow()
             PerformFocusHideRow()
             PerformFocusMixRow()
         }
@@ -324,5 +344,18 @@ struct PerformFocusMixRow: View {
             .toggleStyle(.checkbox).font(Typo.body(12.5))
             .uiAnchor("settings.perform.mixFocus")
             .id("row.mixFocus")
+    }
+}
+
+struct PerformFocusLanesRow: View {
+    private var f: PerformFocus { PerformFocus.shared }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.s2) {
+            Toggle(FocusS.lanesTitle, isOn: Binding(get: { f.lanesOn }, set: { if $0 != f.lanesOn { f.toggleLanes() } }))
+                .toggleStyle(.checkbox).font(Typo.body(12.5))
+                .uiAnchor("settings.perform.lanes")
+            Text(FocusS.lanesSettingHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        .id("row.lanes")
     }
 }

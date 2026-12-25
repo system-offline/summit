@@ -76,6 +76,8 @@ struct PerformScreen: View {
         if let f = snap.fxOpen { ui.fxOverride = f }
         if flags.contains("drag") { model.demoDrag = true }
         // [mixfocus] snapshots, in memory only: controls folded / shown, Mix focus
+        if flags.contains("nolanes") { PerformFocus.shared.lanesOverride = false }
+        if flags.contains("lanes") { PerformFocus.shared.lanesOverride = true }
         if flags.contains("hidectl") { PerformFocus.shared.hideOverride = true }
         if flags.contains("showctl") { PerformFocus.shared.hideOverride = false }
         if flags.contains("mixfocus") { PerformFocus.shared.mixOverride = true }

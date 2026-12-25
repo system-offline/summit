@@ -110,6 +110,95 @@ extension UIQA {
         }
     }
 
+    /// Scrolling waveforms off: no lane views, the list takes their room (less what the taller overviews take), nothing is
+    /// drawn for the lanes, the overview still seeks, every combination stays on screen, and back on restores every frame.
+    @Test(arguments: [2, 4, 6]) func hidingTheScrollingWaveformsGivesTheListTheRoom(decks: Int) async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+            UIQAEnv.setUp()
+            SummitFonts.register()
+            let f = PerformFocus.shared, m = PerformModel.shared
+            #expect(PerformFocus.lanesUntouched, "a bare test process shows the lanes unless a test asks")
+            defer { f.hideOverride = nil; f.mixOverride = nil; f.lanesOverride = nil; m.deckCount = 2 }
+            for size in [CGSize(width: 1512, height: 982), CGSize(width: 1512, height: 945)] {
+                f.hideOverride = false; f.mixOverride = false; f.lanesOverride = true
+                try await PerformLayoutTests.load(decks)
+                m.deckCount = decks
+                let app = AppModel(route: Route(.perform), snapshot: true)
+                app.library.apply(try UIQALibrary.payload(count: 200))
+                let h = UIHost(size: size) { RootView().environment(app) }
+                defer { h.close() }
+                h.pump(1.2)
+                let screen = try #require(h.window.contentView.flatMap(find))
+                // What the lanes cost while a deck plays: lane frames built and this process's CPU time over 0.8 s.
+                @MainActor func cost() -> (frames: Int, cpuMs: Double) {
+                    func cpu() -> Double { var r = rusage(); getrusage(RUSAGE_SELF, &r); return Double(r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1000 + Double(r.ru_utime.tv_usec + r.ru_stime.tv_usec) / 1000 }
+                    m.togglePlay(0)
+                    h.pump(0.3)
+                    let made = screen.waves.inputsMade, c = cpu()
+                    h.pump(0.8)
+                    let out = (screen.waves.inputsMade - made, cpu() - c)
+                    m.togglePlay(0)
+                    h.pump(0.3)
+                    return out
+                }
+                let shownCost = cost()
+                let lane0 = screen.laneHeightNow, list0 = screen.listHeightNow, before = frames(screen)
+                let pairs = CGFloat((decks + 1) / 2)
+
+                f.lanesOverride = false
+                h.pump(0.8)
+                let shown = frames(screen)
+                #expect(!shown.contains { $0.contains("PKZoomLane") || $0.contains("PerformWaveLanesView") || $0.contains("PKZoomButtons") }, "a lane or its tools still show")
+                let list1 = screen.listHeightNow
+                let rows0 = Int((list0 - 92) / 28), rows1 = Int((list1 - 92) / 28)
+                print("[mixfocus] \(decks) decks \(Int(size.height)) no lanes: list \(list0) → \(list1) pt (about \(rows0) → \(rows1) rows), lanes were \(lane0) pt each")
+                let taller = PKDeckView.overviewHeight(four: decks >= 4, compact: false, tall: false) + (decks >= 4 ? 4 : 8)
+                #expect(abs((list1 - list0) - (CGFloat(decks) * lane0 - pairs * taller)) <= CGFloat(decks) + 2, "the list didn't get the lanes' room: \(list0) → \(list1)")
+                #expect(list1 > list0)
+                #expect(screen.bounds.contains(screen.lowerSlot.frame))
+                // Nothing is drawn for the lanes while a deck plays.
+                let hiddenCost = cost()
+                print("[mixfocus] \(decks) decks \(Int(size.height)) one deck playing 0.8 s: lanes shown \(shownCost.frames) lane frames, \(Int(shownCost.cpuMs)) ms CPU; hidden \(hiddenCost.frames) lane frames, \(Int(hiddenCost.cpuMs)) ms CPU")
+                #expect(shownCost.frames > 0, "the shown lanes build frames (the counter works)")
+                #expect(hiddenCost.frames == 0, "the hidden lanes still build frames")
+                // The whole-track waveform is twice as tall and still seeks.
+                var overview: PerformWaveView?
+                @MainActor func walk(_ v: NSView) { if let w = v as? PerformWaveView, w.kind == .overview, w.deck == 0, !w.isHidden { overview = w }; v.subviews.forEach(walk) }
+                walk(screen)
+                let ov = try #require(overview)
+                #expect(ov.frame.height == PKDeckView.overviewHeight(four: decks >= 4, compact: false, tall: true))
+                let at = ov.convert(CGPoint(x: ov.bounds.width * 0.5, y: ov.bounds.midY), to: nil)
+                for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let e = try #require(NSEvent.mouseEvent(with: t, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                    if t == .leftMouseDown { ov.mouseDown(with: e) } else { ov.mouseUp(with: e) }
+                }
+                h.pump(0.5)
+                let dur = m.decks[0].duration
+                #expect(dur > 0 && abs(m.playhead[0] - dur / 2) < dur * 0.06, "a click in the middle of the overview seeks there: \(m.playhead[0]) of \(dur)")
+
+                // With the controls folded: that room goes to the list too. Mix focus: the list is not cut to five rows.
+                f.hideOverride = true
+                h.pump(0.6)
+                let list2 = screen.listHeightNow
+                #expect(list2 > list1 && screen.bounds.contains(screen.lowerSlot.frame), "folding with no lanes goes to the list: \(list1) → \(list2)")
+                f.mixOverride = true
+                h.pump(0.8)
+                print("[mixfocus] \(decks) decks \(Int(size.height)) no lanes: folded list \(list2), + focus \(screen.listHeightNow), screen \(screen.bounds.size)")
+                #expect(screen.bounds.width > 1500 && abs(screen.listHeightNow - list2) <= 2, "Mix focus without lanes: the sidebar goes, the list stays whole")
+                #expect(screen.bounds.contains(screen.lowerSlot.frame))
+
+                f.hideOverride = false; f.mixOverride = false; f.lanesOverride = true
+                h.pump(0.9)
+                #expect(screen.laneHeightNow == lane0)
+                let after = frames(screen)
+                #expect(after == before, "showing the lanes again didn't put the layout back: \(Set(after).symmetricDifference(before).sorted().prefix(6))")
+            }
+        }
+        }
+    }
+
     @Test func mixFocusHidesTheSidebarOnPerformOnly() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
