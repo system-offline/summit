@@ -216,7 +216,11 @@ fn pads() {
                 Some(Command::Hotcue { deck, index: i, action: HotcueAction::Clear, seconds: None }),
                 "shift + pad clears"
             );
-            assert_eq!(one(&mut m, &s, &[st, i, 0x00]), None, "release does nothing");
+            assert_eq!(
+                one(&mut m, &s, &[st, i, 0x00]),
+                Some(Command::Hotcue { deck, index: i, action: HotcueAction::Release, seconds: None }),
+                "pad release emits Release for hotcue gate"
+            );
         }
         for (i, beats) in [1.0, 2.0, 4.0, 8.0].into_iter().enumerate() {
             assert_eq!(one(&mut m, &s, &[st, 0x30 + i as u8, 0x7F]), Some(Command::Loop { deck, beats }));

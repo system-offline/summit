@@ -1039,6 +1039,8 @@ impl Engine {
                 grid_confidence: if live { s.grid_confidence } else { 0.0 },
                 grid_unsure: live && s.grid_unsure,
                 sync_error_ms: if live { opt(s.sync_error_ms) } else { None },
+                active_loop: live && s.active_loop,
+                loop_adjust: if live { s.loop_adjust } else { 0 },
             }
         };
         let decks: Vec<DeckState> = (0..crate::command::DECKS).map(deck).collect();

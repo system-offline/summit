@@ -324,6 +324,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("deck.loop_in", Bt, true, "", "loops", "Loop in", "ループイン"),
     a("deck.loop_out", Bt, true, "", "loops", "Loop out", "ループアウト"),
     a("deck.reloop", Bt, true, "", "loops", "Reloop / exit", "リループ/解除"),
+    a("deck.active_loop_toggle", Bt, true, "", "loops", "Active loop", "アクティブループ"),
     a("deck.loop_halve", Bt, true, "", "loops", "Loop ½", "ループ ½"),
     a("deck.loop_double", Bt, true, "", "loops", "Loop ×2", "ループ ×2"),
     a("deck.beat_jump", Bt, true, "beats", "loops", "Beat jump", "ビートジャンプ"),

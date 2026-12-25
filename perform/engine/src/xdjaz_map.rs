@@ -210,6 +210,9 @@ impl AzMapper {
         let up = match *c {
             Command::Cue { deck, .. } => Command::Cue { deck, down: false },
             Command::JogTouch { deck, .. } => Command::JogTouch { deck, down: false },
+            Command::Hotcue { deck, index, action: HotcueAction::Trigger | HotcueAction::Release, .. } => {
+                Command::Hotcue { deck, index, action: HotcueAction::Release, seconds: None }
+            }
             Command::FxPad { unit, deck, kind, beats, part, .. } => Command::FxPad { unit, deck, kind, beats, part, down: false },
             Command::BuildHold { deck, .. } | Command::BuildRelease { deck } => Command::BuildRelease { deck },
             _ => return,
@@ -311,8 +314,20 @@ impl AzMapper {
                     0x2C => one(Command::Slip { deck, on: !ds.slip }),
                     0x0A => one(Command::MemoryCue { deck, action: MemoryAction::Set, seconds: None }),
                     0x0D => one(Command::MemoryCue { deck, action: MemoryAction::Delete, seconds: None }),
-                    0x0B => one(Command::CallCue { deck, direction: 1 }),
-                    0x0C => one(Command::CallCue { deck, direction: -1 }),
+                    0x0B => {
+                        if !ds.loop_start.is_nan() && ds.loop_beats > 0.0 {
+                            one(Command::Loop { deck, beats: (ds.loop_beats * 2.0).min(64.0) })
+                        } else {
+                            one(Command::CallCue { deck, direction: 1 })
+                        }
+                    }
+                    0x0C => {
+                        if !ds.loop_start.is_nan() && ds.loop_beats > 0.0 {
+                            one(Command::Loop { deck, beats: (ds.loop_beats / 2.0).max(1.0 / 64.0) })
+                        } else {
+                            one(Command::CallCue { deck, direction: -1 })
+                        }
+                    }
                     0x36 => none("needle search touch"),
                     0x06 => one(Command::LoopIn { deck }),
                     0x45 => one(Command::Loop { deck, beats: 4.0 }),
@@ -391,6 +406,9 @@ impl AzMapper {
                         (_, true) => (vec![Command::SamplerStop { slot }], Some(format!("sampler slot {}: stop", slot + 1))),
                         _ => (Vec::new(), None),
                     };
+                }
+                if off == 0x00 && pad < 8 && !press {
+                    return one(Command::Hotcue { deck, index: pad as u8, action: HotcueAction::Release, seconds: None });
                 }
                 if !press {
                     return (Vec::new(), None);
@@ -493,7 +511,15 @@ impl AzMapper {
                         }
                         None => none("tempo LSB before MSB"),
                     },
-                    0x1E => none("vinyl speed adjust knob (unmapped)"),
+                    0x1E => {
+                        // XDJ-AZ Vinyl Speed Adjust knob: 0..2 = off (instant CDJ), 3..127 = time 1..5 (0.2..1.6 s).
+                        if d2 <= 2 {
+                            one(Command::VinylSpeed { deck, on: false, method: crate::command::VinylMethod::Touch, time: 1.0 })
+                        } else {
+                            let time = 1.0 + ((d2 as f64 - 2.0) / 125.0) * 4.0;
+                            one(Command::VinylSpeed { deck, on: true, method: crate::command::VinylMethod::Touch, time })
+                        }
+                    }
                     0x1C => {
                         self.needle_msb[i] = Some(d2);
                         (Vec::new(), Some("needle search MSB (waiting for LSB)".into()))
@@ -882,6 +908,24 @@ mod tests {
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x43, 0x7F]), vec![Command::Loop { deck: 0, beats: 4.0 }]);
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x16, 0x7F]), vec![Command::BeatJump { deck: 0, beats: 4.0 }]);
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x18, 0x7F]), vec![Command::BeatJump { deck: 0, beats: -4.0 }]);
+        // CUE/LOOP CALL ◄ / ► halve / double an active loop, or call memory cues when not looping
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x0C, 0x7F]), vec![Command::CallCue { deck: 0, direction: -1 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x0B, 0x7F]), vec![Command::CallCue { deck: 0, direction: 1 }]);
+        let mut s_loop = s;
+        s_loop.decks[0].loop_start = 4.0;
+        s_loop.decks[0].loop_end = 6.0;
+        s_loop.decks[0].loop_beats = 4.0;
+        assert_eq!(cmds(&mut m, &s_loop, &[0x90, 0x0C, 0x7F]), vec![Command::Loop { deck: 0, beats: 2.0 }]);
+        assert_eq!(cmds(&mut m, &s_loop, &[0x90, 0x0B, 0x7F]), vec![Command::Loop { deck: 0, beats: 8.0 }]);
+        // Vinyl Speed Adjust knob CC 0x1E
+        assert_eq!(
+            cmds(&mut m, &s, &[0xB0, 0x1E, 0x00]),
+            vec![Command::VinylSpeed { deck: 0, on: false, method: crate::command::VinylMethod::Touch, time: 1.0 }]
+        );
+        assert_eq!(
+            cmds(&mut m, &s, &[0xB0, 0x1E, 0x7F]),
+            vec![Command::VinylSpeed { deck: 0, on: true, method: crate::command::VinylMethod::Touch, time: 5.0 }]
+        );
     }
 
     #[test]
@@ -901,6 +945,10 @@ mod tests {
         assert_eq!(
             cmds(&mut m, &s, &[0x96, 0x13, 0x7F]),
             vec![Command::Hotcue { deck: 1, index: 1, action: HotcueAction::Trigger, seconds: None }]
+        );
+        assert_eq!(
+            cmds(&mut m, &s, &[0x96, 0x13, 0x00]),
+            vec![Command::Hotcue { deck: 1, index: 1, action: HotcueAction::Release, seconds: None }]
         );
         assert_eq!(
             cmds(&mut m, &s, &[0x96, 0x14, 0x7F]),

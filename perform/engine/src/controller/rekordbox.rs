@@ -19,8 +19,31 @@ use super::map::{hex, msg_key, Binding, ControllerMap, Encoding, Layer, Led, Opt
 
 /// Where rekordbox 7 keeps its maps on this Mac.
 pub const DEFAULT_DIR: &str = "/Applications/rekordbox 7/rekordbox.app/Contents/Resources/MidiMappings";
-/// Pioneer DDJ jog resolution assumed until checked with the monitor (Mixxx uses 720 for DDJ-400).
+/// Pioneer compact/capacitive DDJ jog resolution assumed until calibrated (Mixxx uses 720 for DDJ-400/FLX4).
 pub const PIONEER_JOG_TICKS: f64 = 720.0;
+/// Estimated MIDI jog resolution for Pioneer full-size mechanical platters (DDJ-FLX10, DDJ-1000, DDJ-XZ,
+/// CDJ-3000, etc.). Exact FLX10 MIDI ticks/rev is unverified on hardware and easily calibrated via `measure_jog`.
+pub const PIONEER_MECHANICAL_JOG_TICKS: f64 = 2048.0;
+
+/// Per-model Pioneer jog ticks per revolution default (overridden by `UnitPrefs::jog_ticks` when calibrated).
+pub fn pioneer_jog_ticks_for(name: &str) -> f64 {
+    let u = name.to_uppercase();
+    if u.contains("XDJ-AZ") {
+        crate::xdjaz_map::JOG_TICKS_PER_REV
+    } else if u.contains("FLX10")
+        || u.contains("DDJ-1000")
+        || u.contains("DDJ-XZ")
+        || u.contains("XDJ-XZ")
+        || u.contains("DDJ-SZ")
+        || u.contains("DDJ-RZ")
+        || u.contains("DDJ-REV7")
+        || u.contains("CDJ-")
+    {
+        PIONEER_MECHANICAL_JOG_TICKS
+    } else {
+        PIONEER_JOG_TICKS
+    }
+}
 
 /// Pads in BEAT JUMP mode: pairs (REV, FWD) of 1, 2, 4, 8 beats (as the XDJ-AZ map).
 const PAD_JUMP_BEATS: [f64; 8] = [-1.0, 1.0, -2.0, 2.0, -4.0, 4.0, -8.0, 8.0];
@@ -435,7 +458,8 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         "Shift" => Some("shift"),
         "LoopIn" => Some("deck.loop_in"),
         "LoopOut" => Some("deck.loop_out"),
-        "ReloopExit" | "ActiveLoop" => Some("deck.reloop"),
+        "ReloopExit" => Some("deck.reloop"),
+        "ActiveLoop" => Some("deck.active_loop_toggle"),
         "LoopHalf" => Some("deck.loop_halve"),
         "LoopDouble" => Some("deck.loop_double"),
         "JogTouch" => Some("deck.jog_touch"),
@@ -779,9 +803,10 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
     }
     let decks = decks.max(2);
     let routing: Vec<Option<u8>> = (0..decks).map(Some).collect();
+    let jog_ticks = pioneer_jog_ticks_for(&name);
     let mut notes = vec![
         format!("Imported from rekordbox's {file} (read-only). Check jogs and the tempo fader direction with the monitor."),
-        format!("Jog resolution assumed {PIONEER_JOG_TICKS} ticks per revolution."),
+        format!("Jog resolution default {jog_ticks} ticks per revolution (calibrate with Measure jog if needed)."),
     ];
     if decks > 2 {
         notes.push(format!("{decks}-deck controller: decks 3 and 4 work when Summit runs 4 decks (change the routing to fold them onto A/B)."));
@@ -803,7 +828,7 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
         routing,
         hello: Vec::new(),
         goodbye: Vec::new(),
-        options: Options { jog_ticks_per_rev: PIONEER_JOG_TICKS, ..Options::default() },
+        options: Options { jog_ticks_per_rev: jog_ticks, ..Options::default() },
         inputs,
         outputs,
         fallbacks: Vec::new(),

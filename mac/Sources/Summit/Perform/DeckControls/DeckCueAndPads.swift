@@ -52,17 +52,55 @@ struct PerformHotCuePad: View {
     let reason: String?
     var compact = false
     @State private var hover = false
+    @State private var down = false
+    @State private var triggered = false
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         let at = model.decks[d].hotcues[i]
-        Button {
-            if let reason { model.refuse(d, reason); return }
-            let mods = NSEvent.modifierFlags
-            if at != nil && (mods.contains(.shift) || mods.contains(.option)) { model.clearHotcue(d, i) } else { model.hotcue(d, i) }
-        } label: { EmptyView() }
-        .buttonStyle(PerformPadStyle(i: i, at: at, enabled: reason == nil, hover: hover, compact: compact))
+        let c = Color(hex: PerformColors.pads[i])
+        let set = at != nil
+        let live = hover && reason == nil
+        let number = Text("\(i + 1)").font(Typo.label(10)).foregroundStyle(set ? Tokens.ink : c)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 3) {
+                number
+                if let at {
+                    Text(PerformTimeText.short(at)).font(Typo.mono(9)).lineLimit(1).fixedSize().foregroundStyle(Tokens.ink.opacity(0.75))
+                }
+            }
+            number
+        }
+        .frame(maxWidth: .infinity, minHeight: compact ? 20 : 24)
+        .background(set ? c.opacity(down ? 1 : live ? 0.95 : 0.82) : down ? c.opacity(0.3) : live ? c.opacity(0.1) : .clear)
+        .overlay(alignment: .top) { if !set { Rectangle().fill(c.opacity(0.55)).frame(height: 2) } }
+        .overlay(alignment: .leading) { Rectangle().fill(PerformDeckInk.railDivider).frame(width: 1) }
+        .opacity(reason == nil ? 1 : 0.38)
+        .contentShape(Rectangle())
         .onHover { hover = $0 }
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { _ in
+                guard !down else { return }
+                down = true
+                if let reason { model.refuse(d, reason); return }
+                let mods = NSEvent.modifierFlags
+                if at != nil && mods.isDisjoint(with: [.shift, .option, .control]) {
+                    triggered = true
+                    model.hotcue(d, i)
+                }
+            }
+            .onEnded { _ in
+                let wasTriggered = triggered
+                down = false
+                triggered = false
+                if wasTriggered {
+                    model.releaseHotcue(d, i)
+                    return
+                }
+                guard reason == nil else { return }
+                let mods = NSEvent.modifierFlags
+                if at != nil && (mods.contains(.shift) || mods.contains(.option)) { model.clearHotcue(d, i) } else { model.hotcue(d, i) }
+            })
         .overlay(alignment: .topTrailing) {
             if hover, at != nil, !compact {
                 Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(Tokens.ink)
@@ -77,51 +115,20 @@ struct PerformHotCuePad: View {
         .uiAnchor("perf.pad.\(d).\(i)")
         .help(at.map { PerfS.padSetHelp(i + 1, PerformTimeText.precise($0)) } ?? PerfS.padEmptyHelp(i + 1))
         .accessibilityLabel(PerfS.padA11y(i + 1))
+        .accessibilityAddTraits(.isButton)
     }
 }
 
-private struct PerformPadStyle: ButtonStyle {
-    let i: Int
-    let at: Double?
-    let enabled: Bool
-    let hover: Bool
-    let compact: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
-        let c = Color(hex: PerformColors.pads[i])
-        let set = at != nil
-        let live = hover && enabled
-        let number = Text("\(i + 1)").font(Typo.label(10)).foregroundStyle(set ? Tokens.ink : c)
-        // Empty pads show just the number (the colour edge says "empty"); set pads add the time when it fits.
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 3) {
-                number
-                if let at {
-                    Text(PerformTimeText.short(at)).font(Typo.mono(9)).lineLimit(1).fixedSize().foregroundStyle(Tokens.ink.opacity(0.75))
-                }
-            }
-            number
-        }
-        .frame(maxWidth: .infinity, minHeight: compact ? 20 : 24)
-        .background(set ? c.opacity(pressed ? 1 : live ? 0.95 : 0.82) : pressed ? c.opacity(0.3) : live ? c.opacity(0.1) : .clear)
-        .overlay(alignment: .top) { if !set { Rectangle().fill(c.opacity(0.55)).frame(height: 2) } }
-        .overlay(alignment: .leading) { Rectangle().fill(PerformDeckInk.railDivider).frame(width: 1) }
-        .opacity(enabled ? 1 : 0.38)
-        .contentShape(Rectangle())
-    }
-}
-
-/// The tempo range picker (±8 / ±16 / ±50) as a rail.
+/// The tempo range picker (±6 / ±10 / ±16 / WIDE) as a rail.
 struct PerformRangePicker: View {
     let d: Int
     let model: PerformModel
     var onRefuse: (String) -> Void = { _ in }
     /// [fixperf] false on narrower decks: the rail alone (the tooltip names it).
     var label = true
-    /// [fixperf] Narrower options on the narrowest full-size decks (Japanese at 1352 pt).
+    /// [fixperf] Narrower options on the narrowest full-size decks.
     var narrow = false
-    private let opts: [Double] = [8, 16, 50]
+    private let opts: [Double] = [6, 10, 16, 100]
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
@@ -136,8 +143,8 @@ struct PerformRangePicker: View {
     }
 
     private func option(_ p: Double, on: Bool) -> some View {
-        Text("±\(Int(p))").font(Typo.mono(9.5)).foregroundStyle(on ? Tokens.hi : Tokens.muted)
-            .frame(width: narrow ? 25 : 30, height: 20)
+        Text(p >= 99.5 ? "WIDE" : "±\(Int(p))").font(Typo.mono(9.5)).foregroundStyle(on ? Tokens.hi : Tokens.muted)
+            .frame(width: narrow ? 27 : 31, height: 20)
             .background(on ? Tokens.sign.opacity(0.2) : .clear)
             .overlay(alignment: .top) { if on { Rectangle().fill(Tokens.sign).frame(height: 2).shadow(color: Tokens.sign, radius: 3) } }
             .overlay(alignment: .leading) { if p != opts[0] { Rectangle().fill(PerformDeckInk.railDivider).frame(width: 1) } }

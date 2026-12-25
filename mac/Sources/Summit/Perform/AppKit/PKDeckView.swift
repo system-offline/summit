@@ -96,6 +96,8 @@ import SwiftUI
     private let loopIcon = PKSymbolView("repeat", size: 10, color: PKColor.faint)
     private let loopRail = PKRail()
     private var loopKeys: [PKKey] = []
+    private let loopHalveKey = PKKey()
+    private let loopDoubleKey = PKKey()
     private let exitKey = PKKey()
     private let jumpRail = PKRail()
     private let jumpBack = PKKey()
@@ -123,11 +125,11 @@ import SwiftUI
         var loaded = false, hasID = false, playing = false, synced = false, master = false, masterShown = false
         var bpmKnown = false, keylock = false, pfl = false, slip = false, quantize = false, memory = 0
         var loopBeats: Double?
-        var pitchRange = 8.0
+        var pitchRange = 6.0
         var dynamic = false
         var gridCheck: String?   // [onebar]
         var more = true
-        var jump = 4
+        var jump = 4.0
         var lightShown = false
         var emptyHint = false
         var audioOn = false
@@ -307,24 +309,39 @@ import SwiftUI
         addSubview(padKey)
 
         // loops + jump (in one row container for the anchor)
+        let activeLoopMenu = NSMenu()
+        activeLoopMenu.delegate = ActiveLoopMenu.shared
+        activeLoopMenu.identifier = NSUserInterfaceItemIdentifier("activeloop.\(d)")
         loopKeys = [1.0, 2.0, 4.0, 8.0].map { b in
             let k = PKKey()
             k.face = PKKey.Face(title: "\(Int(b))", role: .toggle, color: PKColor.deck(d), height: 22)
             k.help = PerfS.loopHelp(Int(b))
             k.onRefuse = refuse
             k.action = { m.loop(d, beats: b) }
+            k.menu = activeLoopMenu
             return k
         }
+        loopHalveKey.face = PKKey.Face(title: PerfS.loopHalveTitle, height: 22)
+        loopHalveKey.help = PerfS.loopHalveHelp
+        loopHalveKey.onRefuse = refuse
+        loopHalveKey.action = { m.halveLoop(d) }
+        loopHalveKey.uiAnchor("perf.loop.halve.\(d)")
+        loopDoubleKey.face = PKKey.Face(title: PerfS.loopDoubleTitle, height: 22)
+        loopDoubleKey.help = PerfS.loopDoubleHelp
+        loopDoubleKey.onRefuse = refuse
+        loopDoubleKey.action = { m.doubleLoop(d) }
+        loopDoubleKey.uiAnchor("perf.loop.double.\(d)")
         exitKey.face = PKKey.Face(title: PerfS.exitTitle, height: 22)
         exitKey.help = PerfS.loopExitHelp
         exitKey.onRefuse = refuse
         exitKey.action = { m.send(.loop(deck: d, beats: 0)) }
-        loopRail.set(loopKeys + [exitKey])
+        exitKey.menu = activeLoopMenu
+        loopRail.set(loopKeys + [loopHalveKey, loopDoubleKey, exitKey])
         jumpBack.face = PKKey.Face(icon: "chevron.backward.2", width: 26, height: 22)
         jumpBack.onRefuse = refuse
         jumpBack.action = { m.beatJump(d, -1) }
         jumpBack.uiAnchor("perf.jump.back.\(d)")
-        jumpSize.face = PKKey.Face(width: 26, height: 22)
+        jumpSize.face = PKKey.Face(width: 34, height: 22)
         jumpSize.help = PerfS.jumpSizeHelp
         jumpSize.action = { m.cycleJump(d) }
         jumpSize.menu = NSMenu()
@@ -439,7 +456,7 @@ import SwiftUI
         n.memory = deck.memoryCues.count; n.loopBeats = deck.loopBeats; n.pitchRange = deck.pitchRange
         n.dynamic = deck.gridDynamic && deck.hasDynamicGrid; n.gridCheck = deck.loaded && d < m.gridCheck.count ? m.gridCheck[d] : nil; n.more = more; n.audioOn = audioOn
         n.masterShown = deck.master && deck.loaded && (0..<PerformModel.maxDecks).contains { $0 != d && m.decks[$0].loaded }
-        n.jump = PerformModel.jumpSizes.contains(m.jumpBeats[d]) ? Int(m.jumpBeats[d]) : 4
+        n.jump = PerformModel.jumpSizes.first { abs($0 - m.jumpBeats[d]) < 1e-6 } ?? 4.0
 
         let cv = CtlView.shared
         n.hideSlip = cv.hides(d, .slip, active: deck.slip); n.hideQ = cv.hides(d, .quantize, active: deck.quantize)
@@ -579,8 +596,11 @@ import SwiftUI
             loopKeys[i].reason = loopReason
             var f = loopKeys[i].face; f.lit = deck.loopBeats == b; loopKeys[i].face = f
         }
-        exitKey.reason = deck.loopBeats == nil ? (loopReason ?? PerfS.noLoop) : nil
-        let jl = String(n.jump)
+        let noLoopReason = deck.loopBeats == nil ? (loopReason ?? PerfS.noLoop) : nil
+        loopHalveKey.reason = noLoopReason
+        loopDoubleKey.reason = noLoopReason
+        exitKey.reason = noLoopReason
+        let jl = PerformFocusText.beats(n.jump)
         jumpBack.reason = loopReason
         jumpBack.help = PerfS.jumpBackHelp(jl)
         jumpFwd.reason = loopReason
@@ -593,7 +613,7 @@ import SwiftUI
         // tempo column
         fader.label = ""
         fader.toolTip = PerfS.tempoHelp(Int(deck.pitchRange))
-        rangeButton.text = "±\(Int(deck.pitchRange))"
+        rangeButton.text = PKRangePicker.format(deck.pitchRange)
         let colAlpha: CGFloat = audioOn ? 1 : 0.4
         for v in [tempoTitle, fader, pitchReadout, rangeButton] as [NSView] where v.alphaValue != colAlpha { v.alphaValue = colAlpha }
 
@@ -936,15 +956,19 @@ import SwiftUI
         return h
     }
 
-    /// 2 decks: LOOP label, 1 2 4 8 EXIT, beat jump (or the compact loop/jump row when that doesn't fit);
-    /// 4 decks: loop glyph, 1 2 4 8 (EXIT), beat jump.
+    /// 2 decks: LOOP label, 1 2 4 8 ½× 2× EXIT, beat jump (or compact variants when narrow);
+    /// 4 decks: loop glyph, 1 2 4 8 ½× 2× (EXIT), beat jump.
     private func layoutLoops(x: CGFloat, y: CGFloat, w: CGFloat, fourRow: Bool) -> CGFloat {
-        enum Kind { case labelled, full, short }
-        let candidates: [Kind] = fourRow ? [.full, .short] : [.labelled, .short]
+        enum Kind { case labelled, full, noExit, short }
+        let candidates: [Kind] = fourRow ? [.full, .noExit, .short] : [.labelled, .noExit, .short]
         func setup(_ k: Kind) -> (CGFloat, CGFloat) {
             let kh: CGFloat = k == .labelled ? 22 : 20
-            for key in loopKeys + [exitKey, jumpBack, jumpSize, jumpFwd] { var f = key.face; f.height = kh; key.face = f }
-            loopRail.set(loopKeys + (k == .short ? [] : [exitKey]))
+            for key in loopKeys + [loopHalveKey, loopDoubleKey, exitKey, jumpBack, jumpSize, jumpFwd] { var f = key.face; f.height = kh; key.face = f }
+            switch k {
+            case .labelled, .full: loopRail.set(loopKeys + [loopHalveKey, loopDoubleKey, exitKey])
+            case .noExit: loopRail.set(loopKeys + [loopHalveKey, loopDoubleKey])
+            case .short: loopRail.set(loopKeys)
+            }
             let lead: CGFloat = k == .labelled ? 38 + 4 : k == .full ? (loopIcon.ideal.width + 4) : 0
             let need = lead + loopRail.idealWidth + 4 + jumpRail.idealWidth
             return (need, kh)
@@ -1070,9 +1094,9 @@ import SwiftUI
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 }
 
-/// The ±range button under a compact tempo fader: click cycles 8 → 16 → 50.
+/// The ±range button under a compact tempo fader: click cycles ±6 → ±10 → ±16 → WIDE.
 @MainActor final class PKRangeButton: PKView {
-    var text = "±8" { didSet { if text != oldValue { needsDisplay = true; setAccessibilityValue(text) } } }
+    var text = "±6" { didSet { if text != oldValue { needsDisplay = true; setAccessibilityValue(text) } } }
     var action: () -> Void = {}
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1118,6 +1142,18 @@ import SwiftUI
     }
 }
 
+/// Loop buttons' right-click menu: mark or clear Active Loop.
+@MainActor final class ActiveLoopMenu: NSObject, NSMenuDelegate {
+    static let shared = ActiveLoopMenu()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let s = menu.identifier?.rawValue.split(separator: ".").last, let d = Int(s), PerformModel.isDeck(d) else { return }
+        let m = PerformModel.shared
+        menu.addItem(PKMenuItem(PerfS.activeLoopSet) { m.setActiveLoop(d, on: true) })
+        menu.addItem(PKMenuItem(PerfS.activeLoopClear) { m.setActiveLoop(d, on: false) })
+    }
+}
+
 /// Beat-jump size key's right-click menu: pick a size.
 @MainActor final class JumpMenu: NSObject, NSMenuDelegate {
     static let shared = JumpMenu()
@@ -1126,7 +1162,7 @@ import SwiftUI
         guard let s = menu.identifier?.rawValue.split(separator: ".").last, let d = Int(s), PerformModel.isDeck(d) else { return }
         let m = PerformModel.shared
         for b in PerformModel.jumpSizes {
-            menu.addItem(PKMenuItem(PerfS.jumpBeats(String(Int(b)))) { m.jumpBeats[d] = b })
+            menu.addItem(PKMenuItem(PerfS.jumpBeats(PerformFocusText.beats(b))) { m.jumpBeats[d] = b })
         }
     }
 }

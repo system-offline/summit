@@ -22,7 +22,8 @@ use crate::xdjaz_map::CtlEvent;
 pub const MONITOR_LEN: usize = 200;
 /// Engine jog ticks per revolution (deck.rs: 248 ticks = 1.8 s).
 const ENGINE_TICKS_PER_REV: f64 = 248.0;
-const PITCH_RANGES: [f64; 3] = [8.0, 16.0, 50.0];
+/// Standard Pioneer tempo ranges (±6%, ±10%, ±16%, WIDE ±100%).
+const PITCH_RANGES: [f64; 4] = [6.0, 10.0, 16.0, 100.0];
 /// Most Summit decks a map can address: A to F (the engine's snapshot may have fewer).
 pub const MAX_DECKS: usize = 6;
 /// Most steps one message of an endless knob makes.
@@ -783,7 +784,7 @@ impl Runner {
             }
         }
         let param = |k: &str| b.params.get(k).and_then(|v| v.as_f64());
-        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "fx.freeze_hold" | "deck.slip_reverse" | "sampler.pad");
+        let both_edges = matches!(action, "shift" | "deck.cue" | "deck.jog_touch" | "deck.hotcue" | "none" | "ignore" | "fx.on_hold" | "fx.pad" | "fx.xpad_touch" | "fx.freeze_hold" | "deck.slip_reverse" | "sampler.pad");
         if info.kind == ActionKind::Button && !both_edges && !press {
             return (None, None);
         }
@@ -1063,6 +1064,13 @@ impl Runner {
                 if index > 7 {
                     return (None, Some(format!("hot cue {} out of range", index + 1)));
                 }
+                if !press {
+                    return if action == "deck.hotcue" {
+                        cmd(Command::Hotcue { deck: d, index, action: HotcueAction::Release, seconds: None })
+                    } else {
+                        (None, None)
+                    };
+                }
                 let action = if action == "deck.hotcue_clear" {
                     HotcueAction::Clear
                 } else if ds.hotcues[index as usize].is_nan() {
@@ -1083,6 +1091,7 @@ impl Runner {
             "deck.loop_in" => cmd(Command::LoopIn { deck: d }),
             "deck.loop_out" => cmd(Command::LoopOut { deck: d }),
             "deck.reloop" => cmd(Command::Reloop { deck: d }),
+            "deck.active_loop_toggle" => cmd(Command::ActiveLoop { deck: d, on: !ds.active_loop, start: None, end: None }),
             "deck.loop_halve" | "deck.loop_double" => {
                 if !(ds.loop_beats > 0.0) {
                     return (None, Some("no beat loop active".into()));
@@ -1534,6 +1543,9 @@ fn release_of(c: &Command, action: &str) -> Option<Command> {
     Some(match *c {
         Command::Cue { deck, down: true } => Command::Cue { deck, down: false },
         Command::JogTouch { deck, down: true } => Command::JogTouch { deck, down: false },
+        Command::Hotcue { deck, index, action: HotcueAction::Trigger, .. } => {
+            Command::Hotcue { deck, index, action: HotcueAction::Release, seconds: None }
+        }
         Command::FxFreeze { unit, on: true } => Command::FxFreeze { unit, on: false },
         Command::SamplerPad { slot, down: true, deck } => Command::SamplerPad { slot, down: false, deck },
         Command::SlipReverse { deck, on: true } => Command::SlipReverse { deck, on: false },

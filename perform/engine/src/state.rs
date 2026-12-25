@@ -77,6 +77,9 @@ pub struct DeckSnap {
     /// [fidelity] The time-stretcher is in the path (keylock or key shift), and the tempo it runs at.
     pub stretching: bool,
     pub tempo: f64,
+    /// Saved active loop flag (auto-engages when playhead enters) and loop-adjust state (0 none, 1 in, 2 out).
+    pub active_loop: bool,
+    pub loop_adjust: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -308,6 +311,8 @@ pub struct DeckState {
     pub grid_confidence: f32,
     pub grid_unsure: bool,
     pub sync_error_ms: Option<f64>,
+    pub active_loop: bool,
+    pub loop_adjust: u8,
 }
 
 #[derive(Serialize, Clone, Copy, Debug)]

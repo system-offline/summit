@@ -141,7 +141,7 @@ mod tests {
         u.prefs.insert("DDJ-FLX4".into(), UnitPrefs { jog_ticks: Some(1500.0), ..Default::default() });
         assert_eq!(names(&mut u, &[]), v(&["DJControl Mix Ultra", "DDJ-FLX4"]), "switched off for one unit");
         assert_eq!(u.map_for("DDJ-FLX4").unwrap().options.jog_ticks_per_rev, 1500.0);
-        assert_eq!(u.map_for("DDJ-FLX10").unwrap().options.jog_ticks_per_rev, 720.0);
+        assert_eq!(u.map_for("DDJ-FLX10").unwrap().options.jog_ticks_per_rev, rekordbox::PIONEER_MECHANICAL_JOG_TICKS);
         assert_eq!(u.map_for("DDJ-FLX10").unwrap().decks, 4);
     }
 
