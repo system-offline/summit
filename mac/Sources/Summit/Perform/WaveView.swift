@@ -199,7 +199,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
                          beatOffset: f?.beatOffset ?? 0, loop: f?.loop.map { ($0.start, $0.end) },
                          gen: m.waveGen[deck], wave: m.waveforms[deck], hover: hover, hoverX: hoverX, scale: scale)
         inp.offscreen = offscreen
-        inp.blue = PerformWaveLook.blue
+        inp.colours = PerformWaveLook.colours
         if kind == .zoom { inp.bright = brightTarget(m) }   // [waveread] the lanes view fades towards it
         inp.vocals = VocalRegionStore.shared.bands(uid: m.trackIDs[deck])   // [vocals] nil while toggled off
         // [sync] Dynamic grids: the real beats (and grey lines where the grid is unsure).
@@ -310,10 +310,10 @@ final class PerformWaveView: NSView, PerformFrameSink {
                                  firstCol: Int32(first), cols: Int32(cols), binCount: Int32(bins.count),
                                  playheadX: inp.part == .whole ? Float((inp.ph - tStart) / secPerPx) : inp.part == .played ? 1e9 : -1e9,
                                  dim: inp.kind == .zoom ? 0.55 : 0.42, gain: inp.kind == .zoom ? 0.96 : 0.92,
-                                 top: l.y + pad, height: l.height - 2 * pad, blue: inp.blue ? 1 : 0)
+                                 top: l.y + pad, height: l.height - 2 * pad, look: Float(inp.colours.rawValue))
             enc.setVertexBytes(&u, length: MemoryLayout<PerformWaveUniforms>.stride, index: 0)
             enc.setVertexBuffer(bins.buffer, offset: 0, index: 1)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: cols * 3)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: inp.colours == .blended ? cols : cols * 3)   // [waveblend] one layer
         }
         rects(under, n - under)
         enc.endEncoding()
@@ -688,21 +688,36 @@ struct WaveInput: @unchecked Sendable {
     var part = Part.whole
     /// [waveread] The lane's brightness (1 = full; a deck that isn't heard is dimmed) and the old all-blue waveform.
     var bright: Float = 1
-    var blue = false
+    var colours = PerformWaveLook.Colours.bands
 }
 
 /// [waveread] How the waveforms look: a colour per band (or the old blues), and whether decks that aren't heard are
 /// dimmed. Settings › Waveforms; FastPrefs. `gen` changes with either (part of every waveform's redraw signature).
 @MainActor
 enum PerformWaveLook {
-    static let dimKey = "perform.wave.dimIdle", blueKey = "perform.wave.blue"
-    /// Snapshots: SUMMIT_SNAPSHOT_WAVE=blue,nodim,zoom=64 (in memory only, nothing is saved).
+    static let dimKey = "perform.wave.dimIdle", blueKey = "perform.wave.blue", coloursKey = "perform.wave.colours"
+    /// [waveblend] How a waveform is coloured (raw value = the shader's `look`): a layer per band (bass blue, mids
+    /// amber, highs white), the old three blues, or one shape whose colour is a mix of what sounds there.
+    enum Colours: Int, Sendable, CaseIterable { case bands = 0, blue = 1, blended = 2 }
+    /// What a saved choice loads as: the new key if it holds one; else "Blue" where the earlier Blue switch was on;
+    /// else Blended.
+    nonisolated static func loadedColours(saved: Int?, oldBlue: Bool?) -> Colours {
+        saved.flatMap(Colours.init(rawValue:)) ?? (oldBlue == true ? .blue : .blended)
+    }
+    static var colours: Colours = PerformModel.isSnapshot
+        ? (snapshotFlags.contains("blue") ? .blue : snapshotFlags.contains("bands") ? .bands : .blended)
+        : loadedColours(saved: FastPrefs.read(coloursKey) as Int?, oldBlue: FastPrefs.read(blueKey) as Bool?) {
+        didSet {
+            guard colours != oldValue else { return }
+            gen += 1
+            if !PerformModel.isSnapshot { FastPrefs.store.set(colours.rawValue, forKey: coloursKey) }
+            PerformModel.shared.wake()
+        }
+    }
+    /// Snapshots: SUMMIT_SNAPSHOT_WAVE=bands,nodim,zoom=64 (in memory only, nothing is saved).
     nonisolated static let snapshotFlags: [String] = (ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_WAVE"] ?? "").split(separator: ",").map(String.init)
     static var dimIdle: Bool = PerformModel.isSnapshot ? !snapshotFlags.contains("nodim") : (FastPrefs.read(dimKey) as Bool?) ?? true {
         didSet { if dimIdle != oldValue { changed(dimKey, dimIdle) } }
-    }
-    static var blue: Bool = PerformModel.isSnapshot ? snapshotFlags.contains("blue") : (FastPrefs.read(blueKey) as Bool?) ?? false {
-        didSet { if blue != oldValue { changed(blueKey, blue) } }
     }
     private(set) static var gen = 0
     private static func changed(_ key: String, _ v: Bool) {

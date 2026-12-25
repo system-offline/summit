@@ -4,7 +4,7 @@ import SwiftUI
 /// [waveread] Settings › Waveforms: how Perform's waveforms are drawn (`PerformWaveLook`). A section of its own.
 struct WaveDisplaySection: View {
     @State private var dim = PerformWaveLook.dimIdle
-    @State private var blue = PerformWaveLook.blue
+    @State private var colours = PerformWaveLook.colours
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
@@ -16,13 +16,13 @@ struct WaveDisplaySection: View {
                 .onChange(of: dim) { _, v in PerformWaveLook.dimIdle = v }
             HStack(spacing: 12) {
                 Text(L("wavelook.colours", en: "Waveform colours")).font(Typo.body(12.5))
-                Segmented(selection: $blue, options: [(false, L("wavelook.bands", en: "3-band")), (true, L("wavelook.blue", en: "Blue"))], compact: true)
+                Segmented(selection: $colours, options: [(.blended, L("wavelook.blended", en: "Blended")), (.bands, L("wavelook.bands", en: "3-band")), (.blue, L("wavelook.blue", en: "Blue"))], compact: true)
                     .uiAnchor("settings.waveforms.colours")
-                    .onChange(of: blue) { _, v in PerformWaveLook.blue = v }
+                    .onChange(of: colours) { _, v in PerformWaveLook.colours = v }
             }
-            Text(L("wavelook.coloursHelp", en: "3-band: bass is blue, mids are amber, highs are white. Blue: the earlier look, three shades of blue."))
+            Text(L("wavelook.coloursHelp2", en: "Blended: one shape whose colour shows what is sounding: bass red-orange, mids green, highs blue, and mixes of them. 3-band: three layers, bass blue, mids amber, highs white. Blue: the earlier look, three shades of blue."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
-        .onAppear { dim = PerformWaveLook.dimIdle; blue = PerformWaveLook.blue }
+        .onAppear { dim = PerformWaveLook.dimIdle; colours = PerformWaveLook.colours }
     }
 }

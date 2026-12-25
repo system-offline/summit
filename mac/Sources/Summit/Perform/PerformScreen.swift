@@ -112,7 +112,10 @@ struct PerformScreen: View {
         let ok = Set(["mp3", "aiff", "aif", "wav", "m4a", "flac"])
         let pool = library.tracks.filter { ($0.bpm ?? 0) >= 120 && ($0.bpm ?? 0) <= 130 && $0.key != nil && ok.contains($0.ext.lowercased()) && $0.dur > 150 }
         guard pool.count >= 2 else { return }
-        let a = pool[pool.count / 3], b = pool[pool.count / 3 + 7 < pool.count ? pool.count / 3 + 7 : 1]
+        // [waveblend] Snapshots: SUMMIT_SNAPSHOT_TRACK=<title>[@seconds] puts that track on deck A (at that time).
+        let want = (ProcessInfo.processInfo.environment["SUMMIT_SNAPSHOT_TRACK"] ?? "").split(separator: "@").map(String.init)
+        let asked = want.first.flatMap { t in library.tracks.first { $0.title == t } }
+        let a = asked ?? pool[pool.count / 3], b = pool[pool.count / 3 + 7 < pool.count ? pool.count / 3 + 7 : 1]
         model.load(a.id, deck: 0, announce: false)
         model.load(b.id, deck: 1, announce: false)
         if model.deckCount >= 4, pool.count > 20 {   // [decks]
@@ -129,7 +132,7 @@ struct PerformScreen: View {
                 for (i, t) in [16.0, 48.0, 80.0, 112.0].enumerated() where model.decks[d].hotcues[i] == nil {
                     model.send(.hotcue(deck: d, index: i, action: .set, seconds: t + Double(d) * 8))
                 }
-                model.send(.seek(deck: d, seconds: 60 + Double(d) * 30))
+                model.send(.seek(deck: d, seconds: d == 0 && want.count > 1 ? Double(want[1]) ?? 60 : 60 + Double(d) * 30))
             }
             model.setPitch(1, -0.12)
             if play {

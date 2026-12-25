@@ -146,8 +146,41 @@ import Testing
             #expect(Self.near(ahead, want[band]), "band \(band) is \(ahead)")
             #expect(Self.near(behind, want[band] * (band == 2 ? 0.33 : 0.55)), "band \(band), played, is \(behind)")
         }
-        let blue = try Self.lane(Self.deck(), band: 1, gen: 1) { $0.blue = true }
+        let blue = try Self.lane(Self.deck(), band: 1, gen: 1) { $0.colours = .blue }
         #expect(Self.near(Self.rgb(blue, 900, 40), SIMD3(0.486, 0.784, 1.0)))
+    }
+
+    /// [waveblend] Blended: one shape, its colour mixed from the bands. Bass alone, mids alone and highs alone land on
+    /// their own hues (red-orange, green, blue); bass with mids is between the two; a saved choice loads; the default.
+    @Test func blendedColoursFollowWhatSounds() throws {
+        let hue = PerformWaveRenderer.blendRGB
+        #expect(hue[0].x == 1 && hue[0].y < 0.4 && hue[0].z < 0.4)   // bass: red-orange
+        #expect(hue[1].y > 0.8 && hue[1].x < 0.4 && hue[1].z < 0.4)  // mids: green
+        #expect(hue[2].z == 1 && hue[2].x < 0.3 && hue[2].y < 0.5)   // highs: blue
+        for band in 0..<3 {
+            let px = try Self.lane(Self.deck(), band: band, gen: 10 + UInt64(band)) { $0.colours = .blended }
+            let want = hue[band] / hue[band].max()
+            for y in [50, 40, 30] {   // the centre too: no other band's layer lies on it
+                #expect(Self.near(Self.rgb(px, 900, y), want), "band \(band) at y \(y) is \(Self.rgb(px, 900, y))")
+            }
+            #expect(Self.near(Self.rgb(px, 300, 40), want * 0.55), "played: dimmed")
+        }
+        // Bass and mids together: between red-orange and green, neither of them, and no blue.
+        let r = try #require(PerformWaveRenderer.shared)
+        var bytes = Data(count: 150 * 120 * 3)
+        for i in 0..<(150 * 120) { bytes[i * 3] = 255; bytes[i * 3 + 1] = 255 }
+        var inp = WaveInput(kind: .zoom, deck: 5, d: Self.deck(), ph: 30, zoom: 8, beatOffset: 0, loop: nil, gen: 0xEAD0020,
+                            wave: Waveform(binsPerSecond: 150, bytes: bytes), hover: false, hoverX: nil, scale: 2)
+        inp.offscreen = true; inp.colours = .blended
+        let px = [UInt8](try #require(PerformWaveView.pixels(r, [WaveLane(input: inp, y: 0, height: 100)], width: 1200, height: 100)))
+        let mix = Self.rgb(px, 900, 40)
+        #expect(mix.x > 0.9 && mix.y > 0.8 && mix.z < 0.5, "bass + mids is \(mix)")
+        // The choice: Blended unless something else was chosen (the earlier Blue switch counts).
+        #expect(PerformWaveLook.loadedColours(saved: nil, oldBlue: nil) == .blended)
+        #expect(PerformWaveLook.loadedColours(saved: nil, oldBlue: true) == .blue)
+        #expect(PerformWaveLook.loadedColours(saved: 0, oldBlue: true) == .bands)
+        #expect(PerformWaveLook.loadedColours(saved: 2, oldBlue: nil) == .blended)
+        #expect(PerformWaveLook.loadedColours(saved: 7, oldBlue: false) == .blended)
     }
 
     /// A dimmed lane: the waveform at half brightness, a hot cue on it as bright as ever.
