@@ -2,6 +2,17 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 39 · 2026-12-24 · 9b3aa837
+
+- **Waveforms are coloured by sound:** bass blue, mids amber, highs white, on the scrolling waveforms and the overviews. Settings › Waveforms can bring back the blue look.
+- **Waveforms zoom out twice as far,** to 256 seconds.
+- **The beat grid has three weights:** beats, bars, and a bold numbered line every 4 bars. It thins out smoothly as you zoom out.
+- **Hot cues stand out:** a numbered flag in the pad's colour at the top of the scrolling waveform, with a full-height line.
+- **Decks that aren't playing, or have their fader down, are dimmed** while another deck plays (Settings › Waveforms).
+- **Hide the controls your controller already has.** Settings › Perform screen chooses Always show, Hide when a controller is connected, or Always hide. The knobs, faders, pads and keys fold into one line of state per deck and the waveforms get the room. The CONTROLS key in Perform (⌥⌘C) shows or hides them for now without changing that setting. The master level and true peak stay on one thin line beside BEAT FX, and the folded BEAT FX line shows each effect's beat value.
+- **Mix focus** (FOCUS key, ⌥⌘F) hides the sidebar on Perform and keeps five rows of the track list: two decks' waveforms take about half the screen. Show sidebar still opens it there, and other screens keep the sidebar as you left it.
+- **Less text on Perform:** the effect help sentence and the list's how-to hints are tooltips once a deck is loaded.
+
 ## Release 38 · 2026-12-24 · 290f833b
 
 - **Fixed: Summit filled the Mac's memory.** Analyzing songs and separating stems left their working memory behind: 12 GB after an hour and a half, 24 GB overnight. It is now given back after every song, and a song needs about half as much while it is being worked on. Finding a new song's sections takes a little longer.
