@@ -18,6 +18,9 @@ released, and no new work started, until the user asks. Every item is as its sec
 State of `main`: Release 40 shipped (`90ad0e78`), plus one test-only commit (`aed31066`,
 `perform/engine/tests/sync_nudge.rs`) and this file. Only `ready/sync-tempo` exists as a release tag. Newest live build: 1446 (the sync branch below).
 
+Untracked files in `~/summit` that predate this session and were left alone: `android/.../data/CardSync.kt`, `src/`,
+`tests/`. Ask the user before committing or deleting them.
+
 ### 1.1 Tempo-only sync: built, waiting for the user's go to release
 - Branch `agent/sync-tempo`, tag `ready/sync-tempo` (`9f4babc8`), worktree `~/summit-wt/sync-tempo`. In live build 1446.
 - User's decision: SYNC matches tempo only and never moves the track (no phase/bar alignment, no jump on SYNC, start,
