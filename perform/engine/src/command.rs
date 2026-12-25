@@ -50,6 +50,21 @@ pub enum HotcueAction {
     Set,
     Trigger,
     Clear,
+    /// Pad released (used when Hot Cue Gate playback is enabled while paused).
+    Release,
+}
+
+/// Auto-Cue mode on track load (Pioneer CDJ / rekordbox).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoCueMode {
+    /// Cue at 0:00 (headless/test default).
+    #[default]
+    Off,
+    /// Skip leading silence to the first frame at or above −60 dBFS.
+    FirstAudio,
+    /// Jump to the track's first beat (falls back to FirstAudio when there is no grid).
+    FirstBeat,
 }
 
 /// Memory cue action (CDJ MEMORY / DELETE).
@@ -193,8 +208,23 @@ pub enum Command {
     LoopOut { deck: u8 },
     /// Exit the active loop, or re-enter the last one (jumping to its start).
     Reloop { deck: u8 },
-    /// Quantize: hot cues and loop points snap to the nearest beat.
+    /// Quantize: hot cues, cue set, and loop points snap to the nearest beat.
     Quantize { deck: u8, on: bool },
+    /// Hot Cue Gate playback while paused (rekordbox Performance mode): pressing a set Hot Cue
+    /// plays while held, returning to that Hot Cue on release; pressing PLAY while held latches.
+    HotcueGate { on: bool },
+    /// Auto-Cue on track load: skip leading silence to first audio (−60 dB), first beat, or off.
+    AutoCue { mode: AutoCueMode },
+    /// Active Loop: mark the current/last loop (or explicit start/end seconds) to auto-engage
+    /// whenever the playhead enters it; `on: false` clears the active loop flag.
+    ActiveLoop {
+        deck: u8,
+        on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<f64>,
+    },
     /// Stems (perform/STEMS.md): `stem` 0..3 = vocals, drums, bass, inst; `action` toggle | on |
     /// off | solo | reset (all on, full level); optional `level` 0..1 for that stem. Needs stems
     /// attached to the deck (silently kept for later otherwise; reset on every load).
@@ -333,7 +363,7 @@ impl Command {
             | Eject { deck } | VinylSpeed { deck, .. } | VinylTimes { deck, .. } | Reverse { deck, .. } | SlipReverse { deck, .. }
             | SyncMode { deck, .. } | Master { deck } | KeySync { deck, .. } | Key { deck, .. }
             | KeyShift { deck, .. } | BeatJump { deck, .. } | LoopIn { deck } | LoopOut { deck }
-            | Reloop { deck } | Quantize { deck, .. } | Stem { deck, .. } | Slip { deck, .. }
+            | Reloop { deck } | Quantize { deck, .. } | ActiveLoop { deck, .. } | Stem { deck, .. } | Slip { deck, .. }
             | MemoryCue { deck, .. } | CallCue { deck, .. } | CrossfaderAssign { deck, .. }
             | SyncGrid { deck, .. } | Colour { deck, .. } | Build { deck, .. } | BuildRelease { deck } | BuildHold { deck, .. } | FxPad { deck, .. } | StemPart { deck, .. } => Some(deck),
             _ => None,
@@ -373,6 +403,15 @@ impl Command {
             }
             // [crashproof] 0 = off, else at least 1/64 beat: a 1e-300-beat loop has zero length and hung the render
             Command::Loop { beats, .. } => beats.is_finite() && (beats == 0.0 || (MIN_LOOP_BEATS..=64.0).contains(&beats)),
+            Command::ActiveLoop { start, end, .. } => {
+                start.is_none_or(|s| s.is_finite() && s >= 0.0)
+                    && end.is_none_or(|e| e.is_finite() && e >= 0.0)
+                    && match (start, end) {
+                        (Some(s), Some(e)) => e > s,
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
             Command::Key { key, .. } => (-1..=23).contains(&key),
             Command::KeyShift { semitones, .. } => semitones.is_finite() && (-12.0..=12.0).contains(&semitones),
             Command::BeatJump { beats, .. } => beats.is_finite() && beats.abs() <= 512.0,
@@ -463,7 +502,7 @@ impl Command {
             }
             Command::PitchRange { percent, .. } => {
                 if !(percent > 0.0 && percent <= 100.0) {
-                    return Err(format!("pitch range must be 8, 16 or 50, got {percent}"));
+                    return Err(format!("pitch range must be in (0, 100] (e.g. 6, 10, 16 or 100), got {percent}"));
                 }
             }
             Command::Seek { seconds, .. } => finite(seconds, "seconds")?,
@@ -482,6 +521,11 @@ impl Command {
                 finite(beats, "beats")?;
                 if beats < 0.0 || beats > 64.0 || (beats > 0.0 && beats < MIN_LOOP_BEATS) {
                     return Err(format!("loop beats must be 0 (off) or 1/64..64, got {beats}"));
+                }
+            }
+            Command::ActiveLoop { .. } => {
+                if !self.is_valid() {
+                    return Err("active loop start/end must be both omitted or finite seconds with end > start >= 0".into());
                 }
             }
             Command::Key { key, .. } => {

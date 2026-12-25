@@ -58,6 +58,7 @@ fn cases() -> Vec<Case> {
     v.push(Case {
         name: "keylock_tempo_keyshift_stemfx".into(),
         cmds: vec![
+            Command::PitchRange { deck: 0, percent: 8.0 },
             Command::Keylock { deck: 0, on: true },
             Command::Pitch { deck: 0, value: 0.04 },
             Command::KeyShift { deck: 0, semitones: -2.0 },
@@ -68,7 +69,11 @@ fn cases() -> Vec<Case> {
         ],
         stems: true,
     });
-    v.push(Case { name: "varispeed_pitch".into(), cmds: vec![Command::Pitch { deck: 0, value: -0.06 }], stems: false });
+    v.push(Case {
+        name: "varispeed_pitch".into(),
+        cmds: vec![Command::PitchRange { deck: 0, percent: 8.0 }, Command::Pitch { deck: 0, value: -0.06 }],
+        stems: false,
+    });
     v.push(Case {
         name: "eq_filter_mixer".into(),
         cmds: vec![

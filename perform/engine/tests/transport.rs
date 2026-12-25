@@ -94,6 +94,7 @@ fn loop_test(keylock: bool) {
     assert!(t.beat_offset < 0.004 || t.beat_offset > 0.496, "grid offset {}", t.beat_offset);
     render(&mut core, 256);
     h.command(Command::Keylock { deck: 0, on: keylock }).unwrap();
+    h.command(Command::Quantize { deck: 0, on: true }).unwrap();
     h.command(Command::Seek { deck: 0, seconds: 1.1 }).unwrap();
     h.command(Command::Play { deck: 0 }).unwrap();
     render(&mut core, 256);
@@ -180,7 +181,7 @@ fn sync_tempo_and_phase() {
     assert!(!s.decks[1].synced && (s.decks[1].rate - 0.96).abs() < 1e-4, "kept tempo: rate {}", s.decks[1].rate);
     h.command(Command::Pitch { deck: 1, value: 0.1 }).unwrap();
     render(&mut core, 256);
-    assert!((snap(&mut h).decks[1].rate - 1.008).abs() < 1e-9);
+    assert!((snap(&mut h).decks[1].rate - 1.006).abs() < 1e-9);
     // Half/double time: 70 BPM track syncs to 140 at ×2 → rate 1.0.
     let (mut core, mut h) = common::core();
     load(&mut h, 0, clicks(140.0, 0.0, 10.0), Some(140.0));
@@ -198,14 +199,17 @@ fn pitch_and_range() {
     render(&mut core, 256);
     h.command(Command::Pitch { deck: 0, value: 1.0 }).unwrap();
     render(&mut core, 256);
-    assert!((snap(&mut h).decks[0].rate - 1.08).abs() < 1e-9, "default range ±8%");
+    assert!((snap(&mut h).decks[0].rate - 1.06).abs() < 1e-9, "default range ±6%");
+    h.command(Command::PitchRange { deck: 0, percent: 10.0 }).unwrap();
+    render(&mut core, 256);
+    assert!((snap(&mut h).decks[0].rate - 1.10).abs() < 1e-9);
     h.command(Command::PitchRange { deck: 0, percent: 16.0 }).unwrap();
     render(&mut core, 256);
     assert!((snap(&mut h).decks[0].rate - 1.16).abs() < 1e-9);
-    h.command(Command::PitchRange { deck: 0, percent: 50.0 }).unwrap();
+    h.command(Command::PitchRange { deck: 0, percent: 100.0 }).unwrap();
     h.command(Command::Pitch { deck: 0, value: -0.5 }).unwrap();
     render(&mut core, 256);
-    assert!((snap(&mut h).decks[0].rate - 0.75).abs() < 1e-9);
+    assert!((snap(&mut h).decks[0].rate - 0.5).abs() < 1e-9);
 }
 
 fn rendered_freq(keylock: bool, pitch: f64, range: f64) -> (f64, f64) {

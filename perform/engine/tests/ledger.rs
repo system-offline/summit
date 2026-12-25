@@ -58,7 +58,7 @@ fn stretch_key_and_src_from_engine_state() {
     e.load_track(1, Track::from_samples(sine(440.0, 4.0, 0.25), SR, Some(120.0)), "b").unwrap();
     wait_ready(&e, 0);
     wait_ready(&e, 1);
-    // deck A: keylock, +8 % (range 16), key shift −1.25 st; deck B: varispeed −4 %
+    // deck A: keylock, +8 % (range 16), key shift −1.25 st; deck B: varispeed −3 % (default ±6 %)
     for c in [
         Command::PitchRange { deck: 0, percent: 16.0 },
         Command::Keylock { deck: 0, on: true },
@@ -85,8 +85,8 @@ fn stretch_key_and_src_from_engine_state() {
     assert_eq!(a.level, "red"); // 0.7 × (0.08 + 0.8)
     let b = &l.decks[1];
     let vs = b.items.iter().find(|i| i.kind == Kind::Varispeed).expect("varispeed line");
-    assert!((vs.value + 4.0).abs() < 0.05, "{vs:?}");
-    assert!((vs.a.unwrap() - 12.0 * 0.96f64.log2()).abs() < 0.01);
+    assert!((vs.value + 3.0).abs() < 0.05, "{vs:?}");
+    assert!((vs.a.unwrap() - 12.0 * 0.97f64.log2()).abs() < 0.01);
     assert_eq!(b.level, "info");
     assert!(b.items.iter().all(|i| i.kind != Kind::FileSrc));
     // null output: no device, so no output SRC line

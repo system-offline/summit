@@ -81,6 +81,7 @@ fn loop_seams_are_click_free() {
     unity_mixer(&mut h);
     load(&mut h, 0, sine(437.0, 30.0, amp), Some(123.0));
     render(&mut core, 256);
+    h.command(Command::Quantize { deck: 0, on: true }).unwrap();
     h.command(Command::Play { deck: 0 }).unwrap();
     render(&mut core, secs(0.3));
     h.command(Command::Loop { deck: 0, beats: 0.25 }).unwrap();

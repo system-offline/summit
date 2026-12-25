@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::command::{HotcueAction, JogMode};
+use crate::command::{AutoCueMode, HotcueAction, JogMode};
 use crate::dsp::{eq_gain_in, fader_gain, DjEq, Isolator, Smooth};
 use crate::interp::{self, SincTable};
 use crate::phases::Phases;
@@ -93,6 +93,13 @@ pub const STRETCH_BIAS_S: f64 = 0.009;
 /// Memory cues per deck.
 pub const MEMORY_CUES: usize = 32;
 
+/// Which loop boundary is currently being trimmed with the jog wheel (CDJ LOOP IN/OUT ADJUST).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopAdjust {
+    In,
+    Out,
+}
+
 #[cfg(feature = "keylock")]
 type Stretcher = signalsmith_stretch::Stretch;
 
@@ -178,12 +185,34 @@ pub struct Deck {
     // cues and loops (frames)
     pub cue_point: f64,
     pub hotcues: [f64; 8],
+    /// Hot Cue Gate playback while paused (rekordbox Performance mode).
+    pub hotcue_gate: bool,
+    hotcue_gate_idx: Option<usize>,
+    hotcue_gate_pos: f64,
+    /// Quantized hot cue jump scheduled for the next grid boundary: `(fire_at_frame, target_frame)`.
+    quant_hotcue: Option<(f64, f64)>,
+    /// Auto-Cue mode on track load (FirstAudio / FirstBeat / Off).
+    pub auto_cue: AutoCueMode,
+    auto_cue_applied: bool,
+    /// CDJ-mode paused jog frame-stutter audition (~13.3 ms = 1/75 s CD frame).
+    stutter_ttl: f64,
+    stutter_anchor: f64,
+    stutter_phase: f64,
+    stutter_old_pos: f64,
+    stutter_xf_left: usize,
+    stutter_xf_len: usize,
+    stutter_active: bool,
     pub loop_: Option<(f64, f64)>,
     pub loop_beats: f64,
     /// Manual loop: in point set by LOOP IN, waiting for LOOP OUT.
     loop_in_mark: Option<f64>,
+    /// Loop In / Out Adjust mode: jog wheel trims the selected loop boundary.
+    pub loop_adjust: Option<LoopAdjust>,
     /// Last loop (for RELOOP after exit).
     last_loop: Option<(f64, f64, f64)>,
+    /// Active Loop: saved loop `(start, end, beats)` that auto-engages when playhead enters it.
+    pub active_loop: Option<(f64, f64, f64)>,
+    active_loop_armed: bool,
     pub quantize: bool,
     /// Memory cues (frames), sorted, `memory_n` used.
     pub memory: [f64; MEMORY_CUES],
@@ -492,7 +521,7 @@ impl Deck {
             grid_mode: GridMode::Static,
             sync_drive: false,
             rate: 1.0,
-            range: 0.08,
+            range: 0.06,
             keylock: false,
             synced: false,
             resync: false,
@@ -507,8 +536,24 @@ impl Deck {
             reverse: false,
             legacy_interp: false,
             ramp_t: 0.0,
+            hotcue_gate: false,
+            hotcue_gate_idx: None,
+            hotcue_gate_pos: 0.0,
+            quant_hotcue: None,
+            auto_cue: AutoCueMode::Off,
+            auto_cue_applied: false,
+            stutter_ttl: 0.0,
+            stutter_anchor: 0.0,
+            stutter_phase: 0.0,
+            stutter_old_pos: 0.0,
+            stutter_xf_left: 0,
+            stutter_xf_len: ((0.002 * sample_rate as f64) as usize).max(1),
+            stutter_active: false,
             loop_in_mark: None,
+            loop_adjust: None,
             last_loop: None,
+            active_loop: None,
+            active_loop_armed: false,
             quantize: false,
             key: -1,
             key_shift: 0.0,
@@ -662,7 +707,16 @@ impl Deck {
                 (self.lane_g, self.lane_in, self.lane_left, self.lane_dry) = (1.0, 1.0, 0, 0);
             }
             if self.running {
-                if self.using_stretch {
+                if self.stutter_active && !self.playing && !self.preview && !self.scratch {
+                    self.render_stutter(chunk, m);
+                    self.apply_fade(chunk, m, false);
+                    if lanes {
+                        for k in 0..crate::fx::LANES {
+                            self.lane_buf[k][..2 * m].fill(0.0);
+                        }
+                        self.run_lanes(chunk, m, fx, false);
+                    }
+                } else if self.using_stretch {
                     self.render_stretch(chunk, m, lanes, fx);
                     if self.prime_wait {
                         self.fade = 0.0; // (silent chunk: fade in from the first one with sound)
@@ -870,6 +924,13 @@ impl Deck {
         if let Some(old) = self.grids.replace(g) {
             self.push_grid_garbage(old);
         }
+        // If FirstBeat Auto-Cue ran before the analyzed grid arrived, refine the cue point to beat 1.
+        if self.auto_cue == AutoCueMode::FirstBeat && self.auto_cue_applied && !self.playing && !self.running && self.loaded() {
+            let start = self.auto_cue_frame();
+            self.pos = start;
+            self.cue_point = start;
+            self.scratch_target = start;
+        }
     }
     pub fn push_grid_garbage(&mut self, g: Arc<GridSet>) {
         for slot in self.grid_garbage.iter_mut() {
@@ -1005,11 +1066,31 @@ impl Deck {
         }
     }
 
+    fn auto_cue_frame(&self) -> f64 {
+        let end = self.frames();
+        match self.auto_cue {
+            AutoCueMode::Off => 0.0,
+            AutoCueMode::FirstAudio => self.track.as_ref().map(|t| t.first_audio_frame as f64).unwrap_or(0.0).clamp(0.0, end),
+            AutoCueMode::FirstBeat => self
+                .grid()
+                .map(|g| g.frame_at(0.0).clamp(0.0, end))
+                .unwrap_or_else(|| self.track.as_ref().map(|t| t.first_audio_frame as f64).unwrap_or(0.0).clamp(0.0, end)),
+        }
+    }
+
     fn reset_for_new_track(&mut self) {
-        self.pos = 0.0;
+        let start = self.auto_cue_frame();
+        self.pos = start;
+        self.scratch_target = start;
         self.hold = 0.0;
         self.playing = false;
         self.preview = false;
+        self.hotcue_gate_idx = None;
+        self.quant_hotcue = None;
+        self.auto_cue_applied = self.auto_cue != AutoCueMode::Off;
+        self.stutter_ttl = 0.0;
+        self.stutter_active = false;
+        self.stutter_xf_left = 0;
         self.scratch = false;
         self.bend = 0.0;
         self.vel = 0.0;
@@ -1018,12 +1099,15 @@ impl Deck {
         self.xf_left = 0;
         // XDJ-AZ: reverse does not carry over to the next track (manual p.69).
         self.reverse = false;
-        self.cue_point = 0.0;
+        self.cue_point = start;
         self.hotcues = [NO_CUE; 8];
         self.loop_ = None;
         self.loop_beats = 0.0;
         self.loop_in_mark = None;
+        self.loop_adjust = None;
         self.last_loop = None;
+        self.active_loop = None;
+        self.active_loop_armed = false;
         self.memory = [NO_CUE; MEMORY_CUES];
         self.memory_n = 0;
         self.slip_pos = None;
@@ -1038,7 +1122,17 @@ impl Deck {
     fn want_stretch(&self) -> bool {
         #[cfg(feature = "keylock")]
         {
-            (self.keylock || self.key_shift != 0.0) && !self.scratch && !self.reverse && !self.ramping() && self.stretch.is_some()
+            let tempo = self.tempo();
+            let shifted = self.key_shift.abs() >= 1e-6;
+            // Transparent bypass at exact 0.00% pitch (|tempo - 1.0| < 1e-4) and no key shift,
+            // and bypass near 0.0 speed (WIDE -100%) where time-stretching is undefined.
+            let stretched = self.keylock && (tempo - 1.0).abs() >= 1e-4;
+            (stretched || shifted)
+                && tempo >= 0.05
+                && !self.scratch
+                && !self.reverse
+                && !self.ramping()
+                && self.stretch.is_some()
         }
         #[cfg(not(feature = "keylock"))]
         {
@@ -1050,6 +1144,10 @@ impl Deck {
 
     pub fn play(&mut self) {
         self.slip_paused = false;
+        self.hotcue_gate_idx = None;
+        self.auto_cue_applied = false;
+        self.stutter_ttl = 0.0;
+        self.stutter_active = false;
         if self.loaded() {
             if self.pos >= self.frames() - 1.0 && !self.reverse {
                 return;
@@ -1070,13 +1168,19 @@ impl Deck {
         }
         self.playing = false;
         self.preview = false;
+        self.hotcue_gate_idx = None;
+        self.quant_hotcue = None;
+        self.stutter_ttl = 0.0;
+        self.stutter_active = false;
     }
     pub fn toggle_play(&mut self) {
         if self.playing {
             self.pause()
         } else if self.preview {
-            // Play pressed while previewing from cue: latch play.
+            // Play pressed while previewing from CUE or a held Hot Cue (gate mode): latch continuous playback.
             self.slip_paused = false;
+            self.hotcue_gate_idx = None;
+            self.auto_cue_applied = false;
             self.playing = true;
         } else {
             self.play()
@@ -1089,12 +1193,18 @@ impl Deck {
     }
 
     /// CDJ cue. Playing: back to cue and stop. Stopped at cue: preview while held. Stopped
-    /// elsewhere: set the cue here. Release while previewing: back to cue.
+    /// elsewhere: set the cue here (quantized to the nearest beat when Quantize is on).
+    /// Release while previewing: back to cue.
     pub fn cue(&mut self, down: bool) {
         if !self.loaded() {
             return;
         }
+        self.auto_cue_applied = false;
+        self.stutter_ttl = 0.0;
+        self.stutter_active = false;
         if down {
+            self.hotcue_gate_idx = None;
+            self.quant_hotcue = None;
             if self.playing {
                 self.playing = false;
                 self.preview = false;
@@ -1104,9 +1214,9 @@ impl Deck {
                 self.jump(self.cue_point);
                 self.preview = true;
             } else {
-                self.cue_point = self.target_pos();
+                self.cue_point = self.quantized(self.target_pos());
             }
-        } else if self.preview {
+        } else if self.preview && self.hotcue_gate_idx.is_none() {
             self.preview = false;
             if !self.playing {
                 self.jump(self.cue_point);
@@ -1116,6 +1226,10 @@ impl Deck {
 
     pub fn seek(&mut self, seconds: f64) {
         if self.loaded() {
+            self.auto_cue_applied = false;
+            self.quant_hotcue = None;
+            self.stutter_ttl = 0.0;
+            self.stutter_active = false;
             self.leave_loop_for(seconds * self.sr);
             self.jump(seconds * self.sr);
         }
@@ -1132,6 +1246,7 @@ impl Deck {
         self.last_loop = Some((s, e, self.loop_beats));
         self.loop_ = None;
         self.loop_beats = 0.0;
+        self.loop_adjust = None;
         if !self.slip_active() {
             self.slip_pos = None; // (asked for this place: don't slip back)
         }
@@ -1185,22 +1300,67 @@ impl Deck {
         if !self.loaded() {
             return;
         }
+        self.auto_cue_applied = false;
         let per_tick = JOG_SECONDS_PER_REV / JOG_TICKS_PER_REV * self.sr;
+        // Loop In/Out Adjust: turning the jog wheel trims the selected loop boundary.
+        if let (Some(adj), Some((s, e))) = (self.loop_adjust, self.loop_) {
+            if matches!(mode, JogMode::Scratch | JogMode::Nudge) {
+                let shift = delta * per_tick;
+                let end_max = self.frames();
+                let (ns, ne) = match adj {
+                    LoopAdjust::In => ((s + shift).clamp(0.0, (e - MIN_LOOP_FRAMES).max(0.0)), e),
+                    LoopAdjust::Out => (s, (e + shift).clamp((s + MIN_LOOP_FRAMES).min(end_max), end_max)),
+                };
+                if ne - ns >= MIN_LOOP_FRAMES {
+                    let was = self.loop_;
+                    self.loop_ = Some((ns, ne));
+                    self.loop_beats = match self.grid() {
+                        Some(g) => g.beat_at(ne) - g.beat_at(ns),
+                        None => (ne - ns) / (0.5 * self.sr),
+                    };
+                    self.last_loop = Some((ns, ne, self.loop_beats));
+                    let p = self.target_pos();
+                    if p >= ne || p < ns {
+                        self.jump(wrap_into(p, ns, ne));
+                    }
+                    self.loop_changed(was);
+                }
+                return;
+            }
+        }
+        let paused_audition = |this: &mut Self, d: f64| {
+            let new_pos = (this.target_pos() + d * per_tick).clamp(0.0, this.frames());
+            let old_read = this.stutter_anchor + this.stutter_phase;
+            this.pos = new_pos;
+            this.scratch_target = new_pos;
+            this.pending_jump = None;
+            this.pending_shift = 0.0;
+            if this.stutter_active && this.running {
+                this.stutter_old_pos = old_read;
+                this.stutter_xf_left = this.stutter_xf_len;
+            } else {
+                this.stutter_phase = 0.0;
+                this.stutter_xf_left = 0;
+            }
+            this.stutter_anchor = new_pos;
+            this.stutter_ttl = 0.08 * this.sr;
+            this.stutter_active = true;
+        };
         match mode {
             JogMode::Scratch => {
                 if self.scratch {
                     self.scratch_target += delta * per_tick;
-                } else if self.running {
+                } else if self.playing || self.preview {
                     self.nudge(delta);
                 } else {
-                    self.jump(self.target_pos() + delta * per_tick);
+                    paused_audition(self, delta);
                 }
             }
             JogMode::Nudge => {
-                if self.running && !self.scratch {
+                if (self.playing || self.preview) && !self.scratch {
                     self.nudge(delta);
-                } else if !self.running {
-                    self.jump(self.target_pos() + delta * per_tick);
+                } else if !self.playing && !self.preview && !self.scratch {
+                    paused_audition(self, delta);
                 }
             }
             JogMode::Seek => {
@@ -1212,7 +1372,8 @@ impl Deck {
     }
 
     fn nudge(&mut self, delta: f64) {
-        self.bend = (self.bend + delta * 0.02).clamp(-0.5, 0.5);
+        // Realistic CDJ/FLX10 outer-ring pitch bend: gentle response, clamped to ±18%.
+        self.bend = (self.bend + delta * 0.007).clamp(-0.18, 0.18);
     }
 
     pub fn jog_touch(&mut self, down: bool) {
@@ -1221,6 +1382,8 @@ impl Deck {
             return;
         }
         if down && !self.scratch {
+            self.stutter_ttl = 0.0;
+            self.stutter_active = false;
             self.slip_begin();
             self.scratch = true;
             self.scratch_target = self.pos; // (a jump still to land takes it along)
@@ -1240,18 +1403,18 @@ impl Deck {
     }
 
     pub fn set_pitch(&mut self, value: f64) {
-        self.rate = 1.0 + value.clamp(-1.0, 1.0) * self.range;
+        self.rate = (1.0 + value.clamp(-1.0, 1.0) * self.range).clamp(0.0, MAX_TEMPO);
         self.synced = false;
     }
     pub fn set_range(&mut self, percent: f64) {
         // Keep the fader position, change what it means (Mixxx/rekordbox behaviour).
         let p = self.pitch().clamp(-1.0, 1.0);
         self.range = percent / 100.0;
-        self.rate = 1.0 + p * self.range;
+        self.rate = (1.0 + p * self.range).clamp(0.0, MAX_TEMPO);
         self.synced = false;
     }
     pub fn set_rate(&mut self, rate: f64) {
-        self.rate = rate.clamp(0.25, MAX_TEMPO / 1.5);
+        self.rate = rate.clamp(0.0, MAX_TEMPO / 1.5);
     }
     pub fn set_vinyl(&mut self, v: Vinyl) {
         self.vinyl = v;
@@ -1327,11 +1490,19 @@ impl Deck {
         if !self.loaded() {
             return;
         }
+        if self.loop_.is_some() {
+            self.loop_adjust = if self.loop_adjust == Some(LoopAdjust::In) { None } else { Some(LoopAdjust::In) };
+            return;
+        }
         self.loop_in_mark = Some(self.quantized(self.target_pos()));
     }
 
     pub fn loop_out(&mut self) {
         if !self.loaded() {
+            return;
+        }
+        if self.loop_.is_some() {
+            self.loop_adjust = if self.loop_adjust == Some(LoopAdjust::Out) { None } else { Some(LoopAdjust::Out) };
             return;
         }
         let Some(s) = self.loop_in_mark else { return };
@@ -1391,12 +1562,48 @@ impl Deck {
             self.last_loop = Some((s, e, self.loop_beats));
             self.loop_ = None;
             self.loop_beats = 0.0;
+            self.loop_adjust = None;
             self.loop_changed(Some((s, e)));
         } else if let Some((s, e, beats)) = self.last_loop {
             self.slip_begin();
             self.loop_ = Some((s, e));
             self.loop_beats = beats;
+            self.loop_adjust = None;
             self.jump(s);
+        }
+    }
+
+    /// Active Loop: mark the current/last loop (or explicit start/end seconds) to auto-engage
+    /// whenever the playhead enters it.
+    pub fn set_active_loop(&mut self, on: bool, start_s: Option<f64>, end_s: Option<f64>) {
+        if !on {
+            self.active_loop = None;
+            self.active_loop_armed = false;
+            return;
+        }
+        if !self.loaded() {
+            return;
+        }
+        if let (Some(s), Some(e)) = (start_s, end_s) {
+            let end_max = self.frames();
+            let sf = (s * self.sr).clamp(0.0, end_max);
+            let ef = (e * self.sr).clamp(0.0, end_max);
+            if ef - sf >= MIN_LOOP_FRAMES {
+                let beats = match self.grid() {
+                    Some(g) => g.beat_at(ef) - g.beat_at(sf),
+                    None => (ef - sf) / (0.5 * self.sr),
+                };
+                self.active_loop = Some((sf, ef, beats));
+                let p = self.target_pos();
+                self.active_loop_armed = p < sf || p >= ef;
+            }
+        } else if let Some((s, e)) = self.loop_ {
+            self.active_loop = Some((s, e, self.loop_beats));
+            self.active_loop_armed = false;
+        } else if let Some((s, e, b)) = self.last_loop {
+            self.active_loop = Some((s, e, b));
+            let p = self.target_pos();
+            self.active_loop_armed = p < s || p >= e;
         }
     }
 
@@ -1539,6 +1746,8 @@ impl Deck {
         self.loop_ = src.loop_;
         self.loop_beats = src.loop_beats;
         self.last_loop = src.last_loop;
+        self.active_loop = src.active_loop;
+        self.active_loop_armed = src.active_loop_armed;
         self.reverse = src.reverse;
         self.jump(src.target_pos());
         if src.playing {
@@ -1633,6 +1842,7 @@ impl Deck {
         if !self.loaded() || index >= 8 {
             return;
         }
+        self.auto_cue_applied = false;
         match action {
             HotcueAction::Set => {
                 let at = seconds.map(|s| s * self.sr).unwrap_or_else(|| self.quantized(self.target_pos()));
@@ -1642,23 +1852,83 @@ impl Deck {
                 let h = self.hotcues[index];
                 if h.is_nan() {
                     self.hotcues[index] = self.quantized(self.target_pos());
+                } else if !self.playing && self.hotcue_gate {
+                    // Hot Cue Gate while paused (rekordbox Performance mode): play only while held.
+                    self.stutter_ttl = 0.0;
+                    self.stutter_active = false;
+                    self.quant_hotcue = None;
+                    self.leave_loop_for(h);
+                    self.hotcue_gate_idx = Some(index);
+                    self.hotcue_gate_pos = h;
+                    self.preview = true;
+                    self.jump(h);
+                } else if self.playing && self.quantize {
+                    // Quantized Hot Cue trigger while playing: snap to 1/4-beat grid cleanly.
+                    // Slightly early (< 1/8 beat before next 1/4-beat grid tick): schedule jump at grid tick.
+                    // Slightly late (< 1/8 beat after last 1/4-beat grid tick): jump immediately preserving beat phase.
+                    self.quant_hotcue = None;
+                    if let Some(g) = self.grid() {
+                        let cur_p = self.target_pos();
+                        let cur_beat = g.beat_at(cur_p);
+                        const Q_STEP: f64 = 0.25;
+                        let nearest_q = (cur_beat / Q_STEP).round() * Q_STEP;
+                        let err_beats = cur_beat - nearest_q;
+                        if err_beats < -1e-4 {
+                            let fire_at = g.frame_at(nearest_q).clamp(0.0, self.frames());
+                            if fire_at > cur_p + 0.5 && self.loop_.is_none_or(|(_, le)| fire_at < le) {
+                                self.quant_hotcue = Some((fire_at, h));
+                                return;
+                            }
+                            self.leave_loop_for(h);
+                            self.jump(h);
+                        } else if err_beats > 1e-4 {
+                            let target = self.beats_from(h, err_beats).clamp(0.0, self.frames());
+                            self.leave_loop_for(target);
+                            self.jump(target);
+                        } else {
+                            self.leave_loop_for(h);
+                            self.jump(h);
+                        }
+                    } else {
+                        self.leave_loop_for(h);
+                        self.jump(h);
+                    }
+                    self.play();
                 } else {
+                    self.quant_hotcue = None;
                     self.leave_loop_for(h);
                     self.jump(h);
                     self.play();
                 }
             }
-            HotcueAction::Clear => self.hotcues[index] = NO_CUE,
+            HotcueAction::Release => {
+                if self.hotcue_gate_idx == Some(index) {
+                    self.hotcue_gate_idx = None;
+                    if self.preview && !self.playing {
+                        self.preview = false;
+                        self.jump(self.hotcue_gate_pos);
+                    }
+                }
+            }
+            HotcueAction::Clear => {
+                self.hotcues[index] = NO_CUE;
+                if self.hotcue_gate_idx == Some(index) {
+                    self.hotcue_gate_idx = None;
+                    if self.preview && !self.playing {
+                        self.preview = false;
+                    }
+                }
+            }
         }
     }
 
-    /// Where a beat loop pressed now starts: the nearest beat.
+    /// Where a beat loop pressed now starts: snapped to the nearest beat when Quantize is on,
+    /// or the exact playhead position when Quantize is off (allowing off-grid beat loops).
     fn loop_start(&self) -> f64 {
-        let p = self.target_pos();
-        self.grid().map(|g| g.nearest_beat(p)).unwrap_or(p).max(0.0)
+        self.quantized(self.target_pos()).max(0.0)
     }
 
-    /// Beat loop of `beats` beats (0 = exit). Starts on the nearest beat of the grid.
+    /// Beat loop of `beats` beats (0 = exit). Starts on the nearest beat when Quantize is on.
     pub fn set_loop(&mut self, beats: f64) {
         if !self.loaded() {
             return;
@@ -1670,6 +1940,7 @@ impl Deck {
             }
             self.loop_ = None;
             self.loop_beats = 0.0;
+            self.loop_adjust = None;
             self.loop_changed(was);
             return;
         }
@@ -1753,15 +2024,49 @@ impl Deck {
         !self.scratch && self.ramp_t > 0.0 && (self.goal() - self.vel).abs() > RAMP_SNAP
     }
 
-    /// Wants sound: playing, previewing, held/scratched, or still coasting down under the brake.
+    /// Wants sound: playing, previewing, held/scratched, coasting under the brake, or CDJ jog stutter.
     fn want_running(&self) -> bool {
-        let motor = self.playing || self.preview;
+        let motor = (self.playing || self.preview) && self.tempo() > 1e-4;
         let coasting = !motor && !self.scratch && self.ramp_t > 0.0 && self.vel != 0.0;
-        self.loaded() && (motor || self.scratch || coasting)
+        let stuttering = !self.playing && !self.preview && !self.scratch && self.stutter_ttl > 0.0;
+        self.loaded() && (motor || self.scratch || coasting || stuttering)
     }
 
     fn control(&mut self, m: usize) {
         self.slip_control(m);
+        // Active Loop auto-engage when the playhead enters the saved loop region.
+        if let Some((as_, ae, ab)) = self.active_loop {
+            let p = self.target_pos();
+            if self.loop_.is_none() {
+                if p < as_ || p >= ae {
+                    self.active_loop_armed = true;
+                } else if self.playing && self.active_loop_armed {
+                    self.active_loop_armed = false;
+                    self.slip_begin();
+                    self.loop_ = Some((as_, ae));
+                    self.loop_beats = ab;
+                    self.last_loop = Some((as_, ae, ab));
+                    self.loop_changed(None);
+                }
+            }
+        }
+        // Scheduled quantized Hot Cue trigger: fire cleanly on the 1/4-beat grid tick.
+        if let Some((fire_at, target)) = self.quant_hotcue {
+            if !self.playing || self.pending_load.is_some() || self.pending_unload {
+                self.quant_hotcue = None;
+            } else if self.pos + 0.5 * m as f64 * self.tempo() >= fire_at {
+                self.quant_hotcue = None;
+                self.leave_loop_for(target);
+                self.jump(target);
+            }
+        }
+        // CDJ paused jog frame-stutter timer.
+        if self.playing || self.preview || self.scratch || self.pending_load.is_some() || self.pending_unload {
+            self.stutter_ttl = 0.0;
+            self.stutter_active = false;
+        } else if self.stutter_ttl > 0.0 {
+            self.stutter_ttl = (self.stutter_ttl - m as f64).max(0.0);
+        }
         if self.hold > 0.0 {
             if self.hold >= 0.5 * m as f64 && self.want_running() && !self.scratch {
                 self.hold -= m as f64;
@@ -1859,6 +2164,7 @@ impl Deck {
                     self.running = false;
                     self.vel = 0.0;
                     self.xf_left = 0;
+                    self.stutter_active = false;
                 }
             }
         }
@@ -1958,8 +2264,9 @@ impl Deck {
                 self.scratch_target += 0.5 * (r0 + r1) * m as f64;
                 self.touch_residual = r1;
             }
-            let want_vel = ((self.scratch_target - self.pos) / (0.02 * self.sr)).clamp(-MAX_SCRATCH, MAX_SCRATCH);
-            self.scratch_vel += (want_vel - self.scratch_vel) * 0.35;
+            let want_vel = ((self.scratch_target - self.pos) / (0.007 * self.sr)).clamp(-MAX_SCRATCH, MAX_SCRATCH);
+            let k = 1.0 - (-dt / 0.0025).exp();
+            self.scratch_vel += (want_vel - self.scratch_vel) * k;
             self.vel = if self.running { self.scratch_vel } else { 0.0 };
             return;
         }
@@ -2064,6 +2371,59 @@ impl Deck {
         }
         self.playing = false;
         self.preview = false;
+    }
+
+    /// CDJ-mode paused jog audition: loops a ~13.3 ms (1/75 s) CD frame around `stutter_anchor`
+    /// with overlap crossfading so the DJ can cue transients by ear with zero clicks and zero heap allocs.
+    fn render_stutter(&mut self, chunk: &mut [f32], m: usize) {
+        let Some(track) = self.track.as_ref() else {
+            chunk.fill(0.0);
+            return;
+        };
+        let s = &track.samples;
+        let frames = track.frames;
+        let frame_len = (self.sr / 75.0).round().max(64.0);
+        let xf = (0.002 * self.sr).min(frame_len * 0.25).max(1.0);
+        let stems = if self.stems.active() && !self.legacy_interp { self.stems.set.as_deref() } else { None };
+        let co = if stems.is_some() { self.stems.coefs() } else { [1.0, 0.0, 0.0, 0.0] };
+        let sample_at = |p: f64| -> [f32; 2] {
+            if p < 0.0 {
+                return [0.0, 0.0];
+            }
+            let i = p as usize;
+            if i >= frames {
+                return [0.0, 0.0];
+            }
+            match stems {
+                Some(st) => crate::stems::frame(s, st, &co, i),
+                None => [s[2 * i], s[2 * i + 1]],
+            }
+        };
+        let xf_len = self.stutter_xf_len.max(1) as f32;
+        for f in 0..m {
+            let ph = self.stutter_phase;
+            let a = sample_at(self.stutter_anchor + ph);
+            let mut y = if ph < xf {
+                let b = sample_at(self.stutter_anchor + frame_len + ph);
+                let g = fade_in((ph / xf) as f32);
+                [b[0] + (a[0] - b[0]) * g, b[1] + (a[1] - b[1]) * g]
+            } else {
+                a
+            };
+            if self.stutter_xf_left > 0 {
+                let old = sample_at(self.stutter_old_pos);
+                let g = fade_in(1.0 - self.stutter_xf_left as f32 / xf_len);
+                y = [old[0] + (y[0] - old[0]) * g, old[1] + (y[1] - old[1]) * g];
+                self.stutter_old_pos += 1.0;
+                self.stutter_xf_left -= 1;
+            }
+            chunk[2 * f] = y[0];
+            chunk[2 * f + 1] = y[1];
+            self.stutter_phase += 1.0;
+            if self.stutter_phase >= frame_len {
+                self.stutter_phase -= frame_len;
+            }
+        }
     }
 
     fn render_vari(&mut self, chunk: &mut [f32], m: usize, lanes: bool) {
@@ -3091,6 +3451,12 @@ impl Deck {
             grid_confidence: g.map(|g| g.confidence).unwrap_or(0.0),
             grid_unsure: g.is_some_and(|g| g.unsure_at(here)),
             sync_error_ms: f64::NAN,
+            active_loop: self.active_loop.is_some(),
+            loop_adjust: match self.loop_adjust {
+                None => 0,
+                Some(LoopAdjust::In) => 1,
+                Some(LoopAdjust::Out) => 2,
+            },
         }
     }
 }

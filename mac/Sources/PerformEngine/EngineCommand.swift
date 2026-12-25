@@ -3,7 +3,7 @@ import Foundation
 
 public enum JogMode: Int32, Sendable, Codable { case scratch = 0, nudge = 1, seek = 2 }
 public enum EQBand: Int32, Sendable, Codable, CaseIterable { case low = 0, mid = 1, high = 2 }
-public enum HotcueAction: Int32, Sendable, Codable { case set = 0, trigger = 1, clear = 2 }
+public enum HotcueAction: Int32, Sendable, Codable { case set = 0, trigger = 1, clear = 2, release = 3 }
 public enum HeadphoneMode: Int32, Sendable, Codable { case blend = 0, split = 1 }
 public enum CrossfaderSide: UInt8, Sendable, Codable, CaseIterable {
     case a = 0, thru = 1, b = 2
@@ -26,7 +26,7 @@ public enum EngineCommand: Sendable, Equatable {
     case jogTouch(deck: Int, down: Bool)
     /// Pitch fader −1...1 (scaled by the range). The controller's top is −.
     case pitch(deck: Int, value: Double)
-    /// 8, 16 or 50 percent.
+    /// 6, 10, 16 or 100 (WIDE) percent.
     case pitchRange(deck: Int, percent: Double)
     case keylock(deck: Int, on: Bool)
     case sync(deck: Int)
@@ -119,7 +119,7 @@ public enum EngineCommand: Sendable, Equatable {
         case .headphoneMode(let m): set("headphone_mode"); o["mode"] = m == .blend ? "blend" : "split"
         case .masterCue(let on): set("master_cue"); o["on"] = on
         case .hotcue(let d, let i, let a, let s):
-            set("hotcue", d); o["index"] = i; o["action"] = ["set", "trigger", "clear"][Int(a.rawValue)]
+            set("hotcue", d); o["index"] = i; o["action"] = ["set", "trigger", "clear", "release"][Int(a.rawValue)]
             if let s { o["seconds"] = s }
         case .loop(let d, let beats): set("loop", d); o["beats"] = beats
         case .eject(let d): set("eject", d)

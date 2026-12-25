@@ -144,14 +144,23 @@ enum PerfS {
     static var moreHelp: String { t("moreHelp", "Show hot cues and loops") }
     static var lessHelp: String { t("lessHelp", "Hide hot cues and loops") }
     static var tempoTitle: String { t("tempo", "TEMPO") }
-    static func tempoHelp(_ range: Int) -> String { t("tempoHelp", "Tempo fader (±{r}%): down = faster, like a CDJ. Drag or scroll; double-click resets. Controller: the pitch fader", ["r": range]) }
+    static func tempoHelp(_ range: Int) -> String {
+        let r = range >= 100 ? "WIDE (±100%)" : "±\(range)%"
+        return t("tempoHelp2", "Tempo fader ({r}): down = faster, like a CDJ. Drag or scroll; double-click resets. Controller: the pitch fader", ["r": r])
+    }
     static var loopTitle: String { t("loopTitle", "LOOP") }
-    static func loopHelp(_ n: Int) -> String { t("loopHelp", "Loop {n} beats from the nearest beat (click again to leave it). Controller: pads in Loop mode", ["n": n]) }
+    static func loopHelp(_ n: Int) -> String { t("loopHelp", "Loop {n} beats (snapped to the beat when Quantize is on; click again to leave). Right-click for Active Loop. Controller: pads in Loop mode", ["n": n]) }
+    static var loopHalveTitle: String { t("loopHalve", "½×") }
+    static var loopDoubleTitle: String { t("loopDouble", "2×") }
+    static var loopHalveHelp: String { t("loopHalveHelp", "Halve the active loop length (½×). Controller: LOOP ½× / CUE/LOOP CALL ◄") }
+    static var loopDoubleHelp: String { t("loopDoubleHelp", "Double the active loop length (2×). Controller: LOOP 2× / CUE/LOOP CALL ►") }
+    static var activeLoopSet: String { t("activeLoopSet", "Set as Active Loop") }
+    static var activeLoopClear: String { t("activeLoopClear", "Clear Active Loop") }
     static var exitTitle: String { t("exit", "EXIT") }
-    static var loopExitHelp: String { t("loopExitHelp", "Leave the loop") }
+    static var loopExitHelp: String { t("loopExitHelp", "Leave the loop. Right-click to set or clear Active Loop. Controller: RELOOP/EXIT") }
     static var noLoop: String { t("noLoop", "No loop is playing") }
     static var loopNoBPM: String { t("loopNoBPM", "Loops are counted in beats: this track has no BPM") }
-    static func padSetHelp(_ n: Int, _ at: String) -> String { t("padSet", "Hot cue {n} at {at}: jump there and play. Shift-click or right-click to clear. Controller: pad {n} in Hot Cue mode", ["n": n, "at": at]) }
+    static func padSetHelp(_ n: Int, _ at: String) -> String { t("padSet", "Hot cue {n} at {at}: jump and play (or hold to gate-play while paused). Shift-click or right-click to clear. Controller: pad {n} in Hot Cue mode", ["n": n, "at": at]) }
     static func padEmptyHelp(_ n: Int) -> String { t("padEmpty", "Hot cue {n}: click to save this spot. Controller: pad {n} in Hot Cue mode", ["n": n]) }
     static func clearPad(_ n: Int) -> String { t("clearPad", "Clear hot cue {n}", ["n": n]) }
     static var clearPadHelp: String { t("clearPadHelp", "Clear this hot cue (Undo brings it back)") }

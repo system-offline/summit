@@ -667,6 +667,9 @@ impl Core {
             LoopOut { deck } => self.decks[deck as usize].loop_out(),
             Reloop { deck } => self.decks[deck as usize].reloop(),
             Quantize { deck, on } => self.decks[deck as usize].quantize = on,
+            HotcueGate { on } => self.decks.iter_mut().for_each(|d| d.hotcue_gate = on),
+            AutoCue { mode } => self.decks.iter_mut().for_each(|d| d.auto_cue = mode),
+            ActiveLoop { deck, on, start, end } => self.decks[deck as usize].set_active_loop(on, start, end),
             Stem { deck, stem, action, level } => self.decks[deck as usize].stems.command(stem as usize, action, level),
             Slip { deck, on } => self.decks[deck as usize].set_slip(on),
             MemoryCue { deck, action, seconds } => self.decks[deck as usize].memory_cue(action, seconds),
@@ -1117,6 +1120,9 @@ impl Core {
         let my_bpm = gf.bpm_at(self.decks[d].audible());
         let their_bpm = gm.bpm_at(self.decks[o].audible());
         let target = their_bpm * self.decks[o].rate;
+        if target <= 0.0 {
+            return false;
+        }
         let mut rate = target / my_bpm;
         let mut m = 1.0;
         for mult in [0.5, 2.0] {
@@ -2012,7 +2018,7 @@ pub fn key_sync_shift(d: &crate::deck::Deck, leader: &crate::deck::Deck) -> Opti
     let mine = key_class(d.key)?;
     let theirs = key_class(leader.key)?;
     // Key sync turns keylock on for the follower, so only the leader's tempo can move its pitch.
-    let lead_tempo = if leader.keylock || leader.key_shift != 0.0 { 0.0 } else { 12.0 * leader.rate.log2() };
+    let lead_tempo = if leader.keylock || leader.key_shift != 0.0 { 0.0 } else { 12.0 * leader.rate.max(1e-4).log2() };
     let their_heard = theirs + leader.key_shift + lead_tempo;
     let mut s = (their_heard - mine).rem_euclid(12.0);
     if s > 6.0 {

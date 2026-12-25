@@ -70,7 +70,7 @@ typedef struct PEDeckFrame {
     double duration;         /* seconds */
     double rate;             /* playback rate, 1 = normal */
     double pitch;            /* fader −1..1 (may sit outside after sync) */
-    double pitch_range;      /* percent: 8, 16 or 50 */
+    double pitch_range;      /* percent: 6, 10, 16 or 100 (WIDE) */
     double bpm;              /* track BPM, 0 = unknown */
     double effective_bpm;    /* bpm × rate, 0 = unknown */
     double beat_offset;      /* seconds of the first beat */
@@ -137,7 +137,7 @@ enum {
     PE_CMD_JOG = 6,              /* deck, value = delta ticks, arg = PE_JOG_* */
     PE_CMD_JOG_TOUCH = 7,        /* deck, arg = down */
     PE_CMD_PITCH = 8,            /* deck, value −1..1 */
-    PE_CMD_PITCH_RANGE = 9,      /* deck, value = percent (8, 16, 50) */
+    PE_CMD_PITCH_RANGE = 9,      /* deck, value = percent (6, 10, 16, 100) */
     PE_CMD_KEYLOCK = 10,         /* deck, arg = on */
     PE_CMD_SYNC = 11,            /* deck */
     PE_CMD_VOLUME = 12,          /* deck, value 0..1 */
@@ -158,7 +158,7 @@ enum {
 
 enum { PE_JOG_SCRATCH = 0, PE_JOG_NUDGE = 1, PE_JOG_SEEK = 2 };
 enum { PE_EQ_LOW = 0, PE_EQ_MID = 1, PE_EQ_HIGH = 2 };
-enum { PE_HOTCUE_SET = 0, PE_HOTCUE_TRIGGER = 1, PE_HOTCUE_CLEAR = 2 };
+enum { PE_HOTCUE_SET = 0, PE_HOTCUE_TRIGGER = 1, PE_HOTCUE_CLEAR = 2, PE_HOTCUE_RELEASE = 3 };
 
 typedef struct PECommand {
     int32_t kind;   /* PE_CMD_* */

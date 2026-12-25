@@ -76,6 +76,8 @@ private func madeFile(_ ext: String) -> String? {
         // JSON form matches the engine's vocabulary.
         #expect(EngineCommand.hotcue(deck: 1, index: 2, action: .set, seconds: 3.5).json
                 == #"{"action":"set","deck":1,"index":2,"seconds":3.5,"type":"hotcue"}"#)
+        #expect(EngineCommand.hotcue(deck: 1, index: 2, action: .release).json
+                == #"{"action":"release","deck":1,"index":2,"type":"hotcue"}"#)
         // MIDI by hand: crossfader CC → 1.0, and the why-log shows it.
         e.midiIn([0xB0, 0x00, 0x7F])
         try await Task.sleep(for: .milliseconds(30))
@@ -147,7 +149,7 @@ private func madeFile(_ ext: String) -> String? {
         #expect(maxPredErr < 0.006)
         let f = e.snapshot()
         #expect(f.a.isPlaying && f.b.isPlaying)
-        #expect(abs(f.b.rate - 1.04) < 1e-9)
+        #expect(abs(f.b.rate - 1.03) < 1e-9)
         #expect(f.b.effectiveBPM == nil)
         #expect(abs(f.a.effectiveBPM! - 120) < 1e-9)
 

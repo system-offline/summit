@@ -459,7 +459,11 @@ import SwiftUI
     }
     override func mouseUp(with e: NSEvent) {
         pressed = false
-        if fired { fired = false; return }
+        if fired {
+            fired = false
+            model?.releaseHotcue(d, i)
+            return
+        }
         let p = convert(e.locationInWindow, from: nil)
         guard bounds.contains(p) else { return }
         press(e.modifierFlags)
@@ -495,15 +499,16 @@ final class PKMenuItem: NSMenuItem {
     @objc private func fire() { run() }
 }
 
-/// The tempo range picker (±8 / ±16 / ±50) as a rail, with an optional RANGE label (PerformRangePicker).
+/// The tempo range picker (±6 / ±10 / ±16 / WIDE) as a rail, with an optional RANGE label (PerformRangePicker).
 @MainActor final class PKRangePicker: PKView {
     let d: Int
     weak var model: PerformModel?
     var onRefuse: (String) -> Void = { _ in }
     var label = true { didSet { if label != oldValue { show(title, label); needsLayout = true } } }
     var narrow = false { didSet { if narrow != oldValue { needsLayout = true; rail.needsDisplay = true } } }
-    var range: Double = 8 { didSet { if range != oldValue { needsLayout = true; rail.needsDisplay = true; rail.setAccessibilityValue("±\(Int(range))") } } }
-    static let full: [Double] = [8, 16, 50]
+    var range: Double = 6 { didSet { if range != oldValue { needsLayout = true; rail.needsDisplay = true; rail.setAccessibilityValue(Self.format(range)) } } }
+    static let full: [Double] = [6, 10, 16, 100]
+    static func format(_ p: Double) -> String { p >= 99.5 ? "WIDE" : "±\(Int(p))" }
     /// [ctlview] What the unit's own button steps through; a range that is none of them is shown as well.
     var choices = PKRangePicker.full { didSet { if choices != oldValue { needsLayout = true; rail.needsDisplay = true } } }
     var opts: [Double] { choices.contains { abs($0 - range) < 0.5 } ? choices : (choices + [range]).sorted() }
@@ -524,7 +529,7 @@ final class PKMenuItem: NSMenuItem {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    var optW: CGFloat { narrow ? 25 : 30 }
+    var optW: CGFloat { narrow ? 27 : 31 }
     var idealWidth: CGFloat { (label ? title.ideal.width + 5 : 0) + CGFloat(opts.count) * optW }
     var idealHeight: CGFloat { 20 }
 
@@ -566,7 +571,7 @@ final class PKMenuItem: NSMenuItem {
                     NSGraphicsContext.restoreGraphicsState()
                 }
                 if k > 0 { PKColor.railDivider.setFill(); CGRect(x: cell.minX, y: 0, width: 1, height: bounds.height).fill() }
-                let s = "±\(Int(p))"
+                let s = PKRangePicker.format(p)
                 let f = PKFont.mono(9.5)
                 let tw = PKFont.width(s, f)
                 PKDraw.text(s, f, color: on ? PKColor.hi : PKColor.muted, x: (cell.midX - tw / 2).rounded(.toNearestOrEven), midY: cell.midY)

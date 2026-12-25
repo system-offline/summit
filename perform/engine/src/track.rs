@@ -29,6 +29,21 @@ pub struct Track {
     pub gain_over_db: f64,
     /// [sound] The largest sample value in `samples`: the ceiling of the key-lock peak stage (`peakshave`).
     pub peak: f32,
+    /// First frame whose amplitude reaches −60 dBFS (0.001), for Auto-Cue on load.
+    pub first_audio_frame: usize,
+}
+
+/// −60 dBFS amplitude threshold for Auto-Cue (`10^(-60/20)`).
+pub const AUTO_CUE_THRESHOLD: f32 = 0.001;
+
+/// First stereo frame at or above −60 dBFS (0 when silent or already audible at frame 0).
+pub fn first_audio_frame(x: &[f32]) -> usize {
+    for (i, lr) in x.chunks_exact(2).enumerate() {
+        if lr[0].abs() >= AUTO_CUE_THRESHOLD || lr[1].abs() >= AUTO_CUE_THRESHOLD {
+            return i;
+        }
+    }
+    0
 }
 
 /// The largest sample value (four at a time: 25 million samples in a few milliseconds, on the loader's thread).
@@ -59,7 +74,8 @@ impl Track {
             (w, grid.join().unwrap_or(0.0))
         });
         let peak = sample_peak(&samples);
-        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0, gain_over_db: 0.0, peak }
+        let first_audio = first_audio_frame(&samples);
+        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0, gain_over_db: 0.0, peak, first_audio_frame: first_audio }
     }
 
     /// Build from decoded audio at its own rate: resampling (both channels in parallel) and the
@@ -80,7 +96,8 @@ impl Track {
         };
         let frames = samples.len() / 2;
         let peak = sample_peak(&samples);
-        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0, gain_over_db: 0.0, peak })
+        let first_audio = first_audio_frame(&samples);
+        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0, gain_over_db: 0.0, peak, first_audio_frame: first_audio })
     }
 
     pub fn duration(&self) -> f64 {

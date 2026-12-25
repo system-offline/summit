@@ -142,7 +142,7 @@ struct PerformDeckUI: Equatable {
     var effectiveBPM: Double?
     var rate = 1.0
     var pitch = 0.0
-    var pitchRange = 8.0
+    var pitchRange = 6.0
     var cuePoint = 0.0
     var hotcues = PerformHotCues()
     var loopBeats: Double?
@@ -300,7 +300,7 @@ final class PerformModel {
     private(set) var shake = Array(repeating: 0, count: PerformModel.maxDecks)
     /// [fourdeck] Beat jump size per deck, in beats (the ◀ n ▶ control; cycles through `jumpSizes`).
     var jumpBeats = Array(repeating: 4.0, count: PerformModel.maxDecks)
-    static let jumpSizes: [Double] = [1, 2, 4, 8, 16, 32]
+    static let jumpSizes: [Double] = [1.0 / 16, 1.0 / 8, 1.0 / 4, 1.0 / 2, 1, 2, 4, 8, 16, 32, 64]
     @ObservationIgnored private var faderRefusedAt = Array(repeating: 0.0, count: PerformModel.maxDecks)
     var genres: [String: String] = [:]
     /// Snapshot "mid-drag" rendering.
@@ -449,6 +449,7 @@ final class PerformModel {
             }
             // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
             out.attach(engine: e)
+            sendDeckPrefs()
             audioOn = true
             SamplerModel.shared.engineStarted(e)   // [sampler]
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
@@ -1009,7 +1010,9 @@ final class PerformModel {
                         engine.trySend(.cue(deck: d, down: true))
                         engine.trySend(.cue(deck: d, down: false))
                     }
-                    engine.trySend(.seek(deck: d, seconds: seekTo ?? info.cuePoint ?? 0))
+                    if let target = seekTo ?? info.cuePoint {
+                        engine.trySend(.seek(deck: d, seconds: target))
+                    }
                     if play { engine.trySend(.play(deck: d)) }
                 }
                 self.savedCues[d] = Self.rounded(saved)
@@ -1217,8 +1220,17 @@ final class PerformModel {
 
     func cycleJump(_ d: Int) {
         guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
-        let i = Self.jumpSizes.firstIndex(of: jumpBeats[d]) ?? 2
+        let i = Self.jumpSizes.firstIndex { abs($0 - jumpBeats[d]) < 1e-6 } ?? 6
         jumpBeats[d] = Self.jumpSizes[(i + 1) % Self.jumpSizes.count]
+    }
+    func sendDeckPrefs() {
+        guard let engine else { return }
+        let f = PerformFocus.shared
+        try? engine.send(json: #"{"type":"hotcue_gate","on":\#(f.hotcueGate)}"#)
+        try? engine.send(json: #"{"type":"auto_cue","mode":"\#(f.autoCue.rawValue)"}"#)
+        for d in 0..<8 {
+            try? engine.send(json: #"{"type":"vinyl_times","deck":\#(d),"touch":\#(f.vinylBrake),"release":\#(f.vinylStart),"brake":\#(f.vinylBrake),"start":\#(f.vinylStart)}"#)
+        }
     }
     func setPFL(_ d: Int, _ on: Bool) { guard Self.isDeck(d) else { return }; send(.pfl(deck: d, on: on)) }
     func setKeylock(_ d: Int, _ on: Bool) { guard Self.isDeck(d) else { return }; send(.keylock(deck: d, on: on)) }
@@ -1250,6 +1262,21 @@ final class PerformModel {
         send(.loop(deck: d, beats: active == beats ? 0 : beats))
     }
 
+    func halveLoop(_ d: Int) {
+        guard Self.isDeck(d), let b = decks[d].loopBeats, b > 0 else { return }
+        send(.loop(deck: d, beats: max(b / 2, 1.0 / 64.0)))
+    }
+
+    func doubleLoop(_ d: Int) {
+        guard Self.isDeck(d), let b = decks[d].loopBeats, b > 0 else { return }
+        send(.loop(deck: d, beats: min(b * 2, 64.0)))
+    }
+
+    func setActiveLoop(_ d: Int, on: Bool) {
+        guard Self.isDeck(d), let engine else { return }
+        try? engine.send(json: #"{"type":"active_loop","deck":\#(d),"on":\#(on)}"#)
+    }
+
     func hotcue(_ d: Int, _ i: Int) {
         guard Self.isDeck(d), Self.isPad(i) else { return }   // [crashproof] deck index from UI, controller or engine
         let wasEmpty = decks[d].hotcues[i] == nil && decks[d].loaded
@@ -1257,6 +1284,11 @@ final class PerformModel {
         if !wasEmpty { player?.pause() }
         // Setting a pad is undoable (⌘Z clears it again; redo sets it back where it was).
         if wasEmpty { registerHotcueUndo(d, i, restore: nil) }
+    }
+
+    func releaseHotcue(_ d: Int, _ i: Int) {
+        guard Self.isDeck(d), Self.isPad(i) else { return }
+        send(.hotcue(deck: d, index: i, action: .release))
     }
 
     func clearHotcue(_ d: Int, _ i: Int) {

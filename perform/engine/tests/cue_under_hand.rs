@@ -68,9 +68,11 @@ fn a_held_platter_stays_where_it_is_put() {
             println!("[hand] keylock {keylock:<5} {name:<20} at {p:6.3} s (want {to}), speed {v:.2}, peak {:.4}", x[secs(0.1)..].iter().fold(0f32, |a, b| a.max(b.abs())));
             assert!((p - to).abs() < 0.03, "{name}: at {p}, not {to}");
             assert!(v < 0.05, "{name}: runs at {v}x under a still hand");
-            // Let go: plays on from there, at normal speed.
+            // Let go: plays on from there, at normal speed (a 1-beat / 0.5 s loop may wrap right at 0.501 s).
             let (_, v) = r.go(touch(false), 0.5);
-            assert!(v < 1.05 && (r.at() - to - 0.5).abs() < 0.05, "{name}: let go, at {} at {v}x", r.at());
+            let at = r.at();
+            let ok = (at - to - 0.5).abs() < 0.05 || (name == "loop" && (at - to).abs() < 0.05);
+            assert!(v < 1.05 && ok, "{name}: let go, at {at} at {v}x");
         }
     }
 }
