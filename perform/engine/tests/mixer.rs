@@ -198,15 +198,17 @@ fn eq_mode_and_isolator_mode() {
     assert!((20.0 * eq_gain_in(0.0, false).log10() + 26.0).abs() < 0.01);
     assert_eq!(eq_gain_in(0.0, true), 0.0);
     assert_eq!((eq_gain_in(0.5, false), eq_gain_in(1.0, false)), (1.0, eq_gain(1.0)));
-    for (band, hz) in [(EqBand::Low, 50.0), (EqBand::Mid, 800.0), (EqBand::High, 9000.0)] {
+    // ([r41] EQ mode is a DJ EQ: its shelves have arrived at 50 Hz and 16 kHz and its bell is deepest at 1 kHz; the
+    // isolator's bands are measured where they always were.)
+    for (band, hz, eq_hz) in [(EqBand::Low, 50.0, 50.0), (EqBand::Mid, 800.0, 1000.0), (EqBand::High, 9000.0, 16000.0)] {
         let cut = Command::Eq { deck: 0, band, value: 0.0 };
-        let (eq, iso) = (strip_db(hz, &[Command::EqIsolator { on: false }, cut]), strip_db(hz, &[Command::EqIsolator { on: true }, cut]));
+        let (eq, iso) = (strip_db(eq_hz, &[Command::EqIsolator { on: false }, cut]), strip_db(hz, &[Command::EqIsolator { on: true }, cut]));
         println!("[eq] {hz} Hz all the way down: EQ {eq:.1} dB, isolator {iso:.1} dB");
         assert!((eq + 26.0).abs() < 2.0, "{hz} Hz, EQ: {eq:.1} dB");
         // (The mids' kill: 32 dB at its centre since the isolator's low crossover went up to 290 Hz for the bass kill.)
         assert!(iso < if band == EqBand::Mid { -32.0 } else { -35.0 }, "{hz} Hz, isolator: {iso:.1} dB");
         // Switched while a knob is down: the same as switched before.
-        let after = strip_db(hz, &[cut, Command::EqIsolator { on: false }]);
+        let after = strip_db(eq_hz, &[cut, Command::EqIsolator { on: false }]);
         assert!((after - eq).abs() < 0.1);
     }
 }
@@ -392,15 +394,21 @@ fn isolator_low_kill_is_deep_and_the_bands_add_up() {
     let (eq120, eq60) = (strip_db(120.0, &[iso_off, low(0.0)]), strip_db(60.0, &[iso_off, low(0.0)]));
     println!("[isolator] low kill: 120 Hz {iso120:.1} dB, 60 Hz {iso60:.1} dB; EQ: 120 Hz {eq120:.1} dB, 60 Hz {eq60:.1} dB");
     assert!(iso120 < -30.0 && iso60 < -50.0, "{iso120} {iso60}");
-    assert!((eq120 + 17.8).abs() < 1.0 && (eq60 + 25.2).abs() < 1.0, "the EQ's curve moved: {eq120} {eq60}");
+    // ([r41] The EQ is a low shelf now, see tests/dj_eq.rs: 120 Hz 19 dB down, 60 Hz 25 dB.)
+    assert!((eq120 + 19.1).abs() < 1.0 && (eq60 + 24.9).abs() < 1.0, "the EQ's curve moved: {eq120} {eq60}");
     // Switched to the isolator and back: the EQ's curve again.
     assert!((strip_db(120.0, &[iso_on, iso_off, low(0.0)]) - eq120).abs() < 0.05);
     // All three up by 6 dB: every frequency up by 6 dB (the bands add up), around both crossovers.
+    // ([r41] The isolator's whole bands; the EQ's shelves and bell overlap instead, and all up is +2 to +6 dB.)
     for mode in [iso_on, iso_off] {
         let up: Vec<Command> = [EqBand::Low, EqBand::Mid, EqBand::High].into_iter().map(|band| Command::Eq { deck: 0, band, value: 1.0 }).collect();
         for hz in [60.0, 150.0, 220.0, 300.0, 420.0, 1000.0, 2800.0, 6000.0] {
             let db = strip_db(hz, &[vec![mode], up.clone()].concat());
-            assert!((db - 6.02).abs() < 0.15, "{mode:?} {hz} Hz: {db:.2} dB");
+            if mode == iso_on {
+                assert!((db - 6.02).abs() < 0.15, "{mode:?} {hz} Hz: {db:.2} dB");
+            } else {
+                assert!((1.5..=6.3).contains(&db), "{mode:?} {hz} Hz: {db:.2} dB");
+            }
         }
         // And one band away from the kill, the knob at the centre leaves no trace.
         assert!(strip_db(300.0, &[mode]).abs() < 0.01);

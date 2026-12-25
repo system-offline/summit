@@ -228,6 +228,7 @@ Waveform bytes: header `u32 LE bins_per_second`, then per bin 3 × u8 (low, mid,
   sets it. Loops start on the nearest grid beat; without a BPM they assume 120. Play and pause have a 4 ms
   raised-cosine fade; jumps while playing (hot cues, beat jumps, sync phase moves) and loop seams
   crossfade over 3 ms on the varispeed path (dip-fade under keylock). Sync: see "Beat sync and grids" below.
+- Mixer, EQ mode (the default, r41): a DJ channel EQ after the DJM club mixers, low shelf 180 Hz → bell 1 kHz (Q 0.7) → high shelf 5 kHz (12 dB/oct shelves), −26 dB to +6 dB, dB-linear knobs; flat is bit-exact; `dsp::DjEq`, measured in `engine/tests/dj_eq.rs`. The isolator below is the other mode (and the 220 Hz / 2.8 kHz split still colors the waveforms and feeds the FX).
 - Mixer: EQ is a 3-band isolator (LR4 crossovers at 220 Hz and 2.8 kHz, bands in phase, kill = −24 dB/oct and
   deeper), bypassed bit-exact while all three knobs are flat. Filter: 2-pole low-pass below 0.48, high-pass above 0.52.
   Crossfader: both full in the middle, cosine fade over the far half. Faders/volumes: gain = value². Defaults: master

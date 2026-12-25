@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::command::{HotcueAction, JogMode};
-use crate::dsp::{eq_gain_in, fader_gain, Isolator, Smooth};
+use crate::dsp::{eq_gain_in, fader_gain, DjEq, Isolator, Smooth};
 use crate::interp::{self, SincTable};
 use crate::phases::Phases;
 use crate::state::DeckSnap;
@@ -213,11 +213,16 @@ pub struct Deck {
     pub vol_s: Smooth,
     pub pfl_s: Smooth,
     eq_s: [Smooth; 3],
-    /// The EQ knobs cut a band completely (isolator); off: down to −26 dB (EQ).
+    /// The EQ knobs cut a whole band completely (isolator); off: a DJ EQ (low shelf, mid bell, high shelf, down to
+    /// −26 dB).
     pub isolator: bool,
     /// 0 = EQ bypassed (all knobs flat: bit-exact input), 1 = EQ path. Crossfaded.
     eq_mix: Smooth,
     iso: Isolator,
+    /// [r41] EQ mode's filters, and which of the two is heard: 1 = the isolator, 0 = the DJ EQ. Crossfaded over a
+    /// switch (both run for that long; otherwise only the one in use, the other at rest with its state cleared).
+    djeq: DjEq,
+    mode_mix: Smooth,
     dj: crate::djfilter::DjFilter,
 
     /// Seconds per 1× of the ramp in progress (start, brake or release); 0 = instant.
@@ -538,9 +543,11 @@ impl Deck {
             eq_mix: Smooth::new(0.0, sr, 10.0),
             iso: {
                 let mut iso = Isolator::new(sr);
-                iso.set_low(crate::dsp::ISO_LOW_HZ, sr); // (the mixer starts in isolator mode)
+                iso.set_low(crate::dsp::ISO_LOW_HZ, sr); // (the deck's isolator; EQ mode has its own filters)
                 iso
             },
+            djeq: DjEq::new(sr),
+            mode_mix: Smooth::new(1.0, sr, 30.0), // (the mixer starts in isolator mode)
             dj: crate::djfilter::DjFilter::new(sr),
             #[cfg(feature = "keylock")]
             stretch,
@@ -905,6 +912,7 @@ impl Deck {
     /// The deck is empty and nothing of it is heard any more: its EQ and filter forget the last track.
     pub fn settle(&mut self) {
         self.iso.reset();
+        self.djeq.reset();
         self.dj.settle();
     }
 
@@ -1592,7 +1600,7 @@ impl Deck {
         self.eq_mix.set(if flat { 0.0 } else { 1.0 });
     }
     pub fn set_isolator(&mut self, on: bool) {
-        self.iso.set_low(if on { crate::dsp::ISO_LOW_HZ } else { crate::dsp::EQ_LOW_HZ }, self.sr as f32);
+        self.mode_mix.set(if on { 1.0 } else { 0.0 });
         self.isolator = on;
         (0..3).for_each(|b| self.set_eq(b, self.eq[b]));
     }
@@ -2962,12 +2970,39 @@ impl Deck {
         let quiet = self.eq_s.iter().all(|s| s.settled())
             && self.eq_mix.settled()
             && chunk.iter().all(|&x| x == 0.0)
-            && self.iso.settle_quiet();
+            && self.mode_mix.settled()
+            && self.iso.settle_quiet()
+            && self.djeq.settle_quiet();
         if !quiet {
-            let mut eq = [[0f32; 4]; crate::dsp::EQ_BLOCK];
+            use crate::dsp::EQ_BLOCK;
+            let mut eq = [[0f32; 4]; EQ_BLOCK];
             let [gl, gm, gh] = &mut self.eq_s;
             Smooth::fill4([gl, gm, gh, &mut self.eq_mix], &mut eq[..m]);
-            crate::dsp::isolator_eq(&mut self.iso, chunk, &eq);
+            if !self.mode_mix.settled() {
+                // [r41] Between the two modes: both, crossfaded. The one coming in starts from rest at no weight
+                // (nothing to click); the one going out is cleared once it is no longer heard.
+                let mut other = [0f32; 2 * EQ_BLOCK];
+                let other = &mut other[..2 * m];
+                other.copy_from_slice(chunk);
+                crate::dsp::isolator_eq(&mut self.iso, chunk, &eq);
+                crate::dsp::dj_eq(&mut self.djeq, other, &eq);
+                for (fr, o) in chunk.chunks_exact_mut(2).zip(other.chunks_exact(2)) {
+                    let w = self.mode_mix.next();
+                    fr[0] = o[0] + (fr[0] - o[0]) * w;
+                    fr[1] = o[1] + (fr[1] - o[1]) * w;
+                }
+                if self.mode_mix.settled() {
+                    if self.mode_mix.value == 1.0 {
+                        self.djeq.reset();
+                    } else {
+                        self.iso.reset();
+                    }
+                }
+            } else if self.mode_mix.value == 1.0 {
+                crate::dsp::isolator_eq(&mut self.iso, chunk, &eq);
+            } else {
+                crate::dsp::dj_eq(&mut self.djeq, chunk, &eq);
+            }
         }
         self.dj.process(chunk);
     }

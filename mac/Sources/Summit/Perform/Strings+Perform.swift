@@ -169,9 +169,9 @@ enum PerfS {
     static var filter: String { t("filter", "FILTER") }
     static func eqHelp(_ b: EQBand, _ d: Int) -> String {
         switch b {
-        case .high: return t("eqHi", "Deck {d} highs (hats, air): drag or scroll; double-click = flat; right-click: EQ or isolator", ["d": deck(d)])
-        case .mid: return t("eqMid", "Deck {d} mids (vocals, synths): drag or scroll; double-click = flat; right-click: EQ or isolator", ["d": deck(d)])
-        case .low: return t("eqLow", "Deck {d} lows (kick, bass): drag or scroll; double-click = flat; right-click: EQ or isolator. Controller: LOW knob", ["d": deck(d)])
+        case .high: return t("eqHi", "Deck {d} highs (hats, air): drag or scroll; double-click = flat; right-click: DJ EQ (cuts to −26 dB) or isolator (cuts to silence)", ["d": deck(d)])
+        case .mid: return t("eqMid", "Deck {d} mids (vocals, synths): drag or scroll; double-click = flat; right-click: DJ EQ (cuts to −26 dB) or isolator (cuts to silence)", ["d": deck(d)])
+        case .low: return t("eqLow", "Deck {d} lows (kick, bass): drag or scroll; double-click = flat; right-click: DJ EQ (cuts to −26 dB) or isolator (cuts to silence). Controller: LOW knob", ["d": deck(d)])
         }
     }
     nonisolated static func eqDB(_ v: Double) -> String { eqDB(v, isolator: true) }

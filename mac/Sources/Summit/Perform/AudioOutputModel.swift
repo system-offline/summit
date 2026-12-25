@@ -112,7 +112,8 @@ final class AudioOutputModel {
     /// The master's look-ahead limiter, and tracks brought to one loudness as they load. Both on by default.
     var limiter: Bool { didSet { prefs.set(limiter, forKey: "limiter"); sendLevels() } }
     var autoGain: Bool { didSet { prefs.set(autoGain, forKey: "autoGain"); sendLevels() } }
-    /// [r37] The mixer's EQ knobs all the way down: gone (isolator), or 26 dB down and still there a little (EQ, the default).
+    /// [r37] The mixer's EQ knobs all the way down: gone (isolator: three full bands), or 26 dB down and still there a
+    /// little (EQ, the default; [r41] a DJ EQ: low shelf, mid bell, high shelf).
     /// The sound of every deck's FILTER knob and the color filter, 0…1 each (width 1 = open).
     var filterShape: FilterShape { didSet { if filterShape != oldValue { prefs.set([filterShape.resonance, filterShape.width, filterShape.drive], forKey: "filterShape"); sendLevels() } } }
     /// The start is the blind taste test's pick: the edge sings, some dirt.
@@ -340,9 +341,9 @@ enum AudioOutS {
     static var autoGain: String { t("autoGain", "Match track loudness on load") }
     static var autoGainHelp: String { t("autoGainHelp", "Applies to the next track you load. A track already on a deck keeps its level.") }
     static var eqTitle: String { t("eqTitle", "EQ knobs all the way down") }
-    static var eqMode: String { t("eqMode", "EQ (−26 dB)") }
-    static var isolatorMode: String { t("isolatorMode", "Isolator (full cut)") }
-    static var eqModeHelp: String { t("eqModeHelp", "EQ leaves a little of the band in, for blending. Isolator takes it out completely. Also in the right-click menu of the mixer's HI, MID and LOW knobs.") }
+    static var eqMode: String { t("eqMode", "DJ EQ (−26 dB)") }
+    static var isolatorMode: String { t("isolatorMode", "Isolator (silence)") }
+    static var eqModeHelp: String { t("eqModeHelp", "DJ EQ: low shelf, mid bell, high shelf, cuts to −26 dB, like a club mixer. Isolator: three full bands, cuts to silence. Also in the right-click menu of the mixer's HI, MID and LOW knobs.") }
     static func switched(_ n: String, _ s: String) -> String { t("switched", "{n} plugged in: playing on {s}", ["n": n, "s": s]) }
     static var playerTitle: String { t("playerTitle", "Normal player output") }
     static var playerSame: String { t("playerSame", "Same as Perform") }
