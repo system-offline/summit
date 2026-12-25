@@ -295,7 +295,10 @@ extension UIQA {
                 // Top row: only beat lines and markers, no waveform. The first line right of x = 1000 at k = 0.
                 let guess = k == 0 ? 1000.0..<1100.0 : (centres[k - 1] - step - 6)..<(centres[k - 1] - step + 6)
                 let y = 3
-                func lum(_ x: Int) -> Double { let i = (y * w + x) * 4; return max(0, Double(Int(b[i]) + Int(b[i + 1]) + Int(b[i + 2])) - Double(Int(b[y * w * 4 + 4 * 900]) + Int(b[y * w * 4 + 4 * 900 + 1]) + Int(b[y * w * 4 + 4 * 900 + 2]))) }
+                func raw(_ x: Int) -> Double { let i = (y * w + x) * 4; return Double(Int(b[i]) + Int(b[i + 1]) + Int(b[i + 2])) }
+                // Background = the darkest pixel of the row (a fixed x can sit inside a hot cue flag, which is brighter than a beat line).
+                let floor = (0..<w).map(raw).min() ?? 0
+                func lum(_ x: Int) -> Double { max(0, raw(x) - floor) }
                 var sum = 0.0, at = 0.0
                 for x in Int(guess.lowerBound)..<Int(guess.upperBound) { let l = lum(x); sum += l; at += l * (Double(x) + 0.5) }
                 try #require(sum > 0, "no beat line in the window at step \(k)")
