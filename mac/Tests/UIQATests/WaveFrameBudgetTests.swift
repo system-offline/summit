@@ -89,7 +89,7 @@ extension UIQA {
         return out
     }
 
-    @Test(arguments: [2.0, 128.0])
+    @Test(arguments: [2.0, 128.0, 256.0])   // [waveread] 256 s: the widest zoom
     func fourDecksZoomedPlayingWithEverythingOn(zoom: Double) async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {

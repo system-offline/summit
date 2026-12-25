@@ -166,15 +166,23 @@ final class PerformWaveRenderer: @unchecked Sendable {
         return a
     }
 
-    // MARK: digit atlas ("1"…"8", "C" for the cue point)
+    // MARK: digit atlas ("1"…"8", "C" for the cue point, then "9" and "0" for the bar numbers)
 
-    static let atlasCells = 9
+    static let atlasCells = 11
     static let atlasCell = 48
 
     static func atlasUV(_ cell: Int) -> SIMD4<Float> {
         let w = Float(1) / Float(atlasCells)
         return SIMD4(Float(cell) * w, 0, Float(cell + 1) * w, 1)
     }
+
+    /// [waveread] A digit 0…9 without the empty margin of its cell (bar numbers: small, set close together).
+    /// `digitAspect` = width / height of what it shows.
+    static func digitUV(_ digit: Int) -> SIMD4<Float> {
+        let cell = digit == 0 ? 10 : digit == 9 ? 9 : digit - 1, w = Float(1) / Float(atlasCells)
+        return SIMD4((Float(cell) + 0.25) * w, 0.19, (Float(cell) + 0.75) * w, 0.81)
+    }
+    static let digitAspect: Float = 0.5 / 0.62
 
     private static func makeAtlas(_ device: MTLDevice) -> MTLTexture? {
         let cell = atlasCell, n = atlasCells
@@ -184,7 +192,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
         ctx.setFillColor(gray: 0, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, CGFloat(cell) * 0.78, nil)
-        let labels = ["1", "2", "3", "4", "5", "6", "7", "8", "C"]
+        let labels = ["1", "2", "3", "4", "5", "6", "7", "8", "C", "9", "0"]
         for (k, s) in labels.enumerated() {
             let attr = NSAttributedString(string: s, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
@@ -207,6 +215,9 @@ final class PerformWaveRenderer: @unchecked Sendable {
 
     // MARK: shaders
 
+    /// [waveread] The waveform's colours by band: bass, mids, highs (`PerformWaveLook.blue` = the old three blues).
+    nonisolated static let bandRGB: [SIMD3<Float>] = [SIMD3(0.09, 0.33, 1.0), SIMD3(1.0, 0.58, 0.10), SIMD3(1.0, 1.0, 1.0)]
+
     static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
@@ -224,12 +235,16 @@ final class PerformWaveRenderer: @unchecked Sendable {
         float gain;
         float top;        // lane top px
         float height;     // lane height px
+        float blue;       // 1 = the old three blues, 0 = a colour per band
     };
 
     struct WOut { float4 pos [[position]]; float3 color [[flat]]; float dy; float h; float left [[flat]]; float playheadX [[flat]]; float played [[flat]]; };
     constant int MAXLEVEL = \(maxLevel);
 
-    constant float3 bandColor[3] = { float3(0.184, 0.482, 1.0), float3(0.486, 0.784, 1.0), float3(0.949, 0.984, 1.0) };
+    // [waveread] A colour per band, bass behind and highs in front: deep blue, amber, white (apart for the common
+    // colour-blindnesses too: they differ in blue-yellow and in lightness, not in red-green).
+    constant float3 bandColor[3] = { float3(\(bandRGB[0].x), \(bandRGB[0].y), \(bandRGB[0].z)), float3(\(bandRGB[1].x), \(bandRGB[1].y), \(bandRGB[1].z)), float3(\(bandRGB[2].x), \(bandRGB[2].y), \(bandRGB[2].z)) };
+    constant float3 blueColor[3] = { float3(0.184, 0.482, 1.0), float3(0.486, 0.784, 1.0), float3(0.949, 0.984, 1.0) };
     constant float bandScale[3] = { 1.0, 0.78, 0.55 };
 
     // Half height (px) of column k in one band; -1 off the track.
@@ -264,7 +279,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
         float x = (vid & 1) ? left + u.colPx + 0.5 : left - 0.5;
         WOut o;
         o.pos = float4(x / u.size.x * 2.0 - 1.0, 1.0 - (mid + dy) / u.size.y * 2.0, 0, 1);
-        o.color = bandColor[band];
+        o.color = mix(bandColor[band], blueColor[band], u.blue);
         o.dy = dy;
         o.h = h;
         o.left = left;
@@ -352,6 +367,7 @@ struct PerformWaveUniforms {
     var gain: Float
     var top: Float
     var height: Float
+    var blue: Float
 }
 
 extension SIMD4 where Scalar == Float {

@@ -29,7 +29,10 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
         var version: UInt64 = 0
         var input: WaveInput?
         var live = false
+        /// [waveread] The lane's brightness now (fades towards `PerformWaveView.brightTarget`); nan = not drawn yet.
+        var bright = Float.nan
     }
+    private var fadedAt = 0.0
     private var slots: [Slot] = []
     private var versions: UInt64 = 0
     private var dirty = true
@@ -144,14 +147,20 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
         let refresh = now - postedAt >= Self.refreshEvery
         let step = PerformWaveZoom.seconds / Double(max(bounds.width * scale, 1)) / 4   // a quarter pixel
         var changed = false
+        let dt = now - fadedAt
+        fadedAt = now
+        let heard = PerformWaveLook.liveMask(m)
         for i in slots.indices {
             let v = slots[i].view, d = v.deck, f = m.frame?.deck(d)
+            // [waveread] A lane on its way to dimmed or back: a step each frame until it is there (about 150 ms).
+            let target = v.brightTarget(m, live: heard), fading = slots[i].bright != target
+            if fading { slots[i].bright = PerformWaveLook.step(slots[i].bright, to: target, dt: dt); m.wake() }
             let live = clocked && f.map { $0.isPlaying && !$0.scratching } ?? false
             let now = v.laneState(m), ph = m.playhead[d]
             let same = slots[i].shown == now
             let still = same && abs(ph - slots[i].ph) < step
             let near = abs(ph - (slots[i].input?.ph ?? .nan)) < PerformWaveZoom.seconds / 4   // no jump: the last beats still reach
-            if live ? (same && slots[i].live && near && !refresh) : (still && !slots[i].live) { continue }
+            if !fading, live ? (same && slots[i].live && near && !refresh) : (still && !slots[i].live) { continue }
             slots[i].live = live
             slots[i].ph = ph
             changed = true
@@ -162,6 +171,8 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
                 slots[i].input = v.input(m)
                 inputsMade += 1
             }
+            let bright = slots[i].bright
+            slots[i].input?.bright = bright
             slots[i].shown = now
             versions += 1
             slots[i].version = versions
