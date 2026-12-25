@@ -72,6 +72,7 @@ fn decks(map: &Map) -> Vec<(Arc<Track>, Arc<StemSet>)> {
                 source_rate: SR,
                 gain_db: 0.0, gain_over_db: 0.0,
                 peak: 1.0,
+                first_audio_frame: 0,
             });
             let s = Arc::new(StemSet { data: [stem(0), stem(1), stem(2)], frames: N, sample_rate: SR, unit: 1.0 / 32768.0, label: "t".into() });
             leak(&t);

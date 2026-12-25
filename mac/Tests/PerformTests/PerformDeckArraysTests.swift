@@ -50,8 +50,10 @@ import Testing
         #expect(m.jumpBeats[3] == 4)
         m.cycleJump(3)
         #expect(m.jumpBeats[3] == 8)
-        for _ in 0..<4 { m.cycleJump(3) }
-        #expect(m.jumpBeats[3] == 2)
+        for _ in 0..<4 { m.cycleJump(3) } // 16 → 32 → 64 → 1/16
+        #expect(m.jumpBeats[3] == 0.0625)
+        for _ in 0..<6 { m.cycleJump(3) } // 1/8 → 1/4 → 1/2 → 1 → 2 → 4
+        #expect(m.jumpBeats[3] == 4)
         #expect(m.jumpBeats[0] == 4)
     }
 }

@@ -22,11 +22,11 @@ import Testing
     @Test func layoutMatchesRust() {
         #expect(MemoryLayout<PEFxUnit>.size == 56)
         #expect(MemoryLayout<PEFxFrame>.size == 360)
-        #expect(MemoryLayout<PEFrame>.size == 2328)
+        #expect(MemoryLayout<PEFrame>.size == 2464)
         #expect(MemoryLayout<PEShared>.offset(of: \PEShared.d) == 8)
-        #expect(MemoryLayout<PEShared>.size == 8 + 2 * (2328 + 360 + 8))
-        #expect(MemoryLayout<PESharedData>.offset(of: \PESharedData.ctl_gen) == 2328 + 360)   // [akdecks] Controllers change counter
-        #expect(pe_abi_version() == 7)
+        #expect(MemoryLayout<PEShared>.size == 8 + 2 * (2464 + 360 + 8))
+        #expect(MemoryLayout<PESharedData>.offset(of: \PESharedData.ctl_gen) == 2464 + 360)   // [akdecks] Controllers change counter
+        #expect(pe_abi_version() == 9)
         // the lighting region (Rust `PELightShared` inside a repr(C) SeqLock)
         #expect(MemoryLayout<PELightShared>.offset(of: \PELightShared.d) == 8)
         #expect(MemoryLayout<PELightSharedData>.offset(of: \PELightSharedData.fixtures) == 472)
