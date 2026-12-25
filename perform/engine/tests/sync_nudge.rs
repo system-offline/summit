@@ -192,7 +192,8 @@ fn tempo_only_sync_keeps_the_hand_on_either_jog() {
 #[test]
 fn tempo_only_sync_follows_the_masters_tempo_fader() {
     let (mut core, mut h, _) = tempo_only(60.0);
-    for (value, bpm) in [(0.5, 124.8), (-0.25, 117.6), (0.0, 120.0)] {
+    // Default Pioneer pitch range is ±6% (H7): 0.5 → +3% (123.6), −0.25 → −1.5% (118.2).
+    for (value, bpm) in [(0.5, 123.6), (-0.25, 118.2), (0.0, 120.0)] {
         h.command(Command::Pitch { deck: 0, value }).unwrap();
         render(&mut core, secs(0.1));
         let (t0, t1) = (tempo(&mut h, 0), tempo(&mut h, 1));

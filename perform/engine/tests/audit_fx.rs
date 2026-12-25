@@ -171,7 +171,8 @@ fn h6_stem_beat_fx_under_keylock_never_stretches_wet_tails() {
     h.send(Msg::Stems { deck: 0, gen: 1, set }).unwrap();
     for cmd in [
         Command::Keylock { deck: 0, on: true },
-        Command::Pitch { deck: 0, value: 1.0 }, // +8% tempo
+        Command::PitchRange { deck: 0, percent: 10.0 },
+        Command::Pitch { deck: 0, value: 0.8 }, // +8% tempo
         Command::FxSelect { unit: 0, kind: FxKind::Echo },
         Command::FxBeats { unit: 0, beats: 1.0 },
         Command::FxDepth { unit: 0, value: 0.85 },

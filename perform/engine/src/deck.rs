@@ -398,7 +398,6 @@ pub struct StemLane {
     eq_s: [Smooth; 3],
     eq_mix: Smooth,
     fx_deck: Option<usize>,
-    sr: f32,
 }
 
 impl StemLane {
@@ -440,7 +439,6 @@ impl StemLane {
             eq_s: [Smooth::new(1.0, sr, 8.0); 3],
             eq_mix: Smooth::new(0.0, sr, 10.0),
             fx_deck: None,
-            sr,
         }
     }
 
