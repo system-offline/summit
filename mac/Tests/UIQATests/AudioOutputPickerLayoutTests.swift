@@ -49,5 +49,25 @@ extension UIQA {
             }
         }
     }
+
+    /// [sync] Settings › Perform has the "Sync matches" row, on screen, with both choices and the help under it.
+    @Test func syncMatchesRowSitsInSettings() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            for size in Self.sizes {
+                let tag = "\(Int(size.width))×\(Int(size.height))"
+                let s = AppModel(route: Route(.settings, "perform"), snapshot: true)
+                let hs = UIHost(size: size) { RootView().environment(s) }
+                await Task.yield()
+                hs.pump(1.5)
+                Self.shot(hs, "settings-sync-\(Int(size.width))x\(Int(size.height))")
+                for id in ["settings.perform.syncMatches", "settings.perform.syncMatchesHelp"] {
+                    guard let f = hs.frame(id) else { Issue.record("\(tag): \(id) missing"); continue }
+                    #expect(f.width > 40 && f.minX >= 0 && f.maxX <= size.width && f.minY >= 0 && f.maxY <= size.height, "\(tag): \(id) \(f)")
+                }
+                hs.close()
+            }
+        }
+    }
 }
 }

@@ -2,6 +2,10 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 41 · 2026-12-25 · aed31066
+
+- **SYNC matches the tempo only.** A synced deck takes the master's tempo and keeps following it, and nothing moves the track any more: not pressing SYNC, starting it, a cue or hot cue, searching through it, or letting go of the jog. Wherever your hands put it, with the jog's edge or its top, it stays. The old way (the deck is also put on the master's beat and held there) is in Settings › Perform screen › Sync matches › Tempo and beat.
+
 ## Release 40 · 2026-12-25 · d2a4ccbb
 
 - **Scrolling waveforms are off by default** (WAVES key in Perform's top bar, View › Scrolling Waveforms ⌥⌘L, Settings › Perform screen › Scrolling waveforms): the big lanes across the top are gone, the track list gets their room, and each deck's whole-track waveform is twice as tall. One click brings the lanes back as they were. While hidden nothing is drawn for them. With them hidden, Mix focus only hides the sidebar and the list stays whole.
