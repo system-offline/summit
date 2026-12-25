@@ -114,6 +114,7 @@ import SwiftUI
     private var targeted = false { didSet { if targeted != oldValue { updateTarget() } } }
 
     private var obs: PKObservation?
+    private var syncHelpBeat: Bool?
     private var lastShake = 0
     private weak var overflowPopover: NSPopover?
     /// Snapshot of what the last refresh read (the layout uses it; widths change only through it).
@@ -420,6 +421,8 @@ import SwiftUI
     /// Reads the deck's discrete state (tracked) and updates every control. Runs once per change.
     func refresh() {
         let m = model, d = d
+        let beat = AudioOutputModel.shared.syncBeat   // [sync] the key says what it does in the chosen way
+        if beat != syncHelpBeat { syncHelpBeat = beat; syncKey.help = PerfS.syncHelp(beat: beat) }
         let deck = m.decks[d]
         let app = state.app
         let library = app?.library

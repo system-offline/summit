@@ -127,7 +127,11 @@ enum PerfS {
             : t("gridStaticPoorOther", "Static grid fits poorly (confidence {c}): this track's tempo moves, so DYNAMIC is the better choice here.", ["c": c])
     }
     static var gridNoDynamic: String { t("gridNoDynamic", "This track has no dynamic grid yet: it appears once Summit has analyzed the track's tempo changes") }
-    static var syncHelp: String { t("syncHelp2", "Sync: match this deck's tempo (and beats) to the master deck; press again to leave sync. While synced, the master's tempo fader leads. Controller: SYNC") }
+    static var syncHelp: String { syncHelp(beat: AudioOutputModel.shared.syncBeat) }
+    static func syncHelp(beat: Bool) -> String {
+        beat ? t("syncHelpBeat", "Sync: matches this deck's tempo and beats to the master. Press again to leave sync. While synced, the master's tempo fader leads. Settings › Perform screen › Sync matches. Controller: SYNC")
+             : t("syncHelpTempo", "Sync: matches this deck's tempo to the master. It does not move the track. Press again to leave sync. While synced, the master's tempo fader leads. Settings › Perform screen › Sync matches. Controller: SYNC")
+    }
     static var syncNoBPM: String { t("syncNoBPM", "This track has no BPM to sync with") }
     static var syncOtherEmpty: String { t("syncOtherEmpty", "Load a track on the other deck to sync to") }
     static var syncOtherNoBPM: String { t("syncOtherNoBPM", "The other deck's track has no BPM") }

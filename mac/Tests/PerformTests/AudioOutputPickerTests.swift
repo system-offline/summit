@@ -159,6 +159,24 @@ import Testing
         #expect(b.choice == a.choice && !b.autoSwitch && b.playerSetting == AudioOutputModel.playerFollowsPerform)
     }
 
+    /// [sync] SYNC matches the tempo only unless the user picks tempo and beat; the choice is kept and the engine gets it.
+    @Test func syncMatchesTempoOnlyByDefaultIsRememberedAndReachesTheEngine() throws {
+        let a = AudioOutputModel(prefs: Self.scratch())
+        #expect(!a.syncBeat && a.syncBeatInEngine == nil)
+        let e = try Engine(.null)
+        a.attach(engine: e)
+        #expect(a.syncBeatInEngine == false, "the engine starts with tempo and beat: it is told at the start")
+        a.syncBeat = true
+        #expect(a.syncBeatInEngine == true)
+        let b = AudioOutputModel(prefs: UserDefaults(suiteName: Self.suite)!)
+        #expect(b.syncBeat)
+        b.syncBeat = false
+        #expect(!AudioOutputModel(prefs: UserDefaults(suiteName: Self.suite)!).syncBeat)
+        #expect(PerfS.syncHelp(beat: false).contains("matches this deck's tempo to the master. It does not move the track."))
+        #expect(PerfS.syncHelp(beat: true).contains("tempo and beats"))
+        #expect(SettingsIndexModel.rows.contains { $0.row == "row.syncMatches" && $0.title == "Sync matches" })
+    }
+
     @Test func pluggingInAControllerSwitchesWithUndo() {
         let (m, t) = model()
         m.devicesChanged([Self.mac], initial: true)

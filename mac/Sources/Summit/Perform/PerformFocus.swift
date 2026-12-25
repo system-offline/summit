@@ -317,7 +317,26 @@ struct PerformFocusSection: View {
             PerformFocusLanesRow()
             PerformFocusHideRow()
             PerformFocusMixRow()
+            PerformSyncMatchesRow()
         }
+    }
+}
+
+/// [sync] Settings › Perform: what SYNC matches (`AudioOutputModel.syncBeat`, which hands it to the engine).
+struct PerformSyncMatchesRow: View {
+    private var m: AudioOutputModel { AudioOutputModel.shared }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.s2) {
+            HStack(spacing: 12) {
+                Text(AudioOutS.syncMatches).font(Typo.body(12.5))
+                Segmented(selection: Binding(get: { m.syncBeat }, set: { m.syncBeat = $0 }),
+                          options: [(false, AudioOutS.syncTempo), (true, AudioOutS.syncTempoBeat)], compact: true)
+                    .uiAnchor("settings.perform.syncMatches")
+            }
+            Text(AudioOutS.syncMatchesHelp(beat: m.syncBeat)).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+                .uiAnchor("settings.perform.syncMatchesHelp")
+        }
+        .id("row.syncMatches")
     }
 }
 
