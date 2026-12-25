@@ -2,6 +2,10 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 40 · 2026-12-25 · d2a4ccbb
+
+- **Scrolling waveforms are off by default** (WAVES key in Perform's top bar, View › Scrolling Waveforms ⌥⌘L, Settings › Perform screen › Scrolling waveforms): the big lanes across the top are gone, the track list gets their room, and each deck's whole-track waveform is twice as tall. One click brings the lanes back as they were. While hidden nothing is drawn for them. With them hidden, Mix focus only hides the sidebar and the list stays whole.
+
 ## Release 39 · 2026-12-24 · 9b3aa837
 
 - **Waveforms are colored by sound.** The new Blended look is one shape whose color shows what is sounding: bass red, mids green, highs blue, and mixes of them. Settings › Waveforms also offers 3-band (blue, amber and white layers) and the earlier Blue.
@@ -11,7 +15,6 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 - **Hot cues stand out:** a numbered flag in the pad's color at the top of the scrolling waveform, with a full-height line.
 - **Decks that aren't playing, or have their fader down, are dimmed** while another deck plays (Settings › Waveforms).
 - **Hide the controls your controller already has.** Settings › Perform screen chooses Always show, Hide when a controller is connected, or Always hide. The knobs, faders, pads and keys fold into one line of state per deck and the waveforms get the room. The CONTROLS key in Perform (⌥⌘C) shows or hides them for now without changing that setting. The master level and true peak stay on one thin line beside BEAT FX, and the folded BEAT FX line shows each effect's beat value.
-- **Scrolling waveforms are off by default** (WAVES key in Perform's top bar, View › Scrolling Waveforms ⌥⌘L, Settings › Perform screen › Scrolling waveforms): the big lanes across the top are gone, the track list gets their room, and each deck's whole-track waveform is twice as tall. One click brings the lanes back as they were. While hidden nothing is drawn for them. With them hidden, Mix focus only hides the sidebar and the list stays whole.
 - **Mix focus** (FOCUS key, ⌥⌘F) hides the sidebar on Perform and keeps five rows of the track list: two decks' waveforms take about half the screen. Show sidebar still opens it there, and other screens keep the sidebar as you left it.
 - **Fixed: a build could close at launch** when the saved effect state covered fewer decks than the screen shows.
 - **Less text on Perform:** the effect help sentence and the list's how-to hints are tooltips once a deck is loaded.
