@@ -296,8 +296,9 @@ extension UIQA {
                 let guess = k == 0 ? 1000.0..<1100.0 : (centres[k - 1] - step - 6)..<(centres[k - 1] - step + 6)
                 let y = 3
                 func raw(_ x: Int) -> Double { let i = (y * w + x) * 4; return Double(Int(b[i]) + Int(b[i + 1]) + Int(b[i + 2])) }
-                // Background = the darkest pixel of the row (a fixed x can sit inside a hot cue flag, which is brighter than a beat line).
-                let floor = (0..<w).map(raw).min() ?? 0
+                // Background = the darkest pixel beside the line (a fixed x can sit inside a hot cue flag, brighter than a beat
+                // line; the darkest of the whole row is the dimmed, already played side).
+                let floor = (Int(guess.lowerBound)..<Int(guess.upperBound)).map(raw).min() ?? 0
                 func lum(_ x: Int) -> Double { max(0, raw(x) - floor) }
                 var sum = 0.0, at = 0.0
                 for x in Int(guess.lowerBound)..<Int(guess.upperBound) { let l = lum(x); sum += l; at += l * (Double(x) + 0.5) }
