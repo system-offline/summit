@@ -1,5 +1,6 @@
 import AppKit
 import PerformEngine
+import SummitObjC
 import SummitUI
 import SwiftUI
 import Testing
@@ -430,7 +431,14 @@ extension UIQA {
                 #expect(abs(filled - pane.scroll.contentView.bounds.width) < 1.5, "columns \(filled) pt vs table \(pane.scroll.contentView.bounds.width) pt")
             }
         }
+        // The deck switches above leave the hidden Lighting screen one update for a quiet moment (`Prewarm.idleLater`, 0.8 s
+        // on): let it run now, so that only what the sweep itself causes is counted.
+        h.pump(1.0)
+        let quiet = CACurrentMediaTime() + 8
+        while Prewarm.enabled, Prewarm.pending > 0, CACurrentMediaTime() < quiet { h.pump(0.05) }
+        #expect(!Prewarm.enabled || Prewarm.pending == 0, "the idle queue drains")
         let hl0 = pane.headerLayouts, wl0 = UICountingHost.layouts
+        SummitLayoutTraceInstall(); SummitLayoutTraceReset()
         BodyProbe.on = true; BodyProbe.reset()
         for i in 0..<120 {
             let v = sin(Double(i) / 10)
@@ -441,6 +449,9 @@ extension UIQA {
         BodyProbe.on = false
         print("[aklower] tempo/EQ sweep: header layouts \(pane.headerLayouts - hl0), window layouts \(UICountingHost.layouts - wl0), bodies \(sweepBodies)")
         #expect(pane.headerLayouts - hl0 == 0, "the sweep re-laid out the browser header")
+        if UICountingHost.layouts > wl0 {   // who asked for it
+            for (k, v) in SummitLayoutTraceStacks() { print("[aklower] layout asked by \(k)\n\(v)") }
+        }
         #expect(UICountingHost.layouts - wl0 == 0, "the sweep laid out the window")
         for d in 0..<4 { m.setPitch(d, 0); m.setEQ(d, .low, 0.5) }
         h.pump(0.2)

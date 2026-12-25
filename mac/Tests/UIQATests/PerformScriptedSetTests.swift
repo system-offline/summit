@@ -100,7 +100,9 @@ extension UIQA {
             for k in PerformDragTests.shown(h, PerformKnobView.self).filter({ $0.accessibilityLabel() == PerfS.filter }) {
                 let v0 = k.shownValue; hand.drag(PerformDragTests.line(hand.middle(k), CGVector(dx: 0, dy: -30))); h.pump(0.05)
                 #expect(abs(k.shownValue - v0) > 0.1, "filter"); hand.click(hand.middle(k)); hand.click(hand.middle(k), clicks: 2); h.pump(0.05)
-                #expect(k.shownValue == 0.5, "filter reset \(k.shownValue)")
+                // The mixer's FILTER goes back to the middle; the reverb's own FILTER, in the effects strip, to where the reverb starts.
+                let start = PerformFXStripView.current.map { k.isDescendant(of: $0) } == true ? PerformFXModel.defaultParam("reverb") : 0.5
+                #expect(k.shownValue == start, "filter reset \(k.shownValue), starts at \(start)")
             }
             // Beat FX: on, another effect meanwhile, off.
             let on = try FXStripTests.key(PerformFXStripView.current!, PerformFXS.on)

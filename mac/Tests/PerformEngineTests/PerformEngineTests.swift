@@ -3,13 +3,45 @@ import QuartzCore
 import Testing
 import PerformEngine
 
-/// First library file with this extension (read-only). Override with PERFORM_TEST_MP3 / _M4A.
+/// A 20 s song with this extension, made from the codec fixtures in a temporary folder. With SUMMIT_TEST_LIBRARY=1 (the
+/// release train, once macOS has granted access): the first library file with it, read-only. Never the library without
+/// that: macOS holds the test until someone answers a permission popup. Override with PERFORM_TEST_MP3 / _M4A.
 private func libraryFile(_ ext: String) -> String? {
     if let p = ProcessInfo.processInfo.environment["PERFORM_TEST_\(ext.uppercased())"] { return p }
+    if ProcessInfo.processInfo.environment["SUMMIT_TEST_LIBRARY"] != "1" { return madeFile(ext) }
     let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Music/Music/Media.localized")
     guard let e = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return nil }
     for case let u as URL in e where u.pathExtension.lowercased() == ext { return u.path }
     return nil
+}
+
+private func madeFile(_ ext: String) -> String? {
+    let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../../perform/codec/tests/fixtures").standardized
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-engine-\(UUID().uuidString)")
+    let out = dir.appendingPathComponent("song.\(ext)")
+    do {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if ext == "mp3" {   // MP3 frames stand alone: the untagged 2 s file ten times over is a 20 s song
+            let one = try Data(contentsOf: fixtures.appendingPathComponent("notag.mp3"))
+            try Data((0..<10).map { _ in one }.joined()).write(to: out)
+            return out.path
+        }
+        // 16-bit stereo WAV: the 44-byte header with new sizes, the samples ten times over; then AAC by macOS
+        let wav = try Data(contentsOf: fixtures.appendingPathComponent("src_44k_16.wav"))
+        let pcm = Data((0..<10).map { _ in wav.dropFirst(44) }.joined())
+        var head = Data(wav.prefix(44))
+        head.replaceSubrange(4..<8, with: withUnsafeBytes(of: UInt32(36 + pcm.count).littleEndian) { Data($0) })
+        head.replaceSubrange(40..<44, with: withUnsafeBytes(of: UInt32(pcm.count).littleEndian) { Data($0) })
+        let long = dir.appendingPathComponent("song.wav")
+        try (head + pcm).write(to: long)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+        p.arguments = ["-f", "m4af", "-d", "aac", long.path, out.path]
+        try p.run()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? out.path : nil
+    } catch { return nil }
 }
 
 @Suite(.serialized) struct PerformEngineTests {

@@ -153,10 +153,12 @@ struct ShowVideoTests {
     // MARK: end to end
 
     static let show = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("summit/data/lighting/shows/8b6ac8ed59da42b4.json").path
+    /// SUMMIT_TEST_LIBRARY=1 (the release train): opening the music library can put up a macOS permission popup.
+    static let realSongs = ProcessInfo.processInfo.environment["SUMMIT_TEST_LIBRARY"] == "1"
     static let audio = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Music/Music/Media.localized/Music/Skrillex, Boys Noize & Opus III/Unknown Album/Fine Day Anthem (Clean Extended) (Variant 1).mp3").path
 
-    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: show) && FileManager.default.isReadableFile(atPath: audio) && MTLCreateSystemDefaultDevice() != nil))
+    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: show) && realSongs && FileManager.default.isReadableFile(atPath: audio) && MTLCreateSystemDefaultDevice() != nil))
     func endToEnd10sAt1080p60() throws {
         var sp = SVPJobSpec(trackID: "8b6ac8ed59da42b4", title: "Fine Day Anthem", artist: "Skrillex, Boys Noize & Opus III",
                             showPath: Self.show, audioPath: Self.audio)
@@ -204,7 +206,7 @@ struct ShowVideoTests {
 
     /// The hold (Live mode, a playing deck) and Pause stop a running job mid-chunk: the half-written chunk is dropped,
     /// the checkpoint stays, and the next run picks up from it and finishes.
-    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: show) && FileManager.default.isReadableFile(atPath: audio) && MTLCreateSystemDefaultDevice() != nil))
+    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: show) && realSongs && FileManager.default.isReadableFile(atPath: audio) && MTLCreateSystemDefaultDevice() != nil))
     func interruptMidChunkThenResume() throws {
         var sp = SVPJobSpec(trackID: "8b6ac8ed59da42b4", title: "Fine Day Anthem", artist: "A", showPath: Self.show, audioPath: Self.audio)
         sp.quality = .p1080_60
@@ -296,7 +298,7 @@ struct ShowVideoTests {
 
     /// End to end: a finished chunk lost its data (0 bytes) after the checkpoint said done. Try again re-renders it and
     /// the film comes out whole.
-    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: show) && FileManager.default.isReadableFile(atPath: audio) && MTLCreateSystemDefaultDevice() != nil))
+    @Test(.enabled(if: FileManager.default.isReadableFile(atPath: show) && realSongs && FileManager.default.isReadableFile(atPath: audio) && MTLCreateSystemDefaultDevice() != nil))
     func emptyDoneChunkHealsOnRetry() throws {
         var sp = SVPJobSpec(trackID: "8b6ac8ed59da42b4", title: "Fine Day Anthem", artist: "A", showPath: Self.show, audioPath: Self.audio)
         sp.quality = .p1080_60
