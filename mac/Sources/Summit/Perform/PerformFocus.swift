@@ -21,13 +21,17 @@ import SwiftUI
     var hideOverride: Bool?
     var mixOverride: Bool?
 
+    /// Never touched: `auto` in the app. A bare process (tests, snapshots: no bundle) shows everything, because a test
+    /// that feeds MIDI by hand counts as a connected controller and the suites then look for the controls on screen.
+    static let untouched: Hide = Bundle.main.bundleURL.pathExtension == "app" ? .auto : .show
+
     private init() {
-        hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? 0) ?? .auto
+        hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
     }
     /// Tests (FastPrefs.reset): as stored.
     func reload() {
-        hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? 0) ?? .auto
+        hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
         hideOverride = nil; mixOverride = nil
     }
@@ -52,8 +56,9 @@ import SwiftUI
         return out
     }
 
-    /// A controller is plugged in (or the XDJ-AZ is live).
-    var connected: Bool { CtlView.shared.connected != nil || PerformModel.shared.midi.connected }
+    /// A controller is really plugged in (or the XDJ-AZ is live). A pretended one (`CtlView.pretend`: tests, pictures of
+    /// a controller's view) doesn't fold anything by itself.
+    var connected: Bool { let m = PerformModel.shared; return m.midi.connected || m.az?.live == true }
     /// The unit whose surface decides what folds away: the one plugged in, else the controller view's.
     var unit: CtlLayout? { CtlView.shared.connected ?? CtlView.shared.now }
     var controlsHidden: Bool { hideOverride ?? Self.hidden(hide, connected: connected) }

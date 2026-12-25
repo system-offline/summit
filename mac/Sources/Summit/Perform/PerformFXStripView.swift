@@ -478,7 +478,7 @@ final class PerformFXStripView: RailBox {
     // MARK: why
 
     /// [mixfocus] The line under the strip would be a warning (an effect that can't work yet), not the help sentence.
-    var whyIsCaution: Bool { whyText().1 }
+    var whyIsCaution: Bool { table?.fxNames.isEmpty == true ? false : whyText().1 }   // a unit with its own effects has no strip
     private func whyText() -> (String, Bool) {
         let at = table.map { min(fx.focus, $0.fxNames.count - 1) } ?? fx.focus, s = fx.unit(at)
         let unit = table?.fxNames[at] ?? PerformFXS.unitName(at)

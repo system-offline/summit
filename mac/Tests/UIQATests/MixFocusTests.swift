@@ -1,5 +1,7 @@
 import AppKit
 import PerformEngine
+import SummitUI
+import SwiftUI
 import Testing
 @testable import Summit
 
@@ -13,6 +15,7 @@ extension UIQA {
 @MainActor @Suite(.serialized) struct MixFocusTests {
     @Test func whichControlsFoldForWhichController() {
         typealias F = PerformFocus
+        #expect(F.untouched == .show, "a bare test process shows everything unless a test asks")
         #expect(!F.hidden(.auto, connected: false))
         #expect(F.hidden(.auto, connected: true))
         #expect(!F.hidden(.show, connected: true))
@@ -39,7 +42,7 @@ extension UIQA {
     private func frames(_ v: NSView) -> [String] {
         var out: [String] = []
         func walk(_ v: NSView, _ path: String) {
-            for (i, s) in v.subviews.enumerated() where !s.isHidden { let p = "\(path)/\(i)\(type(of: s))"; out.append("\(p) \(s.frame)"); walk(s, p) }
+            for (i, s) in v.subviews.enumerated() where !s.isHidden { let p = "\(path)/\(i)\(type(of: s))"; out.append("\(p) \(s.frame)"); if !(s is NSTableView) { walk(s, p) } }   // a table reuses its row views in any order
         }
         walk(v, "")
         return out
