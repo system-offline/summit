@@ -1,0 +1,16 @@
+{
+  "summit-safety-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ./scripts/safety-guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
