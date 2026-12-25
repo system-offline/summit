@@ -154,23 +154,21 @@ import SwiftUI
             let ringOn = f.lit || (f.blink && blinkOn)
             let fg: NSColor = f.filled ? PKColor.ink : f.lit ? PKColor.hi : ringOn ? f.color : hover && f.enabled ? PKColor.hi : PKColor.tube
             let fill: NSColor? = f.filled ? f.color : pressed ? f.color.withAlphaComponent(0.3) : f.lit ? f.color.withAlphaComponent(0.14) : hover && f.enabled ? PKColor.tint(0.06) : nil
-            if let fill { fill.setFill(); NSBezierPath(roundedRect: b, xRadius: 4, yRadius: 4).fill() }
+            if let fill { fill.setFill(); b.fill() }
             PKColor.railBorder.setStroke()
-            let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: 3.5, yRadius: 3.5); o.lineWidth = 1; o.stroke()
+            let o = NSBezierPath(rect: b.insetBy(dx: 0.5, dy: 0.5)); o.lineWidth = 1; o.stroke()
             let ring: NSColor = f.lit ? f.color : ringOn ? f.color.withAlphaComponent(0.7) : f.blink ? f.color.withAlphaComponent(0.22) : PKColor.tint(0.1)
-            let rr = b.insetBy(dx: 3.75, dy: 3.75)
+            let rr = b.insetBy(dx: 3.5, dy: 3.5)
             NSGraphicsContext.saveGraphicsState()
             if f.lit { let s = NSShadow(); s.shadowColor = f.color; s.shadowBlurRadius = 4; s.shadowOffset = .zero; s.set() }
             ring.setStroke()
-            let p = NSBezierPath(roundedRect: rr, xRadius: 1.75, yRadius: 1.75); p.lineWidth = 1.5; p.stroke()
+            let p = NSBezierPath(rect: rr); p.lineWidth = 1.5; p.stroke()
             NSGraphicsContext.restoreGraphicsState()
             drawLabel(fg, in: b)
         } else {
             let ledOn = f.lit || (f.blink && blinkOn)
             let fg: NSColor = f.dimmed && !f.lit ? PKColor.caution.withAlphaComponent(live ? 0.9 : 0.6) : f.lit || live ? PKColor.hi : PKColor.tube.withAlphaComponent(0.85)
-            let radius: CGFloat = inRail ? 0 : Tokens.radius
             NSGraphicsContext.saveGraphicsState()
-            if !inRail { NSBezierPath(roundedRect: b, xRadius: radius, yRadius: radius).addClip() }
             let fill: NSColor? = pressed ? f.color.withAlphaComponent(0.34) : f.lit ? f.color.withAlphaComponent(0.18) : live ? PKColor.tint(0.06) : nil
             if let fill { fill.setFill(); b.fill() }
             if ledOn {
@@ -184,7 +182,7 @@ import SwiftUI
             NSGraphicsContext.restoreGraphicsState()
             if !inRail {
                 PKColor.railBorder.setStroke()
-                let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5); o.lineWidth = 1; o.stroke()
+                let o = NSBezierPath(rect: b.insetBy(dx: 0.5, dy: 0.5)); o.lineWidth = 1; o.stroke()
             }
             drawLabel(fg, in: b)
         }
@@ -337,11 +335,11 @@ import SwiftUI
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        layer?.cornerRadius = Tokens.radius
+        layer?.cornerRadius = 0
         layer?.masksToBounds = true
         border.borderWidth = 1
         border.borderColor = PKColor.railBorder.cgColor
-        border.cornerRadius = Tokens.radius
+        border.cornerRadius = 0
         border.actions = ["bounds": NSNull(), "position": NSNull()]
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -548,7 +546,7 @@ final class PKMenuItem: NSMenuItem {
         weak var owner: PKRangePicker?
         override init(frame: NSRect) {
             super.init(frame: frame)
-            layer?.cornerRadius = Tokens.radius
+            layer?.cornerRadius = 0
             layer?.masksToBounds = true
         }
         required init?(coder: NSCoder) { fatalError() }
@@ -572,7 +570,7 @@ final class PKMenuItem: NSMenuItem {
                 PKDraw.text(s, f, color: on ? PKColor.hi : PKColor.muted, x: (cell.midX - tw / 2).rounded(.toNearestOrEven), midY: cell.midY)
             }
             PKColor.railBorder.setStroke()
-            let b = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5)
+            let b = NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5))
             b.lineWidth = 1; b.stroke()
         }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -605,7 +603,7 @@ final class PKMenuItem: NSMenuItem {
     init(_ options: [String], compact: Bool = true) {
         self.options = options; self.compact = compact
         super.init(frame: .zero); keepsContents = true
-        layer?.cornerRadius = Tokens.radius
+        layer?.cornerRadius = 0
         layer?.masksToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.radioGroup)
@@ -641,7 +639,7 @@ final class PKMenuItem: NSMenuItem {
             x += cw
         }
         PKColor.line.setStroke()
-        let b = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5)
+        let b = NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5))
         b.lineWidth = 1; b.stroke()
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

@@ -65,7 +65,7 @@ import SwiftUI
     init(_ title: String, icon: String? = nil, kind: FlatKind, compact: Bool = true, action: @escaping () -> Void) {
         self.title = title; self.icon = icon; self.kind = kind; self.compact = compact; self.action = action
         super.init(frame: .zero); keepsContents = true
-        layer?.cornerRadius = Tokens.radius
+        layer?.cornerRadius = 0
         layer?.borderWidth = 1
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
@@ -184,9 +184,10 @@ import SwiftUI
     private let sideIcon: PKIconButton
     private let sideFlat: PKFlatButton
     private let audio: PKFlatButton
-    /// [mixfocus] Controls shown / folded, and Mix focus.
-    private let controlsKey = PKFlatButton(FocusS.controls, icon: "dial.low", kind: .ghost) { PerformFocus.shared.toggleControls() }
+    /// [mixfocus] External/Internal mixer toggle, scrolling waveforms, full-height browse, and Mix focus.
+    private let controlsKey = PKFlatButton(FocusS.extMixer, icon: "slider.horizontal.3", kind: .outline) { PerformFocus.shared.toggleControls() }
     private let lanesKey = PKFlatButton(FocusS.lanes, icon: "waveform", kind: .ghost) { PerformFocus.shared.toggleLanes() }
+    private let browseKey = PKFlatButton(FocusS.browse, icon: "list.bullet", kind: .ghost) { PerformFocus.shared.toggleBrowse() }
     private let focusKey = PKFlatButton(FocusS.mix, icon: "arrow.up.left.and.arrow.down.right", kind: .ghost) { PerformFocus.shared.toggleMix() }
     private var showHint = true
     private var obs: PKObservation?
@@ -250,8 +251,8 @@ import SwiftUI
         samplerStop.help = SamplerS.stopHelp
         samplerStop.active = true
         samplerStop.isHidden = true
-        controlsKey.uiAnchor("perform.controlsKey"); focusKey.uiAnchor("perform.focusKey"); lanesKey.uiAnchor("perform.lanesKey")
-        for v in [hint, rec, views, decks, status, ctl, samplerKey, samplerStop, sideIcon, sideFlat, audio, controlsKey, focusKey, lanesKey] as [NSView] { addSubview(v) }
+        controlsKey.uiAnchor("perform.controlsKey"); focusKey.uiAnchor("perform.focusKey"); lanesKey.uiAnchor("perform.lanesKey"); browseKey.uiAnchor("perform.browseKey")
+        for v in [hint, rec, views, decks, status, ctl, samplerKey, samplerStop, sideIcon, sideFlat, audio, controlsKey, focusKey, lanesKey, browseKey] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -341,18 +342,22 @@ import SwiftUI
         let ring = SamplerModel.shared.sounding && !CtlPads.shared.strip
         if ring != showStop { showStop = ring; needsLayout = true }
         // [mixfocus]
-        let pf = PerformFocus.shared, folded = pf.controlsHidden, mixOn = pf.mixOn
-        controlsKey.active = !folded
-        controlsKey.icon = folded ? "eye.slash" : "dial.low"
+        let pf = PerformFocus.shared, folded = pf.controlsHidden, mixOn = pf.mixOn, browseOn = pf.browseOn
+        controlsKey.active = folded
+        controlsKey.icon = folded ? "slider.horizontal.3" : "dial.low"
         controlsKey.help = FocusS.controlsHelp(hidden: folded)
         focusKey.active = mixOn
         focusKey.help = FocusS.mixHelp(on: mixOn)
+        browseKey.active = browseOn
+        browseKey.kind = browseOn ? .outline : .ghost
+        browseKey.help = FocusS.browseHelp(on: browseOn)
         // The page hint teaches an empty screen; once a deck is loaded it gives its room to these keys' names.
         let teach = !(0..<model.deckCount).contains { model.decks[$0].loaded || model.loadingIDs[$0] != nil }
         let tight = n || squeezed || (teach && ui.width < 1400)
         tightByState = n || (teach && ui.width < 1400)
-        controlsKey.title = tight ? "" : FocusS.controls
+        controlsKey.title = tight ? "" : (folded ? FocusS.extMixer : FocusS.intMixer)
         focusKey.title = tight ? "" : FocusS.mix
+        browseKey.title = tight ? "" : FocusS.browse
         let lanesOn = pf.lanesOn
         lanesKey.active = lanesOn
         lanesKey.help = FocusS.lanesHelp(on: lanesOn)
@@ -366,17 +371,21 @@ import SwiftUI
         if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
         narrow = n; showSide = ss; showStatusText = st
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
-        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, controlsKey.idealWidth, focusKey.idealWidth, lanesKey.idealWidth, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
+        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, controlsKey.idealWidth, focusKey.idealWidth, lanesKey.idealWidth, browseKey.idealWidth, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
         if sig != layoutSig { layoutSig = sig; needsLayout = true }
     }
     private var layoutSig: [CGFloat] = []
-    /// [lanes] The three view keys (Waves, Controls, Focus) drop their names when the bar is too full for them
+    /// [lanes] The view keys (Waves, Browse, Controls, Focus) drop their names when the bar is too full for them
     /// (e.g. "Stop sampler" showing), and take them back when there is room again.
     private var squeezed = false, tightByState = false, namedExtra: CGFloat = 0
     private func nameViewKeys(_ named: Bool) {
-        controlsKey.title = named ? FocusS.controls : ""; focusKey.title = named ? FocusS.mix : ""; lanesKey.title = named ? FocusS.lanes : ""
+        let folded = PerformFocus.shared.controlsHidden
+        controlsKey.title = named ? (folded ? FocusS.extMixer : FocusS.intMixer) : ""
+        focusKey.title = named ? FocusS.mix : ""
+        lanesKey.title = named ? FocusS.lanes : ""
+        browseKey.title = named ? FocusS.browse : ""
     }
-    private var viewKeysWidth: CGFloat { controlsKey.idealWidth + focusKey.idealWidth + lanesKey.idealWidth }
+    private var viewKeysWidth: CGFloat { controlsKey.idealWidth + focusKey.idealWidth + lanesKey.idealWidth + browseKey.idealWidth }
 
     override func layout() {
         super.layout()
@@ -421,6 +430,7 @@ import SwiftUI
         if !decks.isHidden { right(decks, decks.idealWidth, decks.idealHeight) }
         right(views, views.idealWidth, views.idealHeight)
         right(focusKey, focusKey.idealWidth, focusKey.idealHeight)
+        right(browseKey, browseKey.idealWidth, browseKey.idealHeight)
         right(controlsKey, controlsKey.idealWidth, controlsKey.idealHeight)
         right(lanesKey, lanesKey.idealWidth, lanesKey.idealHeight)
         let rf = recSize ?? rec.fit

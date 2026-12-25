@@ -269,8 +269,8 @@ import SwiftUI
     private var shownTable: CtlLayout?
     /// [ctlview] The music runs through the XDJ-AZ's own mixer: the decks get this one's room.
     private var mixerIsOwn = false
-    /// [mixfocus] The controls a controller has are folded away / Mix focus is on; what the folded FX strip gave up.
-    private var slim = false, focus = false, fxSaved: CGFloat = 0
+    /// [mixfocus] The controls a controller has are folded away / Mix focus / full-height Browse Expand; what the folded FX strip gave up.
+    private var slim = false, focus = false, browse = false, fxSaved: CGFloat = 0
     /// [mixfocus] The scrolling lanes show. Off: no lane views, no lane drawing (their frame sinks are suspended).
     private var lanesOn = true
     private func suspendLanes() {
@@ -337,9 +337,9 @@ import SwiftUI
         }
         let pf = PerformFocus.shared   // [mixfocus]
         pf.note(connected: pf.connected)
-        let sl = pf.controlsHidden, fo = pf.mixOn, lo = pf.lanesOn
+        let sl = pf.controlsHidden, fo = pf.mixOn, lo = pf.lanesOn, br = pf.browseOn
         if lo != lanesOn { lanesOn = lo; suspendLanes(); needsLayout = true }
-        if sl != slim || fo != focus { slim = sl; focus = fo; needsLayout = true }
+        if sl != slim || fo != focus || br != browse { slim = sl; focus = fo; browse = br; needsLayout = true }
         CtlView.shared.fit()
         let own = CtlView.shared.mixerIsOwn
         if own != mixerIsOwn { mixerIsOwn = own; needsLayout = true }
@@ -454,6 +454,23 @@ import SwiftUI
             place(alert, CGRect(x: 0, y: y, width: W, height: ah)); y += ah
             line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         }
+        if browse {   // Rekordbox Spacebar Browse Expand: full-height track list directly under header
+            show(waves, false); show(zoomButtons, false)
+            for l in lanes { show(l, false) }
+            for r in rows { show(r, false) }
+            for mx in mixers { show(mx, false) }
+            for dk in decks { show(dk, false) }
+            show(fxSlot, false); show(sampler, false)
+            if masterThinMade { show(masterThin, false) }
+            laneHeightNow = 0
+            if lightNotice.shown { place(lightNotice, CGRect(x: 0, y: y, width: W, height: LightOutputNotice.height)); y += LightOutputNotice.height }
+            if unitNotice.shown { place(unitNotice, CGRect(x: 0, y: y, width: W, height: PKUnitNotice.height)); y += PKUnitNotice.height }
+            place(lowerSlot, CGRect(x: 0, y: y, width: W, height: max(H - y, 0)))
+            listHeightNow = max(H - y, 0)
+            for k in lineIndex..<lines.count { show(lines[k], false) }
+            return
+        }
+        show(fxSlot, true)
         // zoom strip
         var lh = Self.laneHeight(decks: n, height: H, compact: compact)
         let lanesOn = self.lanesOn
@@ -475,6 +492,11 @@ import SwiftUI
         let noMixer = mixerIsOwn || slim
         if lanesOn {
             var gain: CGFloat = slim ? CGFloat(pairs) * (rhFull - rh) + fxSaved : 0
+            // In 4-deck EXT MIXER (non-Focus) mode, cap each stacked lane at ~48 pt so extra freed height goes to the crate.
+            if slim && !focus && four && !six {
+                let cap = max(48 - lh, 0) * CGFloat(n)
+                gain = min(gain, cap)
+            }
             if focus {
                 let fxH = fxHeight?() ?? 0
                 let notices = (lightNotice.shown ? LightOutputNotice.height : 0) + (unitNotice.shown ? PKUnitNotice.height : 0)
@@ -529,7 +551,8 @@ import SwiftUI
             if now { show(mx, !noMixer) }
             let mw = noMixer ? 0 : six ? PKMixerView.sixDeckWidth : four ? PKMixerView.fourDeckWidth : now ? mx.idealWidth : known ?? mx.idealWidth
             if !four, p == 0, !noMixer { pairMixerWidth[compact] = mw }
-            let dw = ((W - mw - 2 * px) / 2).rounded(.down)
+            let sepW: CGFloat = noMixer ? px : 2 * px
+            let dw = ((W - mw - sepW) / 2).rounded(.down)
             if p == 0, stage < 1, let a = decks.first, a.frame.height > 0 {
                 place(a, CGRect(origin: CGPoint(x: 0, y: y), size: a.frame.size))
             } else if p == 0 || now {
@@ -540,8 +563,8 @@ import SwiftUI
             }
             line(CGRect(x: dw, y: y, width: px, height: rh))
             if now, !noMixer { place(mx, CGRect(x: dw + px, y: y, width: mw, height: rh)) }
-            line(CGRect(x: dw + px + mw, y: y, width: px, height: rh))
-            let bx = dw + 2 * px + mw
+            if !noMixer { line(CGRect(x: dw + px + mw, y: y, width: px, height: rh)) }
+            let bx = dw + sepW + mw
             if 2 * p + 1 < n, four ? stage < (p == 2 ? 5 : 2 + p) : stage < allStages {} else if 2 * p + 1 < n {
                 let b = deck(2 * p + 1)
                 b.compact = compact || four; b.four = four; b.dense = dense; b.features = !tight; b.slim = slim; b.tallOverview = !lanesOn

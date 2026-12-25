@@ -29,15 +29,25 @@ import SwiftUI
     var lanesOverride: Bool?
     var lanesOn: Bool { lanesOverride ?? lanes }
     func toggleLanes() { if lanesOverride != nil { lanesOverride = !lanesOn } else { lanes.toggle() } }
-    /// Never touched: hidden in the app; a bare process (tests, snapshots) shows them, as the suites expect.
-    static let lanesUntouched = Bundle.main.bundleURL.pathExtension != "app"
+    /// Never touched: scrolling beatgrid lanes ON by default (4-channel Rekordbox Classic view).
+    static let lanesUntouched = true
+    /// Full-height track browser toggle (Space on Perform, just like rekordbox; session-only).
+    private(set) var browse = false
+    var browseOverride: Bool?
+    var browseOn: Bool { browseOverride ?? browse }
+    func setBrowse(_ on: Bool) {
+        if browseOverride != nil { browseOverride = on; return }
+        if browse != on { browse = on }
+    }
+    func toggleBrowse() { setBrowse(!browseOn) }
     /// Snapshots and tests: in memory only, never written.
     var hideOverride: Bool?
     var mixOverride: Bool? { didSet { if mixOverride != oldValue { ShellPrefs.focusChanged() } } }
 
-    /// Never touched: `auto` in the app. A bare process (tests, snapshots: no bundle) shows everything, because a test
-    /// that feeds MIDI by hand counts as a connected controller and the suites then look for the controls on screen.
-    static let untouched: Hide = Bundle.main.bundleURL.pathExtension == "app" ? .auto : .show
+    /// Never touched: External Hardware (`EXT MIXER`) mode in the app (software mixer and tempo sliders folded away
+    /// until switched to `INT MIXER` for Mac-only prep/testing). Bare test processes keep `.show` so existing mixer
+    /// and fader suites find every control on screen.
+    static let untouched: Hide = Bundle.main.bundleURL.pathExtension == "app" ? .hide : .show
 
     private init() {
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
@@ -54,7 +64,7 @@ import SwiftUI
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
         lanes = FastPrefs.read(Self.lanesKey) ?? Self.lanesUntouched
-        hideOverride = nil; mixOverride = nil; keyOverride = nil; lastConnected = nil; lanesOverride = nil
+        hideOverride = nil; mixOverride = nil; keyOverride = nil; lastConnected = nil; lanesOverride = nil; browse = false; browseOverride = nil
     }
 
     // MARK: the rule
@@ -114,16 +124,23 @@ import SwiftUI
 
     /// The track list in Mix focus: its header, the column titles, five rows and the footer.
     static let listHeight: CGFloat = 38 + 26 + 5 * 28 + 28
-    /// A deck's row with its controls folded (title · overview · times · the state line).
-    static func deckRowHeight(four: Bool, compact: Bool) -> CGFloat { four ? 118 : compact ? 134 : 150 }
+    /// A deck's row in External Hardware (`EXT MIXER`) mode: header + BPM/remaining/signal · overview · compact transport + 8 hot cues + state.
+    static func deckRowHeight(four: Bool, compact: Bool) -> CGFloat { four ? 124 : compact ? 140 : 158 }
     static let stateLineHeight: CGFloat = 16
 }
 
 @MainActor enum FocusS {
     static var controls: String { L("perform.focus.controls", en: "Controls") }
+    static var extMixer: String { L("perform.focus.extMixer", en: "Ext Mixer") }
+    static var intMixer: String { L("perform.focus.intMixer", en: "Int Mixer") }
     static func controlsHelp(hidden: Bool) -> String {
-        hidden ? L("perform.focus.controls.show2", en: "Show the deck, mixer and effect controls for now (⌥⌘C). Settings › Perform screen decides when they hide by themselves.")
-               : L("perform.focus.controls.hide2", en: "Hide the controls your controller already has, for now: each deck keeps one line of state, the waveforms get the room (⌥⌘C). Settings › Perform screen decides when they hide by themselves.")
+        hidden ? L("perform.focus.controls.show2", en: "External Mixer view (no software mixer or tempo faders). Click or press ⌥⌘C to switch to Internal Mixer for Mac-only testing.")
+               : L("perform.focus.controls.hide2", en: "Internal Mixer view (software mixer, tempo faders and full FX shown for Mac-only testing). Click or press ⌥⌘C to switch to External Mixer view.")
+    }
+    static var browse: String { L("perform.focus.browse", en: "Browse") }
+    static func browseHelp(on: Bool) -> String {
+        on ? L("perform.focus.browse.off", en: "Return to the 4-deck performance view (Space or Esc)")
+           : L("perform.focus.browse.on", en: "Expand the track browser to full height for hunting requests (Space)")
     }
     static var mix: String { L("perform.focus.mix", en: "Focus") }
     static func mixHelp(on: Bool) -> String {
@@ -222,11 +239,17 @@ enum PerformFocusText {
         return out
     }
 
+    var omitTransport = false { didSet { if omitTransport != oldValue { refresh() } } }
     private func refresh() {
         let m = model, deck = m.decks[d], k = m.decks.knobs(d)
         let masterShown = deck.master && deck.loaded && (0..<PerformModel.maxDecks).contains { $0 != d && m.decks[$0].loaded }
-        let n = Self.items(deck: deck, masterShown: masterShown, eq: (k.eqLow, k.eqMid, k.eqHigh), filter: k.filter, filterOn: k.filterOn,
+        var n = Self.items(deck: deck, masterShown: masterShown, eq: (k.eqLow, k.eqMid, k.eqHigh), filter: k.filter, filterOn: k.filterOn,
                            covered: PerformFocus.shared.covered)
+        if omitTransport {
+            // SYNC, MASTER and KEY LOCK are already right beside this line in EXT MIXER mode: only show active secondary states.
+            let dup: Set<String> = [FocusS.sync, PerfS.masterTitle, FocusS.keyLock]
+            n = n.filter { !dup.contains($0.text) && ($0.on || $0.click) }
+        }
         if n != items {
             items = n
             setAccessibilityValue(n.filter(\.on).map(\.text).joined(separator: ", "))
@@ -245,7 +268,7 @@ enum PerformFocusText {
             let box = CGRect(x: x - 4, y: mid - 7, width: w + 8, height: 14)
             if i.click, let p = i.part {
                 rects.append((box, p))
-                let path = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+                let path = NSBezierPath(rect: box.insetBy(dx: 0.5, dy: 0.5))
                 (i.on ? i.color.withAlphaComponent(0.7) : PKColor.faint.withAlphaComponent(0.5)).setStroke()
                 path.lineWidth = 1; path.stroke()
             }

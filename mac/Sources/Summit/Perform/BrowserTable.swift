@@ -81,6 +81,8 @@ struct PerformBrowserTable: NSViewRepresentable {
     var next: PerformNextQuery?
     /// [tagui] The Tags column (hidden in narrow panes and while Shift match shows).
     var showTags = true
+    /// Bitmask of currently playing decks so visible LOAD buttons immediately reflect Load Lock state.
+    var playingMask = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -266,6 +268,11 @@ struct PerformBrowserTable: NSViewRepresentable {
             }
             lastMatch = np.match
             lastDeck = np.onDeck
+            if old.playingMask != np.playingMask, !rowsChanged, let col = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == PerformBrowserColumn.load.rawValue }) {
+                table.enumerateAvailableRowViews { rowView, _ in
+                    (rowView.view(atColumn: col) as? PerformLoadButtonsCell)?.needsDisplay = true
+                }
+            }
             if np.decks != loadDecks || force {   // [xdjaz] A B ↔ A B C D
                 loadDecks = np.decks
                 if let tc = table.tableColumn(withIdentifier: .init(PerformBrowserColumn.load.rawValue)) {
@@ -806,19 +813,29 @@ final class PerformLoadButtonsCell: NSTableCellView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let m = PerformModel.shared
         for k in 0..<min(decks, PerformModel.maxDecks) {
             let r = buttonRect(k)
             let c = NSColor(performDeckColor(k))
-            if k == pressed {
+            let locked = m.decks[k].playing
+            if k == pressed && !locked {
                 c.withAlphaComponent(0.25).setFill()
-                NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).fill()
+                r.fill()
+            } else if locked {
+                NSColor(Tokens.tint(0.04)).setFill()
+                r.fill()
             }
-            // As a layer border: 1 pt inside the 20 × 18 box, corner radius 3.
-            ctx.setFillColor(c.withAlphaComponent(0.4).cgColor)
-            ctx.addPath(CGPath(roundedRect: r, cornerWidth: 3, cornerHeight: 3, transform: nil))
-            ctx.addPath(CGPath(roundedRect: r.insetBy(dx: 1, dy: 1), cornerWidth: 2, cornerHeight: 2, transform: nil))
+            // Sharp 0px square outline: dimmed with top accent bar while ON AIR (Load Lock active).
+            ctx.setFillColor((locked ? NSTokens.faint.withAlphaComponent(0.32) : c.withAlphaComponent(0.45)).cgColor)
+            ctx.addRect(r)
+            ctx.addRect(r.insetBy(dx: 1, dy: 1))
             ctx.fillPath(using: .evenOdd)
-            let line = RowTextCache.shared.line(performDeckLetter(k), font: Self.font, color: c.cgColor, width: nil)
+            if locked {
+                ctx.setFillColor(c.withAlphaComponent(0.75).cgColor)
+                ctx.fill(CGRect(x: r.minX, y: r.minY, width: r.width, height: 2))
+            }
+            let textColor = locked ? NSTokens.faint.withAlphaComponent(0.55) : c
+            let line = RowTextCache.shared.line(performDeckLetter(k), font: Self.font, color: textColor.cgColor, width: nil)
             let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
             let x = r.minX + (r.width - w) / 2
             let base = r.minY + Self.baseline

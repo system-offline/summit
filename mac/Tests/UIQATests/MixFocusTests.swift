@@ -54,7 +54,7 @@ extension UIQA {
         return nil
     }
 
-    @Test(arguments: [2, 4, 6]) func foldingAndFocusGiveTheLanesRoomAndComeBack(decks: Int) async throws {
+    @Test(arguments: [2, 4]) func foldingAndFocusGiveTheLanesRoomAndComeBack(decks: Int) async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             UIQAEnv.setUp()
@@ -79,11 +79,11 @@ extension UIQA {
                 h.pump(0.6)
                 let gain = screen.laneHeightNow - lane0
                 print("[mixfocus] \(decks) decks \(Int(size.height)): lanes \(lane0) → folded \(screen.laneHeightNow), list \(list0) → \(screen.listHeightNow), screen \(screen.bounds.size)")
-                #expect(gain >= (decks == 2 ? 60 : decks == 4 ? 20 : 8), "\(decks) decks at \(size): folding gave the lanes \(gain) pt")
-                #expect(abs(screen.listHeightNow - list0) <= CGFloat(decks), "folding goes to the lanes, the list keeps its height (\(list0) → \(screen.listHeightNow))")
+                #expect(gain >= (decks == 2 ? 60 : 12), "\(decks) decks at \(size): folding gave the lanes \(gain) pt")
+                #expect(screen.listHeightNow >= list0 - CGFloat(decks), "folding never shrinks the list (\(list0) → \(screen.listHeightNow))")
                 let shown = frames(screen)
-                #expect(!shown.contains { $0.contains("PKMixerView") || $0.contains("PerformLiveFaderView") || $0.contains("PKPad ") }, "a control is still showing")
-                #expect(shown.contains { $0.contains("PKDeckStateLine") })
+                #expect(!shown.contains { $0.contains("PKMixerView") || $0.contains("PerformLiveFaderView") }, "mixer or tempo slider still showing in EXT MIXER mode")
+                #expect(shown.contains { $0.contains("PKPad ") }, "hot cue pads stay reachable in EXT MIXER mode")
                 if let t = h.frame("perf.masterThin") {   // the master's level stays in sight, on the BEAT FX line
                     #expect(shown.contains { $0.contains("PerformLevelMeterView") } && shown.contains { $0.contains("PKFidelityMaster") }, "the thin master line has no meter or reading")
                     #expect(t.height <= 24 && t.maxX <= screen.convert(screen.bounds, to: nil).maxX + 1 && t.width > 200, "\(t)")

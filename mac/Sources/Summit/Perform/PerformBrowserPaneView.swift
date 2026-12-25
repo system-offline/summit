@@ -708,6 +708,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let state = self.state, model = self.model
         let playlists = self.playlists
         let shift = PerformShiftStore.shared
+        let playingMask = (0..<PerformModel.maxDecks).reduce(0) { acc, d in acc | (model.decks[d].playing ? (1 << d) : 0) }
         return PerformBrowserTable(
             rows: rows, selectionRows: state.selectionRows, showIndex: state.isPlaylist || state.onlyShift || state.onlyNext, reorderable: canReorder, acceptsDrops: editable != nil,
             selection: Binding(get: { state.selection }, set: { state.selection = $0 }),
@@ -726,7 +727,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             shift: shift.table, shiftColumn: state.onlyShift,
             pairsRev: app?.pairs.revision ?? 0, playedRev: PerformPlayed.shared.revision,
             next: state.onlyNext ? PerformBrowserState.nextQuery(match) : nil,
-            showTags: BrowseModel.shared.showTags)
+            showTags: BrowseModel.shared.showTags,
+            playingMask: playingMask)
     }
 
     // MARK: header

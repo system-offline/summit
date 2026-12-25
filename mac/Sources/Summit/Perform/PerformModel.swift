@@ -241,9 +241,9 @@ final class PerformModel {
     private(set) var engineError: String?
     // [decks] The engine has 8 decks; the screen shows 2, 4 or 6 (`deckCount`). Arrays are always 6 long.
     static let maxDecks = 6
-    /// [r36] The deck counts the screen can show, and the smallest one that shows deck `d`.
-    static let deckCounts = [2, 4, 6]
-    static func countShowing(_ d: Int) -> Int { deckCounts.first { $0 > d } ?? maxDecks }
+    /// [r36] The deck counts the screen can show (4 channels max), and the smallest one that shows deck `d`.
+    static let deckCounts = [2, 4]
+    static func countShowing(_ d: Int) -> Int { deckCounts.first { $0 > d } ?? (deckCounts.last ?? maxDecks) }
     /// [crashproof] A deck index every per-deck array can take (UI, controller maps, engine events, undo).
     static func isDeck(_ d: Int) -> Bool { (0..<maxDecks).contains(d) }
     /// [crashproof] A hot-cue pad index (8 pads).
@@ -271,12 +271,15 @@ final class PerformModel {
     var poorStaticFit: [Double?] = Array(repeating: nil, count: PerformModel.maxDecks)
     /// [onebar] Per deck: why the loaded track's grid still needs checking (`CorePlayedGrid.why`); nil = it doesn't.
     var gridCheck: [String?] = Array(repeating: nil, count: PerformModel.maxDecks)
-    /// Decks on screen: 2, 4 or 6 (remembered).
+    /// Decks on screen: 2 or 4 (remembered). Bundled app defaults to 4-channel mixing; bare test runs keep 2.
     /// [akdecks] Remembered in `FastPrefs` (a write to `UserDefaults.standard` re-renders every `@AppStorage` view in
     /// the window: a 2 ⇄ 4 switch laid the whole window out twice); the old standard key is read once.
+    static let defaultDeckCount = Bundle.main.bundleURL.pathExtension == "app" ? 4 : 2
     var deckCount: Int = {
         let n = (FastPrefs.store.object(forKey: "perform.decks") as? Int) ?? UserDefaults.standard.integer(forKey: "perform.decks")
-        return PerformModel.deckCounts.contains(n) ? n : 2
+        if PerformModel.deckCounts.contains(n) { return n }
+        if n > 4 { return 4 }
+        return PerformModel.defaultDeckCount
     }() {
         didSet {
             guard deckCount != oldValue else { return }

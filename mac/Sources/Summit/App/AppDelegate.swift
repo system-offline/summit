@@ -180,8 +180,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let mixing = r.screen == .perform || r.screen == .lighting || windows?.entry(slot: .perform) != nil || windows?.entry(slot: .lighting) != nil
             switch (e.keyCode, mods) {
             case (53, []) where self.model.toasts.current != nil: self.model.toasts.dismiss()   // Esc: dismiss the toast
+            case (53, []) where r.screen == .perform && PerformFocus.shared.browseOn: PerformFocus.shared.setBrowse(false)
             case (49, []) where r.screen == .lighting && SVPQueue.shared.handleSpace(): break   // [video] Space plays the selected show video
-            case (49, []) where r.screen == .perform || r.screen == .lighting: break  // Perform / Lighting: Space never starts the player over the mix
+            case (49, []) where r.screen == .perform: PerformFocus.shared.toggleBrowse()   // Space on Perform: rekordbox-style full-height browse toggle
+            case (49, []) where r.screen == .lighting: break  // Lighting: Space never starts the player over the mix
             case (49, []) where windows?.entry(slot: .perform) != nil: break   // …nor while Perform is open in its own window
             case (49, []) where windows?.entry(slot: .lighting) != nil: break  // …or Lighting (it plays the decks too)
             case (49, []): p.toggle()                    // Space
