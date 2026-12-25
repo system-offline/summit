@@ -36,46 +36,32 @@ Untracked files in `~/summit` that predate this session and were left alone: `an
 - Next: the user tries build 1446 on the FLX10. Only when they say ship: train it as Release 41
   (`SUMMIT_TRAIN_TAGS=sync-tempo`). Its changelog heading reads `## Release 41 · 2026-12-25 · aed31066`.
 
-### 1.2 True DJ EQ: STOPPED UNFINISHED (never built, never tested, never heard)
-- Branch `agent/dj-eq` (pushed), head `aa247022`, one commit marked WIP on top of `aed31066`; worktree
-  `~/summit-wt/dj-eq`. No `ready/dj-eq` tag, on purpose: it must not be picked up by a train.
+### 1.2 True DJ EQ: built & targeted-tested, live build cut for listening (not tagged `ready/` yet)
+- Branch `agent/dj-eq` (pushed), head `063770bf` (merged `origin/main` at `2d3c3523`), worktree `~/summit-wt/dj-eq`.
+  No `ready/dj-eq` tag yet: waiting for the user to listen on a live build before including in Release 41.
 - Why: the user found the EQ "very very responsive ... turning even a small amount basically drops the whole signal".
   Cause: EQ mode was an isolator with a −26 dB floor (three full bands, LR4 crossovers at 220 Hz and 2.8 kHz in
   `perform/engine/src/dsp.rs`), so a small turn of MID took that much off everything from 220 Hz to 2.8 kHz.
-- User's decision: "make this a true DJ eq and have it be the default mode". Brief: low shelf / mid bell / high shelf
-  in the style of Pioneer DJM mixers, −26 dB to +6 dB, EQ mode stays the app default; isolator mode keeps today's
-  full-band split with full kill, untouched.
-- What the WIP commit contains (the agent was stopped as it began "the Rust implementation", so treat every line as
-  a draft): `dsp::DjEq` (three TPT state-variable filters: low shelf with its half-way point at 180 Hz, bell at 1 kHz
-  with Q 0.7, high shelf at 5 kHz, 12 dB/oct shelves) and `dj_eq()` in `perform/engine/src/dsp.rs`; edits to
-  `deck.rs`, `tests/mixer.rs`, `AudioOutputModel.swift`, `Strings+Perform.swift`, `perform/DESIGN.md`; a drafted test
-  file `perform/engine/tests/dj_eq.rs` (291 lines); a changelog line under `## Release 41 · 2026-12-25 · SHA` (the
-  `SHA` is a literal placeholder).
-- Open design point: the brief said 70 Hz / 1 kHz / 13 kHz (the DJM spec-sheet frequencies). The agent chose 180 Hz
-  and 5 kHz as the shelves' half-way points, and its code comment claims that this measures −24 dB at 70 Hz and at
-  13 kHz with everything fully cut. Those "measured" figures in the comments and in `DESIGN.md` were written before
-  any test ran: verify them, do not quote them.
-- To resume: read the diff (`git show aa247022`), build it (`cargo test -p perform_engine --test dj_eq`, through
-  `heavy`), finish what the original brief asked for (response table old vs new, the "small turn" comparison, click
-  and mode-switch tests, CPU before/after, isolator unchanged), then a live build for the user to listen to. The
-  full original brief is in the previous session's record; its requirements are the bullet list above plus 2.7.
+- User's decision: "make this a true DJ eq and have it be the default mode". Low shelf (180 Hz half-way) / mid bell
+  (1 kHz, Q 0.7) / high shelf (5 kHz half-way), −26 dB to +6 dB, EQ mode stays the app default; isolator mode keeps
+  its full-band split with full kill, untouched.
+- Audited & fixed beyond WIP `aa247022`: hoisted `10^(EQ_FLOOR_DB/20)` into `DjEq::new`; tightened `Smooth` snap
+  threshold (`1e-4` → `1e-6` / ULP stall), fixing a −49.6 dB HF snap click on `DJ EQ mid 0.5 → 0` down to −93.2 dB;
+  added `self.djeq.reset()` to `Deck::settle()`; updated doc/test numbers to exact measured 48 kHz values (full cut:
+  −24.4 dB at 70 Hz, −26.0 dB at 1 kHz, −25.4 dB at 13 kHz; full boost: +5.9 / +6.0 / +5.9 dB); reverted placeholder
+  `CHANGELOG.md` to avoid Release 41 conflict.
+- Verified: `dj_eq` (6/6), `mixer` (16/16), `zipper` (3/3), `perf_audio` RT alloc test (0 allocs 1/2/4/8 decks),
+  `dsp` lib test, `build-engine.sh`, `swift build`, `AudioOutputPickerTests` (14/14), `AudioOutputPickerLayoutTests`
+  (1/1, `audio hardware used: no`). CPU: DJ EQ 5.0 ns/frame still (vs 6.9 ns isolator), 11.5 ns/frame moving (0.055%
+  of one core at 48 kHz).
+- Not verified: listening on real speakers/headphones or physical controller EQ knobs; full release train.
 
-### 1.3 Audit of audio vs DJ standards: STOPPED, NO RESULTS
+### 1.3 Audit of audio vs DJ standards: DONE, awaiting user picks for Release 41
 - User's request: "check for other cases where our audio processing differs from 'dj standards'" (reference: Pioneer
   DJM mixers and rekordbox Performance mode, since the user's hands know the DDJ-FLX10).
-- The read-only agent was stopped about 20 minutes in, before it wrote any findings. Nothing was saved and
-  `perform/DJ_STANDARDS_AUDIT.md` does not exist. The audit has to be run again from the start.
-- Scope to give it: fader and crossfader curves; trim, headroom, limiter, auto-gain; filter and color FX (center
-  dead zone, sweep ranges, resonance); beat FX (divisions, level/depth law, tails, channel select, pre/post fader);
-  tempo ranges, key lock, pitch bend amounts, vinyl/jog behavior; cue, hot cue, loop and beat-jump semantics;
-  headphone cue (mix law, split, tap point); metering; signal chain order; resampling and dither. Report the APP's
-  defaults (they can differ from the engine's). Do not re-audit the EQ band shapes (1.2). List as deliberate, not as
-  faults: tempo-only sync (1.1) and the user's sound taste (2.3). Each finding: what Summit does with file and line,
-  what the standard does with a source or "not verified", severity, recommended change. No code changes.
-- Known from this session, to seed it: channel fader gain is `v²` (`dsp::fader_gain`); the crossfader is dipless
-  with a cosine fade over the far half (`dsp::crossfader_gains`); EQ boost is +6 dB; the engine's own default is
-  isolator mode while the app's default is EQ mode.
-- After it runs: show the user the ranked findings; they choose what to change.
+- Complete read-only audit saved in `perform/DJ_STANDARDS_AUDIT.md` (8 High, 8 Medium, 6 Low, 6 Deliberate, plus
+  verified signal chain and Engine-vs-App defaults table).
+- Next: user chooses which findings to fold into Release 41 alongside 1.1 (`sync-tempo`) and 1.2 (`dj-eq`).
 
 ### 1.4 Six-deck controller (research done, no decision)
 - Asked: best MIDI-style (non-Pioneer) controller for the six-deck Full view, high build quality, full usability.
