@@ -4,13 +4,15 @@ Newest first. Each release is a build from the release train (`~/summit/mac/buil
 
 ## Release 39 · 2026-12-24 · 9b3aa837
 
-- **Waveforms are coloured by sound:** bass blue, mids amber, highs white, on the scrolling waveforms and the overviews. Settings › Waveforms can bring back the blue look.
+- **Waveforms are colored by sound.** The new Blended look is one shape whose color shows what is sounding: bass red, mids green, highs blue, and mixes of them. Settings › Waveforms also offers 3-band (blue, amber and white layers) and the earlier Blue.
+- **The whole-track overview shows the top half of the waveform,** rising from the bottom edge, with hot cue flags at the top.
 - **Waveforms zoom out twice as far,** to 256 seconds.
 - **The beat grid has three weights:** beats, bars, and a bold numbered line every 4 bars. It thins out smoothly as you zoom out.
-- **Hot cues stand out:** a numbered flag in the pad's colour at the top of the scrolling waveform, with a full-height line.
+- **Hot cues stand out:** a numbered flag in the pad's color at the top of the scrolling waveform, with a full-height line.
 - **Decks that aren't playing, or have their fader down, are dimmed** while another deck plays (Settings › Waveforms).
 - **Hide the controls your controller already has.** Settings › Perform screen chooses Always show, Hide when a controller is connected, or Always hide. The knobs, faders, pads and keys fold into one line of state per deck and the waveforms get the room. The CONTROLS key in Perform (⌥⌘C) shows or hides them for now without changing that setting. The master level and true peak stay on one thin line beside BEAT FX, and the folded BEAT FX line shows each effect's beat value.
 - **Mix focus** (FOCUS key, ⌥⌘F) hides the sidebar on Perform and keeps five rows of the track list: two decks' waveforms take about half the screen. Show sidebar still opens it there, and other screens keep the sidebar as you left it.
+- **Fixed: a build could close at launch** when the saved effect state covered fewer decks than the screen shows.
 - **Less text on Perform:** the effect help sentence and the list's how-to hints are tooltips once a deck is loaded.
 
 ## Release 38 · 2026-12-24 · 290f833b

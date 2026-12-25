@@ -15,12 +15,12 @@ struct WaveDisplaySection: View {
                 .uiAnchor("settings.waveforms.dim")
                 .onChange(of: dim) { _, v in PerformWaveLook.dimIdle = v }
             HStack(spacing: 12) {
-                Text(L("wavelook.colours", en: "Waveform colours")).font(Typo.body(12.5))
+                Text(L("wavelook.colours", en: "Waveform colors")).font(Typo.body(12.5))
                 Segmented(selection: $colours, options: [(.blended, L("wavelook.blended", en: "Blended")), (.bands, L("wavelook.bands", en: "3-band")), (.blue, L("wavelook.blue", en: "Blue"))], compact: true)
                     .uiAnchor("settings.waveforms.colours")
                     .onChange(of: colours) { _, v in PerformWaveLook.colours = v }
             }
-            Text(L("wavelook.coloursHelp2", en: "Blended: one shape whose colour shows what is sounding: bass red-orange, mids green, highs blue, and mixes of them. 3-band: three layers, bass blue, mids amber, highs white. Blue: the earlier look, three shades of blue."))
+            Text(L("wavelook.coloursHelp2", en: "Blended: one shape whose color shows what is sounding: bass red-orange, mids green, highs blue, and mixes of them. 3-band: three layers, bass blue, mids amber, highs white. Blue: the earlier look, three shades of blue."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { dim = PerformWaveLook.dimIdle; colours = PerformWaveLook.colours }

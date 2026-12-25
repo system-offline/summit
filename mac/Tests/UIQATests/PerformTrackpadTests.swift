@@ -106,7 +106,7 @@ extension UIQA {
         #expect(waves.count == decks, "\(tag): \(waves.count) waveforms")
         for w in waves {
             let b = w.convert(w.bounds, to: nil), mid = hand.middle(w)
-            for (x, z) in [(b.minX + 12, 16.0), (b.midX, 2), (b.midX, 128), (b.maxX - 12, 16)] {
+            for (x, z) in [(b.minX + 12, 16.0), (b.midX, 2), (b.midX, 256), (b.maxX - 12, 16)] {
                 let p = CGPoint(x: x, y: mid.y)
                 @MainActor func check(_ what: String, _ go: () throws -> Void, _ ok: (Double) -> Bool) rethrows {
                     PerformWaveZoom.seconds = z
@@ -115,9 +115,9 @@ extension UIQA {
                     #expect(ok(now) && PerformWaveZoom.range.contains(now), "\(tag), deck \(w.deck) at x \(Int(x)), zoom \(z): \(what) gave \(now)")
                 }
                 try check("pinching out", { try pinch(h, p, 0.4) }) { z == 2 ? $0 == 2 : $0 < z * 0.8 }
-                try check("pinching in", { try pinch(h, p, -0.4) }) { z == 128 ? $0 == 128 : $0 > z * 1.2 }
+                try check("pinching in", { try pinch(h, p, -0.4) }) { z == 256 ? $0 == 256 : $0 > z * 1.2 }
                 try check("scrolling up", { try scroll(h, p, 64) }) { z == 2 ? $0 == 2 : $0 < z * 0.8 }
-                try check("scrolling down", { try scroll(h, p, -64) }) { z == 128 ? $0 == 128 : $0 > z * 1.2 }
+                try check("scrolling down", { try scroll(h, p, -64) }) { z == 256 ? $0 == 256 : $0 > z * 1.2 }
             }
         }
     }
