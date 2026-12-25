@@ -364,7 +364,7 @@ final class PerformFXStripView: RailBox {
     private var knobsBuild: Bool?
     private func configureColour(_ c: FXColourState, _ b: FXBuildState, deckCount: Int) {
         // A dot: the job not shown is still at work.
-        let decks = 0..<deckCount, colouring = c.kind != "off" && decks.contains { c.active[$0] }, building = decks.contains { b.active[$0] }
+        let decks = 0..<deckCount, colouring = c.kind != "off" && decks.contains { $0 < c.active.count && c.active[$0] }, building = decks.contains { $0 < b.active.count && b.active[$0] }   // the states can be shorter than the deck count at launch (crash, build 1430)
         jobs.keys[0].face = RailKey.Face(title: table.map { !$0.colorKnobs } == true ? PerformFXS.colourName("filter") : PerformFXS.colourFX, lit: !b.knobs, titleColor: b.knobs && colouring ? NSColor(Tokens.cyan) : nil)
         jobs.keys[1].face = RailKey.Face(title: PerformFXS.build, lit: b.knobs, titleColor: !b.knobs && building ? NSTokens.sign : nil)
         for k in jobs.keys { k.face.height = 22 }
@@ -379,10 +379,10 @@ final class PerformFXStripView: RailBox {
         }
         if b.knobs {
             colourMenu.title = RailText.attr(PerformFXS.buildName(b.kind), RailText.label(10.5), NSTokens.text)
-            let waiting = decks.contains { b.waiting[$0] }, up = building || decks.contains { b.value[$0] != 0.5 }
+            let waiting = decks.contains { $0 < b.waiting.count && b.waiting[$0] }, up = building || decks.contains { $0 < b.value.count && b.value[$0] != 0.5 }
             drop.face = RailKey.Face(title: PerformFXS.drop, lit: waiting, color: NSColor(PerformDeckInk.caution), enabled: up, width: 50, height: 24)
             for (d, k) in colourKnobs.enumerated() {
-                k.setColor(b.waiting[d] ? NSColor(PerformDeckInk.caution) : b.active[d] ? NSTokens.sign : NSTokens.faint)
+                k.setColor(d < b.waiting.count && b.waiting[d] ? NSColor(PerformDeckInk.caution) : d < b.active.count && b.active[d] ? NSTokens.sign : NSTokens.faint)
                 if !k.knobEnabled { k.alphaValue = 1; k.knobEnabled = true }
             }
             return
