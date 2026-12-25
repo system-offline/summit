@@ -118,6 +118,11 @@ pub struct Core {
     split_s: Smooth,
     master_cue_s: Smooth,
     levels: [[f32; 2]; 2],
+    /// [H4] Pre-fader, post-Trim/EQ/Filter/ColorFX stereo channel levels (fast attack, ~300 ms decay).
+    channel_levels: [[f32; 2]; DECKS],
+    /// [H4] Short clip-hold counters (frames) so 60/120 Hz UI and controller polling never miss a single-block clip.
+    channel_clip_hold: [u32; DECKS],
+    master_clip_hold: u32,
     level_decay: f32,
     seq: u64,
     frames_total: u64,
@@ -335,6 +340,9 @@ impl Core {
             split_s: Smooth::new(0.0, sr, 10.0),
             master_cue_s: Smooth::new(0.0, sr, 8.0),
             levels: [[0.0; 2]; 2],
+            channel_levels: [[0.0; 2]; DECKS],
+            channel_clip_hold: [0; DECKS],
+            master_clip_hold: 0,
             level_decay: (-1.0 / (0.3 * sr)).exp(),
             seq: 0,
             frames_total: 0,
@@ -1493,6 +1501,7 @@ impl Core {
             && !self.rec.armed()
             && !self.sampler.active()
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
+            && self.channel_levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())
             && self.colour.iter().chain(&self.colour_out).all(|c| !c.ringing()) // (a knob left turned plays nothing)
             && self.build.iter().all(|b| !b.sounding())
@@ -1559,6 +1568,8 @@ impl Core {
         let bypass = self.decks[0].bypass_fx;
         // Channels whose colour FX has a tail: the master takes it after the fader, from the sound kept here.
         let mut post = [false; DECKS];
+        let mut ch_peaks = [[0.0f32; 2]; DECKS];
+        let mut ch_over = [false; DECKS];
         for d in 0..DECKS {
             if live[d] && !bypass {
                 post[d] = self.colour[d].tail_on() || self.colour_out[d].active();
@@ -1578,7 +1589,9 @@ impl Core {
                 }
             }
             if live[d] {
-                self.meters.feed(d, &self.buf[d][..2 * n]); // [fidelity] pre-fader channel meter (after colour FX)
+                ch_peaks[d] = crate::simd::peak_stereo(&self.buf[d][..2 * n]);
+                let tp_over = self.meters.feed(d, &self.buf[d][..2 * n]); // [fidelity] pre-fader channel meter (after colour FX)
+                ch_over[d] = ch_peaks[d][0] >= 1.0 || ch_peaks[d][1] >= 1.0 || tp_over;
             }
         }
         // A unit on a whole channel: post fader (tails survive the fader), or pre fader into the
@@ -1807,13 +1820,29 @@ impl Core {
         }
         // [M8] Fidelity ledger master block reads the actual Master bus (`master`), never the headphone buffer (`pre`).
         self.meters.master_block_mode(master, master, self.lim[0].on);
-        self.meters.feed(crate::meter::MASTER, &self.mbuf[..2 * n]); // [fidelity]
+        let master_tp_over = self.meters.feed(crate::meter::MASTER, &self.mbuf[..2 * n]); // [fidelity]
         self.meters.advance(n);
         let decay = self.level_decay.powi(n as i32);
+        let clip_hold = (0.25 * self.sr as f32).round() as u32;
         for bus in 0..2 {
             for c in 0..2 {
                 self.levels[bus][c] = (self.levels[bus][c] * decay).max(peaks[bus][c]);
             }
+        }
+        for d in 0..DECKS {
+            for c in 0..2 {
+                self.channel_levels[d][c] = (self.channel_levels[d][c] * decay).max(ch_peaks[d][c]);
+            }
+            if ch_over[d] {
+                self.channel_clip_hold[d] = clip_hold;
+            } else {
+                self.channel_clip_hold[d] = self.channel_clip_hold[d].saturating_sub(n as u32);
+            }
+        }
+        if peaks[0][0] >= 1.0 || peaks[0][1] >= 1.0 || master_tp_over {
+            self.master_clip_hold = clip_hold;
+        } else {
+            self.master_clip_hold = self.master_clip_hold.saturating_sub(n as u32);
         }
     }
 
@@ -1878,6 +1907,9 @@ impl Core {
             fader_curve: self.fader_curve,
             master_level: self.levels[0],
             cue_level: self.levels[1],
+            channel_levels: self.channel_levels,
+            channel_clip: std::array::from_fn(|d| self.channel_clip_hold[d] > 0),
+            master_clip: self.master_clip_hold > 0,
             seq: self.seq,
             time: self.frames_total as f64 / self.sr as f64,
             load: self.load,

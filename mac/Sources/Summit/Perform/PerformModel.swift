@@ -672,6 +672,7 @@ final class PerformModel {
         for d in 0..<Self.maxDecks {
             let x = f.deck(d)
             if x.isPlaying { moving = true }
+            if max(x.level.left, x.level.right) > 0.0005 { moving = true }
             let p = x.position
             if !(abs(p - lastPositions[d]) <= 1e-4) && !(p.isNaN && lastPositions[d].isNaN) { moving = true }
             lastPositions[d] = p

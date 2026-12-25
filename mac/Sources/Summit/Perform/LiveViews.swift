@@ -125,25 +125,66 @@ struct PerformLiveText: NSViewRepresentable {
     }
 }
 
-/// Stereo level meter (dB scale −48…0, blue → ice → white → red), animated per frame with plain CALayers.
+/// Calibrated stereo level meter (dB scale −48…0: green < −6 dBFS, amber −6…−1 dBFS, red ≥ −1 dBFS)
+/// with subtle nominal dB reference ticks (−18 / −12 / −6 / 0 dBFS) and a latching CLIP LED (click to clear).
+/// Animated per frame with plain CALayers (zero SwiftUI, zero layout while playing).
 @MainActor
 final class PerformLevelMeterView: NSView, PerformFrameSink {
+    enum Source: Equatable {
+        case master
+        case cue
+        case deck(Int)
+    }
+
     weak var model: PerformModel?
-    var cue = false
+    var source: Source = .master {
+        didSet {
+            if source != oldValue {
+                shown = [0, 0]; peakHold = [0, 0]; peakAt = [0, 0]
+                clipUntil = 0; clipLit = false
+                clipLayer.backgroundColor = Self.clipOffColor
+                drawn = [-1, -1, -1, -1]
+            }
+        }
+    }
+    /// Convenience alias for callers that set `cue = true`.
+    var cue: Bool {
+        get { source == .cue }
+        set { source = newValue ? .cue : .master }
+    }
+    /// Show the latching CLIP LED at the top of the meter.
+    var showClip = true { didSet { if showClip != oldValue { clipLayer.isHidden = !showClip; needsLayout = true } } }
+    /// Show subtle nominal dB reference tick hairlines (−18 / −12 / −6 / 0 dBFS).
+    var showTicks = true { didSet { if showTicks != oldValue { for t in ticks { t.isHidden = !showTicks }; needsLayout = true } } }
+
+    static let tickDBs: [Double] = [-18, -12, -6, 0]
+    static let clipHeight: CGFloat = 3.5
+    static let clipGap: CGFloat = 1.5
+    static let clipHoldSeconds = 2.5
+    static let fallPerSecond = 2.16
+
+    private static let clipOffColor = NSColor(Tokens.tint(0.10)).cgColor
+    private static let clipOnColor = NSColor(Color(hex: 0xFF3B5C)).cgColor
+
     private let bars = [CAGradientLayer(), CAGradientLayer()]
     private let masks = [CALayer(), CALayer()]
     private let peaks = [CALayer(), CALayer()]
     private let tracks = [CALayer(), CALayer()]
+    private let ticks = [CALayer(), CALayer(), CALayer(), CALayer()]
+    private let clipLayer = CALayer()
+
     private var shown: [Double] = [0, 0]
     private var peakHold: [Double] = [0, 0]
     private var peakAt: [Double] = [0, 0]
+    private var clipUntil = 0.0
+    private var clipLit = false
     private var lastAt = 0.0
+    private var barHeight: CGFloat = 0
     /// What the layers show, in device pixels: bar and peak per channel (-1 = redraw). A meter at rest, or moving less
     /// than a pixel, commits nothing.
     private var drawn: [Int] = [-1, -1, -1, -1]
     /// Layer updates made (tests).
     private(set) var draws = 0
-    static let fallPerSecond = 2.16
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -153,56 +194,134 @@ final class PerformLevelMeterView: NSView, PerformFrameSink {
             tracks[k].backgroundColor = NSColor(Tokens.tint(0.07)).cgColor
             layer?.addSublayer(tracks[k])
             let g = bars[k]
-            g.colors = [NSColor(Color(hex: 0x2F7BFF)).cgColor, NSColor(Color(hex: 0x7CC8FF)).cgColor,
-                        NSColor(Color(hex: 0xE8F8FF)).cgColor, NSColor(Color(hex: 0xFF5D7A)).cgColor]
-            g.locations = [0, 0.6, 0.86, 1]
+            // Calibrated DJM-style zones on −48..0 dBFS:
+            //   green < −6 dBFS (0..0.875), amber −6..−1 dBFS (0.875..0.979), red ≥ −1 dBFS (0.979..1.0).
+            g.colors = [
+                NSColor(Color(hex: 0x1BA86C)).cgColor,
+                NSColor(Color(hex: 0x35D87B)).cgColor,
+                NSColor(Color(hex: 0xF4C22C)).cgColor,
+                NSColor(Color(hex: 0xFF9624)).cgColor,
+                NSColor(Color(hex: 0xFF3B5C)).cgColor,
+                NSColor(Color(hex: 0xFF3B5C)).cgColor,
+            ]
+            g.locations = [0.0, 0.855, 0.878, 0.962, 0.980, 1.0]
             g.startPoint = CGPoint(x: 0.5, y: 0)
             g.endPoint = CGPoint(x: 0.5, y: 1)
             masks[k].backgroundColor = NSColor.black.cgColor
             g.mask = masks[k]
             layer?.addSublayer(g)
-            peaks[k].backgroundColor = NSColor.white.withAlphaComponent(0.85).cgColor
+            peaks[k].backgroundColor = NSColor.white.withAlphaComponent(0.9).cgColor
             layer?.addSublayer(peaks[k])
         }
+        for (i, t) in ticks.enumerated() {
+            let db = Self.tickDBs[i]
+            t.backgroundColor = (db >= -6 ? NSColor.white.withAlphaComponent(0.32) : NSColor.white.withAlphaComponent(0.18)).cgColor
+            layer?.addSublayer(t)
+        }
+        clipLayer.backgroundColor = Self.clipOffColor
+        clipLayer.cornerRadius = 1
+        layer?.addSublayer(clipLayer)
         layerContentsRedrawPolicy = .never
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        if showClip && clipLit {
+            clearClip()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    func clearClip() {
+        clipUntil = 0
+        guard clipLit else { return }
+        clipLit = false
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        clipLayer.backgroundColor = Self.clipOffColor
+        CATransaction.commit()
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { model?.addSink(self) } else { model?.removeSink(self) }
     }
 
+    /// The usable bar height below the latching CLIP indicator.
+    static func barHeight(for totalHeight: CGFloat, showClip: Bool) -> CGFloat {
+        showClip ? max(totalHeight - clipHeight - clipGap, 1) : max(totalHeight, 1)
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        let w = (bounds.width - 2) / 2
+        let scale = window?.backingScaleFactor ?? 2
+        let px = 1.0 / scale
+        let gap: CGFloat = bounds.width <= 7.5 ? 1 : 2
+        let w = max((bounds.width - gap) / 2, 1)
+        let bh = Self.barHeight(for: bounds.height, showClip: showClip)
+        barHeight = bh
         for k in 0..<2 {
-            let r = CGRect(x: CGFloat(k) * (w + 2), y: 0, width: w, height: bounds.height)
+            let r = CGRect(x: CGFloat(k) * (w + gap), y: 0, width: w, height: bh)
             tracks[k].frame = r
             bars[k].frame = r
+        }
+        clipLayer.isHidden = !showClip
+        if showClip {
+            clipLayer.frame = CGRect(x: 0, y: bh + Self.clipGap, width: bounds.width, height: Self.clipHeight)
+        }
+        for (i, t) in ticks.enumerated() {
+            t.isHidden = !showTicks
+            if showTicks {
+                let f = Self.fracDB(Self.tickDBs[i])
+                let y = min(max((CGFloat(f) * bh - px).rounded(.toNearestOrEven), 0), max(bh - px, 0))
+                t.frame = CGRect(x: 0, y: y, width: bounds.width, height: px)
+            }
         }
         CATransaction.commit()
         drawn = [-1, -1, -1, -1]
         model.map(render)
     }
 
+    static func fracDB(_ db: Double) -> Double {
+        min(max((db + 48) / 48, 0), 1)
+    }
+
     static func frac(_ level: Float) -> Double {
         guard level > 0 else { return 0 }
-        let db = 20 * log10(Double(level))
-        return min(max((db + 48) / 48, 0), 1)
+        return fracDB(20 * log10(Double(level)))
     }
 
     func render(_ m: PerformModel) {
         guard let f = m.frame else { return }
-        let lv = cue ? f.cueLevel : f.masterLevel
+        let lv: (left: Float, right: Float)
+        let engineClip: Bool
+        switch source {
+        case .master:
+            lv = f.masterLevel
+            engineClip = f.masterClip
+        case .cue:
+            lv = f.cueLevel
+            engineClip = max(lv.left, lv.right) >= 0.999
+        case .deck(let d):
+            let df = f.deck(d)
+            lv = df.level
+            engineClip = df.clip
+        }
         let now = m.time
         // Fast attack, smooth fall: by the clock, so it falls as fast at 60 Hz as at 120 (it was a step per frame).
         let fall = Self.fallPerSecond * min(max(now - lastAt, 0), 0.25)
         lastAt = now
-        let h = bounds.height, px = Double(h * (window?.backingScaleFactor ?? 2))
+        if showClip && (engineClip || max(lv.left, lv.right) >= 0.999) {
+            clipUntil = max(clipUntil, now + Self.clipHoldSeconds)
+        }
+        let wantClip = showClip && now < clipUntil
+        let clipChanged = wantClip != clipLit
+
+        let h = barHeight > 0 ? barHeight : Self.barHeight(for: bounds.height, showClip: showClip)
+        let px = Double(h * (window?.backingScaleFactor ?? 2))
         var next = drawn
         for k in 0..<2 {
             let target = Self.frac(k == 0 ? lv.left : lv.right)
@@ -210,14 +329,21 @@ final class PerformLevelMeterView: NSView, PerformFrameSink {
             if shown[k] >= peakHold[k] || now - peakAt[k] > 1.2 { peakHold[k] = shown[k]; peakAt[k] = now }
             next[k] = Int((shown[k] * px).rounded()); next[2 + k] = Int((peakHold[k] * px).rounded())
         }
-        guard next != drawn else { return }
+        guard next != drawn || clipChanged else { return }
+        let barsChanged = next != drawn
         drawn = next
         draws += 1
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        for k in 0..<2 {
-            masks[k].frame = CGRect(x: 0, y: 0, width: bars[k].bounds.width, height: h * shown[k])
-            let py = h * peakHold[k]
-            peaks[k].frame = CGRect(x: tracks[k].frame.minX, y: max(py - 1, 0), width: tracks[k].frame.width, height: peakHold[k] > 0.01 ? 1.5 : 0)
+        if barsChanged {
+            for k in 0..<2 {
+                masks[k].frame = CGRect(x: 0, y: 0, width: bars[k].bounds.width, height: h * shown[k])
+                let py = h * peakHold[k]
+                peaks[k].frame = CGRect(x: tracks[k].frame.minX, y: max(py - 1, 0), width: tracks[k].frame.width, height: peakHold[k] > 0.01 ? 1.5 : 0)
+            }
+        }
+        if clipChanged {
+            clipLit = wantClip
+            clipLayer.backgroundColor = wantClip ? Self.clipOnColor : Self.clipOffColor
         }
         CATransaction.commit()
     }

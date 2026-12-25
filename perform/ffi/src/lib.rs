@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 8; // 8: xf_assign, master_cue. 7: lean_db. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
+pub const PE_ABI_VERSION: u32 = 9; // 9: per-channel levels & clip + master_clip. 8: xf_assign, master_cue. 7: lean_db. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -157,9 +157,13 @@ pub struct PEDeckFrame {
     pub heard_rate: f64,
     /// The part of `gain_db` that leans on the master limiter, dB (0 for most tracks).
     pub lean_db: f64,
+    /// [H4] Pre-fader, post-Trim/EQ/Filter/ColorFX stereo peak levels [l, r].
+    pub level: [f32; 2],
     /// Crossfader assignment: 0 = A, 1 = THRU, 2 = B.
     pub xf_assign: u8,
-    pub _pad_xf: [u8; 7],
+    /// [H4] Pre-fader channel clip flag (peak >= 1.0 or true-peak > 0 dBTP).
+    pub clip: bool,
+    pub _pad_xf: [u8; 6],
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
@@ -192,7 +196,9 @@ pub struct PEFrame {
     pub seq: u64,
     /// Pre-Master-Volume master bus routed into the headphone cue bus.
     pub master_cue: bool,
-    pub _pad_mix: [u8; 7],
+    /// [H4] Master clip flag (peak >= 1.0 or true-peak > 0 dBTP).
+    pub master_clip: bool,
+    pub _pad_mix: [u8; 6],
 }
 
 /// Command kinds for `pe_command` (the command table in DESIGN.md, in order).
@@ -647,8 +653,10 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             trim_db: d.trim_db,
             heard_rate: d.heard_rate,
             lean_db: d.lean_db,
+            level: s.channel_levels[i],
             xf_assign: d.xf_assign,
-            _pad_xf: [0; 7],
+            clip: s.channel_clip[i],
+            _pad_xf: [0; 6],
         }
     };
     PEFrame {
@@ -667,7 +675,8 @@ pub fn to_frame(f: &Frame) -> PEFrame {
         host_time: if s.host_ticks == 0 { 0.0 } else { host_seconds(s.host_ticks) },
         seq: s.seq,
         master_cue: s.master_cue,
-        _pad_mix: [0; 7],
+        master_clip: s.master_clip,
+        _pad_mix: [0; 6],
     }
 }
 

@@ -128,7 +128,7 @@ import SwiftUI
             t.knob.hardware = { CtlPickups.shared.hardware("deck.trim", d) }
             inner.addSubview(t)
             trims.append(t)
-            let f = PKChannelFader(d: d, model: m)
+            let f = PKChannelFader(d: d, model: m, meterOnRight: side == 0)
             top.addSubview(f)
             faders.append(f)
     }
@@ -275,7 +275,7 @@ import SwiftUI
         let size: CGFloat = compact ? 22 : 30
         for k in knobs.flatMap({ $0 }) + filters + colors { k.size = size }
         for t in trims { t.size = 22; t.beside = !compact || dense && pair == 0 }
-        for f in faders { f.length = compact ? 55 : 97 }
+        for f in faders { f.compact = compact; f.length = compact ? 55 : 97 }
         for k in allOut { k.size = dense ? 22 : compact ? 20 : 24; k.beside = dense }
     }
 
@@ -601,17 +601,21 @@ import SwiftUI
     }
 }
 
-/// A channel: deck letter, volume fader, its value, and compact A / T / B crossfader assign.
+/// A channel: deck letter, volume fader with pre-fader stereo level meter beside it, value readout, and A / T / B assign.
 @MainActor final class PKChannelFader: PKView {
     let d: Int
+    private let meterOnRight: Bool
     private let letter: PKLabel
     private let fader = PerformLiveFaderView(frame: .zero)
+    private let meter = PerformLevelMeterView(frame: .zero)
     private let readout = PerformLiveLabel(font: PKFont.mono(9), align: .center)
     private let xfAssign: PKXfAssign
+    var compact = false { didSet { if compact != oldValue { needsLayout = true } } }
     var length: CGFloat = 97 { didSet { if length != oldValue { needsLayout = true } } }
 
-    init(d: Int, model m: PerformModel) {
+    init(d: Int, model m: PerformModel, meterOnRight: Bool) {
         self.d = d
+        self.meterOnRight = meterOnRight
         letter = PKLabel(performDeckLetter(d), font: PKFont.display(10), color: PKColor.deck(d))
         xfAssign = PKXfAssign(d: d) { side in m.setCrossfaderAssign(d, side) }
         super.init(frame: .zero)
@@ -623,10 +627,14 @@ import SwiftUI
         fader.hardware = { CtlPickups.shared.hardware("deck.volume", d) }
         fader.toolTip = PerfS.volumeHelp(d)
         fader.contextMenu = { PKMixerView.faderCurveMenu() }
+        meter.model = m
+        meter.source = .deck(d)
+        meter.toolTip = PerfS.channelMeterHelp(d)
+        meter.uiAnchor("perf.meter.\(d)")
         readout.model = m
         readout.provider = { m in ("\(Int((m.decks.knobs(d).peek(.volume) * 100).rounded()))", NSTokens.muted) }
         xfAssign.uiAnchor("perf.xfAssign.\(d)")
-        for v in [letter, fader, readout, xfAssign] as [NSView] { addSubview(v) }
+        for v in [letter, fader, meter, readout, xfAssign] as [NSView] { addSubview(v) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -634,19 +642,29 @@ import SwiftUI
 
     private static var rwCache: CGFloat?
     private var rw: CGFloat { if let w = Self.rwCache { return w }; let w = PKFont.liveWidth("100", PKFont.mono(9)); Self.rwCache = w; return w }
-    var idealWidth: CGFloat { max(26, letter.ideal.width, rw) }
+    private var faderW: CGFloat { compact ? 22 : 26 }
+    private var meterW: CGFloat { compact ? 7 : 8 }
+    private var meterGap: CGFloat { compact ? 2 : 3 }
+    var idealWidth: CGFloat { max(faderW + meterGap + meterW, PKXfAssign.width) }
     var idealHeight: CGFloat { letter.ideal.height + 3 + length + 3 + LiveFont.textHeight(9) + 2 + PKXfAssign.height }
 
     override func layout() {
         super.layout()
         let W = bounds.width
+        let fw = faderW, mw = meterW, gap = meterGap
+        let total = fw + gap + mw
+        let x0 = ((W - total) / 2).rounded()
+        let faderX = meterOnRight ? x0 : x0 + mw + gap
+        let meterX = meterOnRight ? x0 + fw + gap : x0
+        let faderMidX = faderX + fw / 2
         let l = letter.ideal
-        letter.place(in: CGRect(x: ((W - l.width) / 2).rounded(), y: 0, width: l.width, height: l.height))
+        letter.place(in: CGRect(x: (faderMidX - l.width / 2).rounded(), y: 0, width: l.width, height: l.height))
         var y = l.height + 3
-        place(fader, CGRect(x: ((W - 26) / 2).rounded(), y: y, width: 26, height: length))
+        place(fader, CGRect(x: faderX, y: y, width: fw, height: length))
+        place(meter, CGRect(x: meterX, y: y, width: mw, height: length))
         y += length + 3
         let rh = LiveFont.textHeight(9)
-        place(readout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: y - 2, width: rw + 4, height: rh))
+        place(readout, CGRect(x: (faderMidX - rw / 2).rounded() - 2, y: y - 2, width: rw + 4, height: rh))
         y += rh + 2
         place(xfAssign, CGRect(x: ((W - PKXfAssign.width) / 2).rounded(), y: y, width: PKXfAssign.width, height: PKXfAssign.height))
     }
@@ -717,24 +735,37 @@ import SwiftUI
     }
 }
 
-/// Master and cue meters with MIX / CUE under them.
+/// Master and cue meters with calibrated dB scale ticks (0 / -6 / -12 / -18) and MIX / CUE labels under them.
 @MainActor final class PKMeters: PKView {
     weak var model: PerformModel? { didSet { master.model = model; cue.model = model } }
     private let master = PerformLevelMeterView(frame: .zero)
     private let cue = PerformLevelMeterView(frame: .zero)
     private let mix = PKLabel(PerfS.mixShort, font: PKFont.label(7.5), color: PKColor.faint)
     private let cueL = PKLabel(PerfS.cueShort, font: PKFont.label(7.5), color: PKColor.faint)
+    private static let scaleMarks: [(db: Double, text: String, compact: Bool)] = [
+        (0, "0", true),
+        (-6, "-6", true),
+        (-12, "-12", false),
+        (-18, "-18", true),
+    ]
+    private let scaleLabels: [PKLabel]
     private var compact = false
 
     override init(frame: NSRect) {
+        scaleLabels = Self.scaleMarks.map { m in
+            PKLabel(m.text, font: PKFont.mono(6.5), color: m.db >= -6 ? PKColor.muted : PKColor.faint)
+        }
         super.init(frame: frame)
         layerContentsRedrawPolicy = .never
-        cue.cue = true
+        master.source = .master
+        cue.source = .cue
         master.toolTip = PerfS.masterMeterHelp
         cue.toolTip = PerfS.cueMeterHelp
+        master.uiAnchor("perf.meter.master")
+        cue.uiAnchor("perf.meter.cue")
         mix.toolTip = PerfS.masterMeterHelp
         cueL.toolTip = PerfS.cueMeterHelp
-        for v in [master, cue, mix, cueL] as [NSView] { addSubview(v) }
+        for v in [master, cue, mix, cueL] + scaleLabels as [NSView] { addSubview(v) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -746,11 +777,25 @@ import SwiftUI
     override func layout() {
         super.layout()
         let mh: CGFloat = compact ? 80 : 128
-        place(master, CGRect(x: 5.5, y: 2, width: 9, height: mh))
-        place(cue, CGRect(x: 20 + 5.5, y: 2, width: 9, height: mh))
+        place(master, CGRect(x: 2, y: 2, width: 9, height: mh))
+        place(cue, CGRect(x: 29, y: 2, width: 9, height: mh))
+        let barH = PerformLevelMeterView.barHeight(for: mh, showClip: true)
+        let barTopY: CGFloat = 2 + PerformLevelMeterView.clipHeight + PerformLevelMeterView.clipGap
+        for (i, mark) in Self.scaleMarks.enumerated() {
+            let lbl = scaleLabels[i]
+            let visible = !compact || mark.compact
+            show(lbl, visible)
+            if visible {
+                let sz = lbl.ideal
+                let f = PerformLevelMeterView.fracDB(mark.db)
+                let tickY = barTopY + (1 - CGFloat(f)) * barH
+                let y = min(max((tickY - sz.height / 2).rounded(), barTopY - 2), barTopY + barH - sz.height)
+                lbl.place(in: CGRect(x: ((bounds.width - sz.width) / 2).rounded(), y: y, width: sz.width, height: sz.height))
+            }
+        }
         let a = mix.ideal, b = cueL.ideal
-        mix.place(in: CGRect(x: ((20 - a.width) / 2).rounded(), y: 2 + mh + 3, width: a.width, height: a.height))
-        cueL.place(in: CGRect(x: 20 + ((20 - b.width) / 2).rounded(), y: 2 + mh + 3, width: b.width, height: b.height))
+        mix.place(in: CGRect(x: max((6.5 - a.width / 2).rounded(), 0), y: 2 + mh + 3, width: a.width, height: a.height))
+        cueL.place(in: CGRect(x: min((33.5 - b.width / 2).rounded(), bounds.width - b.width), y: 2 + mh + 3, width: b.width, height: b.height))
     }
 }
 

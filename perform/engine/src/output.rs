@@ -169,16 +169,16 @@ pub fn write_frame<T: cpal::SizedSample + cpal::FromSample<f32>>(o: &mut [T], pl
     }
     if ch == 1 {
         let src = if plan.1.is_some() { phones } else { master };
-        o[0] = T::from_sample(0.5 * (src[0] + src[1]));
+        o[0] = T::from_sample((0.5 * (src[0] + src[1])).clamp(-1.0, 1.0));
         return;
     }
     if let Some(m) = plan.0 {
-        o[m] = T::from_sample(master[0]);
-        o[m + 1] = T::from_sample(master[1]);
+        o[m] = T::from_sample(master[0].clamp(-1.0, 1.0));
+        o[m + 1] = T::from_sample(master[1].clamp(-1.0, 1.0));
     }
     if let Some(p) = plan.1 {
-        o[p] = T::from_sample(phones[0]);
-        o[p + 1] = T::from_sample(phones[1]);
+        o[p] = T::from_sample(phones[0].clamp(-1.0, 1.0));
+        o[p + 1] = T::from_sample(phones[1].clamp(-1.0, 1.0));
     }
 }
 
@@ -1301,10 +1301,10 @@ where
                     }
                     dither.for_device::<T>(&mut tmp[..2 * n]);
                     for f in 0..n {
-                        let (l, r) = (tmp[2 * f], tmp[2 * f + 1]);
+                        let (l, r) = (tmp[2 * f].clamp(-1.0, 1.0), tmp[2 * f + 1].clamp(-1.0, 1.0));
                         let o = &mut data[(done + f) * ch..(done + f + 1) * ch];
                         if ch == 1 {
-                            o[0] = T::from_sample(0.5 * (l + r));
+                            o[0] = T::from_sample((0.5 * (l + r)).clamp(-1.0, 1.0));
                         } else {
                             o[0] = T::from_sample(l);
                             o[1] = T::from_sample(r);
@@ -1663,6 +1663,9 @@ impl Default for Dither {
 }
 
 impl Dither {
+    /// Unified 16-bit full-scale integer magnitude (symmetric ±32767, matching `record.rs`).
+    pub const I16_SCALE: f32 = 32_767.0;
+
     #[inline]
     fn uniform(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
@@ -1679,12 +1682,18 @@ impl Dither {
         let d = self.uniform() - self.uniform();
         (x.clamp(-1.0, 1.0) * m + d).round().clamp(-m, 32_767.0)
     }
-    /// Before a device that takes 16-bit samples (the conversion itself cuts off the fraction).
+    /// Direct 16-bit TPDF-dithered integer quantization (matches `record.rs` 16-bit WAV/FLAC).
+    #[inline]
+    pub fn to_i16(&mut self, x: f32) -> i16 {
+        self.step(x, Self::I16_SCALE) as i16
+    }
+    /// Before a device that takes 16-bit samples: quantize with unified `I16_SCALE` (32767) and
+    /// express as exact `k / 32768.0` steps so `cpal::FromSample<f32>` produces `k` without extra rounding.
     #[inline]
     pub fn for_device<T: cpal::SizedSample>(&mut self, x: &mut [f32]) {
         if T::FORMAT == cpal::SampleFormat::I16 {
             for v in x {
-                *v = self.step(*v, 32_768.0) / 32_768.0;
+                *v = self.to_i16(*v) as f32 / 32_768.0;
             }
         }
     }

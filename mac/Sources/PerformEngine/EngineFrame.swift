@@ -37,6 +37,8 @@ public struct EngineFrame: Sendable {
     /// Peak levels 0...1 (left, right).
     public var masterLevel: (left: Float, right: Float) { (raw.master_level.0, raw.master_level.1) }
     public var cueLevel: (left: Float, right: Float) { (raw.cue_level.0, raw.cue_level.1) }
+    /// Master clip flag (peak >= 1.0 or true-peak > 0 dBTP).
+    public var masterClip: Bool { raw.master_clip }
     /// Audio callback CPU / buffer time (smoothed) and the recent worst.
     public var load: Float { raw.load }
     public var loadMax: Float { raw.load_max }
@@ -112,6 +114,10 @@ public struct DeckFrame: Sendable {
     public var leanDb: Double { raw.lean_db }
     /// Crossfader assignment (A / THRU / B).
     public var xfAssign: CrossfaderSide { CrossfaderSide(rawValue: raw.xf_assign) ?? .a }
+    /// Pre-fader, post-Trim/EQ/Filter/ColorFX stereo peak levels [l, r].
+    public var level: (left: Float, right: Float) { (raw.level.0, raw.level.1) }
+    /// Pre-fader channel clip flag (peak >= 1.0 or true-peak > 0 dBTP).
+    public var clip: Bool { raw.clip }
     /// How fast `position` moves right now: `rate`, one output latency ago.
     public var heardRate: Double { raw.heard_rate }
     /// Last decode + analysis time in ms.

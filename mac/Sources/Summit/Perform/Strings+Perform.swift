@@ -241,7 +241,8 @@ enum PerfS {
     }
     static func volumeHelp(_ d: Int) -> String { t("volumeHelp", "Deck {d} volume: drag or scroll; double-click resets to unity (100%); right-click for fader curve. Controller: deck {d} channel fader", ["d": deck(d)]) }
     static func xfAssignHelp(_ d: Int) -> String { t("xfAssignHelp", "Crossfader assign for deck {d}: A = left side, T = thru (bypasses crossfader), B = right side. Controller: crossfader assign switch", ["d": deck(d)]) }
-    static var masterMeterHelp: String { t("masterMeterHelp", "Master level (what the crowd would hear)") }
+    static func channelMeterHelp(_ d: Int) -> String { t("channelMeterHelp", "Deck {d} level (pre-fader, post-Trim/EQ/Filter/Color FX). Click CLIP LED to clear", ["d": deck(d)]) }
+    static var masterMeterHelp: String { t("masterMeterHelp", "Master level (what the crowd would hear). Click CLIP LED to clear") }
     static var cueMeterHelp: String { t("cueMeterHelp", "Cue level (what you hear in phones from cued decks)") }
     static var cueShort: String { t("cueShort2", "CUE") }
     static var mixShort: String { t("mixShort", "MIX") }

@@ -373,12 +373,13 @@ impl Meters {
         }
     }
 
-    /// One channel (deck `m` < 4, or [`MASTER`]) for a block of interleaved stereo. Blocks are the
-    /// same length for every meter; call [`Meters::master_extra`] and then [`Meters::advance`] after.
+    /// One channel (deck `m` < DECKS, or [`MASTER`]) for a block of interleaved stereo. Blocks are the
+    /// same length for every meter; call [`Meters::master_block_mode`] and then [`Meters::advance`] after.
+    /// Returns `true` if any sample reached full scale (`>= 1.0`) or any 4× true-peak exceeded 0 dBTP (`> 1.0`).
     #[inline]
-    pub fn feed(&mut self, m: usize, x: &[f32]) {
+    pub fn feed(&mut self, m: usize, x: &[f32]) -> bool {
         if !self.on {
-            return;
+            return false;
         }
         let c = &mut self.ch[m];
         let n = (x.len() / 2).min(crate::core::MAX_BLOCK);
@@ -390,7 +391,7 @@ impl Meters {
                 c.over = false;
                 c.quiet = true;
             }
-            return;
+            return false;
         }
         c.quiet = false;
         // [perf] Too quiet for a new peak, whatever lies between the samples: only the history moves on.
@@ -401,7 +402,7 @@ impl Meters {
                 (c.hist[0][i], c.hist[1][i]) = (f[0], f[1]);
             }
             c.over = false;
-            return;
+            return false;
         }
         let s = &mut self.scratch;
         s.peak[..n].fill(0.0);
@@ -429,6 +430,7 @@ impl Meters {
             c.over = false;
         }
         c.cur.tp = c.cur.tp.max(top).max(sp);
+        top > 1.0 || sp >= 1.0
     }
 
     /// The limiter's lowest gain in this block.

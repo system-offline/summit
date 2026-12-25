@@ -1479,7 +1479,11 @@ impl Runner {
             };
             let s = &snap.decks[deck.unwrap_or(0)];
             let p = |k: &str| l.params.get(k).and_then(|v| v.as_f64());
-            if let (Some(lo), Some(hi)) = (p("lo"), p("hi")) {
+            let is_meter = matches!(
+                l.state.as_str(),
+                "deck.level" | "deck.level_l" | "deck.level_r" | "master.level" | "master.level_l" | "master.level_r"
+            );
+            if let Some((lo, hi)) = p("lo").zip(p("hi")).or(is_meter.then_some((0.0, 127.0))) {
                 if let Some(x) = level(&l.state, &l.params, deck.unwrap_or(0), snap) {
                     let v7 = (lo + x.clamp(0.0, 1.0) * (hi - lo)).round().clamp(0.0, 127.0) as u8;
                     v.push(((k >> 8) as u8, k as u8, v7));
@@ -1598,12 +1602,28 @@ fn shown_decks(p: &Value) -> u8 {
     p.get("decks").and_then(|v| v.as_u64()).unwrap_or(MAX_DECKS as u64).clamp(1, MAX_DECKS as u64) as u8
 }
 
+/// [H4] Linear audio peak (0..1+) → normalized meter level (0..1) on a calibrated −42..0 dBFS scale
+/// for hardware LED ladders (0 = dark on silence, 1.0 = full/clip at 0 dBFS).
+fn meter_norm(peak: f32) -> f64 {
+    if !(peak > 1e-4) || !peak.is_finite() {
+        return 0.0;
+    }
+    let db = 20.0 * (peak as f64).log10();
+    ((db + 42.0) / 42.0).clamp(0.0, 1.0)
+}
+
 /// The value a ring or meter light shows, 0..1.
 fn level(state: &str, p: &Value, d: usize, snap: &Snapshot) -> Option<f64> {
     let u = fx_unit(p) as usize;
     let (fx, s) = (&snap.fx[u], &snap.decks[d]);
     let place = |i: usize, n: usize| i as f64 / (n - 1).max(1) as f64;
     Some(match state {
+        "deck.level" => meter_norm(snap.channel_levels[d][0].max(snap.channel_levels[d][1])),
+        "deck.level_l" => meter_norm(snap.channel_levels[d][0]),
+        "deck.level_r" => meter_norm(snap.channel_levels[d][1]),
+        "master.level" => meter_norm(snap.master_level[0].max(snap.master_level[1])),
+        "master.level_l" => meter_norm(snap.master_level[0]),
+        "master.level_r" => meter_norm(snap.master_level[1]),
         "fx.depth" => fx.depth,
         "fx.param" => fx.param,
         "fx.beat" => {

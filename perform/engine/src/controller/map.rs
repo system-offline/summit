@@ -205,7 +205,8 @@ pub struct Led {
     /// With `lo` and `hi` in `params` it is a light that shows a value (a ring, a meter): the message's value goes
     /// from `lo` to `hi` with `fx.depth` / `fx.param` / `fx.beat` / `fx.kind_at` / `fx.channel_at` {unit},
     /// `colour.parameter`, `filter.resonance` / `.width` / `.drive`, `deck.volume`, `deck.trim`, `deck.eq_low` /
-    /// `_mid` / `_high`, `deck.filter`, `colour.param`, `crossfader`, `master_volume`, `headphone_volume`, `cue_mix`.
+    /// `_mid` / `_high`, `deck.filter`, `colour.param`, `crossfader`, `master_volume`, `headphone_volume`, `cue_mix`,
+    /// `deck.level`, `deck.level_l`, `deck.level_r`, `master.level`, `master.level_l`, `master.level_r`.
     pub state: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
