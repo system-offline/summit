@@ -435,7 +435,7 @@ impl Command {
             Command::FilterKnob { knob, value } => knob <= 2 && value.is_finite(),
             Command::FxDepth { unit, value } => (unit as usize) < crate::fx::FX_UNITS && value.is_finite(),
             Command::FxChannel { unit, channel } => {
-                (unit as usize) < crate::fx::FX_UNITS && ((channel as usize) < DECKS || channel == crate::fx::MASTER)
+                (unit as usize) < crate::fx::FX_UNITS && crate::fx::is_valid_channel(channel)
             }
             Command::FxPart { unit, part } => (unit as usize) < crate::fx::FX_UNITS && part <= 15,
             Command::FxPad { unit, beats, part, .. } => {

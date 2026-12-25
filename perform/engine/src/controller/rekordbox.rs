@@ -300,8 +300,11 @@ fn fx_action_for(n: &str, comment: &str) -> Option<(&'static str, Value)> {
                         "CH2" => 1,
                         "CH3" => 2,
                         "CH4" => 3,
+                        "LEFT" | "CFA" | "CF.A" | "CrossFaderA" | "CROSSFADERA" => crate::fx::CF_A,
+                        "RIGHT" | "CFB" | "CF.B" | "CrossFaderB" | "CROSSFADERB" => crate::fx::CF_B,
+                        "SAMPLER" | "Sampler" => crate::fx::SAMPLER,
                         "MASTER" => crate::fx::MASTER,
-                        _ => return None, // MIC, SAMPLER: Summit has neither
+                        _ => return None, // MIC: Summit has no mic input
                     };
                     Some(("fx.channel", json!({"unit": unit, "channel": c})))
                 } else {

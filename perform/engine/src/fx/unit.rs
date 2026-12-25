@@ -607,12 +607,14 @@ impl FxUnit {
     fn echo(&mut self, voice: Voice, buf: &mut [f32], n: usize, t: f64, peak: &mut f32) {
         let p = self.param_s.value;
         let (depth, env, kfade) = (&mut self.depth_s, &mut self.env, &mut self.kfade);
-        // After OFF it comes to an end: 40 dB down in 8 beats, or in four repeats when those take longer.
-        self.delays.end_in((8.0 / (t * self.clock.bpf).max(1e-6)).max(4.0) as f32);
+        // Natural spillover on FX OFF: stop feeding new dry input and let the delay loop decay at
+        // its current LEVEL/DEPTH feedback setting (still bounded by LONGEST = 90s in delays.rs).
+        // Spiral's smeared feedback can ring past 15s at high depth; keep a gentle cap only if needed.
+        self.delays.end_in(0.0);
         self.delays.run(voice, &mut buf[..2 * n], &mut self.ring, t, voice.tone(p), smoothstep(((p - 0.5).abs() * 20.0).min(1.0)), peak, || {
             let (d, m, kf) = (depth.next(), env.next(), kfade.next());
-            // (Delay's knob is its level as it reads; the others come up quicker, as they step back under the track.)
-            let level = if voice == Voice::Delay { d } else { d * (1.8 - 0.6 * d) };
+            // (Delay's knob is its level as it reads; the others come up quicker and cap at unity wet at depth = 1.0.)
+            let level = if voice == Voice::Delay { d } else { d * (1.8 - 0.8 * d) };
             EchoCtl { send: m * kf, feedback: voice.feedback(d), level: level * kf }
         });
     }

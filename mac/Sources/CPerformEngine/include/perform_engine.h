@@ -97,8 +97,11 @@ typedef struct PEDeckFrame {
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
 #define PE_DECKS 8
-/* FX channel value of the master bus (fx_channel commands, pe_fx_json "channel"); decks are 0..PE_DECKS-1.
+/* FX channel values (fx_channel commands, pe_fx_json "channel"); decks are 0..PE_DECKS-1.
    JSON commands still read the legacy 4 as the master while the app shows at most 4 decks. */
+#define PE_FX_CF_A 252
+#define PE_FX_CF_B 253
+#define PE_FX_SAMPLER 254
 #define PE_FX_MASTER 255
 
 typedef struct PEFrame {

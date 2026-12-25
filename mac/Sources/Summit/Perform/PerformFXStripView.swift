@@ -282,7 +282,7 @@ final class PerformFXStripView: RailBox {
         let us = unitIndices(mode)
         for (i, u) in us.enumerated() {
             if i > 0 { g.append([Item(view: hairlines[0], w: 1, h: 36)]) }
-            g.append(units[u].items(compact: compact, chips: mode < 2 || mode == 3, label: us.count > 1))
+            g.append(units[u].items(compact: compact, chips: mode < 2 || mode == 3, inlineBuses: mode == 0 || mode == 3 || table != nil, label: us.count > 1))
         }
         if let t = table, t.colors.isEmpty { return g }
         g.append([Item(view: hairlines[1], w: 1, h: 36)])
@@ -495,7 +495,15 @@ final class PerformFXStripView: RailBox {
         return ("\(unit) \(named.isEmpty ? PerformFXS.name(s.kind) : named) → \(target) · \(PerformFXS.clock(s)). \(PerformFXS.why(s.kind))", false)
     }
 
-    func channelLabel(_ c: Int) -> String { !FXChannel.isDeck(c) ? L("perform.fx.masterLong", en: "MASTER") : performDeckLetter(c) }
+    func channelLabel(_ c: Int) -> String {
+        switch c {
+        case FXChannel.cfA: return PerformFXS.cfA
+        case FXChannel.cfB: return PerformFXS.cfB
+        case FXChannel.sampler: return PerformFXS.samplerLong
+        case FXChannel.master: return L("perform.fx.masterLong", en: "MASTER")
+        default: return FXChannel.isDeck(c) ? performDeckLetter(c) : L("perform.fx.masterLong", en: "MASTER")
+        }
+    }
     func partsShort(_ p: Int) -> String { fxPartsNS.filter { p & $0.0 != 0 }.map(\.1).joined(separator: "·") }
     func partsLong(_ p: Int) -> String { fxPartsNS.filter { p & $0.0 != 0 }.map { fxPartNameNS($0.0) }.joined(separator: " + ") }
 
@@ -520,6 +528,7 @@ final class PerformFXStripView: RailBox {
         let bands = RailGroup()
         private var paramKind = ""
         let channels = RailGroup()
+        let busMenu = RailPullDownKey()
         let parts = RailGroup()
         let partsMenu = RailPullDownKey()
         let prep = RailKey()
@@ -537,7 +546,7 @@ final class PerformFXStripView: RailBox {
             freeze = FXFreezeView(u)
             // Below the colour label: the order the strip's init had (its units, then the colour row), also when a
             // unit comes later ([margins] sliced build).
-            for v in [label, picker, beat, knob, on, channels, parts, partsMenu, padName, patterns, pad, steps, freeze, param, bands, prep, prepX] as [NSView] {
+            for v in [label, picker, beat, knob, on, channels, busMenu, parts, partsMenu, padName, patterns, pad, steps, freeze, param, bands, prep, prepX] as [NSView] {
                 if strip.colourLabel.superview === strip { strip.addSubview(v, positioned: .below, relativeTo: strip.colourLabel) } else { strip.addSubview(v) }
             }
             picker.build = { [weak self] m in self?.buildPicker(m) }
@@ -570,6 +579,8 @@ final class PerformFXStripView: RailBox {
             knob.setAccessibilityLabel(PerformFXS.depthHelp)
             on.help = PerformFXS.onHelp(u)
             on.action = { fx.toggle(u) }
+            busMenu.help = PerformFXS.masterHelp
+            busMenu.build = { [weak self] m in self?.buildBusMenu(m) }
             partsMenu.help = PerformFXS.allHelp
             partsMenu.indicator = false
             partsMenu.build = { [weak self] m in self?.buildParts(m) }
@@ -604,6 +615,20 @@ final class PerformFXStripView: RailBox {
                 m.addItem(i)
             }
         }
+        private func buildBusMenu(_ m: NSMenu) {
+            let ch = fx.unit(u).channel, u = self.u
+            let items: [(Int, String, String)] = [
+                (FXChannel.master, L("perform.fx.masterLong", en: "MASTER"), PerformFXS.masterHelp),
+                (FXChannel.cfA, PerformFXS.cfA, PerformFXS.cfAHelp),
+                (FXChannel.cfB, PerformFXS.cfB, PerformFXS.cfBHelp),
+                (FXChannel.sampler, PerformFXS.samplerLong, PerformFXS.samplerHelp),
+            ]
+            for (target, title, help) in items {
+                let i = RailMenuItem(title, checked: ch == target) { PerformFXModel.shared.channel(u, target) }
+                i.toolTip = help
+                m.addItem(i)
+            }
+        }
         private func buildParts(_ m: NSMenu) {
             let part = fx.unit(u).part, u = self.u
             m.addItem(RailMenuItem(PerformFXS.all) { PerformFXModel.shared.part(u, 0) })
@@ -630,21 +655,50 @@ final class PerformFXStripView: RailBox {
             on.face = RailKey.Face(title: PerformFXS.on, lit: s.on, width: 34, height: 24)
             configurePad(s)
             // An effect left on a deck that is no longer shown: that deck's letter stays, lit, until another is chosen.
-            // It takes its room from the other letters: the strip keeps its shape.
+            // Bus targets follow the decks: CF.A, CF.B, SMP, M.
             let shown = Array(0..<deckCount) + (FXChannel.isDeck(s.channel) && s.channel >= deckCount ? [s.channel] : [])
-            let away = shown.count > deckCount, room = CGFloat(28 * (deckCount + 1))
-            let slim = (room / CGFloat(shown.count + 1) * 2).rounded(.down) / 2
-            channels.setCount(shown.count + 1)
+            let buses: [(Int, String, String, CGFloat?)] = [
+                (FXChannel.cfA, PerformFXS.cfA, PerformFXS.cfAHelp, nil),
+                (FXChannel.cfB, PerformFXS.cfB, PerformFXS.cfBHelp, nil),
+                (FXChannel.sampler, PerformFXS.sampler, PerformFXS.samplerHelp, nil),
+                (FXChannel.master, PerformFXS.master, PerformFXS.masterHelp, 24),
+            ]
+            let away = shown.count > deckCount
+            let deckRoom = CGFloat(28 * deckCount)
+            let slim = (deckRoom / CGFloat(max(shown.count, 1)) * 2).rounded(.down) / 2
+            channels.setCount(shown.count + buses.count)
             for (i, k) in channels.keys.enumerated() {
-                let master = i == shown.count, d = master ? 0 : shown[i]
-                let ch = master ? FXChannel.master : d
-                k.face = RailKey.Face(title: master ? PerformFXS.master : performDeckLetter(d), lit: s.channel == ch, width: master ? 24 : 22, height: 24)
-                k.squeezed = !away ? nil : master ? room - slim * CGFloat(shown.count) : slim
-                k.help = master ? PerformFXS.masterHelp : d >= deckCount ? PerformFXS.channelAway(performDeckLetter(d)) : PerformFXS.channelHelp(performDeckLetter(d))
                 let u = self.u
-                k.action = { PerformFXModel.shared.channel(u, ch) }
+                if i < shown.count {
+                    let d = shown[i]
+                    k.face = RailKey.Face(title: performDeckLetter(d), lit: s.channel == d, width: 22, height: 24)
+                    k.squeezed = away ? slim : nil
+                    k.help = d >= deckCount ? PerformFXS.channelAway(performDeckLetter(d)) : PerformFXS.channelHelp(performDeckLetter(d))
+                    k.action = { PerformFXModel.shared.channel(u, d) }
+                } else {
+                    let (ch, title, help, w) = buses[i - shown.count]
+                    k.face = RailKey.Face(title: title, lit: s.channel == ch, width: w, height: 24)
+                    k.squeezed = nil
+                    k.help = help
+                    k.action = { PerformFXModel.shared.channel(u, ch) }
+                }
             }
             channels.needsLayout = true
+            // Bus pull-down (used when both FX1 and FX2 are side-by-side so channels + buses fit cleanly).
+            let busOn = !FXChannel.isDeck(s.channel)
+            let busTitle: String = switch s.channel {
+            case FXChannel.cfA: PerformFXS.cfA
+            case FXChannel.cfB: PerformFXS.cfB
+            case FXChannel.sampler: PerformFXS.sampler
+            default: PerformFXS.master
+            }
+            busMenu.title = RailText.attr(busTitle, RailText.label(10), busOn ? NSTokens.hi : NSTokens.muted)
+            busMenu.help = switch s.channel {
+            case FXChannel.cfA: PerformFXS.cfAHelp
+            case FXChannel.cfB: PerformFXS.cfBHelp
+            case FXChannel.sampler: PerformFXS.samplerHelp
+            default: "\(PerformFXS.masterHelp)\nChoose MASTER, CF.A, CF.B or SAMPLER"
+            }
             // Stem FX target.
             let d = s.channel
             let deckCh = d >= 0 && d < PerformModel.maxDecks
@@ -680,7 +734,7 @@ final class PerformFXStripView: RailBox {
             partsMenu.help = refuse ?? PerformFXS.allHelp
         }
 
-        func items(compact: Bool, chips: Bool, label showLabel: Bool) -> [Item] {
+        func items(compact: Bool, chips: Bool, inlineBuses: Bool, label showLabel: Bool) -> [Item] {
             var r: [Item] = []
             if showLabel {
                 let f = RailText.label(9.5)
@@ -694,7 +748,15 @@ final class PerformFXStripView: RailBox {
             r.append(Item(view: beat, w: beat.groupWidth, h: 24))
             r.append(Item(view: knob, w: 22, h: PerformFXStripView.knobHeight))
             r.append(Item(view: on, w: on.keyWidth, h: 24))
-            if table?.fxChannels != false { r.append(Item(view: channels, w: channels.groupWidth, h: 24)) }
+            if table?.fxChannels != false {
+                let busStart = channels.keys.count - 4
+                for idx in max(0, busStart)..<channels.keys.count {
+                    if channels.keys[idx].isHidden == inlineBuses { channels.keys[idx].isHidden = !inlineBuses }
+                }
+                channels.needsLayout = true
+                r.append(Item(view: channels, w: channels.groupWidth, h: 24))
+                if !inlineBuses { r.append(Item(view: busMenu, w: 46, h: 20, gap: 4)) }
+            }
             if let table {
                 if !table.fxParts.isEmpty { r.append(Item(view: parts, w: parts.groupWidth, h: 24)) }
                 if prepping { r.append(Item(view: prep, w: prep.keyWidth, h: 24)); r.append(Item(view: prepX, w: prepX.keyWidth, h: 24)) }

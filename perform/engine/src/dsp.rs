@@ -620,12 +620,16 @@ pub fn soft_clip(x: f32) -> f32 {
     }
 }
 
+/// Lowest low-pass cutoff (Hz) and highest high-pass cutoff (Hz) of the DJ filter.
+pub const LP_MIN_HZ: f32 = 22.0;
+pub const HP_MAX_HZ: f32 = 15000.0;
+
 /// Knob travel from the centre (0..1) → cutoff. The high-pass takes its time through the bass and low mids.
 pub fn low_pass_hz(a: f32) -> f32 {
-    18000.0 * (60.0f32 / 18000.0).powf(a)
+    18000.0 * (LP_MIN_HZ / 18000.0).powf(a)
 }
 pub fn high_pass_hz(a: f32) -> f32 {
-    20.0 * (7000.0f32 / 20.0).powf(a.powf(1.3))
+    20.0 * (HP_MAX_HZ / 20.0).powf(a.powf(1.3))
 }
 /// Half the width of the filter knob's dead zone around the centre.
 pub const FILTER_DEAD: f64 = 0.02;

@@ -1603,10 +1603,22 @@ fn character(p: &Value) -> Option<crate::djfilter::Character> {
     serde_json::from_value(p.get("character")?.clone()).ok()
 }
 
-/// The channel an action or light names: `deck` 0..5, or `channel` as in the first maps (4 = the master there).
+/// The channel an action or light names: `deck` 0..5, or `channel` (number or "cf_a"/"cf_b"/"sampler"/"master").
 fn fx_channel(p: &Value) -> Option<u8> {
     let n = |k: &str| p.get(k).and_then(|v| v.as_u64());
-    n("deck").filter(|d| *d < MAX_DECKS as u64).map(|d| d as u8).or_else(|| n("channel").map(crate::fx::channel_from_client))
+    if let Some(d) = n("deck").filter(|d| *d < MAX_DECKS as u64) {
+        return Some(d as u8);
+    }
+    if let Some(s) = p.get("channel").and_then(|v| v.as_str()) {
+        return match s {
+            "cf_a" | "cfa" => Some(crate::fx::CF_A),
+            "cf_b" | "cfb" => Some(crate::fx::CF_B),
+            "sampler" | "smp" => Some(crate::fx::SAMPLER),
+            "master" => Some(crate::fx::MASTER),
+            _ => None,
+        };
+    }
+    n("channel").map(crate::fx::channel_from_client)
 }
 
 /// Decks a channel knob goes through before the master (`decks`, default all six).

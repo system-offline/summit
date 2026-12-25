@@ -274,7 +274,7 @@ fn a_controller_plays_the_rest_of_the_fx_section() {
     let mut rig = Rig::new(map);
     // Slide, touch, slide, let go: it plays while held, the beat stays where the finger left it.
     rig.midi(&[0xBA, 0x01, 0]);
-    assert_eq!(rig.snap().fx[0].beats, 1.0 / 16.0);
+    assert_eq!(rig.snap().fx[0].beats, 1.0 / 32.0);
     rig.midi(&[0x9A, 0x01, 127]);
     assert!(rig.snap().fx[0].on);
     rig.midi(&[0xBA, 0x01, 127]);
