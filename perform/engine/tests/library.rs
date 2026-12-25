@@ -1,5 +1,7 @@
-//! Decode one real file of each library format (read-only) and drive the full Engine with a null
-//! output. Skipped (passes with a message) when the library is not present.
+//! Decode one file of each library format and drive the full Engine with a null output.
+//! The files are the short ones in perform/codec/tests/fixtures. With SUMMIT_TEST_LIBRARY=1 (the release train sets
+//! it once macOS has granted access) they are real songs from the music library, read-only. Never the library without
+//! that: macOS holds the first process that opens it until someone answers a permission popup.
 use std::path::PathBuf;
 use std::process::Command as Proc;
 use std::time::{Duration, Instant};
@@ -8,6 +10,9 @@ use perform_engine::track::{decode_file, load_track};
 use perform_engine::{Command, Engine, OutputConfig};
 
 fn library() -> Option<PathBuf> {
+    if std::env::var("SUMMIT_TEST_LIBRARY").as_deref() != Ok("1") {
+        return Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../codec/tests/fixtures"));
+    }
     let p = PathBuf::from(std::env::var("HOME").ok()?).join("Music/Music/Media.localized");
     p.is_dir().then_some(p)
 }

@@ -1,7 +1,8 @@
 //! Song form on a real track: Paramore, "Miracle" (the user's report: the lights "missed the drops").
 //! Truth from the stems (perform/SECTIONS_EVAL.md, "song form"): the choruses start at 41.61 s, 84.31 s and
 //! 160.87 s, each on beat 1 of a bar of the grid whose downbeat is at 378.75 ms. Skipped when the file is not
-//! on this machine. The file is only decoded.
+//! on this machine, and unless SUMMIT_TEST_LIBRARY=1 (the release train): opening the music library can put up a macOS
+//! permission popup that holds the test. The file is only decoded.
 
 use std::path::Path;
 
@@ -14,6 +15,10 @@ const CHORUSES: [f64; 3] = [41.61, 84.31, 160.87];
 
 #[test]
 fn miracle_choruses_are_peaks_on_their_first_beat() {
+    if std::env::var("SUMMIT_TEST_LIBRARY").as_deref() != Ok("1") {
+        eprintln!("skipped: SUMMIT_TEST_LIBRARY=1 runs it on the real song");
+        return;
+    }
     if !Path::new(MIRACLE).exists() {
         eprintln!("skipped: {MIRACLE} is not here");
         return;
