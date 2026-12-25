@@ -23,6 +23,7 @@ struct SettingsEntry: Identifiable, Equatable {
          SettingsEntry(section: "tags", title: L("cmd.set.tags", en: "Tags"), also: "categories color rename merge mood genre groove"),
          SettingsEntry(section: "sound", title: L("ml.title", en: "Sound features"), also: "vibe search map similar fingerprints models"),
          SettingsEntry(section: "audio", title: AudioOutS.title, also: "device headphones speakers master phones channels output"),
+         SettingsEntry(section: "waveforms", title: L("wavelook.title", en: "Waveforms"), also: "perform dim decks colours colors 3-band blue display"),
          SettingsEntry(section: "library", title: L("si.library", en: "Music and devices"), also: "library folder rekordbox xml"),
          SettingsEntry(section: "phone", title: L("cmd.set.phone", en: "Phone sync"), also: "android streaming"),
          SettingsEntry(section: "wifi", title: L("cmd.set.wifi", en: "Pair a phone"), also: "android wi-fi wifi code qr"),
@@ -48,7 +49,7 @@ struct SettingsEntry: Identifiable, Equatable {
         let c = Self.order.last { above.contains($0) } ?? "database"
         if c != current { current = c }
     }
-    private static let order = ["database", "tags", "sound", "audio", "library", "phone", "wifi", "about"]
+    private static let order = ["database", "tags", "sound", "audio", "waveforms", "library", "phone", "wifi", "about"]
 }
 
 /// [r31] AppKit in a box of fixed size: as SwiftUI, a click into the field took 23 ms and each key 5-10 ms (the whole
