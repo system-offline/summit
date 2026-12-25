@@ -221,7 +221,9 @@ extension UIQA {
         print("[perfwave]   stalls > 50 ms: \(dog.stalls.count)\n\(dog.report())")
         print("[perfwave]   on time: \(String(format: "%.1f", served)) of 120 slots/s (missed \(missed) of \(slots))")
         #expect(playing == 4, "decks playing: \(playing)")
-        #expect(w.total.count > Int(seconds * 60), "waveforms drew \(w.total.count) frames")
+        // [waveread] At 256 s a lane moves a quarter pixel (the step below which it isn't drawn again) only every 3-4
+        // refreshes: about 32 pictures a second there, by design (measured 189-309 in 5 s); 60 a second up to 128 s.
+        #expect(w.total.count > Int(seconds * (zoom > 128 ? 20 : 60)), "waveforms drew \(w.total.count) frames")
         #expect(served >= Self.servedGuard, "only \(served) of 120 frame slots a second on time (gaps \(Self.fmt(gaps)))")
         // Target 110: measured 105-116 with the machine at load average ~35 (parallel agents' test runs).
         withKnownIssue("on-time frame slots between 100 and 110 on a loaded machine", isIntermittent: true) {
