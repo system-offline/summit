@@ -372,7 +372,7 @@ fn filter_is_plain_next_to_the_centre() {
 /// [sfx] Drive: loud or quiet, the sound keeps its level; the top stays, next to nothing folds back.
 #[test]
 fn filter_drive_keeps_the_level() {
-    let hot = |hz: f64, amp: f32| dj_sine(0.45, (0.0, 1.0, 1.0), hz, amp);
+    let hot = |hz: f64, amp: f32| dj_sine(0.46, (0.0, 1.0, 1.0), hz, amp);
     let (mid, quiet, full) = (hot(1000.0, 0.5).0, hot(1000.0, 0.05).0, hot(1000.0, 1.0).0);
     // (9 kHz: every harmonic is above half the sample rate, so the rest is what folded back.)
     let (top, folded) = (hot(9000.0, 0.05).0, hot(9001.0, 0.5).1);

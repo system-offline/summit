@@ -36,6 +36,12 @@ pub use unit::FxUnit;
 pub const FX_UNITS: usize = 3;
 /// The PAD FX unit (`fx_pad` commands).
 pub const PAD_UNIT: usize = 2;
+/// Channel select value for the crossfader side A bus (post-fader, post-crossfader sum of A channels).
+pub const CF_A: u8 = 252;
+/// Channel select value for the crossfader side B bus (post-fader, post-crossfader sum of B channels).
+pub const CF_B: u8 = 253;
+/// Channel select value for the sampler bus.
+pub const SAMPLER: u8 = 254;
 /// Channel select value for the master bus (0..DECKS-1 = decks). Its own value, not "the deck
 /// after the last": the deck count may grow (FFI `PE_FX_MASTER`, Swift `FXChannel.master`).
 pub const MASTER: u8 = 255;
@@ -44,19 +50,26 @@ pub const MASTER: u8 = 255;
 /// at most 4 decks. Remove the shim when a 5th deck becomes reachable.
 pub const LEGACY_MASTER: u8 = 4;
 
-/// A channel value from outside (FFI, controller map) → engine channel: legacy 4 and anything
-/// past the decks mean the master.
+/// Whether `c` is a valid Beat FX channel target (a deck, CF.A, CF.B, SAMPLER, or MASTER).
+pub fn is_valid_channel(c: u8) -> bool {
+    (c as usize) < crate::command::DECKS || matches!(c, CF_A | CF_B | SAMPLER | MASTER)
+}
+
+/// A channel value from outside (FFI, controller map) → engine channel: preserves CF.A / CF.B /
+/// SAMPLER / MASTER; legacy 4 and anything else past the decks mean the master.
 pub fn channel_from_client(c: u64) -> u8 {
-    if c == LEGACY_MASTER as u64 || c as usize >= crate::command::DECKS {
-        MASTER
-    } else {
-        c as u8
+    match c {
+        x if x == CF_A as u64 => CF_A,
+        x if x == CF_B as u64 => CF_B,
+        x if x == SAMPLER as u64 => SAMPLER,
+        x if x == MASTER as u64 || x == LEGACY_MASTER as u64 || x as usize >= crate::command::DECKS => MASTER,
+        x => x as u8,
     }
 }
-/// Beat fractions the beat ◀ ▶ buttons step through (Pioneer: 1/16 … 16, with 3/4).
-pub const BEATS: [f64; 10] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0];
+/// Beat fractions the beat ◀ ▶ buttons step through (Pioneer: 1/32 … 16, with 3/4).
+pub const BEATS: [f64; 11] = [1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0];
 /// Of the effects that move in a cycle.
-pub const CYCLES: [f64; 12] = [1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+pub const CYCLES: [f64; 13] = [1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
 pub const TRIPLETS: [f64; 7] = [1.0 / 12.0, 1.0 / 6.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 8.0 / 3.0, 4.0];
 /// Pump: how often it ducks.
 pub const PUMPS: [f64; 4] = [0.5, 1.0, 2.0, 4.0];
@@ -413,7 +426,7 @@ pub struct ColourState {
 pub struct FxState {
     pub units: Vec<FxUnitState>,
     pub colour: ColourState,
-    pub beats: [f64; 10],
+    pub beats: [f64; 11],
     /// [build] One-knob builds, per deck. Additive.
     pub build: BuildState,
 }
@@ -480,7 +493,8 @@ mod tests {
         assert_eq!(beat_step(0.5, 1), 0.75);
         assert_eq!(beat_step(0.5, -1), 0.25);
         assert_eq!(beat_step(16.0, 1), 16.0);
-        assert_eq!(beat_step(1.0 / 16.0, -1), 1.0 / 16.0);
+        assert_eq!(beat_step(1.0 / 16.0, -1), 1.0 / 32.0);
+        assert_eq!(beat_step(1.0 / 32.0, -1), 1.0 / 32.0);
         assert_eq!(beat_step(0.3, 1), 0.5); // nearest is 1/4
     }
 

@@ -161,7 +161,10 @@ pub struct PEDeckFrame {
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
 pub const PE_DECKS: usize = perform_engine::command::DECKS;
-/// [fx] Channel value of the master bus in FX commands and `pe_fx_json` (decks are 0..PE_DECKS-1).
+/// [fx] Channel values of crossfader sides, sampler, and master bus in FX commands and `pe_fx_json` (decks are 0..PE_DECKS-1).
+pub const PE_FX_CF_A: u8 = perform_engine::fx::CF_A;
+pub const PE_FX_CF_B: u8 = perform_engine::fx::CF_B;
+pub const PE_FX_SAMPLER: u8 = perform_engine::fx::SAMPLER;
 pub const PE_FX_MASTER: u8 = perform_engine::fx::MASTER;
 
 #[repr(C)]

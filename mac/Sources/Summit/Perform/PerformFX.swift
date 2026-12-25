@@ -475,7 +475,7 @@ enum PerformFXS {
         }
     }
     static func beatList(_ k: String) -> [Double] {
-        let base = [1.0 / 16, 1.0 / 8, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16]
+        let base = [1.0 / 32, 1.0 / 16, 1.0 / 8, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16]
         switch k {
         case "triplet_filter", "triplet_roll": return [1.0 / 12, 1.0 / 6, 1.0 / 3, 2.0 / 3, 4.0 / 3, 8.0 / 3, 4]
         case "mobius", "endless_phaser": return [-64, -32, -16, -8, -4, -2, -1, -0.5, -0.25, -0.125, -0.0625, 0.0625, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
@@ -504,6 +504,10 @@ enum PerformFXS {
     static var beatFX: String { t("title", "BEAT FX") }
     static var colourFX: String { t("colour", "COLOR") }
     static var on: String { t("on", "ON") }
+    static var cfA: String { t("cfA", "CF.A") }
+    static var cfB: String { t("cfB", "CF.B") }
+    static var sampler: String { t("sampler", "SMP") }
+    static var samplerLong: String { t("samplerLong", "SAMPLER") }
     static var master: String { t("master", "M") }
     static var all: String { t("all", "ALL") }
     static var depth: String { t("depth", "LEVEL") }
@@ -523,10 +527,13 @@ enum PerformFXS {
     static var pickHelp: String { t("pickHelp", "Choose the effect") }
     static func channelAway(_ c: String) -> String { t("chAway", "Still on deck {c}, which isn't shown now. Pick another letter to move it", ["c": c]) }
     static func channelHelp(_ c: String) -> String { t("chHelp", "Apply to {c}", ["c": c]) }
+    static var cfAHelp: String { t("cfAHelp", "Apply to Crossfader side A (all decks assigned to A)") }
+    static var cfBHelp: String { t("cfBHelp", "Apply to Crossfader side B (all decks assigned to B)") }
+    static var samplerHelp: String { t("samplerHelp", "Apply to the Sampler bus") }
     static var masterHelp: String { t("masterHelp", "Apply to the master output (all decks)") }
     static func partHelp(_ p: String) -> String { t("partHelp", "Stem FX: apply only to the {p} of this deck (click again to drop it)", ["p": p]) }
     static var allHelp: String { t("allHelp", "Apply to the whole channel (all stems)") }
-    static var partMasterReason: String { t("partMaster", "Stem FX work on one deck: choose A–D first (the master has no stems)") }
+    static var partMasterReason: String { t("partMaster", "Stem FX work on one deck: choose A–D first (bus targets have no stems)") }
     static func needsStems(_ d: String) -> String { t("needsStems", "Stem FX need stems: deck {d} has none yet, so the effect is held (never put on the whole mix). Prepare stems first.", ["d": d]) }
     static func noTrack(_ d: String) -> String { t("noTrack", "Deck {d} is empty: load a track to use stem FX", ["d": d]) }
     static var colourPick: String { t("colourPick", "Color FX type (one for all channels); pick the lit one again to turn color FX off") }
@@ -542,6 +549,8 @@ enum PerformFXS {
     }
     static func beatLabel(_ b: Double) -> String {
         switch b {
+        case 0.015625: return "1/64"
+        case 0.03125: return "1/32"
         case 0.0625: return "1/16"
         case 0.125: return "1/8"
         case 0.25: return "1/4"

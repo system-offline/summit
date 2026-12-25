@@ -535,22 +535,41 @@ Code: `engine/src/fx/` (`mod.rs` types, `unit.rs` one Beat FX unit, `colour.rs` 
 Tests: `engine/tests/fx.rs`, `fx_rt.rs` (allocation-free, CPU), `fx_flx10.rs` (controllers).
 
 - **Units.** Three Beat FX units: FX1, FX2, PAD FX (momentary). Each runs one effect: echo, ping pong, delay, reverb,
-  spiral, flanger, phaser, filter (LFO sweep, resonant), roll, trans, pitch, vinyl brake, helix, noise. Beat time
-  1/16 … 16 (with 3/4) or free ms (1–4000). LEVEL/DEPTH 0..1 (per effect: wet + feedback, depth, gate depth, pitch ±12
-  st around 0.5).
+  spiral, flanger, phaser, filter (LFO sweep, resonant), roll, trans, pitch, vinyl brake, helix, noise, triplet filter,
+  triplet roll, mobius, pump, gate, endless phaser. Beat time 1/32 … 16 (with 3/4) or free ms (1–4000; 32000 for
+  cyclic FX). LEVEL/DEPTH 0..1 (per effect: wet + feedback, depth, gate depth, pitch ±12 st around 0.5). On FX OFF,
+  Echo/PingPong/Delay/Spiral stop feeding new dry input and decay naturally at their current feedback setting (bounded
+  by `LONGEST = 90s` safety cap, never artificially cut at 8 beats), with wet gain capped cleanly at unity at full depth.
 - **Clock.** The deck's selected grid (static or dynamic) at its audible position × the set tempo (so sync's
-  corrections and the master's fader move the FX with the music); MASTER follows the tempo master, else a playing deck
-  with a grid; 120 BPM without one. Stem lanes under keylock run before the stretcher on the track's own grid.
-- **Routing (channel select 0..3 = deck, 4 = master).** Whole channel: post fader and post crossfader gain (an echo keeps
-  ringing after the fader closes, as on a DJM), into the master bus. External
-  mixer (XDJ-AZ mixes): pre fader into the channel's output instead. Master: on the master bus before master volume.
-- **Stem FX (`fx_part`, bits 1 vocals, 2 drums, 4 bass, 8 inst).** The deck renders the part as a separate *lane*
-  (one sinc read for mix + three stems, split linearly, so lane + rest = the mix exactly), the unit processes it,
-  and it is summed back before EQ. No stems prepared: the unit does nothing and reports `needs_stems` — never the whole
-  mix.
-- **Colour FX.** One knob per channel (0.5 = off, ±2 % dead zone), global type: filter (LPF / HPF with resonance),
-  space (reverb), dub echo (3/4 beat, LP / HP feedback), sweep (notch / band-pass), noise, crush (bits / sample hold),
-  pitch (±12 st). Post EQ, pre fader. Space and dub echo tails ring out.
+  corrections and the master's fader move the FX with the music); `CF.A` / `CF.B` follow a playing gridded deck on that
+  crossfader side (falling back to master); `SAMPLER` and `MASTER` follow the tempo master, else a playing deck with a
+  grid; 120 BPM without one.
+- **Routing (`fx_channel`: 0..7 = deck, 252 = `CF.A`, 253 = `CF.B`, 254 = `SAMPLER`, 255 = `MASTER`).** Whole channel
+  and stem FX run **post fader and post crossfader** (so Echo/Reverb/Spiral/Helix tails keep ringing after the channel
+  fader or crossfader closes, as on a DJM), into the deck's crossfader bus (`CF.A` / `CF.B` when targeted) and master
+  bus. External mixer (`bypass_fx`, XDJ-AZ mixes): pre fader into the channel's output instead. `SAMPLER` processes the
+  sampler bus before master FX (tails ring out after one-shot samples finish). `MASTER` runs on the master bus before
+  master volume.
+- **Stem FX (`fx_part`, bits 1 vocals, 2 drums, 4 bass, 8 inst).** Each active Beat FX stem lane is separated **after**
+  time-stretching (under keylock, a preallocated per-unit `Stretcher` + 1.5 ms peak-delay alignment stretches the dry
+  stem cleanly in lockstep with the rest of the deck, so wet FX tails never enter `signalsmith-stretch`), mirrors the
+  deck's fade/gain/EQ/filter, and runs **post-fader and post-crossfader** through `FxUnit::process` (while PFL cue and
+  pre-fader meters still include the full deck). No stems prepared: the unit does nothing and reports `needs_stems` —
+  never falls back to the whole mix.
+- **DJ Filter & Colour FX.** One knob per channel (0.5 = off, ±2 % dead zone), global type: filter (24 dB/oct 2-stage
+  TPT SVF, LP 18 kHz→22 Hz with body taper below 120 Hz and smooth final-4% sub-bass kill fade; HP 20 Hz→15 kHz with
+  top body taper above 5 kHz), space (reverb), dub echo (3/4 beat, LP/HP feedback), sweep (notch/band-pass), noise
+  (generates on any channel 1–8 including empty Decks C/D), crush, pitch (±12 st), smash. Post EQ, pre fader (Space and
+  Dub Echo also run post-fader `colour_out` tails). When `ColourKind::Filter` is selected, `Command::Filter` and
+  `Command::Colour` guard against dual in-series double-filtering by smoothly centering the other filter knob so only
+  one `DjFilter` runs per channel. Engine defaults (`Deck::new` isolator=true, `Shape::default` {0.4, 1.0, 0.0}) are
+  kept stable for Rust DSP unit tests; the Mac app pushes the user's blind-test taste profile (`resonance: 0.9, drive:
+  0.5`, EQ mode) on `attach(engine:)`.
+- **Build Macro in External-Mixer (`bypass_fx`) Mode.** `Build` runs on each deck's audio stream before the `bypass_fx`
+  mixer skip so pad-triggered builds (such as XDJ-AZ `SHIFT + PAD FX 1–4` `BuildHold`) still work when an external
+  mixer handles EQ/Filter/CFX. However, `BuildKnobs` (remapping Color FX knobs to Build) is disabled and released
+  whenever `bypass_fx` is active so hardware Color FX knobs on an external mixer can never double-process with software
+  Build.
 - **Real time.** Preallocated in `Core::new` (≈4 MB ring per unit, 1 MB per channel); smoothed parameters; 10 ms on/off
   and effect-switch fades; send-type tails decay after OFF and the unit goes idle (zero cost) once below −100 dB.
   Capture effects (roll, vinyl brake, helix) keep recording the dry signal while armed, so a roll starts on the last

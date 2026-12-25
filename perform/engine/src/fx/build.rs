@@ -256,11 +256,11 @@ fn mix_hz(a: f32, b: f32, x: f32) -> f32 {
 
 /// The knob of the DJ filter that puts it at `hz`.
 fn thin_to(hz: f32) -> f64 {
-    let a = ((hz.max(20.0) / 20.0).ln() / (7000.0f32 / 20.0).ln()).powf(1.0 / 1.3);
+    let a = ((hz.max(20.0) / 20.0).ln() / (crate::dsp::HP_MAX_HZ / 20.0).ln()).powf(1.0 / 1.3);
     0.5 + FILTER_DEAD + 1e-6 + a as f64 * (0.5 - FILTER_DEAD)
 }
 fn close_to(hz: f32) -> f64 {
-    let a = (18000.0 / hz.min(18000.0)).ln() / (18000.0f32 / 60.0).ln();
+    let a = (18000.0 / hz.min(18000.0)).ln() / (18000.0f32 / crate::dsp::LP_MIN_HZ).ln();
     0.5 - FILTER_DEAD - 1e-6 - a as f64 * (0.5 - FILTER_DEAD)
 }
 
