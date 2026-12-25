@@ -28,12 +28,12 @@ pub const MAX_DECKS: usize = 6;
 /// Most steps one message of an endless knob makes.
 const MAX_STEPS: f64 = 8.0;
 
-/// A trim knob's travel (0..1) in dB: -12 to +12, 0 in the middle.
+/// A trim knob's travel (0..1) in dB: −∞ (<= −60 dB) to +9 dB, 0 dB in the middle (DJM / FLX10).
 pub fn trim_from_knob(v: f64) -> f64 {
-    (v.clamp(0.0, 1.0) - 0.5) * 24.0
+    crate::dsp::trim_from_knob(v)
 }
 pub fn trim_to_knob(db: f64) -> f64 {
-    (db / 24.0 + 0.5).clamp(0.0, 1.0)
+    crate::dsp::trim_to_knob(db)
 }
 
 /// [ctlview] FX SELECT on a controller with one button for it (DDJ-FLX4): in this order, the ones a set needs first.
@@ -1101,6 +1101,32 @@ impl Runner {
                 let mode = if snap.split { HeadphoneMode::Blend } else { HeadphoneMode::Split };
                 cmd(Command::HeadphoneMode { mode })
             }
+            "master_cue_toggle" => cmd(Command::MasterCue { on: !snap.master_cue }),
+            "crossfader.curve" => match serde_json::from_value(b.params.get("curve").cloned().unwrap_or(Value::Null)) {
+                Ok(curve) => cmd(Command::CrossfaderCurve {
+                    curve,
+                    cut_lag: snap.xf_cut_lag,
+                    reverse: snap.xf_reverse,
+                    disable: false,
+                }),
+                Err(_) => (None, Some("crossfader.curve needs params.curve: sharp | constant | smooth".into())),
+            },
+            "crossfader.reverse_toggle" => cmd(Command::CrossfaderCurve {
+                curve: snap.xf_curve,
+                cut_lag: snap.xf_cut_lag,
+                reverse: !snap.xf_reverse,
+                disable: snap.xf_disable,
+            }),
+            "crossfader.disable_toggle" => cmd(Command::CrossfaderCurve {
+                curve: snap.xf_curve,
+                cut_lag: snap.xf_cut_lag,
+                reverse: snap.xf_reverse,
+                disable: !snap.xf_disable,
+            }),
+            "fader.curve" => match serde_json::from_value(b.params.get("curve").cloned().unwrap_or(Value::Null)) {
+                Ok(curve) => cmd(Command::FaderCurve { curve }),
+                Err(_) => (None, Some("fader.curve needs params.curve: fast | linear | smooth".into())),
+            },
             "app.load" => {
                 // Twice within half a second: instant double, from the tempo master, else the deck beside it (as the XDJ-AZ).
                 let twice = self.loaded_at.replace((d, std::time::Instant::now())).is_some_and(|(p, t)| p == d && t.elapsed().as_millis() < 500);
@@ -1464,6 +1490,9 @@ impl Runner {
                 "vinyl" => self.vinyl,
                 "sampler.pad" => crate::sampler::pad_light(snap, crate::sampler::pad_slot(snap.sampler.bank, l.deck.unwrap_or(0), p("index").unwrap_or(0.0) as u8)),
                 "sampler.cue" => snap.sampler.cue,
+                "master_cue" => snap.master_cue,
+                "crossfader.reverse" => snap.xf_reverse,
+                "crossfader.disable" => snap.xf_disable,
                 "pad_mode" => match self.pad_mode[(l.deck.unwrap_or(0) as usize).min(MAX_DECKS - 1)] {
                     Some(m) => l.params.get("mode").and_then(|v| v.as_str()) == Some(m),
                     None => continue, // not known yet: the unit's lights stay as they are

@@ -33,11 +33,21 @@ fn headphone_blend_and_split() {
     let cue = [0.1, 0.3];
     assert_eq!(headphone_mix(false, 0.0, master, cue), cue, "cue_mix 0 = cue only");
     assert_eq!(headphone_mix(false, 1.0, master, cue), master, "cue_mix 1 = master only");
+    // Constant-power law: cos(m*pi/2)*cue + sin(m*pi/2)*master
     let h = headphone_mix(false, 0.25, master, cue);
-    assert!((h[0] - (0.75 * 0.1 + 0.25 * 0.5)).abs() < 1e-6);
+    let gc = (0.25 * std::f32::consts::FRAC_PI_2).cos();
+    let gm = (0.25 * std::f32::consts::FRAC_PI_2).sin();
+    assert!((h[0] - (gc * 0.1 + gm * 0.5)).abs() < 1e-6);
+    assert!((h[1] - (gc * 0.3 + gm * -0.25)).abs() < 1e-6);
+    // Split Mono applies the same constant-power cue_mix balance to L (mono cue) and R (mono master).
     let s = headphone_mix(true, 0.3, master, cue);
-    assert!((s[0] - 0.2).abs() < 1e-6, "left = mono cue");
-    assert!((s[1] - 0.125).abs() < 1e-6, "right = mono master");
+    let gc_s = (0.3 * std::f32::consts::FRAC_PI_2).cos();
+    let gm_s = (0.3 * std::f32::consts::FRAC_PI_2).sin();
+    assert!((s[0] - gc_s * 0.2).abs() < 1e-6, "left = mono cue scaled by cue_mix");
+    assert!((s[1] - gm_s * 0.125).abs() < 1e-6, "right = mono master scaled by cue_mix");
+    let s_half = headphone_mix(true, 0.5, master, cue);
+    let r2 = std::f32::consts::FRAC_1_SQRT_2;
+    assert!((s_half[0] - r2 * 0.2).abs() < 1e-6 && (s_half[1] - r2 * 0.125).abs() < 1e-6);
 }
 
 #[test]
@@ -157,6 +167,7 @@ fn cue_bus_and_split_routing() {
     load(&mut h, 1, sine(1000.0, 2.0, 0.4), None); // deck B: cue only (crossfader away, PFL on)
     h.command(Command::Crossfader { value: 0.0 }).unwrap();
     h.command(Command::Pfl { deck: 1, on: true }).unwrap();
+    h.command(Command::CueMix { value: 0.5 }).unwrap();
     h.command(Command::HeadphoneMode { mode: HeadphoneMode::Split }).unwrap();
     render(&mut core, 256);
     h.command(Command::Play { deck: 0 }).unwrap();

@@ -142,6 +142,7 @@ fn echo_feedback_loop_is_clean_at_full_depth() {
         Command::FxDepth { unit: 0, value: 0.2 },
         Command::FxOn { unit: 0, on: true },
         Command::MasterVolume { value: 0.1 },
+        Command::HeadphoneVolume { value: 0.1 },
     ];
     let (_, step) = zipper(&setup, Command::FxDepth { unit: 0, value: 1.0 });
     println!("[perf] echo depth 0.2 → 1, master 0.1: HF residual {step:.1} dB");

@@ -180,10 +180,29 @@ enum PerfS {
     }
     static func filterHelp(_ d: Int) -> String { t("filterHelp", "Deck {d} filter: left = low-pass, right = high-pass, middle = off. Click its name for resonance, width and drive. Controller: FILTER knob", ["d": deck(d)]) }
     static var trim: String { t("trim", "Trim") }
-    static func trimHelp(_ d: Int) -> String { t("trimHelp", "Deck {d} gain: chosen automatically so every track is equally loud. Drag to change it for this track; double-click goes back to automatic. Controller: TRIM or GAIN knob", ["d": deck(d)]) }
+    static func trimHelp(_ d: Int) -> String { t("trimHelp", "Deck {d} gain (−∞ to +9 dB): chosen automatically so every track is equally loud. Drag to change it for this track; double-click goes back to automatic. Controller: TRIM or GAIN knob", ["d": deck(d)]) }
     /// The trim's help for a track whose automatic gain goes past what its peaks allow.
     static func trimHelp(_ d: Int, lean: Double) -> String {
         lean < 0.05 ? trimHelp(d) : trimHelp(d) + "\n" + t("trimLean", "This track is dynamic: {n} dB of its gain leans on the limiter, which takes its loudest peaks.", ["n": String(format: "%.1f", lean)])
+    }
+    /// Matches perform/engine/src/dsp.rs `trim_from_knob`: 0 → −60 dB (mute), 0.5 → 0 dB, 1 → +9 dB.
+    nonisolated static func trimFromKnob(_ v: Double) -> Double {
+        let x = min(max(v, 0), 1)
+        if x >= 0.5 { return (x - 0.5) * 18.0 }
+        if x >= 0.1 { return -36.0 * (0.5 - x) / 0.4 }
+        return -36.0 - 24.0 * (0.1 - x) / 0.1
+    }
+    /// Inverse of `trimFromKnob`: dB → knob 0...1.
+    nonisolated static func trimToKnob(_ db: Double) -> Double {
+        if !db.isFinite && db < 0 || db <= -60.0 { return 0.0 }
+        if db >= 0.0 { return min(max(0.5 + db / 18.0, 0.5), 1.0) }
+        if db >= -36.0 { return min(max(0.5 + (db / 36.0) * 0.4, 0.1), 0.5) }
+        return min(max(0.1 * (1.0 - (-36.0 - db) / 24.0), 0.0), 0.1)
+    }
+    /// The track's whole gain: the automatic part plus the knob's (or −∞ at bottom).
+    nonisolated static func trimReadout(autoDb: Double, knob: Double) -> String {
+        if knob <= 0.005 { return "−∞" }
+        return gainDB(autoDb + trimFromKnob(knob))
     }
     /// The track's whole gain: the automatic part plus the knob's.
     nonisolated static func gainDB(_ db: Double) -> String {
@@ -220,12 +239,13 @@ enum PerfS {
         if abs(v - 0.5) < 0.02 { return off }
         return v < 0.5 ? String(format: "LP %.0f%%", (0.5 - v) * 200) : String(format: "HP %.0f%%", (v - 0.5) * 200)
     }
-    static func volumeHelp(_ d: Int) -> String { t("volumeHelp", "Deck {d} volume: drag or scroll; double-click resets. Controller: deck {d} volume fader", ["d": deck(d)]) }
+    static func volumeHelp(_ d: Int) -> String { t("volumeHelp", "Deck {d} volume: drag or scroll; double-click resets to unity (100%); right-click for fader curve. Controller: deck {d} channel fader", ["d": deck(d)]) }
+    static func xfAssignHelp(_ d: Int) -> String { t("xfAssignHelp", "Crossfader assign for deck {d}: A = left side, T = thru (bypasses crossfader), B = right side. Controller: crossfader assign switch", ["d": deck(d)]) }
     static var masterMeterHelp: String { t("masterMeterHelp", "Master level (what the crowd would hear)") }
     static var cueMeterHelp: String { t("cueMeterHelp", "Cue level (what you hear in phones from cued decks)") }
     static var cueShort: String { t("cueShort2", "CUE") }
     static var mixShort: String { t("mixShort", "MIX") }
-    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = deck A, right = deck B, middle = both. Double-click centers it. Controller: crossfader") }
+    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = side A, right = side B, middle = both. Double-click centers it; right-click for curve, reverse, or thru. Controller: crossfader") }
     static func crossfaderText(_ v: Double) -> String {
         if abs(v - 0.5) < 0.02 { return "A + B" }
         return v < 0.5 ? String(format: "A %.0f%%", (0.5 - v) * 200) : String(format: "B %.0f%%", (v - 0.5) * 200)
@@ -233,14 +253,16 @@ enum PerfS {
     static var master: String { t("master", "MASTER") }
     static var phones: String { t("phones", "PHONES") }
     static var cueMix: String { t("cueMix", "CUE MIX") }
-    static var masterHelp: String { t("masterHelp", "Master volume. Controller: MASTER") }
+    static var masterCue: String { t("masterCue", "M.CUE") }
+    static var masterCueHelp: String { t("masterCueHelp", "Master cue: route the pre-volume master bus into your headphone cue. Controller: MASTER CUE") }
+    static var masterHelp: String { t("masterHelp", "Master volume (speakers / recording; headphone master stays at full level). Controller: MASTER") }
     static var phonesHelp: String { t("phonesHelp", "Headphone volume. Controller: headphone volume knob") }
-    static var cueMixHelp: String { t("cueMixHelp", "Cue mix (Blend mode): left = only the cued decks, right = only the master") }
+    static var cueMixHelp: String { t("cueMixHelp", "Cue mix: balances cue and master in your headphones (works in both Blend and Split Mono). Controller: MIXING knob") }
     nonisolated static func cueMixText(_ v: Double) -> String { String(format: "%.0f/%.0f", (1 - v) * 100, v * 100) }
     static var phonesMode: String { t("phonesMode", "PHONES") }
     static var blend: String { t("blend", "Blend") }
     static var split: String { t("split", "Split") }
-    static var modeHelp: String { t("modeHelp", "Headphones: Blend mixes cue and master (by Cue mix); Split puts the cue in your left ear and the master in your right. Controller: SHIFT + headphone button") }
+    static var modeHelp: String { t("modeHelp", "Headphones: Blend mixes cue and master (constant-power); Split puts cue in your left ear and master in your right (balanced by Cue mix). Controller: SHIFT + headphone button") }
 
     // MARK: browser
     static var colTitle: String { t("colTitle", "Title") }

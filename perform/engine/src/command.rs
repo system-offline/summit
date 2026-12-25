@@ -73,6 +73,36 @@ pub enum XfSide {
     B,
 }
 
+/// Crossfader response curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossfaderCurve {
+    /// Sharp / scratch cut: opens to unity right past `cut_lag` from the edge (snappy ~2.5 ms smoothing).
+    Sharp,
+    /// Constant / dipless (default): unity on both sides at center, smooth cosine fade over the far half.
+    #[default]
+    Constant,
+    /// Smooth / gradual blend across the full travel (constant-power cosine/sine).
+    Smooth,
+}
+
+/// Channel volume fader response curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaderCurve {
+    /// Fast / bottom-heavy (`v^0.7`): opens early for quick upfader drops.
+    Fast,
+    /// Linear (`v`): uniform gain across travel.
+    Linear,
+    /// Smooth / top-heavy (`v^2`, default): fine control near unity for long blends.
+    #[default]
+    Smooth,
+}
+
+fn default_cut_lag() -> f64 {
+    0.02
+}
+
 /// Number of decks the engine has (the Mac app shows 2 or 4; Android 2). [perf] 8 = headroom: idle
 /// decks (not loaded, not running) cost nothing per block.
 pub const DECKS: usize = 8;
@@ -105,6 +135,22 @@ pub enum Command {
     HeadphoneVolume { value: f64 },
     CueMix { value: f64 },
     HeadphoneMode { mode: HeadphoneMode },
+    /// Route pre-Master-Volume master bus into the headphone cue bus (DJM / DDJ-FLX10 MASTER CUE).
+    MasterCue { on: bool },
+    /// Crossfader curve (sharp / constant / smooth), cut lag (0.01..0.05 for sharp), reverse (hamster), and disable (thru).
+    CrossfaderCurve {
+        curve: CrossfaderCurve,
+        #[serde(default = "default_cut_lag")]
+        cut_lag: f64,
+        #[serde(default)]
+        reverse: bool,
+        #[serde(default)]
+        disable: bool,
+    },
+    /// Channel volume fader curve (fast / linear / smooth) for all decks.
+    FaderCurve { curve: FaderCurve },
+    /// Internal master bus headroom pad in dB (−18..0, e.g. 0 / −3 / −6 / −9 / −12 dB), pre-Master-Volume.
+    Headroom { db: f64 },
     Hotcue {
         deck: u8,
         index: u8,
@@ -162,7 +208,7 @@ pub enum Command {
     /// Slip mode (CDJ SLIP): while on, scratching, loops, reverse and pause play over a "shadow"
     /// playhead that keeps going at the set tempo; when they end, playback continues from it.
     Slip { deck: u8, on: bool },
-    /// Gain on top of the automatic gain, dB (-24..12). `knob`: from a controller's own knob, so it stays
+    /// Gain on top of the automatic gain, dB (-60..12, <= -60 or -inf = mute). `knob`: from a controller's own knob, so it stays
     /// for the next track; otherwise the next track starts at 0 again.
     Trim {
         deck: u8,
@@ -176,7 +222,7 @@ pub enum Command {
     FilterShape { resonance: f64, width: f64, drive: f64 },
     /// The EQ knobs of every deck: isolator (all the way down is silence) or EQ (−26 dB).
     EqIsolator { on: bool },
-    /// The master's look-ahead limiter (on by default; off = the old soft clip).
+    /// The master's look-ahead limiter (on by default; off = linear clamp at ±1.0).
     Limiter { on: bool },
     /// Memory cues (up to 32 per deck, kept sorted).
     MemoryCue {
@@ -312,6 +358,9 @@ impl Command {
         }
         match *self {
             Command::Hotcue { index, seconds, .. } => index <= 7 && seconds.is_none_or(|s| s.is_finite()),
+            Command::Trim { db, .. } => db == f64::NEG_INFINITY || (db.is_finite() && (-60.0..=12.0).contains(&db)),
+            Command::CrossfaderCurve { cut_lag, .. } => cut_lag.is_finite() && (0.0..=0.25).contains(&cut_lag),
+            Command::Headroom { db } => db.is_finite() && (-18.0..=0.0).contains(&db),
             Command::PitchRange { percent, .. } => percent > 0.0 && percent <= 100.0,
             Command::Seek { seconds, .. } => seconds.is_finite(),
             Command::Jog { delta, .. } => delta.is_finite(),
@@ -395,8 +444,18 @@ impl Command {
                 }
             }
             Command::Trim { db, .. } => {
-                if !(-24.0..=12.0).contains(&db) {
-                    return Err(format!("trim must be -24..12 dB, got {db}"));
+                if !(db == f64::NEG_INFINITY || (db.is_finite() && (-60.0..=12.0).contains(&db))) {
+                    return Err(format!("trim must be -60..12 dB (or -inf), got {db}"));
+                }
+            }
+            Command::CrossfaderCurve { cut_lag, .. } => {
+                if !(cut_lag.is_finite() && (0.0..=0.25).contains(&cut_lag)) {
+                    return Err(format!("crossfader cut_lag must be 0..0.25, got {cut_lag}"));
+                }
+            }
+            Command::Headroom { db } => {
+                if !(db.is_finite() && (-18.0..=0.0).contains(&db)) {
+                    return Err(format!("headroom must be -18..0 dB, got {db}"));
                 }
             }
             Command::PitchRange { percent, .. } => {

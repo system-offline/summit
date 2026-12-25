@@ -1,7 +1,8 @@
 //! Small real-time DSP pieces: smoothing, state-variable filters, gain curves.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 
+use crate::command::{CrossfaderCurve, FaderCurve};
 use crate::simd::V4;
 
 /// One-pole parameter smoother (~10 ms), per sample. No zipper noise.
@@ -16,6 +17,10 @@ impl Smooth {
     pub fn new(v: f32, sample_rate: f32, ms: f32) -> Self {
         let coef = 1.0 - (-1.0 / (ms * 0.001 * sample_rate)).exp();
         Smooth { value: v, target: v, coef }
+    }
+    #[inline]
+    pub fn set_time(&mut self, sample_rate: f32, ms: f32) {
+        self.coef = 1.0 - (-1.0 / (ms * 0.001 * sample_rate)).exp();
     }
     #[inline]
     pub fn set(&mut self, t: f32) {
@@ -329,33 +334,158 @@ pub fn eq_gain_in(v: f64, isolator: bool) -> f32 {
     }
 }
 
-/// Fader / volume knob (0..1) → linear gain (audio taper, 1 = unity).
+/// Fader / volume knob (0..1) → linear gain (audio taper `v²`, 1 = unity).
 pub fn fader_gain(v: f64) -> f32 {
     let v = v.clamp(0.0, 1.0) as f32;
     v * v
 }
 
-/// Crossfader (0 = A, 1 = B) → (gain A, gain B). Full on both in the middle ("dipless"),
-/// a smooth cosine fade out over the far half of the travel.
-pub fn crossfader_gains(x: f64) -> (f32, f32) {
-    let x = x.clamp(0.0, 1.0) as f32;
-    let fade = |d: f32| if d >= 0.5 { 0.0 } else { (d * PI).cos().max(0.0) };
-    let a = if x <= 0.5 { 1.0 } else { fade(x - 0.5) };
-    let b = if x >= 0.5 { 1.0 } else { fade(0.5 - x) };
-    (a, b)
+/// Channel volume fader (0..1) → linear gain for the selected curve.
+#[inline]
+pub fn channel_fader_gain(v: f64, curve: FaderCurve) -> f32 {
+    let v = v.clamp(0.0, 1.0) as f32;
+    match curve {
+        FaderCurve::Fast => v.powf(0.7),
+        FaderCurve::Linear => v,
+        FaderCurve::Smooth => v * v,
+    }
 }
 
-/// Headphone mix of master and cue for one frame.
-/// blend: (1−m)·cue + m·master; split: left = mono cue, right = mono master.
+/// Crossfader (0 = A, 1 = B) → (gain A, gain B) using the default dipless cosine curve.
+pub fn crossfader_gains(x: f64) -> (f32, f32) {
+    crossfader_gains_with(x, CrossfaderCurve::Constant, 0.02, false, false)
+}
+
+/// Crossfader (0 = A, 1 = B) → (gain A, gain B) with selectable curve, cut lag, reverse (hamster), and disable (thru).
+#[inline]
+pub fn crossfader_gains_with(x: f64, curve: CrossfaderCurve, cut_lag: f64, reverse: bool, disable: bool) -> (f32, f32) {
+    if disable {
+        return (1.0, 1.0);
+    }
+    let mut t = x.clamp(0.0, 1.0) as f32;
+    if reverse {
+        t = 1.0 - t;
+    }
+    match curve {
+        CrossfaderCurve::Constant => {
+            let fade = |d: f32| if d >= 0.5 { 0.0 } else { (d * PI).cos().max(0.0) };
+            let a = if t <= 0.5 { 1.0 } else { fade(t - 0.5) };
+            let b = if t >= 0.5 { 1.0 } else { fade(0.5 - t) };
+            (a, b)
+        }
+        CrossfaderCurve::Smooth => {
+            let a = if t <= 0.0 {
+                1.0
+            } else if t >= 1.0 {
+                0.0
+            } else {
+                (t * FRAC_PI_2).cos().max(0.0)
+            };
+            let b = if t <= 0.0 {
+                0.0
+            } else if t >= 1.0 {
+                1.0
+            } else {
+                (t * FRAC_PI_2).sin().max(0.0)
+            };
+            (a, b)
+        }
+        CrossfaderCurve::Sharp => {
+            let lag = (cut_lag as f32).clamp(0.005, 0.15);
+            const RAMP: f32 = 0.03;
+            let open = |pos: f32| {
+                if pos <= lag {
+                    0.0
+                } else if pos >= lag + RAMP {
+                    1.0
+                } else {
+                    let u = (pos - lag) / RAMP;
+                    0.5 - 0.5 * (u * PI).cos()
+                }
+            };
+            (open(1.0 - t), open(t))
+        }
+    }
+}
+
+/// Constant-power cue/master gains `(g_cue, g_master)` for `cue_mix` in 0..1:
+/// `cos(m·π/2)` / `sin(m·π/2)` — 0 dB power dip for uncorrelated sources, −3.01 dB max single-bus dip at 0.5,
+/// exact (1, 0) at 0 and (0, 1) at 1.
+#[inline]
+pub fn cue_mix_gains(cue_mix: f32) -> (f32, f32) {
+    let m = cue_mix.clamp(0.0, 1.0);
+    if m <= 0.0 {
+        (1.0, 0.0)
+    } else if m >= 1.0 {
+        (0.0, 1.0)
+    } else {
+        let a = m * FRAC_PI_2;
+        (a.cos().max(0.0), a.sin().max(0.0))
+    }
+}
+
+/// Headphone mix of master and cue for one frame (constant-power law in both Blend and Split Mono).
+/// - Blend: `cos(m·π/2)·cue + sin(m·π/2)·master`
+/// - Split Mono: left = `cos(m·π/2)·mono(cue)`, right = `sin(m·π/2)·mono(master)`
 #[inline]
 pub fn headphone_mix(split: bool, cue_mix: f32, master: [f32; 2], cue: [f32; 2]) -> [f32; 2] {
+    let (gc, gm) = cue_mix_gains(cue_mix);
     if split {
-        let c = 0.5 * (cue[0] + cue[1]);
-        let m = 0.5 * (master[0] + master[1]);
+        let c = gc * 0.5 * (cue[0] + cue[1]);
+        let m = gm * 0.5 * (master[0] + master[1]);
         [c, m]
     } else {
-        let m = cue_mix.clamp(0.0, 1.0);
-        [(1.0 - m) * cue[0] + m * master[0], (1.0 - m) * cue[1] + m * master[1]]
+        [gc * cue[0] + gm * master[0], gc * cue[1] + gm * master[1]]
+    }
+}
+
+/// TRIM knob bounds matching DJM / DDJ-FLX10 silkscreen: `−∞` (<= −60 dB) to `+9 dB`, `0 dB` at 12 o'clock (0.5).
+pub const TRIM_MAX_DB: f64 = 9.0;
+pub const TRIM_MUTE_DB: f64 = -60.0;
+pub const TRIM_FADE_DB: f64 = -48.0;
+
+/// TRIM knob travel (0..1) → dB:
+/// - `0.5..=1.0`: linear `0..+9 dB`
+/// - `0.1..0.5`: linear `−36..0 dB`
+/// - `0.0..0.1`: steep taper `−60..−36 dB` (`−60 dB` mutes cleanly to 0 linear gain)
+#[inline]
+pub fn trim_from_knob(v: f64) -> f64 {
+    let v = v.clamp(0.0, 1.0);
+    if v >= 0.5 {
+        (v - 0.5) * 2.0 * TRIM_MAX_DB
+    } else if v >= 0.1 {
+        -36.0 * (0.5 - v) / 0.4
+    } else {
+        -36.0 - 24.0 * (0.1 - v) / 0.1
+    }
+}
+
+/// Inverse of [`trim_from_knob`]: trim dB → knob travel (0..1).
+#[inline]
+pub fn trim_to_knob(db: f64) -> f64 {
+    if !db.is_finite() && db.is_sign_negative() || db <= TRIM_MUTE_DB {
+        0.0
+    } else if db >= 0.0 {
+        (0.5 + db / (2.0 * TRIM_MAX_DB)).clamp(0.5, 1.0)
+    } else if db >= -36.0 {
+        (0.5 + (db / 36.0) * 0.4).clamp(0.1, 0.5)
+    } else {
+        (0.1 * (1.0 - (-36.0 - db) / 24.0)).clamp(0.0, 0.1)
+    }
+}
+
+/// Linear channel gain from automatic gain + trim dB, with a smooth fade to exact 0.0 between −48 and −60 dB.
+#[inline]
+pub fn trim_gain(auto_db: f64, trim_db: f64) -> f32 {
+    if trim_db <= TRIM_MUTE_DB || (!trim_db.is_finite() && trim_db.is_sign_negative()) {
+        return 0.0;
+    }
+    let lin = 10f64.powf((auto_db + trim_db) / 20.0) as f32;
+    if trim_db < TRIM_FADE_DB {
+        let fade = ((trim_db - TRIM_MUTE_DB) / (TRIM_FADE_DB - TRIM_MUTE_DB)).clamp(0.0, 1.0) as f32;
+        lin * fade
+    } else {
+        lin
     }
 }
 

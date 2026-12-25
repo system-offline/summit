@@ -121,6 +121,19 @@ final class AudioOutputModel {
     var filterCharacter: String { didSet { if filterCharacter != oldValue { prefs.set(filterCharacter, forKey: "filterCharacter"); sendLevels() } } }
     static let filterCharacters = ["smooth", "classic", "warm", "acid"]
     var eqIsolator: Bool { didSet { prefs.set(eqIsolator, forKey: "eqIsolator"); sendLevels() } }
+    /// [M3] Explicit software master bus headroom pad (dB): 0, −3, −6 (default), −9, −12.
+    static let headroomOptions: [Double] = [0, -3, -6, -9, -12]
+    var headroomDb: Double { didSet { if headroomDb != oldValue { prefs.set(headroomDb, forKey: "headroomDb"); sendLevels() } } }
+    /// [H3] Crossfader response curve ("sharp", "constant", "smooth"), cut lag (0.01..0.05), reverse, disable (thru).
+    static let crossfaderCurves = ["sharp", "constant", "smooth"]
+    static let cutLagOptions: [Double] = [0.01, 0.02, 0.03, 0.05]
+    var crossfaderCurve: String { didSet { if crossfaderCurve != oldValue { prefs.set(crossfaderCurve, forKey: "crossfaderCurve"); sendLevels() } } }
+    var crossfaderCutLag: Double { didSet { if crossfaderCutLag != oldValue { prefs.set(crossfaderCutLag, forKey: "crossfaderCutLag"); sendLevels() } } }
+    var crossfaderReverse: Bool { didSet { if crossfaderReverse != oldValue { prefs.set(crossfaderReverse, forKey: "crossfaderReverse"); sendLevels() } } }
+    var crossfaderDisable: Bool { didSet { if crossfaderDisable != oldValue { prefs.set(crossfaderDisable, forKey: "crossfaderDisable"); sendLevels() } } }
+    /// [M1] Channel volume fader curve ("fast", "linear", "smooth").
+    static let faderCurves = ["fast", "linear", "smooth"]
+    var faderCurve: String { didSet { if faderCurve != oldValue { prefs.set(faderCurve, forKey: "faderCurve"); sendLevels() } } }
     /// [r35] Device buffer in frames; nil = Summit's default (128).
     private(set) var buffer: Int?
     /// What a raised buffer said last (one toast for each raise).
@@ -151,6 +164,12 @@ final class AudioOutputModel {
         } ?? FilterShape()
         filterCharacter = p.string(forKey: "filterCharacter").flatMap { Self.filterCharacters.contains($0) ? $0 : nil } ?? "classic"
         eqIsolator = p.object(forKey: "eqIsolator") as? Bool ?? false
+        headroomDb = (p.object(forKey: "headroomDb") as? Double).flatMap { Self.headroomOptions.contains($0) ? $0 : nil } ?? -6.0
+        crossfaderCurve = p.string(forKey: "crossfaderCurve").flatMap { Self.crossfaderCurves.contains($0) ? $0 : nil } ?? "constant"
+        crossfaderCutLag = (p.object(forKey: "crossfaderCutLag") as? Double).flatMap { (0.005...0.15).contains($0) ? $0 : nil } ?? 0.02
+        crossfaderReverse = p.object(forKey: "crossfaderReverse") as? Bool ?? false
+        crossfaderDisable = p.object(forKey: "crossfaderDisable") as? Bool ?? false
+        faderCurve = p.string(forKey: "faderCurve").flatMap { Self.faderCurves.contains($0) ? $0 : nil } ?? "smooth"
         autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
         buffer = (p.object(forKey: "buffer") as? Int).flatMap { AudioOutputLogic.bufferSizes.contains($0) ? $0 : nil }
         playerSetting = p.string(forKey: "player") ?? ""
@@ -214,6 +233,9 @@ final class AudioOutputModel {
         try? engine?.send(json: #"{"type":"filter_shape","resonance":\#(filterShape.resonance),"width":\#(filterShape.width),"drive":\#(filterShape.drive)}"#)
         try? engine?.send(json: #"{"type":"filter_character","character":"\#(filterCharacter)"}"#)
         try? engine?.send(json: #"{"type":"eq_isolator","on":\#(eqIsolator)}"#)
+        try? engine?.send(json: #"{"type":"headroom","db":\#(headroomDb)}"#)
+        try? engine?.send(json: #"{"type":"crossfader_curve","curve":"\#(crossfaderCurve)","cut_lag":\#(crossfaderCutLag),"reverse":\#(crossfaderReverse),"disable":\#(crossfaderDisable)}"#)
+        try? engine?.send(json: #"{"type":"fader_curve","curve":"\#(faderCurve)"}"#)
     }
 
     private func applyPlayer() {
@@ -330,6 +352,23 @@ enum AudioOutS {
     static var eqMode: String { t("eqMode", "EQ (−26 dB)") }
     static var isolatorMode: String { t("isolatorMode", "Isolator (full cut)") }
     static var eqModeHelp: String { t("eqModeHelp", "EQ leaves a little of the band in, for blending. Isolator takes it out completely. Also in the right-click menu of the mixer's HI, MID and LOW knobs.") }
+    static var headroomTitle: String { t("headroomTitle", "Master headroom") }
+    static func headroomLabel(_ db: Double) -> String { db == 0 ? "0 dB" : "−\(Int(abs(db))) dB" }
+    static var headroomHelp: String { t("headroomHelp", "Internal gain pad before Master Volume and the limiter so 2–4 stacked tracks stay clean even with Master at 100%.") }
+    static var xfCurveTitle: String { t("xfCurveTitle", "Crossfader curve") }
+    static var xfSharp: String { t("xfSharp", "Sharp (Cut)") }
+    static var xfConstant: String { t("xfConstant", "Constant") }
+    static var xfSmooth: String { t("xfSmooth", "Smooth") }
+    static var xfCutLag: String { t("xfCutLag", "Cut lag") }
+    static func cutLagLabel(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+    static var xfReverse: String { t("xfReverse", "Reverse crossfader (Hamster)") }
+    static var xfDisable: String { t("xfDisable", "Disable crossfader (Thru)") }
+    static var xfCurveHelp: String { t("xfCurveHelp", "Sharp opens right off the edge for scratching and slam cuts; Constant holds both full in the middle; Smooth blends across the full travel. Also in the crossfader's right-click menu.") }
+    static var faderCurveTitle: String { t("faderCurveTitle", "Channel fader curve") }
+    static var faderFast: String { t("faderFast", "Fast") }
+    static var faderLinear: String { t("faderLinear", "Linear") }
+    static var faderSmooth: String { t("faderSmooth", "Smooth") }
+    static var faderCurveHelp: String { t("faderCurveHelp", "Fast opens early for quick drops; Linear rises evenly; Smooth gives finer control near 100% for long blends. Also in each channel fader's right-click menu.") }
     static func switched(_ n: String, _ s: String) -> String { t("switched", "{n} plugged in: playing on {s}", ["n": n, "s": s]) }
     static var playerTitle: String { t("playerTitle", "Normal player output") }
     static var playerSame: String { t("playerSame", "Same as Perform") }

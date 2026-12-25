@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 7; // 7: lean_db (the gain that leans on the limiter). [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
+pub const PE_ABI_VERSION: u32 = 8; // 8: xf_assign, master_cue. 7: lean_db. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -157,6 +157,9 @@ pub struct PEDeckFrame {
     pub heard_rate: f64,
     /// The part of `gain_db` that leans on the master limiter, dB (0 for most tracks).
     pub lean_db: f64,
+    /// Crossfader assignment: 0 = A, 1 = THRU, 2 = B.
+    pub xf_assign: u8,
+    pub _pad_xf: [u8; 7],
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
@@ -187,6 +190,9 @@ pub struct PEFrame {
     pub host_time: f64,
     /// Increments on every audio buffer.
     pub seq: u64,
+    /// Pre-Master-Volume master bus routed into the headphone cue bus.
+    pub master_cue: bool,
+    pub _pad_mix: [u8; 7],
 }
 
 /// Command kinds for `pe_command` (the command table in DESIGN.md, in order).
@@ -215,6 +221,7 @@ pub mod kind {
     pub const LOOP: i32 = 22;
     pub const EJECT: i32 = 23;
     pub const TRIM: i32 = 24;
+    pub const MASTER_CUE: i32 = 25;
 }
 
 /// A typed command without JSON. Field use per kind is documented in the header.
@@ -558,6 +565,7 @@ pub fn to_command(c: &PECommand) -> Result<Command, String> {
         LOOP => Command::Loop { deck: d()?, beats: v },
         EJECT => Command::Eject { deck: d()? },
         TRIM => Command::Trim { deck: d()?, db: v, knob: false },
+        MASTER_CUE => Command::MasterCue { on },
         k => return Err(format!("unknown command kind {k}")),
     })
 }
@@ -639,6 +647,8 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             trim_db: d.trim_db,
             heard_rate: d.heard_rate,
             lean_db: d.lean_db,
+            xf_assign: d.xf_assign,
+            _pad_xf: [0; 7],
         }
     };
     PEFrame {
@@ -656,6 +666,8 @@ pub fn to_frame(f: &Frame) -> PEFrame {
         time: s.time,
         host_time: if s.host_ticks == 0 { 0.0 } else { host_seconds(s.host_ticks) },
         seq: s.seq,
+        master_cue: s.master_cue,
+        _pad_mix: [0; 7],
     }
 }
 

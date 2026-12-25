@@ -33,7 +33,7 @@ import SwiftUI
     private var outKnobs: [PKKnobCell] = []
     /// [ctlview] All three; `outKnobs` is those the view shows. The channels' FILTER and COLOR knobs share a place.
     private var allOut: [PKKnobCell] = [], filters: [PKKnobCell] = [], colors: [PKKnobCell] = []
-    private var phonesMode = true, table: CtlLayout?
+    private var phonesMode = true, showMasterCue = true, table: CtlLayout?
     private func follow(_ t: CtlLayout?) {
         table = t
         let color = t?.colorKnobs == true, m = model.mixerNow
@@ -46,12 +46,14 @@ import SwiftUI
         outKnobs = zip(allOut, vals).filter { t?.outs.contains($1.0) != false || $1.1 }.map(\.0)
         for k in allOut where !outKnobs.contains(where: { $0 === k }) { show(k, false) }
         phonesMode = t?.outs.contains(.mode) != false || model.mixer.mode == .split
+        showMasterCue = t == nil || t?.id == "flx10" || phonesMode || model.mixer.masterCue
         configure()
         needsLayout = true
         superview?.needsLayout = true
     }
     private let modeTitle = PKLabel(PerfS.phonesMode.uppercased(), font: PKFont.label(9), color: PKColor.muted, kern: 1)
     private let mode = PKSegmented([PerfS.blend, PerfS.split], compact: true)
+    private var masterCueBtn: PKKey!
     private var fidelity: PKFidelityMaster?
     private var obs: PKObservation?
 
@@ -120,7 +122,7 @@ import SwiftUI
             // (C's and D's stand one above the other, so they say whose they are.)
             let t = PKKnobCell(label: pair >= 1 ? "\(PerfS.trim) \(performDeckLetter(d))" : PerfS.trim, get: { m.decks.knobs(d).peek(.trim) }, set: { m.setTrim(d, $0) }, def: 0.5,
                                color: PKColor.deck(d), help: PerfS.trimHelp(d),
-                               format: { PerfS.gainDB(m.decks.knobs(d).peekAutoGain() + ($0 - 0.5) * 24) }, titleColor: PKColor.faint,
+                               format: { PerfS.trimReadout(autoDb: m.decks.knobs(d).peekAutoGain(), knob: $0) }, titleColor: PKColor.faint,
                                extra: { m.decks.knobs(d).peekAutoGain() })
             t.uiAnchor("perf.trim.\(d)")
             t.knob.hardware = { CtlPickups.shared.hardware("deck.trim", d) }
@@ -145,6 +147,7 @@ import SwiftUI
         xfader.color = PKColor.tube
         xfader.toolTip = PerfS.crossfaderHelp
         xfader.label = ""
+        xfader.contextMenu = { Self.crossfaderMenu() }
         xReadout.model = m
         xReadout.provider = { m in (PerfS.crossfaderText(m.mixerNow.crossfader), NSTokens.faint) }
         for v in [xA, xB, xfader, xReadout] as [NSView] { inner.addSubview(v) }
@@ -170,13 +173,56 @@ import SwiftUI
         mode.toolTip = PerfS.modeHelp
         mode.setAccessibilityLabel(PerfS.phonesMode)
         mode.onPick = { k in m.setHeadphoneMode(k == 0 ? .blend : .split) }
+        let mc = PKKey(PKKey.Face(title: PerfS.masterCue, color: PKColor.cyan, height: 15), help: PerfS.masterCueHelp) {
+            m.setMasterCue(!m.mixerNow.masterCue)
+        }
+        mc.uiAnchor("perf.masterCue")
+        masterCueBtn = mc
         inner.addSubview(modeTitle)
+        inner.addSubview(mc)
         inner.addSubview(mode)
         addSubview(inner)
         inner.uiAnchor("perfmix.panel.\(pair)")
         configure()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    static func crossfaderMenu() -> NSMenu {
+        let ao = AudioOutputModel.shared, menu = NSMenu()
+        for (id, title) in [("sharp", AudioOutS.xfSharp), ("constant", AudioOutS.xfConstant), ("smooth", AudioOutS.xfSmooth)] {
+            let i = PKMenuItem(title) { ao.crossfaderCurve = id }
+            i.state = ao.crossfaderCurve == id ? .on : .off
+            menu.addItem(i)
+        }
+        menu.addItem(.separator())
+        let lagMenu = NSMenu()
+        for v in AudioOutputModel.cutLagOptions {
+            let i = PKMenuItem(AudioOutS.cutLagLabel(v)) { ao.crossfaderCutLag = v }
+            i.state = abs(ao.crossfaderCutLag - v) < 0.001 ? .on : .off
+            lagMenu.addItem(i)
+        }
+        let lagItem = NSMenuItem(title: AudioOutS.xfCutLag, action: nil, keyEquivalent: "")
+        lagItem.submenu = lagMenu
+        menu.addItem(lagItem)
+        menu.addItem(.separator())
+        let rev = PKMenuItem(AudioOutS.xfReverse) { ao.crossfaderReverse.toggle() }
+        rev.state = ao.crossfaderReverse ? .on : .off
+        menu.addItem(rev)
+        let dis = PKMenuItem(AudioOutS.xfDisable) { ao.crossfaderDisable.toggle() }
+        dis.state = ao.crossfaderDisable ? .on : .off
+        menu.addItem(dis)
+        return menu
+    }
+
+    static func faderCurveMenu() -> NSMenu {
+        let ao = AudioOutputModel.shared, menu = NSMenu()
+        for (id, title) in [("fast", AudioOutS.faderFast), ("linear", AudioOutS.faderLinear), ("smooth", AudioOutS.faderSmooth)] {
+            let i = PKMenuItem(title) { ao.faderCurve = id }
+            i.state = ao.faderCurve == id ? .on : .off
+            menu.addItem(i)
+        }
+        return menu
+    }
 
     /// The fidelity line is in the tree only while it shows: a hidden island would still report
     /// its UI anchor.
@@ -208,8 +254,10 @@ import SwiftUI
         let a: CGFloat = on ? 1 : 0.45
         if alphaValue != a { alphaValue = a }
         mode.selected = model.mixer.mode == .split ? 1 : 0
+        masterCueBtn.face.lit = model.mixer.masterCue
+        for f in faders { f.setXfAssign(model.decks[f.d].xfAssign) }
         let t = CtlView.shared.forMixer
-        if t != table || t != nil && !phonesMode && model.mixer.mode == .split { follow(t) }
+        if t != table || t != nil && ((!phonesMode && model.mixer.mode == .split) || (!showMasterCue && model.mixer.masterCue)) { follow(t) }
         let builds = PerformFXModel.shared.state.build.knobs
         for (side, c) in colors.enumerated() {
             let n = performDeckLetter(2 * pair + side), help = builds ? PerformFXS.buildKnob(n) : PerformFXS.colourKnob(n)
@@ -227,7 +275,7 @@ import SwiftUI
         let size: CGFloat = compact ? 22 : 30
         for k in knobs.flatMap({ $0 }) + filters + colors { k.size = size }
         for t in trims { t.size = 22; t.beside = !compact || dense && pair == 0 }
-        for f in faders { f.length = compact ? 70 : 112 }
+        for f in faders { f.length = compact ? 55 : 97 }
         for k in allOut { k.size = dense ? 22 : compact ? 20 : 24; k.beside = dense }
     }
 
@@ -251,8 +299,12 @@ import SwiftUI
 
     var topWidth: CGFloat { gridW(0) + faders[0].idealWidth + middleW + faders[1].idealWidth + gridW(1) + 4 * topSpacing }
     private var xfW: CGFloat { (compact ? 130 : 190) + 12 + xA.ideal.width + xB.ideal.width }
+    private var modeColW: CGFloat {
+        let topRowW = (phonesMode ? modeTitle.ideal.width : 0) + (phonesMode && showMasterCue ? 4 : 0) + (showMasterCue ? masterCueBtn.idealWidth : 0)
+        return max(topRowW, phonesMode ? mode.idealWidth : 0)
+    }
     private var outputW: CGFloat {
-        outKnobs.reduce(0) { $0 + $1.idealWidth } + 3 * 4 + (phonesMode ? max(modeTitle.ideal.width, mode.idealWidth) : 0)
+        outKnobs.reduce(0) { $0 + $1.idealWidth } + CGFloat(outKnobs.count) * 4 + modeColW
     }
     private var showOutput: Bool { pair == 1 || deckCount < 4 }
     private var showMode: Bool { dense ? pair == 2 : showOutput }
@@ -357,13 +409,14 @@ import SwiftUI
         }
 
         if dense { return finish(y + layDense(y: y, gap: gap, W: W) + padV, IW) }
-        // master / phones / cue mix / phones mode
+        // master / phones / cue mix / phones mode + master cue
         let out = showOutput
         for v in outKnobs as [NSView] { show(v, out) }
         for v in [modeTitle, mode] as [NSView] { show(v, out && phonesMode) }
+        show(masterCueBtn, out && showMasterCue)
         attachFidelity(out && !isHidden)
         if out {
-            if !outKnobs.isEmpty || phonesMode { y += gap }
+            if !outKnobs.isEmpty || phonesMode || showMasterCue { y += gap }
             let ow = outputW
             var ox = ((W - ow) / 2).rounded()
             var oh: CGFloat = 0
@@ -372,12 +425,26 @@ import SwiftUI
                 ox += k.idealWidth + 4
                 oh = max(oh, k.idealHeight)
             }
-            if phonesMode {
-            let mt = modeTitle.ideal
-            let colW = max(mt.width, mode.idealWidth)
-            modeTitle.place(in: CGRect(x: ox + ((colW - mt.width) / 2).rounded(), y: y, width: mt.width, height: mt.height))
-            inner.place(mode, CGRect(x: ox + ((colW - mode.idealWidth) / 2).rounded(), y: y + mt.height + 3, width: mode.idealWidth, height: mode.idealHeight))
-            oh = max(oh, mt.height + 3 + mode.idealHeight)
+            if phonesMode || showMasterCue {
+                let mt = modeTitle.ideal
+                let mcW = masterCueBtn.idealWidth, mcH = masterCueBtn.idealHeight
+                let colW = modeColW
+                let topH = max(phonesMode ? mt.height : 0, showMasterCue ? mcH : 0)
+                let topW = (phonesMode ? mt.width : 0) + (phonesMode && showMasterCue ? 4 : 0) + (showMasterCue ? mcW : 0)
+                var tx = ox + ((colW - topW) / 2).rounded()
+                if phonesMode {
+                    modeTitle.place(in: CGRect(x: tx, y: y + ((topH - mt.height) / 2).rounded(), width: mt.width, height: mt.height))
+                    tx += mt.width + 4
+                }
+                if showMasterCue {
+                    inner.place(masterCueBtn, CGRect(x: tx, y: y + ((topH - mcH) / 2).rounded(), width: mcW, height: mcH))
+                }
+                var colH = topH
+                if phonesMode {
+                    inner.place(mode, CGRect(x: ox + ((colW - mode.idealWidth) / 2).rounded(), y: y + topH + 3, width: mode.idealWidth, height: mode.idealHeight))
+                    colH += 3 + mode.idealHeight
+                }
+                oh = max(oh, colH)
             }
             y += oh
             if let f = fidelity {
@@ -396,6 +463,7 @@ import SwiftUI
         var y = y0
         for v in outKnobs as [NSView] { show(v, pair == 1) }
         for v in [modeTitle, mode] as [NSView] { show(v, pair == 2 && phonesMode) }
+        show(masterCueBtn, pair == 2 && showMasterCue)
         attachFidelity(pair == 2 && !isHidden)
         if pair == 1 {
             y += gap
@@ -408,10 +476,19 @@ import SwiftUI
             y += h
         } else if pair == 2 {
             y += gap
-            let t = modeTitle.ideal, h = mode.idealHeight
-            let x = ((W - t.width - 8 - mode.idealWidth) / 2).rounded()
-            modeTitle.place(in: CGRect(x: x, y: y + ((h - t.height) / 2).rounded(), width: t.width, height: t.height))
-            inner.place(mode, CGRect(x: x + t.width + 8, y: y, width: mode.idealWidth, height: h))
+            let t = modeTitle.ideal, mh = mode.idealHeight, mcW = masterCueBtn.idealWidth, mcH = masterCueBtn.idealHeight
+            let rowW = (phonesMode ? t.width + 8 + mode.idealWidth : 0) + (phonesMode && showMasterCue ? 8 : 0) + (showMasterCue ? mcW : 0)
+            let h = max(phonesMode ? mh : 0, showMasterCue ? mcH : 0)
+            var x = ((W - rowW) / 2).rounded()
+            if phonesMode {
+                modeTitle.place(in: CGRect(x: x, y: y + ((h - t.height) / 2).rounded(), width: t.width, height: t.height))
+                x += t.width + 8
+                inner.place(mode, CGRect(x: x, y: y + ((h - mh) / 2).rounded(), width: mode.idealWidth, height: mh))
+                x += mode.idealWidth + 8
+            }
+            if showMasterCue {
+                inner.place(masterCueBtn, CGRect(x: x, y: y + ((h - mcH) / 2).rounded(), width: mcW, height: mcH))
+            }
             y += h
             if let f = fidelity {
                 if !f.compact { f.compact = true }
@@ -524,35 +601,41 @@ import SwiftUI
     }
 }
 
-/// A channel: deck letter, volume fader, its value (PerformMixerPanel.fader).
+/// A channel: deck letter, volume fader, its value, and compact A / T / B crossfader assign.
 @MainActor final class PKChannelFader: PKView {
     let d: Int
     private let letter: PKLabel
     private let fader = PerformLiveFaderView(frame: .zero)
     private let readout = PerformLiveLabel(font: PKFont.mono(9), align: .center)
-    var length: CGFloat = 112 { didSet { if length != oldValue { needsLayout = true } } }
+    private let xfAssign: PKXfAssign
+    var length: CGFloat = 97 { didSet { if length != oldValue { needsLayout = true } } }
 
     init(d: Int, model m: PerformModel) {
         self.d = d
         letter = PKLabel(performDeckLetter(d), font: PKFont.display(10), color: PKColor.deck(d))
+        xfAssign = PKXfAssign(d: d) { side in m.setCrossfaderAssign(d, side) }
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .never
         fader.get = { m.decks.knobs(d).peek(.volume) }
         fader.set = { m.setVolume(d, $0) }
-        fader.defaultValue = 0.8
+        fader.defaultValue = 1.0
         fader.color = PKColor.deck(d)
         fader.hardware = { CtlPickups.shared.hardware("deck.volume", d) }
         fader.toolTip = PerfS.volumeHelp(d)
+        fader.contextMenu = { PKMixerView.faderCurveMenu() }
         readout.model = m
         readout.provider = { m in ("\(Int((m.decks.knobs(d).peek(.volume) * 100).rounded()))", NSTokens.muted) }
-        for v in [letter, fader, readout] as [NSView] { addSubview(v) }
+        xfAssign.uiAnchor("perf.xfAssign.\(d)")
+        for v in [letter, fader, readout, xfAssign] as [NSView] { addSubview(v) }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    func setXfAssign(_ side: CrossfaderSide) { xfAssign.side = side }
 
     private static var rwCache: CGFloat?
     private var rw: CGFloat { if let w = Self.rwCache { return w }; let w = PKFont.liveWidth("100", PKFont.mono(9)); Self.rwCache = w; return w }
     var idealWidth: CGFloat { max(26, letter.ideal.width, rw) }
-    var idealHeight: CGFloat { letter.ideal.height + 3 + length + 3 + LiveFont.textHeight(9) }
+    var idealHeight: CGFloat { letter.ideal.height + 3 + length + 3 + LiveFont.textHeight(9) + 2 + PKXfAssign.height }
 
     override func layout() {
         super.layout()
@@ -562,7 +645,75 @@ import SwiftUI
         var y = l.height + 3
         place(fader, CGRect(x: ((W - 26) / 2).rounded(), y: y, width: 26, height: length))
         y += length + 3
-        place(readout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: y - 2, width: rw + 4, height: LiveFont.textHeight(9)))
+        let rh = LiveFont.textHeight(9)
+        place(readout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: y - 2, width: rw + 4, height: rh))
+        y += rh + 2
+        place(xfAssign, CGRect(x: ((W - PKXfAssign.width) / 2).rounded(), y: y, width: PKXfAssign.width, height: PKXfAssign.height))
+    }
+}
+
+/// Compact flat 3-way A / T / B crossfader assign strip (26 × 13 pt, hairline border, Ice Wire active tint).
+@MainActor final class PKXfAssign: PKView {
+    static let width: CGFloat = 26
+    static let height: CGFloat = 13
+    private static let labels = ["A", "T", "B"]
+    private static let sides: [CrossfaderSide] = [.a, .thru, .b]
+    var side: CrossfaderSide = .a { didSet { if side != oldValue { needsDisplay = true; setAccessibilityValue(Self.labels[Int(side.rawValue)]) } } }
+    private let onPick: (CrossfaderSide) -> Void
+
+    init(d: Int, onPick: @escaping (CrossfaderSide) -> Void) {
+        self.onPick = onPick
+        self.side = d % 2 == 0 ? .a : .b
+        super.init(frame: .zero)
+        keepsContents = true
+        toolTip = PerfS.xfAssignHelp(d)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioGroup)
+        setAccessibilityLabel(PerfS.xfAssignHelp(d))
+        setAccessibilityValue(Self.labels[Int(side.rawValue)])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ r: NSRect) {
+        let b = bounds, cw = b.width / 3
+        let font = PKFont.label(7.5)
+        for k in 0..<3 {
+            let cell = CGRect(x: CGFloat(k) * cw, y: 0, width: cw, height: b.height)
+            let on = Int(side.rawValue) == k
+            if on {
+                let accent: NSColor = k == 0 ? PKColor.deck(0) : k == 2 ? PKColor.deck(1) : PKColor.sign
+                accent.withAlphaComponent(0.24).setFill()
+                cell.fill()
+            }
+            let lbl = Self.labels[k]
+            let tw = PKFont.width(lbl, font, kern: 0)
+            PKDraw.text(lbl, font, color: on ? PKColor.hi : PKColor.faint, kern: 0, x: cell.minX + ((cw - tw) / 2).rounded(), midY: cell.midY)
+            if k < 2 {
+                PKColor.line.setFill()
+                CGRect(x: cell.maxX.rounded(), y: 2, width: PKHairline.px(self), height: b.height - 4).fill()
+            }
+        }
+        PKColor.line.setStroke()
+        let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2)
+        o.lineWidth = 1; o.stroke()
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        guard bounds.contains(p) else { return }
+        let k = min(max(Int(p.x / (bounds.width / 3)), 0), 2)
+        let picked = Self.sides[k]
+        if picked != side { side = picked; onPick(picked) }
+    }
+    override func accessibilityPerformIncrement() -> Bool { step(1) }
+    override func accessibilityPerformDecrement() -> Bool { step(-1) }
+    private func step(_ d: Int) -> Bool {
+        let k = min(max(Int(side.rawValue) + d, 0), 2)
+        let picked = Self.sides[k]
+        if picked != side { side = picked; onPick(picked) }
+        return true
     }
 }
 

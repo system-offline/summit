@@ -22,7 +22,7 @@ struct SettingsEntry: Identifiable, Equatable {
         [SettingsEntry(section: "database", title: L("si.database", en: "Library database"), also: "import report rekordbox"),
          SettingsEntry(section: "tags", title: L("cmd.set.tags", en: "Tags"), also: "categories color rename merge mood genre groove"),
          SettingsEntry(section: "sound", title: L("ml.title", en: "Sound features"), also: "vibe search map similar fingerprints models"),
-         SettingsEntry(section: "audio", title: AudioOutS.title, also: "device headphones speakers master phones channels output"),
+         SettingsEntry(section: "audio", title: AudioOutS.title, also: "device headphones speakers master phones channels output headroom crossfader curve reverse hamster thru fader"),
          SettingsEntry(section: "perform", title: FocusS.section, also: "controls controller hide eq knobs faders mix focus waveforms sidebar display"),
          SettingsEntry(section: "waveforms", title: L("wavelook.title", en: "Waveforms"), also: "perform dim decks colours colors 3-band blue display"),
          SettingsEntry(section: "library", title: L("si.library", en: "Music and devices"), also: "library folder rekordbox xml"),

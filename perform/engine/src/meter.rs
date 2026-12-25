@@ -439,13 +439,18 @@ impl Meters {
 
     /// [perf] `master_frame` for a block: the master bus and what goes into the soft clip, interleaved.
     pub fn master_block(&mut self, master: &[f32], pre: &[f32]) {
+        self.master_block_mode(master, pre, true);
+    }
+
+    /// Like `master_block`, with `soft_clip` indicating whether the output soft-clip knee at 0.9 is active.
+    pub fn master_block_mode(&mut self, master: &[f32], pre: &[f32], soft_clip: bool) {
         if !self.on {
             return;
         }
-        let quiet = !self.reducing && crate::simd::peak(pre) <= 0.9 && crate::simd::peak(master) <= 1.0;
+        let quiet = !self.reducing && (!soft_clip || crate::simd::peak(pre) <= 0.9) && crate::simd::peak(master) <= 1.0;
         if !quiet {
             for (m, p) in master.chunks_exact(2).zip(pre.chunks_exact(2)) {
-                self.watch([m[0], m[1]], [p[0], p[1]]);
+                self.watch_mode([m[0], m[1]], [p[0], p[1]], soft_clip);
             }
         } else {
             (self.clipping, self.limiting) = (false, false);
@@ -488,12 +493,17 @@ impl Meters {
     /// Clipping and limiting, one frame.
     #[inline(always)]
     fn watch(&mut self, master: [f32; 2], pre_clip: [f32; 2]) {
+        self.watch_mode(master, pre_clip, true);
+    }
+
+    #[inline(always)]
+    fn watch_mode(&mut self, master: [f32; 2], pre_clip: [f32; 2], soft_clip: bool) {
         let over = master[0].abs() > 1.0 || master[1].abs() > 1.0;
         if over && !self.clipping {
             self.m_cur.clip_events += 1;
         }
         self.clipping = over;
-        let lim = self.reducing || pre_clip[0].abs() > 0.9 || pre_clip[1].abs() > 0.9;
+        let lim = self.reducing || (soft_clip && (pre_clip[0].abs() > 0.9 || pre_clip[1].abs() > 0.9));
         if lim {
             self.m_cur.limited_frames += 1;
             if !self.limiting {

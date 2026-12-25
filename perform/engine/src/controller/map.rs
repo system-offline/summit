@@ -340,6 +340,11 @@ pub const ACTIONS: &[ActionInfo] = &[
     a("headphone_volume", Ab, false, "", "mixer", "Headphone level", "ヘッドホンレベル"),
     a("cue_mix", Ab, false, "", "mixer", "Headphone mix", "ヘッドホンミックス"),
     a("headphone_mode_toggle", Bt, false, "", "mixer", "Headphone blend / split", "ヘッドホン ブレンド/スプリット"),
+    a("master_cue_toggle", Bt, false, "", "mixer", "Master headphone cue", ""),
+    a("crossfader.curve", Bt, false, "curve", "mixer", "Crossfader curve (sharp / constant / smooth)", ""),
+    a("crossfader.reverse_toggle", Bt, false, "", "mixer", "Crossfader reverse (hamster)", ""),
+    a("crossfader.disable_toggle", Bt, false, "", "mixer", "Crossfader disable (thru)", ""),
+    a("fader.curve", Bt, false, "curve", "mixer", "Channel fader curve (fast / linear / smooth)", ""),
     // [fx] Beat FX, stem FX, colour FX, stem buttons.
     a("fx.on_toggle", Bt, false, "unit", "fx", "Beat FX on/off", "ビートFX オン/オフ"),
     a("fx.on_hold", Bt, false, "unit", "fx", "Beat FX on while held", "ビートFX（押している間）"),

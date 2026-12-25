@@ -207,6 +207,7 @@ pub struct Deck {
 
     // mixer-facing params (targets) and their smoothers
     pub volume: f64,
+    pub fader_curve: crate::command::FaderCurve,
     pub eq: [f64; 3],
     pub filter: f64,
     pub pfl: bool,
@@ -528,6 +529,7 @@ impl Deck {
             slip_paused: false,
             slip_borrowed: false,
             volume: 1.0,
+            fader_curve: crate::command::FaderCurve::Smooth,
             eq: [0.5; 3],
             filter: 0.5,
             pfl: false,
@@ -769,9 +771,13 @@ impl Deck {
     /// `knob`: set by a controller's own knob, which stays where it is when the next track comes; a trim
     /// from the screen was for this track only.
     pub fn set_trim(&mut self, db: f64, knob: bool) {
-        self.trim_db = db;
+        self.trim_db = if !db.is_finite() && db.is_sign_negative() || db <= crate::dsp::TRIM_MUTE_DB {
+            crate::dsp::TRIM_MUTE_DB
+        } else {
+            db.clamp(crate::dsp::TRIM_MUTE_DB, 12.0)
+        };
         self.trim_knob = knob;
-        self.gain_s.set(10f64.powf(self.gain_db() / 20.0) as f32);
+        self.gain_s.set(crate::dsp::trim_gain(self.auto_db, self.trim_db));
     }
 
     pub fn loaded(&self) -> bool {
@@ -932,7 +938,7 @@ impl Deck {
             if !self.trim_knob {
                 self.trim_db = 0.0;
             }
-            let g = 10f64.powf(self.gain_db() / 20.0) as f32;
+            let g = crate::dsp::trim_gain(self.auto_db, self.trim_db);
             (self.gain_s.value, self.gain_s.target) = (g, g);
             if let Some(old) = self.track.replace(t) {
                 self.push_garbage(old);
@@ -1583,7 +1589,11 @@ impl Deck {
 
     pub fn set_volume(&mut self, v: f64) {
         self.volume = v.clamp(0.0, 1.0);
-        self.vol_s.set(fader_gain(self.volume));
+        self.vol_s.set(crate::dsp::channel_fader_gain(self.volume, self.fader_curve));
+    }
+    pub fn set_fader_curve(&mut self, curve: crate::command::FaderCurve) {
+        self.fader_curve = curve;
+        self.vol_s.set(crate::dsp::channel_fader_gain(self.volume, self.fader_curve));
     }
     pub fn set_eq(&mut self, band: usize, v: f64) {
         self.eq[band] = v.clamp(0.0, 1.0);

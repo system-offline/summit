@@ -89,6 +89,9 @@ final class PerformLiveFaderView: PerformLiveView {
     /// [ctlview] Where the controller's own fader stands while it waits to take over (0...1), else nil: drawn hollow, with
     /// a line to the cap (the way it has to go).
     var hardware: (() -> Double?)?
+    /// Optional right-click context menu (crossfader / channel fader curves).
+    var contextMenu: (() -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() ?? super.menu(for: event) }
     private lazy var ghost: CAShapeLayer = {
         let l = CAShapeLayer()
         l.actions = ["path": NSNull(), "hidden": NSNull()]

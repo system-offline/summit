@@ -1063,6 +1063,7 @@ impl Engine {
             headphone_volume: snap.headphone_volume,
             cue_mix: snap.cue_mix,
             headphone_mode: if snap.split { "split" } else { "blend" },
+            master_cue: snap.master_cue,
             levels: Levels { master: snap.master_level, cue: snap.cue_level },
             midi,
             output: OutputState {

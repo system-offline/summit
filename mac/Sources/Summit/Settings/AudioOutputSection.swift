@@ -50,6 +50,44 @@ struct AudioOutputSection: View {
                     .uiAnchor("settings.audioOutput.eqMode")
             }
             Text(AudioOutS.eqModeHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            Hairline().padding(.vertical, Tokens.s1)
+            HStack(spacing: 12) {
+                Text(AudioOutS.headroomTitle).font(Typo.body(12.5))
+                Segmented(selection: Binding(get: { m.headroomDb }, set: { m.headroomDb = $0 }),
+                          options: AudioOutputModel.headroomOptions.map { ($0, AudioOutS.headroomLabel($0)) }, compact: true)
+                    .uiAnchor("settings.audioOutput.headroom")
+            }
+            Text(AudioOutS.headroomHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Text(AudioOutS.xfCurveTitle).font(Typo.body(12.5))
+                Segmented(selection: Binding(get: { m.crossfaderCurve }, set: { m.crossfaderCurve = $0 }),
+                          options: [("sharp", AudioOutS.xfSharp), ("constant", AudioOutS.xfConstant), ("smooth", AudioOutS.xfSmooth)], compact: true)
+                    .uiAnchor("settings.audioOutput.xfCurve")
+            }
+            if m.crossfaderCurve == "sharp" {
+                HStack(spacing: 12) {
+                    Text(AudioOutS.xfCutLag).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
+                    Segmented(selection: Binding(get: { m.crossfaderCutLag }, set: { m.crossfaderCutLag = $0 }),
+                              options: AudioOutputModel.cutLagOptions.map { ($0, AudioOutS.cutLagLabel($0)) }, compact: true)
+                        .uiAnchor("settings.audioOutput.xfCutLag")
+                }
+            }
+            HStack(spacing: 20) {
+                Toggle(AudioOutS.xfReverse, isOn: Binding(get: { m.crossfaderReverse }, set: { m.crossfaderReverse = $0 }))
+                    .toggleStyle(.checkbox).font(Typo.body(12.5))
+                    .uiAnchor("settings.audioOutput.xfReverse")
+                Toggle(AudioOutS.xfDisable, isOn: Binding(get: { m.crossfaderDisable }, set: { m.crossfaderDisable = $0 }))
+                    .toggleStyle(.checkbox).font(Typo.body(12.5))
+                    .uiAnchor("settings.audioOutput.xfDisable")
+            }
+            Text(AudioOutS.xfCurveHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Text(AudioOutS.faderCurveTitle).font(Typo.body(12.5))
+                Segmented(selection: Binding(get: { m.faderCurve }, set: { m.faderCurve = $0 }),
+                          options: [("fast", AudioOutS.faderFast), ("linear", AudioOutS.faderLinear), ("smooth", AudioOutS.faderSmooth)], compact: true)
+                    .uiAnchor("settings.audioOutput.faderCurve")
+            }
+            Text(AudioOutS.faderCurveHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { m.startListening() }
     }
