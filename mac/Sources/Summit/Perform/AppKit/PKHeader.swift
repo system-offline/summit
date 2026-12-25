@@ -184,6 +184,10 @@ import SwiftUI
     private let sideIcon: PKIconButton
     private let sideFlat: PKFlatButton
     private let audio: PKFlatButton
+    /// [mixfocus] Controls shown / folded, and Mix focus.
+    private let controlsKey = PKFlatButton(FocusS.controls, icon: "dial.low", kind: .ghost) { PerformFocus.shared.toggleControls() }
+    private let focusKey = PKFlatButton(FocusS.mix, icon: "arrow.up.left.and.arrow.down.right", kind: .ghost) { PerformFocus.shared.toggleMix() }
+    private var showHint = true
     private var obs: PKObservation?
     private var narrow = false
     private var showSide = true
@@ -245,7 +249,8 @@ import SwiftUI
         samplerStop.help = SamplerS.stopHelp
         samplerStop.active = true
         samplerStop.isHidden = true
-        for v in [hint, rec, views, decks, status, ctl, samplerKey, samplerStop, sideIcon, sideFlat, audio] as [NSView] { addSubview(v) }
+        controlsKey.uiAnchor("perform.controlsKey"); focusKey.uiAnchor("perform.focusKey")
+        for v in [hint, rec, views, decks, status, ctl, samplerKey, samplerStop, sideIcon, sideFlat, audio, controlsKey, focusKey] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -334,6 +339,19 @@ import SwiftUI
         samplerStop.title = n ? "" : SamplerS.stopClosed
         let ring = SamplerModel.shared.sounding && !CtlPads.shared.strip
         if ring != showStop { showStop = ring; needsLayout = true }
+        // [mixfocus]
+        let pf = PerformFocus.shared, folded = pf.controlsHidden, mixOn = pf.mixOn
+        controlsKey.active = !folded
+        controlsKey.icon = folded ? "eye.slash" : "dial.low"
+        controlsKey.help = FocusS.controlsHelp(hidden: folded)
+        focusKey.active = mixOn
+        focusKey.help = FocusS.mixHelp(on: mixOn)
+        // The page hint teaches an empty screen; once a deck is loaded it gives its room to these keys' names.
+        let teach = !(0..<model.deckCount).contains { model.decks[$0].loaded || model.loadingIDs[$0] != nil }
+        let tight = n || (teach && ui.width < 1400)
+        controlsKey.title = tight ? "" : FocusS.controls
+        focusKey.title = tight ? "" : FocusS.mix
+        if teach != showHint { showHint = teach; needsLayout = true }
         // audio
         audio.title = n ? "" : audioOn ? PerfS.stopAudio : PerfS.startAudio
         audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
@@ -342,7 +360,7 @@ import SwiftUI
         if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
         narrow = n; showSide = ss; showStatusText = st
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
-        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
+        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, controlsKey.idealWidth, focusKey.idealWidth, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
         if sig != layoutSig { layoutSig = sig; needsLayout = true }
     }
     private var layoutSig: [CGFloat] = []
@@ -377,6 +395,8 @@ import SwiftUI
         statusChevron.place(in: CGRect(x: sw - cw.width, y: ((sh - cw.height) / 2).rounded(), width: cw.width, height: cw.height))
         if !decks.isHidden { right(decks, decks.idealWidth, decks.idealHeight) }
         right(views, views.idealWidth, views.idealHeight)
+        right(focusKey, focusKey.idealWidth, focusKey.idealHeight)
+        right(controlsKey, controlsKey.idealWidth, controlsKey.idealHeight)
         let rf = recSize ?? rec.fit
         right(rec, rf.width, rf.height)
         show(samplerStop, showStop)
@@ -384,7 +404,7 @@ import SwiftUI
         // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)
         let avail = max(x - Tokens.s2 - sp - Tokens.s3, 0)
         let hi = hint.ideal
-        hint.isHidden = avail < hi.width   // whole or not at all
+        hint.isHidden = !showHint || avail < hi.width   // whole or not at all
         hint.place(in: CGRect(x: Tokens.s3, y: ((H - hi.height) / 2).rounded(), width: min(hi.width, avail), height: hi.height))
     }
 }

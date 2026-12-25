@@ -477,6 +477,8 @@ final class PerformFXStripView: RailBox {
 
     // MARK: why
 
+    /// [mixfocus] The line under the strip would be a warning (an effect that can't work yet), not the help sentence.
+    var whyIsCaution: Bool { whyText().1 }
     private func whyText() -> (String, Bool) {
         let at = table.map { min(fx.focus, $0.fxNames.count - 1) } ?? fx.focus, s = fx.unit(at)
         let unit = table?.fxNames[at] ?? PerformFXS.unitName(at)
@@ -788,6 +790,7 @@ final class PerformFXStripView: RailBox {
         PKPrefs.shared.reload()
         CtlView.shared.reload(); CtlUnits.shared.reload()   // [ctlview]
         PerformColumnWeights.reset()   // [aklower]
+        PerformFocus.shared.reload()   // [mixfocus]
         TagPanelPrefs.state.reload()
     }
 }

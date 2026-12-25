@@ -988,11 +988,16 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     }
 
     private var footLeftEnd: CGFloat = 0
+    private var hintObs: PKObservation?
     /// The hint that fits whole, or none (re-checked whenever the footer's width changes).
     private func positionHint() {
         let f = RailText.body(11), mid: CGFloat = 13
         let room = footer.bounds.width - Tokens.s3 - footLeftEnd
-        let hint = [PerfS.footerHint, PerfS.footerHintShort].first { RailText.width($0, f) <= room }
+        // [mixfocus] How to pick and load is the footer's tooltip once a deck is loaded: it only teaches an empty screen.
+        if hintObs == nil { hintObs = PKObservation { [weak self] in self?.positionHint() } }   // follows the decks
+        let teach = !(0..<model.deckCount).contains { model.decks[$0].loaded }
+        if footer.toolTip != PerfS.footerHint { footer.toolTip = PerfS.footerHint }
+        let hint = teach ? [PerfS.footerHint, PerfS.footerHintShort].first { RailText.width($0, f) <= room } : nil
         footHint.isHidden = hint == nil
         if let hint {
             let w = RailText.width(hint, f)

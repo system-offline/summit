@@ -23,6 +23,10 @@ import SwiftUI
     /// [r36] Six decks: no row of its own for the times.
     var dense = false { didSet { if dense != oldValue { needsLayout = true } } }
     var features = true { didSet { if features != oldValue { modeChanged() } } }
+    /// [mixfocus] The controls a controller has are folded: title, overview, times and one line of state.
+    var slim = false { didSet { if slim != oldValue { slimChanged() } } }
+    let stateLine: PKDeckStateLine
+    private var slimHid: [NSView] = []
 
     // header
     private let letter: PKLabel
@@ -137,6 +141,7 @@ import SwiftUI
         stems = PKStemsRow(d: d, model: model, state: state)
         rangePicker = PKRangePicker(d: d, model: model)
         padKey = PKPadModeKey(d: d); modePads = PKModePads(d: d, model: model)
+        stateLine = PKDeckStateLine(d: d, model: model)
         weak var me: PKDeckView?
         gridIcon = PKIconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) {
             if let id = me?.model.trackIDs[d] { GridEditorWindows.shared.open(uid: id) }
@@ -150,6 +155,8 @@ import SwiftUI
         me = self
         layerContentsRedrawPolicy = .never
         build()
+        stateLine.isHidden = true
+        addSubview(stateLine)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -380,6 +387,22 @@ import SwiftUI
         needsLayout = true
         refreshSoon()
     }
+    /// [mixfocus] Folding hides every control that showed; unfolding shows exactly those again (the layout then decides as before).
+    private func slimChanged() {
+        if slim {
+            var keep: [NSView] = [letter, art, title, subtitle, pair, titleHit, bpm, bpmSub, fidelity, key, keySub, keyHit, gridIcon, eject,
+                                  overview, ribbon, elapsed, remaining, status, rate, section, stateLine]
+            if let light { keep.append(light) }
+            slimHid = subviews.filter { v in !v.isHidden && !keep.contains { $0 === v } }
+            for v in slimHid { v.isHidden = true }
+        } else {
+            for v in slimHid { v.isHidden = false }
+            slimHid = []
+        }
+        stateLine.isHidden = !slim
+        stateLine.live = slim
+        modeChanged()
+    }
     private var refreshQueued = false
     func refreshSoon() {
         guard !refreshQueued else { return }
@@ -460,7 +483,7 @@ import SwiftUI
 
         // time row
         let statusText = loading ? PerfS.loading : deck.loopBeats.map { PerfS.looping($0) } ?? (deck.synced ? PerfS.synced : "")
-        status.set(statusText, color: deck.synced ? PKColor.green : PKColor.cyan)
+        status.set(slim && !loading ? "" : statusText, color: deck.synced ? PKColor.green : PKColor.cyan)   // [mixfocus] folded: the state line says it
 
         let tl = deck.loaded ? PerformSectionStore.shared.timeline(deck: d, uid: id, gen: deck.loadGen, core: app?.core.core) : nil
         countdown.timeline = tl
@@ -595,6 +618,22 @@ import SwiftUI
         let padV: CGFloat = dense ? 4 : compact ? 6 : Tokens.s2
         let colW: CGFloat = compact ? 34 : 42
         let left = d % 2 == 0
+        if slim {   // [mixfocus]
+            let cw = max(W - 2 * padH, 0), gap: CGFloat = four ? 4 : 7
+            var y = padV
+            y += layoutHeader(x: padH, y: y, w: cw) + gap
+            let oh: CGFloat = four ? 22 : compact ? 30 : 38
+            place(overview, CGRect(x: padH, y: y, width: cw, height: oh))
+            place(ribbon, CGRect(x: padH, y: y + oh + 1, width: cw, height: 3))
+            y += oh + gap
+            show(rate, true)
+            y += layoutTime(x: padH, y: y, w: cw) + gap
+            place(stateLine, CGRect(x: padH, y: min(y, H - padV - PerformFocus.stateLineHeight), width: cw, height: PerformFocus.stateLineHeight))
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            dropBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
+            CATransaction.commit()
+            return
+        }
         let cx0 = left ? padH + colW + Tokens.s3 : padH
         let cw = max(W - 2 * padH - colW - Tokens.s3, 0)
         layoutPitch(x: left ? padH : W - padH - colW, w: colW, top: padV, bottom: H - padV)

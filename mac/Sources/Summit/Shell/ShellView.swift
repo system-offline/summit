@@ -650,8 +650,12 @@ enum ShellRunLoop {
         }
         store.set(true, forKey: "shell.migrated")
     }
+    /// [mixfocus] Snapshots: hidden in memory only (a bare run shares its suite with every other bare run).
+    static var collapsedOverride: Bool? {
+        didSet { NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: store) }
+    }
     static var collapsed: Bool {
-        get { migrate(); return store.bool(forKey: collapsedKey) }
+        get { migrate(); return collapsedOverride ?? store.bool(forKey: collapsedKey) }
         set { migrate(); store.set(newValue, forKey: collapsedKey) }
     }
     static var width: Double {

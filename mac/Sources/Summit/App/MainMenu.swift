@@ -68,6 +68,8 @@ enum MainMenu {
             item("Toggle Sidebar", "s", [.command, .control]) {
                 ShellPrefs.toggleCollapsed()   // [akshell] FastPrefs suite
             },
+            item(FocusS.menuMix, "f", [.command, .option]) { PerformFocus.shared.toggleMix() },   // [mixfocus] ⌥⌘F
+            item(FocusS.menuControls, "c", [.command, .option]) { PerformFocus.shared.toggleControls() },   // [mixfocus] ⌥⌘C
             .separator(),
             item("Back", "[") { (ShellWindows.shared?.activeRouter ?? r).back() },
             item("Forward", "]") { (ShellWindows.shared?.activeRouter ?? r).forward() },
