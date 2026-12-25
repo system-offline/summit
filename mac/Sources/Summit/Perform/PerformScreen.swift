@@ -78,7 +78,7 @@ struct PerformScreen: View {
         // [mixfocus] snapshots, in memory only: controls folded / shown, Mix focus
         if flags.contains("hidectl") { PerformFocus.shared.hideOverride = true }
         if flags.contains("showctl") { PerformFocus.shared.hideOverride = false }
-        if flags.contains("mixfocus") { PerformFocus.shared.mixOverride = true; ShellPrefs.collapsedOverride = true }
+        if flags.contains("mixfocus") { PerformFocus.shared.mixOverride = true }
         if flags.contains("decks4") { model.deckCount = 4 }   // [decks] snapshots
         if flags.contains("decks6") { model.deckCount = 6 }
         if flags.contains("decks2") { model.deckCount = 2 }

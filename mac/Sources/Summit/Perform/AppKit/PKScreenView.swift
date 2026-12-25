@@ -270,6 +270,16 @@ import SwiftUI
     private var mixerIsOwn = false
     /// [mixfocus] The controls a controller has are folded away / Mix focus is on; what the folded FX strip gave up.
     private var slim = false, focus = false, fxSaved: CGFloat = 0
+    /// [mixfocus] With the mixer folded away: the master level as one thin line at the right of the BEAT FX line, with
+    /// the true peak / loudness reading (clipping stays in sight). Made when first needed.
+    private(set) lazy var masterThin: PKMasterThin = {
+        let v = PKMasterThin(model: model, state: state)
+        v.isHidden = true
+        v.onResize = { [weak self] in self?.needsLayout = true }
+        addSubview(v)
+        return v
+    }()
+    private var masterThinMade = false
     /// The last layout's lane height and list height (tests).
     private(set) var laneHeightNow: CGFloat = 0, listHeightNow: CGFloat = 0
     private var animateFX = false
@@ -318,6 +328,7 @@ import SwiftUI
             needsLayout = true
         }
         let pf = PerformFocus.shared   // [mixfocus]
+        pf.note(connected: pf.connected)
         let sl = pf.controlsHidden, fo = pf.mixOn
         if sl != slim || fo != focus { slim = sl; focus = fo; needsLayout = true }
         CtlView.shared.fit()
@@ -524,7 +535,15 @@ import SwiftUI
         line(CGRect(x: 0, y: y, width: W, height: px)); y += px
         // FX strip
         let fh = fxHeight?() ?? 0
-        place(fxSlot, CGRect(x: 0, y: y, width: W, height: fh)); y += fh
+        place(fxSlot, CGRect(x: 0, y: y, width: W, height: fh))
+        // [mixfocus] The folded strip's line is 24 pt: its right side is free.
+        let thin = slim && !mixerIsOwn && fh >= 24 && fh < 30
+        if thin || masterThinMade {
+            masterThinMade = true
+            show(masterThin, thin)
+            if thin { let mw = min(masterThin.idealWidth, W * 0.5); place(masterThin, CGRect(x: W - Tokens.s3 - mw, y: y, width: mw, height: 24)) }
+        }
+        y += fh
         show(sampler, samplerOpen)   // [sampler]
         if samplerOpen {
             line(CGRect(x: 0, y: y, width: W, height: px)); y += px

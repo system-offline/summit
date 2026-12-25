@@ -458,7 +458,7 @@ final class PerformFXStripView: RailBox {
             c.dot.backgroundColor = (s.on ? NSTokens.sign : NSTokens.faint.withAlphaComponent(0.5)).cgColor
             c.dot.frame = CGRect(x: x, y: midY - 2.5, width: 5, height: 5); layers.append(c.dot)
             x += 9
-            let t = "\(PerformFXS.unitName(u)) \(PerformFXS.name(s.kind))"
+            let t = "\(PerformFXS.unitName(u)) \(PerformFXS.name(s.kind)) \(PerformFXS.beatLabel(s.beats))"   // [mixfocus] with its beat value
             let w = RailText.width(t, f, tracking: 1, upper: true)
             c.label.set(RailText.attr(t, f, s.on ? NSTokens.text : NSTokens.faint, tracking: 1, upper: true))
             show(c.label, CGRect(x: x - 2, y: midY - 7, width: w + 6, height: 14))

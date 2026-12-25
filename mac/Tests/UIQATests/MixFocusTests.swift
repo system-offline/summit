@@ -60,9 +60,9 @@ extension UIQA {
             UIQAEnv.setUp()
             SummitFonts.register()
             let f = PerformFocus.shared, m = PerformModel.shared
-            defer { f.hideOverride = nil; f.mixOverride = nil; ShellPrefs.collapsedOverride = nil; m.deckCount = 2 }
+            defer { f.hideOverride = nil; f.mixOverride = nil; m.deckCount = 2 }
             for size in [CGSize(width: 1512, height: 982), CGSize(width: 1512, height: 945)] {
-                f.hideOverride = false; f.mixOverride = false; ShellPrefs.collapsedOverride = nil
+                f.hideOverride = false; f.mixOverride = false
                 try await PerformLayoutTests.load(decks)
                 m.deckCount = decks
                 let app = AppModel(route: Route(.perform), snapshot: true)
@@ -84,9 +84,13 @@ extension UIQA {
                 let shown = frames(screen)
                 #expect(!shown.contains { $0.contains("PKMixerView") || $0.contains("PerformLiveFaderView") || $0.contains("PKPad ") }, "a control is still showing")
                 #expect(shown.contains { $0.contains("PKDeckStateLine") })
+                if let t = h.frame("perf.masterThin") {   // the master's level stays in sight, on the BEAT FX line
+                    #expect(shown.contains { $0.contains("PerformLevelMeterView") } && shown.contains { $0.contains("PKFidelityMaster") }, "the thin master line has no meter or reading")
+                    #expect(t.height <= 24 && t.maxX <= screen.convert(screen.bounds, to: nil).maxX + 1 && t.width > 200, "\(t)")
+                } else { Issue.record("no master level while the mixer is folded") }
                 #expect(screen.bounds.contains(screen.lowerSlot.frame), "the list is off screen")
 
-                f.mixOverride = true; ShellPrefs.collapsedOverride = true
+                f.mixOverride = true
                 h.pump(0.8)
                 print("[mixfocus] \(decks) decks \(Int(size.height)): both: lanes \(screen.laneHeightNow), list \(screen.listHeightNow), screen \(screen.bounds.size)")
                 #expect(screen.bounds.width > 1500, "the sidebar didn't give its room")
@@ -96,7 +100,7 @@ extension UIQA {
                 #expect(screen.listHeightNow >= 100, "the list keeps its header and rows")
                 #expect(screen.bounds.contains(screen.lowerSlot.frame), "the list is off screen")
 
-                f.hideOverride = false; f.mixOverride = false; ShellPrefs.collapsedOverride = nil
+                f.hideOverride = false; f.mixOverride = false
                 h.pump(0.8)
                 #expect(screen.laneHeightNow == lane0)
                 let after = frames(screen)
@@ -106,24 +110,62 @@ extension UIQA {
         }
     }
 
-    @Test func mixFocusHidesTheSidebarAndPutsItBack() async throws {
+    @Test func mixFocusHidesTheSidebarOnPerformOnly() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             let f = PerformFocus.shared
             ShellPrefs.reset()
-            defer { ShellPrefs.reset(); f.reload() }
-            for was in [false, true] {
-                ShellPrefs.collapsed = was
+            let wasOn = ShellPrefs.onPerform
+            defer { ShellPrefs.reset(); f.reload(); ShellPrefs.onPerform = wasOn }
+            for own in [false, true] {   // the user's own sidebar: shown / hidden
+                ShellPrefs.collapsed = own
+                ShellPrefs.onPerform = true
                 f.setMix(true)
-                #expect(f.mixOn && ShellPrefs.collapsed)
                 #expect(FastPrefs.read(PerformFocus.mixKey) == true, "remembered across launches")
+                #expect(ShellPrefs.effectiveCollapsed, "Perform in focus: hidden")
+                #expect(ShellPrefs.collapsed == own, "the user's own flag is never written")
+                ShellPrefs.onPerform = false
+                #expect(ShellPrefs.effectiveCollapsed == own, "Library and the rest: as the user left it")
+                ShellPrefs.onPerform = true
+                ShellPrefs.toggleCollapsed()   // Show sidebar, in focus
+                #expect(!ShellPrefs.effectiveCollapsed && f.mixOn && ShellPrefs.collapsed == own, "Show sidebar opens it, focus stays")
+                ShellPrefs.toggleCollapsed()
+                #expect(ShellPrefs.effectiveCollapsed)
+                ShellPrefs.toggleCollapsed()
+                ShellPrefs.onPerform = false; ShellPrefs.onPerform = true
+                #expect(ShellPrefs.effectiveCollapsed, "back on Perform: focus again")
                 f.setMix(false)
-                #expect(!f.mixOn && ShellPrefs.collapsed == was, "the sidebar comes back as it was (\(was))")
+                #expect(!f.mixOn && ShellPrefs.effectiveCollapsed == own && ShellPrefs.collapsed == own, "leaving focus: as before (\(own))")
             }
-            f.hide = .hide
-            #expect(FastPrefs.read(PerformFocus.controlsKey) == PerformFocus.Hide.hide.rawValue)
-            f.toggleControls()
-            #expect(f.hide == .show && !f.controlsHidden)
+        }
+        }
+    }
+
+    @Test func theControlsKeyNeverWritesTheSetting() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+            let f = PerformFocus.shared
+            defer { f.reload() }
+            for setting in PerformFocus.Hide.allCases {
+                f.hide = setting
+                let stored: Int? = FastPrefs.read(PerformFocus.controlsKey)
+                let rule = f.ruleHidden
+                f.note(connected: false)
+                f.toggleControls()
+                #expect(f.controlsHidden == !rule, "the key flips what shows now")
+                #expect(f.hide == setting && FastPrefs.read(PerformFocus.controlsKey) == stored, "…and leaves the setting alone")
+                f.toggleControls()
+                #expect(f.controlsHidden == rule && f.keyOverride == nil)
+                f.toggleControls()
+                f.note(connected: true)   // a controller is plugged in
+                #expect(f.keyOverride == nil && f.controlsHidden == f.ruleHidden, "a controller coming goes back to the setting")
+                f.toggleControls()
+                f.note(connected: false)
+                #expect(f.keyOverride == nil, "…and one going")
+                f.toggleControls()
+                f.hide = PerformFocus.Hide(rawValue: (setting.rawValue + 1) % 3)!
+                #expect(f.keyOverride == nil, "choosing in Settings drops the key's override")
+            }
         }
         }
     }

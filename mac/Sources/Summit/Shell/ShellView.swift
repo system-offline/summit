@@ -51,7 +51,8 @@ import SwiftUI
         playerHost = ShellPlayerArea(model: model)   // [akshell] AppKit
         toastHost = ShellToastView(center: model.toasts, active: { ShellWindows.shared?.activeID == nil })
         sheetHost = KeptHostingView(rootView: AnyView(ShellSheet(model: model)))
-        collapsedShown = ShellPrefs.collapsed
+        ShellPrefs.onPerform = model.router.screen == .perform
+        collapsedShown = ShellPrefs.effectiveCollapsed
         super.init(frame: NSRect(x: 0, y: 0, width: 1512, height: 982))
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
@@ -151,7 +152,7 @@ import SwiftUI
     }
     private var lastWidth: Double = -1
     private func defaultsChanged() {
-        let c = ShellPrefs.collapsed
+        let c = ShellPrefs.effectiveCollapsed
         let w = ShellPrefs.width
         if c != collapsedShown {
             collapsedShown = c
@@ -166,6 +167,9 @@ import SwiftUI
     private var playerPerform: Bool?
     private func routeChanged() {
         main.update()
+        // [mixfocus] Mix focus hides the sidebar on Perform only.
+        let onPerform = model.router.screen == .perform
+        if onPerform != ShellPrefs.onPerform { ShellPrefs.onPerform = onPerform; defaultsChanged() }
         let perf = model.router.screen == .perform || model.router.screen == .lighting
         if perf != playerPerform { playerPerform = perf; needsLayout = true }
     }
@@ -650,19 +654,30 @@ enum ShellRunLoop {
         }
         store.set(true, forKey: "shell.migrated")
     }
-    /// [mixfocus] Snapshots: hidden in memory only (a bare run shares its suite with every other bare run).
-    static var collapsedOverride: Bool? {
-        didSet { NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: store) }
+    /// [mixfocus] Mix focus hides the sidebar on Perform only, and never writes the user's own flag: what shows is
+    /// derived. `peek`: "Show sidebar" pressed there while in focus (to get to another screen); gone on leaving Perform.
+    static var onPerform = false { didSet { if onPerform != oldValue { peek = false } } }
+    private(set) static var peek = false
+    static var focusHides: Bool { onPerform && PerformFocus.shared.mixOn }
+    static var effectiveCollapsed: Bool { focusHides ? !peek : collapsed }
+    /// Mix focus went on or off: the shell follows (same path as a change of the stored flag).
+    static func focusChanged() {
+        peek = false
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: store)
     }
     static var collapsed: Bool {
-        get { migrate(); return collapsedOverride ?? store.bool(forKey: collapsedKey) }
+        get { migrate(); return store.bool(forKey: collapsedKey) }
         set { migrate(); store.set(newValue, forKey: collapsedKey) }
     }
     static var width: Double {
         get { migrate(); return store.object(forKey: widthKey) as? Double ?? Double(Tokens.sidebarWidth) }
         set { migrate(); store.set(newValue, forKey: widthKey) }
     }
-    static func toggleCollapsed() { collapsed.toggle() }
+    /// The sidebar key, the menu and ⌃⌘S. In Mix focus on Perform: opens / closes it for now, the user's own state stays.
+    static func toggleCollapsed() {
+        if focusHides { peek.toggle(); NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: store) }
+        else { collapsed.toggle() }
+    }
     /// Tests: back to "never touched" (default width, sidebar shown).
     static func reset() {
         migrated = true

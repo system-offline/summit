@@ -15,11 +15,16 @@ import SwiftUI
     /// What a controller covers with its own knobs, keys and faders.
     enum Part: CaseIterable, Sendable { case mixer, tempo, transport, pads, loops, beatFX, slip, quantize, keylock }
 
-    var hide: Hide { didSet { if hide != oldValue { FastPrefs.store.set(hide.rawValue, forKey: Self.controlsKey) } } }
-    private(set) var mix: Bool
+    /// Chosen in Settings only. A change there drops what the top bar's key did.
+    var hide: Hide { didSet { if hide != oldValue { FastPrefs.store.set(hide.rawValue, forKey: Self.controlsKey); keyOverride = nil } } }
+    private(set) var mix: Bool { didSet { if mix != oldValue { ShellPrefs.focusChanged() } } }
+    /// The top bar's key / ⌥⌘C: what shows now, over the setting. In memory: gone when a controller comes or goes, when
+    /// the setting changes, and at the next launch.
+    private(set) var keyOverride: Bool?
+    @ObservationIgnored private var lastConnected: Bool?
     /// Snapshots and tests: in memory only, never written.
     var hideOverride: Bool?
-    var mixOverride: Bool?
+    var mixOverride: Bool? { didSet { if mixOverride != oldValue { ShellPrefs.focusChanged() } } }
 
     /// Never touched: `auto` in the app. A bare process (tests, snapshots: no bundle) shows everything, because a test
     /// that feeds MIDI by hand counts as a connected controller and the suites then look for the controls on screen.
@@ -28,12 +33,17 @@ import SwiftUI
     private init() {
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
+        // Release 38's live builds wrote the sidebar's own flag for Mix focus: put the user's back, once.
+        if let was = FastPrefs.store.object(forKey: Self.sidebarWasKey) as? Bool {
+            if mix, ShellPrefs.collapsed != was { ShellPrefs.collapsed = was }
+            FastPrefs.store.removeObject(forKey: Self.sidebarWasKey)
+        }
     }
     /// Tests (FastPrefs.reset): as stored.
     func reload() {
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
-        hideOverride = nil; mixOverride = nil
+        hideOverride = nil; mixOverride = nil; keyOverride = nil; lastConnected = nil
     }
 
     // MARK: the rule
@@ -61,30 +71,31 @@ import SwiftUI
     var connected: Bool { let m = PerformModel.shared; return m.midi.connected || m.az?.live == true }
     /// The unit whose surface decides what folds away: the one plugged in, else the controller view's.
     var unit: CtlLayout? { CtlView.shared.connected ?? CtlView.shared.now }
-    var controlsHidden: Bool { hideOverride ?? Self.hidden(hide, connected: connected) }
+    /// What the setting alone says.
+    var ruleHidden: Bool { Self.hidden(hide, connected: connected) }
+    var controlsHidden: Bool { hideOverride ?? keyOverride ?? ruleHidden }
+    /// A controller came or went: back to the setting's rule (called by the screen whenever it follows a change).
+    func note(connected c: Bool) {
+        if let l = lastConnected, l != c, keyOverride != nil { keyOverride = nil }
+        lastConnected = c
+    }
     var covered: Set<Part> { Self.covered(by: unit) }
     var mixOn: Bool { mixOverride ?? mix }
 
     // MARK: actions
 
-    /// The top bar's key and ⌥⌘C: they come back (or go) at once, and stay so.
+    /// The top bar's key and ⌥⌘C: they come back (or go) now. The setting is not touched.
     func toggleControls() {
         if hideOverride != nil { hideOverride = !controlsHidden; return }
-        hide = controlsHidden ? .show : .hide
+        let want = !controlsHidden
+        keyOverride = want == ruleHidden ? nil : want
     }
-    /// ⌥⌘F. On: remembers whether the sidebar was shown and hides it; off: puts it back as it was.
+    /// ⌥⌘F. The sidebar's own state is not touched: the shell hides it on Perform while this is on (`ShellPrefs`).
     func setMix(_ on: Bool) {
         if mixOverride != nil { mixOverride = on; return }
         guard on != mix else { return }
         mix = on
         FastPrefs.store.set(on, forKey: Self.mixKey)
-        if on {
-            FastPrefs.store.set(ShellPrefs.collapsed, forKey: Self.sidebarWasKey)
-            if !ShellPrefs.collapsed { ShellPrefs.collapsed = true }
-        } else {
-            let was = FastPrefs.store.bool(forKey: Self.sidebarWasKey)
-            if ShellPrefs.collapsed != was { ShellPrefs.collapsed = was }
-        }
     }
     func toggleMix() { setMix(!mixOn) }
 
@@ -100,20 +111,20 @@ import SwiftUI
 @MainActor enum FocusS {
     static var controls: String { L("perform.focus.controls", en: "Controls") }
     static func controlsHelp(hidden: Bool) -> String {
-        hidden ? L("perform.focus.controls.show", en: "Show the deck, mixer and effect controls again (⌥⌘C)")
-               : L("perform.focus.controls.hide", en: "Hide the controls your controller already has: each deck keeps one line of state, the waveforms get the room (⌥⌘C)")
+        hidden ? L("perform.focus.controls.show2", en: "Show the deck, mixer and effect controls for now (⌥⌘C). Settings › Perform screen decides when they hide by themselves.")
+               : L("perform.focus.controls.hide2", en: "Hide the controls your controller already has, for now: each deck keeps one line of state, the waveforms get the room (⌥⌘C). Settings › Perform screen decides when they hide by themselves.")
     }
     static var mix: String { L("perform.focus.mix", en: "Focus") }
     static func mixHelp(on: Bool) -> String {
         on ? L("perform.focus.mix.off", en: "Leave Mix focus: the sidebar and the full track list come back (⌥⌘F)")
-           : L("perform.focus.mix.on", en: "Mix focus: hide the sidebar, keep five rows of the track list, give the rest to the waveforms (⌥⌘F)")
+           : L("perform.focus.mix.on", en: "Mix focus: hide the sidebar here on Perform, keep five rows of the track list, give the rest to the waveforms (⌥⌘F). Show sidebar at the top left still opens it.")
     }
     static var menuControls: String { L("perform.focus.menu.controls", en: "Show or Hide Deck Controls") }
     static var menuMix: String { L("perform.focus.menu.mix", en: "Mix Focus") }
     static var section: String { L("perform.focus.section", en: "Perform screen") }
     static var sectionHelp: String { L("perform.focus.section.h", en: "How much Perform shows while you mix. Nothing here changes the sound.") }
     static var hideTitle: String { L("perform.focus.hide", en: "Hide controls my controller has") }
-    static var hideHelp: String { L("perform.focus.hide.h", en: "EQ, faders, tempo, CUE / PLAY, pads, loops and effect controls fold into one line of state per deck, and the waveforms get the room. The Controls key in Perform's top bar (⌥⌘C) brings them back at any time.") }
+    static var hideHelp: String { L("perform.focus.hide.h", en: "EQ, faders, tempo, CUE / PLAY, pads, loops and effect controls fold into one line of state per deck, and the waveforms get the room. This is the only place that decides it. The Controls key in Perform's top bar (⌥⌘C) only shows or hides them for now: plugging a controller in or out, or changing this, goes back to what is chosen here.") }
     static func hideOption(_ h: PerformFocus.Hide) -> String {
         switch h {
         case .show: return L("perform.focus.hide.never", en: "Always show")
@@ -121,7 +132,7 @@ import SwiftUI
         case .hide: return L("perform.focus.hide.always", en: "Always hide")
         }
     }
-    static var mixTitle: String { L("perform.focus.mixToggle", en: "Mix focus (hide the sidebar, five rows of tracks, bigger waveforms)") }
+    static var mixTitle: String { L("perform.focus.mixToggle", en: "Mix focus (on Perform: hide the sidebar, five rows of tracks, bigger waveforms)") }
     // the state line
     static var sync: String { L("perform.focus.sync", en: "SYNC") }
     static var keyLock: String { L("perform.focus.keylock", en: "KEY LOCK") }
@@ -238,6 +249,42 @@ enum PerformFocusText {
         case .quantize: model.setQuantize(d, !deck.quantize)
         default: break
         }
+    }
+}
+
+/// [mixfocus] The master's level (the mixer's own meter view, lying down) and its true peak / loudness line.
+@MainActor final class PKMasterThin: PKView {
+    let meter = PerformLevelMeterView(frame: .zero)
+    let line: PKFidelityMaster
+    var onResize: () -> Void = {}
+    static let meterLength: CGFloat = 120
+
+    init(model: PerformModel, state: PKScreenState) {
+        line = PKFidelityMaster(state: state)
+        super.init(frame: .zero)
+        layerContentsRedrawPolicy = .never
+        line.compact = true
+        line.onResize = { [weak self] in self?.needsLayout = true; self?.onResize() }
+        meter.model = model
+        meter.toolTip = PerfS.masterMeterHelp
+        addSubview(meter); addSubview(line)
+        uiAnchor("perf.masterThin", fit: false)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var idealWidth: CGFloat { Self.meterLength + Tokens.s3 + line.fit.width }
+
+    override func layout() {
+        super.layout()
+        let H = bounds.height, lw = min(line.fit.width, max(bounds.width - Self.meterLength - Tokens.s3, 0))
+        // The meter is built upright (9 x length): turned a quarter so it fills from the left.
+        let mid = CGPoint(x: Self.meterLength / 2, y: H / 2)
+        if meter.frameCenterRotation != 0 { meter.frameCenterRotation = 0 }
+        let r = CGRect(x: mid.x - 4.5, y: mid.y - Self.meterLength / 2, width: 9, height: Self.meterLength)
+        meter.frame = r
+        meter.frameCenterRotation = -90
+        show(line, lw >= line.fit.width)   // whole or not at all
+        place(line, CGRect(x: bounds.width - lw, y: ((H - line.fit.height) / 2).rounded(), width: lw, height: line.fit.height))
     }
 }
 
