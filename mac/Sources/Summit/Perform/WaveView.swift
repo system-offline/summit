@@ -310,7 +310,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
                                  firstCol: Int32(first), cols: Int32(cols), binCount: Int32(bins.count),
                                  playheadX: inp.part == .whole ? Float((inp.ph - tStart) / secPerPx) : inp.part == .played ? 1e9 : -1e9,
                                  dim: inp.kind == .zoom ? 0.55 : 0.42, gain: inp.kind == .zoom ? 0.96 : 0.92,
-                                 top: l.y + pad, height: l.height - 2 * pad, look: Float(inp.colours.rawValue))
+                                 top: l.y + pad, height: l.height - 2 * pad, look: Float(inp.colours.rawValue), half: inp.kind == .overview ? 1 : 0)
             enc.setVertexBytes(&u, length: MemoryLayout<PerformWaveUniforms>.stride, index: 0)
             enc.setVertexBuffer(bins.buffer, offset: 0, index: 1)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: inp.colours == .blended ? cols : cols * 3)   // [waveblend] one layer
@@ -365,8 +365,9 @@ final class PerformWaveView: NSView, PerformFrameSink {
             add(x(l.start), 0, x(l.start) + s, H, accent.alpha(0.8))
             add(x(l.end) - s, 0, x(l.end), H, accent.alpha(0.8))
         }
-        // Centre axis.
-        add(0, laneTop + laneH / 2 - 0.5 * s, W, laneTop + laneH / 2 + 0.5 * s, SIMD4(1, 1, 1, 0.06))
+        // Centre axis ([wavehalf] an overview's columns stand on the bottom edge: its line is there).
+        let axis = kind == .zoom ? laneTop + laneH / 2 : laneTop + laneH - 0.5 * s
+        add(0, axis - 0.5 * s, W, axis + 0.5 * s, SIMD4(1, 1, 1, 0.06))
         // [vocals] Vocal regions: a translucent band under the waveform (so beat lines, cues and the playhead stay on
         // top), a strip along the top edge, and edges; dashed strip and edges when guessed from the mix.
         if d.loaded {
@@ -470,9 +471,8 @@ final class PerformWaveView: NSView, PerformFrameSink {
         }
 
         // Hot cues: a solid line and a big numbered flag, both in the pad's color with a dark edge around them, so they
-        // read over a bright waveform. [waveread] On the scrolling lanes the flag hangs from the top edge (the overview
-        // keeps it at the bottom: the cue point's triangle is at its top); the cue point keeps its yellow triangles, top
-        // and bottom, so a hot cue set on it never hides it.
+        // read over a bright waveform. [waveread] The flag hangs from the top edge; on the scrolling lanes the cue point keeps
+        // its yellow triangles, top and bottom, so a hot cue set on it never hides it.
         if d.loaded {
             let fh = min((kind == .zoom ? 17 : 12) * s, H * 0.7)
             let fw = fh * 0.95, line: Float = (kind == .zoom ? 1.25 : 0.75) * s, edge: Float = (kind == .zoom ? 2 : 1) * s
@@ -481,7 +481,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
                 guard let t = d.hotcues[i] else { continue }
                 let hx = x(t)
                 let c = SIMD4<Float>(hex: PerformColors.pads[i])
-                let f = WaveGrid.cueFlag(x: hx, laneHeight: H, flagHeight: fh, line: line, top: kind == .zoom)
+                let f = WaveGrid.cueFlag(x: hx, laneHeight: H, flagHeight: fh, line: line, top: true)   // [wavehalf] the overview too: its columns stand on the bottom edge, which a flag there would hide
                 let fy = f.y, fx0 = f.x
                 add(hx - line - edge, 0, hx + line + edge, H, dark.alpha(0.8))
                 add(fx0 - edge, max(fy - edge, 0), fx0 + fw + edge, min(fy + fh + edge, H), dark)   // inside its own lane

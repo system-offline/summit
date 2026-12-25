@@ -217,7 +217,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
 
     /// [waveread] The waveform's colours by band: bass, mids, highs (`PerformWaveLook.Colours.bands`).
     /// [waveblend] The blended waveform's three hues: bass red-orange, mids green, highs blue.
-    nonisolated static let blendRGB: [SIMD3<Float>] = [SIMD3(1.0, 0.26, 0.20), SIMD3(0.22, 0.86, 0.30), SIMD3(0.16, 0.38, 1.0)]
+    nonisolated static let blendRGB: [SIMD3<Float>] = [SIMD3(1.0, 0.18, 0.10), SIMD3(0.08, 0.85, 0.33), SIMD3(0.06, 0.48, 1.0)]
     nonisolated static let bandRGB: [SIMD3<Float>] = [SIMD3(0.09, 0.33, 1.0), SIMD3(1.0, 0.58, 0.10), SIMD3(1.0, 1.0, 1.0)]
 
     static let shaderSource = """
@@ -238,9 +238,10 @@ final class PerformWaveRenderer: @unchecked Sendable {
         float top;        // lane top px
         float height;     // lane height px
         float look;       // 0 = a colour per band (three layers), 1 = the old three blues, 2 = one blended layer
+        float rise;       // 1 = the top half only: columns stand on the bottom edge (overviews)
     };
 
-    struct WOut { float4 pos [[position]]; float3 color [[flat]]; float dy; float h; float left [[flat]]; float playheadX [[flat]]; float played [[flat]]; };
+    struct WOut { float4 pos [[position]]; float3 color; float dy; float h; float left [[flat]]; float playheadX [[flat]]; float played [[flat]]; };
     constant int MAXLEVEL = \(maxLevel);
 
     // [waveread] A colour per band, bass behind and highs in front: deep blue, amber, white (apart for the common
@@ -275,7 +276,6 @@ final class PerformWaveRenderer: @unchecked Sendable {
     // least, so a quiet passage is low and a drum hit stands up), in one colour mixed from what sounds there.
     constant float3 blendColor[3] = { float3(\(blendRGB[0].x), \(blendRGB[0].y), \(blendRGB[0].z)), float3(\(blendRGB[1].x), \(blendRGB[1].y), \(blendRGB[1].z)), float3(\(blendRGB[2].x), \(blendRGB[2].y), \(blendRGB[2].z)) };
     constant float blendScale[3] = { 1.0, 0.6, 0.8 };
-    constant float blendGain[3] = { 1.0, 1.0, 2.0 };
     static float3 blendAmps(int k, constant WaveU& u, const device uchar* bins) {
         return float3(waveAmp(k, 0, u, bins), waveAmp(k, 1, u, bins), waveAmp(k, 2, u, bins));
     }
@@ -284,13 +284,18 @@ final class PerformWaveRenderer: @unchecked Sendable {
         float3 h = pow(a, float3(0.85)) * float3(blendScale[0], blendScale[1], blendScale[2]);
         return max(max(h.x, max(h.y, h.z)) * u.gain * u.height * 0.5, 0.5);
     }
-    // Each band's share is its level squared (the loudest one decides, the others tint); the mix is then as
-    // saturated as it can be, and as bright as the column is loud (never below 60 %: quiet parts keep their colour).
-    static float3 blendMix(float3 a) {
-        float3 w = max(a, 0.0); w = w * w * float3(blendGain[0], blendGain[1], blendGain[2]);
-        float3 c = (w.x * blendColor[0] + w.y * blendColor[1] + w.z * blendColor[2]) / max(w.x + w.y + w.z, 1e-5);
+    // Each band's share is a power of its level (the loudest decides, the others tint). Close up (a bin a column)
+    // the power is 2 and the highs count 3.5 times, so a quiet passage is an even blue-green; zoomed out (16 bins or
+    // more a column, where every column holds some hit) the power is 5, so only real hi-hat passages turn blue and
+    // the breaks stay green. The mix is then made deeper (most of its grey taken out) and as bright as the column
+    // is loud, never below two thirds of that: quiet parts keep their colour.
+    static float3 blendMix(float3 a, constant WaveU& u) {
+        float t = saturate(log2(float(max(u.binsPerCol, 1))) / 4.0);
+        float3 w = pow(max(a, 1e-4), float3(mix(2.0, 5.0, t))) * float3(1.4, 1.0, mix(3.5, 2.5, t));
+        float3 c = (w.x * blendColor[0] + w.y * blendColor[1] + w.z * blendColor[2]) / max(w.x + w.y + w.z, 1e-9);
+        c -= 0.7 * min(c.x, min(c.y, c.z));
         c /= max(max(c.x, max(c.y, c.z)), 1e-5);
-        return c * (0.6 + 0.4 * saturate(max(a.x, max(a.y, a.z))));
+        return c * (0.62 + 0.30 * saturate(max(a.x, max(a.y, a.z))));
     }
 
     // [swcpu] One strip per column. A falling level slopes down to the next column (no stairs when zoomed in); a rising
@@ -305,17 +310,25 @@ final class PerformWaveRenderer: @unchecked Sendable {
         float3 amps = blended ? blendAmps(u.firstCol + i, u, bins) : float3(0.0);
         float h = blended ? blendHalf(amps, u) : waveHalf(u.firstCol + i, band, u, bins);
         // Columns of a pixel or so (overview, zoomed out) keep their full height: a slope would only blunt the peaks.
+        float3 nextAmps = amps;
         if (vid & 1) {
-            float next = blended ? blendHalf(blendAmps(u.firstCol + i + 1, u, bins), u) : waveHalf(u.firstCol + i + 1, band, u, bins);
+            if (blended) { nextAmps = blendAmps(u.firstCol + i + 1, u, bins); }
+            float next = blended ? blendHalf(nextAmps, u) : waveHalf(u.firstCol + i + 1, band, u, bins);
             h = mix(h, min(h, next), saturate((u.colPx - 1.5) / 0.75));
+            if (nextAmps.x < 0.0) { nextAmps = amps; }
         }
-        float mid = u.top + u.height * 0.5;
-        float dy = (h + 1.0) * ((vid & 2) ? 1.0 : -1.0);
+        // [wavehalf] An overview shows the top half alone, twice as tall, standing on its bottom edge: `dy` is then the
+        // height above that edge and `h` the column's whole height (the fragment's outline works on either).
+        bool rise = u.rise > 0.5;   // (`half` is a type in Metal)
+        if (rise) { h *= 2.0; }
+        float mid = rise ? u.top + u.height : u.top + u.height * 0.5;
+        float dy = rise ? ((vid & 2) ? 0.0 : -(h + 1.0)) : (h + 1.0) * ((vid & 2) ? 1.0 : -1.0);
         float left = u.x0 + float(i) * u.colPx;
         float x = (vid & 1) ? left + u.colPx + 0.5 : left - 0.5;
         WOut o;
         o.pos = float4(x / u.size.x * 2.0 - 1.0, 1.0 - (mid + dy) / u.size.y * 2.0, 0, 1);
-        o.color = blended ? blendMix(amps) : u.look > 0.5 ? blueColor[band] : bandColor[band];
+        // Blended: the colour runs smoothly from a column into the next.
+        o.color = blended ? blendMix((vid & 1) ? nextAmps : amps, u) : u.look > 0.5 ? blueColor[band] : bandColor[band];
         o.dy = dy;
         o.h = h;
         o.left = left;
@@ -404,6 +417,7 @@ struct PerformWaveUniforms {
     var top: Float
     var height: Float
     var look: Float
+    var half: Float
 }
 
 extension SIMD4 where Scalar == Float {

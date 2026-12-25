@@ -159,12 +159,15 @@ import Testing
         #expect(hue[2].z == 1 && hue[2].x < 0.3 && hue[2].y < 0.5)   // highs: blue
         for band in 0..<3 {
             let px = try Self.lane(Self.deck(), band: band, gen: 10 + UInt64(band)) { $0.colours = .blended }
-            let want = hue[band] / hue[band].max()
+            let want = Self.hue(hue[band])
             for y in [50, 40, 30] {   // the centre too: no other band's layer lies on it
-                #expect(Self.near(Self.rgb(px, 900, y), want), "band \(band) at y \(y) is \(Self.rgb(px, 900, y))")
+                let c = Self.rgb(px, 900, y)
+                #expect(abs(Self.hue(c) - want) < 8, "band \(band) at y \(y) is \(c), hue \(Self.hue(c)), not \(want)")
+                #expect(c.max() > 0.88 && c.max() < 0.96 && c.min() < 0.12, "deep and bright, not pastel: \(c)")
             }
-            #expect(Self.near(Self.rgb(px, 300, 40), want * 0.55), "played: dimmed")
+            #expect(Self.near(Self.rgb(px, 300, 40), Self.rgb(px, 900, 40) * 0.55), "played: dimmed")
         }
+        #expect(abs(Self.hue(hue[0]) - 5) < 6 && abs(Self.hue(hue[1]) - 139) < 6 && abs(Self.hue(hue[2]) - 213) < 6)
         // Bass and mids together: between red-orange and green, neither of them, and no blue.
         let r = try #require(PerformWaveRenderer.shared)
         var bytes = Data(count: 150 * 120 * 3)
@@ -174,13 +177,44 @@ import Testing
         inp.offscreen = true; inp.colours = .blended
         let px = [UInt8](try #require(PerformWaveView.pixels(r, [WaveLane(input: inp, y: 0, height: 100)], width: 1200, height: 100)))
         let mix = Self.rgb(px, 900, 40)
-        #expect(mix.x > 0.9 && mix.y > 0.8 && mix.z < 0.5, "bass + mids is \(mix)")
+        #expect(Self.hue(mix) > 20 && Self.hue(mix) < 110 && mix.z < 0.2, "bass + mids is \(mix), hue \(Self.hue(mix))")
         // The choice: Blended unless something else was chosen (the earlier Blue switch counts).
         #expect(PerformWaveLook.loadedColours(saved: nil, oldBlue: nil) == .blended)
         #expect(PerformWaveLook.loadedColours(saved: nil, oldBlue: true) == .blue)
         #expect(PerformWaveLook.loadedColours(saved: 0, oldBlue: true) == .bands)
         #expect(PerformWaveLook.loadedColours(saved: 2, oldBlue: nil) == .blended)
         #expect(PerformWaveLook.loadedColours(saved: 7, oldBlue: false) == .blended)
+    }
+
+    /// Hue in degrees.
+    static func hue(_ c: SIMD3<Float>) -> Float {
+        let mx = c.max(), d = mx - c.min()
+        guard d > 0 else { return 0 }
+        let h = mx == c.x ? (c.y - c.z) / d : mx == c.y ? 2 + (c.z - c.x) / d : 4 + (c.x - c.y) / d
+        return (h * 60 + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    /// [wavehalf] An overview is the top half of the waveform standing on its bottom edge (in every colour mode); a
+    /// scrolling lane stays mirrored about its middle.
+    @Test func overviewsStandOnTheBottomEdge() throws {
+        let r = try #require(PerformWaveRenderer.shared)
+        var bytes = Data(count: 150 * 120 * 3)
+        for i in 0..<(150 * 120) { bytes[i * 3] = 128 }   // half-level bass: a column about half the lane's height
+        for (k, colours) in PerformWaveLook.Colours.allCases.enumerated() {
+            func lit(_ kind: PerformWaveView.Kind, _ y: Int) throws -> Bool {
+                var inp = WaveInput(kind: kind, deck: 5, d: Self.deck(), ph: 30, zoom: 8, beatOffset: 0, loop: nil, gen: 0xEAD0030 + UInt64(k),
+                                    wave: Waveform(binsPerSecond: 150, bytes: bytes), hover: false, hoverX: nil, scale: 2)
+                inp.offscreen = true; inp.colours = colours
+                let px = [UInt8](try #require(PerformWaveView.pixels(r, [WaveLane(input: inp, y: 0, height: 100)], width: 1200, height: 100)))
+                return Self.rgb(px, 905, y).max() > 0.3
+            }
+            // Overview: lit from the bottom edge up to about half way, dark above.
+            #expect(try lit(.overview, 92) && lit(.overview, 75) && lit(.overview, 58), "\(colours)")
+            #expect(try !lit(.overview, 40) && !lit(.overview, 15), "\(colours)")
+            // Scrolling lane: about its middle, dark at both edges.
+            #expect(try lit(.zoom, 50) && lit(.zoom, 35) && lit(.zoom, 65), "\(colours)")
+            #expect(try !lit(.zoom, 92) && !lit(.zoom, 8), "\(colours)")
+        }
     }
 
     /// A dimmed lane: the waveform at half brightness, a hot cue on it as bright as ever.
