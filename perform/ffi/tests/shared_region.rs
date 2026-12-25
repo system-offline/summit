@@ -25,13 +25,13 @@ fn layout_matches_the_header() {
     assert_eq!(size_of::<PEFxUnit>(), 56);
     assert_eq!(size_of::<PEFxFrame>(), 360);
     assert_eq!(offset_of!(PEFxFrame, colour_value), 184);
-    assert_eq!(size_of::<PEFrame>(), 2328);
-    assert_eq!(size_of::<PESharedData>(), 2328 + 360 + 8);
-    assert_eq!(offset_of!(PESharedData, ctl_gen), 2328 + 360);
-    assert_eq!(size_of::<Region>(), 8 + 2 * (2328 + 360 + 8));
+    assert_eq!(size_of::<PEFrame>(), 2464);
+    assert_eq!(size_of::<PESharedData>(), 2464 + 360 + 8);
+    assert_eq!(offset_of!(PESharedData, ctl_gen), 2464 + 360);
+    assert_eq!(size_of::<Region>(), 8 + 2 * (2464 + 360 + 8));
     let r = Region::new(PESharedData::default());
     let at = |v| r.slot_ptr(v) as usize - &r as *const _ as usize;
-    assert_eq!((at(0), at(1), at(2)), (8, 8 + 2328 + 360 + 8, 8), "seq first, then the two slots");
+    assert_eq!((at(0), at(1), at(2)), (8, 8 + 2464 + 360 + 8, 8), "seq first, then the two slots");
 }
 
 #[test]

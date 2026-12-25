@@ -419,7 +419,7 @@ fn check(b: &mut Booth, what: &str) -> Result<(), String> {
             b.move_to("trim", 0, 0.8, 0.3);
             b.run(0.4);
             let s = b.snap();
-            ok(near(d0(&s).trim_db, 7.2, 0.8), format!("{:.1} dB", d0(&s).trim_db))
+            ok(near(d0(&s).trim_db, 5.4, 0.8), format!("{:.1} dB", d0(&s).trim_db))
         }
         "eq_high" => knob!("eq_high", |s: &perform_engine::state::Snapshot| s.decks[0].eq[2]),
         "eq_mid" => knob!("eq_mid", |s: &perform_engine::state::Snapshot| s.decks[0].eq[1]),

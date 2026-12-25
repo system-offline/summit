@@ -239,10 +239,10 @@ fn a_trim_knob_picks_the_level_up() {
         assert_eq!(trim(&mut rig), 0.0);
     }
     rig.midi(&[0xB0, 0x04, 62, 0xB0, 0x24, 0]);
-    assert!((trim(&mut rig) + 0.4).abs() < 0.3, "{}", trim(&mut rig));
+    assert!((trim(&mut rig) - trim_from_knob((62 * 128) as f64 / 16383.0)).abs() < 0.3, "{}", trim(&mut rig));
     rig.midi(&[0xB0, 0x04, 32, 0xB0, 0x24, 0]);
     let low = trim(&mut rig);
-    assert!((low + 6.0).abs() < 0.2, "{low}");
+    assert!((low - trim_from_knob((32 * 128) as f64 / 16383.0)).abs() < 0.2, "{low}");
     // Moved on the screen: the knob waits again.
     let c = Command::Trim { deck: 0, db: 3.0, knob: false };
     rig.r.note_external(&c);
@@ -250,7 +250,7 @@ fn a_trim_knob_picks_the_level_up() {
     render(&mut rig.core, 256);
     assert!(rig.midi(&[0xB0, 0x04, 30, 0xB0, 0x24, 0]).is_empty());
     assert_eq!(trim(&mut rig), 3.0);
-    assert_eq!((trim_from_knob(0.0), trim_from_knob(0.5), trim_from_knob(1.0)), (-12.0, 0.0, 12.0));
+    assert_eq!((trim_from_knob(0.0), trim_from_knob(0.5), trim_from_knob(1.0)), (-60.0, 0.0, 9.0));
 }
 
 /// X-PAD, ranges, second knob, quantize, tap and the color PARAMETER from a controller, seen in the state the app shows.

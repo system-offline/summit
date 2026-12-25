@@ -91,9 +91,18 @@ pub const SYNC_U_MAX_LIVE: f64 = 0.003;
 /// unquantized jump, a grid switch that moved the beat a lot).
 pub const SYNC_REALIGN_S: f64 = 0.020;
 
+/// Allocate a fixed-size array directly on the heap without ever staging `[T; N]` on the stack.
+fn boxed_array<T, const N: usize>(mut f: impl FnMut(usize) -> T) -> Box<[T; N]> {
+    let mut v = Vec::with_capacity(N);
+    for i in 0..N {
+        v.push(f(i));
+    }
+    v.into_boxed_slice().try_into().ok().unwrap()
+}
+
 pub struct Core {
     sr: u32,
-    pub decks: [Deck; DECKS],
+    pub decks: Box<[Deck; DECKS]>,
     /// Crossfader side per channel.
     xf_assign: [XfSide; DECKS],
     /// How much of each side (A, THRU, B) a channel is on: moving the switch fades over (it was a step in level).
@@ -164,13 +173,13 @@ pub struct Core {
     rec: crate::record::Tap,
     /// [fx] Beat FX units (FX1, FX2, PAD FX), colour FX per channel, and the mixer's work
     /// buffers (per-frame channel / cue gains, master params, master and cue buses, a scratch).
-    pub fx: [crate::fx::FxUnit; crate::fx::FX_UNITS],
-    pub colour: [crate::fx::ColourFx; DECKS],
+    pub fx: Box<[crate::fx::FxUnit; crate::fx::FX_UNITS]>,
+    pub colour: Box<[crate::fx::ColourFx; DECKS]>,
     /// [build] The one-knob build of each deck.
-    pub build: [crate::fx::Build; DECKS],
+    pub build: Box<[crate::fx::Build; DECKS]>,
     build_knobs: bool,
     /// Space and Dub Echo as the master hears them: after the fader, so the tail outlives it (`fx::colour`).
-    colour_out: [crate::fx::ColourFx; DECKS],
+    colour_out: Box<[crate::fx::ColourFx; DECKS]>,
     /// [fx] Echo out: the deck each Beat FX unit's echo has gone over to (`echo_follow`).
     echo_onto: [Option<usize>; crate::fx::FX_UNITS],
     /// Each channel before its colour FX (only filled while one with a tail is on).
@@ -191,14 +200,14 @@ pub struct Core {
     cuebus: Vec<f32>,
     tmp: Vec<f32>,
     /// [fx] Preallocated post-stretcher stem lanes (one per Beat FX unit).
-    stem_lanes: [crate::deck::StemLane; crate::fx::FX_UNITS],
+    stem_lanes: Box<[crate::deck::StemLane; crate::fx::FX_UNITS]>,
     /// [fidelity] True-peak / LUFS meters and the master block they read.
-    meters: crate::meter::Meters,
+    meters: Box<crate::meter::Meters>,
     filter_character: crate::djfilter::Character,
     mbuf: Vec<f32>,
     /// Look-ahead limiters: master, cue. `limiting`: they are in the path (`set_output_limiter`).
     limiting: bool,
-    lim: [crate::limiter::Limiter; 2],
+    lim: Box<[crate::limiter::Limiter; 2]>,
     /// [perf] Engine output frame at the start of the block being rendered (decks' clock).
     block_clock: u64,
     /// [perf] Tells the output thread when nothing is loaded or sounding.
@@ -208,7 +217,7 @@ pub struct Core {
     primes_full: u32,
     /// [perf] Flush denormals to zero during the render (A/B switch; on by default).
     ftz: bool,
-    pub sampler: crate::sampler::Sampler, // [sampler]
+    pub sampler: Box<crate::sampler::Sampler>, // [sampler]
 }
 
 /// Non-real-time side of a core: send messages, read snapshots, collect old tracks.
@@ -274,7 +283,7 @@ impl Core {
         let _ = crate::state::host_seconds(0); // [perf] timebase cached off the audio thread
         let mut core = Core {
             sr: sample_rate,
-            decks: std::array::from_fn(|_| Deck::new(sample_rate)),
+            decks: boxed_array(|_| Deck::new(sample_rate)),
             xf_assign: std::array::from_fn(|d| if d % 2 == 0 { XfSide::A } else { XfSide::B }),
             xf_on: std::array::from_fn(|d| std::array::from_fn(|s| Smooth::new((s == if d % 2 == 0 { 0 } else { 2 }) as u8 as f32, sr, 4.0))),
             crossfader: 0.5,
@@ -324,11 +333,11 @@ impl Core {
             key_sync: [false; DECKS],
             lock: [SyncLock::default(); DECKS],
             rec: crate::record::Tap::new(sample_rate),
-            fx: std::array::from_fn(|u| crate::fx::FxUnit::new(u, sample_rate)),
-            colour: std::array::from_fn(|d| crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977)),
+            fx: boxed_array(|u| crate::fx::FxUnit::new(u, sample_rate)),
+            colour: boxed_array(|d| crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977)),
             build_knobs: false,
-            build: std::array::from_fn(|d| crate::fx::Build::new(sample_rate, 0x3C6E_F35F + d as u32 * 6151)),
-            colour_out: std::array::from_fn(|d| {
+            build: boxed_array(|d| crate::fx::Build::new(sample_rate, 0x3C6E_F35F + d as u32 * 6151)),
+            colour_out: boxed_array(|d| {
                 let mut c = crate::fx::ColourFx::new(sample_rate, 0x1234_5678 + d as u32 * 977);
                 c.set_kind(crate::fx::ColourKind::Off);
                 c
@@ -347,13 +356,13 @@ impl Core {
             smp_bus: vec![0.0; 2 * MAX_BLOCK],
             cuebus: vec![0.0; 2 * MAX_BLOCK],
             tmp: vec![0.0; 2 * MAX_BLOCK],
-            stem_lanes: std::array::from_fn(|_| crate::deck::StemLane::new(sample_rate)),
+            stem_lanes: boxed_array(|_| crate::deck::StemLane::new(sample_rate)),
             filter_shape: Default::default(),
             filter_character: Default::default(),
-            meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
+            meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); Box::new(crate::meter::Meters::new(sample_rate)) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
             limiting: false,
-            lim: [crate::limiter::Limiter::new(sr as u32), crate::limiter::Limiter::new(sr as u32)],
+            lim: boxed_array(|_| crate::limiter::Limiter::new(sr as u32)),
             block_clock: 0,
             wake: Default::default(),
             primes_left: u32::MAX,
@@ -361,7 +370,7 @@ impl Core {
             heard: crate::heard::Heard::new(sr as u32),
             latency: None,
             ftz: true,
-            sampler: crate::sampler::Sampler::new(sample_rate),
+            sampler: Box::new(crate::sampler::Sampler::new(sample_rate)),
         };
         for (d, deck) in core.decks.iter_mut().enumerate() {
             deck.index = d;
@@ -633,7 +642,7 @@ impl Core {
             LoopIn { deck } => self.decks[deck as usize].loop_in(),
             LoopOut { deck } => self.decks[deck as usize].loop_out(),
             Reloop { deck } => self.decks[deck as usize].reloop(),
-            Quantize { deck, on } => self.decks[deck as usize].quantize = on,
+            Quantize { deck, on } => self.decks[deck as usize].set_quantize(on),
             HotcueGate { on } => self.decks.iter_mut().for_each(|d| d.hotcue_gate = on),
             AutoCue { mode } => self.decks.iter_mut().for_each(|d| d.auto_cue = mode),
             ActiveLoop { deck, on, start, end } => self.decks[deck as usize].set_active_loop(on, start, end),
@@ -669,7 +678,7 @@ impl Core {
                 let s = crate::djfilter::Shape { resonance: value.clamp(0.0, 1.0), ..self.filter_shape };
                 self.handle(FilterShape { resonance: s.resonance, width: s.width, drive: s.drive });
             }
-            ColourParam { kind, value } => self.colour.iter_mut().chain(&mut self.colour_out).for_each(|c| c.set_param(kind, value)),
+            ColourParam { kind, value } => self.colour.iter_mut().chain(self.colour_out.iter_mut()).for_each(|c| c.set_param(kind, value)),
             FxPart { unit, part } => self.fx[unit as usize].set_part(part),
             FxPad { unit, deck, kind, beats, part, down } => {
                 let u = &mut self.fx[unit as usize];
@@ -1439,6 +1448,11 @@ impl Core {
         self.render_all(phones, None, Some(master));
     }
 
+    /// Like `render_split`, and also copy each deck's own output into `stems` (as `render_with_stems`).
+    pub fn render_split_with_stems(&mut self, phones: &mut [f32], master: &mut [f32], stems: Option<&mut [&mut [f32]]>) {
+        self.render_all(phones, stems, Some(master));
+    }
+
     fn render_all(&mut self, out: &mut [f32], stems: Option<&mut [&mut [f32]]>, master: Option<&mut [f32]>) {
         if self.ftz {
             let prev = crate::dsp::ftz::enter();
@@ -1533,7 +1547,7 @@ impl Core {
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
             && self.channel_levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())
-            && self.colour.iter().chain(&self.colour_out).all(|c| !c.ringing()) // (a knob left turned plays nothing)
+            && self.colour.iter().chain(self.colour_out.iter()).all(|c| !c.ringing()) // (a knob left turned plays nothing)
             && !(self.colour_kind == crate::fx::ColourKind::Noise && self.colour.iter().any(|c| c.active()))
             && self.build.iter().all(|b| !b.sounding())
     }
@@ -1541,9 +1555,14 @@ impl Core {
     fn render_block(&mut self, out: &mut [f32], n: usize) {
         use crate::fx::{Clock, CF_A, CF_B, FX_UNITS, MASTER, SAMPLER};
         // [perf] Before sync runs: a sync jump re-primes a deck's stretcher at this block.
-        for deck in self.decks.iter_mut() {
-            deck.clock = self.block_clock;
-            deck.clock_sync();
+        // Also fire any quantized hotcue due in this block before `follow_master` so a synced deck
+        // lands directly in phase in one jump instead of jumping twice across two blocks.
+        for d in 0..DECKS {
+            self.decks[d].clock = self.block_clock;
+            self.decks[d].clock_sync();
+            if self.decks[d].fire_due_quant_hotcue(n) {
+                self.lock[d].align = true;
+            }
         }
         self.update_master();
         self.follow_master(n);
@@ -1553,7 +1572,7 @@ impl Core {
             (out_c[d], _) = self.deck_clocks(d);
         }
         let master_c = self.master_clock(&out_c);
-        for l in &mut self.stem_lanes {
+        for l in self.stem_lanes.iter_mut() {
             l.active = false;
         }
         for u in 0..FX_UNITS {
@@ -1594,7 +1613,7 @@ impl Core {
                 } else {
                     None
                 };
-                deck.render_lanes(&mut self.buf[d][..2 * n], n, Some(&mut self.stem_lanes), cf_override);
+                deck.render_lanes(&mut self.buf[d][..2 * n], n, Some(&mut *self.stem_lanes), cf_override);
                 self.primes_left = deck.primes_left;
             } else if self.was_live[d] {
                 // An external mixer goes on being sent this: without it, the deck's last block over and over.
@@ -1636,7 +1655,7 @@ impl Core {
                 let has_lane = self.stem_lanes.iter().any(|l| l.active && l.deck == d);
                 let src = if has_lane {
                     self.tmp[..2 * n].copy_from_slice(&self.buf[d][..2 * n]);
-                    for l in &self.stem_lanes {
+                    for l in self.stem_lanes.iter() {
                         if l.active && l.deck == d {
                             crate::simd::add(&mut self.tmp[..2 * n], &l.buf[..2 * n]);
                         }
@@ -1827,7 +1846,7 @@ impl Core {
                 continue; // not in the headphones
             }
             crate::simd::gain_add(&mut self.cuebus[..2 * n], src, q);
-            for l in &self.stem_lanes {
+            for l in self.stem_lanes.iter() {
                 if l.active && l.deck == d {
                     crate::simd::gain_add(&mut self.cuebus[..2 * n], &l.buf[..2 * n], q);
                 }

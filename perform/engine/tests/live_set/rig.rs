@@ -696,9 +696,7 @@ impl Rig {
         let lanes = lanes || self.bypass;
         let allocs = if lanes {
             let mut l: Vec<&mut [f32]> = self.lanes.iter_mut().map(|l| &mut l[..2 * n]).collect();
-            let a = watched(|| c.render_with_stems(phones, Some(&mut l)));
-            out.copy_from_slice(phones); // (cue mix on master, level 1: the phones are the master)
-            a
+            watched(|| c.render_split_with_stems(phones, out, Some(&mut l)))
         } else {
             watched(|| c.render_split(phones, out))
         };

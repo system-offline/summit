@@ -169,12 +169,12 @@ fn load_play_and_frame_moves() {
     assert!((dp - dt).abs() < 0.02, "position moved {dp} in {dt} s");
     assert!(b.decks[0].position > 0.1);
 
-    // Pitch +8 % → rate 1.08, effective bpm 129.6.
+    // Pitch +6 % (default Pioneer range) → rate 1.06, effective bpm 127.2.
     assert_eq!(cmd(h, kind::PITCH, 0, 0, 0, 1.0), PE_OK);
     std::thread::sleep(Duration::from_millis(30));
     let c = frame(h);
-    assert!((c.decks[0].rate - 1.08).abs() < 1e-9, "rate {}", c.decks[0].rate);
-    assert!((c.decks[0].effective_bpm - 129.6).abs() < 1e-6);
+    assert!((c.decks[0].rate - 1.06).abs() < 1e-9, "rate {}", c.decks[0].rate);
+    assert!((c.decks[0].effective_bpm - 127.2).abs() < 1e-6);
 
     // Hot cue + loop + eq through the typed path.
     assert_eq!(cmd(h, kind::HOTCUE, 0, 3, 0, 2.5), PE_OK);
