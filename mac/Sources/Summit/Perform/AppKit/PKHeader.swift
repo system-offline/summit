@@ -349,7 +349,8 @@ import SwiftUI
         focusKey.help = FocusS.mixHelp(on: mixOn)
         // The page hint teaches an empty screen; once a deck is loaded it gives its room to these keys' names.
         let teach = !(0..<model.deckCount).contains { model.decks[$0].loaded || model.loadingIDs[$0] != nil }
-        let tight = n || (teach && ui.width < 1400)
+        let tight = n || squeezed || (teach && ui.width < 1400)
+        tightByState = n || (teach && ui.width < 1400)
         controlsKey.title = tight ? "" : FocusS.controls
         focusKey.title = tight ? "" : FocusS.mix
         let lanesOn = pf.lanesOn
@@ -369,9 +370,28 @@ import SwiftUI
         if sig != layoutSig { layoutSig = sig; needsLayout = true }
     }
     private var layoutSig: [CGFloat] = []
+    /// [lanes] The three view keys (Waves, Controls, Focus) drop their names when the bar is too full for them
+    /// (e.g. "Stop sampler" showing), and take them back when there is room again.
+    private var squeezed = false, tightByState = false, namedExtra: CGFloat = 0
+    private func nameViewKeys(_ named: Bool) {
+        controlsKey.title = named ? FocusS.controls : ""; focusKey.title = named ? FocusS.mix : ""; lanesKey.title = named ? FocusS.lanes : ""
+    }
+    private var viewKeysWidth: CGFloat { controlsKey.idealWidth + focusKey.idealWidth + lanesKey.idealWidth }
 
     override func layout() {
         super.layout()
+        var left = place()
+        if !squeezed, !tightByState, left < Tokens.s3 {
+            let w = viewKeysWidth
+            squeezed = true; nameViewKeys(false); namedExtra = w - viewKeysWidth
+            left = place()
+        } else if squeezed, tightByState || left - namedExtra >= Tokens.s3 {
+            squeezed = false
+            if !tightByState { nameViewKeys(true); left = place() }
+        }
+    }
+    /// Places everything from the right; returns the x left of the last key (below `Tokens.s3`: they don't fit).
+    @discardableResult private func place() -> CGFloat {
         let W = bounds.width, H = bounds.height
         let sp = Tokens.s3
         var x = W - Tokens.s3
@@ -407,11 +427,13 @@ import SwiftUI
         right(rec, rf.width, rf.height)
         show(samplerStop, showStop)
         if showStop { right(samplerStop, samplerStop.idealWidth, samplerStop.idealHeight) }
+        let leftEdge = x + sp
         // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)
         let avail = max(x - Tokens.s2 - sp - Tokens.s3, 0)
         let hi = hint.ideal
         hint.isHidden = !showHint || avail < hi.width   // whole or not at all
         hint.place(in: CGRect(x: Tokens.s3, y: ((H - hi.height) / 2).rounded(), width: min(hi.width, avail), height: hi.height))
+        return leftEdge
     }
 }
 
