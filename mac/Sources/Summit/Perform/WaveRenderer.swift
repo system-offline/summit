@@ -291,7 +291,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
     // is loud, never below two thirds of that: quiet parts keep their colour.
     static float3 blendMix(float3 a, constant WaveU& u) {
         float t = saturate(log2(float(max(u.binsPerCol, 1))) / 4.0);
-        float3 w = pow(max(a, 1e-4), float3(mix(2.0, 5.0, t))) * float3(1.4, 1.0, mix(3.5, 2.5, t));
+        float3 w = pow(max(a, 1e-4), float3(mix(2.0, 5.0, t))) * float3(2.0, 1.0, mix(3.5, 2.2, t));
         float3 c = (w.x * blendColor[0] + w.y * blendColor[1] + w.z * blendColor[2]) / max(w.x + w.y + w.z, 1e-9);
         c -= 0.7 * min(c.x, min(c.y, c.z));
         c /= max(max(c.x, max(c.y, c.z)), 1e-5);
