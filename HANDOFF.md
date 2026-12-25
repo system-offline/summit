@@ -11,8 +11,12 @@ Read in this order: this file, `CLAUDE.md` (hard data rules), `VISION.md`, `mac/
 
 ## Part 1. Open work (placeholder)
 
-State of `main` when written: Release 40 shipped (`90ad0e78`), plus one test-only commit (`aed31066`,
-`perform/engine/tests/sync_nudge.rs`). Newest live build: 1446 (the sync branch below).
+**All work was stopped on 2026-12-25 at the user's request** ("stop the work including the release work"): the user is
+moving off the previous harness. Nothing is running: no agents, no builds, no release train. Nothing below may be
+released, and no new work started, until the user asks. Every item is as its section says; nothing else is pending.
+
+State of `main`: Release 40 shipped (`90ad0e78`), plus one test-only commit (`aed31066`,
+`perform/engine/tests/sync_nudge.rs`) and this file. Only `ready/sync-tempo` exists as a release tag. Newest live build: 1446 (the sync branch below).
 
 ### 1.1 Tempo-only sync: built, waiting for the user's go to release
 - Branch `agent/sync-tempo`, tag `ready/sync-tempo` (`9f4babc8`), worktree `~/summit-wt/sync-tempo`. In live build 1446.
@@ -26,32 +30,49 @@ State of `main` when written: Release 40 shipped (`90ad0e78`), plus one test-onl
   tracks in tempo-only mode; SYNC tooltip refresh after changing the setting; the full release run.
 - Leftovers: `SyncPhase` is not in the `live_set` fuzz rig; loops on a synced deck roll free (not in the changelog);
   on the XDJ-AZ moving the tempo fader on a synced deck still turns sync off; no quick toggle on Perform or controller.
-- Next: the user tries build 1446 on the FLX10. When they say ship: train it as Release 41 together with 1.2 if ready.
+- Next: the user tries build 1446 on the FLX10. Only when they say ship: train it as Release 41
+  (`SUMMIT_TRAIN_TAGS=sync-tempo`). Its changelog heading reads `## Release 41 · 2026-12-25 · aed31066`.
 
-### 1.2 True DJ EQ: agent running when this was written
-- Branch `agent/dj-eq`, tag `ready/dj-eq` when done, worktree `~/summit-wt/dj-eq`.
+### 1.2 True DJ EQ: STOPPED UNFINISHED (never built, never tested, never heard)
+- Branch `agent/dj-eq` (pushed), head `aa247022`, one commit marked WIP on top of `aed31066`; worktree
+  `~/summit-wt/dj-eq`. No `ready/dj-eq` tag, on purpose: it must not be picked up by a train.
 - Why: the user found the EQ "very very responsive ... turning even a small amount basically drops the whole signal".
   Cause: EQ mode was an isolator with a −26 dB floor (three full bands, LR4 crossovers at 220 Hz and 2.8 kHz in
   `perform/engine/src/dsp.rs`), so a small turn of MID took that much off everything from 220 Hz to 2.8 kHz.
-- User's decision: "make this a true DJ eq and have it be the default mode". Target: low shelf / mid bell / high shelf
-  in the style of Pioneer DJM mixers (70 Hz, 1 kHz, 13 kHz; −26 dB to +6 dB), EQ mode stays the app default; isolator
-  mode keeps today's full-band split with full kill.
-- Expected back from the agent: filter design and source for the DJM figures, old-vs-new response table, a
-  "small turn" comparison, CPU before/after, click tests. Nobody has listened to it yet.
-- Next: check the report, make a live build (`.bin/live ~/summit-wt/dj-eq "..."`), tell the user what to listen for.
-  Both this branch and 1.1 add a `## Release 41` heading to `CHANGELOG.md`: merge them into one section.
+- User's decision: "make this a true DJ eq and have it be the default mode". Brief: low shelf / mid bell / high shelf
+  in the style of Pioneer DJM mixers, −26 dB to +6 dB, EQ mode stays the app default; isolator mode keeps today's
+  full-band split with full kill, untouched.
+- What the WIP commit contains (the agent was stopped as it began "the Rust implementation", so treat every line as
+  a draft): `dsp::DjEq` (three TPT state-variable filters: low shelf with its half-way point at 180 Hz, bell at 1 kHz
+  with Q 0.7, high shelf at 5 kHz, 12 dB/oct shelves) and `dj_eq()` in `perform/engine/src/dsp.rs`; edits to
+  `deck.rs`, `tests/mixer.rs`, `AudioOutputModel.swift`, `Strings+Perform.swift`, `perform/DESIGN.md`; a drafted test
+  file `perform/engine/tests/dj_eq.rs` (291 lines); a changelog line under `## Release 41 · 2026-12-25 · SHA` (the
+  `SHA` is a literal placeholder).
+- Open design point: the brief said 70 Hz / 1 kHz / 13 kHz (the DJM spec-sheet frequencies). The agent chose 180 Hz
+  and 5 kHz as the shelves' half-way points, and its code comment claims that this measures −24 dB at 70 Hz and at
+  13 kHz with everything fully cut. Those "measured" figures in the comments and in `DESIGN.md` were written before
+  any test ran: verify them, do not quote them.
+- To resume: read the diff (`git show aa247022`), build it (`cargo test -p perform_engine --test dj_eq`, through
+  `heavy`), finish what the original brief asked for (response table old vs new, the "small turn" comparison, click
+  and mode-switch tests, CPU before/after, isolator unchanged), then a live build for the user to listen to. The
+  full original brief is in the previous session's record; its requirements are the bullet list above plus 2.7.
 
-### 1.3 Audit: where Summit's audio differs from DJ standards (read-only agent running when this was written)
+### 1.3 Audit of audio vs DJ standards: STOPPED, NO RESULTS
 - User's request: "check for other cases where our audio processing differs from 'dj standards'" (reference: Pioneer
   DJM mixers and rekordbox Performance mode, since the user's hands know the DDJ-FLX10).
-- Scope given: fader and crossfader curves, trim/headroom/limiter/auto-gain, filter and color FX, beat FX, tempo
-  ranges and key lock, jog/vinyl behavior, cue/loop semantics, headphone cue, metering, signal chain order,
-  resampling/dither. No code changes. Deliberate choices are to be listed, not counted as faults: tempo-only sync
-  and the user's sound taste (2.3).
-- Its report exists only in the coordinating session until saved: it is to be written to
-  `perform/DJ_STANDARDS_AUDIT.md` when it arrives. If that file is missing, the audit must be run again.
-- Next: show the user the ranked findings; they choose what to change. Do not change audio behavior from the audit
-  without their say.
+- The read-only agent was stopped about 20 minutes in, before it wrote any findings. Nothing was saved and
+  `perform/DJ_STANDARDS_AUDIT.md` does not exist. The audit has to be run again from the start.
+- Scope to give it: fader and crossfader curves; trim, headroom, limiter, auto-gain; filter and color FX (center
+  dead zone, sweep ranges, resonance); beat FX (divisions, level/depth law, tails, channel select, pre/post fader);
+  tempo ranges, key lock, pitch bend amounts, vinyl/jog behavior; cue, hot cue, loop and beat-jump semantics;
+  headphone cue (mix law, split, tap point); metering; signal chain order; resampling and dither. Report the APP's
+  defaults (they can differ from the engine's). Do not re-audit the EQ band shapes (1.2). List as deliberate, not as
+  faults: tempo-only sync (1.1) and the user's sound taste (2.3). Each finding: what Summit does with file and line,
+  what the standard does with a source or "not verified", severity, recommended change. No code changes.
+- Known from this session, to seed it: channel fader gain is `v²` (`dsp::fader_gain`); the crossfader is dipless
+  with a cosine fade over the far half (`dsp::crossfader_gains`); EQ boost is +6 dB; the engine's own default is
+  isolator mode while the app's default is EQ mode.
+- After it runs: show the user the ranked findings; they choose what to change.
 
 ### 1.4 Six-deck controller (research done, no decision)
 - Asked: best MIDI-style (non-Pioneer) controller for the six-deck Full view, high build quality, full usability.
