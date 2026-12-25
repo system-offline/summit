@@ -6,9 +6,9 @@ use std::time::Instant;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::command::{Command, XfSide, DECKS};
+use crate::command::{Command, CrossfaderCurve, FaderCurve, XfSide, DECKS};
 use crate::deck::Deck;
-use crate::dsp::{crossfader_gains, fader_gain, headphone_mix, soft_clip, Smooth};
+use crate::dsp::{crossfader_gains_with, fader_gain, headphone_mix, soft_clip, Smooth};
 use crate::state::Snapshot;
 use crate::track::Track;
 use crate::grid::GridSet;
@@ -99,16 +99,30 @@ pub struct Core {
     /// How much of each side (A, THRU, B) a channel is on: moving the switch fades over (it was a step in level).
     xf_on: [[Smooth; 3]; DECKS],
     crossfader: f64,
+    xf_curve: CrossfaderCurve,
+    xf_cut_lag: f64,
+    xf_reverse: bool,
+    xf_disable: bool,
+    fader_curve: FaderCurve,
     master_volume: f64,
+    headroom_db: f64,
     headphone_volume: f64,
     cue_mix: f64,
     split: bool,
+    master_cue: bool,
     xf_s: [Smooth; 2],
     master_s: Smooth,
+    headroom_s: Smooth,
     hp_s: Smooth,
     cue_mix_s: Smooth,
     split_s: Smooth,
+    master_cue_s: Smooth,
     levels: [[f32; 2]; 2],
+    /// [H4] Pre-fader, post-Trim/EQ/Filter/ColorFX stereo channel levels (fast attack, ~300 ms decay).
+    channel_levels: [[f32; 2]; DECKS],
+    /// [H4] Short clip-hold counters (frames) so 60/120 Hz UI and controller polling never miss a single-block clip.
+    channel_clip_hold: [u32; DECKS],
+    master_clip_hold: u32,
     level_decay: f32,
     seq: u64,
     frames_total: u64,
@@ -301,7 +315,7 @@ impl Core {
         let snap_seq = Arc::new(crate::seqlock::SeqLock::new(Snapshot::default()));
         let frame_pub = Arc::new(crate::frame_pub::FramePub::default());
         let sr = sample_rate as f32;
-        let (xa, xb) = crossfader_gains(0.5);
+        let (xa, xb) = crossfader_gains_with(0.5, CrossfaderCurve::Constant, 0.02, false, false);
         let _ = crate::state::host_seconds(0); // [perf] timebase cached off the audio thread
         let mut core = Core {
             sr: sample_rate,
@@ -309,16 +323,28 @@ impl Core {
             xf_assign: std::array::from_fn(|d| if d % 2 == 0 { XfSide::A } else { XfSide::B }),
             xf_on: std::array::from_fn(|d| std::array::from_fn(|s| Smooth::new((s == if d % 2 == 0 { 0 } else { 2 }) as u8 as f32, sr, 4.0))),
             crossfader: 0.5,
+            xf_curve: CrossfaderCurve::Constant,
+            xf_cut_lag: 0.02,
+            xf_reverse: false,
+            xf_disable: false,
+            fader_curve: FaderCurve::Smooth,
             master_volume: 0.8,
+            headroom_db: 0.0,
             headphone_volume: 0.8,
             cue_mix: 0.5,
             split: false,
+            master_cue: false,
             xf_s: [Smooth::new(xa, sr, 8.0), Smooth::new(xb, sr, 8.0)],
             master_s: Smooth::new(fader_gain(0.8), sr, 8.0),
+            headroom_s: Smooth::new(1.0, sr, 8.0),
             hp_s: Smooth::new(fader_gain(0.8), sr, 8.0),
             cue_mix_s: Smooth::new(0.5, sr, 8.0),
             split_s: Smooth::new(0.0, sr, 10.0),
+            master_cue_s: Smooth::new(0.0, sr, 8.0),
             levels: [[0.0; 2]; 2],
+            channel_levels: [[0.0; 2]; DECKS],
+            channel_clip_hold: [0; DECKS],
+            master_clip_hold: 0,
             level_decay: (-1.0 / (0.3 * sr)).exp(),
             seq: 0,
             frames_total: 0,
@@ -359,7 +385,7 @@ impl Core {
             gbuf: vec![0.0; DECKS * MAX_BLOCK],
             was_live: [false; DECKS],
             pbuf: vec![0.0; DECKS * MAX_BLOCK],
-            mpar: vec![0.0; 4 * MAX_BLOCK],
+            mpar: vec![0.0; 6 * MAX_BLOCK],
             mixbus: vec![0.0; 2 * MAX_BLOCK],
             cuebus: vec![0.0; 2 * MAX_BLOCK],
             tmp: vec![0.0; 2 * MAX_BLOCK],
@@ -490,9 +516,36 @@ impl Core {
             Pfl { deck, on } => self.decks[deck as usize].set_pfl(on),
             Crossfader { value } => {
                 self.crossfader = value.clamp(0.0, 1.0);
-                let (a, b) = crossfader_gains(self.crossfader);
+                let (a, b) = crossfader_gains_with(self.crossfader, self.xf_curve, self.xf_cut_lag, self.xf_reverse, self.xf_disable);
                 self.xf_s[0].set(a);
                 self.xf_s[1].set(b);
+            }
+            CrossfaderCurve { curve, cut_lag, reverse, disable } => {
+                self.xf_curve = curve;
+                self.xf_cut_lag = cut_lag.clamp(0.005, 0.15);
+                self.xf_reverse = reverse;
+                self.xf_disable = disable;
+                let ms = if curve == crate::command::CrossfaderCurve::Sharp { 2.5 } else { 8.0 };
+                let sr = self.sr as f32;
+                self.xf_s[0].set_time(sr, ms);
+                self.xf_s[1].set_time(sr, ms);
+                let (a, b) = crossfader_gains_with(self.crossfader, self.xf_curve, self.xf_cut_lag, self.xf_reverse, self.xf_disable);
+                self.xf_s[0].set(a);
+                self.xf_s[1].set(b);
+            }
+            FaderCurve { curve } => {
+                self.fader_curve = curve;
+                for d in self.decks.iter_mut() {
+                    d.set_fader_curve(curve);
+                }
+            }
+            Headroom { db } => {
+                self.headroom_db = db.clamp(-18.0, 0.0);
+                self.headroom_s.set(10f32.powf(self.headroom_db as f32 / 20.0));
+            }
+            MasterCue { on } => {
+                self.master_cue = on;
+                self.master_cue_s.set(if on { 1.0 } else { 0.0 });
             }
             Trim { deck, db, knob } => self.decks[deck as usize].set_trim(db, knob),
             FilterShape { resonance, width, drive } => self.set_filter_shape(crate::djfilter::Shape { resonance, width, drive }),
@@ -1434,9 +1487,16 @@ impl Core {
                 }
             }
             if let Some(m) = master.as_deref_mut() {
-                // [audioout] the master bus (mbuf holds this block's master after the master volume)
-                for (o, &x) in m[2 * done..2 * (done + n)].iter_mut().zip(&self.mbuf[..2 * n]) {
-                    *o = soft_clip(x);
+                // [audioout] the master bus (mbuf holds this block's master after headroom + master volume)
+                // [L2] Limiter OFF: linear clamp at ±1.0 instead of soft_clip waveshaping above 0.9.
+                if self.lim[0].on {
+                    for (o, &x) in m[2 * done..2 * (done + n)].iter_mut().zip(&self.mbuf[..2 * n]) {
+                        *o = soft_clip(x);
+                    }
+                } else {
+                    for (o, &x) in m[2 * done..2 * (done + n)].iter_mut().zip(&self.mbuf[..2 * n]) {
+                        *o = x.clamp(-1.0, 1.0);
+                    }
                 }
             }
             done += n;
@@ -1472,6 +1532,7 @@ impl Core {
             && !self.rec.armed()
             && !self.sampler.active()
             && self.levels.iter().flatten().all(|&l| l < 1e-5)
+            && self.channel_levels.iter().flatten().all(|&l| l < 1e-5)
             && self.fx.iter().all(|u| !u.audible())
             && self.colour.iter().chain(&self.colour_out).all(|c| !c.ringing()) // (a knob left turned plays nothing)
             && self.build.iter().all(|b| !b.sounding())
@@ -1538,6 +1599,8 @@ impl Core {
         let bypass = self.decks[0].bypass_fx;
         // Channels whose colour FX has a tail: the master takes it after the fader, from the sound kept here.
         let mut post = [false; DECKS];
+        let mut ch_peaks = [[0.0f32; 2]; DECKS];
+        let mut ch_over = [false; DECKS];
         for d in 0..DECKS {
             if live[d] && !bypass {
                 post[d] = self.colour[d].tail_on() || self.colour_out[d].active();
@@ -1557,7 +1620,9 @@ impl Core {
                 }
             }
             if live[d] {
-                self.meters.feed(d, &self.buf[d][..2 * n]); // [fidelity] pre-fader channel meter (after colour FX)
+                ch_peaks[d] = crate::simd::peak_stereo(&self.buf[d][..2 * n]);
+                let tp_over = self.meters.feed(d, &self.buf[d][..2 * n]); // [fidelity] pre-fader channel meter (after colour FX)
+                ch_over[d] = ch_peaks[d][0] >= 1.0 || ch_peaks[d][1] >= 1.0 || tp_over;
             }
         }
         // A unit on a whole channel: post fader (tails survive the fader), or pre fader into the
@@ -1601,7 +1666,17 @@ impl Core {
                 }
             }
         }
-        for (k, s) in [&mut self.master_s, &mut self.hp_s, &mut self.cue_mix_s, &mut self.split_s].into_iter().enumerate() {
+        for (k, s) in [
+            &mut self.master_s,
+            &mut self.hp_s,
+            &mut self.cue_mix_s,
+            &mut self.split_s,
+            &mut self.headroom_s,
+            &mut self.master_cue_s,
+        ]
+        .into_iter()
+        .enumerate()
+        {
             s.fill(&mut self.mpar[k * mb..k * mb + n]);
         }
         self.echo_follow(&out_c);
@@ -1712,13 +1787,50 @@ impl Core {
                 }
             }
         }
+        // [M3] Explicit software headroom pad: pre-Master-Volume, post-Master-FX.
+        if !self.headroom_s.settled() || self.headroom_s.value != 1.0 {
+            let hr = &self.mpar[4 * mb..4 * mb + n];
+            for (s, &g) in self.mixbus[..2 * n].chunks_exact_mut(2).zip(hr) {
+                s[0] *= g;
+                s[1] *= g;
+            }
+        }
+        // [H2] MASTER CUE: route pre-Master-Volume master bus into the cue bus (click-free 8 ms ramp).
+        if !self.master_cue_s.settled() || self.master_cue_s.value > 0.0 {
+            let mc = &self.mpar[5 * mb..5 * mb + n];
+            crate::simd::gain_add(&mut self.cuebus[..2 * n], &self.mixbus[..2 * n], mc);
+        }
+        // Physical master bus = mixbus * master_s (Headroom + Master Volume).
         crate::simd::gain_into(&mut self.mbuf[..2 * n], &self.mixbus[..2 * n], &self.mpar[..n]);
-        // The cue runs through its own limiter: the headphones get both, exactly as late as each other.
-        if self.output_delay() > 0 {
+        // [H1] Headphone master tap is PRE-Master-Volume (`self.mixbus`), phase-aligned with `self.cuebus`.
+        // Build the headphone mix into `tmp` (`pre`), then run `lim[0]` on Master (`mbuf`) and `lim[1]` on
+        // Headphones (`pre`) so both outputs share the exact same look-ahead delay and stay under −1 dBTP.
+        let has_delay = self.output_delay() > 0;
+        {
+            let (hg, rest) = self.mpar[mb..].split_at(mb);
+            let (cm, sp_rest) = rest.split_at(mb);
+            let sp = &sp_rest[..n];
+            let pre = &mut self.tmp[..2 * n];
+            for (f, ((p, m), c)) in pre
+                .chunks_exact_mut(2)
+                .zip(self.mixbus[..2 * n].chunks_exact(2))
+                .zip(self.cuebus[..2 * n].chunks_exact(2))
+                .enumerate()
+            {
+                let (m, c) = ([m[0], m[1]], [c[0], c[1]]);
+                let blend = headphone_mix(false, cm[f], m, c);
+                let split = headphone_mix(true, cm[f], m, c);
+                for k in 0..2 {
+                    p[k] = (blend[k] * (1.0 - sp[f]) + split[k] * sp[f]) * hg[f];
+                }
+            }
+        }
+        if has_delay {
             let g = self.lim[0].process(&mut self.mbuf[..2 * n]);
-            self.lim[1].process(&mut self.cuebus[..2 * n]);
+            self.lim[1].process(&mut self.tmp[..2 * n]);
             self.meters.limiter(g);
         }
+        let pre = &self.tmp[..2 * n];
         let (master, cue) = (&self.mbuf[..2 * n], &self.cuebus[..2 * n]);
         let peaks = [crate::simd::peak_stereo(master), crate::simd::peak_stereo(cue)];
         self.rec.begin(); // [rec]
@@ -1728,31 +1840,40 @@ impl Core {
             }
         }
         self.rec.end(n);
-        // The headphones: cue and master as set, blended or split. `tmp` keeps what goes into the soft clip.
-        let (hg, rest) = self.mpar[mb..].split_at(mb);
-        let (cm, sp) = rest.split_at(mb);
-        let pre = &mut self.tmp[..2 * n];
-        for (f, ((p, m), c)) in pre.chunks_exact_mut(2).zip(master.chunks_exact(2)).zip(cue.chunks_exact(2)).enumerate() {
-            let (m, c) = ([m[0], m[1]], [c[0], c[1]]);
-            let blend = headphone_mix(false, cm[f], m, c);
-            let split = headphone_mix(true, cm[f], m, c);
-            for k in 0..2 {
-                p[k] = (blend[k] * (1.0 - sp[f]) + split[k] * sp[f]) * hg[f];
-            }
-        }
         out[..2 * n].copy_from_slice(pre);
-        if crate::simd::peak(pre) > 0.9 {
-            out[..2 * n].iter_mut().for_each(|x| *x = soft_clip(*x));
+        // [L2] Limiter ON: soft_clip safety above 0.9; Limiter OFF: clean linear path clamped at ±1.0.
+        if self.lim[0].on {
+            if crate::simd::peak(pre) > 0.9 {
+                out[..2 * n].iter_mut().for_each(|x| *x = soft_clip(*x));
+            }
+        } else if crate::simd::peak(pre) > 1.0 {
+            out[..2 * n].iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0));
         }
-        // [fidelity] master bus + what goes into the soft clip (the device output)
-        self.meters.master_block(master, pre);
-        self.meters.feed(crate::meter::MASTER, &self.mbuf[..2 * n]); // [fidelity]
+        // [M8] Fidelity ledger master block reads the actual Master bus (`master`), never the headphone buffer (`pre`).
+        self.meters.master_block_mode(master, master, self.lim[0].on);
+        let master_tp_over = self.meters.feed(crate::meter::MASTER, &self.mbuf[..2 * n]); // [fidelity]
         self.meters.advance(n);
         let decay = self.level_decay.powi(n as i32);
+        let clip_hold = (0.25 * self.sr as f32).round() as u32;
         for bus in 0..2 {
             for c in 0..2 {
                 self.levels[bus][c] = (self.levels[bus][c] * decay).max(peaks[bus][c]);
             }
+        }
+        for d in 0..DECKS {
+            for c in 0..2 {
+                self.channel_levels[d][c] = (self.channel_levels[d][c] * decay).max(ch_peaks[d][c]);
+            }
+            if ch_over[d] {
+                self.channel_clip_hold[d] = clip_hold;
+            } else {
+                self.channel_clip_hold[d] = self.channel_clip_hold[d].saturating_sub(n as u32);
+            }
+        }
+        if peaks[0][0] >= 1.0 || peaks[0][1] >= 1.0 || master_tp_over {
+            self.master_clip_hold = clip_hold;
+        } else {
+            self.master_clip_hold = self.master_clip_hold.saturating_sub(n as u32);
         }
     }
 
@@ -1808,8 +1929,18 @@ impl Core {
             headphone_volume: self.headphone_volume,
             cue_mix: self.cue_mix,
             split: self.split,
+            master_cue: self.master_cue,
+            headroom_db: self.headroom_db,
+            xf_curve: self.xf_curve,
+            xf_cut_lag: self.xf_cut_lag,
+            xf_reverse: self.xf_reverse,
+            xf_disable: self.xf_disable,
+            fader_curve: self.fader_curve,
             master_level: self.levels[0],
             cue_level: self.levels[1],
+            channel_levels: self.channel_levels,
+            channel_clip: std::array::from_fn(|d| self.channel_clip_hold[d] > 0),
+            master_clip: self.master_clip_hold > 0,
             seq: self.seq,
             time: self.frames_total as f64 / self.sr as f64,
             load: self.load,

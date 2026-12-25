@@ -373,12 +373,13 @@ impl Meters {
         }
     }
 
-    /// One channel (deck `m` < 4, or [`MASTER`]) for a block of interleaved stereo. Blocks are the
-    /// same length for every meter; call [`Meters::master_extra`] and then [`Meters::advance`] after.
+    /// One channel (deck `m` < DECKS, or [`MASTER`]) for a block of interleaved stereo. Blocks are the
+    /// same length for every meter; call [`Meters::master_block_mode`] and then [`Meters::advance`] after.
+    /// Returns `true` if any sample reached full scale (`>= 1.0`) or any 4× true-peak exceeded 0 dBTP (`> 1.0`).
     #[inline]
-    pub fn feed(&mut self, m: usize, x: &[f32]) {
+    pub fn feed(&mut self, m: usize, x: &[f32]) -> bool {
         if !self.on {
-            return;
+            return false;
         }
         let c = &mut self.ch[m];
         let n = (x.len() / 2).min(crate::core::MAX_BLOCK);
@@ -390,7 +391,7 @@ impl Meters {
                 c.over = false;
                 c.quiet = true;
             }
-            return;
+            return false;
         }
         c.quiet = false;
         // [perf] Too quiet for a new peak, whatever lies between the samples: only the history moves on.
@@ -401,7 +402,7 @@ impl Meters {
                 (c.hist[0][i], c.hist[1][i]) = (f[0], f[1]);
             }
             c.over = false;
-            return;
+            return false;
         }
         let s = &mut self.scratch;
         s.peak[..n].fill(0.0);
@@ -429,6 +430,7 @@ impl Meters {
             c.over = false;
         }
         c.cur.tp = c.cur.tp.max(top).max(sp);
+        top > 1.0 || sp >= 1.0
     }
 
     /// The limiter's lowest gain in this block.
@@ -439,13 +441,18 @@ impl Meters {
 
     /// [perf] `master_frame` for a block: the master bus and what goes into the soft clip, interleaved.
     pub fn master_block(&mut self, master: &[f32], pre: &[f32]) {
+        self.master_block_mode(master, pre, true);
+    }
+
+    /// Like `master_block`, with `soft_clip` indicating whether the output soft-clip knee at 0.9 is active.
+    pub fn master_block_mode(&mut self, master: &[f32], pre: &[f32], soft_clip: bool) {
         if !self.on {
             return;
         }
-        let quiet = !self.reducing && crate::simd::peak(pre) <= 0.9 && crate::simd::peak(master) <= 1.0;
+        let quiet = !self.reducing && (!soft_clip || crate::simd::peak(pre) <= 0.9) && crate::simd::peak(master) <= 1.0;
         if !quiet {
             for (m, p) in master.chunks_exact(2).zip(pre.chunks_exact(2)) {
-                self.watch([m[0], m[1]], [p[0], p[1]]);
+                self.watch_mode([m[0], m[1]], [p[0], p[1]], soft_clip);
             }
         } else {
             (self.clipping, self.limiting) = (false, false);
@@ -488,12 +495,17 @@ impl Meters {
     /// Clipping and limiting, one frame.
     #[inline(always)]
     fn watch(&mut self, master: [f32; 2], pre_clip: [f32; 2]) {
+        self.watch_mode(master, pre_clip, true);
+    }
+
+    #[inline(always)]
+    fn watch_mode(&mut self, master: [f32; 2], pre_clip: [f32; 2], soft_clip: bool) {
         let over = master[0].abs() > 1.0 || master[1].abs() > 1.0;
         if over && !self.clipping {
             self.m_cur.clip_events += 1;
         }
         self.clipping = over;
-        let lim = self.reducing || pre_clip[0].abs() > 0.9 || pre_clip[1].abs() > 0.9;
+        let lim = self.reducing || (soft_clip && (pre_clip[0].abs() > 0.9 || pre_clip[1].abs() > 0.9));
         if lim {
             self.m_cur.limited_frames += 1;
             if !self.limiting {

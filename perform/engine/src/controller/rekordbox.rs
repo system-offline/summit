@@ -450,6 +450,12 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         "HeadphonesVolume" => Some("headphone_volume"),
         "MasterLevel" => Some("master_volume"),
         "HeadphoneCue" => Some("deck.pfl_toggle"),
+        "MasterCue" | "HeadphoneCueMaster" => Some("master_cue_toggle"),
+        "CrossfaderReverse" | "CrossFaderReverse" => Some("crossfader.reverse_toggle"),
+        "CrossfaderCurve.Sharp" | "CrossFaderCurve.Sharp" => return Some(("crossfader.curve", json!({"curve": "sharp"}))),
+        "CrossfaderCurve.Constant" | "CrossFaderCurve.Constant" => return Some(("crossfader.curve", json!({"curve": "constant"}))),
+        "CrossfaderCurve.Smooth" | "CrossFaderCurve.Smooth" => return Some(("crossfader.curve", json!({"curve": "smooth"}))),
+        "CrossfaderCurve.Thru" | "CrossFaderCurve.Thru" => Some("crossfader.disable_toggle"),
         "Load" => Some("app.load"),
         "Browse" => Some("app.browse"),
         "Forward" => Some("app.browse_press"),
@@ -527,9 +533,34 @@ fn encoding_for(kind: &str, action: &str) -> Option<Encoding> {
 }
 
 /// LED state for a rekordbox function's output.
-fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'static str, Value)> {
+fn led_for(name: &str, kind: &str, action: Option<&(&'static str, Value)>) -> Option<(&'static str, Value)> {
     if name == "LoadedIndicator" {
         return Some(("deck.loaded", Value::Null));
+    }
+    // [H4] Channel & Master hardware level meter LED ladders (DDJ-FLX10/DDJ-1000/DDJ-FLX4 `ChannelLevel` B0 02..B3 02,
+    // plus standard rekordbox Indicator / IndicatorHiRes meter names).
+    if matches!(kind, "Indicator" | "IndicatorHiRes") {
+        match name {
+            "ChannelLevel" | "ChannelLevelMeter" | "DeckLevelMeter" | "LevelMeter" => {
+                return Some(("deck.level", json!({"lo": 0, "hi": 127})));
+            }
+            "ChannelLevelL" | "ChannelLevelMeterL" | "DeckLevelMeterL" => {
+                return Some(("deck.level_l", json!({"lo": 0, "hi": 127})));
+            }
+            "ChannelLevelR" | "ChannelLevelMeterR" | "DeckLevelMeterR" => {
+                return Some(("deck.level_r", json!({"lo": 0, "hi": 127})));
+            }
+            "MasterLevel" | "MasterLevelMeter" | "MasterMeter" => {
+                return Some(("master.level", json!({"lo": 0, "hi": 127})));
+            }
+            "MasterLevelL" | "MasterLevelMeterL" | "MasterMeterL" => {
+                return Some(("master.level_l", json!({"lo": 0, "hi": 127})));
+            }
+            "MasterLevelR" | "MasterLevelMeterR" | "MasterMeterR" => {
+                return Some(("master.level_r", json!({"lo": 0, "hi": 127})));
+            }
+            _ => {}
+        }
     }
     // [ctlview] LoopState: the unit's own LOOP IN / OUT (or CALL) buttons send ½ and 2X only while this is lit. An
     // "Indicator" in rekordbox's files; not confirmed on a real unit. `only_on`: sent for a loop and cleared after it.
@@ -553,6 +584,9 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
         "deck.key_sync_toggle" => "deck.key_sync",
         "deck.quantize_toggle" => "deck.quantize",
         "deck.pfl_toggle" => "deck.pfl",
+        "master_cue_toggle" => "master_cue",
+        "crossfader.reverse_toggle" => "crossfader.reverse",
+        "crossfader.disable_toggle" => "crossfader.disable",
         "vinyl_toggle" => "vinyl",
         "deck.reloop" | "deck.loop_in" | "deck.loop_out" => "deck.loop_active",
         "deck.hotcue" => return Some(("deck.hotcue", p.clone())),
@@ -687,8 +721,13 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
         }
         // Outputs (LEDs).
         let outs = expand(output, out_cols);
+        for (cd, _, _) in &outs {
+            if let Some(d) = cd {
+                decks = decks.max(d + 1);
+            }
+        }
         if !outs.is_empty() {
-            match led_for(fname, act.as_ref()) {
+            match led_for(fname, kind, act.as_ref()) {
                 Some((state, params)) => {
                     for (cd, st, d1) in outs {
                         let key = msg_key(st, d1);

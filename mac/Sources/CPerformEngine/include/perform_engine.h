@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 7 /* 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
+#define PE_ABI_VERSION 9 /* 9: per-channel levels & clip + master_clip. 8: xf_assign, master_cue. 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -89,6 +89,10 @@ typedef struct PEDeckFrame {
     double trim_db;          /* the trim alone (0 = automatic) */
     double heard_rate;       /* how fast `position` moves now; behind `rate` by the output's latency */
     double lean_db;          /* the part of gain_db that leans on the master limiter (0 for most tracks) */
+    float level[2];          /* pre-fader, post-Trim/EQ/Filter/ColorFX stereo peak [l, r] */
+    uint8_t xf_assign;       /* crossfader assignment: 0 = A, 1 = THRU, 2 = B */
+    bool clip;               /* pre-fader channel clip (peak >= 1.0 or true-peak > 0 dBTP) */
+    uint8_t _pad_xf[6];
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
@@ -112,11 +116,14 @@ typedef struct PEFrame {
     double time;             /* engine clock: seconds of audio rendered */
     double host_time;        /* host time (CACurrentMediaTime base) when the audio thread published this */
     uint64_t seq;            /* +1 per audio buffer */
+    bool master_cue;         /* pre-Master-Volume master bus routed into the headphone cue bus */
+    bool master_clip;        /* master clip (peak >= 1.0 or true-peak > 0 dBTP) */
+    uint8_t _pad_mix[6];
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
-_Static_assert(sizeof(PEDeckFrame) == 280, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 2328, "PEFrame layout");
+_Static_assert(sizeof(PEDeckFrame) == 296, "PEDeckFrame layout");
+_Static_assert(sizeof(PEFrame) == 2464, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */
@@ -146,6 +153,7 @@ enum {
     PE_CMD_LOOP = 22,            /* deck, value = beats (0 = exit) */
     PE_CMD_EJECT = 23,           /* deck */
     PE_CMD_TRIM = 24,            /* deck, value = dB on top of the automatic gain, for this track */
+    PE_CMD_MASTER_CUE = 25,      /* arg = on (0/1) */
 };
 
 enum { PE_JOG_SCRATCH = 0, PE_JOG_NUDGE = 1, PE_JOG_SEEK = 2 };

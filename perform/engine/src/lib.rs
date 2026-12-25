@@ -41,7 +41,7 @@ pub mod xdjaz_map;
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub mod xdjaz;
 
-pub use command::{Command, EqBand, HeadphoneMode, HotcueAction, JogMode, VinylMethod};
+pub use command::{Command, CrossfaderCurve, EqBand, FaderCurve, HeadphoneMode, HotcueAction, JogMode, VinylMethod, XfSide};
 pub use engine::{Engine, SampleMeta, SampleSpec, OutputConfig, OutputDevice, Waveform};
 pub use output::OutputTestEvent;
 pub use state::State;
