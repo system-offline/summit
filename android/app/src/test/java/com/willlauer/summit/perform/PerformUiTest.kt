@@ -35,12 +35,6 @@ class PerformUiTest {
         assertEquals("New playlist 3", freshName(listOf("New playlist", "New playlist 2")))
     }
 
-    @Test fun reinsertForUndo() {
-        assertEquals(listOf("a", "x", "b"), reinsert(listOf("a", "b"), "x", 1))
-        assertEquals(listOf("a", "b", "x"), reinsert(listOf("a", "b"), "x", 9))
-        assertEquals(listOf("a", "x"), reinsert(listOf("a", "x"), "x", 0))   // already back: unchanged
-    }
-
     @Test fun editableSkipsReadOnlyAndSortsRecentFirst() {
         val ps = listOf(
             com.willlauer.summit.data.Playlist(1, "old", ids = emptyList(), updated = 1.0),
@@ -53,5 +47,24 @@ class PerformUiTest {
     @Test fun recentPlaylistsComeFirst() {
         assertEquals(listOf(9, 3, 1, 2, 4), recentFirst(listOf(1, 2, 3, 4, 9), listOf(9, 3, 77)) { it })
         assertEquals(listOf(1, 2), recentFirst(listOf(1, 2), emptyList<Int>()) { it })
+    }
+
+    @Test fun undoPutsBackTheCopyThatWasRemoved() {
+        val before = listOf("a", "b", "a", "c")
+        assertEquals(before, putBack(before, listOf("a", "b", "c"), "a", 1))
+        assertEquals(listOf("a", "b", "c", "a"), putBack(listOf("a", "b", "x", "a"), listOf("a", "b", "c"), "a", 1))  // changed meanwhile
+        assertEquals(before, putBack(before, before, "a", 1))                 // already back
+    }
+
+    @Test fun theListIsRankedByATempoThatStandsStill() {  // D79
+        assertEquals(120.0, rankTempo(120.0, 124.0, still = false, atTop = true, busy = false)!!, 0.0)
+        assertEquals(120.0, rankTempo(120.0, 124.0, still = true, atTop = false, busy = false)!!, 0.0)
+        assertEquals(120.0, rankTempo(120.0, 124.0, still = true, atTop = true, busy = true)!!, 0.0)
+        assertEquals(124.0, rankTempo(120.0, 124.0, still = true, atTop = true, busy = false)!!, 0.0)
+    }
+
+    @Test fun aBackSwipeIsNoScrub() {  // L31
+        assertTrue(inBackZone(5f, 480f, 24f, 24f)); assertTrue(inBackZone(470f, 480f, 24f, 24f))
+        assertFalse(inBackZone(240f, 480f, 24f, 24f)); assertFalse(inBackZone(0f, 480f, 0f, 0f))
     }
 }

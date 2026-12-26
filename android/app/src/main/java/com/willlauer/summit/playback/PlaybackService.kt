@@ -18,6 +18,8 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.willlauer.summit.MainActivity
 import com.willlauer.summit.SummitApp
+import com.willlauer.summit.perform.Perform
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -31,6 +33,7 @@ import kotlinx.coroutines.launch
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var precacher: Precacher? = null
+    private var watch: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -72,7 +75,11 @@ class PlaybackService : MediaSessionService() {
             .build()
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(this, player).setSessionActivity(open).setCallback(Resume(app)).build()
+        // The one door to this player: song taps, the mini player, headset buttons and the resumed queue all come through
+        // here, and none of them may start it while Perform runs.
+        val guarded = MixGuard(player) { Perform.refusesPlayer(app.repo) }
+        watch = app.scope.launch { Perform.running.collect { if (it) player.pause() } }
+        session = MediaSession.Builder(this, guarded).setSessionActivity(open).setCallback(Resume(app)).build()
         val pre = Precacher(this, cached).also { precacher = it }
         player.addListener(object : Player.Listener {
             override fun onEvents(p: Player, events: Player.Events) {
@@ -87,6 +94,7 @@ class PlaybackService : MediaSessionService() {
         override fun onPlaybackResumption(session: MediaSession, controller: MediaSession.ControllerInfo):
             com.google.common.util.concurrent.ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val f = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            if (Perform.refusesPlayer(app.repo)) { f.setException(IllegalStateException("Perform is running")); return f }
             app.scope.launch {
                 kotlinx.coroutines.withTimeoutOrNull(15_000) { app.repo.lib.first { it != null } }
                 val r = app.player.resumable()
@@ -105,6 +113,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        watch?.cancel()
         precacher?.release()
         session?.run { player.release(); release() }
         session = null

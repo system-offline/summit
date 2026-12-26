@@ -62,6 +62,7 @@ class SummitApp : Application(), SingletonImageLoader.Factory {
         com.willlauer.summit.playback.Streaming.init(this, listOf(offlineCache, mediaCache))
         com.willlauer.summit.playback.OfflineSync.watchWifi(this)
         com.willlauer.summit.data.Lan.watchWifi(this)
+        com.willlauer.summit.data.Card.watch(this) { if (!repo.local) repo.refresh() }
         repo.refresh()
     }
 

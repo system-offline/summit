@@ -43,7 +43,8 @@ class SpaceData(val key: String, val label: String, s: Space, clusters: List<Gro
     }
 }
 
-class Artist(val name: String, val norm: String, val tracks: IntArray) {
+/** [tracks]: song ids, by album then title. */
+class Artist(val name: String, val norm: String, val tracks: List<String>) {
     val letter: Char = sortKey(name).firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' } ?: '#'
     companion object {
         fun sortKey(name: String) = norm(name).removePrefix("the ").trim()
@@ -59,11 +60,19 @@ fun norm(s: String): String = Normalizer.normalize(s.lowercase(), Normalizer.For
 private val SPLIT = Regex("\\s+(?:ft\\.?|feat\\.?|featuring|vs\\.?|x|with)\\s+|\\s*[,&]\\s*|\\s+and\\s+(?=[A-Z])", RegexOption.IGNORE_CASE)
 fun splitArtists(credit: String): List<String> = credit.split(SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
 
-/** The library as the phone uses it: tracks, spaces, and indexes for search and the artist list. */
+/**
+ * The library as the phone uses it: tracks, spaces, and indexes for search and the artist list. Everything outside this
+ * class (and the map's drawing) names a song by its id: positions change whenever a song joins or leaves the library.
+ */
 class Library(p: LibraryPayload) {
     val tracks = p.tracks
     val n = tracks.size
     val byId: Map<String, Int> = tracks.withIndex().associate { it.value.id to it.index }
+    /** The song with this id, or null when it isn't in this library. */
+    operator fun get(id: String?): Track? = id?.let { byId[it] }?.let { tracks[it] }
+    private fun ids(ix: List<Int>) = ix.map { tracks[it].id }
+    /** This song's color in [space] (null when either isn't there). */
+    fun colorIn(space: SpaceData?, id: String): Int? = byId[id]?.let { i -> space?.takeIf { i < it.n }?.colorOf(i) }
     val spaces: Map<String, SpaceData> = p.spaceList.mapNotNull { info ->
         p.spaces[info.key]?.let { info.key to SpaceData(info.key, info.label, it, p.clusters[info.key].orEmpty(), p.families[info.key].orEmpty()) }
     }.toMap()
@@ -77,33 +86,34 @@ class Library(p: LibraryPayload) {
     val artists: List<Artist> = run {
         val m = LinkedHashMap<String, Pair<String, MutableList<Int>>>()
         tracks.forEachIndexed { i, t ->
-            for (a in splitArtists(t.by)) m.getOrPut(norm(a)) { a to mutableListOf() }.second.add(i)
+            for (a in splitArtists(t.by)) m.getOrPut(norm(a)) { a to mutableListOf() }.second.let { if (it.lastOrNull() != i) it.add(i) }  // "A & A" lists a song once
         }
-        m.map { (k, v) -> Artist(v.first, k, v.second.sortedWith(compareBy({ norm(tracks[it].album ?: "") }, { titleN[it] })).toIntArray()) }
+        m.map { (k, v) -> Artist(v.first, k, ids(v.second.sortedWith(compareBy({ albumN[it] }, { titleN[it] })))) }
             .sortedWith(compareBy({ if (it.letter == '#') 1 else 0 }, { Artist.sortKey(it.name) }))
     }
     private val artistByNorm = artists.associateBy { it.norm }
 
     /** Albums by normalised name, tracks in album order. "Unknown Album" and untitled ones aren't albums. */
-    private val albums: Map<String, List<Int>> by lazy {
+    private val albums: Map<String, List<String>> by lazy {
         tracks.indices.filter { hasAlbum(it) }.groupBy { albumN[it] }
-            .mapValues { (_, v) -> v.sortedWith(compareBy({ tracks[it].no ?: 9999 }, { titleN[it] })) }
+            .mapValues { (_, v) -> ids(v.sortedWith(compareBy({ tracks[it].no ?: 9999 }, { titleN[it] }))) }
     }
-    fun hasAlbum(i: Int) = albumN[i].isNotBlank() && albumN[i] != "unknown album"
-    fun album(name: String): List<Int> = albums[norm(name)].orEmpty()
+    private fun hasAlbum(i: Int) = albumN[i].isNotBlank() && albumN[i] != "unknown album"
+    fun hasAlbum(id: String) = byId[id]?.let { hasAlbum(it) } == true
+    fun album(name: String): List<String> = albums[norm(name)].orEmpty()
     fun artist(name: String) = artistByNorm[norm(name)]
 
-    val byTitle: List<Int> by lazy { tracks.indices.sortedBy { titleN[it].removePrefix("the ") } }
-    val byAdded: List<Int> by lazy { tracks.indices.sortedByDescending { tracks[it].added } }
-    val byBpm: List<Int> by lazy { tracks.indices.sortedWith(compareBy({ tracks[it].bpm ?: 999 }, { titleN[it] })) }
-    fun titleLetter(i: Int): Char = titleN[i].removePrefix("the ").firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' } ?: '#'
+    val byTitle: List<String> by lazy { ids(tracks.indices.sortedBy { titleN[it].removePrefix("the ") }) }
+    val byAdded: List<String> by lazy { ids(tracks.indices.sortedByDescending { tracks[it].added }) }
+    val byBpm: List<String> by lazy { ids(tracks.indices.sortedWith(compareBy({ tracks[it].bpm ?: 999 }, { titleN[it] }))) }
+    fun titleLetter(id: String): Char = byId[id]?.let { titleN[it].removePrefix("the ").firstOrNull() }?.uppercaseChar()?.takeIf { it in 'A'..'Z' } ?: '#'
 
     /** Every word must appear somewhere in title / artist / album. Title matches rank first, then artist, then album. */
-    fun searchSongs(q: String, limit: Int = 200): List<Int> {
+    fun searchSongs(q: String, limit: Int = 200): List<String> {
         val words = norm(q).split(SPACES).filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
         val whole = words.joinToString(" ")
-        return tracks.indices.filter { i -> words.all { hay[i].contains(it) } }
+        return ids(tracks.indices.filter { i -> words.all { hay[i].contains(it) } }
             .sortedBy { i ->
                 when {
                     titleN[i].startsWith(whole) -> 0
@@ -113,7 +123,7 @@ class Library(p: LibraryPayload) {
                     artistN[i].contains(whole) -> 4
                     else -> 5
                 }
-            }.take(limit)
+            }.take(limit))
     }
 
     fun searchArtists(q: String, limit: Int = 8): List<Artist> {

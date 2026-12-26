@@ -1,11 +1,15 @@
 package com.willlauer.summit.data
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -16,6 +20,9 @@ sealed interface Status {
     data class Failed(val message: String) : Status    // nothing to show
     data object Local : Status                          // a synced card (the JM21): everything from the card, no network
 }
+
+/** A line at the bottom of the screen; with [action], a button that runs [run]. */
+data class Message(val text: String, val action: String? = null, val run: () -> Unit = {})
 
 /**
  * App state shared by every screen: the library (cached on disk so the app opens instantly, then refreshed),
@@ -44,7 +51,7 @@ class Repo(private val ctx: Context, val api: Api, private val scope: CoroutineS
     var lookKey: String
         get() = prefs.getString("look", null) ?: "pixel"
         set(v) { prefs.edit().putString("look", v).apply() }
-    val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages = MutableSharedFlow<Message>(extraBufferCapacity = 8)
 
     var serverUrl: String
         get() = prefs.getString("server", null) ?: DEFAULT_SERVER
@@ -53,7 +60,8 @@ class Repo(private val ctx: Context, val api: Api, private val scope: CoroutineS
 
     init { api.base = serverUrl }
 
-    fun say(msg: String) { messages.tryEmit(msg) }
+    fun say(msg: String) { messages.tryEmit(Message(msg)) }
+    fun say(msg: Message) { messages.tryEmit(msg) }
 
     fun refresh() = scope.launch { load() }
 
@@ -72,17 +80,27 @@ class Repo(private val ctx: Context, val api: Api, private val scope: CoroutineS
             return
         }
         // Phone: straight to the Mac while it's on the same Wi-Fi (paired), else the server address (Tailscale).
-        api.base = if (Lan.paired && Lan.reachable(ctx as com.willlauer.summit.SummitApp)) Lan.url else serverUrl
+        api.base = pickServer()
         try {
             val raw = api.libraryRaw()
             val p = withContext(Dispatchers.Default) { api.parseLibrary(raw) }
             apply(p)
-            withContext(Dispatchers.IO) { cacheFile.writeText(raw) }
+            checkActive()
+            withContext(Dispatchers.IO) { runCatching { Lan.writeWhole(cacheFile, raw) } }
             status.value = Status.Ready
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             val why = e.message ?: e.javaClass.simpleName
             status.value = if (lib.value != null) Status.Offline(why) else Status.Failed(why)
         }
+    }
+
+    private suspend fun pickServer() = if (Lan.paired && Lan.reachable(app)) Lan.url else serverUrl
+    /** The phone joined another network: the Mac's home address only works at home, the server address everywhere. */
+    fun networkChanged() = scope.launch {
+        if (local || status.value is Status.Loading) return@launch
+        api.base = pickServer()
+        if (status.value !is Status.Ready) load()
     }
 
     /** The rekordbox / Music app playlists and their folders (read-only, negative ids) after the given ones: from the
@@ -118,31 +136,33 @@ class Repo(private val ctx: Context, val api: Api, private val scope: CoroutineS
         var lk = liked.value
         p.likes.forEach { (id, on) -> lk = if (on) listOf(id) + (lk - id) else lk - id }
         liked.value = lk
+        checkActive()
     }
+    /** The playlist being built: follow one the Mac has now, drop one that's gone. */
+    private fun checkActive() { val id = active.value ?: return; val now = playlist(id)?.id; if (now != id) setActive(now) }
 
     // ---- edits on a card's player, kept until the next Wi-Fi sync ----
-    private fun localUpdate(id: Int, ids: List<String>? = null, name: String? = null, folder: Int? = null) {
-        val p = playlist(id) ?: return
-        adopt(p.copy(ids = ids ?: p.ids, name = name ?: p.name, folder = folder ?: p.folder, updated = System.currentTimeMillis() / 1000.0))
-        val q = Lan.pending
-        Lan.savePending(if (q.created.any { it.temp == id }) q.copy(created = q.created.map { if (it.temp == id) it.copy(ids = ids ?: it.ids, name = name ?: it.name, folder = folder ?: it.folder) else it })
-            else { val e = q.edits[id] ?: PendingEdit(base = p.version); q.copy(edits = q.edits + (id to e.copy(ids = ids ?: e.ids, name = name ?: e.name, folder = folder ?: e.folder))) })
+    private fun keep(saved: Boolean): Boolean {
         Lan.kick(app)
+        if (!saved) say("Couldn't save this change on the player: its storage may be full. Keep Summit open until it syncs.")
+        return saved
+    }
+    private fun localUpdate(id: Int, ids: List<String>? = null, name: String? = null, folder: Int? = null): Boolean {
+        val p = playlist(id) ?: return false
+        adopt(p.copy(ids = ids ?: p.ids, name = name ?: p.name, folder = folder ?: p.folder, updated = System.currentTimeMillis() / 1000.0))
+        return keep(Lan.updatePending { it.edit(p, ids, name, folder) })
     }
     private fun localCreate(name: String, ids: List<String>, folder: Int?): Int {
-        val temp = maxOf(900_000_000, (playlists.value.maxOfOrNull { it.id } ?: 0) + 1)
+        val temp = Lan.pending.nextTemp(playlists.value.maxOfOrNull { it.id } ?: 0)
         playlists.value = playlists.value + Playlist(temp, name, "playlist", ids, 0, System.currentTimeMillis() / 1000.0, folder)
-        Lan.savePending(Lan.pending.copy(created = Lan.pending.created + PendingNew(temp, name, ids, folder)))
-        Lan.kick(app)
+        keep(Lan.updatePending { it.copy(created = it.created + PendingNew(temp, name, ids, folder)) })
         return temp
     }
-    private fun localDelete(id: Int) {
-        playlists.value = playlists.value.filter { it.id != id }
-        val q = Lan.pending
-        Lan.savePending(if (q.created.any { it.temp == id }) q.copy(created = q.created.filter { it.temp != id })
-            else q.copy(edits = q.edits - id, deleted = q.deleted + id))
-        if (active.value == id) setActive(null)
-        Lan.kick(app)
+    private fun localDelete(id: Int): Boolean {
+        playlists.value = playlists.value.filter { it.id != id && it.id != Lan.pending.real(id) }
+        val saved = Lan.updatePending { it.delete(id) }
+        checkActive()
+        return keep(saved)
     }
     private fun localOnly(): Boolean {
         if (!local) return false
@@ -155,14 +175,14 @@ class Repo(private val ctx: Context, val api: Api, private val scope: CoroutineS
         return true
     }
 
-    private fun apply(p: LibraryPayload) {
-        val L = Library(p)
+    private suspend fun apply(p: LibraryPayload) {
+        val L = withContext(Dispatchers.Default) { Library(p) }  // a second or more for a big library: never on the screen's thread
+        nbCache.clear()
         lib.value = L
         playlists.value = withCard(p.playlists)
         folders.value = withCardFolders(p.folders)
-        liked.value = p.liked
+        liked.value = p.liked.distinct()
         if (space.value !in L.spaces) space.value = L.defaultSpace
-        if (active.value != null && p.playlists.none { it.id == active.value }) setActive(null)
     }
 
     fun spaceData(): SpaceData? = lib.value?.spaces?.get(space.value)
@@ -171,20 +191,35 @@ class Repo(private val ctx: Context, val api: Api, private val scope: CoroutineS
     fun setActive(id: Int?) { active.value = id; prefs.edit().putInt("active", id ?: -1).apply() }
 
     // ---- playlists ----
-    fun playlist(id: Int?) = playlists.value.find { it.id == id }
+    fun playlist(id: Int?) = playlists.value.named(id)
     val userPlaylists get() = playlists.value.filter { it.kind == "playlist" }
-    fun idxs(p: Playlist): List<Int> { val L = lib.value ?: return emptyList(); return p.ids.mapNotNull { L.byId[it] } }
-    fun inActive(i: Int): Boolean { val L = lib.value ?: return false; return playlist(active.value)?.ids?.contains(L.tracks[i].id) == true }
+    fun inActive(id: String): Boolean = playlist(active.value)?.ids?.contains(id) == true
 
     private fun adopt(p: Playlist) { playlists.value = playlists.value.map { if (it.id == p.id) p else it } }
 
+    // Without a card, one write to the Mac at a time, each based on what the one before it saved. A new order shows at
+    // once; until the Mac has it, what the Mac last saved is kept next to it.
+    private class Order(var base: Playlist, var ids: List<String>)
+    private val writes = Mutex()
+    private val orders = HashMap<Int, Order>()
+    /** What the Mac has saved for playlist [id]. */
+    private fun saved(id: Int) = orders[id]?.base ?: playlist(id)
+    /** The Mac saved [r]: show it, under a new order that's still on its way there. */
+    private fun adoptSaved(r: Playlist) {
+        val o = orders[r.id] ?: return adopt(r)
+        o.ids = mergeSongs(o.base.ids, o.ids, r.ids); o.base = r
+        adopt(r.copy(ids = o.ids))
+    }
+
     suspend fun syncPlaylists() {
         if (local) return
-        runCatching { withCard(api.playlists()) }.onSuccess { fresh ->
-            val sig = { ps: List<Playlist> -> ps.joinToString { "${it.id}:${it.version}" } }
-            if (sig(fresh) != sig(playlists.value)) playlists.value = fresh
+        writes.withLock {  // not between an edit's request and its answer: that would show the older list
+            quietly(null) { withCard(api.playlists()) }?.let { fresh ->
+                val sig = { ps: List<Playlist> -> ps.joinToString { "${it.id}:${it.version}" } }
+                if (sig(fresh) != sig(playlists.value)) playlists.value = fresh
+            }
         }
-        runCatching { withCardFolders(api.folders()) }.onSuccess { fresh -> if (fresh.toSet() != folders.value.toSet()) folders.value = fresh }
+        quietly(null) { withCardFolders(api.folders()) }?.let { fresh -> if (fresh.toSet() != folders.value.toSet()) folders.value = fresh }
     }
 
     // ---- folders ----
@@ -214,7 +249,7 @@ class Repo(private val ctx: Context, val api: Api, private val scope: CoroutineS
         f.id
     }
     suspend fun renameFolder(id: Int, name: String) = if (localOnly() || readOnly(id)) Unit else guard { adoptFolder(api.updateFolder(id, name = name)) }
-    suspend fun moveFolder(id: Int, parent: Int?) = if (localOnly() || readOnly(id) || readOnly(parent)) Unit else guard { adoptFolder(api.updateFolder(id, parent = parent ?: 0)) }
+    suspend fun moveFolder(id: Int, parent: Int?): Boolean = if (localOnly() || readOnly(id) || readOnly(parent)) false else guard { adoptFolder(api.updateFolder(id, parent = parent ?: 0)); true } ?: false
     /** Its playlists and subfolders move up a level (on the server), so reload both. */
     suspend fun deleteFolder(id: Int) = if (localOnly() || readOnly(id)) Unit else guard {
         api.deleteFolder(id)
@@ -222,103 +257,151 @@ class Repo(private val ctx: Context, val api: Api, private val scope: CoroutineS
         playlists.value = withCard(api.playlists())
     }
 
-    suspend fun move(id: Int, folder: Int?) = if (readOnly(id) || readOnly(folder)) Unit else if (local) localUpdate(id, folder = folder ?: 0) else guard {
-        val p = playlist(id) ?: return@guard
-        try { adopt(api.updatePlaylist(id, p.version, folder = folder ?: 0)) }
-        catch (c: ConflictException) { adopt(api.updatePlaylist(id, c.current.version, folder = folder ?: 0)) }
-    }
+    // Every change says whether it was saved: nothing on screen may claim "Added" or "Deleted" when it wasn't.
+    suspend fun move(id: Int, folder: Int?): Boolean = if (readOnly(id) || readOnly(folder)) false else if (local) localUpdate(id, folder = folder ?: 0)
+        else write(id) { p, version -> api.updatePlaylist(p.id, version, folder = folder ?: 0) }
 
-    suspend fun create(name: String, idxs: List<Int> = emptyList(), folder: Int? = null): Int? = if (readOnly(folder)) null
-        else if (local) lib.value?.let { L -> localCreate(name, idxs.map { L.tracks[it].id }, folder) } else guard {
-        val L = lib.value!!
-        val ids = idxs.map { L.tracks[it].id }
+    /** Write a change to playlist [id] on the Mac; [send] runs again on the Mac's current version if another device changed it. */
+    private suspend fun write(id: Int, send: suspend (Playlist, Int) -> Playlist): Boolean = guard {
+        writes.withLock {
+            val p = saved(id) ?: return@guard false
+            adoptSaved(try { send(p, p.version) } catch (c: ConflictException) { send(c.current, c.current.version) })
+        }
+        true
+    } ?: false
+
+    suspend fun create(name: String, ids: List<String> = emptyList(), folder: Int? = null): Int? = if (readOnly(folder)) null
+        else if (local) localCreate(name, ids, folder) else guard {
         val r = api.createPlaylist(name, ids, folder)
-        playlists.value = playlists.value + Playlist(r.id, name, "playlist", ids, r.version, folder = folder)
+        playlists.value = playlists.value.filter { it.id != r.id } + Playlist(r.id, name, "playlist", ids, r.version, folder = folder)
         r.id
     }
 
     /** Add / remove style edits: re-applied to the current version if another device changed the playlist. */
-    suspend fun edit(id: Int, change: (List<String>) -> List<String>) = if (readOnly(id)) Unit
-        else if (local) playlist(id)?.let { localUpdate(id, ids = change(it.ids)) } ?: Unit else guard {
-        val p = playlist(id) ?: return@guard
-        try { adopt(api.updatePlaylist(id, p.version, ids = change(p.ids))) }
-        catch (c: ConflictException) { adopt(api.updatePlaylist(id, c.current.version, ids = change(c.current.ids))) }
+    suspend fun edit(id: Int, change: (List<String>) -> List<String>): Boolean = if (readOnly(id)) false
+        else if (local) playlist(id)?.let { localUpdate(id, ids = change(it.ids)) } ?: false
+        else write(id) { p, version -> api.updatePlaylist(p.id, version, ids = change(p.ids)) }
+
+    /** A whole new order: dropped (with a note) if the playlist changed elsewhere meanwhile, put back if it can't be saved. */
+    suspend fun reorder(id: Int, ids: List<String>): Boolean {
+        if (readOnly(id)) return false
+        if (local) return localUpdate(id, ids = ids)
+        val p = playlist(id) ?: return false
+        orders[p.id]?.let { it.ids = ids } ?: run { orders[p.id] = Order(p, ids) }
+        adopt(p.copy(ids = ids))  // at once, so the list doesn't jump back while saving
+        return withContext(NonCancellable) { writes.withLock {
+            val o = orders[p.id] ?: return@withLock playlist(p.id)?.ids == ids  // an order moved just before this one took it along
+            val want = o.ids
+            try {
+                val r = api.updatePlaylist(p.id, o.base.version, ids = want)
+                if (o.ids == want) orders.remove(p.id)
+                adoptSaved(r)
+                true
+            } catch (e: Exception) {
+                orders.remove(p.id)
+                adopt((e as? ConflictException)?.current ?: o.base)
+                say(if (e is ConflictException) "Playlist changed on another device: showing the latest" else "Couldn't save the new order: ${e.message}")
+                false
+            }
+        } }
     }
 
-    /** A whole new order: dropped (with a note) if the playlist changed elsewhere meanwhile. */
-    suspend fun reorder(id: Int, ids: List<String>) = if (readOnly(id)) Unit else if (local) localUpdate(id, ids = ids) else guard {
-        val p = playlist(id) ?: return@guard
-        adopt(p.copy(ids = ids))  // optimistic, so the list doesn't jump back while saving
-        try { adopt(api.updatePlaylist(id, p.version, ids = ids)) }
-        catch (c: ConflictException) { adopt(c.current); say("Playlist changed on another device: showing the latest") }
-    }
+    suspend fun rename(id: Int, name: String): Boolean = if (readOnly(id)) false else if (local) localUpdate(id, name = name)
+        else write(id) { p, version -> api.updatePlaylist(p.id, version, name = name) }
 
-    suspend fun rename(id: Int, name: String) = if (readOnly(id)) Unit else if (local) localUpdate(id, name = name) else guard {
-        val p = playlist(id) ?: return@guard
-        try { adopt(api.updatePlaylist(id, p.version, name = name)) }
-        catch (c: ConflictException) { adopt(api.updatePlaylist(id, c.current.version, name = name)) }
-    }
-
-    suspend fun delete(id: Int) = if (readOnly(id)) Unit else if (local) localDelete(id) else guard {
+    suspend fun delete(id: Int): Boolean = if (readOnly(id)) false else if (local) localDelete(id) else guard {
         api.deletePlaylist(id)
         playlists.value = playlists.value.filter { it.id != id }
         if (active.value == id) setActive(null)
-    }
+        true
+    } ?: false
 
-    suspend fun add(id: Int, idxs: List<Int>): Int {
-        val L = lib.value ?: return 0
-        if (readOnly(id)) return 0
-        val p = playlist(id) ?: return 0
-        val add = idxs.map { L.tracks[it].id }.distinct().filter { it !in p.ids }
-        if (add.isNotEmpty()) edit(id) { ids -> ids + add.filter { it !in ids } }
+    /** Adds the songs that aren't in it yet: how many, or null if they couldn't be saved. */
+    suspend fun add(id: Int, ids: List<String>): Int? {
+        val p = playlist(id) ?: return null
+        val add = ids.distinct().filter { it !in p.ids }
+        if (add.isNotEmpty() && !edit(id) { now -> now + add.filter { it !in now } }) return null
         return add.size
     }
-    suspend fun remove(id: Int, i: Int) { val t = lib.value?.tracks?.get(i) ?: return; edit(id) { ids -> ids.filter { it != t.id } } }
+    /** Take a song out: every copy of it, or only the [nth] (from 0). */
+    suspend fun remove(id: Int, song: String, nth: Int? = null): Boolean = edit(id) { ids -> without(ids, song, nth) }
 
     /** ＋ on a song: toggles it in the playlist being built. Returns false when no playlist is active. */
-    suspend fun toggleActive(i: Int): Boolean {
+    suspend fun toggleActive(song: String): Boolean {
         val p = playlist(active.value) ?: return false
-        val L = lib.value ?: return false
-        if (L.tracks[i].id in p.ids) { remove(p.id, i); say("Removed from ${p.name}") }
-        else { add(p.id, listOf(i)); say("Added to ${p.name}") }
+        if (song in p.ids) { if (remove(p.id, song)) say("Removed from ${p.name}") }
+        else if (add(p.id, listOf(song)) != null) say("Added to ${p.name}")
         return true
     }
 
     // ---- likes ----
-    fun isLiked(i: Int) = lib.value?.tracks?.get(i)?.id in liked.value
-    fun toggleLike(i: Int) {
-        val id = lib.value?.tracks?.get(i)?.id ?: return
+    fun toggleLike(id: String) {
         val on = id !in liked.value
         liked.value = if (on) listOf(id) + liked.value else liked.value - id
-        if (local) { Lan.savePending(Lan.pending.copy(likes = Lan.pending.likes + (id to on))); Lan.kick(app); return }
+        if (local) { keep(Lan.updatePending { it.copy(likes = it.likes + (id to on)) }); return }
         scope.launch { runCatching { api.like(id, on) }.onFailure { liked.value = if (on) liked.value - id else listOf(id) + liked.value; say("Couldn't save the like") } }
     }
-    val likedIdxs: List<Int> get() { val L = lib.value ?: return emptyList(); return liked.value.mapNotNull { L.byId[it] } }
 
     // ---- similarity ----
-    private val nbCache = HashMap<String, List<Int>>()
-    suspend fun neighbors(i: Int, k: Int = 25): List<Int> {
-        val key = "${space.value}:$i:$k"
+    private val nbCache = HashMap<String, List<String>>()
+    /** Songs like [id], closest first (without it). */
+    suspend fun neighbors(id: String, k: Int = 25): List<String> {
+        val L = lib.value ?: return emptyList()
+        val i = L.byId[id] ?: return emptyList()
+        val key = "${space.value}:$id:$k"
         nbCache[key]?.let { return it }
-        if (local) return nearest(spaceData()?.let { floatArrayOf(it.x[i], it.y[i]) }, k, setOf(i)).also { nbCache[key] = it }
-        return runCatching { api.neighbors(i, k, space.value) }.getOrElse { say("Couldn't reach Summit"); emptyList() }.also { if (it.isNotEmpty()) nbCache[key] = it }
+        val s = spaceData()
+        val r = if (local) nearest(L, s?.takeIf { i < it.n }?.let { floatArrayOf(it.x[i], it.y[i]) }, k, setOf(i))
+            else reach(emptyList()) { trackIds(api.neighbors(id, i, k, space.value), L) }
+        if (r.isNotEmpty() && lib.value === L) nbCache[key] = r
+        return r
     }
     /** On the card: the closest tracks on the map (its positions came with the card's library) to a point. */
-    private fun nearest(pt: FloatArray?, k: Int, skip: Set<Int>): List<Int> {
-        val s = spaceData() ?: return emptyList()
+    private fun nearest(L: Library, pt: FloatArray?, k: Int, skip: Set<Int>): List<String> {
+        val s = L.spaces[space.value] ?: return emptyList()
         pt ?: return emptyList()
-        return (0 until s.n).filter { it !in skip }.sortedBy { val dx = s.x[it] - pt[0]; val dy = s.y[it] - pt[1]; dx * dx + dy * dy }.take(k)
+        return (0 until minOf(s.n, L.n)).filter { it !in skip }.sortedBy { val dx = s.x[it] - pt[0]; val dy = s.y[it] - pt[1]; dx * dx + dy * dy }.take(k).map { L.tracks[it].id }
     }
-    suspend fun suggest(p: Playlist, k: Int = 20): List<Int> = if (local) {
-        val s = spaceData(); val ix = idxs(p).filter { s != null && it < s.n }
-        if (s == null || ix.isEmpty()) emptyList()
-        else nearest(floatArrayOf(ix.map { s.x[it] }.average().toFloat(), ix.map { s.y[it] }.average().toFloat()), k, ix.toSet())
-    } else runCatching { api.suggest(p.ids, k, space.value) }.getOrElse { emptyList() }
+    suspend fun suggest(p: Playlist, k: Int = 20): List<String> {
+        val L = lib.value ?: return emptyList()
+        if (!local) return quietly(emptyList()) { trackIds(api.suggest(p.ids, k, space.value), L) }
+        val s = spaceData() ?: return emptyList()
+        val ix = p.ids.mapNotNull { L.byId[it] }.filter { it < s.n }
+        return if (ix.isEmpty()) emptyList()
+            else nearest(L, floatArrayOf(ix.map { s.x[it] }.average().toFloat(), ix.map { s.y[it] }.average().toFloat()), k, ix.toSet())
+    }
     /** Tracks that sound like [q], by sound alone (name matches are listed separately). */
-    suspend fun vibeSearch(q: String, n: Int): List<Int> = if (local) emptyList() else runCatching { api.search(q, n, mode = "vibe").map { it.i } }.getOrElse { emptyList() }
+    suspend fun vibeSearch(q: String, n: Int): List<String> = if (local) emptyList() else quietly(emptyList()) {
+        val L = lib.value
+        api.search(q, n, mode = "vibe").mapNotNull { it.id ?: L?.tracks?.getOrNull(it.i)?.id }.distinct()
+    }
     fun prefetch(ids: List<String>, q: String = "high") { if (ids.isNotEmpty() && !local) scope.launch { runCatching { api.prefetch(ids, q) } } }
 
-    private suspend fun <T> guard(block: suspend () -> T): T? = try { block() } catch (e: Exception) { say("Couldn't reach Summit: ${e.message}"); null }
+    // Leaving a screen cancels what it asked for: that's no failure, so it's passed on and never reported.
+    private suspend fun <T> quietly(none: T, block: suspend () -> T): T = try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { none }
+    private suspend fun <T> reach(none: T, block: suspend () -> T): T = try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { say("Couldn't reach Summit"); none }
+    /** A write: once begun it finishes, also when the screen that asked is left. */
+    private suspend fun <T> guard(block: suspend () -> T): T? = try { withContext(NonCancellable) { block() } } catch (e: CancellationException) { throw e } catch (e: Exception) { say("Couldn't reach Summit: ${e.message}"); null }
 
     companion object { const val DEFAULT_SERVER = "http://127.0.0.1:8766" }
+}
+
+/** The playlist numbered [id], also when that was its number on the player before the Mac had it ([Pending.made]). */
+fun List<Playlist>.named(id: Int?): Playlist? = if (id == null) null else find { it.id == id } ?: Lan.pending.real(id).takeIf { it != id }?.let { r -> find { it.id == r } }
+
+/** [ids] without [song]: every copy, or only the [nth] (from 0). */
+fun without(ids: List<String>, song: String, nth: Int?): List<String> {
+    if (nth == null) return ids.filter { it != song }
+    var k = 0
+    return ids.filterNot { it == song && k++ == nth }
+}
+
+/** A song's place in a playlist that may hold it more than once: the song and which copy it is. */
+data class Slot(val id: String, val nth: Int) { val key get() = "$id#$nth" }
+fun slots(ids: List<String>): List<Slot> { val seen = HashMap<String, Int>(); return ids.map { id -> Slot(id, seen.merge(id, 1, Int::plus)!! - 1) } }
+
+/** [ids] with the ones the screen shows ([known]) in the new [order]; the others (songs not in this library) keep their places. */
+fun reordered(ids: List<String>, order: List<String>, known: (String) -> Boolean): List<String> {
+    val next = order.iterator()
+    return ids.map { if (known(it) && next.hasNext()) next.next() else it }
 }

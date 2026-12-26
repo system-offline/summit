@@ -56,7 +56,7 @@ data class LibraryPayload(
 )
 
 @Serializable
-data class SearchHit(val i: Int, val score: Double = 0.0)
+data class SearchHit(val i: Int, val score: Double = 0.0, val id: String? = null)
 
 @Serializable
 data class Created(val id: Int, val version: Int = 1)

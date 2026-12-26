@@ -3,6 +3,7 @@ package com.willlauer.summit.data
 import android.content.Context
 import android.os.Environment
 import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -44,6 +45,13 @@ object Card {
 
     /** The first removable card, whether or not Summit has synced it yet (for filling a new card over Wi-Fi). */
     fun removable(ctx: Context): File? = if (hasAccess()) volumes(ctx).firstOrNull { it.isDirectory && it.canWrite() } else null
+
+    /** Runs [ready] whenever a card with a Summit library appears: Android can mount it well after the app has started. */
+    fun watch(ctx: Context, ready: () -> Unit) {
+        (ctx.getSystemService(Context.STORAGE_SERVICE) as StorageManager).registerStorageVolumeCallback(ctx.mainExecutor, object : StorageManager.StorageVolumeCallback() {
+            override fun onStateChanged(v: StorageVolume) { if (v.isRemovable && v.state == Environment.MEDIA_MOUNTED && hasAccess() && libraryFile(ctx) != null) ready() }
+        })
+    }
 
     /** Reads the card's library (or null) and remembers where its files are. Call off the main thread. */
     fun load(ctx: Context, api: Api): Pair<LibraryPayload, String>? {

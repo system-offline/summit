@@ -38,15 +38,17 @@ class MainActivity : ComponentActivity() {
     // The landing page also comes up when the screen wakes, if Summit was on screen when it went off: it is set as
     // the screen turns off, so waking shows it straight away (no flash of the app first).
     private val screenOff = object : android.content.BroadcastReceiver() {
-        override fun onReceive(c: android.content.Context, i: Intent) { com.willlauer.summit.ui.Landing.show = true }
+        override fun onReceive(c: android.content.Context, i: Intent) { land() }
     }
+    /** Not over a mix: waking the screen shows the decks at once, and the first tap is theirs. */
+    private fun land() { if (!com.willlauer.summit.perform.Perform.running.value) com.willlauer.summit.ui.Landing.show = true }
     override fun onStart() {
         super.onStart()
         registerReceiver(screenOff, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
     }
     override fun onStop() {
         runCatching { unregisterReceiver(screenOff) }
-        if (!(getSystemService(POWER_SERVICE) as android.os.PowerManager).isInteractive) com.willlauer.summit.ui.Landing.show = true  // stopped by the screen going off
+        if (!(getSystemService(POWER_SERVICE) as android.os.PowerManager).isInteractive) land()  // stopped by the screen going off
         super.onStop()
     }
 

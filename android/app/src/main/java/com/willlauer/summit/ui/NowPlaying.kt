@@ -29,7 +29,7 @@ fun MiniPlayer() {
     val ps by app.player.state.collectAsStateWithLifecycle()
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val i = ps.current ?: return
-    val t = lib.tracks[i]
+    val t = lib[i] ?: return
     val f = if (ps.durationMs > 0) ps.positionMs.toFloat() / ps.durationMs else 0f
     Column(
         Modifier.fillMaxWidth().background(C.Panel).clickable { app.nowPlaying = true }
@@ -64,9 +64,9 @@ fun NowPlaying() {
     val onPhone by com.willlauer.summit.playback.Streaming.onPhone.collectAsStateWithLifecycle()  // queue marks
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val i = ps.current ?: run { app.nowPlaying = false; return }
-    val t = lib.tracks[i]
-    val space = app.repo.spaceData()
-    val col = Color(space?.colorOf(i) ?: 0xFF3EE6FF.toInt())
+    val t = lib[i] ?: run { app.nowPlaying = false; return }
+    val space = lib.spaces[app.repo.space.collectAsStateWithLifecycle().value]
+    val col = Color(lib.colorIn(space, i) ?: 0xFF3EE6FF.toInt())
     var drag by remember { mutableFloatStateOf(0f) }
     var seeking by remember { mutableStateOf<Float?>(null) }
 
@@ -100,7 +100,7 @@ fun NowPlaying() {
                         val on = t.id in liked
                         IconButton(onClick = { app.repo.toggleLike(i) }) { LikeIcon(on, 30.dp) }
                     }
-                    Text(listOfNotNull(t.bpm?.let { "$it BPM" }, t.key, space?.groupName(i)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = col.copy(alpha = .9f),
+                    Text(listOfNotNull(t.bpm?.let { "$it BPM" }, t.key, space?.let { s -> lib.byId[i]?.takeIf { it < s.n }?.let(s::groupName) }).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = col.copy(alpha = .9f),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(S.Sm))
                     val dur = ps.durationMs.coerceAtLeast(1)
@@ -143,10 +143,10 @@ fun NowPlaying() {
                     Art(v.value, 40.dp, px = 128)
                     Spacer(Modifier.width(S.Md))
                     Column(Modifier.weight(1f)) {
-                        Text(lib.tracks[v.value].name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(lib.tracks[v.value].by, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(lib[v.value]?.name ?: "Not in the library any more", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(lib[v.value]?.by ?: "", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (lib.tracks[v.value].id in onPhone) Text("✓ on phone", style = MaterialTheme.typography.labelSmall, color = C.Muted)
+                    if (v.value in onPhone) Text("✓ on phone", style = MaterialTheme.typography.labelSmall, color = C.Muted)
                     IconButton(onClick = { app.player.removeAt(v.index) }) { Icon(PI.Close, "Remove from queue", tint = C.Faint) }
                 }
             }
