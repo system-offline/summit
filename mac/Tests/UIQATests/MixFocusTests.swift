@@ -236,7 +236,7 @@ extension UIQA {
             let f = PerformFocus.shared
             defer { f.reload() }
             for setting in PerformFocus.Hide.allCases {
-                f.hide = setting
+                f.reload(); f.hide = setting
                 let stored: Int? = FastPrefs.read(PerformFocus.controlsKey)
                 let rule = f.ruleHidden
                 f.note(connected: false)
@@ -247,13 +247,48 @@ extension UIQA {
                 #expect(f.controlsHidden == rule && f.keyOverride == nil)
                 f.toggleControls()
                 f.note(connected: true)   // a controller is plugged in
-                #expect(f.keyOverride == nil && f.controlsHidden == f.ruleHidden, "a controller coming goes back to the setting")
-                f.toggleControls()
-                f.note(connected: false)
-                #expect(f.keyOverride == nil, "…and one going")
-                f.toggleControls()
+                #expect(f.controlsHidden == !rule, "a controller coming keeps what the user chose by hand")
                 f.hide = PerformFocus.Hide(rawValue: (setting.rawValue + 1) % 3)!
                 #expect(f.keyOverride == nil, "choosing in Settings drops the key's override")
+            }
+        }
+        }
+    }
+
+    /// D94. The cable drops: faders, EQ, crossfader and tempo at once, whatever the setting or the key said. Back: the
+    /// setting again, unless the user chose by hand.
+    @Test func aLostControllerBringsTheControlsUp() async throws {
+        try await SharedStateGate.run {
+        try await PerformLayoutTests.withDefaults {
+            let f = PerformFocus.shared
+            defer { f.reload() }
+            for setting in PerformFocus.Hide.allCases {
+                f.reload(); f.hide = setting
+                f.note(connected: false)
+                #expect(f.controlsHidden == (setting == .hide), "no controller yet: the setting alone")
+                f.note(connected: true)
+                f.note(connected: false)
+                #expect(!f.controlsHidden, "\(setting): nothing to mix with after the cable dropped")
+                f.toggleControls()
+                #expect(f.controlsHidden, "the user can still hide them")
+                f.toggleControls()
+                f.note(connected: true)
+                #expect(f.controlsHidden == PerformFocus.hidden(setting, connected: f.connected), "back: the setting")
+                // shown by hand, then plugged in; hidden by hand, then unplugged
+                f.reload(); f.hide = .hide
+                f.note(connected: false); f.toggleControls(); f.note(connected: true)
+                #expect(!f.controlsHidden, "shown by hand: a connect hid them again")
+                f.note(connected: false); f.note(connected: true)
+                #expect(!f.controlsHidden)
+                f.reload(); f.hide = .show
+                f.note(connected: true); f.toggleControls()
+                #expect(f.controlsHidden)
+                f.note(connected: false)
+                #expect(!f.controlsHidden, "hidden by hand while it was there: it is gone now")
+                // Stop audio is not a lost cable.
+                f.reload(); f.hide = .hide
+                f.note(connected: true); f.note(connected: false, audio: false); f.note(connected: false)
+                #expect(f.controlsHidden)
             }
         }
         }

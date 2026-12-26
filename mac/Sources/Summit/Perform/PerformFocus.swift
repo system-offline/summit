@@ -17,11 +17,14 @@ import SwiftUI
     enum Part: CaseIterable, Sendable { case mixer, tempo, transport, pads, loops, beatFX, slip, quantize, keylock }
 
     /// Chosen in Settings only. A change there drops what the top bar's key did.
-    var hide: Hide { didSet { if hide != oldValue { FastPrefs.store.set(hide.rawValue, forKey: Self.controlsKey); keyOverride = nil } } }
+    var hide: Hide { didSet { if hide != oldValue { FastPrefs.store.set(hide.rawValue, forKey: Self.controlsKey); keyOverride = nil; lost = false } } }
     private(set) var mix: Bool { didSet { if mix != oldValue { ShellPrefs.focusChanged() } } }
-    /// The top bar's key / ⌥⌘C: what shows now, over the setting. In memory: gone when a controller comes or goes, when
-    /// the setting changes, and at the next launch.
+    /// The top bar's key / ⌥⌘C: what shows now, over the setting. In memory: gone when the setting changes and at the
+    /// next launch. A controller coming keeps it; one going only drops a "hidden".
     private(set) var keyOverride: Bool?
+    /// The controller went away while the audio ran (a cable out): its faders, EQ, crossfader and tempo have to be on
+    /// screen now, whatever the setting says, until it is back or the user hides them.
+    private(set) var lost = false
     @ObservationIgnored private var lastConnected: Bool?
     /// The big scrolling waveforms across the top ("Scrolling waveforms"). Off: each deck's whole-track waveform is
     /// the only one and is drawn taller; the room goes to the track list, and nothing is drawn for the lanes.
@@ -64,7 +67,7 @@ import SwiftUI
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
         lanes = FastPrefs.read(Self.lanesKey) ?? Self.lanesUntouched
-        hideOverride = nil; mixOverride = nil; keyOverride = nil; lastConnected = nil; lanesOverride = nil; browse = false; browseOverride = nil
+        hideOverride = nil; mixOverride = nil; keyOverride = nil; lost = false; lastConnected = nil; lanesOverride = nil; browse = false; browseOverride = nil
     }
 
     // MARK: the rule
@@ -92,12 +95,17 @@ import SwiftUI
     var connected: Bool { let m = PerformModel.shared; return m.midi.connected || m.az?.live == true }
     /// The unit whose surface decides what folds away: the one plugged in, else the controller view's.
     var unit: CtlLayout? { CtlView.shared.connected ?? CtlView.shared.now }
-    /// What the setting alone says.
-    var ruleHidden: Bool { Self.hidden(hide, connected: connected) }
+    /// What shows with the key untouched: the setting, but never hidden while a controller is lost.
+    var ruleHidden: Bool { !lost && Self.hidden(hide, connected: connected) }
     var controlsHidden: Bool { hideOverride ?? keyOverride ?? ruleHidden }
-    /// A controller came or went: back to the setting's rule (called by the screen whenever it follows a change).
-    func note(connected c: Bool) {
-        if let l = lastConnected, l != c, keyOverride != nil { keyOverride = nil }
+    /// A controller came or went (called by the screen whenever it follows a change). Gone: the controls show at once.
+    /// Back: the setting's rule again, or what the user chose with the key meanwhile. `audio` off: nothing to lose.
+    func note(connected c: Bool, audio: Bool = true) {
+        guard audio else { lastConnected = nil; if lost { lost = false }; return }
+        if lastConnected == true, !c {
+            lost = true
+            if keyOverride == true { keyOverride = nil }
+        } else if c, lost { lost = false }
         lastConnected = c
     }
     var covered: Set<Part> { Self.covered(by: unit) }
@@ -152,7 +160,7 @@ import SwiftUI
     static var section: String { L("perform.focus.section", en: "Perform screen") }
     static var sectionHelp: String { L("perform.focus.section.h", en: "How much Perform shows while you mix. Nothing here changes the sound.") }
     static var hideTitle: String { L("perform.focus.hide", en: "Hide controls my controller has") }
-    static var hideHelp: String { L("perform.focus.hide.h", en: "EQ, faders, tempo, CUE / PLAY, pads, loops and effect controls fold into one line of state per deck, and the waveforms get the room. This is the only place that decides it. The Controls key in Perform's top bar (⌥⌘C) only shows or hides them for now: plugging a controller in or out, or changing this, goes back to what is chosen here.") }
+    static var hideHelp: String { L("perform.focus.hide.h", en: "EQ, faders, tempo, CUE / PLAY, pads, loops and effect controls fold into one line of state per deck, and the waveforms get the room. This is the only place that decides it. The Controls key in Perform's top bar (⌥⌘C) only shows or hides them for now; changing this, or the next launch, goes back to what is chosen here. If your controller drops out while the audio is on, they always come up at once and stay until it is back.") }
     static func hideOption(_ h: PerformFocus.Hide) -> String {
         switch h {
         case .show: return L("perform.focus.hide.never", en: "Always show")
@@ -191,6 +199,7 @@ import SwiftUI
 
 enum PerformFocusText {
     static func beats(_ b: Double) -> String {
+        guard b > 0 else { return "<1" }   // (a loop set by hand, shorter than half a beat)
         if b >= 1 { return b == b.rounded() ? String(Int(b)) : String(b) }
         let d = (1 / b).rounded()
         return d > 0 ? "1/\(Int(d))" : String(b)
