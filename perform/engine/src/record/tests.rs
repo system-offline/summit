@@ -358,3 +358,78 @@ fn crashed_flac_gets_its_length_on_recovery() {
     fs::write(&other, b"fLaC\x00\x00\x00\x22garbage").unwrap();
     assert!(fix_flac(&other).is_err());
 }
+
+/// A disk that is full after half a second of audio, for a recording called "full disk".
+pub(super) fn full_disk(base: &Path, written: u64) -> io::Result<()> {
+    if base.to_string_lossy().contains("full disk") && written > 24_000 * 6 {
+        return Err(io::Error::from(io::ErrorKind::StorageFull));
+    }
+    Ok(())
+}
+
+/// Inputs without hardware: "fake unplugged" plays for 0.4 s, then its stream reports an error; "fake quiet" just stops.
+pub(super) fn fake_input(want: &str) -> Option<InputOpen> {
+    let reports = match want {
+        "fake unplugged" => true,
+        "fake quiet" => false,
+        _ => return None,
+    };
+    let (mut prod, cons) = RingBuffer::new(TAP_CH * 48_000 * RING_SECONDS);
+    let lost = Arc::new(AtomicBool::new(false));
+    let l = lost.clone();
+    std::thread::spawn(move || {
+        for _ in 0..40 {
+            (0..480 * TAP_CH).for_each(|_| prod.push(0.25).unwrap());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        l.store(reports, Ordering::SeqCst);
+    });
+    Some((InputStream { _stream: None }, cons, 48_000, want.into(), Default::default(), lost))
+}
+
+fn ends_by_itself(hub: &RecordHub, secs: u64) -> RecordStatus {
+    let t0 = Instant::now();
+    while hub.status().recording {
+        assert!(t0.elapsed() < Duration::from_secs(secs), "still says it records: {:?}", hub.status());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    hub.status()
+}
+
+#[test]
+fn a_full_disk_ends_the_recording_and_says_so() {
+    let dir = scratch("full");
+    let e = Arc::new(crate::Engine::new(crate::OutputConfig::null(48000)).unwrap());
+    let hub = RecordHub::new(&e);
+    let opts = |name: &str| RecordOptions { dir: dir.clone(), name: Some(name.into()), format: Format::Wav24, cue: false, source: Source::Master };
+    hub.start(opts("before")).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    hub.stop().unwrap();
+    hub.start(opts("full disk")).unwrap();
+    let st = ends_by_itself(&hub, 5);
+    assert_eq!(st.error.as_deref(), Some("the disk is full"));
+    let last = st.last.unwrap();
+    assert!(last.path.contains("full disk"), "the one that just ended: {}", last.path);
+    // The file says what it holds, and so does the list.
+    let (_, _, _, data) = read_wav(Path::new(&last.path));
+    assert_eq!(data.len() as f64 / 6.0 / 48_000.0, last.seconds);
+    assert!(last.seconds > 0.4 && last.seconds < 1.0, "{}", last.seconds);
+    // And the next one starts.
+    hub.start(opts("after")).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(hub.status().recording && hub.status().error.is_none());
+    hub.stop().unwrap();
+}
+
+#[test]
+fn an_input_that_goes_away_ends_the_recording_and_says_so() {
+    let dir = scratch("input");
+    let e = Arc::new(crate::Engine::new(crate::OutputConfig::null(48000)).unwrap());
+    let hub = RecordHub::new(&e);
+    for device in ["fake unplugged", "fake quiet"] {
+        hub.start(RecordOptions { dir: dir.clone(), name: None, format: Format::Wav16, cue: false, source: Source::Input { device: device.into(), left: 0 } }).unwrap();
+        let st = ends_by_itself(&hub, 6);
+        assert_eq!(st.error, Some(format!("{device} was disconnected")));
+        assert!((st.last.unwrap().seconds - 0.4).abs() < 0.01);
+    }
+}

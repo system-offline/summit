@@ -22,6 +22,8 @@ public struct EngineState: Decodable, Sendable {
         public var path: String?
         public var status: String
         public var error: String?
+        /// The file is damaged: this many seconds of it are silence, or missing at the end.
+        public var damaged: Double?
         public var duration: Double
         public var position: Double
         public var playing: Bool

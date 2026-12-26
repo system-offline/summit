@@ -108,7 +108,8 @@ extension PerformModel {
     private func adoptDouble(_ d: Int, from: Int) {
         guard PerformModel.isDeck(d), PerformModel.isDeck(from), let id = trackIDs[from] else { return }
         if d >= deckCount { deckCount = Self.countShowing(d) }
-        setDoubled(d, id: id)
+        setDoubled(d, id: id, from: from)
+        holdDouble(d)
         toasts?.show(PerfS.doubled(from, d))
     }
 

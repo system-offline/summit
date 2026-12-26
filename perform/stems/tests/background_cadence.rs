@@ -114,7 +114,7 @@ fn the_apps_own_work_never_costs_a_buffer() {
         let m = mix.clone();
         // A deck load after the file is read: resample 44.1 -> 48 kHz, waveform, beat phase (engine/src/track.rs).
         Arc::new(Box::new(move || {
-            let d = perform_engine::track::Decoded { samples: m.to_vec(), sample_rate: 44100 };
+            let d = perform_engine::track::Decoded { samples: m.to_vec(), sample_rate: 44100, damaged: 0.0 };
             std::hint::black_box(perform_engine::Track::from_decoded(d, 48000, Some(126.0)).unwrap());
         }))
     };

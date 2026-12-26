@@ -57,6 +57,9 @@ enum PerfS {
     static var stopAudioRec: String { t("stopAudioRec", "Stop audio + REC?") }
     static var stopAudioSureHelp: String { t("stopAudioSureHelp", "A deck is playing. Press again to stop all sound; wait a moment and nothing happens") }
     static func memoryDeleted(_ at: String) -> String { t("memoryDeleted", "Memory cue at {at} deleted", ["at": at]) }
+    static func damaged(_ title: String, _ d: Int, _ secs: Double) -> String {
+        t("damaged", "“{t}” on deck {d} is a damaged file: {s} s of it can't be played", ["t": title, "d": deck(d), "s": String(format: secs < 10 ? "%.1f" : "%.0f", max(secs, 0.1))])
+    }
     static func loadFailed(_ title: String, _ d: Int, _ why: String) -> String { t("loadFailed", "Couldn't load “{t}” onto deck {d}. {why}", ["t": title, "d": deck(d), "why": why]) }
     static func fileMissing(_ p: String) -> String { t("fileMissing", "The file isn't where Summit last saw it ({p}). Reconnect the drive, or rescan the library.", ["p": p]) }
     static var notInLibrary: String { t("notInLibrary", "This track isn't in Summit's library any more.") }

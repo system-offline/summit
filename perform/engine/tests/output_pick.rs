@@ -128,3 +128,15 @@ fn pick_finds_by_uid_then_name_and_falls_back_and_returns() {
     // Following the system default → the pick poll never reopens.
     assert_eq!(pick_poll(&system, &only_mac, Some(&mac.uid), false), None);
 }
+
+/// The system default is DJ gear Summit doesn't know: the room must not get the headphone mix.
+#[test]
+fn dj_gear_as_the_system_default_keeps_the_headphones_apart() {
+    use perform_engine::output::default_layout;
+    let split = OutputLayout::Split { master: 0, phones: 2 };
+    assert_eq!(default_layout("DDJ-FLX4", 4), split);
+    assert_eq!(default_layout("DDJ-FLX10", 4), split);
+    assert_eq!(default_layout("DDJ-200", 2), OutputLayout::Stereo);
+    assert_eq!(default_layout("MacBook Pro Speakers", 2), OutputLayout::Stereo);
+    assert_eq!(default_layout("BlackHole 16ch", 16), OutputLayout::Stereo);
+}

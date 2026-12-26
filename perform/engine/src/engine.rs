@@ -1002,6 +1002,7 @@ impl Engine {
                 path: m.path.clone(),
                 status,
                 error: m.error.clone(),
+                damaged: m.track.as_ref().map(|t| t.damaged).filter(|s| *s > 0.0),
                 duration: if live { s.duration } else { m.track.as_ref().map(|t| t.duration()).unwrap_or(0.0) },
                 position: if live { s.position } else { 0.0 },
                 playing: live && s.playing,

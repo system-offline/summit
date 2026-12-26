@@ -25,14 +25,15 @@ struct AudioOutputChoice: Codable, Equatable {
     var pairs: (master: Int, phones: Int)? { mode == .controller ? (master, phones) : nil }
 
     /// Pick `d` (nil = system default). A known controller pre-fills its pairs and turns on the
-    /// controller layout; a 2-channel device is always stereo.
+    /// controller layout; a 2-channel device is always stereo. Any other device with four outputs or more starts with the
+    /// master on 1–2 and the headphones on 3–4: the headphone mix on 1–2 would play what you cue to the room.
     static func picking(_ d: OutputDeviceEntry?) -> AudioOutputChoice {
         guard let d else { return AudioOutputChoice() }
         var c = AudioOutputChoice(uid: d.uid, name: d.name)
         if let p = d.controller {
             c.mode = .controller; c.master = p.master; c.phones = p.phones
         } else if d.channels >= 4 {
-            c.mode = .stereo; c.master = 0; c.phones = 2
+            c.mode = .controller; c.master = 0; c.phones = 2
         }
         return c
     }

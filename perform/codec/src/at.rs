@@ -73,6 +73,11 @@ fn fourcc_str(v: u32) -> String {
     v.to_be_bytes().iter().map(|&c| if c.is_ascii_graphic() || c == b' ' { c as char } else { '?' }).collect()
 }
 
+/// A read error with this many frames decoded, of `total`: more than a stub is missing (a file may end in half a packet).
+fn stopped_early(frames: usize, total: i64, rate: f64) -> bool {
+    total <= 0 || (frames as f64) < total as f64 - rate
+}
+
 pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
     use std::os::unix::ffi::OsStrExt;
     let b = path.as_os_str().as_bytes();
@@ -145,6 +150,9 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
                 if out.is_empty() {
                     return Err(DecodeError::Decode(format!("Core Audio read failed ({})", fourcc_str(s as u32))));
                 }
+                if stopped_early(out.len() / out_ch, total, rate) {
+                    return Err(DecodeError::Read(format!("Core Audio: {}", fourcc_str(s as u32))));
+                }
                 break;
             }
             if n == 0 {
@@ -178,8 +186,20 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
                 trim_start: 0,
                 valid_frames: Some(frames),
                 sample_rate: rate.round() as u32,
+                damaged_frames: 0,
                 gapless_basis: "Core Audio".into(),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_read_error_in_the_middle_is_no_short_track() {
+        let s = |x: f64| (x * 44_100.0) as usize;
+        assert!(super::stopped_early(s(120.0), s(300.0) as i64, 44_100.0));
+        assert!(super::stopped_early(s(120.0), 0, 44_100.0), "length unknown");
+        assert!(!super::stopped_early(s(299.9), s(300.0) as i64, 44_100.0), "the last packet only");
     }
 }
