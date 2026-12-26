@@ -158,7 +158,7 @@ impl PreparedShow {
             })
             .collect();
         let has_build = compiled.show.tracks.iter().any(|t| t.cues.iter().any(|c| matches!(c.effect, Some(crate::show::Effect::Build(_)))));
-        let caps = venue.fixtures.iter().map(crate::blocks::Caps::of).collect();
+        let caps = crate::blocks::Caps::of_rig(venue);
         let b2 = crate::blocks2::ShowExtras::of(&compiled.show); // [blocks2]
         PreparedShow { compiled, groups, has_build, caps, b2 }
     }

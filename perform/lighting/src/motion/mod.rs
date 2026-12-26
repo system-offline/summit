@@ -360,6 +360,13 @@ pub struct MotionFx {
     /// Crisp architectural hard edges: zero feathering and hard binary cutoffs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub snap: bool,
+    /// [restraint] The picture stands still for this many beats from `origin` (its moment `hold_at`), then moves.
+    /// While it stands it only dips between the kicks in `steps`: no floor pump, no travel.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hold: f32,
+    /// The moment of the move (beats from its start) the held picture is taken from.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hold_at: f32,
 }
 
 impl MotionFx {
@@ -388,7 +395,30 @@ impl MotionFx {
             pump: 0.0,
             walk: false,
             snap: false,
+            hold: 0.0,
+            hold_at: 0.0,
         }
+    }
+
+    /// [restraint] Stand still for the first `beats`, in the moment of the move that lights closest to half of its
+    /// fixtures (`bars` = as the pixel bars draw it).
+    pub fn hold_for(&mut self, beats: f32, bars: bool) {
+        let mut probe = self.clone();
+        (probe.origin, probe.delay, probe.hold, probe.pump, probe.floor) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let share = |at: f32| -> f32 {
+            let (cols, rows) = if bars { (5, 8) } else { (10, 1) };
+            let mut sum = 0.0;
+            for c in 0..cols {
+                for r in 0..rows {
+                    let y = bars.then(|| (r as f32 + 0.5) / rows as f32);
+                    sum += look(&probe, at as f64, index_x(c, cols), y, [255.0; 6]).1;
+                }
+            }
+            sum / (cols * rows) as f32
+        };
+        // two cycles: an answering group only plays in the second
+        let at = (0..64).map(|k| (k as f32 + 0.5) / 32.0 * self.period).min_by(|a, b| (share(*a) - 0.5).abs().total_cmp(&(share(*b) - 0.5).abs()));
+        (self.hold, self.hold_at) = (beats, at.unwrap_or(0.0));
     }
 
     /// Tasteful defaults per shape (close-ups, the generator's starting point).
@@ -1193,6 +1223,8 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
     // walking: the picture stands still from kick to kick, and falls with it
     let walks = fx.walk && fx.shape != Shape::Groove;
     let tb = if walks { tb.floor() + 0.5 } else { tb };
+    let held = fx.hold > 0.0 && fx.shape != Shape::Groove && (0.0..fx.hold as f64).contains(&beats);
+    let tb = if held { fx.hold_at as f64 } else { tb };
     let (lv, ci) = match y {
         Some(y) => cell(fx, tb, x, y),
         None if fx.bars == BarMode::Across => row(fx, tb - 0.5 * fx.lag as f64, x),
@@ -1210,12 +1242,18 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
             ((sum / 5.0 * 1.6).min(1.0), ci)
         }
     };
-    let lv = if walks { lv * (1.0 - 0.8 * (beats - beats.floor()) as f32) } else { lv };
+    let lv = if held {
+        if fx.steps.is_empty() { lv } else { lv * (0.72 + 0.28 * kick(fx, beats)) }
+    } else if walks {
+        lv * (1.0 - 0.8 * (beats - beats.floor()) as f32)
+    } else {
+        lv
+    };
     let n = fx.colors.len();
     let heads = if fx.wash && n > 1 { n - 1 } else { n };
     let hc = if heads == 0 { base } else { fx.colors[ci.rem_euclid(heads as i64) as usize].to_f() };
     let mut floor = fx.floor.clamp(0.0, 1.0);
-    if fx.pump > 0.0 && fx.shape != Shape::Groove {
+    if fx.pump > 0.0 && !held && fx.shape != Shape::Groove {
         floor = (floor + fx.pump * kick(fx, beats)).min(1.0);
     }
     if floor <= 0.0 {
@@ -1411,6 +1449,19 @@ mod tests {
                     assert!((l[i] - l[9 - i]).abs() < 1e-4, "{shape:?} beat {}: {l:?}", k as f64 * 0.23);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_held_picture_stands_still_then_moves() {
+        for shape in Shape::ALL.into_iter().filter(|s| !matches!(s, Shape::Groove | Shape::ColourSweep)) {
+            let mut fx = MotionFx::preset(shape);
+            (fx.mirror, fx.snap, fx.period) = (true, true, 4.0);
+            fx.hold_for(16.0, false);
+            let first = levels(&fx, 0.0, 10);
+            assert!(first.iter().any(|l| *l > 0.3), "{shape:?} holds a lit picture: {first:?}");
+            assert!((1..64).all(|k| levels(&fx, k as f64 * 0.25, 10) == first), "{shape:?} stands still");
+            assert!((64..96).any(|k| levels(&fx, k as f64 * 0.25, 10) != first), "{shape:?} moves again");
         }
     }
 

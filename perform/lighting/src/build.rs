@@ -68,6 +68,23 @@ pub struct BuildParams {
     /// 5 = half-stage call-and-response march.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub style: u8,
+    /// [restraint] White and the whole rig wait for the drop: the strobe flashes in the build's own colour, on the
+    /// inner 60 % of the stage, and the chase runs by stage position (`place`). Generated builds only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held_back: bool,
+}
+
+/// Fixtures across the stage a held-back build is drawn on.
+pub(crate) const STAGE: usize = 10;
+
+/// The (index, count) `build_frame` gets for a fixture at `stage` place 0..9, `j` of `n` in its group. A
+/// group can list its fixtures in any order ("all" = wedges, then bars from the centre), so a held-back build goes
+/// by position and stays mirrored.
+pub fn place(bp: &BuildParams, stage: Option<u8>, j: usize, n: usize) -> (usize, usize) {
+    match stage {
+        Some(s) if bp.held_back => ((s as usize).min(STAGE - 1), STAGE),
+        _ => (j, n),
+    }
 }
 
 fn is_zero(x: &f32) -> bool {
@@ -80,7 +97,7 @@ fn is_zero_u8(x: &u8) -> bool {
 
 impl Default for BuildParams {
     fn default() -> Self {
-        BuildParams { intensity: one(), strobe: 0.6, movement: 0.6, tension: false, desaturate: 0.8, release: BuildRelease::Hit, fog: true, colors: vec![], hit_beats: 0.0, ramp: vec![], user: false, style: 0 }
+        BuildParams { intensity: one(), strobe: 0.6, movement: 0.6, tension: false, desaturate: 0.8, release: BuildRelease::Hit, fog: true, colors: vec![], hit_beats: 0.0, ramp: vec![], user: false, style: 0, held_back: false }
     }
 }
 
@@ -139,6 +156,12 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
             _ => {}
         }
     }
+    // [restraint] the outer fifth on each side stays dark
+    let out = if bp.held_back { n / 5 } else { 0 };
+    if idx < out || idx + out >= n {
+        return Look { color: base.color, intensity: 0.0 };
+    }
+    let (idx, n) = (idx - out, n - 2 * out);
     // colour: zero-allocation scan over non-black chase colours (never index Color::BLACK as a static odd/even mask)
     let is_lit = |c: &Color| c.r > 0 || c.g > 0 || c.b > 0 || c.w > 0 || c.a > 0 || c.uv > 0;
     let n_active = bp.colors.iter().filter(|c| is_lit(c)).count();
@@ -239,7 +262,7 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
             let depth = (x * s / 0.8).min(1.0); // full gating over the last fifth at strobe 1
             let gated = if on { 1.0 } else { 0.0 };
             level = level * (1.0 - depth) + gated * depth;
-            if on && depth > 0.0 {
+            if on && depth > 0.0 && !bp.held_back {
                 // the flash is white, not a blend: a part-white red is pink (the level ramps with depth)
                 color = WHITE;
             }

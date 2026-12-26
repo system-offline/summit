@@ -110,3 +110,10 @@ Motion (Auto / Off and one chip per move, remembered).
 `cargo run --release -p perform_lighting --example motion_strip -- moves <outdir> [shape] [kind]` writes a
 contact sheet per move (wedges as a row, bars as columns of cells, time left to right);
 `… motion_strip -- show <show.json> <out.ppm> <from beat> [beats] [step]` does the same for a stretch of a show.
+
+## Restraint in drops and builds
+
+- **Mirrored:** every move in a drop runs on both halves of the stage together. One light crossing the whole stage is kept for the last phrase of a drop with three or more.
+- **Held pictures:** every other phrase of a drop opens on one still picture for its first half (`hold`, `hold_at`), then moves. Groove lock and the colour sweep are never held.
+- **One pass a bar** in drops under the flash limit, unless Chase speed is above 1.
+- **Builds hold back** (`BuildParams.held_back`, generated builds only): the strobe stays in the build's own colour, on the inner 60 % of the stage, by stage position. White and the full rig wait for the drop. With schemes off, a build still washes to white.

@@ -1488,6 +1488,14 @@ impl Director {
             }
         }
         f.origin = a0;
+        // [restraint] drops are mirrored; one light crossing the whole stage is an accent, kept for the last phrase
+        // of a long one
+        let one_way = x.n >= 3 && x.ci + 1 == x.n;
+        let mut text = text;
+        if peak && !one_way && !f.mirror && !f.shape.centred() {
+            f.mirror = true;
+            text.push_str("; mirrored, both halves of the stage together");
+        }
         // width follows the variation (sparse statements stay near the centre, builds open up)
         let lerp = |q: (f32, f32), t: f32| q.0 + (q.1 - q.0) * t.clamp(0.0, 1.0);
         f.spread = match v.kind {
@@ -1555,6 +1563,9 @@ impl Director {
                 wfx.wash = true;
             }
         }
+        // [restraint] every other phrase of a drop opens on one held picture, and moves from its middle
+        let hold = (((a1 - a0) / 8.0).floor() * 4.0) as f32;
+        let holds = peak && x.ci % 2 == 0 && hold >= 4.0 && !matches!(mv, Move::Groove | Move::ColourSweep);
         // [flash] Under the flash limit, keep musical periods inside 3 flashes/s without freezing
         // continuous sweeps via `walk`. Drop kick `pump` whenever a fast or multi-pass move would
         // double-flash between beats; single-pass 1-bar+ moves stay under 3/s with a beat-locked kick.
@@ -1575,14 +1586,17 @@ impl Director {
                     | Move::CornerStab
                     | Move::SplitWall
             );
-            let min_p = if multi_pass { 4.0 } else { 2.0 };
+            // [restraint] one pass a bar in a drop, unless Chase speed asks for more
+            let min_p = if multi_pass || (peak && self.chase_speed <= 1.0) { 4.0 } else { 2.0 };
             if wfx.period < min_p {
                 wfx.period = min_p;
                 bfx.period = min_p;
             }
             if wfx.pump > 0.0 && (multi_pass || wfx.period < 4.0) {
                 wfx.pump = 0.0;
-                wfx.steps.clear();
+                if !holds {
+                    wfx.steps.clear();
+                }
             }
         }
         // Guarantee bars never get a dim grey floor wash under any branch
@@ -1599,6 +1613,11 @@ impl Director {
         if mv == Move::CrossX {
             // True X-motion: wedges sweep one direction while bars sweep the opposite
             bfx.reverse = !wfx.reverse;
+        }
+        if holds {
+            wfx.hold_for(hold, false);
+            bfx.hold_for(hold, true);
+            text.push_str(&format!("; stands still for the first {} bars, then moves", hold / 4.0));
         }
         (wfx, bfx, text)
     }
@@ -1621,6 +1640,7 @@ impl Director {
         f.duty = 1.0;
         f.tail = 0.3;
         f.reverse = self.shape == S::Linear;
+        f.mirror = true; // [restraint]
         f.origin = a0;
         f.colors = vec![c];
         Some(f)
