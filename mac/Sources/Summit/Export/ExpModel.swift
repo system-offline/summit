@@ -161,8 +161,9 @@ final class ExpModel {
     var selected: Set<Int64> = []
     var volumes: [ExpVolume] = []
     /// The USB target: a mounted volume's path, or a folder the user dropped / picked.
-    var usbPath: String?
+    var usbPath: String? { didSet { if usbPath != oldValue { replaceForeign = false } } }
     var xmlPath: String?
+    /// "Replace it", for the stick chosen now: another stick, or this one pulled out, asks again.
     var replaceForeign = false
     var deviceLibrary = true
     var oneLibrary = true
@@ -235,7 +236,12 @@ final class ExpModel {
     func refreshVolumes() async {
         guard let core else { return }
         volumes = (try? await Self.call(core, "export.volumes", as: [ExpVolume].self)) ?? []
+        volumesChanged()
         if usbPath == nil, volumes.count == 1 { usbPath = volumes[0].path }
+    }
+
+    func volumesChanged() {
+        if let p = usbPath, !volumes.contains(where: { $0.path == p }) { replaceForeign = false }
     }
 
     func preview() {

@@ -26,7 +26,14 @@ final class PlaylistsUI {
     var closed: Set<Int> { didSet { save() } }
     /// Closed rekordbox folder keys ("rb", "rb/Gig/Warmup").
     var closedRB: Set<String> { didSet { save() } }
-    var renaming: RenameTarget?
+    var renaming: RenameTarget? {
+        didSet { if let id = headerRename, renaming != .playlist(id) { headerRename = nil } }
+    }
+    /// The playlist whose name is edited in the header (the pencil, the title, the … menu, or a row that isn't in the
+    /// list). Any other rename is edited in the list's row. Only one of the two opens a field: when both did, the
+    /// second took the keyboard from the first, which ended the rename and closed both.
+    private(set) var headerRename: Int?
+    func renameInHeader(_ id: Int) { headerRename = id; renaming = .playlist(id) }
     var dragging: PlaylistDragItem? { didSet { if dragging != nil { watchDragEnd() } } }
     /// rekordbox status (refreshed after export / import / mirror, and every 20 s while mirroring).
     var rekordbox: RekordboxStatus?

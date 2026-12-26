@@ -193,6 +193,10 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         hintsHeight = PLHintsCell.measure(folders: p.showFolderHint, width: table.bounds.width)
         if first { hintsCell.configure(folders: p.showFolderHint, width: 280) }   // drawn when it scrolls in (text pre-shaped by PLTextWarm)
         let structural = new != items
+        // The row being renamed goes (deleted elsewhere, its folder closed) or the whole list reloads: save it first.
+        if structural, let e = editingRow, !new.contains(where: { Self.isRow($0, of: items[e]) }) || new.difference(from: items).count >= 40 {
+            finishEditing()
+        }
         let old = items
         items = new
         if first || structural {
@@ -217,7 +221,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         lastStamp = p.stamp; lastSelected = p.selected
         if p.renaming != lastRenaming {
             lastRenaming = p.renaming
-            if let r = p.renaming { beginEditing(r) }
+            if let r = p.renaming { beginEditing(r) } else { finishEditing() }
         }
     }
 
@@ -226,7 +230,9 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         let vis = table.rows(in: table.visibleRect)
         guard vis.length > 0 else { return }
         let range = vis.location..<min(vis.location + vis.length, items.count)
-        table.reloadData(forRowIndexes: IndexSet(integersIn: range), columnIndexes: [0])
+        var rows = IndexSet(integersIn: range)
+        if let e = editingRow { rows.remove(e) }   // a new cell would close the field being typed into
+        table.reloadData(forRowIndexes: rows, columnIndexes: [0])
         refreshRowViews(Array(range))
     }
 
@@ -368,7 +374,7 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
     func hover(_ row: Int, _ inside: Bool) {
         if inside { hoverRow = row } else if hoverRow == row { hoverRow = -1 }
-        guard let table, row >= 0, row < items.count else { return }
+        guard let table, row >= 0, row < items.count, row != editingRow else { return }
         if case .row(.folder) = items[row] { table.reloadData(forRowIndexes: [row], columnIndexes: [0]) }   // hover buttons
         if items[row] == .new { table.reloadData(forRowIndexes: [row], columnIndexes: [0]) }
     }
@@ -414,18 +420,48 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
     var editing: (target: RenameTarget, initial: String)?
 
+    static func key(_ t: RenameTarget) -> String {
+        switch t {
+        case .playlist(let id): return String(id)
+        case .folder(let id): return "folder:\(id)"
+        }
+    }
+    /// The row whose name is being typed: not reloaded meanwhile.
+    var editingRow: Int? { editing.flatMap { row(forKey: Self.key($0.target)) } }
+    /// Same playlist / folder (a folder row also holds its count and open state).
+    private static func isRow(_ a: PLTreeItem, of b: PLTreeItem) -> Bool {
+        guard case .row(let x) = a, case .row(let y) = b else { return false }
+        return key(x) == key(y)
+    }
+    /// Ends the open edit, saving what was typed, as a click elsewhere does.
+    func finishEditing() {
+        guard editing != nil else { return }
+        table?.window?.makeFirstResponder(table)
+        editing = nil
+    }
+
     func beginEditing(_ t: RenameTarget) {
         guard let table else { return }
-        let key: String, initial: String
+        finishEditing()   // another row's: saved under its own name before this one starts
+        if case .playlist(let id) = t, ui.headerRename == id { return }   // the header has it
+        let initial: String
         switch t {
-        case .playlist(let id): key = String(id); initial = playlistByID[id]?.name ?? ""
-        case .folder(let id): key = "folder:\(id)"; initial = folderByID[id]?.name ?? ""
+        case .playlist(let id): initial = playlistByID[id]?.name ?? ""
+        case .folder(let id): initial = folderByID[id]?.name ?? ""
         }
-        guard let r = row(forKey: key) else { return }
+        guard let r = row(forKey: Self.key(t)) else {
+            // Not in the list (its folder is closed): the header takes the open playlist's; nothing else can show a field.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.ui.renaming == t else { return }
+                if case .playlist(let id) = t, self.parent?.selected == String(id) { self.ui.renameInHeader(id) } else { self.ui.renaming = nil }
+            }
+            return
+        }
         table.scrollRowToVisible(r)
         editing = (t, initial)
         DispatchQueue.main.async { [weak self] in
-            guard let self, let table = self.table, let cell = table.view(atColumn: 0, row: r, makeIfNecessary: true) as? PLTreeCell else { return }
+            guard let self, let table = self.table, self.editing?.target == t, let r = self.editingRow,
+                  let cell = table.view(atColumn: 0, row: r, makeIfNecessary: true) as? PLTreeCell else { return }
             cell.name.delegate = self
             cell.startEditing(initial)
         }
@@ -434,7 +470,8 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
     func controlTextDidEndEditing(_ obj: Notification) {
         guard let field = obj.object as? NSTextField, let e = editing else { return }
         editing = nil
-        let cancelled = (obj.userInfo?["NSTextMovement"] as? Int) == NSTextMovement.cancel.rawValue
+        let movement = obj.userInfo?["NSTextMovement"] as? Int
+        let cancelled = movement == NSTextMovement.cancel.rawValue
         let t = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         (field.superview as? PLTreeCell)?.endEditing()
         if !cancelled, !t.isEmpty, t != e.initial, let store {
@@ -444,7 +481,8 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
             }
         }
         if ui.renaming == e.target { ui.renaming = nil }
-        table?.window?.makeFirstResponder(table)
+        // Return: back to the list. A click in another field keeps the keyboard there.
+        if movement == NSTextMovement.return.rawValue { table?.window?.makeFirstResponder(table) }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {

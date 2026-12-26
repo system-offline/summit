@@ -186,6 +186,11 @@ import SummitUI
 @MainActor final class PLSmartLineView: NSView, NSTextFieldDelegate {
     unowned let editor: PLSmartEditorView
     var m: SmartEditorModel { editor.m }
+    /// This line's node where it is now: lines are reused, and removing one above moves the ones below. The menus used to
+    /// keep the place they were built with and changed the rule that had taken it.
+    private var edit: (@escaping (inout SmartNode) -> Void) -> Void {
+        { [weak self] f in guard let self else { return }; self.m.edit(self.path, f) }
+    }
     private(set) var nodeID: AnyHashable = 0
     private var path: [Int] = []
     private var depth = 0
@@ -252,8 +257,9 @@ import SummitUI
     }
 
     private func buildControls() {
-        let n = node, p = path, m = m, library = editor.app.library
+        let n = node, m = m, library = editor.app.library
         // Fields being typed into keep their view (and caret): only rebuild when the line's shape changed.
+        let edit = self.edit
         let key = "\(n.isGroup)|\(n.field.rawValue)|\(n.never)"
         if key == shapeKey, !controls.isEmpty {
             updateValues()
@@ -265,7 +271,7 @@ import SummitUI
         var c: [NSView] = []
         if n.isGroup {
             c.append(menuButton(n.any ? SmartS.any : SmartS.all, weight: .semibold) {
-                [.action(SmartS.all) { m.edit(p) { $0.any = false } }, .action(SmartS.any) { m.edit(p) { $0.any = true } }]
+                [.action(SmartS.all) { edit { $0.any = false } }, .action(SmartS.any) { edit { $0.any = true } }]
             })
             if !SmartS.ofThese.isEmpty { c.append(muted(SmartS.ofThese)) }
         } else {
@@ -274,7 +280,7 @@ import SummitUI
                 for (i, group) in SmartField.menu.enumerated() {
                     if i > 0 { items.append(.divider) }
                     for f in group {
-                        items.append(.action(f.label) { m.edit(p) { x in let keepNot = x.not; let id = x.id; x = .rule(f, not: keepNot); x.id = id } })
+                        items.append(.action(f.label) { edit { x in let keepNot = x.not; let id = x.id; x = .rule(f, not: keepNot); x.id = id } })
                     }
                 }
                 return items
@@ -284,12 +290,12 @@ import SummitUI
                 c.append(menuButton(Self.tagTitle(n.value)) {
                     m.fields.categories.map { cat in
                         .submenu(cat.name, cat.tags.map { t in
-                            .action("\(t.parent.map { "\($0) › " } ?? "")\(t.name)  (\(t.count))") { m.edit(p) { $0.value = "\(cat.name):\(t.name)" } }
+                            .action("\(t.parent.map { "\($0) › " } ?? "")\(t.name)  (\(t.count))") { edit { $0.value = "\(cat.name):\(t.name)" } }
                         })
                     }
                 })
             case .text:
-                c.append(PLPopUp([SmartS.contains, SmartS.isOp], selected: n.op == "is" ? 1 : 0) { i in m.edit(p) { $0.op = i == 1 ? "is" : "contains" } })
+                c.append(PLPopUp([SmartS.contains, SmartS.isOp], selected: n.op == "is" ? 1 : 0) { i in edit { $0.op = i == 1 ? "is" : "contains" } })
                 c.append(field(n.value, placeholder: "", mono: false, width: 220, tag: 0))
             case .range:
                 c.append(field(n.min.map(SmartNodeFormat.n) ?? "", placeholder: SmartS.min, mono: true, width: 52, tag: 1))
@@ -304,7 +310,7 @@ import SummitUI
                 c.append(field(n.days.map(SmartNodeFormat.n) ?? "", placeholder: "30", mono: true, width: 52, tag: 3))
                 c.append(muted(SmartS.days))
             case .lastPlayed:
-                c.append(PLPopUp([SmartS.within, SmartS.never], selected: n.never ? 1 : 0) { i in m.edit(p) { $0.never = i == 1 } })
+                c.append(PLPopUp([SmartS.within, SmartS.never], selected: n.never ? 1 : 0) { i in edit { $0.never = i == 1 } })
                 if !n.never {
                     c.append(field(n.days.map(SmartNodeFormat.n) ?? "", placeholder: "30", mono: true, width: 52, tag: 3))
                     c.append(muted(SmartS.days))
@@ -316,8 +322,8 @@ import SummitUI
             case .pair:
                 c.append(muted(SmartS.pairWith))
                 c.append(menuButton(n.value.isEmpty ? SmartS.anyPair : (library.track(id: n.value)?.title ?? n.value)) { [weak self] in
-                    var items: [TrackMenuItem] = [.action(SmartS.anyPair) { m.edit(p) { $0.value = "" } }, .divider]
-                    for t in self?.pairedTracks ?? [] { items.append(.action("\(t.title) — \(t.artist)") { m.edit(p) { $0.value = t.id } }) }
+                    var items: [TrackMenuItem] = [.action(SmartS.anyPair) { edit { $0.value = "" } }, .divider]
+                    for t in self?.pairedTracks ?? [] { items.append(.action("\(t.title) — \(t.artist)") { edit { $0.value = t.id } }) }
                     return items
                 })
             case .flag:
@@ -358,12 +364,12 @@ import SummitUI
     static func tagTitle(_ v: String) -> String { v.isEmpty ? SmartS.pickTag : (v.split(separator: ":", maxSplits: 1).last.map(String.init) ?? v) }
 
     private func multi(_ chosen: [String], all: [String], empty: String) -> PLMenuButton {
-        let p = path, m = m
+        let edit = self.edit
         return menuButton(chosen.isEmpty ? empty : chosen.map { $0.uppercased() }.joined(separator: " / ")) { [weak self] in
             let now = self?.node.values ?? chosen
             return all.map { k in
                 .action(k.uppercased(), symbol: now.contains(k) ? "checkmark" : nil) {
-                    m.edit(p) { n in if let i = n.values.firstIndex(of: k) { n.values.remove(at: i) } else { n.values.append(k) } }
+                    edit { n in if let i = n.values.firstIndex(of: k) { n.values.remove(at: i) } else { n.values.append(k) } }
                 }
             }
         }

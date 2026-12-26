@@ -134,6 +134,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
 
     func refresh() {
         scheduled = false
+        if let old = renamingID, old != state.renaming { commitRename() }   // before its row is reused or renumbered
         withObservationTracking { apply() } onChange: { [weak self] in
             onMainLoop { self?.scheduleRefresh() }
         }
@@ -289,8 +290,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     }
 
     @objc private func doubleClicked() {
-        let i = table.menuRow
-        table.menuRow = -1
+        let i = table.clickedRow   // `menuRow` is the right-clicked one
         guard i >= 0, i < rows.count, case let .playlist(id, _) = rows[i], let p = playlists?.playlist(id), !p.isRekordboxMirror else { return }
         state.renaming = id
     }
@@ -338,6 +338,14 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     // MARK: rename (inline NSTextField)
 
     private var renamingRow = -1
+    /// The playlist whose name the open field holds (`state.renaming` may already be the next one).
+    private var renamingID: Int?
+    /// Ends the open edit, saving what was typed.
+    private func commitRename() {
+        guard renamingID != nil else { return }
+        table.window?.makeFirstResponder(table)
+        renamingID = nil
+    }
     private func editing(_ id: Int) -> Bool {
         guard renamingRow >= 0, renamingRow < rows.count, case .playlist(id, _) = rows[renamingRow],
               let c = table.view(atColumn: 0, row: renamingRow, makeIfNecessary: false) as? SidebarCell else { return false }
@@ -346,15 +354,19 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     private func beginRename(row i: Int) {
         guard i < rows.count, case let .playlist(id, _) = rows[i], state.renaming == id,
               let c = table.view(atColumn: 0, row: i, makeIfNecessary: true) as? SidebarCell else { return }
+        if renamingID == id, c.name.currentEditor() != nil { return }   // open already: keep what's typed
+        commitRename()
         renamingRow = i
+        renamingID = id
         c.beginEditing()
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
-        guard let f = obj.object as? NSTextField, let id = state.renaming else { return }
+        guard let f = obj.object as? NSTextField, let id = renamingID else { return }
+        renamingID = nil
         let cancelled = (obj.userInfo?["NSTextMovement"] as? Int) == NSTextMovement.cancel.rawValue
         let n = f.stringValue.trimmingCharacters(in: .whitespaces)
-        state.renaming = nil
+        if state.renaming == id { state.renaming = nil }
         renamingRow = -1
         if !cancelled, !n.isEmpty, n != playlists?.playlist(id)?.name { playlists?.rename(id, to: n) }
         f.isEditable = false
@@ -363,6 +375,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         if sel == #selector(NSResponder.cancelOperation(_:)) {
+            renamingID = nil
             state.renaming = nil
             renamingRow = -1
             (control as? NSTextField)?.abortEditing()
