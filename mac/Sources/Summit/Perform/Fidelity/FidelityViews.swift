@@ -38,7 +38,7 @@ struct FidelityDeckDot: View {
         .buttonStyle(.plain)
         .help(FidS.dotHelp(level, top))
         .accessibilityLabel(FidS.title + " " + level)
-        .popover(isPresented: $open, arrowEdge: .bottom) { FidelityDeckPopover(d: d).frame(width: 440) }
+        .framedPopover("fidelity deck", isPresented: $open) { FidelityDeckPopover(d: d).frame(width: 440) }
         .onAppear { fid.start() }
         .uiAnchor("perf.fidelity.\(d)")
     }

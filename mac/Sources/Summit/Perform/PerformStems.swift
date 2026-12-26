@@ -162,7 +162,7 @@ struct PerformStemPads: View {
             }
             Spacer(minLength: 0)
             IconButton("info.circle", size: 11, help: StemS.infoHelp) { showInfo.toggle() }
-                .popover(isPresented: $showInfo, arrowEdge: .bottom) { PerformStemsInfo(d: d).frame(width: 360) }
+                .framedPopover("stems info", isPresented: $showInfo) { PerformStemsInfo(d: d).frame(width: 360) }
         }
         .onAppear { stems.start() }
         .background(ScreenActiveHook { on in stems.setShown(d, on) })   // [zerocopy] no stems poll behind another screen

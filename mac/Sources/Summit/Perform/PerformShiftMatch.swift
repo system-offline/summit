@@ -334,7 +334,7 @@ struct PerformShiftControls: View {
                               reason: reason, help: PerfShiftS.help, height: 24,
                               onRefuse: { model.refuse(nil, $0) }) { state.onlyShift.toggle() }
             IconButton("slider.horizontal.3", size: 11, help: PerfShiftS.options) { showOptions.toggle() }
-                .popover(isPresented: $showOptions, arrowEdge: .bottom) { options }
+                .framedPopover("shift options", isPresented: $showOptions) { options }
         }
         .task { await store.runDemo(model, library) }
     }

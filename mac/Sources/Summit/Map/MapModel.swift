@@ -846,10 +846,12 @@ extension MapModel: MapCanvasDelegate {
             item(MapStr.wholeMap, "arrow.down.right.and.arrow.up.left") { [weak self] in self?.fitAll() }
             if has3D { item(threeD ? "2D" : MapStr.threeD, "cube") { [weak self] in self?.toggle3D() } }
             if !selection.isEmpty { item(MapStr.clearSelection, "xmark.circle") { [weak self] in self?.clearSelection() } }
+            #if DEBUG
             m.addItem(.separator())
             let perf = ClosureMenuItem(title: MapStr.frameTimes) { [weak self] in guard let self else { return }; self.setPerfHUD(!self.showPerf) }
             perf.state = showPerf ? .on : .off
             m.addItem(perf)
+            #endif
         }
         return m
     }

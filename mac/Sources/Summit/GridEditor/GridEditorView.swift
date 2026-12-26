@@ -237,8 +237,7 @@ struct GridEditorView: View {
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
-                    Text("\(i + 1)").font(Typo.label(11)).foregroundStyle(c == nil ? col : auto ? Tokens.hi : Tokens.ink)
-                    Text(GES.rbSlot(i)).font(Typo.label(8.5)).foregroundStyle((c == nil || auto ? Tokens.faint : Tokens.ink.opacity(0.6)))
+                    Text(performPadLetter(i)).font(Typo.label(11)).foregroundStyle(c == nil ? col : auto ? Tokens.hi : Tokens.ink)
                     Spacer(minLength: 0)
                     if auto { Text(GES.auto).font(Typo.label(8)).foregroundStyle(Tokens.cyan) }
                 }
@@ -261,7 +260,7 @@ struct GridEditorView: View {
         .buttonStyle(.plain)
         .help(c.map { GES.padSetHelp(i, GES.time($0.startMs / 1000), auto: auto) } ?? GES.padEmptyHelp(i))
         .contextMenu { padMenu(i, c) }
-        .popover(isPresented: Binding(get: { renamingPad == i }, set: { if !$0 { renamingPad = nil } }), arrowEdge: .bottom) {
+        .framedPopover("rename pad", isPresented: Binding(get: { renamingPad == i }, set: { if !$0 { renamingPad = nil } })) {
             renameField { if let c = model.hotCue(i) { model.renameCue(c, renameText) }; renamingPad = nil }
         }
         .uiAnchor("ge.pad.\(i)")
@@ -420,7 +419,7 @@ struct GridEditorView: View {
     static func cueTag(_ c: CoreCue) -> String {
         switch c.kind {
         case "load": return "CUE"
-        case "hot": return "\(max(0, min(c.slot ?? 0, 7)) + 1)"
+        case "hot": return performPadLetter(c.slot ?? 0)
         default: return c.endMs != nil ? "LOOP" : "MEM"
         }
     }
@@ -674,24 +673,23 @@ enum GES {
     static func hotCount(_ n: Int) -> String { L("ge.hotCount", en: "{n} of 8", ["n": n]) }
     static var padsEmptyHint: String { L("ge.padsEmpty", en: "No hot cues yet: click a pad (or press 1–8) to save the playhead there. Right-click the waveform to place one anywhere.") }
     static var padsHint: String { L("ge.padsHint", en: "Click a set pad to jump there, an empty one to save the playhead · right-click to rename, recolor or delete · ⇧-click deletes") }
-    static func rbSlot(_ i: Int) -> String { String(UnicodeScalar(UInt8(65 + max(0, min(i, 7))))) }
     static var padEmpty: String { L("ge.padEmpty", en: "empty") }
     static func padSetHelp(_ i: Int, _ at: String, auto: Bool) -> String {
-        L("ge.padSetHelp", en: "Hot cue {n} (rekordbox {l}) at {at}{auto}: click or press {n} to jump there. ⇧-click deletes; right-click for more. Same pad {n} on the decks and the controller.",
-          ["n": i + 1, "l": rbSlot(i), "at": at, "auto": auto ? L("ge.padAutoNote", en: ", placed by Summit") : ""])
+        L("ge.padSetHelp", en: "Hot cue {l} at {at}{auto}: click or press {n} to jump there. ⇧-click clears; right-click for more. Same pad {l} on the decks and the controller.",
+          ["n": i + 1, "l": performPadLetter(i), "at": at, "auto": auto ? L("ge.padAutoNote", en: ", placed by Summit") : ""])
     }
     static func padEmptyHelp(_ i: Int) -> String {
-        L("ge.padEmptyHelp", en: "Hot cue {n} (rekordbox {l}) is empty: click or press {n} to save the playhead here. Same pad {n} on the decks and the controller.", ["n": i + 1, "l": rbSlot(i)])
+        L("ge.padEmptyHelp", en: "Hot cue {l} is empty: click or press {n} to save the playhead here. Same pad {l} on the decks and the controller.", ["n": i + 1, "l": performPadLetter(i)])
     }
     static var jumpHere: String { L("ge.jumpHere", en: "Jump here") }
     static var jumpHelp: String { L("ge.jumpHelp", en: "Click to jump here") }
     static var moveToPlayhead: String { L("ge.moveToPlayhead", en: "Move to the playhead") }
     static var rename: String { L("ge.rename", en: "Rename…") }
     static var colour: String { L("ge.colour", en: "Color") }
-    static func deletePad(_ i: Int) -> String { L("ge.deletePad", en: "Delete hot cue {n}", ["n": i + 1]) }
-    static func setPadHere(_ i: Int) -> String { L("ge.setPadHere", en: "Set hot cue {n} at the playhead", ["n": i + 1]) }
+    static func deletePad(_ i: Int) -> String { L("ge.deletePad", en: "Clear hot cue {l}", ["l": performPadLetter(i)]) }
+    static func setPadHere(_ i: Int) -> String { L("ge.setPadHere", en: "Set hot cue {l} at the playhead", ["l": performPadLetter(i)]) }
     static func setPadAt(_ i: Int, _ old: String?) -> String {
-        old.map { L("ge.setPadAtReplace", en: "Hot cue {n} (replaces {o})", ["n": i + 1, "o": $0]) } ?? L("ge.setPadAt", en: "Hot cue {n}", ["n": i + 1])
+        old.map { L("ge.setPadAtReplace", en: "Hot cue {l} (replaces {o})", ["l": performPadLetter(i), "o": $0]) } ?? L("ge.setPadAt", en: "Hot cue {l}", ["l": performPadLetter(i)])
     }
     static var setHotHere: String { L("ge.setHotHere", en: "Set hot cue here") }
     static var memoryHere: String { L("ge.memoryHere", en: "Add memory cue here") }

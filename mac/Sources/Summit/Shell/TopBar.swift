@@ -26,7 +26,7 @@ struct SearchOptionsButton: View {
         let _ = BodyProbe.hit(#fileID, #line)
         @Bindable var model = model
         IconButton("slider.horizontal.3", size: 11, help: L("searchOptsTip")) { open.toggle() }
-            .popover(isPresented: $open, arrowEdge: .bottom) {
+            .framedPopover("search options", isPresented: $open) {
                 VStack(alignment: .leading, spacing: Tokens.s3) {
                     Text(L("searchResults")).labelStyle(10)
                     HStack(spacing: Tokens.s2) {

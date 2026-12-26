@@ -36,7 +36,7 @@ struct DiscoverScreen: View {
                 Label(Strings.discWhy, systemImage: "questionmark.circle").font(Typo.small)
             }
             .buttonStyle(.plain).foregroundStyle(Tokens.cyan)
-            .popover(isPresented: $showWhy, arrowEdge: .bottom) {
+            .framedPopover("discover why", isPresented: $showWhy) {
                 Text(Strings.discWhyText).font(Typo.body(12.5)).foregroundStyle(Tokens.text)
                     .frame(width: 340).fixedSize(horizontal: false, vertical: true).padding(Tokens.s4)
             }
