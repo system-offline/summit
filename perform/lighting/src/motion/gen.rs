@@ -382,9 +382,6 @@ pub struct Kit {
     pub calm: Option<Move>,
 }
 
-/// How far the floor under a drop's moving light jumps on each kick.
-pub const PUMP: f32 = 0.5;
-
 pub struct Director {
     pub kit: Kit,
     seed: u64,
@@ -1248,10 +1245,10 @@ impl Director {
                 f = MotionFx::preset(Shape::Groove);
                 f.period = 4.0;
                 f.mirror = centred;
-                f.tail = if peak { 0.50 } else { 0.75 };
-                f.snap = peak;
+                f.tail = if peak { 1.0 } else { 1.25 }; // [glide] every note swells and falls into the next one
+                f.glide = 0.7;
                 (mode, lagk) = (BarMode::Across, 0.0);
-                text = "groove lock: the track's own low end: the middle wedges hit the beats, the outer ones the notes between, the bars answer in the gaps".into();
+                text = format!("groove lock: the track's own low end: the middle wedges hit the beats, {}the bars answer in the gaps", if peak { "" } else { "the outer ones the notes between, " });
             }
             Move::ColourSweep => {
                 f = MotionFx::preset(Shape::ColourSweep);
@@ -1537,6 +1534,11 @@ impl Director {
             bfx.floor = 0.0;
             if mv == Move::Groove {
                 (wfx.steps, bfx.steps) = self.rhythm(a0, a1);
+                if peak {
+                    // [glide] in a drop the wedges swell on the beats only; hopping to the outer pairs on every note
+                    // between them reads as flutter. The bars still answer in the gaps
+                    wfx.steps.iter_mut().for_each(|m| *m &= 0x1111);
+                }
                 wfx.floor = self.en.floor;
                 bfx.floor = 0.0;
                 bfx.slot = Slot::Second;
@@ -1549,12 +1551,10 @@ impl Director {
                     None => vec![main],
                 };
             } else if peak && x.has_kick && !self.low.is_empty() && mv != Move::UpperWall {
-                // the rig hits with the kick under the moving light (a lone head on ten wedges is a dark drop)
+                // [glide] the kick plays on a held picture only: the whole rig flashing under a moving light reads
+                // as stutter, not as movement
                 wfx.steps = self.rhythm(a0, a1).0;
-                // later drops hit harder; a chorus that holds back for the last one kicks softer too
-                if wfx.steps.iter().any(|m| *m != 0) {
-                    wfx.pump = if v.intensity.0 < 1.0 { 0.35 } else { PUMP + if v.level >= 3 { 0.25 } else { 0.05 * v.level as f32 } };
-                } else {
+                if wfx.steps.iter().all(|m| *m == 0) {
                     wfx.steps.clear();
                 }
             }
@@ -1592,12 +1592,15 @@ impl Director {
                 wfx.period = min_p;
                 bfx.period = min_p;
             }
-            if wfx.pump > 0.0 && (multi_pass || wfx.period < 4.0) {
-                wfx.pump = 0.0;
-                if !holds {
-                    wfx.steps.clear();
-                }
-            }
+        }
+        if !holds && mv != Move::Groove {
+            wfx.steps.clear();
+        }
+        // [glide] moves flow from light to light: a fifth of a pass, so each fade meets the next one, and long enough
+        // to take several DMX frames
+        if wfx.snap {
+            let g = (0.2 * wfx.period).clamp(0.7, 1.6).min(0.35 * wfx.period);
+            (wfx.glide, bfx.glide) = (g, g);
         }
         // Guarantee bars never get a dim grey floor wash under any branch
         bfx.floor = 0.0;

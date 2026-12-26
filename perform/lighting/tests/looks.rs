@@ -201,14 +201,15 @@ fn a_long_drop_hits_breathes_and_hits_again() {
 }
 
 #[test]
-fn the_floor_kicks_only_with_a_kick_and_a_late_detector_still_lands_on_the_beat() {
+fn held_pictures_kick_only_with_a_kick_and_a_late_detector_still_lands_on_the_beat() {
     let moves = |a: &Analysis| -> Vec<MotionFx> {
         let p = GenParams { movement: 0.9, ..GenParams::preset("club") };
         generate_with(a, &p).tracks.into_iter().flat_map(|t| t.cues).filter_map(|c| match c.effect { Some(Effect::Motion(m)) => Some(m), _ => None }).collect()
     };
     for late in [0.0, 0.05] {
         let m = moves(&long_drop(late));
-        let pumped: Vec<&MotionFx> = m.iter().filter(|m| m.pump > 0.0).collect();
+        assert!(m.iter().all(|m| m.pump == 0.0), "[glide] the rig never flashes under a moving light");
+        let pumped: Vec<&MotionFx> = m.iter().filter(|m| m.hold > 0.0 && m.shape != Shape::Groove && !m.steps.is_empty()).collect();
         assert!(!pumped.is_empty(), "late {late}");
         for x in pumped {
             assert!(x.steps.iter().all(|s| s & 0x1111 == 0x1111), "late {late}: a kick on every beat, got {:x?}", x.steps);
@@ -216,7 +217,7 @@ fn the_floor_kicks_only_with_a_kick_and_a_late_detector_still_lands_on_the_beat(
     }
     let mut quiet = long_drop(0.0);
     quiet.kicks.clear();
-    assert!(moves(&quiet).iter().all(|m| m.pump == 0.0));
+    assert!(moves(&quiet).iter().filter(|m| m.shape != Shape::Groove).all(|m| m.steps.is_empty()));
 }
 
 #[test]
@@ -267,7 +268,8 @@ fn a_show_stays_inside_the_flash_limit_on_its_own() {
     let (kept, free) = (mean(3), mean(0));
     println!("[flash] light changed by the limit: {:.1} % (written for 3 a second), {:.1} % (written without a limit)", kept * 100.0, free * 100.0);
     assert!(kept < 0.05, "{kept}");
-    assert!(free > 1.5 * kept, "{free} against {kept}");
+    // (since [glide] neither flashes much: the gap is small, but it stays on this side)
+    assert!(free > kept, "{free} against {kept}");
 }
 
 /// [flash] A move that walks with the kick lights no lamp twice within a beat; the same move without it does.
