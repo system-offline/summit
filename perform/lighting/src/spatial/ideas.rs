@@ -202,7 +202,7 @@ pub fn fit(id: &str, a: &Analysis, p: &GenParams) -> Option<Fit> {
                 return None;
             }
             let bass = drops.iter().map(|&i| secs[i].low).fold(0.0f32, f32::max);
-            let score = 0.4 + 0.3 * ((hats - 4.5) / 5.0).clamp(0.0, 1.0) + 0.1 * bass.clamp(0.0, 1.0);
+            let score = 0.25 + 0.15 * ((hats - 4.5) / 5.0).clamp(0.0, 1.0) + 0.05 * bass.clamp(0.0, 1.0);
             fits(
                 score,
                 secs[i].start,

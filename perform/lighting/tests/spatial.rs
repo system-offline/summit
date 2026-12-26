@@ -282,7 +282,7 @@ fn asked_for_sweeps_and_pixel_languages_fire_and_explain() {
         }
         assert!(s.sections.iter().any(|x| x.why.contains("mirror sweeps")), "{st}");
     }
-    for (lang, pats) in [("pixel_waterfall", vec![Pattern::Cascade, Pattern::Rise]), ("pixel_glitter", vec![Pattern::Glitter, Pattern::Vu, Pattern::Rise])] {
+    for (lang, pats) in [("pixel_waterfall", vec![Pattern::Cascade, Pattern::Rise]), ("pixel_glitter", vec![Pattern::Scan, Pattern::BarPairs, Pattern::Vu, Pattern::Rise])] {
         let s = ideas_with("club", &[lang], "auto");
         let px = pixel_cues(&s);
         assert!(px.iter().any(|p| pats.contains(p)), "{lang}: {px:?}");

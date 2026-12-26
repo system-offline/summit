@@ -32,9 +32,9 @@ impl PixelStyle {
         let (a, v) = match style {
             "chill" => (0.45, 0.3),
             "party" => (0.9, 0.9),
-            "big_room" => (0.8, 0.6),
+            "big_room" => (0.45, 0.6),
             "restraint" => (0.3, 0.2),
-            _ => (0.65, 0.5),
+            _ => (0.30, 0.5),
         };
         (if self.amount < 0.0 { a } else { self.amount.clamp(0.0, 1.0) }, if self.variety < 0.0 { v } else { self.variety.clamp(0.0, 1.0) })
     }
@@ -141,7 +141,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             let r = |k: u64| h3(seed, si as u64 * 1000 + ci, k);
             // does this phrase get a pixel pattern at all?
             let gate = match sec.kind {
-                SectionKind::Build | SectionKind::Drop | SectionKind::Chorus => (amount * 1.25).min(1.0),
+                SectionKind::Build | SectionKind::Drop | SectionKind::Chorus => amount,
                 SectionKind::Intro => amount * if p.dark_intro { 0.0 } else { 0.6 },
                 SectionKind::Outro => amount * 0.6,
                 _ => amount,
@@ -175,16 +175,20 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                         (Pattern::Shockwave, format!("drop: every kick sends a ring across the rig ({:.0} kicks/bar)", kicks_per_bar))
                     } else {
                         let mut pool = vec![
-                            (Pattern::Waterfall, 0.8),
-                            (Pattern::Spectrum, 0.7),
-                            (Pattern::Comet, 0.6),
-                            (Pattern::Bounce, if has_kick { 0.8 } else { 0.1 }),
-                            (Pattern::Shockwave, if has_kick { 0.6 } else { 0.0 }),
-                            (Pattern::Sparks, if snares_per_bar >= 1.5 { 0.9 } else { 0.1 }),
-                            (Pattern::Fire, 0.4 + 0.4 * sec.energy),
+                            (Pattern::BarPairs, 1.0),
+                            (Pattern::CentreOut, 0.9),
+                            (Pattern::Wipe, 0.8),
+                            (Pattern::Alternate, 0.8),
+                            (Pattern::Scan, 0.7),
+                            (Pattern::Spectrum, 0.5),
+                            (Pattern::Comet, 0.5),
+                            (Pattern::Bounce, if has_kick { 0.6 } else { 0.1 }),
+                            (Pattern::Shockwave, if has_kick { 0.5 } else { 0.0 }),
                             (Pattern::Barcode, if p.style == "club" { 0.6 } else { 0.25 }),
-                            (Pattern::Lightning, if !ev_all.impacts.is_empty() || wild { 0.5 } else { 0.0 }),
-                            (Pattern::Wipe, 0.3),
+                            (Pattern::Waterfall, 0.15),
+                            (Pattern::Sparks, if snares_per_bar >= 1.5 { 0.15 } else { 0.05 }),
+                            (Pattern::Fire, 0.1 + 0.1 * sec.energy),
+                            (Pattern::Lightning, if !ev_all.impacts.is_empty() || wild { 0.4 } else { 0.0 }),
                         ];
                         if wild {
                             pool.push((Pattern::Helix, 0.4));
@@ -203,24 +207,61 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                     }
                 }
                 SectionKind::Break => {
-                    let mut pool = vec![(Pattern::Waterfall, 1.0), (Pattern::Plasma, 0.7), (Pattern::Matrix, 0.5), (Pattern::Helix, 0.5), (Pattern::Kaleido, 0.4)];
+                    let mut pool = vec![
+                        (Pattern::Scan, 1.0),
+                        (Pattern::CentreOut, 0.85),
+                        (Pattern::BarPairs, 0.7),
+                        (Pattern::Wipe, 0.6),
+                        (Pattern::Waterfall, 0.15),
+                        (Pattern::Plasma, 0.15),
+                        (Pattern::Matrix, 0.1),
+                        (Pattern::Helix, 0.3),
+                        (Pattern::Kaleido, 0.1),
+                    ];
                     if wild {
-                        pool.push((Pattern::Particles, 0.4));
+                        pool.push((Pattern::Particles, 0.3));
                     }
                     let pat = pick(&pool, r(2));
                     (pat, format!("breakdown, bass out: slow {} on the bars", pat.name()))
                 }
                 SectionKind::Intro | SectionKind::Outro => {
-                    let pool = [(Pattern::Plasma, 1.0), (Pattern::Scanner, 0.6), (Pattern::Comet, 0.5), (Pattern::Matrix, 0.4)];
+                    let pool = [
+                        (Pattern::Scan, 1.0),
+                        (Pattern::CentreOut, 0.8),
+                        (Pattern::Wipe, 0.6),
+                        (Pattern::BarPairs, 0.5),
+                        (Pattern::Comet, 0.4),
+                        (Pattern::Plasma, 0.15),
+                        (Pattern::Matrix, 0.1),
+                    ];
                     let pat = pick(&pool, r(2));
                     (pat, format!("{}: a slow {}", if sec.kind == SectionKind::Intro { "intro" } else { "outro" }, pat.name()))
                 }
                 _ => {
                     // grooves / verses
                     let mut pool = if has_kick {
-                        vec![(Pattern::Bounce, 0.9), (Pattern::Sequencer, 0.6), (Pattern::Comet, 0.6), (Pattern::Scanner, 0.6), (Pattern::Alternate, 0.7), (Pattern::Helix, 0.5), (Pattern::Barcode, 0.3)]
+                        vec![
+                            (Pattern::BarPairs, 0.95),
+                            (Pattern::Alternate, 0.9),
+                            (Pattern::CentreOut, 0.85),
+                            (Pattern::Scan, 0.8),
+                            (Pattern::Wipe, 0.7),
+                            (Pattern::Bounce, 0.6),
+                            (Pattern::Sequencer, 0.5),
+                            (Pattern::Comet, 0.5),
+                            (Pattern::Barcode, 0.4),
+                        ]
                     } else {
-                        vec![(Pattern::Plasma, 0.8), (Pattern::Helix, 0.7), (Pattern::Waterfall, 0.6), (Pattern::Matrix, 0.5)]
+                        vec![
+                            (Pattern::Scan, 0.9),
+                            (Pattern::CentreOut, 0.85),
+                            (Pattern::BarPairs, 0.7),
+                            (Pattern::Wipe, 0.6),
+                            (Pattern::Helix, 0.4),
+                            (Pattern::Plasma, 0.15),
+                            (Pattern::Waterfall, 0.15),
+                            (Pattern::Matrix, 0.1),
+                        ]
                     };
                     if amount >= 0.6 && ce - cs >= 32.0 {
                         pool.push((Pattern::Stack, 0.35));
@@ -255,6 +296,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 Pattern::Particles => fx.direction = if r(5) < 0.5 { PxDir::In } else { PxDir::Out },
                 Pattern::Plasma | Pattern::Kaleido if sec.kind == SectionKind::Break => fx.speed_beats = speed(16.0),
                 Pattern::Scanner => fx.direction = if r(6) < 0.5 { PxDir::Up } else { PxDir::Right },
+                Pattern::CentreOut | Pattern::Barcode => fx.mirror = true,
                 Pattern::Alternate => fx.direction = [PxDir::Left, PxDir::Up, PxDir::Out][(r(7) * 3.0) as usize % 3],
                 _ => {}
             }
@@ -277,7 +319,6 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 }
                 if !cols.is_empty() {
                     if mvar.is_some() || pattern != Pattern::Fire || p.palette != "auto" {
-                        cols.push(Color::WHITE);
                         fx.colors = cols;
                     }
                 }

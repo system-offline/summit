@@ -212,6 +212,9 @@ pub struct MotionFx {
     /// stands somewhere else on the next), and Groove's notes between the beats go to one side at a time.
     #[serde(default, skip_serializing_if = "is_false")]
     pub walk: bool,
+    /// Crisp stepped envelopes: quantized head/sweep motion, zero feathering, hard gate cutoffs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub snap: bool,
 }
 
 impl MotionFx {
@@ -239,6 +242,7 @@ impl MotionFx {
             steps: vec![],
             pump: 0.0,
             walk: false,
+            snap: false,
         }
     }
 
@@ -386,7 +390,7 @@ fn groove_zone(fx: &MotionFx, i: i64, x: f32) -> f32 {
         return yes((u - hop).abs() < 0.26);
     }
     if i.rem_euclid(4) == 0 {
-        return if u < 0.67 { 1.0 } else if fx.walk { 0.0 } else { 0.3 }; // the outer pairs only breathe with the beat
+        return if u < 0.67 { 1.0 } else { 0.0 };
     }
     if fx.walk {
         // … one of the outer four, a side at a time
@@ -418,16 +422,16 @@ fn groove(fx: &MotionFx, tb: f64, x: f32) -> (f32, i64) {
                 continue; // not here yet: the strike before it still glows
             }
             let q = 1.0 - age / tail;
-            // held for an instant (two DMX frames at least), then falls
-            let lv = z * (1.15 * q).clamp(0.0, 1.0).powi(2);
+            let lv = if fx.snap {
+                if age < tail { z } else { 0.0 }
+            } else {
+                // held for an instant (two DMX frames at least), then falls
+                z * (1.15 * q).clamp(0.0, 1.0).powi(2)
+            };
             if lv > best.0 {
                 best = (lv, i64::from(i % 4 != 0));
             }
         }
-    }
-    // walking: the outer ones hold a steady glow under their strikes (light that stays is weight, not a flash)
-    if fx.walk && fx.slot != Slot::Second && (2.0 * x - 1.0).abs() >= 0.67 {
-        best.0 = best.0.max(0.45);
     }
     best
 }
@@ -447,14 +451,32 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
         Slot::First => c.rem_euclid(2) == 0,
         Slot::Second => c.rem_euclid(2) == 1,
     };
+    let snap_ph = |p: f32| -> f32 {
+        if !fx.snap {
+            return p;
+        }
+        let steps = match fx.shape {
+            Shape::PingPong => if centred { 8.0 } else { 16.0 },
+            _ => if centred { 5.0 } else { 8.0 },
+        };
+        (p * steps).floor() / steps
+    };
     match fx.shape {
         Shape::Wave => {
+            let ph = snap_ph(ph);
             let x = (fx.waves.max(0.1) * s - ph) * std::f32::consts::TAU;
-            ((0.5 + 0.5 * x.cos()).powf(1.6), cyc)
+            let v = 0.5 + 0.5 * x.cos();
+            (if fx.snap { if v >= 0.5 { 1.0 } else { 0.0 } } else { v.powf(1.6) }, cyc)
         }
         Shape::Fill => {
             if !plays(cyc) {
                 return (0.0, cyc);
+            }
+            if fx.snap {
+                let qph = snap_ph(ph);
+                let b = (2.0 * qph).min(1.0);
+                let a = (2.0 * qph - 1.0).max(0.0);
+                return (if s >= a && s <= b { 1.0 } else { 0.0 }, cyc);
             }
             let soft = 0.07f32;
             let b = -soft + (1.0 + 2.0 * soft) * ease((2.0 * ph).min(1.0));
@@ -466,6 +488,10 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             let d = fx.duty.clamp(0.05, 1.0);
             // there, then back: odd cycles wipe the other way (a mirrored one always opens)
             let s = if !centred && cyc.rem_euclid(2) == 1 { 1.0 - s } else { s };
+            if fx.snap {
+                let front = snap_ph((ph / d).min(1.0));
+                return (1.0, if s <= front { cyc + 1 } else { cyc });
+            }
             let front = -w + (1.0 + 2.0 * w) * ease((ph / d).min(1.0));
             let crest = (1.0 - (s - front).abs() / w.max(0.02)).clamp(0.0, 1.0);
             (0.78 + 0.22 * crest, if s <= front { cyc + 1 } else { cyc })
@@ -475,19 +501,21 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             let period = fx.period.max(0.0625) as f64;
             let tail = fx.tail.max(0.0) as f64;
             let half = 0.5 * w;
-            let soft = half.max(0.03);
+            let soft = if fx.snap { 0.0 } else { half.max(0.03) };
             let core = |p: f32| {
                 let d = (s - p).abs();
                 if d <= half {
                     1.0
-                } else {
+                } else if soft > 0.0 {
                     (1.0 - (d - half) / soft).max(0.0)
+                } else {
+                    0.0
                 }
             };
             let mut best = 0.0f32;
             let mut best_cyc = cyc;
             if plays(cyc) {
-                if let Some(p) = head(fx, ph, w) {
+                if let Some(p) = head(fx, snap_ph(ph), w) {
                     best = core(p);
                 }
             }
@@ -502,7 +530,11 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
                 let n = ((tail * speed / half.max(0.02) as f64).ceil() as usize).clamp(2, 24);
                 let dt = tail / n as f64;
                 for k in 1..=n {
-                    let fade = (1.0 - k as f32 / n as f32).powf(1.5);
+                    let fade = if fx.snap {
+                        1.0
+                    } else {
+                        (1.0 - k as f32 / n as f32).powf(1.5)
+                    };
                     if fade <= best {
                         break;
                     }
@@ -511,7 +543,7 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
                     if !plays(c as i64) {
                         continue;
                     }
-                    if let Some(p) = head(fx, (cp - c) as f32, w) {
+                    if let Some(p) = head(fx, snap_ph((cp - c) as f32), w) {
                         let lv = core(p) * fade;
                         if lv > best {
                             best = lv;
@@ -749,6 +781,38 @@ mod tests {
         let fx = MotionFx::new(Shape::PingPong, 4.0);
         let j = serde_json::to_string(&crate::show::Effect::Motion(fx.clone())).unwrap();
         assert_eq!(j, r#"{"type":"motion","shape":"ping_pong","period":4.0,"width":0.12,"tail":0.5}"#);
+        assert_eq!(serde_json::from_str::<crate::show::Effect>(&j).unwrap(), crate::show::Effect::Motion(fx));
+    }
+
+    #[test]
+    fn groove_outer_wedges_go_fully_dark() {
+        for walk in [false, true] {
+            let mut fx = MotionFx::preset(Shape::Groove);
+            fx.steps = vec![0x1111]; // beats only, no offbeats
+            fx.walk = walk;
+            fx.floor = 0.0;
+            for k in 0..16 {
+                let l = levels(&fx, k as f64 * 0.25, 10);
+                assert_eq!(l[0], 0.0, "walk={walk} beat {} leftmost wedge must stay dark: {l:?}", k as f64 * 0.25);
+                assert_eq!(l[9], 0.0, "walk={walk} beat {} rightmost wedge must stay dark: {l:?}", k as f64 * 0.25);
+            }
+        }
+    }
+
+    #[test]
+    fn snap_mode_has_hard_cutoffs_and_zero_feathering() {
+        let mut fx = MotionFx::new(Shape::CentreOut, 2.0);
+        fx.snap = true;
+        fx.tail = 0.2;
+        fx.floor = 0.0;
+        for k in 0..32 {
+            let l = levels(&fx, k as f64 * 0.125, 10);
+            for (i, &v) in l.iter().enumerate() {
+                assert!(v == 0.0 || v == 1.0, "snap must hard-gate fixture {i} at beat {}: {l:?}", k as f64 * 0.125);
+            }
+        }
+        let j = serde_json::to_string(&crate::show::Effect::Motion(fx.clone())).unwrap();
+        assert!(j.contains("\"snap\":true"), "{j}");
         assert_eq!(serde_json::from_str::<crate::show::Effect>(&j).unwrap(), crate::show::Effect::Motion(fx));
     }
 }
