@@ -53,6 +53,8 @@ final class ShellWindowEntry: Identifiable {
     var isFullScreen = false
     @ObservationIgnored var window: SummitWindow!
     @ObservationIgnored var host: NSView!
+    /// It was full screen on a display that isn't connected now: saved as it was, so it goes back there next time.
+    @ObservationIgnored var waiting: ShellWindowState?
     @ObservationIgnored fileprivate var delegate: ShellWindowDelegate?
 
     init(kind: ShellWindowKind, param: String?) {
@@ -89,6 +91,7 @@ final class ShellWindows {
     /// Content parked while its window is closed, miniaturised or hidden (window number → host view).
     @ObservationIgnored private var parked: [ObjectIdentifier: (host: NSView, placeholder: NSView)] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var watching: [ObjectIdentifier: [NSObjectProtocol]] = [:]
     @ObservationIgnored private var hiddenTimers: [ObjectIdentifier: Timer] = [:]
     @ObservationIgnored private var terminating = false
     @ObservationIgnored private var restoring = false
@@ -177,6 +180,7 @@ final class ShellWindows {
         w.contentView = host
         e.window = w
         e.host = host
+        if let s = state, s.fullScreen, !Self.fullScreenAgain(s, displays: Self.displays) { e.waiting = s }
         entries.append(e)
         place(e, at: at, state: state)
         watch(w, host: host)
@@ -187,11 +191,17 @@ final class ShellWindows {
             w.orderBack(nil)
         } else {
             w.makeKeyAndOrderFront(nil)
-            if state?.fullScreen == true { DispatchQueue.main.async { if !w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) } } }
+            // Only on the display it filled: without the projector it would cover the laptop's screen in the middle of a gig.
+            if let s = state, Self.fullScreenAgain(s, displays: Self.displays) { DispatchQueue.main.async { if !w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) } } }
         }
         activeID = e.id
         save()
         return e
+    }
+
+    private static var displays: [UInt32] { NSScreen.screens.compactMap(\.displayID) }
+    static func fullScreenAgain(_ s: ShellWindowState, displays: [UInt32]) -> Bool {
+        s.fullScreen && (s.display.map(displays.contains) ?? true)
     }
 
     /// Where a new window goes: its saved frame and display, else at the drop point, else cascaded from the main window.
@@ -274,6 +284,7 @@ final class ShellWindows {
         // Tear the screen down now (Metal views, display links, timers stop): nothing of it lives on.
         w.contentView = nil
         w.delegate = nil
+        e.host = nil   // (it holds the entry, which held it: the whole screen stayed in memory)
         if activeID == e.id { activeID = nil }
         if !terminating { save() }
     }
@@ -329,10 +340,9 @@ final class ShellWindows {
         guard !model.snapshot || testMode else { return }
         let nc = NotificationCenter.default
         let id = ObjectIdentifier(w)
-        _ = id
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
                      NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification] {
-            observers.append(nc.addObserver(forName: name, object: w, queue: .main) { [weak self, weak w] n in
+            watching[id, default: []].append(nc.addObserver(forName: name, object: w, queue: .main) { [weak self, weak w] n in
                 MainActor.assumeIsolated {
                     guard let self, let w else { return }
                     self.windowStateChanged(w, n.name)
@@ -343,6 +353,7 @@ final class ShellWindows {
 
     private func unwatch(_ w: NSWindow) {
         parked[ObjectIdentifier(w)] = nil
+        watching.removeValue(forKey: ObjectIdentifier(w))?.forEach(NotificationCenter.default.removeObserver)
         hiddenTimers.removeValue(forKey: ObjectIdentifier(w))?.invalidate()
     }
 
@@ -398,6 +409,7 @@ final class ShellWindows {
     // MARK: persistence
 
     func state(of e: ShellWindowEntry) -> ShellWindowState {
+        if var s = e.waiting { s.kind = e.kind; s.param = e.router.route.param; return s }
         let screen = e.window.screen
         return ShellWindowState(kind: e.kind, param: e.router.route.param,
                                 frame: e.isFullScreen ? e.savedFrame ?? e.window.frameDescriptor : e.window.frameDescriptor,
@@ -456,13 +468,19 @@ final class ShellWindowDelegate: NSObject, NSWindowDelegate {
 
     init(manager: ShellWindows, entry: ShellWindowEntry) { self.manager = manager; self.entry = entry }
 
-    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { manager?.model.undoManager }
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { entry.flatMap { manager?.model.undoManager(for: $0.router.screen) } }
+    /// Perform in its own window: closing it takes the decks off screen mid-set.
+    func windowShouldClose(_ w: NSWindow) -> Bool {
+        guard let m = manager?.model, entry?.slot == .perform else { return true }
+        return MixGuard.mayClose(w, toasts: m.toasts)
+    }
     func windowWillClose(_ n: Notification) { if let e = entry { manager?.forget(e) } }
     func windowDidMove(_ n: Notification) { if entry?.isFullScreen == false { manager?.save() } }
     func windowDidEndLiveResize(_ n: Notification) { if entry?.isFullScreen == false { manager?.save() } }
     func windowDidChangeScreen(_ n: Notification) { manager?.save() }
     func windowWillEnterFullScreen(_ n: Notification) {
         preFullScreenFrame = entry?.window.frameDescriptor
+        entry?.waiting = nil   // the user's own choice of display now
     }
     func windowDidEnterFullScreen(_ n: Notification) { entry?.isFullScreen = true; manager?.save() }
     func windowDidExitFullScreen(_ n: Notification) { entry?.isFullScreen = false; preFullScreenFrame = nil; manager?.save() }

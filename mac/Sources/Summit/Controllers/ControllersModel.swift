@@ -483,7 +483,7 @@ final class CtlModel {
     /// `m` is about to be saved over another map with its id: that one stays in the list, under another name and for no
     /// controller. Returns its new name.
     @discardableResult
-    private func keepAside(before m: ControllerMapDoc) -> String? {
+    func keepAside(before m: ControllerMapDoc) -> String? {
         guard var old = saved.first(where: { $0.id == m.id }), old.inputs != m.inputs else { return nil }
         var n = 1
         while saved.contains(where: { $0.id == "\(m.id)-earlier-\(n)" }) { n += 1 }

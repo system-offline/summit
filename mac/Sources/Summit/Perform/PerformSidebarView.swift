@@ -326,8 +326,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
         let lib = library
         undo?.registerUndo(withTarget: lib) { l in MainActor.assumeIsolated { for id in new { l.setLiked(id, false, undoable: false) } } }
         undo?.setActionName(PerfS.like)
-        let u = undo
-        toasts.show(PerfS.likedN(new.count), undo: { u?.undo() })
+        toasts.show(PerfS.likedN(new.count), undoing: undo)
     }
 
     private func delete(_ id: Int) {
@@ -455,7 +454,7 @@ final class SidebarTable: NSTableView {
         if let w = window { owner?.hover(convert(w.mouseLocationOutsideOfEventStream, from: nil)) }
     }
     override func draggingExited(_ sender: NSDraggingInfo?) { super.draggingExited(sender); owner?.dragEnded() }
-    override func draggingEnded(_ sender: NSDraggingInfo) { super.draggingEnded(sender); owner?.dragEnded() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { owner?.dragEnded() }   // (no super: NSTableView has no such method, calling it raised)
     override func drawFocusRingMask() {}
     override var acceptsFirstResponder: Bool { true }
 }

@@ -309,7 +309,7 @@ import SummitUI
         guard s == .liked else { return false }
         let new = ids.filter { !model.library.isLiked($0) }
         for id in new { model.library.setLiked(id, true) }
-        if !new.isEmpty { model.toasts.show(Strings.libLikedN(new.count), undo: { [model] in model.undoManager.undo() }) }
+        if !new.isEmpty { model.toasts.show(Strings.libLikedN(new.count), undoing: model.undoManager) }
         return true
     }
     func dragExited() { target = nil }
@@ -334,7 +334,7 @@ final class ShellSidebarOutline: NSOutlineView {
         return s
     }
     override func draggingExited(_ sender: NSDraggingInfo?) { super.draggingExited(sender); sidebar?.dragExited() }
-    override func draggingEnded(_ sender: NSDraggingInfo) { super.draggingEnded(sender); sidebar?.dragExited() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { sidebar?.dragExited() }   // (no super: NSOutlineView has no such method, calling it raised)
     override func validateProposedFirstResponder(_ r: NSResponder, for e: NSEvent?) -> Bool { true }
     override var acceptsFirstResponder: Bool { false }
     override func frameOfOutlineCell(atRow row: Int) -> NSRect { .zero }

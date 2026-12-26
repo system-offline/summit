@@ -29,7 +29,7 @@ enum MainMenu {
         menu("Summit", [
             std("About Summit", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
             .separator(),
-            item("Settings…", ",") { r.go(.settings) },
+            item("Settings…", ",") { MixGuard.openSettings(model) },
             .separator(),
             std("Hide Summit", #selector(NSApplication.hide(_:)), "h"),
             std("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
@@ -40,7 +40,7 @@ enum MainMenu {
         menu("File", [
             item("New Playlist", "n") { Task { await model.newPlaylist() } },
             item("New Folder", "n", [.command, .option]) {   // ⇧⌘N opens the screen in a new window (Windows agent)
-                Task { if let id = await model.playlists.createFolder(name: "New Folder") { r.go(.playlists, "folder:\(id)") } }
+                Task { if let id = await model.playlists.createFolder(name: "New Folder"), (ShellWindows.shared?.activeRouter ?? r).screen != .perform { r.go(.playlists, "folder:\(id)") } }
             },
             .separator(),
             item("Reload Library", "r") { Task { await model.reload() } },
