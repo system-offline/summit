@@ -124,11 +124,6 @@ fn stands_apart(c: Color, main: Color) -> bool {
     dist >= 0.3 && luma(c) >= 0.6 * luma(main)
 }
 
-fn mix(a: Color, b: Color, x: f32) -> Color {
-    let l = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * x).round().clamp(0.0, 255.0) as u8;
-    Color { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), w: l(a.w, b.w), a: l(a.a, b.a), uv: l(a.uv, b.uv) }
-}
-
 /// The zone of mirror pair `k` of `pairs` (0 = the centre pair).
 fn pair_zone(k: usize, pairs: usize) -> (f32, f32) {
     let w = 1.0 / pairs.max(1) as f32;
@@ -259,12 +254,12 @@ impl<'a> Build<'a> {
                 let len = self.mpb;
                 let peak = (0.45 + 0.45 * ac.strength) * if self.safe { 0.7 } else { 1.0 };
                 let fx = AccentFx { shape: Shape::Swell, peak, duck: 0.0, kind: ac.kind.id().into(), group: ac.group, y0: self.swell_floor(), ..Default::default() };
-                out.push((Target::All, self.cue(start - self.beats(len), self.beats(len), mix(colour, Color::WHITE, 0.35), fx)));
+                out.push((Target::All, self.cue(start - self.beats(len), self.beats(len), colour, fx)));
             }
             Treatment::ImpactHit => {
                 let hit = (0.5 * self.mpb).max(if self.safe { 300.0 } else { 200.0 });
                 let fx = self.ping(t, (0.0, 1.0), (0.0, 1.0), hit, 0.0, 1.0);
-                out.push((Target::All, self.cue(start, self.beats(hit), mix(colour, Color::WHITE, 0.5), fx)));
+                out.push((Target::All, self.cue(start, self.beats(hit), Color::WHITE, fx)));
                 // then black, to the next beat line (at least 150 ms, at most a beat)
                 if self.p.strobe > 0.0 {
                     let black = (next_beat_gap * self.mpb - hit).clamp(150.0, self.mpb);
@@ -307,16 +302,20 @@ impl<'a> Build<'a> {
 }
 
 /// Track-ms spans the show already punctuates: everything on its `all` accent track, strobes,
-/// builds, freezes and Zoetrope hits.
+/// builds, freezes and Zoetrope hits. Long dark holds on `all` (e.g. ListeningDark) are ignored
+/// so accent punctuation can fire inside them.
 fn marked(show: &Show) -> Vec<(f64, f64)> {
+    let mpb = show.ms_per_beat().max(1.0);
     let mut v = vec![];
     for tr in &show.tracks {
         for c in &tr.cues {
-            let hit = tr.group == "all" && !c.effect.as_ref().is_some_and(|e| e.is_mask())
+            let (s_ms, e_ms) = (show.to_ms(c.start), show.to_ms(c.end));
+            let dark_hold = tr.group == "all" && c.intensity == 0.0 && c.effect.is_none() && (e_ms - s_ms) > 4.0 * mpb;
+            let hit = (tr.group == "all" && !dark_hold && !c.effect.as_ref().is_some_and(|e| e.is_mask()))
                 || c.strobe.is_some()
                 || matches!(c.effect, Some(Effect::Build(_)) | Some(Effect::Freeze(_)) | Some(Effect::Hits(_)));
             if hit {
-                v.push((show.to_ms(c.start), show.to_ms(c.end)));
+                v.push((s_ms, e_ms));
             }
         }
     }
@@ -365,7 +364,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show, shape: Option<crate::
     // punctuation must read against the look it lands on: the scheme's accent when it stands
     // apart from the main colour, else its contrast, else white (one-hue schemes)
     let accent = [pal[2], pal[1]].into_iter().find(|c| stands_apart(*c, main)).unwrap_or(Color::WHITE);
-    let contrast = [pal[1], pal[2]].into_iter().find(|c| *c != accent && stands_apart(*c, main)).unwrap_or_else(|| mix(accent, Color::WHITE, 0.5));
+    let contrast = [pal[1], pal[2]].into_iter().find(|c| *c != accent && stands_apart(*c, main)).unwrap_or(Color::WHITE);
     let mpb = show.ms_per_beat();
     let b = Build { p, set: &set, mpb, pal: Pal { main, contrast, accent }, shape, level: p.intensity.clamp(0.05, 1.0).max(0.6), safe: p.accents.safe };
     let lead = p.accents.lead_ms.clamp(0.0, 200.0) as f64;
