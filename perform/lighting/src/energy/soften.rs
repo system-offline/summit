@@ -14,8 +14,8 @@ use super::{Energy, EnergyInfo};
 use crate::accents::fx::Shape as AccentShape;
 use crate::show::{Color, Cue, Effect, SectionKind, Show, Timebase};
 
-/// The line a Low show carries in its notes.
-pub const NOTE: &str = "low energy: the same show turned down (lower levels and ceiling, no strobe or white hits, slower and calmer moves, a soft swell into each drop)";
+/// The line a Low (Lounge) show carries in its notes.
+pub const NOTE: &str = "low energy (lounge): designed cocktail-hour show (calm architectural moves, lower ceiling, zero strobe or white hits, gentle crossfades, soft swell into each drop)";
 
 fn whiteish(c: Color) -> bool {
     c.r.min(c.g).min(c.b) >= 170 || (c.w >= 170 && c.r.max(c.g).max(c.b) < 90)
@@ -55,15 +55,17 @@ pub fn breath(show: &mut Show, en: &Energy) {
         for c in tr.cues.drain(..) {
             let at_drop = drops.iter().any(|d| (c.start - d).abs() < 1e-6 * unit.max(1.0));
             let plain = c.intensity_to.is_none() && c.fade_in == 0.0 && c.strobe.is_none() && c.intensity > 0.0 && !c.effect.as_ref().is_some_and(|e| e.is_mask() || matches!(e, Effect::Build(_) | Effect::Accent(_) | Effect::Hits(_) | Effect::Freeze(_)));
-            if at_drop && plain && c.end - c.start > 2.0 * bloom {
+            let span = c.end - c.start;
+            let b = bloom.min(span * 0.4);
+            if at_drop && plain && span >= 4.0 * unit && b > 0.0 {
                 let mut head = c.clone();
-                head.end = c.start + bloom;
+                head.end = c.start + b;
                 head.fade_out = 0.0;
-                head.intensity = c.intensity * 0.55;
+                head.intensity = c.intensity * 0.5;
                 head.intensity_to = Some(c.intensity);
                 // a colour fade across the cue stays one fade: the head takes its first part
                 if let Some(to) = c.color_to {
-                    let f = (bloom / (c.end - c.start)) as f32;
+                    let f = (b / span) as f32;
                     head.color_to = Some(mix(c.color, to, f));
                 }
                 let mut rest = c;
@@ -101,6 +103,7 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
     let cut = if strengths.is_empty() || keep_n >= strengths.len() { f32::MIN } else { strengths[keep_n.max(1) - 1] };
     let mut kept = 0usize;
     for tr in show.tracks.iter_mut() {
+        let is_bars = tr.group == "bars";
         let mut out: Vec<Cue> = Vec::with_capacity(tr.cues.len());
         for mut c in tr.cues.drain(..) {
             let len = (c.end - c.start) / unit;
@@ -159,6 +162,7 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                     if derive {
                         *step_beats = slow(*step_beats, en, 8.0);
                     }
+                    *step_beats = step_beats.max(2.0);
                     *fade = fade.max(en.min_fade);
                 }
                 Some(Effect::Run { step_beats, tail, floor, .. }) => {
@@ -166,45 +170,70 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                         *step_beats = slow(*step_beats, en, 4.0);
                         *floor = (*floor + en.floor).min(0.6);
                     }
-                    *tail = tail.max(2.0);
+                    *step_beats = step_beats.max(1.0);
+                    *tail = tail.max(3.0);
                 }
                 Some(Effect::Pulse { every_beats, decay, min, .. }) => {
                     if derive {
                         *every_beats = slow(*every_beats, en, 8.0);
                     }
+                    *every_beats = every_beats.max(2.0);
                     *min = 1.0 - (1.0 - *min) * en.depth;
-                    *decay = decay.max(0.7);
+                    *decay = decay.max(0.8);
                 }
-                Some(Effect::Alternate { every_beats, .. }) if derive => *every_beats = slow(*every_beats, en, 8.0),
+                Some(Effect::Alternate { every_beats, .. }) => {
+                    if derive {
+                        *every_beats = slow(*every_beats, en, 8.0);
+                    }
+                    *every_beats = every_beats.max(2.0);
+                }
                 Some(Effect::Rainbow { cycle_beats, .. }) if derive => *cycle_beats *= en.period,
                 Some(Effect::Sparkle { every_beats, density }) => {
                     if derive {
                         *every_beats = slow(*every_beats, en, 4.0);
                     }
-                    *density *= 0.6;
+                    *every_beats = every_beats.max(2.0);
+                    *density *= 0.4;
                 }
-                Some(Effect::Motion(fx)) if derive => {
-                    fx.period = slow(fx.period, en, 32.0);
-                    fx.tail *= en.period;
-                    fx.lag *= en.period;
-                    fx.delay *= en.period;
+                Some(Effect::Motion(fx)) => {
+                    if derive {
+                        fx.period = slow(fx.period, en, 32.0);
+                        fx.tail *= en.period;
+                        fx.lag *= en.period;
+                        fx.delay *= en.period;
+                        fx.spread *= en.spread;
+                        if fx.shape != crate::motion::Shape::ColourSweep && !is_bars {
+                            fx.floor = (fx.floor + en.floor).min(0.6);
+                        }
+                    }
+                    let calm = lounge_shape(fx.shape);
+                    if calm != fx.shape {
+                        fx.shape = calm;
+                        fx.steps.clear();
+                        fx.duty = fx.duty.max(0.65);
+                        fx.width = fx.width.max(0.14);
+                    }
+                    fx.snap = false;
+                    fx.pump = 0.0;
+                    fx.walk = false;
                     fx.accel = 0; // no roll
                     fx.span_beats = 0.0;
-                    fx.spread *= en.spread;
-                    if fx.shape != crate::motion::Shape::ColourSweep {
-                        fx.floor = (fx.floor + en.floor).min(0.6);
-                    }
+                    fx.period = fx.period.max(8.0);
+                    fx.tail = fx.tail.max(0.5);
                 }
                 Some(Effect::Motif(fx)) => {
                     if derive {
                         fx.step_beats = slow(fx.step_beats, en, 8.0);
                     }
+                    fx.step_beats = fx.step_beats.max(2.0);
                     match fx.family {
                         crate::motif::Family::Pulse => {
                             fx.floor = 1.0 - (1.0 - fx.floor) * en.depth;
-                            fx.soft = fx.soft.max(0.7);
+                            fx.soft = fx.soft.max(0.8);
                         }
-                        crate::motif::Family::Chase | crate::motif::Family::Alternate => fx.soft = fx.soft.max(en.min_fade),
+                        crate::motif::Family::Chase | crate::motif::Family::Alternate | crate::motif::Family::Run => {
+                            fx.soft = fx.soft.max(en.min_fade);
+                        }
                         _ => {}
                     }
                 }
@@ -213,12 +242,16 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                         fx.speed_beats = slow(fx.speed_beats, en, 16.0);
                         fx.decay *= en.period;
                     }
-                    fx.density *= 0.7;
+                    fx.speed_beats = fx.speed_beats.max(2.0);
+                    fx.density *= 0.5;
                 }
-                Some(Effect::Sweep(fx)) if derive => {
-                    fx.step_beats = slow(fx.step_beats, en, 8.0);
-                    fx.sweep_beats *= en.period;
-                    fx.every_beats *= en.period;
+                Some(Effect::Sweep(fx)) => {
+                    if derive {
+                        fx.step_beats = slow(fx.step_beats, en, 8.0);
+                        fx.sweep_beats *= en.period;
+                        fx.every_beats *= en.period;
+                    }
+                    fx.step_beats = fx.step_beats.max(2.0);
                 }
                 // masks over a dark look show their own colour at their own level (white, full):
                 // with the narrower moves of a Low show that would be the brightest thing in it
@@ -283,4 +316,39 @@ fn slow(beats: f32, en: &Energy, cap: f32) -> f32 {
         return beats;
     }
     (beats * en.period).min(cap.max(beats))
+}
+
+/// Map harsh Peak-only industrial / shutter / stepped motion shapes onto smooth architectural
+/// Lounge shapes so Lounge never plays strobe-like shutter or stutter cuts.
+pub fn lounge_shape(shape: crate::motion::Shape) -> crate::motion::Shape {
+    use crate::motion::Shape;
+    match shape {
+        Shape::BoothCore
+        | Shape::LowFloor
+        | Shape::Wave
+        | Shape::Fill
+        | Shape::PingPong
+        | Shape::CentreOut
+        | Shape::OutsideIn
+        | Shape::Comet
+        | Shape::ColourSweep => shape,
+        Shape::Shutter
+        | Shape::StutterGate
+        | Shape::DoubleTap
+        | Shape::HalfTimeHammer
+        | Shape::BackbeatSnap
+        | Shape::PulseBurst => Shape::LowFloor,
+        Shape::OddEvenColumns
+        | Shape::SplitWall
+        | Shape::FramePulse
+        | Shape::MatrixGrid
+        | Shape::SideColumns
+        | Shape::UpperWall
+        | Shape::CornerStab
+        | Shape::Groove => Shape::Wave,
+        Shape::ConvergeFlash | Shape::PairDrop => Shape::OutsideIn,
+        Shape::ExpandCut | Shape::PairLadder | Shape::Diamond | Shape::VerticalJets => Shape::CentreOut,
+        Shape::DiagonalSlash | Shape::CrossX | Shape::ScanBeam | Shape::Bounce => Shape::PingPong,
+        Shape::Chevron3 | Shape::Quartet | Shape::TriadStep => Shape::Fill,
+    }
 }

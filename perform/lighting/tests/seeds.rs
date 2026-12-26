@@ -58,7 +58,7 @@ fn boldness_changes_ideas_not_the_motif() {
     for seed in 1..10 {
         let p = params(seed);
         let mut q = p.clone();
-        q.ideas.boldness = if p.ideas.boldness > 0.5 { 0.0 } else { 1.0 };
+        q.ideas.boldness = if p.ideas.boldness >= 0.5 { 0.0 } else { 1.0 };
         let (a, b) = (generate_with(story(), &p), generate_with(story(), &q));
         assert_eq!(motif(&a), motif(&b), "seed {seed}");
         differ += (ideas(&a) != ideas(&b)) as usize;
@@ -79,7 +79,6 @@ fn locks_keep_motif_and_schemes_across_a_new_variation() {
     // schemes: one id per section
     let per_section: Vec<String> = a.sections.iter().map(|s| a.schemes.iter().find(|x| x.start <= s.start + 1e-6 && s.start < x.end).unwrap().scheme.clone()).collect();
     let mut q = params(other);
-    q.scheme_params.saturation = q.scheme_params.saturation; // unchanged settings
     q.locks.schemes = per_section.clone();
     let c = generate_with(story(), &q);
     let got: Vec<String> = c.sections.iter().map(|s| c.schemes.iter().find(|x| x.start <= s.start + 1e-6 && s.start < x.end).unwrap().scheme.clone()).collect();

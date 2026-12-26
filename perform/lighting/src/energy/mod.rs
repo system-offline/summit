@@ -141,29 +141,86 @@ impl Energy {
         min_fade: 0.0,
     };
 
-    /// The same show turned down (LIGHTING_ENERGY.md › The Low profile).
+    /// Lounge (cocktail-hour / early-night): designed calm architectural show from the same song
+    /// analysis, 1+1 colour pair, and section arc (LIGHTING_ENERGY.md › The Low profile).
     pub const LOW: Energy = Energy {
         low: true,
-        level: 0.6,
-        ceiling: 0.6,
+        level: 0.55,
+        ceiling: 0.55,
         strobe: 0.0,
-        white: 0.45,
+        white: 0.35,
         build: 0.0,
         hits: false,
-        bloom: 2.0,
+        bloom: 4.0,
         fills: false,
-        motion_share: 0.55,
+        motion_share: 0.45,
         period: 2.0,
         calm_peaks: true,
-        spread: 0.8,
+        spread: 0.85,
         floor: 0.12,
-        depth: 0.55,
-        pixels: 0.5,
-        accents_kept: 0.4,
-        accent_peak: 0.55,
-        fade: 1.5,
-        min_fade: 0.6,
+        depth: 0.45,
+        pixels: 0.35,
+        accents_kept: 0.25,
+        accent_peak: 0.45,
+        fade: 2.0,
+        min_fade: 0.75,
     };
+
+    /// Peak-only high-energy / industrial / shutter / stepped moves excluded from Lounge so
+    /// Lounge draws from calm atmospheric architectural moves (`BoothCore`, `LowFloor`, `Wave`,
+    /// `Fill`, `PingPong`, `Mirror`, `CentreOut`, `OutsideIn`, `ColourSweep`, `Comet`, `Answer`).
+    pub const LOUNGE_OFF_MOVES: &'static [&'static str] = &[
+        "side_columns",
+        "upper_wall",
+        "split_wall",
+        "frame_pulse",
+        "diamond",
+        "chevron_3",
+        "quartet",
+        "pair_ladder",
+        "pair_drop",
+        "cross_x",
+        "shutter",
+        "diagonal_slash",
+        "vertical_jets",
+        "matrix_grid",
+        "double_tap",
+        "stutter_gate",
+        "half_time_hammer",
+        "odd_even_columns",
+        "corner_stab",
+        "triad_step",
+        "scan_beam",
+        "pulse_burst",
+        "backbeat_snap",
+        "converge_flash",
+        "expand_cut",
+        "bounce",
+        "roll",
+        "groove",
+    ];
+
+    /// Motion parameters for the director: unchanged at Peak (`HIGH`); at Lounge (`LOW`), filters
+    /// out harsh shutter/stutter/industrial moves so the motion kit is built from smooth
+    /// architectural looks. Preserves the user's own `motion.off` choices (and falls back to them
+    /// untouched if the user already turned off every calm move).
+    pub fn motion_params(&self, p: &GenParams) -> GenParams {
+        if !self.low {
+            return p.clone();
+        }
+        let mut q = p.clone();
+        let mut off = q.motion.off.clone();
+        for &id in Self::LOUNGE_OFF_MOVES {
+            if !off.iter().any(|x| x == id) {
+                off.push(id.to_string());
+            }
+        }
+        let any_left = crate::motion::gen::Move::ALL.iter().any(|m| !off.iter().any(|x| x == m.id()));
+        if any_left {
+            q.motion.off = off;
+        }
+        q
+    }
 
     /// The parameters the passes after the plan see (blocks, pixels, accents, scheme finish): the
     /// plan itself (scheme, motif, kit, ideas) was made from the parameters as given, so the
@@ -173,7 +230,7 @@ impl Energy {
         q.intensity = (p.intensity.clamp(0.05, 1.0) * self.level).max(0.05);
         q.strobe = p.strobe * self.strobe;
         q.build_drama = p.build_drama * self.build;
-        q.movement = p.movement * self.motion_share.max(0.5);
+        q.movement = p.movement * self.motion_share;
         q.chase_speed = (p.chase_speed / self.period).max(0.25);
         if !self.hits {
             q.blackout_before_drop = false;

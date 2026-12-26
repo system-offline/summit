@@ -59,16 +59,17 @@ fn fnv(s: &str) -> u64 {
 }
 
 /// (Re-pinned by redfix: scheme builds no longer wash to white. Re-pinned by [looks]: groove lock, the
-/// drop hit, the breath, strobe / chase caps, clean reds, per-track scheme lean.)
-/// Fingerprints of the High show on the synthetic story track, taken on main at 00a51b1 (before
-/// energy levels) with `cargo run --release -p perform_lighting --example energy_golden`:
+/// drop hit, the breath, strobe / chase caps, clean reds, per-track scheme lean. Re-pinned after
+/// Phase 2 club colour pool + Phase 4 Dog Blood 39-move pool + Phase 5 Peak/Lounge dual generation.)
+/// Fingerprints of the High (Peak) show on the synthetic story track, taken with
+/// `cargo run -p perform_lighting --example energy_golden`:
 /// style, seed, Ideas manual, Ideas auto. If the generator is changed on purpose, re-pin them
 /// with that example; if this fails after touching `energy/`, the High show is no longer the
 /// show as it was.
 const GOLDEN: &[(&str, u64, u64, u64)] = &[
-    ("club", 1, 0x637b887c66bd4d05, 0x84cb65eb5f50b7cd),
-    ("club", 7, 0x9cc5d3db9d634c3b, 0x004f8ff323c351c7),
-    ("club", 48213, 0xaea99185f1c9500d, 0xec215937cbdafbe7),
+    ("club", 1, 0x4f521b881b6c2c83, 0x6e9349bbeda460e1),
+    ("club", 7, 0x7e81fbfd23232d63, 0xffb382716241bf7f),
+    ("club", 48213, 0xc2cbf5501c607947, 0xc84958bcc4c68c67),
 ];
 
 #[test]
@@ -189,6 +190,8 @@ fn the_low_is_stored_with_its_high_and_remade_when_it_is_not_its_low() {
     assert_eq!(store::fingerprint(&loaded), store::fingerprint(&high));
     let (got, src) = store::low_for(&loaded);
     assert_eq!(src, LowSource::Stored);
+    assert!(!got.energy.as_ref().unwrap().derived);
+    assert_lounge_design("stored lounge", &got);
     assert_eq!(store::fingerprint(&got), store::fingerprint(&low));
     assert_eq!(got.meta.created, high.meta.created);
     assert!(store::lines_up(&high, &got));
@@ -207,6 +210,7 @@ fn the_low_is_stored_with_its_high_and_remade_when_it_is_not_its_low() {
     let (got, src) = store::low_for(&v2);
     assert_eq!(src, LowSource::Generated);
     assert!(!got.energy.as_ref().unwrap().derived);
+    assert_lounge_design("generated lounge", &got);
     assert_eq!(theme(&got), theme(&v2));
     assert_eq!(store::low_for(&v2).1, LowSource::Stored);
     // undo (the first variation is the High again): its Low comes back the same
@@ -271,7 +275,7 @@ fn a_change_of_level_crossfades_and_never_jumps_or_goes_dark() {
     let beat_s = 60.0 / bpm;
     let mut prev_mix = 0.0;
     let mut k = 0;
-    let mut at = |k: i32| (t0 + k as f64 * dt, 100.0 + k as f64 * dt);
+    let at = |k: i32| (t0 + k as f64 * dt, 100.0 + k as f64 * dt);
     // at High: exactly the High
     for _ in 0..10 {
         let (pos, now) = at(k);
@@ -343,4 +347,75 @@ fn autoloops_follow_the_level_too() {
     };
     let (h, l) = (mean(EnergyLevel::High), mean(EnergyLevel::Low));
     assert!(h > 0.0 && l > 0.1 * h && l < 0.8 * h, "autoloop High {h} Low {l}");
+}
+
+fn assert_lounge_design(what: &str, show: &Show) {
+    use perform_lighting::motion::Shape;
+    for c in show.tracks.iter().flat_map(|t| &t.cues) {
+        assert!(c.strobe.is_none(), "{what}: strobe cue at {}", c.start);
+        match &c.effect {
+            Some(Effect::Motion(fx)) => {
+                assert!(!fx.snap, "{what}: snap=true in Lounge at {} ({:?})", c.start, fx.shape);
+                assert_eq!(fx.pump, 0.0, "{what}: pump={} in Lounge at {}", fx.pump, c.start);
+                assert!(!fx.walk, "{what}: walk=true in Lounge at {}", c.start);
+                assert_eq!(fx.accel, 0, "{what}: accel={} in Lounge at {}", fx.accel, c.start);
+                assert!(fx.period >= 8.0, "{what}: period={} < 8 beats in Lounge at {} ({:?})", fx.period, c.start, fx.shape);
+                assert!(
+                    matches!(
+                        fx.shape,
+                        Shape::BoothCore
+                            | Shape::LowFloor
+                            | Shape::Wave
+                            | Shape::Fill
+                            | Shape::PingPong
+                            | Shape::CentreOut
+                            | Shape::OutsideIn
+                            | Shape::Comet
+                            | Shape::ColourSweep
+                    ),
+                    "{what}: Peak-only harsh shape {:?} survived in Lounge at {}",
+                    fx.shape,
+                    c.start
+                );
+            }
+            Some(Effect::Motif(fx)) => {
+                assert!(fx.step_beats >= 2.0, "{what}: motif step_beats={} < 2.0 in Lounge at {}", fx.step_beats, c.start);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn lounge_is_designed_cocktail_hour_not_dimmed_peak() {
+    let a = story();
+    let mut structural_diffs = 0usize;
+    for seed in [1u64, 7, 48213] {
+        let p = params("club", seed, true);
+        let peak = generate_with(a, &p);
+        let lounge = generate_with(a, &low_of(&p));
+        let derived = soften::derive(&peak);
+
+        assert_lounge_design(&format!("club {seed} lounge"), &lounge);
+        assert_lounge_design(&format!("club {seed} derived"), &derived);
+
+        let (mp, ml, md) = (measure(&peak), measure(&lounge), measure(&derived));
+
+        // Zero strobe, near-zero flashes, cocktail-hour ceiling (~0.55)
+        assert_eq!(ml.strobe_s, 0.0, "seed {seed}: Lounge had strobe");
+        assert_eq!(md.strobe_s, 0.0, "seed {seed}: Derived Lounge had strobe");
+        assert!(ml.flashes_per_min <= 1.0, "seed {seed}: Lounge flashes_per_min={}", ml.flashes_per_min);
+        assert!(ml.peak <= Energy::LOW.ceiling + 0.01, "seed {seed}: Lounge peak={}", ml.peak);
+        assert!(ml.peak >= 0.12, "seed {seed}: Lounge too dark (peak={})", ml.peak);
+        assert!(ml.mean > 0.25 * mp.mean && ml.mean < 0.85 * mp.mean, "seed {seed}: Lounge mean={} vs Peak {}", ml.mean, mp.mean);
+        assert!(ml.activity < 0.6 * mp.activity, "seed {seed}: Lounge activity {} not much calmer than Peak {}", ml.activity, mp.activity);
+
+        // Designed Lounge differs structurally in motion shapes/lanes from Peak (not just scaled intensity)
+        let peak_shapes: Vec<_> = peak.tracks.iter().flat_map(|t| &t.cues).filter_map(|c| match &c.effect { Some(Effect::Motion(fx)) => Some(fx.shape), _ => None }).collect();
+        let lounge_shapes: Vec<_> = lounge.tracks.iter().flat_map(|t| &t.cues).filter_map(|c| match &c.effect { Some(Effect::Motion(fx)) => Some(fx.shape), _ => None }).collect();
+        if peak_shapes != lounge_shapes {
+            structural_diffs += 1;
+        }
+    }
+    assert_eq!(structural_diffs, 3, "Lounge must use designed calm motion shapes, not just Peak shapes dimmed");
 }

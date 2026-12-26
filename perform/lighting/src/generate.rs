@@ -619,14 +619,16 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     } else {
         None
     };
-    // [motion] the track's kit of moves across wedges + bars (None = Motion off: the motif alone)
-    let director = motif.as_ref().and_then(|(m, _, prof)| crate::motion::gen::Director::new(a, p, m, prof));
+    // [motion] the track's kit of moves across wedges + bars (None = Motion off: the motif alone).
+    // At Lounge (`enp.low`), the director builds its kit from calm atmospheric architectural moves.
+    let pm = enp.low.then(|| enp.motion_params(p));
+    let director = motif.as_ref().and_then(|(m, _, prof)| crate::motion::gen::Director::new(a, pm.as_ref().unwrap_or(p), m, prof));
     // [flash] two looks trading places every quarter beat are two hits a beat for each of them
     let slowest = if p.once_a_beat(a.bpm) { 0.5 } else { 0.0 };
     // [breakdown] what changes on which bar, and how the tension runs
     let bd = summit_analysis::breakdown::breakdown(a);
     // [looks] the moves the section before used: neighbours do not wear the same one
-    let (mut before_moves, mut moves_here): (Vec<crate::motion::gen::Move>, Vec<crate::motion::gen::Move>) = Default::default();
+    let mut moves_here: Vec<crate::motion::gen::Move> = Vec::new();
     let mut motion_lanes: Vec<crate::blocks::BlockSpan> = vec![];
     let mut motion_bars: Vec<Cue> = vec![];
     let strobe = p.strobe.clamp(0.0, 1.0) * enp.strobe; // [energy] ×1 at High
@@ -666,7 +668,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         } else {
             (base_pal + kind_slot(sec.kind) + (occ - 1) * if p.colour_variety >= 0.4 { 1 } else { 0 }) % nfam
         };
-        before_moves = std::mem::take(&mut moves_here);
+        let before_moves = std::mem::take(&mut moves_here);
         let mut why = vec![sec.reason.clone()];
         let mut looks_used: Vec<&'static str> = vec![];
 
@@ -811,8 +813,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 }
                 for (k, &(a0, a1)) in parts.iter().enumerate().filter(|_| !is_moved || bars_free) {
                     let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
-                    // [energy] Low: the motif never steps faster than the beat (no doubled drops)
-                    let quant = |b: f32| if enp.low { ctx.speed(b).max(1.0) } else { ctx.speed(b).max(slowest) };
+                    // [energy] Lounge: the motif steps calmly (at most every half-bar, no doubled drops)
+                    let quant = |b: f32| if enp.low { ctx.speed(b).max(2.0) } else { ctx.speed(b).max(slowest) };
                     let (pf, pl, mut bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
                     // [rows] Pulses off: an alternate motif's bars alternate too (instead of pulsing)
                     if bf.family == crate::motif::Family::Pulse && crate::rows::off(p, crate::rows::Row::Pulses) {
@@ -956,8 +958,11 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         (LookKind::Alternate, 0.6 + 0.4 * (1.0 - p.movement)),
                         (LookKind::Run, 0.3 + 0.9 * p.movement),
                         (LookKind::PulseWave, 0.5),
-                        (LookKind::Sparkle, if en > 0.7 { 0.5 * p.movement } else { 0.0 }),
+                        (LookKind::Sparkle, if en > 0.7 && !enp.low { 0.5 * p.movement } else { 0.0 }),
                     ];
+                    if enp.low {
+                        pool.push((LookKind::Wash, 0.8));
+                    }
                     if p.palette == "rainbow" {
                         pool.push((LookKind::Rainbow, 0.3));
                     }
