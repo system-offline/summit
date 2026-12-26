@@ -271,10 +271,7 @@ fn score(track: u64, s: &Scheme, si: usize, f: &Feat, p: &GenParams, effects: &[
     if let Some(gm) = genre {
         sc = sc * 0.85 + 0.15 * gm;
     }
-    // party never holds still in one hue; restraint dislikes triads; nothing strobes pastel drops
-    if p.style == "party" && matches!(s.kind, SchemeKind::Whites) {
-        sc *= 0.6;
-    }
+    // nothing strobes pastel drops
     if matches!(s.kind, SchemeKind::Pastel) && matches!(f.kind, SectionKind::Drop | SectionKind::Build) && f.energy > 0.6 {
         sc *= 0.5;
     }

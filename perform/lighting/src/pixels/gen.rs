@@ -29,13 +29,8 @@ impl Default for PixelStyle {
 impl PixelStyle {
     /// (amount, variety) after the style defaults.
     pub fn resolved(&self, style: &str) -> (f32, f32) {
-        let (a, v) = match style {
-            "chill" => (0.45, 0.3),
-            "party" => (0.9, 0.9),
-            "big_room" => (0.45, 0.6),
-            "restraint" => (0.3, 0.2),
-            _ => (0.30, 0.5),
-        };
+        let _ = style;
+        let (a, v) = (0.30, 0.5);
         (if self.amount < 0.0 { a } else { self.amount.clamp(0.0, 1.0) }, if self.variety < 0.0 { v } else { self.variety.clamp(0.0, 1.0) })
     }
 }

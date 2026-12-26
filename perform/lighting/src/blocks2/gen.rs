@@ -199,16 +199,6 @@ pub struct Blocks2Params {
 
 impl Blocks2Params {
     /// What `restraint` turns on (B2-11, 12 via `emotion`, 13, 14, 18).
-    pub fn restraint() -> Blocks2Params {
-        let mut b = Blocks2Params::default();
-        b.leitmotif.on = true;
-        b.leitmotif.variation = 0.2;
-        b.listening_dark.on = true;
-        b.pianissimo.on = true;
-        b.ganzfeld.on = true;
-        b
-    }
-
     pub fn any_on(&self) -> bool {
         self.leitmotif.on
             || self.listening_dark.on
@@ -238,21 +228,14 @@ impl Blocks2Params {
     }
 }
 
-/// Emotion strength the restraint style uses.
+/// Emotion strength the "emotional_temperature" idea uses when the params leave it at 0.
 pub const RESTRAINT_EMOTION: f32 = 0.5;
 
-/// Blocks each style would use (ids as in [`catalog`]; "emotional_temperature" = `emotion` 0.5).
+/// Blocks the club style would use (every style name maps to club) (ids as in [`catalog`]; "emotional_temperature" = `emotion` 0.5).
 /// Not on by default in the classic styles (their output stays unchanged); the Generate sheet
 /// offers them as "Suggested".
-pub fn suggested(style: &str) -> &'static [&'static str] {
-    match style {
-        "club" => &["leitmotif", "emotional_temperature", "timbre_light", "physics_body", "data_scroll", "pianissimo"],
-        "chill" => &["leitmotif", "emotional_temperature", "listening_dark", "ganzfeld", "physics_body"],
-        "party" => &["leitmotif"],
-        "big_room" => &["leitmotif", "timbre_light"],
-        "restraint" => &["leitmotif", "emotional_temperature", "listening_dark", "pianissimo", "ganzfeld"],
-        _ => &[],
-    }
+pub fn suggested(_style: &str) -> &'static [&'static str] {
+    &["leitmotif", "emotional_temperature", "timbre_light", "physics_body", "data_scroll", "pianissimo"]
 }
 
 /// Apply a style's suggestions to params (UI "Use suggested").
@@ -263,9 +246,6 @@ pub fn use_suggested(p: &mut GenParams) {
         } else {
             p.blocks2.set(id, true);
         }
-    }
-    if p.style == "party" {
-        p.blocks2.leitmotif.variation = 0.7;
     }
 }
 

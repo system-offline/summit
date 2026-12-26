@@ -118,10 +118,8 @@ struct LB2GenerateSection: View {
             .padding(.leading, 14)
             .overlay(alignment: .leading) { Rectangle().fill(Tokens.line).frame(width: 1) }
         }
-        if p.style != "restraint" {
-            Text(L("lb2.optin", en: "19 Contrast and 20 Afterimage stay off unless you tick them: try them first with the Perception test."))
-                .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
-        }
+        Text(L("lb2.optin", en: "19 Contrast and 20 Afterimage stay off unless you tick them: try them first with the Perception test."))
+            .font(Typo.small).foregroundStyle(Tokens.faint).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private func paramRow(_ id: String, _ prm: LB2Catalog.Param) -> some View {
@@ -163,7 +161,7 @@ struct LB2GenerateSection: View {
     private func useSuggested(_ ids: [String]) {
         guard let cat else { return }
         for b in cat.blocks where b.id != "emotional_temperature" { set(b.id, "on", .bool(ids.contains(b.id))) }
-        if ids.contains("emotional_temperature"), p.emotion < 0.3 { p.emotion = cat.presets["restraint"]?.emotion ?? 0.5 }
+        if ids.contains("emotional_temperature"), p.emotion < 0.3 { p.emotion = 0.5 }
     }
 }
 

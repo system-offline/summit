@@ -53,7 +53,8 @@ fn blocks_catalog_accretion_and_house_pad() {
     // catalog works with lighting off; each style's block defaults
     let cat = call(h, "blocks.catalog", json!({})).unwrap();
     assert_eq!(cat["blocks"].as_array().unwrap().len(), 10);
-    assert_eq!(cat["presets"]["restraint"]["blocks"]["earned_colour"]["on"], json!(true));
+    assert_eq!(cat["presets"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()), Some(vec!["club".to_string()]), "club is the only style");
+    assert_eq!(cat["presets"]["club"]["blocks"]["earned_colour"]["on"], json!(false));
     assert_eq!(cat["presets"]["club"]["blocks"]["earned_colour"]["on"], json!(false));
     assert!(call(h, "accretion.arm", json!({})).is_err(), "needs lighting on");
     assert_eq!(call(h, "accretion.status", json!({})).unwrap()["armed"], json!(false));

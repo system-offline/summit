@@ -85,27 +85,14 @@ struct LightGenParams: Codable, Equatable, Sendable {
     /// [colorsets] "Generate with <colour set>": also make the show in each of the set's themes ("" = none).
     var colorset = ""
 
-    static let styles = ["club", "chill", "party", "big_room", "restraint"]
+    /// Only the club rig's style; retired names ("chill", "party", "big_room", "restraint") load as club.
+    static let styles = ["club"]
     static let palettes = ["auto", "warm", "cool", "neon", "pastel", "rainbow"]
 
-    /// The engine's presets (generate.rs `GenParams::preset`).
+    /// The engine's preset (generate.rs `GenParams::preset`): club for any name.
     static func preset(_ s: String) -> LightGenParams {
         var p = LightGenParams()
-        p.style = s
-        switch s {
-        case "chill":
-            p.intensity = 0.6; p.colour_variety = 0.35; p.strobe = 0; p.movement = 0.3; p.chase_speed = 0.5
-            p.blackout_before_drop = false; p.dark_intro = false; p.build_drama = 0.2
-        case "party":
-            p.intensity = 0.95; p.colour_variety = 0.85; p.strobe = 0.6; p.movement = 0.85; p.build_drama = 0.8
-        case "big_room":
-            p.intensity = 1; p.colour_variety = 0.5; p.strobe = 0.9; p.movement = 0.75; p.build_drama = 1
-        case "restraint":   // [blocks] its block set comes from the engine's preset (blocks.catalog)
-            p.intensity = 0.8; p.colour_variety = 0.1; p.strobe = 0.6; p.movement = 0.25; p.chase_speed = 0.5
-            p.build_drama = 0.5; p.restraint = 0.7
-            p.emotion = 0.5   // [blocks2] RESTRAINT_EMOTION
-        default: break
-        }
+        p.style = "club"
         return p
     }
 
@@ -122,6 +109,7 @@ struct LightGenParams: Codable, Equatable, Sendable {
         }
         guard let md = try? JSONSerialization.data(withJSONObject: merged),
               var p = try? JSONDecoder().decode(LightGenParams.self, from: md) else { return nil }
+        p.style = "club"   // retired styles load as club
         if saved["rows"] == nil { p.adoptLegacy(saved) }   // [rows] old params onto the new controls
         return p
     }

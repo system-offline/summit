@@ -130,8 +130,8 @@ fn builds_strobe_no_faster_than_the_rig_can_show() {
 }
 
 #[test]
-fn auto_never_whispers_a_first_drop_outside_restraint() {
-    for style in ["club", "party", "big_room"] {
+fn auto_never_whispers_a_first_drop() {
+    for style in ["club"] {
         for seed in 1..=8 {
             let p = GenParams { seed, ideas: IdeaParams { boldness: 1.0, ..IdeaParams::auto() }, ..GenParams::preset(style) };
             let s = generate_with(story(), &p);

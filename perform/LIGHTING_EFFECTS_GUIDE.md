@@ -38,7 +38,7 @@ The default preset: intensity 85 %, strobe 50 %, movement 60 %, chase ×1, colou
 
 **How you control it**
 
-- Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it.
+- Generate sheet › Feel: Club is the only feel (the club rig: 10 wedges + 5 pixel bars); 'Reset' puts every slider back to it.
 
 **Interactions**
 
@@ -48,122 +48,6 @@ The default preset: intensity 85 %, strobe 50 %, movement 60 %, chase ×1, colou
 **In your shows.** In 60 of 65 generated shows (92 %).
 
 <sub>`styles.style.club` · style `club`</sub>
-
-### Chill
-
-Calm preset: intensity 60 %, strobe 0, movement 30 %, chase ×0.5, colour variety 35 %, build drama 20 %, no blackout, intros lit.
-
-![Chill](lighting/guide/strips/styles.style.chill.png)
-
-**On the rig.** Dim, slow pulses and washes on the wedges; bars low; half-speed steps. No strobe or white flashes at all.
-
-**What triggers it**
-
-- Motif: Pulse or Wash +0.2, Run or Chase −0.15; movement < 35 % adds Pulse +0.15.
-- Ideas lean to listening_dark, ganzfeld, slow_sheet, single_source, note_lights, emotional_temperature, leitmotif, physics_body (+0.12); zoetrope, freeze, compression −0.25.
-- Schemes: deep_cool 0.8, congo 0.7, sunset 0.7; pastel_drift 0.8 but it is pick-only, never Auto.
-- Build drama 20 % → Build effect only over the last 4 bars.
-
-**How you control it**
-
-- Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it.
-
-**Interactions**
-
-- Strobe 0 also removes drop hits, build-end strobes and impact flashes.
-- Palette Auto + Scheme Off gives the pastel family.
-- Pixel patterns default 45 %.
-
-**In your shows.** In 2 of 65 generated shows (3 %).
-
-<sub>`styles.style.chill` · style `chill`</sub>
-
-### Party
-
-Busy preset: intensity 95 %, strobe 60 %, movement 85 %, colour variety 85 %, build drama 80 %.
-
-![Party](lighting/guide/strips/styles.style.party.png)
-
-**On the rig.** Wedges step on 8ths, more colour changes (up to 3 schemes a track), bars busy; pixel patterns default 90 %.
-
-**What triggers it**
-
-- Motif: Chase or Alternate +0.1; movement > 75 % adds Run/Chase +0.08; > 80 % steps on 8ths.
-- Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pixel_patterns; listening_dark, ganzfeld, single_source, earned_colour, pianissimo −0.25.
-- Schemes: festival 0.9, fire / magenta_cyan / gold_white 0.7; 'Whites' schemes × 0.6.
-- Strobe 60 %: impact flashes on.
-
-**How you control it**
-
-- Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it.
-
-**Interactions**
-
-- Movement 85 % > 80 % cuts drops into 4-bar phrases, so drops get no phrase-end fills (fills need 8-bar phrases).
-- Palette Auto + Scheme Off gives the rainbow family.
-
-**In your shows.** In 3 of 65 generated shows (5 %).
-
-<sub>`styles.style.party` · style `party`</sub>
-
-### Big room
-
-Festival preset: intensity 100 %, strobe 90 %, movement 75 %, colour variety 50 %, build drama 100 %.
-
-![Big room](lighting/guide/strips/styles.style.big_room.png)
-
-**On the rig.** Centre-out bursts on the wedges, long 2-beat strobe on every drop, 2 beats of black before drops; pixel patterns default 80 %.
-
-**What triggers it**
-
-- Motif: Centre-out shapes +0.15, Pulse +0.08.
-- Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pixel_patterns; ganzfeld, single_source, note_lights −0.25.
-- Schemes: fire, ice_fire, festival 0.8; magenta_cyan 0.6.
-- Build drama 100 % + a quiet build (energy < 0.5): 'tension' builds, the room dims, only the chase pulses.
-
-**How you control it**
-
-- Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it.
-
-**Interactions**
-
-- Strobe > 75 %: drop strobe lasts 2 beats at ¼-beat rate; build-end strobe 2 bars.
-- Only style with a 2-beat blackout (others 1 beat).
-- Palette Auto + Scheme Off gives the neon family.
-
-**In your shows.** In 0 of 65 generated shows (0 %).
-
-<sub>`styles.style.big_room` · style `big_room`</sub>
-
-### Restraint
-
-Hold-back preset: intensity 80 %, strobe 60 %, movement 25 %, chase ×0.5, colour variety 10 %, build drama 50 %, Restraint 70 %, Emotion 50 %, blocks.
-
-![Restraint](lighting/guide/strips/styles.style.restraint.png)
-
-**On the rig.** Dark intros, dimmer grooves and breaks (×0.65), one scheme per track, slow pulses; drops keep ~90 % level.
-
-**What triggers it**
-
-- Motif: Pulse or Wash +0.12, and movement < 35 % adds Pulse +0.15.
-- Ideas lean to earned_colour, slow_sheet, unfurl, compression, zoetrope, single_source, freeze, leitmotif, listening_dark, pianissimo, ganzfeld, emotional_temperature; data_scroll, pixel_patterns −0.25.
-- Schemes: earned 0.9 (pick-only), blood_red, congo, tungsten 0.8; sodium 0.75.
-- Preset blocks: earned colour, slow sheet, unfurl, compression, zoetrope, single source, freeze, accretion tags.
-
-**How you control it**
-
-- Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it.
-- Advanced › Building blocks › Restraint slider keeps the level knob.
-
-**Interactions**
-
-- With Ideas Auto (the app default) the preset block set and Emotion are cleared; Auto picks blocks instead, only biased by the likes above.
-- Movement 25 % < 30 %: no phrase-end fills.
-- Pixel patterns default 30 %.
-
-**In your shows.** In 0 of 65 generated shows (0 %).
-
-<sub>`styles.style.restraint` · style `restraint`</sub>
 
 ## Generate sheet settings
 
@@ -602,7 +486,7 @@ Auto chooses, per track, which building-block ideas to use from the music; Boldn
 
 ### Feel (was Style)
 
-The preset the sheet starts from (Club, Chill, Party, Big room, Restraint): it sets every slider below and biases the motif and idea choices. See Styles.
+The preset the sheet starts from: Club, the only one (older shows saved with Chill, Party, Big room or Restraint load as Club). It sets every slider below. See Styles.
 
 **What triggers it**
 
@@ -610,11 +494,11 @@ The preset the sheet starts from (Club, Chill, Party, Big room, Restraint): it s
 
 **How you control it**
 
-- Generate sheet › Feel. Changing it sets Busy, Flash, Change and Fine tune to that feel's values; the Effects rows, colours and variation stay. 'N changes from <feel> · Reset' and orange dots show what you moved.
+- Generate sheet › Feel shows the Club line. 'N changes from Club · Reset' and orange dots show what you moved; Reset puts Busy, Flash, Change and Fine tune back, the colours and variation stay.
 
 **Interactions**
 
-- Each style's biases are listed under Styles.
+- Club's biases are listed under Styles.
 
 <sub>`settings.setting.style` · setting `style`</sub>
 

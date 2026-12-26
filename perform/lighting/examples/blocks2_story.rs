@@ -48,13 +48,13 @@ fn main() {
             t.onset_density
         );
     }
-    let blocks = ["none", "leitmotif", "emotion", "listening_dark", "pianissimo", "timbre_light", "physics_body", "data_scroll", "ganzfeld", "contrast", "afterimage", "suggested", "restraint"];
+    let blocks = ["none", "leitmotif", "emotion", "listening_dark", "pianissimo", "timbre_light", "physics_body", "data_scroll", "ganzfeld", "contrast", "afterimage", "suggested"];
     for b in blocks {
-        let mut p = GenParams::preset(if b == "restraint" { "restraint" } else { &style });
+        let mut p = GenParams::preset(&style);
         match b {
             "emotion" => p.emotion = 1.0,
             "suggested" => perform_lighting::blocks2::gen::use_suggested(&mut p),
-            "none" | "restraint" => {}
+            "none" => {}
             id => p.blocks2.set(id, true),
         }
         let t1 = std::time::Instant::now();

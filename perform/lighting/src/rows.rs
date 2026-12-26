@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn params_without_rows_resolve_unchanged() {
-        let p = GenParams::preset("party");
+        let p = GenParams::preset("club");
         assert_eq!(resolve(&p), p);
     }
 

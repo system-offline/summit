@@ -206,7 +206,7 @@ fn effects_are_chosen_with_the_scheme() {
     let pair = count("ice_fire");
     assert!(pair > mono, "chases: complementary {pair:.2} vs monochrome {mono:.2}");
     // no complementary RGB fades
-    let (_, s) = with("chill", |p| p.scheme = "ice_fire".into());
+    let (_, s) = with("club", |p| p.scheme = "ice_fire".into());
     for c in s.tracks.iter().flat_map(|t| &t.cues) {
         if let Some(to) = c.color_to {
             let d = schemes::hue_deg(c.color, to);
@@ -336,7 +336,7 @@ fn sweep(show: &Show, mut each: impl FnMut(bool, [u8; 3], u8, u8, f64)) {
 /// as white (strobe flashes, hits).
 #[test]
 fn blood_red_never_goes_pink() {
-    for style in ["club", "big_room"] {
+    for style in ["club"] {
         let (_, s) = with(style, |p| p.scheme = "blood_red".into());
         let (mut lit, mut white) = (0, 0);
         sweep(&s, |wedge, [r, g, b], w, a, t| {
@@ -398,8 +398,8 @@ fn the_last_peak_earns_a_new_color_and_says_why() {
     let (first, last) = (hue_of(&s, &p[0]), hue_of(&s, p.last().unwrap()));
     assert!(schemes::hue_deg(first.base.target, last.base.target) >= 60.0, "{} then {}", first.name, last.name);
     assert!(p.last().unwrap().why.contains("the last peak earns a new color"), "{}", p.last().unwrap().why);
-    // a chosen scheme, and a style that asks for restraint, keep to theirs
-    for s in [with("club", |p| p.scheme = "congo".into()).1, with("chill", |_| {}).1, with("restraint", |_| {}).1] {
+    // a chosen scheme, and params that ask for few colour changes, keep to theirs
+    for s in [with("club", |p| p.scheme = "congo".into()).1, with("club", |p| p.colour_variety = 0.1).1] {
         assert!(!s.sections.iter().any(|x| x.why.contains("earns a new color")));
     }
 }

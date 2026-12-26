@@ -106,13 +106,13 @@ fn rig() -> Venue {
 fn shows() -> &'static Vec<Show> {
     static S: OnceLock<Vec<Show>> = OnceLock::new();
     S.get_or_init(|| {
-        ["club", "party", "big_room", "chill"]
+        [1u64, 2, 3, 4]
             .iter()
             .enumerate()
-            .map(|(i, st)| {
+            .map(|(i, &seed)| {
                 let mut a = story().clone();
                 a.track_id = format!("perf-{i}");
-                generate_with(&a, &GenParams::preset(st))
+                generate_with(&a, &GenParams { seed, ..GenParams::preset("club") })
             })
             .collect()
     })

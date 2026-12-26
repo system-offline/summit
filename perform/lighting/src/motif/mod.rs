@@ -516,12 +516,6 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
             sc -= 0.06;
         }
         sc += match (style, f, s) {
-            ("big_room", _, Shape::CentreOut) => 0.15,
-            ("big_room", Family::Pulse, _) => 0.08,
-            ("chill", Family::Pulse | Family::Wash, _) => 0.2,
-            ("chill", Family::Run | Family::Chase, _) => -0.15,
-            ("party", Family::Chase | Family::Alternate, _) => 0.1,
-            ("restraint", Family::Pulse | Family::Wash, _) => 0.12,
             _ => 0.0,
         };
         if f == Family::Wash {
@@ -1145,9 +1139,6 @@ pub static SPATIAL: &[SpatialFamily] = &[
             if prof.gritty() {
                 sc += 0.1;
             }
-            if p.style == "big_room" {
-                sc += 0.12;
-            }
             if crate::rows::on(p, crate::rows::Row::Chases) {
                 sc += 0.6;
             }
@@ -1170,9 +1161,6 @@ pub static SPATIAL: &[SpatialFamily] = &[
             }
             if prof.vocal > 0.3 {
                 sc += 0.08;
-            }
-            if p.style == "big_room" {
-                sc += 0.15;
             }
             if crate::rows::on(p, crate::rows::Row::Chases) {
                 sc += 0.6;
@@ -1197,9 +1185,6 @@ pub static SPATIAL: &[SpatialFamily] = &[
             if prof.gritty() {
                 sc += 0.1;
             }
-            if p.style == "party" {
-                sc += 0.1;
-            }
             if crate::rows::on(p, crate::rows::Row::Chases) {
                 sc += 0.6;
             }
@@ -1221,9 +1206,6 @@ pub static SPATIAL: &[SpatialFamily] = &[
                 sc += 0.15;
             }
             if prof.gritty() {
-                sc += 0.1;
-            }
-            if p.style == "party" {
                 sc += 0.1;
             }
             if crate::rows::on(p, crate::rows::Row::Chases) {

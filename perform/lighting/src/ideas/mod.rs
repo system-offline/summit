@@ -137,10 +137,6 @@ pub fn by_id(id: &str) -> Option<&'static Idea> {
 /// Ideas a style leans towards (+) and away from (−).
 fn style_prior(style: &str, id: &str) -> f32 {
     let (like, dislike): (&[&str], &[&str]) = match style {
-        "chill" => (&["listening_dark", "ganzfeld", "slow_sheet", "single_source", "note_lights", "emotional_temperature", "leitmotif", "physics_body"], &["zoetrope", "freeze", "compression"]),
-        "party" => (&["zoetrope", "compression", "freeze", "timbre_light", "leitmotif", "pixel_patterns"], &["listening_dark", "ganzfeld", "single_source", "earned_colour", "pianissimo"]),
-        "big_room" => (&["zoetrope", "compression", "freeze", "timbre_light", "leitmotif", "pianissimo", "pixel_patterns"], &["ganzfeld", "single_source", "note_lights"]),
-        "restraint" => (&["earned_colour", "slow_sheet", "unfurl", "compression", "zoetrope", "single_source", "freeze", "leitmotif", "listening_dark", "pianissimo", "ganzfeld", "emotional_temperature"], &["data_scroll", "pixel_patterns"]),
         _ => (&["physics_body", "data_scroll", "timbre_light", "pianissimo", "compression", "freeze", "unfurl", "leitmotif", "emotional_temperature", "pixel_patterns"], &[]),
     };
     if like.contains(&id) {
@@ -394,7 +390,7 @@ fn fit_in(id: &str, a: &Analysis, p: &GenParams, secs: &[Sec]) -> Option<Fit> {
             }
             // a first drop at 12 % reads as a broken show anywhere but in the hold-back style: elsewhere it is
             // the user's to add (+), never Auto's (it took the first drop of 35 in 112 tracks)
-            if p.style != "restraint" && !p.ideas.with.iter().any(|w| w == "pianissimo") {
+            if !p.ideas.with.iter().any(|w| w == "pianissimo") {
                 return None;
             }
             let (d1, d2) = (drops[0], drops[1]);

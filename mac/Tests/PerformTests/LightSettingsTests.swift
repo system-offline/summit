@@ -42,14 +42,15 @@ import Testing
         let r = p.rows!
         #expect(r.bars == "off", "a pixel amount of 0 → Along the bars Off")
         #expect(r.builds == "off" && r.moves == "off")
-        #expect(r.blackout == "off", "party blacks out before drops; this one didn't")
+        #expect(r.blackout == "off", "club blacks out before drops; this one didn't")
+        #expect(p.style == "club", "a retired style loads as club")
         #expect(r.moments == "auto" && p.ideas.mode == "auto")
         #expect(p.movement == 0.8, "Busy takes the higher of Movement and Boldness")
         #expect(p.pixels.amount < 0, "the pixel amount comes from Busy now")
     }
 
     @Test func newParamsRoundTripUnchanged() throws {
-        var p = LightGenParams.fresh("big_room")
+        var p = LightGenParams.fresh("club")
         p.rows?.chases = "on"; p.rows?.bars = "off"; p.colours = "scheme:blood_red"
         let back = LightGenParams.restore(try JSONEncoder().encode(p))!
         #expect(back == p)
@@ -71,8 +72,9 @@ import Testing
         p.movement = 0.9; p.rows?.bars = "off"
         #expect(Set(p.feelChanges) == ["busy", "bars"])
         let q = p.withFeel("party")
-        #expect(q.style == "party" && q.rows?.bars == "off", "a new feel keeps the Effects rows")
-        #expect(q.movement == LightGenParams.preset("party").movement)
+        #expect(q.style == "club" && q.rows?.bars == "off", "a retired feel maps to club and keeps the Effects rows")
+        #expect(q.movement == LightGenParams.preset("club").movement)
+        #expect(LightGenParams.styles == ["club"])
     }
 
     // MARK: remembering
@@ -80,34 +82,36 @@ import Testing
     @Test func openingAndCancelNeverChangeTheDefaults() throws {
         let d = scratch()
         let store = LightSettingsStore(d)
-        var defaults = LightGenParams.fresh("chill")
+        var defaults = LightGenParams.fresh()
+        defaults.movement = 0.3
         defaults.rows?.accents = "on"
         store.save(defaults)
         let before = d.data(forKey: LightSettingsStore.key)
         // a show made with other settings: the sheet opens with them…
-        var showP = LightGenParams.fresh("party")
+        var showP = LightGenParams.fresh()
         showP.rows?.bars = "off"
         let st = LightStoredVariation(params: showP, seed: 4242, motifID: nil, motifName: nil, sectionSchemes: [])
-        let start = store.sheetStart(stored: st, defaults: store.load(), generatedStyle: "party")
-        #expect(start.style == "party" && start.rows?.bars == "off" && start.seed == 4242)
+        let start = store.sheetStart(stored: st, defaults: store.load(), generatedStyle: "club")
+        #expect(start.movement == showP.movement && start.rows?.bars == "off" && start.seed == 4242)
         // …and opening it, or pressing Cancel, wrote nothing
         #expect(d.data(forKey: LightSettingsStore.key) == before)
-        #expect(store.load().style == "chill" && store.load().rows?.accents == "on")
+        #expect(store.load().movement == 0.3 && store.load().rows?.accents == "on")
         // a new show (no stored show) starts from the defaults
-        #expect(store.sheetStart(stored: nil, defaults: store.load(), generatedStyle: nil).style == "chill")
+        #expect(store.sheetStart(stored: nil, defaults: store.load(), generatedStyle: nil).movement == 0.3)
     }
 
     @Test func theTickChangesTheDefaults() {
         let d = scratch()
         let store = LightSettingsStore(d)
         store.save(.fresh())
-        var p = LightGenParams.fresh("big_room")
+        var p = LightGenParams.fresh()
+        p.movement = 0.9
         p.rows?.pulses = "off"
         p.ideas.with = ["zoetrope"]; p.ideas.without = ["listening_dark"]
         p.locks.seed = true
         store.save(p)   // "Use these for every new show"
         let got = store.load()
-        #expect(got.style == "big_room" && got.rows?.pulses == "off")
+        #expect(got.movement == 0.9 && got.rows?.pulses == "off")
         #expect(got.ideas.with.isEmpty, "an idea added once is not remembered")
         #expect(got.ideas.without == ["listening_dark"], "'Never use it' is remembered")
         #expect(!got.locks.seed, "locks belong to the show")

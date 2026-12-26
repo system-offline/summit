@@ -363,13 +363,7 @@ struct LightPixelStyle: Codable, Equatable, Sendable {
     var variety: Double = -1
 
     static func defaults(_ style: String) -> (Double, Double) {
-        switch style {
-        case "chill": (0.45, 0.3)
-        case "party": (0.9, 0.9)
-        case "big_room": (0.8, 0.6)
-        case "restraint": (0.3, 0.2)
-        default: (0.65, 0.5)
-        }
+        (0.65, 0.5)   // club (every style name maps to it)
     }
 
     /// Slider bindings showing the style's default until moved.

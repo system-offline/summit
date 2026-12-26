@@ -57,7 +57,7 @@ fn main_venue() -> Venue {
 #[test]
 fn classic_styles_unchanged_with_blocks_off() {
     let a = story();
-    for style in STYLES.iter().filter(|s| **s != "restraint") {
+    for style in STYLES {
         let p = GenParams::preset(style);
         assert_eq!(p.emotion, 0.0);
         assert!(!p.blocks2.any_on(), "{style}: batch-2 blocks must be off by default");
@@ -403,16 +403,11 @@ fn contrast_and_afterimage_are_opt_in() {
     assert!(rel.iter().all(|l| (0.4..=0.7).contains(&l.intensity) && l.color[0] == l.color[1] && l.color[1] == l.color[2]), "{rel:?}");
 }
 
-// ------------------------------------------------------------------ restraint, speed
+// ------------------------------------------------------------------ speed
 
 #[test]
-fn restraint_uses_its_blocks_and_generation_is_fast() {
+fn generation_with_batch2_blocks_is_fast() {
     let a = story();
-    let s = generate(a, "restraint");
-    let lanes: Vec<&str> = s.blocks.iter().map(|b| b.block.as_str()).collect();
-    for want in ["leitmotif", "emotional_temperature", "listening_dark", "pianissimo"] {
-        assert!(lanes.contains(&want), "restraint without {want}: {lanes:?}");
-    }
     let mut all = GenParams::preset("club");
     perform_lighting::blocks2::gen::use_suggested(&mut all);
     all.blocks2.ganzfeld.on = true;

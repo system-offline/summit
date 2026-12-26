@@ -135,7 +135,7 @@ fn any_show_is_derived_into_the_theme() {
     let a = story();
     let set = colorsets::example();
     // a classic-palette show (rainbows and all), an imported-style show (per-fixture tracks)
-    let mut p = GenParams::preset("party");
+    let mut p = GenParams::preset("club");
     p.scheme = "off".into();
     p.palette = "rainbow".into();
     let classic = generate_with(a, &p);

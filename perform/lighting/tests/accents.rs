@@ -201,7 +201,7 @@ fn density_is_capped_and_flashes_keep_their_distance() {
     let a = story();
     for (safe, gap) in [(false, MIN_FLASH_GAP_MS), (true, SAFE_FLASH_GAP_MS)] {
         for b in [0.0f32, 0.5, 1.0] {
-            let mut p = params("party", fixture::dense(a));
+            let mut p = params("club", fixture::dense(a));
             p.accents.safe = safe;
             p.ideas.boldness = b;
             let show = generate_with(a, &p);
@@ -238,7 +238,7 @@ fn density_is_capped_and_flashes_keep_their_distance() {
 #[test]
 fn photosensitive_safe_softens_and_drops_the_stutter() {
     let a = story();
-    let mut p = params("party", fixture::offbeat_stabs(a, 7));
+    let mut p = params("club", fixture::offbeat_stabs(a, 7));
     p.ideas.boldness = 1.0;
     let normal = generate_with(a, &p);
     p.accents.safe = true;
@@ -465,13 +465,13 @@ fn generation_stays_under_5_ms() {
     for (name, p) in [
         ("manual", params("club", set.clone())),
         ("auto", {
-            let mut p = GenParams::preset("party");
+            let mut p = GenParams::preset("club");
             p.ideas = IdeaParams::auto();
             p.ideas.with = vec![IDEA_ID.into()];   // opt-in
             p.accents.set = Some(set.clone());
             p
         }),
-        ("dense", params("party", fixture::dense(a))),
+        ("dense", params("club", fixture::dense(a))),
     ] {
         let mut times: Vec<f64> = (0..15)
             .map(|_| {

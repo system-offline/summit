@@ -420,10 +420,6 @@ enum LightNames {
     static func style(_ s: String) -> String {
         switch s {
         case "club": L("light.style.club", en: "Club")
-        case "chill": L("light.style.chill", en: "Chill")
-        case "party": L("light.style.party", en: "Party")
-        case "big_room": L("light.style.bigroom", en: "Big room")
-        case "restraint": L("light.style.restraint", en: "Restraint")   // [blocks]
         default: s.capitalized
         }
     }

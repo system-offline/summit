@@ -97,24 +97,19 @@ struct LightGenerateSheet: View {
     @ViewBuilder private var main: some View {
         VStack(alignment: .leading, spacing: 9) {
             row(L("lsheet.feel", en: "Feel")) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Segmented(selection: Binding(get: { p.style }, set: { p = p.withFeel($0) }),
-                              options: LightGenParams.styles.map { ($0, LightNames.style($0)) }, compact: true)
-                        .fixedSize()
-                    HStack(spacing: 6) {
-                        Text(feelLine).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).truncationMode(.tail)
-                            .help(feelLine)
-                        let n = p.feelChanges.count
-                        if n > 0 {
-                            Text(L("lsheet.changes", en: "{n} changes from {f}", ["n": n, "f": LightNames.style(p.style)]))
-                                .font(Typo.small).foregroundStyle(Color.orange.opacity(0.9)).lineLimit(1).fixedSize()
-                            Button(L("lsheet.reset", en: "Reset")) { p = resetToFeel() }
-                                .buttonStyle(.plain).font(Typo.small).foregroundStyle(Tokens.cyan).fixedSize()
-                                .help(L("lsheet.reset.h", en: "Every control back to the {f} feel, every effect on Auto (the colors and the variation stay)", ["f": LightNames.style(p.style)]))
-                        }
+                HStack(spacing: 6) {
+                    Text(feelLine).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).truncationMode(.tail)
+                        .help(feelLine)
+                    let n = p.feelChanges.count
+                    if n > 0 {
+                        Text(L("lsheet.changes", en: "{n} changes from {f}", ["n": n, "f": LightNames.style(p.style)]))
+                            .font(Typo.small).foregroundStyle(Color.orange.opacity(0.9)).lineLimit(1).fixedSize()
+                        Button(L("lsheet.reset", en: "Reset")) { p = resetToFeel() }
+                            .buttonStyle(.plain).font(Typo.small).foregroundStyle(Tokens.cyan).fixedSize()
+                            .help(L("lsheet.reset.h", en: "Every control back to the {f} feel, every effect on Auto (the colors and the variation stay)", ["f": LightNames.style(p.style)]))
                     }
-                    .frame(height: 15, alignment: .leading)
                 }
+                .frame(height: 15, alignment: .leading)
             }
             scale(L("lsheet.busy", en: "Busy"), $p.movement, lo: L("lsheet.calm", en: "Calm"), hi: L("lsheet.busyHi", en: "Busy"),
                   help: busyHelp, changed: p.feelChanges.contains("busy"), anchor: "lsheet.busy", tip: busyTip)
@@ -146,13 +141,7 @@ struct LightGenerateSheet: View {
     }
 
     private var feelLine: String {
-        switch p.style {
-        case "chill": L("lsheet.f.chill", en: "Chill: soft pulses and washes, no strobe, colors change slowly.")
-        case "party": L("lsheet.f.party", en: "Party: busy chases and runs, more strobe, colors change every phrase.")
-        case "big_room": L("lsheet.f.big", en: "Big room: big moves from the center, strobe on every drop, long builds.")
-        case "restraint": L("lsheet.f.restraint", en: "Restraint: whites until color is earned, slow sheets, one light in the quiet parts.")
-        default: L("lsheet.f.club", en: "Club: driving chases on the beat, strobe on drop hits, colors change per section.")
-        }
+        L("lsheet.f.club", en: "Club: driving chases on the beat, strobe on drop hits, colors change per section.")
     }
 
     /// Busy does more than "busy": the line says what this value does (the Effects Guide has every threshold).

@@ -125,7 +125,7 @@ Generators produce it; the renderer plays it. Fields are only ever added (with s
 - Generator entry point: `perform_lighting::generate::generate(&Analysis, style: &str) -> Show` and
   `perform_lighting::analysis::analyze(&AnalysisRequest, progress, cancel) -> Result<Analysis, String>`. Both files are
   placeholders owned by the auto-scripter agent, which replaces them wholesale (keep the names and signatures; add
-  fields freely). `generate::STYLES` lists the style presets for the UI.
+  fields freely). `generate::STYLES` lists the style presets for the UI (club only).
 - Group names a generator should use for MAIN: `all`, `wedges` (10 Rockwedges, stage order), `bars` (5 LED bars).
 
 ## Lighting engine (as built, 2026-12-17)
@@ -324,20 +324,21 @@ preset), so the UI's parameter sheet goes through the existing `pe_light_generat
 Accent markers (off-grid stabs, shouts, hits, gaps) are a last pass over the finished show: see
 `LIGHTING_ACCENTS.md`.
 
-`GenParams` (all 0..1 unless noted; presets `STYLES` = club, chill, party, big_room):
+`GenParams` (all 0..1 unless noted; `STYLES` = club only: the club rig, 10 wedges + 5 pixel bars. The retired
+presets chill, party, big_room and restraint still parse and load as club):
 
-| field | meaning | club | chill | party | big_room |
-|---|---|---|---|---|---|
-| `seed` | variation; "Regenerate" bumps it | 1 | 1 | 1 | 1 |
-| `intensity` | overall level | 0.85 | 0.6 | 0.95 | 1.0 |
-| `palette` | auto / warm / cool / neon / pastel / rainbow / mono (`custom_colors[0]`) / custom (`custom_colors`) | auto→club | auto→pastel | auto→rainbow | auto→neon |
-| `colour_variety` | 0 one palette per track, 0.5 per section (+ sister palette every other phrase), 1 per phrase | 0.5 | 0.35 | 0.85 | 0.5 |
-| `strobe` | 0 never; ≥ .25 build-end strobe; > 0 drop hit; ≥ .6 impact hits; > .75 faster / longer | 0.5 | 0 | 0.6 | 0.9 |
-| `movement` | 0 washes only … 1 runs / sparkle / 4-bar drop phrases | 0.6 | 0.3 | 0.85 | 0.75 |
-| `chase_speed` | step multiplier (0.25–4, quantised to musical steps) | 1 | 0.5 | 1 | 1 |
-| `blackout_before_drop` | 1 beat of black before each drop (2 for big_room) | yes | no | yes | yes |
-| `dark_intro` | quiet intros stay dark until their last phrase | yes | no | yes | yes |
-| `primary_group`, `secondary_group` | venue groups | wedges, bars | | | |
+| field | meaning | club |
+|---|---|---|
+| `seed` | variation; "Regenerate" bumps it | 1 |
+| `intensity` | overall level | 0.85 |
+| `palette` | auto / warm / cool / neon / pastel / rainbow / mono (`custom_colors[0]`) / custom (`custom_colors`) | auto→club |
+| `colour_variety` | 0 one palette per track, 0.5 per section (+ sister palette every other phrase), 1 per phrase | 0.5 |
+| `strobe` | 0 never; ≥ .25 build-end strobe; > 0 drop hit; ≥ .6 impact hits; > .75 faster / longer | 0.5 |
+| `movement` | 0 washes only … 1 runs / sparkle / 4-bar drop phrases | 0.6 |
+| `chase_speed` | step multiplier (0.25–4, quantised to musical steps) | 1 |
+| `blackout_before_drop` | 1 beat of black before each drop (2 at build drama ≥ 0.5) | yes |
+| `dark_intro` | quiet intros stay dark until their last phrase | yes |
+| `primary_group`, `secondary_group` | venue groups | wedges, bars |
 
 Rules (each section's `why` lists the reason, the looks and the palette; `meta.notes` the tempo correction etc.):
 - Sections are cut into phrase chunks on bar lines (8 bars; 4 in drops at movement > 0.8; merged-section cuts kept).

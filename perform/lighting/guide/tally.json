@@ -81,10 +81,6 @@
     "structure.variation.resolve": 49,
     "structure.variation.sparse": 45,
     "structure.variation.statement": 65,
-    "styles.style.big_room": 0,
-    "styles.style.chill": 2,
-    "styles.style.club": 60,
-    "styles.style.party": 3,
-    "styles.style.restraint": 0
+    "styles.style.club": 60
   }
 }

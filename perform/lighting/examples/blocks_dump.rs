@@ -9,7 +9,10 @@ fn main() {
     let (pcm2, bpm2, off2, _, _) = summit_analysis::events::events_test_track();
     let a2 = perform_lighting::analysis::analyse_pcm(&pcm2, 22050, bpm2, off2);
     for (name, an) in [("restraint", &a), ("restraint_events", &a2)] {
-        let mut p = perform_lighting::generate::GenParams::preset("restraint");
+        // the retired Restraint style's blocks on the club preset
+        let mut p = perform_lighting::generate::GenParams::preset("club");
+        p.restraint = 0.7;
+        p.blocks = perform_lighting::blocks::compose::BlockSet::restraint();
         if name == "restraint_events" {
             p.blocks.note_lights.on = true;
         }
@@ -27,7 +30,7 @@ fn main() {
         }
         std::fs::write(out.join(format!("{name}.show.json")), show.to_json()).unwrap();
     }
-    for style in ["club", "chill", "party", "big_room"] {
+    for style in perform_lighting::generate::STYLES {
         let show = perform_lighting::generate::generate(&a, style);
         let p = perform_lighting::generate::GenParams::preset(style);
         let cs = perform_lighting::CompiledShow::new(show.clone());

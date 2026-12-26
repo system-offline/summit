@@ -96,7 +96,7 @@ fn parity_old_shows_render_identically() {
     let (pcm, bpm, off) = summit_analysis::sections::synth_track(sr);
     let an = analyse_pcm(&pcm, sr, bpm, off);
     let rig: Vec<Vec<usize>> = vec![(0..10).collect(), (10..15).collect(), (0..15).collect()];
-    for style in ["club", "chill", "party", "big_room"] {
+    for style in STYLES {
         let s = generate(&an, style);
         // [motion] the moves' lanes (`motion_*`) are not building blocks
         assert!(s.blocks.iter().all(|b| b.block.starts_with("motion_")) && !GenParams::preset(style).blocks.any(), "{style}: no blocks in the classic styles");
@@ -303,15 +303,21 @@ fn events_track() -> crate::analysis::Analysis {
 }
 
 fn restraint_only() -> GenParams {
-    // blocks 11–20 only (batch 2's blocks off), so these tests see this batch
-    let (p, e) = GenParams::parse(r#"{"style":"restraint","emotion":0,"blocks2":{"leitmotif":{"on":false},"listening_dark":{"on":false},"pianissimo":{"on":false},"ganzfeld":{"on":false}}}"#);
-    assert!(e.is_none(), "{e:?}");
+    // the retired Restraint style's values, blocks 11–20 only (batch 2's blocks off), so these tests see this batch
+    let mut p = GenParams::preset("club");
+    p.intensity = 0.8;
+    p.colour_variety = 0.1;
+    p.strobe = 0.6;
+    p.movement = 0.25;
+    p.chase_speed = 0.5;
+    p.build_drama = 0.5;
+    p.restraint = 0.7;
+    p.blocks = crate::blocks::compose::BlockSet::restraint();
     p
 }
 
 #[test]
 fn restraint_style_composes_its_blocks_with_reasons() {
-    assert!(STYLES.contains(&"restraint"));
     let a = synth();
     let p = restraint_only();
     let s = generate_with(&a, &p);
@@ -388,9 +394,9 @@ fn blocks_are_selectable_per_style_through_params_json() {
     let s = generate_with(&a, &p);
     let used: Vec<&str> = s.blocks.iter().map(|b| b.block.as_str()).collect();
     assert!(used.contains(&"unfurl"), "{used:?}");
-    // a restraint block turned off by JSON stays off; others stay on (deep merge)
-    let (p, _) = GenParams::parse(r#"{"style":"restraint","blocks":{"compression":{"on":false}}}"#);
-    assert!(!p.blocks.compression.on && p.blocks.earned_colour.on);
+    // nested JSON merges block by block (deep merge); an old style name maps to club
+    let (p, _) = GenParams::parse(r#"{"style":"restraint","blocks":{"earned_colour":{"on":true},"compression":{"on":false}}}"#);
+    assert!(!p.blocks.compression.on && p.blocks.earned_colour.on && p.style == "club");
     // house on: flat warm light until the first drop, one black beat, then the show
     let mut p = restraint_only();
     p.blocks.house.mode = "on".into();

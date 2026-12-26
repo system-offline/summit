@@ -26,15 +26,15 @@ use crate::show::*;
 pub const GENERATOR: &str = "summit-autoscript";
 pub const GENERATOR_VERSION: &str = "1.0";
 
-/// Style presets the UI offers. Each is a full parameter set ([`GenParams::preset`]); the user can
-/// then adjust the individual parameters.
-pub const STYLES: &[&str] = &["club", "chill", "party", "big_room", "restraint"];
+/// Style presets the UI offers: only the club rig (10 wedges + 5 pixel bars). The old styles
+/// ("chill", "party", "big_room", "restraint") still parse and map to club.
+pub const STYLES: &[&str] = &["club"];
 
 /// User-facing generation parameters (the "Generate light show" sheet). All 0..1 unless noted.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct GenParams {
-    /// Style preset these values started from ("club", "chill", "party", "big_room").
+    /// Style preset these values started from: always "club" (older names parse and map to it).
     pub style: String,
     /// Variation seed: same analysis + params + seed = same show. "Regenerate" bumps it.
     pub seed: u64,
@@ -139,8 +139,8 @@ impl GenParams {
         self.flash_limit != 0 && 2.0 * bpm / 60.0 > self.flash_limit as f64
     }
 
-    pub fn preset(style: &str) -> GenParams {
-        let base = GenParams {
+    pub fn preset(_style: &str) -> GenParams {
+        GenParams {
             style: "club".into(),
             flash_limit: 3,
             seed: 1,
@@ -174,61 +174,6 @@ impl GenParams {
             rows: None,                 // [rows]
             colorset: String::new(),    // [colorsets]
             theme: None,                // [colorsets]
-        };
-        match style {
-            "chill" => GenParams {
-                style: "chill".into(),
-                intensity: 0.6,
-                colour_variety: 0.35,
-                strobe: 0.0,
-                movement: 0.3,
-                chase_speed: 0.5,
-                blackout_before_drop: false,
-                dark_intro: false,
-                build_drama: 0.2,
-                ..base
-            },
-            "party" => GenParams {
-                style: "party".into(),
-                intensity: 0.95,
-                colour_variety: 0.85,
-                strobe: 0.6,
-                movement: 0.85,
-                chase_speed: 1.0,
-                build_drama: 0.8,
-                ..base
-            },
-            "big_room" => GenParams {
-                style: "big_room".into(),
-                intensity: 1.0,
-                colour_variety: 0.5,
-                strobe: 0.9,
-                movement: 0.75,
-                chase_speed: 1.0,
-                dark_intro: true,
-                build_drama: 1.0,
-                ..base
-            },
-            // [blocks] the Warren / Lérisson counterpart to club / party: whites until colour is
-            // earned, slow sheets and a single source in the quiet parts, unfurl, compression,
-            // zoetrope flashes on hard drops, freeze frames (LIGHTING_BLOCKS.md › next step)
-            "restraint" => GenParams {
-                style: "restraint".into(),
-                intensity: 0.8,
-                colour_variety: 0.1,
-                strobe: 0.6,
-                movement: 0.25,
-                chase_speed: 0.5,
-                blackout_before_drop: true,
-                dark_intro: true,
-                build_drama: 0.5,
-                restraint: 0.7,
-                blocks: crate::blocks::compose::BlockSet::restraint(),
-                emotion: crate::blocks2::gen::RESTRAINT_EMOTION,             // [blocks2]
-                blocks2: crate::blocks2::gen::Blocks2Params::restraint(), // [blocks2]
-                ..base
-            },
-            _ => base,
         }
     }
 }
@@ -256,16 +201,8 @@ const LAVENDER: Color = c(190, 170, 255);
 
 /// Each palette: 3 colours, [main, contrast, accent].
 fn palette_family(name: &str, style: &str) -> Vec<[Color; 3]> {
-    let name = if name == "auto" {
-        match style {
-            "chill" => "pastel",
-            "party" => "rainbow",
-            "big_room" => "neon",
-            _ => "club",
-        }
-    } else {
-        name
-    };
+    let _ = style;
+    let name = if name == "auto" { "club" } else { name };
     match name {
         "warm" => vec![[RED, AMBER, YELLOW], [ORANGE, MAGENTA, AMBER], [PINK, ORANGE, WHITE], [AMBER, RED, PINK]],
         "cool" => vec![[BLUE, CYAN, WHITE], [PURPLE, TEAL, BLUE], [CYAN, BLUE, LAVENDER], [TEAL, PURPLE, CYAN]],
@@ -588,7 +525,10 @@ impl GenParams {
             }
         }
         match serde_json::from_value::<GenParams>(base) {
-            Ok(p) => (p, None),
+            Ok(mut p) => {
+                p.style = STYLES[0].into(); // old style names map to club
+                (p, None)
+            }
             Err(e) => (GenParams::preset(&style), Some(format!("bad generation parameters ({e}): used the {style} preset"))),
         }
     }
@@ -1018,7 +958,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         (LookKind::PulseWave, 0.5),
                         (LookKind::Sparkle, if en > 0.7 { 0.5 * p.movement } else { 0.0 }),
                     ];
-                    if p.palette == "rainbow" || (p.style == "party" && p.palette == "auto") {
+                    if p.palette == "rainbow" {
                         pool.push((LookKind::Rainbow, 0.3));
                     }
                     if p.movement < 0.15 {
@@ -1108,7 +1048,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         if into_drop {
             let drop_b = ctx.sb(next.unwrap().start_beat);
             let hold = if p.blackout_before_drop && enp.hits {
-                if p.style == "big_room" || p.build_drama >= 0.5 { 2.0 } else { 1.0 }
+                if p.build_drama >= 0.5 { 2.0 } else { 1.0 }
             } else {
                 0.0
             };
@@ -1573,13 +1513,13 @@ mod tests {
     fn builds_use_the_build_effect_scaled_by_drama() {
         // Live-lighting agent: the Build effect replaces the end-of-build strobe; drama 0 = old look.
         let a = synth_analysis();
-        let show = generate(&a, "big_room");
+        let show = generate(&a, r#"{"build_drama":1}"#);
         let drop = show.sections.iter().find(|s| s.kind == SectionKind::Drop).unwrap().start;
         let all = show.tracks.iter().find(|t| t.group == "all").unwrap();
         let b = all.cues.iter().find(|c| matches!(c.effect, Some(Effect::Build(_)))).expect("a Build cue");
         assert!((b.end - (drop - 2.0)).abs() < 1e-9 && b.end - b.start >= 16.0, "{} .. {}", b.start, b.end);
         assert!(show.sections.iter().any(|s| s.why.contains("chase 1 → ⅛")));
-        let flat = generate(&a, r#"{"style":"big_room","build_drama":0}"#);
+        let flat = generate(&a, r#"{"build_drama":0}"#);
         assert!(!flat.tracks.iter().flat_map(|t| &t.cues).any(|c| matches!(c.effect, Some(Effect::Build(_)))));
     }
 
@@ -1646,7 +1586,7 @@ mod tests {
     #[test]
     fn show_roundtrips_json() {
         let a = synth_analysis();
-        let s = generate(&a, "party");
+        let s = generate(&a, "club");
         let back = Show::from_json(&s.to_json()).unwrap();
         assert_eq!(s, back);
     }
@@ -1673,11 +1613,13 @@ mod tests {
     fn params_json_through_the_style_string() {
         let (p, e) = GenParams::parse(r#"{"style":"chill","strobe":0.7,"palette":"warm"}"#);
         assert!(e.is_none());
-        assert_eq!(p.style, "chill");
+        assert_eq!(p.style, "club", "retired style names map to club");
         assert_eq!(p.strobe, 0.7);
         assert_eq!(p.palette, "warm");
-        assert_eq!(p.chase_speed, GenParams::preset("chill").chase_speed, "missing fields come from the style preset");
-        assert_eq!(GenParams::parse("party").0, GenParams::preset("party"));
+        assert_eq!(p.chase_speed, GenParams::preset("club").chase_speed, "missing fields come from the club preset");
+        for old in ["chill", "party", "big_room", "restraint"] {
+            assert_eq!(GenParams::parse(old).0, GenParams::preset("club"), "{old} loads as club");
+        }
         let (p, e) = GenParams::parse("{bad json");
         assert!(e.is_some());
         assert_eq!(p, GenParams::preset("club"));

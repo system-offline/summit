@@ -297,7 +297,7 @@ fn pixel_effects_off_keeps_the_bars_whole() {
         assert!(pixel_cues(&s).is_empty(), "{st}: pixel cues with Pixel effects off");
     }
     // on: a pixel language is used even when Auto wouldn't pick one
-    let s = ideas_with("restraint", &[], "on");
+    let s = ideas_with("club", &[], "on");
     let px = pixel_cues(&s);
     assert!(px.iter().any(|p| spatial::pixel::is_spatial(*p)), "{px:?}");
 }

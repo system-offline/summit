@@ -135,7 +135,7 @@ pub struct ShowMeta {
     pub beat_offset_ms: f64,
     #[serde(default = "default_beats_per_bar")]
     pub beats_per_bar: u32,
-    /// Style preset name ("club", "chill", "party", …; free-form, the generator's vocabulary).
+    /// Style preset name ("club"; older shows may hold retired names, which generate as club).
     #[serde(default)]
     pub style: String,
     /// Who made it: "summit-autoscript", "placeholder", "soundswitch-import", "autoloop", "manual".

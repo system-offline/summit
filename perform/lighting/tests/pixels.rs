@@ -289,7 +289,16 @@ fn synth_analysis() -> Analysis {
 #[test]
 fn generator_adds_pixel_patterns_with_reasons() {
     let a = synth_analysis();
-    let mut p = perform_lighting::generate::GenParams::preset("party");
+    // busy club params (the retired Party preset's values): bars run patterns in the drops
+    let mut p = perform_lighting::generate::GenParams {
+        intensity: 0.95,
+        colour_variety: 0.85,
+        strobe: 0.6,
+        movement: 0.85,
+        build_drama: 0.8,
+        pixels: perform_lighting::pixels::gen::PixelStyle { amount: 0.9, variety: 0.9 },
+        ..perform_lighting::generate::GenParams::preset("club")
+    };
     // [motif] with the motif on, the drop's pixel pattern is the motif's peak pattern
     let ms = perform_lighting::generate::generate_with(&a, &p);
     let m = ms.motif.as_ref().expect("a motif");

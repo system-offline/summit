@@ -69,18 +69,6 @@ const GOLDEN: &[(&str, u64, u64, u64)] = &[
     ("club", 1, 0x637b887c66bd4d05, 0x84cb65eb5f50b7cd),
     ("club", 7, 0x9cc5d3db9d634c3b, 0x004f8ff323c351c7),
     ("club", 48213, 0xaea99185f1c9500d, 0xec215937cbdafbe7),
-    ("chill", 1, 0xcf397f177044f8df, 0xca250d1928e6a0c0),
-    ("chill", 7, 0xa2ed4fd2dd7e2f50, 0x2ae8d29a3e7151f7),
-    ("chill", 48213, 0x5f10dc9664779eb3, 0x733012dd433f2ffe),
-    ("party", 1, 0x0bb6b00689a20782, 0x557a92fc415b3929),
-    ("party", 7, 0x5d46a288d575824e, 0xceda5cffb26f740d),
-    ("party", 48213, 0x96629b2daaee608f, 0xeaf88342658c416c),
-    ("big_room", 1, 0x95ff7f620d540791, 0x2606e440aa10f823),
-    ("big_room", 7, 0x4938a09063c26092, 0x89c7368587c5738f),
-    ("big_room", 48213, 0x244c1a1cd1de9ffd, 0xba77901844352765),
-    ("restraint", 1, 0xc35a9cd043daa953, 0xc34c9f0e65237783),
-    ("restraint", 7, 0x2e0784e692e76b40, 0xa9868384e089490b),
-    ("restraint", 48213, 0xce7c522705a81394, 0x47918beb8dcf2d95),
 ];
 
 #[test]
@@ -138,7 +126,7 @@ fn assert_lower(what: &str, high: &Show, low: &Show) {
 #[test]
 fn low_keeps_the_theme_and_is_lower() {
     let a = story();
-    for style in ["club", "party", "big_room", "restraint"] {
+    for style in STYLES {
         for seed in [1u64, 7, 48213] {
             let p = params(style, seed, true);
             let (high, low) = (generate_with(a, &p), generate_with(a, &low_of(&p)));
@@ -154,7 +142,7 @@ fn low_keeps_the_theme_and_is_lower() {
 #[test]
 fn a_low_softened_from_a_high_show_holds_the_same() {
     let a = story();
-    for style in ["club", "big_room"] {
+    for style in STYLES {
         for seed in [1u64, 7] {
             let high = generate_with(a, &params(style, seed, true));
             let low = soften::derive(&high);

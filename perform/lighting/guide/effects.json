@@ -69,7 +69,7 @@
     "Strobe 50 %: drop-downbeat strobe 1 beat; no impact flashes (need ≥ 60 %)."
    ],
    "controls": [
-    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it."
+    "Generate sheet › Feel: Club is the only feel (the club rig: 10 wedges + 5 pixel bars); 'Reset' puts every slider back to it."
    ],
    "interactions": [
     "Palette Auto + Scheme Off gives the 'club' family (orange/green, magenta/cyan, red/blue …).",
@@ -83,154 +83,6 @@
     "kind": "show",
     "set": {
      "preset": "club"
-    },
-    "at": "drop1",
-    "beats": 8
-   }
-  },
-  {
-   "id": "styles.style.chill",
-   "section": "styles",
-   "name": "Chill",
-   "code": {
-    "kind": "style",
-    "key": "chill"
-   },
-   "summary": "Calm preset: intensity 60 %, strobe 0, movement 30 %, chase ×0.5, colour variety 35 %, build drama 20 %, no blackout, intros lit.",
-   "looks": "Dim, slow pulses and washes on the wedges; bars low; half-speed steps. No strobe or white flashes at all.",
-   "triggers": [
-    "Motif: Pulse or Wash +0.2, Run or Chase −0.15; movement < 35 % adds Pulse +0.15.",
-    "Ideas lean to listening_dark, ganzfeld, slow_sheet, single_source, note_lights, emotional_temperature, leitmotif, physics_body (+0.12); zoetrope, freeze, compression −0.25.",
-    "Schemes: deep_cool 0.8, congo 0.7, sunset 0.7; pastel_drift 0.8 but it is pick-only, never Auto.",
-    "Build drama 20 % → Build effect only over the last 4 bars."
-   ],
-   "controls": [
-    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it."
-   ],
-   "interactions": [
-    "Strobe 0 also removes drop hits, build-end strobes and impact flashes.",
-    "Palette Auto + Scheme Off gives the pastel family.",
-    "Pixel patterns default 45 %."
-   ],
-   "opt_in": false,
-   "tally": [
-    "style:chill"
-   ],
-   "visual": {
-    "kind": "show",
-    "set": {
-     "preset": "chill"
-    },
-    "at": "drop1",
-    "beats": 8
-   }
-  },
-  {
-   "id": "styles.style.party",
-   "section": "styles",
-   "name": "Party",
-   "code": {
-    "kind": "style",
-    "key": "party"
-   },
-   "summary": "Busy preset: intensity 95 %, strobe 60 %, movement 85 %, colour variety 85 %, build drama 80 %.",
-   "looks": "Wedges step on 8ths, more colour changes (up to 3 schemes a track), bars busy; pixel patterns default 90 %.",
-   "triggers": [
-    "Motif: Chase or Alternate +0.1; movement > 75 % adds Run/Chase +0.08; > 80 % steps on 8ths.",
-    "Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pixel_patterns; listening_dark, ganzfeld, single_source, earned_colour, pianissimo −0.25.",
-    "Schemes: festival 0.9, fire / magenta_cyan / gold_white 0.7; 'Whites' schemes × 0.6.",
-    "Strobe 60 %: impact flashes on."
-   ],
-   "controls": [
-    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it."
-   ],
-   "interactions": [
-    "Movement 85 % > 80 % cuts drops into 4-bar phrases, so drops get no phrase-end fills (fills need 8-bar phrases).",
-    "Palette Auto + Scheme Off gives the rainbow family."
-   ],
-   "opt_in": false,
-   "tally": [
-    "style:party"
-   ],
-   "visual": {
-    "kind": "show",
-    "set": {
-     "preset": "party"
-    },
-    "at": "drop1",
-    "beats": 8
-   }
-  },
-  {
-   "id": "styles.style.big_room",
-   "section": "styles",
-   "name": "Big room",
-   "code": {
-    "kind": "style",
-    "key": "big_room"
-   },
-   "summary": "Festival preset: intensity 100 %, strobe 90 %, movement 75 %, colour variety 50 %, build drama 100 %.",
-   "looks": "Centre-out bursts on the wedges, long 2-beat strobe on every drop, 2 beats of black before drops; pixel patterns default 80 %.",
-   "triggers": [
-    "Motif: Centre-out shapes +0.15, Pulse +0.08.",
-    "Ideas lean to zoetrope, compression, freeze, timbre_light, leitmotif, pixel_patterns; ganzfeld, single_source, note_lights −0.25.",
-    "Schemes: fire, ice_fire, festival 0.8; magenta_cyan 0.6.",
-    "Build drama 100 % + a quiet build (energy < 0.5): 'tension' builds, the room dims, only the chase pulses."
-   ],
-   "controls": [
-    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it."
-   ],
-   "interactions": [
-    "Strobe > 75 %: drop strobe lasts 2 beats at ¼-beat rate; build-end strobe 2 bars.",
-    "Only style with a 2-beat blackout (others 1 beat).",
-    "Palette Auto + Scheme Off gives the neon family."
-   ],
-   "opt_in": false,
-   "tally": [
-    "style:big_room"
-   ],
-   "visual": {
-    "kind": "show",
-    "set": {
-     "preset": "big_room"
-    },
-    "at": "drop1",
-    "beats": 8
-   }
-  },
-  {
-   "id": "styles.style.restraint",
-   "section": "styles",
-   "name": "Restraint",
-   "code": {
-    "kind": "style",
-    "key": "restraint"
-   },
-   "summary": "Hold-back preset: intensity 80 %, strobe 60 %, movement 25 %, chase ×0.5, colour variety 10 %, build drama 50 %, Restraint 70 %, Emotion 50 %, blocks.",
-   "looks": "Dark intros, dimmer grooves and breaks (×0.65), one scheme per track, slow pulses; drops keep ~90 % level.",
-   "triggers": [
-    "Motif: Pulse or Wash +0.12, and movement < 35 % adds Pulse +0.15.",
-    "Ideas lean to earned_colour, slow_sheet, unfurl, compression, zoetrope, single_source, freeze, leitmotif, listening_dark, pianissimo, ganzfeld, emotional_temperature; data_scroll, pixel_patterns −0.25.",
-    "Schemes: earned 0.9 (pick-only), blood_red, congo, tungsten 0.8; sodium 0.75.",
-    "Preset blocks: earned colour, slow sheet, unfurl, compression, zoetrope, single source, freeze, accretion tags."
-   ],
-   "controls": [
-    "Generate sheet › Style: picking a style resets every slider to its preset (your tweaks are lost); 'Reset to <style>' restores it.",
-    "Advanced › Building blocks › Restraint slider keeps the level knob."
-   ],
-   "interactions": [
-    "With Ideas Auto (the app default) the preset block set and Emotion are cleared; Auto picks blocks instead, only biased by the likes above.",
-    "Movement 25 % < 30 %: no phrase-end fills.",
-    "Pixel patterns default 30 %."
-   ],
-   "opt_in": false,
-   "tally": [
-    "style:restraint"
-   ],
-   "visual": {
-    "kind": "show",
-    "set": {
-     "preset": "restraint"
     },
     "at": "drop1",
     "beats": 8
@@ -3722,16 +3574,16 @@
     "kind": "setting",
     "key": "style"
    },
-   "summary": "The preset the sheet starts from (Club, Chill, Party, Big room, Restraint): it sets every slider below and biases the motif and idea choices. See Styles.",
+   "summary": "The preset the sheet starts from: Club, the only one (older shows saved with Chill, Party, Big room or Restraint load as Club). It sets every slider below. See Styles.",
    "looks": "",
    "triggers": [
     "Chosen by you; nothing in the music changes it."
    ],
    "controls": [
-    "Generate sheet › Feel. Changing it sets Busy, Flash, Change and Fine tune to that feel's values; the Effects rows, colours and variation stay. 'N changes from <feel> · Reset' and orange dots show what you moved."
+    "Generate sheet › Feel shows the Club line. 'N changes from Club · Reset' and orange dots show what you moved; Reset puts Busy, Flash, Change and Fine tune back, the colours and variation stay."
    ],
    "interactions": [
-    "Each style's biases are listed under Styles."
+    "Club's biases are listed under Styles."
    ],
    "opt_in": false,
    "tally": [],
