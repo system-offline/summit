@@ -9,6 +9,7 @@ mockups/library.json
 /mac/build/
 /mac/Engine/lib/
 /perform/target*/
+/android/app/src/main/jniLibs/
 *.dSYM/
 # full-library dumps (personal data; regenerate locally)
 /mac/Tests/SummitKitTests/Fixtures/library.json

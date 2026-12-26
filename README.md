@@ -28,7 +28,7 @@ sub-genres. Everything runs locally on your Mac, inside one native app (SwiftUI 
   generated from the music), and export to a CDJ USB stick or a rekordbox XML that keeps your original, lossless
   files.
 - **To your watch and MP3 player.** Send playlists to a Garmin watch and mirror your library onto a FiiO MicroSD card
-  from the Mac app (MusicSync, built in).
+  from the Mac app (MusicSync, built in), over a cable or, for the FiiO, over Wi-Fi.
 
 ## How it works
 
@@ -86,6 +86,11 @@ the card, preview, then sync. Quit Garmin Express and Android File Transfer befo
 its connection. Settings and the watch's track index are shared with the standalone MusicSync app
 (`~/Library/Application Support/MusicSync/`).
 
+## The FiiO's app (Android)
+
+The app in `android/` runs on the FiiO JM21. It copies the library from the Mac onto the player's card over Wi-Fi and
+plays it from there: turn on Wi-Fi sync on the Mac, then pair the player once with the code shown there.
+
 ## rekordbox and CDJs
 
 Summit never reads or writes rekordbox's database. **Export** (Playlists sidebar, or Sync › CDJ / rekordbox) writes a
@@ -99,7 +104,8 @@ playlist under **rekordbox xml → Playlists** and choose **Import Playlist**.
 mac/             The Mac app (SwiftPM): SummitKit (models, stores), SummitCoreKit (the app on perform/core),
                  SummitUI (design system), Summit (screens), scripts/ (build-engine, bundle, snap), UITests/
 perform/         Rust workspace: core (library DB), analysis, ml, engine (decks), ffi (C ABI for the app), server
-                 (phone + device sync), export (CDJ/rekordbox), stems, lighting, xdjaz, prodjlink, codec
+                 (phone + device sync), export (CDJ/rekordbox), stems, lighting, xdjaz, prodjlink, codec, android
+android/         The FiiO's app (Kotlin, Jetpack Compose, Media3, OpenGL map)
 scripts/         App icon renderer (make_icon.py, `uv run --with pillow`)
 docs/images/     Screenshots for this README
 mockups/         Throwaway UI mockups from the design phase
