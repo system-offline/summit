@@ -56,6 +56,10 @@ import Testing
         #expect(state(with { $0.fallback = "Missing" }, "audio") == .fail)
         #expect(state(with { $0.audioOn = false }, "audio") == .warn)
         #expect(state(with { $0.device = nil }, "audio") == .fail)
+        #expect(state(with { $0.controllerLayout = false }, "audio") == .warn, "cueing through the main speakers")
+        #expect(state(with { $0.musicGone = ["USB MUSIC"] }, "music") == .fail)
+        #expect(state(with { $0.missingFiles = 2 }, "music") == .warn)
+        #expect(GigCheck.verdict(GigCheck.items(with { $0.missingFiles = 1 })).1 == .warn)
         #expect(state(with { $0.controller = nil }, "controller") == .warn)
         #expect(state(with { $0.lights = .noOutput }, "lights") == .warn)
         #expect(state(with { $0.lights = .failed("x") }, "lights") == .fail)
@@ -130,6 +134,16 @@ import Testing
         #expect(Tonight.items(f).map { $0.button != nil } == [false, true, false, false], "already working: not asked for twice")
     }
 
+    @Test func noBeatGridIsNotReadyToMix() {
+        var f = TonightFacts(total: 3, seconds: 600)
+        f.failed = 1; f.noGrid = 1; f.stems = ["a"]
+        let v = Tonight.verdict(f, Tonight.items(f))
+        #expect(v.1 == .warn && !v.0.contains("Ready"), "\(v.0)")
+        #expect(Tonight.items(f)[1].state == .warn)
+        f.noGrid = 0
+        #expect(!Tonight.verdict(f, Tonight.items(f)).0.contains("stems"), "blames the stems")
+    }
+
     @Test func analysisStateOfATrack() {
         func a(_ s: [String: String]) -> [CoreAnalysisState] {
             s.map { try! JSONDecoder().decode(CoreAnalysisState.self, from: Data(#"{"kind":"\#($0)","version":1,"status":"\#($1)"}"#.utf8)) }
@@ -137,6 +151,7 @@ import Testing
         let done = Dictionary(uniqueKeysWithValues: Tonight.kinds.map { ($0, "done") })
         #expect(Tonight.analysisState(a(done)) == (false, false))
         #expect(Tonight.analysisState([]) == (true, false))
+        #expect(Tonight.noGrid(a(["beatgrid": "failed"])) && Tonight.noGrid(a(["key": "failed"])) && !Tonight.noGrid(a(["structure": "failed"])))
         #expect(Tonight.analysisState(a(done.merging(["key": "failed"]) { $1 })) == (false, true), "a failed track isn't asked for for ever")
     }
 

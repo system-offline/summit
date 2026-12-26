@@ -30,6 +30,8 @@ struct GigFacts: Equatable, Sendable {
     var analysisWaiting = 0
     var analysisFailed = 0
     var libraryOpen = false
+    var musicGone: [String] = []   // watched folders that can't be reached (a drive that isn't plugged in)
+    var missingFiles = 0           // library tracks whose file isn't there
     var backupDay: Date?
     var liveMode = false
 }
@@ -57,7 +59,7 @@ struct GigItem: Identifiable, Equatable {
         else if !f.audioOn { out.append(i("audio", sound, .warn, L("gig.soundOff", en: "Perform's audio is off, so the output can't be checked."), .startAudio, L("gig.startAudio", en: "Start Audio"))) }
         else if let d = f.device {
             out.append(f.controllerLayout ? i("audio", sound, .ok, d)
-                : i("audio", sound, .info, L("gig.soundStereo", en: "{d}. Master and phones share one stereo output.", ["d": d]), .audioSettings, choose))
+                : i("audio", sound, .warn, L("gig.soundStereo2", en: "{d}: one stereo output, so cueing plays through the main speakers.", ["d": d]), .audioSettings, choose))
         } else { out.append(i("audio", sound, .fail, L("gig.noOutput", en: "No sound output was found."), .audioSettings, choose)) }
 
         let ctl = L("gig.controller", en: "Controller"), open = L("gig.openControllers", en: "Open Controllers")
@@ -91,6 +93,12 @@ struct GigItem: Identifiable, Equatable {
                 : L("gig.diskText", en: "{g} GB free: room to record about {h} hours.", ["g": g, "h": Int(hours)])
             out.append(i("disk", dk, gb < 5 ? .fail : hours < 6 ? .warn : .ok, x, gb < 5 || hours < 6 ? .recordings : nil, L("gig.showRecs", en: "Show Recordings")))
         } else { out.append(i("disk", dk, .info, L("gig.diskUnknown", en: "Couldn't read the free space."))) }
+
+        let mu = L("gig.music", en: "Music files"), showL = L("gig.showLibrary", en: "Show Library")
+        if !f.libraryOpen { out.append(i("music", mu, .fail, L("gig.noLibrary", en: "The library isn't open."), .analysis, showL)) }
+        else if let d = f.musicGone.first { out.append(i("music", mu, .fail, L("gig.musicGone", en: "Can't reach {d}. Plug in the drive your music is on.", ["d": d]), .analysis, showL)) }
+        else if f.missingFiles > 0 { out.append(i("music", mu, .warn, f.missingFiles == 1 ? L("gig.musicMissing1", en: "1 track's file isn't there: it won't load.") : L("gig.musicMissing", en: "{n} tracks' files aren't there: they won't load.", ["n": f.missingFiles.formatted()]), .analysis, showL)) }
+        else { out.append(i("music", mu, .ok, L("gig.musicOK", en: "All here."))) }
 
         let an = L("gig.analysis", en: "Track analysis"), showA = L("gig.showAnalysis", en: "Show Analysis")
         if !f.libraryOpen { out.append(i("analysis", an, .fail, L("gig.noLibrary", en: "The library isn't open."), .analysis, showA)) }
@@ -145,14 +153,16 @@ struct GigItem: Identifiable, Equatable {
     }
     func stop() { loop?.cancel(); loop = nil }
 
-    private struct SystemRead: Sendable { var battery = false; var percent: Int?; var free: Int64?; var ports: [String] = []; var connected: String? }
+    private struct SystemRead: Sendable { var battery = false; var percent: Int?; var free: Int64?; var ports: [String] = []; var connected: String?; var gone: [String] = [] }
 
     func read() async {
         guard let app else { return }
         let perf = PerformModel.shared, light = LightModel.shared, engine = perf.engine
         // The power source, the volume and the engine's MIDI state: never on the main thread.
+        let folders = app.core.folders.filter(\.enabled)
         let sys = await Task.detached(priority: .utility) { () -> SystemRead in
             var r = SystemRead()
+            r.gone = folders.filter { $0.status == "offline" || !FileManager.default.fileExists(atPath: $0.path) }.map { $0.name ?? $0.path }
             if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() {
                 r.battery = (IOPSGetProvidingPowerSourceType(blob)?.takeUnretainedValue() as String?) == kIOPSBatteryPowerValue
                 for s in (IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef]) ?? [] {
@@ -174,7 +184,7 @@ struct GigItem: Identifiable, Equatable {
         f.device = AudioOutputLogic.status(device: perf.output.device, masterPair: perf.output.masterPair, phonesPair: perf.output.phonesPair, fallback: nil)
         f.audioError = perf.engineError ?? perf.output.error
         f.fallback = perf.output.fallback
-        f.controllerLayout = perf.output.masterPair != nil && perf.output.phonesPair != nil
+        f.controllerLayout = (perf.output.masterPair != nil && perf.output.phonesPair != nil) || perf.mixesOutside
         f.controller = sys.connected
         f.midiPorts = sys.ports
         f.lights = !light.isOn ? .off : light.output == .none ? .noOutput
@@ -187,6 +197,8 @@ struct GigItem: Identifiable, Equatable {
         f.analysisWaiting = app.core.analysis.waiting
         f.analysisFailed = app.core.analysis.failed
         f.libraryOpen = app.library.state.isLoaded
+        f.musicGone = sys.gone
+        f.missingFiles = app.core.status?.counts.missing ?? 0
         f.backupDay = GigCheck.backupDay(app.core.backups.first?.lastPathComponent)
         f.liveMode = LiveMode.shared.isOn
         let n = GigCheck.items(f)
@@ -222,7 +234,7 @@ struct GigItem: Identifiable, Equatable {
 }
 
 struct GigCheckView: View {
-    static let size = CGSize(width: 680, height: 462)
+    static let size = CGSize(width: 680, height: 513)
     let m: GigCheckModel
     let close: () -> Void
 
