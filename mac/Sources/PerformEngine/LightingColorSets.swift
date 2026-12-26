@@ -4,6 +4,36 @@ import CPerformEngine
 import Foundation
 
 extension Lighting {
+    /// One curated rig-tested club colour from the engine's pool (`colorsets.pool`).
+    public struct PoolColor: Codable, Sendable, Equatable, Identifiable, Hashable {
+        public var id: String
+        public var name: String
+        public var rgb: [Int]
+        public var role_main: Bool
+        public init(id: String, name: String, rgb: [Int], role_main: Bool = true) {
+            self.id = id; self.name = name; self.rgb = rgb; self.role_main = role_main
+        }
+        enum CodingKeys: String, CodingKey { case id, name, rgb, role_main }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            name = try c.decode(String.self, forKey: .name)
+            rgb = try c.decode([Int].self, forKey: .rgb)
+            role_main = (try? c.decode(Bool.self, forKey: .role_main)) ?? true
+        }
+    }
+
+    /// A freshly sampled 1 main + 1 secondary club colour pair (`colorsets.sample_pair`).
+    public struct SampledColorPair: Codable, Sendable, Equatable, Hashable {
+        public var main: PoolColor
+        public var secondary: PoolColor
+        public var name: String
+        public var spec: String?
+        public init(main: PoolColor, secondary: PoolColor, name: String, spec: String? = nil) {
+            self.main = main; self.secondary = secondary; self.name = name; self.spec = spec
+        }
+    }
+
     /// One theme: a name and its colours (sRGB, the first leads).
     public struct ColorTheme: Codable, Sendable, Equatable, Identifiable, Hashable {
         public var id: String
@@ -21,12 +51,22 @@ extension Lighting {
     }
 
     public struct ColorSetList: Decodable, Sendable {
-        public struct Active: Decodable, Sendable { public var set: String; public var theme: String }
+        public struct Active: Decodable, Sendable, Equatable {
+            public var set: String
+            public var theme: String
+            public var name: String?
+            public var colors: [[Int]]?
+            public init(set: String, theme: String, name: String? = nil, colors: [[Int]]? = nil) {
+                self.set = set; self.theme = theme; self.name = name; self.colors = colors
+            }
+        }
         public struct Disk: Decodable, Sendable { public var bytes: Int; public var files: Int }
         public var sets: [ColorSet]
         public var active: Active?
         public var disk: Disk?
     }
+
+    public typealias ColorSetActive = ColorSetList.Active
 
     /// How the rig makes one colour: the wedge recipe (RGBWA+UV), the bar's RGB, and what each looks like.
     public struct ColorInk: Decodable, Sendable, Equatable {
@@ -46,6 +86,8 @@ extension Lighting {
         public struct Deck: Decodable, Sendable { public var source: String; public var fade: Double }
         public var set: String
         public var theme: String
+        public var name: String?
+        public var colors: [[Int]]?
         public var decks: [Deck]
     }
 
@@ -57,6 +99,47 @@ extension Lighting {
         let body = String(decoding: try JSONEncoder().encode(["type": "colorset", "set": set, "theme": theme]), as: UTF8.self)
         let r = pe_light_command(engine.h, body)
         if r != PE_OK { throw EngineError.last(r) }
+    }
+
+    /// Apply an ephemeral 2-colour `[main, secondary]` pair immediately to the running lighting system
+    /// with smooth beat crossfade, without modifying `colorsets.json`.
+    public func setLiveColorPair(main: [Int], secondary: [Int], name: String) throws {
+        struct Cmd: Encodable {
+            var type = "colorset_pair"
+            var main: [Int]
+            var secondary: [Int]
+            var name: String
+        }
+        let body = String(decoding: try JSONEncoder().encode(Cmd(main: main, secondary: secondary, name: name)), as: UTF8.self)
+        let r = pe_light_command(engine.h, body)
+        if r != PE_OK { throw EngineError.last(r) }
+    }
+
+    /// The 20 curated rig-tested club colours (`colorsets.pool`).
+    public func colorPool() -> [PoolColor] {
+        struct R: Decodable { var colors: [PoolColor] }
+        return ((try? call("colorsets.pool", [:], as: R.self)) ?? nil)?.colors ?? []
+    }
+
+    /// Sample a compatible 1 main + 1 secondary club colour pair (`colorsets.sample_pair`).
+    public func sampleColorPair(seed: UInt64? = nil, avoidMain: String? = nil, avoidSecondary: String? = nil) -> SampledColorPair? {
+        struct Req: Encodable {
+            var seed: UInt64?
+            var avoid_main: String?
+            var avoid_secondary: String?
+        }
+        struct Env: Decodable {
+            var ok: Bool
+            var result: SampledColorPair?
+        }
+        guard let data = try? JSONEncoder().encode(Req(seed: seed, avoid_main: avoidMain, avoid_secondary: avoidSecondary)) else {
+            return nil
+        }
+        let body = String(decoding: data, as: UTF8.self)
+        guard let p = pe_light_call(engine.h, "colorsets.sample_pair", body) else { return nil }
+        defer { pe_string_free(p) }
+        guard let env = try? JSONDecoder().decode(Env.self, from: Data(String(cString: p).utf8)), env.ok else { return nil }
+        return env.result
     }
 
     public func colorSets() -> ColorSetList? { try? call("colorsets.list", [:], as: ColorSetList.self) }
