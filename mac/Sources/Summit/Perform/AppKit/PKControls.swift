@@ -914,7 +914,7 @@ final class PKMenuItem: NSMenuItem {
         innerRing.lineWidth = 1.5
 
         for arrow in [nudgeBackLayer, nudgeFwdLayer] {
-            arrow.fillColor = PKColor.hex(0x7A86A0).withAlphaComponent(0.75).cgColor
+            arrow.fillColor = PKColor.hex(0x9A9DA6).withAlphaComponent(0.8).cgColor
             arrow.strokeColor = nil
         }
 
@@ -973,7 +973,7 @@ final class PKMenuItem: NSMenuItem {
         let side = min(max(bounds.width - pad, 40), max(bounds.height - pad, 40))
         let cx = side / 2 + 1
         let cy = bounds.height - side / 2 - 1
-        return (cx, cy, side, side / 2 - 8.5)
+        return (cx, cy, side, side / 2 - 7.0)
     }
 
     private func triangleCenters() -> (back: CGPoint, fwd: CGPoint) {
@@ -1081,13 +1081,13 @@ final class PKMenuItem: NSMenuItem {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         func style(_ layer: CAShapeLayer, side: Int) {
             if !loaded {
-                layer.fillColor = PKColor.hex(0x363C4B).withAlphaComponent(0.35).cgColor
+                layer.fillColor = PKColor.hex(0x3A3A40).withAlphaComponent(0.45).cgColor
             } else if activeNudge == side {
                 layer.fillColor = PKColor.cyan.cgColor
             } else if hoverSide == side {
                 layer.fillColor = PKColor.hi.cgColor
             } else {
-                layer.fillColor = PKColor.hex(0x7A86A0).withAlphaComponent(0.75).cgColor
+                layer.fillColor = PKColor.hex(0x9A9DA6).withAlphaComponent(0.8).cgColor
             }
         }
         style(nudgeBackLayer, side: -1)
@@ -1143,15 +1143,15 @@ final class PKMenuItem: NSMenuItem {
         tickPivot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
         tickPivot.position = CGPoint(x: cx, y: cy)
         // Red/orange cue/playhead marker sitting in the track between outer and inner ring at 12 o'clock before rotation.
-        let tickW: CGFloat = 3.5, tickH: CGFloat = 6.5
+        let tickW: CGFloat = 3.5, tickH: CGFloat = 5.0
         tickMark.frame = CGRect(x: (side - tickW) / 2, y: 2.5, width: tickW, height: tickH)
 
-        let bpmH: CGFloat = 21
-        let pitchH: CGFloat = 12
-        let totalTextH = bpmH + 1 + pitchH
+        let bpmH: CGFloat = 19
+        let pitchH: CGFloat = 11
+        let totalTextH = bpmH + 2 + pitchH
         let topY = (cy - totalTextH / 2).rounded()
-        bpmLayer.frame = CGRect(x: cx - side / 2 + 4, y: topY, width: side - 8, height: bpmH)
-        pitchLayer.frame = CGRect(x: cx - side / 2 + 4, y: topY + bpmH + 1, width: side - 8, height: pitchH)
+        bpmLayer.frame = CGRect(x: cx - innerR + 2, y: topY, width: (innerR - 2) * 2, height: bpmH)
+        pitchLayer.frame = CGRect(x: cx - innerR + 2, y: topY + bpmH + 2, width: (innerR - 2) * 2, height: pitchH)
         CATransaction.commit()
     }
 
@@ -1172,7 +1172,7 @@ final class PKMenuItem: NSMenuItem {
             lastLoaded = loaded; lastPlaying = playing; lastSynced = synced
             outerRing.strokeColor = loaded
                 ? (playing ? PKColor.hi : PKColor.hi.withAlphaComponent(0.78)).cgColor
-                : PKColor.hex(0x262B36).cgColor
+                : PKColor.hex(0x27272C).cgColor
             innerRing.strokeColor = PKColor.hex(0x787B85).withAlphaComponent(loaded ? 0.65 : 0.25).cgColor
             tickMark.isHidden = !loaded
             updateArrowColors(loaded: loaded)
@@ -1193,27 +1193,33 @@ final class PKMenuItem: NSMenuItem {
         }
 
         let bpmText: String = loaded ? (knobs.peekBPM().map { String(format: "%.2f", $0) } ?? "00.00") : "00.00"
-        let bpmColor: NSColor = loaded ? (synced ? PKColor.green : PKColor.hi) : PKColor.hex(0x464C5A)
+        let bpmColor: NSColor = loaded ? (synced ? PKColor.green : PKColor.hi) : PKColor.hex(0x52525B)
         if bpmText != lastBpmText || bpmColor.cgColor != lastBpmColor {
             lastBpmText = bpmText
             lastBpmColor = bpmColor.cgColor
-            let font = Typo.nsMono(19, weight: .bold)
             let para = NSMutableParagraphStyle(); para.alignment = .center
-            bpmLayer.string = NSAttributedString(string: bpmText, attributes: [
-                .font: font,
+            let intFont = NSFont.monospacedDigitSystemFont(ofSize: 15.5, weight: .bold)
+            let decFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+            let attr = NSMutableAttributedString(string: bpmText, attributes: [
+                .font: intFont,
                 .foregroundColor: bpmColor,
                 .paragraphStyle: para
             ])
+            if let dot = bpmText.firstIndex(of: ".") {
+                let nsRange = NSRange(dot..<bpmText.endIndex, in: bpmText)
+                attr.addAttribute(.font, value: decFont, range: nsRange)
+            }
+            bpmLayer.string = attr
         }
 
         let r = knobs.peekRate()
         let pct = (r - 1) * 100
         let pitchText = loaded ? String(format: "%+.1f%% ±%d", pct, Int(deck.pitchRange)) : "0.0% ±\(Int(deck.pitchRange))"
-        let pitchColor: NSColor = !loaded ? PKColor.hex(0x464C5A) : abs(r - 1) < 0.0001 ? PKColor.hex(0x32C458) : PKColor.cyan
+        let pitchColor: NSColor = !loaded ? PKColor.hex(0x52525B) : abs(r - 1) < 0.0001 ? PKColor.hex(0x32C458) : PKColor.cyan
         if pitchText != lastPitchText || pitchColor.cgColor != lastPitchColor {
             lastPitchText = pitchText
             lastPitchColor = pitchColor.cgColor
-            let font = Typo.nsMono(9.5, weight: .medium)
+            let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
             let para = NSMutableParagraphStyle(); para.alignment = .center
             pitchLayer.string = NSAttributedString(string: pitchText, attributes: [
                 .font: font,
