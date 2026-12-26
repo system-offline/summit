@@ -343,8 +343,11 @@ extension PKLabel {
 
 // MARK: - the bar
 
-/// The Lighting control bar (`LightControlBar`). `width` = the screen's width (the variant is chosen from it once
-/// per size class); `videos` = Lighting › Videos (the top row only).
+/// The Lighting control bar (`LightControlBar`). Single-row live console:
+/// Left: Power (OFF/LOW/HIGH) · Blackout · Build · House · Freeze
+/// Right: Master · Follow (The Mix | Faders) · Colours · Rig & Setup ⌄
+/// One-time venue/rig setup (DMX Output, Control One status, Flash limit, Set clock, Autoloop, Live scheme,
+/// Stage | Videos, Pro DJ Link…) lives in the `Rig & Setup ⌄` menu so the live bar stays single-row and calm.
 @MainActor final class LightControlBarView: PKView {
     private let ctx: LightRegionContext
     /// UI QA: what each piece of the last build cost (ms), in build order.
@@ -352,27 +355,24 @@ extension PKLabel {
     static func timed<T>(_ name: String, _ f: () -> T) -> T {
         let t0 = CACurrentMediaTime(); let v = f(); buildLog.append((name, (CACurrentMediaTime() - t0) * 1000)); return v
     }
-    var videos = false { didSet { if videos != oldValue { needsLayout = true; secondShown() } } }
+    var videos = false { didSet { if videos != oldValue { needsLayout = true; syncVisibility() } } }
 
-    // top row
-    // (each group made by `buildStep`: all at once from `init(ctx:)`, or one per main-thread pass when staged)
     private var energy: LEnergyBox!
-    private let status = PKLabel("", font: PKFont.body(11), color: PKColor.faint)
-    private var view: LViewSwitch!
-    private var colours: LColourSetBox!
-    private let topLine = PKHairline()
-    private var output: LOutputBox!
-    // second row
-    private let rowLine = PKHairline(PKColor.lineSoft)
+    private let backToStage = LFlatButton()
+    private let leftLine = PKHairline()
     private var pads: LPadsBox!
+    private let rowLine = PKHairline(PKColor.lineSoft)
     private var mix: LMixBox!
+    private let midLine = PKHairline()
+    private var colours: LColourSetBox!
+    private let rightLine = PKHairline()
+    private var rigSetup: LRigSetupButton!
 
-    private var obs: PKObservation?
-    static var refreshes = 0
     private var stage = 0
     /// Every group made (layout and refresh wait for it).
     private(set) var complete = false
     private var wantsActive = true
+    static var refreshes = 0
 
     /// `staged`: make nothing yet; the caller calls `buildStep()` once per pass until it returns false (the screen's
     /// hidden prewarm: no pass over a few ms).
@@ -380,7 +380,10 @@ extension PKLabel {
         self.ctx = ctx
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .never
-        for v in [status, topLine, rowLine] as [NSView] { addSubview(v) }
+        backToStage.face = .init(title: SVPS.stage, icon: "chevron.left")
+        backToStage.help = SVPS.tabHelp
+        backToStage.action = { UserDefaults.standard.set("stage", forKey: "light.view") }
+        for v in [backToStage, leftLine, rowLine, midLine, rightLine] as [NSView] { addSubview(v) }
         uiAnchor("light.toolbar")
         if !staged { while buildStep() {} }
     }
@@ -397,16 +400,13 @@ extension PKLabel {
         guard !complete else { return false }
         switch stage {
         case 0: energy = Self.timed("energy") { adopt(LEnergyBox(), "light.top.energy") }
-        case 1: view = Self.timed("view") { adopt(LViewSwitch(), "light.top.view") }
-        case 2: colours = Self.timed("colours") { adopt(LColourSetBox(), nil) }
-        case 3: output = Self.timed("output") { adopt(LOutputBox(), "light.top.output") }
-        case 4: pads = Self.timed("pads") { adopt(LPadsBox(), "light.tb.pads") }
-        case 5: mix = Self.timed("mix") { adopt(LMixBox(), nil) }
+        case 1: pads = Self.timed("pads") { adopt(LPadsBox(), "light.tb.pads") }
+        case 2: mix = Self.timed("mix") { adopt(LMixBox(), nil) }
+        case 3: colours = Self.timed("colours") { adopt(LColourSetBox(), nil) }
+        case 4: rigSetup = Self.timed("setup") { adopt(LRigSetupButton(ctx: ctx), "light.top.setup") }
         default:
             complete = true
-            Self.timed("refresh") { refresh() }
-            obs = PKObservation { [weak self] in self?.refresh() }
-            secondShown()
+            syncVisibility()
             if !wantsActive { setActive(false) }
             needsLayout = true
             return false
@@ -416,15 +416,12 @@ extension PKLabel {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private func refresh() {
-        Self.refreshes += 1
-        let m = LightModel.shared
-        let text = LightEnergy.shared.statusText
-        let c = m.isOn ? PKColor.green : PKColor.faint
-        if text != status.text { status.set(text, color: c); needsLayout = true } else { status.set(text, color: c) }
+    private func syncVisibility() {
+        guard complete else { return }
+        show(backToStage, videos)
+        for v in [leftLine, pads, mix, midLine, colours, rightLine] as [NSView] { show(v, !videos) }
+        if videos { show(rowLine, false) }
     }
-
-    private func secondShown() { guard complete else { return }; for v in [rowLine, pads, mix] as [NSView] { show(v, !videos) } }
 
     /// Shown / hidden with the screen: polls and frame sinks stop while hidden.
     func setActive(_ on: Bool) {
@@ -438,53 +435,92 @@ extension PKLabel {
     /// The bar's height (`LightScreenLayout.controlBarHeight`).
     static func height(width: CGFloat, videos: Bool) -> CGFloat { LightScreenLayout.controlBarHeight(width: width, videos: videos) }
 
+    private func applyFit(_ fit: LightControlBar.Fit) {
+        energy.showLabel = fit.rawValue <= LightControlBar.Fit.medium.rawValue
+        pads.fit = fit
+        mix.fit = fit
+        rigSetup.compact = fit == .tight
+    }
+
     override func layout() {
         super.layout()
         guard complete else { return }
         let b = bounds
         let px = PKHairline.px(self)
         let x0 = Tokens.s4, x1 = b.width - Tokens.s4
-        // top row (40 pt): energy · status · view | spacer | colours · hairline · output
         func cy(_ h: CGFloat, _ top: CGFloat, _ rh: CGFloat) -> CGFloat { top + ((rh - h) / 2).rounded(.toNearestOrEven) }
-        var x = x0
-        place(energy, CGRect(x: x, y: cy(22, 0, 40), width: energy.idealWidth, height: 22)); x += energy.idealWidth + Tokens.s3
-        let st = status.ideal
-        status.place(in: CGRect(x: x, y: cy(st.height, 0, 40), width: st.width, height: st.height)); x += st.width + Tokens.s3
-        place(view, CGRect(x: x, y: cy(22, 0, 40), width: view.idealWidth, height: 22)); x += view.idealWidth + Tokens.s2
-        let leftEnd = x   // + the spacer's minimum (8)
-        var r = x1
-        output.room = .infinity
-        let ow = output.idealWidth
-        place(output, CGRect(x: r - ow, y: cy(22, 0, 40), width: ow, height: 22)); r -= ow + Tokens.s3
-        place(topLine, CGRect(x: r - px, y: cy(16, 0, 40), width: px, height: 16)); r -= px + Tokens.s3
-        colours.room = max(0, r - leftEnd)
-        let cw = colours.idealWidth
-        place(colours, CGRect(x: r - cw, y: cy(22, 0, 40), width: cw, height: 22))
 
-        secondShown()
-        guard !videos else { return }
-        place(rowLine, CGRect(x: x0, y: 40, width: x1 - x0, height: px))
-        let top: CGFloat = 40 + px
+        syncVisibility()
+        if videos {
+            energy.showLabel = true
+            rigSetup.compact = false
+            var x = x0
+            place(energy, CGRect(x: x, y: cy(22, 0, 40), width: energy.idealWidth, height: 22)); x += energy.idealWidth + Tokens.s3
+            place(backToStage, CGRect(x: x, y: cy(22, 0, 40), width: backToStage.idealWidth, height: 22))
+            let sw = rigSetup.idealWidth
+            place(rigSetup, CGRect(x: x1 - sw, y: cy(22, 0, 40), width: sw, height: 22))
+            return
+        }
+
         if let fit = LightControlBar.fit(rowWidth: x1 - x0) {
-            pads.fit = fit; mix.fit = fit
+            show(rowLine, false)
+            applyFit(fit)
+            // Left: Power · hairline · pads
+            var x = x0
+            place(energy, CGRect(x: x, y: cy(22, 0, 40), width: energy.idealWidth, height: 22)); x += energy.idealWidth + Tokens.s3
+            place(leftLine, CGRect(x: x, y: cy(16, 0, 40), width: px, height: 16)); x += px + Tokens.s3
+            let padsX = x
+            // Right: Rig & Setup · hairline · Colours · hairline · Mix
+            var r = x1
+            let sw = rigSetup.idealWidth
+            place(rigSetup, CGRect(x: r - sw, y: cy(22, 0, 40), width: sw, height: 22)); r -= sw + Tokens.s3
+            place(rightLine, CGRect(x: r - px, y: cy(16, 0, 40), width: px, height: 16)); r -= px + Tokens.s3
             let mw = mix.idealWidth
-            // the pads reach up to the mix half (their live labels grow into the 56 pt gap), never under it
-            place(pads, CGRect(x: x0, y: top, width: max(pads.idleWidth, x1 - mw - x0), height: 36))
-            place(mix, CGRect(x: x1 - mw, y: top, width: mw, height: 36))
+            let fixedLeft = padsX + pads.idleWidth + 24
+            let coloursRoom = max(colours.minWidth, r - fixedLeft - mw - Tokens.s3 - px - Tokens.s3)
+            colours.room = coloursRoom
+            let cw = colours.idealWidth
+            place(colours, CGRect(x: r - cw, y: cy(22, 0, 40), width: cw, height: 22)); r -= cw + Tokens.s3
+            place(midLine, CGRect(x: r - px, y: cy(16, 0, 40), width: px, height: 16)); r -= px + Tokens.s3
+            place(mix, CGRect(x: r - mw, y: cy(22, 0, 40), width: mw, height: 22))
+            // Pads reach up to the mix half so live labels (e.g. "Drop in 4") can grow into the gap
+            place(pads, CGRect(x: padsX, y: cy(36, 0, 40), width: max(pads.idleWidth, r - mw - padsX - Tokens.s2), height: 36))
         } else {
-            pads.fit = .tight; mix.fit = .tight
-            place(pads, CGRect(x: x0, y: top, width: x1 - x0, height: 36))
+            // Very narrow window fallback: two calm rows
+            show(rowLine, true)
+            applyFit(.tight)
+            var x = x0
+            place(energy, CGRect(x: x, y: cy(22, 0, 40), width: energy.idealWidth, height: 22)); x += energy.idealWidth + Tokens.s3
+            place(leftLine, CGRect(x: x, y: cy(16, 0, 40), width: px, height: 16)); x += px + Tokens.s3
+            let sw = rigSetup.idealWidth
+            place(rigSetup, CGRect(x: x1 - sw, y: cy(22, 0, 40), width: sw, height: 22))
+            place(pads, CGRect(x: x, y: cy(36, 0, 40), width: max(pads.idleWidth, x1 - sw - Tokens.s2 - x), height: 36))
+            place(rowLine, CGRect(x: x0, y: 40, width: x1 - x0, height: px))
+            let top: CGFloat = 40 + px
+            show(rightLine, false)
+            var r = x1
+            colours.room = max(colours.minWidth, (x1 - x0) - mix.idealWidth - Tokens.s3 - px - Tokens.s3)
+            let cw = colours.idealWidth
+            place(colours, CGRect(x: r - cw, y: cy(22, top, 36), width: cw, height: 22)); r -= cw + Tokens.s3
+            place(midLine, CGRect(x: r - px, y: cy(16, top, 36), width: px, height: 16)); r -= px + Tokens.s3
             let mw = mix.idealWidth
-            place(mix, CGRect(x: x1 - mw, y: top + 36, width: mw, height: 32))
+            place(mix, CGRect(x: r - mw, y: cy(22, top, 36), width: mw, height: 22))
         }
     }
 
-    /// UI QA: the second row's ideal width for a variant (the pads at their idle size + the 56 pt gap + the mix half).
+    /// UI QA: the single row's ideal width for a variant (Power + pads at idle + gap + mix + colours + Rig & Setup).
     func rowWidth(_ fit: LightControlBar.Fit) -> CGFloat {
-        pads.fit = fit; mix.fit = fit
-        return pads.idleWidth + 56 + mix.idealWidth
+        applyFit(fit)
+        let px: CGFloat = 1
+        let cw = fit == .full ? colours.idealWidth : colours.minWidth
+        return energy.idealWidth + Tokens.s3 + px + Tokens.s3 + pads.idleWidth + 24
+            + mix.idealWidth + Tokens.s3 + px + Tokens.s3 + cw + Tokens.s3 + px + Tokens.s3 + rigSetup.idealWidth
     }
-    func rowReport(_ fit: LightControlBar.Fit) -> String { pads.fit = fit; mix.fit = fit; return "pads \(pads.idleWidth) mix \(mix.widthReport)" }
+    func rowReport(_ fit: LightControlBar.Fit) -> String {
+        applyFit(fit)
+        let cw = fit == .full ? colours.idealWidth : colours.minWidth
+        return "energy \(energy.idealWidth) pads \(pads.idleWidth) mix \(mix.widthReport) colours \(cw) setup \(rigSetup.idealWidth)"
+    }
 }
 
 /// A bar group: reports width changes to the bar.
@@ -508,6 +544,7 @@ extension PKLabel {
     private let seg = LSegmented([L("light.energy.off", en: "Off"), L("light.energy.low", en: "Low"), L("light.energy.high", en: "High")])
     private var obs: PKObservation?
     private static let levels: [LightEnergy.Level] = [.off, .low, .high]
+    var showLabel = true { didSet { if showLabel != oldValue { show(label, showLabel); resized() } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -531,11 +568,13 @@ extension PKLabel {
         seg.selected = Self.levels.firstIndex(of: l) ?? 0
         label.set(label.text, color: l == .off ? PKColor.muted : PKColor.hi)
     }
-    override var idealWidth: CGFloat { label.trackedWidth + Tokens.s2 + seg.idealWidth }
+    override var idealWidth: CGFloat { (showLabel ? label.trackedWidth + Tokens.s2 : 0) + seg.idealWidth }
     override func layout() {
         super.layout()
-        label.place(x: 0, midY: bounds.height / 2)
-        place(seg, CGRect(x: label.trackedWidth + Tokens.s2, y: 0, width: seg.idealWidth, height: 22))
+        show(label, showLabel)
+        let x: CGFloat = showLabel ? label.trackedWidth + Tokens.s2 : 0
+        if showLabel { label.place(x: 0, midY: bounds.height / 2) }
+        place(seg, CGRect(x: x, y: 0, width: seg.idealWidth, height: 22))
     }
 }
 
@@ -650,9 +689,9 @@ extension PKLabel {
         LPopUp.update(popup, title: name, a11y: L("cs.colours", en: "Colors"),
                       itemsKey: AnyHashable([cs.activeSet] + cs.sets.flatMap { [$0.id, $0.name] })) {
             let cs = LColorSets.shared
-            var r = [LMenu.item((cs.activeSet.isEmpty ? "✓  " : "    ") + L("cs.none", en: "None: each show's own colors")) { cs.choose(nil) }]
+            var r = [LMenu.item(L("cs.none", en: "None: each show's own colors"), checked: cs.activeSet.isEmpty) { cs.choose(nil) }]
             if !cs.sets.isEmpty { r.append(LMenu.divider) }
-            for s in cs.sets { r.append(LMenu.item((s.id == cs.activeSet ? "✓  " : "    ") + s.name) { cs.choose(s.id) }) }
+            for s in cs.sets { r.append(LMenu.item(s.name, checked: s.id == cs.activeSet) { cs.choose(s.id) }) }
             r.append(LMenu.divider)
             r.append(LMenu.item(L("cs.edit", en: "Edit color sets…")) { cs.editorSelection = cs.activeSet.isEmpty ? nil : cs.activeSet; cs.editorOpen = true })
             return r
@@ -663,6 +702,7 @@ extension PKLabel {
         resized()
     }
 
+    var minWidth: CGFloat { width(Self.variants.last!) }
     override var idealWidth: CGFloat { width(variant) }
 
     override func layout() {
@@ -840,7 +880,7 @@ extension LPopUp {
         resized()
     }
 
-    private static func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t + (on ? "  ✓" : ""), run) }
+    private static func item(_ t: String, _ on: Bool, _ run: @escaping @MainActor () -> Void) -> NSMenuItem { LMenu.item(t, checked: on, run) }
     /// What the Output menu shows (its items are rebuilt only when this changes).
     /// The DMX lines (venue universes, from 0) the rig uses.
     private static func dmxLines() -> [Int] {
@@ -857,7 +897,7 @@ extension LPopUp {
         return AnyHashable(k)
     }
 
-    private static func items() -> [NSMenuItem] {
+    static func items() -> [NSMenuItem] {
         let m = LightModel.shared
         var r: [NSMenuItem] = [
             item(L("light.out.none", en: "None (preview only)"), m.output == .none) { m.setOutput(.none) },
@@ -909,36 +949,32 @@ extension LPopUp {
     }
 }
 
-// MARK: - second row: pads
+// MARK: - live pads
 
-/// Blackout · Build · House · Freeze · Set clock · Scheme (`LightControlBar.pads` + `LightBlockPads`), at their idle
-/// size: a live label (a countdown, "House · drop in 4") draws wider over the gap after them; nothing moves.
+/// Blackout · Build · House · Freeze (`LightControlBar.pads`), at their idle size: a live label (a countdown,
+/// "House · drop in 4") draws wider over the gap after them; nothing moves.
 @MainActor final class LPadsBox: LGroup {
     private let blackout = LFlatButton()
     private let build = LBuildButton()
     private let house = LPadButton(.init(icon: "lamp.ceiling", text: L("light.house", en: "House"), color: NSColor(LightBlockLook.color("house"))))
     private let freeze = LPadButton(.init(icon: "pause.rectangle", text: L("light.ff", en: "Freeze"), color: NSColor(LightBlockLook.color("freeze"))))
-    private let clock = LPopUp.make()
-    private let scheme = LMenuLabel()
-    private let block = PKView()   // house · freeze · clock · scheme (dimmed while lighting is off)
+    private let block = PKView()   // house · freeze (dimmed while lighting is off)
     private var obs: PKObservation?
     private var timer: Timer?
     var fit: LightControlBar.Fit = .full { didSet { if fit != oldValue { refreshFaces(); resized() } } }
     var active = true { didSet { if active != oldValue { poll() } } }
 
-    // polled live state (LightBlockPads / LSchemeLive)
+    // polled live state (LightBlockPads)
     private var houseStatus: Lighting.OverrideStatus?
     private var frozen = false
     private var freezeMode: Lighting.FreezeFrameMode = .freeze
-    private var clockStatus: Lighting.AccretionStatus?
-    private var activeScheme: String?
     private var isOn = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         layer?.masksToBounds = false
         addSubview(blackout); addSubview(build); addSubview(block)
-        for v in [house, freeze, clock, scheme] as [NSView] { block.addSubview(v) }
+        for v in [house, freeze] as [NSView] { block.addSubview(v) }
         blackout.help = L("light.blackout.help", en: "All lights dark until you press it again")
         blackout.a11y = L("light.blackout", en: "Blackout")
         blackout.action = { let m = LightModel.shared; m.setBlackout(!m.blackout) }
@@ -951,7 +987,7 @@ extension LPopUp {
             guard let self else { return nil }
             let menu = NSMenu()
             for md in Lighting.FreezeFrameMode.allCases {
-                menu.addItem(LMenu.item(LightBlockLook.choice(md.rawValue) + (self.freezeMode == md ? "  ✓" : "")) { [weak self] in
+                menu.addItem(LMenu.item(LightBlockLook.choice(md.rawValue), checked: self.freezeMode == md) { [weak self] in
                     guard let self else { return }
                     self.freezeMode = md
                     if self.frozen { try? LightModel.shared.liveLighting?.pressFreezeFrame(mode: md) }   // [rig] held now: change it now
@@ -960,9 +996,6 @@ extension LPopUp {
             }
             return menu
         }
-        clock.toolTip = L("light.acc.help", en: "Slow Accretion: the night starts with washes only; pulses, movement, strobe and color join at set times. Generated shows degrade to what's allowed so far.")
-        scheme.toolTip = L("ls.live.help", en: "Switch every fixture to a color scheme now: the show keeps its patterns, levels and strobes; only the colors change. Choose again to go back.")
-        scheme.items = { [weak self] in self?.schemeItems() ?? [] }
         refreshFaces()
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
@@ -977,7 +1010,7 @@ extension LPopUp {
         let on = m.isOn
         if on != isOn {
             isOn = on
-            if !on { houseStatus = nil; frozen = false; clockStatus = nil; activeScheme = nil }
+            if !on { houseStatus = nil; frozen = false }
             poll()
         }
         refreshFaces()
@@ -998,18 +1031,7 @@ extension LPopUp {
         freeze.face.iconOnly = icons
         freeze.face.on = frozen
         freeze.face.text = frozen ? LightBlockLook.choice(freezeMode.rawValue) : L("light.ff", en: "Freeze")
-        LPopUp.update(clock, title: clockText, symbol: icons && clockStatus?.armed != true ? "clock" : nil, help: clock.toolTip) { [weak self] in self?.clockItems() ?? [] }
-        if let a = activeScheme, let s = LSchemeCatalog.shared?.scheme(a) {
-            scheme.title = LSchemeCatalog.name(s)
-            scheme.swatches = s.swatches.map { NSColor(srgbRed: CGFloat($0.rgb[0]) / 255, green: CGFloat($0.rgb[1]) / 255, blue: CGFloat($0.rgb[2]) / 255, alpha: 1) }
-        } else {
-            scheme.title = L("ls.live", en: "Scheme")
-            scheme.swatches = []
-        }
-        scheme.setAccessibilityLabel(L("ls.live", en: "Scheme"))
-        let on = m.isOn
-        block.alphaValue = on ? 1 : 0.4
-        scheme.enabled = on
+        block.alphaValue = m.isOn ? 1 : 0.4
         needsLayout = true
     }
 
@@ -1032,11 +1054,7 @@ extension LPopUp {
             if h?.beats_left != houseStatus?.beats_left || (h == nil) != (houseStatus == nil) { houseStatus = h; changed = true }
             let f = st.overrides.contains { $0.kind == "freeze_frame" && !$0.releasing }
             if f != frozen { frozen = f; changed = true }
-            let sc = st.overrides.contains { $0.id == "scheme" && !$0.releasing }
-            if !sc, activeScheme != nil { activeScheme = nil; changed = true }
         }
-        let c = try? l.accretionStatus()
-        if c != clockStatus { clockStatus = c; changed = true }
         if changed { refreshFaces() }
     }
 
@@ -1051,87 +1069,19 @@ extension LPopUp {
         tick()
     }
 
-    private var schedule: [Lighting.AccretionStep] {
-        clockStatus?.settings?.schedule ?? [.init(layer: "pulse", at_min: 20), .init(layer: "movement", at_min: 40),
-                                            .init(layer: "strobe", at_min: 70), .init(layer: "colour", at_min: 90)]
-    }
-    private var clockText: String {
-        guard let c = clockStatus, c.armed else { return L("light.acc", en: "Set clock") }
-        if c.waiting { return L("light.acc.waiting", en: "Set clock · waiting for play") }
-        let next = c.next.map { n in c.next_in_min.map { " · " + L("light.acc.next", en: "{l} in {m}′", ["l": layerName(n), "m": $0.rounded(.up).trapFreeInt()]) } ?? "" } ?? ""
-        return L("light.acc.on", en: "Set clock {m}′", ["m": Int(c.minutes)]) + next
-    }
-    private func layerName(_ l: String) -> String {
-        switch l {
-        case "wash": L("light.layer.wash", en: "washes")
-        case "pulse": L("light.layer.pulse", en: "pulses")
-        case "movement": L("light.layer.movement", en: "movement")
-        case "strobe": L("light.layer.strobe", en: "strobe")
-        case "colour": L("light.layer.colour", en: "color")
-        case "accent": L("light.layer.accent", en: "accents")
-        default: l
-        }
-    }
-    private func clockItems() -> [NSMenuItem] {
-        let m = LightModel.shared
-        var r: [NSMenuItem] = []
-        if clockStatus?.armed == true {
-            r.append(LMenu.item(L("light.acc.disarm", en: "Disarm (everything allowed)")) { [weak self] in try? m.liveLighting?.disarmAccretion(); self?.tick() })
-            r.append(LMenu.item(L("light.acc.skip", en: "Skip ahead 10 minutes")) { [weak self] in
-                try? m.liveLighting?.armAccretion(offsetMin: (self?.clockStatus?.minutes ?? 0) + 10); self?.tick()
-            })
-        } else {
-            r.append(LMenu.item(L("light.acc.arm", en: "Arm: start with washes only")) { [weak self] in try? m.liveLighting?.armAccretion(); self?.tick() })
-        }
-        r.append(LMenu.divider)
-        for s in schedule { r.append(LMenu.note(L("light.acc.step", en: "{l} from {m} min", ["l": layerName(s.layer), "m": Int(s.at_min)]))) }
-        return r
-    }
-    private func schemeItems() -> [NSMenuItem] {
-        var r: [NSMenuItem] = []
-        if activeScheme != nil { r += [LMenu.item(L("ls.live.off", en: "Back to the show's colors")) { [weak self] in self?.setScheme(nil) }, LMenu.divider] }
-        for s in LSchemeCatalog.shared?.schemes ?? [] {
-            r.append(LMenu.item(LSchemeCatalog.name(s) + (activeScheme == s.id ? "  ✓" : "")) { [weak self] in self?.setScheme(s.id) })
-        }
-        return r
-    }
-    private func setScheme(_ id: String?) {
-        guard let l = LightModel.shared.liveLighting else { return }
-        if let id, id != activeScheme {
-            _ = try? l.call("override.press", ["override": ["id": "scheme", "latched": true, "fade_in_ms": 400, "fade_out_ms": 400,
-                                                             "kind": ["type": "scheme", "scheme": .string(id)]]])
-            activeScheme = id
-        } else {
-            try? l.release(override: "scheme")
-            activeScheme = nil
-        }
-        refreshFaces()
-    }
-
     // MARK: layout (idle widths: live labels overhang)
 
     private func idleWidths() -> [CGFloat] {
         let icons = self.icons
         var hf = house.face; hf.on = false; hf.text = L("light.house", en: "House")
         var ff = freeze.face; ff.on = false; ff.text = L("light.ff", en: "Freeze")
-        let clockIdle = icons ? LPopUp.width(symbol: "clock") : LPopUp.width(title: L("light.acc", en: "Set clock"))
-        let schemeIdle = Self.schemeIdle
         return [LFlatButton.width(.init(title: icons ? "" : L("light.blackout", en: "Blackout"), icon: "moon.fill")),
-                build.idleWidth, LPadButton.width(hf), LPadButton.width(ff), clockIdle, schemeIdle]
-    }
-    /// [aklight3] Measured once per label font (a width taken on the fallback font before registration stayed).
-    private static var schemeIdleCache: (String, CGFloat)?
-    private static var schemeIdle: CGFloat {
-        let k = PKFont.label(10).fontName
-        if let c = schemeIdleCache, c.0 == k { return c.1 }
-        let s = LMenuLabel(); s.title = L("ls.live", en: "Scheme")
-        schemeIdleCache = (k, s.idealWidth)
-        return s.idealWidth
+                build.idleWidth, LPadButton.width(hf), LPadButton.width(ff)]
     }
     /// The pads' width at their idle faces (what the row is sized by).
     var idleWidth: CGFloat {
         let w = idleWidths()
-        return w[0] + Tokens.s3 + w[1] + Tokens.s3 + (w[2] + w[3] + w[4] + w[5] + 3 * Tokens.s2)
+        return w[0] + Tokens.s2 + w[1] + Tokens.s2 + w[2] + Tokens.s2 + w[3]
     }
     override var idealWidth: CGFloat { idleWidth }
 
@@ -1141,17 +1091,13 @@ extension LPopUp {
         func cy(_ hh: CGFloat) -> CGFloat { ((h - hh) / 2).rounded(.toNearestOrEven) }
         let idle = idleWidths()
         var x: CGFloat = 0
-        place(blackout, CGRect(x: x, y: cy(22), width: blackout.idealWidth, height: 22)); x += idle[0] + Tokens.s3
-        place(build, CGRect(x: x, y: cy(22), width: build.liveWidth, height: 22)); x += idle[1] + Tokens.s3
+        place(blackout, CGRect(x: x, y: cy(22), width: blackout.idealWidth, height: 22)); x += idle[0] + Tokens.s2
+        place(build, CGRect(x: x, y: cy(22), width: build.liveWidth, height: 22)); x += idle[1] + Tokens.s2
         // the live block: its own live widths, placed from the idle start (a live label pushes the rest right)
         let bx = x
         var lx: CGFloat = 0
         place(house, CGRect(x: lx, y: cy(22), width: house.idealWidth, height: 22)); lx += house.idealWidth + Tokens.s2
-        place(freeze, CGRect(x: lx, y: cy(22), width: freeze.idealWidth, height: 22)); lx += freeze.idealWidth + Tokens.s2
-        let cs = LPopUp.size(clock)
-        placeAligned(clock, CGRect(x: lx, y: cy(cs.height), width: cs.width, height: cs.height)); lx += cs.width + Tokens.s2
-        let sw = scheme.idealWidth
-        place(scheme, CGRect(x: lx, y: cy(18), width: sw, height: 18)); lx += sw
+        place(freeze, CGRect(x: lx, y: cy(22), width: freeze.idealWidth, height: 22)); lx += freeze.idealWidth
         place(block, CGRect(x: bx, y: 0, width: lx, height: h))
     }
 }
@@ -1290,31 +1236,27 @@ extension LPopUp {
     override func mouseExited(with e: NSEvent) { hover = false }
 }
 
-// MARK: - second row: mix half
+// MARK: - mix controls (Master · Follow)
 
-/// Master · Follow · deck chips · Hold · autoloop / ⋯ (`LightControlBar.mixControls`), fixed widths so nothing slides.
+/// Master · Follow · deck chips · Hold (`LightControlBar.mixControls`), fixed widths so nothing slides.
 @MainActor final class LMixBox: LGroup {
     private let masterBox = PKView()
     private let masterLabel = PKLabel(L("light.master", en: "Master").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
     private let master = LightSlider.make(tint: PKColor.sign, size: .small)
     private let pct = PerformLiveLabel(font: LiveFont.mono(10.5), align: .right)
-    private let flash = LFlatButton()   // [flash] the photosensitivity limit
     private let line1 = PKHairline()
     private let followBox = PKView()
     private let followLabel = PKLabel(L("light.follow", en: "Follow").uppercased(), font: PKFont.label(10), color: PKColor.muted, kern: 1.4)
     private let follow = LSegmented([L("light.follow.auto", en: "The mix"), L("light.follow.faders", en: "Faders")])
     private let chips = LFollowChips()
-    private let line2 = PKHairline()
-    private let autoloop = LPopUp.make()
-    private let more = LMoreButton()
     private var obs: PKObservation?
-    var fit: LightControlBar.Fit = .full { didSet { if fit != oldValue { chips.holdIconOnly = fit == .tight; refresh(); resized() } } }
+    var fit: LightControlBar.Fit = .full { didSet { if fit != oldValue { chips.holdIconOnly = fit != .full; refresh(); resized() } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         for v in [masterLabel, master, pct] as [NSView] { masterBox.addSubview(v) }
         for v in [followLabel, follow] as [NSView] { followBox.addSubview(v) }
-        for v in [masterBox, flash, line1, followBox, chips, line2, autoloop, more] as [NSView] { addSubview(v) }
+        for v in [masterBox, line1, followBox, chips] as [NSView] { addSubview(v) }
         masterBox.toolTip = L("light.master.help", en: "Master dimmer for every fixture")
         masterBox.uiAnchor("light.tb.master")
         master.get = { LightModel.shared.master }
@@ -1322,14 +1264,6 @@ extension LPopUp {
         master.setAccessibilityLabel(L("light.master", en: "Master"))
         pct.model = PerformModel.shared
         pct.provider = { _ in ("\(Int((LightModel.shared.master * 100).rounded()))%", NSTokens.muted) }
-        flash.uiAnchor("light.tb.flash")
-        flash.a11y = L("light.flash.a11y", en: "Flash limit")
-        flash.action = { [weak self] in
-            guard let f = self?.flash else { return }
-            let menu = NSMenu(); menu.autoenablesItems = false
-            for i in LightFlashLimit.shared.items() { menu.addItem(i) }
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: f.bounds.height + 2), in: f)
-        }
         followBox.uiAnchor("light.tb.follow")
         follow.toolTip = L("light.follow.help2", en: "The mix: the lights work out who leads by themselves (the bass swap hands over; layers add on top; no crossfader needed). Faders: every deck's show weighted by its channel fader and the crossfader.")
         follow.setAccessibilityLabel(L("light.follow", en: "Follow"))
@@ -1337,8 +1271,6 @@ extension LPopUp {
         follow.onPick = { LightModel.shared.setFollow($0 == 0 ? .auto : .faders) }
         chips.uiAnchor("light.tb.chips")
         chips.onResize = { [weak self] in self?.resized() }
-        more.setAccessibilityLabel(L("light.autoloop.section", en: "Tracks without a show"))
-        more.items = { [LMenu.header(L("light.autoloop.section", en: "Tracks without a show"))] + LMixBox.autoloopItems() }
         refresh()   // laid out at its real size from the first pass
         obs = PKObservation { [weak self] in self?.refresh() }
     }
@@ -1346,51 +1278,36 @@ extension LPopUp {
 
     static func autoloopItems() -> [NSMenuItem] {
         let m = LightModel.shared
-        return [LMenu.item(L("light.autoloop.off", en: "Dark") + (m.autoloop == nil ? "  ✓" : "")) { m.setAutoloop(nil) }, LMenu.divider]
-            + m.autoloops.map { a in LMenu.item(LightNames.autoloop(a) + (m.autoloop == a ? "  ✓" : "")) { m.setAutoloop(a) } }
+        return [LMenu.item(L("light.autoloop.off", en: "Dark"), checked: m.autoloop == nil) { m.setAutoloop(nil) }, LMenu.divider]
+            + m.autoloops.map { a in LMenu.item(LightNames.autoloop(a), checked: m.autoloop == a) { m.setAutoloop(a) } }
     }
-    /// The pop-up is as wide as its widest built-in choice (the engine's own list can add names later in a session:
-    /// the row's width, and the variant thresholds measured from it, don't depend on what has loaded).
-    private static let sizing = ([nil, "dynamic", "upbeat", "smooth", "random"] as [String?]).map(title)
-    private static func title(_ a: String?) -> String {
+    static func autoloopTitle(_ a: String?) -> String {
         L("light.autoloop", en: "Without a show: {a}", ["a": a.map(LightNames.autoloop) ?? L("light.autoloop.off", en: "Dark")])
     }
 
+    private var showMasterLabel: Bool { fit == .full || fit == .medium }
+    private var showChips: Bool { fit == .full || fit == .medium }
+
     private func refresh() {
         let m = LightModel.shared
-        let fl = LightFlashLimit.shared
-        flash.face = .init(title: fit == .tight ? fl.shortFace : fl.face, icon: fit == .tight ? "bolt.fill" : nil, kind: fl.perSecond == 0 ? .danger : .outline, active: fl.limiting || fl.perSecond == 0)
-        flash.help = fl.help
         let auto = m.followMode == .auto
         follow.selected = auto ? 0 : 1
         chips.alphaValue = auto ? 1 : 0
         chips.isAutoMode = auto
-        let t = Self.title(m.autoloop)
-        if fit == .full {
-            LPopUp.update(autoloop, title: t, sizedFor: Self.sizing,
-                          help: L("light.autoloop.help", en: "What tracks without a light show get: a beat-locked autoloop, or dark")) { LMixBox.autoloopItems() }
-        }
-        more.toolTip = t
-        show(autoloop, fit == .full); show(more, fit != .full)
+        show(masterLabel, showMasterLabel)
         show(followLabel, fit == .full)
+        show(chips, showChips)
         needsLayout = true
     }
 
-    private var sliderW: CGFloat { fit == .full ? 120 : fit == .tight ? 72 : 100 }
-    private var masterW: CGFloat { masterLabel.ideal.width + Tokens.s2 + sliderW + Tokens.s2 + 34 }
-    /// [flash] Room for its widest face, so nothing moves when the choice changes.
-    private var flashW: CGFloat {
-        fit == .tight ? Self.flashShortW : Self.flashWideW
-    }
-    private static var flashWideW: CGFloat { LightFlashLimit.choices.map { LFlatButton.width(.init(title: LightFlashLimit.face($0))) }.max() ?? 0 }
-    private static var flashShortW: CGFloat { LightFlashLimit.choices.map { LFlatButton.width(.init(title: LightFlashLimit.shortFace($0), icon: "bolt.fill")) }.max() ?? 0 }
+    private var sliderW: CGFloat { fit == .full ? 96 : fit == .medium ? 76 : 64 }
+    private var masterW: CGFloat { (showMasterLabel ? masterLabel.ideal.width + Tokens.s2 : 0) + sliderW + Tokens.s2 + 34 }
     private var followW: CGFloat { (fit == .full ? followLabel.trackedWidth + Tokens.s2 : 0) + follow.idealWidth }
-    private var tailW: CGFloat { fit == .full ? LPopUp.size(autoloop).width : LMoreButton.size.width }
     /// UI QA: the pieces of `idealWidth`.
-    var widthReport: String { "master \(masterW) follow \(followW) chips \(chips.idealWidth) tail \(tailW)" }
+    var widthReport: String { "master \(masterW) follow \(followW) chips \(showChips ? chips.idealWidth : 0)" }
     override var idealWidth: CGFloat {
         let px = PKHairline.px(self)
-        return masterW + Tokens.s2 + flashW + Tokens.s3 + px + Tokens.s3 + followW + Tokens.s3 + chips.idealWidth + Tokens.s3 + px + Tokens.s3 + tailW
+        return masterW + Tokens.s3 + px + Tokens.s3 + followW + (showChips ? Tokens.s2 + chips.idealWidth : 0)
     }
 
     override func layout() {
@@ -1399,16 +1316,16 @@ extension LPopUp {
         let px = PKHairline.px(self)
         func cy(_ hh: CGFloat) -> CGFloat { ((h - hh) / 2).rounded(.toNearestOrEven) }
         var x: CGFloat = 0
-        // master: label · slider · 34 pt percentage
+        // master: [label] · slider · 34 pt percentage
         let sh = LightSlider.smallHeight
         let mh = max(sh, masterLabel.ideal.height)
         place(masterBox, CGRect(x: x, y: cy(mh), width: masterW, height: mh))
-        masterLabel.place(x: 0, midY: mh / 2)
-        placeAligned(master, CGRect(x: masterLabel.ideal.width + Tokens.s2, y: ((mh - sh) / 2).rounded(), width: sliderW, height: sh))
+        let sx: CGFloat = showMasterLabel ? masterLabel.ideal.width + Tokens.s2 : 0
+        if showMasterLabel { masterLabel.place(x: 0, midY: mh / 2) }
+        placeAligned(master, CGRect(x: sx, y: ((mh - sh) / 2).rounded(), width: sliderW, height: sh))
         let th = PKFont.lineHeight(LiveFont.mono(10.5))
         place(pct, CGRect(x: masterW - 34 - 2, y: ((mh - th) / 2).rounded(.toNearestOrEven) - 2, width: 34 + 4, height: th))
-        x += masterW + Tokens.s2
-        place(flash, CGRect(x: x, y: cy(22), width: flashW, height: 22)); x += flashW + Tokens.s3
+        x += masterW + Tokens.s3
         place(line1, CGRect(x: x, y: cy(16), width: px, height: 16)); x += px + Tokens.s3
         // follow
         place(followBox, CGRect(x: x, y: cy(22), width: followW, height: 22))
@@ -1417,15 +1334,209 @@ extension LPopUp {
             followLabel.place(x: 0, midY: 11); fx = followLabel.trackedWidth + Tokens.s2
         }
         place(follow, CGRect(x: fx, y: 0, width: follow.idealWidth, height: 22))
-        x += followW + Tokens.s3
-        place(chips, CGRect(x: x, y: cy(22), width: chips.idealWidth, height: 22)); x += chips.idealWidth + Tokens.s3
-        place(line2, CGRect(x: x, y: cy(16), width: px, height: 16)); x += px + Tokens.s3
-        if fit == .full {
-            let s = LPopUp.size(autoloop)
-            placeAligned(autoloop, CGRect(x: x, y: cy(s.height), width: s.width, height: s.height))
+        x += followW
+        if showChips {
+            x += Tokens.s2
+            place(chips, CGRect(x: x, y: cy(22), width: chips.idealWidth, height: 22))
+        }
+    }
+}
+
+// MARK: - Rig & Setup menu
+
+/// One-time rig and venue setup menu (`Rig & Setup ⌄`): DMX Output, Control One status, Flash limit,
+/// Set clock schedule, Autoloop, Live color scheme, Stage | Videos toggle, and a direct Pro DJ Link shortcut.
+@MainActor final class LRigSetupButton: LGroup {
+    private let ctx: LightRegionContext
+    private let dot = CALayer()
+    private var obs: PKObservation?
+    private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
+    private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
+    var compact = false { didSet { if compact != oldValue { needsDisplay = true; resized() } } }
+    private var activeScheme: String?
+    static var font: NSFont { PKFont.label(10) }
+
+    init(ctx: LightRegionContext) {
+        self.ctx = ctx
+        super.init(frame: .zero)
+        dot.cornerRadius = 3
+        dot.shadowOffset = .zero; dot.shadowRadius = 2.5; dot.shadowOpacity = 1
+        dot.actions = ["backgroundColor": NSNull(), "shadowColor": NSNull(), "position": NSNull(), "bounds": NSNull()]
+        layer?.addSublayer(dot)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.popUpButton)
+        setAccessibilityLabel(L("light.setup", en: "Rig & Setup"))
+        if !LightPrewarm.running { LightModel.shared.refreshDevices() }
+        refresh()
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var titleText: String {
+        (compact ? L("light.setup.short", en: "Setup") : L("light.setup", en: "Rig & Setup")).uppercased()
+    }
+
+    override var idealWidth: CGFloat {
+        let cw = PKFont.symbol("chevron.down", 8.5, .semibold)?.size.width ?? 8
+        return ceil(8 + 6 + 6 + PKFont.width(titleText, Self.font, kern: 1) + 1 + 5 + cw + 8)
+    }
+
+    private func refresh() {
+        let m = LightModel.shared
+        let dc: NSColor = m.output == .none || !m.isOn ? PKColor.faint : m.outputError != nil ? PKColor.danger : m.outputOK ? PKColor.green : PKColor.tube
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        dot.backgroundColor = dc.cgColor; dot.shadowColor = dc.cgColor
+        CATransaction.commit()
+        let outSummary = LightNames.output(m.output)
+        let c1Summary = m.controlOnes.isEmpty ? L("light.c1.missing", en: "No Control One")
+            : { if case .controlOne = m.output { return L("light.c1.inuse", en: "Control One in use") }; return L("light.c1.found", en: "Control One found · not used") }()
+        toolTip = L("light.setup.help", en: "Rig & Setup — DMX output ({o}), {c1}, flash limit, set clock, autoloop, Stage/Videos, and Pro DJ Link.", ["o": outSummary, "c1": c1Summary])
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        dot.frame = CGRect(x: 8, y: ((bounds.height - 6) / 2).rounded(.toNearestOrEven), width: 6, height: 6)
+        CATransaction.commit()
+    }
+
+    override func draw(_ r: NSRect) {
+        let b = bounds
+        let fg = hover || pressed ? PKColor.hi : PKColor.tube
+        let fill: NSColor? = pressed ? PKColor.tube.withAlphaComponent(0.16) : hover ? PKColor.tube.withAlphaComponent(0.1) : nil
+        if let fill { fill.setFill(); NSBezierPath(roundedRect: b, xRadius: Tokens.radius, yRadius: Tokens.radius).fill() }
+        PKColor.tube.withAlphaComponent(hover ? 0.6 : 0.32).setStroke()
+        let o = NSBezierPath(roundedRect: b.insetBy(dx: 0.5, dy: 0.5), xRadius: Tokens.radius - 0.5, yRadius: Tokens.radius - 0.5)
+        o.lineWidth = 1; o.stroke()
+        let x: CGFloat = 8 + 6 + 6
+        let t = titleText
+        PKDraw.text(t, Self.font, color: fg, kern: 1, x: x, midY: b.midY)
+        let cw = PKFont.symbol("chevron.down", 8.5, .semibold)?.size.width ?? 8
+        let cx = x + PKFont.width(t, Self.font, kern: 1) + 1 + 5
+        PKDraw.symbol("chevron.down", 8.5, .semibold, color: fg, center: CGPoint(x: cx + cw / 2, y: b.midY))
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { pressed = true; open(); pressed = false }
+    override func accessibilityPerformPress() -> Bool { open(); return true }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+
+    private func submenuItem(_ title: String, items: [NSMenuItem], enabled: Bool = true) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = enabled
+        let sub = NSMenu(); sub.autoenablesItems = false
+        for i in items { sub.addItem(i) }
+        item.submenu = sub
+        return item
+    }
+
+    private func open() {
+        let m = LightModel.shared
+        m.refreshDevices()
+        let menu = NSMenu(); menu.autoenablesItems = false
+
+        // 1. DMX Output + Control One status
+        menu.addItem(LMenu.header(L("light.setup.dmx", en: "DMX & Hardware")))
+        menu.addItem(submenuItem(L("light.setup.output", en: "DMX Output: {o}", ["o": LightNames.output(m.output)]), items: LOutputBox.items()))
+        let found = !m.controlOnes.isEmpty
+        let inUse: Bool = { if case .controlOne = m.output { return true }; return false }()
+        let c1Status = found ? (inUse ? L("light.c1.inuse", en: "Control One in use") : L("light.c1.found", en: "Control One found · not used"))
+                             : L("light.c1.missing", en: "No Control One")
+        menu.addItem(LMenu.note(c1Status))
+
+        menu.addItem(LMenu.divider)
+
+        // 2. Show Safety & Schedule (Flash limit, Set clock, Autoloop, Live scheme)
+        menu.addItem(LMenu.header(L("light.setup.show", en: "Show & Venue")))
+        let fl = LightFlashLimit.shared
+        menu.addItem(submenuItem(L("light.setup.flash", en: "Flash limit: {f}", ["f": fl.face]), items: fl.items()))
+        menu.addItem(submenuItem(clockTitle(), items: clockItems(), enabled: m.isOn))
+        menu.addItem(submenuItem(LMixBox.autoloopTitle(m.autoloop), items: LMixBox.autoloopItems()))
+        menu.addItem(submenuItem(L("ls.live", en: "Live color scheme"), items: schemeItems(), enabled: m.isOn))
+
+        menu.addItem(LMenu.divider)
+
+        // 3. Stage | Videos view toggle
+        menu.addItem(LMenu.header(L("light.setup.view", en: "View")))
+        let q = SVPQueue.shared
+        let isVideos = (q.snapshotView ?? UserDefaults.standard.string(forKey: "light.view") ?? "stage") == "videos"
+        let videosLabel = SVPS.tab + (q.jobs.count > 0 ? " ●" : q.films.count > 0 ? " (\(q.films.count))" : "")
+        menu.addItem(LMenu.item(SVPS.stage, checked: !isVideos) { UserDefaults.standard.set("stage", forKey: "light.view") })
+        menu.addItem(LMenu.item(videosLabel, checked: isVideos) { UserDefaults.standard.set("videos", forKey: "light.view") })
+
+        menu.addItem(LMenu.divider)
+
+        // 4. Direct Pro DJ Link shortcut (Controllers Tab 1)
+        menu.addItem(LMenu.item(L("light.setup.prodjlink", en: "Pro DJ Link…")) { [weak self] in
+            UserDefaults.standard.set(1, forKey: "controllers.tab")
+            self?.ctx.router?.go(.controllers)
+        })
+
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 2), in: self)
+    }
+
+    private func clockStatusNow() -> Lighting.AccretionStatus? { try? LightModel.shared.liveLighting?.accretionStatus() }
+    private func layerName(_ l: String) -> String {
+        switch l {
+        case "wash": L("light.layer.wash", en: "washes")
+        case "pulse": L("light.layer.pulse", en: "pulses")
+        case "movement": L("light.layer.movement", en: "movement")
+        case "strobe": L("light.layer.strobe", en: "strobe")
+        case "colour": L("light.layer.colour", en: "color")
+        case "accent": L("light.layer.accent", en: "accents")
+        default: l
+        }
+    }
+    private func clockTitle() -> String {
+        guard let c = clockStatusNow(), c.armed else { return L("light.acc", en: "Set clock") }
+        if c.waiting { return L("light.acc.waiting", en: "Set clock · waiting for play") }
+        let next = c.next.map { n in c.next_in_min.map { " · " + L("light.acc.next", en: "{l} in {m}′", ["l": layerName(n), "m": $0.rounded(.up).trapFreeInt()]) } ?? "" } ?? ""
+        return L("light.acc.on", en: "Set clock {m}′", ["m": Int(c.minutes)]) + next
+    }
+    private func clockItems() -> [NSMenuItem] {
+        let m = LightModel.shared
+        let c = clockStatusNow()
+        let schedule = c?.settings?.schedule ?? [.init(layer: "pulse", at_min: 20), .init(layer: "movement", at_min: 40),
+                                                 .init(layer: "strobe", at_min: 70), .init(layer: "colour", at_min: 90)]
+        var r: [NSMenuItem] = []
+        if c?.armed == true {
+            r.append(LMenu.item(L("light.acc.disarm", en: "Disarm (everything allowed)")) { try? m.liveLighting?.disarmAccretion() })
+            r.append(LMenu.item(L("light.acc.skip", en: "Skip ahead 10 minutes")) { try? m.liveLighting?.armAccretion(offsetMin: (c?.minutes ?? 0) + 10) })
         } else {
-            let s = LMoreButton.size
-            place(more, CGRect(x: x, y: cy(s.height), width: s.width, height: s.height))
+            r.append(LMenu.item(L("light.acc.arm", en: "Arm: start with washes only")) { try? m.liveLighting?.armAccretion() })
+        }
+        r.append(LMenu.divider)
+        for s in schedule { r.append(LMenu.note(L("light.acc.step", en: "{l} from {m} min", ["l": layerName(s.layer), "m": Int(s.at_min)]))) }
+        return r
+    }
+
+    private func schemeItems() -> [NSMenuItem] {
+        if let st = try? LightModel.shared.liveLighting?.liveStatus(),
+           !st.overrides.contains(where: { $0.id == "scheme" && !$0.releasing }) {
+            activeScheme = nil
+        }
+        var r: [NSMenuItem] = []
+        if activeScheme != nil {
+            r += [LMenu.item(L("ls.live.off", en: "Back to the show's colors")) { [weak self] in self?.setScheme(nil) }, LMenu.divider]
+        }
+        for s in LSchemeCatalog.shared?.schemes ?? [] {
+            r.append(LMenu.item(LSchemeCatalog.name(s), checked: activeScheme == s.id) { [weak self] in self?.setScheme(s.id) })
+        }
+        return r
+    }
+
+    private func setScheme(_ id: String?) {
+        guard let l = LightModel.shared.liveLighting else { return }
+        if let id, id != activeScheme {
+            _ = try? l.call("override.press", ["override": ["id": "scheme", "latched": true, "fade_in_ms": 400, "fade_out_ms": 400,
+                                                             "kind": ["type": "scheme", "scheme": .string(id)]]])
+            activeScheme = id
+        } else {
+            try? l.release(override: "scheme")
+            activeScheme = nil
         }
     }
 }

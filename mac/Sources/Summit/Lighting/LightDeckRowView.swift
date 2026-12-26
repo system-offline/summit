@@ -43,8 +43,8 @@ import SwiftUI
     private let xfLine = PKHairline()
     private let xfColumn = PKView()
     private let xfTitle = PKLabel(L("light.xf", en: "Crossfader").uppercased(), font: PKFont.label(8.5), color: PKColor.muted, kern: 1.4)
-    private let xfA = PKLabel("A", font: PKFont.label(9), color: PKColor.deck(0))
-    private let xfB = PKLabel("B", font: PKFont.label(9), color: PKColor.deck(1))
+    private let xfA = PKLabel(performDeckLetter(0), font: PKFont.label(9), color: PKColor.deck(0))
+    private let xfB = PKLabel(performDeckLetter(1), font: PKFont.label(9), color: PKColor.deck(1))
     private let xf = LightSlider.make(tint: PKColor.sign)
     private let audioOff = PKLabel(L("light.audioOff", en: "Audio off: loading a track starts it"), font: PKFont.body(11), color: PKColor.faint, align: .center)
     private var obs: PKObservation?
@@ -808,7 +808,7 @@ import SwiftUI
         let menu = NSMenu(); menu.autoenablesItems = false
         menu.addItem(LMenu.header(L("light.mix.role", en: "This deck in the lights")))
         for (c, t) in [(Lighting.RoleChoice.auto, LightMixText.auto), (.primary, LightMixText.primary), (.layer, LightMixText.layerChoice), (.off, LightMixText.offChoice)] {
-            menu.addItem(LMenu.item(t + (face.choice == c ? "  ✓" : "")) { m.setRole(deck, c) })
+            menu.addItem(LMenu.item(t, checked: face.choice == c) { m.setRole(deck, c) })
         }
         menu.addItem(LMenu.divider)
         menu.addItem(face.held ? LMenu.item(LightMixText.release) { m.setHold(nil) } : LMenu.item(LightMixText.holdOn(deck)) { m.setHold(deck) })
