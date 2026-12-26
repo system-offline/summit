@@ -332,7 +332,7 @@ fn motif_api_builds_varied_families() {
     assert_eq!(px.direction, PxDir::Up);
     assert!(px.speed_beats < PixelFx::preset(Pattern::Cascade).speed_beats);
     let fam = spatial::families();
-    assert_eq!(fam.iter().filter(|x| x.kind == "wedges").count(), 10);
+    assert_eq!(fam.iter().filter(|x| x.kind == "wedges").count(), 14);
     assert_eq!(fam.iter().filter(|x| x.kind == "pixels").count(), 8);
     assert!(fam.iter().all(|x| !x.name_ja.is_empty() && !x.about_ja.is_empty()));
     let cue = spatial::sweep_cue(0.0, 16.0, Color::rgb(255, 0, 0), 0.9, f);

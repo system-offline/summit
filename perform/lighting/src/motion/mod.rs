@@ -59,10 +59,104 @@ pub enum Shape {
     /// The track's own rhythm: strikes on listed 16ths (`steps`). The wedges play the low end (the beat in
     /// the middle, off-beat notes on the outer pairs, left and right in turn), the bars answer in its gaps.
     Groove,
+    // ---- Monolith & Framing (Dog Blood / Justice architectural looks) ----
+    /// Centre 2 wedges + centre bar only (80% stage pitch black).
+    BoothCore,
+    /// Mirrored outer side columns (outer 2 pairs + outer bars pulsing, centre pitch black).
+    SideColumns,
+    /// Wide floor wedges rhythmic architectural wave (bars 100% dark).
+    LowFloor,
+    /// Crisp upper vertical bar wall geometry (wedges 100% dark).
+    UpperWall,
+    /// Hard left-5 vs right-5 stage split snap cut.
+    SplitWall,
+    /// Outer architectural frame alternating cleanly with inner core.
+    FramePulse,
+    // ---- Symmetric Geometry ----
+    /// Centre expands to mid, contracts to centre, then blasts to outer edges.
+    Diamond,
+    /// 3-zone mirrored architectural chevron ripple (outer / mid / inner).
+    Chevron3,
+    /// 4-zone symmetric architectural blocks stepping across the stage.
+    Quartet,
+    /// 5 exact mirrored wedge pairs climbing strictly 1-2-3-4-5.
+    PairLadder,
+    /// 5 exact mirrored pairs collapsing strictly 5-4-3-2-1.
+    PairDrop,
+    /// Wedges sweep left→right while bars sweep right→left in X-motion.
+    CrossX,
+    /// Hard architectural half-beat gate with deep blackout gaps.
+    Shutter,
+    // ---- Dog Blood Industrial & Stabs ----
+    /// Stage-right→left razor diagonal cone sweep, inverted on the answer cycle.
+    DiagonalSlash,
+    /// Synchronized bottom-to-top vertical jets on all 5 bars with front wedge hit.
+    VerticalJets,
+    /// Crisp stepped point-grid dots on the 5 vertical bars over sparse floor points.
+    MatrixGrid,
+    /// Syncopated 16th double-hit stab followed by deep pitch black.
+    DoubleTap,
+    /// Rhythmic 3-hit industrial gate on beats 1, 2.5, 4 with blackout gaps.
+    StutterGate,
+    /// Massive 2-beat dark void followed by a 1-beat architectural smash.
+    HalfTimeHammer,
+    /// Hard-cut alternating bar/wedge columns with zero feathering.
+    OddEvenColumns,
+    /// Sharp alternating far-left / far-right corner punches over dark centre.
+    CornerStab,
+    /// 3-group marching architectural blocks across the rig.
+    TriadStep,
+    /// Narrow razor beam head sweeping with strictly zero floor.
+    ScanBeam,
+    /// Short bright expanding burst into long blackout decay.
+    PulseBurst,
+    /// Floor wedges on beats 1 & 3, vertical bars answering on beats 2 & 4.
+    BackbeatSnap,
+    /// Outside-in pinch ending in a crisp full-rig snap flash.
+    ConvergeFlash,
+    /// Centre-out architectural open ending in a hard blackout cut.
+    ExpandCut,
 }
 
 impl Shape {
-    pub const ALL: [Shape; 9] = [Shape::PingPong, Shape::Bounce, Shape::Comet, Shape::CentreOut, Shape::OutsideIn, Shape::Wave, Shape::Fill, Shape::ColourSweep, Shape::Groove];
+    pub const ALL: [Shape; 36] = [
+        Shape::PingPong,
+        Shape::Bounce,
+        Shape::Comet,
+        Shape::CentreOut,
+        Shape::OutsideIn,
+        Shape::Wave,
+        Shape::Fill,
+        Shape::ColourSweep,
+        Shape::Groove,
+        Shape::BoothCore,
+        Shape::SideColumns,
+        Shape::LowFloor,
+        Shape::UpperWall,
+        Shape::SplitWall,
+        Shape::FramePulse,
+        Shape::Diamond,
+        Shape::Chevron3,
+        Shape::Quartet,
+        Shape::PairLadder,
+        Shape::PairDrop,
+        Shape::CrossX,
+        Shape::Shutter,
+        Shape::DiagonalSlash,
+        Shape::VerticalJets,
+        Shape::MatrixGrid,
+        Shape::DoubleTap,
+        Shape::StutterGate,
+        Shape::HalfTimeHammer,
+        Shape::OddEvenColumns,
+        Shape::CornerStab,
+        Shape::TriadStep,
+        Shape::ScanBeam,
+        Shape::PulseBurst,
+        Shape::BackbeatSnap,
+        Shape::ConvergeFlash,
+        Shape::ExpandCut,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -75,6 +169,33 @@ impl Shape {
             Shape::Fill => "fill",
             Shape::ColourSweep => "colour_sweep",
             Shape::Groove => "groove",
+            Shape::BoothCore => "booth_core",
+            Shape::SideColumns => "side_columns",
+            Shape::LowFloor => "low_floor",
+            Shape::UpperWall => "upper_wall",
+            Shape::SplitWall => "split_wall",
+            Shape::FramePulse => "frame_pulse",
+            Shape::Diamond => "diamond",
+            Shape::Chevron3 => "chevron_3",
+            Shape::Quartet => "quartet",
+            Shape::PairLadder => "pair_ladder",
+            Shape::PairDrop => "pair_drop",
+            Shape::CrossX => "cross_x",
+            Shape::Shutter => "shutter",
+            Shape::DiagonalSlash => "diagonal_slash",
+            Shape::VerticalJets => "vertical_jets",
+            Shape::MatrixGrid => "matrix_grid",
+            Shape::DoubleTap => "double_tap",
+            Shape::StutterGate => "stutter_gate",
+            Shape::HalfTimeHammer => "half_time_hammer",
+            Shape::OddEvenColumns => "odd_even_columns",
+            Shape::CornerStab => "corner_stab",
+            Shape::TriadStep => "triad_step",
+            Shape::ScanBeam => "scan_beam",
+            Shape::PulseBurst => "pulse_burst",
+            Shape::BackbeatSnap => "backbeat_snap",
+            Shape::ConvergeFlash => "converge_flash",
+            Shape::ExpandCut => "expand_cut",
         }
     }
 
@@ -82,9 +203,33 @@ impl Shape {
         Shape::ALL.iter().copied().find(|f| f.id() == s)
     }
 
-    /// Always drawn about the centre (two heads).
+    /// Always drawn about the centre (symmetric / mirrored geometry).
     fn centred(self) -> bool {
-        matches!(self, Shape::CentreOut | Shape::OutsideIn)
+        matches!(
+            self,
+            Shape::CentreOut
+                | Shape::OutsideIn
+                | Shape::BoothCore
+                | Shape::SideColumns
+                | Shape::LowFloor
+                | Shape::UpperWall
+                | Shape::FramePulse
+                | Shape::Diamond
+                | Shape::Chevron3
+                | Shape::Quartet
+                | Shape::PairLadder
+                | Shape::PairDrop
+                | Shape::Shutter
+                | Shape::VerticalJets
+                | Shape::MatrixGrid
+                | Shape::DoubleTap
+                | Shape::StutterGate
+                | Shape::HalfTimeHammer
+                | Shape::PulseBurst
+                | Shape::BackbeatSnap
+                | Shape::ConvergeFlash
+                | Shape::ExpandCut
+        )
     }
 }
 
@@ -285,6 +430,129 @@ impl MotionFx {
                 f.tail = 0.75;
                 f.steps = vec![0x1111];
             }
+            Shape::BoothCore => {
+                f.period = 8.0;
+                f.duty = 0.65;
+                f.tail = 0.25;
+            }
+            Shape::SideColumns => {
+                f.period = 4.0;
+                f.duty = 0.85;
+                f.tail = 0.15;
+            }
+            Shape::LowFloor => {
+                f.period = 8.0;
+                f.duty = 0.75;
+                f.tail = 0.2;
+            }
+            Shape::UpperWall => {
+                f.period = 4.0;
+                f.duty = 0.75;
+                f.tail = 0.15;
+            }
+            Shape::SplitWall => {
+                f.period = 4.0;
+                f.tail = 0.0;
+            }
+            Shape::FramePulse => {
+                f.period = 4.0;
+                f.tail = 0.0;
+            }
+            Shape::Diamond => {
+                f.period = 4.0;
+                f.width = 0.18;
+                f.tail = 0.2;
+            }
+            Shape::Chevron3 => {
+                f.period = 4.0;
+                f.duty = 0.85;
+                f.tail = 0.0;
+            }
+            Shape::Quartet => {
+                f.period = 4.0;
+                f.duty = 0.85;
+                f.tail = 0.0;
+            }
+            Shape::PairLadder | Shape::PairDrop => {
+                f.period = 4.0;
+                f.duty = 0.85;
+                f.tail = 0.0;
+            }
+            Shape::CrossX => {
+                f.period = 2.0;
+                f.width = 0.16;
+                f.tail = 0.25;
+            }
+            Shape::Shutter => {
+                f.period = 2.0;
+                f.tail = 0.0;
+            }
+            Shape::DiagonalSlash => {
+                f.period = 4.0;
+                f.duty = 0.72;
+                f.width = 0.22;
+                f.tail = 0.15;
+            }
+            Shape::VerticalJets => {
+                f.period = 2.0;
+                f.duty = 0.75;
+                f.tail = 0.1;
+            }
+            Shape::MatrixGrid => {
+                f.period = 4.0;
+                f.duty = 0.85;
+                f.tail = 0.0;
+            }
+            Shape::DoubleTap => {
+                f.period = 4.0;
+                f.tail = 0.0;
+            }
+            Shape::StutterGate => {
+                f.period = 4.0;
+                f.tail = 0.0;
+            }
+            Shape::HalfTimeHammer => {
+                f.period = 4.0;
+                f.tail = 0.0;
+            }
+            Shape::OddEvenColumns => {
+                f.period = 2.0;
+                f.tail = 0.0;
+            }
+            Shape::CornerStab => {
+                f.period = 4.0;
+                f.tail = 0.0;
+            }
+            Shape::TriadStep => {
+                f.period = 4.0;
+                f.duty = 0.85;
+                f.tail = 0.0;
+            }
+            Shape::ScanBeam => {
+                f.period = 4.0;
+                f.width = 0.08;
+                f.tail = 0.15;
+                f.floor = 0.0;
+            }
+            Shape::PulseBurst => {
+                f.period = 4.0;
+                f.duty = 0.28;
+                f.tail = 0.1;
+            }
+            Shape::BackbeatSnap => {
+                f.period = 2.0;
+                f.tail = 0.0;
+            }
+            Shape::ConvergeFlash => {
+                f.period = 4.0;
+                f.width = 0.18;
+                f.tail = 0.15;
+            }
+            Shape::ExpandCut => {
+                f.period = 4.0;
+                f.duty = 0.68;
+                f.tail = 0.0;
+            }
         }
         f
     }
@@ -353,7 +621,28 @@ fn head(fx: &MotionFx, ph: f32, w: f32) -> Option<f32> {
             let q = ph / d;
             if fx.snap { q } else { -w + (1.0 + w) * q.powf(1.4) }
         }),
+        Shape::CrossX | Shape::ScanBeam => (ph < d).then(|| {
+            let q = ph / d;
+            if fx.snap { q } else { -w + (1.0 + 2.0 * w) * q }
+        }),
+        Shape::Diamond => (ph < 0.86).then(|| {
+            if ph < 0.28 {
+                (ph / 0.28) * 0.55
+            } else if ph < 0.52 {
+                0.55 * (1.0 - (ph - 0.28) / 0.24)
+            } else {
+                ((ph - 0.52) / 0.34).min(1.0)
+            }
+        }),
         _ => None,
+    }
+}
+
+fn plays_slot(slot: Slot, c: i64) -> bool {
+    match slot {
+        Slot::All => true,
+        Slot::First => c.rem_euclid(2) == 0,
+        Slot::Second => c.rem_euclid(2) == 1,
     }
 }
 
@@ -361,7 +650,8 @@ fn head(fx: &MotionFx, ph: f32, w: f32) -> Option<f32> {
 fn coord(fx: &MotionFx, v: f32) -> f32 {
     let centred = fx.shape.centred() || fx.mirror;
     let s = if centred {
-        let u = (2.0 * v - 1.0).abs(); // 0 = the centre, 1 = the edges
+        // Exact bit-symmetric mirror distance from centre (0 = centre, 1 = outer edges)
+        let u = (1.0 - 2.0 * v.min(1.0 - v)).clamp(0.0, 1.0);
         if fx.shape == Shape::OutsideIn {
             1.0 - u
         } else {
@@ -392,6 +682,15 @@ fn groove_zone(fx: &MotionFx, i: i64, x: f32) -> f32 {
         return yes((u - hop).abs() < 0.26);
     }
     if i.rem_euclid(4) == 0 {
+        if fx.walk {
+            // Architectural 3-step symmetric expansion across beats so Groove never degenerates to 2-group alternation
+            let reach = match i.div_euclid(4).rem_euclid(3) {
+                0 => 0.35,
+                1 => 0.67,
+                _ => 0.88,
+            };
+            return if u < reach { 1.0 } else { 0.0 };
+        }
         return if u < 0.67 { 1.0 } else { 0.0 };
     }
     if fx.walk {
@@ -454,17 +753,13 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
     let cyc = cp.floor();
     let ph = (cp - cyc) as f32;
     let cyc = cyc as i64;
-    let plays = |c: i64| match fx.slot {
-        Slot::All => true,
-        Slot::First => c.rem_euclid(2) == 0,
-        Slot::Second => c.rem_euclid(2) == 1,
-    };
+    let plays = |c: i64| plays_slot(fx.slot, c);
     let snap_ph = |p: f32| -> f32 {
         if !fx.snap {
             return p;
         }
         let d = fx.duty.clamp(0.05, 1.0);
-        if matches!(fx.shape, Shape::CentreOut | Shape::OutsideIn | Shape::Comet) {
+        if matches!(fx.shape, Shape::CentreOut | Shape::OutsideIn | Shape::Comet | Shape::CrossX | Shape::ScanBeam) {
             if p >= d {
                 return p;
             }
@@ -480,6 +775,7 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
         };
         (p * steps).floor() / steps
     };
+    let d = fx.duty.clamp(0.05, 1.0);
     match fx.shape {
         Shape::Wave => {
             let ph = snap_ph(ph);
@@ -495,7 +791,9 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
                 let qph = snap_ph(ph);
                 let b = (2.0 * qph).min(1.0);
                 let a = (2.0 * qph - 1.0).max(0.0);
-                return (if s >= a && s <= b { 1.0 } else { 0.0 }, cyc);
+                let bf = tb.rem_euclid(1.0) as f32;
+                let pulse = if bf < 0.78 { 1.0 } else { 0.25 };
+                return (if s >= a && s <= b { pulse } else { 0.0 }, cyc);
             }
             let soft = 0.07f32;
             let b = -soft + (1.0 + 2.0 * soft) * ease((2.0 * ph).min(1.0));
@@ -504,16 +802,332 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             (lv, cyc)
         }
         Shape::ColourSweep => {
-            let d = fx.duty.clamp(0.05, 1.0);
             // there, then back: odd cycles wipe the other way (a mirrored one always opens)
             let s = if !centred && cyc.rem_euclid(2) == 1 { 1.0 - s } else { s };
+            // Rhythmic articulation on the beat prevents ColourSweep from collapsing into a static 10s solid hold
+            let bf = tb.rem_euclid(1.0) as f32;
+            let beat_gate = if fx.snap {
+                if bf < 0.72 { 1.0 } else { 0.25 }
+            } else {
+                0.55 + 0.45 * (1.0 - bf).powf(1.4)
+            };
             if fx.snap {
                 let front = snap_ph((ph / d).min(1.0));
-                return (1.0, if s <= front { cyc + 1 } else { cyc });
+                let seam = ph < d && (s - front) > 0.02 && (s - front) < 0.16;
+                return (if seam { 0.0 } else { beat_gate }, if s <= front { cyc + 1 } else { cyc });
             }
             let front = -w + (1.0 + 2.0 * w) * ease((ph / d).min(1.0));
             let crest = (1.0 - (s - front).abs() / w.max(0.02)).clamp(0.0, 1.0);
-            (0.78 + 0.22 * crest, if s <= front { cyc + 1 } else { cyc })
+            ((beat_gate * 0.78 + 0.22 * crest).min(1.0), if s <= front { cyc + 1 } else { cyc })
+        }
+        Shape::BoothCore => {
+            if !plays(cyc) || s > 0.18 {
+                return (0.0, cyc);
+            }
+            if ph >= d {
+                return (0.0, cyc);
+            }
+            let q = ph / d;
+            let lv = if fx.snap { 1.0 } else { 0.35 + 0.65 * (std::f32::consts::PI * q).sin().max(0.0) };
+            (lv, cyc)
+        }
+        Shape::SideColumns => {
+            if !plays(cyc) || s < 0.52 || ph >= d {
+                return (0.0, cyc);
+            }
+            let q = ph / d;
+            // 3-step mirrored outer column framing (outer edge -> mid column -> inner pillar) with pitch-black centre
+            let band = if s >= 0.85 { 0 } else if s >= 0.68 { 1 } else { 2 };
+            let step = ((q * 3.0).floor() as usize).min(2);
+            let lv = if band == step {
+                1.0
+            } else if band == 0 && step == 1 {
+                0.65
+            } else {
+                0.0
+            };
+            (lv, cyc)
+        }
+        Shape::LowFloor => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            let q = ph / d;
+            let wave = 0.5 + 0.5 * ((s * 1.2 - q) * std::f32::consts::TAU).cos();
+            let lv = if fx.snap { if wave >= 0.45 { 1.0 } else { 0.0 } } else { (0.25 + 0.75 * wave) * (std::f32::consts::PI * q).sin().max(0.0).sqrt() };
+            (lv, cyc)
+        }
+        Shape::UpperWall => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            let zone = ((s * 2.999).floor() as usize).min(2);
+            let step = (((ph / d) * 3.0).floor() as usize).min(2);
+            (if zone == step { 1.0 } else { 0.0 }, cyc)
+        }
+        Shape::SplitWall => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            let half_ph = (ph * 2.0).fract();
+            if half_ph >= 0.84 {
+                return (0.0, cyc);
+            }
+            let second_half = ph >= 0.5;
+            let on = if second_half { s >= 0.5 } else { s < 0.5 };
+            (if on { 1.0 } else { 0.0 }, cyc + i64::from(second_half))
+        }
+        Shape::FramePulse => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            let lv = if ph < 0.34 {
+                if s >= 0.64 { 1.0 } else { 0.0 }
+            } else if ph < 0.42 {
+                0.0
+            } else if ph < 0.68 {
+                if s <= 0.36 { 1.0 } else { 0.0 }
+            } else if ph < 0.92 {
+                if (0.30..=0.68).contains(&s) { 0.9 } else { 0.0 }
+            } else {
+                0.0
+            };
+            (lv, cyc + i64::from(ph >= 0.42))
+        }
+        Shape::Chevron3 => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            let zone = ((s * 2.999).floor() as usize).min(2);
+            let step = (((ph / d) * 3.0).floor() as usize).min(2);
+            (if zone == step { 1.0 } else { 0.0 }, cyc)
+        }
+        Shape::Quartet => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            let zone = ((s * 3.999).floor() as usize).min(3);
+            let step = (((ph / d) * 4.0).floor() as usize).min(3);
+            (if zone == step { 1.0 } else { 0.0 }, cyc)
+        }
+        Shape::PairLadder => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            // Exact 1-to-1 mapping of 5 mirrored wedge pairs (0 = centre 4&5 .. 4 = outer 0&9)
+            let pair = ((s * 4.5).floor() as usize).min(4);
+            let step = (((ph / d) * 5.0).floor() as usize).min(4);
+            let prev = (step + 4) % 5;
+            let lv = if pair == step {
+                1.0
+            } else if pair == prev && fx.tail > 0.0 {
+                0.65
+            } else {
+                0.0
+            };
+            (lv, cyc)
+        }
+        Shape::PairDrop => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            let pair = ((s * 4.5).floor() as usize).min(4);
+            let step = 4usize.saturating_sub((((ph / d) * 5.0).floor() as usize).min(4));
+            let prev = (step + 1) % 5;
+            let lv = if pair == step {
+                1.0
+            } else if pair == prev && fx.tail > 0.0 {
+                0.65
+            } else {
+                0.0
+            };
+            (lv, cyc)
+        }
+        Shape::Shutter => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            let idx = ((ph * 4.0).floor() as usize).min(3);
+            let sub = (ph * 4.0).fract();
+            if sub >= 0.56 {
+                return (0.0, cyc);
+            }
+            let on = match idx {
+                0 => true,
+                1 => s >= 0.55,
+                2 => (0.25..=0.75).contains(&s),
+                _ => s <= 0.45,
+            };
+            (if on { 1.0 } else { 0.0 }, cyc + idx as i64)
+        }
+        Shape::DiagonalSlash => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            // Stage-right → left razor cone, inverted on odd answer cycles
+            let dir_s = if cyc.rem_euclid(2) == 0 { 1.0 - s } else { s };
+            let q = ph / d;
+            let pos = if fx.snap { ((q * 5.0).floor().min(4.0)) / 4.0 } else { q };
+            let dist = (dir_s - pos).abs();
+            let half = 0.14;
+            let lv = if dist <= half {
+                1.0
+            } else if !fx.snap && dist <= half * 1.8 {
+                1.0 - (dist - half) / (half * 0.8)
+            } else {
+                0.0
+            };
+            (lv, cyc)
+        }
+        Shape::VerticalJets => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            // Front wedge hit opening from centre in lockstep with the bar jets
+            let q = ph / d;
+            let head = (0.35 + q * 0.85).min(1.0);
+            let lv = if s <= head && s >= (head - 0.45).max(0.0) { 1.0 } else { 0.0 };
+            (lv, cyc)
+        }
+        Shape::MatrixGrid => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            let pair = ((s * 4.5).floor() as i64).min(4);
+            let step = ((ph / d) * 4.0).floor() as i64;
+            let sub = ((ph / d) * 4.0).fract();
+            let on = sub < 0.72 && (pair + step).rem_euclid(3) == 0;
+            (if on { 1.0 } else { 0.0 }, cyc)
+        }
+        Shape::DoubleTap => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            let lv = if ph < 0.16 {
+                if s <= 0.65 { 1.0 } else { 0.0 }
+            } else if ph < 0.24 {
+                0.0
+            } else if ph < 0.42 {
+                if s >= 0.35 { 1.0 } else { 0.0 }
+            } else {
+                0.0
+            };
+            (lv, cyc + i64::from(ph >= 0.24))
+        }
+        Shape::StutterGate => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            // 3-hit industrial gate on beats 1, 2.5, 4 with deep blackout gaps
+            let lv = if ph < 0.14 {
+                if s <= 0.38 { 1.0 } else { 0.0 }
+            } else if (0.375..0.52).contains(&ph) {
+                if s >= 0.60 { 1.0 } else { 0.0 }
+            } else if (0.75..0.89).contains(&ph) {
+                if s >= 0.28 { 1.0 } else { 0.0 }
+            } else {
+                0.0
+            };
+            (lv, cyc)
+        }
+        Shape::HalfTimeHammer => {
+            if !plays(cyc) || ph < 0.50 || ph >= 0.78 {
+                return (0.0, cyc);
+            }
+            // 2-beat dark void -> 1-beat expanding architectural smash
+            let q = ((ph - 0.50) / 0.28).clamp(0.0, 1.0);
+            let reach = (q * 2.2).min(1.0);
+            (if s <= reach { 1.0 } else { 0.0 }, cyc)
+        }
+        Shape::OddEvenColumns => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            let step = (ph * 2.0).floor() as i64;
+            let sub = (ph * 2.0).fract();
+            if sub >= 0.82 {
+                return (0.0, cyc);
+            }
+            let col = if centred { (s * 4.0).round() as i64 } else { (s * 9.0).round() as i64 };
+            let on = (col + step).rem_euclid(2) == 0;
+            (if on { 1.0 } else { 0.0 }, cyc + step)
+        }
+        Shape::CornerStab => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            if centred {
+                let hit = ph < 0.24 || (0.50..0.74).contains(&ph);
+                return (if hit && s >= 0.64 { 1.0 } else { 0.0 }, cyc + i64::from(ph >= 0.50));
+            }
+            let lv = if ph < 0.24 {
+                if s <= 0.24 { 1.0 } else { 0.0 }
+            } else if (0.50..0.74).contains(&ph) {
+                if s >= 0.76 { 1.0 } else { 0.0 }
+            } else {
+                0.0
+            };
+            (lv, cyc + i64::from(ph >= 0.50))
+        }
+        Shape::TriadStep => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            let zone = ((s * 2.999).floor() as usize).min(2);
+            let step = (((ph / d) * 3.0).floor() as usize).min(2);
+            (if zone == step { 1.0 } else { 0.0 }, cyc)
+        }
+        Shape::PulseBurst => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            let q = ph / d;
+            let dist = (s - q).abs();
+            let lv = if dist <= 0.24 { 1.0 - (q * 0.35) } else { 0.0 };
+            (lv, cyc)
+        }
+        Shape::BackbeatSnap => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            let sub = (ph * 2.0).fract();
+            if sub >= 0.38 {
+                return (0.0, cyc);
+            }
+            let zone = ((s * 2.999).floor() as i64).min(2);
+            let hit = (cyc + (ph * 2.0).floor() as i64).rem_euclid(3);
+            let lv = if zone == hit || sub < 0.14 { 1.0 } else { 0.0 };
+            (lv, cyc)
+        }
+        Shape::ConvergeFlash => {
+            if !plays(cyc) {
+                return (0.0, cyc);
+            }
+            if ph < 0.68 {
+                // Outside-in pinch reaching outer edges 1.0 -> centre 0.0
+                let q = ph / 0.68;
+                let head = 1.0 - if fx.snap { ((q * 5.0).floor().min(4.0)) / 4.0 } else { q };
+                let lv = if (s - head).abs() <= 0.16 { 1.0 } else { 0.0 };
+                (lv, cyc)
+            } else if ph < 0.86 {
+                // Full-rig architectural snap flash
+                (1.0, cyc + 1)
+            } else {
+                (0.0, cyc)
+            }
+        }
+        Shape::ExpandCut => {
+            if !plays(cyc) || ph >= d {
+                return (0.0, cyc);
+            }
+            // Centre-out open reaching both outer edges 0..1 then hard blackout cut
+            let q = ph / d;
+            let reach = if fx.snap {
+                0.35 + 0.65 * (((q * 4.0).floor().min(3.0)) / 3.0)
+            } else {
+                (0.25 + q * 0.90).min(1.0)
+            };
+            (if s <= reach { 1.0 } else { 0.0 }, cyc)
         }
         _ => {
             // heads: the brightest of "the head is here now" and "it was here τ beats ago"
@@ -608,17 +1222,17 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
         Some(y) => cell(fx, tb, x, y),
         None if fx.bars == BarMode::Across => row(fx, tb - 0.5 * fx.lag as f64, x),
         None => {
-            // a whole bar at once (thumbnails, 8-ch bars): the mean of its length, lifted
+            // a whole bar at once (thumbnails, 8-ch bars): 5 samples including centre y = 0.5
             let (mut sum, mut ci, mut top) = (0.0, 0, -1.0);
-            for k in 0..4 {
-                let (l, c) = cell(fx, tb, x, (k as f32 + 0.5) / 4.0);
+            for k in 0..5 {
+                let (l, c) = cell(fx, tb, x, (k as f32 + 0.5) / 5.0);
                 sum += l;
                 if l > top {
                     top = l;
                     ci = c;
                 }
             }
-            ((sum / 4.0 * 1.6).min(1.0), ci)
+            ((sum / 5.0 * 1.6).min(1.0), ci)
         }
     };
     let lv = if walks { lv * (1.0 - 0.8 * (beats - beats.floor()) as f32) } else { lv };
@@ -667,6 +1281,80 @@ fn whitish(c: &[f32; 6]) -> bool {
 
 /// One cell of a pixel bar at stage position `x`, height `y`.
 fn cell(fx: &MotionFx, tb: f64, x: f32, y: f32) -> (f32, i64) {
+    // Specialized 2D architectural patterns on the 5 vertical pixel bars when per-cell mode is active (zero allocations)
+    if fx.bars != BarMode::Across {
+        match fx.shape {
+            Shape::MatrixGrid => {
+                let cp = cycles(fx, tb);
+                let cyc = cp.floor() as i64;
+                let ph = (cp - cyc as f64) as f32;
+                let d = fx.duty.clamp(0.1, 1.0);
+                if !plays_slot(fx.slot, cyc) || ph >= d {
+                    return (0.0, cyc);
+                }
+                let row = (y * 16.0).floor() as i64;
+                let u = (2.0 * x - 1.0).abs();
+                let col_sym = (u * 2.0).round() as i64;
+                let step = ((ph / d) * 4.0).floor() as i64;
+                let sub = ((ph / d) * 4.0).fract();
+                let gate = if fx.snap { sub < 0.72 } else { sub < 0.85 };
+                let hit = gate && (row + step * 2 + col_sym).rem_euclid(4) == 0;
+                return (if hit { 1.0 } else { 0.0 }, cyc + (row % 2));
+            }
+            Shape::VerticalJets => {
+                let cp = cycles(fx, tb);
+                let cyc = cp.floor() as i64;
+                let ph = (cp - cyc as f64) as f32;
+                let d = fx.duty.clamp(0.1, 1.0);
+                if !plays_slot(fx.slot, cyc) || ph >= d {
+                    return (0.0, cyc);
+                }
+                let q = ph / d;
+                let yy = if fx.reverse { 1.0 - y } else { y };
+                let head = q * 1.15;
+                let lv = if yy <= head && yy >= head - 0.35 {
+                    if fx.snap { 1.0 } else { (1.0 - (head - yy) / 0.35).max(0.25) }
+                } else {
+                    0.0
+                };
+                return (lv, cyc);
+            }
+            Shape::DiagonalSlash => {
+                let cp = cycles(fx, tb);
+                let cyc = cp.floor() as i64;
+                let ph = (cp - cyc as f64) as f32;
+                let d = fx.duty.clamp(0.1, 1.0);
+                if !plays_slot(fx.slot, cyc) || ph >= d {
+                    return (0.0, cyc);
+                }
+                let sx = if fx.mirror { (2.0 * x - 1.0).abs() } else if fx.reverse { x } else { 1.0 - x };
+                let dir_s = if cyc.rem_euclid(2) == 0 { sx } else { 1.0 - sx };
+                let diag = (dir_s * 0.75 + y * 0.25).clamp(0.0, 1.0);
+                let q = ph / d;
+                let pos = if fx.snap { ((q * 5.0).floor().min(4.0)) / 4.0 } else { q };
+                let lv = if (diag - pos).abs() <= 0.14 { 1.0 } else { 0.0 };
+                return (lv, cyc);
+            }
+            Shape::BoothCore => {
+                let u = (2.0 * x - 1.0).abs();
+                if u > 0.18 {
+                    return (0.0, 0);
+                }
+                // Crisp vertical glyph column on the centre bar only
+                let (lv, cyc) = field(fx, tb, u);
+                let band = (y - 0.5).abs() <= 0.38;
+                return (if band { lv } else { 0.0 }, cyc);
+            }
+            Shape::SideColumns => {
+                let u = (2.0 * x - 1.0).abs();
+                if u < 0.52 {
+                    return (0.0, 0);
+                }
+                return row(fx, tb - (fx.lag * y) as f64, x);
+            }
+            _ => {}
+        }
+    }
     match fx.bars {
         // the light climbs the bar
         BarMode::Across => row(fx, tb - (fx.lag * y) as f64, x),
@@ -833,5 +1521,44 @@ mod tests {
         let j = serde_json::to_string(&crate::show::Effect::Motion(fx.clone())).unwrap();
         assert!(j.contains("\"snap\":true"), "{j}");
         assert_eq!(serde_json::from_str::<crate::show::Effect>(&j).unwrap(), crate::show::Effect::Motion(fx));
+    }
+
+    #[test]
+    fn thirty_plus_shapes_round_trip_and_reach_edges() {
+        assert!(Shape::ALL.len() >= 30, "got {} shapes", Shape::ALL.len());
+        for shape in Shape::ALL {
+            let fx = MotionFx::preset(shape);
+            assert_eq!(Shape::from_id(shape.id()), Some(shape));
+            let j = serde_json::to_string(&crate::show::Effect::Motion(fx.clone())).unwrap();
+            assert_eq!(serde_json::from_str::<crate::show::Effect>(&j).unwrap(), crate::show::Effect::Motion(fx));
+        }
+        // CentreOut, OutsideIn, PairLadder, PairDrop, ConvergeFlash, ExpandCut all reach outer edges (0 & 9)
+        // and never leave outer wedges stuck on across a full cycle.
+        for shape in [Shape::CentreOut, Shape::OutsideIn, Shape::PairLadder, Shape::PairDrop, Shape::ConvergeFlash, Shape::ExpandCut] {
+            for snap in [false, true] {
+                let mut fx = MotionFx::preset(shape);
+                fx.snap = snap;
+                fx.period = 4.0;
+                fx.floor = 0.0;
+                let samples: Vec<Vec<f32>> = (0..64).map(|k| levels(&fx, k as f64 * 0.0625, 10)).collect();
+                let left_peak = samples.iter().map(|l| l[0]).fold(0.0f32, f32::max);
+                let right_peak = samples.iter().map(|l| l[9]).fold(0.0f32, f32::max);
+                let left_min = samples.iter().map(|l| l[0]).fold(1.0f32, f32::min);
+                let right_min = samples.iter().map(|l| l[9]).fold(1.0f32, f32::min);
+                assert!(left_peak > 0.8 && right_peak > 0.8, "{shape:?} snap={snap}: edges never lit ({left_peak}, {right_peak})");
+                assert!(left_min < 0.05 && right_min < 0.05, "{shape:?} snap={snap}: outer edges stuck on ({left_min}, {right_min})");
+            }
+        }
+    }
+
+    #[test]
+    fn colour_sweep_maintains_rhythmic_articulation() {
+        let mut fx = MotionFx::preset(Shape::ColourSweep);
+        fx.snap = true;
+        fx.period = 8.0;
+        let lvs: Vec<f32> = (0..64).map(|k| look(&fx, k as f64 * 0.125, 0.5, None, RED).1).collect();
+        let mn = lvs.iter().copied().fold(1.0f32, f32::min);
+        let mx = lvs.iter().copied().fold(0.0f32, f32::max);
+        assert!(mx - mn > 0.4, "ColourSweep must articulate rhythmically, not hold flat ({mn}..{mx})");
     }
 }

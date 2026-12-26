@@ -55,10 +55,33 @@ pub enum Family {
     Sides,
     /// Odd and even fixtures alternate.
     OddEven,
+    /// Mirrored outer side columns framing a pitch-black centre.
+    SideColumns,
+    /// Booth core: only the centre pair lights while 80% of the stage stays dark.
+    BoothCore,
+    /// 3-zone symmetric chevron stepping outer / mid / inner.
+    Chevron3,
+    /// Outer framing pairs alternating cleanly with the inner core.
+    FramePulse,
 }
 
 impl Family {
-    pub const ALL: [Family; 10] = [Family::PairsIn, Family::PairsOut, Family::PingPong, Family::Burst, Family::Collapse, Family::Chase, Family::Bounce, Family::Twin, Family::Sides, Family::OddEven];
+    pub const ALL: [Family; 14] = [
+        Family::PairsIn,
+        Family::PairsOut,
+        Family::PingPong,
+        Family::Burst,
+        Family::Collapse,
+        Family::Chase,
+        Family::Bounce,
+        Family::Twin,
+        Family::Sides,
+        Family::OddEven,
+        Family::SideColumns,
+        Family::BoothCore,
+        Family::Chevron3,
+        Family::FramePulse,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -72,6 +95,10 @@ impl Family {
             Family::Twin => "twin",
             Family::Sides => "sides",
             Family::OddEven => "odd_even",
+            Family::SideColumns => "side_columns",
+            Family::BoothCore => "booth_core",
+            Family::Chevron3 => "chevron_3",
+            Family::FramePulse => "frame_pulse",
         }
     }
 
@@ -92,6 +119,10 @@ impl Family {
             Family::Twin => ("Twin chase", "ツインチェイス"),
             Family::Sides => ("Left ↔ right", "左右交互"),
             Family::OddEven => ("Odd / even", "奇数／偶数"),
+            Family::SideColumns => ("Side columns", "サイドコラム"),
+            Family::BoothCore => ("Booth core", "ブースコア"),
+            Family::Chevron3 => ("3-zone chevron", "3段シェブロン"),
+            Family::FramePulse => ("Frame pulse", "フレームパルス"),
         }
     }
 
@@ -108,21 +139,28 @@ impl Family {
             Family::Twin => ("Both halves chase in parallel", "左右の半分が並んで同じ向きに走る"),
             Family::Sides => ("The left half and the right half answer each other", "左半分と右半分が交互に応える"),
             Family::OddEven => ("Odd and even fixtures trade places", "奇数と偶数が入れ替わる"),
+            Family::SideColumns => ("Outer mirrored columns frame a pitch-black centre", "外側の鏡像コラムが暗い中央を縁取る"),
+            Family::BoothCore => ("Only the centre booth pair breathes while the outer stage stays dark", "中央ブースのみが点き周囲は暗転"),
+            Family::Chevron3 => ("Three mirrored architectural zones step cleanly outer → mid → centre", "外・中・中央の3ゾーンが鏡像でステップ"),
+            Family::FramePulse => ("Outer framing columns alternate cleanly with the inner core", "外枠と中央コアがくっきり交互に"),
         }
     }
 
     /// Fixture i and n-1-i always look the same.
     pub fn symmetric(self) -> bool {
-        matches!(self, Family::PairsIn | Family::PairsOut | Family::PingPong | Family::Burst | Family::Collapse)
+        matches!(
+            self,
+            Family::PairsIn | Family::PairsOut | Family::PingPong | Family::Burst | Family::Collapse | Family::SideColumns | Family::BoothCore | Family::Chevron3 | Family::FramePulse
+        )
     }
 
     /// The scheme × effect affinity row it reads as.
     pub fn effect_kind(self) -> crate::schemes::affinity::EffectKind {
         use crate::schemes::affinity::EffectKind as E;
         match self {
-            Family::Burst | Family::Collapse => E::Pulse,
+            Family::Burst | Family::Collapse | Family::BoothCore | Family::SideColumns => E::Pulse,
             Family::Chase | Family::Bounce | Family::Twin => E::Run,
-            Family::Sides | Family::OddEven => E::Alternate,
+            Family::Sides | Family::OddEven | Family::FramePulse => E::Alternate,
             _ => E::Chase,
         }
     }
@@ -216,8 +254,16 @@ impl SweepFx {
                 f.step_beats = 0.25;
                 f.tail = 3.0;
             }
-            Family::Sides | Family::OddEven => {
-                f.tail = 0.3;
+            Family::Sides | Family::OddEven | Family::FramePulse => {
+                f.tail = 0.0;
+            }
+            Family::SideColumns | Family::BoothCore => {
+                f.step_beats = 2.0;
+                f.tail = 0.25;
+            }
+            Family::Chevron3 => {
+                f.step_beats = 1.0;
+                f.tail = 0.25;
             }
         }
         f
@@ -234,7 +280,8 @@ fn cycle_len(f: Family, k: usize) -> usize {
         Family::Chase => k,
         Family::Bounce => (2 * (k - 1)).max(1),
         Family::Twin => m,
-        Family::Sides | Family::OddEven => 2,
+        Family::Chevron3 => 3,
+        Family::Sides | Family::OddEven | Family::SideColumns | Family::BoothCore | Family::FramePulse => 2,
     }
 }
 
@@ -271,6 +318,32 @@ fn lit_at(f: Family, rev: bool, c: usize, j: usize, k: usize) -> bool {
             (c == 0 && (left || !right)) || (c == 1 && (right || !left))
         }
         Family::OddEven => (j + rev as usize) % 2 == c,
+        Family::SideColumns => {
+            if c == 0 {
+                u == 0
+            } else {
+                u <= 1.min(m - 1)
+            }
+        }
+        Family::BoothCore => {
+            if c == 0 {
+                u == m - 1
+            } else {
+                u >= m.saturating_sub(2)
+            }
+        }
+        Family::Chevron3 => {
+            let zone = (u * 3 / m).min(2);
+            zone == c
+        }
+        Family::FramePulse => {
+            let outer = u == 0 || (m >= 4 && u == 1);
+            if c == 0 {
+                outer
+            } else {
+                u == m - 1
+            }
+        }
     }
 }
 

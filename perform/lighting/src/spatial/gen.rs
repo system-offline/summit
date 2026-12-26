@@ -150,8 +150,8 @@ fn pixel_for(lang: &str, v: Var, inward: bool) -> (PixelFx, &'static str) {
         }
         ("pixel_waterfall", Var::Groove) => {
             f = PixelFx::preset(Pattern::Cascade);
-            f.speed_beats = 2.0;
-            why = "a cascade every two beats";
+            f.speed_beats = 4.0;
+            why = "a calm cascade every bar";
         }
         ("pixel_sweeps", Var::Statement) => {
             f = PixelFx::preset(Pattern::Scan);
@@ -179,8 +179,8 @@ fn pixel_for(lang: &str, v: Var, inward: bool) -> (PixelFx, &'static str) {
         }
         ("pixel_sweeps", Var::Groove) => {
             f = PixelFx::preset(Pattern::CentreOut);
-            f.speed_beats = 2.0;
-            why = "a ring from the middle of each bar every two beats";
+            f.speed_beats = 4.0;
+            why = "a calm ring from the middle of each bar every bar";
         }
         ("pixel_glitter", Var::Drop) => {
             f = PixelFx::preset(Pattern::Vu);
@@ -314,19 +314,21 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 Var::Drop | Var::Escalated if kicks >= 2.0 => {
                     let esc = var == Var::Escalated;
                     let fam = if esc {
-                        if h(seed, 20 + si as u64) < 0.5 {
-                            if inward { Family::PairsOut } else { Family::PairsIn }
-                        } else if inward {
-                            Family::Sides
-                        } else {
-                            Family::OddEven
-                        }
+                        let pool = [
+                            Family::Chevron3,
+                            Family::FramePulse,
+                            if inward { Family::PairsOut } else { Family::PairsIn },
+                            Family::SideColumns,
+                            Family::Sides,
+                            Family::OddEven,
+                        ];
+                        pool[(drop_n + (h(seed, 20 + si as u64) * 3.0) as usize) % pool.len()]
                     } else {
                         stepped
                     };
                     let mut f = SweepFx::preset(fam);
                     f.step_beats = if esc { 0.5 } else { 1.0 };
-                    f.tail = if matches!(fam, Family::Sides | Family::OddEven) { 0.0 } else if esc { 0.25 } else { 0.5 };
+                    f.tail = if matches!(fam, Family::Sides | Family::OddEven | Family::FramePulse) { 0.0 } else if esc { 0.25 } else { 0.5 };
                     f.floor = 0.0;
                     f.colors = answer.clone();
                     whys.push(if esc {
@@ -350,11 +352,13 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                     Some(c)
                 }
                 Var::Groove if p.movement >= 0.55 && kicks >= 2.0 && e - s >= 32.0 => {
-                    let fam = if inward { Family::Sides } else { Family::OddEven };
+                    let fam = if inward { Family::SideColumns } else { Family::Chevron3 };
                     let mut f = SweepFx::preset(fam);
-                    f.step_beats = if p.movement >= 0.75 { 1.0 } else { 2.0 };
+                    f.step_beats = if p.movement >= 0.75 { 2.0 } else { 4.0 };
+                    f.tail = 0.0;
+                    f.floor = 0.0;
                     f.colors = if answer.is_empty() { vec![] } else { answer.clone() };
-                    whys.push(format!("mirror sweeps: {} on the beat", if inward { "left and right halves answer each other" } else { "odd and even wedges trade places" }));
+                    whys.push(format!("mirror sweeps: calm {} every {} beats", fam.name().0.to_lowercase(), f.step_beats));
                     Some(super::sweep_cue(s, e, c0, level, f))
                 }
                 _ => None,
@@ -381,6 +385,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 }
             }
             fx.colors = pal;
+            fx.floor = 0.0;
             fx.seed = (seed as u32).wrapping_mul(97).wrapping_add(si as u32);
             fx.speed_beats = (fx.speed_beats / p.chase_speed.clamp(0.25, 4.0)).max(0.125);
             let level = match var {

@@ -112,7 +112,7 @@ fn off_has_no_moves_and_auto_names_them() {
     let used = moves(&s);
     assert!(used.len() >= 3, "a kit of moves per track: {used:?}");
     let cat = catalog();
-    assert_eq!(cat.len(), 12);
+    assert!(cat.len() >= 30, "expected >= 30 moves in catalog, got {}", cat.len());
     for m in &used {
         let info = cat.iter().find(|i| i.id == m.as_str()).unwrap_or_else(|| panic!("{m} is in the catalog"));
         assert!(!info.name.is_empty() && !info.name_ja.is_empty() && !info.about.is_empty() && !info.about_ja.is_empty());
@@ -235,10 +235,67 @@ fn bounce_is_symmetric_and_occasional() {
 
 #[test]
 fn waves_alone_still_move_the_grooves_and_drops() {
-    // the Generate sheet's family switches: Sweeps and Bounce off, Waves on
-    let off = ["ping_pong", "mirror", "comet", "centre_out", "outside_in", "answer", "roll", "colour_sweep", "bounce"];
-    let s = gen(|p| p.motion.off = off.iter().map(|x| x.to_string()).collect());
+    // the Generate sheet's family switches: everything except Wave and Fill off
+    let off: Vec<String> = catalog().into_iter().map(|i| i.id.to_string()).filter(|id| id != "wave" && id != "fill").collect();
+    let s = gen(|p| p.motion.off = off.clone());
     let used = moves(&s);
     assert!(!used.is_empty() && used.iter().all(|m| m.starts_with("wave") || m.starts_with("fill")), "{used:?}");
     assert!(s.blocks.iter().filter(|b| b.block.starts_with("motion_")).count() >= 4, "waves cover more than the quiet parts");
+}
+
+#[test]
+fn massive_dog_blood_pool_and_audit_flaw_fixes() {
+    use perform_lighting::motion::Shape;
+    use perform_lighting::SectionKind;
+
+    // 1. Massive pool: at least 30 distinct moves & shapes
+    let cat = catalog();
+    assert!(cat.len() >= 30, "catalog has only {} moves (need >= 30)", cat.len());
+    assert!(Shape::ALL.len() >= 30, "Shape::ALL has only {} shapes (need >= 30)", Shape::ALL.len());
+
+    // 2. Across seeds, Drop 2 ALWAYS selects a different primary move from Drop 1,
+    //    bars NEVER receive a muddy dim floor wash (bfx.floor == 0.0),
+    //    and verses breathe with slower period (>= 8.0 beats).
+    let mut seen_moves = std::collections::BTreeSet::new();
+    for seed in 1..=12u64 {
+        let s = gen(|p| p.seed = seed);
+        for m in moves(&s) {
+            seen_moves.insert(m);
+        }
+        // Check drop non-repetition
+        let drop_secs: Vec<_> = s.sections.iter().filter(|sec| matches!(sec.kind, SectionKind::Drop | SectionKind::Chorus) && sec.end - sec.start >= 16.0).collect();
+        let drop_primary = |start: f64, end: f64| -> Option<String> {
+            s.blocks
+                .iter()
+                .find(|b| b.block.starts_with("motion_") && b.start >= start - 1e-6 && b.start < end - 1e-6)
+                .map(|b| b.block.clone())
+        };
+        if drop_secs.len() >= 2 {
+            let d1 = drop_primary(drop_secs[0].start, drop_secs[0].end);
+            let d2 = drop_primary(drop_secs[1].start, drop_secs[1].end);
+            assert!(d1.is_some() && d2.is_some(), "seed {seed}: drops must have motion lanes ({d1:?}, {d2:?})");
+            assert_ne!(d1, d2, "seed {seed}: Drop 2 must not repeat Drop 1's primary move ({d1:?})");
+        }
+        // Check bars never carry a dim floor wash (floor == 0.0)
+        for tr in s.tracks.iter().filter(|t| t.group == "bars") {
+            for c in &tr.cues {
+                if let Some(Effect::Motion(fx)) = &c.effect {
+                    assert_eq!(fx.floor, 0.0, "seed {seed}: bar cue must not have dim grey floor wash: {fx:?}");
+                }
+            }
+        }
+        // Check verse / non-drop motion periods breathe slowly (>= 8.0 beats at normal tempo)
+        for sec in s.sections.iter().filter(|sec| sec.kind == SectionKind::Verse) {
+            for tr in s.tracks.iter().filter(|t| t.group == "wedges") {
+                for c in tr.cues.iter().filter(|c| c.start >= sec.start - 1e-6 && c.end <= sec.end + 1e-6) {
+                    if let Some(Effect::Motion(fx)) = &c.effect {
+                        if c.end - c.start >= 8.0 && fx.shape != Shape::Groove {
+                            assert!(fx.period >= 8.0, "seed {seed}: verse move {:?} too fast (period {})", fx.shape, fx.period);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen_moves.len() >= 12, "seeds should draw diverse moves from the 30+ pool, got {:?}", seen_moves);
 }

@@ -256,3 +256,43 @@ fn show_build_cue_with_hit_and_editor_keeps_user_builds() {
     assert!(all.cues.iter().any(|c| matches!(&c.effect, Some(Effect::Build(b)) if b.user) && c.start == 16.0 && c.end == 34.0));
     assert!(all.cues.iter().any(|c| c.color == Color::rgb(0, 0, 255) && c.start == 0.0 && c.end == 16.0), "{:?}", all.cues);
 }
+
+#[test]
+fn six_distinct_architectural_build_styles_never_repeat_in_a_song() {
+    use perform_lighting::analysis::analyse_pcm_v3;
+    use perform_lighting::generate::{generate_with, GenParams};
+    // 1. All 6 build styles produce pairwise distinct spatial patterns across 15 fixtures
+    let base = Look { color: RED.to_f(), intensity: 1.0 };
+    let mut sigs: Vec<Vec<u32>> = vec![];
+    for style in 0..6u8 {
+        let bp = BuildParams { strobe: 0.0, movement: 1.0, tension: true, style, ..Default::default() };
+        let sig: Vec<u32> = (0..12)
+            .flat_map(|step| (0..15).map(move |idx| (step, idx)))
+            .map(|(step, idx)| (build_frame(&bp, 0.3, 16.0, step as f64 * 0.5 + 0.05, idx, 15, base).intensity * 100.0).round() as u32)
+            .collect();
+        assert!(!sigs.contains(&sig), "build style {style} matches an earlier style");
+        sigs.push(sig);
+    }
+    // 2. Generated shows with 2+ builds assign distinct styles to Build 1 and Build 2
+    let sr = 22050;
+    let (pcm, bpm, off, _) = summit_analysis::dramaturgy::synth_story_track(sr);
+    let a = analyse_pcm_v3(&pcm, sr, bpm, off);
+    let mut seen_styles = std::collections::BTreeSet::new();
+    for seed in 1..=12u64 {
+        let mut p = GenParams::preset("club");
+        p.seed = seed;
+        let show = generate_with(&a, &p);
+        let styles: Vec<u8> = show
+            .tracks
+            .iter()
+            .flat_map(|t| &t.cues)
+            .filter_map(|c| if let Some(Effect::Build(bp)) = &c.effect { Some(bp.style) } else { None })
+            .collect();
+        for &st in &styles {
+            seen_styles.insert(st);
+        }
+        assert!(styles.len() >= 2, "seed {seed}: expected >= 2 builds in story track, got {styles:?}");
+        assert_ne!(styles[0], styles[1], "seed {seed}: Build 1 and Build 2 must never share the same style: {styles:?}");
+    }
+    assert_eq!(seen_styles.len(), 6, "all 6 build styles should appear across seeds: {seen_styles:?}");
+}

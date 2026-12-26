@@ -742,9 +742,6 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             let gb = (-((px.y - yb) / w).powi(2)).exp() * (0.4 + 0.6 * (0.5 - 0.5 * c));
             add(&mut e, f.pc(0), ga);
             add(&mut e, f.pc(1), gb);
-            if (px.y - 0.5).abs() < 0.38 * s.abs() && col % 2 == 0 {
-                add(&mut e, f.pc(2), 0.07);
-            }
         }
         Pattern::Sequencer => {
             let nr = f.nrow;
@@ -760,11 +757,9 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             if s == play {
                 if active {
                     add(&mut e, lerp3(lc, [1.0, 1.0, 1.0], 0.5), 1.0);
-                } else {
-                    add(&mut e, f.pc(1), 0.12);
                 }
             } else if active {
-                add(&mut e, lc, if s < play { 0.55 } else { 0.22 });
+                add(&mut e, lc, if s < play { 0.65 } else { 0.25 });
             }
         }
         Pattern::Text => {
@@ -977,8 +972,6 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
                 add(&mut e, f.grad(y), 0.65 + 0.2 * pulse);
             } else if y < lvl {
                 add(&mut e, lerp3(f.grad(y), [1.0, 1.0, 1.0], 0.5), 0.75 + 0.25 * pulse);
-            } else {
-                add(&mut e, f.pc(0), 0.05);
             }
         }
         _ => {} // [spatial] sampled in spatial/pixel.rs
@@ -1068,7 +1061,7 @@ pub fn build_meter(base: &Look, p: f32, beat: f64, y: f32, cellh: f32) -> Look {
         }
         Look { color: c, intensity: (base.intensity * (0.85 + 0.3 * pulse)).min(1.0) }
     } else {
-        Look { color: base.color, intensity: base.intensity * 0.08 }
+        Look { color: base.color, intensity: 0.0 }
     }
 }
 
