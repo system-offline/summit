@@ -72,15 +72,20 @@ import SwiftUI
         forward.isEnabled = r.canGoForward
         toggle.help = state.collapsed ? L("shell.showSidebar", en: "Show the sidebar (⌃⌘S)") : L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)")
         toggle.title = state.collapsed && !state.compact ? L("shell.showSidebarWord", en: "Show sidebar") : nil
-        let onSearch = r.screen == .search   // the Search screen has its own big field: one search box per screen
-        if search.isHidden != onSearch { search.isHidden = onSearch; needsLayout = true }
+        let onPerform = r.screen == .perform
+        let hideSearch = r.screen == .search || onPerform   // Search has its own field; Perform uses its browser search
+        if search.isHidden != hideSearch { search.isHidden = hideSearch; needsLayout = true }
+        if options.isHidden != onPerform { options.isHidden = onPerform; needsLayout = true }
+        if tools.isHidden != onPerform { tools.isHidden = onPerform; needsLayout = true }
+        if commands.isHidden != onPerform { commands.isHidden = onPerform; needsLayout = true }
+        title.quiet = onPerform
         if r.searchQuery != lastQuery {
             lastQuery = r.searchQuery
             if search.field.currentEditor() == nil { search.setText(r.searchQuery) }
         }
         if r.focusSearchToken != lastToken {
             lastToken = r.focusSearchToken
-            if !onSearch { search.focus() }
+            if !hideSearch { search.focus() }
         }
         needsLayout = true
     }
@@ -106,15 +111,16 @@ import SwiftUI
             if v.frame != r { v.frame = r }
             rx -= s2
         }
-        placeRight(commands, commands.side.width, commands.side.height)
-        placeRight(options, options.fit.width, options.fit.height)
+        if !commands.isHidden { placeRight(commands, commands.side.width, commands.side.height) }
+        if !options.isHidden { placeRight(options, options.fit.width, options.fit.height) }
         if !search.isHidden {
             // min 160, ideal 320, max 360: what's left after the title (≥ 16 pt gap) decides.
             let titleW = title.natural.width
             let free = rx - (x + s2 + titleW + Tokens.s4)
-            placeRight(search, min(360, max(160, free - tools.fit.width - s2)), 28)
+            let toolsW = tools.isHidden ? 0 : tools.fit.width + s2
+            placeRight(search, min(360, max(160, free - toolsW)), 28)
         }
-        placeRight(tools, tools.fit.width, tools.fit.height)
+        if !tools.isHidden { placeRight(tools, tools.fit.width, tools.fit.height) }
         let tx = x + s2
         let tr = CGRect(x: tx, y: ((h - title.natural.height) / 2).rounded(), width: max(0, min(title.natural.width, rx - Tokens.s4 + s2 - tx)), height: title.natural.height)
         if title.frame != tr { title.frame = tr }
@@ -286,26 +292,32 @@ final class ShellFitHostingView: NSHostingView<AnyView> {
 /// The screen title (`titleStyle(14)`): Michroma, upper case, 1.2 tracking, white with the sign-colour glow.
 @MainActor final class ShellTitleLabel: NSView {
     private let label = NSTextField(labelWithString: "")
+    private let glow: NSShadow = {
+        let sh = NSShadow()
+        sh.shadowColor = NSTokens.sign.withAlphaComponent(0.55)
+        sh.shadowBlurRadius = 8
+        sh.shadowOffset = .zero
+        return sh
+    }()
     private(set) var natural = CGSize(width: 0, height: 20)
     var text = "" { didSet { apply() } }
+    var quiet = false { didSet { if quiet != oldValue { apply() } } }
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
         super.init(frame: frame)
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
         label.cell?.truncatesLastVisibleLine = true
-        let sh = NSShadow()
-        sh.shadowColor = NSTokens.sign.withAlphaComponent(0.55)
-        sh.shadowBlurRadius = 8
-        sh.shadowOffset = .zero
-        label.shadow = sh
+        label.shadow = glow
         addSubview(label)
         setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { fatalError() }
     private func apply() {
         let font = NSFont(name: "Michroma", size: 14) ?? .systemFont(ofSize: 14)
-        label.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [.font: font, .kern: 1.2, .foregroundColor: NSTokens.hi])
+        label.shadow = quiet ? nil : glow
+        let color = quiet ? NSTokens.text : NSTokens.hi
+        label.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [.font: font, .kern: 1.2, .foregroundColor: color])
         natural = label.attributedStringValue.size()
         natural = CGSize(width: ceil(natural.width) + 2, height: ceil(natural.height))
     }

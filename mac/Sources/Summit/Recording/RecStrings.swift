@@ -78,6 +78,9 @@ enum RecS {
     static var resetCounters: String { t("resetCounters", "Reset") }
     static var lastRecovery: String { t("lastRecovery", "Last recovery") }
     static var overruns: String { t("overruns", "Slow buffers") }
+    static var diagnosticsTitle: String { t("diagnostics", "Diagnostics") }
+    static var diagnosticsHelp: String { t("diagnosticsHelp", "Stress tests for audio and lighting recovery. Disabled while Live mode is on or a deck is playing.") }
+    static var diagnosticsBlocked: String { t("diagnosticsBlocked", "Pause all decks and turn off Live mode to run stress tests.") }
     static var safetyTest: String { t("safetyTest", "Test: freeze the window for 5 s") }
     static var safetyTestHelp: String { t("safetyTestHelp", "Freezes this window for 5 seconds (as a hung UI would) and measures whether audio and lights kept going.") }
     static var deviceTest: String { t("deviceTest", "Test: drop the audio device") }

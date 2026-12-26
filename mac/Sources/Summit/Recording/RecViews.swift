@@ -132,8 +132,6 @@ struct RecLevel: View {
 struct LiveHealthPopover: View {
     @State private var rec = RecModel.shared
     @State private var live = LiveMode.shared
-    @State private var safety = LiveSafety.shared
-    @State private var testing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
@@ -168,33 +166,6 @@ struct LiveHealthPopover: View {
                 }
             } else {
                 Text(PerfS.audioOffStatus).font(Typo.small).foregroundStyle(Tokens.muted)
-            }
-            Hairline().padding(.vertical, 4)
-            VStack(alignment: .leading, spacing: Tokens.s2) {
-                FlatButton(RecS.safetyTest, icon: "hourglass", compact: true) {
-                    testing = true
-                    Task { _ = await safety.runHang(seconds: 5); testing = false }
-                }
-                .help(RecS.safetyTestHelp)
-                FlatButton(RecS.deviceTest, icon: "cable.connector.slash", compact: true) {
-                    testing = true
-                    Task { _ = await safety.runDeviceLoss(); testing = false }
-                }
-                .help(RecS.deviceTestHelp)
-                .disabled(PerformModel.shared.engine == nil)
-                if testing { ProgressView().controlSize(.small) }
-            }
-            .disabled(testing)
-            if let r = safety.lastHang {
-                Text(String(format: "UI frozen %.1f s · audio %lld callbacks, %d dropouts, clock +%.2f s (max stall %.0f ms) · lights %@",
-                            r.mainThreadBlockedMs / 1000, r.audioCallbacks, r.audioDropouts + r.audioStarved, r.engineAdvance, r.maxEngineStallMs,
-                            r.lightsMeasured ? String(format: "%lld/%d frames, max gap %.0f ms", r.dmxFrames, r.expectedDmxFrames, r.maxDmxGapMs) : "off"))
-                    .font(Typo.mono(10)).foregroundStyle(r.passed ? Tokens.green : Tokens.danger).fixedSize(horizontal: false, vertical: true)
-            }
-            if let r = safety.lastRecovery {
-                Text(String(format: "Device loss → back on %@ in %@ · decks kept their place: %@", r.deviceAfter ?? "—",
-                            r.recoveryMs.map { String(format: "%.0f ms", $0) } ?? "no recovery", r.decksKeptPosition ? "yes" : "no"))
-                    .font(Typo.mono(10)).foregroundStyle(r.recoveryMs != nil ? Tokens.green : Tokens.danger).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(Tokens.s3)

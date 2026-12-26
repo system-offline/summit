@@ -57,7 +57,14 @@ enum MainMenu {
             std("Paste", #selector(NSText.paste(_:)), "v"),
             std("Select All", #selector(NSText.selectAll(_:)), "a"),
             .separator(),
-            item("Find…", "f") { r.focusSearch() },
+            item("Find…", "f") {
+                let active = ShellWindows.shared?.activeRouter ?? r
+                if active.screen == .perform {
+                    NotificationCenter.default.post(name: Notification.Name("summit.perform.focusBrowserSearch"), object: nil)
+                } else {
+                    active.focusSearch()
+                }
+            },
             .separator(),
             item(TagS.tagSelection, "t") { TagsUI.shared.openPalette() },   // [tagui] ⌘T: tag the selected tracks
             item(TagPanelS.menuItem, "t", [.command, .option]) { TagPanelPrefs.toggle() },   // [tagpanel] ⌥⌘T
