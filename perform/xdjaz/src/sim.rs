@@ -28,6 +28,8 @@ pub struct SimLog {
     pub midi_out: Vec<(Instant, Vec<u8>)>,
     /// Unplugged: every send fails and nothing answers.
     pub unplugged: bool,
+    /// This many sends from now on are refused, though the unit is there.
+    pub refuse: u32,
     /// The unit answers keep-alives (false = "USB - MIDI" mode, no session).
     pub responding: bool,
     pending_replies: Vec<Instant>,
@@ -89,6 +91,10 @@ impl Transport for VirtualAz {
         let mut l = self.log.lock().unwrap_or_else(|e| e.into_inner());
         if l.unplugged {
             return Err(Error::Io(-536870186)); // kIOReturnNotAttached-like
+        }
+        if l.refuse > 0 {
+            l.refuse -= 1;
+            return Err(Error::Io(-536870184)); // kIOReturnBusy-like
         }
         l.hid_out.push((Instant::now(), report.to_vec()));
         Ok(())
@@ -366,5 +372,30 @@ mod tests {
         let l = h.lock();
         assert!(l.hid_out.len() > before + 20, "deck data resent after reconnect");
         assert!(l.opens >= 2);
+    }
+
+    #[test]
+    fn a_pause_or_a_refused_message_does_not_drop_the_unit() {
+        let (h, mut az) = virt();
+        az.pump(Duration::from_millis(300));
+        assert!(az.is_live());
+        // One refused report, then a second and a half without an answer.
+        h.lock().refuse = 1;
+        assert!(az.send_state().is_err());
+        assert!(az.is_live());
+        h.lock().responding = false;
+        az.pump(Duration::from_millis(1500));
+        assert!(az.is_live(), "a short pause: the sound stays on the unit");
+        h.lock().responding = true;
+        az.pump(Duration::from_millis(400));
+        assert!(az.is_live());
+        assert_eq!((az.sessions, h.lock().opens), (1, 1), "the same session, nothing sent again");
+        // Pulled out: nothing gets through any more, and that is noticed at once.
+        h.set_unplugged(true);
+        for _ in 0..50 {
+            let _ = az.send_state();
+            az.pump(Duration::from_millis(8));
+        }
+        assert!(!az.is_live());
     }
 }

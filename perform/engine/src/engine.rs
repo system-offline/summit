@@ -1246,6 +1246,8 @@ fn housekeeping(inner: Arc<Inner>) {
 #[cfg(all(feature = "midi", not(target_os = "android")))]
 fn port_scan(inner: Arc<Inner>) {
     let mut last_ports: Vec<String> = Vec::new();
+    let mut sources = crate::midi_io::sources();
+    let mut went: Vec<String> = Vec::new();
     while !inner.stop.load(Ordering::SeqCst) {
         // [perf] One look at the ports per second for everything below (each one makes a CoreMIDI client).
         let ports = crate::midi_io::list_ports();
@@ -1255,7 +1257,7 @@ fn port_scan(inner: Arc<Inner>) {
             let taken: Vec<String> = inner.units().iter().filter(|o| o.id != u.id).filter_map(|o| if o.id == 0 { o.connection().1 } else { Some(o.port.clone()) }).collect();
             let (dropped, free, there, picked) = {
                 let mut m = u.midi.lock().unwrap_or_else(|e| e.into_inner());
-                let dropped = m.check_alive(&ports);
+                let dropped = m.check_alive(&ports, &went);
                 (dropped, !m.connected() && m.auto(), ports.iter().any(|p| m.matches(p) && !taken.contains(p)), m.picked_in(&ports))
             };
             let lost = dropped.any();
@@ -1298,7 +1300,17 @@ fn port_scan(inner: Arc<Inner>) {
             last_ports = ports;
             inner.ctl_changed();
         }
-        inner.scan_wake.wait(Duration::from_secs(1));
+        // Until the next look: a cable that comes out is seen within a tenth of a second, even if it is back at once.
+        went.clear();
+        for _ in 0..10 {
+            let woken = inner.scan_wake.wait(Duration::from_millis(100));
+            let now = crate::midi_io::sources();
+            went.extend(crate::midi_io::went(&sources, &now));
+            sources = now;
+            if woken || !went.is_empty() {
+                break;
+            }
+        }
     }
 }
 

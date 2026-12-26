@@ -18,13 +18,13 @@ impl Waker {
         *self.m.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.cv.notify_all();
     }
-    /// Sleep for `d`, or until `notify`.
-    pub fn wait(&self, d: Duration) {
+    /// Sleep for `d`, or until `notify` (true).
+    pub fn wait(&self, d: Duration) -> bool {
         let mut g = self.m.lock().unwrap_or_else(|e| e.into_inner());
         if !*g {
             g = self.cv.wait_timeout(g, d).unwrap_or_else(|e| e.into_inner()).0;
         }
-        *g = false;
+        std::mem::take(&mut *g)
     }
 }
 
