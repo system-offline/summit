@@ -17,7 +17,7 @@ enum RecS {
     static func started(_ name: String) -> String { t("started", "Recording “{n}”", ["n": name]) }
     static func saved(_ name: String, _ n: Int, _ dur: String) -> String { t("saved", "Saved “{n}” · {d} · {c} tracks", ["n": name, "d": dur, "c": n]) }
     static func failed(_ e: String) -> String { t("failed", "Recording didn't start: {e}", ["e": e]) }
-    static func writeError(_ e: String) -> String { t("writeError", "Recording problem: {e}. The file so far is kept.", ["e": e]) }
+    static func writeError(_ e: String) -> String { t("writeError", "Recording stopped: {e}. The file so far is kept.", ["e": e]) }
     static var clipping: String { t("clipping", "The recording is clipping: turn the master down") }
     static var show: String { t("show", "Show") }
     static var recordings: String { t("recordings", "Recordings") }

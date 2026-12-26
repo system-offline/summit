@@ -582,7 +582,8 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
                     max_peak = max_peak.max(v);
                 }
             }
-            if error.is_none() {
+            // (What a lost input sent before it went is still written.)
+            if !write_failed {
                 if let Err(e) = sink.write(&scratch, 0) {
                     write_failed = true;
                     error = Some(write_error(&e));

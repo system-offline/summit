@@ -105,7 +105,14 @@ final class RecModel {
         let fast = status.recording || status.stopping || CACurrentMediaTime() < fastUntil
         if fast {
             let s = e.recStatus()
+            let ended = status.recording && !s.recording && !busy
             if s != status { status = s }
+            if ended, let info = s.last {   // by itself: the disk is full, the input is gone (said below); what there is is kept
+                arm(false)
+                refreshList()
+                SummitSetStore.save(info)
+                SessionGuard.shared.saveSoon()
+            }
             if s.maxPeak >= 0.999 && !warnedClip { warnedClip = true; toasts?.show(RecS.clipping) }
             if let err = s.error, err != lastError { lastError = err; toasts?.error(RecS.writeError(err)) }
         }
@@ -210,6 +217,7 @@ final class RecModel {
                     if announce { self.toasts?.show(RecS.saved(info.name, info.tracks.count, Self.duration(info.seconds)), action: RecS.show) {
                         NSWorkspace.shared.activateFileViewerSelecting([info.url])
                     } }
+                    if let err = info.error, err != self.lastError { self.lastError = err; self.toasts?.error(RecS.writeError(err)) }
                     SummitSetStore.save(info)
                 case .failure(let err):
                     self.toasts?.error(RecS.writeError(err.localizedDescription))
