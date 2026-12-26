@@ -59,6 +59,8 @@ import SwiftUI
     let compact: Bool
     /// `.disabled`: 40 %, no clicks.
     var enabled = true { didSet { if enabled != oldValue { alphaValue = enabled ? 1 : 0.4; setAccessibilityEnabled(enabled); if !enabled { hover = false } } } }
+    /// Tighter horizontal padding when the header narrows (keeps full text labels instead of stripping them).
+    var tight = false { didSet { if tight != oldValue { needsDisplay = true } } }
     private var hover = false { didSet { if hover != oldValue { restyle(animated: true) } } }
     private var pressed = false { didSet { if pressed != oldValue { restyle() } } }
 
@@ -75,8 +77,9 @@ import SwiftUI
     required init?(coder: NSCoder) { fatalError() }
 
     private var font: NSFont { PKFont.label(compact ? 10 : 11) }
-    private var kern: CGFloat { compact ? 1.0 : 1.6 }
-    private var pad: CGFloat { compact ? 8 : 12 }
+    private var kern: CGFloat { tight ? 0.6 : compact ? 1.0 : 1.6 }
+    private var pad: CGFloat { tight ? 6 : compact ? 8 : 12 }
+    private var itemGap: CGFloat { tight ? 4 : 6 }
     private var iconSize: CGFloat { compact ? 9 : 10.5 }
     var idealHeight: CGFloat { compact ? 22 : 28 }
     private var parts: [CGFloat] {
@@ -86,7 +89,7 @@ import SwiftUI
         if !title.isEmpty { p.append(PKFont.width(title.uppercased(), font, kern: kern)) }
         return p
     }
-    var idealWidth: CGFloat { let p = parts; return p.reduce(0, +) + CGFloat(max(p.count - 1, 0)) * 6 + 2 * pad }
+    var idealWidth: CGFloat { let p = parts; return p.reduce(0, +) + CGFloat(max(p.count - 1, 0)) * itemGap + 2 * pad }
 
     private var fg: NSColor {
         switch kind {
@@ -132,12 +135,13 @@ import SwiftUI
 
     override func draw(_ r: NSRect) {
         let p = parts
-        let w = p.reduce(0, +) + CGFloat(max(p.count - 1, 0)) * 6
+        let gap = itemGap
+        let w = p.reduce(0, +) + CGFloat(max(p.count - 1, 0)) * gap
         var x = ((bounds.width - w) / 2).rounded()
         let mid = bounds.midY
-        if let l = led { PKLED.draw(center: CGPoint(x: x + 3.5, y: mid), on: l.on, busy: l.busy); x += 7 + 6 }
+        if let l = led { PKLED.draw(center: CGPoint(x: x + 3.5, y: mid), on: l.on, busy: l.busy); x += 7 + gap }
         if let i = icon, let img = PKFont.symbol(i, iconSize) {
-            PKDraw.symbol(i, iconSize, .semibold, color: fg, center: CGPoint(x: x + img.size.width / 2, y: mid)); x += img.size.width + 6
+            PKDraw.symbol(i, iconSize, .semibold, color: fg, center: CGPoint(x: x + img.size.width / 2, y: mid)); x += img.size.width + gap
         }
         if !title.isEmpty { PKDraw.text(title.uppercased(), font, color: fg, kern: kern, x: x, midY: mid) }
     }
@@ -157,7 +161,15 @@ import SwiftUI
 
 // MARK: - header
 
-/// The header: page hint, record controls (island), 2 | 4 decks, sound output, controller panel, playlists, audio.
+/// Secondary workspace controls that tuck into the View Settings popover when the header narrows
+/// (instead of silently stripping their text labels into cryptic icons).
+private enum PKHeaderOverflowControl: Hashable {
+    case focus, browse, sampler, playlists, controller
+}
+
+/// The header, partitioned into Left (live status: LIVE / ECG / REC / Recordings, Audio Output) and
+/// Right (workspace: 2 | 4 decks, View Settings, Controller, Sampler, Playlists, Browse, Focus).
+/// `Stop audio` lives inside the Audio Output menu rather than flush beside workspace toggles.
 @MainActor final class PKHeaderView: PKView {
     let model: PerformModel
     let ui: PerformScreenUI
@@ -176,25 +188,27 @@ import SwiftUI
     private let statusText = PKLabel("", font: PKFont.body(11), color: PKColor.muted)
     private let statusLED = PKLEDView()
     private let statusChevron = PKLabel("⌄", font: PKFont.body(9), color: PKColor.faint)   // [audioout] it's a menu
+    private let leftSep = PKView()
+    private let rightSep = PKView()
     private let ctl: PKFlatButton
     /// [sampler] Shows / hides the sampler strip.
     private let samplerKey: PKFlatButton
-    /// The strip is closed and a pad still sounds: says so, and stops it. Left of the rest, so nothing there moves.
+    /// The strip is closed and a pad still sounds: says so, and stops it.
     private let samplerStop = PKFlatButton(SamplerS.stopClosed, icon: "stop.fill", kind: .outline) { SamplerModel.shared.stopAll() }
     private var showStop = false
-    private let sideIcon: PKIconButton
     private let sideFlat: PKFlatButton
+    /// Shown only when audio is off (`Start audio`) or during the 3 s stop-confirmation window (`Stop the music?`).
     private let audio: PKFlatButton
-    /// [mixfocus] View settings popover (waveforms & mixer mode), full-height browse, and Mix focus.
+    /// [mixfocus] View settings popover (waveforms, mixer mode, and any overflowed workspace controls), full-height browse, and Mix focus.
     private let viewKey: PKFlatButton
     private weak var viewPopover: NSPopover?
     private let browseKey = PKFlatButton(FocusS.browse, icon: "list.bullet", kind: .ghost) { PerformFocus.shared.toggleBrowse() }
     private let focusKey = PKFlatButton(FocusS.mix, icon: "arrow.up.left.and.arrow.down.right", kind: .ghost) { PerformFocus.shared.toggleMix() }
     private var showHint = true
     private var obs: PKObservation?
-    private var narrow = false
     private var showSide = true
-    private var showStatusText = true
+    private var showAudioButton = false
+    private var overflowControls: Set<PKHeaderOverflowControl> = []
 
     init(model: PerformModel, ui: PerformScreenUI, state: PKScreenState) {
         self.model = model; self.ui = ui; self.state = state
@@ -202,7 +216,6 @@ import SwiftUI
         rec = state.island(PKRecSlot(ui: ui) { s in me?.recSize = s })
         ctl = PKFlatButton("", kind: .outline) { }
         samplerKey = PKFlatButton(SamplerS.title, icon: "square.grid.4x3.fill", kind: .ghost) { CtlPads.shared.toggleStrip() }
-        sideIcon = PKIconButton("sidebar.left", size: 11, help: PerfS.sidebarHelp) { }
         sideFlat = PKFlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost) { }
         audio = PKFlatButton("", kind: .primary) { }
         viewKey = PKFlatButton("", icon: "slider.horizontal.3", kind: .ghost) { }
@@ -210,6 +223,8 @@ import SwiftUI
         me = self
         layer?.backgroundColor = PKColor.bg.cgColor
         layerContentsRedrawPolicy = .never
+        leftSep.layer?.backgroundColor = PKColor.lineSoft.cgColor
+        rightSep.layer?.backgroundColor = PKColor.lineSoft.cgColor
         hint.truncates = true
         hint.toolTip = PerfS.pageHintHelp
         hint.passThrough = false
@@ -227,9 +242,9 @@ import SwiftUI
         }
         status.layerContentsRedrawPolicy = .never
         status.setAccessibilityElement(true)
-        // [audioout] What's live ("DDJ-FLX10 · master 1–2 · phones 3–4"); click: the Audio output picker.
+        // [audioout] What's live ("DDJ-FLX10 · master 1–2 · phones 3–4"); click: the Audio output menu (with Stop/Start audio).
         status.setAccessibilityRole(.button)
-        status.onClick = { [weak status] in AudioOutputMenu.show(AudioOutputModel.shared, under: status) }
+        status.onClick = { [weak self] in self?.showAudioOutputMenu() }
         status.tip = { [weak model] in
             guard let model else { return "" }
             let o = model.output
@@ -237,13 +252,13 @@ import SwiftUI
             return (o.fallback.map { $0 + "\n" } ?? "") + AudioOutS.help + "\n" + PerfS.outputHelp(dev, o.sampleRate, o.bufferFrames, o.load, o.loadMax)
         }
         status.uiAnchor("perform.audioOutput")
+        statusText.truncates = true
         status.addSubview(statusLED)
         status.addSubview(statusText)
         status.addSubview(statusChevron)
         ctl.help = PerfS.controllerButtonHelp
         ctl.action = { [weak self] in self?.setPanel(!(self?.panelOpen ?? false)) }
         let side = { withAnimation(Tokens.smooth) { PKPrefs.shared.side.toggle() } }   // [aklower] FastPrefs
-        sideIcon.action = side
         sideFlat.action = side
         sideFlat.help = PerfS.sidebarHelp
         audio.action = { [weak self] in self?.audioPressed() }
@@ -256,10 +271,39 @@ import SwiftUI
         viewKey.help = FocusS.viewSettingsHelp
         viewKey.action = { [weak self] in self?.toggleViewSettings() }
         viewKey.uiAnchor("perform.viewSettings"); focusKey.uiAnchor("perform.focusKey"); browseKey.uiAnchor("perform.browseKey")
-        for v in [hint, rec, views, decks, status, ctl, samplerKey, samplerStop, sideIcon, sideFlat, audio, viewKey, focusKey, browseKey] as [NSView] { addSubview(v) }
+        for v in [hint, rec, leftSep, status, audio, samplerStop, views, decks, viewKey, rightSep, ctl, samplerKey, sideFlat, browseKey, focusKey] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    private func showAudioOutputMenu() {
+        let menu = AudioOutputMenu.make(AudioOutputModel.shared)
+        menu.addItem(.separator())
+        let audioOn = model.audioOn
+        let itemTitle: String
+        if audioOn {
+            itemTitle = stopArmed ? (RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure) : PerfS.stopAudio
+        } else {
+            itemTitle = PerfS.startAudio
+        }
+        let item = ClosureMenuItem(title: itemTitle) { [weak self] in
+            self?.audioPressed()
+        }
+        if audioOn {
+            item.image = PKFont.symbol("speaker.slash", 11, .semibold)
+            if stopArmed {
+                item.attributedTitle = NSAttributedString(
+                    string: itemTitle,
+                    attributes: [.foregroundColor: PKColor.danger, .font: NSFont.menuFont(ofSize: 0)]
+                )
+            }
+        } else {
+            item.image = PKFont.symbol("speaker.wave.2", 11, .semibold)
+        }
+        item.toolTip = audioOn ? (stopArmed ? PerfS.stopAudioSureHelp : PerfS.stopAudioHelp) : PerfS.startAudioHelp
+        menu.addItem(item)
+        AudioOutputMenu.pop(menu, under: status)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -328,119 +372,272 @@ import SwiftUI
         statusText.set(text, color: o.fallback != nil ? PKColor.danger : audioOn ? PKColor.muted : PKColor.faint)
         status.setAccessibilityLabel(AudioOutS.title)
         status.setAccessibilityValue(text)
-        let st = !n || !audioOn
-        // controller
+        // controller (always labeled — never stripped to an unlabeled icon)
         ctl.led = (live || connected, false)
         ctl.active = open
-        ctl.icon = n ? "dial.medium" : nil
-        ctl.title = n ? "" : live ? PerfS.azTitle : connected ? (model.midi.port ?? "DJControl") : PerfS.noController
-        if n { ctl.setAccessibilityLabel(PerfS.controllerButtonHelp) }
-        // playlists
+        ctl.icon = nil
+        ctl.title = live ? PerfS.azTitle : connected ? (model.midi.port ?? "DJControl") : PerfS.noController
+        // playlists (always labeled)
         let side = Self.sideOpen
-        sideIcon.active = side
         sideFlat.active = side
         let ss = !n || !open
         samplerKey.active = CtlPads.shared.strip
-        samplerKey.title = n ? "" : SamplerS.title
-        samplerStop.title = n ? "" : SamplerS.stopClosed
+        samplerKey.title = SamplerS.title
+        samplerStop.title = SamplerS.stopClosed
         let ring = SamplerModel.shared.sounding && !CtlPads.shared.strip
         if ring != showStop { showStop = ring; needsLayout = true }
-        // [mixfocus]
+        // [mixfocus] (always labeled when visible on the bar; overflowed into View Settings when narrow)
         let pf = PerformFocus.shared, mixOn = pf.mixOn, browseOn = pf.browseOn
         focusKey.active = mixOn
+        focusKey.title = FocusS.mix
         focusKey.help = FocusS.mixHelp(on: mixOn)
         browseKey.active = browseOn
+        browseKey.title = FocusS.browse
         browseKey.kind = browseOn ? .outline : .ghost
         browseKey.help = FocusS.browseHelp(on: browseOn)
-        // The page hint teaches an empty screen; once a deck is loaded it gives its room to these keys' names.
+        // The page hint teaches an empty screen when there is generous room between Left and Right groups.
         let teach = !(0..<model.deckCount).contains { model.decks[$0].loaded || model.loadingIDs[$0] != nil }
-        let tight = n || squeezed || (teach && ui.width < 1400)
-        tightByState = n || (teach && ui.width < 1400)
-        focusKey.title = tight ? "" : FocusS.mix
-        browseKey.title = tight ? "" : FocusS.browse
         if teach != showHint { showHint = teach; needsLayout = true }
-        // audio
-        audio.title = n ? "" : audioOn ? PerfS.stopAudio : PerfS.startAudio
-        audio.icon = audioOn ? "speaker.slash" : "speaker.wave.2"
-        audio.kind = audioOn ? .outline : .primary
-        audio.help = audioOn ? PerfS.stopAudioHelp : PerfS.startAudioHelp
-        if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
-        narrow = n; showSide = ss; showStatusText = st
+        // audio: Stop audio lives inside the Audio Output menu; top-level button appears only when audio is off
+        // (Start audio CTA) or during the 3-second danger confirmation window when stopping a live set/recording.
+        let showAud = !audioOn || stopArmed
+        if audioOn && stopArmed {
+            audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure
+            audio.icon = "speaker.slash"
+            audio.kind = .danger
+            audio.help = PerfS.stopAudioSureHelp
+        } else {
+            audio.title = PerfS.startAudio
+            audio.icon = "speaker.wave.2"
+            audio.kind = .primary
+            audio.help = PerfS.startAudioHelp
+        }
+        showSide = ss; showAudioButton = showAud
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
-        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, viewKey.idealWidth, focusKey.idealWidth, browseKey.idealWidth, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
+        let sig = [ss ? 1 : 0, showAud ? 1 : 0, ring ? 1 : 0, viewKey.idealWidth, focusKey.idealWidth, browseKey.idealWidth, ctl.idealWidth, samplerKey.idealWidth, sideFlat.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
         if sig != layoutSig { layoutSig = sig; needsLayout = true }
     }
     private func toggleViewSettings() {
         if let p = viewPopover, p.isShown { p.close(); return }
         if PKPopover.justClosed(viewKey) { return }
-        viewPopover = PKPopover.show(PerformViewSettingsPopover(), state: state, from: viewKey, below: true, width: 310)
+        let hidden = overflowControls
+        let pop = PKHeaderViewSettingsPopover(
+            overflow: hidden,
+            controllerTitle: ctl.title,
+            controllerOpen: { [weak self] in self?.panelOpen ?? false },
+            toggleController: { [weak self] in self?.setPanel(!(self?.panelOpen ?? false)) },
+            playlistsOpen: { Self.sideOpen },
+            togglePlaylists: { withAnimation(Tokens.smooth) { PKPrefs.shared.side.toggle() } }
+        )
+        viewPopover = PKPopover.show(pop, state: state, from: viewKey, below: true, width: 310)
     }
     private var layoutSig: [CGFloat] = []
-    /// [lanes] The view keys (Browse, Focus) drop their names when the bar is too full for them
-    /// (e.g. "Stop sampler" showing), and take them back when there is room again.
-    private var squeezed = false, tightByState = false, namedExtra: CGFloat = 0
-    private func nameViewKeys(_ named: Bool) {
-        focusKey.title = named ? FocusS.mix : ""
-        browseKey.title = named ? FocusS.browse : ""
-    }
-    private var viewKeysWidth: CGFloat { focusKey.idealWidth + browseKey.idealWidth }
 
     override func layout() {
         super.layout()
-        var left = place()
-        if !squeezed, !tightByState, left < Tokens.s3 {
-            let w = viewKeysWidth
-            squeezed = true; nameViewKeys(false); namedExtra = w - viewKeysWidth
-            left = place()
-        } else if squeezed, tightByState || left - namedExtra >= Tokens.s3 {
-            squeezed = false
-            if !tightByState { nameViewKeys(true); left = place() }
+        place()
+    }
+
+    private func setButtonsTight(_ tight: Bool) {
+        for b in [ctl, samplerKey, sideFlat, browseKey, focusKey, audio, samplerStop] {
+            b.tight = tight
         }
     }
-    /// Places everything from the right; returns the x left of the last key (below `Tokens.s3`: they don't fit).
-    @discardableResult private func place() -> CGFloat {
+
+    /// Partitions controls into Left (live status) and Right (workspace) with clean visual separation.
+    /// When the bar narrows, tightens button padding and spacing first, then tucks lower-priority
+    /// secondary workspace toggles into the View Settings popover — never stripping labels from visible buttons.
+    private func place() {
         let W = bounds.width, H = bounds.height
-        let sp = Tokens.s3
-        var x = W - Tokens.s3
-        func right(_ v: NSView, _ w: CGFloat, _ h: CGFloat) {
-            x -= w
-            place(v, CGRect(x: x, y: ((H - h) / 2).rounded(), width: w, height: h))
-            x -= sp
-        }
-        right(audio, audio.idealWidth, audio.idealHeight)
-        show(sideIcon, showSide && narrow)
-        show(sideFlat, showSide && !narrow)
-        if showSide {
-            if narrow { right(sideIcon, sideIcon.ideal.width, sideIcon.ideal.height) } else { right(sideFlat, sideFlat.idealWidth, sideFlat.idealHeight) }
-        }
-        right(samplerKey, samplerKey.idealWidth, samplerKey.idealHeight)
-        right(ctl, ctl.idealWidth, ctl.idealHeight)
-        // status: LED · text (6 apart)
-        show(statusText, showStatusText)
-        let tw = showStatusText ? statusText.ideal : .zero
-        let cw = statusChevron.ideal
-        let sw = 7 + (showStatusText ? 6 + tw.width : 0) + 6 + cw.width
-        let sh = max(7, tw.height, cw.height)
-        right(status, sw, sh)
-        status.place(statusLED, CGRect(x: 0, y: ((sh - 7) / 2).rounded(), width: 7, height: 7))
-        if showStatusText { statusText.place(in: CGRect(x: 13, y: 0, width: tw.width, height: tw.height)) }
-        statusChevron.place(in: CGRect(x: sw - cw.width, y: ((sh - cw.height) / 2).rounded(), width: cw.width, height: cw.height))
-        if !decks.isHidden { right(decks, decks.idealWidth, decks.idealHeight) }
-        right(views, views.idealWidth, views.idealHeight)
-        right(viewKey, viewKey.idealWidth, viewKey.idealHeight)
-        right(focusKey, focusKey.idealWidth, focusKey.idealHeight)
-        right(browseKey, browseKey.idealWidth, browseKey.idealHeight)
+        let edge = Tokens.s3
+        let minMidGap: CGFloat = 16
         let rf = recSize ?? rec.fit
-        right(rec, rf.width, rf.height)
+        let twFull = statusText.ideal
+        let cw = statusChevron.ideal
+        let sepW: CGFloat = 1, sepH: CGFloat = 14
+
+        func statusWidth(maxText: CGFloat) -> (total: CGFloat, textW: CGFloat) {
+            let tw = min(twFull.width, maxText)
+            let w = 7 + (tw > 0 ? 6 + tw : 0) + 6 + cw.width
+            return (w, tw)
+        }
+
+        func leftWidth(sp: CGFloat, maxStatusText: CGFloat) -> CGFloat {
+            var w = rf.width
+            w += sp + sepW + sp + statusWidth(maxText: maxStatusText).total
+            if showAudioButton { w += sp + audio.idealWidth }
+            if showStop { w += sp + samplerStop.idealWidth }
+            return w
+        }
+
+        func rightWidth(sp: CGFloat, hidden: Set<PKHeaderOverflowControl>) -> CGFloat {
+            var primary: [CGFloat] = []
+            if !decks.isHidden { primary.append(decks.idealWidth) }
+            if views.idealWidth > 0 { primary.append(views.idealWidth) }
+            primary.append(viewKey.idealWidth)
+
+            var secondary: [CGFloat] = []
+            if !hidden.contains(.controller) { secondary.append(ctl.idealWidth) }
+            if !hidden.contains(.sampler) { secondary.append(samplerKey.idealWidth) }
+            if showSide && !hidden.contains(.playlists) { secondary.append(sideFlat.idealWidth) }
+            if !hidden.contains(.browse) { secondary.append(browseKey.idealWidth) }
+            if !hidden.contains(.focus) { secondary.append(focusKey.idealWidth) }
+
+            let pw = primary.reduce(0, +) + CGFloat(max(primary.count - 1, 0)) * sp
+            if secondary.isEmpty { return pw }
+            let sw = secondary.reduce(0, +) + CGFloat(max(secondary.count - 1, 0)) * sp
+            return pw + sp + sepW + sp + sw
+        }
+
+        let avail = max(W - 2 * edge, 0)
+        var sp: CGFloat = Tokens.s2
+        var maxStatusText: CGFloat = 220
+        var hidden: Set<PKHeaderOverflowControl> = []
+
+        setButtonsTight(false)
+        if leftWidth(sp: sp, maxStatusText: maxStatusText) + minMidGap + rightWidth(sp: sp, hidden: hidden) > avail {
+            setButtonsTight(true)
+            sp = 6
+            maxStatusText = 140
+            let order: [PKHeaderOverflowControl] = [.focus, .browse, .sampler, .playlists, .controller]
+            for c in order {
+                if leftWidth(sp: sp, maxStatusText: maxStatusText) + minMidGap + rightWidth(sp: sp, hidden: hidden) <= avail { break }
+                if c == .playlists && !showSide { continue }
+                hidden.insert(c)
+            }
+            if leftWidth(sp: sp, maxStatusText: maxStatusText) + minMidGap + rightWidth(sp: sp, hidden: hidden) > avail {
+                maxStatusText = 84
+            }
+        }
+
+        overflowControls = hidden
+        viewKey.active = !hidden.isEmpty
+
+        // --- Place Left group (live status) ---
+        var lx = edge
+        func putLeft(_ v: NSView, _ w: CGFloat, _ h: CGFloat) {
+            place(v, CGRect(x: lx, y: ((H - h) / 2).rounded(), width: w, height: h))
+            lx += w + sp
+        }
+        putLeft(rec, rf.width, rf.height)
+        show(leftSep, true)
+        putLeft(leftSep, sepW, sepH)
+
+        let st = statusWidth(maxText: maxStatusText)
+        let sh = max(7, twFull.height, cw.height)
+        putLeft(status, st.total, sh)
+        status.place(statusLED, CGRect(x: 0, y: ((sh - 7) / 2).rounded(), width: 7, height: 7))
+        show(statusText, st.textW > 0)
+        if st.textW > 0 { statusText.place(in: CGRect(x: 13, y: 0, width: st.textW, height: twFull.height)) }
+        statusChevron.place(in: CGRect(x: st.total - cw.width, y: ((sh - cw.height) / 2).rounded(), width: cw.width, height: cw.height))
+
+        show(audio, showAudioButton)
+        if showAudioButton { putLeft(audio, audio.idealWidth, audio.idealHeight) }
         show(samplerStop, showStop)
-        if showStop { right(samplerStop, samplerStop.idealWidth, samplerStop.idealHeight) }
-        let leftEdge = x + sp
-        // the hint takes what is left (Spacer(minLength: s2) between it and the record controls)
-        let avail = max(x - Tokens.s2 - sp - Tokens.s3, 0)
+        if showStop { putLeft(samplerStop, samplerStop.idealWidth, samplerStop.idealHeight) }
+        let leftEnd = lx - sp
+
+        // --- Place Right group (workspace) ---
+        var rx = W - edge
+        func putRight(_ v: NSView, _ w: CGFloat, _ h: CGFloat) {
+            rx -= w
+            place(v, CGRect(x: rx, y: ((H - h) / 2).rounded(), width: w, height: h))
+            rx -= sp
+        }
+        let showFocus = !hidden.contains(.focus)
+        let showBrowse = !hidden.contains(.browse)
+        let showPlaylists = showSide && !hidden.contains(.playlists)
+        let showSampler = !hidden.contains(.sampler)
+        let showCtl = !hidden.contains(.controller)
+
+        show(focusKey, showFocus)
+        if showFocus { putRight(focusKey, focusKey.idealWidth, focusKey.idealHeight) }
+        show(browseKey, showBrowse)
+        if showBrowse { putRight(browseKey, browseKey.idealWidth, browseKey.idealHeight) }
+        show(sideFlat, showPlaylists)
+        if showPlaylists { putRight(sideFlat, sideFlat.idealWidth, sideFlat.idealHeight) }
+        show(samplerKey, showSampler)
+        if showSampler { putRight(samplerKey, samplerKey.idealWidth, samplerKey.idealHeight) }
+        show(ctl, showCtl)
+        if showCtl { putRight(ctl, ctl.idealWidth, ctl.idealHeight) }
+
+        let anySecondary = showFocus || showBrowse || showPlaylists || showSampler || showCtl
+        show(rightSep, anySecondary)
+        if anySecondary { putRight(rightSep, sepW, sepH) }
+
+        putRight(viewKey, viewKey.idealWidth, viewKey.idealHeight)
+        show(views, views.idealWidth > 0)
+        if views.idealWidth > 0 { putRight(views, views.idealWidth, views.idealHeight) }
+        if !decks.isHidden { putRight(decks, decks.idealWidth, decks.idealHeight) }
+        let rightStart = rx + sp
+
+        // --- Middle gap: page hint only when no decks are loaded and there is generous room ---
+        let midAvail = max(rightStart - leftEnd - 2 * Tokens.s3, 0)
         let hi = hint.ideal
-        hint.isHidden = !showHint || avail < hi.width   // whole or not at all
-        hint.place(in: CGRect(x: Tokens.s3, y: ((H - hi.height) / 2).rounded(), width: min(hi.width, avail), height: hi.height))
-        return leftEdge
+        hint.isHidden = !showHint || midAvail < hi.width
+        if !hint.isHidden {
+            let hx = (leftEnd + Tokens.s3 + (midAvail - hi.width) / 2).rounded()
+            hint.place(in: CGRect(x: hx, y: ((H - hi.height) / 2).rounded(), width: hi.width, height: hi.height))
+        }
+    }
+}
+
+/// Wraps `PerformViewSettingsPopover` and surfaces any secondary workspace toggles hidden from a narrow header.
+private struct PKHeaderViewSettingsPopover: View {
+    let overflow: Set<PKHeaderOverflowControl>
+    let controllerTitle: String
+    let controllerOpen: () -> Bool
+    let toggleController: () -> Void
+    let playlistsOpen: () -> Bool
+    let togglePlaylists: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            PerformViewSettingsPopover()
+            if !overflow.isEmpty {
+                Rectangle().fill(Tokens.lineSoft).frame(height: 1)
+                Text("WORKSPACE")
+                    .labelStyle(10, color: Tokens.muted, tracking: 1.4)
+                    .padding(.horizontal, Tokens.s3)
+                    .padding(.vertical, Tokens.s2)
+                if overflow.contains(.controller) {
+                    toggleRow(controllerTitle, isOn: Binding(get: controllerOpen, set: { _ in toggleController() }))
+                }
+                if overflow.contains(.sampler) {
+                    toggleRow(SamplerS.title, isOn: Binding(get: { CtlPads.shared.strip }, set: { _ in CtlPads.shared.toggleStrip() }))
+                }
+                if overflow.contains(.playlists) {
+                    toggleRow(PerfS.showPlaylists, isOn: Binding(get: playlistsOpen, set: { _ in togglePlaylists() }))
+                }
+                if overflow.contains(.browse) {
+                    toggleRow(FocusS.browse, isOn: Binding(get: { PerformFocus.shared.browseOn }, set: { _ in PerformFocus.shared.toggleBrowse() }))
+                }
+                if overflow.contains(.focus) {
+                    toggleRow(FocusS.mix, isOn: Binding(get: { PerformFocus.shared.mixOn }, set: { _ in PerformFocus.shared.toggleMix() }))
+                }
+            }
+        }
+        .background(Tokens.panel)
+    }
+
+    private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Tokens.lineSoft).frame(height: 1)
+            HStack(alignment: .center, spacing: Tokens.s3) {
+                Text(title)
+                    .font(Typo.body(12.5, .medium))
+                    .foregroundStyle(Tokens.text)
+                Spacer(minLength: Tokens.s2)
+                Toggle("", isOn: isOn)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(Tokens.sign)
+                    .accessibilityLabel(title)
+            }
+            .padding(.horizontal, Tokens.s3)
+            .padding(.vertical, Tokens.s2)
+        }
     }
 }
 

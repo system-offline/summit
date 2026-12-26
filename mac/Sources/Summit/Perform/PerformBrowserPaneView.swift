@@ -188,6 +188,8 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        layer?.cornerRadius = Tokens.radius
+        layer?.borderWidth = 1
         line.actions = ["backgroundColor": NSNull(), "position": NSNull(), "bounds": NSNull()]
         layer?.addSublayer(line)
         glass.image = RailKey.symbol("magnifyingglass", 11, .semibold)
@@ -201,7 +203,7 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = RailText.body(12.5)
-        field.textColor = NSTokens.text
+        field.textColor = NSTokens.hi
         field.lineBreakMode = .byTruncatingTail
         field.cell?.isScrollable = true
         field.cell?.wraps = false
@@ -219,10 +221,11 @@ final class FlatSearchView: RailBox, NSTextFieldDelegate {
 
     private func restyle() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        layer?.backgroundColor = NSColor(Tokens.tint(focused ? 0.05 : 0.03)).cgColor
-        line.backgroundColor = (focused ? NSTokens.sign : NSTokens.line).cgColor
+        layer?.backgroundColor = NSColor(Tokens.tint(focused ? 0.07 : 0.045)).cgColor
+        layer?.borderColor = (focused ? NSTokens.sign : NSTokens.line.withAlphaComponent(0.65)).cgColor
+        line.backgroundColor = (focused ? NSTokens.sign : NSColor.clear).cgColor
         CATransaction.commit()
-        glass.contentTintColor = focused ? NSTokens.tube : NSTokens.faint
+        glass.contentTintColor = focused ? NSTokens.hi : NSTokens.muted
         let empty = field.stringValue.isEmpty
         if clear.isHidden != empty { clear.isHidden = empty; needsLayout = true }
     }
@@ -304,6 +307,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     // header
     private let header = RailBox()
     private let title = FitLabel()
+    private let headerCount = FitLabel()
+    private let headerDivider = RailHairline()
     let search = FlatSearchView()
     private let matches = RailKey()
     private let nextKey = RailKey()   // [swperf]
@@ -320,6 +325,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     // [warmups] Made at the end of init, or (`deferTable`) on first use / `makeTable()`: Perform's sliced build makes
     // the table in a slice of its own (4.7 ms of a 6.5 ms pane build).
     private var tableCoordinator: PerformBrowserTable.Coordinator?
+    private var legibilityDelegate: BrowserRowLegibilityDelegate?
     private var tableScroll: NSScrollView?
     private var tableDeferred = false
     private var coordinator: PerformBrowserTable.Coordinator! { makeTable(); return tableCoordinator }
@@ -332,7 +338,12 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         guard tableScroll == nil, pendingTable == nil else { return }
         let c = PerformBrowserTable.Coordinator(tableConfig(rows: [], match: nil, editable: nil, canReorder: false))
         tableCoordinator = c
-        pendingTable = PerformBrowserTable.makeTable(c)
+        let t = PerformBrowserTable.makeTable(c)
+        t.rowHeight = 32   // roomier +4 pt rows for calm, arm's-length scanning
+        let d = BrowserRowLegibilityDelegate(forwarding: c)
+        legibilityDelegate = d
+        t.delegate = d
+        pendingTable = t
     }
     func makeTable() {
         guard tableScroll == nil else { return }
@@ -367,7 +378,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         addSubview(sidebar); addSubview(sideLine)
         // Header.
         addSubview(header)
-        for v in [title, search, nextKey, matches, shiftBox, pairs, tags, pair, legend] as [NSView] { header.addSubview(v) }
+        for v in [title, headerCount, search, headerDivider, nextKey, matches, shiftBox, pairs, tags, pair, legend] as [NSView] { header.addSubview(v) }
         shiftBox.addSubview(shiftKey); shiftBox.addSubview(shiftOptions)
         search.onChange = { [weak self] q in self?.state.setQuery(q) }
         search.onDone = { [weak self] in self?.searchToList() }
@@ -407,8 +418,23 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         tags.uiAnchor("perf.tagFilter"); pair.uiAnchor("br.pair"); legend.uiAnchor("br.legend")
         if registerAsCurrent { Self.current = self }
         recordsLaunch = registerAsCurrent
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleFocusBrowserSearch),
+            name: Notification.Name("summit.perform.focusBrowserSearch"),
+            object: nil
+        )
+    }
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func handleFocusBrowserSearch() {
+        guard let w = window, !isHiddenOrVeiled else { return }
+        w.makeFirstResponder(search.field)
+        search.field.currentEditor()?.selectAll(nil)
+    }
 
     /// [aklower] A pane built ahead in idle passes (Lighting's prebuild, ≤ 4 ms a pass): run one step per pass,
     /// before or after the pane is in its window.
@@ -611,7 +637,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
 
     /// What the header shows; equal → nothing to do (a tempo sweep lands here).
     struct HeaderShown: Equatable {
-        var title = "", legend = "", legendShift = false, legendHelp = ""
+        var title = "", trackCount = 0, legend = "", legendShift = false, legendHelp = ""
         var matchesLit = false, matchesReason: String?
         var nextLit = false, nextReason: String?
         var shiftLit = false, shiftReason: String?
@@ -651,6 +677,9 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let canReorder = editable != nil && !state.isComputing && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty
             && !state.onlyMatches && !state.onlyShift && !state.onlyNext
         coordinator.update(tableConfig(rows: rows, match: match, editable: editable, canReorder: canReorder), force: false)
+        if let tv = tableScroll?.documentView as? NSTableView {
+            BrowserRowLegibilityDelegate.enhanceVisibleRows(in: tv)
+        }
         // Shift matches: recompute when the reference, the options or the library change.
         let shiftRef = shift.reference(model, library)
         let qkey: AnyHashable = shiftRef.map { AnyHashable(shift.query(for: $0, revision: library.revision)) } ?? AnyHashable(0)
@@ -667,6 +696,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         // Header.
         var hs = HeaderShown()
         hs.title = sourceName
+        hs.trackCount = rows.count
         if state.onlyShift, let r = shift.ref {
             hs.legend = PerfShiftS.legend(r); hs.legendShift = true; hs.legendHelp = PerfShiftS.legendHelp(r)
         } else if state.onlyNext, let d = model.reference {
@@ -751,36 +781,48 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     }
     private func applyKeys(_ hs: HeaderShown) {
         title.set(RailText.attr(hs.title, RailText.body(13, .semibold), NSTokens.hi))
+        headerCount.set(RailText.attr(PerfS.nTracks(hs.trackCount), LiveFont.mono(11), NSTokens.muted))
         matches.face = RailKey.Face(title: PerfS.matchesTitle, icon: "checkmark.seal", lit: hs.matchesLit, color: NSColor(Tokens.green),
                                     enabled: hs.matchesReason == nil, height: 24)
+        matches.alphaValue = hs.matchesLit ? 1.0 : hs.matchesReason == nil ? 0.78 : 0.45
         matches.help = hs.matchesReason.map { "\(PerfS.matchesHelp)\n\($0)" } ?? PerfS.matchesHelp
         nextKey.face = RailKey.Face(title: PerfNextS.title, icon: "forward.end", lit: hs.nextLit, color: NSTokens.sign, enabled: hs.nextReason == nil, height: 24)
+        nextKey.alphaValue = hs.nextLit ? 1.0 : hs.nextReason == nil ? 0.78 : 0.45
         nextKey.help = hs.nextReason.map { "\(PerfNextS.help)\n\($0)" } ?? PerfNextS.help
         shiftKey.face = RailKey.Face(title: PerfShiftS.title, icon: "arrow.up.and.down.text.horizontal", lit: hs.shiftLit, color: PerformShiftColor.ns,
                                      enabled: hs.shiftReason == nil, height: 24)
+        shiftKey.alphaValue = hs.shiftLit ? 1.0 : hs.shiftReason == nil ? 0.78 : 0.45
+        shiftOptions.alphaValue = hs.shiftLit ? 1.0 : 0.72
         shiftKey.help = hs.shiftReason.map { "\(PerfShiftS.help)\n\($0)" } ?? PerfShiftS.help
     }
     private func applyPairKeys(_ hs: HeaderShown) {
         pairs.face = RailKey.Face(title: PairS.filter, icon: "link.circle", lit: hs.pairsLit, color: NSColor(Tokens.cyan), enabled: hs.pairsReason == nil, height: 24)
+        pairs.alphaValue = hs.pairsLit ? 1.0 : hs.pairsReason == nil ? 0.78 : 0.45
         pairs.help = hs.pairsReason.map { "\(PairS.filterHelp)\n\($0)" } ?? PairS.filterHelp
+        tags.kind = hs.tagCount > 0 ? .outline : .ghost
         tags.active = hs.tagCount > 0
         tags.count = hs.tagCount > 0 ? "\(hs.tagCount)" : nil
         pair.face = RailKey.Face(title: PairS.button, icon: "link", lit: hs.pairLit, color: NSColor(Tokens.cyan), enabled: hs.pairReason == nil, height: 24)
+        pair.alphaValue = hs.pairLit ? 1.0 : hs.pairReason == nil ? 0.78 : 0.45
         pair.help = hs.pairReason.map { "\(hs.pairHelp)\n\($0)" } ?? hs.pairHelp
         legend.set(RailText.attr(hs.legend, RailText.body(11), hs.legendShift ? PerformShiftColor.ns : NSColor(Tokens.green)))
         legend.toolTip = hs.legendHelp.isEmpty ? nil : hs.legendHelp
     }
 
     private var labelsMode = true
-    private var headerHeight: CGFloat = 38
+    private var headerHeight: CGFloat = 42
 
     /// Which of CachedFit's six layouts fits (0: words + legend … 5: two rows, short prompt), then the frames.
     private func layoutHeader() {
         guard let hs = headerShown else { return }
         headerLayouts += 1
         let avail = header.bounds.width - 2 * Tokens.s3
-        let titleW = showsTitle ? min(RailText.width(hs.title, RailText.body(13, .semibold)), 220) : 0
-        func tsp(_ sp: CGFloat) -> CGFloat { showsTitle ? sp : 0 }   // the gap after the title (none without it)
+        let titleW = showsTitle ? min(RailText.width(hs.title, RailText.body(13, .semibold)), 200) : 0
+        let countText = PerfS.nTracks(hs.trackCount)
+        let countW = RailText.width(countText, LiveFont.mono(11))
+        let countGap: CGFloat = showsTitle ? 8 : 0
+        let titleGroupW = titleW + countGap + countW
+        let dividerW: CGFloat = 1
         let legendW = hs.legend.isEmpty ? 0 : RailText.width(hs.legend, RailText.body(11))
         func keys(_ labels: Bool) -> (w: CGFloat, items: [(NSView, CGFloat, CGFloat)]) {
             for k in [nextKey, matches, shiftKey, pairs, pair] {
@@ -792,7 +834,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             let shiftW = shiftKey.keyWidth + 4 + 27
             let items: [(NSView, CGFloat, CGFloat)] = [(nextKey, nextKey.keyWidth, 24), (matches, matches.keyWidth, 24), (shiftBox, shiftW, 25), (pairs, pairs.keyWidth, 24),
                                                        (tags, tags.width, 22), (pair, pair.keyWidth, 24)]
-            let sp = labels ? Tokens.s3 : Tokens.s2
+            let sp = labels ? Tokens.s2 : 6
             return (items.reduce(0) { $0 + $1.1 } + CGFloat(items.count - 1) * sp, items)
         }
         func promptW(_ short: Bool) -> CGFloat { RailText.width(short ? PerfS.searchShort : PerfS.searchPrompt, RailText.body(12.5)) + 42 }
@@ -801,17 +843,18 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             let labels = m < 2, legendOn = m == 0, short = m == 3
             let sp = labels ? Tokens.s3 : Tokens.s2
             let k = keys(labels)
-            var need = titleW + tsp(sp) + promptW(short) + sp + k.w
+            var need = titleGroupW + sp + promptW(short) + sp + dividerW + sp + k.w
             if legendOn && legendW > 0 { need += sp + legendW }
             if need <= avail { mode = m; break }
         }
         // [swperf] A narrow panel's second row can't hold every key: Next goes up beside the search field.
         let nextUp = mode == 5 && keys(false).w > avail ? nextKey.keyWidth + Tokens.s2 : 0
-        if mode == 5 && titleW + tsp(Tokens.s2) + promptW(false) + nextUp <= avail { mode = 4 }
+        if mode == 5 && titleGroupW + Tokens.s2 + promptW(false) + nextUp <= avail { mode = 4 }
         let labels = mode < 2, legendOn = mode == 0 && legendW > 0, short = mode == 3 || mode == 5
         labelsMode = labels
         let k = keys(labels)
         let sp = labels ? Tokens.s3 : Tokens.s2
+        let keySp: CGFloat = labels ? Tokens.s2 : 6
         search.prompt = short ? PerfS.searchShort : PerfS.searchPrompt
         if UIAnchors.enabled { UIAnchors.ideals["br.search.prompt"] = CGSize(width: promptW(short) - 42, height: 15) }
         // Shift box: key + options button.
@@ -819,34 +862,44 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         shiftOptions.frame = CGRect(x: shiftKey.keyWidth + 4, y: 0, width: 27, height: 25)
         let tf = RailText.body(13, .semibold)
         let titleH = ceil(tf.ascender - tf.descender + tf.leading)
-        var titleSlot = titleW
-        if mode < 4 {
-            let sp0 = labels ? Tokens.s3 : Tokens.s2
-            let used = titleW + tsp(sp0) + promptW(short) + sp0 + k.w + (legendOn ? sp0 + legendW : 0)
-            titleSlot = showsTitle ? titleW + max(0, min(220 - titleW, avail - used)) : 0   // the title's frame grows to 220 first
-        }
+        let cf = LiveFont.mono(11)
+        let countH = ceil(cf.ascender - cf.descender + cf.leading)
         var x = Tokens.s3
         if mode < 4 {
-            headerHeight = 38
-            let mid: CGFloat = 19
-            title.frame = CGRect(x: x - 2, y: (mid - titleH / 2).rounded(), width: titleSlot + 4, height: titleH); x += titleSlot + tsp(sp)
-            let fixed = k.w + (legendOn ? sp + legendW : 0)
-            _ = fixed
-            let sw = promptW(short)   // CachedFit keeps the field at its measured (ideal) width; the Spacer takes the rest
+            headerHeight = 42
+            let mid: CGFloat = 21
+            let used = titleGroupW + sp + promptW(short) + sp + dividerW + sp + k.w + (legendOn ? sp + legendW : 0)
+            let extraRoom = max(0, avail - used)
+            // Let the primary search box breathe slightly when extra width is available.
+            let sw = promptW(short) + min(extraRoom, 80)
+            if showsTitle {
+                title.frame = CGRect(x: x - 2, y: (mid - titleH / 2).rounded(), width: titleW + 4, height: titleH)
+                x += titleW + countGap
+            }
+            headerCount.frame = CGRect(x: x - 2, y: (mid - countH / 2).rounded() + 0.5, width: countW + 4, height: countH)
+            x += countW + sp
             search.frame = CGRect(x: x, y: mid - 14, width: sw, height: 28); x += sw + sp
-            for (v, w, h) in k.items { v.frame = CGRect(x: x, y: (mid - h / 2).rounded(), width: w, height: h); x += w + sp }
+            headerDivider.isHidden = false
+            headerDivider.frame = CGRect(x: x, y: (mid - 7).rounded(), width: dividerW, height: 14); x += dividerW + sp
+            for (v, w, h) in k.items { v.frame = CGRect(x: x, y: (mid - h / 2).rounded(), width: w, height: h); x += w + keySp }
             legend.isHidden = !legendOn
-            if legendOn { legend.frame = CGRect(x: x - 2, y: (mid - 7).rounded(), width: legendW + 4, height: 14) }
+            if legendOn { legend.frame = CGRect(x: x + (sp - keySp) - 2, y: (mid - 7).rounded(), width: legendW + 4, height: 14) }
         } else {
             headerHeight = 6 + 28 + 6 + 25 + 6
             let mid1: CGFloat = 6 + 14
-            title.frame = CGRect(x: x - 2, y: (mid1 - titleH / 2).rounded(), width: titleW + 4, height: titleH); x += titleW + tsp(Tokens.s2)
+            headerDivider.isHidden = true
+            if showsTitle {
+                title.frame = CGRect(x: x - 2, y: (mid1 - titleH / 2).rounded(), width: titleW + 4, height: titleH)
+                x += titleW + countGap
+            }
+            headerCount.frame = CGRect(x: x - 2, y: (mid1 - countH / 2).rounded() + 0.5, width: countW + 4, height: countH)
+            x += countW + Tokens.s2
             let sw = min(300, max(promptW(short), avail - (x - Tokens.s3) - nextUp))
             search.frame = CGRect(x: x, y: 6, width: sw, height: 28)
             if nextUp > 0 { nextKey.frame = CGRect(x: x + sw + Tokens.s2, y: 8, width: nextKey.keyWidth, height: 24) }
             x = Tokens.s3
             let mid2: CGFloat = 6 + 28 + 6 + 12.5
-            for (v, w, h) in k.items where nextUp == 0 || v !== nextKey { v.frame = CGRect(x: x, y: (mid2 - h / 2).rounded(), width: w, height: h); x += w + Tokens.s2 }
+            for (v, w, h) in k.items where nextUp == 0 || v !== nextKey { v.frame = CGRect(x: x, y: (mid2 - h / 2).rounded(), width: w, height: h); x += w + 6 }
             legend.isHidden = true
         }
     }
@@ -1122,6 +1175,63 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let state = self.state
         Task { await PerformSidebar.createPlaylist(ids: ids, playlists: playlists, state: state, toasts: app.toasts) }
     }
+}
+
+/// Forwards `NSTableViewDelegate` to `PerformBrowserTable.Coordinator` while upgrading row typography and ink
+/// for arm's-length track scanning (brighter semibold titles, clean secondary artist/BPM/key columns).
+@MainActor
+private final class BrowserRowLegibilityDelegate: NSObject, NSTableViewDelegate {
+    weak var target: PerformBrowserTable.Coordinator?
+    private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let artistFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+    private static let metricFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
+    private static let secondaryInk = NSTokens.text.withAlphaComponent(0.76)
+    private static let metricInk = NSTokens.text.withAlphaComponent(0.84)
+
+    init(forwarding target: PerformBrowserTable.Coordinator) {
+        self.target = target
+        super.init()
+    }
+
+    static func enhance(_ rv: FastRowView) {
+        rv.lineBox = 18
+        var cells = rv.cells
+        var changed = false
+        for i in cells.indices {
+            switch cells[i].column.rawValue {
+            case "title":
+                if cells[i].font != titleFont { cells[i].font = titleFont; changed = true }
+                if cells[i].color == NSTokens.text { cells[i].color = NSTokens.hi; changed = true }
+            case "artist":
+                if cells[i].font != artistFont { cells[i].font = artistFont; changed = true }
+                if cells[i].color == NSTokens.muted { cells[i].color = secondaryInk; changed = true }
+            case "bpm", "key":
+                if cells[i].font != metricFont { cells[i].font = metricFont; changed = true }
+                if cells[i].color == NSTokens.muted { cells[i].color = metricInk; changed = true }
+            default:
+                break
+            }
+        }
+        if changed { rv.cells = cells }
+    }
+
+    static func enhanceVisibleRows(in table: NSTableView) {
+        table.enumerateAvailableRowViews { rv, _ in
+            if let fast = rv as? FastRowView { enhance(fast) }
+        }
+    }
+
+    func tableViewColumnDidResize(_ n: Notification) { target?.tableViewColumnDidResize(n) }
+    func tableView(_ tv: NSTableView, viewFor tc: NSTableColumn?, row: Int) -> NSView? { target?.tableView(tv, viewFor: tc, row: row) }
+    func tableView(_ tv: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rv = target?.tableView(tv, rowViewForRow: row)
+        if let fast = rv as? FastRowView { Self.enhance(fast) }
+        return rv
+    }
+    func tableView(_ tv: NSTableView, typeSelectStringFor tc: NSTableColumn?, row: Int) -> String? {
+        target?.tableView(tv, typeSelectStringFor: tc, row: row)
+    }
+    func tableViewSelectionDidChange(_ n: Notification) { target?.tableViewSelectionDidChange(n) }
 }
 
 /// SwiftUI host (until akdecks' AppKit PerformScreen takes `PerformBrowserPaneView` directly).
