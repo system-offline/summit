@@ -299,9 +299,14 @@ pub struct Renderer {
     pub energy: crate::energy::live::EnergyLive,
     /// [colorsets] the night's colour theme: which variant of its show each deck plays (`colorsets/live.rs`).
     pub theme: crate::colorsets::live::ThemeLive,
+    /// The deck (and its load) that led while the room could hear it.
+    last_heard: Option<(usize, u64)>,
     /// [flash] the photosensitivity limit on everything above, last before the bytes (`flash.rs`).
     pub flash: crate::flash::FlashLimiter,
 }
+
+/// A deck's gain (volume and crossfader) from which the room hears it.
+const HEARD: f64 = 0.003;
 
 fn moving(f: &crate::venue::Fixture) -> bool {
     f.has(ChannelKind::Pan) || f.has(ChannelKind::Tilt) || f.kind == "effect" || f.kind == "mover"
@@ -343,6 +348,7 @@ impl Renderer {
             master_deck: 0,
             positions: [0.0; DECKS],
             show_ms: [0.0; DECKS], // [dropsync]
+            last_heard: None,
         }
     }
 
@@ -367,7 +373,7 @@ impl Renderer {
         self.px.rebind(&venue); // [pixels]
         self.flash = crate::flash::FlashLimiter::new(&self.px.map, &venue); // [flash]
         self.energy.reset(); // [energy]
-        self.theme.reset(); // [colorsets]
+        self.theme.rebind(&venue); // [colorsets] the rig stays in the night's colours
         self.venue = venue;
     }
 
@@ -418,8 +424,16 @@ impl Renderer {
         let mut bpms = [0.0f64; DECKS];
         let mut w = [0.0f64; DECKS];
         let mut facts = [crate::mix::DeckFacts::default(); DECKS];
-        let any_playing = input.decks.iter().any(|d| d.loaded && d.playing);
         let cf = input.crossfader.clamp(0.0, 1.0);
+        let any_playing = input.decks.iter().any(|d| d.loaded && d.playing);
+        // The song the room heard last is paused and what still runs is silent: the lights stay on that song. (Only
+        // that one: a fader cut on a playing deck must not flash up whatever waits, cued, on another.)
+        let heard = |i: usize| {
+            let d = &input.decks[i];
+            d.loaded && d.volume.clamp(0.0, 1.0).powi(2) * crate::mix::xf_gain(cf, d.mix.xf_side, i) as f64 > HEARD
+        };
+        let sounding = (0..DECKS).any(|i| input.decks[i].playing && heard(i));
+        let stopped = self.last_heard.filter(|&(i, gen)| !sounding && input.decks[i].load_gen == gen && !input.decks[i].playing && heard(i)).map(|(i, _)| i);
         let dt = self.last_now.map(|t| (now - t).clamp(0.0, 0.25)).unwrap_or(0.0);
         self.last_now = Some(now);
         // pass 1: where every deck is (position, show time, beat) and what the mixer lets through
@@ -459,7 +473,7 @@ impl Renderer {
             }
             t_show[i] = self.show_ms[i];
             // paused decks only contribute when nothing is playing (static preview at the playhead)
-            let active = self.deck_light[i] != DeckLight::None && (d.playing || !any_playing);
+            let active = self.deck_light[i] != DeckLight::None && (d.playing || !any_playing || stopped == Some(i));
             let xf = crate::mix::xf_gain(cf, d.mix.xf_side, i);
             facts[i] = crate::mix::DeckFacts::of(d, xf, active, beats[i]);
             // what the track is doing there: the show's section (its kind and energy)
@@ -526,6 +540,10 @@ impl Renderer {
                 }
             }
         }
+        if let Some(i) = lead.filter(|&i| heard(i)) {
+            self.last_heard = Some((i, input.decks[i].load_gen));
+        }
+        self.live.lead_heard = lead.is_some_and(heard);
         // live beat clock: the leading deck, else free-running at the last tempo
         match lead {
             Some(i) => {
