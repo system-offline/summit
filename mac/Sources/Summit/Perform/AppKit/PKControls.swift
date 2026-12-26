@@ -669,6 +669,7 @@ final class PKMenuItem: NSMenuItem {
 @MainActor final class PKRangePicker: PKView {
     let d: Int
     weak var model: PerformModel?
+    var onEditBPM: (() -> Void)?
     var onRefuse: (String) -> Void = { _ in }
     var label = true { didSet { if label != oldValue { show(title, label); needsLayout = true } } }
     var narrow = false { didSet { if narrow != oldValue { needsLayout = true; rail.needsDisplay = true } } }
@@ -856,6 +857,7 @@ final class PKMenuItem: NSMenuItem {
     static let idealWidth: CGFloat = 104
     let d: Int
     weak var model: PerformModel?
+    var onEditBPM: (() -> Void)?
 
     private let discLayer = CAShapeLayer()
     private let outerRing = CAShapeLayer()
@@ -876,6 +878,7 @@ final class PKMenuItem: NSMenuItem {
     private var lastPitchText = ""
     private var lastPitchColor: CGColor?
     private var hoverSide: Int = 0   // -1 left (slower), +1 right (faster), 0 none
+    private var hoverCenter = false
     private var activeNudge: Int = 0 // -1 holding left, +1 holding right, 0 idle
     private var fineNudge = false
     private var tracking: NSTrackingArea?
@@ -886,7 +889,7 @@ final class PKMenuItem: NSMenuItem {
         wantsLayer = true
         layer = CALayer()
         layerContentsRedrawPolicy = .never
-        toolTip = "Jog rim nudge: click or hold left edge to slow down, right edge to speed up (Shift for fine)"
+        toolTip = "Click center BPM to edit tempo · click/hold rim arrows to pitch-bend (Shift for fine)"
 
         let noAnim: [String: CAAction] = [
             "bounds": NSNull(), "position": NSNull(), "transform": NSNull(),
@@ -968,34 +971,56 @@ final class PKMenuItem: NSMenuItem {
         addTrackingArea(t); tracking = t
     }
 
-    private func sideFor(_ e: NSEvent) -> Int {
-        let p = convert(e.locationInWindow, from: nil)
-        return p.x < bounds.midX ? -1 : 1
+    private func isInCenterBPM(_ p: CGPoint) -> Bool {
+        let b = bounds
+        guard b.width > 0, b.height > 0 else { return false }
+        let side = min(b.height, b.width - 16)
+        let innerR = side / 2 - 8.5
+        return hypot(p.x - b.midX, p.y - b.midY) < innerR - 2
     }
 
-    override func mouseEntered(with e: NSEvent) {
-        hoverSide = sideFor(e)
-        updateArrowColors(loaded: model?.decks[d].loaded ?? false)
+    private func sideFor(_ p: CGPoint) -> Int {
+        p.x < bounds.midX ? -1 : 1
     }
 
-    override func mouseMoved(with e: NSEvent) {
-        let s = sideFor(e)
-        if s != hoverSide {
-            hoverSide = s
-            updateArrowColors(loaded: model?.decks[d].loaded ?? false)
+    private func updateHover(_ p: CGPoint?) {
+        let loaded = model?.decks[d].loaded ?? false
+        let nextCenter = p.map { isInCenterBPM($0) } ?? false
+        let nextSide = (p == nil || nextCenter) ? 0 : sideFor(p!)
+        if nextCenter != hoverCenter || nextSide != hoverSide {
+            hoverCenter = nextCenter
+            hoverSide = nextSide
+            updateArrowColors(loaded: loaded)
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            innerRing.strokeColor = (loaded && hoverCenter
+                ? PKColor.cyan
+                : PKColor.hex(0x2B7FFF).withAlphaComponent(loaded ? 0.85 : 0.28)).cgColor
+            CATransaction.commit()
         }
     }
 
+    override func mouseEntered(with e: NSEvent) {
+        updateHover(convert(e.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with e: NSEvent) {
+        updateHover(convert(e.locationInWindow, from: nil))
+    }
+
     override func mouseExited(with e: NSEvent) {
-        hoverSide = 0
-        updateArrowColors(loaded: model?.decks[d].loaded ?? false)
+        updateHover(nil)
     }
 
     override func mouseDown(with e: NSEvent) {
         guard let m = model else { return }
         guard m.audioOn else { m.refuse(d, PerfS.audioOffHint); return }
         guard m.decks[d].loaded else { return }
-        activeNudge = sideFor(e)
+        let p = convert(e.locationInWindow, from: nil)
+        if isInCenterBPM(p) {
+            if m.decks[d].bpm != nil { onEditBPM?() }
+            return
+        }
+        activeNudge = sideFor(p)
         fineNudge = e.modifierFlags.contains(.shift)
         m.wake()
         m.nudgeJog(d, delta: Double(activeNudge) * (fineNudge ? 0.5 : 1.5))
@@ -1005,7 +1030,7 @@ final class PKMenuItem: NSMenuItem {
     override func mouseDragged(with e: NSEvent) {
         guard activeNudge != 0 else { return }
         fineNudge = e.modifierFlags.contains(.shift)
-        let s = sideFor(e)
+        let s = sideFor(convert(e.locationInWindow, from: nil))
         if s != activeNudge {
             activeNudge = s
             updateArrowColors(loaded: model?.decks[d].loaded ?? false)
@@ -1184,5 +1209,146 @@ final class PKMenuItem: NSMenuItem {
             ])
         }
         CATransaction.commit()
+    }
+}
+
+/// Rekordbox-style sharp-cornered (`0 px`) inline BPM / tempo editor popover.
+struct PKTempoEditPopover: View {
+    let d: Int
+    let model: PerformModel
+    let close: () -> Void
+
+    @State private var text: String
+    @State private var invalid = false
+    @FocusState private var focused: Bool
+
+    init(d: Int, model: PerformModel, close: @escaping () -> Void) {
+        self.d = d
+        self.model = model
+        self.close = close
+        let current = model.decks.knobs(d).peekBPM() ?? model.decks[d].bpm ?? 120.0
+        _text = State(initialValue: String(format: "%.2f", current))
+    }
+
+    private var origBPM: Double? { model.decks[d].bpm }
+    private var liveRate: Double { model.decks.knobs(d).peekRate() }
+    private var pitchRange: Double { model.decks[d].pitchRange }
+    private var pitchPctText: String {
+        String(format: "%+.2f%% · ±%d%%", (liveRate - 1.0) * 100.0, Int(pitchRange))
+    }
+
+    private func syncTextFromModel() {
+        let current = model.decks.knobs(d).peekBPM() ?? origBPM ?? 120.0
+        text = String(format: "%.2f", current)
+        invalid = false
+    }
+
+    private func submit() {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard let parsed = Double(cleaned), parsed.isFinite, parsed >= 20, parsed <= 300 else {
+            invalid = true
+            return
+        }
+        model.setTargetBPM(d, bpm: parsed)
+        close()
+    }
+
+    private func nudge(_ delta: Double) {
+        model.nudgeBPM(d, delta: delta)
+        syncTextFromModel()
+    }
+
+    private func reset() {
+        model.resetTempo(d)
+        if let orig = origBPM {
+            text = String(format: "%.2f", orig)
+            invalid = false
+        } else {
+            syncTextFromModel()
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("DECK \(performDeckLetter(d)) BPM")
+                    .font(Typo.label(9.5))
+                    .tracking(1.0)
+                    .foregroundStyle(Tokens.muted)
+                Spacer()
+                if let orig = origBPM {
+                    Text(String(format: "ORIG %.2f", orig))
+                        .font(Typo.mono(9.5))
+                        .foregroundStyle(Tokens.faint)
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField("120.00", text: $text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 18, weight: .semibold, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(Tokens.hi)
+                    .focused($focused)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color(nsColor: PKColor.hex(0x0E1015)))
+                    .overlay(Rectangle().stroke(invalid ? Tokens.danger : Tokens.sign, lineWidth: 1))
+                    .onSubmit { submit() }
+                    .onChange(of: text) { _, _ in if invalid { invalid = false } }
+
+                Button("SET") { submit() }
+                    .buttonStyle(.plain)
+                    .font(Typo.label(10))
+                    .tracking(0.8)
+                    .foregroundStyle(Tokens.ink)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(Tokens.sign)
+            }
+
+            HStack(spacing: 0) {
+                nudgeButton("-1", delta: -1.0, divider: false)
+                nudgeButton("-0.1", delta: -0.1, divider: true)
+                nudgeButton("+0.1", delta: 0.1, divider: true)
+                nudgeButton("+1", delta: 1.0, divider: true)
+            }
+            .background(Color(nsColor: PKColor.hex(0x14171F)))
+            .overlay(Rectangle().stroke(PerformDeckInk.railBorder, lineWidth: 1))
+
+            HStack(spacing: 8) {
+                Text(pitchPctText)
+                    .font(Typo.mono(10))
+                    .foregroundStyle(abs(liveRate - 1.0) < 0.0001 ? Tokens.faint : Tokens.hi.opacity(0.85))
+                Spacer()
+                Button("0% RST") { reset() }
+                    .buttonStyle(.plain)
+                    .font(Typo.label(9.5))
+                    .tracking(0.8)
+                    .foregroundStyle(abs(liveRate - 1.0) < 0.0001 ? Tokens.muted : Tokens.hi)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color(nsColor: PKColor.hex(0x181C24)))
+                    .overlay(Rectangle().stroke(PerformDeckInk.railBorder, lineWidth: 1))
+            }
+        }
+        .padding(10)
+        .background(Tokens.bg)
+        .onAppear { focused = true }
+        .onExitCommand { close() }
+    }
+
+    private func nudgeButton(_ label: String, delta: Double, divider: Bool) -> some View {
+        Button { nudge(delta) } label: {
+            Text(label)
+                .font(Typo.mono(11))
+                .foregroundStyle(Tokens.hi)
+                .frame(maxWidth: .infinity)
+                .frame(height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .leading) {
+            if divider { Rectangle().fill(PerformDeckInk.railBorder).frame(width: 1) }
+        }
     }
 }

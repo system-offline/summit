@@ -41,6 +41,7 @@ import SwiftUI
     private let pair: PKPairBadge
     private let titleHit = PKTitleHit()
     private let bpm = PerformLiveLabel(font: PKFont.mono(17), align: .right)
+    private let bpmHit = PKBPMHit()
     private let bpmSub = PKLabel("", font: PKFont.mono(9.5), color: PKColor.faint)
     private let fidelity: PKFidelityDot
     private let key = PKLabel("", font: PKFont.mono(13), color: PKColor.tube, align: .right)
@@ -132,6 +133,7 @@ import SwiftUI
     private var syncHelpBeat: Bool?
     private var lastShake = 0
     private weak var overflowPopover: NSPopover?
+    private weak var tempoPopover: NSPopover?
     /// Snapshot of what the last refresh read (the layout uses it; widths change only through it).
     private(set) var s = Snap()
 
@@ -209,13 +211,15 @@ import SwiftUI
             return (b.peekBPM().map { String(format: "%.1f", $0) } ?? "—", m.decks[d].synced ? PKColor.green : NSTokens.hi)
         }
         bpm.model = m
+        bpmHit.owner = self
+        bpmHit.toolTip = PerfS.bpmHelp + "\nClick to edit target BPM"
         keyHit.toolTip = PerfS.keyHelp
         titleHit.owner = self
         onAirBar.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull(), "backgroundColor": NSNull()]
         onAirBar.isHidden = true
         onAirBar.zPosition = 5
         signalMeter.model = m
-        for v in [letter, onAirBadge, art, title, subtitle, pair, titleHit, bpm, bpmSub, fidelity, key, keySub, keyHit, signalMeter, gridIcon, eject] as [NSView] { addSubview(v) }
+        for v in [letter, onAirBadge, art, title, subtitle, pair, titleHit, bpm, bpmHit, bpmSub, fidelity, key, keySub, keyHit, signalMeter, gridIcon, eject] as [NSView] { addSubview(v) }
 
         // overview + time
         overview.model = m
@@ -404,6 +408,10 @@ import SwiftUI
 
         // Rekordbox EXT MIXER (`slim`) deck body views
         jogRing.model = m
+        jogRing.onEditBPM = { [weak self] in
+            guard let self else { return }
+            self.toggleTempoEdit(from: self.jogRing)
+        }
         slimSlipKey.face = PKKey.Face(title: PerfS.slipTitle, role: .toggle, color: PKColor.cyan, width: 44, height: 20, matte: true)
         slimSlipKey.help = PerfS.slipHelp
         slimSlipKey.onRefuse = refuse
@@ -1077,7 +1085,9 @@ import SwiftUI
         r -= Tokens.s2 + bpmBlockW
         let by = cy(bpmBlockH)
         // PerformLiveReadout: the label overhangs its text box by 2 pt each side and sits 2 pt higher
-        place(bpm, CGRect(x: r + bpmBlockW - bpmW - 2, y: by - 2, width: bpmW + 4, height: bpmH))
+        let bpmRect = CGRect(x: r + bpmBlockW - bpmW - 2, y: by - 2, width: bpmW + 4, height: bpmH)
+        place(bpm, bpmRect)
+        place(bpmHit, bpmRect)
         show(bpmSub, !showSlimRate)
         if slim { show(rate, showSlimRate) }
         if showSlimRate {
@@ -1277,6 +1287,28 @@ import SwiftUI
         return kh
     }
 
+    // MARK: inline BPM / tempo editor
+
+    func toggleTempoEdit(from anchor: NSView) {
+        if let p = tempoPopover, p.isShown { p.close(); return }
+        if PKPopover.justClosed(anchor) { return }
+        guard model.audioOn else { model.refuse(d, PerfS.audioOffHint); return }
+        guard model.decks[d].loaded, model.decks[d].bpm != nil else { return }
+        if let m = model.syncLeader(of: d) {
+            model.refuse(d, PerfS.syncedFader(m))
+            return
+        }
+        tempoPopover = PKPopover.show(
+            PKTempoEditPopover(d: d, model: model) { [weak self] in
+                self?.tempoPopover?.close()
+            },
+            state: state,
+            from: anchor,
+            below: true,
+            width: 224
+        )
+    }
+
     // MARK: overflow (4 decks): slip / Q / master / memory cues, stems, grid editor
 
     private func toggleOverflow() {
@@ -1356,6 +1388,17 @@ import SwiftUI
     // MARK: overflow content (used by PKOverflowController)
 
     fileprivate var overflowEmptyReason: String? { emptyReason }
+}
+
+/// Clickable hit target over the INT MIXER header BPM readout: opens the inline BPM / tempo editor.
+@MainActor final class PKBPMHit: PKView {
+    weak var owner: PKDeckView?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        guard bounds.contains(convert(e.locationInWindow, from: nil)) else { return }
+        owner?.toggleTempoEdit(from: self)
+    }
 }
 
 /// The title / artist block: tooltip, drag the deck's track out, right-click menu (instant doubles, grid editor, tags).

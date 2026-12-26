@@ -1257,12 +1257,56 @@ final class PerformModel {
         }
         decks[d].pitch = 0; hold("pitch\(d)")
         engine?.trySend(.pitch(deck: d, value: 0))
+        if let orig = decks[d].bpm {
+            decks[d].rate = 1.0
+            decks[d].effectiveBPM = orig
+        }
         if abs(prev) > 0.025 {
             pitchFaderPos[d] = prev
             setPitchNeedsPickup(d, true)
         } else {
             clearPitchPickup(d)
         }
+    }
+
+    func setTargetBPM(_ d: Int, bpm: Double) {
+        guard Self.isDeck(d) else { return }
+        guard audioOn else { refuse(d, PerfS.audioOffHint); return }
+        guard let orig = decks[d].bpm, orig > 0, bpm.isFinite, bpm >= 20, bpm <= 300 else { return }
+        if let m = syncLeader(of: d) {
+            refuse(d, PerfS.syncedFader(m))
+            return
+        }
+        wake()
+        let pct = (bpm / orig - 1.0) * 100.0
+        var range = decks[d].pitchRange
+        if abs(pct) > range {
+            let candidates: [Double] = [6.0, 8.0, 10.0, 16.0, 50.0, 100.0]
+            range = candidates.first(where: { $0 >= abs(pct) }) ?? 100.0
+            setPitchRange(d, range)
+            decks[d].pitchRange = range
+        }
+        let pitch = range > 0 ? min(max(pct / range, -1.0), 1.0) : 0.0
+        let prev = pitchDisplayPos(d)
+        if abs(pitch) < 0.015 && abs(bpm - orig) >= 0.005 {
+            decks[d].pitch = pitch; hold("pitch\(d)")
+            engine?.trySend(.pitch(deck: d, value: pitch))
+        } else {
+            setPitch(d, pitch)
+        }
+        let actualRate = 1.0 + (decks.knobs(d).peek(.pitch) * range) / 100.0
+        decks[d].rate = actualRate
+        decks[d].effectiveBPM = orig * actualRate
+        if abs(prev - pitch) > 0.025 {
+            pitchFaderPos[d] = prev
+            setPitchNeedsPickup(d, true)
+        }
+    }
+
+    func nudgeBPM(_ d: Int, delta: Double) {
+        guard Self.isDeck(d), let orig = decks[d].bpm, orig > 0 else { return }
+        let current = orig * decks.knobs(d).peekRate()
+        setTargetBPM(d, bpm: current + delta)
     }
 
     func setPitchFromFader(_ d: Int, _ v: Double) {

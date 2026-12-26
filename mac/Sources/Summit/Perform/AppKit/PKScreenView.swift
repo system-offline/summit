@@ -493,15 +493,14 @@ import SwiftUI
         let noMixer = mixerIsOwn || slim
         if lanesOn {
             var gain: CGFloat = slim ? CGFloat(pairs) * (rhFull - rh) + fxSaved : 0
-            // In 4-deck non-Focus mode, keep stacked scrolling lanes compact (38 pt in EXT MIXER, 42 pt in INT MIXER)
-            // so the track browser keeps 7+ unclipped rows below all 4 Rekordbox decks.
+            // In non-Focus mode, cap scrolling waveform lane growth so lanes stay proportional and the track browser keeps 7–8+ rows.
             if four && !focus && !six {
                 let target: CGFloat = slim ? 38 : 42
                 lh = min(lh, target)
                 let cap = max(target - lh, 0) * CGFloat(n)
                 gain = min(gain, cap)
             } else if slim && !focus && !six {
-                let target: CGFloat = 64
+                let target: CGFloat = 72
                 let cap = max(target - lh, 0) * CGFloat(n)
                 gain = min(gain, cap)
             }
@@ -513,6 +512,11 @@ import SwiftUI
                 gain = max(gain, H - fixed - PerformFocus.listHeight - CGFloat(n) * lh)
             }
             if gain > 0 { lh += (gain / CGFloat(n)).rounded(.down) }
+            // Hard post-gain ceiling in non-Focus mode: 2-deck ≤ 72/80 pt, 4-deck ≤ 38/42 pt.
+            if !focus && !six {
+                let ceiling: CGFloat = four ? (slim ? 38 : 42) : (slim ? 72 : 80)
+                lh = min(lh, ceiling)
+            }
         }
         if !lanesOn { lh = 0 }
         laneHeightNow = lh

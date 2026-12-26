@@ -22,16 +22,32 @@ import SwiftUI
 
 extension AppModel {
     /// Menu items for these track ids (in display order).
-    func trackMenu(_ ids: [String], extra: [TrackMenuItem] = []) -> [TrackMenuItem] {
+    func trackMenu(_ ids: [String], leadingExtra: [TrackMenuItem] = [], extra: [TrackMenuItem] = []) -> [TrackMenuItem] {
         TrackMenuProbe.builds += 1
         guard let first = ids.first, let t = library.track(id: first) else { return [] }
         let n = ids.count
-        var items: [TrackMenuItem] = [
+        var items: [TrackMenuItem] = []
+        if !leadingExtra.isEmpty {
+            items += leadingExtra
+            items.append(.divider)
+        }
+        items += [
             .action(n == 1 ? L("tm.play", en: "Play") : L("tm.playN", en: "Play {n} Tracks", ["n": n]),
                     symbol: "play.fill") { [player] in player.play(ids: ids) },
             .action(L("tm.playNext", en: "Play Next"), symbol: "text.line.first.and.arrowtriangle.forward") { [player] in player.playNext(ids) },
             .action(L("tm.addQueue", en: "Add to Queue"), symbol: "text.append") { [player] in player.addToQueue(ids) },
             .action(L("tm.audition", en: "Audition"), symbol: "ear", enabled: n == 1) { [player] in player.audition(first) },
+        ]
+        if router.route.screen != .perform, leadingExtra.isEmpty {
+            let deckItems: [TrackMenuItem] = (0..<4).map { d in
+                .action(PerfS.loadOn(d), symbol: "\(performDeckLetter(d).lowercased()).square", enabled: n == 1) { [router] in
+                    PerformModel.shared.load(first, deck: d)
+                    router.go(.perform)
+                }
+            }
+            items.append(.submenu(L("tm.loadToDeck", en: "Load to Deck"), symbol: "opticaldisc", deckItems))
+        }
+        items += [
             .divider,
             addToPlaylistSubmenu(ids),
         ]
@@ -55,16 +71,25 @@ extension AppModel {
             .action(L("showOnMap"), symbol: "circle.hexagongrid") { [router] in router.go(.map, "track:\(t.index)") },
             .action(L("tm.tree", en: "Explore in Tree"), symbol: "point.3.connected.trianglepath.dotted") { [router] in router.go(.tree, "track:\(t.index)") },
         ]
-        items.append(.divider); items += LightModel.shared.menuItems(ids)   // Lighting: generate / regenerate / remove
-        items += SVPQueue.shared.menuItems(ids)   // [video] Make Show Video…
-        items.append(.divider); items.append(StemsQueue.shared.menuItem(ids))   // Stems: prepare for the whole selection (StemsQueue.swift)
+        var prep: [TrackMenuItem] = []
+        let lightItems = LightModel.shared.menuItems(ids)
+        if !lightItems.isEmpty { prep += lightItems }
+        let videoItems = SVPQueue.shared.menuItems(ids)
+        if !videoItems.isEmpty {
+            if !prep.isEmpty { prep.append(.divider) }
+            prep += videoItems
+        }
+        if !prep.isEmpty { prep.append(.divider) }
+        prep.append(StemsQueue.shared.menuItem(ids))
+        items.append(.divider)
+        items.append(.submenu(L("tm.prepare", en: "Prepare"), symbol: "sparkles", prep))
         if !extra.isEmpty { items.append(.divider); items += extra }
         return items
     }
 
     /// Same menu from track indices (`Track.index`, what search / map / discover use).
-    func trackMenu(indices: [Int], extra: [TrackMenuItem] = []) -> [TrackMenuItem] {
-        trackMenu(library.tracks(indices: indices).map(\.id), extra: extra)
+    func trackMenu(indices: [Int], leadingExtra: [TrackMenuItem] = [], extra: [TrackMenuItem] = []) -> [TrackMenuItem] {
+        trackMenu(library.tracks(indices: indices).map(\.id), leadingExtra: leadingExtra, extra: extra)
     }
 
     /// Select the tracks' files in Finder (paths from /api/track/info; files are only read).
@@ -108,7 +133,7 @@ extension AppModel {
             let all: Bool
             if set.count == 1, let only = set.first, p.ids.count <= 64 { all = p.ids.contains(only) }
             else { all = set.isSubset(of: AddToPlaylistCache.ids(p)) }
-            items.append(.action("\(all ? "✓ " : "")\(label)  (\(p.ids.count))") { [playlists] in playlists.add(ids, to: p.id) })
+            items.append(.action("\(label)  (\(p.ids.count))", symbol: all ? "checkmark" : nil) { [playlists] in playlists.add(ids, to: p.id) })
         }
         return .submenu(L("addToN", ["n": ids.count]).replacingOccurrences(of: "＋ ", with: ""), symbol: "text.badge.plus", items)
     }

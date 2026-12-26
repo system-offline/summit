@@ -1146,11 +1146,12 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
 
     private func menuItems(_ ids: [String], editable: Playlist?) -> [TrackMenuItem] {
         guard let app else { return [] }
+        var leading: [TrackMenuItem] = []
         var extra: [TrackMenuItem] = []
         let model = self.model
         if let first = ids.first {
             for d in 0..<model.deckCount {
-                extra.append(.action(PerfS.loadOn(d), symbol: "\(performDeckLetter(d).lowercased()).square") { model.load(first, deck: d) })
+                leading.append(.action(PerfS.loadOn(d), symbol: "\(performDeckLetter(d).lowercased()).square") { model.load(first, deck: d) })
             }
             extra.append(.action(PerfS.newFromSelection(ids.count), symbol: "plus.rectangle.on.rectangle") { [weak self] in self?.newPlaylist(ids) })
         }
@@ -1167,7 +1168,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             let pl = playlists
             extra.append(.action(PerfS.removeFrom(p.name), symbol: "minus.circle", key: "⌫") { pl?.remove(trackIDs: Set(ids), from: p.id) })
         }
-        return app.trackMenu(ids, extra: extra)
+        return app.trackMenu(ids, leadingExtra: leading, extra: extra)
     }
 
     private func newPlaylist(_ ids: [String]) {
