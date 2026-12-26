@@ -146,7 +146,7 @@ struct LibraryView: View, Equatable {
                         model.undoManager.beginUndoGrouping()
                         for id in new { library.setLiked(id, true) }
                         model.undoManager.endUndoGrouping()
-                        model.toasts.show(Strings.libLikedN(new.count), undo: { model.undoManager.undo() })
+                        model.toasts.show(Strings.libLikedN(new.count), undoing: model.undoManager)
                     }
                 }
             }

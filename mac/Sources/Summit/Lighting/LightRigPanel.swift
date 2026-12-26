@@ -65,7 +65,7 @@ struct LightRigPanel: View {
                 Menu(L("rig.rename", en: "Rename")) { ForEach(others, id: \.self) { n in Button(n + "…") { begin(.rename(n)) } } }.disabled(others.isEmpty)
                 Menu(L("rig.delete", en: "Delete")) {
                     ForEach(others, id: \.self) { n in
-                        Button(n) { if rig.rename(n, to: nil) { m.app?.toasts.show(L("rig.deleted", en: "Deleted {n}", ["n": n]), undo: { m.app?.undoManager.undo() }) } }
+                        Button(n) { if rig.rename(n, to: nil) { m.app?.toasts.show(L("rig.deleted", en: "Deleted {n}", ["n": n]), undoing: m.app?.lightUndo) } }
                     }
                 }.disabled(others.isEmpty)
             } label: {

@@ -537,7 +537,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
         app.undoManager.beginUndoGrouping()
         for id in new { library.setLiked(id, true) }
         app.undoManager.endUndoGrouping()
-        app.toasts.show(Strings.libLikedN(new.count), undo: { [app] in app.undoManager.undo() })
+        app.toasts.show(Strings.libLikedN(new.count), undoing: app.undoManager)
     }
     func toggleTagPanel() { TagPanelPrefs.toggle() }
     func toggleTagsColumn() { browse.showTags.toggle() }

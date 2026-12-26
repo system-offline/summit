@@ -341,8 +341,8 @@ final class SVPQueue {
             for m in moved { try? fm.moveItem(at: m.to, to: m.from) }
             self?.refreshFilms()
         }
-        app?.undoManager.registerUndo(withTarget: self) { _ in MainActor.assumeIsolated { restore() } }
-        app?.undoManager.setActionName(SVPS.deleteAction(n))
+        app?.lightUndo.registerUndo(withTarget: self) { _ in MainActor.assumeIsolated { restore() } }
+        app?.lightUndo.setActionName(SVPS.deleteAction(n))
         app?.toasts.show(SVPS.deleted(n), undo: restore)
     }
 

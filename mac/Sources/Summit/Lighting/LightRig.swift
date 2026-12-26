@@ -302,7 +302,7 @@ struct LightRigCheck: Equatable {
     }
 
     private func registerUndo(_ n: String, _ data: Data, _ what: String) {
-        guard let undo = light.app?.undoManager else { return }
+        guard let undo = light.app?.lightUndo else { return }
         undo.registerUndo(withTarget: self) { m in
             MainActor.assumeIsolated {
                 let url = LightRigFile.file(n)
@@ -358,7 +358,7 @@ struct LightRigCheck: Equatable {
     }
 
     private func undoFiles(_ files: [(URL, Data?)], _ what: String) {
-        guard let undo = light.app?.undoManager else { return }
+        guard let undo = light.app?.lightUndo else { return }
         undo.registerUndo(withTarget: self) { m in
             MainActor.assumeIsolated {
                 let now = files.map { ($0.0, try? Data(contentsOf: $0.0)) }

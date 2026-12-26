@@ -87,22 +87,21 @@ struct TagChipGrid: NSViewRepresentable {
 /// Undoable tag actions (Settings › Tags).
 @MainActor struct TagManageActions {
     let app: AppModel
-    private var undo: @MainActor () -> Void { { [weak app] in app?.undoManager.undo() } }
     func recolor(_ t: TagInfo, _ hex: String) { Task { await app.tags.update(t.id, color: hex) } }
     func rename(_ t: TagInfo, _ name: String) {
         let n = name.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty, n != t.name else { return }
-        Task { if await app.tags.update(t.id, name: n) { app.toasts.show(TagMS.renamed(n), undo: undo) } }
+        Task { if await app.tags.update(t.id, name: n) { app.toasts.show(TagMS.renamed(n), undoing: app.undoManager) } }
     }
     func move(_ t: TagInfo, _ c: TagCategory) {
-        Task { if await app.tags.update(t.id, category: c.id) { app.toasts.show(TagMS.moved(t.name, c.name), undo: undo) } }
+        Task { if await app.tags.update(t.id, category: c.id) { app.toasts.show(TagMS.moved(t.name, c.name), undoing: app.undoManager) } }
     }
     func merge(_ t: TagInfo, into o: TagInfo) {
-        Task { if await app.tags.merge(t.id, into: o.id) { app.toasts.show(TagMS.merged(t.name, o.name), undo: undo) } }
+        Task { if await app.tags.merge(t.id, into: o.id) { app.toasts.show(TagMS.merged(t.name, o.name), undoing: app.undoManager) } }
     }
     func delete(_ t: TagInfo) {
         let n = app.tags.count(of: t.id)
-        Task { if await app.tags.delete(t.id) { app.toasts.show(TagMS.deleted(t.name, n), undo: undo) } }
+        Task { if await app.tags.delete(t.id) { app.toasts.show(TagMS.deleted(t.name, n), undoing: app.undoManager) } }
     }
     func menu(_ t: TagInfo) -> [TrackMenuItem] {
         let s = app.tags

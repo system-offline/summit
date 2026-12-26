@@ -111,7 +111,7 @@ public final class PairStore {
                 }
             }
             if announce, before == nil {
-                toasts?.show(T("pr.added", "Remembered: these two mix well"), undo: { [weak self] in self?.undoManager?.undo() })
+                toasts?.show(T("pr.added", "Remembered: these two mix well"), undoing: undoManager)
             }
             return p
         } catch {
@@ -141,7 +141,7 @@ public final class PairStore {
     public func remove(_ p: TrackPair, announce: Bool = true) {
         set(pairs.filter { $0.id != p.id })
         register(T("pr.u.remove", "Forget Pair")) { s in s.restoreNow(p) }
-        if announce { toasts?.show(T("pr.removed", "Forgot the pair"), undo: { [weak self] in self?.undoManager?.undo() }) }
+        if announce { toasts?.show(T("pr.removed", "Forgot the pair"), undoing: undoManager) }
         Task {
             do { let _: JSONValue = try await api.delete("/api/pairs/\(p.id)") } catch {
                 await load()
@@ -190,7 +190,7 @@ public final class PairStore {
         guard let n: TrackPair = try? await api.post("/api/pairs/\(s.id)/status", ["status": "confirmed"]) else { return }
         set(pairs.filter { $0.id != n.id } + [n], suggestions.filter { $0.id != s.id })
         register(T("pr.u.confirm", "Confirm Pair")) { st in Task { await st.setStatus(s, "suggested") } }
-        toasts?.show(T("pr.confirmed", "Remembered: these two mix well"), undo: { [weak self] in self?.undoManager?.undo() })
+        toasts?.show(T("pr.confirmed", "Remembered: these two mix well"), undoing: undoManager)
     }
 
     /// Not a pair: it won't be suggested again. Undo brings it back.

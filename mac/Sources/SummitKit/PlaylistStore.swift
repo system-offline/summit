@@ -118,7 +118,7 @@ public final class PlaylistStore {
                              updated: Date().timeIntervalSince1970, folder: folder)
             playlists.insert(p, at: min(max(position ?? playlists.count, 0), playlists.count))
             if undoable { registerUndo(Self.text(.newPlaylist)) { s in s.delete(r.id, announce: false) } }
-            if announce { toasts?.show(T("pl.created", "Created “{name}”", ["name": name]), undo: { [weak self] in self?.undoManager?.undo() }) }
+            if announce { toasts?.show(T("pl.created", "Created “{name}”", ["name": name]), undoing: undoManager) }
             return r.id
         } catch {
             toasts?.error(error, prefix: T("pl.createFailed", "Couldn't create “{name}”", ["name": name]))
@@ -142,7 +142,7 @@ public final class PlaylistStore {
         guard let p = playlist(id), let at = playlists.firstIndex(of: p) else { return }
         playlists.remove(at: at)
         registerUndo(Self.text(.delete)) { s in s.restore(p, at: at) }
-        if announce { toasts?.show(T("pl.deleted", "Deleted “{name}”", ["name": p.name]), undo: { [weak self] in self?.undoManager?.undo() }) }
+        if announce { toasts?.show(T("pl.deleted", "Deleted “{name}”", ["name": p.name]), undoing: undoManager) }
         enqueue(id) { [api] in
             do { try await api.deletePlaylist(self.server(id)) } catch {
                 self.playlists.insert(p, at: min(at, self.playlists.count))
@@ -288,7 +288,7 @@ public final class PlaylistStore {
                 playlists.append(Playlist(id: r.id, name: name, kind: "smart", data: ["rules": rules.stored], version: r.version ?? 1, folder: folder))
             }
             registerUndo(Self.text(.newPlaylist)) { s in s.delete(r.id, announce: false) }
-            toasts?.show(T("pl.created", "Created “{name}”", ["name": name]), undo: { [weak self] in self?.undoManager?.undo() })
+            toasts?.show(T("pl.created", "Created “{name}”", ["name": name]), undoing: undoManager)
             return r.id
         } catch {
             toasts?.error(error, prefix: T("pl.createFailed", "Couldn't create “{name}”", ["name": name]))
@@ -365,7 +365,7 @@ public final class PlaylistStore {
         for k in playlists.indices where playlists[k].folder == id { playlists[k].folder = f.parent; playlists[k].version += 1 }
         for k in folders.indices where folders[k].parent == id { folders[k].parent = f.parent }
         registerUndo(Self.text(.deleteFolder)) { s in s.restoreFolder(f, kids: kids, subs: subs) }
-        if announce { toasts?.show(T("pl.folderDeleted", "Deleted folder “{name}”", ["name": f.name]), undo: { [weak self] in self?.undoManager?.undo() }) }
+        if announce { toasts?.show(T("pl.folderDeleted", "Deleted folder “{name}”", ["name": f.name]), undoing: undoManager) }
         enqueue(-id - 1) { [api] in
             do { try await api.deleteFolder(id) } catch {
                 (self.playlists, self.folders) = snapshot
@@ -459,7 +459,7 @@ public final class PlaylistStore {
         mutate(&playlists[k])
         if before.data?["rekordbox"] != nil { playlists[k].data = Self.following(before.data, version: following ? before.version : -1) }
         registerUndo(action) { s in undo(s, followed) }
-        if let toast { toasts?.show(toast, undo: { [weak self] in self?.undoManager?.undo() }) }
+        if let toast { toasts?.show(toast, undoing: undoManager) }
         enqueue(id) { [api] in
             let base = self.place(id).map { self.playlists[$0].version } ?? before.version
             do {

@@ -146,11 +146,11 @@ extension LightModel {
         updateShow(id)
         let after = try? Data(contentsOf: url)
         registerShowUndo(id, before: before, after: after, name: done ?? L("light.edit.undo", en: "Light Show Edit"))
-        if let done { app?.toasts.show(done, undo: { [weak self] in self?.app?.undoManager.undo() }) }
+        if let done { app?.toasts.show(done, undoing: app?.lightUndo) }
     }
 
     private func registerShowUndo(_ id: String, before: Data?, after: Data?, name: String) {
-        guard let um = app?.undoManager else { return }
+        guard let um = app?.lightUndo else { return }
         um.registerUndo(withTarget: self) { m in
             MainActor.assumeIsolated {
                 m.writeShow(id, before)
