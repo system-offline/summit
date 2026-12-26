@@ -11,21 +11,14 @@ import SwiftUI
     static let controlsKey = "perform.focus.controls", mixKey = "perform.focus.mix", sidebarWasKey = "perform.focus.sidebarWas"
     static let lanesKey = "perform.focus.lanes"
 
-    /// "Hide controls my controller has".
-    enum Hide: Int, CaseIterable, Sendable { case auto = 0, show = 1, hide = 2 }
+    /// Which mixer view Perform shows. Only the user changes it: controllers coming and going don't.
+    enum Hide: Int, CaseIterable, Sendable { case show = 1, hide = 2 }   // (0 was "when a controller is connected": as if never set)
     /// What a controller covers with its own knobs, keys and faders.
     enum Part: CaseIterable, Sendable { case mixer, tempo, transport, pads, loops, beatFX, slip, quantize, keylock }
 
-    /// Chosen in Settings only. A change there drops what the top bar's key did.
-    var hide: Hide { didSet { if hide != oldValue { FastPrefs.store.set(hide.rawValue, forKey: Self.controlsKey); keyOverride = nil; lost = false } } }
+    /// Internal (`show`) or External Mixer view. Settings, View and ⌥⌘C all set this one value; it is kept.
+    var hide: Hide { didSet { if hide != oldValue { FastPrefs.store.set(hide.rawValue, forKey: Self.controlsKey) } } }
     private(set) var mix: Bool { didSet { if mix != oldValue { ShellPrefs.focusChanged() } } }
-    /// The top bar's key / ⌥⌘C: what shows now, over the setting. In memory: gone when the setting changes and at the
-    /// next launch. A controller coming keeps it; one going only drops a "hidden".
-    private(set) var keyOverride: Bool?
-    /// The controller went away while the audio ran (a cable out): its faders, EQ, crossfader and tempo have to be on
-    /// screen now, whatever the setting says, until it is back or the user hides them.
-    private(set) var lost = false
-    @ObservationIgnored private var lastConnected: Bool?
     /// The big scrolling waveforms across the top ("Scrolling waveforms"). Off: each deck's whole-track waveform is
     /// the only one and is drawn taller; the room goes to the track list, and nothing is drawn for the lanes.
     var lanes: Bool { didSet { if lanes != oldValue { FastPrefs.store.set(lanes, forKey: Self.lanesKey) } } }
@@ -67,18 +60,11 @@ import SwiftUI
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
         lanes = FastPrefs.read(Self.lanesKey) ?? Self.lanesUntouched
-        hideOverride = nil; mixOverride = nil; keyOverride = nil; lost = false; lastConnected = nil; lanesOverride = nil; browse = false; browseOverride = nil
+        hideOverride = nil; mixOverride = nil; lanesOverride = nil; browse = false; browseOverride = nil
     }
 
     // MARK: the rule
 
-    static func hidden(_ h: Hide, connected: Bool) -> Bool {
-        switch h {
-        case .auto: return connected
-        case .show: return false
-        case .hide: return true
-        }
-    }
     /// What `unit` has on its own surface; nil (no unit known): what every DJ controller has.
     static func covered(by unit: CtlLayout?) -> Set<Part> {
         var out: Set<Part> = [.mixer, .tempo, .transport, .pads, .loops]
@@ -90,34 +76,18 @@ import SwiftUI
         return out
     }
 
-    /// A controller is really plugged in (or the XDJ-AZ is live). A pretended one (`CtlView.pretend`: tests, pictures of
-    /// a controller's view) doesn't fold anything by itself.
-    var connected: Bool { let m = PerformModel.shared; return m.midi.connected || m.az?.live == true }
-    /// The unit whose surface decides what folds away: the one plugged in, else the controller view's.
+    /// The unit whose missing keys a deck's line offers: the one plugged in, else the controller view's.
     var unit: CtlLayout? { CtlView.shared.connected ?? CtlView.shared.now }
-    /// What shows with the key untouched: the setting, but never hidden while a controller is lost.
-    var ruleHidden: Bool { !lost && Self.hidden(hide, connected: connected) }
-    var controlsHidden: Bool { hideOverride ?? keyOverride ?? ruleHidden }
-    /// A controller came or went (called by the screen whenever it follows a change). Gone: the controls show at once.
-    /// Back: the setting's rule again, or what the user chose with the key meanwhile. `audio` off: nothing to lose.
-    func note(connected c: Bool, audio: Bool = true) {
-        guard audio else { lastConnected = nil; if lost { lost = false }; return }
-        if lastConnected == true, !c {
-            lost = true
-            if keyOverride == true { keyOverride = nil }
-        } else if c, lost { lost = false }
-        lastConnected = c
-    }
+    var controlsHidden: Bool { hideOverride ?? (hide == .hide) }
     var covered: Set<Part> { Self.covered(by: unit) }
     var mixOn: Bool { mixOverride ?? mix }
 
     // MARK: actions
 
-    /// The top bar's key and ⌥⌘C: they come back (or go) now. The setting is not touched.
+    /// View › Internal Mixer and ⌥⌘C: the setting itself.
     func toggleControls() {
         if hideOverride != nil { hideOverride = !controlsHidden; return }
-        let want = !controlsHidden
-        keyOverride = want == ruleHidden ? nil : want
+        hide = controlsHidden ? .show : .hide
     }
     /// ⌥⌘F. The sidebar's own state is not touched: the shell hides it on Perform while this is on (`ShellPrefs`).
     func setMix(_ on: Bool) {
@@ -159,13 +129,12 @@ import SwiftUI
     static var menuMix: String { L("perform.focus.menu.mix", en: "Mix Focus") }
     static var section: String { L("perform.focus.section", en: "Perform screen") }
     static var sectionHelp: String { L("perform.focus.section.h", en: "How much Perform shows while you mix. Nothing here changes the sound.") }
-    static var hideTitle: String { L("perform.focus.hide", en: "Hide controls my controller has") }
-    static var hideHelp: String { L("perform.focus.hide.h", en: "EQ, faders, tempo, CUE / PLAY, pads, loops and effect controls fold into one line of state per deck, and the waveforms get the room. This is the only place that decides it. The Controls key in Perform's top bar (⌥⌘C) only shows or hides them for now; changing this, or the next launch, goes back to what is chosen here. If your controller drops out while the audio is on, they always come up at once and stay until it is back.") }
+    static var hideTitle: String { L("perform.focus.mixerView", en: "Mixer view") }
+    static var hideHelp: String { L("perform.focus.mixerView.h", en: "Internal Mixer shows the faders, EQ, tempo sliders and effect controls on screen. External Mixer hides them and gives the waveforms the room. It stays as you set it, whatever is plugged in. The View menu in Perform's top bar and ⌥⌘C change it too.") }
     static func hideOption(_ h: PerformFocus.Hide) -> String {
         switch h {
-        case .show: return L("perform.focus.hide.never", en: "Always show")
-        case .auto: return L("perform.focus.hide.auto", en: "Hide when a controller is connected")
-        case .hide: return L("perform.focus.hide.always", en: "Always hide")
+        case .show: return viewSettingsIntMixer
+        case .hide: return L("perform.focus.mixerView.ext", en: "External Mixer")
         }
     }
     static var mixTitle: String { L("perform.focus.mixToggle", en: "Mix focus (on Perform: hide the sidebar; with scrolling waveforms shown, five rows of tracks and bigger waveforms)") }
@@ -385,7 +354,7 @@ struct PerformFocusHideRow: View {
             HStack(spacing: 12) {
                 Text(FocusS.hideTitle).font(Typo.body(12.5))
                 Segmented(selection: Binding(get: { f.hide }, set: { f.hide = $0 }),
-                          options: [PerformFocus.Hide.show, .auto, .hide].map { ($0, FocusS.hideOption($0)) }, compact: true)
+                          options: PerformFocus.Hide.allCases.map { ($0, FocusS.hideOption($0)) }, compact: true)
                     .uiAnchor("settings.perform.hideControls")
             }
             Text(FocusS.hideHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)

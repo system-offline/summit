@@ -6,7 +6,7 @@ import Testing
 @testable import Summit
 
 /// [mixfocus] Folding the controls a controller has, and Mix focus:
-/// - which parts fold for which controller, and when (the setting × a controller being there);
+/// - which parts a controller covers, and the mixer view as a plain setting;
 /// - the folded deck's line says what is on, and offers only the keys the controller lacks;
 /// - at 1512x982 beside the sidebar the lanes grow by at least 60 pt with two decks, no control is left showing,
 ///   and unfolding puts every frame back exactly;
@@ -16,10 +16,6 @@ extension UIQA {
     @Test func whichControlsFoldForWhichController() {
         typealias F = PerformFocus
         #expect(F.untouched == .show, "a bare test process shows everything unless a test asks")
-        #expect(!F.hidden(.auto, connected: false))
-        #expect(F.hidden(.auto, connected: true))
-        #expect(!F.hidden(.show, connected: true))
-        #expect(F.hidden(.hide, connected: false))
         let common: Set<F.Part> = [.mixer, .tempo, .transport, .pads, .loops]
         #expect(F.covered(by: .flx10) == common.union([.beatFX, .slip, .quantize, .keylock]))
         #expect(F.covered(by: .xdjaz) == common.union([.slip, .quantize, .keylock]), "the XDJ-AZ's effects are its own: no strip to fold")
@@ -237,66 +233,23 @@ extension UIQA {
         }
     }
 
-    @Test func theControlsKeyNeverWritesTheSetting() async throws {
+    /// The mixer view is one plain setting: the key sets it, it is kept, and an old "when a controller is connected" reads
+    /// as never set.
+    @Test func theMixerViewIsAPlainSetting() async throws {
         try await SharedStateGate.run {
         try await PerformLayoutTests.withDefaults {
             let f = PerformFocus.shared
             defer { f.reload() }
             for setting in PerformFocus.Hide.allCases {
-                f.reload(); f.hide = setting
-                let stored: Int? = FastPrefs.read(PerformFocus.controlsKey)
-                let rule = f.ruleHidden
-                f.note(connected: false)
+                f.hide = setting; f.reload()
+                #expect(f.hide == setting && f.controlsHidden == (setting == .hide), "kept as chosen")
                 f.toggleControls()
-                #expect(f.controlsHidden == !rule, "the key flips what shows now")
-                #expect(f.hide == setting && FastPrefs.read(PerformFocus.controlsKey) == stored, "…and leaves the setting alone")
-                f.toggleControls()
-                #expect(f.controlsHidden == rule && f.keyOverride == nil)
-                f.toggleControls()
-                f.note(connected: true)   // a controller is plugged in
-                #expect(f.controlsHidden == !rule, "a controller coming keeps what the user chose by hand")
-                f.hide = PerformFocus.Hide(rawValue: (setting.rawValue + 1) % 3)!
-                #expect(f.keyOverride == nil, "choosing in Settings drops the key's override")
+                f.reload()
+                #expect(f.controlsHidden == (setting != .hide), "the key's change is kept too")
             }
-        }
-        }
-    }
-
-    /// D94. The cable drops: faders, EQ, crossfader and tempo at once, whatever the setting or the key said. Back: the
-    /// setting again, unless the user chose by hand.
-    @Test func aLostControllerBringsTheControlsUp() async throws {
-        try await SharedStateGate.run {
-        try await PerformLayoutTests.withDefaults {
-            let f = PerformFocus.shared
-            defer { f.reload() }
-            for setting in PerformFocus.Hide.allCases {
-                f.reload(); f.hide = setting
-                f.note(connected: false)
-                #expect(f.controlsHidden == (setting == .hide), "no controller yet: the setting alone")
-                f.note(connected: true)
-                f.note(connected: false)
-                #expect(!f.controlsHidden, "\(setting): nothing to mix with after the cable dropped")
-                f.toggleControls()
-                #expect(f.controlsHidden, "the user can still hide them")
-                f.toggleControls()
-                f.note(connected: true)
-                #expect(f.controlsHidden == PerformFocus.hidden(setting, connected: f.connected), "back: the setting")
-                // shown by hand, then plugged in; hidden by hand, then unplugged
-                f.reload(); f.hide = .hide
-                f.note(connected: false); f.toggleControls(); f.note(connected: true)
-                #expect(!f.controlsHidden, "shown by hand: a connect hid them again")
-                f.note(connected: false); f.note(connected: true)
-                #expect(!f.controlsHidden)
-                f.reload(); f.hide = .show
-                f.note(connected: true); f.toggleControls()
-                #expect(f.controlsHidden)
-                f.note(connected: false)
-                #expect(!f.controlsHidden, "hidden by hand while it was there: it is gone now")
-                // Stop audio is not a lost cable.
-                f.reload(); f.hide = .hide
-                f.note(connected: true); f.note(connected: false, audio: false); f.note(connected: false)
-                #expect(f.controlsHidden)
-            }
+            FastPrefs.store.set(0, forKey: PerformFocus.controlsKey)
+            f.reload()
+            #expect(f.hide == PerformFocus.untouched)
         }
         }
     }

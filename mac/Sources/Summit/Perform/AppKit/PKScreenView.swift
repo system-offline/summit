@@ -311,7 +311,7 @@ import SwiftUI
         if let v = fxStrip {
             // [mixfocus] Folded controls: the strip shows its one-line summary (what is on, on which deck).
             let pf = PerformFocus.shared
-            let fold = pf.controlsHidden && pf.covered.contains(.beatFX)
+            let fold = pf.controlsHidden
             let wanted = ui.fxOverride ?? PKPrefs.shared.fxOpen
             let open = wanted && !fold
             // [mixfocus] The help sentence is the strip's tooltip; only a warning (an effect that needs stems) takes a line.
@@ -336,7 +336,6 @@ import SwiftUI
             needsLayout = true
         }
         let pf = PerformFocus.shared   // [mixfocus]
-        pf.note(connected: pf.connected, audio: model.audioOn)
         let sl = pf.controlsHidden, fo = pf.mixOn, lo = pf.lanesOn, br = pf.browseOn
         if lo != lanesOn { lanesOn = lo; suspendLanes(); needsLayout = true }
         if sl != slim || fo != focus || br != browse { slim = sl; focus = fo; browse = br; needsLayout = true }
