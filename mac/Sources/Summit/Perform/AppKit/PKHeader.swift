@@ -161,6 +161,7 @@ import SwiftUI
 @MainActor final class PKHeaderView: PKView {
     let model: PerformModel
     let ui: PerformScreenUI
+    private let state: PKScreenState
     private let hint = PKLabel(PerfS.pageHint, font: PKFont.body(11.5), color: PKColor.muted)
     private let rec: PKIsland
     /// [swperf] The record controls' size as laid out: the island measured itself before the time and level were in, so the
@@ -184,9 +185,9 @@ import SwiftUI
     private let sideIcon: PKIconButton
     private let sideFlat: PKFlatButton
     private let audio: PKFlatButton
-    /// [mixfocus] External/Internal mixer toggle, scrolling waveforms, full-height browse, and Mix focus.
-    private let controlsKey = PKFlatButton(FocusS.extMixer, icon: "slider.horizontal.3", kind: .outline) { PerformFocus.shared.toggleControls() }
-    private let lanesKey = PKFlatButton(FocusS.lanes, icon: "waveform", kind: .ghost) { PerformFocus.shared.toggleLanes() }
+    /// [mixfocus] View settings popover (waveforms & mixer mode), full-height browse, and Mix focus.
+    private let viewKey: PKFlatButton
+    private weak var viewPopover: NSPopover?
     private let browseKey = PKFlatButton(FocusS.browse, icon: "list.bullet", kind: .ghost) { PerformFocus.shared.toggleBrowse() }
     private let focusKey = PKFlatButton(FocusS.mix, icon: "arrow.up.left.and.arrow.down.right", kind: .ghost) { PerformFocus.shared.toggleMix() }
     private var showHint = true
@@ -196,7 +197,7 @@ import SwiftUI
     private var showStatusText = true
 
     init(model: PerformModel, ui: PerformScreenUI, state: PKScreenState) {
-        self.model = model; self.ui = ui
+        self.model = model; self.ui = ui; self.state = state
         weak var me: PKHeaderView?
         rec = state.island(PKRecSlot(ui: ui) { s in me?.recSize = s })
         ctl = PKFlatButton("", kind: .outline) { }
@@ -204,6 +205,7 @@ import SwiftUI
         sideIcon = PKIconButton("sidebar.left", size: 11, help: PerfS.sidebarHelp) { }
         sideFlat = PKFlatButton(PerfS.showPlaylists, icon: "sidebar.left", kind: .ghost) { }
         audio = PKFlatButton("", kind: .primary) { }
+        viewKey = PKFlatButton("", icon: "slider.horizontal.3", kind: .ghost) { }
         super.init(frame: .zero)
         me = self
         layer?.backgroundColor = PKColor.bg.cgColor
@@ -251,8 +253,10 @@ import SwiftUI
         samplerStop.help = SamplerS.stopHelp
         samplerStop.active = true
         samplerStop.isHidden = true
-        controlsKey.uiAnchor("perform.controlsKey"); focusKey.uiAnchor("perform.focusKey"); lanesKey.uiAnchor("perform.lanesKey"); browseKey.uiAnchor("perform.browseKey")
-        for v in [hint, rec, views, decks, status, ctl, samplerKey, samplerStop, sideIcon, sideFlat, audio, controlsKey, focusKey, lanesKey, browseKey] as [NSView] { addSubview(v) }
+        viewKey.help = FocusS.viewSettingsHelp
+        viewKey.action = { [weak self] in self?.toggleViewSettings() }
+        viewKey.uiAnchor("perform.viewSettings"); focusKey.uiAnchor("perform.focusKey"); browseKey.uiAnchor("perform.browseKey")
+        for v in [hint, rec, views, decks, status, ctl, samplerKey, samplerStop, sideIcon, sideFlat, audio, viewKey, focusKey, browseKey] as [NSView] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged), name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -342,10 +346,7 @@ import SwiftUI
         let ring = SamplerModel.shared.sounding && !CtlPads.shared.strip
         if ring != showStop { showStop = ring; needsLayout = true }
         // [mixfocus]
-        let pf = PerformFocus.shared, folded = pf.controlsHidden, mixOn = pf.mixOn, browseOn = pf.browseOn
-        controlsKey.active = folded
-        controlsKey.icon = folded ? "slider.horizontal.3" : "dial.low"
-        controlsKey.help = FocusS.controlsHelp(hidden: folded)
+        let pf = PerformFocus.shared, mixOn = pf.mixOn, browseOn = pf.browseOn
         focusKey.active = mixOn
         focusKey.help = FocusS.mixHelp(on: mixOn)
         browseKey.active = browseOn
@@ -355,13 +356,8 @@ import SwiftUI
         let teach = !(0..<model.deckCount).contains { model.decks[$0].loaded || model.loadingIDs[$0] != nil }
         let tight = n || squeezed || (teach && ui.width < 1400)
         tightByState = n || (teach && ui.width < 1400)
-        controlsKey.title = tight ? "" : (folded ? FocusS.extMixer : FocusS.intMixer)
         focusKey.title = tight ? "" : FocusS.mix
         browseKey.title = tight ? "" : FocusS.browse
-        let lanesOn = pf.lanesOn
-        lanesKey.active = lanesOn
-        lanesKey.help = FocusS.lanesHelp(on: lanesOn)
-        lanesKey.title = tight ? "" : FocusS.lanes
         if teach != showHint { showHint = teach; needsLayout = true }
         // audio
         audio.title = n ? "" : audioOn ? PerfS.stopAudio : PerfS.startAudio
@@ -371,21 +367,23 @@ import SwiftUI
         if stopArmed && audioOn { audio.title = RecModel.shared.isRecording ? PerfS.stopAudioRec : PerfS.stopAudioSure; audio.kind = .danger; audio.help = PerfS.stopAudioSureHelp }
         narrow = n; showSide = ss; showStatusText = st
         // re-laid out only when a width changed (the output state follows the engine; most changes are the load)
-        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, controlsKey.idealWidth, focusKey.idealWidth, lanesKey.idealWidth, browseKey.idealWidth, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
+        let sig = [n ? 1 : 0, ss ? 1 : 0, st ? 1 : 0, viewKey.idealWidth, focusKey.idealWidth, browseKey.idealWidth, ctl.idealWidth, samplerKey.idealWidth, audio.idealWidth, statusText.ideal.width, decks.isHidden ? 0 : decks.idealWidth, views.idealWidth]
         if sig != layoutSig { layoutSig = sig; needsLayout = true }
     }
+    private func toggleViewSettings() {
+        if let p = viewPopover, p.isShown { p.close(); return }
+        if PKPopover.justClosed(viewKey) { return }
+        viewPopover = PKPopover.show(PerformViewSettingsPopover(), state: state, from: viewKey, below: true, width: 310)
+    }
     private var layoutSig: [CGFloat] = []
-    /// [lanes] The view keys (Waves, Browse, Controls, Focus) drop their names when the bar is too full for them
+    /// [lanes] The view keys (Browse, Focus) drop their names when the bar is too full for them
     /// (e.g. "Stop sampler" showing), and take them back when there is room again.
     private var squeezed = false, tightByState = false, namedExtra: CGFloat = 0
     private func nameViewKeys(_ named: Bool) {
-        let folded = PerformFocus.shared.controlsHidden
-        controlsKey.title = named ? (folded ? FocusS.extMixer : FocusS.intMixer) : ""
         focusKey.title = named ? FocusS.mix : ""
-        lanesKey.title = named ? FocusS.lanes : ""
         browseKey.title = named ? FocusS.browse : ""
     }
-    private var viewKeysWidth: CGFloat { controlsKey.idealWidth + focusKey.idealWidth + lanesKey.idealWidth + browseKey.idealWidth }
+    private var viewKeysWidth: CGFloat { focusKey.idealWidth + browseKey.idealWidth }
 
     override func layout() {
         super.layout()
@@ -429,10 +427,9 @@ import SwiftUI
         statusChevron.place(in: CGRect(x: sw - cw.width, y: ((sh - cw.height) / 2).rounded(), width: cw.width, height: cw.height))
         if !decks.isHidden { right(decks, decks.idealWidth, decks.idealHeight) }
         right(views, views.idealWidth, views.idealHeight)
+        right(viewKey, viewKey.idealWidth, viewKey.idealHeight)
         right(focusKey, focusKey.idealWidth, focusKey.idealHeight)
         right(browseKey, browseKey.idealWidth, browseKey.idealHeight)
-        right(controlsKey, controlsKey.idealWidth, controlsKey.idealHeight)
-        right(lanesKey, lanesKey.idealWidth, lanesKey.idealHeight)
         let rf = recSize ?? rec.fit
         right(rec, rf.width, rf.height)
         show(samplerStop, showStop)

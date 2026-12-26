@@ -169,6 +169,12 @@ import SwiftUI
     static var menuLanes: String { L("perform.focus.menu.lanes", en: "Scrolling Waveforms") }
     static var lanesTitle: String { L("perform.focus.lanesToggle", en: "Scrolling waveforms") }
     static var lanesSettingHelp: String { L("perform.focus.lanesToggle.h", en: "The big waveforms across the top of Perform that scroll past the playhead, with the beat grid. Off: the track list gets their room, each deck's whole-track waveform is drawn taller, and nothing is drawn for them. The Waves key in Perform's top bar (⌥⌘L) switches it too.") }
+    static var viewSettingsTitle: String { L("perform.viewSettings.title", en: "View settings") }
+    static var viewSettingsHelp: String { L("perform.viewSettings.help", en: "View settings (waveforms & mixer mode)") }
+    static var viewSettingsLanes: String { L("perform.viewSettings.lanes", en: "Scrolling Waveforms") }
+    static var viewSettingsLanesSub: String { L("perform.viewSettings.lanes.sub", en: "Show beat-grid waveforms across top (⌥⌘L)") }
+    static var viewSettingsIntMixer: String { L("perform.viewSettings.intMixer", en: "Internal Mixer") }
+    static var viewSettingsIntMixerSub: String { L("perform.viewSettings.intMixer.sub", en: "Show software mixer & tempo sliders for Mac prep (⌥⌘C)") }
     // the state line
     static var sync: String { L("perform.focus.sync", en: "SYNC") }
     static var keyLock: String { L("perform.focus.keylock", en: "KEY LOCK") }
@@ -383,7 +389,7 @@ struct PerformFocusMixRow: View {
     private var f: PerformFocus { PerformFocus.shared }
     var body: some View {
         Toggle(FocusS.mixTitle, isOn: Binding(get: { f.mixOn }, set: { f.setMix($0) }))
-            .toggleStyle(.checkbox).font(Typo.body(12.5))
+            .toggleStyle(.switch).controlSize(.small).tint(Tokens.sign).font(Typo.body(12.5))
             .uiAnchor("settings.perform.mixFocus")
             .id("row.mixFocus")
     }
@@ -394,10 +400,62 @@ struct PerformFocusLanesRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
             Toggle(FocusS.lanesTitle, isOn: Binding(get: { f.lanesOn }, set: { if $0 != f.lanesOn { f.toggleLanes() } }))
-                .toggleStyle(.checkbox).font(Typo.body(12.5))
+                .toggleStyle(.switch).controlSize(.small).tint(Tokens.sign).font(Typo.body(12.5))
                 .uiAnchor("settings.perform.lanes")
             Text(FocusS.lanesSettingHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
         .id("row.lanes")
+    }
+}
+
+/// Compact Perform header popover for toggling display options (scrolling waveforms & internal/external mixer).
+struct PerformViewSettingsPopover: View {
+    private var f: PerformFocus { PerformFocus.shared }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(FocusS.viewSettingsTitle)
+                .labelStyle(10, color: Tokens.muted, tracking: 1.4)
+                .padding(.horizontal, Tokens.s3)
+                .padding(.vertical, Tokens.s2)
+            Rectangle().fill(Tokens.lineSoft).frame(height: 1)
+            row(
+                title: FocusS.viewSettingsLanes,
+                subtitle: FocusS.viewSettingsLanesSub,
+                anchor: "perform.viewSettings.lanes",
+                isOn: Binding(get: { f.lanesOn }, set: { if $0 != f.lanesOn { f.toggleLanes() } })
+            )
+            Rectangle().fill(Tokens.lineSoft).frame(height: 1)
+            row(
+                title: FocusS.viewSettingsIntMixer,
+                subtitle: FocusS.viewSettingsIntMixerSub,
+                anchor: "perform.viewSettings.internalMixer",
+                isOn: Binding(get: { !f.controlsHidden }, set: { if $0 != !f.controlsHidden { f.toggleControls() } })
+            )
+        }
+        .background(Tokens.panel)
+    }
+
+    private func row(title: String, subtitle: String, anchor: String, isOn: Binding<Bool>) -> some View {
+        HStack(alignment: .center, spacing: Tokens.s3) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Typo.body(12.5, .medium))
+                    .foregroundStyle(Tokens.text)
+                Text(subtitle)
+                    .font(Typo.small)
+                    .foregroundStyle(Tokens.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: Tokens.s2)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(Tokens.sign)
+                .accessibilityLabel(title)
+                .uiAnchor(anchor)
+        }
+        .padding(.horizontal, Tokens.s3)
+        .padding(.vertical, Tokens.s3)
     }
 }
