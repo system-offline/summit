@@ -204,5 +204,78 @@ extension UIQA {
             #expect(inA.draws > n, "a hidden screen never caught up")
         }
     }
+
+    @Test func tooltipsInVeiledSubtreeAreSuppressed() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 220), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 220)); root.wantsLayer = true
+            w.contentView = root
+            let veiledScreen = NSView(frame: root.bounds); veiledScreen.wantsLayer = true
+            let shownScreen = NSView(frame: root.bounds); shownScreen.wantsLayer = true
+            let veiledView = NSView(frame: NSRect(x: 20, y: 20, width: 80, height: 40))
+            let shownView = NSView(frame: NSRect(x: 120, y: 20, width: 80, height: 40))
+            veiledView.toolTip = "Key lock: change the tempo"
+            shownView.toolTip = "Library track"
+            veiledScreen.addSubview(veiledView)
+            shownScreen.addSubview(shownView)
+            root.addSubview(veiledScreen)
+            root.addSubview(shownScreen)
+            w.orderFront(nil)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            w.displayIfNeeded(); CATransaction.flush()
+
+            let mgrClass: AnyClass = try #require(NSClassFromString("NSToolTipManager"))
+            let sharedSel = NSSelectorFromString("sharedToolTipManager")
+            let mgr = try #require((mgrClass as AnyObject).perform(sharedSel)?.takeUnretainedValue())
+            let orderOutSel = NSSelectorFromString("orderOutToolTipsImmediately:")
+            let findTipSel = NSSelectorFromString("_findToolTipForView:passingTest:")
+            let displaySel = NSSelectorFromString("displayToolTip:")
+            let enteredSel = NSSelectorFromString("mouseEnteredToolTip:inWindow:withEvent:")
+            let normalVisibleSel = NSSelectorFromString("isNormalToolTipVisible")
+
+            let orderOutIMP = class_getMethodImplementation(object_getClass(mgr), orderOutSel)
+            let orderOut = unsafeBitCast(orderOutIMP, to: (@convention(c) (AnyObject, Selector, Bool) -> Void).self)
+            let findTipIMP = class_getMethodImplementation(object_getClass(mgr), findTipSel)
+            let findTip = unsafeBitCast(findTipIMP, to: (@convention(c) (AnyObject, Selector, NSView, @convention(block) (AnyObject) -> Bool) -> AnyObject?).self)
+            let visibleIMP = class_getMethodImplementation(object_getClass(mgr), normalVisibleSel)
+            let isVisible = unsafeBitCast(visibleIMP, to: (@convention(c) (AnyObject, Selector) -> Bool).self)
+
+            defer {
+                NSView.veiled(veiledScreen, false)
+                NSView.veiled(shownScreen, false)
+                orderOut(mgr, orderOutSel, true)
+            }
+            orderOut(mgr, orderOutSel, true)
+
+            let veiledTip = try #require(findTip(mgr, findTipSel, veiledView) { _ in true })
+            let shownTip = try #require(findTip(mgr, findTipSel, shownView) { _ in true })
+
+            NSView.veiled(veiledScreen, true)
+            // Look up IMPs after NSView.veiled installs the tooltip swizzles.
+            let enteredIMP = class_getMethodImplementation(object_getClass(mgr), enteredSel)
+            let mouseEntered = unsafeBitCast(enteredIMP, to: (@convention(c) (AnyObject, Selector, AnyObject, AnyObject?, AnyObject?) -> Void).self)
+
+            let before = SummitVeilTipsSkipped
+            _ = mgr.perform(displaySel, with: veiledTip)
+            #expect(SummitVeilTipsSkipped == before + 1, "displayToolTip: must skip views inside a veiled subtree")
+            #expect(!isVisible(mgr, normalVisibleSel), "veiled tooltip must not become visible")
+
+            mouseEntered(mgr, enteredSel, veiledTip, w, nil)
+            #expect(SummitVeilTipsSkipped == before + 2, "mouseEnteredToolTip:inWindow:withEvent: must skip views inside a veiled subtree")
+
+            let beforeShown = SummitVeilTipsSkipped
+            _ = mgr.perform(displaySel, with: shownTip)
+            #expect(SummitVeilTipsSkipped == beforeShown, "non-veiled tooltip must not be suppressed")
+
+            if isVisible(mgr, normalVisibleSel) {
+                NSView.veiled(shownScreen, true)
+                #expect(!isVisible(mgr, normalVisibleSel), "veiling a screen must dismiss any open tooltip immediately")
+            }
+        }
+    }
 }
 }

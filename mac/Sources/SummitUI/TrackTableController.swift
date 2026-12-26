@@ -105,28 +105,14 @@ public struct TrackTableSpec {
 /// Row and cell views made at idle time after launch, so the first visit to a track list and the first scroll past
 /// its initial rows don't create views on the frame path. Tables take from here when AppKit has no reusable view.
 @MainActor public enum TrackCellPool {
-    private static var texts: [TextCell] = []
-    private static var nums: [TextCell] = []
-    private static var likes: [LikeCell] = []
     private static var rowViews: [IceRowView] = []
     /// Made by the pool so far (tests).
     public static private(set) var made = 0
     /// Taken from the pool / made on demand because it was empty (tests: the frame path should only take).
     public static private(set) var taken = 0
     public static private(set) var missed = 0
-    public static var available: Int { texts.count + nums.count + likes.count + rowViews.count }
+    public static var available: Int { rowViews.count }
 
-    static func text(numeric: Bool) -> TextCell {
-        if numeric, let c = nums.popLast() { taken += 1; return c }
-        if !numeric, let c = texts.popLast() { taken += 1; return c }
-        missed += 1
-        return TextCell(identifier: .init(numeric ? "num" : "text"), numeric: numeric)
-    }
-    static func like() -> LikeCell {
-        if let c = likes.popLast() { taken += 1; return c }
-        missed += 1
-        return LikeCell(identifier: .init("like"))
-    }
     static func row() -> IceRowView {
         if let r = rowViews.popLast() { taken += 1; return r }
         missed += 1
@@ -144,8 +130,7 @@ public struct TrackTableSpec {
         DispatchQueue.main.asyncAfter(deadline: .now() + after) { step() }
     }
     /// One idle step (8 rows, well under a millisecond): true while the pool wants more.
-    /// [aklib] Rows draw their own text and heart (FastRowView): per row a row view; text cells only for the marked
-    /// titles (playing / lights / stems / pair), a few.
+    /// [aklib] Rows draw all text (including marked titles) and hearts directly in FastRowView.
     public static func prewarmStep(rows: Int? = nil) -> Bool {
         if let rows { wantRows = rows }
         if !warming {
@@ -156,12 +141,11 @@ public struct TrackTableSpec {
         for _ in 0..<8 {
             guard rowViews.count < wantRows else { warming = false; return false }
             let r = IceRowView(); r.identifier = .init("row"); rowViews.append(r)
-            if texts.count < 24 { texts.append(TextCell(identifier: .init("text"), numeric: false)) }
-            made += 1   // [aklib] no LikeCell: the row draws its heart
+            made += 1
         }
         return true
     }
 
     /// Tests: empty the pool.
-    public static func drain() { texts = []; nums = []; likes = []; rowViews = []; taken = 0; missed = 0; warming = false }
+    public static func drain() { rowViews = []; taken = 0; missed = 0; warming = false }
 }

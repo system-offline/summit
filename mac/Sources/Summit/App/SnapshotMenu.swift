@@ -12,6 +12,7 @@ enum SnapshotMenu {
     }
 
     static func table(in v: NSView) -> NSTableView? {
+        guard !v.isHidden && !NSView.isVeiled(v) else { return nil }
         if let t = v as? NSTableView, t.menu?.delegate != nil, t.numberOfRows > 0 { return t }
         for s in v.subviews { if let t = table(in: s) { return t } }
         return nil

@@ -386,10 +386,17 @@ public struct TrackTable: NSViewRepresentable {
         }
 
         @objc func badgesChanged() {
-            guard let table, let col = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == TrackColumn.title.rawValue }) else { return }
-            let vis = table.rows(in: table.visibleRect)
-            guard vis.length > 0 else { return }
-            table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(vis.location + vis.length, rows.count)), columnIndexes: [col])
+            refreshAvailableRows()
+        }
+
+        func refreshAvailableRows() {
+            guard let table else { return }
+            cellsToken += 1
+            table.enumerateAvailableRowViews { v, r in
+                if let rv = v as? IceRowView, self.rows.indices.contains(r) {
+                    self.fillCells(rv, row: r)
+                }
+            }
         }
 
         func update(_ p: TrackTable, force: Bool) {
@@ -415,11 +422,8 @@ public struct TrackTable: NSViewRepresentable {
                 table.sortDescriptors = p.sort.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
                 return
             } else if p.playingID != lastPlaying {
-                let changed = [lastPlaying, p.playingID].compactMap { $0 }.isEmpty ? [] : Array(places([lastPlaying, p.playingID].compactMap { $0 }).values)
                 lastPlaying = p.playingID
-                if !changed.isEmpty {
-                    table.reloadData(forRowIndexes: IndexSet(changed), columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
-                }
+                refreshAvailableRows()
             }
             syncSelectionAndReveal(p)
         }
@@ -447,6 +451,15 @@ public struct TrackTable: NSViewRepresentable {
             }
             Self.reload(table, from: previous, to: rows)
             lastPlaying = parent.playingID
+            if DiffProbe.last == .full {
+                table.enumerateAvailableRowViews { v, r in
+                    if let rv = v as? IceRowView, (rv.cellsRow != r || rv.cellsToken != self.cellsToken), self.rows.indices.contains(r) {
+                        self.fillCells(rv, row: r)
+                    }
+                }
+            } else {
+                refreshAvailableRows()
+            }
             syncSelectionAndReveal(parent)
         }
 
@@ -501,80 +514,49 @@ public struct TrackTable: NSViewRepresentable {
 
         public func tableView(_ tableView: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
             guard let col, let c = TrackColumn(rawValue: col.identifier.rawValue), rows.indices.contains(row) else { return nil }
-            let t = rows[row]
-            let playing = t.id == parent.playingID
-            if c == .liked {
-                // [aklib] The heart is drawn by the row (IceRowView.heart) and clicked through the table
-                // (IceTableView.mouseDown): a LikeCell was 3 layers per row (cell, button, image view), none opaque —
-                // most of what a scroll committed.
-                if let rv = tableView.rowView(atRow: row, makeIfNecessary: false) as? IceRowView, rv.cellsRow != row || rv.cellsToken != cellsToken {
-                    fillCells(rv, row: row)
-                }
-                return nil
-            }
             if c == .tags {   // [tagui]
                 let id = NSUserInterfaceItemIdentifier("tags")
                 let v = (tableView.makeView(withIdentifier: id, owner: nil) as? TagChipsCell) ?? TagChipsCell(identifier: id)
-                v.set(t.id)
+                v.set(rows[row].id)
                 return v
             }
-            // [aklib] Text is drawn by the row in one pass (FastRowView); only a title with marks (playing, lights,
-            // stems, pair) keeps its label view.
-            if !(c == .title && Self.marked(t, playing: playing)) {
-                if let rv = tableView.rowView(atRow: row, makeIfNecessary: false) as? IceRowView, rv.cellsRow != row || rv.cellsToken != cellsToken {
-                    fillCells(rv, row: row)
-                }
-                return nil
+            if let rv = tableView.rowView(atRow: row, makeIfNecessary: false) as? IceRowView, rv.cellsRow != row || rv.cellsToken != cellsToken {
+                fillCells(rv, row: row)
             }
-            let id = NSUserInterfaceItemIdentifier(c.numeric || c == .key || c == .format ? "num" : "text")
-            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? TextCell) ?? TrackCellPool.text(numeric: id.rawValue == "num")
-            let s: String
-            switch c {
-            case .index: s = String(row + 1)
-            case .title: s = t.title
-            case .artist: s = t.artist
-            case .album: s = TrackColumn.isUnknownAlbum(t.album) ? "–" : t.album
-            case .bpm: s = t.bpm.map(String.init) ?? ""
-            case .key: s = t.key ?? ""
-            case .time: s = t.durationText
-            case .added: s = t.added > 0 ? TextCell.date.string(from: Date(timeIntervalSince1970: Double(t.added))) : ""
-            case .format: s = t.ext.uppercased()
-            case .liked, .tags: s = ""
-            }
-            let faintDash = c == .album && s == "–"
-            let colColor: NSColor = playing
-                ? (c == .title ? NSTokens.hi : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : NSTokens.tube)
-                : (c == .title ? NSTokens.hi : c == .artist ? NSTokens.text : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : faintDash ? NSTokens.faint : NSTokens.muted)
-            cell.set(s, color: colColor,
-                     playingMark: playing && c == .title, lights: c == .title && TrackBadges.hasLights(t.id),
-                     stems: c == .title ? TrackBadges.stems(t.id) : nil, pair: c == .title ? TrackBadges.pair(t.id) : nil)
-            return cell
+            return nil
         }
 
         public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let id = NSUserInterfaceItemIdentifier("row")
             let v = (tableView.makeView(withIdentifier: id, owner: nil) as? IceRowView) ?? TrackCellPool.row()
-            v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
             fillCells(v, row: row)
             return v
         }
 
         /// [aklib] Bumped when what rows show changes (reloads): a row view's cells are recomputed once per token.
         var cellsToken = 0
-        @MainActor static func marked(_ t: Track, playing: Bool) -> Bool {
-            playing || TrackBadges.hasLights(t.id) || TrackBadges.stems(t.id) != nil || TrackBadges.pair(t.id) != nil
-        }
         /// [aklib] The heart of `row` was clicked: like / unlike (as LikeCell's button did).
         func toggleLike(row: Int) {
             guard rows.indices.contains(row) else { return }
             parent.onToggleLike?(rows[row])
         }
-        /// The row's text cells (FastRowView), as TextCell showed them.
+        /// Cached badge symbol images extracted from TrackBadges suffix attachments.
+        private static var badgeMarks: [String: [NSImage]] = [:]
+        private static func badgeMark(_ key: String, _ make: () -> NSAttributedString) -> [NSImage] {
+            if let m = badgeMarks[key] { return m }
+            var out: [NSImage] = []
+            let a = make()
+            a.enumerateAttribute(.attachment, in: NSRange(location: 0, length: a.length)) { v, _, _ in
+                if let img = (v as? NSTextAttachment)?.image { out.append(img) }
+            }
+            badgeMarks[key] = out
+            return out
+        }
+        /// The row's text cells (FastRowView), including marked and playing titles.
         func cells(_ row: Int) -> [FastRowView.Cell] {
             guard let table, rows.indices.contains(row) else { return [] }
             let t = rows[row]
             let playing = t.id == parent.playingID
-            let markedTitle = Self.marked(t, playing: playing)
             var out: [FastRowView.Cell] = []
             for col in table.tableColumns {
                 guard let c = TrackColumn(rawValue: col.identifier.rawValue), c != .tags else { continue }
@@ -582,7 +564,6 @@ public struct TrackTable: NSViewRepresentable {
                     out.append(FastRowView.Cell(column: col.identifier, text: "", font: TextCell.bodyFont, color: NSTokens.faint, tip: t.liked ? "Unlike" : "Like"))
                     continue
                 }
-                if c == .title && markedTitle { continue }
                 let s: String
                 switch c {
                 case .index: s = String(row + 1)
@@ -601,11 +582,29 @@ public struct TrackTable: NSViewRepresentable {
                 let color: NSColor = playing
                     ? (c == .title ? NSTokens.hi : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : NSTokens.tube)
                     : (c == .title ? NSTokens.hi : c == .artist ? NSTokens.text : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : faintDash ? NSTokens.faint : NSTokens.muted)
+                if c == .title {
+                    var marks: [NSImage] = []
+                    if TrackBadges.hasLights(t.id) { marks += Self.badgeMark("lights") { TrackBadges.lightsSuffix() } }
+                    if let b = TrackBadges.stems(t.id) { marks += Self.badgeMark("stems \(b)") { TrackBadges.stemsSuffix(b) } }
+                    if let b = TrackBadges.pair(t.id) { marks += Self.badgeMark("pair \(b)") { TrackBadges.pairSuffix(b) } }
+                    let attributed: NSAttributedString?
+                    if playing {
+                        let a = NSMutableAttributedString(string: "▶ ", attributes: [.foregroundColor: NSTokens.sign, .font: TextCell.markFont])
+                        a.append(NSAttributedString(string: s, attributes: [.foregroundColor: color, .font: TextCell.playingFont]))
+                        attributed = a
+                    } else {
+                        attributed = nil
+                    }
+                    out.append(FastRowView.Cell(column: col.identifier, text: s, font: playing ? TextCell.playingFont : TextCell.bodyFont,
+                                                color: color, trailing: marks, textInset: 0, attributed: attributed, centredBox: nil))
+                    continue
+                }
                 out.append(FastRowView.Cell(column: col.identifier, text: s, font: num ? TextCell.monoFont : TextCell.bodyFont, color: color, right: num, textInset: 0))   // TextCell: text 8 pt in (the label frame already carries its 2 pt)
             }
             return out
         }
         func fillCells(_ v: IceRowView, row: Int) {
+            v.playing = rows.indices.contains(row) && rows[row].id == parent.playingID
             v.cells = cells(row)
             v.heart = rows.indices.contains(row) ? rows[row].liked : nil
             v.cellsRow = row
@@ -1142,61 +1141,24 @@ final class IceRowView: FastRowView {
     override var isEmphasized: Bool { get { false } set {} }
     override func drawBackground(in dirtyRect: NSRect) {
         NSTokens.bg.setFill(); bounds.fill()
-        if playing { NSTokens.sign.withAlphaComponent(0.1).setFill(); bounds.fill() }
+        if playing { NSTokens.sign.withAlphaComponent(0.1).setFill(); bounds.fill(using: .sourceOver) }
         NSTokens.lineSoft.setFill()
-        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill(using: .sourceOver)
     }
     override func drawSelection(in dirtyRect: NSRect) {
-        NSTokens.selection.setFill(); bounds.fill()
+        NSTokens.bg.setFill(); bounds.fill()
+        NSTokens.selection.setFill(); bounds.fill(using: .sourceOver)
         NSTokens.sign.setFill()
         NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill()
     }
 }
 
-final class TextCell: NSTableCellView {
+enum TextCell {
     static let bodyFont = Typo.nsBody(12.5)
     static let monoFont = Typo.nsMono(11.5)
     static let markFont = Typo.nsBody(9)
     static let playingFont = Typo.nsBody(12.5, weight: .medium)
     static let date: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-    let label = FastLabel(labelWithString: "")
-    let numeric: Bool
-    var wasMarked = false
-    init(identifier: NSUserInterfaceItemIdentifier, numeric: Bool) {
-        self.numeric = numeric
-        super.init(frame: .zero)
-        self.identifier = identifier
-        label.font = numeric ? Self.monoFont : Self.bodyFont
-        label.lineBreakMode = .byTruncatingTail
-        label.cell?.truncatesLastVisibleLine = true
-        label.alignment = numeric ? .right : .left
-        addSubview(label)
-        textField = label
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    /// [aklists] Frames, not constraints: a constraint per label made every new row measure its text (NSTextField
-    /// intrinsic size) inside the window's constraint pass — ~40 % of each scroll frame at 100k rows.
-    override func layout() {
-        super.layout()
-        label.frame = label.frame(forAlignmentRect: FastLabel.centered(in: bounds, inset: 8, font: label.font))
-    }
-    func set(_ s: String, color: NSColor, playingMark: Bool, lights: Bool = false, stems: TrackStemsBadge? = nil, pair: TrackPairBadge? = nil) {
-        if playingMark || lights || stems != nil || pair != nil {
-            let a = NSMutableAttributedString(string: playingMark ? "▶ " : "", attributes: [.foregroundColor: NSTokens.sign, .font: Self.markFont])
-            a.append(NSAttributedString(string: s, attributes: [.foregroundColor: color, .font: playingMark ? Self.playingFont : Self.bodyFont]))
-            if lights { a.append(TrackBadges.lightsSuffix()) }   // Lighting: track has a light show
-            if let stems { a.append(TrackBadges.stemsSuffix(stems)) }   // Stems: cached / preparing
-            if let pair { a.append(TrackBadges.pairSuffix(pair)) }   // [library] pairs
-            let ps = NSMutableParagraphStyle(); ps.lineBreakMode = .byTruncatingTail   // one line, even with marks
-            a.addAttribute(.paragraphStyle, value: ps, range: NSRange(location: 0, length: a.length))
-            label.attributedStringValue = a
-            wasMarked = true
-        } else {
-            if wasMarked { label.font = numeric ? Self.monoFont : Self.bodyFont; wasMarked = false }
-            if label.stringValue != s { label.stringValue = s }
-            if label.textColor != color { label.textColor = color }
-        }
-    }
 }
 
 /// [aklists] A table label that never measures its text for Auto Layout: cells place it by frame, one line high.

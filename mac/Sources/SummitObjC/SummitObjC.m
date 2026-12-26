@@ -19,6 +19,7 @@ void SummitLogObjCExceptions(void) { previous = objc_setExceptionPreprocessor(su
 
 // MARK: - [uifix] layout tracer
 #import <AppKit/AppKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 static NSMutableDictionary<NSString *, NSNumber *> *traceCounts;
@@ -307,6 +308,61 @@ static void displayInstall(void) {
     layerDisplay = (void (*)(CALayer *, SEL))method_getImplementation(m);
     class_replaceMethod(c, @selector(display), (IMP)veilDisplay, method_getTypeEncoding(m));
 }
+
+// Veiled screens hide via CALayer while NSView.isHidden stays NO, so NSToolTipManager still tries to display their tooltips.
+static void (*tipDisplay)(id, SEL, id) = NULL;
+static void (*tipEntered)(id, SEL, id, id, id) = NULL;
+long SummitVeilTipsSkipped = 0;
+
+static BOOL tipIsVeiled(id tip) {
+    if (veilCount <= 0 || !NSThread.isMainThread || !tip) return NO;
+    SEL viewSel = @selector(view);
+    if (![tip respondsToSelector:viewSel]) return NO;
+    id v = ((id (*)(id, SEL))objc_msgSend)(tip, viewSel);
+    return [v isKindOfClass:NSView.class] && veiledAround((NSView *)v) != nil;
+}
+
+static void veilTipDisplay(id self, SEL cmd, id tip) {
+    if (tipIsVeiled(tip)) { SummitVeilTipsSkipped++; return; }
+    tipDisplay(self, cmd, tip);
+}
+
+static void veilTipEntered(id self, SEL cmd, id tip, id window, id event) {
+    if (tipIsVeiled(tip)) { SummitVeilTipsSkipped++; return; }
+    tipEntered(self, cmd, tip, window, event);
+}
+
+static void tooltipInstall(void) {
+    Class c = NSClassFromString(@"NSToolTipManager");
+    if (!c) return;
+    Method d = class_getInstanceMethod(c, NSSelectorFromString(@"displayToolTip:"));
+    if (d && strcmp(method_getTypeEncoding(d), "v24@0:8@16") == 0) {
+        tipDisplay = (void (*)(id, SEL, id))method_getImplementation(d);
+        method_setImplementation(d, (IMP)veilTipDisplay);
+    }
+    Method e = class_getInstanceMethod(c, NSSelectorFromString(@"mouseEnteredToolTip:inWindow:withEvent:"));
+    if (e && strcmp(method_getTypeEncoding(e), "v40@0:8@16@24@32") == 0) {
+        tipEntered = (void (*)(id, SEL, id, id, id))method_getImplementation(e);
+        method_setImplementation(e, (IMP)veilTipEntered);
+    }
+}
+
+static void dismissOpenToolTips(void) {
+    if (!NSThread.isMainThread) return;
+    Class c = NSClassFromString(@"NSToolTipManager");
+    SEL sharedSel = NSSelectorFromString(@"sharedToolTipManager");
+    SEL orderOutSel = NSSelectorFromString(@"orderOutToolTipsImmediately:");
+    if (!c || ![c respondsToSelector:sharedSel]) return;
+    id mgr = ((id (*)(Class, SEL))objc_msgSend)(c, sharedSel);
+    if (!mgr || ![mgr respondsToSelector:orderOutSel]) return;
+    SEL normalSel = NSSelectorFromString(@"isNormalToolTipVisible");
+    SEL expSel = NSSelectorFromString(@"isExpansionToolTipVisible");
+    BOOL visible = NO;
+    if ([mgr respondsToSelector:normalSel]) visible = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, normalSel);
+    if (!visible && [mgr respondsToSelector:expSel]) visible = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, expSel);
+    if (visible) ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, orderOutSel, YES);
+}
+
 void SummitVeilDraw(NS_NOESCAPE void (^block)(void)) {
     BOOL was = drawingVeiled;
     drawingVeiled = YES;
@@ -329,6 +385,7 @@ void SummitVeilWalkInstall(void) {
     if (!getenv("SUMMIT_VEILAREAS_OFF")) areasInstall();
     if (!getenv("SUMMIT_VEILDRAW_OFF")) displayInstall();
     if (layerDisplay && !getenv("SUMMIT_VEILMOVES_OFF")) movesInstall();
+    if (!getenv("SUMMIT_VEILTIPS_OFF")) tooltipInstall();
 }
 
 void SummitVeilWalkSet(NSView *view, BOOL on) {
@@ -343,5 +400,12 @@ void SummitVeilWalkSet(NSView *view, BOOL on) {
     for (int i = n; i < veilCount; i++) { veil[i].view = nil; veil[i].ptr = NULL; }
     veilCount = n;
     if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veil[n].areas = missed; veil[n].missed = NO; veilCount = n + 1; }
-    if (!on) { shownLast = view; areasAgain(view, missed); drawShown(); } else if (shownLast == view) shownLast = nil;
+    if (on) {
+        if (shownLast == view) shownLast = nil;
+        dismissOpenToolTips();
+    } else {
+        shownLast = view;
+        areasAgain(view, missed);
+        drawShown();
+    }
 }

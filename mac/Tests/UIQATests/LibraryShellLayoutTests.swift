@@ -148,6 +148,193 @@ extension UIQA {
         }
     }
 
+    @Test func trackTableDrawsOpaqueSelectedRowsAndRefreshesPreparedBadges() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let savedLights = TrackBadges.hasLights
+            let savedStems = TrackBadges.stems
+            let savedPair = TrackBadges.pair
+            defer {
+                TrackBadges.hasLights = savedLights
+                TrackBadges.stems = savedStems
+                TrackBadges.pair = savedPair
+            }
+
+            var lightIDs: Set<String> = ["t0", "t2"]
+            TrackBadges.hasLights = { lightIDs.contains($0) }
+            TrackBadges.stems = { $0 == "t0" ? .ready : nil }
+            TrackBadges.pair = { $0 == "t0" ? .partner : nil }
+
+            let payload = try Self.payload()
+            let tracks = payload.tracks
+            try #require(tracks.count >= 40)
+
+            let controller = TrackTableController(TrackTableSpec(
+                tracks: tracks,
+                columns: [.liked, .title, .artist, .album, .bpm, .key, .time],
+                selection: ["t0", "t1"],
+                playingID: "t0"
+            ))
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            controller.view.frame = NSRect(x: 0, y: 0, width: 1000, height: 300)
+            w.contentView = controller.view
+            w.orderFront(nil)
+            w.layoutIfNeeded()
+            w.displayIfNeeded()
+            CATransaction.flush()
+
+            let table = controller.tableView
+            let vis = table.rows(in: table.visibleRect)
+            try #require(vis.length >= 5 && vis.length < tracks.count - 5)
+
+            let wantPrepared = table.visibleRect.insetBy(dx: 0, dy: -table.visibleRect.height).intersection(table.bounds)
+            table.prepareContent(in: wantPrepared)
+            try await Task.sleep(for: .milliseconds(120))
+            w.layoutIfNeeded()
+            w.displayIfNeeded()
+            CATransaction.flush()
+
+            @MainActor func titleCell(_ rv: IceRowView) -> FastRowView.Cell? {
+                rv.cells.first { $0.column.rawValue == TrackColumn.title.rawValue }
+            }
+
+            for r in [0, 1, 2, 3] {
+                let rv = try #require(table.rowView(atRow: r, makeIfNecessary: false) as? IceRowView)
+                let nonTagSubviews = rv.subviews.filter { !($0 is TagChipsCell) }
+                #expect(nonTagSubviews.isEmpty, "row \(r) should have zero TextCell or label subviews, found \(nonTagSubviews)")
+                let cell = try #require(titleCell(rv), "row \(r) missing title cell in FastRowView.cells")
+                #expect(cell.text == tracks[r].title)
+            }
+
+            let rv0 = try #require(table.rowView(atRow: 0, makeIfNecessary: false) as? IceRowView)
+            let rv1 = try #require(table.rowView(atRow: 1, makeIfNecessary: false) as? IceRowView)
+            let rv2 = try #require(table.rowView(atRow: 2, makeIfNecessary: false) as? IceRowView)
+            let rv3 = try #require(table.rowView(atRow: 3, makeIfNecessary: false) as? IceRowView)
+            #expect(rv0.playing)
+            #expect(rv0.isSelected && rv1.isSelected && !rv2.isSelected)
+            #expect(titleCell(rv0)?.attributed?.string == "▶ \(tracks[0].title)")
+            #expect(titleCell(rv0)?.trailing.count == 3)
+            #expect(titleCell(rv1)?.attributed == nil && titleCell(rv1)?.trailing.isEmpty == true)
+            #expect(titleCell(rv2)?.attributed == nil && titleCell(rv2)?.trailing.count == 1)
+            #expect(titleCell(rv3)?.trailing.isEmpty == true)
+
+            @MainActor func verifyOpaqueAndVisibleTitle(_ rv: IceRowView, label: String) throws {
+                let rep = try #require(rv.bitmapImageRepForCachingDisplay(in: rv.bounds))
+                rv.cacheDisplay(in: rv.bounds, to: rep)
+                let wPx = rep.pixelsWide, hPx = rep.pixelsHigh
+                try #require(wPx > 0 && hPx > 0)
+                var minAlpha: CGFloat = 1
+                for y in 0..<hPx {
+                    for x in stride(from: 0, to: wPx, by: 2) {
+                        if let c = rep.colorAt(x: x, y: y) {
+                            minAlpha = min(minAlpha, c.alphaComponent)
+                        }
+                    }
+                }
+                #expect(minAlpha >= 0.999, "\(label): isOpaque row wrote semi-transparent pixel (min alpha \(minAlpha))")
+
+                let titleCol = table.column(withIdentifier: .init(TrackColumn.title.rawValue))
+                let colRect = table.rect(ofColumn: titleCol)
+                let sx = CGFloat(wPx) / max(1, rv.bounds.width)
+                let x0 = max(0, Int((colRect.minX + 8) * sx))
+                let x1 = min(wPx, Int((colRect.maxX - 8) * sx))
+                var brightPixels = 0
+                for y in 0..<hPx {
+                    for x in x0..<x1 {
+                        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        if max(c.redComponent, c.greenComponent, c.blueComponent) > 0.55 {
+                            brightPixels += 1
+                        }
+                    }
+                }
+                #expect(brightPixels > 20, "\(label): expected visible title text pixels in title column, saw \(brightPixels)")
+            }
+
+            try verifyOpaqueAndVisibleTitle(rv0, label: "selected playing+marked row 0")
+            try verifyOpaqueAndVisibleTitle(rv1, label: "selected unmarked row 1")
+            try verifyOpaqueAndVisibleTitle(rv2, label: "unselected badged row 2")
+
+            let pbRow = PerformBrowserRowView(frame: NSRect(x: 0, y: 0, width: 400, height: 28))
+            for (name, match, shift, selected) in [
+                ("normal", false, false, false),
+                ("match", true, false, false),
+                ("shift", false, true, false),
+                ("selected", false, false, true),
+            ] {
+                pbRow.match = match
+                pbRow.shift = shift
+                pbRow.isSelected = selected
+                let rep = try #require(pbRow.bitmapImageRepForCachingDisplay(in: pbRow.bounds))
+                pbRow.cacheDisplay(in: pbRow.bounds, to: rep)
+                var minAlpha: CGFloat = 1
+                for y in 0..<rep.pixelsHigh {
+                    for x in stride(from: 0, to: rep.pixelsWide, by: 2) {
+                        if let c = rep.colorAt(x: x, y: y) { minAlpha = min(minAlpha, c.alphaComponent) }
+                    }
+                }
+                #expect(minAlpha >= 0.999, "PerformBrowserRowView (\(name)): wrote semi-transparent pixel (min alpha \(minAlpha))")
+            }
+
+            var preparedRow: Int?
+            table.enumerateAvailableRowViews { v, r in
+                if v is IceRowView, !NSLocationInRange(r, vis), r >= 0, r < tracks.count, preparedRow == nil {
+                    preparedRow = r
+                }
+            }
+            if preparedRow == nil {
+                // Force-materialize an offscreen row view in the table's prepared/available set if responsive scrolling did not overdraw on an alpha-0 window.
+                let offscreen = min(tracks.count - 1, vis.location + vis.length + 3)
+                _ = table.rowView(atRow: offscreen, makeIfNecessary: true)
+                table.enumerateAvailableRowViews { v, r in
+                    if v is IceRowView, !NSLocationInRange(r, vis), r >= 0, r < tracks.count, preparedRow == nil {
+                        preparedRow = r
+                    }
+                }
+            }
+            let prepIndex = try #require(preparedRow, "expected at least one available row outside visibleRect (prepared=\(table.preparedContentRect), visible=\(table.visibleRect))")
+            let rvPrep = try #require(table.rowView(atRow: prepIndex, makeIfNecessary: false) as? IceRowView)
+            #expect(titleCell(rvPrep)?.trailing.isEmpty == true)
+
+            lightIDs.insert(tracks[3].id)
+            lightIDs.insert(tracks[prepIndex].id)
+            NotificationCenter.default.post(name: TrackBadges.changed, object: nil)
+            #expect(titleCell(rv3)?.trailing.count == 1, "visible row must refresh on TrackBadges.changed")
+            #expect(titleCell(rvPrep)?.trailing.count == 1, "prepared row outside visibleRect must refresh on TrackBadges.changed")
+            #expect(rv3.subviews.filter { !($0 is TagChipsCell) }.isEmpty)
+            #expect(rvPrep.subviews.filter { !($0 is TagChipsCell) }.isEmpty)
+
+            controller.update { $0.playingID = tracks[prepIndex].id }
+            #expect(!rv0.playing && titleCell(rv0)?.attributed == nil)
+            #expect(rvPrep.playing && titleCell(rvPrep)?.attributed?.string == "▶ \(tracks[prepIndex].title)")
+        }
+    }
+
+    @Test func snapshotMenuSkipsVeiledTables() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+            let veiledHost = NSView(frame: root.bounds)
+            let shownHost = NSView(frame: root.bounds)
+            let tracks = try Self.payload().tracks
+            let c1 = TrackTableController(TrackTableSpec(tracks: tracks))
+            let c2 = TrackTableController(TrackTableSpec(tracks: tracks))
+            c1.view.frame = veiledHost.bounds
+            c2.view.frame = shownHost.bounds
+            veiledHost.addSubview(c1.view)
+            shownHost.addSubview(c2.view)
+            root.addSubview(veiledHost)
+            root.addSubview(shownHost)
+            defer { NSView.veiled(veiledHost, false) }
+            NSView.veiled(veiledHost, true)
+
+            let found = SnapshotMenu.table(in: root)
+            #expect(found === c2.tableView, "SnapshotMenu.table(in:) must skip veiled subviews")
+        }
+    }
+
     // MARK: sidebar
 
     /// Real clicks: "Hide sidebar" on the sidebar gives its room to the screen, "Show sidebar" brings it back.

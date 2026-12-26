@@ -642,14 +642,23 @@ final class PerformBrowserRowView: FastRowView {
     var match = false { didSet { if match != oldValue { needsDisplay = true } } }
     var shift = false { didSet { if shift != oldValue { needsDisplay = true } } }   // [shift-match]
     override func drawBackground(in dirtyRect: NSRect) {
-        (match ? NSColor(Tokens.green.opacity(0.07)) : shift ? NSColor(PerformShiftColor.color.opacity(0.08)) : NSTokens.bg).setFill()
+        NSTokens.bg.setFill()
         bounds.fill()
+        if match {
+            NSColor(Tokens.green.opacity(0.07)).setFill()
+            bounds.fill(using: .sourceOver)
+        } else if shift {
+            NSColor(PerformShiftColor.color.opacity(0.08)).setFill()
+            bounds.fill(using: .sourceOver)
+        }
         NSTokens.lineSoft.setFill()
-        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill(using: .sourceOver)
     }
     override func drawSelection(in dirtyRect: NSRect) {
-        NSTokens.selection.setFill()
+        NSTokens.bg.setFill()
         bounds.fill()
+        NSTokens.selection.setFill()
+        bounds.fill(using: .sourceOver)
         NSTokens.sign.setFill()
         NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill()
     }
