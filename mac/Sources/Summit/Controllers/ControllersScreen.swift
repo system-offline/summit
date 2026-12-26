@@ -304,11 +304,13 @@ struct CtlFunctionTable: View {
     }
 
     private func row(_ r: Row) -> some View {
-        HStack(spacing: 0) {
+        let pair = min(1, max(0, model.deckPair))
+        let d0 = pair * 2, d1 = pair * 2 + 1
+        return HStack(spacing: 0) {
             Text(r.title).font(Typo.body(12)).foregroundStyle(Tokens.text).frame(width: 220, alignment: .leading).lineLimit(1)
             if r.action.deck {
-                cell(r, deck: 0, title: "A")
-                cell(r, deck: 1, title: "B")
+                cell(r, deck: d0, title: performDeckLetter(d0))
+                cell(r, deck: d1, title: performDeckLetter(d1))
             } else {
                 cell(r, deck: nil, title: CtlS.global)
             }

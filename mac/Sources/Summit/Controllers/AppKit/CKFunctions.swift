@@ -15,7 +15,7 @@ import SummitUI
     private(set) var items: [Item] = []
     private let title = CK.caps(CtlS.functions, 9.5)
     /// [units] Which two decks the columns are.
-    let decks = PKSegmented(["A B", "C D", "E F"])
+    let decks = PKSegmented(["1 2", "3 4"])
     private let help = CKWrap(CtlS.functionsHelp, font: PKFont.body(10.5), color: PKColor.faint, lines: 2)
     private let armed = PKLabel(CtlS.learnArmed, font: PKFont.body(11.5, .medium), color: PKColor.sign)
     private let cancel = PKFlatButton(CtlS.cancel, kind: .outline) { CtlModel.shared.cancelLearn() }
@@ -94,7 +94,7 @@ import SummitUI
     func refreshCells() {
         _ = model.map?.inputs
         _ = model.map?.routing
-        decks.selected = model.deckPair
+        decks.selected = min(1, max(0, model.deckPair))
         let learning = model.learning
         show(armed, learning != nil); show(cancel, learning != nil)
         needsLayout = true
@@ -306,7 +306,8 @@ import SummitUI
         let learning = model.learning
         let pad = Tokens.s4
         var x = pad + 220
-        let defs: [(Int?, String, CGFloat)] = r.action.deck ? [0, 1].map { d in let k = model.deckPair * 2 + d; return (k, String("ABCDEF".dropFirst(k).prefix(1)), 190) } : [(nil, CtlS.global, 380)]
+        let pair = min(1, max(0, model.deckPair))
+        let defs: [(Int?, String, CGFloat)] = r.action.deck ? [0, 1].map { d in let k = pair * 2 + d; return (k, performDeckLetter(k), 190) } : [(nil, CtlS.global, 380)]
         slots = defs.map { d in
             let rect = CGRect(x: x, y: 0, width: d.2, height: CKFunctionsView.rowH)
             x += d.2
