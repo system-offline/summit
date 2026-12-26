@@ -147,11 +147,11 @@ enum PerfS {
     static var loopExitHelp: String { t("loopExitHelp", "Leave the loop") }
     static var noLoop: String { t("noLoop", "No loop is playing") }
     static var loopNoBPM: String { t("loopNoBPM", "Loops are counted in beats: this track has no BPM") }
-    static func padSetHelp(_ n: Int, _ at: String) -> String { t("padSet", "Hot cue {n} at {at}: jump there and play. Shift-click or right-click to clear. Controller: pad {n} in Hot Cue mode", ["n": n, "at": at]) }
-    static func padEmptyHelp(_ n: Int) -> String { t("padEmpty", "Hot cue {n}: click to save this spot. Controller: pad {n} in Hot Cue mode", ["n": n]) }
-    static func clearPad(_ n: Int) -> String { t("clearPad", "Clear hot cue {n}", ["n": n]) }
+    static func padSetHelp(_ n: String, _ at: String) -> String { t("padSet", "Hot cue {n} at {at}: jump there and play. Shift-click or right-click to clear. Controller: pad {n} in Hot Cue mode", ["n": n, "at": at]) }
+    static func padEmptyHelp(_ n: String) -> String { t("padEmpty", "Hot cue {n}: click to save this spot. Controller: pad {n} in Hot Cue mode", ["n": n]) }
+    static func clearPad(_ n: String) -> String { t("clearPad", "Clear hot cue {n}", ["n": n]) }
     static var clearPadHelp: String { t("clearPadHelp", "Clear this hot cue (Undo brings it back)") }
-    static func padA11y(_ n: Int) -> String { t("padA11y", "Hot cue {n}", ["n": n]) }
+    static func padA11y(_ n: String) -> String { t("padA11y", "Hot cue {n}", ["n": n]) }
     static var overviewHelp: String { t("overviewHelp", "Whole track: click to jump (on the beat while playing), drag to scrub. Colored flags are hot cues, the yellow triangle is the cue point.") }
     static var zoomHelp: String { t("zoomHelp", "Click to jump there (on the beat while playing), drag to scrub, scroll to zoom. Controller: jog wheel") }
     static var zoomIn: String { t("zoomIn", "Zoom in") }

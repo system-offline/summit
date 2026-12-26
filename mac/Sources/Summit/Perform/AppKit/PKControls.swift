@@ -408,7 +408,7 @@ import SwiftUI
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel(PerfS.padA11y(i + 1))
+        setAccessibilityLabel(PerfS.padA11y(performPadLetter(i)))
         updateTip()
         uiAnchor("perf.pad.\(d).\(i)")
     }
@@ -417,7 +417,8 @@ import SwiftUI
     var idealHeight: CGFloat { compact ? 20 : 24 }
 
     private func updateTip() {
-        let t = at.map { PerfS.padSetHelp(i + 1, PerformTimeText.precise($0)) } ?? PerfS.padEmptyHelp(i + 1)
+        let p = performPadLetter(i)
+        let t = at.map { PerfS.padSetHelp(p, PerformTimeText.precise($0)) } ?? PerfS.padEmptyHelp(p)
         toolTip = t
         setAccessibilityHelp(t)
     }
@@ -431,7 +432,7 @@ import SwiftUI
         if !set { c.withAlphaComponent(0.55).setFill(); CGRect(x: 0, y: 0, width: b.width, height: 2).fill() }
         PKColor.railDivider.setFill(); CGRect(x: 0, y: 0, width: 1, height: b.height).fill()
         let nf = PKFont.label(10)
-        let num = "\(i + 1)"
+        let num = performPadLetter(i)
         let on = PKContrast.on(c, alpha: 0.82)   // [swperf] ink on the blue pad was 2.5:1
         let nw = PKFont.width(num, nf)
         var total = nw
@@ -471,7 +472,7 @@ import SwiftUI
     override func menu(for event: NSEvent) -> NSMenu? {
         guard at != nil else { return nil }
         let menu = NSMenu()
-        menu.addItem(PKMenuItem(PerfS.clearPad(i + 1)) { [weak self] in guard let self else { return }; self.model?.clearHotcue(self.d, self.i) })
+        menu.addItem(PKMenuItem(PerfS.clearPad(performPadLetter(i))) { [weak self] in guard let self else { return }; self.model?.clearHotcue(self.d, self.i) })
         return menu
     }
     override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }

@@ -72,11 +72,11 @@ struct PerformHotCuePad: View {
             }
         }
         .contextMenu {
-            if at != nil { Button(PerfS.clearPad(i + 1)) { model.clearHotcue(d, i) } }
+            if at != nil { Button(PerfS.clearPad(performPadLetter(i))) { model.clearHotcue(d, i) } }
         }
         .uiAnchor("perf.pad.\(d).\(i)")
-        .help(at.map { PerfS.padSetHelp(i + 1, PerformTimeText.precise($0)) } ?? PerfS.padEmptyHelp(i + 1))
-        .accessibilityLabel(PerfS.padA11y(i + 1))
+        .help(at.map { PerfS.padSetHelp(performPadLetter(i), PerformTimeText.precise($0)) } ?? PerfS.padEmptyHelp(performPadLetter(i)))
+        .accessibilityLabel(PerfS.padA11y(performPadLetter(i)))
     }
 }
 
@@ -92,7 +92,7 @@ private struct PerformPadStyle: ButtonStyle {
         let c = Color(hex: PerformColors.pads[i])
         let set = at != nil
         let live = hover && enabled
-        let number = Text("\(i + 1)").font(Typo.label(10)).foregroundStyle(set ? Tokens.ink : c)
+        let number = Text(performPadLetter(i)).font(Typo.label(10)).foregroundStyle(set ? Tokens.ink : c)
         // Empty pads show just the number (the colour edge says "empty"); set pads add the time when it fits.
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 3) {

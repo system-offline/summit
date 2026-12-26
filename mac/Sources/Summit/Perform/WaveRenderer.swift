@@ -166,14 +166,18 @@ final class PerformWaveRenderer: @unchecked Sendable {
         return a
     }
 
-    // MARK: digit atlas ("1"…"8", "C" for the cue point, then "9" and "0" for the bar numbers)
+    // MARK: glyph atlas ("1"…"8", "C", "9", "0" for bar numbers, then "A"…"H" for hot-cue flags)
 
-    static let atlasCells = 11
+    static let atlasCells = 19
     static let atlasCell = 48
 
     static func atlasUV(_ cell: Int) -> SIMD4<Float> {
         let w = Float(1) / Float(atlasCells)
         return SIMD4(Float(cell) * w, 0, Float(cell + 1) * w, 1)
+    }
+
+    static func cueUV(_ index: Int) -> SIMD4<Float> {
+        atlasUV(11 + min(max(index, 0), 7))
     }
 
     /// [waveread] A digit 0…9 without the empty margin of its cell (bar numbers: small, set close together).
@@ -192,7 +196,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
         ctx.setFillColor(gray: 0, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, CGFloat(cell) * 0.78, nil)
-        let labels = ["1", "2", "3", "4", "5", "6", "7", "8", "C", "9", "0"]
+        let labels = ["1", "2", "3", "4", "5", "6", "7", "8", "C", "9", "0", "A", "B", "C", "D", "E", "F", "G", "H"]
         for (k, s) in labels.enumerated() {
             let attr = NSAttributedString(string: s, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
@@ -215,10 +219,10 @@ final class PerformWaveRenderer: @unchecked Sendable {
 
     // MARK: shaders
 
-    /// [waveread] The waveform's colours by band: bass, mids, highs (`PerformWaveLook.Colours.bands`).
-    /// [waveblend] The blended waveform's three hues: bass red-orange, mids green, highs blue.
-    nonisolated static let blendRGB: [SIMD3<Float>] = [SIMD3(1.0, 0.18, 0.10), SIMD3(0.08, 0.85, 0.33), SIMD3(0.06, 0.48, 1.0)]
-    nonisolated static let bandRGB: [SIMD3<Float>] = [SIMD3(0.09, 0.33, 1.0), SIMD3(1.0, 0.58, 0.10), SIMD3(1.0, 1.0, 1.0)]
+    /// [waveread] Rekordbox-inspired saturated waveform colours (bass, mids, highs): zero pastel wash.
+    /// RGB (blended): deep crimson bass, saturated green mids, electric royal-blue highs.
+    nonisolated static let blendRGB: [SIMD3<Float>] = [SIMD3(0.95, 0.14, 0.10), SIMD3(0.10, 0.82, 0.24), SIMD3(0.08, 0.44, 1.0)]
+    nonisolated static let bandRGB: [SIMD3<Float>] = [SIMD3(0.06, 0.34, 1.0), SIMD3(1.0, 0.50, 0.05), SIMD3(0.96, 0.98, 1.0)]
 
     static let shaderSource = """
     #include <metal_stdlib>
@@ -247,7 +251,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
     // [waveread] A colour per band, bass behind and highs in front: deep blue, amber, white (apart for the common
     // colour-blindnesses too: they differ in blue-yellow and in lightness, not in red-green).
     constant float3 bandColor[3] = { float3(\(bandRGB[0].x), \(bandRGB[0].y), \(bandRGB[0].z)), float3(\(bandRGB[1].x), \(bandRGB[1].y), \(bandRGB[1].z)), float3(\(bandRGB[2].x), \(bandRGB[2].y), \(bandRGB[2].z)) };
-    constant float3 blueColor[3] = { float3(0.184, 0.482, 1.0), float3(0.486, 0.784, 1.0), float3(0.949, 0.984, 1.0) };
+    constant float3 blueColor[3] = { float3(0.06, 0.32, 0.92), float3(0.18, 0.56, 1.0), float3(0.88, 0.95, 1.0) };
     constant float bandScale[3] = { 1.0, 0.78, 0.55 };
 
     // Level 0…1 of column k in one band; -1 off the track.
@@ -291,11 +295,11 @@ final class PerformWaveRenderer: @unchecked Sendable {
     // is loud, never below two thirds of that: quiet parts keep their colour.
     static float3 blendMix(float3 a, constant WaveU& u) {
         float t = saturate(log2(float(max(u.binsPerCol, 1))) / 4.0);
-        float3 w = pow(max(a, 1e-4), float3(mix(2.0, 5.0, t))) * float3(2.0, 1.0, mix(3.5, 2.2, t));
+        float3 w = pow(max(a, 1e-4), float3(mix(2.6, 5.2, t))) * float3(2.3, 1.25, mix(2.8, 1.8, t));
         float3 c = (w.x * blendColor[0] + w.y * blendColor[1] + w.z * blendColor[2]) / max(w.x + w.y + w.z, 1e-9);
-        c -= 0.7 * min(c.x, min(c.y, c.z));
+        c -= 0.92 * min(c.x, min(c.y, c.z));
         c /= max(max(c.x, max(c.y, c.z)), 1e-5);
-        return c * (0.62 + 0.30 * saturate(max(a.x, max(a.y, a.z))));
+        return c * (0.50 + 0.50 * saturate(max(a.x, max(a.y, a.z))));
     }
 
     // [swcpu] One strip per column. A falling level slopes down to the next column (no stairs when zoomed in); a rising
@@ -430,7 +434,8 @@ extension SIMD4 where Scalar == Float {
 
 enum PerformColors {
     static let deck: [UInt32] = [0x7CC8FF, 0x6FFFE0, 0xA48BFF, 0xFFB86B, 0xFF8FC7, 0xC4F25C]
-    static let pads: [UInt32] = [0x2F7BFF, 0x6FFFE0, 0x7CC8FF, 0xA48BFF, 0xD8F6FF, 0x38B6FF, 0x3DFFC0, 0x7A7DFF]
+    /// Rekordbox default Colorful hot-cue palette (A–H): Pink, Sky Blue, Lime, Purple, Green, Orange, Cyan, Yellow.
+    static let pads: [UInt32] = [0xE6487E, 0x32A6EA, 0x8ED628, 0x9E60EA, 0x32C458, 0xEB7C2A, 0x28C4C4, 0xE8C828]
     static let cue: UInt32 = 0xFFD84D
     static let bg: UInt32 = 0x03060F
     static let lane: UInt32 = 0x050A18

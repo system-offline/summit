@@ -3,10 +3,10 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// Deck letter colour.
-/// [perfui] Any deck index is safe (decks past the palette reuse it; letters run A, B, C, … for as many decks as exist).
+/// Deck label colour and number (`1`–`4`, rekordbox convention) and hot-cue pad letter (`A`–`H`).
 func performDeckColor(_ d: Int) -> Color { Color(hex: PerformColors.deck[max(d, 0) % PerformColors.deck.count]) }
-func performDeckLetter(_ d: Int) -> String { String(UnicodeScalar(UInt8(65 + min(max(d, 0), 25)))) }
+func performDeckLetter(_ d: Int) -> String { String(max(d, 0) + 1) }
+func performPadLetter(_ i: Int) -> String { String(UnicodeScalar(UInt8(65 + min(max(i, 0), 7)))) }
 
 // PerformDeckButton, PerformHotCuePad, PerformCueKey, PerformRangePicker: DeckControls/ (Rail style).
 

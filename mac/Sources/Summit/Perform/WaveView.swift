@@ -487,7 +487,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
                 add(fx0 - edge, max(fy - edge, 0), fx0 + fw + edge, min(fy + fh + edge, H), dark)   // inside its own lane
                 add(hx - line, 0, hx + line, H, c)
                 add(fx0, fy, fx0 + fw, fy + fh, c)
-                add(fx0 + fw * 0.06, fy + fh * 0.03, fx0 + fw * 0.94, fy + fh * 0.97, dark, kind: 1, uv: PerformWaveRenderer.atlasUV(i))
+                add(fx0 + fw * 0.06, fy + fh * 0.03, fx0 + fw * 0.94, fy + fh * 0.97, dark, kind: 1, uv: PerformWaveRenderer.cueUV(i))
             }
         }
 
