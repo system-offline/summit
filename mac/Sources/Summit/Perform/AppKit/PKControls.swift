@@ -847,14 +847,14 @@ final class PKMenuItem: NSMenuItem {
     }
 }
 
-/// Rekordbox-fidelity circular jog / status ring (`104×84` with curved left/right rim nudge arrows): pure
-/// `CALayer`/`CAShapeLayer`/`CATextLayer` frame sink (zero per-frame AppKit redraw cost). Displays a matte dark
+/// Rekordbox-fidelity circular jog / status ring (`84×92` with small paired filled nudge triangles on the top rim):
+/// pure `CALayer`/`CAShapeLayer`/`CATextLayer` frame sink (zero per-frame AppKit redraw cost). Displays a matte dark
 /// platter disc, outer white/deck ring, inner blue ring, live rotating cue/playhead tick driven by deck playback
-/// position, centered giant tabular BPM over pitch readout, and interactive curved rim nudge arrows (`↺` slower /
-/// `↻` faster) that pitch-bend while playing or frame-nudge while paused via `JogMode.nudge`.
+/// position, centered giant tabular BPM over pitch readout (click to edit BPM), and small paired filled nudge
+/// triangles (`◀` slower / `▶` faster) on the top edge of the dial via `JogMode.nudge`.
 @MainActor final class PKJogRingView: NSView, PerformFrameSink {
     static let idealSize: CGFloat = 84
-    static let idealWidth: CGFloat = 104
+    static let idealWidth: CGFloat = 84
     let d: Int
     weak var model: PerformModel?
     var onEditBPM: (() -> Void)?
@@ -914,11 +914,8 @@ final class PKMenuItem: NSMenuItem {
         innerRing.lineWidth = 1.5
 
         for arrow in [nudgeBackLayer, nudgeFwdLayer] {
-            arrow.fillColor = nil
-            arrow.strokeColor = PKColor.hex(0x5A647A).withAlphaComponent(0.55).cgColor
-            arrow.lineWidth = 1.6
-            arrow.lineCap = .round
-            arrow.lineJoin = .round
+            arrow.fillColor = PKColor.hex(0x7A86A0).withAlphaComponent(0.75).cgColor
+            arrow.strokeColor = nil
         }
 
         tickMark.backgroundColor = PKColor.hex(0xE83B35).cgColor
@@ -971,12 +968,19 @@ final class PKMenuItem: NSMenuItem {
         addTrackingArea(t); tracking = t
     }
 
+    private func discGeometry() -> (cx: CGFloat, cy: CGFloat, side: CGFloat, innerR: CGFloat) {
+        let topPad: CGFloat = 10
+        let side = min(bounds.width, max(bounds.height - topPad, 40))
+        let cx = bounds.midX
+        let cy = topPad + side / 2
+        return (cx, cy, side, side / 2 - 8.5)
+    }
+
     private func isInCenterBPM(_ p: CGPoint) -> Bool {
         let b = bounds
         guard b.width > 0, b.height > 0 else { return false }
-        let side = min(b.height, b.width - 16)
-        let innerR = side / 2 - 8.5
-        return hypot(p.x - b.midX, p.y - b.midY) < innerR - 2
+        let g = discGeometry()
+        return hypot(p.x - g.cx, p.y - g.cy) < max(g.innerR - 2, 10)
     }
 
     private func sideFor(_ p: CGPoint) -> Int {
@@ -1063,17 +1067,13 @@ final class PKMenuItem: NSMenuItem {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         func style(_ layer: CAShapeLayer, side: Int) {
             if !loaded {
-                layer.strokeColor = PKColor.hex(0x363C4B).withAlphaComponent(0.35).cgColor
-                layer.lineWidth = 1.4
+                layer.fillColor = PKColor.hex(0x363C4B).withAlphaComponent(0.35).cgColor
             } else if activeNudge == side {
-                layer.strokeColor = PKColor.cyan.cgColor
-                layer.lineWidth = 2.2
+                layer.fillColor = PKColor.cyan.cgColor
             } else if hoverSide == side {
-                layer.strokeColor = PKColor.hi.cgColor
-                layer.lineWidth = 1.9
+                layer.fillColor = PKColor.hi.cgColor
             } else {
-                layer.strokeColor = PKColor.hex(0x6D7891).withAlphaComponent(0.65).cgColor
-                layer.lineWidth = 1.5
+                layer.fillColor = PKColor.hex(0x7A86A0).withAlphaComponent(0.75).cgColor
             }
         }
         style(nudgeBackLayer, side: -1)
@@ -1081,21 +1081,20 @@ final class PKMenuItem: NSMenuItem {
         CATransaction.commit()
     }
 
-    /// Curved Rekordbox-style rim arrow path in flipped view coordinates (`y` down, angle 0 = 3 o'clock, +angle = clockwise).
-    private static func rimArrowPath(center: CGPoint, radius: CGFloat, startDeg: CGFloat, endDeg: CGFloat, clockwise: Bool) -> CGPath {
-        let sRad = startDeg * .pi / 180
-        let eRad = endDeg * .pi / 180
+    /// Small filled Rekordbox-style nudge triangle sitting on the top edge of the dial.
+    private static func trianglePath(center: CGPoint, pointLeft: Bool, w: CGFloat = 7, h: CGFloat = 5.5) -> CGPath {
         let p = CGMutablePath()
-        // Note: in flipped coords, CGPath `clockwise: false` visually sweeps clockwise (+angle).
-        p.addArc(center: center, radius: radius, startAngle: sRad, endAngle: eRad, clockwise: !clockwise)
-        // Arrowhead at endDeg tangent to the arc
-        let tip = CGPoint(x: center.x + cos(eRad) * radius, y: center.y + sin(eRad) * radius)
-        let tangent = clockwise ? (eRad + .pi / 2) : (eRad - .pi / 2)
-        let headLen: CGFloat = 4.6
-        let spread: CGFloat = 0.55
-        let w1 = CGPoint(x: tip.x - cos(tangent - spread) * headLen, y: tip.y - sin(tangent - spread) * headLen)
-        let w2 = CGPoint(x: tip.x - cos(tangent + spread) * headLen, y: tip.y - sin(tangent + spread) * headLen)
-        p.move(to: w1); p.addLine(to: tip); p.addLine(to: w2)
+        let hw = w / 2, hh = h / 2
+        if pointLeft {
+            p.move(to: CGPoint(x: center.x - hw, y: center.y))
+            p.addLine(to: CGPoint(x: center.x + hw, y: center.y - hh))
+            p.addLine(to: CGPoint(x: center.x + hw, y: center.y + hh))
+        } else {
+            p.move(to: CGPoint(x: center.x + hw, y: center.y))
+            p.addLine(to: CGPoint(x: center.x - hw, y: center.y - hh))
+            p.addLine(to: CGPoint(x: center.x - hw, y: center.y + hh))
+        }
+        p.closeSubpath()
         return p
     }
 
@@ -1103,12 +1102,11 @@ final class PKMenuItem: NSMenuItem {
         super.layout()
         let b = bounds
         guard b.width > 0, b.height > 0 else { return }
-        let side = min(b.height, b.width - 16)
-        let cx = b.midX, cy = b.midY
+        let g = discGeometry()
+        let cx = g.cx, cy = g.cy, side = g.side
         let discR = side / 2 - 1
         let outerR = side / 2 - 2.5
-        let innerR = side / 2 - 8.5
-        let rimR = side / 2 + 4.5
+        let innerR = g.innerR
 
         CATransaction.begin(); CATransaction.setDisableActions(true)
         discLayer.frame = b
@@ -1120,12 +1118,13 @@ final class PKMenuItem: NSMenuItem {
         innerRing.frame = b
         innerRing.path = CGPath(ellipseIn: CGRect(x: cx - innerR, y: cy - innerR, width: innerR * 2, height: innerR * 2), transform: nil)
 
-        // Left rim arrow (counter-clockwise, slow down): wraps left edge from 212° down-counter-clockwise to 148°
+        // Small paired filled triangles (◀  ▶) on the top edge of the jog ring (Rekordbox style).
+        let triY: CGFloat = 4.5
+        let triGap: CGFloat = 10
         nudgeBackLayer.frame = b
-        nudgeBackLayer.path = Self.rimArrowPath(center: CGPoint(x: cx, y: cy), radius: rimR, startDeg: 214, endDeg: 146, clockwise: false)
-        // Right rim arrow (clockwise, speed up): wraps right edge from -34° clockwise to +34°
+        nudgeBackLayer.path = Self.trianglePath(center: CGPoint(x: cx - triGap, y: triY), pointLeft: true)
         nudgeFwdLayer.frame = b
-        nudgeFwdLayer.path = Self.rimArrowPath(center: CGPoint(x: cx, y: cy), radius: rimR, startDeg: -34, endDeg: 34, clockwise: true)
+        nudgeFwdLayer.path = Self.trianglePath(center: CGPoint(x: cx + triGap, y: triY), pointLeft: false)
 
         tickPivot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
         tickPivot.position = CGPoint(x: cx, y: cy)
@@ -1133,8 +1132,8 @@ final class PKMenuItem: NSMenuItem {
         let tickW: CGFloat = 3.5, tickH: CGFloat = 6.5
         tickMark.frame = CGRect(x: (side - tickW) / 2, y: 2.5, width: tickW, height: tickH)
 
-        let bpmH: CGFloat = 22
-        let pitchH: CGFloat = 13
+        let bpmH: CGFloat = 21
+        let pitchH: CGFloat = 12
         let totalTextH = bpmH + 1 + pitchH
         let topY = (cy - totalTextH / 2).rounded()
         bpmLayer.frame = CGRect(x: cx - side / 2 + 4, y: topY, width: side - 8, height: bpmH)
