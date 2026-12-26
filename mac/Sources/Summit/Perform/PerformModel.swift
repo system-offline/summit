@@ -44,6 +44,8 @@ struct PerformDecks: RandomAccessCollection {
         var filterOn = false
         var trim = 0.5
         var pitch = 0.0
+        var pitchOn = false
+        var pitchPickup = false
         /// The part of the automatic gain that leans on the limiter (dB): observed apart, it changes only on a load.
         var leanDb = 0.0
         /// [livelayer] The tempo readouts (BPM, pitch %): they drift with sync's phase correction and move with every
@@ -79,6 +81,7 @@ struct PerformDecks: RandomAccessCollection {
         func peekAutoGain() -> Double { _value.autoGainDb }
         func peekLean() -> Double { _leanDb }
         func peekBPM() -> Double? { _effectiveBPM }
+        func peekPitchPickup() -> Bool { _pitchPickup }
 
         enum Knob { case volume, eqHigh, eqMid, eqLow, filter, trim, pitch }
         /// [perfwave] A knob value read without observation, for frame sinks (PerformKnobView polls it every frame).
@@ -107,6 +110,8 @@ struct PerformDecks: RandomAccessCollection {
             if fon != _filterOn { filterOn = fon }
             if n.trim != _trim { trim = n.trim }
             if n.pitch != _pitch { pitch = n.pitch }
+            let pon = abs(n.pitch) > 1e-4
+            if pon != _pitchOn { pitchOn = pon }
             if n.rate != _rate { rate = n.rate; tempoMovedAt = nil }
             if n.effectiveBPM != _effectiveBPM { effectiveBPM = n.effectiveBPM; tempoMovedAt = nil }
             var core = n
@@ -303,6 +308,10 @@ final class PerformModel {
     var jumpBeats = Array(repeating: 4.0, count: PerformModel.maxDecks)
     static let jumpSizes: [Double] = [1, 2, 4, 8, 16, 32]
     @ObservationIgnored private var faderRefusedAt = Array(repeating: 0.0, count: PerformModel.maxDecks)
+    /// Software tempo-fader soft-takeover (pickup) state per deck.
+    @ObservationIgnored var pitchFaderPos = Array(repeating: 0.0, count: PerformModel.maxDecks)
+    @ObservationIgnored var pitchNeedsPickup = Array(repeating: false, count: PerformModel.maxDecks)
+    @ObservationIgnored private var pitchSyncPendingUntil = Array(repeating: 0.0, count: PerformModel.maxDecks)
     var genres: [String: String] = [:]
     /// Snapshot "mid-drag" rendering.
     var demoDrag = false
@@ -547,7 +556,10 @@ final class PerformModel {
         deckErrors = Array(repeating: nil, count: n)
         savedCues = Array(repeating: nil, count: n); waveforms = Array(repeating: nil, count: n)
         waveGen = Array(repeating: 0, count: n)
-        for d in decks.indices { decks[d] = PerformDeckUI() }
+        for d in decks.indices {
+            decks[d] = PerformDeckUI()
+            clearPitchPickup(d)
+        }
         for d in loadTokens.indices { loadTokens[d] += 1 }   // [sw-bugs] a load still under way must not fill a deck of the stopped audio
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
@@ -760,6 +772,19 @@ final class PerformModel {
             // [perfwave] quantised like rate: a synced deck's pitch jitters by ~1e-9 every frame (phase correction),
             // which republished `decks` (and re-laid out the whole window) on every frame
             n.pitch = held("pitch\(d)") ? old.pitch : (x.pitch * 1e6).rounded() / 1e6
+            let nowTime = CACurrentMediaTime()
+            let syncActive = x.synced || pitchSyncPendingUntil[d] > nowTime
+            if x.synced { pitchSyncPendingUntil[d] = 0 }
+            if !pitchNeedsPickup[d] {
+                if syncActive && !held("pitch\(d)") && abs(n.pitch - pitchFaderPos[d]) > 0.025 {
+                    setPitchNeedsPickup(d, true)
+                } else if !held("pitch\(d)") {
+                    pitchFaderPos[d] = n.pitch
+                }
+            } else if !held("pitch\(d)") && abs(n.pitch - pitchFaderPos[d]) <= 0.015 {
+                setPitchNeedsPickup(d, false)
+                pitchFaderPos[d] = n.pitch
+            }
             n.cuePoint = x.cuePoint
             n.atCue = !x.isPlaying && abs(x.position - x.cuePoint) < 0.02 && x.status == .ready
             for i in 0..<8 { n.hotcues[i] = x.hotcue(i) }
@@ -816,6 +841,9 @@ final class PerformModel {
             savedCues[d] = nil
             poorStaticFit[d] = nil   // [beatlab]
             gridCheck[d] = nil   // [onebar]
+            clearPitchPickup(d)
+        } else if new.status == .ready && new.loadGen != old.loadGen {
+            clearPitchPickup(d, pos: new.pitch)
         }
         if new.hotcues != old.hotcues || new.cuePoint != old.cuePoint { scheduleCueSave(d) }
         if new.playing != old.playing || new.volume != old.volume || new.status != old.status { updateReference() }
@@ -959,6 +987,7 @@ final class PerformModel {
         let token = loadTokens[d]
         loadingIDs[d] = id
         deckErrors[d] = nil
+        clearPitchPickup(d)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -1085,6 +1114,7 @@ final class PerformModel {
         trackIDs[d] = nil
         loadingIDs[d] = nil
         savedCues[d] = nil
+        clearPitchPickup(d)
         let title = library?.track(id: id)?.title ?? id
         toasts?.show(PerfS.ejected(title, d), undo: { [weak self] in
             self?.load(id, deck: d, force: true, seekTo: pos, play: wasPlaying, announce: false)
@@ -1182,7 +1212,77 @@ final class PerformModel {
 
     func togglePlay(_ d: Int) { guard Self.isDeck(d) else { return }; send(.togglePlay(deck: d)) }
     func cue(_ d: Int, down: Bool) { guard Self.isDeck(d) else { return }; send(.cue(deck: d, down: down)) }
-    func sync(_ d: Int) { guard Self.isDeck(d) else { return }; send(.sync(deck: d)) }
+    func sync(_ d: Int) {
+        guard Self.isDeck(d) else { return }
+        if !decks[d].synced {
+            pitchFaderPos[d] = pitchDisplayPos(d)
+            pitchSyncPendingUntil[d] = CACurrentMediaTime() + 0.5
+        }
+        send(.sync(deck: d))
+    }
+
+    private func setPitchNeedsPickup(_ d: Int, _ on: Bool) {
+        pitchNeedsPickup[d] = on
+        if decks.knobs(d).peekPitchPickup() != on { decks.knobs(d).pitchPickup = on }
+    }
+
+    private func clearPitchPickup(_ d: Int, pos: Double = 0) {
+        pitchFaderPos[d] = pos
+        pitchSyncPendingUntil[d] = 0
+        setPitchNeedsPickup(d, false)
+    }
+
+    func pitchDisplayPos(_ d: Int) -> Double {
+        guard Self.isDeck(d) else { return 0 }
+        return pitchNeedsPickup[d] ? pitchFaderPos[d] : decks.knobs(d).peek(.pitch)
+    }
+
+    func pitchPickupTarget(_ d: Int) -> Double? {
+        guard Self.isDeck(d), pitchNeedsPickup[d] else { return nil }
+        return decks.knobs(d).peek(.pitch)
+    }
+
+    func resetTempo(_ d: Int) {
+        guard Self.isDeck(d) else { return }
+        guard audioOn else { refuse(d, PerfS.audioOffHint); return }
+        wake()
+        let prev = pitchDisplayPos(d)
+        if decks[d].synced {
+            send(.sync(deck: d))
+        }
+        decks[d].pitch = 0; hold("pitch\(d)")
+        engine?.trySend(.pitch(deck: d, value: 0))
+        if abs(prev) > 0.025 {
+            pitchFaderPos[d] = prev
+            setPitchNeedsPickup(d, true)
+        } else {
+            clearPitchPickup(d)
+        }
+    }
+
+    func setPitchFromFader(_ d: Int, _ v: Double) {
+        guard Self.isDeck(d) else { return }
+        if let m = syncLeader(of: d) {
+            let now = CACurrentMediaTime()
+            if now - faderRefusedAt[d] > 2 { faderRefusedAt[d] = now; refuse(d, PerfS.syncedFader(m)) }
+            return
+        }
+        let clamped = abs(v) < 0.015 ? 0 : min(max(v, -1), 1)
+        if pitchNeedsPickup[d] {
+            let prev = pitchFaderPos[d]
+            let target = decks.knobs(d).peek(.pitch)
+            pitchFaderPos[d] = clamped
+            let near = abs(clamped - target) <= 0.025
+            let crossed = abs(prev - target) > 1e-6 && (prev - target) * (clamped - target) <= 0
+            if near || crossed {
+                setPitchNeedsPickup(d, false)
+                setPitch(d, clamped)
+            }
+        } else {
+            pitchFaderPos[d] = clamped
+            setPitch(d, clamped)
+        }
+    }
 
     /// [fourdeck] The deck a synced deck follows (nil when it isn't synced or is the master itself).
     func syncLeader(of d: Int) -> Int? {

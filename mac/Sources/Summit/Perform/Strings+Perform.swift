@@ -145,6 +145,8 @@ enum PerfS {
     static var lessHelp: String { t("lessHelp", "Hide hot cues and loops") }
     static var tempoTitle: String { t("tempo", "TEMPO") }
     static func tempoHelp(_ range: Int) -> String { t("tempoHelp", "Tempo fader (±{r}%): down = faster, like a CDJ. Drag or scroll; double-click resets. Controller: the pitch fader", ["r": range]) }
+    static var tempoResetTitle: String { t("tempoReset", "RST") }
+    static var tempoResetHelp: String { t("tempoResetHelp", "Tempo reset: returns tempo to 0% (original BPM) and turns off sync. Drag the tempo fader back through 0% to pick up again.") }
     static var loopTitle: String { t("loopTitle", "LOOP") }
     static func loopHelp(_ n: Int) -> String { t("loopHelp", "Loop {n} beats from the nearest beat (click again to leave it). Controller: pads in Loop mode", ["n": n]) }
     static var exitTitle: String { t("exit", "EXIT") }
