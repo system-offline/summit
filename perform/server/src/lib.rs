@@ -322,7 +322,14 @@ impl Server {
             }
             "phone.music_playlists" => {
                 let lists = p.get("playlists").and_then(Value::as_array).cloned().unwrap_or_default();
-                let n = http::set_music_playlists(inner, &lists)?;
+                // Not read this time: the playlists read before stay.
+                let n = if p["error"].is_null() {
+                    let n = http::set_music_playlists(inner, &lists)?;
+                    let _ = inner.sync.keep_music(&inner.music.read().unwrap().clone());
+                    n
+                } else {
+                    inner.music.read().unwrap().len()
+                };
                 let st = json!({"error": p["error"], "playlists": n, "tracks": p["tracks"].as_u64().unwrap_or(0)});
                 *inner.music_status.write().unwrap() = st.clone();
                 st

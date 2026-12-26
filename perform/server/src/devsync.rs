@@ -6,7 +6,11 @@
 //!
 //! Every record is keyed by the file's path relative to the music folder ("rel"), which is also how the FiiO
 //! card is laid out (`Music/<card_name(rel)>`). The card is written only through `Card`, which refuses any path
-//! outside the card's root; the music library is only read. Config is MusicSync's `config.json`, shared with the
+//! outside the card's root, and the music library or the drive it is on (`keepout`); the music library is only read.
+//!
+//! What can't be read on the Mac now (a missing song, an unplugged drive, the Music app) never leaves the card:
+//! missing songs stay (`Wanted::missing`), and a sync that doesn't know what was picked doesn't run (`SyncLib::hold`).
+//! A sync copies first and deletes last, unless only the deleting makes room. Config is MusicSync's `config.json`, shared with the
 //! standalone app as before.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
+use summit_core::keepout::{self, Protected, Target};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::http::Req;
@@ -153,10 +158,11 @@ pub fn render(entries: &[&Rec], android_root: &str) -> String {
 /// The only way anything is written to or deleted from a card: every path must resolve inside its root.
 pub struct Card {
     pub root: PathBuf,
+    target: Target,
 }
 
 impl Card {
-    pub fn open(mount: &Path) -> Result<Card, String> {
+    pub fn open(mount: &Path, protected: Protected) -> Result<Card, String> {
         let root = realpath(mount);
         if root == Path::new("/") || root.as_os_str().is_empty() {
             return Err(format!("refusing to treat {} as the card root", root.display()));
@@ -166,13 +172,14 @@ impl Card {
         }
         let dev = std::fs::metadata(&root).map(|m| m.dev()).ok();
         let pdev = root.parent().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.dev());
-        if dev == pdev {
+        if dev == pdev && !cfg!(test) {
             return Err(format!("not a mount point: {}\nPick the volume itself, e.g. /Volumes/Untitled", root.display()));
         }
         if std::fs::metadata(&root).map(|m| m.permissions().readonly()).unwrap_or(true) {
             return Err(format!("card is not writable: {} (an NTFS card mounts read-only on macOS; reformat as exFAT)", root.display()));
         }
-        Ok(Card { root })
+        let target = Target::open(&root, protected)?;
+        Ok(Card { root, target })
     }
 
     /// `path`, or an error if it isn't inside the card (resolving symlinks of what exists, refusing `..`).
@@ -198,7 +205,7 @@ impl Card {
         if real != self.root && !real.starts_with(&self.root) {
             return Err(format!("REFUSING to touch a path outside the card:\n  {}\n  card: {}", real.display(), self.root.display()));
         }
-        Ok(path.to_path_buf())
+        self.target.path(path)
     }
 
     pub fn unlink(&self, p: &Path) -> Result<(), String> {
@@ -307,39 +314,13 @@ impl Card {
 }
 
 pub fn free_and_capacity(p: &Path) -> (f64, f64) {
-    #[cfg(unix)]
-    unsafe {
-        #[repr(C)]
-        struct Statfs {
-            f_bsize: u32,
-            f_iosize: i32,
-            f_blocks: u64,
-            f_bfree: u64,
-            f_bavail: u64,
-            f_files: u64,
-            f_ffree: u64,
-            f_fsid: [i32; 2],
-            f_owner: u32,
-            f_type: u32,
-            f_flags: u32,
-            f_fssubtype: u32,
-            f_fstypename: [u8; 16],
-            f_mntonname: [u8; 1024],
-            f_mntfromname: [u8; 1024],
-            f_flags_ext: u32,
-            f_reserved: [u32; 7],
-        }
-        extern "C" {
-            fn statfs(path: *const std::ffi::c_char, buf: *mut Statfs) -> i32;
-        }
-        use std::os::unix::ffi::OsStrExt;
-        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap_or_default();
-        let mut s: Statfs = std::mem::zeroed();
-        if statfs(c.as_ptr(), &mut s) == 0 {
-            return ((s.f_bavail * s.f_bsize as u64) as f64, (s.f_blocks * s.f_bsize as u64) as f64);
-        }
-    }
-    (0.0, 0.0)
+    keepout::space(p).map(|s| (s.free as f64, s.capacity as f64)).unwrap_or((0.0, 0.0))
+}
+
+/// Where nothing may be written: the watched music folders, `~/Music`, and device sync's own music folder.
+pub fn protected(inner: &Inner) -> Result<Protected, String> {
+    let root = expand(inner.sync.config()["library_root"].as_str().unwrap_or(""));
+    Protected::load(&inner.db, &[root]).map_err(|e| e.to_string())
 }
 
 // ------------------------------------------------------------------------------------------------ config + jobs
@@ -399,6 +380,13 @@ impl SJob {
             s.total = t;
         }
         Ok(())
+    }
+    /// As `step` in a part that has to finish once begun: a cancel waits.
+    pub fn tell(&self, msg: impl Into<String>, done: usize, total: usize) {
+        let mut s = self.st.lock().unwrap();
+        s.message = msg.into();
+        s.done = done;
+        s.total = total;
     }
     pub fn note(&self, line: impl Into<String>) {
         let mut s = self.st.lock().unwrap();
@@ -555,7 +543,9 @@ pub struct Rec {
     pub artist: String,
     pub name: String,
     pub secs: i64,
+    /// The file to copy. None: it can't be read on this Mac now.
     pub path: Option<String>,
+    /// None: outside the music folder.
     pub rel: Option<String>,
     pub card: Option<String>,
     pub size: u64,
@@ -577,31 +567,40 @@ pub struct SyncLib {
     pub meta: Vec<PlMeta>,
     pub mirror: Vec<String>,
     pub counts: (usize, usize, usize),
-    pub missing_rels: Vec<String>,
+    /// Why the card / the watch may not be changed: Summit doesn't know what the Music app's playlists hold.
+    pub hold: Option<String>,
+    pub hold_garmin: Option<String>,
+    /// The Music app's playlists couldn't be read this time (the last ones read are used, if any).
+    pub music_unread: bool,
     pub sid_by_rel: HashMap<String, String>,
     pub itunes: Value,
 }
 
 impl SyncLib {
     pub fn syncable(&self, id: &str) -> Option<&Rec> {
+        self.tracks.get(id).filter(|r| r.path.is_some())
+    }
+
+    /// As `syncable`, and the songs that are missing on this Mac.
+    pub fn known(&self, id: &str) -> Option<&Rec> {
         self.tracks.get(id).filter(|r| r.rel.is_some())
     }
 
-    /// (tracks for the card, playlists) for the picked names (None: all) and scope "library" | "playlists".
+    /// (tracks for the card, the missing ones too, playlists) for the picked names (None: all) and scope "library" | "playlists".
     pub fn selection(&self, names: Option<&HashSet<String>>, scope: &str) -> (BTreeMap<String, Rec>, Vec<(String, Vec<String>)>) {
         let pls: Vec<(String, Vec<String>)> =
             self.meta.iter().filter(|p| names.is_none_or(|n| n.contains(&p.name))).map(|p| (p.name.clone(), p.ids.clone())).collect();
         let mut out = BTreeMap::new();
         if scope != "playlists" {
             for i in &self.mirror {
-                if let Some(r) = self.syncable(i) {
+                if let Some(r) = self.known(i) {
                     out.insert(i.clone(), r.clone());
                 }
             }
         }
         for (_, ids) in &pls {
             for i in ids {
-                if let Some(r) = self.syncable(i) {
+                if let Some(r) = self.known(i) {
                     out.insert(i.clone(), r.clone());
                 }
             }
@@ -616,7 +615,7 @@ impl SyncLib {
             let sid = if let Some(s) = i.strip_prefix("s:") {
                 Some(s.to_string())
             } else {
-                self.syncable(i).and_then(|r| r.rel.as_ref()).and_then(|rel| self.sid_by_rel.get(rel).cloned())
+                self.known(i).and_then(|r| r.rel.as_ref()).and_then(|rel| self.sid_by_rel.get(rel).cloned())
             };
             if let Some(s) = sid {
                 if !out.contains(&s) {
@@ -639,8 +638,8 @@ impl SyncLib {
             .collect();
         let mirror: Vec<&Rec> = self.mirror.iter().filter_map(|i| self.syncable(i)).collect();
         json!({
-            "library_root": self.root, "rekordbox": null, "itunes": self.itunes,
-            "tracks": self.tracks.values().filter(|r| r.rel.is_some()).count(),
+            "library_root": self.root, "hold": self.hold, "rekordbox": null, "itunes": self.itunes,
+            "tracks": self.tracks.values().filter(|r| r.path.is_some()).count(),
             "mirror": mirror.len(), "mirror_bytes": mirror.iter().map(|r| r.size).sum::<u64>(),
             "streaming": self.counts.0, "outside": self.counts.1, "missing": self.counts.2,
             "playlists": pls,
@@ -669,8 +668,8 @@ pub fn build(inner: &Inner, force: bool) -> Result<SyncLib, ApiError> {
     if !root_p.is_dir() {
         return Err(ApiError::new(404, format!("Music library folder not found: {root} (change it in Settings › Devices)")));
     }
-    let (files, playlists, folders, liked) = inner.db.read(|c| {
-        Ok((phone::track_files(c)?, summit_core::compat::playlists(c)?, summit_core::compat::folders(c)?, summit_core::compat::liked(c)?))
+    let (files, missing, playlists, folders, liked) = inner.db.read(|c| {
+        Ok((phone::track_files(c)?, phone::missing_files(c)?, summit_core::compat::playlists(c)?, summit_core::compat::folders(c)?, summit_core::compat::liked(c)?))
     })?;
     let mut index = inner.sync.index(&root_p, force);
     if files.iter().any(|t| nfc(&t.path).strip_prefix(&root).is_some_and(|r| !index.contains_key(&fold(r)))) {
@@ -680,7 +679,22 @@ pub fn build(inner: &Inner, force: bool) -> Result<SyncLib, ApiError> {
     let mut counts = (0usize, 0usize, 0usize);
     let wanted: HashSet<&str> =
         playlists.iter().flat_map(|p| p["ids"].as_array().into_iter().flatten().filter_map(Value::as_str)).chain(liked.iter().map(String::as_str)).collect();
+    // A song that can't be read now, by where it belongs.
+    let lost = |path: &str, artist: &str, name: &str, secs: i64| -> Rec {
+        let rel = nfc(path).strip_prefix(&root).map(str::to_string);
+        Rec { artist: artist.into(), name: name.into(), secs, path: None, card: rel.as_deref().map(card_name), rel, size: 0 }
+    };
     let mut by_rel: HashMap<String, String> = HashMap::new();
+    for t in &missing {
+        let r = lost(&t.path, &t.artist, &t.title, t.duration_s as i64);
+        if let Some(rel) = &r.rel {
+            by_rel.insert(rel.clone(), format!("s:{}", t.uid));
+        }
+        if wanted.contains(t.uid.as_str()) {
+            counts.2 += 1;
+        }
+        tracks.insert(format!("s:{}", t.uid), r);
+    }
     for t in &files {
         match record(&t.path, &t.artist, &t.title, t.duration_s as i64, &root, &index, Some(t.size)) {
             Ok(r) => {
@@ -688,29 +702,42 @@ pub fn build(inner: &Inner, force: bool) -> Result<SyncLib, ApiError> {
                 tracks.insert(format!("s:{}", t.uid), r);
             }
             Err(why) => {
-                if !wanted.contains(t.uid.as_str()) {
-                    continue;
+                if wanted.contains(t.uid.as_str()) {
+                    if why == "outside" {
+                        counts.1 += 1;
+                    } else {
+                        counts.2 += 1;
+                    }
                 }
-                if why == "outside" {
-                    counts.1 += 1;
-                } else {
-                    counts.2 += 1;
+                let r = lost(&t.path, &t.artist, &t.title, t.duration_s as i64);
+                if let Some(rel) = &r.rel {
+                    by_rel.insert(rel.clone(), format!("s:{}", t.uid));
                 }
-                tracks.insert(
-                    format!("s:{}", t.uid),
-                    Rec { artist: t.artist.clone(), name: t.title.clone(), secs: 0, path: None, rel: None, card: None, size: 0 },
-                );
+                tracks.insert(format!("s:{}", t.uid), r);
             }
         }
     }
     // the Music app's playlists
-    let music = inner.music.read().unwrap().clone();
+    let mut music = inner.music.read().unwrap().clone();
+    let reported = inner.music_status.read().unwrap().clone();
+    let music_unread = reported.is_null() || !reported["error"].is_null();
+    let mut never_read = false;
+    if music_unread && music.is_empty() {
+        match inner.sync.last_music() {
+            Some(m) => music = m,
+            None => never_read = true,
+        }
+    }
     let mut it_lists = vec![];
     for (parts, paths) in &music {
         let mut ids = vec![];
         for p in paths {
             let stem = Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let Ok(rec) = record(p, "", &stem, 0, &root, &index, None) else { continue };
+            let rec = match record(p, "", &stem, 0, &root, &index, None) {
+                Ok(r) => r,
+                Err("missing") => lost(p, "", &stem, 0),
+                Err(_) => continue,
+            };
             let rel = rec.rel.clone().unwrap();
             let tid = by_rel.get(&rel).cloned().unwrap_or_else(|| format!("it:{rel}"));
             tracks.entry(tid.clone()).or_insert(rec);
@@ -794,7 +821,14 @@ pub fn build(inner: &Inner, force: bool) -> Result<SyncLib, ApiError> {
         .filter(|(i, r)| i.starts_with("s:") && r.rel.is_some())
         .map(|(i, r)| (r.rel.clone().unwrap(), i[2..].to_string()))
         .collect();
-    let reported = inner.music_status.read().unwrap().clone();
+    // Picks that can't be looked up: a sync now would take their songs off the device.
+    let unknown = |k: &str| cfg[k].as_array().is_some_and(|a| a.iter().filter_map(Value::as_str).any(|n| !meta.iter().any(|m| m.name == n)));
+    let why = never_read.then(|| {
+        let why = reported["error"].as_str().unwrap_or("they haven't been read yet");
+        format!("Summit can't read the Music app's playlists ({why}), so it doesn't know which songs belong on the device. Nothing was changed. Open Sync and press Reload playlists.")
+    });
+    let hold = why.clone().filter(|_| cfg["fiio_playlists"].is_null() || unknown("fiio_playlists"));
+    let hold_garmin = why.filter(|_| unknown("garmin_playlists"));
     let itunes = if !reported.is_null() {
         reported
     } else if music.is_empty() {
@@ -802,20 +836,36 @@ pub fn build(inner: &Inner, force: bool) -> Result<SyncLib, ApiError> {
     } else {
         json!({"error": null, "playlists": it_count, "tracks": music.iter().map(|m| m.1.len()).sum::<usize>()})
     };
-    Ok(SyncLib { root, tracks, meta, mirror, counts, missing_rels: vec![], sid_by_rel, itunes })
+    Ok(SyncLib { root, tracks, meta, mirror, counts, hold, hold_garmin, music_unread, sid_by_rel, itunes })
 }
 
 // ------------------------------------------------------------------------------------------------ FiiO card
+
+impl Sync {
+    /// The Music app's playlists as last read: what a sync goes by while the app can't be read.
+    pub fn keep_music(&self, lists: &[(Vec<String>, Vec<String>)]) -> Result<(), String> {
+        write_json(&self.dir.join("music_playlists.json"), &json!({"at": now_s(), "playlists": lists}))
+    }
+
+    fn last_music(&self) -> Option<Vec<(Vec<String>, Vec<String>)>> {
+        let mut v: Value = std::fs::read(self.dir.join("music_playlists.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())?;
+        serde_json::from_value(v["playlists"].take()).ok()
+    }
+}
 
 fn mount_point(cfg: &Map<String, Value>) -> PathBuf {
     realpath(&expand(cfg["fiio_mount"].as_str().unwrap_or("/Volumes/Untitled")))
 }
 
-pub fn fiio_status(cfg: &Map<String, Value>) -> Value {
+pub fn fiio_status(cfg: &Map<String, Value>, protected: &Protected) -> Value {
     let m = mount_point(cfg);
-    let connected = m.is_dir() && is_mount(&m);
+    let there = m.is_dir() && is_mount(&m);
+    let connected = there && protected.library_at(&m).is_none();
     let mut out = json!({"id": "fiio", "name": "FiiO MicroSD", "kind": "MicroSD card", "connected": connected,
                          "mount": m, "detail": if connected { m.display().to_string() } else { format!("Insert the card (expects {})", m.display()) }});
+    if there && !connected {
+        out["detail"] = json!(format!("{} holds your music library. Summit never writes there: pick the card's drive in Settings › Devices.", m.display()));
+    }
     if connected {
         let (free, cap) = free_and_capacity(&m);
         out["free"] = json!(free);
@@ -831,8 +881,8 @@ pub fn is_mount(p: &Path) -> bool {
     dev.is_some() && dev != pdev
 }
 
-fn card(cfg: &Map<String, Value>) -> Result<Card, String> {
-    Card::open(&mount_point(cfg))
+fn card(inner: &Inner, cfg: &Map<String, Value>) -> Result<Card, String> {
+    Card::open(&mount_point(cfg), protected(inner)?)
 }
 
 fn count_m3u(p: &Path) -> Option<usize> {
@@ -840,8 +890,8 @@ fn count_m3u(p: &Path) -> Option<usize> {
     Some(String::from_utf8_lossy(&s).lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count())
 }
 
-pub fn fiio_contents(cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
-    let c = card(cfg)?;
+pub fn fiio_contents(inner: &Inner, cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
+    let c = card(inner, cfg)?;
     job.step("Scanning card…", None, None)?;
     let have = c.audio(&c.root.join(MUSIC_DIR));
     let total: u64 = have.values().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
@@ -872,30 +922,40 @@ fn picked(lib: &SyncLib, cfg: &Map<String, Value>) -> (BTreeMap<String, Rec>, Ve
 pub struct Wanted {
     pub want: BTreeMap<String, Rec>,
     pub playlists: Vec<(String, Vec<String>)>,
-    pub orphans: HashSet<String>,
-    pub mirror: BTreeMap<String, Rec>,
+    /// Picked songs that are missing on this Mac (card paths): what the card has of them stays.
+    pub missing: HashSet<String>,
+    /// Every picked song's place in the library, missing ones too.
+    pub rels: HashSet<String>,
 }
 
 /// What the card should hold, cable or Wi-Fi: card path under Music/ → record.
 pub fn wanted(lib: &SyncLib, cfg: &Map<String, Value>) -> Result<Wanted, String> {
-    let (mirror, playlists) = picked(lib, cfg);
+    if let Some(h) = &lib.hold {
+        return Err(h.clone());
+    }
+    let (picked, playlists) = picked(lib, cfg);
     let mut want = BTreeMap::new();
     let mut origin: HashMap<String, String> = HashMap::new();
-    for r in mirror.values() {
-        let card = r.card.clone().unwrap();
-        let rel = r.rel.clone().unwrap();
+    let mut missing = HashSet::new();
+    let mut rels = HashSet::new();
+    for r in picked.values() {
+        let (Some(card), Some(rel)) = (r.card.clone(), r.rel.clone()) else { continue };
+        rels.insert(rel.clone());
+        if r.path.is_none() {
+            missing.insert(card);
+            continue;
+        }
         let prev = origin.entry(fold(&card)).or_insert_with(|| rel.clone()).clone();
         if prev != rel {
             return Err(format!("Two tracks map to the same card path {card:?}:\n{prev}\n{rel}\nRename one of them in Music.app."));
         }
         want.insert(card, r.clone());
     }
-    let orphans: HashSet<String> = lib.missing_rels.iter().map(|m| card_name(&nfc(m))).collect();
     let bad = exfat_unsafe(want.keys());
     if let Some(b) = bad.first() {
         return Err(format!("{} paths contain characters exFAT cannot store, e.g. {b:?}. Rename them in Music.app.", bad.len()));
     }
-    Ok(Wanted { want, playlists, orphans, mirror })
+    Ok(Wanted { want, playlists, missing, rels })
 }
 
 pub struct Plan {
@@ -908,8 +968,10 @@ pub struct Plan {
     pub stale: Vec<String>,
     pub pl_delete: Vec<String>,
     pub playlists: Vec<(String, Vec<String>)>,
-    pub mirror: BTreeMap<String, Rec>,
+    pub rels: HashSet<String>,
     pub android_root: String,
+    /// The new songs only fit once the deleted ones are gone.
+    pub tight: bool,
     pub summary: Value,
 }
 
@@ -929,8 +991,8 @@ fn list_playlist_files(d: &Path) -> Vec<String> {
     v
 }
 
-pub fn fiio_plan(lib: &SyncLib, cfg: &Map<String, Value>, job: &SJob) -> Result<Plan, String> {
-    let c = card(cfg)?;
+pub fn fiio_plan(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &SJob) -> Result<Plan, String> {
+    let c = card(inner, cfg)?;
     let music = c.root.join(MUSIC_DIR);
     let docs = c.root.join(PLAYLIST_DIR);
     job.step("Comparing library with card…", None, None)?;
@@ -952,10 +1014,11 @@ pub fn fiio_plan(lib: &SyncLib, cfg: &Map<String, Value>, job: &SJob) -> Result<
                     to_touch.push((src.clone(), dst.clone()));
                 }
             }
+            (Err(_), Ok(_)) => unchanged += 1, // gone from the Mac this minute: the card's copy stays
             _ => to_add.push(rel.clone()),
         }
     }
-    let orphan_ci: HashSet<String> = w.orphans.iter().map(|r| fold(r)).collect();
+    let orphan_ci: HashSet<String> = w.missing.iter().map(|r| fold(r)).collect();
     let want_ci: HashSet<String> = want.keys().map(|r| fold(r)).collect();
     let keep: HashSet<&String> = have.keys().filter(|r| orphan_ci.contains(&fold(r))).collect();
     let mut to_delete: Vec<String> = have.keys().filter(|r| !want_ci.contains(&fold(r)) && !keep.contains(r)).cloned().collect();
@@ -982,102 +1045,156 @@ pub fn fiio_plan(lib: &SyncLib, cfg: &Map<String, Value>, job: &SJob) -> Result<
     let stale = list_playlist_files(&music);
     let new_names: HashSet<String> = w.playlists.iter().map(|(n, _)| format!("{n}.m3u8")).collect();
     let pl_delete: Vec<String> = list_playlist_files(&docs).into_iter().filter(|f| !new_names.contains(f)).collect();
-    let (free, _) = free_and_capacity(&c.root);
+    let (free, block) = keepout::space(&c.root).map(|s| (s.free, s.block)).unwrap_or((0, 4096));
+    let copies: Vec<(u64, u64)> = to_add.iter().map(|r| (size(Path::new(&want[r])), have_ci.get(&fold(r)).map(|h| size(&have[h])).unwrap_or(0))).collect();
+    // playlists, the app's library and cover art
+    let extra = if to_add.is_empty() { 0 } else { 8 * 1024 * 1024 + (want.len() as u64) * 1024 };
+    let up = |n: u64| n.div_ceil(block) * block;
+    let freed: u64 = to_delete.iter().map(|r| up(size(&have[r]))).sum::<u64>() + junk.iter().map(|p| up(size(p))).sum::<u64>();
+    let now = keepout::fits(free, block, copies.iter().copied(), extra);
+    let fits = now || keepout::fits(free + freed, block, copies.iter().copied(), extra);
     let net = add_bytes as f64 - del_bytes as f64 - junk_bytes as f64;
     let android_root = cfg["fiio_android_root"].as_str().unwrap_or("/storage/external_sd/Music").trim_end_matches('/').to_string();
     let summary = json!({
         "unchanged": unchanged, "add": to_add.len(), "add_bytes": add_bytes, "delete": to_delete.len(), "delete_bytes": del_bytes,
         "rename": to_rename.len(), "kept_orphans": keep.len(), "tracks": want.len(), "playlists_write": w.playlists.len(),
         "playlists_delete": pl_delete.len() + stale.len(), "sidecars": junk.len(), "sidecar_bytes": junk_bytes,
-        "free": free, "net": net, "fits": net <= free,
+        "free": free, "net": net, "fits": fits, "delete_first": fits && !now,
         "add_sample": to_add.iter().take(15).collect::<Vec<_>>(), "delete_sample": to_delete.iter().take(15).collect::<Vec<_>>(),
         "skipped_streaming": lib.counts.0, "skipped_missing": lib.counts.2, "skipped_outside": lib.counts.1,
     });
-    Ok(Plan { want, have, to_add, to_touch, to_delete, to_rename, stale, pl_delete, playlists: w.playlists, mirror: w.mirror, android_root, summary })
+    Ok(Plan { want, have, to_add, to_touch, to_delete, to_rename, stale, pl_delete, playlists: w.playlists, rels: w.rels, android_root, tight: fits && !now, summary })
 }
 
 pub fn fiio_apply(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
-    let p = fiio_plan(lib, cfg, job)?;
+    let p = fiio_plan(inner, lib, cfg, job)?;
     if p.summary["fits"] == json!(false) {
         return Err(format!(
-            "Not enough space on the card: need {}, have {}",
+            "Not enough space on the card: need {} more, {} is free. Nothing was changed.",
             human(p.summary["net"].as_f64().unwrap_or(0.0)),
             human(p.summary["free"].as_f64().unwrap_or(0.0))
         ));
     }
-    let c = card(cfg)?;
+    let c = card(inner, cfg)?;
     let music = c.root.join(MUSIC_DIR);
     let docs = c.root.join(PLAYLIST_DIR);
     let total = p.to_rename.len() + p.to_add.len() + p.to_delete.len() + p.playlists.len();
-    let (mut n, mut errors, mut copied_bytes) = (0usize, 0usize, 0u64);
+    let (mut n, mut errors, mut copied, mut copied_bytes) = (0usize, 0usize, 0usize, 0u64);
+
+    // The playlists and the Summit app's library, listing only songs that are on the card and not in `leaving`. Not
+    // cancelled halfway: together they are what the player shows.
+    let write_lists = |n: &mut usize, leaving: &HashSet<String>| -> Result<usize, String> {
+        let on_card = |card: &str| !leaving.contains(&fold(card)) && music.join(card).is_file();
+        for (name, ids) in &p.playlists {
+            *n += 1;
+            job.tell(format!("Writing playlist {name}"), (*n).min(total), total);
+            let entries: Vec<&Rec> = ids.iter().filter_map(|i| lib.known(i)).filter(|r| r.card.as_deref().is_some_and(on_card)).collect();
+            c.write_text(&docs.join(format!("{name}.m3u8")), &render(&entries, &p.android_root))?;
+        }
+        let rels: HashSet<String> = p.rels.iter().filter(|r| on_card(&card_name(r))).cloned().collect();
+        write_app_library(inner, &c, lib, &rels, &p.playlists, job)
+    };
+    // Songs and playlists that left the selection. Returns how many songs went.
+    let remove = |n: &mut usize, errors: &mut usize| -> Result<usize, String> {
+        for f in &p.pl_delete {
+            match c.unlink(&docs.join(f)) {
+                Ok(_) => job.note(format!("- playlist {f}")),
+                Err(e) => {
+                    *errors += 1;
+                    job.note(format!("FAIL delete playlist {f}: {e}"));
+                }
+            }
+        }
+        for f in &p.stale {
+            let _ = c.unlink(&music.join(f));
+        }
+        let mut gone = 0;
+        for rel in &p.to_delete {
+            *n += 1;
+            job.step(format!("Deleting {rel}"), Some(*n), Some(total))?;
+            match c.unlink(&p.have[rel]) {
+                Ok(_) => {
+                    gone += 1;
+                    job.note(format!("- {rel}"));
+                }
+                Err(e) => {
+                    *errors += 1;
+                    job.note(format!("FAIL delete {rel}: {e}"));
+                }
+            }
+        }
+        Ok(gone)
+    };
+
+    let mut deleted = 0;
+    if p.tight {
+        job.note("The new songs only fit once the ones that left are gone: those are deleted first.");
+        let leaving: HashSet<String> = p.to_delete.iter().map(|r| fold(r)).collect();
+        write_lists(&mut 0, &leaving)?;
+        for s in c.sidecars() {
+            let _ = c.unlink(&s);
+        }
+        deleted = remove(&mut n, &mut errors)?;
+    }
+    let mut card_failed = 0usize;
+    for rel in &p.to_add {
+        n += 1;
+        job.step(format!("Copying {rel}"), Some(n), Some(total))?;
+        let (src, dst) = (Path::new(&p.want[rel]), music.join(rel));
+        match c.copy_in(src, &dst) {
+            Ok(_) => {
+                copied += 1;
+                copied_bytes += std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+                job.note(format!("+ {rel}"));
+            }
+            Err(e) => {
+                errors += 1;
+                if std::fs::File::open(src).is_ok() {
+                    card_failed += 1;
+                }
+                job.note(format!("FAIL copy {rel}: {e}"));
+            }
+        }
+    }
+    let mut renamed = 0;
     for (old, new) in &p.to_rename {
         n += 1;
-        job.step(format!("Renaming {new}"), Some(n), Some(total))?;
+        job.tell(format!("Renaming {new}"), n, total);
         match c.rename(&p.have[old], &music.join(new)) {
-            Ok(_) => job.note(format!("renamed  {old} -> {new}")),
+            Ok(_) => {
+                renamed += 1;
+                job.note(format!("renamed  {old} -> {new}"));
+            }
             Err(e) => {
                 errors += 1;
                 job.note(format!("FAIL rename {old}: {e}"));
             }
         }
     }
-    for rel in &p.to_add {
-        n += 1;
-        job.step(format!("Copying {rel}"), Some(n), Some(total))?;
-        let dst = music.join(rel);
-        match c.copy_in(Path::new(&p.want[rel]), &dst) {
-            Ok(_) => {
-                copied_bytes += std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
-                job.note(format!("+ {rel}"));
-            }
-            Err(e) => {
-                errors += 1;
-                job.note(format!("FAIL copy {rel}: {e}"));
-            }
-        }
-    }
     for (src, dst) in &p.to_touch {
         let _ = c.restamp(Path::new(src), dst);
     }
-    for rel in &p.to_delete {
-        n += 1;
-        job.step(format!("Deleting {rel}"), Some(n), Some(total))?;
-        match c.unlink(&p.have[rel]) {
-            Ok(_) => job.note(format!("- {rel}")),
-            Err(e) => {
-                errors += 1;
-                job.note(format!("FAIL delete {rel}: {e}"));
-            }
-        }
+    let app_tracks = write_lists(&mut n, &HashSet::new())?;
+    let mut held = 0;
+    if card_failed > 0 && !p.tight {
+        held = p.to_delete.len();
+        job.note(format!("{card_failed} songs couldn't be written to the card, so nothing was deleted from it."));
+    } else if !p.tight {
+        deleted = remove(&mut n, &mut errors)?;
     }
-    for (name, ids) in &p.playlists {
-        n += 1;
-        job.step(format!("Writing playlist {name}"), Some(n), Some(total))?;
-        let entries: Vec<&Rec> = ids.iter().filter_map(|i| lib.syncable(i)).collect();
-        c.write_text(&docs.join(format!("{name}.m3u8")), &render(&entries, &p.android_root))?;
-    }
-    for f in &p.pl_delete {
-        match c.unlink(&docs.join(f)) {
-            Ok(_) => job.note(format!("- playlist {f}")),
-            Err(e) => job.note(format!("FAIL delete playlist {f}: {e}")),
-        }
-    }
-    for f in &p.stale {
-        let _ = c.unlink(&music.join(f));
-    }
+    write_app_art(inner, &c, lib, &p.rels, job)?;
     job.step("Cleaning up sidecar files…", None, None)?;
     for s in c.sidecars() {
         let _ = c.unlink(&s);
     }
     c.prune_empty(&music);
-    let app_tracks = write_app_library(inner, &c, lib, &p.mirror, &p.playlists, job)?;
     let (free, _) = free_and_capacity(&c.root);
-    Ok(json!({"copied": p.to_add.len(), "copied_bytes": copied_bytes, "deleted": p.to_delete.len(), "renamed": p.to_rename.len(),
+    Ok(json!({"copied": copied, "copied_bytes": copied_bytes, "deleted": deleted, "held": held, "renamed": renamed,
               "playlists": p.playlists.len(), "errors": errors, "app_tracks": app_tracks, "free": free}))
 }
 
-pub fn fiio_wipe(cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
-    let c = card(cfg)?;
+pub fn fiio_wipe(inner: &Inner, cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
+    let c = card(inner, cfg)?;
     let music = c.root.join(MUSIC_DIR);
     let docs = c.root.join(PLAYLIST_DIR);
     let mut items: Vec<PathBuf> = c.audio(&music).into_values().collect();
@@ -1089,9 +1206,11 @@ pub fn fiio_wipe(cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> 
         items.push(lib);
     }
     let total = items.len();
+    let mut errors = 0;
     for (i, p) in items.iter().enumerate() {
         job.step(format!("Deleting {}", p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()), Some(i + 1), Some(total))?;
         if let Err(e) = c.unlink(p) {
+            errors += 1;
             job.note(format!("FAIL {}: {e}", p.display()));
         }
     }
@@ -1099,7 +1218,7 @@ pub fn fiio_wipe(cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> 
         let _ = c.unlink(&s);
     }
     c.prune_empty(&music);
-    Ok(json!({"deleted": total, "free": free_and_capacity(&c.root).0}))
+    Ok(json!({"deleted": total - errors, "errors": errors, "free": free_and_capacity(&c.root).0}))
 }
 
 /// The rekordbox / Music app playlists as the phone app shows them: read-only, negative ids, filed in a folder.
@@ -1119,28 +1238,33 @@ pub fn other_playlists(lib: &SyncLib, playlists: &[(String, Vec<String>)]) -> Ve
 
 /// Summit/library.json: the phone app's library plus a "card" section (where each Summit track's file is on the
 /// card, the Music app playlists picked).
-pub fn app_payload(inner: &Inner, lib: &SyncLib, mirror: &BTreeMap<String, Rec>, playlists: &[(String, Vec<String>)]) -> Result<Value, String> {
+pub fn app_payload(inner: &Inner, lib: &SyncLib, on_card: &HashSet<String>, playlists: &[(String, Vec<String>)]) -> Result<Value, String> {
     let mut payload = inner.db.read(|c| phone::library(c, &phone::Ids::load(c)?)).map_err(|e| e.to_string())?;
-    let on_card: HashSet<&String> = mirror.values().filter_map(|r| r.rel.as_ref()).collect();
     let files: BTreeMap<&String, String> =
-        lib.sid_by_rel.iter().filter(|(rel, _)| on_card.contains(rel)).map(|(rel, sid)| (sid, format!("{MUSIC_DIR}/{}", card_name(rel)))).collect();
+        lib.sid_by_rel.iter().filter(|(rel, _)| on_card.contains(*rel)).map(|(rel, sid)| (sid, format!("{MUSIC_DIR}/{}", card_name(rel)))).collect();
     payload["card"] = json!({"version": 1, "synced": now_s() as i64, "files": files, "playlists": other_playlists(lib, playlists),
                              "folders": [{"id": -2, "name": "iTunes"}]});
     Ok(payload)
 }
 
-fn write_app_library(inner: &Inner, c: &Card, lib: &SyncLib, mirror: &BTreeMap<String, Rec>, playlists: &[(String, Vec<String>)], job: &SJob) -> Result<usize, String> {
-    let payload = app_payload(inner, lib, mirror, playlists)?;
-    job.step("Writing the Summit app's library…", None, None)?;
-    let files: Vec<String> = payload["card"]["files"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+fn write_app_library(inner: &Inner, c: &Card, lib: &SyncLib, on_card: &HashSet<String>, playlists: &[(String, Vec<String>)], job: &SJob) -> Result<usize, String> {
+    let payload = app_payload(inner, lib, on_card, playlists)?;
+    let n = payload["card"]["files"].as_object().map(|m| m.len()).unwrap_or(0);
     let app = c.root.join(APP_DIR);
     let tmp = app.join("library.json.part");
     c.write_text(&tmp, &serde_json::to_string(&payload).unwrap())?;
     std::fs::rename(c.guard(&tmp)?, c.guard(&app.join("library.json"))?).map_err(|e| e.to_string())?;
-    let art = app.join("art");
+    job.note(format!("Summit app: {n} tracks playable from the card"));
+    Ok(n)
+}
+
+/// The cover thumbnails the Summit app shows for the card's songs.
+fn write_app_art(inner: &Inner, c: &Card, lib: &SyncLib, on_card: &HashSet<String>, job: &SJob) -> Result<(), String> {
+    let art = c.root.join(APP_DIR).join("art");
+    let files: Vec<&String> = lib.sid_by_rel.iter().filter(|(rel, _)| on_card.contains(*rel)).map(|(_, sid)| sid).collect();
     let have: HashSet<String> =
         std::fs::read_dir(&art).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
-    let todo: Vec<&String> = files.iter().filter(|s| !have.contains(&format!("{s}.jpg"))).collect();
+    let todo: Vec<&&String> = files.iter().filter(|s| !have.contains(&format!("{s}.jpg"))).collect();
     for (i, sid) in todo.iter().enumerate() {
         job.step("Writing cover art for the Summit app", Some(i + 1), Some(todo.len()))?;
         let t = inner.db.read(|c| phone::track_file(c, sid)).ok().flatten();
@@ -1156,21 +1280,20 @@ fn write_app_library(inner: &Inner, c: &Card, lib: &SyncLib, mirror: &BTreeMap<S
             let _ = c.unlink(&art.join(&f));
         }
     }
-    job.note(format!("Summit app: {} tracks playable from the card", files.len()));
-    Ok(files.len())
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------------------------ volumes
 
-/// Mounted volumes the user could pick as the FiiO card (external, physical).
-pub fn external_volumes() -> Vec<Value> {
+/// Mounted volumes the user could pick as the FiiO card (external, physical, without the music library on it).
+pub fn external_volumes(protected: &Protected) -> Vec<Value> {
     let mut out = vec![];
     let Ok(rd) = std::fs::read_dir("/Volumes") else { return out };
     let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     names.sort();
     for n in names {
         let p = Path::new("/Volumes").join(&n);
-        if !is_mount(&p) || realpath(&p) == Path::new("/") {
+        if !is_mount(&p) || realpath(&p) == Path::new("/") || protected.library_at(&p).is_some() {
             continue;
         }
         let d: plist::Dictionary = std::process::Command::new("/usr/sbin/diskutil")
@@ -1199,7 +1322,7 @@ fn job_reply(j: Arc<SJob>) -> Value {
     json!({"job": j.json()})
 }
 
-/// `sync.*` from the app (and `/api/sync/*` on the localhost listener): devices, library, config, job, contents,
+/// `sync.*` from the app (only from it: there is no HTTP way in, so no web page can reach a device): devices, library, config, job, contents,
 /// plan / sync / wipe / contents / eject.
 pub fn call(inner: &Arc<Inner>, m: &str, p: &Value) -> Result<Value, ApiError> {
     let s = &inner.sync;
@@ -1207,7 +1330,8 @@ pub fn call(inner: &Arc<Inner>, m: &str, p: &Value) -> Result<Value, ApiError> {
         "devices" => {
             let cfg = s.config();
             let busy = s.current().filter(|j| j.st.lock().unwrap().status == "running").map(|j| j.device.clone());
-            let mut out = vec![crate::garmin::status(), fiio_status(&cfg)];
+            let keepout = protected(inner).map_err(|e| ApiError::new(503, e))?;
+            let mut out = vec![crate::garmin::status(&keepout), fiio_status(&cfg, &keepout)];
             for d in &mut out {
                 d["busy"] = json!(busy.as_deref() == d["id"].as_str());
             }
@@ -1217,7 +1341,7 @@ pub fn call(inner: &Arc<Inner>, m: &str, p: &Value) -> Result<Value, ApiError> {
         "config" => {
             let mut c = s.config();
             c.insert("xml_resolved".into(), Value::Null);
-            c.insert("volumes".into(), json!(external_volumes()));
+            c.insert("volumes".into(), json!(external_volumes(&protected(inner).map_err(|e| ApiError::new(503, e))?)));
             c.insert("libmtp".into(), json!(crate::garmin::mtp_available()));
             c.insert("ffmpeg".into(), json!(true));
             Value::Object(c)
@@ -1250,7 +1374,20 @@ fn save_picks(inner: &Inner, lib: &SyncLib, body: &Value) {
         upd.insert(
             "fiio_playlists".into(),
             match v.as_array() {
-                Some(a) => json!(a.iter().filter_map(Value::as_str).filter(|n| lib.meta.iter().any(|m| m.name == *n)).collect::<Vec<_>>()),
+                Some(a) => {
+                    let known = |n: &str| lib.meta.iter().any(|m| m.name == n);
+                    let mut v: Vec<String> = a.iter().filter_map(Value::as_str).filter(|n| known(n)).map(str::to_string).collect();
+                    // Picks of playlists that can't be seen now were never unpicked.
+                    if lib.music_unread {
+                        let cfg = inner.sync.config();
+                        for n in cfg["fiio_playlists"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                            if !known(n) && !v.iter().any(|x| x == n) {
+                                v.push(n.to_string());
+                            }
+                        }
+                    }
+                    json!(v)
+                }
                 None => Value::Null,
             },
         );
@@ -1274,7 +1411,7 @@ fn action(inner: &Arc<Inner>, action: &str, dev: &str, body: &Value) -> Result<V
         "contents" => {
             let inn = inner.clone();
             s.start("contents", dev, &format!("Reading {name}"), move |j| {
-                let c = fiio_contents(&inn.sync.config(), j)?;
+                let c = fiio_contents(&inn, &inn.sync.config(), j)?;
                 inn.sync.contents.lock().unwrap().insert("fiio".into(), c.clone());
                 Ok(c)
             })?
@@ -1283,7 +1420,7 @@ fn action(inner: &Arc<Inner>, action: &str, dev: &str, body: &Value) -> Result<V
             let lib = build(inner, false)?;
             save_picks(inner, &lib, body);
             let inn = inner.clone();
-            s.start("plan", dev, &format!("Previewing {name} sync"), move |j| Ok(fiio_plan(&lib, &inn.sync.config(), j)?.summary))?
+            s.start("plan", dev, &format!("Previewing {name} sync"), move |j| Ok(fiio_plan(&inn, &lib, &inn.sync.config(), j)?.summary))?
         }
         "sync" => {
             let lib = build(inner, false)?;
@@ -1296,7 +1433,7 @@ fn action(inner: &Arc<Inner>, action: &str, dev: &str, body: &Value) -> Result<V
                 return Err(ApiError::new(400, "confirmation missing"));
             }
             let inn = inner.clone();
-            s.start("wipe", dev, &format!("Deleting all music on {name}"), move |j| fiio_wipe(&inn.sync.config(), j))?
+            s.start("wipe", dev, &format!("Deleting all music on {name}"), move |j| fiio_wipe(&inn, &inn.sync.config(), j))?
         }
         "eject" => {
             let m = mount_point(&s.config());
@@ -1314,7 +1451,7 @@ fn action(inner: &Arc<Inner>, action: &str, dev: &str, body: &Value) -> Result<V
 
 // ------------------------------------------------------------------------------------------------ HTTP
 
-/// `/api/card/*` (the FiiO card over Wi-Fi: paired players, or this Mac) and `/api/sync/*` (this Mac only).
+/// `/api/card/*`: the FiiO card over Wi-Fi (paired players, or this Mac).
 pub fn http(inner: &Arc<Inner>, r: &Req, segs: &[&str]) -> Result<crate::http::Resp, ApiError> {
     use crate::http::Resp;
     let ok = |v: Value| Ok(Resp::Json(200, v));
@@ -1331,17 +1468,16 @@ pub fn http(inner: &Arc<Inner>, r: &Req, segs: &[&str]) -> Result<crate::http::R
                 sv.clear();
                 sv.extend(w.want.iter().map(|(k, rec)| (k.clone(), rec.path.clone().unwrap())));
             }
-            let on_card: HashSet<&String> = w.mirror.values().filter_map(|x| x.rel.as_ref()).collect();
-            let mut art: Vec<&String> = lib.sid_by_rel.iter().filter(|(rel, _)| on_card.contains(rel)).map(|(_, s)| s).collect();
+            let mut art: Vec<&String> = lib.sid_by_rel.iter().filter(|(rel, _)| w.rels.contains(*rel)).map(|(_, s)| s).collect();
             art.sort();
-            let mut orphans: Vec<&String> = w.orphans.iter().collect();
+            let mut orphans: Vec<&String> = w.missing.iter().collect();
             orphans.sort();
             ok(json!({
                 "version": 1,
                 "files": w.want.iter().map(|(k, rec)| json!({"card": k, "size": rec.size})).collect::<Vec<_>>(),
                 "keep": orphans,
                 "playlists": w.playlists.iter().map(|(n, ids)| {
-                    let e: Vec<&Rec> = ids.iter().filter_map(|i| lib.syncable(i)).collect();
+                    let e: Vec<&Rec> = ids.iter().filter_map(|i| lib.known(i)).collect();
                     json!({"file": format!("{n}.m3u8"), "text": render(&e, &root)})
                 }).collect::<Vec<_>>(),
                 "art": art,
@@ -1372,7 +1508,7 @@ pub fn http(inner: &Arc<Inner>, r: &Req, segs: &[&str]) -> Result<crate::http::R
             r.local_only(true)?;
             let lib = build(inner, false)?;
             let w = wanted(&lib, &inner.sync.config()).map_err(|e| ApiError::new(409, e))?;
-            ok(app_payload(inner, &lib, &w.mirror, &w.playlists).map_err(|e| ApiError::new(503, e))?)
+            ok(app_payload(inner, &lib, &w.rels, &w.playlists).map_err(|e| ApiError::new(503, e))?)
         }
         ("POST", ["api", "card", "report"]) => {
             r.local_only(true)?;
@@ -1385,23 +1521,6 @@ pub fn http(inner: &Arc<Inner>, r: &Req, segs: &[&str]) -> Result<crate::http::R
             }
             write_json(&inner.sync.dir.join("fiio_wifi.json"), &rec).map_err(|e| ApiError::new(500, e))?;
             ok(json!({"ok": true}))
-        }
-        (_, ["api", "sync", rest @ ..]) => {
-            r.local_only(false)?;
-            let v = match (r.method.as_str(), rest) {
-                ("GET", ["wifi"]) => call(inner, "wifi", &json!({}))?,
-                ("GET", ["devices"]) => call(inner, "devices", &json!({}))?,
-                ("GET", ["library"]) => call(inner, "library", &json!({}))?,
-                ("POST", ["library", "reload"]) => call(inner, "library", &json!({"force": true}))?,
-                ("GET", ["config"]) => call(inner, "config", &json!({}))?,
-                ("POST", ["config"]) => call(inner, "config.set", &r.body)?,
-                ("GET", ["job"]) => call(inner, "job", &json!({}))?,
-                ("POST", ["job", "cancel"]) => call(inner, "job.cancel", &json!({}))?,
-                ("GET", ["contents", dev]) => call(inner, "contents.cached", &json!({"dev": dev}))?,
-                ("POST", [action, dev]) => call(inner, "action", &json!({"action": action, "dev": dev, "body": r.body}))?,
-                _ => return Err(ApiError::new(404, "Not Found")),
-            };
-            ok(v)
         }
         _ => Err(ApiError::new(404, "Not Found")),
     }
@@ -1438,11 +1557,233 @@ mod tests {
     #[test]
     fn guard_refuses_outside() {
         let d = tempfile::tempdir().unwrap();
-        let c = Card { root: realpath(d.path()) };
+        let c = Card::open(d.path(), Protected::default()).unwrap();
         assert!(c.guard(&d.path().join("Music/a/b.mp3")).is_ok());
         assert!(c.guard(Path::new("/tmp/elsewhere.mp3")).is_err());
         assert!(c.guard(&d.path().join("Music/../../x")).is_err());
         std::os::unix::fs::symlink("/tmp", d.path().join("link")).unwrap();
         assert!(c.guard(&d.path().join("link/x")).is_err());
+    }
+
+    // -------------------------------------------------------------------------------- whole syncs, on temp folders
+
+    fn write_wav(path: &Path, secs: f64, hz: f64) {
+        let sr = 8000u32;
+        let n = (secs * sr as f64) as u32;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + n * 2).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&sr.to_le_bytes());
+        b.extend_from_slice(&(sr * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(n * 2).to_le_bytes());
+        for i in 0..n {
+            b.extend_from_slice(&(((i as f64 / sr as f64 * hz * std::f64::consts::TAU).sin() * 9000.0) as i16).to_le_bytes());
+        }
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b).unwrap();
+    }
+
+    struct Fx {
+        dir: tempfile::TempDir,
+        core: summit_core::Core,
+        server: crate::Server,
+        music: PathBuf,
+        card: PathBuf,
+    }
+
+    /// Three songs: One and Two in the playlist Set, Three in the Music app's playlist Run.
+    fn fx() -> Fx {
+        use summit_core::library;
+        let dir = tempfile::tempdir().unwrap();
+        let base = realpath(dir.path());
+        let (music, card) = (base.join("music"), base.join("card"));
+        std::fs::create_dir_all(&card).unwrap();
+        for (i, n) in ["One", "Two", "Three"].iter().enumerate() {
+            write_wav(&music.join(format!("A/{n}.wav")), 3.0, 300.0 + 100.0 * i as f64);
+        }
+        let core = summit_core::Core::open(base.join("data/core.db")).unwrap();
+        core.scanner.options.lock().unwrap().min_duration_ms = 1000;
+        core.db.write(|c| library::add_watch_folder(c, music.to_str().unwrap())).unwrap();
+        core.scanner.scan_all_with(false).unwrap();
+        core.db
+            .write(|c| {
+                let id = |n: &str| c.query_row("SELECT id FROM tracks WHERE title = ?", [n], |r| r.get::<_, i64>(0));
+                let ids = [id("One")?, id("Two")?];
+                let p = library::create_playlist(c, "Set", "playlist", None, None)?;
+                library::set_playlist_tracks(c, p, &ids)
+            })
+            .unwrap();
+        let mut cfg = crate::Config::new(base.join("data"));
+        cfg.sync_dir = base.join("sync");
+        let server = crate::Server::new(core.db.clone(), cfg);
+        let set = json!({"library_root": music, "fiio_mount": card, "fiio_scope": "playlists", "fiio_playlists": ["Set", "Run"]});
+        server.inner.sync.save_config(set.as_object().unwrap()).unwrap();
+        let f = Fx { dir, core, server, music, card };
+        f.music_app(None);
+        f
+    }
+
+    fn job() -> SJob {
+        SJob { id: "t".into(), kind: "sync".into(), device: "fiio".into(), title: String::new(), cancel: AtomicBool::new(false), st: Default::default() }
+    }
+
+    impl Fx {
+        fn music_app(&self, error: Option<&str>) {
+            let lists = if error.is_some() { json!([]) } else { json!([{"parts": ["Run"], "paths": [self.music.join("A/Three.wav")]}]) };
+            self.server.call("phone.music_playlists", &json!({"playlists": lists, "error": error, "tracks": 1})).unwrap();
+        }
+        fn sync(&self) -> Result<Value, String> {
+            let i = &self.server.inner;
+            i.sync.index.lock().unwrap().1 = None;
+            fiio_apply(i, &build(i, false).unwrap(), &i.sync.config(), &job())
+        }
+        fn songs(&self) -> Vec<String> {
+            let c = Card::open(&self.card, Protected::default()).unwrap();
+            c.audio(&self.card.join("Music")).into_keys().collect()
+        }
+        fn list(&self, name: &str) -> String {
+            std::fs::read_to_string(self.card.join(format!("Documents/{name}.m3u8"))).unwrap_or_default()
+        }
+        fn picks(&self, p: Value) {
+            self.server.inner.sync.save_config(json!({"fiio_playlists": p}).as_object().unwrap()).unwrap();
+        }
+    }
+
+    /// D61: a song missing on the Mac stays on the card and in its playlist, before and after a scan notices.
+    #[test]
+    fn songs_missing_on_the_mac_stay_on_the_card() {
+        let f = fx();
+        f.sync().unwrap();
+        assert_eq!(f.songs(), ["A/One.wav", "A/Three.wav", "A/Two.wav"]);
+        std::fs::remove_file(f.music.join("A/Two.wav")).unwrap();
+        std::fs::remove_file(f.music.join("A/Three.wav")).unwrap();
+        for scan in [false, true] {
+            if scan {
+                f.core.scanner.scan_all_with(false).unwrap();
+            }
+            let r = f.sync().unwrap();
+            assert_eq!(r["deleted"], 0, "{r}");
+            assert_eq!(f.songs().len(), 3);
+            assert!(f.list("Set").contains("Two.wav") && f.list("Run").contains("Three.wav"));
+        }
+        let app: Value = serde_json::from_slice(&std::fs::read(f.card.join("Summit/library.json")).unwrap()).unwrap();
+        assert_eq!(app["card"]["files"].as_object().unwrap().len(), 3);
+        // A song that was taken out goes.
+        f.picks(json!(["Run"]));
+        assert_eq!(f.sync().unwrap()["deleted"], 2);
+        assert_eq!(f.songs(), ["A/Three.wav"]);
+    }
+
+    /// D93: with the Music app unreadable, its playlists are the ones read last; never read, nothing is touched.
+    #[test]
+    fn an_unreadable_music_app_deletes_nothing() {
+        let f = fx();
+        f.sync().unwrap();
+        f.music_app(Some("no access"));
+        assert_eq!(f.sync().unwrap()["deleted"], 0);
+        // The same after a relaunch.
+        let mut cfg = crate::Config::new(f.dir.path().join("data"));
+        cfg.sync_dir = f.dir.path().join("sync");
+        let f = Fx { server: crate::Server::new(f.core.db.clone(), cfg), ..f };
+        f.music_app(Some("no access"));
+        assert_eq!(f.sync().unwrap()["deleted"], 0);
+        assert_eq!(f.songs().len(), 3);
+        // Nothing to go by: refuse, and keep the picks when another one is ticked.
+        std::fs::remove_file(f.dir.path().join("sync/music_playlists.json")).unwrap();
+        let e = f.sync().unwrap_err();
+        assert!(e.contains("Nothing was changed"), "{e}");
+        let i = &f.server.inner;
+        save_picks(i, &build(i, false).unwrap(), &json!({"playlists": ["Set"]}));
+        assert_eq!(i.sync.config()["fiio_playlists"], json!(["Set", "Run"]));
+        assert_eq!(f.songs().len(), 3);
+    }
+
+    /// D62: songs that can't be written to the card hold back every delete.
+    #[test]
+    fn a_card_that_refuses_songs_loses_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fx();
+        f.picks(json!(["Set"]));
+        f.sync().unwrap();
+        write_wav(&f.music.join("B/New.wav"), 3.0, 900.0);
+        f.server.call("phone.music_playlists", &json!({"playlists": [{"parts": ["Run"], "paths": [f.music.join("B/New.wav")]}]})).unwrap();
+        f.picks(json!(["Run"]));
+        let b = f.card.join("Music/B");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("cover.txt"), "x").unwrap(); // (an empty folder is tidied away)
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = f.sync().unwrap();
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((&r["copied"], &r["deleted"], &r["held"]), (&json!(0), &json!(0), &json!(2)), "{r}");
+        assert_eq!(f.songs(), ["A/One.wav", "A/Two.wav"]);
+        let r = f.sync().unwrap();
+        assert_eq!((&r["copied"], &r["deleted"]), (&json!(1), &json!(2)), "{r}");
+        assert_eq!(f.songs(), ["B/New.wav"]);
+    }
+
+    /// D112: a delete that failed isn't counted as done.
+    #[test]
+    fn failed_deletes_are_not_counted() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fx();
+        f.sync().unwrap();
+        f.picks(json!(["Run"]));
+        let a = f.card.join("Music/A");
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = f.sync().unwrap();
+        let w = fiio_wipe(&f.server.inner, &f.server.inner.sync.config(), &job()).unwrap();
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((&r["deleted"], &r["errors"]), (&json!(0), &json!(2)), "{r}");
+        assert_eq!(w["errors"], 3, "{w}");
+    }
+
+    /// D59: a card setting that points at the music, or at a folder with it inside, is refused by every action.
+    #[test]
+    fn the_music_folder_is_never_a_card() {
+        let f = fx();
+        let i = &f.server.inner;
+        for mount in [f.music.clone(), f.music.join("A"), f.music.parent().unwrap().to_path_buf()] {
+            i.sync.save_config(json!({"fiio_mount": mount}).as_object().unwrap()).unwrap();
+            assert!(f.sync().unwrap_err().contains("music library"));
+            assert!(fiio_wipe(i, &i.sync.config(), &job()).unwrap_err().contains("music library"));
+        }
+        for n in ["One", "Two", "Three"] {
+            assert!(f.music.join(format!("A/{n}.wav")).exists());
+        }
+        assert!(crate::garmin::open_vol_for_test(&f.music, &protected(i).unwrap()).unwrap_err().contains("music library"));
+    }
+
+    /// L37: a web page can reach the local port, but not the devices, and it can't change anything.
+    #[test]
+    fn web_pages_cannot_reach_the_devices() {
+        use std::io::{Read, Write};
+        let f = fx();
+        {
+            let mut c = f.server.inner.cfg.write().unwrap();
+            (c.lan_port, c.local_port, c.advertise) = (None, Some(0), false);
+        }
+        std::fs::write(f.dir.path().join("data/streaming.json"), r#"{"keep_awake": false}"#).unwrap();
+        let st = f.server.start();
+        let port = st["local_port"].as_u64().unwrap_or_else(|| panic!("{st}"));
+        let post = |path: &str, extra: &str| -> String {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+            let body = r#"{"confirm": "DELETE", "id": "x", "liked": true}"#;
+            write!(s, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out.lines().next().unwrap_or("").to_string()
+        };
+        assert!(post("/api/sync/wipe/fiio", "").contains("404"));
+        assert!(post("/api/likes", "Origin: https://example.com\r\n").contains("403"));
+        assert!(!post("/api/likes", "").contains("403"));
+        f.server.stop();
+        assert!(f.server.inner.sync.current().is_none());
     }
 }

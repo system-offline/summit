@@ -178,6 +178,15 @@ pub fn track_file(c: &Connection, uid: &str) -> summit_core::Result<Option<Track
         .optional()?)
 }
 
+/// Tracks of the library whose file can't be read right now (deleted, or its drive isn't connected).
+pub fn missing_files(c: &Connection) -> summit_core::Result<Vec<TrackFile>> {
+    Ok(c.prepare_cached(&format!(
+        "SELECT {FILE_COLS} FROM tracks t JOIN files f ON f.id = t.file_id WHERE t.hidden = 0 AND f.status IN ('missing', 'unreadable') ORDER BY t.id"
+    ))?
+    .query_map([], row)?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
 /// Every listed (present, visible) track, library order.
 pub fn track_files(c: &Connection) -> summit_core::Result<Vec<TrackFile>> {
     Ok(c.prepare_cached(&format!(

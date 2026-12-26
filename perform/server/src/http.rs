@@ -102,6 +102,12 @@ async fn handle(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<Sock
     let gzip = parts.headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("gzip"));
     let range = parts.headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
     let head = parts.method == Method::HEAD;
+    // A web page open on this Mac can send requests to the local port, which has no login. No Summit client is a page.
+    let page = parts.headers.contains_key(header::ORIGIN)
+        || parts.headers.get("sec-fetch-site").is_some_and(|v| v.as_bytes() != b"none");
+    if page && !head && parts.method != Method::GET {
+        return json_response(403, &json!({"detail": "not available to web pages"}), false, &path);
+    }
 
     if ctx.lan {
         if !lan::allowed(&method, &path) {
@@ -397,7 +403,7 @@ pub fn route(inner: &Arc<Inner>, r: &Req) -> Result<Resp, ApiError> {
             let a = apk_info(&inner.cfg.read().unwrap().apk_dirs).and_then(|a| a.dm).ok_or_else(|| ApiError::new(404, "no compile profile"))?;
             Ok(Resp::File { path: a, mime: "application/octet-stream".into(), extra: vec![("content-disposition", "attachment; filename=\"summit.dm\"".into())] })
         }
-        (_, ["api", "card", ..]) | (_, ["api", "sync", ..]) => crate::devsync::http(inner, r, &segs),
+        (_, ["api", "card", ..]) => crate::devsync::http(inner, r, &segs),
         _ => Err(ApiError::new(404, "Not Found")),
     }
 }
