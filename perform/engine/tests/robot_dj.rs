@@ -33,14 +33,13 @@ fn hunt(from: u64, runs: u64, steps: usize) -> BTreeMap<String, (usize, u64, usi
     all
 }
 
-/// Bugs found and not fixed yet (D… = the 2026-12-26 bug list, R… = found by the robot), each by the fewest presses that
-/// show it and the rule they break. Fixed one? `known_bugs_are_still_there` says so: take it off here, and its rules out
-/// of `KNOWN`, and the robot keeps it fixed from then on.
+/// Bugs the robot saw (D… = the 2026-12-26 bug list, R… = its own finds), all fixed: each by the fewest presses that
+/// showed it, and the rule they broke.
 fn bugs() -> Vec<(&'static str, &'static str, Vec<Act>)> {
     use perform_engine::command::HotcueAction::Trigger;
     use perform_engine::Command::*;
     use perform_engine::JogMode::Scratch;
-    use Act::{Cmd, Grid, Rest};
+    use Act::{Cmd, Grid, Load, Rest};
     let slip = Cmd(Slip { deck: 0, on: true });
     let pause = Cmd(Pause { deck: 0 });
     let play = Cmd(Play { deck: 0 });
@@ -62,31 +61,20 @@ fn bugs() -> Vec<(&'static str, &'static str, Vec<Act>)> {
         ("D150 paused, SLIP on: the platter snaps back", "letting go of the platter leaves a stopped deck where the hand put it | JogTouch up", vec![pause, slip, Cmd(JogTouch { deck: 0, down: true }), Cmd(Jog { deck: 0, delta: 500.0, mode: Scratch }), Rest, Cmd(JogTouch { deck: 0, down: false })]),
         ("R1 x2 or /2 on the leader's grid: the synced deck goes to double or half speed", "a playing deck's tempo only changes when told | Grid x0.5 on another deck", vec![sync, Grid(0, 0.5)]),
         ("R2 SLIP, pause, a click on the waveform, PLAY: starts from the hidden place", "a deck goes on from where it is | Play", vec![slip, pause, Cmd(Seek { deck: 0, seconds: 30.0 }), play]),
+        ("R4 a track loaded with SLIP REVERSE held: SLIP stays on, PLAY after a pause starts elsewhere", "a deck goes on from where it is | Play", vec![Cmd(SlipReverse { deck: 0, on: true }), Load(0, 1), play, pause, play]),
+        ("R5 the platter turned from the side on a stopped deck with a loop: out of it, still lit", "a lit loop holds the deck | hands off", vec![pause, Cmd(Loop { deck: 0, beats: 0.5 }), Cmd(Jog { deck: 0, delta: 250.0, mode: Scratch }), play, Rest]),
+        ("R7 SYNC on a paused deck in a loop: out of it, still lit", "a lit loop holds the deck | hands off", vec![Cmd(Pause { deck: 1 }), Cmd(Seek { deck: 1, seconds: 9.75 }), Cmd(Loop { deck: 1, beats: 0.25 }), Rest, sync, Cmd(Play { deck: 1 }), Rest]),
+        ("R8 paused during SLIP REVERSE: SLIP stays lit, PLAY starts elsewhere", "a deck goes on from where it is | Play", vec![Cmd(SlipReverse { deck: 0, on: true }), Rest, pause, Cmd(SlipReverse { deck: 0, on: false }), play]),
+        ("R3 the same with quantize on", "a lit loop holds the deck | hands off", vec![Cmd(Quantize { deck: 0, on: true }), Cmd(Seek { deck: 0, seconds: 9.55 }), Cmd(Reverse { deck: 0, on: true }), on, Rest]),
         ("R3 a loop set while playing backwards, the nearest beat ahead: lit, but the deck runs away from it", "a lit loop holds the deck | hands off", vec![Cmd(Seek { deck: 0, seconds: 9.55 }), Cmd(Reverse { deck: 0, on: true }), on, Rest]),
     ]
 }
 
-/// The other ways the same causes show (rule and press), and whose they are.
-const KNOWN: &[(&str, &str)] = &[
-    ("a stopped deck's tempo only changes when told | PitchRange", "D7"),
-    ("a playing deck's tempo only changes when told | Grid x0.5", "D8"),
-    ("a stopped deck's tempo only changes when told | Grid x0.5", "D8"),
-    ("a stopped deck's tempo only changes when told | Grid x2", "D8"),
-    ("a playing deck's tempo only changes when told | Grid x2 on another deck", "R1"),
-    ("a stopped deck's tempo only changes when told | Grid x0.5 on another deck", "R1"),
-    ("a stopped deck's tempo only changes when told | Grid x2 on another deck", "R1"),
-    ("a stopped deck's tempo only changes when told | Pitch on another deck", "R1"),
-    ("leaving a loop goes on from there | Reloop", "D148"),
-    ("a deck goes on from where it is | Reverse off", "D148"),
-    ("a deck goes on from where it is | SlipReverse off", "D148"),
-    ("SLIP comes back to where the music would be | Reloop", "D149"),
-    ("SLIP comes back to where the music would be | Play", "D149"),
-    ("SLIP comes back to where the music would be | Reverse off", "D149"),
-    ("SLIP comes back to where the music would be | SlipReverse off", "D149"),
-];
+/// Rules known to break, not fixed yet: key and why.
+const KNOWN: &[(&str, &str)] = &[];
 
 fn known(key: &str) -> bool {
-    bugs().iter().any(|b| b.1 == key) || KNOWN.iter().any(|k| k.0 == key)
+    KNOWN.iter().any(|k| k.0 == key)
 }
 
 fn steps(presses: &[Act]) -> Vec<Step> {
@@ -107,17 +95,11 @@ fn every_press_does_what_it_says_and_nothing_else() {
     assert!(new.is_empty(), "{}", new.join("\n"));
 }
 
-/// The robot's eyes: it must see each of these. One it no longer sees is fixed (or the robot has gone blind).
+/// None of these again. (On the engine of 2026-12-26 before the fixes, each was seen: the robot has eyes for them.)
 #[test]
-fn known_bugs_are_still_there() {
-    let gone: Vec<String> = bugs()
-        .into_iter()
-        .filter_map(|(name, key, presses)| {
-            let bad = play(&steps(&presses));
-            (!bad.contains_key(key)).then(|| format!("{name}: no longer seen. Fixed? Then take it out of bugs() and KNOWN. (Broken instead: {:?})", bad.keys().collect::<Vec<_>>()))
-        })
-        .collect();
-    assert!(gone.is_empty(), "{}", gone.join("\n"));
+fn fixed_bugs_stay_fixed() {
+    let back: Vec<String> = bugs().into_iter().filter_map(|(name, key, presses)| play(&steps(&presses)).remove(key).map(|(_, why)| format!("{name}: back again: {why}"))).collect();
+    assert!(back.is_empty(), "{}", back.join("\n"));
 }
 
 /// `ROBOT_RUNS=2000 ROBOT_FROM=1 cargo test --profile fasttest -p perform_engine --test robot_dj -- --ignored --nocapture`

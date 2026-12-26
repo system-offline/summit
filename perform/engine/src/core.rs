@@ -1167,7 +1167,10 @@ impl Core {
         let w = if m < 1.0 { m } else { 1.0 };
         let raw = gf.beat_at(pf) - m * gm.beat_at(pm);
         let e_b = raw - w * (raw / w).round();
-        let to = gf.frame_at(gf.beat_at(pf) - e_b);
+        let mut to = gf.frame_at(gf.beat_at(pf) - e_b);
+        if let Some((s, e)) = self.decks[d].loop_.filter(|&(s, e)| pf >= s && pf < e) {
+            to = crate::deck::wrap_into(to, s, e); // (out of its loop it played on with the loop lit)
+        }
         if (to - pf).abs() > 1e-6 {
             self.decks[d].shift_frames(to - pf);
         }

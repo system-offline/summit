@@ -1057,6 +1057,9 @@ impl Deck {
         self.slip_pos = None;
         self.slip_loop = false;
         self.slip_paused = false;
+        if self.slip_borrowed {
+            (self.slip, self.slip_borrowed) = (false, false); // (SLIP REVERSE held through the load: SLIP itself was off)
+        }
         self.key_shift = 0.0;
         self.shift_step = 1.0;
         self.resync = self.synced; // SYNC stays on for the next track; the core matches its tempo
@@ -1090,7 +1093,9 @@ impl Deck {
         }
     }
     pub fn pause(&mut self) {
-        if self.slip && self.playing && self.loaded() {
+        if self.slip_borrowed {
+            self.settle_slip(); // (SLIP REVERSE alone: stopped by hand is stopped here; PLAY went on from somewhere else)
+        } else if self.slip && self.playing && self.loaded() {
             self.slip_begin();
             self.slip_paused = true;
         }
@@ -1196,7 +1201,9 @@ impl Deck {
     fn leave_loop_for(&mut self, to: f64) {
         let Some((s, e)) = self.loop_ else { return };
         // (A cue set by hand a little ahead of the loop's first beat still means that beat.)
-        if to >= s - 0.03 * self.sr && to < e {
+        // (Backwards it would only run away from it.)
+        let early = if self.reverse { 0.0 } else { 0.03 * self.sr };
+        if to >= s - early && to < e {
             return;
         }
         self.last_loop = Some((s, e, self.loop_beats));
@@ -1269,14 +1276,14 @@ impl Deck {
                 } else if self.running {
                     self.nudge(delta);
                 } else {
-                    self.jump(self.target_pos() + delta * per_tick);
+                    self.turn_by_hand(delta * per_tick);
                 }
             }
             JogMode::Nudge => {
                 if self.running && !self.scratch {
                     self.nudge(delta);
                 } else if !self.running {
-                    self.jump(self.target_pos() + delta * per_tick);
+                    self.turn_by_hand(delta * per_tick);
                 }
             }
             JogMode::Seek => {
@@ -1285,6 +1292,21 @@ impl Deck {
                 self.move_song(to - p);
             }
         }
+    }
+
+    /// The platter of a stopped deck turned from the side: in a loop it stays in it, as under a hand on top. (It left the
+    /// loop, and PLAY went on from out there with the loop still lit.)
+    fn turn_by_hand(&mut self, frames: f64) {
+        let p = self.target_pos();
+        let to = match self.loop_ {
+            Some((s, e)) if p >= s && p < e => wrap_into(p + frames, s, e),
+            Some((_, e)) if p + frames >= e => {
+                self.leave_loop_for(p + frames);
+                p + frames
+            }
+            _ => p + frames,
+        };
+        self.jump(to);
     }
 
     fn nudge(&mut self, delta: f64) {
@@ -1343,11 +1365,32 @@ impl Deck {
             self.slip_begin();
         }
         self.reverse = on;
+        if on {
+            self.loop_behind();
+        } else if self.slip_borrowed && self.slip_pos.is_none() {
+            self.set_slip(false); // nothing to return to (another track was loaded meanwhile, or the deck stopped)
+        }
         if self.playing && !self.scratch {
             self.ramp_t = self.vinyl.release.min(self.vinyl.start);
         }
         if !self.running {
             self.apply_pending();
+        }
+    }
+    /// Backwards, a loop that starts just ahead (on the nearest beat) would never catch the deck: it ran away from it, to
+    /// the start of the track, the loop lit all the way. The same loop, whole lengths earlier, holds it.
+    fn loop_behind(&mut self) {
+        let Some((s, e)) = self.loop_ else { return };
+        let p = self.target_pos();
+        let back = ((s - p) / (e - s)).ceil() * (e - s);
+        if back <= 0.0 {
+            return;
+        }
+        if s - back >= 0.0 && s - p <= self.beats_from(p, 0.6) - p {
+            self.loop_ = Some((s - back, e - back));
+            self.last_loop = Some((s - back, e - back, self.loop_beats));
+        } else {
+            self.leave_loop_for(p); // (further off, or no room before it: over, as with any other way out of it)
         }
     }
     /// [ctlview] SLIP REVERSE: reverse with slip for as long as it is held, whatever SLIP is set to.
@@ -1357,9 +1400,6 @@ impl Deck {
             self.slip_borrowed = true;
         }
         self.set_reverse(on);
-        if !on && self.slip_borrowed && self.slip_pos.is_none() {
-            self.set_slip(false); // nothing to return to (another track was loaded meanwhile)
-        }
     }
     /// Key shift in semitones (plays through the time-stretcher, as with keylock).
     pub fn set_key_shift(&mut self, semitones: f64) {
@@ -1536,6 +1576,7 @@ impl Deck {
         } else {
             self.slip_pos = None;
             self.slip_paused = false;
+            self.leave_loop_for(p); // (a loop called up elsewhere meanwhile: it stayed lit, and caught the deck later)
             self.jump(p);
             if self.slip_borrowed {
                 self.slip_borrowed = false;
@@ -1811,6 +1852,10 @@ impl Deck {
             self.slip_begin_loop();
             let start = from;
             self.loop_ = Some((start, self.beats_from(start, beats)));
+            if self.reverse {
+                self.loop_beats = beats;
+                self.loop_behind();
+            }
         }
         // [crashproof] a loop must span at least a few frames: with e == s (a tiny `beats`, or a position so large
         // that adding the loop length rounds away) the old `while read_head >= e { read_head -= e - s }` never ended,
