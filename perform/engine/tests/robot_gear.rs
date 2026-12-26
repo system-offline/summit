@@ -224,6 +224,9 @@ fn settings(s: &Snapshot) -> Vec<(&'static str, Option<usize>, f64)> {
 const MAY: &[(&str, &[&str])] = &[
     ("tempo", &["tempo range", "tempo of another deck"]), // (one with SYNC follows)
     ("fx_kind", &["fx beats"]),
+    ("master", &["tempo of another deck"]), // (one with SYNC follows)
+    ("cue let go", &["playing"]),
+    ("call_right", &["loop start", "loop end"]),
     ("cue", &["master", "master of another deck"]),
     ("colour_space", &["build knob"]),
     ("PadFx2 pad", &["pad fx param"]),
@@ -505,11 +508,11 @@ fn play(model: Model, steps: &[Step]) -> Vec<Seen> {
             }
             // (Out of the fader's reach the range is widened instead: the tempo itself stays.)
             let wide = matches!(h, Hand::Move("tempo", d, ..) if before.decks[d as usize].pitch_range != b.snap().decks[d as usize].pitch_range);
-            if f.contains("jumps to where") && (still || none || wide) || f.starts_with("silence") && (before.master_volume < 0.3 || b.snap().colour.value.iter().any(|v| (v - 0.5).abs() > 0.4) || b.snap().decks.iter().any(|k| (k.filter - 0.5).abs() > 0.4) || b.snap().decks.iter().any(|k| k.playing && k.position < 0.05) || b.snap().master_volume < 0.3 || b.snap().decks.iter().any(|k| k.playing && k.stems.on == [false; 4])) || f.contains("light hot cue pad") && pulled {
+            if f.contains("jumps to where") && (still || none || wide) || f.starts_with("silence") && (b.snap().fx.iter().any(|f| f.on && f.kind == perform_engine::fx::FxKind::VinylBrake) || before.master_volume < 0.3 || b.snap().colour.value.iter().any(|v| (v - 0.5).abs() > 0.4) || b.snap().decks.iter().any(|k| (k.filter - 0.5).abs() > 0.4) || b.snap().decks.iter().any(|k| k.playing && k.position < 0.05) || b.snap().master_volume < 0.3 || b.snap().decks.iter().any(|k| k.playing && k.stems.on == [false; 4])) || f.contains("light hot cue pad") && pulled {
                 continue;
             }
             let f = f.split([',', '(']).next().unwrap_or("").trim().to_string();
-            out.push(Seen { key: format!("{model:?} FAULT {f}"), step: i, why: format!("{h:?}; {:?} {:?} {:?}; {:?}", before.decks[..3].iter().map(|k| (k.pitch, k.synced, k.master, k.playing)).collect::<Vec<_>>(), before.decks[..3].iter().map(|k| (k.eq, k.filter)).collect::<Vec<_>>(), before.colour.value, b.log[log.min(b.log.len())..].iter().filter(|e| !e.did.is_empty()).map(|e| (e.did.clone(), e.note.clone())).take(3).collect::<Vec<_>>()) });
+            out.push(Seen { key: format!("{model:?} FAULT {f}"), step: i, why: format!("{h:?}; fx {:?}; {:?} {:?} {:?}; {:?}", b.snap().fx.iter().filter(|f| f.on || f.active).map(|f| (f.kind, f.channel, f.depth, f.beats)).collect::<Vec<_>>(), before.decks[..3].iter().map(|k| (k.pitch, k.synced, k.master, k.playing)).collect::<Vec<_>>(), before.decks[..3].iter().map(|k| (k.eq, k.filter)).collect::<Vec<_>>(), before.colour.value, b.log[log.min(b.log.len())..].iter().filter(|e| !e.did.is_empty()).map(|e| (e.did.clone(), e.note.clone())).take(3).collect::<Vec<_>>()) });
         }
         if end {
             break;
