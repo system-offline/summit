@@ -644,6 +644,19 @@ final class LightModel {
         stopPolling()
     }
 
+    /// Summit is quitting: the rig goes dark instead of holding its last frame. At most a second, so a stuck interface
+    /// can't hold up the quit. With another DJ's players as the source the rig is theirs: left as it is.
+    func goDarkForQuit(wait: Double = 1) {
+        guard isOn, source == .engine, let l = engine?.lighting else { return }
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInteractive).async {
+            l.disable()
+            usleep(80_000)   // a serial interface sends its last (dark) frame on a thread of its own
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + wait)
+    }
+
     /// [rig] The chosen rig changed (another venue, or its file): the running lights take it over without a restart
     /// (the output, holds and overrides stay); the stage is rebuilt on it.
     func useRig() {
@@ -1433,10 +1446,10 @@ final class LightModel {
         setGenerateDone(LightGenDone(ok: ok, total: todo.count, trackID: todo.count == 1 ? todo.first : nil, message: msg, isError: false))
         let replaced = previous.filter { $0.value != nil }
         // [seeds] ⌘Z (Edit › Undo) brings the replaced shows back, like the toast's Undo
-        app.undoManager.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restore(previous, ids: todo) } }
-        app.undoManager.setActionName(L("light.undo.gen", en: "Generate Light Show"))
+        app.lightUndo.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restore(previous, ids: todo) } }
+        app.lightUndo.setActionName(L("light.undo.gen", en: "Generate Light Show"))
         if !replaced.isEmpty {
-            app.toasts.show(msg, undo: { app.undoManager.undo() })
+            app.toasts.show(msg, undoing: app.lightUndo)
         } else if app.router.screen != .lighting {
             app.toasts.show(msg, action: L("light.open", en: "Open")) { [weak self] in
                 self?.selectedID = todo.first

@@ -36,6 +36,11 @@ enum RecS {
     static var exportJSON: String { t("exportJSON", "JSON") }
     static var copyText: String { t("copyText", "Copy tracklist") }
     static var copied: String { t("copied", "Tracklist copied") }
+    static var decksPlaying: String { t("decksPlaying", "A deck is playing. The recording would play over the mix, so it stays quiet.") }
+    static var notTheMixer: String { t("notTheMixer", "Recording Summit's own mix, not the XDJ-AZ's: its faders and EQ aren't in it. To record the mixer, stop and choose its input next to Record in Recordings.") }
+    static var noInputPermission: String { t("noInputPermission", "Recording didn't start: macOS doesn't let Summit record from an input. Allow it in System Settings › Privacy & Security › Microphone.") }
+    static func exportFailed(_ f: String, _ e: String) -> String { t("exportFailed", "“{f}” wasn't saved: {e}", ["f": f, "e": e]) }
+    static func noTracklist(_ n: String) -> String { t("noTracklist", "The tracklist of “{n}” can't be read", ["n": n]) }
     static var noTracks: String { t("noTracks", "No track was heard for 10 seconds or more.") }
     static var recovered: String { t("recovered", "recovered after a crash") }
     static var tracklistWhy: String { t("tracklistWhy", "A track is listed once it was heard (playing, channel fader up, crossfader on its side, master up) for 10 s in all. Its time is when it was first heard; a pause of under a minute doesn't split it.") }
@@ -87,7 +92,18 @@ enum RecS {
     static var deviceTestHelp: String { t("deviceTestHelp", "Simulates the sound card going away and measures how fast audio comes back.") }
 
     // crash recovery
-    static var restored: String { t("restored", "Summit quit unexpectedly. Decks, cues and lights are back where they were.") }
+    enum RestoredLights { case off, on, noOutput }
+    static func restored(quit: Bool, lights: RestoredLights) -> String {
+        let head = quit ? t("restoredQuit", "Welcome back.") : t("restoredCrash", "Summit quit unexpectedly.")
+        let tail = switch lights {
+        case .off: t("restoredDecks", "Decks and cues are back where they were.")
+        case .on: t("restoredAll", "Decks, cues and lights are back where they were.")
+        case .noOutput: t("restoredNoOutput", "Decks and cues are back, but no lights are connected: choose the output again in Lighting.")
+        }
+        return head + " " + tail
+    }
+    static var restoreCrashed: String { t("restoreCrashed", "Summit closed while it brought your decks back, so it started without them.") }
+    static var restoreAgain: String { t("restoreAgain", "Try again") }
     static var resume: String { t("resume", "Resume playing") }
     static func repaired(_ n: Int) -> String { t("repaired", "{n} interrupted recording(s) finished and saved", ["n": n]) }
 }

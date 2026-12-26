@@ -55,6 +55,8 @@ enum PerfS {
     static var stopAudioSure: String { t("stopAudioSure", "Stop the music?") }
     static var audioStoppedRec: String { t("audioStoppedRec", "Audio stopped, decks emptied; the recording goes to Recordings") }
     static var stopAudioRec: String { t("stopAudioRec", "Stop audio + REC?") }
+    static var stopAudioAsk: String { t("stopAudioAsk", "A deck is playing. Stop all sound?") }
+    static var stopAudioAskRec: String { t("stopAudioAskRec", "Stop all sound and end the recording?") }
     static var stopAudioSureHelp: String { t("stopAudioSureHelp", "A deck is playing. Press again to stop all sound; wait a moment and nothing happens") }
     static func memoryDeleted(_ at: String) -> String { t("memoryDeleted", "Memory cue at {at} deleted", ["at": at]) }
     static func loadFailed(_ title: String, _ d: Int, _ why: String) -> String { t("loadFailed", "Couldn't load “{t}” onto deck {d}. {why}", ["t": title, "d": deck(d), "why": why]) }

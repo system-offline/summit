@@ -42,6 +42,23 @@ final class RecModel {
             bump()
         }
     }
+    /// Nobody chose a source yet and an outside mixer makes the mix.
+    var wantsMixer: Bool { UserDefaults.standard.object(forKey: "rec.inputDevice") == nil && PerformModel.shared.mixesOutside }
+    /// The mixer's record input, when it is plain which one it is: a single stereo pair. (With more, the user picks: a
+    /// wrong pair would record silence.)
+    nonisolated static func mixerInput(_ l: [RecInputDevice]) -> RecInputDevice? {
+        l.first { $0.name.uppercased().contains("XDJ-AZ") && $0.channels == 2 }
+    }
+    /// What Rec records now, for the source menu.
+    var shownSource: (device: String, left: Int)? { inputSource ?? (wantsMixer ? Self.mixerInput(inputDevices).map { ($0.name, 0) } : nil) }
+
+    /// macOS asks once whether Summit may record from an input; without a yes the file would be silent.
+    nonisolated private static func mayRecordInput() async -> Bool {
+        // (Asking without the reason in Info.plist, as an unbundled test build has none, ends the process.)
+        guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil else { return true }
+        return await AVCaptureDevice.requestAccess(for: .audio)
+    }
+
     private(set) var prefsRev = 0
     private func bump() { prefsRev += 1 }
 
@@ -169,19 +186,28 @@ final class RecModel {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd HH.mm"
         let name = "Summit set " + fmt.string(from: Date())
-        let source: RecSource = inputSource.map { .input(device: $0.device, left: $0.left) } ?? .master
-        let opts = RecOptions(dir: Self.folder.path, name: name, format: format, cue: recordCue && source == .master, source: source)
+        let chosen: RecSource = inputSource.map { .input(device: $0.device, left: $0.left) } ?? .master
+        let mixer = wantsMixer, cue = recordCue, format = format, dir = Self.folder.path
         busy = true
         warnedClip = false
         lastError = nil
         Task.detached(priority: .userInitiated) {
+            var source = chosen
+            if mixer, let d = Self.mixerInput(Engine.recInputDevices()) { source = .input(device: d.name, left: 0) }
+            let master = source == .master
+            guard master ? true : await Self.mayRecordInput() else {
+                await MainActor.run { self.busy = false; self.toasts?.error(RecS.noInputPermission) }
+                return
+            }
+            let opts = RecOptions(dir: dir, name: name, format: format, cue: cue && master, source: source)
             let r: Result<Void, Error> = Result { try e.recStart(opts) }
             await MainActor.run {
                 self.busy = false
                 switch r {
                 case .success:
                     self.status = e.recStatus()
-                    if announce { self.toasts?.show(RecS.started(name)) }   // [crashproof] a restore keeps its Resume toast
+                    if mixer, master { self.toasts?.show(RecS.notTheMixer, seconds: 12) }
+                    else if announce { self.toasts?.show(RecS.started(name)) }   // [crashproof] a restore keeps its Resume toast
                     self.ensurePolling()
                     SessionGuard.shared.saveSoon()
                 case .failure(let err):
@@ -219,6 +245,12 @@ final class RecModel {
         }
     }
 
+    /// Summit is quitting: the file is finished and the set is in the set history before the process ends.
+    func finishForQuit() {
+        guard isRecording, let info = try? engine?.recStop() else { return }
+        SummitSetStore.save(info, wait: 2)
+    }
+
     /// The tracklist's name for a file: called by Perform when a deck loads it.
     func label(path: String, trackID: String) {
         let t = PerformModel.shared.library?.track(id: trackID)
@@ -245,15 +277,19 @@ final class RecModel {
     }
 
     func export(_ r: RecordingInfo, kind: String) {
-        guard let text = Engine.recExport(path: r.path, kind: kind) else { return }
+        guard let text = Engine.recExport(path: r.path, kind: kind) else { toasts?.error(RecS.noTracklist(r.name)); return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = r.name + "." + (kind == "json" ? "tracklist.json" : kind)
         panel.directoryURL = r.url.deletingLastPathComponent()
-        if panel.runModal() == .OK, let u = panel.url { try? text.write(to: u, atomically: true, encoding: .utf8) }
+        if panel.runModal() == .OK, let u = panel.url { write(tracklist: text, to: u) }
+    }
+
+    func write(tracklist text: String, to u: URL) {
+        do { try text.write(to: u, atomically: true, encoding: .utf8) } catch { toasts?.error(RecS.exportFailed(u.lastPathComponent, error.localizedDescription)) }
     }
 
     func copyTracklist(_ r: RecordingInfo) {
-        guard let text = Engine.recExport(path: r.path, kind: "txt") else { return }
+        guard let text = Engine.recExport(path: r.path, kind: "txt") else { toasts?.error(RecS.noTracklist(r.name)); return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         toasts?.show(RecS.copied)
@@ -263,11 +299,21 @@ final class RecModel {
 
     private static let uiqa = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
 
+    /// A recording plays on the Mac's own output: never over a mix.
+    private func blockedByDecks() -> Bool {
+        guard PerformModel.shared.deckPlaying else { return false }
+        toasts?.show(RecS.decksPlaying)
+        return true
+    }
+    /// A deck started: a recording being listened to pauses.
+    func deckStarted() { if let p = player, playingPath != nil, !playPaused { p.pause(); playPaused = true } }
+
     func togglePlay(_ r: RecordingInfo) {
         if playingPath == r.path, let p = player {
-            if p.isPlaying { p.pause(); playPaused = true } else { if !Self.uiqa { p.play() }; playPaused = false }
+            if p.isPlaying { p.pause(); playPaused = true } else if !blockedByDecks() { if !Self.uiqa { p.play() }; playPaused = false }
             return
         }
+        guard !blockedByDecks() else { return }
         stopPlayback()
         guard let p = try? AVAudioPlayer(contentsOf: r.url) else { toasts?.error(RecS.failed(r.path)); return }
         PerformModel.shared.player?.pause()
@@ -311,7 +357,8 @@ final class RecModel {
 /// either way.
 @MainActor
 enum SummitSetStore {
-    static func save(_ info: RecordingInfo) {
+    /// `wait`: seconds to wait until it is stored (quitting); 0 = in the background.
+    static func save(_ info: RecordingInfo, wait: Double = 0) {
         guard let core = SessionGuard.shared.coreModel?.core else { return }
         let plays: [[String: Any]] = info.tracks.compactMap { e in
             guard let uid = e.trackId else { return nil }
@@ -321,6 +368,9 @@ enum SummitSetStore {
         if let end = info.endedAt { p["ended_at"] = end }
         guard let d = try? JSONSerialization.data(withJSONObject: p) else { return }
         let js = String(decoding: d, as: UTF8.self)
-        Task.detached(priority: .utility) { _ = try? core.callRaw("sets.save", js) }
+        guard wait > 0 else { Task.detached(priority: .utility) { _ = try? core.callRaw("sets.save", js) }; return }
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async { _ = try? core.callRaw("sets.save", js); done.signal() }
+        _ = done.wait(timeout: .now() + wait)
     }
 }

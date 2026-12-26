@@ -580,6 +580,7 @@ struct GridEditorView: View {
 /// Strings (English).
 @MainActor
 enum GES {
+    static var decksPlaying: String { L("ge.decksPlaying", en: "A deck is playing, so this stays quiet: it would play over the mix.") }
     static var noTrack: String { L("ge.noTrack", en: "This track isn't in Summit's library database.") }
     static var untitled: String { L("ge.untitled", en: "Untitled") }
     static var analysing: String { L("ge.analysing", en: "Analyzing…") }

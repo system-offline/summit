@@ -25,6 +25,14 @@ final class GridEditorAudition {
     private var beats: [GEBeat] = []
     private var metronome = true
     private(set) var playing = false
+    private static let all = NSHashTable<GridEditorAudition>.weakObjects()
+
+    /// This plays on the Mac's own output: never over a mix.
+    static var blocked: Bool { PerformModel.shared.deckPlaying }
+    /// A deck started: whatever is being listened to here stops.
+    static func deckStarted() { for a in all.allObjects where a.playing { a.stop() } }
+
+    init() { Self.all.add(self) }
 
     /// Track time now (seconds).
     var position: Double {
@@ -34,6 +42,7 @@ final class GridEditorAudition {
 
     func play(path: String, from t: Double, beats: [GEBeat], metronome: Bool) {
         stop()
+        guard !Self.blocked else { return }
         self.beats = beats
         self.metronome = metronome
         do {

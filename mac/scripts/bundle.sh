@@ -72,6 +72,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSAppleMusicUsageDescription</key><string>Summit reads your Music app playlists (read only) so they can go to your phone and devices.</string>
   <!-- [downloads] Downloads page: after Music imports new downloads, add them (only them) to playlists there. -->
   <key>NSAppleEventsUsageDescription</key><string>Summit adds the tracks you just downloaded to playlists in Music. It never changes or removes anything else there.</string>
+  <!-- Recording a mixer's own output comes in as an audio input; macOS asks with this text. -->
+  <key>NSMicrophoneUsageDescription</key><string>Summit records your mix from the audio input you choose, for example your mixer's record output.</string>
   <key>UTExportedTypeDeclarations</key><array><dict>
     <key>UTTypeIdentifier</key><string>com.willlauer.summit.track-ids</string>
     <key>UTTypeDescription</key><string>Summit tracks</string>

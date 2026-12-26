@@ -43,11 +43,22 @@ final class PerformBackgroundHold {
         resumeTask?.cancel()
         resumeTask = nil
         held = false
+        if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
         Stems.setHeld(false)
     }
 
+    /// The display stays awake (and the Mac unlocked) while a deck plays: a set run from a controller touches neither
+    /// keyboard nor mouse. Live mode does the same for as long as it is on.
+    private(set) var awake: NSObjectProtocol?
+
     private func send(_ on: Bool) {
         held = on
+        if on, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Summit: a deck is playing")
+        } else if !on, let a = awake {
+            ProcessInfo.processInfo.endActivity(a)
+            awake = nil
+        }
         onSend?(on)
         // [perflib] Background stem separation (GPU + CPU) waits too; a deck's own Prepare stems still runs.
         Stems.setHeld(on)

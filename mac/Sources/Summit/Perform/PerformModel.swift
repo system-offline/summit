@@ -486,6 +486,15 @@ final class PerformModel {
         toasts?.show(PerfS.playerPaused)
     }
 
+    /// The decks go out one by one and an outside mixer mixes them (XDJ-AZ): Summit's own master isn't what the room hears.
+    var mixesOutside: Bool { az?.live == true && az?.audio == true }
+
+    /// A deck is playing now (asked of the engine: `decks` is up to 0.3 s behind while another screen shows).
+    var deckPlaying: Bool {
+        guard let f = engine?.snapshot() else { return false }
+        return (0..<Self.maxDecks).contains { f.deck($0).isPlaying }
+    }
+
     /// [audit] Nothing is loaded, loading, sounding or recording: safe to swap the engine for one at another rate.
     var idleForNewEngine: Bool {
         guard engine != nil, pendingEngine == nil, !RecModel.shared.isRecording else { return false }
@@ -535,12 +544,20 @@ final class PerformModel {
         }
     }
 
+    /// Stop audio from somewhere without the header's two-step button (⌘K): while a deck plays or a recording runs it
+    /// takes a second, deliberate click.
+    func stopAudioAsking() {
+        guard deckPlaying || RecModel.shared.isRecording else { stopAudio(); return }
+        toasts?.show(RecModel.shared.isRecording ? PerfS.stopAudioAskRec : PerfS.stopAudioAsk, action: PerfS.stopAudio) { [weak self] in self?.stopAudio() }
+    }
+
     /// Stop audio: drop the engine (frees the sound card, empties both decks). Undo starts it again and reloads.
     func stopAudio() {
         pendingEngine = nil   // [warmups] a background start still under way is dropped when it lands
         guard let e = engine else { return }
+        let now = e.snapshot()   // (`playhead` stands still while another screen shows)
         let restore = (0..<Self.maxDecks).compactMap { d -> (Int, String, Double)? in
-            trackIDs[d].map { (d, $0, playhead[d]) }
+            trackIDs[d].map { (d, $0, now.deck(d).position(at: Engine.hostTime())) }
         }
         for d in 0..<Self.maxDecks { saveCuesNow(d) }
         driver?.stop()
@@ -833,7 +850,7 @@ final class PerformModel {
             waveforms[d] = nil
             waveGen[d] = new.loadGen
         }
-        if new.playing && !old.playing { player?.pause() }
+        if new.playing && !old.playing { player?.pause(); GridEditorAudition.deckStarted(); RecModel.shared.deckStarted() }
         if new.playing != old.playing { PerformBackgroundHold.shared.playbackChanged(anyPlaying: decks.contains { $0.playing }) }   // [crashproof] no analysis mid-mix
         if new.status == .empty && old.status != .empty && loadingIDs[d] == nil {
             // Ejected (UI or controller): forget the track so no stale cue saves.
@@ -1399,7 +1416,7 @@ final class PerformModel {
         guard let at = decks[d].hotcues[i] else { return }
         send(.hotcue(deck: d, index: i, action: .clear))
         registerHotcueUndo(d, i, restore: at)
-        toasts?.show(PerfS.hotcueCleared(i + 1), undo: { [weak self] in self?.undoManager?.undo() })
+        toasts?.show(PerfS.hotcueCleared(i + 1), undoing: undoManager)
     }
 
     /// Undo for a pad: `restore` = the time to put back (nil = clear it). Registers its own inverse, so redo works.

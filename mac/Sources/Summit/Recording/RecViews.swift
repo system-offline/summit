@@ -247,7 +247,7 @@ struct RecordingsPopover: View {
                         }
                     }
                 } label: {
-                    Text(rec.inputSource.map { RecS.sourceInput($0.device, $0.left) } ?? RecS.sourceMaster).font(Typo.small)
+                    Text(rec.shownSource.map { RecS.sourceInput($0.device, $0.left) } ?? RecS.sourceMaster).font(Typo.small)
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .help(RecS.sourceHelp)
@@ -261,7 +261,7 @@ struct RecordingsPopover: View {
                     .fixedSize()
                     .disabled(rec.isRecording)
                 Spacer()
-                if rec.inputSource == nil {
+                if rec.shownSource == nil {
                     Toggle(RecS.cueToo, isOn: Binding(get: { rec.recordCue }, set: { rec.recordCue = $0 }))
                         .toggleStyle(.checkbox).font(Typo.small).disabled(rec.isRecording)
                 }
