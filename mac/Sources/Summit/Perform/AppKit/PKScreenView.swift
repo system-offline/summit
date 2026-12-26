@@ -493,10 +493,15 @@ import SwiftUI
         let noMixer = mixerIsOwn || slim
         if lanesOn {
             var gain: CGFloat = slim ? CGFloat(pairs) * (rhFull - rh) + fxSaved : 0
-            // In EXT MIXER (non-Focus) mode, keep stacked lanes compact (~2/3 height: 32 pt per lane for 4 decks,
-            // 64 pt for 2 decks) so the freed vertical space goes to the track crate.
-            if slim && !focus && !six {
-                let target: CGFloat = four ? 32 : 64
+            // In 4-deck non-Focus mode, keep stacked scrolling lanes compact (38 pt in EXT MIXER, 42 pt in INT MIXER)
+            // so the track browser keeps 7+ unclipped rows below all 4 Rekordbox decks.
+            if four && !focus && !six {
+                let target: CGFloat = slim ? 38 : 42
+                lh = min(lh, target)
+                let cap = max(target - lh, 0) * CGFloat(n)
+                gain = min(gain, cap)
+            } else if slim && !focus && !six {
+                let target: CGFloat = 64
                 let cap = max(target - lh, 0) * CGFloat(n)
                 gain = min(gain, cap)
             }

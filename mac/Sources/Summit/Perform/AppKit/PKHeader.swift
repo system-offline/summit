@@ -742,6 +742,7 @@ struct PKRecSlot: View {
             recButton
         }
         .fixedSize()
+        .ignoresSafeArea()
         .onAppear {
             rec.toasts = app.toasts
             LiveMode.shared.attach(core: app.core, toasts: app.toasts)

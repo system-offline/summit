@@ -803,14 +803,15 @@ import SwiftUI
 
             // Right 2-Column × 4-Row A–H Hot Cue Table
             show(elapsed, false); show(status, false); show(section, false); show(stateLine, false)
+            if let light { show(light, false) }
             let unitPads = s.padMode != nil, other = unitPads && s.padMode != .hotCue
-            show(padRail, !other); show(modePads, other); show(padKey, unitPads)
+            show(padRail, !other); show(modePads, other); show(padKey, other)
             for p in pads { p.tableRow = true; p.compact = false }
             padRail.gridColumns = 2; padRail.gridRowGap = 2; padRail.gridColGap = 6
             let tableH = min(bodyH, 4 * 21 + 3 * 2)   // 90 pt ideal (4 × 21 pt + 3 × 2 pt gap)
             let tableY = (bodyMidY - tableH / 2).rounded()
-            let kw = unitPads ? PKPadModeKey.oneLine + 4 : 0
-            if unitPads { place(padKey, CGRect(x: lx, y: tableY, width: PKPadModeKey.oneLine, height: 22)) }
+            let kw = other ? PKPadModeKey.oneLine + 4 : 0
+            if other { place(padKey, CGRect(x: lx, y: tableY, width: PKPadModeKey.oneLine, height: 22)) }
             let pr = other ? modePads : padRail
             place(pr, CGRect(x: lx + kw, y: tableY, width: max(padX + cw - lx - kw, 0), height: tableH))
             pr.needsLayout = true
