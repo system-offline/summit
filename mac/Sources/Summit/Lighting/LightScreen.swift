@@ -275,7 +275,7 @@ struct LightControlBar: NSViewRepresentable {
 
     /// [perf] Ideal width of each single-row variant (pt). Locked by `LightingBudgetTests.controlBarVariantWidths` (it
     /// measures the AppKit row and fails if one no longer fits here, or wastes room).
-    static let needs: [Fit: CGFloat] = [.full: 1280, .medium: 1160, .compact: 760, .tight: 710]   // [aklight2] single-row AppKit bar
+    static let needs: [Fit: CGFloat] = [.full: 1360, .medium: 1220, .compact: 760, .tight: 710]   // [aklight2] single-row AppKit bar
 
     /// [perf] The widest variant that fits a row `rowWidth` wide; nil = the two-row layout.
     static func fit(rowWidth: CGFloat) -> Fit? {

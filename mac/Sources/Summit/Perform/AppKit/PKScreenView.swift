@@ -512,9 +512,12 @@ import SwiftUI
                 gain = max(gain, H - fixed - PerformFocus.listHeight - CGFloat(n) * lh)
             }
             if gain > 0 { lh += (gain / CGFloat(n)).rounded(.down) }
-            // Hard post-gain ceiling in non-Focus mode: 2-deck ≤ 72/80 pt, 4-deck ≤ 38/42 pt.
-            if !focus && !six {
-                let ceiling: CGFloat = four ? (slim ? 38 : 42) : (slim ? 72 : 80)
+            // Hard post-gain proportional ceiling (even in Mix Focus, never allow comically giant 215 pt lanes):
+            // 2-deck ≤ 72/80 pt (non-Focus) or ≤ 96 pt (Focus); 4-deck ≤ 38/42 pt (non-Focus) or ≤ 48 pt (Focus).
+            if !six {
+                let ceiling: CGFloat = focus
+                    ? (four ? 48 : 96)
+                    : (four ? (slim ? 38 : 42) : (slim ? 72 : 80))
                 lh = min(lh, ceiling)
             }
         }
