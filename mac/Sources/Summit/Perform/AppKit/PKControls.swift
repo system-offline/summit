@@ -173,21 +173,33 @@ import SwiftUI
             drawLabel(fg, in: b)
         } else {
             let ledOn = f.lit || (f.blink && blinkOn)
-            let fg: NSColor = f.dimmed && !f.lit ? PKColor.caution.withAlphaComponent(live ? 0.9 : 0.6) : f.lit || live ? PKColor.hi : PKColor.tube.withAlphaComponent(0.85)
+            let solidToggle = f.role == .toggle && f.lit
+            let toggleAlpha: CGFloat = pressed ? 1.0 : live ? 0.96 : 0.88
+            let fg: NSColor = solidToggle
+                ? PKContrast.on(f.color, alpha: Double(toggleAlpha))
+                : f.dimmed && !f.lit ? PKColor.caution.withAlphaComponent(live ? 0.9 : 0.6)
+                : f.lit || live ? PKColor.hi : PKColor.tube.withAlphaComponent(0.85)
             NSGraphicsContext.saveGraphicsState()
-            let fill: NSColor? = pressed ? f.color.withAlphaComponent(0.34) : f.lit ? f.color.withAlphaComponent(0.18) : live ? PKColor.tint(0.06) : nil
+            let fill: NSColor? = solidToggle
+                ? f.color.withAlphaComponent(toggleAlpha)
+                : pressed ? f.color.withAlphaComponent(0.34)
+                : f.lit ? f.color.withAlphaComponent(0.18)
+                : live ? PKColor.tint(0.06) : nil
             if let fill { fill.setFill(); b.fill() }
-            if ledOn {
+            if ledOn && !solidToggle {
                 NSGraphicsContext.saveGraphicsState()
                 if f.lit { let s = NSShadow(); s.shadowColor = f.color; s.shadowBlurRadius = 3; s.shadowOffset = .zero; s.set() }
                 (f.lit ? f.color : f.color.withAlphaComponent(0.7)).setFill()
                 CGRect(x: b.minX, y: b.minY, width: b.width, height: 2).fill()
                 NSGraphicsContext.restoreGraphicsState()
             }
-            if inRail { PKColor.railDivider.setFill(); CGRect(x: 0, y: 0, width: 1, height: b.height).fill() }
+            if inRail {
+                (solidToggle ? PKColor.bg.withAlphaComponent(0.45) : PKColor.railDivider).setFill()
+                CGRect(x: 0, y: 0, width: 1, height: b.height).fill()
+            }
             NSGraphicsContext.restoreGraphicsState()
             if !inRail {
-                PKColor.railBorder.setStroke()
+                (solidToggle ? f.color : PKColor.railBorder).setStroke()
                 let o = NSBezierPath(rect: b.insetBy(dx: 0.5, dy: 0.5)); o.lineWidth = 1; o.stroke()
             }
             drawLabel(fg, in: b)
@@ -436,29 +448,64 @@ import SwiftUI
         if changed { needsDisplay = true }
     }
 
+    private static func mmss(_ s: Double) -> String {
+        guard s.isFinite else { return "00:00" }
+        let t = Int(min(max(s, 0), 359_999))
+        return String(format: "%02d:%02d", t / 60, t % 60)
+    }
+
     override func draw(_ r: NSRect) {
         let b = bounds
-        let set = at != nil
         let live = hover && reason == nil
-        let fill: NSColor? = set ? c.withAlphaComponent(pressed ? 1 : live ? 0.95 : 0.82) : pressed ? c.withAlphaComponent(0.3) : live ? c.withAlphaComponent(0.1) : nil
-        if let fill { fill.setFill(); b.fill() }
-        if !set { c.withAlphaComponent(0.55).setFill(); CGRect(x: 0, y: 0, width: b.width, height: 2).fill() }
-        PKColor.railDivider.setFill(); CGRect(x: 0, y: 0, width: 1, height: b.height).fill()
-        let nf = PKFont.label(10)
         let num = performPadLetter(i)
-        let on = PKContrast.on(c, alpha: 0.82)   // [swperf] ink on the blue pad was 2.5:1
-        let nw = PKFont.width(num, nf)
-        var total = nw
-        var time: String?
         if let at {
-            let t = PerformTimeText.short(at)
-            let tw = PKFont.width(t, PKFont.mono(9))
-            if nw + 3 + tw <= b.width { time = t; total = nw + 3 + tw }
+            let bodyAlpha: CGFloat = pressed ? 0.34 : live ? 0.22 : 0.14
+            c.withAlphaComponent(bodyAlpha).setFill()
+            b.fill()
+
+            let badgeW: CGFloat = compact ? 13 : 15
+            let restX = 1 + badgeW
+            let restW = b.width - restX
+            let tsFull = Self.mmss(at)
+            var chosenTS: (String, NSFont, CGFloat)?
+            for sz in [CGFloat(9), 8.5, 8] {
+                let f = PKFont.mono(sz)
+                let tw = PKFont.width(tsFull, f)
+                if tw + 2 <= restW { chosenTS = (tsFull, f, tw); break }
+            }
+            if chosenTS == nil {
+                let tsShort = PerformTimeText.short(at)
+                let f = PKFont.mono(8)
+                let tw = PKFont.width(tsShort, f)
+                if tw + 2 <= restW { chosenTS = (tsShort, f, tw) }
+            }
+
+            let badgeAlpha: CGFloat = pressed ? 1.0 : live ? 0.96 : 0.92
+            let badgeInk = PKContrast.on(c, alpha: Double(badgeAlpha))
+            let nf = PKFont.label(compact ? 9 : 9.5)
+            let nw = PKFont.width(num, nf)
+
+            if let (ts, tf, tw) = chosenTS {
+                c.withAlphaComponent(badgeAlpha).setFill()
+                CGRect(x: 1, y: 0, width: badgeW, height: b.height).fill()
+                PKDraw.text(num, nf, color: badgeInk, x: (1 + (badgeW - nw) / 2).rounded(.toNearestOrEven), midY: b.midY)
+                PKDraw.text(ts, tf, color: PKColor.hi, x: (restX + (restW - tw) / 2).rounded(.toNearestOrEven), midY: b.midY)
+            } else {
+                c.withAlphaComponent(badgeAlpha).setFill()
+                b.fill()
+                PKDraw.text(num, nf, color: badgeInk, x: (b.midX - nw / 2).rounded(.toNearestOrEven), midY: b.midY)
+            }
+            PKColor.railDivider.setFill()
+            CGRect(x: 0, y: 0, width: 1, height: b.height).fill()
+        } else {
+            let fill: NSColor? = pressed ? c.withAlphaComponent(0.25) : live ? c.withAlphaComponent(0.08) : nil
+            if let fill { fill.setFill(); b.fill() }
+            PKColor.railDivider.setFill()
+            CGRect(x: 0, y: 0, width: 1, height: b.height).fill()
+            let nf = PKFont.label(compact ? 9 : 10)
+            let nw = PKFont.width(num, nf)
+            PKDraw.text(num, nf, color: live ? PKColor.muted : PKColor.faint, x: (b.midX - nw / 2).rounded(.toNearestOrEven), midY: b.midY)
         }
-        var x = (b.midX - total / 2).rounded(.toNearestOrEven)
-        PKDraw.text(num, nf, color: set ? on : c, x: x, midY: b.midY)
-        x += nw + 3
-        if let time { PKDraw.text(time, PKFont.mono(9), color: on, x: x, midY: b.midY) }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
