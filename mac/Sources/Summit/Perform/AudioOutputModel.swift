@@ -121,6 +121,10 @@ final class AudioOutputModel {
     var filterCharacter: String { didSet { if filterCharacter != oldValue { prefs.set(filterCharacter, forKey: "filterCharacter"); sendLevels() } } }
     static let filterCharacters = ["smooth", "classic", "warm", "acid"]
     var eqIsolator: Bool { didSet { prefs.set(eqIsolator, forKey: "eqIsolator"); sendLevels() } }
+    /// [sync] What SYNC matches: the tempo only (the default: nothing moves the track), or the tempo and the beat.
+    var syncBeat: Bool { didSet { if syncBeat != oldValue { prefs.set(syncBeat, forKey: "syncBeat"); sendLevels() } } }
+    /// What an engine took last for it (tests).
+    @ObservationIgnored private(set) var syncBeatInEngine: Bool?
     /// [r35] Device buffer in frames; nil = Summit's default (128).
     private(set) var buffer: Int?
     /// What a raised buffer said last (one toast for each raise).
@@ -151,6 +155,7 @@ final class AudioOutputModel {
         } ?? FilterShape()
         filterCharacter = p.string(forKey: "filterCharacter").flatMap { Self.filterCharacters.contains($0) ? $0 : nil } ?? "classic"
         eqIsolator = p.object(forKey: "eqIsolator") as? Bool ?? false
+        syncBeat = p.object(forKey: "syncBeat") as? Bool ?? false
         autoSwitch = p.object(forKey: "autoSwitch") as? Bool ?? true
         buffer = (p.object(forKey: "buffer") as? Int).flatMap { AudioOutputLogic.bufferSizes.contains($0) ? $0 : nil }
         playerSetting = p.string(forKey: "player") ?? ""
@@ -214,6 +219,7 @@ final class AudioOutputModel {
         try? engine?.send(json: #"{"type":"filter_shape","resonance":\#(filterShape.resonance),"width":\#(filterShape.width),"drive":\#(filterShape.drive)}"#)
         try? engine?.send(json: #"{"type":"filter_character","character":"\#(filterCharacter)"}"#)
         try? engine?.send(json: #"{"type":"eq_isolator","on":\#(eqIsolator)}"#)
+        if let engine, (try? engine.send(json: #"{"type":"sync_phase","on":\#(syncBeat)}"#)) != nil { syncBeatInEngine = syncBeat }
     }
 
     private func applyPlayer() {
@@ -324,6 +330,13 @@ enum AudioOutS {
     static var bufferDefault: String { t("bufferDefault", "recommended") }
     static var bufferHelp: String { t("bufferHelp", "Smaller is quicker under your hands. If sound drops out, Summit moves to the next size by itself and tells you.") }
     static var limiter: String { t("limiter", "Limit the master so loud mixes never clip") }
+    static var syncMatches: String { t("syncMatches", "Sync matches") }
+    static var syncTempo: String { t("syncTempo", "Tempo only") }
+    static var syncTempoBeat: String { t("syncTempoBeat", "Tempo and beat") }
+    static func syncMatchesHelp(beat: Bool) -> String {
+        beat ? t("syncMatchesHelpBeat", "SYNC matches the deck's tempo to the master and keeps its beats on the master's beats: the track is moved onto the beat when you press SYNC, start it, jump to a cue or let go of the jog.")
+             : t("syncMatchesHelpTempo", "SYNC matches the deck's tempo to the master and keeps following it. It does not move the track: wherever you start, search, cue or nudge it, it stays there.")
+    }
     static var autoGain: String { t("autoGain", "Match track loudness on load") }
     static var autoGainHelp: String { t("autoGainHelp", "Applies to the next track you load. A track already on a deck keeps its level.") }
     static var eqTitle: String { t("eqTitle", "EQ knobs all the way down") }

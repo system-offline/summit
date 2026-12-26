@@ -174,6 +174,9 @@ pub enum Command {
     AutoGain { on: bool },
     /// The sound of every filter knob, each 0..1: resonance, width (1 = open, less = a band around the cutoff), drive.
     FilterShape { resonance: f64, width: f64, drive: f64 },
+    /// [sync] What SYNC matches, for every deck: tempo and beat (`on`, the engine's start: the phase lock of
+    /// `Core::drive_sync`), or the tempo only (off): a synced deck takes the master's tempo and nothing moves it.
+    SyncPhase { on: bool },
     /// The EQ knobs of every deck: isolator (all the way down is silence) or EQ (−26 dB).
     EqIsolator { on: bool },
     /// The master's look-ahead limiter (on by default; off = the old soft clip).

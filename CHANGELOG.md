@@ -2,12 +2,13 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
-## Release 41 · 2026-12-25 · 2aaebbfa
+## Release 41 · 2026-12-25 · 0f609b35
 
-- **4-channel max Rekordbox Classic horizontal layout:** Perform's deck switcher is capped at `2 | 4` channels (defaulting to 4 channels on launch) with 4 stacked horizontal beatgrid waveforms on by default and a roomy 10–11 row crate below.
-- **External Mixer primary view (`EXT MIXER` / `INT MIXER`):** Perform launches in External Mixer view—hiding the duplicated software mixer, EQ knobs, channel faders, tempo sliders, and open Beat FX rack—with one click (or `⌥⌘C`) bringing back `INT MIXER` for Mac-only prep and testing.
+- **SYNC matches the tempo only.** A synced deck takes the master's tempo and keeps following it, and nothing moves the track any more: not pressing SYNC, starting it, a cue or hot cue, searching through it, or letting go of the jog. Wherever your hands put it, with the jog's edge or its top, it stays. The old way (the deck is also put on the master's beat and held there) is in Settings › Perform screen › Sync matches › Tempo and beat.
+- **4-channel max Rekordbox Classic horizontal layout:** Perform's deck switcher is capped at `2 | 4` channels (defaulting to 4 channels on launch), decks numbered `1–4`, hot cues `A–H` in Rekordbox's default palette, saturated Rekordbox RGB waveforms, and a roomy crate below.
+- **External Mixer primary view (`EXT MIXER` / `INT MIXER`):** Perform launches in External Mixer view (no software mixer, EQ knobs, channel faders, tempo sliders, or open Beat FX rack), with one click (or `⌥⌘C`) bringing back `INT MIXER` for Mac-only prep and testing.
 - **Sharp 0 px corners and clean 1 px separators:** Replaced rounded control corners across Perform with flat square controls and crisp 1 px hairline dividers.
-- **Booth-ready 2×2 decks:** Added top deck-color `ON AIR` accent bars, `ON AIR` / `CUED` status badges, live 10-segment per-deck signal meters, larger remaining time readouts, and compact `PLAY` / `CUE` / `SYNC` / `MASTER` / `KEY` + 8 hot cue pads on one row.
+- **Booth-ready 2×2 decks:** Added top deck-color `ON AIR` accent bars, `ON AIR` / `CUED` status badges, live 10-segment per-deck signal meters, larger remaining time readouts, always-visible Quantize (`Q`), and compact `PLAY` / `CUE` / `SYNC` / `MASTER` / `Q` / `KEY` + 8 hot cue pads on one row.
 - **Visual Load Lock and Spacebar Browse Expand:** Playing decks dim their `LOAD` button in the crate with a top lock bar, and pressing `Space` on Perform (or clicking `BROWSE`) expands the track list to full height (`Space` or `Esc` returns to the 4 decks).
 
 ## Release 40 · 2026-12-25 · d2a4ccbb

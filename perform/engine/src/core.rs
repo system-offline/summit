@@ -141,6 +141,8 @@ pub struct Core {
     master: Option<usize>,
     /// ×½ / ×2 tempo multiplier chosen when sync engaged (half/double-time tracks).
     sync_mult: [f64; DECKS],
+    /// [sync] SYNC locks the beat too (`Command::SyncPhase`); off = tempo only.
+    sync_phase: bool,
     key_sync: [bool; DECKS],
     /// [sync] Phase-lock state per deck.
     lock: [SyncLock; DECKS],
@@ -337,6 +339,7 @@ impl Core {
             measure: true,
             master: None,
             sync_mult: [1.0; DECKS],
+            sync_phase: true,
             key_sync: [false; DECKS],
             lock: [SyncLock::default(); DECKS],
             rec: crate::record::Tap::new(sample_rate),
@@ -516,6 +519,15 @@ impl Core {
                 let b = u.bands() ^ bands;
                 if b != 0 {
                     u.set_bands(b);
+                }
+            }
+            SyncPhase { on } => {
+                if on != self.sync_phase {
+                    self.sync_phase = on;
+                    // (Nothing is owed from the other way of working: no offset, no jump that was asked for before.)
+                    for l in self.lock.iter_mut() {
+                        *l = SyncLock { leader: l.leader, last: l.last, align: false, ..SyncLock::default() };
+                    }
                 }
             }
             EqIsolator { on } => self.decks.iter_mut().for_each(|d| d.set_isolator(on)),
@@ -831,6 +843,25 @@ impl Core {
         }
         let m = self.sync_mult[d];
         let (Some(gf), Some(gm)) = (self.decks[d].grid(), self.decks[o].grid()) else { return };
+        if !self.sync_phase {
+            // Tempo only: the master's SET tempo (not its bend, scratch or platter ramp) at both decks' local grid tempos.
+            // Nothing moves this deck: no jump, no bending back, no wait for the beat, no offset to keep. Its own nudge
+            // goes on top (`Deck::bend`). The grids' tempo ratio is eased over a tenth of a second where it changes (a
+            // marker of a dynamic grid), so the pitch doesn't step; on constant grids it is exact from the first block.
+            let q = gf.period_at(self.decks[d].audible()) / gm.period_at(self.decks[o].audible());
+            let l = &mut self.lock[d];
+            if !(l.ff > 0.0) || (q / l.ff - 1.0).abs() > 0.08 || (q / l.ff - 1.0).abs() < 1e-9 {
+                l.ff = q;
+            } else {
+                l.ff += (q - l.ff) * (1.0 - (-(n as f64) / (0.1 * sr)).exp());
+            }
+            let r = m * self.decks[o].rate * l.ff;
+            *l = SyncLock { leader: l.leader, last: l.last, ff: l.ff, align: false, ..SyncLock::default() };
+            if (r - self.decks[d].rate).abs() > 1e-12 {
+                self.decks[d].set_rate(r);
+            }
+            return;
+        }
         // The master is what stopped, was held or started again: this deck, if it is heard, keeps its place and bends back.
         // Its own start and its own scratch jump into phase.
         let stays = self.heard(d) && self.decks[d].playing && !self.decks[d].scratch && !self.decks[d].in_ramp() && !self.decks[d].reverse;
@@ -1019,7 +1050,7 @@ impl Core {
             // Lock now (aligns the phase this block if this deck plays too).
             self.drive_sync(d, o, 1);
             // (Not off its cue point: the next press of CUE would set the cue there. PLAY comes in on the beat by itself.)
-            if !self.decks[d].playing && !self.decks[d].at_cue() {
+            if self.sync_phase && !self.decks[d].playing && !self.decks[d].at_cue() {
                 self.align_paused(d, o);
             }
         }

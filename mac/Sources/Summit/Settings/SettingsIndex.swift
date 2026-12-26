@@ -37,6 +37,7 @@ struct SettingsEntry: Identifiable, Equatable {
          SettingsEntry(section: "database", row: "row.grids", title: L("beatlab.title", en: "Beat grids"), also: "beats tempo tracker"),
          SettingsEntry(section: "database", row: "row.sections", title: L("secfuse.title2", en: "Song sections"), also: "verse chorus drop build lights stems model"),
          SettingsEntry(section: "database", row: "row.backups", title: L("core.backups", en: "Backups"), also: "copy save restore"),
+         SettingsEntry(section: "perform", row: "row.syncMatches", title: AudioOutS.syncMatches, also: "sync tempo beat phase bpm match master quantize"),
          SettingsEntry(section: "library", row: "devices", title: L("set.devicesOnly", en: "Devices"), also: "garmin watch fiio jm21 card bitrate mp3 ffmpeg libmtp")]
     }
     var shown: [SettingsEntry] {
