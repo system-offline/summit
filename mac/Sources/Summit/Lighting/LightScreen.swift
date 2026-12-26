@@ -84,11 +84,10 @@ enum LightScreenLayout {
     static func timelineHeight(short: Bool) -> CGFloat { short ? 118 : 176 }
     static let statusHeight: CGFloat = 28
     static let tabsHeight: CGFloat = 34
-    /// The control bar: the 40 pt top row, and (not on Videos) a hairline and one 36 pt row, or two rows (36 + 32)
-    /// below full-screen sizes.
+    /// The control bar: a single 40 pt row (falling back to 40 + 1 + 36 only below the tight threshold).
     static func controlBarHeight(width: CGFloat, videos: Bool) -> CGFloat {
         if videos { return 40 }
-        return 40 + 1 + (LightControlBar.fit(rowWidth: width - 2 * Tokens.s4) != nil ? 36 : 68)
+        return LightControlBar.fit(rowWidth: width - 2 * Tokens.s4) != nil ? 40 : 40 + 1 + 36
     }
 }
 
@@ -274,9 +273,9 @@ struct LightControlBar: NSViewRepresentable {
     /// How much of the row is shown, widest first.
     enum Fit: Int, CaseIterable { case full, medium, compact, tight }
 
-    /// [perf] Ideal width of each row variant (pt). Locked by `LightingBudgetTests.controlBarVariantWidths` (it
-    /// measures the AppKit rows and fails if one no longer fits here, or wastes room).
-    static let needs: [Fit: CGFloat] = [.full: 1464, .medium: 1232, .compact: 992, .tight: 888]   // [aklight2] the AppKit rows
+    /// [perf] Ideal width of each single-row variant (pt). Locked by `LightingBudgetTests.controlBarVariantWidths` (it
+    /// measures the AppKit row and fails if one no longer fits here, or wastes room).
+    static let needs: [Fit: CGFloat] = [.full: 1280, .medium: 1160, .compact: 760, .tight: 710]   // [aklight2] single-row AppKit bar
 
     /// [perf] The widest variant that fits a row `rowWidth` wide; nil = the two-row layout.
     static func fit(rowWidth: CGFloat) -> Fit? {

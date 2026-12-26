@@ -12,6 +12,14 @@ struct CtlScreen: View {
     @State private var model = CtlModel.shared
     @AppStorage("controllers.tab") private var tab = 0
     @State private var rbFilter = ""
+    @State private var functionFilter = ""
+    @State private var previewMap: ControllerMapDoc?
+
+    private var effectiveMap: ControllerMapDoc? {
+        if model.audioOn { return model.map }
+        if let p = previewMap { return p }
+        return model.saved.first ?? model.builtin.first
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +42,11 @@ struct CtlScreen: View {
         }
         .sheet(isPresented: Binding(get: { model.importReport != nil }, set: { if !$0 { model.importReport = nil } })) {
             if let r = model.importReport { CtlImportSheet(model: model, report: r) }
+        }
+        .onChange(of: model.saved) { old, new in
+            if !model.audioOn, let added = new.first(where: { m in !old.contains(where: { $0.id == m.id }) }) {
+                previewMap = added
+            }
         }
     }
 
@@ -70,27 +83,42 @@ struct CtlScreen: View {
             }
             .frame(width: 280)
             Hairline(.vertical)
-            if model.audioOn {
-                VStack(spacing: 0) {
-                    mapHeader
+            VStack(spacing: 0) {
+                if !model.audioOn {
+                    audioOffBanner
                     Hairline()
+                }
+                mapHeader
+                Hairline()
+                if model.audioOn {
                     CtlMonitorView(model: model)
                     Hairline()
-                    CtlFunctionTable(model: model)
                 }
-            } else {
-                VStack(spacing: Tokens.s3) {
-                    Image(systemName: "slider.vertical.3").font(.system(size: 28)).foregroundStyle(Tokens.faint)
-                    Text(CtlS.needsAudio).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
-                        .multilineTextAlignment(.center).frame(maxWidth: 420)
-                    FlatButton(CtlS.startAudio, icon: "power", kind: .primary) {
-                        PerformModel.shared.startAudio()
-                        model.poll()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                CtlFunctionTable(model: model, activeMap: effectiveMap, filter: $functionFilter)
             }
         }
+    }
+
+    private var audioOffBanner: some View {
+        HStack(spacing: Tokens.s3) {
+            Image(systemName: "slider.vertical.3")
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.muted)
+            Text(CtlS.needsAudio)
+                .font(Typo.body(11.5))
+                .foregroundStyle(Tokens.muted)
+                .lineLimit(2)
+            Spacer(minLength: Tokens.s2)
+            FlatButton(CtlS.startAudio, icon: "power", kind: .primary, compact: true) {
+                PerformModel.shared.startAudio()
+                model.poll()
+            }
+            .fixedSize()
+        }
+        .padding(.horizontal, Tokens.s4)
+        .padding(.vertical, Tokens.s2)
+        .background(Tokens.panel)
+        .uiAnchor("ctl.audioOffBanner")
     }
 
     private var devices: some View {
@@ -144,12 +172,29 @@ struct CtlScreen: View {
     }
 
     private func mapRow(_ m: ControllerMapDoc, deletable: Bool) -> some View {
-        let active = model.map?.id == m.id
+        let active = effectiveMap?.id == m.id
         return HStack(spacing: 6) {
-            Text(m.name).font(Typo.body(11.5, active ? .medium : .regular)).foregroundStyle(active ? Tokens.hi : Tokens.text).lineLimit(1)
-            Spacer()
+            Button {
+                if model.audioOn {
+                    if !active { model.use(m) }
+                } else {
+                    previewMap = m
+                }
+            } label: {
+                Text(m.name).font(Typo.body(11.5, active ? .medium : .regular))
+                    .foregroundStyle(active ? Tokens.hi : Tokens.text)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             if !active && model.audioOn { FlatButton(CtlS.use, compact: true) { model.use(m) } }
-            if deletable { IconButton("trash", size: 9) { model.deleteSaved(m) } }
+            if deletable {
+                IconButton("trash", size: 9) {
+                    if previewMap?.id == m.id { previewMap = nil }
+                    model.deleteSaved(m)
+                }
+            }
         }
     }
 
@@ -182,7 +227,7 @@ struct CtlScreen: View {
 
     private var mapHeader: some View {
         HStack(spacing: Tokens.s3) {
-            if let m = model.map {
+            if let m = effectiveMap {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(m.name).font(Typo.body(14, .semibold)).foregroundStyle(Tokens.hi)
                     Text("\(m.source ?? "") · " + CtlS.mapInfo(m.inputs.count, m.outputs?.count ?? 0))
@@ -192,13 +237,17 @@ struct CtlScreen: View {
                 Text(CtlS.noMap).font(Typo.body(13)).foregroundStyle(Tokens.muted)
             }
             Spacer()
-            if let s = model.state {
+            if model.audioOn, let s = model.state {
                 if s.shift { Text("SHIFT").labelStyle(9, color: Tokens.cyan) }
                 Text(s.vinyl ? "VINYL" : "CDJ").labelStyle(9, color: Tokens.faint)
+            } else if !model.audioOn && effectiveMap != nil {
+                Text(L("ctl.preview", en: "Preview")).labelStyle(9, color: Tokens.faint)
             }
-            FlatButton(CtlS.undo, icon: "arrow.uturn.backward", compact: true) { model.undo() }
-                .disabled(model.undoStack.isEmpty)
-                .screenShortcut("z", modifiers: .command)   // [fixedlayout] not while hidden (kept alive)
+            if model.audioOn {
+                FlatButton(CtlS.undo, icon: "arrow.uturn.backward", compact: true) { model.undo() }
+                    .disabled(model.undoStack.isEmpty)
+                    .screenShortcut("z", modifiers: .command)   // [fixedlayout] not while hidden (kept alive)
+            }
         }
         .padding(.horizontal, Tokens.s4)
         .frame(height: 48)
@@ -265,6 +314,8 @@ struct CtlMonitorView: View {
 /// Every Summit function with the controls bound to it per deck. Click a cell, move a control: learned.
 struct CtlFunctionTable: View {
     let model: CtlModel
+    var activeMap: ControllerMapDoc?
+    @Binding var filter: String
 
     struct Row: Identifiable {
         let action: ControllerAction
@@ -273,19 +324,34 @@ struct CtlFunctionTable: View {
         var id: String { action.id + (params?.short ?? "") }
     }
 
-    private var rows: [(String, [Row])] { CKFunctionsView.groups(model.actions) }
+    private var rows: [(String, [Row])] {
+        let all = CKFunctionsView.groups(model.actions)
+        let q = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return all }
+        return all.compactMap { group, items in
+            if group.localizedCaseInsensitiveContains(q) { return (group, items) }
+            let filtered = items.filter { $0.title.localizedCaseInsensitiveContains(q) }
+            return filtered.isEmpty ? nil : (group, filtered)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: Tokens.s3) {
                 Text(CtlS.functions).labelStyle(9.5)
                 // [fixlight] Wraps to a second line rather than cutting off what happens to your changes (QA 15).
-                Text(CtlS.functionsHelp).font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(2)
+                Text(model.audioOn ? CtlS.functionsHelp : L("ctl.functions.readonly", en: "Start audio to learn or edit bindings."))
+                    .font(Typo.body(10.5)).foregroundStyle(Tokens.faint).lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true).uiAnchor("ctl.functionsHelp")
-                Spacer(minLength: 0)
+                Spacer(minLength: Tokens.s2)
                 if model.learning != nil {
                     Text(CtlS.learnArmed).font(Typo.body(11.5, .medium)).foregroundStyle(Tokens.sign)
                     FlatButton(CtlS.cancel, compact: true) { model.cancelLearn() }
+                } else {
+                    NativeTextField(CtlS.filter, text: $filter, fontSize: 11.5)
+                        .padding(.horizontal, 6)
+                        .frame(width: 180, height: 22)
+                        .overlay(Rectangle().strokeBorder(Tokens.line))
                 }
             }
             .padding(.horizontal, Tokens.s4).frame(minHeight: 32).padding(.vertical, 2)
@@ -296,10 +362,25 @@ struct CtlFunctionTable: View {
                         Text(g.0.uppercased()).labelStyle(9, color: Tokens.faint).padding(.top, 10).padding(.bottom, 3)
                         ForEach(g.1) { r in row(r) }
                     }
-                    if let un = model.map?.unmapped, !un.isEmpty { unmapped(un) }
+                    if let un = activeMap?.unmapped, !un.isEmpty { unmapped(un) }
                 }
                 .padding(.horizontal, Tokens.s4).padding(.bottom, Tokens.s4)
             }
+        }
+    }
+
+    private func bindings(for r: Row, deck: Int?) -> [ControllerBinding] {
+        if model.audioOn { return model.bindings(r.action.id, deck: deck, params: r.params) }
+        guard let m = activeMap else { return [] }
+        let route = m.routing ?? []
+        return m.inputs.filter { b in
+            guard b.action == r.action.id else { return false }
+            if let deck {
+                let sd = b.deck.map { $0 < route.count ? (route[$0] ?? -1) : $0 }
+                if sd != deck { return false }
+            }
+            if let params = r.params, b.params != params { return false }
+            return true
         }
     }
 
@@ -321,11 +402,11 @@ struct CtlFunctionTable: View {
     }
 
     private func cell(_ r: Row, deck: Int?, title: String) -> some View {
-        let bound = model.bindings(r.action.id, deck: deck, params: r.params)
-        let armed = model.learning.map { $0.action == r.action.id && $0.deck == deck && ($0.params ?? .null) == (r.params ?? .null) } ?? false
-        return CtlCell(title: title, bound: bound, armed: armed,
-                       learn: { model.learn(r.action, deck: deck, params: r.params) },
-                       remove: { model.remove($0) })
+        let bound = bindings(for: r, deck: deck)
+        let armed = model.audioOn && (model.learning.map { $0.action == r.action.id && $0.deck == deck && ($0.params ?? .null) == (r.params ?? .null) } ?? false)
+        return CtlCell(title: title, bound: bound, armed: armed, canEdit: model.audioOn,
+                       learn: { if model.audioOn { model.learn(r.action, deck: deck, params: r.params) } },
+                       remove: { if model.audioOn { model.remove($0) } })
             .frame(width: r.action.deck ? 190 : 380, alignment: .leading)
     }
 
@@ -352,6 +433,7 @@ struct CtlCell: View {
     let title: String
     let bound: [ControllerBinding]
     let armed: Bool
+    var canEdit: Bool = true
     let learn: () -> Void
     let remove: (ControllerBinding) -> Void
     @State private var hover = false
@@ -363,13 +445,13 @@ struct CtlCell: View {
             if armed {
                 Text(CtlS.learnArmed).font(Typo.body(10.5, .medium)).foregroundStyle(Tokens.sign).lineLimit(1)
             } else if bound.isEmpty {
-                Text(hover ? "+" : "—").font(Typo.body(11)).foregroundStyle(hover ? Tokens.tube : Tokens.faint)
+                Text(hover && canEdit ? "+" : "—").font(Typo.body(11)).foregroundStyle(hover && canEdit ? Tokens.tube : Tokens.faint)
             } else {
                 ForEach(bound, id: \.self) { b in
                     HStack(spacing: 2) {
                         Text((b.layer == "shift" ? "⇧ " : "") + b.midi + (b.lsb != nil ? "+" : ""))
                             .font(Typo.mono(10.5)).foregroundStyle(Tokens.tube)
-                        if hover {
+                        if hover && canEdit {
                             Button { remove(b) } label: { Image(systemName: "xmark").font(.system(size: 7, weight: .bold)) }
                                 .buttonStyle(.plain).foregroundStyle(Tokens.muted)
                         }
@@ -381,10 +463,10 @@ struct CtlCell: View {
         }
         .padding(.horizontal, 6)
         .frame(maxHeight: .infinity)
-        .background(armed ? Tokens.sign.opacity(0.18) : hover ? Tokens.tint(0.05) : .clear)
+        .background(armed ? Tokens.sign.opacity(0.18) : (hover && canEdit) ? Tokens.tint(0.05) : .clear)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture(perform: learn)
+        .onTapGesture { if canEdit { learn() } }
     }
 }
 

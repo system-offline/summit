@@ -319,7 +319,7 @@ struct LightRigPanel: View {
         if let w = rig.checkWarning {
             Text(w).font(Typo.small).foregroundStyle(Tokens.danger).lineLimit(2)
         } else {
-            Text(m.output == .none ? L("rig.c.stage", en: "Stage preview only: choose an Output at the top to light the real one.")
+            Text(m.output == .none ? L("rig.c.stage", en: "Stage preview only: choose an Output in Rig & Setup to light the real one.")
                  : c.darkens ? L("rig.c.out", en: "Sending to {o}. The other lights are dark until you stop.", ["o": LightNames.output(m.output)])
                  : L("rig.c.show", en: "A deck is playing: the show keeps running around this light."))
                 .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(2)
