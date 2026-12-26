@@ -130,6 +130,7 @@ pub struct Booth {
     was: Snapshot,
     last_msg: f64,
     lights_checked: bool,
+    wrong_since: Option<f64>,
     transport_until: f64,
     stems_buf: Vec<Vec<f32>>,
     phones: Vec<f32>,
@@ -187,6 +188,7 @@ impl Booth {
             was: Snapshot::default(),
             last_msg: 0.0,
             lights_checked: true,
+            wrong_since: None,
             transport_until: 0.0,
             stems_buf: vec![vec![0.0; 2 * BUFFER]; crate::command::DECKS],
             phones: vec![0.0; 2 * BUFFER],
@@ -587,6 +589,7 @@ impl Booth {
         }
         self.last_msg = t;
         self.lights_checked = false;
+        self.wrong_since = None;
         self.log.push(Entry { t, what, bytes: hex(bytes), did, note });
     }
 
@@ -716,9 +719,16 @@ impl Booth {
         }
         self.was = s;
         if self.plugged && !self.lights_checked && t - self.last_msg > 0.5 && t - self.plugged_at > 3.5 {
-            self.lights_checked = true;
-            for f in self.wrong_lights() {
-                self.fault(f);
+            // (Wrong now and still wrong at the next look: the light just wasn't told yet otherwise.)
+            let wrong = self.wrong_lights();
+            if wrong.is_empty() || self.wrong_since.is_some_and(|w| t - w > 0.1) {
+                self.lights_checked = true;
+                self.wrong_since = None;
+                for f in wrong {
+                    self.fault(f);
+                }
+            } else if self.wrong_since.is_none() {
+                self.wrong_since = Some(t);
             }
         }
     }
@@ -839,6 +849,8 @@ fn light_truth(model: Model, name: &str, d: usize, s: &Snapshot) -> Option<bool>
         "part_vocal" if k.stems.ready => k.stems.on[0],
         "part_drums" if k.stems.ready => k.stems.on[1],
         "part_inst" if k.stems.ready => k.stems.on[2] && k.stems.on[3],
+        // (The same buttons and lights choose the build effect while the knobs turn that.)
+        n if n.starts_with("colour_") && s.build.knobs => return None,
         "colour_space" => s.colour.kind == C::Space,
         "colour_echo" => s.colour.kind == C::DubEcho,
         "colour_crush" => s.colour.kind == C::Crush,
