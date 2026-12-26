@@ -929,6 +929,25 @@ pub unsafe extern "C" fn pe_grid_beats(h: *const PEEngine, deck: i32, from: f64,
     })
 }
 
+/// The signal in each deck's channel now, before its fader (sample peak, falling back within a few tens of ms), 0..1+:
+/// up to `cap` decks into `out`; returns how many. For a channel meter.
+#[no_mangle]
+pub unsafe extern "C" fn pe_deck_levels(h: *const PEEngine, out: *mut f32, cap: usize) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if out.is_null() {
+        set_error("out is null");
+        return PE_ERR_ARG;
+    }
+    guard(|| {
+        let l = e.channel_levels();
+        let n = PE_DECKS.min(cap);
+        for (i, v) in l.iter().take(n).enumerate() {
+            *out.add(i) = *v;
+        }
+        n as i32
+    })
+}
+
 /// Controller requests for the app, drained: JSON array of
 /// {"type":"load","deck"} | {"type":"next_track","deck"} | {"type":"instant_double","deck"}
 /// | {"type":"browse","delta"} | {"type":"browse_press"} | {"type":"back"}. Free with pe_string_free.
@@ -1070,7 +1089,7 @@ pub unsafe extern "C" fn pe_instant_double(h: *const PEEngine, deck: i32, from: 
 
 /// What the app's 4 Hz status poll reads, and nothing that moves while decks play: output (device, rates, buffer,
 /// switches, errors; `load` / `load_max` are 0 here: read them from the frame), MIDI flags (+ the recent log when
-/// `recent`), per deck status / error / memory cues. Same keys as `pe_state_json`. Identical bytes while nothing
+/// `recent`), per deck status / error / memory cues / crossfader side. Same keys as `pe_state_json`. Identical bytes while nothing
 /// changed, so the app decodes it only on a change. Free with `pe_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn pe_status_json(h: *const PEEngine, recent: bool) -> *mut c_char {
@@ -1085,7 +1104,7 @@ pub unsafe extern "C" fn pe_status_json(h: *const PEEngine, recent: bool) -> *mu
         let decks: Vec<_> = s
             .decks
             .iter()
-            .map(|d| serde_json::json!({"status": d.status, "error": d.error, "memory_cues": d.memory_cues}))
+            .map(|d| serde_json::json!({"status": d.status, "error": d.error, "memory_cues": d.memory_cues, "crossfader_assign": d.crossfader_assign}))
             .collect();
         into_c_string(serde_json::json!({"sample_rate": s.sample_rate, "output": s.output, "midi": s.midi, "decks": decks}).to_string())
     })

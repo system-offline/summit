@@ -611,6 +611,8 @@ typedef struct {
     uint8_t _pad[6];
 } PEBeat;
 int32_t pe_grid_beats(const PEEngine *h, int32_t deck, double from, double to, PEBeat *out, size_t cap);
+/* The signal in each deck's channel now, before its fader (peak, 0..1+), for up to `cap` decks. Returns how many. */
+int32_t pe_deck_levels(const PEEngine *h, float *out, size_t cap);
 /* Drained JSON array of app requests: load {deck}, next_track {deck}, instant_double {deck},
  * browse {delta}, browse_press, back. Free with pe_string_free. Poll with the display frame. */
 char *pe_controller_events_json(const PEEngine *h);

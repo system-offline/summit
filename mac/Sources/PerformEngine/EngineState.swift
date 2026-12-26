@@ -173,6 +173,8 @@ public struct EngineStatus: Decodable, Sendable {
         public var status: String
         public var error: String?
         public var memoryCues: [Double]?
+        /// "a", "thru" or "b".
+        public var crossfaderAssign: String?
     }
 }
 

@@ -978,6 +978,11 @@ impl Engine {
         crate::frame_pub::resolve(self.inner.snapshot(), &self.inner.meta.read_lite(), self.inner.sr)
     }
 
+    /// The signal in each deck's channel now, before its fader (peak; the master last).
+    pub fn channel_levels(&self) -> [f32; crate::meter::METERS] {
+        self.inner.snapshot().meters.level
+    }
+
     pub fn state(&self) -> State {
         let snap = self.inner.snapshot();
         let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());

@@ -279,6 +279,8 @@ pub struct MeterSnap {
     /// Master loudness: momentary (400 ms) and short-term (3 s), LUFS (−200 = silence).
     pub lufs_m: f32,
     pub lufs_s: f32,
+    /// Sample peak now, falling back with a 50 ms time constant (channel meters).
+    pub level: [f32; METERS],
     /// The meters ran (false: turned off for a measurement).
     pub on: bool,
 }
@@ -297,6 +299,7 @@ impl Default for MeterSnap {
             clip_events_60s: 0,
             lufs_m: -200.0,
             lufs_s: -200.0,
+            level: [0.0; METERS],
             on: false,
         }
     }
@@ -315,6 +318,7 @@ pub struct Meters {
     sr: f32,
     pub on: bool,
     ch: [Chan; METERS],
+    level: [f32; METERS],
     scratch: Scratch,
     /// Ring index of the current bucket and frames into it.
     idx: usize,
@@ -349,6 +353,7 @@ impl Meters {
             sr: sample_rate as f32,
             on: true,
             ch: [Chan::default(); METERS],
+            level: [0.0; METERS],
             scratch: Scratch::new(),
             idx: 0,
             in_bucket: 0,
@@ -384,6 +389,7 @@ impl Meters {
         let n = (x.len() / 2).min(crate::core::MAX_BLOCK);
         // The samples themselves count too (the filter's phase 0 is not the identity).
         let sp = crate::simd::peak(x);
+        self.level[m] = self.level[m].max(sp);
         if sp == 0.0 {
             if !c.quiet {
                 c.hist = [[0.0; 11]; 2];
@@ -521,6 +527,10 @@ impl Meters {
         if !self.on {
             return;
         }
+        let fall = 1.0 - (n as f32 / (0.05 * self.sr)).min(1.0);
+        for l in self.level.iter_mut() {
+            *l = if *l < 1e-5 { 0.0 } else { *l * fall };
+        }
         if self.ch[MASTER].cur.overs > 0 || self.ch[MASTER].over {
             self.frames_since_over = 0;
         } else {
@@ -567,7 +577,7 @@ impl Meters {
 
     /// Summaries, for every published snapshot.
     pub fn snap(&self) -> MeterSnap {
-        let mut s = MeterSnap { on: self.on, ..Default::default() };
+        let mut s = MeterSnap { on: self.on, level: self.level, ..Default::default() };
         if !self.on {
             return s;
         }
@@ -641,6 +651,20 @@ mod tests {
         assert!((s.tp_60s[MASTER] - 1.0).abs() < 0.25, "{}", s.tp_60s[MASTER]);
         assert!(s.overs_60s[MASTER] >= 1);
         assert!(s.master_last_over_s < 1.0);
+    }
+
+    #[test]
+    fn channel_level_follows_the_signal() {
+        let mut m = Meters::new(48_000);
+        m.feed(1, &sine(48_000.0, 440.0, 0.0, 0.5, 512));
+        m.advance(512);
+        let s = m.snap();
+        assert!(s.level[1] > 0.35 && s.level[1] <= 0.5, "{}", s.level[1]);
+        assert_eq!(s.level[0], 0.0, "another channel");
+        for _ in 0..100 {
+            m.advance(512); // silence: about a second
+        }
+        assert_eq!(m.snap().level[1], 0.0, "it falls back");
     }
 
     #[test]
