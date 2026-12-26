@@ -165,13 +165,24 @@ import SwiftUI
     }
 
     private var playerPerform: Bool?
+    private var topBarHidden: Bool?
+    /// Perform owns a single integrated top bar (with sidebar toggle and traffic-light padding), so hide `ShellTopBar`
+    /// when Perform is active in the main window (and not detached into its own window).
+    private var hideTopBar: Bool {
+        model.router.screen == .perform && ShellWindows.shared?.entry(slot: .perform) == nil
+    }
     private func routeChanged() {
         main.update()
         // [mixfocus] Mix focus hides the sidebar on Perform only.
         let onPerform = model.router.screen == .perform
         if onPerform != ShellPrefs.onPerform { ShellPrefs.onPerform = onPerform; defaultsChanged() }
         let perf = model.router.screen == .perform || model.router.screen == .lighting
-        if perf != playerPerform { playerPerform = perf; needsLayout = true }
+        let hideTop = hideTopBar
+        if perf != playerPerform || hideTop != topBarHidden {
+            playerPerform = perf
+            topBarHidden = hideTop
+            needsLayout = true
+        }
     }
 
     // MARK: window chrome (traffic lights, full screen)
@@ -245,8 +256,13 @@ import SwiftUI
             f.divider = CGRect(x: sw - 3, y: top, width: 7, height: rowH)
             x = sw + (compact ? hair : 1)
         }
-        f.topBar = CGRect(x: x, y: top, width: W - x, height: Tokens.topBarHeight)
-        f.topLine = CGRect(x: x, y: f.topBar.maxY, width: W - x, height: hair)
+        if hideTopBar {
+            f.topBar = CGRect(x: x, y: top, width: W - x, height: 0)
+            f.topLine = CGRect(x: x, y: top, width: W - x, height: 0)
+        } else {
+            f.topBar = CGRect(x: x, y: top, width: W - x, height: Tokens.topBarHeight)
+            f.topLine = CGRect(x: x, y: f.topBar.maxY, width: W - x, height: hair)
+        }
         f.main = CGRect(x: x, y: f.topLine.maxY, width: W - x, height: max(0, mainBottom - f.topLine.maxY))
         f.mainArea = CGRect(x: x, y: f.topLine.maxY, width: W - x, height: max(0, f.bottomLine.minY - f.topLine.maxY))
         f.toasts = CGRect(x: 0, y: top, width: W, height: rowH)
@@ -258,6 +274,9 @@ import SwiftUI
         func set(_ v: NSView, _ r: CGRect) {
             if v.frame != r { v.frame = r }
         }
+        let hideTop = hideTopBar
+        topBarHost.isHidden = hideTop
+        topLine.isHidden = hideTop
         set(sidebarHost, f.sidebar); set(sidebarLine, f.sidebarLine); set(topBarHost, f.topBar); set(topLine, f.topLine)
         if !main.frozen { set(main, f.main); set(mainArea, f.mainArea) }
         set(bottomLine, f.bottomLine); set(playerHost, f.player); set(toastHost, f.toasts)
@@ -281,7 +300,7 @@ import SwiftUI
     static var slideAlways = false
     /// Of the main area only the shown screen: sliding their common parent made every hidden screen draw itself again
     /// when it was next shown.
-    private var slidingViews: [NSView] { [sidebarHost, sidebarLine, topBarHost, topLine] + main.shownViews }
+    private var slidingViews: [NSView] { [sidebarHost, sidebarLine] + (hideTopBar ? [] : [topBarHost, topLine]) + main.shownViews }
     /// [r33] One resize, then the layers move (Core Animation, no main-thread work per frame): the old animation gave
     /// the screen a new width on every frame. Closing: the new frames at once, sliding in from where things were.
     /// Opening: everything slides first, the narrower screen is laid out when it has arrived.
