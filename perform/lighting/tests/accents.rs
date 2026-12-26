@@ -356,8 +356,11 @@ fn on_pixel_bars_a_dash_is_a_band_of_segments_over_the_pattern() {
         for &fi in &bars {
             let (with, without) = (bar_cells(&r, fi), bar_cells(&r0, fi));
             let sum = |c: &[u8; 3]| c[0] as i32 + c[1] as i32 + c[2] as i32;
-            // the dash: the segments that stand above the rest of their bar
-            let brighter: Vec<usize> = (0..16).filter(|&k| sum(&with[k]) > sum(&without[k]) + 60).collect();
+            // the dash: the 4 segments that stand above the rest of their bar (including already-peak white segments that stay un-ducked)
+            let brighter: Vec<usize> = (0..16).filter(|&k| {
+                sum(&with[k]) > sum(&without[k]) + 60
+                    || (sum(&without[k]) >= 680 && sum(&with[k]) >= sum(&without[k]) - 3)
+            }).collect();
             // 4 neighbouring segments, the same on every bar; the rest only ducks
             assert_eq!(brighter.len(), 4, "{} ms bar {fi}: {brighter:?}\n{with:?}\n{without:?}\n{:?}", m.ms, rep.groups[0]);
             assert_eq!(brighter[3] - brighter[0], 3);

@@ -1270,6 +1270,546 @@ The rig plays the track's own kick and bass, and the bars answer in the gaps.
 
 <sub>`motion.motion_move.groove` · motion_move `groove`</sub>
 
+### Booth Core
+
+Centre two wedges and centre bar hold an intimate monolith while 80% of the stage stays black.
+
+**On the rig.** Centre two wedges and centre bar hold an intimate monolith while 80% of the stage stays black.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.booth_core` · motion_move `booth_core`</sub>
+
+### Side Columns
+
+Outer wedge pairs and outer vertical bars frame a dark centre stage.
+
+**On the rig.** Outer wedge pairs and outer vertical bars frame a dark centre stage.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.side_columns` · motion_move `side_columns`</sub>
+
+### Low Floor
+
+Wide rhythmic floor wedge pulse with all upper bars dark.
+
+**On the rig.** Wide rhythmic floor wedge pulse with all upper bars dark.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.low_floor` · motion_move `low_floor`</sub>
+
+### Upper Wall
+
+Five vertical pixel bars pulse cleanly while the floor wedges rest dark.
+
+**On the rig.** Five vertical pixel bars pulse cleanly while the floor wedges rest dark.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.upper_wall` · motion_move `upper_wall`</sub>
+
+### Split Wall
+
+Left half and right half of the rig alternate in hard-cut wall slams.
+
+**On the rig.** Left half and right half of the rig alternate in hard-cut wall slams.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.split_wall` · motion_move `split_wall`</sub>
+
+### Frame Pulse
+
+Outer rig frame alternates with the inner centre core.
+
+**On the rig.** Outer rig frame alternates with the inner centre core.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.frame_pulse` · motion_move `frame_pulse`</sub>
+
+### Diamond
+
+Centre expands to mid, contracts, then blasts outward to the edges.
+
+**On the rig.** Centre expands to mid, contracts, then blasts outward to the edges.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.diamond` · motion_move `diamond`</sub>
+
+### Chevron 3
+
+Three-zone mirrored step ripple stepping cleanly from centre to edges.
+
+**On the rig.** Three-zone mirrored step ripple stepping cleanly from centre to edges.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.chevron_3` · motion_move `chevron_3`</sub>
+
+### Quartet
+
+Four-fixture symmetric architectural blocks stepping across the rig.
+
+**On the rig.** Four-fixture symmetric architectural blocks stepping across the rig.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.quartet` · motion_move `quartet`</sub>
+
+### Pair Ladder
+
+Five mirrored wedge pairs climb cleanly from centre out to both outer edges.
+
+**On the rig.** Five mirrored wedge pairs climb cleanly from centre out to both outer edges.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.pair_ladder` · motion_move `pair_ladder`</sub>
+
+### Pair Drop
+
+Five mirrored wedge pairs collapse cleanly from both outer edges onto centre.
+
+**On the rig.** Five mirrored wedge pairs collapse cleanly from both outer edges onto centre.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.pair_drop` · motion_move `pair_drop`</sub>
+
+### Cross X
+
+Floor wedges sweep left-to-right while vertical bars counter-sweep right-to-left.
+
+**On the rig.** Floor wedges sweep left-to-right while vertical bars counter-sweep right-to-left.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.cross_x` · motion_move `cross_x`</sub>
+
+### Shutter
+
+Hard architectural half-beat full-rig gate with pitch-black gaps.
+
+**On the rig.** Hard architectural half-beat full-rig gate with pitch-black gaps.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.shutter` · motion_move `shutter`</sub>
+
+### Diagonal Slash
+
+Asymmetric razor cone sweep from stage right to left, mirrored on answer bars.
+
+**On the rig.** Asymmetric razor cone sweep from stage right to left, mirrored on answer bars.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.diagonal_slash` · motion_move `diagonal_slash`</sub>
+
+### Vertical Jets
+
+Synchronised bottom-to-top bar columns firing together with front wedge hits.
+
+**On the rig.** Synchronised bottom-to-top bar columns firing together with front wedge hits.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.vertical_jets` · motion_move `vertical_jets`</sub>
+
+### Matrix Grid
+
+Stepped point-grid dots across the five vertical bars over floor haze.
+
+**On the rig.** Stepped point-grid dots across the five vertical bars over floor haze.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.matrix_grid` · motion_move `matrix_grid`</sub>
+
+### Double Tap
+
+Syncopated 16th-note double-hit stab followed by pitch black.
+
+**On the rig.** Syncopated 16th-note double-hit stab followed by pitch black.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.double_tap` · motion_move `double_tap`</sub>
+
+### Stutter Gate
+
+Rhythmic three-hit industrial gate on beats 1, 2.5, and 4.
+
+**On the rig.** Rhythmic three-hit industrial gate on beats 1, 2.5, and 4.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.stutter_gate` · motion_move `stutter_gate`</sub>
+
+### Half-Time Hammer
+
+Two beats of dark tension followed by one massive architectural smash.
+
+**On the rig.** Two beats of dark tension followed by one massive architectural smash.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.half_time_hammer` · motion_move `half_time_hammer`</sub>
+
+### Odd/Even Columns
+
+Alternating vertical columns with zero-floor hard cuts.
+
+**On the rig.** Alternating vertical columns with zero-floor hard cuts.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.odd_even_columns` · motion_move `odd_even_columns`</sub>
+
+### Corner Stab
+
+Sharp alternating far-left and far-right corner punches.
+
+**On the rig.** Sharp alternating far-left and far-right corner punches.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.corner_stab` · motion_move `corner_stab`</sub>
+
+### Triad Step
+
+Three-group marching blocks stepping across the rig.
+
+**On the rig.** Three-group marching blocks stepping across the rig.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.triad_step` · motion_move `triad_step`</sub>
+
+### Scan Beam
+
+Narrow razor head sweeping across the stage with zero floor.
+
+**On the rig.** Narrow razor head sweeping across the stage with zero floor.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.scan_beam` · motion_move `scan_beam`</sub>
+
+### Pulse Burst
+
+Short bright full-rig burst dropping cleanly into dark negative space.
+
+**On the rig.** Short bright full-rig burst dropping cleanly into dark negative space.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.pulse_burst` · motion_move `pulse_burst`</sub>
+
+### Backbeat Snap
+
+Floor wedges punch beats 1 and 3 while vertical bars answer on 2 and 4.
+
+**On the rig.** Floor wedges punch beats 1 and 3 while vertical bars answer on 2 and 4.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.backbeat_snap` · motion_move `backbeat_snap`</sub>
+
+### Converge Flash
+
+Outside-in pinch closing onto centre and ending in a full-rig snap.
+
+**On the rig.** Outside-in pinch closing onto centre and ending in a full-rig snap.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.converge_flash` · motion_move `converge_flash`</sub>
+
+### Expand Cut
+
+Centre-out burst opening to both outer edges then cutting hard to black.
+
+**On the rig.** Centre-out burst opening to both outer edges then cutting hard to black.
+
+**What triggers it**
+
+- Drawn into a track's club movement kit from the Dog Blood architectural pool
+
+**How you control it**
+
+- Generate sheet › Motion: Off → never
+
+**Interactions**
+
+- Excluded from Lounge energy when peak-only
+
+<sub>`motion.motion_move.expand_cut` · motion_move `expand_cut`</sub>
+
 ## Pixel effects
 
 Patterns drawn on the 16 segments of each bar (only when the bars run in 53-ch mode; in 8-ch mode each bar shows one colour). The Pixel effects switch governs these patterns only: sweeps across fixtures come from the Motif and the Motion kit.

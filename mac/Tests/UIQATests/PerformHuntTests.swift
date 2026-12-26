@@ -83,7 +83,7 @@ extension UIQA {
             }
             // Clearing it on purpose: the menu, and Undo.
             let menu = try #require(p.menu(for: hand.event(.rightMouseDown, hand.middle(p)))), i = try #require(menu.items.first)
-            #expect(i.title == PerfS.clearPad(1))
+            #expect(i.title == PerfS.clearPad("A"))
             _ = i.target?.perform(i.action); h.pump(0.2)
             #expect(m.decks[0].hotcues[0] == nil && m.toasts?.current?.actionTitle != nil, "no Undo")
         }
