@@ -148,8 +148,17 @@ impl Model {
 macro_rules! lazy_model {
     ($name:ident, $path:expr, $ep:expr, $threads:expr) => {
         pub fn $name() -> Result<&'static Model, String> {
-            static M: OnceLock<Result<Model, String>> = OnceLock::new();
-            M.get_or_init(|| Model::load($path, ep_for($ep), $threads)).as_ref().map_err(|e| e.clone())
+            static M: OnceLock<Model> = OnceLock::new();
+            static LOADING: Mutex<()> = Mutex::new(());
+            if let Some(m) = M.get() {
+                return Ok(m);
+            }
+            // One load at a time; a failed one is tried again by the next call.
+            let _one = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+            if M.get().is_none() {
+                let _ = M.set(Model::load($path, ep_for($ep), $threads)?);
+            }
+            M.get().ok_or_else(|| "model not loaded".to_string())
         }
     };
 }
@@ -223,7 +232,7 @@ pub fn beat_this(ep: Ep, threads: usize) -> Result<std::sync::Arc<Model>, String
     use std::collections::HashMap;
     use std::sync::Arc;
     use ort::ep::coreml::ComputeUnits;
-    static M: OnceLock<Mutex<HashMap<(u8, usize), Result<Arc<Model>, String>>>> = OnceLock::new();
+    static M: OnceLock<Mutex<HashMap<(u8, usize), Arc<Model>>>> = OnceLock::new();
     let (code, units) = match (ep, std::env::var("SUMMIT_BT_COREML_UNITS").as_deref()) {
         (Ep::Cpu, _) => (0, ComputeUnits::CPUOnly),
         (_, Ok("all")) => (1, ComputeUnits::All),
@@ -232,13 +241,25 @@ pub fn beat_this(ep: Ep, threads: usize) -> Result<std::sync::Arc<Model>, String
         (_, Ok("gpu")) => (4, ComputeUnits::CPUAndGPU),
         _ => BEAT_THIS_COREML_UNITS,
     };
-    let mut map = M.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
-    map.entry((code, threads))
-        .or_insert_with(|| {
-            let s = session_with(&beat_this_path(), ep, threads, units)?;
-            Ok(Arc::new(Model { ep, session: Mutex::new(s) }))
-        })
-        .clone()
+    load_once(M.get_or_init(Default::default), (code, threads), || {
+        let s = session_with(&beat_this_path(), ep, threads, units).map_err(|e| format!("{LOAD_FAILED}{e}"))?;
+        Ok(Arc::new(Model { ep, session: Mutex::new(s) }))
+    })
+}
+
+/// How [`beat_this`]'s error starts when the model itself didn't load (as opposed to a song it failed on).
+pub const LOAD_FAILED: &str = "load: ";
+
+/// The value kept under `key`, made by `load` the first time. A failure is not kept: the next call tries again, so
+/// one bad moment (a busy GPU, a disk hiccup) doesn't last until the app is restarted.
+fn load_once<K: Eq + std::hash::Hash, T: Clone>(map: &Mutex<std::collections::HashMap<K, T>>, key: K, load: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = map.get(&key) {
+        return Ok(m.clone());
+    }
+    let m = load()?;
+    map.insert(key, m.clone());
+    Ok(m)
 }
 
 /// Beat and downbeat logits (1500 each) for one log-mel chunk of 1500 × 128.
@@ -285,14 +306,11 @@ pub struct Allin1Logits {
 fn allin1_fold(fold: usize, threads: usize) -> Result<std::sync::Arc<Model>, String> {
     use std::collections::HashMap;
     use std::sync::Arc;
-    static M: OnceLock<Mutex<HashMap<(usize, usize), Result<Arc<Model>, String>>>> = OnceLock::new();
-    let mut map = M.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
-    map.entry((fold, threads))
-        .or_insert_with(|| {
-            let s = session(&allin1_fold_path(fold), Ep::Cpu, threads)?;
-            Ok(Arc::new(Model { ep: Ep::Cpu, session: Mutex::new(s) }))
-        })
-        .clone()
+    static M: OnceLock<Mutex<HashMap<(usize, usize), Arc<Model>>>> = OnceLock::new();
+    load_once(M.get_or_init(Default::default), (fold, threads), || {
+        let s = session(&allin1_fold_path(fold), Ep::Cpu, threads)?;
+        Ok(Arc::new(Model { ep: Ep::Cpu, session: Mutex::new(s) }))
+    })
 }
 
 fn run_allin1_fold(fold: usize, threads: usize, spec: &[f32], frames: usize) -> Result<Allin1Logits, String> {
@@ -353,6 +371,17 @@ pub fn run_allin1(folds: &[usize], parallel: usize, threads: usize, spec: &[f32]
 /// `SUMMIT_ML_EP` / `SUMMIT_ML_THREADS` applied to a model's defaults (for modules with their own session cache).
 pub fn resolve(default_ep: Ep, default_threads: usize) -> (Ep, usize) {
     (ep_for(default_ep), threads(default_threads))
+}
+
+#[cfg(test)]
+mod load_tests {
+    #[test]
+    fn a_model_that_failed_once_is_tried_again() {
+        let map = std::sync::Mutex::new(std::collections::HashMap::new());
+        assert!(super::load_once::<u8, u8>(&map, 1, || Err("busy".into())).is_err());
+        assert_eq!(super::load_once(&map, 1, || Ok(7u8)), Ok(7));
+        assert_eq!(super::load_once(&map, 1, || Err("not asked again".into())), Ok(7));
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

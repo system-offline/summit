@@ -97,43 +97,8 @@ public enum CoreSetup {
         guard rc == SQLITE_DONE else { throw CoreSetupError.copy(String(cString: sqlite3_errstr(rc))) }
     }
 
-    /// Put a daily copy in the place of a database that doesn't open. The old file goes, with its -wal and -shm, to a
-    /// folder of its own next to the backups (a log left beside another database would be played into it); nothing is
-    /// deleted, and if anything fails everything goes back. The copy itself stays. Returns that folder (nil: there was
-    /// no old file).
-    @discardableResult
-    public static func restore(_ backup: URL, to paths: CorePaths, now: Date = Date()) throws -> URL? {
-        let fm = FileManager.default
-        let side = paths.db.deletingLastPathComponent().appendingPathComponent(paths.db.lastPathComponent + ".restoring")
-        let parts = ["", "-wal", "-shm"]
-        func clear() { for x in parts + ["-journal"] { try? fm.removeItem(atPath: side.path + x) } }
-        clear()
-        do { try copyDatabase(from: backup, to: side); try check(side) } catch { clear(); throw error }
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH.mm.ss"; f.locale = Locale(identifier: "en_US_POSIX")
-        let aside = paths.backups.deletingLastPathComponent().appendingPathComponent("broken/\(f.string(from: now))")
-        var moved: [(from: URL, to: URL)] = []
-        do {
-            for x in parts + ["-journal"] {
-                let old = URL(fileURLWithPath: paths.db.path + x)
-                guard fm.fileExists(atPath: old.path) else { continue }
-                try fm.createDirectory(at: aside, withIntermediateDirectories: true)
-                let to = aside.appendingPathComponent(old.lastPathComponent)
-                try fm.moveItem(at: old, to: to)
-                moved.append((old, to))
-            }
-            try fm.moveItem(at: side, to: paths.db)
-        } catch {
-            for m in moved.reversed() { try? fm.moveItem(at: m.to, to: m.from) }
-            clear()
-            throw error
-        }
-        clear()
-        return moved.isEmpty ? nil : aside
-    }
-
     /// SQLite's own check of a whole file.
-    private static func check(_ db: URL) throws {
+    static func check(_ db: URL) throws {
         var h: OpaquePointer?, st: OpaquePointer?
         defer { sqlite3_finalize(st); sqlite3_close(h) }
         guard sqlite3_open_v2(db.path, &h, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
@@ -226,10 +191,75 @@ public final class CoreModel {
         self.testMode = testMode
     }
 
-    /// Open (importing first if there is no database yet), install the data source on `api`, start scanning,
-    /// watching and analysing in the background.
+    // MARK: recovery (CoreRecovery.swift)
+
+    /// Set with `phase == .failed` when the database is missing or won't open: what the "library didn't open" screen
+    /// offers. Nothing was imported, replaced or rotated meanwhile.
+    public private(set) var recovery: CoreRecovery?
+    /// A copy that Settings put back at this launch failed: why (the library itself opened as before).
+    public private(set) var restoreError: String?
+    /// The daily copy that replaces the library at the next launch.
+    public private(set) var stagedBackup: CoreBackup?
+    /// Called when the library opened after a recovery (the app loads it as at launch).
+    @ObservationIgnored public var onRecovered: (@MainActor () async -> Void)?
+    @ObservationIgnored private var api: APIClient?
+
+    /// Put `backup` in the missing or damaged database's place and open it.
+    /// Not while another program has it open. `replacedFolder` says where the old file went.
+    public func restore(_ backup: CoreBackup) async {
+        guard !failedLocked else { return }
+        await recover { try CoreSetup.restore(backup.url, $0) }
+    }
+    /// Where the last recovery put the file it replaced (nil: there was none).
+    public private(set) var replacedFolder: URL?
+
+    /// Start over from the old library. The daily copies so far are kept apart from the new ones.
+    public func importOldLibrary() async {
+        guard !failedLocked else { return }
+        await recover(importing: true) { p in
+            guard FileManager.default.fileExists(atPath: p.legacy.path) else { throw CoreSetupError.copy("no database at \(p.legacy.path)") }
+            try CoreSetup.keepBackups(p)
+            return try CoreSetup.setAside(p)
+        }
+    }
+
+    /// Try to open the database again as it is (a drive that came back, a file put back by hand).
+    public func retryOpen() async { await recover { _ in nil } }
+
+    private func recover(importing: Bool = false, _ work: @escaping @Sendable (CorePaths) throws -> URL?) async {
+        guard let paths, let api, backend == nil, recovery != nil, phase != .opening, phase != .importing else { return }
+        phase = importing ? .importing : .opening
+        do { replacedFolder = try await Task.detached(priority: .userInitiated) { try work(paths) }.value } catch {
+            replacedFolder = nil
+            phase = .failed("\(error)")
+            recovery?.backups = CoreSetup.backups(paths)
+            return
+        }
+        await start(api: api)
+        if phase == .ready { await onRecovered?() }
+    }
+
+    /// Settings: replace the library with `backup` at the next launch (nil: don't).
+    public func stageRestore(_ backup: CoreBackup?) {
+        guard let paths else { return }
+        do { try CoreSetup.stage(backup, paths); lastBackupError = nil } catch { lastBackupError = "\(error)" }
+        stagedBackup = CoreSetup.staged(paths)
+    }
+
+    /// Open (importing first if there never was a database), install the data source on `api`, start scanning,
+    /// watching and analysing in the background. A database that is gone or won't open stops here with `recovery`.
     public func start(api: APIClient) async {
         guard let paths else { phase = .off; return }
+        self.api = api
+        recovery = nil
+        restoreError = nil
+        do { try await Task.detached(priority: .userInitiated) { try CoreSetup.applyStaged(paths) }.value } catch { restoreError = "\(error)" }
+        let canImport = FileManager.default.fileExists(atPath: paths.legacy.path)
+        if CoreSetup.databaseLost(paths) {
+            recovery = CoreRecovery(reason: .missing, backups: CoreSetup.backups(paths), canImportOld: canImport)
+            phase = .failed(recovery!.message)
+            return
+        }
         let fresh = !FileManager.default.fileExists(atPath: paths.db.path)
         phase = fresh ? .importing : .opening
         do {
@@ -251,6 +281,7 @@ public final class CoreModel {
             // --- end Native services agent
             phase = .ready
         } catch {
+            recovery = CoreRecovery(reason: .wontOpen("\(error)"), backups: CoreSetup.backups(paths), canImportOld: canImport)
             phase = .failed("\(error)")
             backups = listBackups()   // (offered on the failure screen)
             return
@@ -271,6 +302,7 @@ public final class CoreModel {
             _ = try? core.callRaw("analysis.queue_missing")
             if analyse { gate.startAnalysis(core, workers: workers) }
         }
+        stagedBackup = CoreSetup.staged(paths)
         await refresh()
         backupIfDue()
         startPolling()
@@ -280,12 +312,6 @@ public final class CoreModel {
     public var failedLocked: Bool {
         guard case .failed(let m) = phase else { return false }
         return m.localizedCaseInsensitiveContains("locked") || m.localizedCaseInsensitiveContains("busy")
-    }
-
-    /// Only while the database didn't open: put `backup` in its place. `start` opens it then.
-    public func restore(_ backup: URL) async throws -> URL? {
-        guard let paths, backend == nil, case .failed = phase, !failedLocked else { return nil }
-        return try await Task.detached(priority: .userInitiated) { try CoreSetup.restore(backup, to: paths) }.value
     }
 
     public func startPolling() {
@@ -383,12 +409,10 @@ public final class CoreModel {
 
     // MARK: backups
 
-    func listBackups() -> [URL] {
-        guard let dir = paths?.backups,
-              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
-        return files.filter { $0.lastPathComponent.hasPrefix("summit-core-") && $0.pathExtension == "db" }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
-    }
+    func listBackups() -> [URL] { paths.map { CoreSetup.backups($0).map(\.url) } ?? [] }
+
+    /// The daily copies with their dates and sizes, newest first.
+    public var backupCopies: [CoreBackup] { _ = backups; return paths.map(CoreSetup.backups) ?? [] }
 
     nonisolated(unsafe) static let dayFormat: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX"); return f
@@ -414,18 +438,19 @@ public final class CoreModel {
 
     private func backupDone(_ err: String?) { lastBackupError = err; backups = listBackups() }
 
+    private nonisolated static let backupLock = NSLock()
     nonisolated static func backup(paths: CorePaths, backend: CoreBackend, force: Bool, now: Date = Date()) -> String? {
+        backupLock.lock(); defer { backupLock.unlock() }   // ("Back up now" during the daily one: they share a file)
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: paths.backups, withIntermediateDirectories: true)
             let name = "summit-core-\(dayFormat.string(from: now)).db"
             let dst = paths.backups.appendingPathComponent(name)
-            if force { try? fm.removeItem(at: dst) }
-            if !fm.fileExists(atPath: dst.path) {
+            if force || !fm.fileExists(atPath: dst.path) {   // (today's copy stays until the new one is complete)
                 let tmp = paths.backups.appendingPathComponent(name + ".part")
                 try? fm.removeItem(at: tmp)
                 _ = try backend.ok("db.backup", ["path": tmp.path])
-                try fm.moveItem(at: tmp, to: dst)
+                if rename(tmp.path, dst.path) != 0 { throw CocoaError(.fileWriteUnknown) }
             }
             let all = ((try? fm.contentsOfDirectory(at: paths.backups, includingPropertiesForKeys: nil)) ?? [])
                 .filter { $0.lastPathComponent.hasPrefix("summit-core-") && $0.pathExtension == "db" }

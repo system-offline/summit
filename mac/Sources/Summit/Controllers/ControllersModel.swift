@@ -15,6 +15,13 @@ final class CtlModel {
     private(set) var actions: [ControllerAction] = []
     private(set) var state: ControllerEngineState?
     private(set) var map: ControllerMapDoc?
+    /// The map picked to look at while audio is off (its id).
+    var previewID: String?
+    /// The map the screen shows: the controller's own, or with audio off one of the saved or built-in ones to look at.
+    var shownMap: ControllerMapDoc? {
+        if audioOn { return map }
+        return (saved + builtin).first { $0.id == previewID } ?? saved.first ?? builtin.first
+    }
     private(set) var monitor: [ControllerMonitorEntry] = []
     private(set) var saved: [ControllerMapDoc] = []
     private(set) var builtin: [ControllerMapDoc] = []
@@ -543,7 +550,7 @@ final class CtlModel {
     }
 
     func exportMap() {
-        guard let m = map else { return }
+        guard let m = shownMap else { return }
         let p = NSSavePanel()
         p.nameFieldStringValue = ctlSlug(m.name) + ".summit-controller.json"
         p.allowedContentTypes = [.json]
@@ -614,6 +621,7 @@ final class CtlModel {
     }
 
     func remove(_ b: ControllerBinding) {
+        guard engine != nil else { error = CtlS.needsAudio; return }
         guard let m = map else { return }
         setInputs(m.inputs.filter { $0 != b }, undoable: true)
     }
@@ -638,7 +646,7 @@ final class CtlModel {
 
     /// Bindings for an action (and deck / params), for the function table.
     func bindings(_ action: String, deck: Int?, params: ControllerJSON? = nil) -> [ControllerBinding] {
-        guard let m = map else { return [] }
+        guard let m = shownMap else { return [] }
         let route = m.routing ?? []
         return m.inputs.filter { b in
             guard b.action == action else { return false }

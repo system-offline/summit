@@ -3,7 +3,8 @@
 //!
 //! - `export.methods`
 //! - `export.playlists` → the tree with counts and the `export` flag (default selection).
-//! - `export.volumes` → mounted removable volumes: name, path, Summit stick / foreign rekordbox library.
+//! - `export.volumes` → mounted removable volumes: name, path, Summit stick / foreign rekordbox library, and whether
+//!   the music library is on it (`holds_library`: never a target).
 //! - `export.targets` → remembered targets (`export_targets`) with their last run.
 //! - `export.plan {target, playlists?, options?}` → dry run: what would change, per-track reasons.
 //! - `export.start {target, playlists?, options?}` → starts; `export.progress` → Progress; `export.cancel`.
@@ -22,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use summit_core::db::now_ms;
+use summit_core::keepout::Protected;
 use summit_core::Db;
 
 use crate::model::{self, Selection};
@@ -78,7 +80,7 @@ fn target(p: &Value) -> Result<(String, PathBuf), String> {
 }
 
 /// A rekordbox XML goes anywhere the user picks, except into rekordbox's own folders or the music library.
-pub fn check_xml_path(p: &Path) -> Result<(), String> {
+pub fn check_xml_path(p: &Path, protected: &Protected) -> Result<(), String> {
     let s = p.to_string_lossy();
     if !s.to_lowercase().ends_with(".xml") {
         return Err("the file name must end in .xml".into());
@@ -92,7 +94,10 @@ pub fn check_xml_path(p: &Path) -> Result<(), String> {
     if !p.parent().map(Path::is_dir).unwrap_or(false) {
         return Err("the folder does not exist".into());
     }
-    Ok(())
+    if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("that file is a link: pick the real one".into());
+    }
+    protected.check_file(p)
 }
 
 pub fn call_json(db: &Arc<Db>, method: &str, params: &str) -> String {
@@ -113,7 +118,7 @@ pub fn call(db: &Arc<Db>, method: &str, p: &Value) -> Result<Value, String> {
     Ok(match method {
         "export.methods" => json!(METHODS),
         "export.playlists" => db.read(playlists).map_err(|e| e.to_string())?,
-        "export.volumes" => volumes(),
+        "export.volumes" => volumes(&protected(db)?),
         "export.targets" => db.read(targets).map_err(|e| e.to_string())?,
         "export.why" => {
             let sel = selection(p);
@@ -146,7 +151,7 @@ pub fn call(db: &Arc<Db>, method: &str, p: &Value) -> Result<Value, String> {
                 let r = usb::export(db, &sel, &loc, &o, Arc::new(Mutex::new(Progress::default())), Arc::new(AtomicBool::new(false)))?;
                 json!({"report": r, "foreign": usb::foreign_export(&loc), "summit_stick": usb::read_manifest(&loc).is_some()})
             } else {
-                check_xml_path(&loc)?;
+                check_xml_path(&loc, &protected(db)?)?;
                 let mut lib = db.read(|c| model::load(c, &sel)).map_err(|e| e.to_string())?;
                 let o = options(p)?;
                 model::prepare(&mut lib, &reference(&o)?, o.mp3_adjust_ms);
@@ -184,18 +189,13 @@ fn reference(o: &UsbOptions) -> Result<std::collections::HashMap<String, crate::
 }
 
 fn playlists(c: &Connection) -> summit_core::Result<Value> {
-    let mut st = c.prepare(
-        "WITH RECURSIVE tree(id, path) AS (
-           SELECT id, printf('%012.3f.%d', position, id) FROM playlists WHERE parent_id IS NULL
-           UNION ALL SELECT p.id, tree.path || '/' || printf('%012.3f.%d', p.position, p.id) FROM playlists p JOIN tree ON p.parent_id = tree.id)
-         SELECT p.id, p.parent_id, p.kind, p.name, p.export, (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id = p.id)
-         FROM playlists p JOIN tree ON tree.id = p.id ORDER BY tree.path",
-    )?;
-    let v: Vec<Value> = st
-        .query_map([], |r| {
-            Ok(json!({"id": r.get::<_, i64>(0)?, "parent_id": r.get::<_, Option<i64>>(1)?, "kind": r.get::<_, String>(2)?, "name": r.get::<_, String>(3)?, "export": r.get::<_, i64>(4)? != 0, "count": r.get::<_, i64>(5)?}))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let flagged: std::collections::HashSet<i64> =
+        c.prepare("SELECT id FROM playlists WHERE export = 1")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    // (the library's own list: tree order, smart playlists counted by what they match now)
+    let v: Vec<Value> = summit_core::library::playlists(c)?
+        .iter()
+        .map(|n| json!({"id": n.id, "parent_id": n.parent_id, "kind": n.kind, "name": n.name, "export": flagged.contains(&n.id), "count": n.count}))
+        .collect();
     Ok(json!(v))
 }
 
@@ -223,7 +223,12 @@ fn volume_uuid(path: &Path) -> Option<String> {
     s.lines().find_map(|l| l.trim().strip_prefix("Volume UUID:").map(|u| u.trim().to_string())).filter(|u| !u.is_empty())
 }
 
-fn volumes() -> Value {
+/// Where nothing may be written: the music library's folders.
+fn protected(db: &Db) -> Result<Protected, String> {
+    Protected::load(db, &[]).map_err(|e| e.to_string())
+}
+
+fn volumes(protected: &Protected) -> Value {
     use std::os::unix::fs::MetadataExt;
     let root_dev = std::fs::metadata("/").map(|m| m.dev()).ok();
     let mut v = vec![];
@@ -239,6 +244,7 @@ fn volumes() -> Value {
                 "name": name, "path": p,
                 "summit_stick": usb::read_manifest(&p).is_some(),
                 "foreign_rekordbox": usb::foreign_export(&p),
+                "holds_library": protected.library_at(&p).is_some(),
                 "uuid": volume_uuid(&p),
             }));
         }
@@ -270,9 +276,9 @@ fn start(db: &Arc<Db>, p: &Value) -> Result<Value, String> {
     let sel = selection(p);
     let opts = UsbOptions { dry_run: false, ..options(p)? };
     if kind == "rekordbox_xml" {
-        check_xml_path(&loc)?;
+        check_xml_path(&loc, &protected(db)?)?;
     } else {
-        usb::check_target(&loc)?;
+        usb::open_target(&loc, &protected(db)?)?;
     }
     let mut guard = JOB.lock().unwrap();
     if let Some(j) = &*guard {

@@ -693,7 +693,7 @@ public struct TrackTable: NSViewRepresentable {
         public func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                               proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
             // [library] ⌥-drag one track onto another: "these two mix well" (dragged → onto).
-            if op == .on, TrackTable.pairDropAllowed(info), row < rows.count {
+            if op == .on, TrackTable.pairDropAllowed(info), rows.indices.contains(row) {
                 return .copy
             }
             let local = (info.draggingSource as? NSTableView) === tableView
@@ -703,25 +703,29 @@ public struct TrackTable: NSViewRepresentable {
                 return .move
             }
             guard parent.onDropIDs != nil, !TrackDrag.ids(from: info.draggingPasteboard).isEmpty else { return [] }
-            tableView.setDropRow(op == .on ? row : row, dropOperation: .above)
+            // Sorted by a column, a line between two rows means nothing in the playlist's own order: the whole table
+            // lights up and the songs go to the end.
+            if parent.sort != nil { tableView.setDropRow(-1, dropOperation: .on) } else { tableView.setDropRow(row, dropOperation: .above) }
             return .copy
         }
 
         public func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                               dropOperation: NSTableView.DropOperation) -> Bool {
             let ids = TrackDrag.ids(from: info.draggingPasteboard)
-            if dropOperation == .on, TrackTable.pairDropAllowed(info), row < rows.count, let first = ids.first, first != rows[row].id {
+            if dropOperation == .on, TrackTable.pairDropAllowed(info), rows.indices.contains(row), let first = ids.first, first != rows[row].id {
                 TrackTable.onPairDrop?(first, rows[row].id)   // [library]
                 return true
             }
             if (info.draggingSource as? NSTableView) === tableView, let reorder = parent.onReorder {
-                let from = IndexSet(tableView.selectedRowIndexes.filter { $0 < rows.count })
+                // The songs in the drag, not the selection: a row that isn't selected can be dragged too.
+                let dragged = Set(ids)
+                let from = IndexSet(rows.indices.filter { dragged.contains(rows[$0].id) })
                 guard !from.isEmpty else { return false }
                 reorder(from, row)
                 return true
             }
             guard let drop = parent.onDropIDs, !ids.isEmpty else { return false }
-            drop(ids, row)
+            drop(ids, row < 0 || parent.sort != nil ? rows.count : row)
             return true
         }
 

@@ -12,6 +12,10 @@
 //! Format: MP3 (CBR at `garmin_bitrate`, ID3v2.3 tags), as the helper sent and as was checked on a Forerunner 965.
 //! `garmin_format: "aac"` sends AAC .m4a instead (the watches list M4A/AAC as supported; not yet checked on a watch).
 //! Music files are only read; conversions go to MusicSync's cache.
+//!
+//! A sync sends first and deletes last, unless only the deleting makes room; then the playlists are written even when
+//! it is cancelled, so they never list a deleted song. Every file sent is in the index at once, and one that was
+//! replaced or couldn't be deleted stays there (`old`) until it is gone. Songs missing on the Mac stay on the watch.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +23,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
+use summit_core::keepout::{Protected, Target};
 
 use crate::devsync::{human, Rec, SJob, SyncLib};
 use crate::mtp;
@@ -120,12 +125,12 @@ mod usb {
     }
 }
 
-/// Mount point of a mass-storage Garmin (a volume with GARMIN/ at its root).
-fn garmin_volume() -> Option<PathBuf> {
+/// Mount point of a mass-storage Garmin (a volume with GARMIN/ at its root; never the drive the music library is on).
+fn garmin_volume(protected: &Protected) -> Option<PathBuf> {
     let rd = std::fs::read_dir("/Volumes").ok()?;
     for e in rd.flatten() {
         let p = e.path();
-        if p.join("GARMIN").is_dir() && crate::devsync::is_mount(&p) {
+        if p.join("GARMIN").is_dir() && crate::devsync::is_mount(&p) && protected.library_at(&p).is_none() {
             return Some(p);
         }
     }
@@ -136,8 +141,8 @@ pub fn mtp_available() -> bool {
     mtp::available().is_ok()
 }
 
-pub fn status() -> Value {
-    let vol = garmin_volume();
+pub fn status(protected: &Protected) -> Value {
+    let vol = garmin_volume(protected);
     let usb = if vol.is_none() { usb::garmin() } else { None };
     let mut out = json!({"id": "garmin", "name": "Garmin", "kind": "Watch", "connected": vol.is_some() || usb.is_some()});
     if let Some(v) = vol {
@@ -182,13 +187,23 @@ enum Fs {
     Vol { root: PathBuf, music: PathBuf, key: String, model: String },
 }
 
-fn open_fs() -> Result<Fs, String> {
-    if let Some(v) = garmin_volume() {
-        let root = std::fs::canonicalize(&v).map_err(|e| e.to_string())?;
-        let music = root.join(MUSIC);
-        std::fs::create_dir_all(&music).map_err(|e| e.to_string())?;
-        let base = root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        return Ok(Fs::Vol { key: format!("vol-{base}"), model: format!("Garmin ({base})"), root, music });
+fn open_vol(v: &Path, protected: &Protected) -> Result<Fs, String> {
+    let to = Target::open(v, protected.clone())?;
+    let music = to.path(Path::new(MUSIC))?;
+    std::fs::create_dir_all(&music).map_err(|e| e.to_string())?;
+    let root = to.root().to_path_buf();
+    let base = root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Fs::Vol { key: format!("vol-{base}"), model: format!("Garmin ({base})"), root, music })
+}
+
+#[cfg(test)]
+pub fn open_vol_for_test(v: &Path, protected: &Protected) -> Result<(), String> {
+    open_vol(v, protected).map(|_| ())
+}
+
+fn open_fs(protected: &Protected) -> Result<Fs, String> {
+    if let Some(v) = garmin_volume(protected) {
+        return open_vol(&v, protected);
     }
     if usb::garmin().is_none() {
         return Err("No Garmin connected.".into());
@@ -354,11 +369,17 @@ impl Fs {
                 let dst = Self::guard(music, &music.join(name))?;
                 let part = dst.with_file_name(format!("{name}.part"));
                 // Bytes only: no extended attributes, so no "._" AppleDouble files on the watch's FAT volume.
-                let mut from = std::fs::File::open(local).map_err(|e| e.to_string())?;
-                let mut to = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-                std::io::copy(&mut from, &mut to).map_err(|e| e.to_string())?;
-                to.sync_all().map_err(|e| e.to_string())?;
-                std::fs::rename(&part, &dst).map_err(|e| e.to_string())
+                let r = (|| -> std::io::Result<()> {
+                    let mut from = std::fs::File::open(local)?;
+                    let mut to = std::fs::File::create(&part)?;
+                    std::io::copy(&mut from, &mut to)?;
+                    to.sync_all()?;
+                    std::fs::rename(&part, &dst)
+                })();
+                if r.is_err() {
+                    let _ = std::fs::remove_file(&part);
+                }
+                r.map_err(|e| e.to_string())
             }
         }
     }
@@ -394,7 +415,9 @@ impl Fs {
 }
 
 fn tempfile_dir() -> Result<PathBuf, String> {
-    let d = std::env::temp_dir().join(format!("summit-garmin-{}-{}", std::process::id(), crate::lan::now_s() as u64));
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("summit-garmin-{}-{}-{n}", std::process::id(), crate::lan::now_s() as u64));
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     Ok(d)
 }
@@ -412,6 +435,7 @@ fn load_index(dir: &Path, key: &str) -> Map<String, Value> {
     idx.entry("next").or_insert(json!(1)); // never decremented, never reset
     idx.entry("tracks").or_insert(json!({})); // library rel -> {file, src_size, src_mtime}
     idx.entry("playlists").or_insert(json!({})); // playlist name -> {file, hash}
+    idx.entry("old").or_insert(json!([])); // files that are to go: replaced ones, failed deletes
     idx.entry("pl_versions").or_insert(json!({})); // playlist name -> last version suffix used
     idx
 }
@@ -577,10 +601,10 @@ fn render_playlist(entries: &[(&Rec, String)], cfg: &Map<String, Value>) -> Stri
 }
 
 fn playlist_tracks<'a>(lib: &'a SyncLib, name: &str) -> Vec<&'a Rec> {
-    lib.meta.iter().find(|p| p.name == name).map(|p| p.ids.iter().filter_map(|i| lib.syncable(i)).collect()).unwrap_or_default()
+    lib.meta.iter().find(|p| p.name == name).map(|p| p.ids.iter().filter_map(|i| lib.known(i)).collect()).unwrap_or_default()
 }
 
-/// Ordered unique syncable tracks across the chosen playlists.
+/// Ordered unique tracks across the chosen playlists, the ones missing on this Mac too.
 fn desired<'a>(lib: &'a SyncLib, names: &[String]) -> Vec<&'a Rec> {
     let mut seen = HashSet::new();
     let mut out = vec![];
@@ -608,10 +632,10 @@ fn src_stamp(r: &Rec) -> Option<(u64, i64)> {
 
 // ------------------------------------------------------------------------------------------------ read / plan / apply
 
-fn contents(dir: &Path, job: &SJob) -> Result<Value, String> {
+fn contents(dir: &Path, protected: &Protected, job: &SJob) -> Result<Value, String> {
     job.step("Opening the watch…", None, None)?;
     let _g = mtp::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let fs = open_fs()?;
+    let fs = open_fs(protected)?;
     let idx = load_index(dir, fs.key());
     let (free, cap) = fs.space()?;
     let (files, _) = fs.walk_music(|n| job.step(format!("Reading the watch… {n} files"), None, None))?;
@@ -637,24 +661,42 @@ fn contents(dir: &Path, job: &SJob) -> Result<Value, String> {
 
 struct Plan<'a> {
     send: Vec<&'a Rec>,
-    del_files: Vec<String>,
+    /// Files on the watch of songs that left the selection, and leftovers of earlier runs.
+    remove: Vec<String>,
+    /// Files a new version is sent for.
+    replace: Vec<String>,
     gone: Vec<String>,
     pl_remove: Vec<String>,
+    /// The new songs only fit once the deleted ones are gone.
+    tight: bool,
     summary: Value,
 }
 
+fn old_files(idx: &Map<String, Value>) -> Vec<String> {
+    idx["old"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
+}
+
 fn plan<'a>(dir: &Path, lib: &'a SyncLib, names: &[String], cfg: &Map<String, Value>, fs: &Fs) -> Result<Plan<'a>, String> {
+    let (free, cap) = fs.space()?;
+    plan_with(dir, lib, names, cfg, fs, free, cap)
+}
+
+fn plan_with<'a>(dir: &Path, lib: &'a SyncLib, names: &[String], cfg: &Map<String, Value>, fs: &Fs, free: u64, cap: u64) -> Result<Plan<'a>, String> {
     let idx = load_index(dir, fs.key());
     let files = fs.list_music()?;
-    let (free, cap) = fs.space()?;
     let want = desired(lib, names);
     let want_rels: HashSet<&str> = want.iter().filter_map(|r| r.rel.as_deref()).collect();
     let tracks = idx["tracks"].as_object().unwrap();
-    let (mut keep, mut send, mut replace) = (0usize, vec![], vec![]);
+    let (mut keep, mut kept_missing, mut send, mut replace) = (0usize, 0usize, vec![], vec![]);
     for r in &want {
         let e = tracks.get(r.rel.as_deref().unwrap_or(""));
         let file = e.and_then(|e| e["file"].as_str()).unwrap_or("");
-        let fresh = e.is_some_and(|e| src_stamp(r).is_some_and(|(s, m)| e["src_size"].as_u64() == Some(s) && e["src_mtime"].as_i64() == Some(m)));
+        let Some((s, m)) = src_stamp(r) else {
+            // Missing on this Mac: what the watch has stays.
+            kept_missing += files.contains_key(file) as usize;
+            continue;
+        };
+        let fresh = e.is_some_and(|e| e["src_size"].as_u64() == Some(s) && e["src_mtime"].as_i64() == Some(m));
         if fresh && files.contains_key(file) {
             keep += 1;
         } else {
@@ -677,6 +719,9 @@ fn plan<'a>(dir: &Path, lib: &'a SyncLib, names: &[String], cfg: &Map<String, Va
             gone.push(rel.clone());
         }
     }
+    let managed: HashSet<&str> = tracks.values().filter_map(|e| e["file"].as_str()).collect();
+    let old: Vec<String> = old_files(&idx).into_iter().filter(|f| files.contains_key(f) && !managed.contains(f.as_str())).collect();
+    remove.extend(old.iter().cloned());
     let names_set: HashSet<&String> = names.iter().collect();
     let pl_remove: Vec<String> = idx["playlists"]
         .as_object()
@@ -685,136 +730,224 @@ fn plan<'a>(dir: &Path, lib: &'a SyncLib, names: &[String], cfg: &Map<String, Va
         .filter(|(k, v)| !names_set.contains(k) && v["file"].as_str().is_some_and(|f| files.contains_key(f)))
         .map(|(_, v)| v["file"].as_str().unwrap().to_string())
         .collect();
-    let mut del_files = remove.clone();
-    del_files.extend(replace.iter().cloned());
     let add_bytes: u64 = send.iter().map(|r| estimate_size(r, cfg)).sum();
-    let del_bytes: u64 = del_files.iter().filter_map(|f| files.get(f)).map(|i| i.size).sum();
+    let del_bytes: u64 = remove.iter().chain(&replace).filter_map(|f| files.get(f)).map(|i| i.size).sum();
     let net = add_bytes as i64 - del_bytes as i64;
-    let managed: HashSet<&str> = tracks.values().filter_map(|e| e["file"].as_str()).collect();
-    let unmanaged = files.keys().filter(|f| is_audio(f) && !managed.contains(f.as_str())).count();
+    let unmanaged = files.keys().filter(|f| is_audio(f) && !managed.contains(f.as_str()) && !old.contains(f)).count();
     let transcode = send.iter().filter(|r| !as_is(r, cfg)).count();
+    let fits = net <= free as i64;
+    let tight = fits && add_bytes > free;
     let summary = json!({
         "model": fs.model(), "playlists_selected": names.len(), "tracks_selected": want.len(), "unchanged": keep,
         "add": send.len(), "add_bytes": add_bytes, "transcode": transcode,
-        "delete": remove.len(), "replace": replace.len(), "delete_bytes": del_bytes,
+        "delete": remove.len(), "replace": replace.len(), "delete_bytes": del_bytes, "kept_orphans": kept_missing,
         "playlists_delete": pl_remove.len(), "unmanaged": unmanaged,
-        "free": free, "capacity": cap, "net": net, "fits": net <= free as i64,
+        "free": free, "capacity": cap, "net": net, "fits": fits, "delete_first": tight,
         "add_sample": send.iter().take(15).map(|r| label(r)).collect::<Vec<_>>(),
         "format": if aac(cfg) { "aac" } else { "mp3" },
     });
-    Ok(Plan { send, del_files, gone, pl_remove, summary })
+    Ok(Plan { send, remove, replace, gone, pl_remove, tight, summary })
 }
 
-fn apply(dir: &Path, lib: &SyncLib, names: &[String], cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
+fn apply(dir: &Path, protected: &Protected, lib: &SyncLib, names: &[String], cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
     job.step("Opening the watch…", None, None)?;
     let _g = mtp::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut fs = open_fs()?;
+    let mut fs = open_fs(protected)?;
     let p = plan(dir, lib, names, cfg, &fs)?;
+    apply_plan(dir, &mut fs, &p, lib, names, cfg, job)
+}
+
+const CANCELLED: &str = "\u{0}cancelled";
+
+fn apply_plan(dir: &Path, fs: &mut Fs, p: &Plan, lib: &SyncLib, names: &[String], cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
     let s = &p.summary;
     if !s["fits"].as_bool().unwrap_or(false) {
         return Err(format!(
-            "Not enough space on the watch: need {} more, have {}",
+            "Not enough space on the watch: need {} more, {} is free. Nothing was changed.",
             human(s["net"].as_f64().unwrap_or(0.0)),
             human(s["free"].as_f64().unwrap_or(0.0))
         ));
     }
     let key = fs.key().to_string();
     let mut idx = load_index(dir, &key);
-    let total = p.del_files.len() + p.pl_remove.len() + p.send.len() + names.len();
-    let (mut n, mut errors) = (0usize, 0usize);
+    let total = p.remove.len() + p.replace.len() + p.pl_remove.len() + p.send.len() + names.len();
+    let (mut n, mut errors, mut deleted) = (0usize, 0usize, 0usize);
+    idx["tracks"].as_object_mut().unwrap().retain(|rel, _| !p.gone.contains(rel));
 
-    // 1. Deletions first, to free space.
+    if p.tight {
+        job.note("The new songs only fit once the old ones are gone: those are deleted first.");
+        let del: Vec<&String> = p.pl_remove.iter().chain(&p.remove).chain(&p.replace).collect();
+        let r = remove(dir, fs, &del, &mut idx, &mut n, total, &mut errors, &mut deleted, job);
+        if r.is_err() {
+            playlists(dir, fs, lib, names, cfg, &mut idx, &mut n, total, &mut errors, job)?;
+            return Err(r.unwrap_err());
+        }
+    }
+    // Tracks. Numbers are burned before sending, so a crash can never reuse one.
+    let mut held = false;
+    let sent = send(dir, fs, p, cfg, &mut idx, &mut n, total, &mut errors, &mut held, job);
+    match &sent {
+        // the old files are all still there, and so are the playlists that name them
+        Err(e) if e == CANCELLED && !p.tight => return Err(e.clone()),
+        Err(e) if e == CANCELLED => {
+            playlists(dir, fs, lib, names, cfg, &mut idx, &mut n, total, &mut errors, job)?;
+            return Err(e.clone());
+        }
+        _ => {}
+    }
+    let (sent, sent_bytes) = sent?;
+    playlists(dir, fs, lib, names, cfg, &mut idx, &mut n, total, &mut errors, job)?;
+    // Last the deletes: songs that left, and the old versions of the ones just sent.
+    if held {
+        job.note("Some songs couldn't be sent to the watch, so nothing was deleted from it.");
+    } else if !p.tight {
+        let known: HashSet<String> = idx["tracks"].as_object().unwrap().values().filter_map(|e| e["file"].as_str().map(str::to_string)).collect();
+        let old = p.replace.iter().filter(|f| !known.contains(*f));
+        let del: Vec<&String> = p.pl_remove.iter().chain(&p.remove).chain(old).collect();
+        remove(dir, fs, &del, &mut idx, &mut n, total, &mut errors, &mut deleted, job)?;
+    }
+    let (free, _) = fs.space()?;
+    Ok(json!({"sent": sent, "sent_bytes": sent_bytes, "deleted": deleted, "playlists": names.len(), "errors": errors, "free": free}))
+}
+
+/// Delete `del` from the watch. The index forgets a file only once it is gone.
+#[allow(clippy::too_many_arguments)]
+fn remove(dir: &Path, fs: &Fs, del: &[&String], idx: &mut Map<String, Value>, n: &mut usize, total: usize, errors: &mut usize, deleted: &mut usize, job: &SJob) -> Result<(), String> {
     let files = fs.list_music()?;
-    for f in p.del_files.iter().chain(&p.pl_remove) {
-        n += 1;
-        job.step(format!("Removing {f}"), Some(n), Some(total))?;
-        if let Some(it) = files.get(f) {
-            match fs.delete(it) {
-                Ok(()) => job.note(format!("- {f}")),
-                Err(e) => {
-                    errors += 1;
-                    job.note(format!("FAIL delete {f}: {e}"));
-                }
+    let mut done: HashSet<String> = HashSet::new();
+    let mut stop = None;
+    for f in del {
+        *n += 1;
+        if let Err(e) = job.step(format!("Removing {f}"), Some(*n), Some(total)) {
+            stop = Some(e);
+            break;
+        }
+        let Some(it) = files.get(*f) else {
+            done.insert(f.to_string());
+            continue;
+        };
+        match fs.delete(it) {
+            Ok(()) => {
+                done.insert(f.to_string());
+                *deleted += !is_playlist(f) as usize;
+                job.note(format!("- {f}"));
+            }
+            Err(e) => {
+                *errors += 1;
+                job.note(format!("FAIL delete {f}: {e}"));
             }
         }
     }
-    {
-        let del: HashSet<&String> = p.del_files.iter().collect();
-        let gone: HashSet<&String> = p.gone.iter().collect();
-        let t = idx.get_mut("tracks").unwrap().as_object_mut().unwrap();
-        t.retain(|rel, e| !(e["file"].as_str().is_some_and(|f| del.contains(&f.to_string())) || gone.contains(rel)));
-        let plr: HashSet<&String> = p.pl_remove.iter().collect();
-        let pl = idx.get_mut("playlists").unwrap().as_object_mut().unwrap();
-        pl.retain(|_, v| !v["file"].as_str().is_some_and(|f| plr.contains(&f.to_string())));
-    }
-    save_index(dir, &key, &idx)?;
+    let gone = |v: &Value| v.as_str().is_some_and(|f| done.contains(f));
+    idx["tracks"].as_object_mut().unwrap().retain(|_, e| !gone(&e["file"]));
+    idx["playlists"].as_object_mut().unwrap().retain(|_, e| !gone(&e["file"]));
+    idx["old"].as_array_mut().unwrap().retain(|v| !gone(v));
+    save_index(dir, fs.key(), idx)?;
+    stop.map_or(Ok(()), Err)
+}
 
-    // 2. Tracks. Numbers are burned before sending, so a crash can never reuse one.
-    let mut batch: Vec<(&Rec, String)> = vec![];
+/// Send the plan's songs: (how many, bytes). `held`: the watch refused some, so nothing old may go.
+#[allow(clippy::too_many_arguments)]
+fn send(dir: &Path, fs: &mut Fs, p: &Plan, cfg: &Map<String, Value>, idx: &mut Map<String, Value>, n: &mut usize, total: usize, errors: &mut usize, held: &mut bool, job: &SJob) -> Result<(usize, u64), String> {
+    let key = fs.key().to_string();
+    // (song, its new file, its index entry before)
+    let mut batch: Vec<(&Rec, String, Option<Value>)> = vec![];
     let (mut sent, mut sent_bytes) = (0usize, 0u64);
     let ext_out = if aac(cfg) { "m4a" } else { "mp3" };
-    let verify = |fs: &Fs, batch: &mut Vec<(&Rec, String)>, idx: &mut Map<String, Value>, errors: &mut usize| -> Result<(), String> {
+    let verify = |fs: &Fs, batch: &mut Vec<(&Rec, String, Option<Value>)>, idx: &mut Map<String, Value>, errors: &mut usize, held: &mut bool| -> Result<(), String> {
         if batch.is_empty() {
             return Ok(());
         }
         let present = fs.list_music()?;
-        for (r, f) in batch.drain(..) {
-            if present.contains_key(&f) {
-                let (sz, mt) = src_stamp(r).unwrap_or((0, 0));
-                idx["tracks"][r.rel.as_deref().unwrap_or("")] = json!({"file": f, "src_size": sz, "src_mtime": mt});
-            } else {
+        for (r, f, prev) in batch.drain(..) {
+            if !present.contains_key(&f) {
                 *errors += 1;
+                *held = true;
+                let t = idx["tracks"].as_object_mut().unwrap();
+                match prev {
+                    Some(e) => {
+                        let old = e["file"].clone();
+                        t.insert(r.rel.clone().unwrap_or_default(), e);
+                        idx["old"].as_array_mut().unwrap().retain(|v| *v != old);
+                    }
+                    None => {
+                        t.remove(r.rel.as_deref().unwrap_or(""));
+                    }
+                }
                 job.note(format!("FAIL {f} ({}): the watch accepted it but it is not there", r.name));
             }
         }
         save_index(dir, &key, idx)
     };
     for r in &p.send {
-        n += 1;
+        *n += 1;
         let l = label(r);
-        let res = (|| -> Result<(String, u64), String> {
+        // Err((the watch's fault?, why))
+        let res = (|| -> Result<(String, u64), (bool, String)> {
             if !as_is(r, cfg) {
-                job.step(format!("Converting {l}"), Some(n), Some(total))?;
+                job.step(format!("Converting {l}"), Some(*n), Some(total)).map_err(|e| (false, e))?;
             }
-            let local = prepare(r, cfg)?;
+            let local = prepare(r, cfg).map_err(|e| (false, e))?;
+            job.step(format!("Sending {l}"), Some(*n), Some(total)).map_err(|e| (false, e))?;
             let next = idx["next"].as_u64().unwrap_or(1);
             let e = if as_is(r, cfg) { ext(src_path(r)) } else { ext_out.to_string() };
             let fname = format!("A{next:04}.{e}");
             idx["next"] = json!(next + 1);
-            save_index(dir, &key, &idx)?;
-            job.step(format!("Sending {l}"), Some(n), Some(total))?;
-            fs.send(&local, &fname)?;
+            // Noted before it is sent: whatever happens now, a later sync finds it and removes it.
+            idx["old"].as_array_mut().unwrap().push(json!(fname));
+            save_index(dir, &key, idx).map_err(|e| (false, e))?;
+            let stamp = src_stamp(r).unwrap_or((0, 0));
+            fs.send(&local, &fname).map_err(|e| (std::fs::File::open(&local).is_ok(), e))?;
+            let entry = json!({"file": fname, "src_size": stamp.0, "src_mtime": stamp.1});
+            let prev = idx["tracks"].as_object_mut().unwrap().insert(r.rel.clone().unwrap_or_default(), entry);
+            let old = idx["old"].as_array_mut().unwrap();
+            old.retain(|v| v.as_str() != Some(&fname));
+            if let Some(f) = prev.as_ref().map(|e| e["file"].clone()).filter(|f| f.is_string()) {
+                old.push(f);
+            }
+            batch.push((r, fname.clone(), prev));
+            save_index(dir, &key, idx).map_err(|e| (false, e))?;
             Ok((fname, std::fs::metadata(&local).map(|m| m.len()).unwrap_or(0)))
         })();
         match res {
             Ok((fname, size)) => {
                 job.note(format!("+ {fname}  {l}"));
-                batch.push((r, fname));
                 sent += 1;
                 sent_bytes += size;
             }
-            Err(e) if e.starts_with('\u{0}') => return Err(e),
-            Err(e) => {
-                errors += 1;
+            Err((_, e)) if e == CANCELLED => {
+                verify(fs, &mut batch, idx, errors, held)?;
+                return Err(e);
+            }
+            Err((watch, e)) => {
+                *errors += 1;
+                *held |= watch;
                 job.note(format!("FAIL {l}: {e}"));
             }
         }
         if batch.len() >= MTP_BATCH {
-            verify(&fs, &mut batch, &mut idx, &mut errors)?;
-            fs.reopen()?;
+            verify(fs, &mut batch, idx, errors, held)?;
+            if let Fs::Mtp { .. } = fs {
+                fs.reopen()?;
+            }
         }
     }
-    verify(&fs, &mut batch, &mut idx, &mut errors)?;
+    verify(fs, &mut batch, idx, errors, held)?;
+    Ok((sent, sent_bytes))
+}
 
-    // 3. Playlists, pointing at whatever numbered files the tracks have.
+/// The playlists, pointing at whatever numbered files the tracks have. Not cancelled halfway.
+#[allow(clippy::too_many_arguments)]
+fn playlists(dir: &Path, fs: &mut Fs, lib: &SyncLib, names: &[String], cfg: &Map<String, Value>, idx: &mut Map<String, Value>, n: &mut usize, total: usize, errors: &mut usize, job: &SJob) -> Result<(), String> {
+    let key = fs.key().to_string();
     let mut files = fs.list_music()?;
     let tmpd = tempfile_dir()?;
     for name in names {
-        n += 1;
-        job.step(format!("Writing playlist {name}"), Some(n), Some(total))?;
+        *n += 1;
+        job.tell(format!("Writing playlist {name}"), *n, total);
         let entries: Vec<(&Rec, String)> = playlist_tracks(lib, name)
             .into_iter()
-            .filter_map(|r| idx["tracks"].get(r.rel.as_deref().unwrap_or("")).and_then(|e| e["file"].as_str()).map(|f| (r, f.to_string())))
+            .filter_map(|r| idx["tracks"].get(r.rel.as_deref().unwrap_or("")).and_then(|e| e["file"].as_str()).filter(|f| files.contains_key(*f)).map(|f| (r, f.to_string())))
             .collect();
         let text = render_playlist(&entries, cfg);
         let digest = hex(&Sha1::digest(text.as_bytes()));
@@ -851,28 +984,32 @@ fn apply(dir: &Path, lib: &SyncLib, names: &[String], cfg: &Map<String, Value>, 
             idx["pl_versions"][name] = json!(ver);
         }
         if !kept {
-            errors += 1;
+            *errors += 1;
             job.note(format!("FAIL playlist {name}: the watch did not keep it"));
         }
-        save_index(dir, &key, &idx)?;
+        save_index(dir, &key, idx)?;
     }
     let _ = std::fs::remove_dir_all(&tmpd);
-    let (free, _) = fs.space()?;
-    Ok(json!({"sent": sent, "sent_bytes": sent_bytes, "deleted": p.del_files.len(), "playlists": names.len(), "errors": errors, "free": free}))
+    Ok(())
 }
 
 /// Delete every track and playlist under the watch's Music/ (subfolders too: Garmin Express files music as
 /// Artist/Album/). Keeps the index's counter and versions: names stay burned.
-fn wipe(dir: &Path, job: &SJob) -> Result<Value, String> {
+fn wipe(dir: &Path, protected: &Protected, job: &SJob) -> Result<Value, String> {
     job.step("Opening the watch…", None, None)?;
     let _g = mtp::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut fs = open_fs()?;
+    wipe_fs(dir, &mut open_fs(protected)?, job)
+}
+
+fn wipe_fs(dir: &Path, fs: &mut Fs, job: &SJob) -> Result<Value, String> {
+    let mut errors = 0usize;
     let (files, folders) = fs.walk_music(|n| job.step(format!("Reading the watch… {n} files"), None, None))?;
     let targets: Vec<&Item> = files.iter().filter(|f| is_audio(&f.name) || is_playlist(&f.name)).collect();
     let total = targets.len() + folders.len();
     for (i, f) in targets.iter().enumerate() {
         job.step(format!("Deleting {}", f.path), Some(i + 1), Some(total))?;
         if let Err(e) = fs.delete(f) {
+            errors += 1;
             job.note(format!("FAIL {}: {e}", f.path));
         }
         if (i + 1) % MTP_BATCH == 0 {
@@ -888,16 +1025,23 @@ fn wipe(dir: &Path, job: &SJob) -> Result<Value, String> {
     }
     let key = fs.key().to_string();
     let mut idx = load_index(dir, &key);
-    idx.insert("tracks".into(), json!({}));
-    idx.insert("playlists".into(), json!({}));
+    // What couldn't be deleted is still Summit's to delete.
+    let left = fs.list_music()?;
+    let there = |e: &Value| e["file"].as_str().is_some_and(|f| left.contains_key(f));
+    idx["tracks"].as_object_mut().unwrap().retain(|_, e| there(e));
+    idx["playlists"].as_object_mut().unwrap().retain(|_, e| there(e));
+    idx["old"].as_array_mut().unwrap().retain(|f| f.as_str().is_some_and(|f| left.contains_key(f)));
     save_index(dir, &key, &idx)?;
     let (free, _) = fs.space()?;
-    Ok(json!({"deleted": targets.len(), "free": free}))
+    Ok(json!({"deleted": targets.len() - errors, "errors": errors, "free": free}))
 }
 
 // ------------------------------------------------------------------------------------------------ actions
 
 fn names(inner: &Inner, lib: &SyncLib, body: &Value) -> Result<Vec<String>, ApiError> {
+    if let Some(h) = &lib.hold_garmin {
+        return Err(ApiError::new(409, h.clone()));
+    }
     let names: Vec<String> = match body.get("playlists").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
         None => inner.sync.config().get("garmin_playlists").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default(),
@@ -913,11 +1057,12 @@ fn names(inner: &Inner, lib: &SyncLib, body: &Value) -> Result<Vec<String>, ApiE
 pub fn action(inner: &Arc<Inner>, action: &str, body: &Value) -> Result<Value, ApiError> {
     let s = &inner.sync;
     let dir = s.dir().to_path_buf();
+    let keepout = crate::devsync::protected(inner).map_err(|e| ApiError::new(503, e))?;
     let j = match action {
         "contents" => {
             let inn = inner.clone();
             s.start("contents", "garmin", "Reading Garmin", move |j| {
-                let c = contents(&dir, j)?;
+                let c = contents(&dir, &keepout, j)?;
                 inn.sync.contents.lock().unwrap().insert("garmin".into(), c.clone());
                 Ok(c)
             })?
@@ -929,7 +1074,7 @@ pub fn action(inner: &Arc<Inner>, action: &str, body: &Value) -> Result<Value, A
             s.start("plan", "garmin", "Previewing Garmin sync", move |j| {
                 j.step("Opening the watch…", None, None)?;
                 let _g = mtp::LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let fs = open_fs()?;
+                let fs = open_fs(&keepout)?;
                 Ok(plan(&dir, &lib, &names, &cfg, &fs)?.summary)
             })?
         }
@@ -940,13 +1085,13 @@ pub fn action(inner: &Arc<Inner>, action: &str, body: &Value) -> Result<Value, A
             upd.insert("garmin_playlists".into(), json!(names));
             let _ = s.save_config(&upd);
             let cfg = s.config();
-            s.start("sync", "garmin", "Syncing Garmin", move |j| apply(&dir, &lib, &names, &cfg, j))?
+            s.start("sync", "garmin", "Syncing Garmin", move |j| apply(&dir, &keepout, &lib, &names, &cfg, j))?
         }
         "wipe" => {
             if body["confirm"].as_str() != Some("DELETE") {
                 return Err(ApiError::new(400, "confirmation missing"));
             }
-            s.start("wipe", "garmin", "Deleting all music on Garmin", move |j| wipe(&dir, j))?
+            s.start("wipe", "garmin", "Deleting all music on Garmin", move |j| wipe(&dir, &keepout, j))?
         }
         _ => return Err(ApiError::new(404, "unknown action")),
     };
@@ -1024,5 +1169,131 @@ mod tests {
         if let Ok(keep) = std::env::var("SUMMIT_TEST_OUT") {
             std::fs::copy(&out, keep).unwrap();
         }
+    }
+
+    // ------------------------------------------------------------------------- whole syncs, on a folder as the watch
+
+    struct Watch {
+        d: tempfile::TempDir,
+        fs: Fs,
+        cfg: Map<String, Value>,
+        job: SJob,
+    }
+
+    fn watch() -> Watch {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("WATCH")).unwrap();
+        std::fs::create_dir_all(d.path().join("mac")).unwrap();
+        let fs = open_vol(&d.path().join("WATCH"), &Protected::default()).unwrap();
+        let job = SJob { id: "t".into(), kind: "sync".into(), device: "garmin".into(), title: String::new(), cancel: Default::default(), st: Default::default() };
+        Watch { d, fs, cfg: Map::new(), job }
+    }
+
+    impl Watch {
+        fn song(&self, n: &str, bytes: usize) {
+            std::fs::write(self.d.path().join(format!("mac/{n}.mp3")), vec![7u8; bytes]).unwrap();
+        }
+        fn lib(&self, songs: &[&str]) -> SyncLib {
+            let tracks: HashMap<String, Rec> = songs
+                .iter()
+                .map(|n| {
+                    let p = self.d.path().join(format!("mac/{n}.mp3"));
+                    let md = std::fs::metadata(&p).ok();
+                    let r = Rec { artist: "A".into(), name: n.to_string(), secs: 1, path: md.as_ref().map(|_| p.display().to_string()), rel: Some(format!("{n}.mp3")), card: None, size: md.map(|m| m.len()).unwrap_or(0) };
+                    (n.to_string(), r)
+                })
+                .collect();
+            let meta = vec![crate::devsync::PlMeta { name: "Run".into(), label: "Run".into(), source: "summit", id: json!(1), ids: songs.iter().map(|s| s.to_string()).collect(), parts: vec![] }];
+            SyncLib { root: String::new(), tracks, meta, mirror: vec![], counts: (0, 0, 0), hold: None, hold_garmin: None, music_unread: false, sid_by_rel: HashMap::new(), itunes: Value::Null }
+        }
+        fn sync(&mut self, songs: &[&str], free: u64) -> Result<Value, String> {
+            let lib = self.lib(songs);
+            let names = ["Run".to_string()];
+            let p = plan_with(self.d.path(), &lib, &names, &self.cfg, &self.fs, free, free)?;
+            apply_plan(self.d.path(), &mut self.fs, &p, &lib, &names, &self.cfg, &self.job)
+        }
+        fn files(&self) -> Vec<String> {
+            self.fs.list_music().unwrap().into_keys().collect()
+        }
+        fn music(&self) -> PathBuf {
+            self.d.path().join("WATCH/Music")
+        }
+    }
+
+    /// L39: a song missing on the Mac stays on the watch, and the preview says so.
+    #[test]
+    fn songs_missing_on_the_mac_stay_on_the_watch() {
+        let mut w = watch();
+        w.song("One", 1000);
+        w.song("Two", 1000);
+        w.sync(&["One", "Two"], 1 << 30).unwrap();
+        assert_eq!(w.files(), ["A0001.mp3", "A0002.mp3", "Run.m3u8"]);
+        std::fs::remove_file(w.d.path().join("mac/Two.mp3")).unwrap();
+        let lib = w.lib(&["One", "Two"]);
+        let p = plan_with(w.d.path(), &lib, &["Run".into()], &w.cfg, &w.fs, 1 << 30, 1 << 30).unwrap();
+        assert_eq!((&p.summary["kept_orphans"], &p.summary["delete"]), (&json!(1), &json!(0)));
+        assert_eq!(w.sync(&["One", "Two"], 1 << 30).unwrap()["deleted"], 0);
+        assert_eq!(w.files(), ["A0001.mp3", "A0002.mp3", "Run.m3u8"]);
+        assert!(std::fs::read_to_string(w.music().join("Run.m3u8")).unwrap().contains("A0002.MP3"));
+        // Taken out of the playlist: gone.
+        assert_eq!(w.sync(&["One"], 1 << 30).unwrap()["deleted"], 1);
+        assert!(!w.files().contains(&"A0002.mp3".to_string()));
+    }
+
+    /// L39, D112: nothing is deleted when songs can't be sent; a delete that failed is tried again.
+    #[test]
+    fn a_watch_that_refuses_songs_loses_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut w = watch();
+        w.song("One", 1000);
+        w.sync(&["One"], 1 << 30).unwrap();
+        w.song("Two", 1000);
+        let mode = |w: &Watch, m: u32| std::fs::set_permissions(w.music(), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(&w, 0o555);
+        let r = w.sync(&["Two"], 1 << 30).unwrap();
+        assert_eq!((&r["sent"], &r["deleted"]), (&json!(0), &json!(0)), "{r}");
+        let r = w.sync(&[], 1 << 30).unwrap();
+        assert_eq!(r["deleted"], 0, "the watch is read only: {r}");
+        mode(&w, 0o755);
+        assert_eq!(w.sync(&[], 1 << 30).unwrap()["deleted"], 1, "tried again");
+        assert!(!w.files().iter().any(|f| f.ends_with(".mp3")));
+    }
+
+    /// D111: every file on the watch is one the index knows, whenever the sync stops; replaced files go in the end.
+    #[test]
+    fn a_stopped_sync_leaves_no_unknown_files() {
+        let mut w = watch();
+        w.song("One", 1000);
+        w.sync(&["One"], 1 << 30).unwrap();
+        w.song("One", 2000);
+        w.song("Two", 1000);
+        // Stop right after the first song went over.
+        let lib = w.lib(&["One", "Two"]);
+        let p = plan_with(w.d.path(), &lib, &["Run".into()], &w.cfg, &w.fs, 1 << 30, 1 << 30).unwrap();
+        let mut idx = load_index(w.d.path(), w.fs.key());
+        let (mut n, mut errors, mut held) = (0, 0, false);
+        let one = Plan { send: vec![p.send[0]], ..p };
+        send(w.d.path(), &mut w.fs, &one, &w.cfg, &mut idx, &mut n, 1, &mut errors, &mut held, &w.job).unwrap();
+        let idx = load_index(w.d.path(), w.fs.key());
+        let mut known: Vec<String> = idx["tracks"].as_object().unwrap().values().map(|e| e["file"].as_str().unwrap().to_string()).chain(old_files(&idx)).collect();
+        known.sort();
+        assert_eq!(known, ["A0001.mp3", "A0002.mp3"]);
+        w.sync(&["One", "Two"], 1 << 30).unwrap();
+        assert_eq!(w.files(), ["A0002.mp3", "A0003.mp3", "Run.m3u8"], "the replaced file is gone too");
+    }
+
+    /// A nearly full watch: the old songs go first, and a cancelled sync still leaves playlists that match.
+    #[test]
+    fn a_full_watch_deletes_first_and_keeps_its_playlists_right() {
+        let mut w = watch();
+        w.song("One", 5000);
+        w.song("Two", 5000);
+        w.sync(&["One"], 1 << 30).unwrap();
+        assert!(w.sync(&["Two"], 100).is_ok());
+        assert_eq!(w.files().iter().filter(|f| f.ends_with(".mp3")).count(), 1);
+        w.song("Three", 50_000);
+        let e = w.sync(&["Two", "Three"], 100).unwrap_err();
+        assert!(e.contains("Nothing was changed"), "{e}");
+        assert_eq!(w.files().iter().filter(|f| f.ends_with(".mp3")).count(), 1);
     }
 }

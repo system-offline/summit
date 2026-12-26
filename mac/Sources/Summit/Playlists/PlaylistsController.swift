@@ -885,6 +885,10 @@ import SwiftUI
             guard let self, let s = self.shown else { return }
             self.player.play(ids: s.ids.shuffled(), startAt: 0, label: PLS.shuffled(s.name))
         }))
+        specs.append((PLS.mixInPerform, "headphones", .ghost, false, PLS.mixInPerformTip, !shown.ids.isEmpty, "pl.mixInPerform", { [weak self] in
+            guard let self, let s = self.shown else { return }
+            PlaylistActions.mixInPerform(s, router: self.router)
+        }))
         specs.append((PLS.showOnMap, "circle.hexagongrid", .ghost, false, nil, !ids.isEmpty, nil, { [weak self] in
             guard let self, let s = self.shown else { return }
             self.router.go(.map, s.summit.map { "playlist:\($0.id)" } ?? "ids:" + self.tracks.map(\.id).joined(separator: ","))

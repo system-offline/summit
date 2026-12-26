@@ -579,9 +579,9 @@ private struct ShellGate: View {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     EmptyState(L("core.failedTitle", en: "Summit's library database didn't open"),
-                               symbol: "exclamationmark.triangle", message: m + "\n\n" + CoreRecovery.hint(model.core))
+                               symbol: "exclamationmark.triangle", message: m + "\n\n" + LibraryRecovery.hint(model.core))
                         .frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
-                    CoreRecovery()
+                    LibraryRecovery()
                     Text(L("core.performStill", en: "Perform and Lighting still open, without your library."))
                         .font(Typo.small).foregroundStyle(Tokens.muted).padding(.top, Tokens.s4)
                     Spacer(minLength: 0)

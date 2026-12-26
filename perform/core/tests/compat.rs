@@ -398,3 +398,31 @@ fn one_skipped_beat_does_not_spoil_static() {
     let g = library::Beatgrid { markers: wander, ..row(0.06) };
     assert_eq!(library::played_grid(&[g]).unwrap().grid.static_grid.unwrap().bpm, 124.93);
 }
+
+/// L25: a deck loaded before a re-analysis sends the old automatic cues back with the user's new one: only the new
+/// one becomes the user's, and the new automatic cues stay.
+#[test]
+fn a_deck_loaded_before_a_reanalysis_keeps_no_old_auto_cues() {
+    let (_d, core) = setup();
+    let id: i64 = core.db.read(|c| Ok(c.query_row("SELECT id FROM tracks WHERE uid = 't0'", [], |r| r.get(0))?)).unwrap();
+    let cue = |kind: &str, slot: Option<i64>, ms: f64| library::Cue { id: 0, kind: kind.into(), slot, start_ms: ms, end_ms: None, name: None, color: None, source: "analyzed".into() };
+    core.db.write(|c| library::put_auto_cues(c, id, &[cue("hot", Some(0), 1000.0), cue("hot", Some(1), 30000.0), cue("memory", None, 60000.0)])).unwrap();
+    core.db.write(|c| library::put_auto_cues(c, id, &[cue("hot", Some(0), 1200.0), cue("hot", Some(1), 30000.0), cue("memory", None, 60300.0)])).unwrap();
+    core.db
+        .write(|c| compat_put(c, json!({"cue_point": 1.0, "hotcues": [1.0, 30.0, 45.0], "memory": [60.0, 90.0]})))
+        .unwrap();
+    let rows: Vec<(String, Option<i64>, f64, String)> = core
+        .db
+        .read(|c| {
+            Ok(c.prepare("SELECT kind, slot, start_ms, source FROM cues WHERE track_id = ? AND end_ms IS NULL AND kind <> 'load' ORDER BY kind, start_ms")?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<_, _>>()?)
+        })
+        .unwrap();
+    let want = [("hot", Some(0), 1200.0, "analyzed"), ("hot", Some(1), 30000.0, "analyzed"), ("hot", Some(2), 45000.0, "user"), ("memory", None, 60300.0, "analyzed"), ("memory", None, 90000.0, "user")];
+    assert_eq!(rows.iter().map(|r| (r.0.as_str(), r.1, r.2, r.3.as_str())).collect::<Vec<_>>(), want);
+}
+
+fn compat_put(c: &Connection, p: Value) -> summit_core::Result<Value> {
+    summit_core::compat::put_perform_cues(c, "t0", &p)
+}

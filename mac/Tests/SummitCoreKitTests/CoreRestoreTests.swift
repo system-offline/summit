@@ -32,18 +32,17 @@ import Testing
         let api = APIClient()
         await m.start(api: api)
         guard case .failed = m.phase else { Issue.record("a ruined file opened: \(m.phase)"); return }
-        let copy = try #require(m.backups.first, "the backups are offered when it fails")
+        let copy = try #require(m.recovery?.backups.first, "the backups are offered when it fails")
         #expect(!m.failedLocked)
         // (Left by a crash. Written now: SQLite throws such files away itself when it opens a file that is no database.)
         try "old log".write(toFile: p.db.path + "-wal", atomically: true, encoding: .utf8)
         try "old index".write(toFile: p.db.path + "-shm", atomically: true, encoding: .utf8)
-        let aside = try #require(try await m.restore(copy))
+        await m.restore(copy)
+        let aside = try #require(m.replacedFolder)
         #expect(text(aside.appendingPathComponent("summit-core.db").path) == "broken")
         #expect(text(aside.appendingPathComponent("summit-core.db-wal").path) == "old log")
         #expect(text(aside.appendingPathComponent("summit-core.db-shm").path) == "old index")
-        #expect(!fm.fileExists(atPath: p.db.path + "-wal"), "the old log would be played into the copy")
-        #expect(fm.fileExists(atPath: copy.path), "the backup itself stays")
-        await m.start(api: api)
+        #expect(fm.fileExists(atPath: copy.url.path), "the backup itself stays")
         defer { m.stop() }
         #expect(m.phase == .ready)
         let v = String(decoding: try #require(m.core).callRaw("settings.get", #"{"key": "restore_test"}"#), as: UTF8.self)
@@ -59,7 +58,7 @@ import Testing
         try fm.createDirectory(at: p.backups, withIntermediateDirectories: true)
         let copy = p.backups.appendingPathComponent("summit-core-2026-12-01.db")
         try Data(repeating: 0x41, count: 9000).write(to: copy)
-        #expect(throws: (any Error).self) { try CoreSetup.restore(copy, to: p) }
+        #expect(throws: (any Error).self) { try CoreSetup.restore(copy, p) }
         #expect(text(p.db.path) == "broken" && text(p.db.path + "-wal") == "old log")
         #expect(!fm.fileExists(atPath: p.db.path + ".restoring"))
     }

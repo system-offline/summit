@@ -24,6 +24,9 @@ struct ExpVolume: Decodable, Identifiable, Hashable {
     var summitStick: Bool
     var foreignRekordbox: Bool
     var uuid: String?
+    /// The music library is on it: only ever read, never a target.
+    var holdsLibrary: Bool?
+    var usable: Bool { holdsLibrary != true }
     var id: String { path }
 }
 
@@ -56,6 +59,14 @@ struct ExpReport: Decodable, Hashable {
     var removed: Int?
     var unchanged: Int?
     var skipped: Int?
+    /// Missing on the Mac, left on the stick.
+    var kept: Int?
+    var freeBytes: Int64?
+    var needBytes: Int64?
+    /// "yes" | "after_removing" | "no"
+    var room: String?
+    /// Playlists with a song in them more than once (players list it once).
+    var playlistsDoubled: [String]?
     var copiedBytes: Int64?
     var playlists: Int?
     var playlistsAdded: [String]?
@@ -183,7 +194,7 @@ final class ExpModel {
     var targetPath: String? { kind == .usb ? usbPath : xmlPath }
     var selectedVolume: ExpVolume? { volumes.first { $0.path == usbPath } }
     var needsReplaceConfirm: Bool { kind == .usb && (plan?.foreign ?? selectedVolume?.foreignRekordbox ?? false) && !replaceForeign }
-    var canRun: Bool { core != nil && targetPath != nil && !selected.isEmpty && !running && !needsReplaceConfirm }
+    var canRun: Bool { core != nil && targetPath != nil && !selected.isEmpty && !running && !needsReplaceConfirm && plan?.report.room != "no" }
 
     // MARK: calls
 
@@ -225,8 +236,8 @@ final class ExpModel {
             // Pick up the last run: its target and playlists.
             if selected.isEmpty, let last = targets.first {
                 kind = last.kind == "rekordbox_xml" ? .xml : .usb
-                if kind == .xml { xmlPath = last.location } else if volumes.contains(where: { $0.path == last.location }) { usbPath = last.location }
-                selected = Set(last.settings?.playlists ?? [])
+                if kind == .xml { xmlPath = last.location } else if volumes.contains(where: { $0.path == last.location && $0.usable }) { usbPath = last.location }
+                selected = whole(last.settings?.playlists ?? [])
             }
             let p = try await Self.call(core, "export.progress", as: ExpProgressReply.self)
             if p.running { running = true; progress = p.progress; startPolling() }
@@ -237,11 +248,12 @@ final class ExpModel {
         guard let core else { return }
         volumes = (try? await Self.call(core, "export.volumes", as: [ExpVolume].self)) ?? []
         volumesChanged()
-        if usbPath == nil, volumes.count == 1 { usbPath = volumes[0].path }
+        if usbPath == nil, volumes.filter(\.usable).count == 1 { usbPath = volumes.first(where: \.usable)?.path }
     }
 
     func volumesChanged() {
         if let p = usbPath, !volumes.contains(where: { $0.path == p }) { replaceForeign = false }
+        if selectedVolume?.usable == false { usbPath = nil }
     }
 
     func preview() {
@@ -331,11 +343,20 @@ final class ExpModel {
 
     func toggle(_ p: ExpPlaylist) {
         let ids = subtree(p.id)
-        if selected.contains(p.id) { selected.subtract(ids) } else { selected.formUnion(ids) }
+        if selected.contains(p.id) {
+            selected.subtract(ids)
+            // A ticked folder exports everything in it: with one of its playlists off, it is no longer ticked itself.
+            let byId = Dictionary(playlists.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var up = p.parentId
+            while let f = up { selected.remove(f); up = byId[f]?.parentId }
+        } else { selected.formUnion(ids) }
         plan = nil
     }
 
-    func selectFlagged() { selected = Set(playlists.filter(\.export).map(\.id)); plan = nil }
+    /// Picks with everything inside a picked folder ticked too: what the export takes.
+    func whole(_ ids: [Int64]) -> Set<Int64> { Set(ids.flatMap(subtree)) }
+
+    func selectFlagged() { selected = whole(playlists.filter(\.export).map(\.id)); plan = nil }
 
     // MARK: targets
 
@@ -388,6 +409,7 @@ enum ExpText {
         case "audio": return L("exp.w.audio", en: "File changed")
         case "removed": return L("exp.w.removed", en: "Removed")
         case "skipped": return L("exp.w.skipped", en: "Skipped")
+        case "kept": return L("exp.w.kept", en: "Kept")
         default: return L("exp.w.unchanged", en: "Unchanged")
         }
     }

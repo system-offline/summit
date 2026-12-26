@@ -120,6 +120,8 @@ final class PLTreeTable: NSTableView {
         }
         super.keyDown(with: e)
     }
+    override func draggingExited(_ sender: NSDraggingInfo?) { super.draggingExited(sender); coordinator?.draggingExited() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { super.draggingEnded(sender); coordinator?.draggingExited() }
     var clickedOrSelected: Int { clickedRow >= 0 ? clickedRow : selectedRow }
     /// [akplaylists] The right-clicked row. NSTableView's own `menu(for:)` draws the contextual highlight ring by
     /// re-displaying the whole table (a 16 ms frame on right-click); the ring is a small overlay on that row instead.

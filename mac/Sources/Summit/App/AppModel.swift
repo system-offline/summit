@@ -33,8 +33,13 @@ final class AppModel {
     var launchedAt = Date()
     var libraryLoadedAt: Date?
 
-    /// Track info sheet: the track index being shown (nil = closed). `showTrackInfo(index)`.
-    var trackInfoIndex: Int?
+    /// Track info sheet: the track index being shown (nil = closed). `showTrackInfo(index)`. Kept as the song's id: a
+    /// library reload moves the rows, and the sheet stays on its song (or closes when it is gone).
+    var trackInfoIndex: Int? {
+        get { trackInfoID.flatMap { library.index(of: $0) } }
+        set { trackInfoID = newValue.flatMap { library.track(at: $0)?.id } }
+    }
+    private var trackInfoID: String?
     /// Search options (the top bar ⚙): result count 1…2000 and match mode; persisted.
     var searchCount: Int = UserDefaults.standard.object(forKey: "search.n") as? Int ?? 60 {
         didSet { searchCount = min(max(searchCount, 1), 2000); UserDefaults.standard.set(searchCount, forKey: "search.n") }
@@ -116,35 +121,38 @@ final class AppModel {
 
     /// Open the library database, load the library, start the background polling.
     func start() async {
-        await open()
+        core.onRecovered = { [weak self] in await self?.coreStarted() }
+        await startCore()
+        await coreStarted()
         guard !snapshot else { await pollPending(); await pollDevices(); return }
         startPolling()
     }
 
-    private func open() async {
-        await startCore()
+    /// The database is open (at launch, or after a copy was put back): load the library.
+    private func coreStarted() async {
+        if core.isOn { hookCore() }
         if core.isOn { await loadLibrary() }
         if core.isOn { TagsUI.shared.install(self) }   // [tagui] tags: load, chips, menus
         if core.isOn { PairsUI.shared.install(self) }   // [library] pairs: load, scan set history, badges, ⌥-drop
     }
 
-    /// The database didn't open: try again, with a daily copy put in its place first when `backup` is given.
-    func reopenCore(restoring backup: URL? = nil) async {
-        guard case .failed = core.phase, !reopening else { return }
+    enum Reopen { case asItIs, backup(CoreBackup), oldLibrary }
+
+    /// The database is missing or didn't open: try again as it is, with a daily copy in its place, or from the old library.
+    func reopenCore(_ how: Reopen = .asItIs) async {
+        guard coreFailed, !reopening else { return }
         reopening = true
         defer { reopening = false }
-        var aside: URL?
-        if let backup {
-            do { aside = try await core.restore(backup) } catch {
-                toasts.error(L("core.restoreFailed", en: "The backup wasn't put back: {e}. Nothing was changed.", ["e": "\(error)"]))
-                return
-            }
+        switch how {
+        case .asItIs: await core.retryOpen()
+        case .backup(let b): await core.restore(b)
+        case .oldLibrary: await core.importOldLibrary()
         }
-        await open()
-        guard backup != nil, core.isOn else { return }
-        let done = L("core.restored", en: "Your library is back, as it was in that backup. The file that didn't open is kept.")
-        if let aside { toasts.show(done, action: L("core.reveal", en: "Show in Finder"), seconds: 12) { NSWorkspace.shared.activateFileViewerSelecting([aside]) } }
-        else { toasts.show(done) }
+        if case .failed(let m) = core.phase { return toasts.error(L("core.stillFailed", en: "The library still doesn't open: {m}", ["m": m])) }
+        guard case .backup = how, core.isOn else { return }
+        guard let aside = core.replacedFolder else { return toasts.show(L("core.restored2", en: "Your library is back, as it was in that backup.")) }
+        toasts.show(L("core.restored", en: "Your library is back, as it was in that backup. The file that didn't open is kept."),
+                    action: L("core.reveal", en: "Show in Finder"), seconds: 12) { NSWorkspace.shared.activateFileViewerSelecting([aside]) }
     }
     private(set) var reopening = false
     var coreFailed: Bool { if case .failed = core.phase { return true }; return false }
@@ -169,9 +177,17 @@ final class AppModel {
         if case .failed(let m) = core.phase {
             toasts.error(L("core.failed2", en: "Summit's library database didn't open ({m}). See Settings › Library database.", ["m": m]))
         }
-        guard core.backend != nil else { return }
+        if let e = core.restoreError {
+            toasts.error(L("core.restoreFailed2", en: "The library copy couldn't be put back ({m}). Your library is as it was.", ["m": e]))
+        }
+    }
+
+    private func hookCore() {
         core.onLibraryChanged = { [weak self] in Task { await self?.loadLibrary() } }
-        core.onAnalysisChanged = { PerformModel.shared.analysisChanged(core: $0) }   // [swperf] new sections on loaded decks
+        core.onAnalysisChanged = { [weak self] in
+            PerformModel.shared.analysisChanged(core: $0)   // [swperf] new sections on loaded decks
+            self?.showNewAnalysis()
+        }
         if core.importedThisLaunch {
             toasts.show(L("core.imported", en: "Summit now runs on its own library database. Your library was imported; details in Settings › Library database."))
         }
@@ -180,6 +196,8 @@ final class AppModel {
     /// Background polling: sync devices (8 s), pending files / update progress (1.5 s while running, else 30 s),
     /// playlists edited on the phone (20 s, and when the window becomes key).
     func startPolling() {
+        guard !polling else { return }   // (again after a recovery)
+        polling = true
         Task { [weak self] in
             while let self, !Task.isCancelled, self.syncAvailable {
                 await self.pollDevices()
@@ -199,6 +217,8 @@ final class AppModel {
             }
         }
     }
+
+    @ObservationIgnored private var polling = false
 
     func pollDevices() async {
         do { let d = try await api.syncDeviceList(); if d != syncDevices { syncDevices = d } }   // [uifix] change-only
@@ -233,6 +253,26 @@ final class AppModel {
         await library.load()
         if library.state.isLoaded, libraryLoadedAt == nil { libraryLoadedAt = Date() }
     }
+
+    /// Songs got their BPM and key: the lists show them, at most every 20 s while a long analysis runs.
+    private func showNewAnalysis() {
+        let counts = core.status?.analysis.counts ?? [:]
+        let done = ["beatgrid", "key"].map { counts[$0]?["done"] ?? 0 }
+        guard done != analysisShown else { return }
+        analysisShown = done
+        guard analysisReload == nil else { return }
+        analysisReload = Task { [weak self] in
+            let wait = self?.analysisShownAt.map { max(0, 20 - Date().timeIntervalSince($0)) } ?? 0
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, !Task.isCancelled else { return }
+            self.analysisReload = nil
+            self.analysisShownAt = Date()
+            await self.loadLibrary()
+        }
+    }
+    @ObservationIgnored private var analysisReload: Task<Void, Never>?
+    @ObservationIgnored private var analysisShownAt: Date?
+    @ObservationIgnored private var analysisShown: [Int] = []
 
     func reload() async {
         if core.isOn { await loadLibrary() }

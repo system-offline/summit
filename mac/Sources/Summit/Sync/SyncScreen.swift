@@ -65,7 +65,7 @@ struct SyncBody: View {
             }
         }
         .background(Tokens.bg)
-        .sheet(item: $m.plan) { p in PlanSheet(m: m, sheet: p) }
+        .sheet(item: Binding(get: { m.onScreen ? m.plan : nil }, set: { p in if m.onScreen { m.plan = p } })) { p in PlanSheet(m: m, sheet: p) }
         .overlay { if let shot = Self.shot { shotOverlay(shot) } }
     }
 
@@ -464,6 +464,7 @@ private struct PickPanel: View {
                        l.missing.flatMap { $0 > 0 ? L("sy.skMissing", ["n": SyncFmt.num($0)]) : nil },
                        l.outside.flatMap { $0 > 0 ? L("sy.skOutside", ["n": SyncFmt.num($0)]) : nil }].compactMap { $0 }
         VStack(alignment: .leading, spacing: 3) {
+            if let h = l.hold { SyncNote(text: h, kind: .warn) }
             SyncNote(text: "· " + Self.plain(L("sy.cardNote")))
             if !skipped.isEmpty { SyncNote(text: "· " + L("sy.skipped", ["x": skipped.joined(separator: ", ")])) }
         }
@@ -651,6 +652,9 @@ private struct PlanSheet: View {
             }
             .frame(maxHeight: 420)
             if s.fits == false { SyncNote(text: L("sy.noSpace"), kind: .error) }
+            else if s.delete_first == true, (s.delete ?? 0) > 0 {
+                SyncNote(text: L("sync.deleteFirst", en: "Not enough room for both: what is removed goes before the new songs are copied."), kind: .warn)
+            }
             if (s.add ?? 0) == 0 && (s.delete ?? 0) == 0 && (s.rename ?? 0) == 0 { SyncNote(text: L("sy.upToDate")) }
             HStack {
                 Spacer()
@@ -676,6 +680,7 @@ private struct PlanSheet: View {
             if let t = s.transcode, t > 0 { r.append((L("sy.p.transcode"), n(t))) }
             r.append((L("sy.p.remove"), n(s.delete)))
             if let v = s.replace, v > 0 { r.append((L("sy.p.replace"), n(v))) }
+            if let v = s.kept_orphans, v > 0 { r.append((L("sy.p.kept"), n(v))) }
             if let v = s.playlists_delete, v > 0 { r.append((L("sy.p.plRemove"), n(v))) }
             if let v = s.unmanaged, v > 0 { r.append((L("sy.p.unmanaged"), n(v))) }
         } else {

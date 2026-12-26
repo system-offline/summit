@@ -14,6 +14,7 @@ pub mod db;
 pub mod downloads; // [downloads] remote sources vs the library, staging, hand-off to Apple Music
 pub mod dropsync; // [dropsync] lighting.sync_refs: a track's drops + deck grid for the lighting sync check
 pub mod jobs;
+pub mod keepout; // where Summit may write: never the music library
 pub mod legacy;
 pub mod library;
 pub mod media;
@@ -95,6 +96,14 @@ impl Core {
             .unwrap_or_else(|| PathBuf::from("."));
         let scanner = Arc::new(scan::Scanner::new(db.clone()));
         let analysis = Arc::new(jobs::Queue::new(db.clone()));
+        // Songs found while the app is open are analyzed right away, not at the next launch.
+        let (d, q) = (db.clone(), Arc::downgrade(&analysis));
+        *scanner.on_change.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            let _ = d.write(|c| compat::queue_missing_analysis(c, compat::MISSING_KINDS));
+            if let Some(q) = q.upgrade() {
+                q.notify();
+            }
+        }));
         Ok(Core {
             db,
             data_dir,

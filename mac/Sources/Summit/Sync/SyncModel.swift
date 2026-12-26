@@ -392,7 +392,11 @@ final class SyncModel {
             if let r = j.result, let c = try? r.decode(SyncContents.self) { contents[j.device] = c }
         case "plan":
             jobBoxVisible = false
-            if let r = j.result, let p = try? r.decode(SyncPlan.self), selected == j.device { plan = PlanSheetModel(device: j.device, plan: p) }
+            if let r = j.result, let p = try? r.decode(SyncPlan.self), selected == j.device {
+                plan = PlanSheetModel(device: j.device, plan: p)
+                // Its window (Return = Sync now) opens on the Sync screen only, never over the decks.
+                if !onScreen { toasts.show(L("sync.planReady", en: "The sync preview is ready on the Sync screen.")) }
+            }
         default:
             await loadDevices()
             try? await Task.sleep(for: .milliseconds(300))
@@ -412,6 +416,9 @@ final class SyncModel {
         var s = L("sy.r.fiio", ["n": SyncFmt.num(r["copied"]?.int), "b": SyncFmt.bytes(r["copied_bytes"]?.double), "d": r["deleted"]?.int ?? 0,
                                 "p": r["playlists"]?.int ?? 0, "f": SyncFmt.bytes(r["free"]?.double)])
         if let n = r["renamed"]?.int, n > 0 { s += L("sy.r.renamed", ["n": n]) }
+        if let n = r["held"]?.int, n > 0 {
+            s += " " + L("sync.r.held", en: "{n} not deleted, because some songs couldn't be copied.", ["n": SyncFmt.num(n)])
+        }
         if let n = r["app_tracks"]?.int, n > 0 { s += L("sy.r.app", ["n": SyncFmt.num(n)]) }
         return s + errs
     }

@@ -82,7 +82,8 @@ fn clean(s: Option<&str>) -> Option<String> {
 fn year_of(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     (0..b.len().saturating_sub(3)).find_map(|i| {
-        let w = &s[i..i + 4];
+        // On bytes: a tag can hold any text, and slicing `s` inside a letter like "©" or "û" panics.
+        let w = std::str::from_utf8(&b[i..i + 4]).ok()?;
         let ok = w.bytes().all(|c| c.is_ascii_digit())
             && (i == 0 || !b[i - 1].is_ascii_digit())
             && (i + 4 == b.len() || !b[i + 4].is_ascii_digit());
@@ -92,8 +93,13 @@ fn year_of(s: &str) -> Option<i64> {
     })
 }
 
-/// Read tags + properties. `with_picture` also copies the front cover bytes.
+/// Read tags + properties. `with_picture` also copies the front cover bytes. A file the tag reader trips over is an
+/// error like any other unreadable file, never a panic.
 pub fn read_file(path: &Path, with_picture: bool) -> Result<FileInfo, String> {
+    std::panic::catch_unwind(|| read_tags(path, with_picture)).unwrap_or_else(|_| Err("the tag reader crashed on this file".into()))
+}
+
+fn read_tags(path: &Path, with_picture: bool) -> Result<FileInfo, String> {
     let tagged = lofty::read_from_path(path).map_err(|e| e.to_string())?;
     let p = tagged.properties();
     let mut info = FileInfo {
@@ -179,9 +185,11 @@ impl Pcm {
     }
 }
 
-/// Decode a whole file to stereo with the engine's decoder (`summit_codec`). Opens it read-only.
+/// Decode a whole file to stereo with the engine's decoder (`summit_codec`). Opens it read-only. A file that crashes
+/// the decoder is an error, so the worker that asked lives on.
 pub fn decode(path: &Path) -> Result<Pcm, String> {
-    let p = summit_codec::decode_stereo(path).map_err(|e| e.to_string())?;
+    let p = std::panic::catch_unwind(|| summit_codec::decode_stereo(path).map_err(|e| e.to_string()))
+        .unwrap_or_else(|_| Err("the decoder crashed on this file".into()))?;
     Ok(Pcm { samples: p.samples, sample_rate: p.sample_rate, channels: 2 })
 }
 
@@ -193,6 +201,11 @@ mod tests {
         assert_eq!(year_of("2019-05-01"), Some(2019));
         assert_eq!(year_of("12345"), None);
         assert_eq!(year_of("x 1999"), Some(1999));
+        assert_eq!(year_of("©2019"), Some(2019));
+        assert_eq!(year_of("Août 2019"), Some(2019));
+        assert_eq!(year_of("2019年"), Some(2019));
+        assert_eq!(year_of("🎧🎧"), None);
+        assert_eq!(year_of("é"), None);
     }
     #[test]
     fn keys() {

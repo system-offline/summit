@@ -638,3 +638,47 @@ fn sections_are_made_again_when_the_analysed_bar_line_moves() {
     core.analysis.run_now(t, &kinds).unwrap();
     assert_eq!(structure(None), "queued");
 }
+
+/// L58: a crash outside an analyzer's own run (the decoder, bookkeeping) fails that song; the worker lives on.
+struct Boom;
+impl Analyzer for Boom {
+    fn kind(&self) -> &str {
+        "boom"
+    }
+    fn version(&self) -> u32 {
+        if std::thread::current().name().is_some_and(|n| n.starts_with("summit-analysis")) {
+            panic!("test: crash in the worker");
+        }
+        1
+    }
+    fn wants_pcm(&self) -> bool {
+        false
+    }
+    fn run(&self, _: Input<'_>, _: &Context<'_>) -> Result<Output, String> {
+        Ok(Output::Nothing)
+    }
+}
+
+#[test]
+fn a_crash_does_not_kill_the_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    for i in 0..3 {
+        common::write_wav(&music.join(format!("A/B/{i}.wav")), 3.0, 440.0 + i as f64);
+    }
+    let core = Core::open(dir.path().join("data/core.db")).unwrap();
+    core.scanner.options.lock().unwrap().min_duration_ms = 2_000;
+    let folder = core.db.write(|c| library::add_watch_folder(c, music.to_str().unwrap())).unwrap();
+    core.scanner.scan_folder(folder).unwrap();
+    core.analysis.register(Arc::new(Boom));
+    core.analysis.enqueue(&[], &["boom".into()], 0, false).unwrap();
+    core.analysis.start(1);
+    let failed = || -> i64 { core.db.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM analysis_state WHERE kind = 'boom' AND status = 'failed'", [], |r| r.get(0))?)).unwrap() };
+    let t0 = std::time::Instant::now();
+    while failed() < 3 && t0.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(failed(), 3);
+    assert!(core.analysis.running());
+    core.analysis.stop();
+}

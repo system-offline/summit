@@ -107,10 +107,10 @@ pub fn verify_usb(root: &Path, lib: &Library, manifest: &Manifest, opts: &UsbOpt
         let m = &manifest.tracks[&t.uid];
         let p = root.join(m.usb_path.trim_start_matches('/'));
         match std::fs::metadata(&p) {
-            Ok(md) if md.len() == t.size as u64 => {}
+            Ok(md) if md.len() == m.size => {}
             Ok(md) => {
                 missing += 1;
-                r.track(&t.uid, format!("audio size {} ≠ source {}", md.len(), t.size));
+                r.track(&t.uid, format!("audio size {} ≠ source {}", md.len(), m.size));
             }
             Err(_) => {
                 missing += 1;
@@ -164,7 +164,7 @@ pub fn verify_usb(root: &Path, lib: &Library, manifest: &Manifest, opts: &UsbOpt
                     if row.analyze_path() != format!("{}/ANLZ0000.DAT", m.anlz_dir) {
                         errs.push(format!("analyze path {}", row.analyze_path()));
                     }
-                    if row.file_size as u64 != t.size as u64 {
+                    if row.file_size as u64 != m.size {
                         errs.push(format!("size {}", row.file_size));
                     }
                     if !errs.is_empty() {
@@ -281,6 +281,16 @@ pub fn verify_usb(root: &Path, lib: &Library, manifest: &Manifest, opts: &UsbOpt
         }
     }
     r.add("ANLZ (rekordcrate)", anlz_bad == 0, format!("{} of {n} tracks: DAT/EXT/2EX parse, beats, first beat, cues, path, detail length", n - anlz_bad));
+
+    // ---- what the players' format can't hold
+    let twice: Vec<&str> = playlists
+        .iter()
+        .filter(|n| n.tracks.iter().collect::<HashSet<_>>().len() < n.tracks.len())
+        .map(|n| n.name.as_str())
+        .collect();
+    if !twice.is_empty() {
+        r.add("songs in a playlist more than once", true, format!("listed once on the stick, the players' library can't repeat a song: {}", twice.join(", ")));
+    }
 
     // ---- OneLibrary
     if opts.one_library {

@@ -72,8 +72,11 @@ struct TrackFilterPopover: View {
                 if part > 2 {
                 Segmented(selection: $filter.mode, options: [(.any, TagFilterS.any), (.all, TagFilterS.all)], compact: true)
                     .fixedSize().tip(TagFilterS.matchHelp)
-                FlatButton(TagFilterS.clear, kind: .ghost, compact: true) { filter = TrackFilter(mode: filter.mode) }
-                    .disabled(!filter.isActive)
+                FlatButton(TagFilterS.clear, kind: .ghost, compact: true) {
+                    filter = TrackFilter(mode: filter.mode)
+                    lo = ""; hi = ""; center = ""
+                }
+                    .disabled(!filter.isActive && lo.isEmpty && hi.isEmpty && center.isEmpty)
                 }
             }
             .padding(.horizontal, Tokens.s3).frame(height: 40)

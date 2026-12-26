@@ -439,7 +439,8 @@ extension ShellScreens {
             place(vline, CGRect(x: sw, y: y0, width: px, height: h - y0))
             let x = sw + px, rw = max(0, w - x)
             if let mapHeader, let monitor, let functions, let empty {
-                [mapHeader, line1, monitor, line2, functions].forEach { show($0, audioOn) }
+                // Audio off: the maps and what each control does can still be looked at; only the live monitor needs it.
+                [monitor, line2].forEach { show($0, audioOn) }
                 show(empty, !audioOn)
                 if audioOn {
                     place(mapHeader, CGRect(x: x, y: y0, width: rw, height: 48))
@@ -450,7 +451,12 @@ extension ShellScreens {
                     let fy = my + CKMonitorView.outerHeight + px
                     place(functions, CGRect(x: x, y: fy, width: rw, height: max(0, h - fy)))
                 } else {
-                    place(empty, CGRect(x: x, y: y0, width: rw, height: h - y0))
+                    let eh = empty.height(for: rw)
+                    place(empty, CGRect(x: x, y: y0, width: rw, height: eh))
+                    place(mapHeader, CGRect(x: x, y: y0 + eh, width: rw, height: 48))
+                    place(line1, CGRect(x: x, y: y0 + eh + 48, width: rw, height: px))
+                    let fy = y0 + eh + 48 + px
+                    place(functions, CGRect(x: x, y: fy, width: rw, height: max(0, h - fy)))
                 }
             }
         } else if let ls = linkScroll, let link {
@@ -536,8 +542,8 @@ extension ShellScreens {
             if i < plist.count { r.set(plist[i], selected: plist[i].unit?.unit == active, alone: !several) }
         }
         for (i, r) in ports.enumerated() { show(r, i < plist.count) }
-        exportB.enabled = model.map != nil
-        let activeID = model.map?.id
+        exportB.enabled = model.shownMap != nil
+        let activeID = model.shownMap?.id
         sync(&savedRows, model.saved, deletable: true, active: activeID, audio: on)
         sync(&builtinRows, model.builtin, deletable: false, active: activeID, audio: on)
         let rb = model.rekordboxFiles
@@ -777,6 +783,11 @@ extension ShellScreens {
         }
         name.put(x: 0, midY: mid, maxWidth: right)
     }
+    // Audio off: a click shows that map's controls (nothing is switched).
+    override func mouseDown(with e: NSEvent) { if audio { super.mouseDown(with: e) } }
+    override func mouseUp(with e: NSEvent) {
+        if audio { super.mouseUp(with: e) } else if bounds.contains(convert(e.locationInWindow, from: nil)) { CtlModel.shared.previewID = map?.id }
+    }
 }
 
 /// One of rekordbox's map files: click to import (report sheet).
@@ -827,16 +838,17 @@ extension ShellScreens {
     required init?(coder: NSCoder) { fatalError() }
 
     func refresh() {
-        if let m = model.map {
+        let map = model.shownMap
+        if let m = map {
             name.set(m.name)
             info.set("\(m.source ?? "") · " + CtlS.mapInfo(m.inputs.count, m.outputs?.count ?? 0))
         }
-        show(name, model.map != nil); show(info, model.map != nil); show(noMap, model.map == nil)
-        let st = model.state
+        show(name, map != nil); show(info, map != nil); show(noMap, map == nil)
+        let st = model.audioOn ? model.state : nil
         show(shift, st?.shift == true)
         show(mode, st != nil)
         mode.set(st?.vinyl == true ? "VINYL" : "CDJ")
-        undo.enabled = !model.undoStack.isEmpty
+        undo.enabled = model.audioOn && !model.undoStack.isEmpty
         needsLayout = true
     }
     override func layout() {
@@ -956,31 +968,27 @@ extension ShellScreens {
 
 /// Audio off: what the pane needs, and Start audio.
 @MainActor final class CKAudioOffView: PKView {
-    private let icon = NSImageView()
-    private let text = CKWrap(CtlS.needsAudio, font: PKFont.body(12.5), color: PKColor.muted)
-    private let start = PKFlatButton(CtlS.startAudio, icon: "power", kind: .primary, compact: false) {
+    private let text = CKWrap(CtlS.needsAudio, font: PKFont.body(11.5), color: PKColor.muted)
+    private let line = PKHairline(PKColor.line)
+    private let start = PKFlatButton(CtlS.startAudio, icon: "power", kind: .primary) {
         PerformModel.shared.startAudio()
         CtlModel.shared.poll()
     }
     override init(frame: NSRect) {
         super.init(frame: frame)
         layerContentsRedrawPolicy = .never
-        icon.image = PKFont.symbol("slider.vertical.3", 28, .regular).map { PKDraw.tinted($0, PKColor.faint) }
-        text.alignment = .center
-        [icon, text, start].forEach(addSubview)
+        layer?.backgroundColor = NSTokens.panel.cgColor
+        [text, start, line].forEach(addSubview)
+        uiAnchor("ctl.audioOffBanner")
     }
     required init?(coder: NSCoder) { fatalError() }
+    private func textWidth(_ w: CGFloat) -> CGFloat { max(40, w - 2 * Tokens.s4 - start.idealWidth - Tokens.s3) }
+    func height(for w: CGFloat) -> CGFloat { max(start.idealHeight, text.height(for: textWidth(w))) + 2 * Tokens.s2 }
     override func layout() {
         super.layout()
-        let isz = icon.image?.size ?? CGSize(width: 28, height: 28)
-        let tw = min(420, PKFont.width(CtlS.needsAudio, PKFont.body(12.5)), bounds.width - 32)
-        let th = text.height(for: tw)
-        let h = isz.height + 12 + th + 12 + start.idealHeight
-        var y = ((bounds.height - h) / 2).rounded()
-        place(icon, CGRect(x: ((bounds.width - isz.width) / 2).rounded(), y: y, width: isz.width, height: isz.height))
-        y += isz.height + 12
-        text.put(x: ((bounds.width - tw) / 2).rounded(), y: y, width: tw)
-        y += th + 12
-        place(start, CGRect(x: ((bounds.width - start.idealWidth) / 2).rounded(), y: y, width: start.idealWidth, height: start.idealHeight))
+        let tw = textWidth(bounds.width), th = text.height(for: tw), px = PKHairline.px(self)
+        text.put(x: Tokens.s4, y: ((bounds.height - th) / 2).rounded(), width: tw)
+        place(start, CGRect(x: bounds.width - Tokens.s4 - start.idealWidth, y: ((bounds.height - start.idealHeight) / 2).rounded(), width: start.idealWidth, height: start.idealHeight))
+        place(line, CGRect(x: 0, y: bounds.height - px, width: bounds.width, height: px))
     }
 }

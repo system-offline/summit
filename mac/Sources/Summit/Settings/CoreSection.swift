@@ -12,6 +12,7 @@ struct CoreSection: View {
     @Environment(AppModel.self) private var app
     @State private var showImport = false
     @State private var showWhy = false
+    @State private var showBackups = false
 
     var body: some View {
         let core = app.core
@@ -21,8 +22,8 @@ struct CoreSection: View {
             case .off:
                 SyncNote(text: L("core.off", en: "No library database in this window."))
             case .failed(let m):
-                SyncNote(text: L("core.failedNote2", en: "Didn't open: {m}. {h}", ["m": m, "h": CoreRecovery.hint(core)]), kind: .error)
-                CoreRecovery().padding(.vertical, Tokens.s2)
+                SyncNote(text: L("core.failedNote2", en: "Didn't open: {m}. {h}", ["m": m, "h": LibraryRecovery.hint(core)]), kind: .error)
+                LibraryRecovery().padding(.vertical, Tokens.s2)
             case .importing, .opening:
                 HStack { ProgressView().controlSize(.small); Text(app.coreLoadingText ?? "").font(Typo.small).foregroundStyle(Tokens.muted) }
             case .ready:
@@ -91,13 +92,46 @@ struct CoreSection: View {
         Color.clear.frame(height: 0).id("row.backups")
         SyncOption(L("core.backups", en: "Backups"), subtitle: backupText(core)) {
             HStack(spacing: Tokens.s2) {
+                FlatButton(L("core.putBack", en: "Put one back…"), active: showBackups, compact: true) { showBackups.toggle() }
+                    .disabled(core.backups.isEmpty)
                 FlatButton(L("core.backupNow", en: "Back up now"), compact: true) { core.backupIfDue(force: true) }
                 FlatButton(L("core.reveal", en: "Show in Finder"), compact: true) {
                     if let u = core.paths?.backups { NSWorkspace.shared.open(u) }
                 }
             }
         }
+        if let b = core.stagedBackup {
+            HStack(spacing: Tokens.s2) {
+                SyncNote(text: L("core.staged", en: "The copy from {d} replaces your library when Summit next starts. The library as it is now is kept in the “replaced” folder next to it.", ["d": day(b)]), kind: .warn)
+                FlatButton(L("cancel"), compact: true) { core.stageRestore(nil) }.fixedSize()
+            }
+        }
+        if showBackups { backupList(core.backupCopies) { core.stageRestore($0) } }
+        if let e = core.restoreError {
+            SyncNote(text: L("core.restoreFailed", en: "The backup you picked couldn't be put back: {e}. Your library is as it was.", ["e": e]), kind: .error)
+        }
         if let e = core.lastBackupError { SyncNote(text: e, kind: .error) }
+    }
+
+    // MARK: putting a daily copy back
+
+    func day(_ b: CoreBackup) -> String {
+        GigCheck.backupDay(b.id)?.formatted(date: .abbreviated, time: .omitted) ?? b.id
+    }
+
+    @ViewBuilder func backupList(_ all: [CoreBackup], pick: @escaping (CoreBackup) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(all) { b in
+                HStack(spacing: Tokens.s3) {
+                    Text(day(b)).font(Typo.body(12)).foregroundStyle(Tokens.text)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(b.bytes), countStyle: .file)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
+                    Spacer()
+                    FlatButton(L("core.putBackOne", en: "Put back"), compact: true) { pick(b) }
+                }
+                .frame(maxWidth: 460)
+            }
+        }
+        .padding(.leading, Tokens.s3).padding(.vertical, Tokens.s2)
     }
 
     // MARK: rows
@@ -211,13 +245,15 @@ struct CoreSection: View {
     }
 }
 
-/// The library database didn't open: try again, or put one of the daily copies back (the failure screen and Settings).
-struct CoreRecovery: View {
+/// The library database is missing or didn't open: try again, put one of the daily copies back, or start over from the
+/// old library (the failure screen and Settings).
+struct LibraryRecovery: View {
     @Environment(AppModel.self) private var app
 
     static func hint(_ core: CoreModel) -> String {
         core.failedLocked ? L("core.hint.locked", en: "Another program is using it: quit that one, then try again.")
-            : core.backups.isEmpty ? L("core.hint.none", en: "There is no backup to put back.")
+            : core.recovery?.backups.isEmpty ?? true ? L("core.hint.none", en: "There is no backup to put back.")
+            : core.recovery?.reason == .missing ? L("core.hint.missing", en: "Try again if its drive is back, or put a daily backup in its place.")
             : L("core.hint", en: "Try again, or put a daily backup back in its place. The file that didn't open is kept.")
     }
 
@@ -225,25 +261,24 @@ struct CoreRecovery: View {
         let core = app.core
         HStack(spacing: Tokens.s2) {
             FlatButton(L("set.retry", en: "Try again"), icon: "arrow.clockwise", kind: .primary) { Task { await app.reopenCore() } }
-            if !core.backups.isEmpty, !core.failedLocked {
-                Menu {
-                    ForEach(core.backups, id: \.self) { u in Button(Self.day(u)) { Task { await app.reopenCore(restoring: u) } } }
-                } label: { Text(L("core.restore", en: "Restore a backup")) }
-                    .menuStyle(.borderlessButton).fixedSize()
-                    .uiAnchor("core.restore")
+            if let r = core.recovery, !core.failedLocked {
+                if !r.backups.isEmpty {
+                    Menu {
+                        ForEach(r.backups) { b in Button(Self.day(b)) { Task { await app.reopenCore(.backup(b)) } } }
+                    } label: { Text(L("core.restore", en: "Restore a backup")) }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .uiAnchor("core.restore")
+                }
+                if r.canImportOld {
+                    FlatButton(L("core.importOld", en: "Import the old library")) { Task { await app.reopenCore(.oldLibrary) } }
+                        .tip(L("core.importOldTip", en: "Start over from the library Summit had before this one. Newer cues, playlists and tags are not in it."))
+                }
             }
         }
         .disabled(app.reopening)
         .fixedSize()
     }
 
-    /// "summit-core-2026-12-25.db" → "Friday, December 25, 2026".
-    static func day(_ u: URL) -> String {
-        let s = String(u.deletingPathExtension().lastPathComponent.dropFirst("summit-core-".count))
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
-        guard let d = f.date(from: s) else { return s }
-        f.locale = Locale(identifier: "en_US"); f.dateStyle = .full
-        return f.string(from: d)
-    }
+    /// The copy's day: "Friday, December 25, 2026".
+    static func day(_ b: CoreBackup) -> String { GigCheck.backupDay(b.id)?.formatted(date: .complete, time: .omitted) ?? b.id }
 }

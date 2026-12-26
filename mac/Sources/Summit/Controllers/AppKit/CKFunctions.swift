@@ -69,10 +69,14 @@ import SummitUI
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    static func helpText(_ audio: Bool) -> String {
+        audio ? CtlS.functionsHelp : L("ctl.functions.readonly", en: "Start audio to learn or edit bindings.")
+    }
+
     /// The function list (rebuilt when the actions or the unmapped list change).
     func refreshRows() {
         let acts = model.actions
-        let un = model.map?.unmapped
+        let un = model.shownMap?.unmapped
         let key = acts.map(\.id)
         guard key != rowsKey || un != unmappedKey else { return }
         rowsKey = key; unmappedKey = un
@@ -92,8 +96,9 @@ import SummitUI
 
     /// Bindings / learning changed: redraw the rows on screen (no reload).
     func refreshCells() {
-        _ = model.map?.inputs
-        _ = model.map?.routing
+        _ = model.shownMap?.inputs
+        _ = model.shownMap?.routing
+        help.set(Self.helpText(model.audioOn))
         decks.selected = min(1, max(0, model.deckPair))
         let learning = model.learning
         show(armed, learning != nil); show(cancel, learning != nil)
@@ -140,7 +145,7 @@ import SummitUI
         let tw = title.ideal.width
         let hx = pad + tw + 12 + decks.idealWidth + 12
         let hw = max(0, (cancel.isHidden ? right : right - 8) - hx)
-        let natural = PKFont.width(CtlS.functionsHelp, help.font!)
+        let natural = PKFont.width(help.stringValue, help.font!)
         let helpW = min(natural, hw)
         let hh = help.height(for: helpW)
         let headH = max(32, hh, title.ideal.height, cancel.isHidden ? 0 : cancel.idealHeight) + 4

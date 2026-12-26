@@ -295,10 +295,19 @@ pub fn compile(c: &Connection, node: &Value, ctx: &Ctx) -> Result<(String, Vec<S
 
 /// The tracks a rule tree matches (visible, file present), newest first.
 pub fn evaluate(c: &Connection, smart: &Value, ctx: &Ctx) -> Result<Vec<i64>> {
+    evaluate_files(c, smart, ctx, "f.status = 'ok'")
+}
+
+/// Same, with the songs whose file is missing or unreadable right now: what an export must not take off a stick.
+pub fn evaluate_with_missing(c: &Connection, smart: &Value, ctx: &Ctx) -> Result<Vec<i64>> {
+    evaluate_files(c, smart, ctx, "f.status IN ('ok', 'missing', 'unreadable')")
+}
+
+fn evaluate_files(c: &Connection, smart: &Value, ctx: &Ctx, files: &str) -> Result<Vec<i64>> {
     let (e, args) = compile(c, smart, ctx)?;
     let limit = smart.get("limit").and_then(Value::as_i64).filter(|l| *l > 0);
     let sql = format!(
-        "SELECT t.id FROM tracks t JOIN files f ON f.id = t.file_id WHERE t.hidden = 0 AND f.status = 'ok' AND {e}
+        "SELECT t.id FROM tracks t JOIN files f ON f.id = t.file_id WHERE t.hidden = 0 AND {files} AND {e}
          ORDER BY t.added_at DESC, t.id{}",
         limit.map(|l| format!(" LIMIT {l}")).unwrap_or_default()
     );
