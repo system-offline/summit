@@ -2,13 +2,17 @@ package com.willlauer.summit.perform
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.midi.MidiDevice
 import android.media.midi.MidiDeviceInfo
@@ -61,6 +65,7 @@ class MidiLink(private val ctx: Context, private val onConnected: (Boolean) -> U
     private var output: MidiOutputPort? = null
     private var input: MidiInputPort? = null
     private var scanning = false
+    private var attempt = 0      // the connection being made: an answer to an older one is ignored
     private var wanted = false   // keep the controller connected (reconnect when it drops)
 
     private val framer = MidiFramer { msg ->
@@ -109,7 +114,7 @@ class MidiLink(private val ctx: Context, private val onConnected: (Boolean) -> U
     private val scanCb = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, r: ScanResult) = seen(r)
         override fun onBatchScanResults(results: MutableList<ScanResult>) = results.forEach { seen(it) }
-        override fun onScanFailed(errorCode: Int) { scanning = false; status.value = Status.Failed("Bluetooth scan failed (code $errorCode)"); event("scan failed $errorCode") }
+        override fun onScanFailed(errorCode: Int) { scanning = false; status.value = Status.Failed("Bluetooth scan failed (code $errorCode)"); event("scan failed $errorCode"); if (rememberedAddress != null) retryLater() }
     }
 
     @SuppressLint("MissingPermission")
@@ -126,6 +131,7 @@ class MidiLink(private val ctx: Context, private val onConnected: (Boolean) -> U
     fun scan(reconnecting: Boolean = false) {
         wanted = true
         if (!ready()) return
+        attempt++
         val sc = bt!!.bluetoothLeScanner ?: run { status.value = Status.BluetoothOff; return }
         stopScan()
         if (!reconnecting) found.value = emptyList()
@@ -169,7 +175,13 @@ class MidiLink(private val ctx: Context, private val onConnected: (Boolean) -> U
         close(sendOff = false)
         status.value = Status.Connecting(name)
         event("connecting to $name")
+        // Android doesn't always answer: give up after a while and look again. An answer that comes later is closed unused.
+        val mine = ++attempt
+        val giveUp = Runnable { if (attempt == mine && device == null) { attempt++; status.value = Status.Failed("$name didn't answer"); event("no answer, looking again in 5 s"); retryLater() } }
+        main.postDelayed(giveUp, CONNECT_TIMEOUT_MS)
         midi!!.openBluetoothDevice(d, { md ->
+            main.removeCallbacks(giveUp)
+            if (attempt != mine) { runCatching { md?.close() }; return@openBluetoothDevice }
             if (md == null) { status.value = Status.Failed("Couldn't open $name"); event("open failed"); retryLater(); return@openBluetoothDevice }
             val out = md.openOutputPort(0)   // the controller's output = what we receive
             val inp = md.openInputPort(0)
@@ -196,7 +208,24 @@ class MidiLink(private val ctx: Context, private val onConnected: (Boolean) -> U
             if (wanted) scan(reconnecting = true)
         }
     }
-    init { register() }
+    /** Bluetooth went off and on again (by hand, or Android restarting it): the scan and the controller are gone, start over. */
+    private val radio = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    scanning = false; attempt++
+                    main.removeCallbacks(scanTimeout)
+                    if (device != null) { event("Bluetooth went off"); close(sendOff = false) }
+                    if (wanted) status.value = Status.BluetoothOff
+                }
+                BluetoothAdapter.STATE_ON -> if (wanted && device == null) { event("Bluetooth is on"); scan(reconnecting = rememberedAddress != null) }
+            }
+        }
+    }
+    init {
+        register()
+        ctx.registerReceiver(radio, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))  // the app's lifetime, like deviceCb
+    }
     @Suppress("DEPRECATION")  // the Executor form is API 33; the JM21 is 31+
     private fun register() { runCatching { midi?.registerDeviceCallback(deviceCb, main) } }
 
@@ -225,6 +254,7 @@ class MidiLink(private val ctx: Context, private val onConnected: (Boolean) -> U
     /** Stop: LEDs off, disconnect, stop looking. */
     fun stop() {
         wanted = false
+        attempt++
         main.removeCallbacksAndMessages(null)
         stopScan()
         close(sendOff = true)
@@ -240,6 +270,7 @@ class MidiLink(private val ctx: Context, private val onConnected: (Boolean) -> U
     }
 
     companion object {
+        private const val CONNECT_TIMEOUT_MS = 15_000L
         /** Bluetooth LE MIDI service (MIDI Manufacturers Association). */
         val MIDI_SERVICE: UUID = UUID.fromString("03B80E5A-EDE8-4B33-A751-6CE34EC4C700")
     }
