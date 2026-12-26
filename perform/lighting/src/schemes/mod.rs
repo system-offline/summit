@@ -202,9 +202,9 @@ macro_rules! scheme {
     };
 }
 
-/// The library (30 schemes; each maps to a reference-board archetype: [`archetype`]). Order = the picker's order: focus monochromes, contrast pairs,
+/// The library (33 schemes; each maps to a reference-board archetype: [`archetype`]). Order = the picker's order: focus monochromes, contrast pairs,
 /// gradients, whites, then party schemes.
-pub const LIBRARY: [Scheme; 30] = [
+pub const LIBRARY: [Scheme; 33] = [
     // ---- focus: one saturated hue, all variation in intensity
     scheme!("sodium", "Single-source sodium", "ナトリウム単色",
         "One intense orange from the wedges' amber die, like a sodium street lamp; white only as a rare punch. Focus, warmth, grit.",
@@ -274,6 +274,24 @@ pub const LIBRARY: [Scheme; 30] = [
         Monochrome, [RED, WHITE, DEEP_RED, WHITE], strobe_base: false, hues: 1, sat: 1.0, temp: -0.6,
         energy: (0.5, 1.0), valence: -0.5, tension: 0.9, styles: &[("club", 0.8), ("restraint", 0.5), ("big_room", 0.5)],
         genres: &["techno", "hard techno", "industrial", "minimal", "electro"]),
+    scheme!("cyan_white", "Ice cyan / white", "シアンと白",
+        "Ice cyan against stark white: razor-sharp modern clarity without a second hue.",
+        "アイスシアンと硬質な白。二色目を使わずに鋭くモダンなコントラスト。",
+        Monochrome, [CYAN, WHITE, CYAN, WHITE], strobe_base: false, hues: 1, sat: 1.0, temp: 0.7,
+        energy: (0.35, 1.0), valence: 0.1, tension: 0.65, styles: &[("club", 0.8), ("big_room", 0.85), ("restraint", 0.65), ("party", 0.5)],
+        genres: &["dubstep", "bass", "dnb", "electro", "techno", "house", "trance", "future"]),
+    scheme!("amber_white", "Amber / warm white", "アンバーと電球色",
+        "Dedicated amber against warm white: blinding, sculptural warmth with zero mud.",
+        "アンバーと電球色の白。濁りのない、鋭く彫刻的な暖色コントラスト。",
+        Monochrome, [AMBER, WARM_WHITE, EMBER, WHITE], strobe_base: false, hues: 1, sat: 1.0, temp: -0.9,
+        energy: (0.3, 1.0), valence: 0.2, tension: 0.6, styles: &[("club", 0.8), ("big_room", 0.8), ("restraint", 0.7), ("party", 0.5)],
+        genres: &["house", "tech house", "dubstep", "bass", "electro", "breaks", "disco"]),
+    scheme!("tungsten_red", "Tungsten & crimson", "タングステンと深紅",
+        "Justice monolith: warm 2700 K tungsten walls punched by stark crimson. One hue, brutal architectural contrast.",
+        "ジャスティスのモノリス：2700 K の電球色の壁に鋭い深紅の一撃。一色だけの建築的コントラスト。",
+        Monochrome, [CRIMSON, WARM_WHITE, DEEP_RED, WHITE], strobe_base: false, hues: 1, sat: 1.0, temp: -0.8,
+        energy: (0.3, 1.0), valence: -0.3, tension: 0.85, styles: &[("club", 0.85), ("big_room", 0.85), ("restraint", 0.8), ("party", 0.4)],
+        genres: &["electro", "techno", "french house", "rock", "industrial", "dubstep", "bass", "house"]),
     scheme!("red_blue", "Red & deep blue", "赤と深い青",
         "Warm key, cool fill: red against congo blue. Theatre's oldest tension; reads on bodies and walls.",
         "暖色のキーと寒色のフィル：赤とコンゴブルー。演劇の古典的な緊張。",
@@ -460,7 +478,7 @@ pub fn archetype(s: &Scheme) -> Archetype {
     match s.id {
         "blood_red" | "congo" | "mono_teal" | "mono_magenta" | "laser_green" | "sodium" | "ganzfeld" => Archetype::MonochromeFlood,
         "noir" | "daylight_steel" | "earned" => Archetype::WhiteArchitecture,
-        "techno_rw" | "uv_punch" | "gold_white" => Archetype::HueWhiteKey,
+        "techno_rw" | "uv_punch" | "gold_white" | "cyan_white" | "amber_white" | "tungsten_red" => Archetype::HueWhiteKey,
         "fire" | "crimson_gold" | "sunset" => Archetype::AnalogousFire,
         "deep_cool" | "deep_ocean" | "ice_cyan" | "rose_violet" => Archetype::DeepCool,
         "ember" | "tungsten" | "pastel_drift" => Archetype::SingleSource,
@@ -688,7 +706,7 @@ mod tests {
 
     #[test]
     fn library_is_well_formed() {
-        assert!(LIBRARY.len() >= 20 && LIBRARY.len() <= 30);
+        assert!(LIBRARY.len() >= 20 && LIBRARY.len() <= 35);
         for (i, a) in sw::ALL.iter().enumerate() {
             for b in &sw::ALL[i + 1..] {
                 assert_ne!(a.target, b.target, "{} / {}: targets must be unique", a.id, b.id);

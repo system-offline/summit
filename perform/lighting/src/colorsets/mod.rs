@@ -81,9 +81,9 @@ pub fn example() -> ColorSet {
         id: "example".into(),
         name: "Example: green / blue / red".into(),
         themes: vec![
-            t("green", "Green", &[[0, 255, 60], [150, 255, 0], [0, 190, 255], [255, 255, 255]]),
-            t("blue", "Blue", &[[0, 30, 255], [0, 190, 255], [130, 0, 255], [255, 255, 255], [180, 150, 255]]),
-            t("red", "Red", &[[255, 0, 0], [255, 60, 0], [255, 190, 0], [170, 0, 10]]),
+            t("green", "Green", &[[0, 255, 60], [0, 190, 255], [255, 255, 255]]),
+            t("blue", "Blue", &[[0, 30, 255], [0, 190, 255], [255, 255, 255]]),
+            t("red", "Red", &[[255, 0, 0], [255, 60, 0]]),
         ],
     }
 }
@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn palette_keeps_white_apart() {
         let p = Palette::of(&example().themes[0]);
-        assert_eq!(p.chroma.len(), 3);
+        assert_eq!(p.chroma.len(), 2);
         assert_eq!(p.white.target, Color::WHITE);
         let r = Palette::of(&example().themes[2]);
         assert_eq!(r.white.wedge, sw::WHITE.wedge, "no white listed: white is still allowed");

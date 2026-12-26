@@ -126,7 +126,7 @@ fn auto_picks_coherent_explained_schemes() {
         let (p, s) = with(style, |_| {});
         assert!(!s.schemes.is_empty(), "{style}");
         let distinct: std::collections::BTreeSet<&str> = s.schemes.iter().map(|x| x.scheme.as_str()).collect();
-        let max = if p.colour_variety < 0.3 { 1 } else if p.colour_variety < 0.7 { 2 } else { 3 };
+        let max = if p.colour_variety < 0.5 { 1 } else if p.colour_variety < 0.85 { 2 } else { 3 };
         assert!(distinct.len() <= max, "{style}: {distinct:?}");
         // changes only on section boundaries
         for sp in &s.schemes {
@@ -301,7 +301,7 @@ fn generation_stays_fast() {
     let ms = t0.elapsed().as_secs_f64() * 1e3 / 5.0;
     eprintln!("club with auto scheme: {ms:.2} ms per show (debug build)");
     assert!(ms < 60.0, "{ms} ms (debug); release target < 5 ms");
-    assert_eq!(LIBRARY.len(), 30);
+    assert_eq!(LIBRARY.len(), 33);
 }
 
 // ------------------------------------------------------------------ [redfix] saturated stays saturated

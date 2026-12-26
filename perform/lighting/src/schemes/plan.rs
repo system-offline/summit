@@ -285,9 +285,11 @@ fn score(track: u64, s: &Scheme, si: usize, f: &Feat, p: &GenParams, effects: &[
         super::Archetype::SignatureContrast => if peak { 0.9 } else { 0.7 },
         super::Archetype::FullSpectrum => if peak { 0.8 } else { 0.5 },
         super::Archetype::SingleSource => if f.energy < 0.4 { 1.0 } else { 0.85 },
-        super::Archetype::WhiteArchitecture => 0.95,
         _ => 1.0,
     };
+    if s.hues >= 3 {
+        sc *= if peak { 0.7 } else { 0.5 };
+    }
     if matches!(super::hue_family(&s.base.target.to_f()), Some(0 | 8 | 9)) {
         sc += 0.03;
     }
@@ -411,9 +413,9 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
     let mut chosen = vec![home; n];
     let max = match p.scheme_params.max_schemes {
         0 => {
-            if p.colour_variety < 0.3 {
+            if p.colour_variety < 0.5 {
                 1
-            } else if p.colour_variety < 0.7 {
+            } else if p.colour_variety < 0.85 {
                 2
             } else {
                 3
@@ -480,7 +482,7 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
     // [looks] the journey: when every peak so far wore the same hue, the last one earns another. The song has
     // said its color by then; a new one on the biggest moment says "this is it". The outro goes back home.
     let mut earned: Option<(usize, String)> = None;
-    if p.scheme_params.max_schemes == 0 && p.colour_variety >= 0.4 && !earn {
+    if p.scheme_params.max_schemes == 0 && p.colour_variety >= 0.4 && !earn && used.len() < max as usize {
         // a peak = a run of drops / choruses with something else (or 32 bars) since the last one
         let starts: Vec<usize> = (0..n).filter(|&i| is_drop(&feats[i]) && (i == 0 || !is_drop(&feats[i - 1]))).collect();
         let hue = |c: usize| cands[c].base.target;
@@ -492,16 +494,17 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
                 let end = last_drop.unwrap_or(at);
                 let on = |f: &Feat| (at..=end).any(|i| std::ptr::eq(f, &feats[i]));
                 let fit = |c: usize| { let (s, w) = total(c, &on); s / w.max(1.0) };
-                // far enough to be news (white after a color is), right for the music, and then the song's own: its key
-                // on the color wheel. Without a clear key a bright song may go white.
+                // prefer WhiteArchitecture / HueWhiteKey over an unrelated 60°+ hue; key on the color wheel still steers the choice
                 let bright = (at..=end).map(|i| feats[i].high).sum::<f32>() / (end + 1 - at) as f32;
                 // (a song that keeps changing key still has a main one: here it counts in full)
                 let song = song.filter(|s| s.2 >= 0.2).map(|s| (s.0, s.1, 1.0, s.3));
+                let white_key = |c: usize| matches!(super::archetype(cands[c]), super::Archetype::WhiteArchitecture | super::Archetype::HueWhiteKey);
                 let own = |c: usize| {
                     let white = if sat(c) { 0.0 } else { 0.25 * (bright - 0.5) + if song.is_none() { 0.05 } else { -0.05 } };
-                    0.4 * fit(c) + KEY_EARNS * near_song(cands[c], song) + white
+                    let wk = if white_key(c) { 0.25 } else { 0.0 };
+                    0.4 * fit(c) + KEY_EARNS * near_song(cands[c], song) + white + wk
                 };
-                let next = (0..cands.len()).filter(|&c| !used.contains(&c) && (!sat(c) || apart(c, now) >= 60.0) && fit(c) >= fit(now) - 0.3).max_by(|&x, &y| own(x).total_cmp(&own(y)));
+                let next = (0..cands.len()).filter(|&c| !used.contains(&c) && (white_key(c) || !sat(c) || apart(c, now) >= 60.0) && fit(c) >= fit(now) - 0.3).max_by(|&x, &y| own(x).total_cmp(&own(y)));
                 if let Some(c) = next {
                     let key = song.filter(|_| near_song(cands[c], song) > 0.65).map(|s| format!(", from {}{}", s.1, if s.3 > 0.05 { " and a bright mix" } else if s.3 < -0.05 { " and a dark mix" } else { "" })).unwrap_or_default();
                     let why = format!("the last peak earns a new color: {} after {}{key}", cands[c].name, cands[now].name);
@@ -593,8 +596,22 @@ impl SchemePlan {
         // a hue limit of 1 swaps a two-hue scheme's contrast for its punctuation white
         if self.params.max_hues == 1 && s.hues >= 2 {
             s.punct
+        } else if s.hues <= 1 && super::hue_family(&s.contrast.target.to_f()) != Some(12) && super::hue_deg(s.base.target, s.contrast.target) > 30.0 {
+            s.punct
         } else {
             s.contrast
+        }
+    }
+    fn accent(&self, s: &Scheme) -> Swatch {
+        // clamp accent when limited to 1 hue so a 2nd/3rd hue cannot leak
+        if self.params.max_hues == 1 || s.hues <= 1 {
+            if super::hue_family(&s.accent.target.to_f()) == Some(12) || super::hue_deg(s.base.target, s.accent.target) <= 30.0 {
+                s.accent
+            } else {
+                s.base
+            }
+        } else {
+            s.accent
         }
     }
     /// The [main, contrast, accent] palette for chunk `ci` of section `si` (targets), varying the
@@ -602,7 +619,7 @@ impl SchemePlan {
     pub fn palette(&self, si: usize, ci: usize) -> [Color; 3] {
         let ch = self.choice(si);
         let s = ch.scheme;
-        let (b, c, a, x) = (s.base, self.contrast(s), s.accent, s.punct);
+        let (b, c, a, x) = (s.base, self.contrast(s), self.accent(s), s.punct);
         let odd = ci % 2 == 1;
         // [schemes] reference board (REFERENCES.md › Targets): one hue at once with half the rig
         // dark by default; a second hue only at peaks, and only a neighbour, except the contrast /
@@ -808,12 +825,22 @@ fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, p: &SchemeParams) {
         }
         Some(Effect::Sweep(sw)) => sw.colors.iter_mut().for_each(|x| *x = realise(*x, role, p)), // [spatial]
         Some(Effect::Pixel(fx)) => {
-            // pixel bars are RGB: bar recipes; patterns with their own colours get the scheme's
-            // white is punctuation, not a pixel colour (the bars read white otherwise)
+            use crate::pixels::Pattern as P;
+            // Smooth-blending pixel patterns linearly interpolate palette slots (RED + WHITE → pink);
+            // discrete/hard-edge patterns keep pure white without pastel midpoints.
+            let blends = matches!(
+                fx.pattern,
+                P::Waterfall | P::Matrix | P::Fire | P::Plasma | P::Kaleido | P::Helix | P::Comet | P::Bounce | P::Shockwave | P::Spectrum | P::Sparks | P::Particles | P::Meter
+            );
+            let keep_white = s.kind == SchemeKind::Whites || !blends;
             if fx.colors.is_empty() {
-                fx.colors = vec![s.base.target, s.accent.target, s.contrast.target];
+                fx.colors = if keep_white {
+                    vec![s.base.target, s.punct.target]
+                } else {
+                    vec![s.base.target, if s.hues >= 2 { s.contrast.target } else { s.accent.target }]
+                };
             }
-            if s.kind != SchemeKind::Whites {
+            if !keep_white {
                 for x in fx.colors.iter_mut() {
                     if *x == Color::WHITE {
                         *x = if s.hues >= 2 { s.contrast.target } else { s.accent.target };
@@ -850,11 +877,14 @@ fn theme_cue(c: &mut Cue, role: Role, s: &Scheme, ord: usize, pal: &crate::color
         Some(Effect::Sweep(sw)) => sw.colors.iter_mut().for_each(|x| *x = map(*x, r)),
         Some(Effect::Pixel(fx)) => {
             if fx.colors.is_empty() {
-                fx.colors = vec![pal.hue(0).target, pal.hue(1 + ord).target, pal.hue(2 + ord).target];
+                fx.colors = vec![pal.hue(0).target, pal.white.target];
             }
             for x in fx.colors.iter_mut() {
-                // white is punctuation, not a pixel colour
-                *x = if *x == Color::WHITE && pal.chroma.len() > 1 { pal.hue(1 + ord).bar } else { map(*x, R::Bar) };
+                *x = if *x == Color::WHITE || *x == pal.white.target {
+                    pal.white.bar
+                } else {
+                    map(*x, R::Bar)
+                };
             }
             for x in fx.colors.iter_mut() {
                 if let Some(k) = pal.chroma.iter().find(|k| k.target == *x) {
