@@ -789,12 +789,12 @@ import SwiftUI
             place(playKey, CGRect(x: lx, y: stackY + btnSize + btnGap, width: btnSize, height: btnSize))
             lx += btnSize + 4
 
-            // Circular Jog / Status Ring with small paired top-rim nudge triangles (◀ ▶)
-            let jogH: CGFloat = min(PKJogRingView.idealSize + 8, bodyH)
-            let jogW: CGFloat = min(PKJogRingView.idealWidth, jogH - 6)
+            // Circular Jog / Status Ring with small paired top-right 45° tangent nudge triangles
+            let jogH: CGFloat = min(PKJogRingView.idealSize + 6, bodyH)
+            let jogW: CGFloat = jogH
             show(jogRing, true)
             place(jogRing, CGRect(x: lx, y: (bodyMidY - jogH / 2).rounded(), width: jogW, height: jogH))
-            lx += jogW + 10
+            lx += jogW + 8
 
             // Center-Left Mode Stack: 4 sharp 0px buttons (SLIP / Q / MT / RST)
             let modeW: CGFloat = 44

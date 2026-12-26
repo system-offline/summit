@@ -969,11 +969,22 @@ final class PKMenuItem: NSMenuItem {
     }
 
     private func discGeometry() -> (cx: CGFloat, cy: CGFloat, side: CGFloat, innerR: CGFloat) {
-        let topPad: CGFloat = 10
-        let side = min(bounds.width, max(bounds.height - topPad, 40))
-        let cx = bounds.midX
-        let cy = topPad + side / 2
+        let pad: CGFloat = 6
+        let side = min(max(bounds.width - pad, 40), max(bounds.height - pad, 40))
+        let cx = side / 2 + 1
+        let cy = bounds.height - side / 2 - 1
         return (cx, cy, side, side / 2 - 8.5)
+    }
+
+    private func triangleCenters() -> (back: CGPoint, fwd: CGPoint) {
+        let g = discGeometry()
+        let rimR = g.side / 2 + 5.5
+        let aBack: CGFloat = -58 * .pi / 180
+        let aFwd: CGFloat = -32 * .pi / 180
+        return (
+            CGPoint(x: g.cx + cos(aBack) * rimR, y: g.cy + sin(aBack) * rimR),
+            CGPoint(x: g.cx + cos(aFwd) * rimR, y: g.cy + sin(aFwd) * rimR)
+        )
     }
 
     private func isInCenterBPM(_ p: CGPoint) -> Bool {
@@ -984,7 +995,10 @@ final class PKMenuItem: NSMenuItem {
     }
 
     private func sideFor(_ p: CGPoint) -> Int {
-        p.x < bounds.midX ? -1 : 1
+        let c = triangleCenters()
+        let dBack = hypot(p.x - c.back.x, p.y - c.back.y)
+        let dFwd = hypot(p.x - c.fwd.x, p.y - c.fwd.y)
+        return dBack <= dFwd ? -1 : 1
     }
 
     private func updateHover(_ p: CGPoint?) {
@@ -1081,19 +1095,17 @@ final class PKMenuItem: NSMenuItem {
         CATransaction.commit()
     }
 
-    /// Small filled Rekordbox-style nudge triangle sitting on the top edge of the dial.
-    private static func trianglePath(center: CGPoint, pointLeft: Bool, w: CGFloat = 7, h: CGFloat = 5.5) -> CGPath {
+    /// Small filled Rekordbox-style nudge triangle rotated to align tangentially with the jog curve.
+    private static func rotatedTrianglePath(center: CGPoint, angleRad: CGFloat, len: CGFloat = 7.0, base: CGFloat = 5.2) -> CGPath {
+        let tip = CGPoint(x: center.x + cos(angleRad) * (len * 0.55), y: center.y + sin(angleRad) * (len * 0.55))
+        let tailX = center.x - cos(angleRad) * (len * 0.45)
+        let tailY = center.y - sin(angleRad) * (len * 0.45)
+        let perpX = -sin(angleRad) * (base * 0.5)
+        let perpY = cos(angleRad) * (base * 0.5)
         let p = CGMutablePath()
-        let hw = w / 2, hh = h / 2
-        if pointLeft {
-            p.move(to: CGPoint(x: center.x - hw, y: center.y))
-            p.addLine(to: CGPoint(x: center.x + hw, y: center.y - hh))
-            p.addLine(to: CGPoint(x: center.x + hw, y: center.y + hh))
-        } else {
-            p.move(to: CGPoint(x: center.x + hw, y: center.y))
-            p.addLine(to: CGPoint(x: center.x - hw, y: center.y - hh))
-            p.addLine(to: CGPoint(x: center.x - hw, y: center.y + hh))
-        }
+        p.move(to: tip)
+        p.addLine(to: CGPoint(x: tailX + perpX, y: tailY + perpY))
+        p.addLine(to: CGPoint(x: tailX - perpX, y: tailY - perpY))
         p.closeSubpath()
         return p
     }
@@ -1118,13 +1130,15 @@ final class PKMenuItem: NSMenuItem {
         innerRing.frame = b
         innerRing.path = CGPath(ellipseIn: CGRect(x: cx - innerR, y: cy - innerR, width: innerR * 2, height: innerR * 2), transform: nil)
 
-        // Small paired filled triangles (◀  ▶) on the top edge of the jog ring (Rekordbox style).
-        let triY: CGFloat = 4.5
-        let triGap: CGFloat = 10
+        // Small paired filled triangles along the top-right 45° curve, tangent to the jog rim (Rekordbox style):
+        // upper-left points counter-clockwise (slower), lower-right points clockwise (faster).
+        let tc = triangleCenters()
+        let backTan: CGFloat = (-58 - 90) * .pi / 180
+        let fwdTan: CGFloat = (-32 + 90) * .pi / 180
         nudgeBackLayer.frame = b
-        nudgeBackLayer.path = Self.trianglePath(center: CGPoint(x: cx - triGap, y: triY), pointLeft: true)
+        nudgeBackLayer.path = Self.rotatedTrianglePath(center: tc.back, angleRad: backTan)
         nudgeFwdLayer.frame = b
-        nudgeFwdLayer.path = Self.trianglePath(center: CGPoint(x: cx + triGap, y: triY), pointLeft: false)
+        nudgeFwdLayer.path = Self.rotatedTrianglePath(center: tc.fwd, angleRad: fwdTan)
 
         tickPivot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
         tickPivot.position = CGPoint(x: cx, y: cy)
