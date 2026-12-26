@@ -1555,64 +1555,35 @@ impl Director {
                 wfx.wash = true;
             }
         }
-        // [flash] a kick under a light that also passes between the kicks is two hits a beat. Inside the limit the move
-        // walks with the kick in one phrase and glides over a steady floor in the next
-        let mut text = text;
-        let mut lagk = lagk;
-        if self.once && wfx.pump > 0.0 {
-            let stepped_cycle = matches!(
+        // [flash] Under the flash limit, keep musical periods inside 3 flashes/s without freezing
+        // continuous sweeps via `walk`. Drop kick `pump` whenever a fast or multi-pass move would
+        // double-flash between beats; single-pass 1-bar+ moves stay under 3/s with a beat-locked kick.
+        if self.once && mv != Move::Roll && mv != Move::Groove {
+            let multi_pass = matches!(
                 mv,
-                Move::Chevron3
-                    | Move::Quartet
-                    | Move::PairLadder
-                    | Move::PairDrop
-                    | Move::TriadStep
-                    | Move::FramePulse
-                    | Move::Shutter
-                    | Move::StutterGate
-                    | Move::DoubleTap
-                    | Move::MatrixGrid
+                Move::PingPong
+                    | Move::Mirror
                     | Move::Diamond
-                    | Move::ExpandCut
-                    | Move::ConvergeFlash
+                    | Move::Bounce
+                    | Move::Shutter
+                    | Move::DoubleTap
+                    | Move::StutterGate
+                    | Move::BackbeatSnap
+                    | Move::OddEvenColumns
+                    | Move::FramePulse
+                    | Move::MatrixGrid
+                    | Move::CornerStab
+                    | Move::SplitWall
             );
-            if x.ci % 2 == 0 {
-                let p = if stepped_cycle { 4.0 } else { (wfx.period * 4.0).clamp(4.0, 8.0) };
-                for f in [&mut wfx, &mut bfx] {
-                    (f.walk, f.period, f.tail, f.duty) = (true, p, 1.0, 1.0);
-                }
-                lagk = if stepped_cycle { 0.06 } else { 0.0 };
-                text.push_str(", a step on every kick");
-            } else {
-                wfx.floor += 0.6 * wfx.pump;
+            let min_p = if multi_pass { 4.0 } else { 2.0 };
+            if wfx.period < min_p {
+                wfx.period = min_p;
+                bfx.period = min_p;
+            }
+            if wfx.pump > 0.0 && (multi_pass || wfx.period < 4.0) {
                 wfx.pump = 0.0;
                 wfx.steps.clear();
-                // Keep all moves strictly inside 1 hit/beat under flash_limit
-                if wfx.period < 4.0
-                    || matches!(
-                        mv,
-                        Move::Shutter | Move::DoubleTap | Move::StutterGate | Move::BackbeatSnap | Move::OddEvenColumns | Move::FramePulse | Move::MatrixGrid | Move::CornerStab | Move::SplitWall | Move::VerticalJets | Move::DiagonalSlash
-                    )
-                {
-                    let p = if stepped_cycle { 4.0 } else { (wfx.period * 2.0).clamp(4.0, 8.0) };
-                    wfx.walk = true;
-                    bfx.walk = true;
-                    wfx.period = p;
-                    bfx.period = p;
-                    lagk = if stepped_cycle { 0.06 } else { 0.0 };
-                }
-                text.push_str(", over a steady floor");
             }
-        } else if self.once && mv != Move::Roll && (wfx.period < 4.0 || matches!(
-                mv,
-                Move::Shutter | Move::DoubleTap | Move::StutterGate | Move::BackbeatSnap | Move::OddEvenColumns | Move::FramePulse | Move::MatrixGrid | Move::CornerStab | Move::SplitWall | Move::VerticalJets | Move::DiagonalSlash
-            ))
-        {
-            wfx.walk = true;
-            bfx.walk = true;
-            wfx.period = wfx.period.max(4.0);
-            bfx.period = bfx.period.max(4.0);
-            lagk = lagk.min(0.06);
         }
         // Guarantee bars never get a dim grey floor wash under any branch
         bfx.floor = 0.0;

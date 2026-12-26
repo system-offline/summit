@@ -299,3 +299,70 @@ fn massive_dog_blood_pool_and_audit_flaw_fixes() {
     }
     assert!(seen_moves.len() >= 12, "seeds should draw diverse moves from the 30+ pool, got {:?}", seen_moves);
 }
+
+#[test]
+fn peak_chases_under_flash_limit_never_walk_continuous_sweeps() {
+    use perform_lighting::ideas::IdeaParams;
+    use perform_lighting::motion::Shape;
+    use perform_lighting::SectionKind;
+
+    let mut seen_sweeps = 0usize;
+    let mut seen_pairs = 0usize;
+    for seed in 1..=20u64 {
+        let s = gen(|p| {
+            p.seed = seed;
+            p.movement = 0.9;
+            p.flash_limit = 3;
+            p.ideas = IdeaParams::auto();
+        });
+        for tr in &s.tracks {
+            for c in &tr.cues {
+                let Some(Effect::Motion(fx)) = &c.effect else { continue };
+                if matches!(
+                    fx.shape,
+                    Shape::PingPong
+                        | Shape::Comet
+                        | Shape::CentreOut
+                        | Shape::OutsideIn
+                        | Shape::Wave
+                        | Shape::Fill
+                        | Shape::ColourSweep
+                        | Shape::CrossX
+                        | Shape::ScanBeam
+                        | Shape::DiagonalSlash
+                        | Shape::VerticalJets
+                        | Shape::Diamond
+                        | Shape::ConvergeFlash
+                        | Shape::ExpandCut
+                        | Shape::PulseBurst
+                        | Shape::Bounce
+                ) {
+                    seen_sweeps += 1;
+                    assert!(!fx.walk, "seed {seed}: continuous sweep {:?} must not set walk=true under flash_limit=3", fx.shape);
+                }
+                if matches!(
+                    fx.shape,
+                    Shape::PairLadder
+                        | Shape::PairDrop
+                        | Shape::Chevron3
+                        | Shape::Quartet
+                        | Shape::TriadStep
+                        | Shape::SideColumns
+                        | Shape::UpperWall
+                ) {
+                    assert!(!fx.walk, "seed {seed}: stepped sequence {:?} must not set walk=true under flash_limit=3", fx.shape);
+                }
+                if matches!(fx.shape, Shape::PairLadder | Shape::PairDrop) {
+                    let mid = 0.5 * (c.start + c.end);
+                    let in_drop = s.sections.iter().any(|sec| matches!(sec.kind, SectionKind::Drop | SectionKind::Chorus) && sec.start <= mid && mid < sec.end);
+                    if in_drop {
+                        seen_pairs += 1;
+                        assert!(fx.period <= 4.0, "seed {seed}: {:?} in drop bloated to period {}", fx.shape, fx.period);
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen_sweeps > 0, "expected continuous sweeps across 20 club seeds");
+    assert!(seen_pairs > 0, "expected PairLadder/PairDrop in drops across 20 club seeds");
+}

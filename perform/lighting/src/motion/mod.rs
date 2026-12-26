@@ -357,7 +357,7 @@ pub struct MotionFx {
     /// stands somewhere else on the next), and Groove's notes between the beats go to one side at a time.
     #[serde(default, skip_serializing_if = "is_false")]
     pub walk: bool,
-    /// Crisp stepped envelopes: quantized head/sweep motion, zero feathering, hard gate cutoffs.
+    /// Crisp architectural hard edges: zero feathering and hard binary cutoffs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub snap: bool,
 }
@@ -754,31 +754,9 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
     let ph = (cp - cyc) as f32;
     let cyc = cyc as i64;
     let plays = |c: i64| plays_slot(fx.slot, c);
-    let snap_ph = |p: f32| -> f32 {
-        if !fx.snap {
-            return p;
-        }
-        let d = fx.duty.clamp(0.05, 1.0);
-        if matches!(fx.shape, Shape::CentreOut | Shape::OutsideIn | Shape::Comet | Shape::CrossX | Shape::ScanBeam) {
-            if p >= d {
-                return p;
-            }
-            // Quantize across the active duty window into exact fixture-pair steps (0..=4 for 5 mirrored pairs)
-            // so CentreOut / OutsideIn always reach both the centre pair and the outermost edges (0 and n-1).
-            let steps = if centred { 5.0 } else { 8.0 };
-            let q = ((p / d) * steps).floor().min(steps - 1.0) / (steps - 1.0);
-            return (q * d).min(d - 1e-4);
-        }
-        let steps = match fx.shape {
-            Shape::PingPong => if centred { 8.0 } else { 16.0 },
-            _ => if centred { 5.0 } else { 8.0 },
-        };
-        (p * steps).floor() / steps
-    };
     let d = fx.duty.clamp(0.05, 1.0);
     match fx.shape {
         Shape::Wave => {
-            let ph = snap_ph(ph);
             let x = (fx.waves.max(0.1) * s - ph) * std::f32::consts::TAU;
             let v = 0.5 + 0.5 * x.cos();
             (if fx.snap { if v >= 0.5 { 1.0 } else { 0.0 } } else { v.powf(1.6) }, cyc)
@@ -788,9 +766,8 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
                 return (0.0, cyc);
             }
             if fx.snap {
-                let qph = snap_ph(ph);
-                let b = (2.0 * qph).min(1.0);
-                let a = (2.0 * qph - 1.0).max(0.0);
+                let b = (2.0 * ph).min(1.0);
+                let a = (2.0 * ph - 1.0).max(0.0);
                 let bf = tb.rem_euclid(1.0) as f32;
                 let pulse = if bf < 0.78 { 1.0 } else { 0.25 };
                 return (if s >= a && s <= b { pulse } else { 0.0 }, cyc);
@@ -812,7 +789,7 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
                 0.55 + 0.45 * (1.0 - bf).powf(1.4)
             };
             if fx.snap {
-                let front = snap_ph((ph / d).min(1.0));
+                let front = (ph / d).min(1.0);
                 let seam = ph < d && (s - front) > 0.02 && (s - front) < 0.16;
                 return (if seam { 0.0 } else { beat_gate }, if s <= front { cyc + 1 } else { cyc });
             }
@@ -966,8 +943,7 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             }
             // Stage-right → left razor cone, inverted on odd answer cycles
             let dir_s = if cyc.rem_euclid(2) == 0 { 1.0 - s } else { s };
-            let q = ph / d;
-            let pos = if fx.snap { ((q * 5.0).floor().min(4.0)) / 4.0 } else { q };
+            let pos = ph / d;
             let dist = (dir_s - pos).abs();
             let half = 0.14;
             let lv = if dist <= half {
@@ -1105,8 +1081,7 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             }
             if ph < 0.68 {
                 // Outside-in pinch reaching outer edges 1.0 -> centre 0.0
-                let q = ph / 0.68;
-                let head = 1.0 - if fx.snap { ((q * 5.0).floor().min(4.0)) / 4.0 } else { q };
+                let head = 1.0 - ph / 0.68;
                 let lv = if (s - head).abs() <= 0.16 { 1.0 } else { 0.0 };
                 (lv, cyc)
             } else if ph < 0.86 {
@@ -1123,7 +1098,7 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             // Centre-out open reaching both outer edges 0..1 then hard blackout cut
             let q = ph / d;
             let reach = if fx.snap {
-                0.35 + 0.65 * (((q * 4.0).floor().min(3.0)) / 3.0)
+                (0.35 + q * 0.80).min(1.0)
             } else {
                 (0.25 + q * 0.90).min(1.0)
             };
@@ -1148,7 +1123,7 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             let mut best = 0.0f32;
             let mut best_cyc = cyc;
             if plays(cyc) {
-                if let Some(p) = head(fx, snap_ph(ph), w) {
+                if let Some(p) = head(fx, ph, w) {
                     best = core(p);
                 }
             }
@@ -1176,7 +1151,7 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
                     if !plays(c as i64) {
                         continue;
                     }
-                    if let Some(p) = head(fx, snap_ph((cp - c) as f32), w) {
+                    if let Some(p) = head(fx, (cp - c) as f32, w) {
                         let lv = core(p) * fade;
                         if lv > best {
                             best = lv;
@@ -1330,8 +1305,7 @@ fn cell(fx: &MotionFx, tb: f64, x: f32, y: f32) -> (f32, i64) {
                 let sx = if fx.mirror { (2.0 * x - 1.0).abs() } else if fx.reverse { x } else { 1.0 - x };
                 let dir_s = if cyc.rem_euclid(2) == 0 { sx } else { 1.0 - sx };
                 let diag = (dir_s * 0.75 + y * 0.25).clamp(0.0, 1.0);
-                let q = ph / d;
-                let pos = if fx.snap { ((q * 5.0).floor().min(4.0)) / 4.0 } else { q };
+                let pos = ph / d;
                 let lv = if (diag - pos).abs() <= 0.14 { 1.0 } else { 0.0 };
                 return (lv, cyc);
             }
@@ -1532,9 +1506,19 @@ mod tests {
             let j = serde_json::to_string(&crate::show::Effect::Motion(fx.clone())).unwrap();
             assert_eq!(serde_json::from_str::<crate::show::Effect>(&j).unwrap(), crate::show::Effect::Motion(fx));
         }
-        // CentreOut, OutsideIn, PairLadder, PairDrop, ConvergeFlash, ExpandCut all reach outer edges (0 & 9)
-        // and never leave outer wedges stuck on across a full cycle.
-        for shape in [Shape::CentreOut, Shape::OutsideIn, Shape::PairLadder, Shape::PairDrop, Shape::ConvergeFlash, Shape::ExpandCut] {
+        // CentreOut, OutsideIn, Comet, CrossX, ScanBeam, PairLadder, PairDrop, ConvergeFlash, ExpandCut
+        // all reach outer edges (0 & 9) and never leave outer wedges stuck on across a full cycle.
+        for shape in [
+            Shape::CentreOut,
+            Shape::OutsideIn,
+            Shape::Comet,
+            Shape::CrossX,
+            Shape::ScanBeam,
+            Shape::PairLadder,
+            Shape::PairDrop,
+            Shape::ConvergeFlash,
+            Shape::ExpandCut,
+        ] {
             for snap in [false, true] {
                 let mut fx = MotionFx::preset(shape);
                 fx.snap = snap;
@@ -1548,6 +1532,72 @@ mod tests {
                 assert!(left_peak > 0.8 && right_peak > 0.8, "{shape:?} snap={snap}: edges never lit ({left_peak}, {right_peak})");
                 assert!(left_min < 0.05 && right_min < 0.05, "{shape:?} snap={snap}: outer edges stuck on ({left_min}, {right_min})");
             }
+        }
+    }
+
+    #[test]
+    fn snap_continuous_chases_advance_smoothly_at_44hz() {
+        let dt_beats = (126.0 / 60.0) / 44.0;
+        let transitions = |frames: &[Vec<f32>]| {
+            frames
+                .windows(2)
+                .filter(|w| w[0].iter().zip(&w[1]).any(|(a, b)| (a - b).abs() > 1e-3))
+                .count()
+        };
+
+        // Unmirrored continuous sweeps on 10 wedges: leading & trailing hard edges sweep smoothly
+        // across all 10 wedges (never quantized to 4-5 frozen steps).
+        for shape in [
+            Shape::PingPong,
+            Shape::Comet,
+            Shape::CrossX,
+            Shape::ScanBeam,
+            Shape::DiagonalSlash,
+            Shape::Wave,
+            Shape::Fill,
+        ] {
+            let mut fx = MotionFx::preset(shape);
+            fx.snap = true;
+            fx.period = 4.0;
+            fx.floor = 0.0;
+            let n = (fx.period as f64 / dt_beats).ceil() as usize;
+            let frames: Vec<Vec<f32>> = (0..n).map(|k| levels(&fx, k as f64 * dt_beats, 10)).collect();
+            let changes = transitions(&frames);
+            assert!(changes >= 10, "{shape:?} snap=true on 10 wedges had only {changes} transitions in 4 beats");
+        }
+
+        // Mirrored continuous sweeps on 16-cell pixel bars (BarMode::Along): smooth sub-beat progression
+        // across all 16 vertical cells instead of freezing into 4-5 discrete jumps.
+        for shape in [
+            Shape::CentreOut,
+            Shape::OutsideIn,
+            Shape::DiagonalSlash,
+            Shape::Diamond,
+            Shape::ExpandCut,
+            Shape::ConvergeFlash,
+            Shape::PingPong,
+            Shape::Comet,
+        ] {
+            let mut fx = MotionFx::preset(shape);
+            fx.snap = true;
+            fx.period = 4.0;
+            fx.floor = 0.0;
+            fx.bars = BarMode::Along;
+            let n = (fx.period as f64 / dt_beats).ceil() as usize;
+            let frames: Vec<Vec<f32>> = (0..n)
+                .map(|k| {
+                    let b = k as f64 * dt_beats;
+                    (0..16).map(|c| look(&fx, b, 0.5, Some((c as f32 + 0.5) / 16.0), RED).1).collect()
+                })
+                .collect();
+            let changes = transitions(&frames);
+            // ExpandCut is a monotonic mirrored fill starting at reach 0.35 (5 remaining mirrored
+            // cell pairs + blackout cut = 6 distinct transitions vs 4 quantized jumps before).
+            let min_changes = if shape == Shape::ExpandCut { 6 } else { 10 };
+            assert!(
+                changes >= min_changes,
+                "{shape:?} snap=true on 16-cell bar had only {changes} transitions in 4 beats (need >= {min_changes})"
+            );
         }
     }
 
