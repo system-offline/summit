@@ -639,7 +639,9 @@ import SwiftUI
         }()
         syncKey.reason = syncReason
         var sf = syncKey.face; sf.lit = deck.synced; sf.badge = deck.synced && deck.master ? "crown.fill" : nil; sf.height = slim ? 22 : h; syncKey.face = sf
-        let masterReason = reason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil)
+        // (Beside one that plays, a deck that stands can't lead: the engine takes no MASTER there, so the key says so.)
+        let leads = deck.playing || deck.master ? nil : (0..<PerformModel.maxDecks).first { $0 != d && m.decks[$0].playing && m.decks[$0].bpm != nil }
+        let masterReason = reason ?? (deck.bpm == nil ? PerfS.syncNoBPM : leads.map(PerfS.masterStands))
         for (key, short, kh) in [(tMaster, !slim, slim ? CGFloat(22) : h), (fMaster, false, CGFloat(22))] {
             key.reason = masterReason
             var f = key.face; f.lit = deck.master; f.height = kh

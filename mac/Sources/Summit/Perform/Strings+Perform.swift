@@ -141,6 +141,7 @@ enum PerfS {
              : t("syncHelpTempo", "Sync: matches this deck's tempo to the master. It does not move the track. Press again to leave sync. While synced, the master's tempo fader leads. Settings › Perform screen › Sync matches. Controller: SYNC")
     }
     static var syncNoBPM: String { t("syncNoBPM", "This track has no BPM to sync with") }
+    static func masterStands(_ playing: Int) -> String { t("masterStands", "Deck {d} is playing: start this deck to make it the MASTER", ["d": deck(playing)]) }
     static var syncOtherEmpty: String { t("syncOtherEmpty", "Load a track on the other deck to sync to") }
     static var syncOtherNoBPM: String { t("syncOtherNoBPM", "The other deck's track has no BPM") }
     static var pflHelp: String { t("pflHelp", "Cue in phones: hear this deck in your headphones before the crowd does. Controller: the headphone button") }

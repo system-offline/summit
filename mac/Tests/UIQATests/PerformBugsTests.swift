@@ -85,6 +85,28 @@ extension UIQA {
         }
     }
 
+    /// Found by the robot DJ: MASTER on a deck that stands beside one that plays did nothing and didn't say so.
+    @Test func masterOnADeckThatStandsSaysWhyNot() async throws {
+        try await Self.withLibrary { h, _, m, _ in
+            await Self.load(h, m, "t0", 0); await Self.load(h, m, "t1", 1)
+            let deck = try #require(PerformSetTests.find(h.window.contentView, PKDeckView.self).first { $0.d == 1 && !$0.isHiddenOrVeiled })
+            let key = try #require(["tMaster", "fMaster"].compactMap { RobotScreenTests.part(deck, $0, PKKey.self) }.first { $0.window != nil && !$0.isHiddenOrVeiled })
+            #expect(key.reason == nil, "nothing plays: any deck can lead")
+            m.togglePlay(0)
+            await Self.wait(h) { m.decks[0].playing && key.reason != nil }
+            #expect(key.reason == PerfS.masterStands(0))
+            let shakes = m.shake[1]
+            key.click()
+            #expect(m.shake[1] != shakes, "a press says why not")
+            m.togglePlay(1)
+            await Self.wait(h) { m.decks[1].playing && key.reason == nil }
+            #expect(key.reason == nil)
+            key.click()
+            await Self.wait(h) { m.decks[1].master }
+            #expect(m.decks[1].master)
+        }
+    }
+
     /// D11: the message says "Hot cue A cleared": its Undo brings A back, not whatever was done last.
     @Test func undoOnAClearedPadRestoresThatPad() async throws {
         try await Self.withLibrary { h, app, m, _ in
