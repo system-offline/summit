@@ -415,7 +415,9 @@ impl Fs {
 }
 
 fn tempfile_dir() -> Result<PathBuf, String> {
-    let d = std::env::temp_dir().join(format!("summit-garmin-{}-{}", std::process::id(), crate::lan::now_s() as u64));
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("summit-garmin-{}-{}-{n}", std::process::id(), crate::lan::now_s() as u64));
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     Ok(d)
 }
