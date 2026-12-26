@@ -320,7 +320,8 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
             }
         }
         // Another place was asked for on top of a slip action: the shadow promises nothing any more.
-        if mem[d].shadow != Shadow::None && matches!(c, Some(Seek { .. } | Hotcue { action: HotcueAction::Trigger, .. } | Cue { down: true, .. } | CallCue { .. } | Jog { mode: JogMode::Seek, .. })) {
+        let empty = matches!(c, Some(Hotcue { index, .. }) if a.hotcues[index as usize].is_nan());
+        if !empty && mem[d].shadow != Shadow::None && matches!(c, Some(Seek { .. } | Hotcue { action: HotcueAction::Trigger, .. } | Cue { down: true, .. } | CallCue { .. } | Jog { mode: JogMode::Seek, .. })) {
             mem[d].shadow = Shadow::Unknown;
         }
         if over || mem[d].shadow == Shadow::Unknown && !slipping(b) {

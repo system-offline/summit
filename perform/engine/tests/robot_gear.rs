@@ -354,6 +354,7 @@ fn play(model: Model, steps: &[Step]) -> Vec<Seen> {
         b.screen(perform_engine::Command::Seek { deck: d, seconds: 10.0 });
     }
     b.crate_ = songs().to_vec();
+    b.screen(perform_engine::Command::SyncPhase { on: false }); // (as the app sets it)
     b.press("play", 0);
     b.press("play", 1);
     b.run(1.0);

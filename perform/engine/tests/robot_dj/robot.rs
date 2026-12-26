@@ -95,7 +95,8 @@ struct Hands {
 pub fn script(seed: u64, n: usize) -> Vec<Step> {
     let mut r = Rng::new(seed);
     let mut hands = [Hands::default(); TRACKS.len()];
-    let mut v = Vec::new();
+    // (SYNC as tempo only, the app's own setting, and with its hold on the beat.)
+    let mut v = vec![Step(Act::Cmd(Command::SyncPhase { on: seed % 2 == 0 }), 0)];
     let mut at = 0u8;
     while v.len() < n {
         // (A person works on one deck for a while.)
