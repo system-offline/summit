@@ -228,6 +228,8 @@ pub struct Deck {
     pub isolator: bool,
     /// 0 = EQ bypassed (all knobs flat: bit-exact input), 1 = EQ path. Crossfaded.
     eq_mix: Smooth,
+    /// The same EQ and filter again, for a stem effect's tail that the fader no longer carries (`fx::stem_tail`).
+    side: SideEq,
     iso: Isolator,
     dj: crate::djfilter::DjFilter,
 
@@ -550,6 +552,7 @@ impl Deck {
             eq_s: [Smooth::new(1.0, sr, 8.0); 3],
             isolator: true,
             eq_mix: Smooth::new(0.0, sr, 10.0),
+            side: SideEq { iso: Isolator::new(sr), dj: crate::djfilter::DjFilter::new(sr), was: [1.0, 1.0, 1.0, 0.0] },
             iso: {
                 let mut iso = Isolator::new(sr);
                 iso.set_low(crate::dsp::ISO_LOW_HZ, sr); // (the mixer starts in isolator mode)
@@ -1705,19 +1708,24 @@ impl Deck {
         self.eq_mix.set(if flat { 0.0 } else { 1.0 });
     }
     pub fn set_isolator(&mut self, on: bool) {
-        self.iso.set_low(if on { crate::dsp::ISO_LOW_HZ } else { crate::dsp::EQ_LOW_HZ }, self.sr as f32);
+        let hz = if on { crate::dsp::ISO_LOW_HZ } else { crate::dsp::EQ_LOW_HZ };
+        self.iso.set_low(hz, self.sr as f32);
+        self.side.iso.set_low(hz, self.sr as f32);
         self.isolator = on;
         (0..3).for_each(|b| self.set_eq(b, self.eq[b]));
     }
     pub fn set_filter(&mut self, v: f64) {
         self.filter = v.clamp(0.0, 1.0);
         self.dj.set_knob(self.filter);
+        self.side.dj.set_knob(self.filter);
     }
     pub fn set_filter_shape(&mut self, s: crate::djfilter::Shape) {
         self.dj.set_shape(s);
+        self.side.dj.set_shape(s);
     }
     pub fn set_filter_character(&mut self, c: crate::djfilter::Character) {
         self.dj.set_character(c);
+        self.side.dj.set_character(c);
     }
     pub fn set_pfl(&mut self, on: bool) {
         self.pfl = on;
@@ -3109,6 +3117,33 @@ impl Deck {
         self.dj.process(chunk);
     }
 
+    /// The EQ and filter as they are set, on a stem effect's tail that goes past the fader (one block).
+    pub fn side_eq(&mut self, x: &mut [f32]) {
+        // (The deck's own have moved over this block already: from where they were to where they are.)
+        let now = [self.eq_s[0].value, self.eq_s[1].value, self.eq_s[2].value, self.eq_mix.value];
+        let (was, n) = (std::mem::replace(&mut self.side.was, now), (x.len() / 2) as f32);
+        let mut at = 0;
+        for x in x.chunks_mut(2 * crate::dsp::EQ_BLOCK) {
+            let mut eq = [[0f32; 4]; crate::dsp::EQ_BLOCK];
+            for e in &mut eq[..x.len() / 2] {
+                at += 1;
+                *e = std::array::from_fn(|i| was[i] + (now[i] - was[i]) * (at as f32 / n));
+            }
+            crate::dsp::isolator_eq(&mut self.side.iso, x, &eq);
+            self.side.dj.process(x);
+        }
+    }
+    /// Nothing goes that way any more.
+    pub fn side_settle(&mut self) {
+        self.side.iso.reset();
+        self.side.dj.settle();
+    }
+    /// How far the way into the stretcher is ahead of what is heard, and how many of its frames go by per frame.
+    pub fn lane_lead(&self) -> (f64, f64) {
+        let speed = self.tempo() / self.lane_step();
+        (self.in_lat + self.out_lat * speed, speed)
+    }
+
     pub fn snap(&self) -> DeckSnap {
         let sr = self.sr;
         let t = self.track.as_ref();
@@ -3186,6 +3221,13 @@ impl Deck {
             sync_error_ms: f64::NAN,
         }
     }
+}
+
+struct SideEq {
+    iso: Isolator,
+    dj: crate::djfilter::DjFilter,
+    /// The EQ's gains (low, mid, high, how much of it) at the end of the last block.
+    was: [f32; 4],
 }
 
 /// [crashproof] Shortest loop the deck plays (frames, ~1.5 ms at 44.1 kHz): anything shorter is refused.

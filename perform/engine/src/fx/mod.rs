@@ -23,6 +23,7 @@ pub mod modulation;
 pub mod pump;
 pub mod reverb;
 pub mod smash;
+pub mod stem_tail;
 pub mod time;
 pub mod unit;
 
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 pub use build::{Build, BuildKind, BuildSnap, BuildState};
 pub use colour::ColourFx;
+pub use stem_tail::StemTail;
 pub use unit::FxUnit;
 
 /// Beat FX units: 0 = FX1, 1 = FX2, 2 = PAD FX (momentary, from pads).
