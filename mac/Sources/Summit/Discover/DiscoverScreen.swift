@@ -143,7 +143,7 @@ struct DiscoverScreen: View {
             selFar = []; selNear = []
         } catch {
             if browse.discover == nil { browse.discoverError = error.summitMessage }
-            model.toasts.error(error, prefix: L("nav.discover"))
+            if !model.coreFailed { model.toasts.error(error, prefix: L("nav.discover")) }   // (the failure screen says it, and what to do)
         }
         browse.discoverBusy = false
     }
