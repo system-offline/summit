@@ -139,6 +139,8 @@ pub struct Deck {
     /// and replaced sets waiting to be freed off the audio thread.
     pub grids: Option<Arc<GridSet>>,
     pub pending_grids: Option<(u64, Arc<GridSet>)>,
+    /// Stems that came while their track still waits for the one before to fall silent (their keeper holds them too).
+    pub pending_stems: Option<(u64, Arc<crate::stems::StemSet>)>,
     pub grid_garbage: [Option<Arc<GridSet>>; 2],
     /// [sync] Which grid this deck plays, loops, jumps, quantizes and syncs to.
     pub grid_mode: GridMode,
@@ -497,6 +499,7 @@ impl Deck {
             garbage: [None, None],
             grids: None,
             pending_grids: None,
+            pending_stems: None,
             grid_garbage: [None, None],
             grid_mode: GridMode::Static,
             sync_drive: false,
@@ -988,6 +991,9 @@ impl Deck {
                 None => {}
             }
             self.reset_for_new_track();
+            if let Some((_, set)) = self.pending_stems.take().filter(|(g, _)| *g == gen) {
+                self.take_stems(set);
+            }
         }
         if self.pending_unload {
             self.pending_unload = false;
@@ -1029,6 +1035,13 @@ impl Deck {
                     self.prime_stretch();
                 }
             }
+        }
+    }
+
+    /// The stems of the track that is here (of another length: not its own).
+    pub fn take_stems(&mut self, set: Arc<crate::stems::StemSet>) {
+        if self.track.as_ref().is_some_and(|t| t.frames.abs_diff(set.frames) <= 4096) {
+            self.stems.attach(set);
         }
     }
 

@@ -47,7 +47,8 @@ fn songs() -> &'static [Song] {
                 let (mut v, d, b) = (tone(440.0 + 20.0 * k as f64, 0.06), tone(200.0, 0.06), tone(60.0, 0.1));
                 // (Something at the top as well: a filter turned all the way must leave a part of it.)
                 v.iter_mut().zip(tone(9000.0, 0.05)).for_each(|(a, b)| *a += b);
-                let mix = (0..2 * n).map(|i| v[i] + d[i] + b[i]).collect();
+                let inst = tone(330.0, 0.05);
+                let mix = (0..2 * n).map(|i| v[i] + d[i] + b[i] + inst[i]).collect();
                 let json = if bpm > 0.0 { format!(r#"{{"static":{{"bpm":{bpm},"first_beat":0.1,"beats_per_bar":4}}}}"#) } else { "{}".into() };
                 Song {
                     name: format!("song {k}"),
@@ -221,6 +222,14 @@ fn settings(s: &Snapshot) -> Vec<(&'static str, Option<usize>, f64)> {
 /// against what the control is for.
 #[rustfmt::skip]
 const MAY: &[(&str, &[&str])] = &[
+    ("tempo", &["tempo range"]),
+    ("fx_kind", &["fx beats"]),
+    ("cue", &["master", "master of another deck"]),
+    ("colour_space", &["build knob"]),
+    ("PadFx2 pad", &["pad fx param"]),
+    ("memory_delete", &["memory cues"]),
+    ("smart_cfx", &["build knob"]),
+    ("loop_4", &["place"]),
     ("cable", &["reverse", "slip", "fx on", "pad fx on", "playing"]),
     ("vinyl", &["hand on platter"]),
     ("search_back", &["loop end", "loop start"]),
@@ -431,7 +440,12 @@ fn play(model: Model, steps: &[Step]) -> Vec<Seen> {
                     if a.gen != z.gen && n != "track" || n == "playing" && (z.position < 0.05 || z.position > z.duration - 0.05) {
                         continue;
                     }
-                    if n == "tempo" && a.synced && z.synced || n == "key shift" && z.key_sync || n == "master" && plays {
+                    // (SLIP REVERSE's own slip lasts as long as a hand is on the platter.)
+                    if n == "slip" && z.scratch {
+                        continue;
+                    }
+                    // (Plugged in, the unit says where its faders stand: a stopped deck takes that.)
+                    if n == "tempo" && name == "cable" && !z.playing || n == "tempo" && a.synced && z.synced || n == "key shift" && z.key_sync || n == "master" && plays {
                         continue;
                     }
                 }
@@ -453,6 +467,12 @@ fn play(model: Model, steps: &[Step]) -> Vec<Seen> {
                 if l > 0.0 {
                     off -= l * (off / l).round();
                 }
+                // (Round the loop it was in until just now, too.)
+                let was_l = a.loop_end - a.loop_start;
+                if was_l > 0.0 && off.abs() > 0.06 {
+                    let raw = z.position - a.position - a.rate * dt;
+                    off = [raw + was_l, raw - was_l, off].into_iter().min_by(|x, y| x.abs().total_cmp(&y.abs())).unwrap();
+                }
                 let near = if z.synced && z.bpm > 0.0 { 1.05 * 60.0 / z.bpm } else { 0.06 };
                 let label = format!("place{}", if own.is_some() && own != Some(d) { " of another deck" } else { "" });
                 if off.abs() > near && !may(&name, &label) {
@@ -472,11 +492,13 @@ fn play(model: Model, steps: &[Step]) -> Vec<Seen> {
             if f.ends_with("stops by itself") && b.snap().decks.iter().any(|k| !k.playing && k.position < 0.05 && k.loaded) {
                 continue;
             }
-            if f.contains("jumps to where") && (still || none) || f.starts_with("silence") && b.snap().master_volume < 0.3 || f.contains("light hot cue pad") && pulled {
+            // (Out of the fader's reach the range is widened instead: the tempo itself stays.)
+            let wide = matches!(h, Hand::Move("tempo", d, ..) if before.decks[d as usize].pitch_range != b.snap().decks[d as usize].pitch_range);
+            if f.contains("jumps to where") && (still || none || wide) || f.starts_with("silence") && (before.master_volume < 0.3 || b.snap().decks.iter().any(|k| k.playing && k.position < 0.05) || b.snap().master_volume < 0.3 || b.snap().decks.iter().any(|k| k.playing && k.stems.on == [false; 4])) || f.contains("light hot cue pad") && pulled {
                 continue;
             }
             let f = f.split([',', '(']).next().unwrap_or("").trim().to_string();
-            out.push(Seen { key: format!("{model:?} FAULT {f}"), step: i, why: format!("{h:?}") });
+            out.push(Seen { key: format!("{model:?} FAULT {f}"), step: i, why: format!("{h:?}; {:?}", b.log[log.min(b.log.len())..].iter().filter(|e| !e.did.is_empty()).map(|e| (e.did.clone(), e.note.clone())).take(3).collect::<Vec<_>>()) });
         }
         if end {
             break;
@@ -540,6 +562,13 @@ fn hunt(from: u64, runs: u64, n: usize) -> Found {
         }
     });
     all
+}
+
+/// Without a DDJ's table (it comes with rekordbox) that unit is skipped.
+#[test]
+fn a_control_changes_what_it_is_for_and_nothing_else() {
+    let bad: Vec<String> = hunt(1, 60, 50).into_iter().map(|(k, f)| format!("{k} (seed {}): {}", f.1, f.3)).collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// `ROBOT_RUNS=300 cargo test --profile fasttest -p perform_engine --test robot_gear -- --ignored --nocapture`

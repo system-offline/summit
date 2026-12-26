@@ -1322,8 +1322,11 @@ impl Core {
                 }
                 Msg::Stems { deck, gen, set } => {
                     let d = &mut self.decks[(deck as usize).min(DECKS - 1)];
-                    if d.gen == gen && d.track.as_ref().is_some_and(|t| t.frames.abs_diff(set.frames) <= 4096) {
-                        d.stems.attach(set);
+                    if d.pending_load_gen() == Some(gen) {
+                        // (They were dropped, and the app went on showing them as there.)
+                        d.pending_stems = Some((gen, set));
+                    } else if d.gen == gen {
+                        d.take_stems(set);
                     }
                 }
                 Msg::Double { deck, from, track, gen } => {
