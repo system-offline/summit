@@ -115,6 +115,15 @@ import SwiftUI
     private let rangeButton = PKRangeButton()
     private let resetButton = PKRangeButton()
 
+    // Rekordbox EXT MIXER (`slim = true`) deck body views
+    private let jogRing: PKJogRingView
+    private let headerMeta = PKLabel("", font: PKFont.mono(11), color: PKColor.text)
+    private let slimSlipKey = PKKey()
+    private let slimQKey = PKKey()
+    private let slimMTKey = PKKey()
+    private let slimRstKey = PKKey()
+    private var slimOnlyViews: [NSView] { [jogRing, headerMeta, slimSlipKey, slimQKey, slimMTKey, slimRstKey] }
+
     // drop target
     private let dropBar = CALayer()
     private var targeted = false { didSet { if targeted != oldValue { updateTarget() } } }
@@ -153,6 +162,7 @@ import SwiftUI
         rangePicker = PKRangePicker(d: d, model: model)
         padKey = PKPadModeKey(d: d); modePads = PKModePads(d: d, model: model)
         stateLine = PKDeckStateLine(d: d, model: model)
+        jogRing = PKJogRingView(d: d)
         weak var me: PKDeckView?
         gridIcon = PKIconButton("slider.horizontal.below.rectangle", size: 11, help: GES.deckHelp) {
             if let id = me?.model.trackIDs[d] { GridEditorWindows.shared.open(uid: id) }
@@ -392,6 +402,30 @@ import SwiftUI
         resetButton.action = { m.resetTempo(d) }
         for v in [tempoTitle, fader, pitchReadout, rangeButton, resetButton] as [NSView] { addSubview(v) }
 
+        // Rekordbox EXT MIXER (`slim`) deck body views
+        jogRing.model = m
+        slimSlipKey.face = PKKey.Face(title: PerfS.slipTitle, role: .toggle, color: PKColor.cyan, width: 44, height: 20, matte: true)
+        slimSlipKey.help = PerfS.slipHelp
+        slimSlipKey.onRefuse = refuse
+        slimSlipKey.action = { m.setSlip(d, !m.decks[d].slip) }
+
+        slimQKey.face = PKKey.Face(title: PerfS.quantizeTitle, role: .toggle, color: PKColor.cyan, width: 44, height: 20, matte: true)
+        slimQKey.help = PerfS.quantizeHelp
+        slimQKey.onRefuse = refuse
+        slimQKey.action = { m.setQuantize(d, !m.decks[d].quantize) }
+
+        slimMTKey.face = PKKey.Face(title: "MT", role: .toggle, color: PKColor.hex(0x2B7FFF), width: 44, height: 20, matte: true)
+        slimMTKey.help = PerfS.keylockHelp
+        slimMTKey.onRefuse = refuse
+        slimMTKey.action = { m.setKeylock(d, !m.decks[d].keylock) }
+
+        slimRstKey.face = PKKey.Face(title: PerfS.tempoResetTitle, role: .toggle, color: PKColor.cyan, width: 44, height: 20, matte: true)
+        slimRstKey.help = PerfS.tempoResetHelp
+        slimRstKey.onRefuse = refuse
+        slimRstKey.action = { m.resetTempo(d) }
+
+        for v in slimOnlyViews { v.isHidden = true; addSubview(v) }
+
         // drop target
         dropBar.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
         dropBar.backgroundColor = PKColor.deck(d).cgColor
@@ -422,24 +456,36 @@ import SwiftUI
         needsLayout = true
         refreshSoon()
     }
-    /// [mixfocus] External Hardware (`EXT MIXER`) mode hides software-only controls (tempo fader, loops/jump, feature
-    /// row, stems, overflow) while keeping high-contrast Rekordbox deck controls (PLAY, CUE, SYNC/MASTER/KEY, 8 flat
-    /// hot cue pads, signal meter, ON AIR bar, and state line). Switching back to `INT MIXER` restores every view.
+    /// [mixfocus] External Hardware (`EXT MIXER`) mode shows the Rekordbox-fidelity deck layout: compact 34 pt header
+    /// (numeral, 28×28 art, bold title, artist + orig BPM/Key, remaining, signal meter, SYNC + MASTER), full-width
+    /// overview + phrase ribbon, and ~96 pt deck body (circular CUE/PLAY + 84×84 jog ring + SLIP/Q/MT/RST stack +
+    /// 2×4 A–H hot cue table). Switching back to `INT MIXER` restores every view cleanly.
     private func slimChanged() {
+        let only = slimOnlyViews
         if slim {
-            var keep: [NSView] = [letter, onAirBadge, art, title, subtitle, pair, titleHit, bpm, bpmSub, fidelity, key, keySub, keyHit, signalMeter, gridIcon, eject,
-                                  overview, ribbon, elapsed, remaining, status, rate, section, stateLine,
-                                  cueKey, playKey, tRail, padRail, modePads, padKey]
-            if let light { keep.append(light) }
+            let keep: [NSView] = [letter, art, title, subtitle, titleHit, signalMeter, eject,
+                                  overview, ribbon, remaining,
+                                  cueKey, playKey, tRail, padRail, modePads, padKey] + only
             slimHid = subviews.filter { v in !v.isHidden && !keep.contains { $0 === v } }
             for v in slimHid { v.isHidden = true }
+            for v in only { show(v, true) }
+            letter.shadow = nil
+            padRail.gridColumns = 2
+            for p in pads { p.tableRow = true }
         } else {
             for v in slimHid { v.isHidden = false }
             slimHid = []
+            for v in only { show(v, false) }
+            let glow = NSShadow()
+            glow.shadowColor = PKColor.deck(d).withAlphaComponent(0.7)
+            glow.shadowBlurRadius = 6; glow.shadowOffset = .zero
+            letter.shadow = glow
+            padRail.gridColumns = 0
+            for p in pads { p.tableRow = false }
         }
         stateLine.omitTransport = slim
-        stateLine.isHidden = !slim
-        stateLine.live = slim
+        stateLine.isHidden = true
+        stateLine.live = false
         modeChanged()
     }
     private var refreshQueued = false
@@ -488,21 +534,24 @@ import SwiftUI
         // header
         art.cache = app?.art
         art.set(id: id)
+        letter.set(performDeckLetter(d),
+                   color: slim ? (deck.playing ? PKColor.deck(d) : PKColor.muted) : PKColor.deck(d),
+                   font: slim ? Typo.nsMono(12, weight: .semibold) : PKFont.display(15))
         let titleText: String = {
             if let t = track { return t.title.isEmpty ? PerfS.untitled : t.title }
             if let lid = m.loadingIDs[d], let t = library?.track(id: lid) { return t.title }
             return PerfS.emptyDeck
         }()
-        title.set(titleText, color: deck.loaded ? PKColor.hi : PKColor.muted)
+        title.set(titleText, color: deck.loaded ? PKColor.hi : PKColor.muted, font: slim ? PKFont.body(13.5, .bold) : PKFont.body(13, .semibold))
         let sub: String = loading ? PerfS.loading : m.deckErrors[d].map { PerfS.wouldntPlay($0) } ?? track?.artist ?? PerfS.emptyDeckHint
         n.emptyHint = sub == PerfS.emptyDeckHint
-        subtitle.set(sub)
+        subtitle.set(sub, font: slim ? PKFont.body(11) : PKFont.body(11.5))
         titleHit.toolTip = id == nil ? PerfS.emptyDeckHint : (titleText + "\n" + PerfS.dragDeckHelp)
         title.setAccessibilityValue(titleText)
         pair.refresh(app: app)
         bpm.font = slim ? Typo.nsMono(20, weight: .semibold) : PKFont.mono(compact ? 14 : 17)
         rate.font = PKFont.mono(slim ? 10 : 11)
-        remaining.font = .monospacedDigitSystemFont(ofSize: slim ? 14 : 12, weight: slim ? .semibold : .medium)
+        remaining.font = .monospacedDigitSystemFont(ofSize: slim ? 12.5 : 12, weight: slim ? .semibold : .medium)
         onAirBadge.set(loaded: deck.loaded, playing: deck.playing, looping: deck.loopBeats != nil, color: PKColor.deck(d))
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if onAirBar.superlayer == nil { layer?.addSublayer(onAirBar) }
@@ -521,6 +570,10 @@ import SwiftUI
         }
         let k = m.key(of: d)
         key.set(k.key ?? "—")
+        var metaParts: [String] = []
+        if let origBPM = deck.bpm { metaParts.append(String(format: "%.2f", origBPM)) }
+        if let ks = k.key, !ks.isEmpty { metaParts.append(ks) }
+        headerMeta.set(metaParts.joined(separator: "  "), color: deck.loaded ? PKColor.hi.withAlphaComponent(0.82) : PKColor.faint, font: PKFont.mono(11))
         if let sh = k.shifted {
             keySub.set("→ \(sh)", color: PKColor.cyan, font: PKFont.mono(9.5))
             keySub.toolTip = PerfS.keyShiftHelp(Int(k.semitones.rounded()))
@@ -544,11 +597,19 @@ import SwiftUI
         let atCue = deck.atCue
         let cueBlink = reason == nil && deck.loaded && !deck.playing && !atCue
         var cf = cueKey.face
-        cf.lit = atCue; cf.blink = cueBlink; cf.height = h; cf.enabled = reason == nil
+        cf.lit = atCue; cf.blink = cueBlink; cf.enabled = reason == nil
+        cf.circular = slim
+        cf.color = slim ? PKColor.hex(0xF5A623) : PKColor.cue
+        cf.width = slim ? 34 : cf.width
+        cf.height = slim ? 34 : h
         cueKey.face = cf
         playKey.reason = reason
         var pf = playKey.face
-        pf.icon = deck.playing ? "pause.fill" : "play.fill"; pf.lit = deck.playing; pf.blink = deck.loaded && !deck.playing; pf.height = h
+        pf.icon = deck.playing ? "pause.fill" : "play.fill"; pf.lit = deck.playing; pf.blink = deck.loaded && !deck.playing
+        pf.circular = slim
+        pf.color = slim ? PKColor.hex(0x32C458) : PKColor.deck(d)
+        pf.width = slim ? 34 : pf.width
+        pf.height = slim ? 34 : h
         playKey.face = pf
         let syncReason: String? = {
             if let r = reason { return r }
@@ -559,11 +620,12 @@ import SwiftUI
             return nil
         }()
         syncKey.reason = syncReason
-        var sf = syncKey.face; sf.lit = deck.synced; sf.badge = deck.synced && deck.master ? "crown.fill" : nil; sf.height = h; syncKey.face = sf
+        var sf = syncKey.face; sf.lit = deck.synced; sf.badge = deck.synced && deck.master ? "crown.fill" : nil; sf.height = slim ? 22 : h; syncKey.face = sf
         let masterReason = reason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil)
-        for (key, short, kh) in [(tMaster, true, h), (fMaster, false, CGFloat(22))] {
+        for (key, short, kh) in [(tMaster, !slim, slim ? CGFloat(22) : h), (fMaster, false, CGFloat(22))] {
             key.reason = masterReason
             var f = key.face; f.lit = deck.master; f.height = kh
+            f.color = (key === tMaster && slim) ? PKColor.cue : PKColor.green
             f.title = short ? "" : PerfS.masterTitle; f.icon = short ? "crown" : nil
             key.face = f
         }
@@ -572,6 +634,17 @@ import SwiftUI
         var tqf = tQKey.face; tqf.lit = deck.quantize; tqf.height = slim ? 22 : h; tQKey.face = tqf
         tResetKey.reason = offReason
         var trf = tResetKey.face; trf.lit = m.decks.knobs(d).pitchOn; trf.height = slim ? 22 : h; tResetKey.face = trf
+
+        // Rekordbox EXT MIXER mode stack (SLIP / Q / MT / RST)
+        slimSlipKey.reason = reason
+        var ssf = slimSlipKey.face; ssf.lit = deck.slip; slimSlipKey.face = ssf
+        slimQKey.reason = offReason
+        var sqf = slimQKey.face; sqf.lit = deck.quantize; slimQKey.face = sqf
+        slimMTKey.reason = offReason
+        var smf = slimMTKey.face; smf.lit = deck.keylock; slimMTKey.face = smf
+        slimRstKey.reason = offReason
+        var srf = slimRstKey.face; srf.lit = m.decks.knobs(d).pitchOn || m.decks.knobs(d).pitchPickup; slimRstKey.face = srf
+        if slim { jogRing.render(m) }
         pflKey.reason = offReason
         var plf = pflKey.face; plf.lit = deck.pfl; plf.height = h; pflKey.face = plf
         lockIcon.reason = offReason
@@ -614,7 +687,8 @@ import SwiftUI
         for (i, p) in pads.enumerated() {
             p.at = deck.hotcues[i]
             p.reason = reason
-            p.compact = four
+            p.tableRow = slim
+            p.compact = four && !slim
         }
 
         if let k = n.padMode {
@@ -672,45 +746,75 @@ import SwiftUI
         let padV: CGFloat = dense ? 4 : compact ? 6 : Tokens.s2
         let colW: CGFloat = compact ? 34 : 42
         let left = d % 2 == 0
-        if slim {   // [mixfocus] External Hardware (`EXT MIXER`) Rekordbox Classic 4-deck layout: no tempo slider, full-width overview, compact CUE/PLAY/SYNC/MASTER/KEY + 8 flat hot cues on one row
-            let cw = max(W - 2 * padH, 0), gap: CGFloat = four ? 4 : 6
+        if slim {   // [mixfocus] External Hardware (`EXT MIXER`) TRUE Rekordbox-fidelity deck layout
+            let padX: CGFloat = 8
+            let padTop: CGFloat = four ? 3 : 6
+            let padBot: CGFloat = four ? 4 : 6
+            let cw = max(W - 2 * padX, 0)
             let onAirH: CGFloat = s.playing ? 3 : 2
-            var y = padV + onAirH   // leave room for crisp top ON AIR accent bar
-            y += layoutHeader(x: padH, y: y, w: cw) + gap
-            let oh = Self.overviewHeight(four: four, compact: compact, tall: tallOverview)
-            place(overview, CGRect(x: padH, y: y, width: cw, height: oh))
-            place(ribbon, CGRect(x: padH, y: y + oh + 1, width: cw, height: 3))
-            y += oh + gap
-            // Compact bottom row: CUE · PLAY · [SYNC|MASTER|KEY] on left, 8 flat hot cue pads on right; stateLine if room or on overflow
-            let bh: CGFloat = 22
-            var cf = cueKey.face; cf.width = 36; cf.height = 18; cueKey.face = cf
-            var pf = playKey.face; pf.width = 36; pf.height = 18; playKey.face = pf
-            var tqf = tQKey.face; tqf.height = bh; tQKey.face = tqf
-            var trf = tResetKey.face; trf.height = bh; tResetKey.face = trf
-            tRail.set([syncKey, tMaster, tQKey, tResetKey] + (s.hideLock ? [] : [lockIcon]))
-            show(cueKey, true); show(playKey, true); show(tRail, true)
-            show(elapsed, false); show(status, false); show(section, false)
+            var y = onAirH + padTop
+
+            // 1. Deck Header (34 pt)
+            y += layoutSlimHeader(x: padX, y: y, w: cw) + 4
+
+            // 2. Full-Width Overview (28 pt, or 56 pt if tallOverview) + Phrase Ribbon (7 pt) = 36 pt
+            let oh: CGFloat = tallOverview ? 56 : 28
+            let ribH: CGFloat = 7
+            place(overview, CGRect(x: padX, y: y, width: cw, height: oh))
+            place(ribbon, CGRect(x: padX, y: y + oh + 1, width: cw, height: ribH))
+            y += oh + 1 + ribH + (four ? 5 : 8)
+
+            // 3. Rekordbox Deck Body (~90–96 pt tall)
+            let bodyH = max(H - y - padBot, 84)
+            let bodyMidY = y + bodyH / 2
+
+            // Left Transport: stacked circular 34×34 CUE above 34×34 PLAY
+            var cf = cueKey.face; cf.circular = true; cf.width = 34; cf.height = 34; cueKey.face = cf
+            var pf = playKey.face; pf.circular = true; pf.width = 34; pf.height = 34; playKey.face = pf
+            show(cueKey, true); show(playKey, true)
+            let btnSize: CGFloat = 34
+            let btnGap: CGFloat = 6
+            let stackH = btnSize * 2 + btnGap
+            let stackY = (bodyMidY - stackH / 2).rounded()
+            var lx = padX
+            place(cueKey, CGRect(x: lx, y: stackY, width: btnSize, height: btnSize))
+            place(playKey, CGRect(x: lx, y: stackY + btnSize + btnGap, width: btnSize, height: btnSize))
+            lx += btnSize + 8
+
+            // Circular 84×84 Jog / Status Ring right beside CUE / PLAY
+            let jogSize: CGFloat = min(PKJogRingView.idealSize, bodyH)
+            show(jogRing, true)
+            place(jogRing, CGRect(x: lx, y: (bodyMidY - jogSize / 2).rounded(), width: jogSize, height: jogSize))
+            lx += jogSize + 10
+
+            // Center-Left Mode Stack: 4 sharp 0px buttons (SLIP / Q / MT / RST)
+            let modeW: CGFloat = 44
+            let modeGap: CGFloat = 3
+            let modeBtnH: CGFloat = min(20, ((bodyH - modeGap * 3) / 4).rounded(.down))
+            let modeTotalH = modeBtnH * 4 + modeGap * 3
+            var my = (bodyMidY - modeTotalH / 2).rounded()
+            for k in [slimSlipKey, slimQKey, slimMTKey, slimRstKey] {
+                var f = k.face; f.width = modeW; f.height = modeBtnH; k.face = f
+                show(k, true)
+                place(k, CGRect(x: lx, y: my, width: modeW, height: modeBtnH))
+                my += modeBtnH + modeGap
+            }
+            lx += modeW + 10
+
+            // Right 2-Column × 4-Row A–H Hot Cue Table
+            show(elapsed, false); show(status, false); show(section, false); show(stateLine, false)
             let unitPads = s.padMode != nil, other = unitPads && s.padMode != .hotCue
             show(padRail, !other); show(modePads, other); show(padKey, unitPads)
-            for p in pads { p.compact = true }
-            let rowY = min(y, H - padV - bh)
-            var lx = padH
-            place(cueKey, CGRect(x: lx, y: rowY, width: cueKey.idealWidth, height: bh)); lx += cueKey.idealWidth + 4
-            place(playKey, CGRect(x: lx, y: rowY, width: playKey.idealWidth, height: bh)); lx += playKey.idealWidth + 6
-            place(tRail, CGRect(x: lx, y: rowY, width: tRail.idealWidth, height: bh)); tRail.needsLayout = true; lx += tRail.idealWidth + 8
-            // Reserve right half+ for 8 scannable hot cue pads (badge + mm:ss), and show stateLine between rail and pads when room permits
-            let padsW = min(max(cw * 0.56, 360), max(padH + cw - lx, 0))
-            let px0 = padH + cw - padsW
-            let stateRoom = px0 - lx - 8
-            show(stateLine, stateRoom >= 60)
-            if stateRoom >= 60 {
-                place(stateLine, CGRect(x: lx, y: rowY + ((bh - PerformFocus.stateLineHeight) / 2).rounded(), width: stateRoom, height: PerformFocus.stateLineHeight))
-            }
+            for p in pads { p.tableRow = true; p.compact = false }
+            padRail.gridColumns = 2; padRail.gridRowGap = 2; padRail.gridColGap = 6
+            let tableH = min(bodyH, 4 * 21 + 3 * 2)   // 90 pt ideal (4 × 21 pt + 3 × 2 pt gap)
+            let tableY = (bodyMidY - tableH / 2).rounded()
             let kw = unitPads ? PKPadModeKey.oneLine + 4 : 0
-            if unitPads { place(padKey, CGRect(x: px0, y: rowY, width: PKPadModeKey.oneLine, height: bh)) }
+            if unitPads { place(padKey, CGRect(x: lx, y: tableY, width: PKPadModeKey.oneLine, height: 22)) }
             let pr = other ? modePads : padRail
-            place(pr, CGRect(x: px0 + kw, y: rowY, width: max(padsW - kw, 0), height: bh))
+            place(pr, CGRect(x: lx + kw, y: tableY, width: max(padX + cw - lx - kw, 0), height: tableH))
             pr.needsLayout = true
+
             CATransaction.begin(); CATransaction.setDisableActions(true)
             onAirBar.frame = CGRect(x: 0, y: 0, width: W, height: onAirH)
             dropBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
@@ -814,6 +918,81 @@ import SwiftUI
         show(resetButton, true)
         let rbw = resetButton.idealWidth
         place(resetButton, CGRect(x: (mid - rbw / 2).rounded(), y: y, width: rbw, height: btnH))
+    }
+
+    /// Rekordbox `EXT MIXER` (`slim = true`) 34 pt deck header:
+    /// Left: Deck numeral (`1`–`4`), `28×28` square album art, bold `13.5 pt` Title over muted `11 pt` Artist + inline original BPM & Camelot Key (`121.00  9B`).
+    /// Right: Remaining time (`-04:28.5`), signal meter, `SYNC` + `MASTER` toggle keys, and compact eject when loaded.
+    private func layoutSlimHeader(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
+        let hh: CGFloat = 34
+        func cy(_ h: CGFloat) -> CGFloat { y + ((hh - h) / 2).rounded() }
+
+        // Right-aligned controls: [eject] [SYNC | MASTER] [signalMeter] [remaining]
+        var r = x + w
+        show(eject, s.hasID)
+        if s.hasID {
+            r -= 22
+            place(eject, CGRect(x: r, y: cy(22), width: 22, height: 22))
+            r -= 6
+        }
+        tRail.set([syncKey, tMaster])
+        tRail.uiAnchor("perf.syncmaster.\(d)")
+        tMaster.uiAnchor("perf.master.\(d)")
+        show(tRail, true)
+        let railW = tRail.idealWidth
+        r -= railW
+        place(tRail, CGRect(x: r, y: cy(22), width: railW, height: 22))
+        tRail.needsLayout = true
+        r -= 8
+
+        let sigW = PKDeckSignalMeter.idealWidth
+        show(signalMeter, true)
+        r -= sigW
+        place(signalMeter, CGRect(x: r, y: cy(PKDeckSignalMeter.idealHeight), width: sigW, height: PKDeckSignalMeter.idealHeight))
+        r -= 8
+
+        let remW: CGFloat = 66
+        show(remaining, true)
+        r -= remW
+        place(remaining, CGRect(x: r, y: cy(16), width: remW, height: 16))
+        r -= 10
+
+        // Left side: numeral (14 pt) + 28×28 square art + Title / (Artist + orig BPM & Key)
+        var lx = x
+        let numW: CGFloat = 14
+        letter.place(in: CGRect(x: lx, y: y + 2, width: numW, height: 14))
+        lx += numW + 4
+
+        let artSize: CGFloat = 28
+        show(art, true)
+        place(art, CGRect(x: lx, y: cy(artSize), width: artSize, height: artSize))
+        lx += artSize + 8
+
+        let tw = max(r - lx, 0)
+        let titleH = PKFont.box(PKFont.body(13.5, .bold))
+        let subH = PKFont.box(PKFont.body(11))
+        let blockH = titleH + 1 + subH
+        let ty = cy(blockH)
+        title.place(in: CGRect(x: lx, y: ty, width: min(title.ideal.width, tw), height: titleH))
+
+        let sy = ty + titleH + 1
+        let metaW = headerMeta.stringValue.isEmpty ? 0 : headerMeta.ideal.width
+        let showMeta = metaW > 0 && tw >= metaW + 24
+        show(headerMeta, showMeta)
+        let subRoom = max(tw - (showMeta ? metaW + 10 : 0), 0)
+        if s.emptyHint {
+            let long = PerfS.emptyDeckHint
+            let txt = PKFont.width(long, PKFont.body(11)) <= subRoom ? long : PerfS.emptyDeckHintShort
+            subtitle.set(txt, font: PKFont.body(11))
+        }
+        let subW = min(subtitle.ideal.width, subRoom)
+        subtitle.place(in: CGRect(x: lx, y: sy, width: subW, height: subH))
+        if showMeta {
+            let metaH = headerMeta.ideal.height
+            headerMeta.place(in: CGRect(x: lx + subW + 10, y: sy + ((subH - metaH) / 2).rounded(), width: metaW, height: metaH))
+        }
+        place(titleHit, CGRect(x: lx, y: ty, width: tw, height: blockH))
+        return hh
     }
 
     /// Header: picks the first level whose ideal width fits (0 everything, 1 no art, 2 no light strip, 3 no grid icon).
@@ -989,8 +1168,8 @@ import SwiftUI
         let showGridT = (four || compact) && !s.hideGrid
         func setup(_ v: V) -> CGFloat {
             let kw: CGFloat = v.compactRow || v.smallKeys ? 38 : 44
-            var cf = cueKey.face; cf.width = kw; cueKey.face = cf
-            var pf = playKey.face; pf.width = kw; playKey.face = pf
+            var cf = cueKey.face; cf.circular = false; cf.color = PKColor.cue; cf.width = kw; cueKey.face = cf
+            var pf = playKey.face; pf.circular = false; pf.color = PKColor.deck(d); pf.width = kw; playKey.face = pf
             let iconLock = v.compactRow || v.keylockIcon
             tRail.set([syncKey] + (showMaster ? [tMaster, tQKey] : []) + [pflKey] + (s.hideLock ? [] : [iconLock ? lockIcon : lockWord]))
             rangePicker.label = v.rangeLabel
