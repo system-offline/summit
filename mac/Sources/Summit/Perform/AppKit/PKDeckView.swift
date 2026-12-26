@@ -68,6 +68,7 @@ import SwiftUI
     private let tRail = PKRail()
     private let syncKey = PKKey()
     private let tMaster = PKKey()
+    private let tQKey = PKKey()
     private let pflKey = PKKey()
     private let lockIcon = PKKey()
     private let lockWord = PKKey()
@@ -256,6 +257,12 @@ import SwiftUI
             k.onRefuse = refuse
             k.action = { m.makeMaster(d) }
         }
+        for k in [tQKey, qKey] {
+            k.face = PKKey.Face(title: PerfS.quantizeTitle, role: .toggle, color: PKColor.cyan, height: 22)
+            k.help = PerfS.quantizeHelp
+            k.onRefuse = refuse
+            k.action = { m.setQuantize(d, !m.decks[d].quantize) }
+        }
         pflKey.face = PKKey.Face(icon: "headphones", role: .toggle, color: PKColor.cyan)
         pflKey.help = PerfS.pflHelp
         pflKey.onRefuse = refuse
@@ -280,10 +287,6 @@ import SwiftUI
         slipKey.help = PerfS.slipHelp
         slipKey.onRefuse = refuse
         slipKey.action = { m.setSlip(d, !m.decks[d].slip) }
-        qKey.face = PKKey.Face(title: PerfS.quantizeTitle, role: .toggle, color: PKColor.tube, height: 22)
-        qKey.help = PerfS.quantizeHelp
-        qKey.onRefuse = refuse
-        qKey.action = { m.setQuantize(d, !m.decks[d].quantize) }
         fRail.set([slipKey, qKey, fMaster])
         memPrev.face = PKKey.Face(icon: "chevron.left", width: 24, height: 22)
         memPrev.help = PerfS.memoryHelp
@@ -544,6 +547,8 @@ import SwiftUI
             key.face = f
         }
         let offReason = audioOn ? nil : PerfS.audioOffHint
+        tQKey.reason = offReason
+        var tqf = tQKey.face; tqf.lit = deck.quantize; tqf.height = slim ? 22 : h; tQKey.face = tqf
         pflKey.reason = offReason
         var plf = pflKey.face; plf.lit = deck.pfl; plf.height = h; pflKey.face = plf
         lockIcon.reason = offReason
@@ -655,7 +660,8 @@ import SwiftUI
             let bh: CGFloat = 22
             var cf = cueKey.face; cf.width = 36; cf.height = 18; cueKey.face = cf
             var pf = playKey.face; pf.width = 36; pf.height = 18; playKey.face = pf
-            tRail.set([syncKey, tMaster] + (s.hideLock ? [] : [lockIcon]))
+            var tqf = tQKey.face; tqf.height = bh; tQKey.face = tqf
+            tRail.set([syncKey, tMaster, tQKey] + (s.hideLock ? [] : [lockIcon]))
             show(cueKey, true); show(playKey, true); show(tRail, true)
             show(elapsed, false); show(rate, false); show(status, false); show(section, false)
             let unitPads = s.padMode != nil, other = unitPads && s.padMode != .hotCue
@@ -941,7 +947,7 @@ import SwiftUI
             var cf = cueKey.face; cf.width = kw; cueKey.face = cf
             var pf = playKey.face; pf.width = kw; playKey.face = pf
             let iconLock = v.compactRow || v.keylockIcon
-            tRail.set([syncKey] + (showMaster ? [tMaster] : []) + [pflKey] + (s.hideLock ? [] : [iconLock ? lockIcon : lockWord]))
+            tRail.set([syncKey] + (showMaster ? [tMaster, tQKey] : []) + [pflKey] + (s.hideLock ? [] : [iconLock ? lockIcon : lockWord]))
             rangePicker.label = v.rangeLabel
             rangePicker.narrow = v.smallKeys
             var items: [CGFloat] = [cueKey.idealWidth + 6 + playKey.idealWidth, tRail.idealWidth]
