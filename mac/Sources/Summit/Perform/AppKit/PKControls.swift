@@ -59,6 +59,10 @@ import SwiftUI
         var heroKey = false
         /// CUE held down: the hero fill.
         var filled = false
+        /// Rekordbox circular transport button (34×34 CUE / PLAY).
+        var circular = false
+        /// Standalone matte dark hardware key (SLIP / Q / MT / RST stack).
+        var matte = false
     }
 
     var face = Face() {
@@ -129,12 +133,13 @@ import SwiftUI
     /// The width the key takes (SwiftUI: fixed width, else label + padding, at least 22 / 28; hero keys at least
     /// `width`, growing for a longer label).
     static func width(_ f: Face) -> CGFloat {
+        if f.circular { return f.width ?? f.height }
         if f.hero { return max(f.width ?? 44, labelWidth(f) + 16) }
         if let w = f.width { return max(w, f.height < 24 ? 22 : 28) }
         let pad: CGFloat = f.height < 24 || f.title.count == 1 ? 6 : 8
         return max(labelWidth(f) + 2 * pad, f.height < 24 ? 22 : 28)
     }
-    static func height(_ f: Face) -> CGFloat { f.hero ? f.height + 4 : f.height }
+    static func height(_ f: Face) -> CGFloat { f.circular ? f.height : f.hero ? f.height + 4 : f.height }
     /// [r32] Measured once per face (each layout of a deck asked every key several times).
     private var ideal: CGFloat?
     var idealWidth: CGFloat { if let w = ideal { return w }; let w = measuredWidth; ideal = w; return w }
@@ -156,7 +161,44 @@ import SwiftUI
     func drawKey(blinkOn: Bool) {
         let f = face
         let b = bounds
-        if f.hero {
+        if f.circular {
+            let ringOn = f.lit || (f.blink && blinkOn)
+            let solidFill = f.filled || pressed || (f.role == .play && f.lit)
+            let discRect = b.insetBy(dx: 1.5, dy: 1.5)
+            let circle = NSBezierPath(ovalIn: discRect)
+            if solidFill {
+                f.color.setFill()
+                circle.fill()
+            } else {
+                let bg = f.lit ? f.color.withAlphaComponent(0.16) : hover && f.enabled ? PKColor.hex(0x1C2029) : PKColor.hex(0x11141B)
+                bg.setFill()
+                circle.fill()
+            }
+            let ringColor: NSColor = solidFill
+                ? f.color
+                : ringOn ? f.color
+                : f.blink ? f.color.withAlphaComponent(0.28)
+                : f.enabled ? f.color.withAlphaComponent(0.45)
+                : f.color.withAlphaComponent(0.22)
+            NSGraphicsContext.saveGraphicsState()
+            if solidFill || f.lit {
+                let s = NSShadow()
+                s.shadowColor = f.color.withAlphaComponent(solidFill ? 0.55 : 0.4)
+                s.shadowBlurRadius = 5
+                s.shadowOffset = .zero
+                s.set()
+            }
+            ringColor.setStroke()
+            circle.lineWidth = solidFill || ringOn ? 2.0 : 1.5
+            circle.stroke()
+            NSGraphicsContext.restoreGraphicsState()
+            let fg: NSColor = solidFill
+                ? PKContrast.on(f.color, alpha: 1.0)
+                : ringOn ? PKColor.hi
+                : hover && f.enabled ? PKColor.hi
+                : f.enabled ? PKColor.tube : PKColor.faint
+            drawLabel(fg, in: b)
+        } else if f.hero {
             let ringOn = f.lit || (f.blink && blinkOn)
             let fg: NSColor = f.filled ? PKColor.ink : f.lit ? PKColor.hi : ringOn ? f.color : hover && f.enabled ? PKColor.hi : PKColor.tube
             let fill: NSColor? = f.filled ? f.color : pressed ? f.color.withAlphaComponent(0.3) : f.lit ? f.color.withAlphaComponent(0.14) : hover && f.enabled ? PKColor.tint(0.06) : nil
@@ -184,7 +226,8 @@ import SwiftUI
                 ? f.color.withAlphaComponent(toggleAlpha)
                 : pressed ? f.color.withAlphaComponent(0.34)
                 : f.lit ? f.color.withAlphaComponent(0.18)
-                : live ? PKColor.tint(0.06) : nil
+                : live ? (f.matte ? PKColor.hex(0x232834) : PKColor.tint(0.06))
+                : f.matte ? PKColor.hex(0x181C24) : nil
             if let fill { fill.setFill(); b.fill() }
             if ledOn && !solidToggle {
                 NSGraphicsContext.saveGraphicsState()
@@ -199,7 +242,7 @@ import SwiftUI
             }
             NSGraphicsContext.restoreGraphicsState()
             if !inRail {
-                (solidToggle ? f.color : PKColor.railBorder).setStroke()
+                (solidToggle ? f.color : f.matte ? PKColor.hex(0x2B313E) : PKColor.railBorder).setStroke()
                 let o = NSBezierPath(rect: b.insetBy(dx: 0.5, dy: 0.5)); o.lineWidth = 1; o.stroke()
             }
             drawLabel(fg, in: b)
@@ -350,6 +393,10 @@ import SwiftUI
     private let border = CALayer()
     /// Pads: equal widths filling the rail.
     var fill = false
+    /// When > 1 (e.g. 2 for Rekordbox 2-col × 4-row A–H hot cue table), lays keys out in column-major grid.
+    var gridColumns = 0 { didSet { if gridColumns != oldValue { needsLayout = true } } }
+    var gridRowGap: CGFloat = 2
+    var gridColGap: CGFloat = 6
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -383,6 +430,26 @@ import SwiftUI
     override func layout() {
         super.layout()
         let ks = shown
+        if gridColumns > 1, !ks.isEmpty {
+            let cols = gridColumns
+            let rows = max((ks.count + cols - 1) / cols, 1)
+            let totalColGap = gridColGap * CGFloat(cols - 1)
+            let totalRowGap = gridRowGap * CGFloat(rows - 1)
+            let colW = ((bounds.width - totalColGap) / CGFloat(cols)).rounded(.down)
+            let rowH = ((bounds.height - totalRowGap) / CGFloat(rows)).rounded(.down)
+            for (i, k) in ks.enumerated() {
+                let col = i / rows
+                let row = i % rows
+                let x = CGFloat(col) * (colW + gridColGap)
+                let w = col == cols - 1 ? max(bounds.width - x, 0) : colW
+                let y = CGFloat(row) * (rowH + gridRowGap)
+                place(k, CGRect(x: x, y: y, width: w, height: max(rowH, 0)))
+            }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            border.isHidden = true
+            CATransaction.commit()
+            return
+        }
         var x: CGFloat = 0
         if fill, !ks.isEmpty {
             let w = bounds.width / CGFloat(ks.count)
@@ -398,6 +465,7 @@ import SwiftUI
             }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        border.isHidden = false
         border.frame = bounds
         if border.superlayer !== layer || layer?.sublayers?.last !== border { layer?.addSublayer(border) }
         CATransaction.commit()
@@ -416,6 +484,8 @@ import SwiftUI
     var at: Double? { didSet { if at != oldValue { needsDisplay = true; updateTip() } } }
     var reason: String? { didSet { if reason != oldValue { alphaValue = reason == nil ? 1 : 0.38; needsDisplay = true } } }
     var compact = false { didSet { if compact != oldValue { needsDisplay = true } } }
+    /// Rekordbox 2×4 table row style: dark graphite row with 18×18 solid letter badge flush-left + tabular timestamp.
+    var tableRow = false { didSet { if tableRow != oldValue { needsDisplay = true } } }
     private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
     private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
     private let c: NSColor
@@ -458,6 +528,47 @@ import SwiftUI
         let b = bounds
         let live = hover && reason == nil
         let num = performPadLetter(i)
+        if tableRow {
+            let bg: NSColor = {
+                if let _ = at {
+                    if pressed { return c.withAlphaComponent(0.32) }
+                    return live ? PKColor.hex(0x1E232E) : PKColor.hex(0x161920)
+                }
+                if pressed { return c.withAlphaComponent(0.18) }
+                return live ? PKColor.hex(0x1A1E27) : PKColor.hex(0x12151B)
+            }()
+            bg.setFill()
+            b.fill()
+            let stroke = at != nil ? PKColor.hex(0x272D3A) : PKColor.hex(0x1E222B)
+            stroke.setStroke()
+            let borderPath = NSBezierPath(rect: b.insetBy(dx: 0.5, dy: 0.5))
+            borderPath.lineWidth = 1
+            borderPath.stroke()
+
+            let badgeSize: CGFloat = min(18, max(b.height - 2, 12))
+            let badgeY = ((b.height - badgeSize) / 2).rounded()
+            let badgeRect = CGRect(x: 1.5, y: badgeY, width: badgeSize, height: badgeSize)
+            let nf = PKFont.label(10)
+            let nw = PKFont.width(num, nf)
+            if let at {
+                let badgeAlpha: CGFloat = pressed ? 1.0 : live ? 0.98 : 0.94
+                c.withAlphaComponent(badgeAlpha).setFill()
+                badgeRect.fill()
+                let badgeInk = PKContrast.on(c, alpha: Double(badgeAlpha))
+                PKDraw.text(num, nf, color: badgeInk, x: (badgeRect.midX - nw / 2).rounded(.toNearestOrEven), midY: badgeRect.midY)
+                let ts = Self.mmss(at)
+                let tf = PKFont.mono(11)
+                let tx = badgeRect.maxX + 8
+                if tx + 20 <= b.width {
+                    PKDraw.text(ts, tf, color: PKColor.hi, x: tx, midY: b.midY)
+                }
+            } else {
+                PKColor.hex(0x1B1F28).setFill()
+                badgeRect.fill()
+                PKDraw.text(num, nf, color: live ? PKColor.muted : PKColor.faint, x: (badgeRect.midX - nw / 2).rounded(.toNearestOrEven), midY: badgeRect.midY)
+            }
+            return
+        }
         if let at {
             let bodyAlpha: CGFloat = pressed ? 0.34 : live ? 0.22 : 0.14
             c.withAlphaComponent(bodyAlpha).setFill()
@@ -732,5 +843,204 @@ final class PKMenuItem: NSMenuItem {
         let k = min(max(k, 0), options.count - 1)
         if k != selected { selected = k; onPick(k) }
         return true
+    }
+}
+
+/// Rekordbox-fidelity circular jog / status ring (`84×84`): pure `CALayer`/`CAShapeLayer`/`CATextLayer` frame sink
+/// (zero per-frame AppKit redraw cost). Displays a matte dark platter disc, outer white/deck ring, inner blue ring,
+/// live rotating cue/playhead tick driven by deck playback position, and centered giant tabular BPM over pitch readout.
+@MainActor final class PKJogRingView: NSView, PerformFrameSink {
+    static let idealSize: CGFloat = 84
+    let d: Int
+    weak var model: PerformModel?
+
+    private let discLayer = CAShapeLayer()
+    private let outerRing = CAShapeLayer()
+    private let innerRing = CAShapeLayer()
+    private let tickPivot = CALayer()
+    private let tickMark = CALayer()
+    private let bpmLayer = CATextLayer()
+    private let pitchLayer = CATextLayer()
+
+    private var lastLoaded: Bool?
+    private var lastPlaying: Bool?
+    private var lastSynced: Bool?
+    private var lastAngle: CGFloat = -.greatestFiniteMagnitude
+    private var lastBpmText = ""
+    private var lastBpmColor: CGColor?
+    private var lastPitchText = ""
+    private var lastPitchColor: CGColor?
+
+    init(d: Int) {
+        self.d = d
+        super.init(frame: CGRect(x: 0, y: 0, width: Self.idealSize, height: Self.idealSize))
+        wantsLayer = true
+        layer = CALayer()
+        layerContentsRedrawPolicy = .never
+
+        let noAnim: [String: CAAction] = [
+            "bounds": NSNull(), "position": NSNull(), "transform": NSNull(),
+            "strokeColor": NSNull(), "fillColor": NSNull(), "opacity": NSNull(),
+            "hidden": NSNull(), "string": NSNull(), "foregroundColor": NSNull()
+        ]
+        for l in [discLayer, outerRing, innerRing, tickPivot, tickMark, bpmLayer, pitchLayer] as [CALayer] {
+            l.actions = noAnim
+        }
+
+        discLayer.fillColor = PKColor.hex(0x0E1015).cgColor
+        discLayer.strokeColor = PKColor.hex(0x222631).cgColor
+        discLayer.lineWidth = 1
+
+        outerRing.fillColor = nil
+        outerRing.strokeColor = PKColor.hex(0x262B36).cgColor
+        outerRing.lineWidth = 2.5
+
+        innerRing.fillColor = nil
+        innerRing.strokeColor = PKColor.hex(0x2B7FFF).withAlphaComponent(0.3).cgColor
+        innerRing.lineWidth = 1.5
+
+        tickMark.backgroundColor = PKColor.hex(0xE83B35).cgColor
+        tickMark.cornerRadius = 0.5
+        tickPivot.addSublayer(tickMark)
+
+        bpmLayer.alignmentMode = .center
+        bpmLayer.isWrapped = false
+        bpmLayer.truncationMode = .none
+
+        pitchLayer.alignmentMode = .center
+        pitchLayer.isWrapped = false
+        pitchLayer.truncationMode = .none
+
+        layer?.addSublayer(discLayer)
+        layer?.addSublayer(outerRing)
+        layer?.addSublayer(innerRing)
+        layer?.addSublayer(tickPivot)
+        layer?.addSublayer(bpmLayer)
+        layer?.addSublayer(pitchLayer)
+        updateScale()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateScale()
+        if window != nil {
+            model?.addSink(self)
+            model.map(render)
+        } else {
+            model?.removeSink(self)
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateScale()
+    }
+
+    private func updateScale() {
+        let s = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        for l in [discLayer, outerRing, innerRing, tickMark, bpmLayer, pitchLayer] as [CALayer] {
+            l.contentsScale = s
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let b = bounds
+        guard b.width > 0, b.height > 0 else { return }
+        let side = min(b.width, b.height)
+        let cx = b.midX, cy = b.midY
+        let discR = side / 2 - 1
+        let outerR = side / 2 - 2.5
+        let innerR = side / 2 - 8.5
+
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        discLayer.frame = b
+        discLayer.path = CGPath(ellipseIn: CGRect(x: cx - discR, y: cy - discR, width: discR * 2, height: discR * 2), transform: nil)
+
+        outerRing.frame = b
+        outerRing.path = CGPath(ellipseIn: CGRect(x: cx - outerR, y: cy - outerR, width: outerR * 2, height: outerR * 2), transform: nil)
+
+        innerRing.frame = b
+        innerRing.path = CGPath(ellipseIn: CGRect(x: cx - innerR, y: cy - innerR, width: innerR * 2, height: innerR * 2), transform: nil)
+
+        tickPivot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        tickPivot.position = CGPoint(x: cx, y: cy)
+        // Red/orange cue/playhead marker sitting in the track between outer and inner ring at 12 o'clock before rotation.
+        let tickW: CGFloat = 3.5, tickH: CGFloat = 6.5
+        tickMark.frame = CGRect(x: (side - tickW) / 2, y: 2.5, width: tickW, height: tickH)
+
+        let bpmH: CGFloat = 22
+        let pitchH: CGFloat = 13
+        let totalTextH = bpmH + 1 + pitchH
+        let topY = (cy - totalTextH / 2).rounded()
+        bpmLayer.frame = CGRect(x: 4, y: topY, width: b.width - 8, height: bpmH)
+        pitchLayer.frame = CGRect(x: 4, y: topY + bpmH + 1, width: b.width - 8, height: pitchH)
+        CATransaction.commit()
+    }
+
+    func render(_ m: PerformModel) {
+        guard !isHidden else { return }
+        let deck = m.decks[d]
+        let loaded = deck.loaded
+        let playing = deck.playing
+        let synced = deck.synced
+        let knobs = m.decks.knobs(d)
+
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if loaded != lastLoaded || playing != lastPlaying || synced != lastSynced {
+            lastLoaded = loaded; lastPlaying = playing; lastSynced = synced
+            outerRing.strokeColor = loaded
+                ? (playing ? PKColor.hi : PKColor.hi.withAlphaComponent(0.78)).cgColor
+                : PKColor.hex(0x262B36).cgColor
+            innerRing.strokeColor = PKColor.hex(0x2B7FFF).withAlphaComponent(loaded ? 0.85 : 0.28).cgColor
+            tickMark.isHidden = !loaded
+        }
+
+        if loaded {
+            // Smooth 33.3 RPM platter rotation (1 revolution every 1.8 s = pos / 1.8 rev).
+            let pos = m.playhead[d]
+            let rev = (pos / 1.8).truncatingRemainder(dividingBy: 1.0)
+            let angle = CGFloat(rev * 2.0 * .pi)
+            if abs(angle - lastAngle) > 0.004 {
+                lastAngle = angle
+                tickPivot.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
+            }
+        } else if lastAngle != 0 {
+            lastAngle = 0
+            tickPivot.transform = CATransform3DIdentity
+        }
+
+        let bpmText: String = loaded ? (knobs.peekBPM().map { String(format: "%.2f", $0) } ?? "00.00") : "00.00"
+        let bpmColor: NSColor = loaded ? (synced ? PKColor.green : PKColor.hi) : PKColor.hex(0x464C5A)
+        if bpmText != lastBpmText || bpmColor.cgColor != lastBpmColor {
+            lastBpmText = bpmText
+            lastBpmColor = bpmColor.cgColor
+            let font = Typo.nsMono(19, weight: .bold)
+            let para = NSMutableParagraphStyle(); para.alignment = .center
+            bpmLayer.string = NSAttributedString(string: bpmText, attributes: [
+                .font: font,
+                .foregroundColor: bpmColor,
+                .paragraphStyle: para
+            ])
+        }
+
+        let r = knobs.peekRate()
+        let pct = (r - 1) * 100
+        let pitchText = loaded ? String(format: "%+.1f%% ±%d", pct, Int(deck.pitchRange)) : "0.0% ±\(Int(deck.pitchRange))"
+        let pitchColor: NSColor = !loaded ? PKColor.hex(0x464C5A) : abs(r - 1) < 0.0001 ? PKColor.hex(0x32C458) : PKColor.cyan
+        if pitchText != lastPitchText || pitchColor.cgColor != lastPitchColor {
+            lastPitchText = pitchText
+            lastPitchColor = pitchColor.cgColor
+            let font = Typo.nsMono(9.5, weight: .medium)
+            let para = NSMutableParagraphStyle(); para.alignment = .center
+            pitchLayer.string = NSAttributedString(string: pitchText, attributes: [
+                .font: font,
+                .foregroundColor: pitchColor,
+                .paragraphStyle: para
+            ])
+        }
+        CATransaction.commit()
     }
 }
