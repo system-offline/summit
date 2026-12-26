@@ -32,6 +32,7 @@ import UniformTypeIdentifiers
         banks.onPick = { SamplerModel.shared.setBank($0) }
         level.configure(label: SamplerS.level, get: { SamplerModel.shared.volume }, set: { SamplerModel.shared.setVolume($0) },
                         defaultValue: 0.8, size: 26, color: PKColor.sign, format: { "\(Int(($0 * 100).rounded()))%" })
+        level.reset = .lowersOnly
         for i in 0..<SamplerModel.perBank { pads.append(PKSamplerPad(i)) }
         for v in [title, banks, level, cue, stop] as [NSView] { addSubview(v) }
         pads.forEach(addSubview)

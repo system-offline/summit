@@ -103,6 +103,7 @@ import SummitUI
         volume.vertical = false
         volume.range = 0...1
         volume.defaultValue = 0.8
+        volume.reset = .lowersOnly
         volume.color = NSTokens.sign
         volume.label = "Volume"
         volume.toolTip = "Volume  (⌘↑ / ⌘↓)"

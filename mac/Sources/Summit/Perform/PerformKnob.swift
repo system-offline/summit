@@ -102,6 +102,8 @@ final class PerformKnobView: NSView, PerformFrameSink {
     private var set: (Double) -> Void = { _ in }
     private var format: (Double) -> String = { String(format: "%.2f", $0) }
     private var defaultValue = 0.5
+    /// When a double click goes back to the default.
+    var reset = PerformReset.always
     private var size: CGFloat = 30
     private var color = NSColor.white
     private var label = ""
@@ -295,7 +297,7 @@ final class PerformKnobView: NSView, PerformFrameSink {
         guard held else { return }
         held = false
         inHand = nil
-        if hand.end() { set(defaultValue) }
+        if hand.end(), reset.allows(from: frac, to: defaultValue) { set(defaultValue) }
         redraw()
     }
     override func scrollWheel(with e: NSEvent) {
@@ -345,11 +347,13 @@ struct PerformReach {
 /// came with a click count of 2, and the second drag used to throw the control to its default and then do nothing).
 struct PerformHand {
     private var from = 0.0, at = 0.0, start = 0.0
-    private var fine = false, moved = false, double = false, wasClick = false
+    private var fine = false, moved = false, double = false, wasClick = false, placed = false
     static let slop = 3.0
 
-    mutating func begin(_ frac: Double, at p: Double, clicks: Int, fine f: Bool) {
+    /// `placed`: this press put the cap where the pointer is, so it isn't the first half of a reset.
+    mutating func begin(_ frac: Double, at p: Double, clicks: Int, fine f: Bool, placed: Bool = false) {
         double = clicks == 2 && wasClick
+        self.placed = placed
         from = frac; at = p; start = p; fine = f; moved = false
     }
     /// The new value, or nil: nothing to do (a double click's small shake).
@@ -361,8 +365,27 @@ struct PerformHand {
     }
     /// True: a double click ended (reset).
     mutating func end() -> Bool {
-        defer { wasClick = !moved && !double; double = false }
+        defer { wasClick = !moved && !double && !placed; double = false }
         return double && !moved
+    }
+}
+
+/// What a double click on a control may do. A stray one must never make anything loud.
+enum PerformReset {
+    /// To its default from anywhere (EQ, filter, tempo).
+    case always
+    /// A level: only ever down to its default, never up.
+    case lowersOnly
+    /// The crossfader: to the middle, but not from either end (that would bring the other side in at once).
+    case notFromEnds
+
+    /// `f`, `to`: where the control is and its default, 0...1 along its travel.
+    func allows(from f: Double, to: Double) -> Bool {
+        switch self {
+        case .always: return true
+        case .lowersOnly: return f > to
+        case .notFromEnds: return f > 0.05 && f < 0.95
+        }
     }
 }
 
