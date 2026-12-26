@@ -12,6 +12,7 @@ struct CoreSection: View {
     @Environment(AppModel.self) private var app
     @State private var showImport = false
     @State private var showWhy = false
+    @State private var showBackups = false
 
     var body: some View {
         let core = app.core
@@ -21,7 +22,8 @@ struct CoreSection: View {
             case .off:
                 SyncNote(text: L("core.off", en: "No library database in this window."))
             case .failed(let m):
-                SyncNote(text: L("core.failedNote", en: "Didn't open: {m}. Your library can't be shown until this is fixed; the daily copies in backups/core can be put back in its place.", ["m": m]), kind: .error)
+                SyncNote(text: L("core.failedNote", en: "Didn't open: {m}. Your library can't be shown until this is fixed. Nothing was changed.", ["m": m]), kind: .error)
+                if let r = core.recovery { recovery(core, r) }
             case .importing, .opening:
                 HStack { ProgressView().controlSize(.small); Text(app.coreLoadingText ?? "").font(Typo.small).foregroundStyle(Tokens.muted) }
             case .ready:
@@ -90,13 +92,63 @@ struct CoreSection: View {
         Color.clear.frame(height: 0).id("row.backups")
         SyncOption(L("core.backups", en: "Backups"), subtitle: backupText(core)) {
             HStack(spacing: Tokens.s2) {
+                FlatButton(L("core.putBack", en: "Put one back…"), active: showBackups, compact: true) { showBackups.toggle() }
+                    .disabled(core.backups.isEmpty)
                 FlatButton(L("core.backupNow", en: "Back up now"), compact: true) { core.backupIfDue(force: true) }
                 FlatButton(L("core.reveal", en: "Show in Finder"), compact: true) {
                     if let u = core.paths?.backups { NSWorkspace.shared.open(u) }
                 }
             }
         }
+        if let b = core.stagedBackup {
+            HStack(spacing: Tokens.s2) {
+                SyncNote(text: L("core.staged", en: "The copy from {d} replaces your library when Summit next starts. The library as it is now is kept in the “replaced” folder next to it.", ["d": day(b)]), kind: .warn)
+                FlatButton(L("cancel"), compact: true) { core.stageRestore(nil) }.fixedSize()
+            }
+        }
+        if showBackups { backupList(core.backupCopies) { core.stageRestore($0) } }
+        if let e = core.restoreError {
+            SyncNote(text: L("core.restoreFailed", en: "The backup you picked couldn't be put back: {e}. Your library is as it was.", ["e": e]), kind: .error)
+        }
         if let e = core.lastBackupError { SyncNote(text: e, kind: .error) }
+    }
+
+    // MARK: putting a daily copy back
+
+    func day(_ b: CoreBackup) -> String {
+        GigCheck.backupDay(b.id)?.formatted(date: .abbreviated, time: .omitted) ?? b.id
+    }
+
+    @ViewBuilder func backupList(_ all: [CoreBackup], pick: @escaping (CoreBackup) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(all) { b in
+                HStack(spacing: Tokens.s3) {
+                    Text(day(b)).font(Typo.body(12)).foregroundStyle(Tokens.text)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(b.bytes), countStyle: .file)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
+                    Spacer()
+                    FlatButton(L("core.putBackOne", en: "Put back"), compact: true) { pick(b) }
+                }
+                .frame(maxWidth: 460)
+            }
+        }
+        .padding(.leading, Tokens.s3).padding(.vertical, Tokens.s2)
+    }
+
+    /// The library is missing or didn't open: a daily copy, the old library, or another try.
+    @ViewBuilder func recovery(_ core: CoreModel, _ r: CoreRecovery) -> some View {
+        if !r.backups.isEmpty {
+            Text(L("core.recoverPick", en: "Put a daily copy back (what is there now is kept in the “replaced” folder):"))
+                .font(Typo.small).foregroundStyle(Tokens.muted).padding(.top, 6)
+            backupList(r.backups) { b in Task { await core.restore(b) } }
+        }
+        HStack(spacing: Tokens.s2) {
+            FlatButton(L("core.tryAgain", en: "Try again"), compact: true) { Task { await core.retryOpen() } }
+            if r.canImportOld {
+                FlatButton(L("core.importOld", en: "Import the old library"), compact: true) { Task { await core.importOldLibrary() } }
+                    .tip(L("core.importOldTip", en: "Start over from the library Summit had before this one. Newer cues, playlists and tags are not in it."))
+            }
+        }
+        .padding(.top, 6)
     }
 
     // MARK: rows
