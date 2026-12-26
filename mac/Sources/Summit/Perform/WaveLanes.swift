@@ -311,7 +311,7 @@ final class OverviewLayers {
         guard resized || ph != phPx || sl != slipPx || hv != hoverPx else { return }
         // [r36] Decks started together step their playheads in the same frame, which then reached the glass late: a step
         // of a pixel or two while playing waits for the deck's turn (at most five frames, after the times' turns).
-        if turn > waited, !resized, sl == slipPx, hv == hoverPx, abs(ph - phPx) <= 2 { waited += 1; return }
+        if turn > waited, !resized, sl == slipPx, hv == hoverPx, phPx >= 0, ph >= 0, abs(ph - phPx) <= 2 { waited += 1; return }
         waited = 0
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let H = size.height, s2 = scale
