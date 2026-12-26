@@ -69,6 +69,7 @@ pub(crate) fn eval_tracks(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Caps
             _ => {
                 for (j, &fi) in fixtures.iter().enumerate() {
                     if fi < out.len() {
+                        let (j, n) = place(c, caps, fi, j, n);
                         out[fi] = eval_cue_masked(c, t, beat, j, n, mask);
                     }
                 }
@@ -132,6 +133,14 @@ fn apply_mask(cs: &CompiledShow, c: &crate::show::CCue, e: &Effect, under: Look,
     }
 }
 
+/// [restraint] A held-back build goes by stage position, everything else by place in the group.
+fn place(c: &crate::show::CCue, caps: &[Caps], fi: usize, j: usize, n: usize) -> (usize, usize) {
+    match &c.cue.effect {
+        Some(Effect::Build(bp)) => crate::build::place(bp, caps.get(fi).and_then(|c| c.stage), j, n),
+        _ => (j, n),
+    }
+}
+
 /// One fixture through tracks `0..upto` (the frozen look under a `freeze` cue).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_fixture(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Caps], upto: usize, fi: usize, t_ms: f64, beat: f64, mask: LayerMask) -> Look {
@@ -145,7 +154,10 @@ pub(crate) fn eval_fixture(cs: &CompiledShow, groups: &[Vec<usize>], caps: &[Cap
             Some(Effect::Freeze(_)) => {} // nested freezes: keep what's underneath
             Some(Effect::Accent(fx)) => out = crate::accents::fx::apply(fx, &c.cue, out, ((t - c.start) / (c.end - c.start).max(1e-9)) as f32, beat, j, n, None), // [accents]
             Some(e) if e.is_mask() => out = apply_mask(cs, c, e, out, out.intensity <= 0.001 && !covered(cs, groups, ti, fi, t), t, beat, j, n, caps.get(fi).copied().unwrap_or_default(), mask),
-            _ => out = eval_cue_masked(c, t, beat, j, n, mask),
+            _ => {
+                let (j, n) = place(c, caps, fi, j, n);
+                out = eval_cue_masked(c, t, beat, j, n, mask)
+            }
         }
     }
     out

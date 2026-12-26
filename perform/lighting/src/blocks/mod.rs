@@ -59,13 +59,23 @@ impl Color {
 pub struct Caps {
     pub white: bool,
     pub amber: bool,
+    /// [restraint] Where it stands across the stage, 0 (left) to 9 (right); None = the rig gives no position.
+    pub stage: Option<u8>,
 }
 
 impl Caps {
-    pub const RGB: Caps = Caps { white: false, amber: false };
-    pub const RGBWA: Caps = Caps { white: true, amber: true };
+    pub const RGB: Caps = Caps { white: false, amber: false, stage: None };
+    pub const RGBWA: Caps = Caps { white: true, amber: true, stage: None };
     pub fn of(f: &crate::venue::Fixture) -> Caps {
-        Caps { white: f.has(crate::venue::ChannelKind::White), amber: f.has(crate::venue::ChannelKind::Amber) }
+        Caps { white: f.has(crate::venue::ChannelKind::White), amber: f.has(crate::venue::ChannelKind::Amber), stage: None }
+    }
+
+    /// Every fixture of a rig, with its place across the stage.
+    pub fn of_rig(v: &crate::venue::Venue) -> Vec<Caps> {
+        let x = |f: &crate::venue::Fixture| f.position.map(|p| p[0] as f64).filter(|x| x.is_finite());
+        let (lo, hi) = v.fixtures.iter().filter_map(x).fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+        let last = (crate::build::STAGE - 1) as f64;
+        v.fixtures.iter().map(|f| Caps { stage: x(f).filter(|_| hi > lo).map(|x| ((x - lo) / (hi - lo) * last).round() as u8), ..Caps::of(f) }).collect()
     }
 }
 

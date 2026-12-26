@@ -296,3 +296,45 @@ fn six_distinct_architectural_build_styles_never_repeat_in_a_song() {
     }
     assert_eq!(seen_styles.len(), 6, "all 6 build styles should appear across seeds: {seen_styles:?}");
 }
+
+/// [restraint] A generated build keeps white and the outer stage for the drop, mirrored on a rig whose "all" lists the
+/// bars after the wedges, centre first.
+#[test]
+fn generated_builds_keep_white_and_the_full_rig_for_the_drop() {
+    use perform_lighting::generate::{generate_with, GenParams};
+    use perform_lighting::pixels::venue::pixel_bars_venue;
+    use perform_lighting::soundswitch::venues;
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/SoundSwitchVenues.bin")).unwrap();
+    let rig = pixel_bars_venue(&venues::import(&b, "MAIN", "motion").unwrap()).unwrap();
+    let sr = 22050;
+    let (pcm, bpm, off, _) = summit_analysis::dramaturgy::synth_story_track(sr);
+    let a = perform_lighting::analysis::analyse_pcm_v3(&pcm, sr, bpm, off);
+    let mut p = GenParams::preset("club");
+    p.scheme = "blood_red".into();
+    let mut show = generate_with(&a, &p);
+    for t in &mut show.tracks {
+        t.cues.retain(|c| matches!(&c.effect, Some(Effect::Build(_))));
+    }
+    let builds: Vec<(f64, f64)> = show.tracks.iter().flat_map(|t| &t.cues).map(|c| (c.start, c.end)).collect();
+    assert!(!builds.is_empty());
+    let st = perform_lighting::strip::render_strip(&show, &rig, 50.0);
+    let px = |f: usize, k: usize| &st.rgb[(f * st.samples + k) * 3..][..3];
+    let (mut lit, mut seen) = (0, 0);
+    for (s, e) in builds {
+        for k in (show.to_ms(s) * 0.05) as usize + 1..(show.to_ms(e) * 0.05) as usize {
+            seen += 1;
+            for i in 0..5 {
+                assert_eq!(px(i, k), px(9 - i, k), "mirrored at sample {k}");
+            }
+            for f in [0, 1, 8, 9] {
+                assert_eq!(px(f, k), [0, 0, 0], "outer wedge {f} dark at sample {k}");
+            }
+            for f in 0..st.fixtures.len() {
+                let c = px(f, k);
+                assert!(c[0] < 40 || c[1].min(c[2]) < c[0] / 2, "white in a red build: fixture {f} {c:?}");
+            }
+            lit += (2..8).any(|f| px(f, k)[0] > 40) as usize;
+        }
+    }
+    assert!(lit * 4 > seen, "the build is lit: {lit} of {seen}");
+}

@@ -195,7 +195,11 @@ impl RenderPx {
                             let cellh = 1.0 / r.len() as f32;
                             for ci in r {
                                 cells[ci] = match ph {
-                                    crate::build::CuePhase::Build { p, .. } => effects::build_meter(&looks[fi], p, beat, self.cell_y[ci], cellh),
+                                    crate::build::CuePhase::Build { p, .. } => {
+                                        let l = effects::build_meter(&looks[fi], p, beat, self.cell_y[ci], cellh);
+                                        // [restraint] no white crest either
+                                        if bp.held_back { Look { color: looks[fi].color, ..l } } else { l }
+                                    }
                                     crate::build::CuePhase::Hit(_) => looks[fi],
                                 };
                             }

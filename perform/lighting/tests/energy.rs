@@ -61,16 +61,17 @@ fn fnv(s: &str) -> u64 {
 /// (Re-pinned by redfix: scheme builds no longer wash to white. Re-pinned by [looks]: groove lock, the
 /// drop hit, the breath, strobe / chase caps, clean reds, per-track scheme lean. Re-pinned after
 /// Phase 2 club colour pool + Phase 4 Dog Blood 39-move pool + Phase 5 Peak/Lounge dual generation +
-/// smooth 44 Hz Peak chases without forced walk quantization.)
+/// smooth 44 Hz Peak chases without forced walk quantization. Re-pinned for restraint: mirrored drops, held pictures,
+/// builds that keep white and the full rig for the drop.)
 /// Fingerprints of the High (Peak) show on the synthetic story track, taken with
 /// `cargo run -p perform_lighting --example energy_golden`:
 /// style, seed, Ideas manual, Ideas auto. If the generator is changed on purpose, re-pin them
 /// with that example; if this fails after touching `energy/`, the High show is no longer the
 /// show as it was.
 const GOLDEN: &[(&str, u64, u64, u64)] = &[
-    ("club", 1, 0xca7decd2d46e1c91, 0x49005f2af2021451),
-    ("club", 7, 0x8e63ece6e5dad467, 0xddbe29b5770773f9),
-    ("club", 48213, 0x9479a17432f72bc2, 0x51b0e8cda766c86a),
+    ("club", 1, 0xda9a7e6ac47f2427, 0x36e9bf9719f2022f),
+    ("club", 7, 0xaaa93956c1f41d13, 0x74a964a536bc953b),
+    ("club", 48213, 0xa650815c4fb87785, 0x8b44f5b2ed7ba0b9),
 ];
 
 #[test]

@@ -1083,11 +1083,12 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         // the black hold and the drop hit are their own accent cues
                         release: crate::build::BuildRelease::Straight,
                         fog: false,
-                        colors: vec![palc[0], palc[1]],
+                        colors: build_colours(&palc),
                         hit_beats: 0.0,
                         ramp: crate::moments::ramp(a, &bd, st, build_end),
                         user: false,
                         style: ((p.seed as usize + si) % 3) as u8,
+                        held_back: true,
                     };
                     let mut c = cue(st, build_end, palc[0], master);
                     c.effect = Some(Effect::Build(bp));
@@ -1097,18 +1098,19 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         ((build_end - st) / 4.0).round(),
                         if drama > 0.85 && sec.energy < 0.5 { "room dims, " } else { "swell, " },
                         if splan.is_some() { "held in the scheme's hue" } else { "wash to white" },
-                        if strobe > 0.0 { ", strobe ramping" } else { "" }
+                        if strobe > 0.0 { ", strobe ramping on the inner stage (the full rig waits for the drop)" } else { "" }
                     ));
                 }
             } else if strobe >= 0.25 && sec.kind == SectionKind::Build && !crate::rows::off(p, crate::rows::Row::Builds) {
                 let bars = if strobe > 0.75 { 2.0 } else { 1.0 };
                 let st = (drop_b - hold - 4.0 * bars).max(s_beat);
-                let mut c = cue(st, drop_b - hold, WHITE, master * 0.9);
+                let pal = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]);
+                let mut c = cue(st, drop_b - hold, pal[0], master * 0.9); // [restraint] not white: that is the drop's
                 c.strobe = Some(Strobe { hz: 0.0, every_beats: if strobe > 0.75 { 0.25 } else { 0.5 }, duty: 0.3 });
                 c.intensity = master * 0.5;
                 c.intensity_to = Some(master);
                 ctx.accents.push(c);
-                why.push(format!("white strobe over the last {} bar{} of the build", bars, if bars > 1.0 { "s" } else { "" }));
+                why.push(format!("strobe in color over the last {} bar{} of the build", bars, if bars > 1.0 { "s" } else { "" }));
             }
         }
         // Lighting UI agent: a build section that doesn't lead straight into a drop (into a verse / chorus) still
@@ -1127,16 +1129,17 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     desaturate: if splan.is_some() { 0.0 } else { 0.3 + 0.5 * drama }, // [schemes] no pastel wash
                     release: crate::build::BuildRelease::Straight,
                     fog: false,
-                    colors: vec![palc[0], palc[1]],
+                    colors: build_colours(&palc),
                     hit_beats: 0.0,
                     ramp: crate::moments::ramp(a, &bd, st, e_beat),
                     user: false,
                     style: ((p.seed as usize + si) % 3) as u8,
+                    held_back: true,
                 };
                 let mut c = cue(st, e_beat, palc[0], master);
                 c.effect = Some(Effect::Build(bp));
                 ctx.accents.push(c);
-                why.push(format!("build over the last {} bars into the next section: chase speeds up, wash towards white", ((e_beat - st) / 4.0).round()));
+                why.push(format!("build over the last {} bars into the next section: chase speeds up{}", ((e_beat - st) / 4.0).round(), if splan.is_some() { ", held in the scheme's hue" } else { ", wash towards white" }));
             }
         }
         let after_build = si > 0 && a.sections[si - 1].kind == SectionKind::Build;
@@ -1306,6 +1309,16 @@ fn keep_whites(show: &mut Show) {
             _ => {}
         }
     }
+}
+
+/// [restraint] A build's chase colours: the section's own, without white (it is kept for the drop) unless white is
+/// the main colour.
+fn build_colours(pal: &[Color; 3]) -> Vec<Color> {
+    let mut v = vec![pal[0]];
+    if pal[1] != WHITE && pal[1] != Color::BLACK {
+        v.push(pal[1]);
+    }
+    v
 }
 
 fn kind_label(k: SectionKind) -> &'static str {
