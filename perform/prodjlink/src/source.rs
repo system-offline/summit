@@ -35,6 +35,7 @@ struct Lite {
     player: Option<u8>,
     bpm: Option<f64>,
     beat_offset: Option<f64>,
+    matched: Option<(u8, u64)>,
     gen: u64,
 }
 
@@ -59,7 +60,8 @@ impl LinkDeckSource {
 
 /// Deck input for one player at `now` (pure; tested).
 pub fn deck_input(p: &Player, a: &DeckAssign, now: f64) -> DeckInput {
-    deck_input_with(p, a.bpm, a.beat_offset, a.gen, now)
+    let ok = a.holds_for(p.number, p.track_gen);
+    deck_input_with(p, a.bpm.filter(|_| ok), a.beat_offset.filter(|_| ok), a.gen, now)
 }
 
 fn deck_input_with(p: &Player, a_bpm: Option<f64>, a_offset: Option<f64>, a_gen: u64, now: f64) -> DeckInput {
@@ -115,7 +117,7 @@ impl DeckSource for LinkDeckSource {
         let now = self.shared.now();
         if let Ok(a) = self.shared.decks.try_lock() {
             for (l, d) in self.lite.iter_mut().zip(a.iter()) {
-                *l = Lite { player: d.player, bpm: d.bpm, beat_offset: d.beat_offset, gen: d.gen };
+                *l = Lite { player: d.player, bpm: d.bpm, beat_offset: d.beat_offset, matched: d.matched, gen: d.gen };
             }
         }
         let Ok(link) = self.shared.link.try_lock() else { return self.extrapolated(now) };
@@ -126,7 +128,8 @@ impl DeckSource for LinkDeckSource {
         for i in 0..perform_lighting::DECKS.min(DECKS) {
             let a = lite[i];
             if let Some(p) = a.player.or_else(|| auto.next()).and_then(|n| link.players.get(&n)) {
-                decks[i] = deck_input_with(p, a.bpm, a.beat_offset, a.gen, now);
+                let ok = a.matched.is_none_or(|m| m == (p.number, p.track_gen));
+                decks[i] = deck_input_with(p, a.bpm.filter(|_| ok), a.beat_offset.filter(|_| ok), a.gen, now);
             }
         }
         drop(link);

@@ -178,3 +178,65 @@ fn listener_never_transmits() {
         assert!(!src.contains(forbidden), "listener source contains {forbidden}");
     }
 }
+
+/// D155: a match is about one track; the next one on that player is not it, also after the player was away.
+#[test]
+fn a_match_ends_with_its_track() {
+    let mut l = Link::new();
+    let on = |l: &mut Link, len: u32, t: f64| l.ingest(PORT_BEAT, &synth::abs_position(1, len, 1000, 0.0, 124.0), t).unwrap();
+    on(&mut l, 300, 1.0);
+    let a = DeckAssign { track_id: Some("one".into()), bpm: Some(124.0), beat_offset: Some(0.12), matched: Some((1, l.players[&1].track_gen)), ..Default::default() };
+    let offset = |l: &Link| deck_input(&l.players[&1], &a, 2.0).beat_offset;
+    assert_eq!(offset(&l), 0.12);
+    // pressing CUE (the position jumps back) is no new track
+    l.ingest(PORT_BEAT, &synth::abs_position(1, 300, 0, 0.0, 124.0), 1.5).unwrap();
+    assert_eq!(offset(&l), 0.12);
+    on(&mut l, 215, 2.0);
+    assert!(!a.holds_for(1, l.players[&1].track_gen));
+    assert_eq!(offset(&l), 0.0, "the next track doesn't get the old one's grid");
+    assert!(!a.holds_for(2, 0), "nor does another player");
+    // switched off and on: the same track is still matched, another one isn't
+    for (len, same) in [(300, true), (215, false)] {
+        let mut l = Link::new();
+        on(&mut l, 300, 1.0);
+        let gen = l.players[&1].track_gen;
+        l.tick(20.0);
+        assert!(l.players.is_empty());
+        on(&mut l, len, 21.0);
+        assert_eq!(l.players[&1].track_gen == gen, same, "{len}");
+    }
+}
+
+/// D156: a paused older CDJ only sends keep-alives; it keeps its place, and the other player its lighting deck.
+#[test]
+fn a_paused_player_keeps_its_deck() {
+    let sh = perform_prodjlink::Shared::new();
+    let mut t = 0.0;
+    while t < 20.0 {
+        let mut l = sh.link.lock().unwrap();
+        for n in 1..=2u8 {
+            l.ingest(PORT_ANNOUNCE, &synth::keep_alive("CDJ-2000NXS2", n, 1, [10, 0, 0, n]), t).unwrap();
+            if n == 2 || t < 5.0 {
+                l.ingest(PORT_BEAT, &synth::beat("CDJ-2000NXS2", n, 120.0, 1.0, 1), t).unwrap();
+            }
+        }
+        l.tick(t);
+        t += 0.5;
+    }
+    assert_eq!(sh.deck_players()[..2], [Some(1), Some(2)]);
+    assert!(!sh.link.lock().unwrap().players[&1].playing);
+    // unplugged: gone
+    sh.link.lock().unwrap().tick(t + 10.0);
+    assert_eq!(sh.deck_players()[0], None);
+}
+
+/// L54
+#[test]
+fn a_mixers_beats_are_not_a_player() {
+    let mut l = Link::new();
+    l.ingest(PORT_BEAT, &synth::beat("DJM-900NXS2", 33, 128.0, 1.0, 1), 0.0).unwrap();
+    assert!(l.players.is_empty());
+    l.ingest(PORT_ANNOUNCE, &synth::keep_alive("XYZ MIXER", 34, 2, [10, 0, 0, 34]), 0.1).unwrap();
+    l.ingest(PORT_BEAT, &synth::beat("XYZ MIXER", 34, 128.0, 1.0, 1), 0.2).unwrap();
+    assert!(l.players.is_empty());
+}

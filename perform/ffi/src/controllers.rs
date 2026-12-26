@@ -66,7 +66,12 @@ fn prodjlink(method: &str, p: &Value) -> Result<Value, String> {
         }),
         "prodjlink.assign" | "prodjlink.set_match" => {
             let l = g.as_ref().ok_or("Pro DJ Link is off")?;
-            let deck = p.get("deck").and_then(|v| v.as_u64()).filter(|d| *d < 2).ok_or("deck must be 0 or 1")? as usize;
+            let deck = p.get("deck").and_then(|v| v.as_u64()).filter(|d| *d < perform_prodjlink::DECKS as u64).ok_or("deck must be 0 to 3")? as usize;
+            // what is on that player now: the match is for this track only
+            let on = l.shared.deck_players()[deck].and_then(|n| {
+                let link = l.shared.link.lock().unwrap_or_else(|e| e.into_inner());
+                link.players.get(&n).map(|pl| (n, pl.track_gen))
+            });
             let mut decks = l.shared.decks.lock().unwrap_or_else(|e| e.into_inner());
             let a = &mut decks[deck];
             if method == "prodjlink.assign" {
@@ -74,10 +79,12 @@ fn prodjlink(method: &str, p: &Value) -> Result<Value, String> {
                 a.track_id = None;
                 a.bpm = None;
                 a.beat_offset = None;
+                a.matched = None;
             } else {
                 a.track_id = p.get("track_id").and_then(|v| v.as_str()).map(String::from);
                 a.bpm = p.get("bpm").and_then(|v| v.as_f64());
                 a.beat_offset = p.get("beat_offset").and_then(|v| v.as_f64());
+                a.matched = on;
             }
             a.gen += 1;
             Ok(json!(true))

@@ -11,6 +11,6 @@ pub mod packet;
 pub mod source;
 
 pub use link::{Link, Player};
-pub use listener::{DeckAssign, Listener, Shared};
+pub use listener::{DeckAssign, Listener, Shared, DECKS};
 #[cfg(feature = "lighting")]
 pub use source::LinkDeckSource;
