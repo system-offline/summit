@@ -170,14 +170,13 @@ struct MapMenuButton: View {
     var icon: String?
     var active = false
     let items: () -> [TrackMenuItem]
+    @State private var anchor = LMenuAnchor.Box()
     var body: some View {
         Button {
+            guard let v = anchor.view else { return }
             let menu = NSMenu(); menu.autoenablesItems = false
             MapMenu.append(items(), to: menu)
-            if let e = NSApp.currentEvent, let v = e.window?.contentView {
-                let p = v.convert(e.locationInWindow, from: nil)
-                menu.popUp(positioning: nil, at: NSPoint(x: p.x - 8, y: p.y - 14), in: v)
-            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: v.bounds.height + 2), in: v)
         } label: {
             HStack(spacing: 5) {
                 if let icon { Image(systemName: icon).font(.system(size: 9, weight: .bold)) }
@@ -186,6 +185,7 @@ struct MapMenuButton: View {
             }
         }
         .buttonStyle(FlatButtonStyle(.outline, active: active, compact: true))
+        .background(LMenuAnchor(box: anchor))
         .fixedSize()
     }
 }

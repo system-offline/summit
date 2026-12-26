@@ -10,7 +10,7 @@ struct WaveDisplaySection: View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
             SyncHead(L("wavelook.title", en: "Waveforms"))
             Toggle(L("wavelook.dim", en: "Dim decks that aren't playing"), isOn: $dim)
-                .toggleStyle(.checkbox).font(Typo.body(12.5))
+                .toggleStyle(.switch).controlSize(.small).font(Typo.body(12.5))
                 .help(L("wavelook.dimHelp", en: "In Perform, a deck that is paused or has its channel fader down is drawn at half brightness while another deck plays. Cues and the playhead stay bright."))
                 .uiAnchor("settings.waveforms.dim")
                 .onChange(of: dim) { _, v in PerformWaveLook.dimIdle = v }

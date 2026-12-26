@@ -382,7 +382,7 @@ struct LightSyncBadge: View {
                 }
                 .buttonStyle(.plain)
                 .help(L("lsync.badge.h", en: "Sync check: the show's drops against the analysis and your drop cues. Click for details."))
-                .popover(isPresented: $open, arrowEdge: .bottom) { LightSyncWhy(report: r, ref: s.refs[id]) { open = false } }
+                .framedPopover("light sync", isPresented: $open) { LightSyncWhy(report: r, ref: s.refs[id]) { open = false } }
                 if r.needsRealign, LightModel.shared.jobs[id] == nil {
                     Button { s.realign([id]) } label: { Text(L("lsync.realign", en: "Realign")) }
                         .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()

@@ -255,7 +255,7 @@ struct LightGenerateSheet: View {
                         .font(Typo.small).foregroundStyle(Tokens.cyan)
                 }
                 .buttonStyle(.plain).fixedSize()
-                .popover(isPresented: $momentsOpen, arrowEdge: .bottom) { LightMomentsCard(report: rep) }
+                .framedPopover("light moments", isPresented: $momentsOpen) { LightMomentsCard(report: rep) }
                 .help(L("lsheet.moments.h", en: "What Auto picked for this show, and what it left out and why"))
             }
             Text(r.about).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1).truncationMode(.tail)
