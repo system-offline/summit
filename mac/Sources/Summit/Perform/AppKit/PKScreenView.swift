@@ -336,7 +336,7 @@ import SwiftUI
             needsLayout = true
         }
         let pf = PerformFocus.shared   // [mixfocus]
-        pf.note(connected: pf.connected)
+        pf.note(connected: pf.connected, audio: model.audioOn)
         let sl = pf.controlsHidden, fo = pf.mixOn, lo = pf.lanesOn, br = pf.browseOn
         if lo != lanesOn { lanesOn = lo; suspendLanes(); needsLayout = true }
         if sl != slim || fo != focus || br != browse { slim = sl; focus = fo; browse = br; needsLayout = true }

@@ -148,6 +148,11 @@ public final class Engine: @unchecked Sendable {
         }
     }
 
+    /// The signal in deck 0..<`into.count`'s channel now, before its fader (peak, 0...1+). No allocation.
+    public func deckLevels(into out: inout [Float]) {
+        out.withUnsafeMutableBufferPointer { b in _ = b.baseAddress.map { pe_deck_levels(h, $0, b.count) } }
+    }
+
     // MARK: state
 
     /// Per-frame state (fast path): [zerocopy] copied straight out of the shared region the audio

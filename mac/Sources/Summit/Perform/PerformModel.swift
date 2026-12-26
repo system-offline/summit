@@ -143,7 +143,7 @@ struct PerformDeckUI: Equatable {
     var atCue = false
     var duration = 0.0
     var bpm: Double?
-    /// Rounded to 0.1 so it doesn't re-render every frame.
+    /// Rounded to 0.01 (what the tempo box shows and takes) so it doesn't re-render every frame.
     var effectiveBPM: Double?
     var rate = 1.0
     var pitch = 0.0
@@ -172,6 +172,8 @@ struct PerformDeckUI: Equatable {
     var gridDynamic = false
     var hasDynamicGrid = false
     var gridUnsure = false
+    /// KEY SHIFT and key sync: semitones on top of the track's key.
+    var keyShift = 0.0
 
     var loaded: Bool { status == .ready }
 }
@@ -303,8 +305,11 @@ final class PerformModel {
     private(set) var perf = PerformPerfStats()
     /// The deck you're hearing (for "Matches"): playing and loudest, else the last loaded.
     private(set) var reference: Int?
-    /// The last thing that went wrong because of something you did (shown in the alert bar).
-    var userError: String?
+    /// Which side of the crossfader each deck is on (a controller can change it).
+    enum CrossSide: String { case a, thru, b }
+    @ObservationIgnored private(set) var crossSide: [CrossSide] = (0..<PerformModel.maxDecks).map { $0 % 2 == 0 ? .a : .b }
+    /// Playing with its fader and the crossfader letting it through: the room can hear it.
+    private(set) var onAir = Array(repeating: false, count: PerformModel.maxDecks)
     var dismissedEngineError: String?
     /// Bumped to shake a deck / control that refused an action.
     private(set) var shake = Array(repeating: 0, count: PerformModel.maxDecks)
@@ -342,12 +347,15 @@ final class PerformModel {
     @ObservationIgnored var screenShown = false
     @ObservationIgnored private var holds: [String: Double] = [:]
     @ObservationIgnored private var lastLoaded: Int?
-    /// Cues as last saved / restored per deck (nil while restoring: no saves).
+    /// The library's cues of each deck's track, as last read or written (nil while restoring: no saves).
     @ObservationIgnored private var savedCues: [PerformCues?] = Array(repeating: nil, count: PerformModel.maxDecks)
-    /// The engine load each deck's `savedCues` belong to: another track's cues are never saved under this one.
-    @ObservationIgnored private var cueGen: [UInt64] = Array(repeating: 0, count: PerformModel.maxDecks)
+    /// What the deck itself held when they were last compared: only what changed since is written.
+    @ObservationIgnored private var cueBase: [PerformCues?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    /// The engine's load the deck's track came with (`DeckFrame.loadGen`): another track's cues are never saved under it.
+    @ObservationIgnored private var trackGen: [UInt64] = Array(repeating: 0, count: PerformModel.maxDecks)
     /// Decks doubled from another one since their last load.
     @ObservationIgnored private var doubledFrom: [Int?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    @ObservationIgnored private var cueWrite: Task<Void, Never>?
     @ObservationIgnored private var cueSaveTask: [Task<Void, Never>?] = Array(repeating: nil, count: PerformModel.maxDecks)
     @ObservationIgnored private var loadTokens = Array(repeating: 0, count: PerformModel.maxDecks)
     /// Which load of deck `d` counts (tests).
@@ -476,6 +484,7 @@ final class PerformModel {
                 e.trySend(.masterVolume(min(mixerNow.master, cap)))
                 e.trySend(.headphoneVolume(min(mixerNow.phones, cap)))
             }
+            if bringSettingsBack { bringSettingsBack = false; sendSettings(e) }
             startSlowTimer()
             makeDriver()
             pausePlayer()
@@ -529,8 +538,9 @@ final class PerformModel {
     /// A new engine in place of the running one, quietly (the caller made sure nothing is loaded or sounding).
     func restartEngine() {
         guard engine != nil, pendingEngine == nil else { return }
-        // The mixer as it stands (faders, EQ and filter knobs set before the first track) goes to the new engine.
-        let was = engine?.snapshot()
+        // The mixer and the decks' settings as they stand go to the new engine.
+        if let f = engine?.snapshot() { sync(f) }
+        bringSettingsBack = true
         driver?.stop()
         driver = nil
         engine = nil
@@ -538,18 +548,39 @@ final class PerformModel {
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
         startAudio()
-        guard let e = engine, let f = was else { return }
-        let cap = Self.volumeCap ?? 1
-        _ = e.trySend(.masterVolume(min(f.masterVolume, cap)))
-        _ = e.trySend(.headphoneVolume(min(f.headphoneVolume, cap)))
-        _ = e.trySend(.cueMix(f.cueMix))
-        _ = e.trySend(.crossfader(f.crossfader))
+    }
+
+    /// A new engine starts at its own defaults: the next one gets what the screen shows (`mixerNow`, `decks`).
+    @ObservationIgnored private var bringSettingsBack = false
+    private func sendSettings(_ e: Engine) {
+        let cap = Self.volumeCap ?? 1, m = mixerNow
+        e.trySend(.masterVolume(min(m.master, cap))); hold("master")
+        e.trySend(.headphoneVolume(min(m.phones, cap))); hold("phones")
+        e.trySend(.cueMix(m.cueMix)); hold("cuemix")
+        e.trySend(.crossfader(m.crossfader)); hold("xf")
+        e.trySend(.headphoneMode(m.mode))
         for d in 0..<Self.maxDecks {
-            let x = f.deck(d)
-            _ = e.trySend(.volume(deck: d, value: x.volume))
-            for band in [EQBand.low, .mid, .high] { _ = e.trySend(.eq(deck: d, band: band, value: x.eq(band))) }
-            _ = e.trySend(.filter(deck: d, value: x.filter))
+            let x = decks[d]
+            e.trySend(.volume(deck: d, value: x.volume)); hold("vol\(d)")
+            for (band, v, k) in [(EQBand.low, x.eqLow, "low"), (.mid, x.eqMid, "mid"), (.high, x.eqHigh, "hi")] {
+                e.trySend(.eq(deck: d, band: band, value: v)); hold("\(k)\(d)")
+            }
+            e.trySend(.filter(deck: d, value: x.filter)); hold("flt\(d)")
+            e.trySend(.pitchRange(deck: d, percent: x.pitchRange))
+            e.trySend(.pitch(deck: d, value: x.pitch)); hold("pitch\(d)")
+            e.trySend(.keylock(deck: d, on: x.keylock))
+            e.trySend(.pfl(deck: d, on: x.pfl))
+            for json in [#"{"type":"slip","deck":\#(d),"on":\#(x.slip)}"#, #"{"type":"quantize","deck":\#(d),"on":\#(x.quantize)}"#,
+                         #"{"type":"crossfader_assign","deck":\#(d),"side":"\#(crossSide[d].rawValue)"}"#] { try? e.send(json: json) }
         }
+    }
+    /// What stays set on a deck when its track goes with the audio.
+    private static func settings(of x: PerformDeckUI) -> PerformDeckUI {
+        var n = PerformDeckUI()
+        n.volume = x.volume; n.eqLow = x.eqLow; n.eqMid = x.eqMid; n.eqHigh = x.eqHigh; n.filter = x.filter
+        n.pitchRange = x.pitchRange; n.keylock = x.keylock; n.pfl = x.pfl; n.slip = x.slip; n.quantize = x.quantize
+        if !x.synced, abs(x.pitch) <= 1 { n.pitch = x.pitch; n.rate = 1 + x.pitch * x.pitchRange / 100 }   // (a synced deck's tempo was another deck's)
+        return n
     }
 
     /// Stop audio from somewhere without the header's two-step button (⌘K): while a deck plays or a recording runs it
@@ -568,6 +599,8 @@ final class PerformModel {
             trackIDs[d].map { (d, $0, now.deck(d).position(at: Engine.hostTime())) }
         }
         for d in 0..<Self.maxDecks { saveCuesNow(d) }
+        sync(e.snapshot())
+        bringSettingsBack = true
         driver?.stop()
         driver = nil
         let wasRecording = RecModel.shared.isRecording
@@ -579,12 +612,15 @@ final class PerformModel {
         let n = Self.maxDecks
         trackIDs = Array(repeating: nil, count: n); loadingIDs = Array(repeating: nil, count: n)
         deckErrors = Array(repeating: nil, count: n)
-        savedCues = Array(repeating: nil, count: n); cueGen = Array(repeating: 0, count: n); doubledFrom = Array(repeating: nil, count: n); waveforms = Array(repeating: nil, count: n)
+        for d in 0..<n { forgetCues(d); PerformStemsModel.shared.deckEjected(d) }
+        trackGen = Array(repeating: 0, count: n)   // (the next engine counts its loads from the start)
+        waveforms = Array(repeating: nil, count: n)
         waveGen = Array(repeating: 0, count: n)
         for d in decks.indices {
-            decks[d] = PerformDeckUI()
-            clearPitchPickup(d)
+            decks[d] = Self.settings(of: decks[d])
+            clearPitchPickup(d, pos: decks[d].pitch)
         }
+        onAir = Array(repeating: false, count: n)
         for d in loadTokens.indices { loadTokens[d] += 1 }   // [sw-bugs] a load still under way must not fill a deck of the stopped audio
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
@@ -593,7 +629,7 @@ final class PerformModel {
             toasts?.show(wasRecording ? PerfS.audioStoppedRec : PerfS.audioStopped, undo: { [weak self] in
                 guard let self else { return }
                 self.startAudio()
-                for (d, id, pos) in restore { self.load(id, deck: d, force: true, seekTo: pos, play: false) }
+                for (d, id, pos) in restore where self.trackIDs[d] == nil && self.loadingIDs[d] == nil { self.load(id, deck: d, seekTo: pos, play: false) }
             })
         }
     }
@@ -791,7 +827,8 @@ final class PerformModel {
             n.keylock = x.keylock
             n.duration = x.duration
             n.bpm = x.bpm
-            n.effectiveBPM = x.effectiveBPM.map { ($0 * 10).rounded() / 10 }
+            n.effectiveBPM = x.effectiveBPM.map { ($0 * 100).rounded() / 100 }
+            n.keyShift = (x.keyShift * 100).rounded() / 100
             n.rate = (x.rate * 10000).rounded() / 10000
             n.pitchRange = x.pitchRange
             // [perfwave] quantised like rate: a synced deck's pitch jitters by ~1e-9 every frame (phase correction),
@@ -848,6 +885,7 @@ final class PerformModel {
         m.cueMix = held("cuemix") ? mixerNow.cueMix : f.cueMix
         m.mode = f.headphoneMode
         if m != mixerNow { publishMixer(m); updateReference(); discreteChanged = true }
+        updateOnAir()
     }
 
     private func deckChanged(_ d: Int, old: PerformDeckUI, new: PerformDeckUI) {
@@ -860,20 +898,55 @@ final class PerformModel {
             waveGen[d] = new.loadGen
         }
         if new.loadGen != old.loadGen { saveCuesNow(d, of: old) }   // (a double from the controller: the last edits of the track before it)
-        if new.playing && !old.playing { player?.pause(); GridEditorAudition.deckStarted(); RecModel.shared.deckStarted() }
+        if new.playing && !old.playing {
+            player?.pause(); GridEditorAudition.deckStarted(); RecModel.shared.deckStarted()
+            if d >= deckCount, Self.countShowing(d) > deckCount { deckCount = Self.countShowing(d) }   // started from the controller: never without its keys on screen
+        }
         if new.playing != old.playing { PerformBackgroundHold.shared.playbackChanged(anyPlaying: decks.contains { $0.playing }) }   // [crashproof] no analysis mid-mix
         if new.status == .empty && old.status != .empty && loadingIDs[d] == nil {
             // Ejected (UI or controller): forget the track so no stale cue saves.
             trackIDs[d] = nil
-            savedCues[d] = nil
+            forgetCues(d)
+            PerformStemsModel.shared.deckEjected(d)
             poorStaticFit[d] = nil   // [beatlab]
             gridCheck[d] = nil   // [onebar]
             clearPitchPickup(d)
         } else if new.status == .ready && new.loadGen != old.loadGen {
             clearPitchPickup(d, pos: new.pitch)
         }
+        if let p = doubled[d], new.status == .ready, new.loadGen != trackGen[d] { adoptDoubled(d, p, gen: new.loadGen) }
         if new.hotcues != old.hotcues || new.cuePoint != old.cuePoint { scheduleCueSave(d) }
         if new.playing != old.playing || new.volume != old.volume || new.status != old.status { updateReference() }
+    }
+
+    /// How much of deck `d` its fader and the crossfader let through, 0...1. With the XDJ-AZ mixing, its faders decide and
+    /// Summit isn't told where they stand: all of it.
+    func heardGain(_ d: Int) -> Double {
+        guard Self.isDeck(d) else { return 0 }
+        if let az, az.live, az.audio { return 1 }
+        let x = mixerNow.crossfader
+        let xf: Double = switch crossSide[d] {
+        case .a: x <= 0.5 ? 1 : cos((x - 0.5) * .pi)
+        case .b: x >= 0.5 ? 1 : cos((0.5 - x) * .pi)
+        case .thru: 1
+        }
+        return decks.knobs(d).peek(.volume) * xf
+    }
+
+    /// The signal in deck `d`'s channel now, before its fader, 0...1+ (read from the engine once per frame for all decks).
+    func channelLevel(_ d: Int) -> Double {
+        guard let engine, levels.indices.contains(d) else { return 0 }
+        if levelsAt != time { levelsAt = time; engine.deckLevels(into: &levels) }
+        return Double(levels[d])
+    }
+    @ObservationIgnored private var levels = [Float](repeating: 0, count: PerformModel.maxDecks)
+    @ObservationIgnored private var levelsAt = -1.0
+
+    private func updateOnAir() {
+        for d in 0..<Self.maxDecks {
+            let on = decks[d].playing && heardGain(d) > 0.02
+            if on != onAir[d] { onAir[d] = on }
+        }
     }
 
     private func updateReference() {
@@ -881,9 +954,7 @@ final class PerformModel {
         var bestGain = 0.0
         // Only decks on screen: "Green = fits deck D" beside A and B alone says nothing.
         for d in 0..<deckCount where decks[d].playing && decks[d].loaded {
-            let x = mixerNow.crossfader
-            let xf = d % 2 == 0 ? (x <= 0.5 ? 1 : cos((x - 0.5) * .pi)) : (x >= 0.5 ? 1 : cos((0.5 - x) * .pi))
-            let g = decks[d].volume * decks[d].volume * xf
+            let g = heardGain(d) * decks.knobs(d).peek(.volume)
             if best == nil || g > bestGain { best = d; bestGain = g }
         }
         if best == nil, let l = lastLoaded, l < deckCount, decks[l].loaded { best = l }
@@ -906,12 +977,7 @@ final class PerformModel {
     @ObservationIgnored private var lastHeard = 0.0
     /// [swperf] The decks the room hears: playing with the fader up and the crossfader not fully away.
     func audibleDecks() -> [Int] {
-        let x = mixerNow.crossfader
-        return (0..<Self.maxDecks).filter { d in
-            guard decks[d].playing, trackIDs[d] != nil else { return false }
-            let xf = d % 2 == 0 ? (x <= 0.5 ? 1 : cos((x - 0.5) * .pi)) : (x >= 0.5 ? 1 : cos((0.5 - x) * .pi))
-            return decks[d].volume * xf > 0.1
-        }
+        (0..<Self.maxDecks).filter { decks[$0].playing && trackIDs[$0] != nil && heardGain($0) > 0.1 }
     }
 
     func slowTick() {
@@ -929,6 +995,7 @@ final class PerformModel {
         if wantPorts { lastPortsCheck = CACurrentMediaTime() }
         let wantAz = true   // [xdjaz] status for the header button ([zerocopy] decoded only when it changed)
         let recent = controllerPanelVisible
+        let gens = (0..<Self.maxDecks).map { loadingIDs[$0] == nil && doubled[$0] == nil ? trackGen[$0] : nil }   // whose memory cues this read can hold
         Task.detached(priority: .utility) { [engine] in
             let st = engine.status(recent: recent)   // [zerocopy] slim status, decoded only on a change
             let ports = wantPorts ? engine.midiPorts() : nil
@@ -937,7 +1004,7 @@ final class PerformModel {
                 guard let self else { return }
                 // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
                 guard self.engine === engine else { self.slowBusy = false; return }
-                self.applySlow(st, ports: ports)
+                self.applySlow(st, ports: ports, gens: gens)
                 if let az, self.az != az { self.az = az; if az.live { CtlPads.shared.follow(az: az.padMode) } }
             }
         }
@@ -952,7 +1019,7 @@ final class PerformModel {
         sync(f)
     }
 
-    private func applySlow(_ st: EngineStatus?, ports: [String]?) {
+    private func applySlow(_ st: EngineStatus?, ports: [String]?, gens: [UInt64?]) {
         slowBusy = false
         guard let st, engine != nil else { return }
         let o = st.output
@@ -990,6 +1057,9 @@ final class PerformModel {
         for d in 0..<min(st.decks.count, Self.maxDecks) {
             let err = st.decks[d].status == "error" ? (st.decks[d].error ?? PerfS.couldNotDecode) : nil
             if err != deckErrors[d] { deckErrors[d] = err }
+            if let side = st.decks[d].crossfaderAssign.flatMap(CrossSide.init), side != crossSide[d] { crossSide[d] = side; updateReference(); updateOnAir() }
+            // Read before this track was on the deck: the song before's memory cues, which would be saved into this one.
+            guard trackIDs[d] == nil || gens[d] == trackGen[d] && doubled[d] == nil else { continue }
             let mem = st.decks[d].memoryCues ?? []
             if mem != decks[d].memoryCues { decks[d].memoryCues = mem; scheduleCueSave(d) }   // [xdjaz] saved with the cues
         }
@@ -1009,7 +1079,7 @@ final class PerformModel {
             return
         }
         let previous: (String, Double)? = trackIDs[d].map { ($0, playhead[d]) }
-        saveCuesNow(d)
+        for o in 0..<Self.maxDecks where o == d || trackIDs[o] == id { saveCuesNow(o) }
         loadTokens[d] += 1
         let token = loadTokens[d]
         loadingIDs[d] = id
@@ -1023,7 +1093,7 @@ final class PerformModel {
                 guard self.loadTokens[d] == token else { return }
                 guard info.exists else { throw LoadError.missing(info.path) }
                 self.trackIDs[d] = id
-                self.savedCues[d] = nil
+                self.forgetCues(d)
                 let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm, lufs: info.lufs, truePeakDb: info.truePeakDb)
                 Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
                 self.poorStaticFit[d] = info.poorStaticGridFit   // [beatlab]
@@ -1038,22 +1108,27 @@ final class PerformModel {
                 LightModel.shared.deckLoaded(d, trackID: id)   // Lighting: bind the track's show to the deck
                 SecfuseDeckLoad.loaded(id)   // [fuse] sections: the structure model listens to a loaded track (held while a deck plays)
                 if GridEditRefresh.gridsAreUsers(info.grids) { LightModel.shared.followDeckGrid(d, trackID: id) }   // [cuesgrid] show clock on the user's grid
-                // Restore saved cues (not while it's already playing, e.g. started from the controller).
-                let saved = PerformCues(cuePoint: info.cuePoint, hotcues: info.hotcues, memory: info.memory ?? [])
-                for at in info.memory ?? [] {   // [xdjaz] memory cues from the library (they never move the playhead)
+                // Restore saved cues. Another deck with this track has the latest ones.
+                let other = (0..<Self.maxDecks).first { $0 != d && self.trackIDs[$0] == id && self.savedCues[$0] != nil }
+                let saved = other.flatMap { self.savedCues[$0] } ?? Self.rounded(PerformCues(cuePoint: info.cuePoint, hotcues: info.hotcues, memory: info.memory))
+                for at in saved.memory ?? [] {   // [xdjaz] memory cues from the library (they never move the playhead)
                     try? engine.send(json: #"{"type":"memory_cue","deck":\#(d),"action":"set","seconds":\#(at)}"#)
                 }
-                if !ready.isPlaying {
-                    for (i, at) in info.hotcues.enumerated() where i < 8 {
-                        if let at { engine.trySend(.hotcue(deck: d, index: i, action: .set, seconds: at)) }
-                    }
+                for (i, at) in saved.hotcues.enumerated() where i < 8 {   // (they never move the playhead)
+                    if let at { engine.trySend(.hotcue(deck: d, index: i, action: .set, seconds: at)) }
+                }
+                // Not while it's already playing (PLAY pressed as it landed): the track would stop or jump back.
+                if !ready.isPlaying, !engine.snapshot().deck(d).isPlaying {
                     // (Exactly where it was saved, whatever Quantize says; the deck goes there.)
-                    if let cue = info.cuePoint { try? engine.send(json: #"{"type":"set_cue","deck":\#(d),"seconds":\#(cue)}"#) }
-                    if let at = seekTo ?? (info.cuePoint == nil ? 0 : nil) { engine.trySend(.seek(deck: d, seconds: at)) }
+                    if let cue = saved.cuePoint { try? engine.send(json: #"{"type":"set_cue","deck":\#(d),"seconds":\#(cue)}"#) }
+                    if let at = seekTo ?? (saved.cuePoint == nil ? 0 : nil) { engine.trySend(.seek(deck: d, seconds: at)) }
                     if play { engine.trySend(.play(deck: d)) }
                 }
-                self.savedCues[d] = Self.rounded(saved)
-                self.cueGen[d] = ready.loadGen
+                self.savedCues[d] = saved
+                self.cueBase[d] = Self.rounded(PerformCues(cuePoint: ready.cuePoint, hotcues: ready.hotcues, memory: []))
+                self.decks[d].memoryCues = []   // (the song before's; the engine's list follows)
+                self.trackGen[d] = ready.loadGen
+                self.doubled[d] = nil
                 self.updateReference()
                 if let lost = (try? engine.state().decks).flatMap({ $0.indices.contains(d) ? $0[d].damaged : nil }) {
                     self.toasts?.error(PerfS.damaged(title, d, lost))
@@ -1061,7 +1136,9 @@ final class PerformModel {
                 if announce, let previous, previous.0 != id {
                     let prevTitle = self.library?.track(id: previous.0)?.title ?? previous.0
                     self.toasts?.show(PerfS.loaded(title, d, replaced: prevTitle), undo: { [weak self] in
-                        self?.load(previous.0, deck: d, force: false, seekTo: previous.1, announce: false)
+                        guard let self else { return }
+                        guard self.trackIDs[d] == id, self.loadingIDs[d] == nil else { self.refuse(d, PerfS.undoDeckChanged(d)); return }
+                        self.load(previous.0, deck: d, force: false, seekTo: previous.1, announce: false)
                     })
                 } else if announce, !self.screenShown {
                     // [swcpu] Loaded from the controller while another screen is up: Perform's deck can't show it, so say it.
@@ -1073,9 +1150,8 @@ final class PerformModel {
                 guard self.loadTokens[d] == token else { return }
                 self.loadingIDs[d] = nil
                 if self.decks[d].status != .ready { self.trackIDs[d] = nil }
-                let msg = PerfS.loadFailed(title, d, self.plain(error))
-                self.userError = msg
-                self.toasts?.error(msg)
+                self.shake[d] += 1
+                self.toasts?.error(PerfS.loadFailed(title, d, self.plain(error)))   // (over the screen: nothing moves under the hand)
             }
         }
     }
@@ -1088,7 +1164,7 @@ final class PerformModel {
         if engine == nil { startAudio() }
         guard let engine else { return }
         trackIDs[d] = id
-        _ = try await engine.load(deck: d, path: path, bpm: bpm)
+        trackGen[d] = try await engine.load(deck: d, path: path, bpm: bpm).loadGen
         lastLoaded = d
         updateReference()
     }
@@ -1106,20 +1182,37 @@ final class PerformModel {
     }
 
     /// [xdjaz] Deck `d` was instant-doubled from another deck showing `id` (PerformModel+Controller).
-    func setDoubled(_ d: Int, id: String, from: Int) {
-        guard Self.isDeck(d), Self.isDeck(from) else { return }   // [crashproof] deck index from UI, controller or engine
+    func setDoubled(_ d: Int, from: Int, id: String) {
+        guard Self.isDeck(d), Self.isDeck(from), d != from else { return }   // [crashproof] deck index from UI, controller or engine
         saveCuesNow(d)
+        saveCuesNow(from)
         doubledFrom[d] = from
         loadTokens[d] += 1
+        cueSaveTask[d]?.cancel()
+        cueBase[d] = nil
         poorStaticFit[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : poorStaticFit[$0] }   // [beatlab] the same track
         gridCheck[d] = trackIDs.firstIndex(of: id).flatMap { $0 == d ? nil : gridCheck[$0] }
         trackIDs[d] = id
         loadingIDs[d] = nil
         deckErrors[d] = nil
         savedCues[d] = savedCues[from]
-        cueGen[d] = engine?.snapshot().deck(d).loadGen ?? 0
+        decks[d].memoryCues = decks[from].memoryCues
         lastLoaded = d
+        // The engine's copy shows in a frame of its own load: now already, or in the next one (`deckChanged`).
+        expectDouble(d, from: from)
         updateReference()
+    }
+    private struct Doubled { var path: String?; var base: PerformCues? }
+    @ObservationIgnored private var doubled: [Doubled?] = Array(repeating: nil, count: PerformModel.maxDecks)
+    private func expectDouble(_ d: Int, from: Int) {
+        doubled[d] = Doubled(path: PerformStemsModel.shared.paths[from], base: cueBase[from])
+        if let x = engine?.snapshot().deck(d), x.status == .ready, x.loadGen != trackGen[d], let p = doubled[d] { adoptDoubled(d, p, gen: x.loadGen) }
+    }
+    private func adoptDoubled(_ d: Int, _ p: Doubled, gen: UInt64) {
+        doubled[d] = nil
+        trackGen[d] = gen
+        cueBase[d] = p.base
+        if let path = p.path { PerformStemsModel.shared.deckDoubled(d, path: path, gen: gen) }
     }
 
     /// A deck the controller doubled holds the other deck's track. The load its first press of LOAD asked for may still
@@ -1127,10 +1220,12 @@ final class PerformModel {
     func holdDouble(_ d: Int) {
         guard Self.isDeck(d), let from = doubledFrom[d], trackIDs[d] == trackIDs[from], let engine,
               let st = try? engine.state().decks, st.indices.contains(d), st.indices.contains(from), st[d].path != st[from].path else { return }
-        do {
-            try engine.instantDouble(deck: d, from: from)
-            cueGen[d] = engine.snapshot().deck(d).loadGen
-        } catch { refuse(d, plain(error)) }
+        // What is there now is the load that came late: not the double, whose own load follows (`expectDouble`).
+        cueSaveTask[d]?.cancel()
+        cueBase[d] = nil; doubled[d] = nil
+        trackGen[d] = engine.snapshot().deck(d).loadGen
+        do { try engine.instantDouble(deck: d, from: from) } catch { refuse(d, plain(error)); return }
+        expectDouble(d, from: from)
     }
 
     /// [swperf] A deck on screen that isn't playing (an empty one first), for "load onto deck X instead".
@@ -1155,17 +1250,20 @@ final class PerformModel {
         engine.trySend(.eject(deck: d))
         trackIDs[d] = nil
         loadingIDs[d] = nil
-        savedCues[d] = nil
+        forgetCues(d)
         clearPitchPickup(d)
         let title = library?.track(id: id)?.title ?? id
         toasts?.show(PerfS.ejected(title, d), undo: { [weak self] in
-            self?.load(id, deck: d, force: true, seekTo: pos, play: wasPlaying, announce: false)
+            guard let self else { return }
+            // Something else is on the deck by now, perhaps playing: it stays.
+            guard self.trackIDs[d] == nil, self.loadingIDs[d] == nil, !self.decks[d].playing else { self.refuse(d, PerfS.undoDeckChanged(d)); return }
+            self.load(id, deck: d, seekTo: pos, play: wasPlaying, announce: false)
         })
     }
 
     func refuse(_ d: Int?, _ message: String) {
         if let d, Self.isDeck(d) { shake[d] += 1 }
-        Beep.play("4 → 2 decks refused")
+        if !audioOn { Beep.play("refused") }   // (the Mac's alert sound goes to the speakers; the message and the shake say it)
         toasts?.show(message)
     }
 
@@ -1211,12 +1309,46 @@ final class PerformModel {
                 try? engine.send(json: #"{"type":"memory_cue","deck":\#(d),"action":"set","seconds":\#(t)}"#)
             }
             cueSaveTask[d]?.cancel()
-            savedCues[d] = Self.rounded(PerformCues(cuePoint: decks[d].cuePoint, hotcues: hot, memory: memory))
+            savedCues[d] = Self.rounded(PerformCues(cuePoint: savedCues[d]?.cuePoint ?? decks[d].cuePoint, hotcues: hot, memory: memory))
         }
     }
 
-    private func currentCues(_ u: PerformDeckUI) -> PerformCues {
-        Self.rounded(PerformCues(cuePoint: u.cuePoint, hotcues: u.hotcues.array, memory: u.memoryCues))
+    /// What deck `d` holds now, straight from the engine; nil while it doesn't show `d`'s track yet.
+    private func currentCues(_ d: Int) -> PerformCues? {
+        guard let x = engine?.snapshot().deck(d), x.status == .ready, x.loadGen == trackGen[d] else { return nil }
+        return Self.rounded(PerformCues(cuePoint: x.cuePoint, hotcues: x.hotcues, memory: decks[d].memoryCues))
+    }
+
+    /// The same from what the screen last showed, if that was still `d`'s track.
+    private func currentCues(_ d: Int, on u: PerformDeckUI) -> PerformCues? {
+        guard u.loaded, u.loadGen == trackGen[d] else { return nil }
+        return Self.rounded(PerformCues(cuePoint: u.cuePoint, hotcues: u.hotcues.array, memory: u.memoryCues))
+    }
+
+    /// `saved` with what changed on one deck between `a` and `b`. Only the changes: the track can be on another deck with
+    /// newer cues, and a pad the deck never had back isn't one the user cleared.
+    static func merged(_ saved: PerformCues, from a: PerformCues, to b: PerformCues) -> PerformCues {
+        var out = rounded(saved)
+        let a = rounded(a), b = rounded(b)
+        func differ(_ x: Double?, _ y: Double?) -> Bool {
+            guard let x, let y else { return x != nil || y != nil }
+            return abs(x - y) > 0.0015
+        }
+        if differ(a.cuePoint, b.cuePoint), differ(out.cuePoint, b.cuePoint) { out.cuePoint = b.cuePoint }
+        for i in 0..<8 where differ(a.hotcues[i], b.hotcues[i]) && differ(out.hotcues[i], b.hotcues[i]) { out.hotcues[i] = b.hotcues[i] }
+        let am = a.memory ?? [], bm = b.memory ?? []
+        let gone = am.filter { t in !bm.contains { !differ($0, t) } }, new = bm.filter { t in !am.contains { !differ($0, t) } }
+        if !gone.isEmpty || !new.isEmpty {
+            var m = (out.memory ?? []).filter { t in !gone.contains { !differ($0, t) } }
+            m += new.filter { t in !m.contains { !differ($0, t) } }
+            if m.sorted() != (out.memory ?? []) { out.memory = m.sorted() }
+        }
+        return out
+    }
+
+    private func forgetCues(_ d: Int) {
+        cueSaveTask[d]?.cancel()
+        savedCues[d] = nil; cueBase[d] = nil; doubled[d] = nil; doubledFrom[d] = nil
     }
 
     private func scheduleCueSave(_ d: Int) {
@@ -1229,19 +1361,40 @@ final class PerformModel {
         }
     }
 
+    /// `shown`: the deck as it was a moment ago, when another track has just taken its place in the engine.
     private func saveCuesNow(_ d: Int, of shown: PerformDeckUI? = nil) {
-        let u = shown ?? decks[d]
-        guard let api, let id = trackIDs[d], let saved = savedCues[d], u.loaded, u.loadGen == cueGen[d] else { return }
-        let cur = currentCues(u)
-        guard cur != saved else { return }
-        savedCues[d] = cur
-        Task { [weak self] in
+        guard let api, let id = trackIDs[d], let saved = savedCues[d], let base = cueBase[d],
+              let cur = (shown == nil ? currentCues(d) : nil) ?? currentCues(d, on: shown ?? decks[d]), cur != base else { return }
+        cueBase[d] = cur
+        let all = Self.merged(saved, from: base, to: cur)
+        guard all != saved else { return }
+        savedCues[d] = all
+        showCues(id, all, was: saved, from: d)
+        let before = cueWrite
+        cueWrite = Task { [weak self] in
+            await before?.value   // in order: each one is the track's whole set
             do {
-                try await api.savePerformCues(id, cur)
+                _ = try await api.savePerformCues(id, all)
                 NotificationCenter.default.post(name: .summitDeckCuesSaved, object: nil, userInfo: ["uid": id])   // [gridcues] an open editor re-reads
             } catch {
                 self?.toasts?.error(PerfS.cuesNotSaved(self?.plain(error) ?? error.localizedDescription))
             }
+        }
+    }
+
+    /// The other decks with this track take the pads and memory cues that changed (as an edit in Grid & Cues does), so a
+    /// pad set on one deck is there on the other too. Nothing moves their playheads.
+    private func showCues(_ id: String, _ c: PerformCues, was: PerformCues, from: Int) {
+        guard let engine else { return }
+        for d in 0..<Self.maxDecks where d != from && trackIDs[d] == id && savedCues[d] != nil && loadingIDs[d] == nil {
+            savedCues[d] = c
+            for i in 0..<8 where c.hotcues[i] != was.hotcues[i] {
+                if let at = c.hotcues[i] { engine.trySend(.hotcue(deck: d, index: i, action: .set, seconds: at)) }
+                else { engine.trySend(.hotcue(deck: d, index: i, action: .clear)) }
+            }
+            let old = was.memory ?? [], new = c.memory ?? []
+            for t in old where !new.contains(t) { try? engine.send(json: #"{"type":"memory_cue","deck":\#(d),"action":"delete","seconds":\#(t)}"#) }
+            for t in new where !old.contains(t) { try? engine.send(json: #"{"type":"memory_cue","deck":\#(d),"action":"set","seconds":\#(t)}"#) }
         }
     }
 
@@ -1310,6 +1463,15 @@ final class PerformModel {
         } else {
             clearPitchPickup(d)
         }
+    }
+
+    /// A double click on the on-screen tempo fader: the tempo itself goes back to 0 %, also while the fader waits to
+    /// take over (then only its cap moved).
+    func centerTempoFader(_ d: Int) {
+        guard Self.isDeck(d) else { return }
+        guard audioOn, syncLeader(of: d) == nil else { setPitchFromFader(d, 0); return }   // (a synced deck's fader says why not)
+        clearPitchPickup(d)
+        setPitch(d, 0)
     }
 
     func setTargetBPM(_ d: Int, bpm: Double) {
@@ -1441,32 +1603,63 @@ final class PerformModel {
         guard Self.isDeck(d), Self.isPad(i) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let at = decks[d].hotcues[i] else { return }
         send(.hotcue(deck: d, index: i, action: .clear))
-        registerHotcueUndo(d, i, restore: at)
-        toasts?.show(PerfS.hotcueCleared(i + 1), undoing: undoManager)
+        let step = registerHotcueUndo(d, i, restore: at)
+        let id = trackIDs[d]
+        toasts?.show(PerfS.hotcueCleared(performPadLetter(i)), undo: { [weak self] in
+            guard let self else { return }
+            // This pad on this track, whatever was done since; ⌘Z then goes on with what is left.
+            guard self.trackIDs[d] == id, self.decks[d].hotcues[i] == nil else { self.refuse(d, PerfS.undoPadChanged(performPadLetter(i))); return }
+            if let step { self.undoManager?.removeAllActions(withTarget: step) }
+            self.send(.hotcue(deck: d, index: i, action: .set, seconds: at))
+        })
     }
 
+    /// One pad's undo step, so that it can be taken back out of the undo list by itself.
+    private final class PadUndo {}
+
     /// Undo for a pad: `restore` = the time to put back (nil = clear it). Registers its own inverse, so redo works.
-    private func registerHotcueUndo(_ d: Int, _ i: Int, restore: Double?) {
-        guard let um = undoManager else { return }
+    @discardableResult
+    private func registerHotcueUndo(_ d: Int, _ i: Int, restore: Double?) -> AnyObject? {
+        guard let um = undoManager else { return nil }
         let token = trackIDs[d]
-        um.registerUndo(withTarget: self) { m in
+        let step = PadUndo()
+        um.registerUndo(withTarget: step) { [weak self, step] _ in   // (`step`: the undo list holds its target only here)
             MainActor.assumeIsolated {
-                guard m.trackIDs[d] == token else { return }   // another track is on the deck now
+                _ = step
+                guard let m = self, m.trackIDs[d] == token else { return }   // another track is on the deck now
                 let now = m.decks[d].hotcues[i]
                 if let restore { m.send(.hotcue(deck: d, index: i, action: .set, seconds: restore)) }
                 else { m.send(.hotcue(deck: d, index: i, action: .clear)) }
                 m.registerHotcueUndo(d, i, restore: now)
             }
         }
-        um.setActionName(restore == nil ? PerfS.undoSetPad(i + 1) : PerfS.undoClearPad(i + 1))
+        um.setActionName(restore == nil ? PerfS.undoSetPad(performPadLetter(i)) : PerfS.undoClearPad(performPadLetter(i)))
+        return step
     }
 
     /// Jump to `t` (seconds). While playing with a beat grid it lands on the nearest beat, keeping the phase.
     func jump(_ d: Int, to t: Double, quantize: Bool = true) {
         guard Self.isDeck(d), t.isFinite else { return }   // [crashproof] deck index from UI, controller or engine
         guard let engine, decks[d].loaded else { return }
+        engine.trySend(.seek(deck: d, seconds: jumpTarget(d, to: t, quantize: quantize)))
+    }
+
+    /// Where a jump to `t` lands: on a playing deck, as far into the beat nearest `t` as the deck is into its beat now.
+    func jumpTarget(_ d: Int, to t: Double, quantize: Bool = true) -> Double {
         var target = t
-        if quantize, decks[d].playing, let bpm = decks[d].bpm, let f = frame {
+        if quantize, decks[d].playing, decks[d].gridDynamic, let engine {   // the beats are not evenly spaced: as far into the beat there as here
+            func beat(near t: Double, nearest: Bool) -> (at: Double, len: Double)? {
+                var b: [GridBeat] = []
+                engine.gridBeats(deck: d, from: t - 4, to: t + 4, into: &b)
+                guard b.count > 1 else { return nil }
+                let i = nearest ? b.indices.min { abs(b[$0].time - t) < abs(b[$1].time - t) }! : (b.lastIndex { $0.time <= t } ?? 0)
+                let j = min(i, b.count - 2)
+                return (b[i].time, b[j + 1].time - b[j].time)
+            }
+            if let here = beat(near: playhead[d], nearest: false), let there = beat(near: t, nearest: true), here.len > 0 {
+                target = there.at + (playhead[d] - here.at) / here.len * there.len
+            }
+        } else if quantize, decks[d].playing, let bpm = decks[d].bpm, let f = frame {
             let len = 60 / bpm
             let off = f.deck(d).beatOffset
             let pos = playhead[d]
@@ -1475,8 +1668,7 @@ final class PerformModel {
             let beat = off + ((t - off) / len).rounded() * len
             target = beat + phase
         }
-        target = min(max(target, 0), max(decks[d].duration - 0.01, 0))
-        engine.trySend(.seek(deck: d, seconds: target))
+        return min(max(target, 0), max(decks[d].duration - 0.01, 0))
     }
 
     func scrub(_ d: Int, to t: Double) {
@@ -1546,15 +1738,22 @@ final class PerformModel {
 
     // MARK: derived
 
-    /// PerformCamelot key of a deck's track, shifted by the tempo when key lock is off.
+    /// How far from its own key deck `d` sounds, in semitones: KEY SHIFT / key sync, or the tempo with key lock off (a
+    /// shifted deck holds its key whatever the tempo, as the engine does).
+    func shiftHeard(_ d: Int) -> Double {
+        guard Self.isDeck(d) else { return 0 }
+        let deck = decks[d]
+        if deck.keyShift != 0 { return deck.keyShift }
+        guard !deck.keylock else { return 0 }
+        let rate = decks.knobs(d).settledRate   // [livelayer] tracked, settled: the shifted key follows the tempo (key lock off only)
+        return rate > 0 ? 12 * log2(rate) : 0
+    }
+
+    /// PerformCamelot key of a deck's track, and as heard when that is another one.
     func key(of d: Int) -> (key: String?, shifted: String?, semitones: Double) {
         guard Self.isDeck(d) else { return (nil, nil, 0) }   // [crashproof] deck index from UI, controller or engine
         let k = trackIDs[d].flatMap { library?.track(id: $0)?.key }
-        let deck = decks[d]
-        guard !deck.keylock else { return (k, nil, 0) }
-        let rate = decks.knobs(d).settledRate   // [livelayer] tracked, settled: the shifted key follows the tempo (key lock off only)
-        guard rate > 0 else { return (k, nil, 0) }
-        let semis = 12 * log2(rate)
+        let semis = shiftHeard(d)
         guard semis.isFinite, abs(semis) >= 0.5, abs(semis) < 1000, let k else { return (k, nil, semis) }
         return (k, PerformCamelot.shift(k, semitones: Int(semis.rounded())), semis)
     }

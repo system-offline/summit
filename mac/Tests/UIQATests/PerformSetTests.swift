@@ -200,10 +200,10 @@ extension UIQA {
         let v = PerformLiveFaderView(frame: CGRect(x: 0, y: 0, width: 26, height: 100))
         var x = 0.2
         v.get = { x }; v.set = { x = $0 }; v.defaultValue = 1
-        v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 70))); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 70)))
-        v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 70), clicks: 2))
-        v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: 13, y: 71), clicks: 2))
-        v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 71), clicks: 2))
+        v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 78))); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 78)))
+        v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 78), clicks: 2))
+        v.mouseDragged(with: try Self.mouse(.leftMouseDragged, v, CGPoint(x: 13, y: 79), clicks: 2))
+        v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 79), clicks: 2))
         #expect(x == 1, "the reset was undone by a 1 px move: \(x)")
         // Two quick drags: the second goes on where the first ended (it threw the fader to its default and died).
         x = 0.2
@@ -223,6 +223,34 @@ extension UIQA {
         v.jumps = true
         v.mouseDown(with: try Self.mouse(.leftMouseDown, v, CGPoint(x: 13, y: 90))); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, CGPoint(x: 13, y: 90)))
         #expect(abs(x - 0.1) < 1e-9)
+    }
+
+    /// D95: a double click at the bottom of a level, or at the end of the crossfader, leaves it there.
+    @Test func aDoubleClickNeverMakesAnythingLoud() throws {
+        var x = 0.6
+        @MainActor func double(_ v: NSView, _ p: CGPoint) throws {
+            for n in 1...2 { v.mouseDown(with: try Self.mouse(.leftMouseDown, v, p, clicks: n)); v.mouseUp(with: try Self.mouse(.leftMouseUp, v, p, clicks: n)) }
+        }
+        let v = PerformLiveFaderView(frame: CGRect(x: 0, y: 0, width: 26, height: 100))
+        v.get = { x }; v.set = { x = $0 }; v.defaultValue = 0.8; v.reset = .lowersOnly
+        try double(v, CGPoint(x: 13, y: 99))
+        #expect(x < 0.02, "beside the cap: it goes to the bottom and stays: \(x)")
+        x = 0; try double(v, CGPoint(x: 13, y: 99))
+        #expect(x == 0, "on the cap at the bottom: \(x)")
+        x = 0.4; try double(v, CGPoint(x: 13, y: 60))
+        #expect(x == 0.4, "never up: \(x)")
+        x = 1; try double(v, CGPoint(x: 13, y: 1))
+        #expect(x == 0.8, "down to its default: \(x)")
+        let c = PerformLiveFaderView(frame: CGRect(x: 0, y: 0, width: 100, height: 26))
+        c.vertical = false; c.get = { x }; c.set = { x = $0 }; c.defaultValue = 0.5; c.reset = .notFromEnds
+        x = 0.5; try double(c, CGPoint(x: 1, y: 13)); #expect(x < 0.02, "one side: \(x)")
+        try double(c, CGPoint(x: 1, y: 13)); #expect(x < 0.02, "again: \(x)")
+        x = 0.3; try double(c, CGPoint(x: 30, y: 13)); #expect(x == 0.5, "on the cap: the middle: \(x)")
+        let k = PerformKnobView(); k.frame = CGRect(x: 0, y: 0, width: 60, height: 60)
+        k.configure(label: "t", get: { x }, set: { x = $0 }, defaultValue: 0.8, size: 40, color: .white, format: { "\($0)" })
+        k.reset = .lowersOnly
+        x = 0; try double(k, CGPoint(x: 20, y: 30)); #expect(x == 0, "master at 0: \(x)")
+        x = 1; try double(k, CGPoint(x: 20, y: 30)); #expect(x == 0.8)
     }
 
     @Test func quickSecondGrabDoesntResetTheKnob() throws {

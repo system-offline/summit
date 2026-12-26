@@ -140,6 +140,7 @@ import SwiftUI
         xfader.get = { m.mixerNow.crossfader }
         xfader.set = { m.setCrossfader($0) }
         xfader.defaultValue = 0.5
+        xfader.reset = .notFromEnds
         xfader.vertical = false
         xfader.hardware = { CtlPickups.shared.hardware("crossfader") }
         xfader.color = PKColor.tube
@@ -162,6 +163,7 @@ import SwiftUI
                        help: PerfS.cueMixHelp, format: PerfS.cueMixText, knobMetrics: true),
         ]
         for k in outKnobs { inner.addSubview(k) }
+        for k in outKnobs.prefix(2) { k.knob.reset = .lowersOnly }   // master, phones
         allOut = outKnobs
         for (k, n) in zip(outKnobs, ["master_volume", "headphone_volume", "cue_mix"]) { k.knob.hardware = { CtlPickups.shared.hardware(n) } }
     }
@@ -540,6 +542,7 @@ import SwiftUI
         fader.get = { m.decks.knobs(d).peek(.volume) }
         fader.set = { m.setVolume(d, $0) }
         fader.defaultValue = 0.8
+        fader.reset = .lowersOnly
         fader.color = PKColor.deck(d)
         fader.hardware = { CtlPickups.shared.hardware("deck.volume", d) }
         fader.toolTip = PerfS.volumeHelp(d)

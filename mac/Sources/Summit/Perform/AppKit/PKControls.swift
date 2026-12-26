@@ -1238,6 +1238,8 @@ struct PKTempoEditPopover: View {
     let close: () -> Void
 
     @State private var text: String
+    /// What the box said when it was last filled in.
+    @State private var shown: String
     @State private var invalid = false
     @FocusState private var focused: Bool
 
@@ -1247,6 +1249,7 @@ struct PKTempoEditPopover: View {
         self.close = close
         let current = model.decks.knobs(d).peekBPM() ?? model.decks[d].bpm ?? 120.0
         _text = State(initialValue: String(format: "%.2f", current))
+        _shown = State(initialValue: String(format: "%.2f", current))
     }
 
     private var origBPM: Double? { model.decks[d].bpm }
@@ -1259,6 +1262,7 @@ struct PKTempoEditPopover: View {
     private func syncTextFromModel() {
         let current = model.decks.knobs(d).peekBPM() ?? origBPM ?? 120.0
         text = String(format: "%.2f", current)
+        shown = text
         invalid = false
     }
 
@@ -1268,7 +1272,8 @@ struct PKTempoEditPopover: View {
             invalid = true
             return
         }
-        model.setTargetBPM(d, bpm: parsed)
+        // As it was: nothing to set (what is shown is rounded; the deck's own tempo isn't).
+        if cleaned != shown { model.setTargetBPM(d, bpm: parsed) }
         close()
     }
 
@@ -1281,6 +1286,7 @@ struct PKTempoEditPopover: View {
         model.resetTempo(d)
         if let orig = origBPM {
             text = String(format: "%.2f", orig)
+            shown = text
             invalid = false
         } else {
             syncTextFromModel()

@@ -205,7 +205,6 @@ enum PerformAlertBar {
     @MainActor static func alert(_ model: PerformModel) -> (String, Bool)? {
         if let e = model.engineError { return (e, true) }
         if let e = model.output.error, model.dismissedEngineError != e { return (PerfS.noOutput(e), true) }
-        if let e = model.userError { return (e, false) }
         return nil
     }
 }

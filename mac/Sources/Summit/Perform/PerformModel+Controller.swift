@@ -14,8 +14,14 @@ struct PerformBrowserHook {
     var rows: () -> [String]
     /// Selected ids.
     var selection: () -> Set<String>
-    /// Select one row (and scroll to it).
+    /// Select a track (and scroll to it).
     var select: (String) -> Void
+    /// The row the controller picked last while it is still the selected one, and picking by row: a song can be in a
+    /// playlist twice.
+    var row: () -> Int?
+    var selectRow: (Int) -> Void
+    /// BACK in the list: clears the search. False: there was nothing to clear.
+    var back: () -> Bool
 }
 
 extension PerformModel {
@@ -44,7 +50,7 @@ extension PerformModel {
         for e in events { handle(e) }
     }
 
-    private func handle(_ e: ControllerEvent) {
+    func handle(_ e: ControllerEvent) {
         switch e {
         case .load(let d):
             guard PerformModel.isDeck(d) else { return }   // [crashproof] maps can name any deck number
@@ -58,10 +64,11 @@ extension PerformModel {
             guard PerformModel.isDeck(d) else { return }   // [crashproof]
             guard let hook = browserHook else { return }
             let rows = hook.rows()
-            let cur = trackIDs[d].flatMap { rows.firstIndex(of: $0) }
+            let picked = hook.row().flatMap { rows[$0] == trackIDs[d] ? $0 : nil }
+            let cur = picked ?? trackIDs[d].flatMap { rows.firstIndex(of: $0) }
             let next = cur.map { $0 + 1 } ?? 0
             guard next < rows.count else { refuse(d, PerfS.endOfList); return }
-            hook.select(rows[next])
+            hook.selectRow(next)
             load(rows[next], deck: d)
         case .instantDouble(let d, let from):
             adoptDouble(d, from: from)
@@ -69,8 +76,8 @@ extension PerformModel {
             guard let hook = browserHook else { return }
             let rows = hook.rows()
             guard !rows.isEmpty else { return }
-            let i = browserSelectionFirst().flatMap { rows.firstIndex(of: $0) } ?? (delta > 0 ? -1 : rows.count)
-            hook.select(rows[min(max(i + delta, 0), rows.count - 1)])
+            let i = hook.row() ?? browserSelectionFirst().flatMap { rows.firstIndex(of: $0) } ?? (delta > 0 ? -1 : rows.count)
+            hook.selectRow(min(max(i + delta, 0), rows.count - 1))
         case .pickup(let control, let deck, let hardware):
             CtlPickups.shared.set(control, deck, hardware)
             wake()
@@ -78,8 +85,12 @@ extension PerformModel {
             if let m = PadMode(rawValue: mode) { CtlPads.shared.set(d, m); wake() }
         case .zoom(let n):
             PerformWaveZoom.zoom(by: pow(1.15, -Double(n)))   // clockwise: closer
-        case .browsePress, .back:
-            break
+        // Pressing the browse knob opens the track list to the full height and closes it again; BACK closes it, or clears
+        // the search. Neither touches a deck.
+        case .browsePress:
+            if screenShown { PerformFocus.shared.toggleBrowse() }
+        case .back:
+            if screenShown, PerformFocus.shared.browseOn { PerformFocus.shared.setBrowse(false) } else { _ = browserHook?.back() }
         }
     }
 
@@ -87,7 +98,7 @@ extension PerformModel {
         guard let hook = browserHook else { return nil }
         let sel = hook.selection()
         guard !sel.isEmpty else { return nil }
-        return hook.rows().first { sel.contains($0) } ?? sel.first
+        return hook.rows().first { sel.contains($0) }   // (one that a search hides isn't loaded: the user can't see it)
     }
 
     // MARK: instant doubles
@@ -108,7 +119,7 @@ extension PerformModel {
     private func adoptDouble(_ d: Int, from: Int) {
         guard PerformModel.isDeck(d), PerformModel.isDeck(from), let id = trackIDs[from] else { return }
         if d >= deckCount { deckCount = Self.countShowing(d) }
-        setDoubled(d, id: id, from: from)
+        setDoubled(d, from: from, id: id)
         holdDouble(d)
         toasts?.show(PerfS.doubled(from, d))
     }

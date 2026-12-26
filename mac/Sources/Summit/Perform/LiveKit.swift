@@ -75,7 +75,7 @@ struct PerformScrollTravel {
 }
 
 /// A fader (SummitUI `Fader`'s look: 2 pt track, value fill, 22×6 cap; horizontal: 6×18 cap) drawn with CALayers by
-/// the frame loop. Drag the cap (Shift: fine) or click beside it to put it there, scroll nudges, double-click resets,
+/// the frame loop. Drag the cap (Shift: fine) or click beside it to put it there, scroll nudges, a double click on the cap resets (`reset`),
 /// hover lights the cap. The value is read untracked (`get`) every frame and redrawn only when it changes.
 @MainActor
 final class PerformLiveFaderView: PerformLiveView {
@@ -83,6 +83,9 @@ final class PerformLiveFaderView: PerformLiveView {
     var set: (Double) -> Void = { _ in }
     var range: ClosedRange<Double> = 0...1
     var defaultValue = 1.0
+    /// When a double click goes back to the default, and what it does then (nil: sets the default).
+    var reset = PerformReset.always
+    var onReset: (() -> Void)?
     var vertical = true
     var color = NSColor.white { didSet { if color != oldValue { drawn = nil } } }
     var label = "" { didSet { setAccessibilityLabel(label) } }
@@ -202,8 +205,9 @@ final class PerformLiveFaderView: PerformLiveView {
         dragging = true
         before = frac
         let p = convert(e.locationInWindow, from: nil), shift = e.modifierFlags.contains(.shift)
-        if jumps, !shift, e.clickCount != 2, abs(fracAt(p) - frac) * length > Self.grip { set(frac: fracAt(p)) }
-        hand.begin(frac, at: along(e), clicks: e.clickCount, fine: shift)
+        let place = jumps && !shift && e.clickCount != 2 && abs(fracAt(p) - frac) * length > Self.grip
+        if place { set(frac: fracAt(p)) }
+        hand.begin(frac, at: along(e), clicks: e.clickCount, fine: shift, placed: place)
         redraw()
         PerformHold.follow(self, active: { dragging }, drag: { mouseDragged(with: $0) }, end: { how in
             if how == .cancelled { set(frac: before) }
@@ -219,7 +223,9 @@ final class PerformLiveFaderView: PerformLiveView {
     private func letGo() {
         guard dragging else { return }
         dragging = false
-        if hand.end() { set(defaultValue) }
+        if hand.end(), reset.allows(from: frac, to: (defaultValue - range.lowerBound) / (range.upperBound - range.lowerBound)) {
+            if let onReset { onReset() } else { set(defaultValue) }
+        }
         redraw()
     }
     override func scrollWheel(with e: NSEvent) {
