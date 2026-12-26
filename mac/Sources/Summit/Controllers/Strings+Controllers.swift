@@ -62,6 +62,9 @@ enum CtlS {
     static var adopt: String { L("ctl.adopt", en: "Use this map") }
     static var close: String { L("ctl.close", en: "Close") }
     static func connectedWith(_ p: String, _ m: String) -> String { L("ctl.connwith", en: "{p} connected with \"{m}\"", ["p": p, "m": m]) }
+    static func earlier(_ m: String, _ n: Int) -> String { n == 1 ? L("ctl.earlier", en: "{m} (earlier)", ["m": m]) : L("ctl.earlierN", en: "{m} (earlier {n})", ["m": m, "n": n]) }
+    static func keptEarlier(_ m: String) -> String { L("ctl.keptEarlier", en: "Your map from before is kept as \"{m}\"", ["m": m]) }
+    static func deleted(_ m: String) -> String { L("ctl.deleted", en: "Deleted \"{m}\"", ["m": m]) }
     static func using(_ m: String) -> String { L("ctl.using", en: "Using \"{m}\"", ["m": m]) }
     static func myCopy(_ m: String) -> String { L("ctl.mycopy", en: "{m} (mine)", ["m": m]) }
     static func exported(_ f: String) -> String { L("ctl.exported", en: "Exported {f}", ["f": f]) }

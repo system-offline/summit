@@ -44,6 +44,7 @@ extension ShellScreens {
     init(app: AppModel) {
         self.app = app
         super.init(nibName: nil, bundle: nil)
+        CtlModel.shared.toasts = app.toasts
     }
     required init?(coder: NSCoder) { fatalError() }
 

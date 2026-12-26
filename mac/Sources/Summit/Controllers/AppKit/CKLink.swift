@@ -173,7 +173,7 @@ import SummitUI
         }
         follow.items = { [weak self] in
             guard let p = self?.player else { return [] }
-            return [(CtlS.auto, { CtlModel.shared.assign(deck: p.summitDeck ?? 0, player: nil) }),
+            return [(CtlS.auto, { CtlModel.shared.assignAuto(p) }),
                     ("A", { CtlModel.shared.assign(deck: 0, player: p.number) }),
                     ("B", { CtlModel.shared.assign(deck: 1, player: p.number) })]
         }

@@ -81,7 +81,7 @@ struct CtlLinkView: View {
                 }
                 Spacer()
                 Menu {
-                    Button(CtlS.auto) { model.assign(deck: p.summitDeck ?? 0, player: nil) }
+                    Button(CtlS.auto) { model.assignAuto(p) }
                     Button("A") { model.assign(deck: 0, player: p.number) }
                     Button("B") { model.assign(deck: 1, player: p.number) }
                 } label: {
