@@ -286,7 +286,10 @@ impl Inner {
             drop(old); // [perf] a replaced track is freed outside the lock (frame reads never wait on it)
             t
         };
-        self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Double { deck, from, track, gen })
+        self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Double { deck, from, track, gen })?;
+        // It brings its own tempo: every slider waits until it passes it.
+        self.tell_units(&[format!("deck.pitch/{deck}")], None);
+        Ok(())
     }
 
     /// What a display needs for deck `d`: load generation, status, decoded track, app info.
@@ -324,6 +327,10 @@ impl Inner {
         c.validate()?;
         for u in self.units.read().unwrap_or_else(|e| e.into_inner()).iter() {
             u.runner().note_external(&c);
+        }
+        {
+            let mut az = self.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+            crate::controller::Runner::takeover_keys(&c).iter().for_each(|k| az.note_other(k));
         }
         if let Command::SamplerMode { slot, .. } | Command::SamplerLevel { slot, .. } = c {
             // (Sent under the lock, as in `sampler_put`: a sound that just finished loading can't undo it.)
@@ -995,6 +1002,7 @@ impl Engine {
                 path: m.path.clone(),
                 status,
                 error: m.error.clone(),
+                damaged: m.track.as_ref().map(|t| t.damaged).filter(|s| *s > 0.0),
                 duration: if live { s.duration } else { m.track.as_ref().map(|t| t.duration()).unwrap_or(0.0) },
                 position: if live { s.position } else { 0.0 },
                 playing: live && s.playing,
@@ -1238,6 +1246,8 @@ fn housekeeping(inner: Arc<Inner>) {
 #[cfg(all(feature = "midi", not(target_os = "android")))]
 fn port_scan(inner: Arc<Inner>) {
     let mut last_ports: Vec<String> = Vec::new();
+    let mut sources = crate::midi_io::sources();
+    let mut went: Vec<String> = Vec::new();
     while !inner.stop.load(Ordering::SeqCst) {
         // [perf] One look at the ports per second for everything below (each one makes a CoreMIDI client).
         let ports = crate::midi_io::list_ports();
@@ -1247,7 +1257,7 @@ fn port_scan(inner: Arc<Inner>) {
             let taken: Vec<String> = inner.units().iter().filter(|o| o.id != u.id).filter_map(|o| if o.id == 0 { o.connection().1 } else { Some(o.port.clone()) }).collect();
             let (dropped, free, there, picked) = {
                 let mut m = u.midi.lock().unwrap_or_else(|e| e.into_inner());
-                let dropped = m.check_alive(&ports);
+                let dropped = m.check_alive(&ports, &went);
                 (dropped, !m.connected() && m.auto(), ports.iter().any(|p| m.matches(p) && !taken.contains(p)), m.picked_in(&ports))
             };
             let lost = dropped.any();
@@ -1290,7 +1300,17 @@ fn port_scan(inner: Arc<Inner>) {
             last_ports = ports;
             inner.ctl_changed();
         }
-        inner.scan_wake.wait(Duration::from_secs(1));
+        // Until the next look: a cable that comes out is seen within a tenth of a second, even if it is back at once.
+        went.clear();
+        for _ in 0..10 {
+            let woken = inner.scan_wake.wait(Duration::from_millis(100));
+            let now = crate::midi_io::sources();
+            went.extend(crate::midi_io::went(&sources, &now));
+            sources = now;
+            if woken || !went.is_empty() {
+                break;
+            }
+        }
     }
 }
 

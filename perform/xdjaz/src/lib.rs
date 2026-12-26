@@ -94,6 +94,11 @@ impl Transport for MacTransport {
     }
 }
 
+/// No answer for this long: the unit is gone. A shorter pause is only that; the sound stays on it.
+const SILENT: Duration = Duration::from_secs(3);
+/// Refused messages one after the other for this long: the unit is gone. One alone means nothing.
+const REFUSING: Duration = Duration::from_millis(300);
+
 type Opener = Box<dyn FnMut() -> Result<Box<dyn Transport>, Error>>;
 
 /// An XDJ-AZ display session.
@@ -106,6 +111,8 @@ pub struct XdjAz {
     last_keepalive: Option<Instant>,
     last_input: Option<Instant>,
     last_reconnect: Instant,
+    /// Since when every HID report / every MIDI message has been refused.
+    refused: [Option<Instant>; 2],
     /// Number of times the session was (re)established.
     pub sessions: u32,
 }
@@ -133,6 +140,7 @@ impl XdjAz {
             last_keepalive: None,
             last_input: None,
             last_reconnect: Instant::now(),
+            refused: [None; 2],
             sessions: 0,
         };
         az.connect()?;
@@ -143,39 +151,45 @@ impl XdjAz {
         self.last_reconnect = Instant::now();
         self.link = Some((self.opener)()?);
         self.last_input = None;
-        self.keepalive()?;
-        Ok(())
+        self.refused = [None; 2];
+        self.keepalive().inspect_err(|_| self.drop_link())
     }
 
-    /// True while the unit answers the keep-alive (HID input within the last second).
+    /// The result of a send on HID (0) or MIDI (1): the link is given up once nothing gets through any more.
+    fn sent(&mut self, on: usize, r: Result<(), Error>) -> Result<(), Error> {
+        if r.is_ok() {
+            self.refused[on] = None;
+        } else if self.refused[on].get_or_insert_with(Instant::now).elapsed() >= REFUSING {
+            self.drop_link();
+        }
+        r
+    }
+
+    /// True while the unit answers the keep-alive.
     pub fn is_live(&self) -> bool {
-        self.last_input.is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        self.last_input.is_some_and(|t| t.elapsed() < SILENT)
     }
 
     fn drop_link(&mut self) {
         self.link = None;
         self.last_input = None;
+        self.refused = [None; 2];
     }
 
     /// Send the session keep-alive now.
     pub fn keepalive(&mut self) -> Result<(), Error> {
         self.last_keepalive = Some(Instant::now());
         if let Some(l) = self.link.as_mut() {
-            if let Err(e) = l.send_midi(&protocol::KEEPALIVE_SYSEX) {
-                self.drop_link();
-                return Err(e);
-            }
+            let r = l.send_midi(&protocol::KEEPALIVE_SYSEX);
+            return self.sent(1, r);
         }
         Ok(())
     }
 
     fn send(&mut self, report: &[u8; REPORT_LEN]) -> Result<(), Error> {
         let Some(l) = self.link.as_mut() else { return Err(Error::NotFound) };
-        if let Err(e) = l.send_hid(report) {
-            self.drop_link();
-            return Err(e);
-        }
-        Ok(())
+        let r = l.send_hid(report);
+        self.sent(0, r)
     }
 
     fn send_all(&mut self, reports: &[[u8; REPORT_LEN]]) -> Result<(), Error> {
@@ -253,11 +267,8 @@ impl XdjAz {
         if bytes.is_empty() {
             return Ok(());
         }
-        if let Err(e) = l.send_midi(bytes) {
-            self.drop_link();
-            return Err(e);
-        }
-        Ok(())
+        let r = l.send_midi(bytes);
+        self.sent(1, r)
     }
 
     /// Send the 0x21 deck-state packet (call at 10-30 Hz while playing).
@@ -296,7 +307,7 @@ impl XdjAz {
                     }
                     self.last_input = Some(Instant::now());
                     out.extend(got);
-                } else if self.last_input.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
+                } else if self.last_input.is_some_and(|t| t.elapsed() >= SILENT) {
                     self.drop_link(); // unit stopped answering: unplugged or left SOFTWARE CONTROL
                 }
             } else {

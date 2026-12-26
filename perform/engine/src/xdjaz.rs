@@ -62,22 +62,13 @@ pub(crate) fn releases(snap: &crate::state::Snapshot) -> Vec<crate::command::Com
 fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     let snap = inner.snapshot();
     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
-    let cmds = m.feed(bytes, &snap);
-    let doubles: Vec<(u8, u8)> = m
-        .events
-        .iter()
-        .skip(m.events_done)
-        .filter_map(|e| match *e {
-            crate::xdjaz_map::CtlEvent::InstantDouble { deck, from } => Some((deck, from)),
-            _ => None,
-        })
-        .collect();
-    m.events_done = m.events.len();
+    let cmds = m.feed_at(bytes, &snap, t);
+    let doubles = std::mem::take(&mut m.doubles);
     // [units] Sent under the mapper's lock, like the other units': a press can't overtake `let_go`.
     let keys: Vec<String> = cmds.iter().flat_map(crate::controller::Runner::takeover_keys).collect();
     inner.controller_commands_at(cmds, t); // each at its own sample ([perf] timed)
     drop(m);
-    inner.tell_units(&keys, None);
+    inner.tell_units(&keys, Some(crate::controller::units::AZ));
     // Instant doubles happen here, at once (the app only updates its bookkeeping).
     for (deck, from) in doubles {
         let _ = inner.instant_double(deck, from);
@@ -94,7 +85,9 @@ pub(crate) enum Source {
 
 struct Session {
     az: XdjAz,
-    _midi_in: Option<midir::MidiInputConnection<()>>,
+    midi_in: Option<midir::MidiInputConnection<()>>,
+    /// When it was last opened (tried again while it doesn't open).
+    midi_try: Instant,
     /// What each deck shows: (load gen, info pointer) it was built from.
     shown: [Option<(u64, usize, usize)>; NDECK],
     heads: [Head; NDECK],
@@ -115,12 +108,19 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
             let sim = sim.clone();
             let az = XdjAz::with_opener(Box::new(move || sim.open().map(|t| Box::new(t) as Box<dyn Transport>)))
                 .map_err(|e| e.to_string())?;
-            Ok(Session { az, _midi_in: None, shown: [None; NDECK], heads: [Head::default(); NDECK], was_live: false })
+            Ok(Session { az, midi_in: None, midi_try: Instant::now(), shown: [None; NDECK], heads: [Head::default(); NDECK], was_live: false })
         }
     }
 }
 
 fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
+    let conn = open_midi_in(inlet)?;
+    let az = XdjAz::open().map_err(|e| e.to_string())?;
+    Ok(Session { az, midi_in: Some(conn), midi_try: Instant::now(), shown: [None; NDECK], heads: [Head::default(); NDECK], was_live: false })
+}
+
+/// The unit's buttons and faders.
+fn open_midi_in(inlet: &MidiInlet) -> Result<midir::MidiInputConnection<()>, String> {
     let inlet = inlet.clone();
     let mut mi = midir::MidiInput::new("Summit XDJ-AZ").map_err(|e| e.to_string())?;
     mi.ignore(midir::Ignore::None);
@@ -129,13 +129,10 @@ fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
         .into_iter()
         .find(|p| mi.port_name(p).map(|n| n.contains(PORT_MATCH)).unwrap_or(false))
         .ok_or("no XDJ-AZ MIDI port")?;
-    let conn = mi
-        .connect(&port, "summit-xdjaz-in", move |ts_us, m, _| {
-            inlet.send(crate::state::host_seconds_from_midir(ts_us), m);
-        }, ())
-        .map_err(|e| e.to_string())?;
-    let az = XdjAz::open().map_err(|e| e.to_string())?;
-    Ok(Session { az, _midi_in: Some(conn), shown: [None; NDECK], heads: [Head::default(); NDECK], was_live: false })
+    mi.connect(&port, "summit-xdjaz-in", move |ts_us, m, _| {
+        inlet.send(crate::state::host_seconds_from_midir(ts_us), m);
+    }, ())
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn run(inner: Arc<Inner>, src: Source) {
@@ -212,6 +209,11 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         if live && !s.was_live {
             // (Re)started session: redraw everything.
             s.shown = [None; NDECK];
+            if hardware && s.az.sessions > 1 {
+                // It was away: the old MIDI connection may be to a unit that no longer exists. A new one, as at the start.
+                s.midi_in = None;
+                s.midi_try = Instant::now() - RETRY_EVERY;
+            }
             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         if !live && s.was_live {
@@ -219,6 +221,12 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         s.was_live = live;
+        if live && hardware && s.midi_in.is_none() && s.midi_try.elapsed() >= RETRY_EVERY {
+            s.midi_try = Instant::now();
+            let r = open_midi_in(&inlet);
+            set_status(&inner, |st| st.error = r.as_ref().err().cloned());
+            s.midi_in = r.ok();
+        }
 
         // Audio: external-mixer mode while the unit is live.
         // (a virtual unit has no audio device)

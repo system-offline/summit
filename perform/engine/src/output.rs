@@ -124,6 +124,18 @@ pub fn known_controller(name: &str) -> Option<(usize, usize)> {
     KNOWN_CONTROLLERS.iter().find(|(k, ..)| n.contains(&k.to_lowercase())).map(|&(_, m, p)| (m, p))
 }
 
+/// Where the sound goes on a device nobody picked a layout for (the system default): DJ gear with four or more outputs
+/// has the room on 1-2 and the headphones on 3-4, so the headphone mix, with what is being cued, must not go to 1-2.
+pub fn default_layout(name: &str, ch: usize) -> OutputLayout {
+    const DJ_GEAR: [&str; 6] = ["DDJ", "XDJ", "CDJ", "DJM", "DJCONTROL", "TRAKTOR"];
+    let n = name.to_uppercase();
+    match known_controller(name) {
+        Some((master, phones)) if ch >= 4 => OutputLayout::Split { master, phones },
+        None if ch >= 4 && DJ_GEAR.iter().any(|g| n.contains(g)) => OutputLayout::Split { master: 0, phones: 2 },
+        _ => OutputLayout::Stereo,
+    }
+}
+
 /// [audioout] Which device of `list` the pick means: exact UID, then exact name, then a name that
 /// contains it (case-insensitive). None for the system default (pick.device None) or when missing.
 pub fn find_device<'a>(pick: &OutputPick, list: &'a [DeviceEntry]) -> Option<&'a DeviceEntry> {
@@ -1003,6 +1015,13 @@ impl Dev {
             Dev::Fake(_, d) => Some(d.name.clone()),
         }
     }
+    fn channels(&self) -> usize {
+        use cpal::traits::DeviceTrait;
+        match self {
+            Dev::Real(d) => d.default_output_config().map(|c| c.channels() as usize).unwrap_or(2),
+            Dev::Fake(_, d) => d.channels as usize,
+        }
+    }
     fn uid(&self) -> Option<String> {
         use cpal::traits::DeviceTrait;
         match self {
@@ -1158,6 +1177,9 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
         Route::Default => None,
     };
     let name = device.name();
+    if follows && pairs.is_none() && layout == OutputLayout::Stereo {
+        layout = default_layout(name.as_deref().unwrap_or(""), device.channels());
+    }
     let id = keyed(shared, &device);
     let uid = device.uid();
     let failed = |why: String| OpenError { why, picked };

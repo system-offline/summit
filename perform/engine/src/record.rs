@@ -318,7 +318,8 @@ impl RecordHub {
             None => RecordStatus::default(),
         };
         if !s.recording {
-            s.last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone().or(s.last);
+            // (A recording that ended by itself is still `current`: it is the last one.)
+            s.last = s.last.or_else(|| self.last.lock().unwrap_or_else(|e| e.into_inner()).clone());
         }
         s
     }
@@ -461,7 +462,7 @@ struct WriterCtx {
 enum Feed {
     Tap { cons: Consumer<f32> },
     #[allow(dead_code)]
-    Input { cons: Consumer<f32>, stream: InputStream, overflow: Arc<AtomicU64> },
+    Input { cons: Consumer<f32>, stream: InputStream, overflow: Arc<AtomicU64>, lost: Arc<AtomicBool> },
 }
 
 fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Option<String>), String>>) -> RecordingInfo {
@@ -493,7 +494,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
             (Feed::Tap { cons }, ctx.tap.sample_rate, None)
         }
         Source::Input { device, left } => match open_input(device, *left) {
-            Ok((stream, cons, sr, name, overflow)) => (Feed::Input { cons, stream, overflow }, sr, Some(name)),
+            Ok((stream, cons, sr, name, overflow, lost)) => (Feed::Input { cons, stream, overflow, lost }, sr, Some(name)),
             Err(e) => {
                 let _ = ready.send(Err(e));
                 ctx.shared.done.store(true, Ordering::SeqCst);
@@ -517,7 +518,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
     if matches!(feed, Feed::Tap { .. }) {
         ctx.tap.armed.store(true, Ordering::Release);
     }
-    let _ = ready.send(Ok((sr, device)));
+    let _ = ready.send(Ok((sr, device.clone())));
 
     let mut sampler = make_sampler(&ctx, sr);
     // [fidelity] the report: the recorded audio, plus the live ledger once a second
@@ -536,9 +537,18 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
     let mut scratch: Vec<f32> = Vec::with_capacity(TAP_CH * 8192);
     let mut error: Option<String> = None;
     let mut stopping_since: Option<(Instant, u64)> = None;
+    let mut last_audio = Instant::now();
+    let mut write_failed = false;
 
     loop {
-        let stop = ctx.shared.stop.load(Ordering::SeqCst);
+        // The input is gone (its stream says so, or nothing comes any more): what was recorded is kept, and it ends here.
+        if let (Feed::Input { lost, .. }, None) = (&feed, &error) {
+            if lost.load(Ordering::SeqCst) || last_audio.elapsed() > INPUT_SILENT {
+                error = Some(format!("{} was disconnected", device.as_deref().unwrap_or("the input")));
+            }
+        }
+        // An error ends the recording: the clock never runs on over a file that no longer grows.
+        let stop = ctx.shared.stop.load(Ordering::SeqCst) || error.is_some();
         if stop && stopping_since.is_none() {
             if matches!(feed, Feed::Tap { .. }) {
                 ctx.tap.armed.store(false, Ordering::Release);
@@ -563,6 +573,7 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
             scratch.extend_from_slice(b);
             chunk.commit_all();
             let nf = scratch.len() / TAP_CH;
+            last_audio = Instant::now();
             report.audio(&scratch, TAP_CH, 0); // [fidelity]
             for f in 0..nf {
                 for c in 0..2 {
@@ -571,15 +582,17 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
                     max_peak = max_peak.max(v);
                 }
             }
-            if error.is_none() {
+            // (What a lost input sent before it went is still written.)
+            if !write_failed {
                 if let Err(e) = sink.write(&scratch, 0) {
-                    error = Some(format!("write failed: {e}"));
+                    write_failed = true;
+                    error = Some(write_error(&e));
                 }
                 if let Some(cs) = cue_sink.as_mut() {
                     let _ = cs.write(&scratch, 2);
                 }
+                frames += nf as u64;
             }
-            frames += nf as u64;
         }
         for c in 0..2 {
             ctx.shared.peak[c].store(peak[c].to_bits(), Ordering::Relaxed);
@@ -621,7 +634,8 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
             last_ckpt = Instant::now();
             if error.is_none() {
                 if let Err(e) = sink.checkpoint() {
-                    error = Some(format!("write failed: {e}"));
+                    write_failed = true;
+                    error = Some(write_error(&e));
                 }
                 if let Some(cs) = cue_sink.as_mut() {
                     let _ = cs.checkpoint();
@@ -666,13 +680,23 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
         Feed::Input { stream, .. } => drop(stream),
     }
     info.parts = sink.parts();
+    let mut unwritten = false;
     if let Err(e) = sink.finish() {
-        error.get_or_insert(format!("finishing the file failed: {e}"));
+        unwritten = true;
+        error.get_or_insert(write_error(&e));
     }
     if let Some(cs) = cue_sink {
         let _ = cs.finish();
     }
     tl.relabel(|p| label_of(&ctx.labels, p));
+    if unwritten || write_failed {
+        // What reached the disk is what there is: the file's own length, not the clock's.
+        let kept: u64 = info.parts.iter().map(|p| fix_part(Path::new(p)).unwrap_or(0)).sum();
+        frames = frames.min(kept);
+        if let Some(c) = &info.cue_path {
+            let _ = fix_part(Path::new(c));
+        }
+    }
     info.seconds = frames as f64 / sr as f64;
     info.tracks = tl.entries();
     info.ended_at = Some(now_ms());
@@ -692,6 +716,19 @@ fn writer_thread(ctx: WriterCtx, ready: std::sync::mpsc::Sender<Result<(u32, Opt
     }
     ctx.shared.done.store(true, Ordering::SeqCst);
     info
+}
+
+/// Why a recording can't go on, in plain words.
+fn write_error(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::StorageFull => "the disk is full".into(),
+        _ => format!("the file can't be written ({e})"),
+    }
+}
+
+/// A file whose end wasn't written properly: its header set to what is there. Frames kept.
+fn fix_part(p: &Path) -> io::Result<u64> {
+    if p.extension().is_some_and(|e| e == "flac") { fix_flac(p) } else { fix_wav(p) }
 }
 
 fn overflow_of(feed: &Feed, tap: &TapShared) -> u64 {
@@ -860,6 +897,8 @@ impl WavWriter {
     }
 
     fn write(&mut self, quad: &[f32], off: usize) -> io::Result<()> {
+        #[cfg(test)]
+        tests::full_disk(&self.base, self.data)?;
         let bps = (self.fmt.bits() / 8) as u64;
         let frames = (quad.len() / TAP_CH) as u64;
         if self.data + frames * 2 * bps > WAV_PART_BYTES {
@@ -943,13 +982,21 @@ fn wav_header(fmt: Format, sr: u32, data: u32) -> [u8; 44] {
 
 /// An input stream (kept on the writer thread: cpal streams aren't `Send` everywhere).
 pub struct InputStream {
-    _stream: cpal::Stream,
+    _stream: Option<cpal::Stream>,
 }
 
-type InputOpen = (InputStream, Consumer<f32>, u32, String, Arc<AtomicU64>);
+/// An input that sends nothing for this long is gone (a connected one sends silence).
+const INPUT_SILENT: Duration = Duration::from_secs(3);
+
+/// ..., lost frames, and "the stream died".
+type InputOpen = (InputStream, Consumer<f32>, u32, String, Arc<AtomicU64>, Arc<AtomicBool>);
 
 fn open_input(want: &str, left: usize) -> Result<InputOpen, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    #[cfg(test)]
+    if let Some(r) = tests::fake_input(want) {
+        return Ok(r);
+    }
     let want_l = want.to_lowercase();
     let device = cpal::default_host()
         .input_devices()
@@ -966,15 +1013,16 @@ fn open_input(want: &str, left: usize) -> Result<InputOpen, String> {
     let sr = cfg.sample_rate();
     let (prod, cons) = RingBuffer::new(TAP_CH * sr as usize * RING_SECONDS);
     let overflow = Arc::new(AtomicU64::new(0));
+    let lost = Arc::new(AtomicBool::new(false));
     let config = cpal::StreamConfig { channels: cfg.channels(), sample_rate: sr, buffer_size: cpal::BufferSize::Default };
     let stream = match cfg.sample_format() {
-        cpal::SampleFormat::F32 => build_input::<f32>(&device, &config, prod, left, overflow.clone()),
-        cpal::SampleFormat::I16 => build_input::<i16>(&device, &config, prod, left, overflow.clone()),
-        cpal::SampleFormat::I32 => build_input::<i32>(&device, &config, prod, left, overflow.clone()),
+        cpal::SampleFormat::F32 => build_input::<f32>(&device, &config, prod, left, overflow.clone(), lost.clone()),
+        cpal::SampleFormat::I16 => build_input::<i16>(&device, &config, prod, left, overflow.clone(), lost.clone()),
+        cpal::SampleFormat::I32 => build_input::<i32>(&device, &config, prod, left, overflow.clone(), lost.clone()),
         f => return Err(format!("unsupported input format {f}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((InputStream { _stream: stream }, cons, sr, name, overflow))
+    Ok((InputStream { _stream: Some(stream) }, cons, sr, name, overflow, lost))
 }
 
 fn build_input<T>(
@@ -983,6 +1031,7 @@ fn build_input<T>(
     mut prod: Producer<f32>,
     left: usize,
     overflow: Arc<AtomicU64>,
+    lost: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + Send + 'static,
@@ -1004,7 +1053,12 @@ where
                     push_input(&mut prod, data, ch, left, right, &overflow, |s| f32::from_sample(s));
                 }));
             },
-            |_e| {},
+            move |e: cpal::Error| {
+                use cpal::ErrorKind as K;
+                if !matches!(e.kind(), K::Xrun | K::RealtimeDenied | K::DeviceBusy) {
+                    lost.store(true, Ordering::SeqCst);
+                }
+            },
             None,
         )
         .map_err(|e| e.to_string())

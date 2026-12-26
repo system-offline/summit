@@ -262,7 +262,11 @@ struct PerformStemsInfo: View {
                 }
                 HStack {
                     if s.running != nil || !s.queue.isEmpty {
-                        FlatButton(StemS.cancelAll, kind: .ghost, compact: true) { Stems.cancel(); stems.poll() }
+                        FlatButton(StemS.cancelAll, kind: .ghost, compact: true) {
+                            Stems.cancel()   // keeps what the decks wait for; from here this deck's own goes too
+                            if let p = stems.paths[d] { Stems.cancel(p) }
+                            stems.poll()
+                        }
                     }
                     if stems.track[d].meta != nil, let p = stems.paths[d] {
                         FlatButton(StemS.remove, kind: .ghost, compact: true) { Stems.remove(p); stems.poll() }
