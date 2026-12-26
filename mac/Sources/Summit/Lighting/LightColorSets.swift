@@ -709,6 +709,9 @@ struct LShowPalettePopover: View {
     @State private var editingSlot: Int?
     @State private var editingRole: Int = 0   // 0 = main, 1 = secondary
     @State private var draftName: String = ""
+    /// The colours `draftName` belongs to: a palette swapped under the open editor (undo, another set) keeps its own names.
+    @State private var draftSlotID: String?
+    @FocusState private var nameFocused: Bool
     @State private var pickingOverwriteSlot = false
     @State private var hoveredSlot: Int?
 
@@ -735,6 +738,8 @@ struct LShowPalettePopover: View {
         .background(Tokens.panel)
         .overlay(Rectangle().stroke(Tokens.line, lineWidth: 1))
         .onAppear { cs.ensureLoaded() }
+        .onChange(of: nameFocused) { _, on in if !on { commitOpenSlotName() } }
+        .onDisappear { commitOpenSlotName() }
         .onChange(of: cs.isLivePairActive) { _, active in
             if !active { pickingOverwriteSlot = false }
         }
@@ -925,12 +930,14 @@ struct LShowPalettePopover: View {
             if hovered || editing {
                 HStack(spacing: 2) {
                     Button {
+                        commitOpenSlotName()
                         if editing {
                             editingSlot = nil
                         } else {
                             editingSlot = idx
                             editingRole = 0
                             draftName = theme.name
+                            draftSlotID = theme.id
                         }
                     } label: {
                         Image(systemName: editing ? "checkmark" : "slider.horizontal.3")
@@ -943,6 +950,7 @@ struct LShowPalettePopover: View {
                     .help(L("cs.slot.edit", en: "Edit main & secondary colors"))
                     if slots.count > 1 {
                         Button {
+                            if editingSlot != idx { commitOpenSlotName() }
                             if editingSlot == idx { editingSlot = nil }
                             else if let e = editingSlot, e > idx { editingSlot = e - 1 }
                             cs.removePaletteSlot(at: idx)
@@ -974,10 +982,12 @@ struct LShowPalettePopover: View {
 
     private var addSlotCell: some View {
         Button {
+            commitOpenSlotName()
             if let idx = cs.addPaletteSlot() {
                 editingSlot = idx
                 editingRole = 0
                 draftName = idx < cs.paletteSlots.count ? cs.paletteSlots[idx].name : ""
+                draftSlotID = idx < cs.paletteSlots.count ? cs.paletteSlots[idx].id : nil
             }
         } label: {
             HStack(spacing: 6) {
@@ -1014,8 +1024,10 @@ struct LShowPalettePopover: View {
                     .foregroundStyle(Tokens.hi)
                     .padding(.vertical, 2)
                     .overlay(alignment: .bottom) { Hairline() }
+                    .focused($nameFocused)
                     .onSubmit { commitSlotName(idx) }
                 Button {
+                    commitSlotName(idx)
                     cs.swapPaletteSlotColors(at: idx)
                     if idx < cs.paletteSlots.count { draftName = cs.paletteSlots[idx].name }
                 } label: {
@@ -1055,6 +1067,7 @@ struct LShowPalettePopover: View {
                     ForEach(cs.availablePool) { pc in
                         let picked = pc.rgb == currentRGB
                         Button {
+                            commitSlotName(idx)
                             if editingRole == 0 {
                                 cs.updatePaletteSlot(at: idx, main: pc.rgb)
                             } else {
@@ -1079,6 +1092,7 @@ struct LShowPalettePopover: View {
                         .tracking(1.0)
                         .foregroundStyle(Tokens.faint)
                     LColorWell(rgb: currentRGB) { newRGB in
+                        commitSlotName(idx)
                         if editingRole == 0 { cs.updatePaletteSlot(at: idx, main: newRGB) }
                         else { cs.updatePaletteSlot(at: idx, secondary: newRGB) }
                         if idx < cs.paletteSlots.count { draftName = cs.paletteSlots[idx].name }
@@ -1116,9 +1130,11 @@ struct LShowPalettePopover: View {
         .buttonStyle(.plain)
     }
 
+    /// The name typed in the open slot editor, saved whichever way it is left (it used to need Return or DONE).
+    private func commitOpenSlotName() { if let e = editingSlot { commitSlotName(e) } }
     private func commitSlotName(_ idx: Int) {
         let trimmed = draftName.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, idx < slots.count, trimmed != slots[idx].name else { return }
+        guard !trimmed.isEmpty, idx < slots.count, slots[idx].id == draftSlotID, trimmed != slots[idx].name else { return }
         cs.updatePaletteSlot(at: idx, name: trimmed)
     }
 
@@ -1243,6 +1259,7 @@ struct LColorSetEditor: View {
     private var cs: LColorSets { LColorSets.shared }
     @State private var selection: String?
     @State private var draftName: [String: String] = [:]
+    @FocusState private var nameFocused: String?
     @State private var poolTarget: (themeID: String, role: Int)?
 
     private var current: Lighting.ColorSet? { cs.sets.first { $0.id == (selection ?? cs.sets.first?.id) } }
@@ -1319,6 +1336,8 @@ struct LColorSetEditor: View {
             cs.ensureLoaded()
             selection = cs.editorSelection ?? cs.sets.first?.id
         }
+        .onChange(of: nameFocused) { commitNames() }
+        .onDisappear { commitNames() }   // Done, Esc or a click outside
         .uiAnchor("light.colorsets.editor")
     }
 
@@ -1378,7 +1397,8 @@ struct LColorSetEditor: View {
                 Text(L("cs.ed.name", en: "Name")).labelStyle(10).frame(width: 56, alignment: .leading)
                 TextField("", text: Binding(get: { draftName[s.id] ?? s.name }, set: { draftName[s.id] = $0 }))
                     .textFieldStyle(.plain).font(Typo.body(13)).frame(width: 260)
-                    .onSubmit { commitName(s) }
+                    .focused($nameFocused, equals: s.id)
+                    .onSubmit { commitNames() }
                     .padding(.vertical, 3).overlay(alignment: .bottom) { Hairline() }
                 Spacer()
                 Button(role: .destructive) {
@@ -1388,7 +1408,7 @@ struct LColorSetEditor: View {
                 .buttonStyle(FlatButtonStyle(.ghost, compact: true))
                 .help(L("cs.ed.delSet.h", en: "Delete this set (⌘Z brings it back)"))
             }
-            .onChange(of: selection) { _, _ in draftName = [:]; poolTarget = nil }
+            .onChange(of: selection) { _, _ in commitNames(); poolTarget = nil }
             HStack(spacing: Tokens.s4) {
                 Text(L("cs.ed.slot", en: "Slot (1–8)")).labelStyle(9).frame(width: 170, alignment: .leading)
                 Text(L("cs.ed.pair", en: "Main + Secondary")).labelStyle(9).frame(width: 280, alignment: .leading)
@@ -1416,9 +1436,19 @@ struct LColorSetEditor: View {
         .padding(.vertical, Tokens.s2)
     }
 
-    private func commitName(_ s: Lighting.ColorSet) {
-        guard let n = draftName[s.id]?.trimmingCharacters(in: .whitespaces), !n.isEmpty, n != s.name else { return }
-        update(s) { $0.name = n }
+    /// Every name typed and not saved yet, as one undo step. The drafts go, so the fields follow undo again.
+    private func commitNames() {
+        guard !draftName.isEmpty else { return }
+        func typed(_ id: String) -> String? {
+            draftName[id].map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        var all = cs.sets
+        for i in all.indices {
+            if let n = typed(all[i].id) { all[i].name = n }
+            for j in all[i].themes.indices { if let n = typed(all[i].themes[j].id) { all[i].themes[j].name = n } }
+        }
+        draftName = [:]
+        cs.save(all)
     }
 
     @ViewBuilder private func themeRow(_ s: Lighting.ColorSet, _ ti: Int, _ t: Lighting.ColorTheme) -> some View {
@@ -1441,10 +1471,8 @@ struct LColorSetEditor: View {
                 .help(L("cs.ed.activate", en: "Activate Slot {n} live", ["n": ti + 1]))
                 TextField("", text: Binding(get: { draftName[t.id] ?? t.name }, set: { draftName[t.id] = $0 }))
                     .textFieldStyle(.plain).font(Typo.body(12)).frame(width: 140)
-                    .onSubmit {
-                        guard let n = draftName[t.id]?.trimmingCharacters(in: .whitespaces), !n.isEmpty, n != t.name else { return }
-                        update(s) { $0.themes[ti].name = n }
-                    }
+                    .focused($nameFocused, equals: t.id)
+                    .onSubmit { commitNames() }
                     .padding(.vertical, 2).overlay(alignment: .bottom) { Hairline(color: Tokens.lineSoft) }
             }
             .frame(width: 170, alignment: .leading)

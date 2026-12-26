@@ -17,6 +17,9 @@ struct GridEditorView: View {
     @FocusState private var bpmFocused: Bool
     @FocusState private var keysFocused: Bool
     @State private var markerBPMText = ""
+    @FocusState private var markerFocused: Bool
+    /// The memory cue whose name field has the keyboard (`cueKey`).
+    @FocusState private var cueNameFocused: String?
     @State private var renaming: CoreCue?
     @State private var renameText = ""
     @State private var renamingPad: Int?
@@ -95,6 +98,9 @@ struct GridEditorView: View {
         }
         .onChange(of: showAnalysis) { model.accentsWanted = showAnalysis }
         .onChange(of: model.state.grid) { if !editingBPM { syncBPMText() } }
+        // A cue's name is saved when its field is left; a cue that is gone (moved, deleted) gives the keys back.
+        .onChange(of: cueNameFocused) { old, _ in if let r = renaming, old == Self.cueKey(r) { endCueRename(save: true) } }
+        .onChange(of: model.listCues) { _, cues in if let r = renaming, !cues.contains(where: { Self.cueKey($0) == Self.cueKey(r) }) { renaming = nil } }
         .onDisappear { model.close() }
         .onReceive(NotificationCenter.default.publisher(for: .summitDeckCuesSaved)) { n in
             if (n.userInfo?["uid"] as? String) == model.uid { model.refreshCues() }
@@ -108,7 +114,7 @@ struct GridEditorView: View {
     }
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
-        if bpmFocused || renaming != nil || renamingPad != nil { return .ignored }
+        if bpmFocused || markerFocused || model.pendingMarker != nil || renaming != nil || renamingPad != nil { return .ignored }
         if press.modifiers.contains(.command) || press.modifiers.contains(.control) { return .ignored }
         switch press.key {
         case .space: model.togglePlay(); return .handled
@@ -333,16 +339,18 @@ struct GridEditorView: View {
                     .textFieldStyle(.plain).font(Typo.mono(12)).frame(width: 52)
                     .padding(.horizontal, 5).frame(height: 22)
                     .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.green))
-                    .onAppear { markerBPMText = String(format: "%.2f", model.bpmAt(t) ?? 120) }
+                    .focused($markerFocused)
+                    .onAppear { markerBPMText = String(format: "%.2f", model.bpmAt(t) ?? 120); markerFocused = true }
                     .onSubmit { if let v = Double(markerBPMText.replacingOccurrences(of: ",", with: ".")) { model.addMarker(at: t, bpm: v) }; keysFocused = true }
                     .onExitCommand { model.pendingMarker = nil; keysFocused = true }
                     .help(GES.pendingMarkerHelp)
-                IconButton("xmark", size: 10, help: GES.cancel) { model.pendingMarker = nil }
+                IconButton("xmark", size: 10, help: GES.cancel) { model.pendingMarker = nil; keysFocused = true }
             } else if let i = model.selectedMarker, i < model.markers.count, model.markers.count > 1 {
                 TextField("", text: $markerBPMText)
                     .textFieldStyle(.plain).font(Typo.mono(12)).frame(width: 52)
                     .padding(.horizontal, 5).frame(height: 22)
                     .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.green.opacity(0.6)))
+                    .focused($markerFocused)
                     .onAppear { markerBPMText = String(format: "%.2f", model.markers[i].bpm) }
                     .onChange(of: model.selectedMarker) { if let j = model.selectedMarker, j < model.markers.count { markerBPMText = String(format: "%.2f", model.markers[j].bpm) } }
                     .onSubmit { if let v = Double(markerBPMText.replacingOccurrences(of: ",", with: ".")) { model.setMarkerBPM(i, v) }; keysFocused = true }
@@ -451,39 +459,61 @@ struct GridEditorView: View {
         }
     }
 
+    /// The left part of a cue's row: tag, name (a field while renaming), time, bar, loop length.
+    private func cueLine(_ c: CoreCue) -> some View {
+        let auto = c.source == "analyzed"
+        let s = c.startMs / 1000
+        return HStack(spacing: 8) {
+            Text(Self.cueTag(c)).font(Typo.label(10)).foregroundStyle(auto ? Tokens.hi : Tokens.ink)
+                .frame(width: 36, height: 18)
+                .background(Rectangle().fill(GEColors.cue(c).opacity(auto ? 0.3 : 1)))
+                .overlay(Rectangle().strokeBorder(GEColors.cue(c), style: StrokeStyle(lineWidth: 1, dash: auto ? [2, 2] : [])))
+            if isRenaming(c) {
+                TextField(GES.cueName, text: $renameText).textFieldStyle(.plain).font(Typo.body(12.5))
+                    .focused($cueNameFocused, equals: Self.cueKey(c))
+                    .onAppear { cueNameFocused = Self.cueKey(c) }
+                    .onSubmit { endCueRename(save: true); keysFocused = true }
+                    .onExitCommand { endCueRename(save: false); keysFocused = true }
+            } else {
+                Text(c.name.map(GES.autoName) ?? GES.unnamed).font(Typo.body(12.5))
+                    .foregroundStyle(c.name == nil ? Tokens.faint : Tokens.text).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Text(GES.time(s)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
+            Text(model.barNumber(s).map { GES.bar($0) } ?? "").font(Typo.mono(11)).foregroundStyle(Tokens.faint).frame(width: 58, alignment: .trailing)
+            Text(c.endMs.map { GES.loopBars(($0 - c.startMs) / 1000, model.bpmAt(s)) } ?? "").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+                .frame(width: 56, alignment: .trailing)
+        }
+    }
+
+    /// Which cue a name field belongs to (saving may give the cues new ids, a rename a new name).
+    private static func cueKey(_ c: CoreCue) -> String { "\(c.kind)|\(c.slot ?? -1)|\(Int(c.startMs.rounded()))" }
+    private func isRenaming(_ c: CoreCue) -> Bool { renaming.map { Self.cueKey($0) == Self.cueKey(c) } ?? false }
+    private func beginRename(_ c: CoreCue) {
+        endCueRename(save: true)   // another cue's name still open
+        renameText = c.name ?? ""
+        renaming = c
+    }
+    private func endCueRename(save: Bool) {
+        guard let c = renaming else { return }
+        renaming = nil
+        if save, renameText != c.name ?? "" { model.renameCue(c, renameText) }
+    }
+
     private func cueRow(_ c: CoreCue) -> some View {
         let auto = c.source == "analyzed"
         let s = c.startMs / 1000
         let here = abs(s - model.playhead) < 0.01
         return HStack(spacing: 8) {
-            // the whole left part is one click target: jump there
-            Button { model.jump(to: c) } label: {
-                HStack(spacing: 8) {
-                    Text(Self.cueTag(c)).font(Typo.label(10)).foregroundStyle(auto ? Tokens.hi : Tokens.ink)
-                        .frame(width: 36, height: 18)
-                        .background(Rectangle().fill(GEColors.cue(c).opacity(auto ? 0.3 : 1)))
-                        .overlay(Rectangle().strokeBorder(GEColors.cue(c), style: StrokeStyle(lineWidth: 1, dash: auto ? [2, 2] : [])))
-                    if renaming == c {
-                        TextField(GES.cueName, text: $renameText).textFieldStyle(.plain).font(Typo.body(12.5))
-                            .onSubmit { model.renameCue(c, renameText); renaming = nil; keysFocused = true }
-                            .onExitCommand { renaming = nil; keysFocused = true }
-                    } else {
-                        Text(c.name.map(GES.autoName) ?? GES.unnamed).font(Typo.body(12.5))
-                            .foregroundStyle(c.name == nil ? Tokens.faint : Tokens.text).lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    Text(GES.time(s)).font(Typo.mono(11)).foregroundStyle(Tokens.muted)
-                    Text(model.barNumber(s).map { GES.bar($0) } ?? "").font(Typo.mono(11)).foregroundStyle(Tokens.faint).frame(width: 58, alignment: .trailing)
-                    Text(c.endMs.map { GES.loopBars(($0 - c.startMs) / 1000, model.bpmAt(s)) } ?? "").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
-                        .frame(width: 56, alignment: .trailing)
-                }
-                .contentShape(Rectangle())
+            // the whole left part is one click target: jump there (not while its name is a field: the clicks are the field's)
+            if isRenaming(c) { cueLine(c) } else {
+                Button { model.jump(to: c) } label: { cueLine(c).contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .help(GES.jumpHelp)
             }
-            .buttonStyle(.plain)
-            .help(GES.jumpHelp)
             Chip(auto ? GES.auto : GES.yours, color: auto ? Tokens.cyan : Tokens.green, dashed: auto)
                 .help(auto ? model.autoWhy(c).map { GES.autoHelp + "\n\n" + $0 } ?? GES.autoHelp : GES.yoursHelp)
-            IconButton("pencil", size: 10, help: GES.rename) { renameText = c.name ?? ""; renaming = c }
+            IconButton("pencil", size: 10, help: GES.rename) { beginRename(c) }
             IconButton("arrow.right.to.line", size: 10, help: GES.moveHere) { model.moveCue(c, to: model.playhead) }
             IconButton("xmark", size: 10, help: GES.deleteCue) { model.deleteCue(c) }
         }
@@ -493,7 +523,7 @@ struct GridEditorView: View {
         .overlay(alignment: .bottom) { Hairline() }
         .contextMenu {
             Button(GES.jumpHere) { model.jump(to: c) }
-            Button(GES.rename) { renameText = c.name ?? ""; renaming = c }
+            Button(GES.rename) { beginRename(c) }
             Button(GES.moveHere) { model.moveCue(c, to: model.playhead) }
             if auto { Button(GES.acceptOne) { model.acceptCue(c) } }
             Divider()

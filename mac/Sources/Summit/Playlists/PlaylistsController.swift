@@ -368,7 +368,7 @@ import SwiftUI
     /// Everything the screen shows (registers the observation; no AppKit work here).
     private func readModel() {
         _ = store.playlists; _ = store.folders; _ = store.rbPlaylists
-        _ = ui.closed; _ = ui.closedRB; _ = ui.renaming; _ = ui.dragging; _ = ui.rekordbox; _ = ui.buildOpen
+        _ = ui.closed; _ = ui.closedRB; _ = ui.renaming; _ = ui.headerRename; _ = ui.dragging; _ = ui.rekordbox; _ = ui.buildOpen
         _ = library.tracks; _ = library.rekordbox
         _ = smart.playlistID; _ = smart.preview
         _ = app.syncAvailable
@@ -866,9 +866,10 @@ import SwiftUI
             if i < parts.count { l.stringValue = parts[i] }
         }
         // Renaming (store-driven: ＋ New playlist, the pencil, the tree's menu)
-        if let p = shown.summit, ui.renaming == .playlist(p.id) {
+        if let p = shown.summit, ui.headerRename == p.id {
+            if !renameField.isHidden, renameID != p.id { endRename(save: true, notify: false) }
             if renameField.isHidden { startRename(p) }
-        } else if !renameField.isHidden { endRename(save: false, notify: false) }
+        } else if !renameField.isHidden { endRename(save: true, notify: false) }   // another rename, or another playlist
         buildActions()
     }
 
@@ -957,11 +958,14 @@ import SwiftUI
 
     func beginRename() {
         guard let p = shown?.summit else { return }
-        ui.renaming = .playlist(p.id)
+        ui.renameInHeader(p.id)
         if renameField.isHidden { startRename(p) }
     }
+    /// The playlist the open field belongs to (the one shown may already be another).
+    private var renameID: Int?
 
     private func startRename(_ p: Playlist) {
+        renameID = p.id
         renameField.stringValue = p.name
         renameField.initial = p.name
         renameField.isHidden = false
@@ -973,13 +977,14 @@ import SwiftUI
     }
 
     private func endRename(save: Bool, notify: Bool = true) {
-        guard !renameField.isHidden else { return }
+        guard !renameField.isHidden, let id = renameID else { return }
+        renameID = nil
         let t = renameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         renameField.isHidden = true
         title.isHidden = false
         pencil.isHidden = shown?.summit == nil
-        if save, let p = shown?.summit, !t.isEmpty, t != renameField.initial { store.rename(p.id, to: t) }
-        if notify, case .playlist? = ui.renaming { ui.renaming = nil }
+        if save, !t.isEmpty, t != renameField.initial { store.rename(id, to: t) }
+        if notify, ui.headerRename == id { ui.renaming = nil }
         needsLayout = true
     }
 

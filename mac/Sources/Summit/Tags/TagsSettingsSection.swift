@@ -130,6 +130,7 @@ struct TagChipGrid: NSViewRepresentable {
     private var laidFor: CGFloat = -1
     private var editor: NSTextField?
     private var editing: Int?
+    private var editingTag: TagInfo?
     private var popover: NSPopover?
     static let nameFont = Typo.nsBody(12)
     static let countFont = Typo.nsMono(10)
@@ -145,6 +146,7 @@ struct TagChipGrid: NSViewRepresentable {
         let k = t.map { "\($0.id)|\($0.name)|\($0.color ?? "")|\(app.tags.count(of: $0.id))" }
         guard k != key else { return }
         key = k
+        if let e = editingTag, let i = editing, !t.indices.contains(i) || t[i].id != e.id { endRename(commit: true) }   // its chip moved
         tags = t
         laidFor = -1
         rebuildAX()
@@ -324,7 +326,7 @@ struct TagChipGrid: NSViewRepresentable {
     }
 
     private func beginRename(_ k: Int) {
-        endRename(commit: false)
+        endRename(commit: true)
         let f = NSTextField(string: tags[k].name)
         f.isBordered = false; f.drawsBackground = false; f.focusRingType = .none
         f.font = Self.nameFont; f.textColor = NSTokens.text
@@ -332,14 +334,14 @@ struct TagChipGrid: NSViewRepresentable {
         let c = chips[k]
         f.frame = NSRect(x: c.name.minX, y: c.frame.minY + 4, width: 130, height: 16)
         addSubview(f)
-        editor = f; editing = k
+        editor = f; editing = k; editingTag = tags[k]
         window?.makeFirstResponder(f)
         needsDisplay = true
     }
     private func endRename(commit: Bool) {
-        guard let f = editor, let k = editing else { return }
-        editor = nil; editing = nil
-        if commit, let app, tags.indices.contains(k) { TagManageActions(app: app).rename(tags[k], f.stringValue) }
+        guard let f = editor, let t = editingTag else { return }
+        editor = nil; editing = nil; editingTag = nil
+        if commit, let app { TagManageActions(app: app).rename(t, f.stringValue) }
         f.removeFromSuperview()
         needsDisplay = true
     }
@@ -348,7 +350,8 @@ struct TagChipGrid: NSViewRepresentable {
         if sel == #selector(NSResponder.cancelOperation(_:)) { endRename(commit: false); return true }
         return false
     }
-    func controlTextDidEndEditing(_ n: Notification) { endRename(commit: false) }
+    /// A click elsewhere saves, like every other name in the app; Esc has already dropped the field.
+    func controlTextDidEndEditing(_ n: Notification) { endRename(commit: true) }
 
     // Accessibility: one element per chip (name, count); press opens its actions menu.
     private func rebuildAX() {
