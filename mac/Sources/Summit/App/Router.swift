@@ -9,9 +9,9 @@ enum Screen: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     @MainActor var title: String {
         switch self {
-        case .map: return L("mode.map")
+        case .map: return L("nav.sonicMap", en: "Sonic Map")
         case .tagging: return L("nav.loudness", en: "Loudness")   // was the rekordbox screen (dropped 2026-12-18)
-        case .tree: return L("mode.tree")
+        case .tree: return L("nav.mixTree", en: "Mix Tree")
         case .search: return L("nav.search")
         case .discover: return L("nav.discover")
         case .library: return L("nav.browse")
@@ -41,8 +41,12 @@ enum Screen: String, CaseIterable, Identifiable, Codable {
         case .settings: return "gearshape"
         }
     }
-    /// ⌘1… shortcuts in the View menu, in sidebar order.
-    static let sidebarOrder: [Screen] = [.map, .tagging, .tree, .search, .discover, .library, .playlists, .liked, .perform, .lighting, .controllers, .sync, .settings]
+    /// ⌘1…⌘9 shortcuts in the View menu: primary workspaces (Library, Perform, Lighting) first, then Explore & Hardware.
+    static let sidebarOrder: [Screen] = [
+        .library, .perform, .lighting,
+        .playlists, .search, .map, .discover, .tree,
+        .controllers, .sync, .settings,
+    ]
 }
 
 /// Where the window is: a screen plus an optional parameter (playlist id, artist name, search query …).

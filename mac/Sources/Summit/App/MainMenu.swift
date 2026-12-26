@@ -44,7 +44,6 @@ enum MainMenu {
             },
             .separator(),
             item("Reload Library", "r") { Task { await model.reload() } },
-            item(Beat1S.menu) { Beat1Window.shared.open(core: GridEditorWindows.shared.core) },   // [onebar]
             .separator(),
             std("Close Window", #selector(NSWindow.performClose(_:)), "w"),
         ])
@@ -98,16 +97,21 @@ enum MainMenu {
             .separator(),
             item(GigCheckPanel.menu, "g", [.command, .shift]) { GigCheckPanel.shared.open(model) },   // [swshell]
             item(TonightPanel.menu, "") { TonightPanel.shared.open(model) },
+            item(Beat1S.menu) { Beat1Window.shared.open(core: GridEditorWindows.shared.core) },   // [onebar]
             .separator(),
             item("Like Current Track", "l") { if let id = p.currentID { model.library.toggleLike(id) } },
             .separator(),
-            // [colorsets] the active colour set's themes by position (⌥⌘1 … ⌥⌘6; ⌘1 … ⌘9 are the screens)
-            item("Colour Theme 1", "1", [.command, .option]) { LColorSets.shared.pick(index: 0) },
-            item("Colour Theme 2", "2", [.command, .option]) { LColorSets.shared.pick(index: 1) },
-            item("Colour Theme 3", "3", [.command, .option]) { LColorSets.shared.pick(index: 2) },
-            item("Colour Theme 4", "4", [.command, .option]) { LColorSets.shared.pick(index: 3) },
-            item("Colour Theme 5", "5", [.command, .option]) { LColorSets.shared.pick(index: 4) },
-            item("Colour Theme 6", "6", [.command, .option]) { LColorSets.shared.pick(index: 5) },
+            {
+                // [colorsets] the active colour set's themes by position (⌥⌘1 … ⌥⌘6; ⌘1 … ⌘9 are the screens)
+                let title = L("menu.lightingTheme", en: "Lighting Theme")
+                let sub = NSMenu(title: title)
+                for i in 0..<6 {
+                    sub.addItem(item("Colour Theme \(i + 1)", "\(i + 1)", [.command, .option]) { LColorSets.shared.pick(index: i) })
+                }
+                let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                parent.submenu = sub
+                return parent
+            }(),
         ])
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(std("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))

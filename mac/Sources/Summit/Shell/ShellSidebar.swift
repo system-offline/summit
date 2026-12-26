@@ -3,11 +3,11 @@ import SummitCoreKit
 import SummitKit
 import SummitUI
 
-/// [akshell] The sidebar in AppKit: a source-list NSOutlineView (Explore / Library / Devices sections, counts, the
-/// sync LED), the brand above it, Settings + the library database's status at the foot. Frames only. A route change
+/// [akshell] The sidebar in AppKit: a source-list NSOutlineView (Workspaces / Explore sections, counts), the brand
+/// above it, and a pinned Hardware & Devices footer + Settings + DB status at the foot. Frames only. A route change
 /// repaints two rows; counts update their labels; a width change (divider drag) re-frames the views, nothing else.
-/// Rows are drag sources (drag one out of the window → that screen in its own window) and track drop targets (Liked /
-/// Playlists take tracks; Playlists / Perform / Tree spring-load).
+/// Rows are drag sources (drag one out of the window → that screen in its own window) and track drop targets (Playlists
+/// takes tracks; Playlists / Perform / Mix Tree spring-load).
 @MainActor final class ShellSidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     enum Item { case section(Int), screen(Screen) }
     /// Reference wrappers (an outline view keys items by identity).
@@ -19,6 +19,10 @@ import SummitUI
     private let outline = ShellSidebarOutline()
     private let brandIcon = NSImageView()
     private let brandText = NSTextField(labelWithString: "")
+    private let hwLine = NSView()
+    private let hwHeader = ShellSectionHeader(title: L("nav.hardwareDevices", en: "Hardware & Devices"))
+    private let controllersRow: ShellNavRow
+    private let syncRow: ShellNavRow
     private let footLine = NSView()
     private let settingsRow: ShellNavRow
     private let badge = ShellConnectionBadge()
@@ -36,6 +40,8 @@ import SummitUI
     init(model: AppModel, state: ShellState) {
         self.model = model
         self.state = state
+        controllersRow = ShellNavRow(screen: .controllers, model: model)
+        syncRow = ShellNavRow(screen: .sync, model: model)
         settingsRow = ShellNavRow(screen: .settings, model: model)
         super.init(frame: NSRect(x: 0, y: 0, width: Tokens.sidebarWidth, height: 800))
         wantsLayer = true
@@ -49,6 +55,8 @@ import SummitUI
         brandText.attributedStringValue = NSAttributedString(string: "SUMMIT", attributes: [
             .font: NSFont(name: "Michroma", size: 13) ?? .systemFont(ofSize: 13), .kern: 2.4, .foregroundColor: NSTokens.hi])
         brandText.shadow = Self.glow(NSTokens.sign.withAlphaComponent(0.9), 8)
+        hwLine.wantsLayer = true
+        hwLine.layer?.backgroundColor = NSTokens.line.cgColor
         footLine.wantsLayer = true
         footLine.layer?.backgroundColor = NSTokens.line.cgColor
 
@@ -81,13 +89,21 @@ import SummitUI
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Tokens.s4, right: 0)
 
+        controllersRow.onClick = { [weak model] in model?.router.go(.controllers) }
+        controllersRow.menu = SummitMenu.lazy { [weak self] in self?.menuItems(.controllers) ?? [] }
+        syncRow.onClick = { [weak model] in model?.router.go(.sync) }
+        syncRow.menu = SummitMenu.lazy { [weak self] in self?.menuItems(.sync) ?? [] }
         settingsRow.onClick = { [weak model] in model?.router.go(.settings) }
         settingsRow.menu = SummitMenu.lazy { [weak self] in self?.menuItems(.settings) ?? [] }
-        [scroll, brandIcon, brandText, footLine, settingsRow, hide, badge].forEach(addSubview)
+        rows[.controllers] = controllersRow
+        rows[.sync] = syncRow
+        [scroll, brandIcon, brandText, hwLine, hwHeader, controllersRow, syncRow, footLine, settingsRow, hide, badge].forEach(addSubview)
         hide.title = L("shell.hideSidebarWord", en: "Hide sidebar")
         hide.help = L("shell.hideSidebar", en: "Hide the sidebar (⌃⌘S)")
         hide.action = { ShellPrefs.toggleCollapsed() }
         hide.uiAnchor("sidebar.hide")
+        syncShown = model.syncAvailable
+        syncRow.isHidden = !syncShown
         rebuild()
 
         let r = model.router
@@ -110,10 +126,8 @@ import SummitUI
 
     private func rebuild() {
         func sec(_ i: Int, _ s: [Screen]) -> Node { Node(.section(i), s.map { Node(.screen($0)) }) }
-        nodes = [sec(0, [.map, .tagging, .tree]),
-                 sec(1, [.search, .discover, .library, .playlists, .liked, .perform, .lighting, .controllers])]
-        syncShown = model.syncAvailable
-        if syncShown { nodes.append(sec(2, [.sync])) }
+        nodes = [sec(0, [.library, .perform, .lighting]),
+                 sec(1, [.playlists, .search, .map, .discover, .tree])]
         outline.reloadData()
         outline.expandItem(nil, expandChildren: true)
     }
@@ -133,6 +147,8 @@ import SummitUI
             compact = state.compact
             for r in rows.values { r.compact = compact }
             settingsRow.compact = compact
+            hwHeader.compact = compact
+            hwHeader.isHidden = compact
             badge.compact = compact
             brandText.isHidden = compact
             hide.title = compact ? nil : L("shell.hideSidebarWord", en: "Hide sidebar")
@@ -149,14 +165,17 @@ import SummitUI
     private func counts() {
         let p = model.playlists, l = model.library
         row(.playlists).count = p.state.isLoaded ? p.playlists.count : nil
-        row(.liked).count = l.state.isLoaded ? l.liked.count : nil
         row(.library).count = l.state.isLoaded ? l.tracks.count : nil
     }
 
     private func sync() {
-        if model.syncAvailable != syncShown { rebuild() }
+        if model.syncAvailable != syncShown {
+            syncShown = model.syncAvailable
+            syncRow.isHidden = !syncShown
+            needsLayout = true
+        }
         let on = model.syncDevices.filter(\.connected)
-        row(.sync).led = on.isEmpty ? nil : ShellNavRow.LED(busy: on.contains { $0.busy == true }, help: on.map(\.name).joined(separator: ", "))
+        syncRow.led = on.isEmpty ? nil : ShellNavRow.LED(busy: on.contains { $0.busy == true }, help: on.map(\.name).joined(separator: ", "))
     }
 
     private func detachedChanged() {
@@ -194,7 +213,7 @@ import SummitUI
             put(brandText, CGRect(x: tx, y: top + (brandH - 17) / 2, width: min(tw, max(0, w - tx)), height: 17))
         }
         let listTop = top + brandH + (compact ? Tokens.s2 : Tokens.s4) + 0.5
-        // Foot: hairline, Settings (4 pt above), the badge (8 pt above and below).
+        // Foot: Hardware & Devices (Controllers, optional Sync), hairline, Settings (⌘,), Hide, DB badge.
         let badgeH: CGFloat = 14
         let badgeY = h - Tokens.s2 - badgeH
         put(badge, CGRect(x: compact ? 0 : Tokens.s4, y: badgeY, width: compact ? w : w - Tokens.s4 * 2, height: badgeH))
@@ -203,8 +222,26 @@ import SummitUI
         let settingsY = hideY - Tokens.s1 - 30
         put(settingsRow, CGRect(x: 0, y: settingsY, width: w, height: 30))
         let px = 1 / (window?.backingScaleFactor ?? 2)
-        put(footLine, CGRect(x: 0, y: settingsY - Tokens.s1 - px, width: w, height: px))
-        let sf = CGRect(x: 0, y: listTop, width: w, height: max(0, footLine.frame.minY - listTop))
+        let footLineY = settingsY - Tokens.s1 - px
+        put(footLine, CGRect(x: 0, y: footLineY, width: w, height: px))
+        var hwTop = footLineY - Tokens.s1
+        if syncShown {
+            hwTop -= 30
+            put(syncRow, CGRect(x: 0, y: hwTop, width: w, height: 30))
+            hwTop -= 1
+        }
+        hwTop -= 30
+        put(controllersRow, CGRect(x: 0, y: hwTop, width: w, height: 30))
+        if !compact {
+            let hdrH = ShellSectionHeader.height
+            hwTop -= hdrH
+            put(hwHeader, CGRect(x: 0, y: hwTop, width: w, height: hdrH))
+        } else {
+            hwTop -= Tokens.s1
+        }
+        let hwLineY = hwTop - px
+        put(hwLine, CGRect(x: 0, y: hwLineY, width: w, height: px))
+        let sf = CGRect(x: 0, y: listTop, width: w, height: max(0, hwLineY - listTop))
         put(scroll, sf)
         if let c = outline.tableColumns.first, c.width != w { c.width = w }
     }
@@ -237,7 +274,7 @@ import SummitUI
         case .screen(let s): return row(s)
         case .section(let i):
             if let h = headers[i] { return h }
-            let h = ShellSectionHeader(title: [L("nav.explore"), L("nav.library"), L("nav.devices")][i])
+            let h = ShellSectionHeader(title: [L("nav.workspaces", en: "Workspaces"), L("nav.explore")][i])
             h.compact = compact
             headers[i] = h
             return h
@@ -245,19 +282,19 @@ import SummitUI
     }
     func outlineView(_ o: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? { ShellPlainRowView() }
 
-    // Tracks dropped on a row: Liked likes them; Playlists asks where; Playlists / Perform / Tree spring-load.
+    // Tracks dropped on a row: Playlists asks where; Playlists / Perform / Mix Tree spring-load.
     private var target: Screen? { didSet { if target != oldValue { targetChanged(oldValue) } } }
     private var spring: Timer?
     func outlineView(_ o: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
         // The row under the pointer, whatever the outline view proposes (it offers "between rows" too).
         let row = o.row(at: o.convert(info.draggingLocation, from: nil))
         guard info.draggingPasteboard.types?.contains(TrackDrag.pasteboardType) == true, row >= 0,
-              let n = o.item(atRow: row) as? Node, case .screen(let s) = n.item, [.liked, .playlists, .perform, .tree].contains(s) else {
+              let n = o.item(atRow: row) as? Node, case .screen(let s) = n.item, [.playlists, .perform, .tree].contains(s) else {
             target = nil; return []
         }
         o.setDropItem(n, dropChildIndex: NSOutlineViewDropOnItemIndex)
         target = s
-        return [.liked, .playlists].contains(s) ? .copy : []
+        return s == .playlists ? .copy : []
     }
     func outlineView(_ o: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         let s = target
@@ -552,7 +589,7 @@ final class ShellPlainRowView: NSTableRowView {
         guard let core else { return }
         let c: NSColor, t: String
         switch core.phase {
-        case .ready: c = NSColor(Tokens.green); t = L("shell.db.ready", en: "Library")
+        case .ready: c = NSColor(Tokens.green); t = L("shell.db.ready", en: "DB Ready")
         case .failed: c = NSColor(Tokens.danger); t = L("shell.db.failed", en: "Database error")
         default: c = NSTokens.tube; t = L("shell.db.opening", en: "Opening…")
         }

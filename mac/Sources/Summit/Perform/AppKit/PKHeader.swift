@@ -164,8 +164,8 @@ import SwiftUI
 /// Perform's single top bar, partitioned into:
 /// - Left: `[Sidebar]` | `LIVE` · `REC` (· `ECG` badge only on dropouts/issues) | `Audio Output ⌄`
 /// - Right: `[2 | 4]` · `[View ⌄]` · `[Playlists]`
-/// Secondary workspace toggles (`Controller`, `Sampler`, `Focus`, `Browse`, `Recordings`, `Audio Health`) live
-/// inside `View ⌄`; `Stop audio` and `Audio Health` also live inside `Audio Output ⌄`.
+/// Secondary workspace toggles (`Controller`, `Sampler`, `Focus`, `Browse`, `Recordings`, `Pre-Gig Check`) live
+/// inside `View ⌄`; `Stop audio` and `Audio Health` live inside `Audio Output ⌄`.
 @MainActor final class PKHeaderView: PKView {
     let model: PerformModel
     let ui: PerformScreenUI
@@ -194,7 +194,7 @@ import SwiftUI
     private let sideFlat: PKFlatButton
     /// Shown only when audio is off (`Start audio`) or during the 3 s stop-confirmation window (`Stop the music?`).
     private let audio: PKFlatButton
-    /// [mixfocus] View & workspace popover (waveforms, mixer mode, Controller, Sampler, Focus, Browse, Recordings, Audio Health).
+    /// [mixfocus] View & workspace popover (waveforms, mixer mode, Controller, Sampler, Focus, Browse, Recordings, Pre-Gig Check).
     private let viewKey: PKFlatButton
     private weak var viewPopover: NSPopover?
     private var showHint = true
@@ -462,10 +462,11 @@ import SwiftUI
                 self.viewPopover?.close()
                 ShellRunLoop.next { [weak self] in self?.openRecordingsPopover(from: self?.viewKey) }
             },
-            openHealth: { [weak self] in
+            openGigCheck: { [weak self] in
                 guard let self else { return }
                 self.viewPopover?.close()
-                ShellRunLoop.next { [weak self] in self?.openLiveHealthPopover(from: self?.status) }
+                guard let app = self.state.app else { return }
+                ShellRunLoop.next { GigCheckPanel.shared.open(app) }
             }
         )
         viewPopover = PKPopover.show(pop, state: state, from: viewKey, below: true, width: 310)
@@ -594,14 +595,14 @@ import SwiftUI
 }
 
 /// View & Workspace popover anchored under `View ⌄`:
-/// `Scrolling Waveforms`, `Internal Mixer`, plus `Controller`, `Sampler`, `Focus`, `Browse`, `Recordings`, and `Audio Health`.
+/// `Scrolling Waveforms`, `Internal Mixer`, plus `Controller`, `Sampler`, `Focus`, `Browse`, `Recordings`, and `Pre-Gig Check`.
 private struct PKHeaderViewSettingsPopover: View {
     let controllerTitle: String
     let controllerLive: Bool
     let controllerOpen: () -> Bool
     let toggleController: () -> Void
     let openRecordings: () -> Void
-    let openHealth: () -> Void
+    let openGigCheck: () -> Void
 
     @State private var rec = RecModel.shared
 
@@ -624,14 +625,12 @@ private struct PKHeaderViewSettingsPopover: View {
                 warn: false,
                 action: openRecordings
             )
-            let gaps = rec.health?.gaps ?? 0
-            let warn = gaps > 0 || rec.health?.recovering == true
             actionRow(
-                RecS.health,
-                icon: "waveform.path.ecg",
-                badge: gaps > 0 ? "\(gaps)" : nil,
-                warn: warn,
-                action: openHealth
+                GigCheckPanel.menu,
+                icon: "checklist",
+                badge: "⇧⌘G",
+                warn: false,
+                action: openGigCheck
             )
         }
         .background(Tokens.panel)
