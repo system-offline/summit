@@ -68,10 +68,80 @@ pub enum Move {
     Roll,
     ColourSweep,
     Groove,
+    // ---- Monolith & Framing ----
+    BoothCore,
+    SideColumns,
+    LowFloor,
+    UpperWall,
+    SplitWall,
+    FramePulse,
+    // ---- Symmetric Geometry ----
+    Diamond,
+    Chevron3,
+    Quartet,
+    PairLadder,
+    PairDrop,
+    CrossX,
+    Shutter,
+    // ---- Dog Blood Industrial & Stabs ----
+    DiagonalSlash,
+    VerticalJets,
+    MatrixGrid,
+    DoubleTap,
+    StutterGate,
+    HalfTimeHammer,
+    OddEvenColumns,
+    CornerStab,
+    TriadStep,
+    ScanBeam,
+    PulseBurst,
+    BackbeatSnap,
+    ConvergeFlash,
+    ExpandCut,
 }
 
 impl Move {
-    pub const ALL: [Move; 12] = [Move::PingPong, Move::Bounce, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Wave, Move::Mirror, Move::Fill, Move::Answer, Move::Roll, Move::ColourSweep, Move::Groove];
+    pub const ALL: [Move; 39] = [
+        Move::PingPong,
+        Move::Bounce,
+        Move::Comet,
+        Move::CentreOut,
+        Move::OutsideIn,
+        Move::Wave,
+        Move::Mirror,
+        Move::Fill,
+        Move::Answer,
+        Move::Roll,
+        Move::ColourSweep,
+        Move::Groove,
+        Move::BoothCore,
+        Move::SideColumns,
+        Move::LowFloor,
+        Move::UpperWall,
+        Move::SplitWall,
+        Move::FramePulse,
+        Move::Diamond,
+        Move::Chevron3,
+        Move::Quartet,
+        Move::PairLadder,
+        Move::PairDrop,
+        Move::CrossX,
+        Move::Shutter,
+        Move::DiagonalSlash,
+        Move::VerticalJets,
+        Move::MatrixGrid,
+        Move::DoubleTap,
+        Move::StutterGate,
+        Move::HalfTimeHammer,
+        Move::OddEvenColumns,
+        Move::CornerStab,
+        Move::TriadStep,
+        Move::ScanBeam,
+        Move::PulseBurst,
+        Move::BackbeatSnap,
+        Move::ConvergeFlash,
+        Move::ExpandCut,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -87,6 +157,33 @@ impl Move {
             Move::Roll => "roll",
             Move::ColourSweep => "colour_sweep",
             Move::Groove => "groove",
+            Move::BoothCore => "booth_core",
+            Move::SideColumns => "side_columns",
+            Move::LowFloor => "low_floor",
+            Move::UpperWall => "upper_wall",
+            Move::SplitWall => "split_wall",
+            Move::FramePulse => "frame_pulse",
+            Move::Diamond => "diamond",
+            Move::Chevron3 => "chevron_3",
+            Move::Quartet => "quartet",
+            Move::PairLadder => "pair_ladder",
+            Move::PairDrop => "pair_drop",
+            Move::CrossX => "cross_x",
+            Move::Shutter => "shutter",
+            Move::DiagonalSlash => "diagonal_slash",
+            Move::VerticalJets => "vertical_jets",
+            Move::MatrixGrid => "matrix_grid",
+            Move::DoubleTap => "double_tap",
+            Move::StutterGate => "stutter_gate",
+            Move::HalfTimeHammer => "half_time_hammer",
+            Move::OddEvenColumns => "odd_even_columns",
+            Move::CornerStab => "corner_stab",
+            Move::TriadStep => "triad_step",
+            Move::ScanBeam => "scan_beam",
+            Move::PulseBurst => "pulse_burst",
+            Move::BackbeatSnap => "backbeat_snap",
+            Move::ConvergeFlash => "converge_flash",
+            Move::ExpandCut => "expand_cut",
         }
     }
 
@@ -99,22 +196,33 @@ impl Move {
         format!("motion_{}", self.id())
     }
 
-    /// (EN, JA).
     /// [looks] What it looks like from the floor: chevrons, diagonals, blocks of light or alternating halves.
     pub fn picture(self) -> u8 {
         match self {
-            Move::CentreOut => 0,
-            Move::PingPong | Move::Comet => 1,
+            Move::CentreOut | Move::ExpandCut => 0,
+            Move::PingPong | Move::Comet | Move::ScanBeam => 1,
             Move::Fill | Move::ColourSweep => 2,
             Move::Bounce => 3,
-            Move::Answer => 4,
+            Move::Answer | Move::BackbeatSnap => 4,
             Move::Groove => 5,
             Move::Roll => 6,
-            Move::Wave => 7,
-            Move::OutsideIn => 8,
-            Move::Mirror => 9,
+            Move::Wave | Move::LowFloor => 7,
+            Move::OutsideIn | Move::ConvergeFlash => 8,
+            Move::Mirror | Move::Diamond => 9,
+            Move::BoothCore => 10,
+            Move::SideColumns | Move::FramePulse => 11,
+            Move::UpperWall | Move::VerticalJets => 12,
+            Move::SplitWall | Move::CornerStab => 13,
+            Move::Chevron3 | Move::TriadStep => 14,
+            Move::Quartet | Move::PairLadder | Move::PairDrop => 15,
+            Move::CrossX | Move::DiagonalSlash => 16,
+            Move::MatrixGrid => 17,
+            Move::Shutter | Move::DoubleTap | Move::StutterGate => 18,
+            Move::HalfTimeHammer | Move::PulseBurst | Move::OddEvenColumns => 19,
         }
     }
+
+    /// (EN, JA).
     pub fn name(self) -> (&'static str, &'static str) {
         match self {
             Move::PingPong => ("Ping-pong sweep", "往復スイープ"),
@@ -129,6 +237,33 @@ impl Move {
             Move::Roll => ("Roll into the drop", "ドロップへのロール"),
             Move::ColourSweep => ("Colour sweep", "カラースイープ"),
             Move::Groove => ("Groove lock", "グルーヴロック"),
+            Move::BoothCore => ("Booth core", "ブースコア"),
+            Move::SideColumns => ("Side columns", "サイドコラム"),
+            Move::LowFloor => ("Low floor wash", "ローフロアウォッシュ"),
+            Move::UpperWall => ("Upper bar wall", "アッパーバーウォール"),
+            Move::SplitWall => ("Split wall", "スプリットウォール"),
+            Move::FramePulse => ("Frame pulse", "フレームパルス"),
+            Move::Diamond => ("Diamond burst", "ダイヤモンドバースト"),
+            Move::Chevron3 => ("3-zone chevron", "3段シェブロン"),
+            Move::Quartet => ("Quartet blocks", "カルテットブロック"),
+            Move::PairLadder => ("Pair ladder", "ペア・ラダー"),
+            Move::PairDrop => ("Pair drop", "ペア・ドロップ"),
+            Move::CrossX => ("Cross-X sweep", "クロスXスイープ"),
+            Move::Shutter => ("Architectural shutter", "シャッターゲート"),
+            Move::DiagonalSlash => ("Diagonal slash", "ダイアゴナルスラッシュ"),
+            Move::VerticalJets => ("Vertical jets", "バーティカルジェット"),
+            Move::MatrixGrid => ("Matrix point grid", "マトリックスグリッド"),
+            Move::DoubleTap => ("Double tap stab", "ダブルタップスタブ"),
+            Move::StutterGate => ("Stutter gate", "スタッターゲート"),
+            Move::HalfTimeHammer => ("Half-time hammer", "ハーフタイムハンマー"),
+            Move::OddEvenColumns => ("Odd-even columns", "奇数偶数コラム"),
+            Move::CornerStab => ("Corner stab", "コーナースタブ"),
+            Move::TriadStep => ("Triad march", "トライアドマーチ"),
+            Move::ScanBeam => ("Razor scan beam", "レイザースキャン"),
+            Move::PulseBurst => ("Pulse burst", "パルスバースト"),
+            Move::BackbeatSnap => ("Backbeat snap", "バックビートスナップ"),
+            Move::ConvergeFlash => ("Converge flash", "コンバージフラッシュ"),
+            Move::ExpandCut => ("Expand cut", "エクスパンドカット"),
         }
     }
 
@@ -147,6 +282,33 @@ impl Move {
             Move::Roll => ("Builds: sweeps close in faster and faster (1 bar → ⅛) while the lit width opens", "ビルド：スイープが次第に速く（1 小節 → ⅛）閉じ、点灯幅が広がる"),
             Move::Groove => ("Plays the track's own kick and bass: the middle wedges hit the beats, the outer ones the notes between, the bars answer in the gaps", "曲自身のキックとベースを光で弾く：中央のウェッジが拍、外側がその間の音、バーは隙間で応える"),
             Move::ColourSweep => ("The next colour wipes across the whole rig, then back", "次の色がリグ全体を拭うように広がり、また戻る"),
+            Move::BoothCore => ("Only the centre 2 wedges and centre bar glow over an 80% pitch-black stage", "ステージの80%を暗転させ、中央のウェッジ2灯と中央バーだけが光る"),
+            Move::SideColumns => ("Mirrored outer wedge pairs and outer bars frame a pitch-black centre", "外側の鏡像ペアと両端のバーが暗い中央を縁取る"),
+            Move::LowFloor => ("Wide rhythmic wash across the 10 floor wedges while all 5 vertical bars stay 100% dark", "5本のバーを完全に暗転し、床の10灯ウェッジがワイドに脈打つ"),
+            Move::UpperWall => ("Crisp geometric pulses across the 5 vertical bars while the floor wedges stay 100% dark", "床のウェッジを暗転し、上部の5本のバーが幾何学的に脈打つ"),
+            Move::SplitWall => ("Hard left-5 vs right-5 stage split with razor-clean architectural cuts", "ステージ左半分と右半分が鋭いハードカットで切り替わる"),
+            Move::FramePulse => ("Outer framing columns alternate sharply with the inner core", "外枠のコラムと中央コアがくっきり交互に脈打つ"),
+            Move::Diamond => ("Light expands from centre to mid, contracts back, then blasts all the way to the outer edges", "中央から中段へ広がり、一度戻ってから両端へ一気に弾ける"),
+            Move::Chevron3 => ("Three mirrored architectural zones step cleanly across the stage", "対称の3ゾーンが建築的にステップする"),
+            Move::Quartet => ("Four symmetric fixture blocks march cleanly across the stage", "4つの対称ブロックがステージをステップする"),
+            Move::PairLadder => ("Five exact mirrored wedge pairs climb strictly 1-2-3-4-5 from centre to edges", "5組の鏡像ペアが中央から外側へ1-2-3-4-5と駆け上がる"),
+            Move::PairDrop => ("Five exact mirrored wedge pairs collapse strictly 5-4-3-2-1 from edges to centre", "5組の鏡像ペアが外側から中央へ5-4-3-2-1と落ち込む"),
+            Move::CrossX => ("Wedges sweep left to right while the vertical bars sweep right to left in X-motion", "ウェッジが左→右へ、バーが右→左へX字に交差する"),
+            Move::Shutter => ("Hard architectural half-beat gate with deep blackout gaps between slices", "深い暗転の間を挟む鋭い半拍の建築シャッター"),
+            Move::DiagonalSlash => ("Razor diagonal cone sweeps stage-right to left, inverting on the answer bar", "ステージ右から左へ斜めに斬り込み、次の小節で反転して応える"),
+            Move::VerticalJets => ("All 5 vertical bars shoot bottom-to-top in unison paired with a crisp front-wedge hit", "5本のバーが揃って下から上へ噴き上がり、床のウェッジが呼応する"),
+            Move::MatrixGrid => ("Crisp stepped point-grid dots on the 5 vertical bars over sparse floor geometry", "5本のバーに鋭いドットマトリックスが浮かび上がる"),
+            Move::DoubleTap => ("Syncopated double-hit stab followed by deep pitch-black space", "シンコペートの2連打のあと深く暗転する"),
+            Move::StutterGate => ("Rhythmic 3-hit industrial gate on beats 1, 2.5 and 4 with hard blackouts between", "1拍・2拍半・4拍に刻む3打のインダストリアルゲート"),
+            Move::HalfTimeHammer => ("Two beats of pitch black followed by a massive 1-beat architectural smash", "2拍の暗転から1拍の強烈な建築スマッシュ"),
+            Move::OddEvenColumns => ("Hard-cut alternating columns across wedges and bars with zero feathering", "にじみのないハードカットで奇数・偶数コラムが切り替わる"),
+            Move::CornerStab => ("Sharp alternating far-left and far-right corner punches over a dark centre", "暗い中央を挟み、左右の端が鋭く交互に打つ"),
+            Move::TriadStep => ("Three architectural blocks march cleanly across the rig", "3つの建築ブロックがステージを横切って行進する"),
+            Move::ScanBeam => ("A narrow razor beam sweeps across the stage with strictly zero floor", "床明かりゼロの細いレーザーのようなビームが横切る"),
+            Move::PulseBurst => ("A short bright expanding burst into long blackout decay", "短い閃光のあと長い暗転へ落ちる"),
+            Move::BackbeatSnap => ("Floor wedges hit hard on beats 1 & 3 while the vertical bars snap back on 2 & 4", "1・3拍を床のウェッジが打ち、2・4拍を5本のバーが鋭く返す"),
+            Move::ConvergeFlash => ("Outside-in pincer closing cleanly onto the centre, ending in a full-rig snap flash", "外から中央へ挟み込み、全灯フラッシュで決める"),
+            Move::ExpandCut => ("Centre-out architectural open reaching both edges, ending in a hard blackout cut", "中央から両端へ開ききり、一気に暗転へ落とす"),
         }
     }
 }
@@ -207,12 +369,16 @@ pub struct Phrase {
     pub bars_free: bool,
 }
 
-/// The track's moves.
+/// The track's curated song kit drawn from the 39-move pool.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kit {
     pub groove: Option<Move>,
+    pub groove_2: Option<Move>,
     pub drop: Option<Move>,
+    pub drop_2: Option<Move>,
+    pub drop_3: Option<Move>,
     pub second: Option<Move>,
+    pub answer: Option<Move>,
     pub calm: Option<Move>,
 }
 
@@ -245,6 +411,10 @@ pub struct Director {
     /// [flash] One hit a beat is all the flash limit lets through at this tempo.
     once: bool,
     high: Vec<bool>,
+    /// Zero-alloc drop history `(section_index, primary_move)` so Drop 2 ALWAYS differs from Drop 1
+    /// and Drop 3 differs from Drop 2.
+    drop_history: std::cell::Cell<[(usize, Option<Move>); 6]>,
+    drop_count: std::cell::Cell<usize>,
 }
 
 fn h01(seed: u64, a: u64, b: u64) -> f32 {
@@ -335,39 +505,204 @@ impl Director {
         use crate::motif::Shape as S;
         let half = prof.pulse == Pulse::HalfTime;
         let driving = prof.pulse == Pulse::Driving;
-        // the travelling moves that agree with the motif's shape
+        // Curated Dog Blood / Justice architectural pools drawn from the 39-move pool, seeded by track.
         let travel: Vec<(Move, f32)> = match m.shape {
-            S::Linear => vec![(Move::PingPong, 1.0 + 0.3 * half as u8 as f32), (Move::Comet, 0.7 + 0.5 * driving as u8 as f32)],
-            S::CentreOut => vec![(Move::CentreOut, 1.0), (Move::Mirror, 0.8)],
-            S::EdgesIn => vec![(Move::OutsideIn, 1.0), (Move::Mirror, 0.9), (Move::PingPong, 0.4)],
+            S::Linear => vec![
+                (Move::PingPong, 1.0 + 0.3 * half as u8 as f32),
+                (Move::Comet, 0.7 + 0.4 * driving as u8 as f32),
+                (Move::DiagonalSlash, 1.0),
+                (Move::ScanBeam, 0.9),
+                (Move::TriadStep, 0.85),
+                (Move::SideColumns, 0.8),
+                (Move::LowFloor, 0.75),
+                (Move::MatrixGrid, 0.8),
+                (Move::CrossX, 0.7),
+            ],
+            S::CentreOut => vec![
+                (Move::CentreOut, 1.0),
+                (Move::PairLadder, 1.0),
+                (Move::Chevron3, 0.95),
+                (Move::Mirror, 0.8),
+                (Move::MatrixGrid, 0.9),
+                (Move::LowFloor, 0.8),
+                (Move::SideColumns, 0.85),
+                (Move::VerticalJets, 0.8),
+                (Move::ExpandCut, 0.75),
+            ],
+            S::EdgesIn => vec![
+                (Move::OutsideIn, 1.0),
+                (Move::PairDrop, 1.0),
+                (Move::Mirror, 0.9),
+                (Move::SideColumns, 0.95),
+                (Move::Chevron3, 0.9),
+                (Move::ConvergeFlash, 0.8),
+                (Move::MatrixGrid, 0.8),
+                (Move::LowFloor, 0.75),
+                (Move::PingPong, 0.4),
+            ],
         };
+        // High-impact drop opening pools (always bright & energetic on phrase 0, never ultra-dark)
         let big: Vec<(Move, f32)> = match m.shape {
-            S::Linear => vec![(Move::PingPong, 0.8), (Move::Comet, 0.6 + 0.4 * driving as u8 as f32), (Move::CentreOut, 0.5)],
-            S::CentreOut => vec![(Move::CentreOut, 1.0), (Move::Mirror, 0.6)],
-            S::EdgesIn => vec![(Move::OutsideIn, 0.9), (Move::Mirror, 0.8)],
+            S::Linear => vec![
+                (Move::CrossX, 1.1),
+                (Move::DiagonalSlash, 1.1),
+                (Move::VerticalJets, 1.0),
+                (Move::TriadStep, 0.95),
+                (Move::Quartet, 0.95),
+                (Move::PingPong, 0.8),
+                (Move::Comet, 0.7 + 0.3 * driving as u8 as f32),
+                (Move::CentreOut, 0.7),
+                (Move::PairLadder, 0.85),
+                (Move::Diamond, 0.85),
+                (Move::ScanBeam, 0.7),
+            ],
+            S::CentreOut => vec![
+                (Move::CentreOut, 1.0),
+                (Move::PairLadder, 1.1),
+                (Move::Diamond, 1.05),
+                (Move::VerticalJets, 1.0),
+                (Move::Chevron3, 1.0),
+                (Move::ExpandCut, 0.95),
+                (Move::Quartet, 0.9),
+                (Move::CrossX, 0.85),
+                (Move::MatrixGrid, 0.85),
+                (Move::Mirror, 0.7),
+            ],
+            S::EdgesIn => vec![
+                (Move::OutsideIn, 1.0),
+                (Move::PairDrop, 1.1),
+                (Move::ConvergeFlash, 1.05),
+                (Move::Mirror, 0.9),
+                (Move::Chevron3, 0.95),
+                (Move::DiagonalSlash, 0.95),
+                (Move::Quartet, 0.9),
+                (Move::VerticalJets, 0.9),
+                (Move::Diamond, 0.85),
+                (Move::MatrixGrid, 0.8),
+            ],
         };
-        let calm_pool = [(Move::Wave, 1.0), (Move::Fill, 0.8), (Move::PingPong, 0.5), (Move::Mirror, 0.4)];
-        let any: Vec<(Move, f32)> = [Move::PingPong, Move::Mirror, Move::Comet, Move::CentreOut, Move::OutsideIn, Move::Bounce].iter().map(|m| (*m, if *m == Move::Bounce { 0.3 } else { 1.0 })).collect();
+        // Drop 2 & Drop 3 escalation pools: crisp Dog Blood geometric & industrial patterns
+        let drop_esc: Vec<(Move, f32)> = vec![
+            (Move::DiagonalSlash, 1.1),
+            (Move::VerticalJets, 1.1),
+            (Move::MatrixGrid, 1.05),
+            (Move::CrossX, 1.05),
+            (Move::Diamond, 1.0),
+            (Move::Quartet, 1.0),
+            (Move::PairLadder, 1.0),
+            (Move::PairDrop, 1.0),
+            (Move::Chevron3, 0.95),
+            (Move::ConvergeFlash, 0.95),
+            (Move::ExpandCut, 0.95),
+            (Move::TriadStep, 0.9),
+            (Move::Shutter, 0.75),
+            (Move::StutterGate, 0.7),
+            (Move::DoubleTap, 0.65),
+            (Move::ScanBeam, 0.7),
+            (Move::CentreOut, 0.8),
+            (Move::OutsideIn, 0.8),
+            (Move::Mirror, 0.75),
+            (Move::PingPong, 0.65),
+            (Move::Comet, 0.65),
+        ];
+        // Spacious, clean calm/intro/break/outro pool (>= 50% dark stage)
+        let calm_pool: [(Move, f32); 10] = [
+            (Move::LowFloor, 1.0),
+            (Move::SideColumns, 0.95),
+            (Move::Wave, 0.9),
+            (Move::Fill, 0.75),
+            (Move::ScanBeam, 0.85),
+            (Move::PulseBurst, 0.8),
+            (Move::BoothCore, 0.7),
+            (Move::UpperWall, 0.65),
+            (Move::PingPong, 0.5),
+            (Move::Mirror, 0.45),
+        ];
+        let any: Vec<(Move, f32)> = [
+            Move::PingPong,
+            Move::Mirror,
+            Move::Comet,
+            Move::CentreOut,
+            Move::OutsideIn,
+            Move::PairLadder,
+            Move::PairDrop,
+            Move::Chevron3,
+            Move::Diamond,
+            Move::Quartet,
+            Move::CrossX,
+            Move::DiagonalSlash,
+            Move::VerticalJets,
+            Move::MatrixGrid,
+            Move::TriadStep,
+            Move::ScanBeam,
+            Move::ConvergeFlash,
+            Move::ExpandCut,
+            Move::SideColumns,
+            Move::LowFloor,
+            Move::Bounce,
+        ]
+        .iter()
+        .map(|m| (*m, if *m == Move::Bounce { 0.12 } else { 1.0 }))
+        .collect();
         // with the sweeps (and bounce) switched off, the waves carry the grooves and drops
         let soft = [(Move::Wave, 1.0), (Move::Fill, 0.8)];
         let groove = pick(&travel, &on, &[], seed, 1).or_else(|| pick(&any, &on, &[], seed, 1)).or_else(|| pick(&soft, &on, &[], seed, 1));
+        let groove_2 = pick(&travel, &on, &[groove], seed, 11).or_else(|| pick(&calm_pool, &on, &[groove], seed, 11)).or(groove);
         let drop = pick(&big, &on, &[groove], seed, 2).or_else(|| pick(&any, &on, &[groove], seed, 2)).or_else(|| pick(&soft, &on, &[groove], seed, 2));
+        // Drop 2 MUST differ from Drop 1 (preferring a different visual picture as well)
+        let drop_2 = {
+            let not_d1_pic: Vec<(Move, f32)> = drop_esc.iter().copied().filter(|(m, _)| drop.is_none_or(|d1| *m != d1 && m.picture() != d1.picture())).collect();
+            pick(&not_d1_pic, &on, &[drop], seed, 5)
+                .or_else(|| pick(&drop_esc, &on, &[drop], seed, 5))
+                .or_else(|| pick(&any, &on, &[drop], seed, 5))
+                .or_else(|| pick(&soft, &on, &[drop], seed, 5))
+        };
+        // Drop 3 MUST differ from BOTH Drop 2 and Drop 1
+        let drop_3 = {
+            let not_d12_pic: Vec<(Move, f32)> = drop_esc
+                .iter()
+                .copied()
+                .filter(|(m, _)| drop_2.is_none_or(|d2| *m != d2 && m.picture() != d2.picture()) && drop.is_none_or(|d1| *m != d1))
+                .collect();
+            pick(&not_d12_pic, &on, &[drop, drop_2], seed, 6)
+                .or_else(|| pick(&drop_esc, &on, &[drop, drop_2], seed, 6))
+                .or_else(|| pick(&any, &on, &[drop_2, drop], seed, 6))
+                .or_else(|| pick(&soft, &on, &[drop_2], seed, 6))
+        };
+        let alternating = matches!(m.family, crate::motif::Family::Chase | crate::motif::Family::Alternate);
         let mut rest = travel.clone();
         rest.extend(big.iter().copied());
-        // widen the answer pool, or a small kit leaves only the bounce for the answer
-        rest.extend(any.iter().map(|(m, w)| (*m, 0.5 * w)));
+        rest.extend(drop_esc.iter().map(|(m, w)| (*m, 0.7 * w)));
+        rest.push((Move::FramePulse, 0.5));
+        rest.push((Move::BackbeatSnap, 0.5));
+        rest.push((Move::HalfTimeHammer, 0.45));
+        rest.push((Move::PulseBurst, 0.55));
+        rest.push((Move::UpperWall, 0.4));
+        rest.push((Move::LowFloor, 0.45));
+        if !alternating {
+            rest.push((Move::SplitWall, 0.08));
+            rest.push((Move::OddEvenColumns, 0.06));
+            rest.push((Move::CornerStab, 0.08));
+        }
         // the bounce is an accent, not a staple: only as the occasional answer
-        rest.push((Move::Bounce, 0.4));
-        let second = pick(&rest, &on, &[groove, drop], seed, 3).or_else(|| pick(&any, &on, &[drop], seed, 3));
-        let calm = pick(&calm_pool, &on, &[groove], seed, 4);
-        let kit = Kit { groove, drop, second, calm };
+        rest.push((Move::Bounce, 0.15));
+        let second = pick(&rest, &on, &[groove, drop, drop_2], seed, 3).or_else(|| pick(&any, &on, &[drop], seed, 3)).or_else(|| pick(&soft, &on, &[drop], seed, 3));
+        let answer = pick(&rest, &on, &[groove, drop, drop_2, second], seed, 7).or_else(|| pick(&any, &on, &[drop_2, second], seed, 7)).or(second);
+        let calm = pick(&calm_pool, &on, &[groove], seed, 4).or_else(|| pick(&soft, &on, &[], seed, 4));
+        let kit = Kit { groove, groove_2, drop, drop_2, drop_3, second, answer, calm };
         if kit.groove.is_none() && kit.drop.is_none() && kit.calm.is_none() && !on.contains(&Move::Roll) && !on.contains(&Move::Answer) && !on.contains(&Move::ColourSweep) {
             return None;
         }
         let mv = p.movement.clamp(0.0, 1.0);
-        let alternating = matches!(m.family, crate::motif::Family::Chase | crate::motif::Family::Alternate);
         let nm = |x: Option<Move>| x.map(|m| m.name().0.to_lowercase()).unwrap_or_else(|| "the motif".into());
-        let why = format!("motion kit: {} in the grooves, {} on the drops, {} as the answer, {} in the quiet parts", nm(kit.groove), nm(kit.drop), nm(kit.second), nm(kit.calm));
+        let why = format!(
+            "motion kit: {} in the grooves, {} on drop 1, {} on drop 2, {} as the answer, {} in the quiet parts",
+            nm(kit.groove),
+            nm(kit.drop),
+            nm(kit.drop_2),
+            nm(kit.second),
+            nm(kit.calm)
+        );
         let en = p.energy.profile(); // [energy] ×1 at High
         let lag = onset_lag(a);
         Some(Director {
@@ -386,12 +721,32 @@ impl Director {
             alternating,
             on,
             why,
+            drop_history: std::cell::Cell::new([(usize::MAX, None); 6]),
+            drop_count: std::cell::Cell::new(0),
         })
     }
 
     /// A director without a track (close-ups, the gallery): every move on, a bar per cycle.
     pub fn demo(shape: crate::motif::Shape) -> Director {
-        Director { kit: Kit { groove: None, drop: None, second: None, calm: None }, seed: 1, share: 1.0, base: 4.0, chase_speed: 1.0, shape, alternating: false, on: Move::ALL.to_vec(), why: String::new(), en: crate::energy::Energy::HIGH, whole_bars: false, low: vec![], high: vec![], gap: 3, once: false }
+        Director {
+            kit: Kit { groove: None, groove_2: None, drop: None, drop_2: None, drop_3: None, second: None, answer: None, calm: None },
+            seed: 1,
+            share: 1.0,
+            base: 4.0,
+            chase_speed: 1.0,
+            shape,
+            alternating: false,
+            on: Move::ALL.to_vec(),
+            why: String::new(),
+            en: crate::energy::Energy::HIGH,
+            whole_bars: false,
+            low: vec![],
+            high: vec![],
+            gap: 3,
+            once: false,
+            drop_history: std::cell::Cell::new([(usize::MAX, None); 6]),
+            drop_count: std::cell::Cell::new(0),
+        }
     }
 
     /// One move over [start, end) as (wedge cue, bar cue), the way a section of `kind` plays it.
@@ -461,6 +816,68 @@ impl Director {
         q.iter().copied().filter(|v| *v >= min).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(min)
     }
 
+    /// Look up or assign the drop slot & primary move for drop/chorus section `si` so Drop 2 ALWAYS
+    /// selects a different primary move from Drop 1, and Drop 3 ALWAYS differs from Drop 2.
+    fn drop_slot(&self, si: usize) -> (usize, Option<Move>) {
+        let mut hist = self.drop_history.get();
+        let count = self.drop_count.get();
+        let used = count.min(hist.len());
+        for (slot, &(recorded_si, mv)) in hist[..used].iter().enumerate() {
+            if recorded_si == si {
+                return (slot, mv);
+            }
+        }
+        let slot = count;
+        let prev = if count > 0 { hist[(count - 1) % hist.len()].1 } else { None };
+        let prev2 = if count > 1 { hist[(count - 2) % hist.len()].1 } else { None };
+        let k = &self.kit;
+        let preferred = match slot % 4 {
+            0 => k.drop.or(k.groove),
+            1 => k.drop_2.or(k.second).or(k.drop),
+            2 => k.drop_3.or(k.answer).or(k.second).or(k.drop),
+            _ => k.second.or(k.drop_2).or(k.drop_3).or(k.drop),
+        };
+        let mut chosen = preferred;
+        if chosen.is_some() && chosen == prev {
+            let candidates = [
+                k.drop_2,
+                k.drop_3,
+                k.drop,
+                k.second,
+                k.answer,
+                k.groove,
+                Some(Move::DiagonalSlash),
+                Some(Move::VerticalJets),
+                Some(Move::CrossX),
+                Some(Move::PairLadder),
+                Some(Move::PairDrop),
+                Some(Move::Diamond),
+                Some(Move::Chevron3),
+                Some(Move::Quartet),
+                Some(Move::MatrixGrid),
+                Some(Move::ConvergeFlash),
+                Some(Move::ExpandCut),
+                Some(Move::CentreOut),
+                Some(Move::OutsideIn),
+                Some(Move::PingPong),
+                Some(Move::Wave),
+                Some(Move::Fill),
+            ];
+            if let Some(alt) = candidates
+                .into_iter()
+                .flatten()
+                .find(|&m| self.has(m) && Some(m) != prev && Some(m) != prev2 && prev.is_none_or(|p| m.picture() != p.picture()))
+                .or_else(|| candidates.into_iter().flatten().find(|&m| self.has(m) && Some(m) != prev))
+            {
+                chosen = Some(alt);
+            }
+        }
+        hist[slot % hist.len()] = (si, chosen);
+        self.drop_history.set(hist);
+        self.drop_count.set(count + 1);
+        (slot, chosen)
+    }
+
     /// The move for a phrase (None = the motif's own look), with (faster, the other way, bars free).
     fn choose(&self, x: &PhraseIn) -> Option<(Move, bool, bool, bool)> {
         let v = x.var;
@@ -480,7 +897,7 @@ impl Director {
         let pickd = match v.kind {
             VarKind::Dark => None,
             VarKind::Sparse | VarKind::Afterimage | VarKind::Resolve => {
-                if r > self.share + 0.1 {
+                if !(self.alternating && self.share >= 0.7) && r > self.share + 0.1 {
                     None
                 } else {
                     or(k.calm, k.groove).map(|m| (m, false, odd, false))
@@ -488,27 +905,27 @@ impl Director {
             }
             VarKind::Groove => {
                 if !x.has_kick && x.energy < 0.45 {
-                    return if r > self.share { None } else { or(k.calm, k.groove).map(|m| (m, false, odd, false)) };
+                    return if !self.alternating && r > self.share { None } else { or(k.calm, k.groove).map(|m| (m, false, odd, false)) };
                 }
                 match x.ci % 4 {
                     0 => or(k.groove, k.second).map(|m| (m, false, false, false)),
                     1 => {
-                        if home(0.6) {
+                        if home(0.55) {
                             None
                         } else if self.has(Move::Answer) {
                             Some((Move::Answer, false, false, false))
                         } else {
-                            or(k.second, k.groove).map(|m| (m, false, true, free))
+                            or(k.groove_2, k.calm).or(k.groove).map(|m| (m, false, true, free))
                         }
                     }
-                    2 => or(k.groove, k.second).map(|m| (m, false, true, false)),
+                    2 => or(k.groove_2, k.groove).map(|m| (m, false, true, false)),
                     _ => {
                         if home(0.4) {
                             None
                         } else if self.has(Move::ColourSweep) && two_colours {
                             Some((Move::ColourSweep, false, false, false))
                         } else {
-                            or(k.second, k.groove).map(|m| (m, false, false, false))
+                            or(k.calm, k.groove).map(|m| (m, false, false, false))
                         }
                     }
                 }
@@ -520,33 +937,35 @@ impl Director {
                     or(k.groove, k.second).map(|m| (m, false, false, false))
                 }
             }
-            // the track's own rhythm: a syncopated bass line opens the drop, a straight one answers the move
-            VarKind::Statement if groove.is_some_and(|s| x.ci % 4 == usize::from(s < 1.5)) => Some((Move::Groove, false, false, false)),
-            VarKind::Escalated if groove.is_some_and(|s| x.ci % 4 == 2 || s >= 1.5 && x.ci % 4 == 0) => Some((Move::Groove, true, false, false)),
-            VarKind::Statement => match x.ci % 4 {
-                0 => or(k.drop, k.groove).map(|m| (m, false, false, false)),
-                1 => or(k.drop, k.groove).map(|m| (m, false, true, false)),
-                2 => {
-                    if home(1.0) {
-                        None
-                    } else {
-                        or(k.second, k.drop).map(|m| (m, false, false, free))
+            VarKind::Statement | VarKind::Escalated => {
+                let (slot, primary) = self.drop_slot(x.si);
+                let fast = v.kind == VarKind::Escalated;
+                let contrast = match slot % 3 {
+                    0 => or(k.second, k.answer).or(primary),
+                    1 => or(k.answer, k.second).or(primary),
+                    _ => or(k.second, k.drop_2).or(primary),
+                };
+                // Syncopated bass lock only answers on phrase 1 of Drop 1 or phrase 2 of Drop 3 —
+                // never hijacking phrase 0 of both Drop 1 and Drop 2 into identical Groove moves!
+                let groove_slot = groove.is_some()
+                    && ((slot == 0 && x.ci % 4 == 1) || (slot >= 2 && x.ci % 4 == 2));
+                if groove_slot {
+                    Some((Move::Groove, fast, false, false))
+                } else {
+                    match x.ci % 4 {
+                        0 => primary.map(|m| (m, fast, false, false)),
+                        1 => primary.map(|m| (m, fast, true, false)),
+                        2 => {
+                            if home(0.75) {
+                                None
+                            } else {
+                                contrast.map(|m| (m, fast, false, free))
+                            }
+                        }
+                        _ => contrast.map(|m| (m, fast, true, false)),
                     }
                 }
-                _ => or(k.second, k.drop).map(|m| (m, false, true, false)),
-            },
-            VarKind::Escalated => match x.ci % 4 {
-                0 => or(k.second, k.drop).map(|m| (m, true, false, false)),
-                1 => or(k.drop, k.second).map(|m| (m, true, false, false)),
-                2 => {
-                    if home(1.0) {
-                        None
-                    } else {
-                        or(k.second, k.drop).map(|m| (m, true, true, free))
-                    }
-                }
-                _ => or(k.drop, k.second).map(|m| (m, true, true, false)),
-            },
+            }
         };
         // [energy] Low: a peak plays the groove move (not the drop move), never doubled; a build
         // plays it too (no roll), and the swell is in its level
@@ -567,10 +986,11 @@ impl Director {
         };
         // [looks] a section never wears its neighbour's picture: the same family of move gives way to another
         let pickd = pickd.map(|(m, fast, rev, free)| (self.unlike(m, x), fast, rev, free));
-        // Movement: fewer phrases move at low settings (a section's first phrase always states its move)
+        // Movement: fewer phrases move at low settings (a section's first phrase always states its move,
+        // and an alternating motif always opens sections with real motion instead of falling back to 2-colour alternation)
         let (m, fast, rev, free) = pickd?;
         let first = x.ci == 0 && matches!(v.kind, VarKind::Statement | VarKind::Escalated | VarKind::Develop);
-        if !first && h01(self.seed, 0x200 + key, x.ci as u64) > self.share {
+        if !first && !(self.alternating && self.share >= 0.7) && h01(self.seed, 0x200 + key, x.ci as u64) > self.share {
             return None;
         }
         Some((m, fast, rev, free))
@@ -582,8 +1002,35 @@ impl Director {
             return m;
         }
         let pool: &[Move] = match x.var.kind {
-            VarKind::Statement | VarKind::Escalated => &[Move::PingPong, Move::Comet, Move::OutsideIn, Move::CentreOut, Move::Answer],
-            _ => &[Move::PingPong, Move::Fill, Move::Wave, Move::Mirror, Move::Answer],
+            VarKind::Statement | VarKind::Escalated => &[
+                Move::PingPong,
+                Move::Comet,
+                Move::OutsideIn,
+                Move::CentreOut,
+                Move::Answer,
+                Move::DiagonalSlash,
+                Move::VerticalJets,
+                Move::CrossX,
+                Move::Diamond,
+                Move::Chevron3,
+                Move::PairLadder,
+                Move::PairDrop,
+                Move::MatrixGrid,
+                Move::Quartet,
+            ],
+            _ => &[
+                Move::PingPong,
+                Move::Fill,
+                Move::Wave,
+                Move::Mirror,
+                Move::Answer,
+                Move::LowFloor,
+                Move::SideColumns,
+                Move::ScanBeam,
+                Move::Chevron3,
+                Move::MatrixGrid,
+                Move::PulseBurst,
+            ],
         };
         let key = x.var.repeats.unwrap_or(x.si) as u64;
         pool.iter()
@@ -628,15 +1075,27 @@ impl Director {
                 why = text;
             }
             let ramps = matches!(v.kind, VarKind::Develop | VarKind::Resolve);
-            let wl = lerp(v.intensity, if ramps { f0 } else { fm });
+            let wl_base = lerp(v.intensity, if ramps { f0 } else { fm });
+            // Dog Blood framing: LowFloor silences all 5 bars (0%), UpperWall silences floor wedges (0%)
+            let wl = if mv == Move::UpperWall { 0.0 } else { wl_base };
             let mut w = Cue { start: a0, end: a1, color: x.pal[0], intensity: wl, effect: Some(Effect::Motion(wfx)), ..Default::default() };
-            // Peak drops keep the 5 vertical bars participating with the wedges; quiet verses/breaks stay free to silence them.
-            let bl = if matches!(v.kind, VarKind::Statement | VarKind::Escalated) { v.bars.max(0.85 * wl) } else { v.bars };
+            // Peak drops keep the 5 vertical bars crisp and bright (never a muddy 16% wash); LowFloor keeps bars 100% dark
+            let bl = if mv == Move::LowFloor {
+                0.0
+            } else if mv == Move::UpperWall {
+                wl_base.max(0.85)
+            } else if matches!(v.kind, VarKind::Statement | VarKind::Escalated) {
+                v.bars.max(0.85 * wl_base)
+            } else if v.bars > 0.0 {
+                v.bars.max(0.45 * wl_base)
+            } else {
+                0.0
+            };
             let bc = bfx.colors.first().copied().unwrap_or(x.pal[0]);
             let mut b = Cue { start: a0, end: a1, color: bc, intensity: bl, effect: Some(Effect::Motion(bfx)), ..Default::default() };
             if ramps {
-                w.intensity_to = Some(lerp(v.intensity, f1));
-                b.intensity_to = Some(v.bars);
+                w.intensity_to = Some(if mv == Move::UpperWall { 0.0 } else { lerp(v.intensity, f1) });
+                b.intensity_to = Some(if mv == Move::LowFloor { 0.0 } else { v.bars.max(0.6) });
             }
             if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse) && x.ci == 0 && k == 0 {
                 w.fade_in = ((a1 - a0) / 4.0).min(8.0);
@@ -660,6 +1119,8 @@ impl Director {
         let centred = self.shape != S::Linear;
         let inward = self.shape == S::EdgesIn;
         let p0 = self.base * if fast { 0.5 } else { 1.0 };
+        // Non-drop / verse moves breathe at >= 2x base so verses never feel frantic (8-13 changes/beat)
+        let verse_p = self.base * if slow { 4.0 } else { 2.0 };
         let mut f;
         let (mode, lagk): (BarMode, f32);
         let text: String;
@@ -681,12 +1142,12 @@ impl Director {
         match mv {
             Move::PingPong | Move::Mirror => {
                 f = MotionFx::preset(Shape::PingPong);
-                f.period = self.quant(if calm { p0 * if slow { 4.0 } else { 2.0 } } else if peak { p0 / 2.0 } else { p0 }, 2.0);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
                 f.mirror = mv == Move::Mirror;
-                f.reverse = rev ^ (mv == Move::Mirror && self.shape != S::CentreOut); // a mirror sweep starts at the edges (at the centre for a centre-out motif)
-                f.tail = if peak { (0.08 * f.period).clamp(0.0, 0.25) } else { (0.18 * f.period).clamp(0.3, 1.5) };
+                f.reverse = rev ^ (mv == Move::Mirror && self.shape != S::CentreOut);
+                f.tail = if peak { (0.08 * f.period).clamp(0.0, 0.25) } else { (0.14 * f.period).clamp(0.25, 1.0) };
                 f.snap = peak;
-                f.width = if calm { 0.2 } else { 0.14 };
+                f.width = if calm { 0.16 } else { 0.14 };
                 (mode, lagk) = (BarMode::Across, 0.125);
                 text = if mv == Move::Mirror {
                     format!("pincer sweep: two lights between the edges and the centre, there and back in {}; the bars light as they pass, bottom to top", beats(f.period))
@@ -696,23 +1157,21 @@ impl Director {
             }
             Move::Comet => {
                 f = MotionFx::preset(Shape::Comet);
-                f.period = self.quant(if calm { p0 } else if peak { p0 / 4.0 } else { p0 / 2.0 }, 1.0);
+                f.period = self.quant(if peak { p0 / 4.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
                 f.reverse = rev;
-                f.tail = if peak { (0.12 * f.period).clamp(0.0, 0.25) } else { (0.5 * f.period).clamp(0.3, 1.5) };
+                f.duty = if peak { 1.0 } else { 0.5 };
+                f.tail = if peak { (0.12 * f.period).clamp(0.0, 0.25) } else { (0.3 * f.period).clamp(0.25, 1.0) };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.125);
                 text = format!("comet: a light with a fading tail crosses {} {}, wedges and bars together", if rev { "right to left" } else { "left to right" }, every(f.period));
             }
             Move::CentreOut | Move::OutsideIn => {
-                // the other way round in an answering phrase
                 let out = (mv == Move::CentreOut) != rev;
                 f = MotionFx::preset(if out { Shape::CentreOut } else { Shape::OutsideIn });
-                f.period = self.quant(if calm { p0 * 2.0 } else if peak { p0 / 2.0 } else { p0 }, 1.0);
-                f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.25 * f.period).clamp(0.25, 1.0) };
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.2 * f.period).clamp(0.2, 0.8) };
                 f.snap = peak;
-                if peak {
-                    f.duty = 0.75; // less dead time between the hits of a drop
-                }
+                f.duty = if peak { 0.75 } else { 0.5 };
                 (mode, lagk) = (BarMode::Along, 0.06);
                 text = if out {
                     format!("centre out: two lights burst from the centre wedges to the edges {}; the bars open from their middle, the centre bar first", every(f.period))
@@ -722,8 +1181,7 @@ impl Director {
             }
             Move::Bounce => {
                 f = MotionFx::preset(Shape::Bounce);
-                f.period = self.quant(if calm { p0 * 2.0 } else { p0 }, 2.0);
-                // always symmetric: a one-sided bounce looks wrong when the wedges stand in a U or a V
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
                 f.mirror = true;
                 f.reverse = rev ^ inward;
                 f.tail = if peak { 0.15 } else { 0.25 };
@@ -736,7 +1194,7 @@ impl Director {
             }
             Move::Wave => {
                 f = MotionFx::preset(Shape::Wave);
-                f.period = self.quant(if calm { p0 * 2.0 } else { p0 }, 2.0);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
                 f.mirror = centred;
                 f.reverse = rev ^ inward;
                 (mode, lagk) = (BarMode::Graph, 0.0);
@@ -744,17 +1202,18 @@ impl Director {
             }
             Move::Fill => {
                 f = MotionFx::preset(Shape::Fill);
-                f.period = self.quant(if calm { p0 * 4.0 } else { p0 * 2.0 }, 4.0);
+                f.period = self.quant(if peak { p0 } else { verse_p * 2.0 }, if peak { 4.0 } else { 8.0 });
                 f.mirror = centred;
                 f.reverse = rev ^ inward;
+                f.snap = peak;
                 (mode, lagk) = (BarMode::Along, 0.0);
                 text = format!("fill & drain: the wedges fill {} and drain again over {}; the bars fill bottom to top with them", if centred { "from the centre" } else { "across the stage" }, beats(f.period));
             }
             Move::Answer => {
                 f = MotionFx::preset(if !centred { Shape::Comet } else if inward { Shape::OutsideIn } else { Shape::CentreOut });
-                f.period = self.quant(p0 / 2.0, 1.0);
-                f.duty = if centred { 0.7 } else { 1.0 };
-                f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.4 * f.period).clamp(0.25, 1.0) };
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.duty = if peak { if centred { 0.7 } else { 1.0 } } else { 0.5 };
+                f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.25 * f.period).clamp(0.25, 0.8) };
                 f.snap = peak;
                 f.reverse = rev && !centred;
                 f.slot = Slot::First;
@@ -762,8 +1221,17 @@ impl Director {
                 text = format!("call & response: the wedges sweep for {}, the bars answer for {}", beats(f.period), beats(f.period));
             }
             Move::Roll => {
-                f = MotionFx::preset(if !centred { Shape::Comet } else if inward { Shape::CentreOut } else { Shape::OutsideIn });
-                // 1 bar → ½ → ¼ → ⅛ across the build, each part stepping once more inside itself
+                // 6 distinct architectural roll shapes varied by (seed + section_index) so Build 1 & Build 2 differ
+                let roll_shapes = [
+                    Shape::OutsideIn,
+                    Shape::CentreOut,
+                    Shape::Chevron3,
+                    Shape::PairLadder,
+                    Shape::SideColumns,
+                    Shape::ConvergeFlash,
+                ];
+                let rshape = roll_shapes[(self.seed as usize).wrapping_add(x.si) % roll_shapes.len()];
+                f = MotionFx::preset(rshape);
                 let step = |q: f32| if q < 0.25 { 4.0 } else if q < 0.5 { 2.0 } else if q < 0.75 { 1.0 } else { 0.5 };
                 f.period = self.quant(step(f0) * self.base / 4.0, 0.5);
                 let next = self.quant(step(0.5 * (f0 + f1)) * self.base / 4.0, 0.5);
@@ -771,28 +1239,252 @@ impl Director {
                     f.accel = 1;
                     f.span_beats = (a1 - a0) as f32;
                 }
-                f.duty = if centred { 0.8 } else { 1.0 };
-                f.tail = (0.3 * f.period).clamp(0.15, 0.75);
+                f.duty = 0.8;
+                f.tail = (0.25 * f.period).clamp(0.1, 0.6);
                 (mode, lagk) = (BarMode::Across, 0.1);
-                text = format!("roll: sweeps {} faster and faster (a bar → ½ → ¼ → ⅛), the lit width opening, wedges and bars together", if !centred { "crossing" } else if inward { "bursting out" } else { "closing in" });
+                text = format!("roll ({}): sweeps accelerate (a bar → ½ → ¼ → ⅛), wedges and bars together", rshape.id());
             }
             Move::Groove => {
                 f = MotionFx::preset(Shape::Groove);
                 f.period = 4.0;
                 f.mirror = centred;
-                f.tail = if peak { 0.50 } else { 0.9 };
+                f.tail = if peak { 0.50 } else { 0.75 };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.0);
                 text = "groove lock: the track's own low end: the middle wedges hit the beats, the outer ones the notes between, the bars answer in the gaps".into();
             }
             Move::ColourSweep => {
                 f = MotionFx::preset(Shape::ColourSweep);
-                f.period = self.quant(p0 * 2.0, 4.0);
-                f.duty = 0.5;
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.duty = 0.75;
                 f.mirror = centred;
                 f.reverse = inward;
+                f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.25);
-                text = format!("colour sweep: the next colour wipes across the whole rig {}, the bars a moment behind", every(f.period));
+                text = format!("colour sweep: the next colour wipes across the whole rig {} with crisp beat articulation", every(f.period));
+            }
+            Move::BoothCore => {
+                f = MotionFx::preset(Shape::BoothCore);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.duty = if peak { 0.75 } else { 0.5 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Along, 0.0);
+                text = format!("booth core: only the centre 2 wedges and centre bar breathe {} (80% stage pitch black)", every(f.period));
+            }
+            Move::SideColumns => {
+                f = MotionFx::preset(Shape::SideColumns);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.duty = if peak { 0.85 } else { 0.55 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Along, 0.08);
+                text = format!("side columns: outer mirrored columns frame a pitch-black centre {}", every(f.period));
+            }
+            Move::LowFloor => {
+                f = MotionFx::preset(Shape::LowFloor);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.duty = if peak { 0.85 } else { 0.6 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Across, 0.0);
+                text = format!("low floor: wide rhythmic wash across the 10 wedges {} while all 5 bars stay pitch black", every(f.period));
+            }
+            Move::UpperWall => {
+                f = MotionFx::preset(Shape::UpperWall);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.duty = if peak { 0.8 } else { 0.55 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Along, 0.06);
+                text = format!("upper bar wall: crisp geometric bar columns {} while the floor wedges stay pitch black", every(f.period));
+            }
+            Move::SplitWall => {
+                f = MotionFx::preset(Shape::SplitWall);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.reverse = rev;
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.0);
+                text = format!("split wall: hard left-5 vs right-5 stage split {}", every(f.period));
+            }
+            Move::FramePulse => {
+                f = MotionFx::preset(Shape::FramePulse);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.06);
+                text = format!("frame pulse: outer framing columns alternate cleanly with the inner core {}", every(f.period));
+            }
+            Move::Diamond => {
+                f = MotionFx::preset(Shape::Diamond);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.snap = peak;
+                f.tail = if peak { 0.12 } else { 0.2 };
+                (mode, lagk) = (BarMode::Along, 0.06);
+                text = format!("diamond burst: centre expands to mid, contracts, then blasts out to the edges {}", every(f.period));
+            }
+            Move::Chevron3 => {
+                f = MotionFx::preset(Shape::Chevron3);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.85 } else { 0.45 };
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.08);
+                text = format!("3-zone chevron: three mirrored architectural zones step cleanly {}", every(f.period));
+            }
+            Move::Quartet => {
+                f = MotionFx::preset(Shape::Quartet);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.85 } else { 0.45 };
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.08);
+                text = format!("quartet blocks: four symmetric fixture blocks march across the rig {}", every(f.period));
+            }
+            Move::PairLadder => {
+                f = MotionFx::preset(Shape::PairLadder);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.85 } else { 0.45 };
+                f.tail = if peak { 0.25 } else { 0.0 };
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.08);
+                text = format!("pair ladder: five exact mirrored pairs climb 1-2-3-4-5 {}", every(f.period));
+            }
+            Move::PairDrop => {
+                f = MotionFx::preset(Shape::PairDrop);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.85 } else { 0.45 };
+                f.tail = if peak { 0.25 } else { 0.0 };
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.08);
+                text = format!("pair drop: five exact mirrored pairs collapse 5-4-3-2-1 {}", every(f.period));
+            }
+            Move::CrossX => {
+                f = MotionFx::preset(Shape::CrossX);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.85 } else { 0.55 };
+                f.tail = if peak { 0.12 } else { 0.25 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Across, 0.1);
+                text = format!("cross-X sweep: wedges cross one way while bars cross the other {}", every(f.period));
+            }
+            Move::Shutter => {
+                f = MotionFx::preset(Shape::Shutter);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.05);
+                text = format!("architectural shutter: crisp rhythmic gate with deep blackout gaps {}", every(f.period));
+            }
+            Move::DiagonalSlash => {
+                f = MotionFx::preset(Shape::DiagonalSlash);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.75 } else { 0.5 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Along, 0.0);
+                text = format!("diagonal slash: razor stage-right to left cone sweep, mirrored on the answer bar {}", every(f.period));
+            }
+            Move::VerticalJets => {
+                f = MotionFx::preset(Shape::VerticalJets);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.75 } else { 0.45 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Along, 0.0);
+                text = format!("vertical jets: all 5 bars shoot bottom-to-top in unison with front wedge punch {}", every(f.period));
+            }
+            Move::MatrixGrid => {
+                f = MotionFx::preset(Shape::MatrixGrid);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.duty = if peak { 0.85 } else { 0.55 };
+                f.snap = true;
+                (mode, lagk) = (BarMode::Along, 0.0);
+                text = format!("matrix point grid: crisp stepped dot grid across the 5 vertical bars {}", every(f.period));
+            }
+            Move::DoubleTap => {
+                f = MotionFx::preset(Shape::DoubleTap);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.05);
+                text = format!("double tap stab: syncopated double-hit stab then pitch black {}", every(f.period));
+            }
+            Move::StutterGate => {
+                f = MotionFx::preset(Shape::StutterGate);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.06);
+                text = format!("stutter gate: rhythmic 3-hit industrial gate on beats 1, 2.5 and 4 {}", every(f.period));
+            }
+            Move::HalfTimeHammer => {
+                f = MotionFx::preset(Shape::HalfTimeHammer);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.snap = true;
+                (mode, lagk) = (BarMode::Along, 0.06);
+                text = format!("half-time hammer: two beats of pitch black into a massive architectural smash {}", every(f.period));
+            }
+            Move::OddEvenColumns => {
+                f = MotionFx::preset(Shape::OddEvenColumns);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.0);
+                text = format!("odd-even columns: hard-cut alternating columns across wedges and bars {}", every(f.period));
+            }
+            Move::CornerStab => {
+                f = MotionFx::preset(Shape::CornerStab);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.reverse = rev;
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.0);
+                text = format!("corner stab: alternating far-left and far-right punches over a pitch-black centre {}", every(f.period));
+            }
+            Move::TriadStep => {
+                f = MotionFx::preset(Shape::TriadStep);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.85 } else { 0.45 };
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.08);
+                text = format!("triad march: three architectural blocks marching cleanly across the stage {}", every(f.period));
+            }
+            Move::ScanBeam => {
+                f = MotionFx::preset(Shape::ScanBeam);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.reverse = rev;
+                f.duty = if peak { 0.85 } else { 0.55 };
+                f.width = 0.08;
+                f.tail = if peak { 0.1 } else { 0.2 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Across, 0.08);
+                text = format!("razor scan beam: narrow zero-floor beam sweeping across the stage {}", every(f.period));
+            }
+            Move::PulseBurst => {
+                f = MotionFx::preset(Shape::PulseBurst);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.duty = if peak { 0.30 } else { 0.24 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Along, 0.05);
+                text = format!("pulse burst: short bright expanding burst into long blackout decay {}", every(f.period));
+            }
+            Move::BackbeatSnap => {
+                f = MotionFx::preset(Shape::BackbeatSnap);
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.slot = Slot::First;
+                f.snap = true;
+                (mode, lagk) = (BarMode::Across, 0.05);
+                text = format!("backbeat snap: wedges hit on 1 & 3, vertical bars snap back on 2 & 4 {}", every(f.period));
+            }
+            Move::ConvergeFlash => {
+                f = MotionFx::preset(Shape::ConvergeFlash);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Across, 0.08);
+                text = format!("converge flash: outside-in pinch ending in a full-rig snap flash {}", every(f.period));
+            }
+            Move::ExpandCut => {
+                f = MotionFx::preset(Shape::ExpandCut);
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.duty = if peak { 0.68 } else { 0.52 };
+                f.snap = peak;
+                (mode, lagk) = (BarMode::Across, 0.08);
+                text = format!("expand cut: centre-out architectural open ending in a hard blackout cut {}", every(f.period));
             }
         }
         f.origin = a0;
@@ -825,31 +1517,30 @@ impl Director {
                 (true, _) if main != bar => vec![bar, main],
                 _ => vec![bar],
             };
-            let floor = if matches!(mv, Move::Wave | Move::Fill) {
+            let floor = if matches!(mv, Move::Wave | Move::Fill) && !peak {
+                0.04
+            } else if calm && !matches!(mv, Move::BoothCore | Move::SideColumns | Move::LowFloor | Move::UpperWall | Move::ScanBeam | Move::PulseBurst) {
                 0.06
-            } else if peak {
-                0.0
-            } else if calm {
-                0.1
             } else {
                 0.0
             };
             wfx.floor = floor + self.en.floor; // [energy] +0 at High
+            // Bars NEVER receive a muddy dim grey-white wash: cleanly lit patterns or 0% OFF
+            bfx.floor = 0.0;
             if mv == Move::Groove {
                 (wfx.steps, bfx.steps) = self.rhythm(a0, a1);
                 wfx.floor = self.en.floor;
+                bfx.floor = 0.0;
                 bfx.slot = Slot::Second;
                 if self.once {
                     (wfx.walk, bfx.walk) = (true, true);
-                    wfx.floor += 0.16;
-                    bfx.floor = 0.25;
                 }
                 // the notes between the beats take the neighbour hue, never white (white is for the hits)
                 wfx.colors = match second.filter(|c| two && *c != Color::WHITE) {
                     Some(s) => vec![main, s],
                     None => vec![main],
                 };
-            } else if peak && x.has_kick && !self.low.is_empty() {
+            } else if peak && x.has_kick && !self.low.is_empty() && mv != Move::UpperWall {
                 // the rig hits with the kick under the moving light (a lone head on ten wedges is a dark drop)
                 wfx.steps = self.rhythm(a0, a1).0;
                 // later drops hit harder; a chorus that holds back for the last one kicks softer too
@@ -859,7 +1550,7 @@ impl Director {
                     wfx.steps.clear();
                 }
             }
-            if k != Color::BLACK && k != main && mv != Move::Groove && !peak {
+            if k != Color::BLACK && k != main && mv != Move::Groove && !peak && wfx.floor > 0.0 {
                 wfx.colors.push(k);
                 wfx.wash = true;
             }
@@ -869,28 +1560,74 @@ impl Director {
         let mut text = text;
         let mut lagk = lagk;
         if self.once && wfx.pump > 0.0 {
+            let stepped_cycle = matches!(
+                mv,
+                Move::Chevron3
+                    | Move::Quartet
+                    | Move::PairLadder
+                    | Move::PairDrop
+                    | Move::TriadStep
+                    | Move::FramePulse
+                    | Move::Shutter
+                    | Move::StutterGate
+                    | Move::DoubleTap
+                    | Move::MatrixGrid
+                    | Move::Diamond
+                    | Move::ExpandCut
+                    | Move::ConvergeFlash
+            );
             if x.ci % 2 == 0 {
-                let p = (wfx.period * 4.0).clamp(4.0, 8.0);
+                let p = if stepped_cycle { 4.0 } else { (wfx.period * 4.0).clamp(4.0, 8.0) };
                 for f in [&mut wfx, &mut bfx] {
                     (f.walk, f.period, f.tail, f.duty) = (true, p, 1.0, 1.0);
                 }
-                lagk = 0.0;
+                lagk = if stepped_cycle { 0.06 } else { 0.0 };
                 text.push_str(", a step on every kick");
             } else {
                 wfx.floor += 0.6 * wfx.pump;
                 wfx.pump = 0.0;
                 wfx.steps.clear();
+                // Keep all moves strictly inside 1 hit/beat under flash_limit
+                if wfx.period < 4.0
+                    || matches!(
+                        mv,
+                        Move::Shutter | Move::DoubleTap | Move::StutterGate | Move::BackbeatSnap | Move::OddEvenColumns | Move::FramePulse | Move::MatrixGrid | Move::CornerStab | Move::SplitWall | Move::VerticalJets | Move::DiagonalSlash
+                    )
+                {
+                    let p = if stepped_cycle { 4.0 } else { (wfx.period * 2.0).clamp(4.0, 8.0) };
+                    wfx.walk = true;
+                    bfx.walk = true;
+                    wfx.period = p;
+                    bfx.period = p;
+                    lagk = if stepped_cycle { 0.06 } else { 0.0 };
+                }
                 text.push_str(", over a steady floor");
             }
+        } else if self.once && mv != Move::Roll && (wfx.period < 4.0 || matches!(
+                mv,
+                Move::Shutter | Move::DoubleTap | Move::StutterGate | Move::BackbeatSnap | Move::OddEvenColumns | Move::FramePulse | Move::MatrixGrid | Move::CornerStab | Move::SplitWall | Move::VerticalJets | Move::DiagonalSlash
+            ))
+        {
+            wfx.walk = true;
+            bfx.walk = true;
+            wfx.period = wfx.period.max(4.0);
+            bfx.period = bfx.period.max(4.0);
+            lagk = lagk.min(0.06);
         }
+        // Guarantee bars never get a dim grey floor wash under any branch
+        bfx.floor = 0.0;
         let (mode, lagk) = if self.whole_bars && mode != BarMode::Across { (BarMode::Across, 0.0) } else { (mode, lagk) };
         bfx.bars = mode;
         bfx.lag = lagk * bfx.period.min(8.0);
-        if mv == Move::Answer {
+        if mv == Move::Answer || mv == Move::BackbeatSnap {
             bfx.slot = Slot::Second;
-            if !centred {
+            if mv == Move::Answer && !centred {
                 bfx.reverse = !wfx.reverse;
             }
+        }
+        if mv == Move::CrossX {
+            // True X-motion: wedges sweep one direction while bars sweep the opposite
+            bfx.reverse = !wfx.reverse;
         }
         (wfx, bfx, text)
     }
@@ -925,6 +1662,37 @@ impl Director {
 /// - lanes whose motion cues were replaced since (a block, an idea) are trimmed to where the
 ///   wedges still move; the kit goes in the notes.
 pub fn finish(p: &GenParams, show: &mut crate::show::Show, d: Option<&Director>, pending: Vec<Cue>) {
+    // Diversify auto-generated Build cues across all 6 architectural build styles (seeded by seed + section index)
+    // so Build 1 and Build 2 in the same song are NEVER identical.
+    {
+        let mut build_order: Vec<(usize, usize, f64, usize)> = vec![];
+        for (ti, tr) in show.tracks.iter().enumerate() {
+            for (ci, c) in tr.cues.iter().enumerate() {
+                if let Some(Effect::Build(bp)) = &c.effect {
+                    if !bp.user {
+                        let mid = 0.5 * (c.start + c.end);
+                        let si = show.sections.iter().position(|s| s.start <= mid && mid < s.end).unwrap_or(ci);
+                        build_order.push((ti, ci, c.start, si));
+                    }
+                }
+            }
+        }
+        if !build_order.is_empty() {
+            build_order.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let first_si = build_order[0].3 as u64;
+            let mut perm: [u8; 6] = [0, 1, 2, 3, 4, 5];
+            let salt = p.seed ^ first_si.wrapping_mul(0x9E37_79B9) ^ 0xB01D_571E;
+            for i in (1..6).rev() {
+                let j = (crate::seeds::mix(salt, i as u64) as usize) % (i + 1);
+                perm.swap(i, j);
+            }
+            for (occ, (ti, ci, _, _)) in build_order.into_iter().enumerate() {
+                if let Some(Effect::Build(bp)) = &mut show.tracks[ti].cues[ci].effect {
+                    bp.style = perm[occ % 6];
+                }
+            }
+        }
+    }
     let Some(d) = d else { return };
     let bar_tracks: Vec<usize> = (0..show.tracks.len()).filter(|&i| show.tracks[i].group == p.secondary_group).collect();
     if let Some(&base) = bar_tracks.first() {
@@ -967,7 +1735,7 @@ pub fn finish(p: &GenParams, show: &mut crate::show::Show, d: Option<&Director>,
     let moving: Vec<(f64, f64)> = show
         .tracks
         .iter()
-        .filter(|t| t.group == p.primary_group)
+        .filter(|t| t.group == p.primary_group || t.group == p.secondary_group)
         .flat_map(|t| &t.cues)
         .filter(|c| matches!(c.effect, Some(Effect::Motion(_))) && c.intensity.max(c.intensity_to.unwrap_or(0.0)) > 0.0)
         .map(|c| (c.start, c.end))

@@ -278,8 +278,12 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             // [motif] one direction per track (not per phrase)
             let r = |k: u64| if mvar.is_some() { h3(seed, 7, k) } else { r(k) };
             let mut fx = PixelFx::preset(pattern);
+            fx.floor = 0.0;
             fx.seed = (seed as u32).wrapping_mul(31).wrapping_add(count as u32);
             fx.speed_beats = speed(fx.speed_beats);
+            if matches!(sec.kind, SectionKind::Verse | SectionKind::Bridge | SectionKind::Break | SectionKind::Intro | SectionKind::Outro) {
+                fx.speed_beats = (fx.speed_beats * 2.0).max(2.0);
+            }
             match pattern {
                 Pattern::Waterfall => {
                     fx.density = if sec.kind == SectionKind::Drop { 0.55 + 0.4 * sec.energy } else { 0.3 };

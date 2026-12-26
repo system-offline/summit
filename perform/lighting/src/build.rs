@@ -62,7 +62,10 @@ pub struct BuildParams {
     /// Inserted by the user in the timeline editor: "regenerate this section" keeps it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub user: bool,
-    /// Architectural build pattern: 0 = outside-in compression, 1 = centre-out burst, 2 = symmetric alternator.
+    /// Architectural build pattern (0..6):
+    /// 0 = outside-in compression, 1 = centre-out burst, 2 = 3-step symmetric chevron,
+    /// 3 = rising floor-to-bar tower stack, 4 = mirrored side-column climb,
+    /// 5 = half-stage call-and-response march.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub style: u8,
 }
@@ -152,30 +155,68 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
     for c in 0..6 {
         color[c] += (WHITE[c] - color[c]) * wash;
     }
-    // architectural accelerating build chase (0: outside-in compression, 1: centre-out burst, 2: symmetric odd/even)
+    // 6 distinct architectural accelerating build styles so Build 1 and Build 2 never repeat
     let pos = beat / step;
     let half_n = ((n + 1) / 2).max(1);
     let mirror_idx = idx.min(n - 1 - idx); // 0 = outer edge, half_n-1 = centre
-    let chase = match bp.style % 3 {
+    let frac = (pos - pos.floor()) as f32;
+    let chase = match bp.style % 6 {
         0 => {
-            // outside-in compression toward centre
+            // 0: outside-in compression toward centre
             let lit = (pos.floor() as i64).rem_euclid(half_n as i64) as usize;
             let behind = (lit + half_n - mirror_idx) % half_n;
-            let frac = (pos - pos.floor()) as f32;
             if behind == 0 { 1.0 } else if behind == 1 { (1.0 - frac) * 0.45 } else { 0.0 }
         }
         1 => {
-            // centre-out burst from middle to edges
+            // 1: centre-out burst from middle to edges
             let dist_from_center = half_n - 1 - mirror_idx;
             let lit = (pos.floor() as i64).rem_euclid(half_n as i64) as usize;
             let behind = (lit + half_n - dist_from_center) % half_n;
-            let frac = (pos - pos.floor()) as f32;
             if behind == 0 { 1.0 } else if behind == 1 { (1.0 - frac) * 0.45 } else { 0.0 }
         }
-        _ => {
-            // 3-step symmetric chevron sweep (outer / mid / inner) — architectural motion, never flat 2-group flicker
+        2 => {
+            // 2: 3-step symmetric chevron sweep (outer / mid / inner)
+            let zone = (mirror_idx * 3 / half_n).min(2);
             let phase = (pos.floor() as i64).rem_euclid(3) as usize;
-            if mirror_idx % 3 == phase { 0.85 } else { 0.0 }
+            if zone == phase { 1.0 } else { 0.0 }
+        }
+        3 => {
+            // 3: rising floor-to-bar tower stack (4 ascending tiers lock in and climb)
+            let tier = (idx * 4 / n).min(3);
+            let phase = (pos.floor() as i64).rem_euclid(4) as usize;
+            if tier == phase {
+                1.0
+            } else if tier < phase {
+                0.55
+            } else {
+                0.0
+            }
+        }
+        4 => {
+            // 4: mirrored side-column climb (outer framing columns hammer in, then snap to inner core)
+            let phase = (pos.floor() as i64).rem_euclid(4) as usize;
+            let outer_col = mirror_idx == 0;
+            let mid_col = mirror_idx == 1.min(half_n - 1);
+            let core = mirror_idx == half_n - 1;
+            match phase {
+                0 => if outer_col { 1.0 } else { 0.0 },
+                1 => if mid_col { 1.0 } else if outer_col { 0.6 } else { 0.0 },
+                2 => if mid_col || core { 1.0 } else { 0.0 },
+                _ => if core { 1.0 } else if outer_col { 0.35 } else { 0.0 },
+            }
+        }
+        _ => {
+            // 5: half-stage call-and-response march (stage-left marches 2 steps, stage-right answers 2 steps)
+            let phase = (pos.floor() as i64).rem_euclid(4) as usize;
+            let is_right = idx * 2 >= n;
+            let right_turn = phase >= 2;
+            if is_right == right_turn {
+                let sub = phase % 2;
+                let outer_half = mirror_idx * 2 < half_n;
+                if (sub == 0) == outer_half { 1.0 } else { 0.45 }
+            } else {
+                0.0
+            }
         }
     };
     let mut level = if bp.tension {

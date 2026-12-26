@@ -209,7 +209,16 @@ pub fn motif_look(fx: &MotifFx, beat: f64, idx: usize, n: usize, base: [f32; 6])
             };
             (col(0), floor + (1.0 - floor) * lv)
         }
-        Family::Wash => (col(0), 1.0),
+        Family::Wash => {
+            if fx.soft > 0.0 {
+                // Rhythmic architectural breathing on the beat so peak washes never collapse into a flat 10s solid hold
+                let ph = (pos - pos.floor()) as f32;
+                let breath = 0.65 + 0.35 * (0.5 + 0.5 * (std::f32::consts::TAU * ph).cos());
+                (col(0), breath)
+            } else {
+                (col(0), 1.0)
+            }
+        }
     }
 }
 
@@ -737,13 +746,13 @@ fn var(kind: VarKind) -> Variation {
             v.speed = (0.5, 0.5);
             v.width = (0.4, 0.55);
             v.intensity = (0.3, 0.4);
-            v.bars = 0.12;
+            v.bars = 0.0;
         }
         VarKind::Groove => {
-            v.speed = (1.0, 1.0);
-            v.width = (0.8, 0.8);
-            v.intensity = (0.6, 0.6);
-            v.bars = 0.3;
+            v.speed = (0.5, 0.5);
+            v.width = (0.6, 0.7);
+            v.intensity = (0.55, 0.55);
+            v.bars = 0.25;
         }
         VarKind::Develop => {
             v.speed = (0.5, 2.0);
@@ -775,7 +784,7 @@ fn var(kind: VarKind) -> Variation {
             v.speed = (0.5, 0.5);
             v.width = (1.0, 0.3);
             v.intensity = (0.5, 0.35);
-            v.bars = 0.15;
+            v.bars = 0.0;
         }
     }
     v
@@ -1014,15 +1023,17 @@ pub fn looks(m: &Motif, v: &Variation, pal: [Color; 3], f: f32, odd: bool, quant
         }
         _ => 0.0,
     };
-    // afterimages and sparse statements are softer (the same shape, its edges blurred)
+    // afterimages and sparse statements are softer (the same shape, its edges blurred);
+    // peak washes breathe rhythmically so they never collapse into a static 10-second hold
     let soft = match (m.family, v.kind) {
         (Family::Chase, VarKind::Afterimage | VarKind::Sparse | VarKind::Resolve) => (m.soft + 0.4).min(0.8),
         (Family::Pulse, VarKind::Afterimage | VarKind::Sparse | VarKind::Resolve) => (m.soft + 0.2).min(0.9),
+        (Family::Wash, VarKind::Statement | VarKind::Escalated) => 0.35,
         _ => m.soft,
     };
     let prim = MotifFx { family: m.family, shape: m.shape, colors, step_beats: step, reverse, width: lerp(v.width), floor, soft, stagger: m.stagger };
     // bars: the same motif at half speed (the rhythm under it), mirrored against the wedges;
-    // in the top escalation they double instead
+    // in the top escalation they double instead; bars never carry a muddy dim floor wash
     let bar_step = if v.level >= 3 { step } else { quant(m.step_beats * 2.0 / sp.max(0.125)) };
     let bar_col = if k != Color::BLACK { k } else { main };
     let bars = MotifFx {
@@ -1032,11 +1043,17 @@ pub fn looks(m: &Motif, v: &Variation, pal: [Color; 3], f: f32, odd: bool, quant
         step_beats: bar_step,
         reverse: !reverse,
         width: lerp(v.width),
-        floor: if matches!(v.kind, VarKind::Statement | VarKind::Escalated) { 0.0 } else if m.family == Family::Pulse || m.family == Family::Alternate { 0.15 } else { floor },
+        floor: 0.0,
         soft: if m.family == Family::Alternate { 0.5 } else { soft },
         stagger: if m.family == Family::Alternate { 0.18 } else { m.stagger },
     };
-    (prim, lerp(v.intensity), bars, v.bars)
+    // On odd peak phrases below climax level, cleanly silence the bars (0%) instead of letting them sit at a muddy 15% wash
+    let bar_lvl = if matches!(v.kind, VarKind::Statement | VarKind::Escalated) && odd && v.level < 3 {
+        0.0
+    } else {
+        v.bars
+    };
+    (prim, lerp(v.intensity), bars, bar_lvl)
 }
 
 /// A fill (last bar of a phrase): the motif's own fragment at double speed, mirrored.
@@ -1214,6 +1231,69 @@ pub static SPATIAL: &[SpatialFamily] = &[
             sc
         },
         cue: |call| sweep_call(crate::spatial::Family::OddEven, call, if call.soft > 0.3 { 0.25 } else { 0.0 }),
+    },
+    SpatialFamily {
+        id: "side_columns",
+        name: ("side columns", "サイドコラム"),
+        why: ("mirrored outer columns framing a pitch-black centre", "外側の鏡像コラムが暗い中央を縁取る"),
+        nearest: (Family::Pulse, Shape::EdgesIn),
+        fit: |prof, p| {
+            if let Some(v) = spatial_gate(p) {
+                return v;
+            }
+            let mut sc = 0.05;
+            if prof.mode < -0.2 {
+                sc += 0.14;
+            }
+            if prof.gritty() {
+                sc += 0.1;
+            }
+            if crate::rows::on(p, crate::rows::Row::Chases) {
+                sc += 0.6;
+            }
+            sc
+        },
+        cue: |call| sweep_call(crate::spatial::Family::SideColumns, call, 0.0),
+    },
+    SpatialFamily {
+        id: "chevron_3",
+        name: ("3-zone chevron", "3段シェブロン"),
+        why: ("three symmetric architectural zones stepping cleanly", "対称の3ゾーンが建築的にステップ"),
+        nearest: (Family::Run, Shape::CentreOut),
+        fit: |prof, p| {
+            if let Some(v) = spatial_gate(p) {
+                return v;
+            }
+            let mut sc = 0.06;
+            if matches!(prof.pulse, Pulse::Straight | Pulse::Driving) {
+                sc += 0.14;
+            }
+            if crate::rows::on(p, crate::rows::Row::Chases) {
+                sc += 0.6;
+            }
+            sc
+        },
+        cue: |call| sweep_call(crate::spatial::Family::Chevron3, call, 0.2),
+    },
+    SpatialFamily {
+        id: "frame_pulse",
+        name: ("frame pulse", "フレームパルス"),
+        why: ("outer frame alternating sharply with inner core", "外枠と中央コアが鋭く交互に"),
+        nearest: (Family::Alternate, Shape::CentreOut),
+        fit: |prof, p| {
+            if let Some(v) = spatial_gate(p) {
+                return v;
+            }
+            let mut sc = 0.05;
+            if prof.dynamics > 0.4 {
+                sc += 0.14;
+            }
+            if crate::rows::on(p, crate::rows::Row::Chases) {
+                sc += 0.6;
+            }
+            sc
+        },
+        cue: |call| sweep_call(crate::spatial::Family::FramePulse, call, 0.0),
     },
 ];
 
