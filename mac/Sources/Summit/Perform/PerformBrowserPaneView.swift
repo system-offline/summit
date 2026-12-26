@@ -729,7 +729,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         if fk != footerShown { footerShown = fk; applyFooter(n: rows.count, selected: sel, editable: editable != nil, canReorder: canReorder) }
         // Empty state.
         let showEmpty = rows.isEmpty && !state.isComputing
-        let emptyKey = showEmpty ? "\(state.appliedQuery)|\(state.tagFilter.isActive)|\(state.onlyPairs)|\(state.onlyShift)|\(state.onlyMatches)|\(state.onlyNext ? nextEmptyKey : "")|\(editable != nil)|\(state.source.key)" : ""
+        let emptyKey = showEmpty ? "\(app.coreFailed)|\(state.appliedQuery)|\(state.tagFilter.isActive)|\(state.onlyPairs)|\(state.onlyShift)|\(state.onlyMatches)|\(state.onlyNext ? nextEmptyKey : "")|\(editable != nil)|\(state.source.key)" : ""
         if emptyKey != lastEmptyKey { lastEmptyKey = emptyKey; setEmpty(showEmpty ? emptyView(editable: editable) : nil) }
     }
     private var lastEmptyKey: String?
@@ -983,6 +983,11 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     private var nextEmptyKey: String { "\(model.reference.flatMap { model.trackIDs[$0] } ?? "")|\(TagsUI.shared.store?.revision ?? 0)" }
 
     private func emptyView(editable: Playlist?) -> AnyView {
+        if let app, app.coreFailed {
+            return AnyView(EmptyState(L("core.failedTitle", en: "Summit's library database didn't open"), symbol: "exclamationmark.triangle",
+                                      message: L("core.performEmpty", en: "The decks, controllers and lights work, but there are no tracks to load until it does."),
+                                      actionTitle: L("core.performFix", en: "Fix this")) { [weak app] in app?.router.go(.settings, "database") })
+        }
         let state = self.state, model = self.model
         let source = sourceName
         if !state.appliedQuery.isEmpty {

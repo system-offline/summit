@@ -21,7 +21,8 @@ struct CoreSection: View {
             case .off:
                 SyncNote(text: L("core.off", en: "No library database in this window."))
             case .failed(let m):
-                SyncNote(text: L("core.failedNote", en: "Didn't open: {m}. Your library can't be shown until this is fixed; the daily copies in backups/core can be put back in its place.", ["m": m]), kind: .error)
+                SyncNote(text: L("core.failedNote2", en: "Didn't open: {m}. {h}", ["m": m, "h": CoreRecovery.hint(core)]), kind: .error)
+                CoreRecovery().padding(.vertical, Tokens.s2)
             case .importing, .opening:
                 HStack { ProgressView().controlSize(.small); Text(app.coreLoadingText ?? "").font(Typo.small).foregroundStyle(Tokens.muted) }
             case .ready:
@@ -207,5 +208,42 @@ struct CoreSection: View {
         guard let last = core.backups.first else { return L("core.noBackup2", en: "Summit keeps one copy a day, the last 7. None yet.") }
         let day = GigCheck.backupDay(last.lastPathComponent)?.formatted(date: .abbreviated, time: .omitted) ?? last.lastPathComponent
         return L("core.backupText2", en: "Summit keeps one copy a day, the last 7. Latest: {d}.", ["d": day])
+    }
+}
+
+/// The library database didn't open: try again, or put one of the daily copies back (the failure screen and Settings).
+struct CoreRecovery: View {
+    @Environment(AppModel.self) private var app
+
+    static func hint(_ core: CoreModel) -> String {
+        core.failedLocked ? L("core.hint.locked", en: "Another program is using it: quit that one, then try again.")
+            : core.backups.isEmpty ? L("core.hint.none", en: "There is no backup to put back.")
+            : L("core.hint", en: "Try again, or put a daily backup back in its place. The file that didn't open is kept.")
+    }
+
+    var body: some View {
+        let core = app.core
+        HStack(spacing: Tokens.s2) {
+            FlatButton(L("set.retry", en: "Try again"), icon: "arrow.clockwise", kind: .primary) { Task { await app.reopenCore() } }
+            if !core.backups.isEmpty, !core.failedLocked {
+                Menu {
+                    ForEach(core.backups, id: \.self) { u in Button(Self.day(u)) { Task { await app.reopenCore(restoring: u) } } }
+                } label: { Text(L("core.restore", en: "Restore a backup")) }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .uiAnchor("core.restore")
+            }
+        }
+        .disabled(app.reopening)
+        .fixedSize()
+    }
+
+    /// "summit-core-2026-12-25.db" → "Friday, December 25, 2026".
+    static func day(_ u: URL) -> String {
+        let s = String(u.deletingPathExtension().lastPathComponent.dropFirst("summit-core-".count))
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
+        guard let d = f.date(from: s) else { return s }
+        f.locale = Locale(identifier: "en_US"); f.dateStyle = .full
+        return f.string(from: d)
     }
 }

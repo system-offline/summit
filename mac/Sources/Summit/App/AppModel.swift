@@ -22,8 +22,10 @@ final class AppModel {
     let router: Router
     /// Summit's own library database (perform/core) and services: the app's only data source.
     let core: CoreModel
-    /// The window's undo manager (Edit › Undo, ⌘Z); stores register their undo actions here.
-    let undoManager = UndoManager()
+    /// Undo for the library, playlists, tags, pairs and hot cues; stores register their undo actions here.
+    let undoManager = SummitUndoManager()
+    /// Undo for the lights (rig, shows, films), on its own: ⌘Z anywhere else never reaches the live rig.
+    let lightUndo = SummitUndoManager()
     let snapshot: Bool
     /// The main window (menus that pop up at the pointer).
     weak var window: NSWindow?
@@ -49,6 +51,33 @@ final class AppModel {
     /// True after a library update this window watched finished: offer "Reload".
     var updateFinished = false
 
+    /// The screen in the window being used.
+    private var activeScreen: Screen { (ShellWindows.shared?.activeRouter ?? router).screen }
+
+    /// What ⌘Z works on in a window showing `screen`: the newest step made there, else that screen's own kind.
+    func undoManager(for screen: Screen) -> UndoManager {
+        let here = [undoManager, lightUndo].filter { $0.latest?.origin == screen.rawValue }
+        return here.max { ($0.latest?.stamp ?? 0) < ($1.latest?.stamp ?? 0) } ?? (screen == .lighting ? lightUndo : undoManager)
+    }
+
+    /// ⌘Z says what it did, and on Perform it never takes back something made on another screen without a click.
+    private func attach(_ m: SummitUndoManager) {
+        m.origin = { [weak self] in MainActor.assumeIsolated { self?.activeScreen.rawValue } }
+        m.allow = { [weak self, weak m] name, origin, redo in
+            MainActor.assumeIsolated {
+                guard let self, self.activeScreen == .perform, origin != Screen.perform.rawValue else { return true }
+                self.toasts.show(UndoS.elsewhere(name, origin.flatMap(Screen.init(rawValue:))?.title), action: redo ? UndoS.redo : UndoS.undo) { m?.undoNow(redo: redo) }
+                return false
+            }
+        }
+        m.did = { [weak self] name, redo in
+            MainActor.assumeIsolated {
+                guard let self, !name.isEmpty, !((ShellWindows.shared?.keyWindow ?? self.window)?.firstResponder is NSText) else { return }
+                self.toasts.show(redo ? UndoS.redone(name) : UndoS.undone(name), seconds: 3)
+            }
+        }
+    }
+
     init(api: APIClient = APIClient(), route: Route? = nil, snapshot: Bool = false) {
         KeyLoop.install()   // [aklower] (tests build an AppModel without the AppDelegate)
         self.api = api
@@ -64,6 +93,13 @@ final class AppModel {
         library.undoManager = undoManager
         playlists.undoManager = undoManager
         pairs.undoManager = undoManager   // [library]
+        player.heldBack = { [weak self] in
+            let p = PerformModel.shared
+            guard p.audioOn, p.engine != nil else { return false }
+            self?.toasts.show(PerfS.playerPaused)
+            return true
+        }
+        for m in [undoManager, lightUndo] { attach(m) }
         if snapshot { player.publishesNowPlaying = false }
         library.onPayload.append { [weak playlists] p in playlists?.apply(p) }
         // [aklists] Library / Liked lists of a big library computed in the background right after it loads.
@@ -80,13 +116,38 @@ final class AppModel {
 
     /// Open the library database, load the library, start the background polling.
     func start() async {
+        await open()
+        guard !snapshot else { await pollPending(); await pollDevices(); return }
+        startPolling()
+    }
+
+    private func open() async {
         await startCore()
         if core.isOn { await loadLibrary() }
         if core.isOn { TagsUI.shared.install(self) }   // [tagui] tags: load, chips, menus
         if core.isOn { PairsUI.shared.install(self) }   // [library] pairs: load, scan set history, badges, ⌥-drop
-        guard !snapshot else { await pollPending(); await pollDevices(); return }
-        startPolling()
     }
+
+    /// The database didn't open: try again, with a daily copy put in its place first when `backup` is given.
+    func reopenCore(restoring backup: URL? = nil) async {
+        guard case .failed = core.phase, !reopening else { return }
+        reopening = true
+        defer { reopening = false }
+        var aside: URL?
+        if let backup {
+            do { aside = try await core.restore(backup) } catch {
+                toasts.error(L("core.restoreFailed", en: "The backup wasn't put back: {e}. Nothing was changed.", ["e": "\(error)"]))
+                return
+            }
+        }
+        await open()
+        guard backup != nil, core.isOn else { return }
+        let done = L("core.restored", en: "Your library is back, as it was in that backup. The file that didn't open is kept.")
+        if let aside { toasts.show(done, action: L("core.reveal", en: "Show in Finder"), seconds: 12) { NSWorkspace.shared.activateFileViewerSelecting([aside]) } }
+        else { toasts.show(done) }
+    }
+    private(set) var reopening = false
+    var coreFailed: Bool { if case .failed = core.phase { return true }; return false }
 
     func showTrackInfo(_ index: Int) { trackInfoIndex = index }
 
@@ -179,8 +240,21 @@ final class AppModel {
 
     /// File › New Playlist: create one (from the selection when given) and open it.
     func newPlaylist(ids: [String] = [], name: String = "New Playlist", folder: Int? = nil) async {
-        if let id = await playlists.create(name: name, ids: ids, folder: folder) {
+        // (On Perform the decks stay on screen: the playlist is in its sidebar, and the message names it.)
+        if let id = await playlists.create(name: name, ids: ids, folder: folder), activeScreen != .perform {
             router.go(.playlists, String(id))
         }
+    }
+}
+
+@MainActor enum UndoS {
+    static var undo: String { L("undo.undo", en: "Undo") }
+    static var redo: String { L("undo.redo", en: "Redo") }
+    static func undone(_ n: String) -> String { L("undo.undone", en: "Undone: {n}", ["n": n]) }
+    static func redone(_ n: String) -> String { L("undo.redone", en: "Redone: {n}", ["n": n]) }
+    static func elsewhere(_ n: String, _ screen: String?) -> String {
+        let what = n.isEmpty ? L("undo.change", en: "a change") : "“\(n)”"
+        return screen.map { L("undo.elsewhere", en: "Nothing undone: the last step was {n}, in {s}", ["n": what, "s": $0]) }
+            ?? L("undo.elsewhere2", en: "Nothing undone: the last step was {n}, not made in Perform", ["n": what])
     }
 }

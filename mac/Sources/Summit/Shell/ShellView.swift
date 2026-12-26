@@ -115,6 +115,7 @@ import SwiftUI
         loops.append(ShellObservation(read: {
             _ = router.screen
             _ = model.library.state.isLoaded
+            _ = model.coreFailed
             _ = ShellWindows.shared?.entry(slot: router.screen)
         }, apply: { [weak self] in self?.routeChanged() }))
         // Lighting badges + track menu, stem glyphs: (re)attach per library revision (was ScreenHost's `.task(id:)`).
@@ -539,7 +540,7 @@ final class SidebarDividerView: NSView {
         var keptSlot: Screen?
         if !detached, let e = ShellWindows.shared?.entry(slot: s) {
             next = .elsewhere(e.id)
-        } else if model.library.state.isLoaded || s == .controllers || s == .settings,
+        } else if model.library.state.isLoaded || s == .controllers || s == .settings || (model.coreFailed && (s == .perform || s == .lighting)),
                   !sliceBehindGate(KeepAlive.slot(s)) {
             let slot = KeepAlive.slot(s)
             // AppKit screens (ShellScreens) are always kept; SwiftUI ones per KeepAlive.
@@ -575,10 +576,15 @@ private struct ShellGate: View {
         let _ = BodyProbe.hit(#fileID, #line)
         Group {
             if case .failed(let m) = model.core.phase {
-                EmptyState(L("core.failedTitle", en: "Summit's library database didn't open"),
-                           symbol: "exclamationmark.triangle", message: m,
-                           actionTitle: L("core.openSettings", en: "Library database settings")) {
-                    router.go(.settings)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    EmptyState(L("core.failedTitle", en: "Summit's library database didn't open"),
+                               symbol: "exclamationmark.triangle", message: m + "\n\n" + CoreRecovery.hint(model.core))
+                        .frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
+                    CoreRecovery()
+                    Text(L("core.performStill", en: "Perform and Lighting still open, without your library."))
+                        .font(Typo.small).foregroundStyle(Tokens.muted).padding(.top, Tokens.s4)
+                    Spacer(minLength: 0)
                 }
             } else if let err = model.library.state.errorMessage {
                 EmptyState(L("shell.libFailed", en: "Library didn't load"), symbol: "exclamationmark.triangle", message: err, actionTitle: L("set.retry", en: "Try again")) {

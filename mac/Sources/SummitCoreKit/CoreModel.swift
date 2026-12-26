@@ -97,6 +97,50 @@ public enum CoreSetup {
         guard rc == SQLITE_DONE else { throw CoreSetupError.copy(String(cString: sqlite3_errstr(rc))) }
     }
 
+    /// Put a daily copy in the place of a database that doesn't open. The old file goes, with its -wal and -shm, to a
+    /// folder of its own next to the backups (a log left beside another database would be played into it); nothing is
+    /// deleted, and if anything fails everything goes back. The copy itself stays. Returns that folder (nil: there was
+    /// no old file).
+    @discardableResult
+    public static func restore(_ backup: URL, to paths: CorePaths, now: Date = Date()) throws -> URL? {
+        let fm = FileManager.default
+        let side = paths.db.deletingLastPathComponent().appendingPathComponent(paths.db.lastPathComponent + ".restoring")
+        let parts = ["", "-wal", "-shm"]
+        func clear() { for x in parts + ["-journal"] { try? fm.removeItem(atPath: side.path + x) } }
+        clear()
+        do { try copyDatabase(from: backup, to: side); try check(side) } catch { clear(); throw error }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"; f.locale = Locale(identifier: "en_US_POSIX")
+        let aside = paths.backups.deletingLastPathComponent().appendingPathComponent("broken/\(f.string(from: now))")
+        var moved: [(from: URL, to: URL)] = []
+        do {
+            for x in parts + ["-journal"] {
+                let old = URL(fileURLWithPath: paths.db.path + x)
+                guard fm.fileExists(atPath: old.path) else { continue }
+                try fm.createDirectory(at: aside, withIntermediateDirectories: true)
+                let to = aside.appendingPathComponent(old.lastPathComponent)
+                try fm.moveItem(at: old, to: to)
+                moved.append((old, to))
+            }
+            try fm.moveItem(at: side, to: paths.db)
+        } catch {
+            for m in moved.reversed() { try? fm.moveItem(at: m.to, to: m.from) }
+            clear()
+            throw error
+        }
+        clear()
+        return moved.isEmpty ? nil : aside
+    }
+
+    /// SQLite's own check of a whole file.
+    private static func check(_ db: URL) throws {
+        var h: OpaquePointer?, st: OpaquePointer?
+        defer { sqlite3_finalize(st); sqlite3_close(h) }
+        guard sqlite3_open_v2(db.path, &h, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(h, "PRAGMA quick_check(1)", -1, &st, nil) == SQLITE_OK, sqlite3_step(st) == SQLITE_ROW,
+              let t = sqlite3_column_text(st, 0), String(cString: t) == "ok" else { throw CoreSetupError.copy("this copy is damaged too") }
+    }
+
     /// First run: import a copy of the legacy database into a new core database at `paths.db`. The import goes to a
     /// side file that only becomes `summit-core.db` when it succeeded. Returns the import report (raw JSON).
     public static func importLegacy(_ paths: CorePaths) throws -> Data {
@@ -208,6 +252,7 @@ public final class CoreModel {
             phase = .ready
         } catch {
             phase = .failed("\(error)")
+            backups = listBackups()   // (offered on the failure screen)
             return
         }
         guard let core else { return }
@@ -229,6 +274,18 @@ public final class CoreModel {
         await refresh()
         backupIfDue()
         startPolling()
+    }
+
+    /// Another program has the file open (a second Summit): it is fine, nothing to restore.
+    public var failedLocked: Bool {
+        guard case .failed(let m) = phase else { return false }
+        return m.localizedCaseInsensitiveContains("locked") || m.localizedCaseInsensitiveContains("busy")
+    }
+
+    /// Only while the database didn't open: put `backup` in its place. `start` opens it then.
+    public func restore(_ backup: URL) async throws -> URL? {
+        guard let paths, backend == nil, case .failed = phase, !failedLocked else { return nil }
+        return try await Task.detached(priority: .userInitiated) { try CoreSetup.restore(backup, to: paths) }.value
     }
 
     public func startPolling() {

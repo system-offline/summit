@@ -170,7 +170,13 @@ public final class PlayerStore {
     /// UI tests (SUMMIT_UIQA) never start the audio hardware: even a muted AVPlayer opens the output device, and
     /// opening or closing it can pop on the user's speakers. Playback state is simulated there instead.
     static let simulated = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
-    private func hwPlay() { playWhenLoaded = true; if Self.simulated { isPlaying = true } else { player.play() } }
+    /// Asked before every start of the sound. True: something else has the speakers (Perform's decks), stay quiet.
+    /// (Pausing after the start let a moment of the track into the mix.)
+    @ObservationIgnored public var heldBack: () -> Bool = { false }
+    private func hwPlay() {
+        guard !heldBack() else { playWhenLoaded = false; isLoading = false; return }
+        playWhenLoaded = true; if Self.simulated { isPlaying = true } else { player.play() }
+    }
     private func hwPause() { playWhenLoaded = false; player.pause(); if Self.simulated { isPlaying = false } }
 
     public func stop() {

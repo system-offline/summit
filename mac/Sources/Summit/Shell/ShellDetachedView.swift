@@ -42,7 +42,7 @@ import SwiftUI
             main.detached = true
             addSubview(main)
             let r = entry.router
-            loops.append(ShellObservation(read: { [model] in _ = r.screen; _ = model.library.state.isLoaded }, apply: { [weak self] in self?.main.update() }))
+            loops.append(ShellObservation(read: { [model] in _ = r.screen; _ = model.library.state.isLoaded; _ = model.core.phase }, apply: { [weak self] in self?.main.update() }))
         case .visualizer:
             let v = KeptHostingView(rootView: AnyView(ShellVisualizer().modifier(env)))
             v.sizingOptions = []; v.safeAreaRegions = []
