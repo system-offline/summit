@@ -379,7 +379,7 @@ impl Director {
             en,
             kit,
             seed,
-            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, 0.85) * en.motion_share,
+            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, if alternating { 0.95 } else { 0.85 }) * en.motion_share,
             base: (if half || a.bpm > 150.0 { 8.0 } else { 4.0 }) * en.period,
             chase_speed: p.chase_speed.clamp(0.25, 4.0),
             shape: m.shape,
@@ -630,7 +630,8 @@ impl Director {
             let ramps = matches!(v.kind, VarKind::Develop | VarKind::Resolve);
             let wl = lerp(v.intensity, if ramps { f0 } else { fm });
             let mut w = Cue { start: a0, end: a1, color: x.pal[0], intensity: wl, effect: Some(Effect::Motion(wfx)), ..Default::default() };
-            let bl = v.bars;
+            // Peak drops keep the 5 vertical bars participating with the wedges; quiet verses/breaks stay free to silence them.
+            let bl = if matches!(v.kind, VarKind::Statement | VarKind::Escalated) { v.bars.max(0.85 * wl) } else { v.bars };
             let bc = bfx.colors.first().copied().unwrap_or(x.pal[0]);
             let mut b = Cue { start: a0, end: a1, color: bc, intensity: bl, effect: Some(Effect::Motion(bfx)), ..Default::default() };
             if ramps {
@@ -779,7 +780,7 @@ impl Director {
                 f = MotionFx::preset(Shape::Groove);
                 f.period = 4.0;
                 f.mirror = centred;
-                f.tail = if peak { 0.25 } else { 0.9 };
+                f.tail = if peak { 0.50 } else { 0.9 };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.0);
                 text = "groove lock: the track's own low end: the middle wedges hit the beats, the outer ones the notes between, the bars answer in the gaps".into();
@@ -801,8 +802,7 @@ impl Director {
             VarKind::Develop => lerp(v.width, f1).max(0.45),
             VarKind::Resolve => lerp(v.width, f0).max(0.5),
             VarKind::Sparse | VarKind::Afterimage => lerp(v.width, 0.5 * (f0 + f1)).clamp(0.2, 1.0),
-            VarKind::Groove => lerp(v.width, 0.5 * (f0 + f1)).clamp(0.4, 1.0),
-            _ => 1.0, // a move needs the whole stage: both outer bars are part of the picture
+            _ => 1.0, // grooves & drops sweep the full stage so centre-out / mirror reach both outer edges
         } * self.en.spread; // [energy] ×1 at High
         // colours: heads in the main colour (and the second one in escalations), over a low wash
         // of the contrast colour where the scheme has one; bars in the contrast colour

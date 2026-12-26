@@ -432,7 +432,7 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
     // bookend). So at most 2 changes, plus 2 for one breakdown scheme at 3 schemes.
     let first_drop = feats.iter().position(is_drop);
     let last_drop = feats.iter().rposition(is_drop);
-    if let (true, Some(d0), Some(d1)) = (max >= 2, first_drop, last_drop) {
+    if let (true, Some(d0), Some(d1)) = (max >= 2 && p.colour_variety >= 0.7, first_drop, last_drop) {
         let span = |i: usize| i >= d0 && i <= d1;
         let in_span = |f: &Feat| is_drop(f);
         let here = {

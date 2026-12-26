@@ -1101,7 +1101,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
 
         // ---- accents ----
         let next = a.sections.get(si + 1);
-        let into_drop = next.is_some_and(|n| matches!(n.kind, SectionKind::Drop)) && !silent;
+        let into_drop = next.is_some_and(|n| {
+            matches!(n.kind, SectionKind::Drop)
+                || (sec.kind == SectionKind::Build && n.kind == SectionKind::Chorus && n.energy >= 0.70)
+        }) && !silent;
         if into_drop {
             let drop_b = ctx.sb(next.unwrap().start_beat);
             let hold = if p.blackout_before_drop && enp.hits {
@@ -1139,6 +1142,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         hit_beats: 0.0,
                         ramp: crate::moments::ramp(a, &bd, st, build_end),
                         user: false,
+                        style: ((p.seed as usize + si) % 3) as u8,
                     };
                     let mut c = cue(st, build_end, palc[0], master);
                     c.effect = Some(Effect::Build(bp));
@@ -1182,6 +1186,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     hit_beats: 0.0,
                     ramp: crate::moments::ramp(a, &bd, st, e_beat),
                     user: false,
+                    style: ((p.seed as usize + si) % 3) as u8,
                 };
                 let mut c = cue(st, e_beat, palc[0], master);
                 c.effect = Some(Effect::Build(bp));
@@ -1189,7 +1194,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 why.push(format!("build over the last {} bars into the next section: chase speeds up, wash towards white", ((e_beat - st) / 4.0).round()));
             }
         }
-        if matches!(sec.kind, SectionKind::Drop) && !silent && strobe > 0.0 {
+        let after_build = si > 0 && a.sections[si - 1].kind == SectionKind::Build;
+        if (matches!(sec.kind, SectionKind::Drop) || (sec.kind == SectionKind::Chorus && after_build && sec.energy >= 0.70)) && !silent && strobe > 0.0 {
             let len = if strobe > 0.75 { 2.0 } else { 1.0 };
             let mut c = cue(s_beat, s_beat + len, WHITE, master);
             c.strobe = Some(Strobe { hz: 0.0, every_beats: if strobe > 0.75 { 0.25 } else { 0.5 }, duty: 0.4 });

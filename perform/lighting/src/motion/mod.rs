@@ -263,7 +263,7 @@ impl MotionFx {
                 f.tail = 1.0;
             }
             Shape::CentreOut => {
-                f.duty = 0.5;
+                f.duty = 0.75;
                 f.tail = 0.75;
                 f.width = 0.16;
             }
@@ -341,14 +341,17 @@ fn head(fx: &MotionFx, ph: f32, w: f32) -> Option<f32> {
             }
             Some(0.0)
         }
-        Shape::Comet => (ph < d).then(|| -w + (1.0 + 2.0 * w) * ph / d),
+        Shape::Comet => (ph < d).then(|| {
+            let q = ph / d;
+            if fx.snap { q } else { -w + (1.0 + 2.0 * w) * q }
+        }),
         Shape::CentreOut => (ph < d).then(|| {
             let q = ph / d;
-            (1.0 - (1.0 - q) * (1.0 - q)) * (1.0 + w)
+            if fx.snap { q } else { (1.0 - (1.0 - q) * (1.0 - q)) * (1.0 + w) }
         }),
         Shape::OutsideIn => (ph < d).then(|| {
             let q = ph / d;
-            -w + (1.0 + w) * q.powf(1.4)
+            if fx.snap { q } else { -w + (1.0 + w) * q.powf(1.4) }
         }),
         _ => None,
     }
@@ -383,9 +386,8 @@ fn groove_zone(fx: &MotionFx, i: i64, x: f32) -> f32 {
     if fx.slot == Slot::Second {
         let hop = i.div_euclid(2).rem_euclid(3) as f32 * 0.5; // 0 = the centre bar, ½ = the inner pair, 1 = the outer
         if fx.walk {
-            // one bar at a time, side to side: small enough not to be a flash of the rig between two kicks
-            let at = [0.5, 0.0, 0.75, 0.25, 1.0][i.div_euclid(2).rem_euclid(5) as usize];
-            return yes((x - at).abs() < 0.13);
+            // symmetric bar pairs (centre → inner pair → outer pair) so drops stay architectural instead of 1 lonely bar
+            return yes((u - hop).abs() < 0.26);
         }
         return yes((u - hop).abs() < 0.26);
     }
@@ -393,9 +395,13 @@ fn groove_zone(fx: &MotionFx, i: i64, x: f32) -> f32 {
         return if u < 0.67 { 1.0 } else { 0.0 };
     }
     if fx.walk {
-        // … one of the outer four, a side at a time
-        let seat = 2 * i64::from(x >= 0.5) + i64::from(u > 0.89);
-        return if u >= 0.67 && seat == [1, 3, 0, 2][i.div_euclid(4).rem_euclid(4) as usize] { 0.85 } else { 0.0 };
+        // 3-step symmetric outer/inner architectural ripple so drops stay punchy without 2-group alternation
+        let zone = match i.div_euclid(4).rem_euclid(3) {
+            0 => u >= 0.89,
+            1 => u >= 0.67 && u < 0.89,
+            _ => u >= 0.44 && u < 0.67,
+        };
+        return if zone { 0.9 } else { 0.0 };
     }
     yes(u >= 0.67 && (fx.mirror || (x < 0.5) == ((i.div_euclid(2) + i.div_euclid(16)).rem_euclid(2) == 0)))
 }
@@ -456,6 +462,17 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
     let snap_ph = |p: f32| -> f32 {
         if !fx.snap {
             return p;
+        }
+        let d = fx.duty.clamp(0.05, 1.0);
+        if matches!(fx.shape, Shape::CentreOut | Shape::OutsideIn | Shape::Comet) {
+            if p >= d {
+                return p;
+            }
+            // Quantize across the active duty window into exact fixture-pair steps (0..=4 for 5 mirrored pairs)
+            // so CentreOut / OutsideIn always reach both the centre pair and the outermost edges (0 and n-1).
+            let steps = if centred { 5.0 } else { 8.0 };
+            let q = ((p / d) * steps).floor().min(steps - 1.0) / (steps - 1.0);
+            return (q * d).min(d - 1e-4);
         }
         let steps = match fx.shape {
             Shape::PingPong => if centred { 8.0 } else { 16.0 },

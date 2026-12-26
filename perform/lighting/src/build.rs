@@ -62,15 +62,22 @@ pub struct BuildParams {
     /// Inserted by the user in the timeline editor: "regenerate this section" keeps it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub user: bool,
+    /// Architectural build pattern: 0 = outside-in compression, 1 = centre-out burst, 2 = symmetric alternator.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub style: u8,
 }
 
 fn is_zero(x: &f32) -> bool {
     *x == 0.0
 }
 
+fn is_zero_u8(x: &u8) -> bool {
+    *x == 0
+}
+
 impl Default for BuildParams {
     fn default() -> Self {
-        BuildParams { intensity: one(), strobe: 0.6, movement: 0.6, tension: false, desaturate: 0.8, release: BuildRelease::Hit, fog: true, colors: vec![], hit_beats: 0.0, ramp: vec![], user: false }
+        BuildParams { intensity: one(), strobe: 0.6, movement: 0.6, tension: false, desaturate: 0.8, release: BuildRelease::Hit, fog: true, colors: vec![], hit_beats: 0.0, ramp: vec![], user: false, style: 0 }
     }
 }
 
@@ -129,11 +136,13 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
             _ => {}
         }
     }
-    // colour: chase colours (or base), washing out to white
-    let mut color = if !bp.colors.is_empty() {
-        let step = chase_step(p, bp.movement) as f64;
-        let k = ((beat / step).floor() as i64 + idx as i64).rem_euclid(bp.colors.len() as i64) as usize;
-        bp.colors[k].to_f()
+    // colour: zero-allocation scan over non-black chase colours (never index Color::BLACK as a static odd/even mask)
+    let is_lit = |c: &Color| c.r > 0 || c.g > 0 || c.b > 0 || c.w > 0 || c.a > 0 || c.uv > 0;
+    let n_active = bp.colors.iter().filter(|c| is_lit(c)).count();
+    let step = chase_step(p, bp.movement) as f64;
+    let mut color = if n_active > 0 {
+        let k = ((beat / step).floor() as i64).rem_euclid(n_active as i64) as usize;
+        bp.colors.iter().filter(|c| is_lit(c)).nth(k).unwrap().to_f()
     } else if base.color.iter().all(|c| *c < 1.0) {
         WHITE
     } else {
@@ -143,29 +152,40 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
     for c in 0..6 {
         color[c] += (WHITE[c] - color[c]) * wash;
     }
-    // accelerating chase: which fixture is "lit" this step (with a 1-step tail)
-    let step = chase_step(p, bp.movement) as f64;
+    // architectural accelerating build chase (0: outside-in compression, 1: centre-out burst, 2: symmetric odd/even)
     let pos = beat / step;
-    let lit = (pos.floor() as i64).rem_euclid(n as i64) as usize;
-    let behind = (lit + n - idx) % n;
-    let frac = (pos - pos.floor()) as f32;
-    let chase = if behind == 0 {
-        1.0
-    } else if behind == 1 {
-        (1.0 - frac) * 0.6
-    } else {
-        0.0
+    let half_n = ((n + 1) / 2).max(1);
+    let mirror_idx = idx.min(n - 1 - idx); // 0 = outer edge, half_n-1 = centre
+    let chase = match bp.style % 3 {
+        0 => {
+            // outside-in compression toward centre
+            let lit = (pos.floor() as i64).rem_euclid(half_n as i64) as usize;
+            let behind = (lit + half_n - mirror_idx) % half_n;
+            let frac = (pos - pos.floor()) as f32;
+            if behind == 0 { 1.0 } else if behind == 1 { (1.0 - frac) * 0.45 } else { 0.0 }
+        }
+        1 => {
+            // centre-out burst from middle to edges
+            let dist_from_center = half_n - 1 - mirror_idx;
+            let lit = (pos.floor() as i64).rem_euclid(half_n as i64) as usize;
+            let behind = (lit + half_n - dist_from_center) % half_n;
+            let frac = (pos - pos.floor()) as f32;
+            if behind == 0 { 1.0 } else if behind == 1 { (1.0 - frac) * 0.45 } else { 0.0 }
+        }
+        _ => {
+            // 3-step symmetric chevron sweep (outer / mid / inner) — architectural motion, never flat 2-group flicker
+            let phase = (pos.floor() as i64).rem_euclid(3) as usize;
+            if mirror_idx % 3 == phase { 0.85 } else { 0.0 }
+        }
     };
     let mut level = if bp.tension {
-        // the room dims, only the chase pulses (and pulses harder towards the end)
-        let room = 0.35 * (1.0 - p);
-        room + (1.0 - room) * chase * (0.5 + 0.5 * p)
+        // tension: non-chasing fixtures stay completely black, only the chase pulses
+        chase * (0.35 + 0.65 * p)
     } else {
-        // swell with the chase riding on top (starts at about half: a build never opens darker than the
-        // groove before it, then climbs to full)
-        let swell = 0.45 + 0.55 * p;
-        let depth = 0.15 + 0.25 * bp.movement.clamp(0.0, 1.0);
-        swell * (1.0 - depth + depth * chase)
+        // architectural build: low floor at high movement, smooth swell at movement=0
+        let swell = 0.30 + 0.65 * p;
+        let bg = 0.08 + 0.62 * (1.0 - bp.movement.clamp(0.0, 1.0));
+        swell * (bg + (1.0 - bg) * chase)
     };
     // ramping strobe
     let s = bp.strobe.clamp(0.0, 1.0);

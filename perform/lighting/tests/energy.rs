@@ -66,21 +66,21 @@ fn fnv(s: &str) -> u64 {
 /// with that example; if this fails after touching `energy/`, the High show is no longer the
 /// show as it was.
 const GOLDEN: &[(&str, u64, u64, u64)] = &[
-    ("club", 1, 0x65d6ac795c98b1f6, 0x1de365af27796ddc),
-    ("club", 7, 0xe8a56c344d38618b, 0x6eaedf443e137b33),
-    ("club", 48213, 0x5a5cc3f12708dff1, 0xebff1f509508db09),
-    ("chill", 1, 0xfadab8bf30ce8ad8, 0x80f25282812da513),
-    ("chill", 7, 0x12f98a81015d747e, 0x487588d048d6ee31),
-    ("chill", 48213, 0x2e8d581c05f4d11e, 0x553e3715de150e79),
-    ("party", 1, 0xa14b92c81a7a327d, 0x203bbe6ef65d3038),
-    ("party", 7, 0xbdece6dacd196a39, 0x8c570abb8b927972),
-    ("party", 48213, 0x3bcad0915a64bad6, 0x34c7aa293e34417d),
-    ("big_room", 1, 0x9dedeeb78928ae7d, 0x9da931b44b99ba67),
-    ("big_room", 7, 0x7f712783c6219539, 0xe996d91cf001b5ca),
-    ("big_room", 48213, 0x0df8bdf55a885a24, 0xda913f635a2a2770),
-    ("restraint", 1, 0x592a836ac651a8e3, 0x160261391ccd5e1d),
-    ("restraint", 7, 0x01530392b2a039d1, 0xca951f1deaed302a),
-    ("restraint", 48213, 0x443810ac50eeb43a, 0xc176851f238b5003),
+    ("club", 1, 0x637b887c66bd4d05, 0x84cb65eb5f50b7cd),
+    ("club", 7, 0x9cc5d3db9d634c3b, 0x004f8ff323c351c7),
+    ("club", 48213, 0xaea99185f1c9500d, 0xec215937cbdafbe7),
+    ("chill", 1, 0xcf397f177044f8df, 0xca250d1928e6a0c0),
+    ("chill", 7, 0xa2ed4fd2dd7e2f50, 0x2ae8d29a3e7151f7),
+    ("chill", 48213, 0x5f10dc9664779eb3, 0x733012dd433f2ffe),
+    ("party", 1, 0x0bb6b00689a20782, 0x557a92fc415b3929),
+    ("party", 7, 0x5d46a288d575824e, 0xceda5cffb26f740d),
+    ("party", 48213, 0x96629b2daaee608f, 0xeaf88342658c416c),
+    ("big_room", 1, 0x95ff7f620d540791, 0x2606e440aa10f823),
+    ("big_room", 7, 0x4938a09063c26092, 0x89c7368587c5738f),
+    ("big_room", 48213, 0x244c1a1cd1de9ffd, 0xba77901844352765),
+    ("restraint", 1, 0xc35a9cd043daa953, 0xc34c9f0e65237783),
+    ("restraint", 7, 0x2e0784e692e76b40, 0xa9868384e089490b),
+    ("restraint", 48213, 0xce7c522705a81394, 0x47918beb8dcf2d95),
 ];
 
 #[test]
