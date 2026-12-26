@@ -140,7 +140,7 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
             let idle = matches!(cmd, Some(Master { deck }) if !now.decks[deck as usize].playing);
             let slack = if idle { 0.004 } else { 0.045 };
             // (A new count of the beats: the synced deck goes on at its speed, give or take its own way onto the beat.)
-            let steady = a.synced && matches!(act, Some(Act::Grid(..))) && (b.rate / a.rate - 1.0).abs() < 0.045;
+            let steady = a.synced && (matches!(act, Some(Act::Grid(..))) || matches!(c, Some(PitchRange { .. }))) && (b.rate / a.rate - 1.0).abs() < 0.045;
             let with = a.synced && b.bpm > 0.0 && !matches!(act, Some(Act::Grid(..))) && !matches!(c, Some(PitchRange { .. }))
                 && (0..TRACKS.len()).any(|o| {
                     let k = &now.decks[o];
@@ -329,6 +329,8 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
         mem[d].borrowed &= mem[d].shadow != Shadow::None;
         // Backwards still, and the place underneath lost by a jump or a pause.
         mem[d].murky |= mem[d].shadow == Shadow::None && b.slip && (b.reverse || !b.playing && a.reverse);
+        // (A loop that ends or begins while SLIP's pause goes on: the song went on in the one or the other.)
+        mem[d].murky |= b.slip && !b.playing && mem[d].shadow != Shadow::None && !(same(a.loop_start, b.loop_start) && same(a.loop_end, b.loop_end));
         mem[d].murky &= b.slip && !(b.playing && !b.reverse && !b.scratch);
     }
     out

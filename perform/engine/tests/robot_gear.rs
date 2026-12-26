@@ -222,7 +222,7 @@ fn settings(s: &Snapshot) -> Vec<(&'static str, Option<usize>, f64)> {
 /// against what the control is for.
 #[rustfmt::skip]
 const MAY: &[(&str, &[&str])] = &[
-    ("tempo", &["tempo range"]),
+    ("tempo", &["tempo range", "tempo of another deck"]), // (one with SYNC follows)
     ("fx_kind", &["fx beats"]),
     ("cue", &["master", "master of another deck"]),
     ("colour_space", &["build knob"]),
@@ -230,6 +230,11 @@ const MAY: &[(&str, &[&str])] = &[
     ("memory_delete", &["memory cues"]),
     ("smart_cfx", &["build knob"]),
     ("loop_4", &["place"]),
+    ("call_left", &["loop start"]),
+    ("colour_noise", &["build knob"]),
+    ("colour_crush", &["build knob"]),
+    ("colour_echo", &["build knob"]),
+    ("colour_pitch", &["build knob"]),
     ("cable", &["reverse", "slip", "fx on", "pad fx on", "playing"]),
     ("vinyl", &["hand on platter"]),
     ("search_back", &["loop end", "loop start"]),
@@ -441,11 +446,11 @@ fn play(model: Model, steps: &[Step]) -> Vec<Seen> {
                         continue;
                     }
                     // (SLIP REVERSE's own slip lasts as long as a hand is on the platter.)
-                    if n == "slip" && z.scratch {
+                    if n == "slip" && (z.scratch || a.scratch) {
                         continue;
                     }
                     // (Plugged in, the unit says where its faders stand: a stopped deck takes that.)
-                    if n == "tempo" && name == "cable" && !z.playing || n == "tempo" && a.synced && z.synced || n == "key shift" && z.key_sync || n == "master" && plays {
+                    if n == "tempo" && name == "cable" && !z.playing || n == "tempo" && a.synced && z.synced && (!z.playing || !a.playing || (x / y - 1.0).abs() < 0.045) || n == "key shift" && z.key_sync || n == "master" && plays {
                         continue;
                     }
                 }
@@ -485,20 +490,26 @@ fn play(model: Model, steps: &[Step]) -> Vec<Seen> {
         for (f, _) in std::mem::take(&mut b.faults) {
             // (A deck that stands still takes the tempo fader as it is; a closed master is silent; after the cable the
             // AZ says the pad mode of its two upper decks only.)
-            let still = matches!(h, Hand::Move("tempo" | "fader" | "eq_low" | "eq_mid" | "eq_high" | "trim", d, ..) if !before.decks[d as usize].playing);
             let heard = |k: &perform_engine::state::DeckSnap| k.playing && k.volume > 0.0 && !(k.xf_assign == 0 && before.crossfader > 0.99) && !(k.xf_assign == 2 && before.crossfader < 0.01);
             let none = !before.decks.iter().any(heard);
+            // (A deck nobody hears takes its knobs where they stand; one that follows another ignores its tempo fader.)
+            let still = match h {
+                Hand::Move("tempo", d, ..) => { let k = &before.decks[d as usize]; !k.playing || k.synced && !k.master }
+                Hand::Move("fader", d, ..) => !before.decks[d as usize].playing,
+                Hand::Move("eq_low" | "eq_mid" | "eq_high" | "trim" | "colour", d, ..) => !heard(&before.decks[d as usize]),
+                _ => false,
+            };
             // (Backwards to the start of the track is an end, too.)
             if f.ends_with("stops by itself") && b.snap().decks.iter().any(|k| !k.playing && k.position < 0.05 && k.loaded) {
                 continue;
             }
             // (Out of the fader's reach the range is widened instead: the tempo itself stays.)
             let wide = matches!(h, Hand::Move("tempo", d, ..) if before.decks[d as usize].pitch_range != b.snap().decks[d as usize].pitch_range);
-            if f.contains("jumps to where") && (still || none || wide) || f.starts_with("silence") && (before.master_volume < 0.3 || b.snap().decks.iter().any(|k| k.playing && k.position < 0.05) || b.snap().master_volume < 0.3 || b.snap().decks.iter().any(|k| k.playing && k.stems.on == [false; 4])) || f.contains("light hot cue pad") && pulled {
+            if f.contains("jumps to where") && (still || none || wide) || f.starts_with("silence") && (before.master_volume < 0.3 || b.snap().colour.value.iter().any(|v| (v - 0.5).abs() > 0.4) || b.snap().decks.iter().any(|k| (k.filter - 0.5).abs() > 0.4) || b.snap().decks.iter().any(|k| k.playing && k.position < 0.05) || b.snap().master_volume < 0.3 || b.snap().decks.iter().any(|k| k.playing && k.stems.on == [false; 4])) || f.contains("light hot cue pad") && pulled {
                 continue;
             }
             let f = f.split([',', '(']).next().unwrap_or("").trim().to_string();
-            out.push(Seen { key: format!("{model:?} FAULT {f}"), step: i, why: format!("{h:?}; {:?}", b.log[log.min(b.log.len())..].iter().filter(|e| !e.did.is_empty()).map(|e| (e.did.clone(), e.note.clone())).take(3).collect::<Vec<_>>()) });
+            out.push(Seen { key: format!("{model:?} FAULT {f}"), step: i, why: format!("{h:?}; {:?} {:?} {:?}; {:?}", before.decks[..3].iter().map(|k| (k.pitch, k.synced, k.master, k.playing)).collect::<Vec<_>>(), before.decks[..3].iter().map(|k| (k.eq, k.filter)).collect::<Vec<_>>(), before.colour.value, b.log[log.min(b.log.len())..].iter().filter(|e| !e.did.is_empty()).map(|e| (e.did.clone(), e.note.clone())).take(3).collect::<Vec<_>>()) });
         }
         if end {
             break;

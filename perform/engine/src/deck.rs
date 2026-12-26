@@ -1167,6 +1167,7 @@ impl Deck {
         } else if self.preview {
             self.preview = false;
             if !self.playing {
+                self.leave_loop_for(self.cue_point); // (one set or moved elsewhere meanwhile)
                 self.jump(self.cue_point);
             }
         }
@@ -2368,6 +2369,12 @@ impl Deck {
                     self.start_xfade(old);
                 } else if step < 0.0 && self.pos < ls && p >= ls - self.wrap_late {
                     // Reverse or scratching back through the loop start: wrap to the end.
+                    if ls - self.pos < 1e-6 {
+                        // (The last breath of a hand that rests: it stands on the first beat. Thrown to the end it stood on
+                        // the very edge, and PLAY went on past the loop.)
+                        self.pos = ls;
+                        continue;
+                    }
                     if self.xf_left > 0 && self.pos + step > 0.0 {
                         self.wrap_late = ls - self.pos - step; // (as above)
                         continue;
