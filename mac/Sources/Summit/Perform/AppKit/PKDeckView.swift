@@ -69,6 +69,7 @@ import SwiftUI
     private let syncKey = PKKey()
     private let tMaster = PKKey()
     private let tQKey = PKKey()
+    private let tResetKey = PKKey()
     private let pflKey = PKKey()
     private let lockIcon = PKKey()
     private let lockWord = PKKey()
@@ -112,6 +113,7 @@ import SwiftUI
     private let fader = PerformLiveFaderView(frame: .zero)
     private let pitchReadout = PerformLiveLabel(font: PKFont.mono(9), align: .center)
     private let rangeButton = PKRangeButton()
+    private let resetButton = PKRangeButton()
 
     // drop target
     private let dropBar = CALayer()
@@ -263,6 +265,10 @@ import SwiftUI
             k.onRefuse = refuse
             k.action = { m.setQuantize(d, !m.decks[d].quantize) }
         }
+        tResetKey.face = PKKey.Face(title: PerfS.tempoResetTitle, role: .toggle, color: PKColor.cyan, height: 22)
+        tResetKey.help = PerfS.tempoResetHelp
+        tResetKey.onRefuse = refuse
+        tResetKey.action = { m.resetTempo(d) }
         pflKey.face = PKKey.Face(icon: "headphones", role: .toggle, color: PKColor.cyan)
         pflKey.help = PerfS.pflHelp
         pflKey.onRefuse = refuse
@@ -354,11 +360,15 @@ import SwiftUI
         addSubview(stems)
 
         // tempo column
-        fader.get = { -m.decks.knobs(d).peek(.pitch) }
-        fader.set = { m.setPitch(d, -$0) }
+        fader.get = { -m.pitchDisplayPos(d) }
+        fader.set = { m.setPitchFromFader(d, -$0) }
         fader.jumps = false
         fader.range = -1...1
-        fader.hardware = { CtlPickups.shared.hardware("deck.pitch", d).map { (1 - $0) / 2 } }   // [ctlview] the slider: down is faster
+        fader.hardware = {
+            if let hw = CtlPickups.shared.hardware("deck.pitch", d) { return (1 - hw) / 2 }
+            if let target = m.pitchPickupTarget(d) { return (1 - target) / 2 }
+            return nil
+        }
         fader.defaultValue = 0
         fader.color = PKColor.deck(d)
         pitchReadout.model = m
@@ -370,7 +380,11 @@ import SwiftUI
             let all = self.rangePicker.choices, next = all.first { $0 > r + 0.5 } ?? all[0]
             if m.audioOn { m.setPitchRange(d, next) } else { self.model.refuse(d, PerfS.audioOffHint) }
         }
-        for v in [tempoTitle, fader, pitchReadout, rangeButton] as [NSView] { addSubview(v) }
+        resetButton.text = PerfS.tempoResetTitle
+        resetButton.setAccessibilityLabel(PerfS.tempoResetTitle)
+        resetButton.toolTip = PerfS.tempoResetHelp
+        resetButton.action = { m.resetTempo(d) }
+        for v in [tempoTitle, fader, pitchReadout, rangeButton, resetButton] as [NSView] { addSubview(v) }
 
         // drop target
         dropBar.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
@@ -549,6 +563,8 @@ import SwiftUI
         let offReason = audioOn ? nil : PerfS.audioOffHint
         tQKey.reason = offReason
         var tqf = tQKey.face; tqf.lit = deck.quantize; tqf.height = slim ? 22 : h; tQKey.face = tqf
+        tResetKey.reason = offReason
+        var trf = tResetKey.face; trf.lit = m.decks.knobs(d).pitchOn; trf.height = slim ? 22 : h; tResetKey.face = trf
         pflKey.reason = offReason
         var plf = pflKey.face; plf.lit = deck.pfl; plf.height = h; pflKey.face = plf
         lockIcon.reason = offReason
@@ -621,8 +637,9 @@ import SwiftUI
         fader.label = ""
         fader.toolTip = PerfS.tempoHelp(Int(deck.pitchRange))
         rangeButton.text = "±\(Int(deck.pitchRange))"
+        resetButton.active = m.decks.knobs(d).pitchOn || m.decks.knobs(d).pitchPickup
         let colAlpha: CGFloat = audioOn ? 1 : 0.4
-        for v in [tempoTitle, fader, pitchReadout, rangeButton] as [NSView] where v.alphaValue != colAlpha { v.alphaValue = colAlpha }
+        for v in [tempoTitle, fader, pitchReadout, rangeButton, resetButton] as [NSView] where v.alphaValue != colAlpha { v.alphaValue = colAlpha }
 
         // shake on a refused action
         let shake = m.shake[d]
@@ -661,7 +678,8 @@ import SwiftUI
             var cf = cueKey.face; cf.width = 36; cf.height = 18; cueKey.face = cf
             var pf = playKey.face; pf.width = 36; pf.height = 18; playKey.face = pf
             var tqf = tQKey.face; tqf.height = bh; tQKey.face = tqf
-            tRail.set([syncKey, tMaster, tQKey] + (s.hideLock ? [] : [lockIcon]))
+            var trf = tResetKey.face; trf.height = bh; tResetKey.face = trf
+            tRail.set([syncKey, tMaster, tQKey, tResetKey] + (s.hideLock ? [] : [lockIcon]))
             show(cueKey, true); show(playKey, true); show(tRail, true)
             show(elapsed, false); show(rate, false); show(status, false); show(section, false)
             let unitPads = s.padMode != nil, other = unitPads && s.padMode != .hotCue
@@ -761,12 +779,14 @@ import SwiftUI
     /// The tempo column, centred vertically (an HStack's default alignment).
     private func layoutPitch(x: CGFloat, w: CGFloat, top: CGFloat, bottom: CGFloat) {
         let compact = self.compact
-        let len: CGFloat = compact ? 84 : 150
+        let len: CGFloat = compact ? 70 : 136
         let tt = tempoTitle.ideal
         let rh = LiveFont.textHeight(9)
         let rw = PKFont.liveWidth("+00.0", PKFont.mono(9))
-        let bh: CGFloat = compact ? PKFont.box(PKFont.mono(9)) : 0
-        let total = tt.height + 4 + len + 4 + rh + (compact ? 4 + bh : 0)
+        let btnH = PKFont.box(PKFont.mono(9))
+        let rangeH: CGFloat = compact ? 4 + btnH : 0
+        let resetGap: CGFloat = compact ? 3 : 4
+        let total = tt.height + 4 + len + 4 + rh + rangeH + resetGap + btnH
         var y = (top + (bottom - top - total) / 2).rounded()
         let mid = x + w / 2
         tempoTitle.place(in: CGRect(x: (mid - tt.width / 2).rounded(), y: y, width: tt.width, height: tt.height))
@@ -774,12 +794,18 @@ import SwiftUI
         place(fader, CGRect(x: (mid - 13).rounded(), y: y, width: 26, height: len))
         y += len + 4
         place(pitchReadout, CGRect(x: (mid - rw / 2).rounded() - 2, y: y - 2, width: rw + 4, height: rh))
-        y += rh + 4
+        y += rh
         show(rangeButton, compact)
         if compact {
+            y += 4
             let bw = rangeButton.idealWidth
-            place(rangeButton, CGRect(x: (mid - bw / 2).rounded(), y: y, width: bw, height: bh))
+            place(rangeButton, CGRect(x: (mid - bw / 2).rounded(), y: y, width: bw, height: btnH))
+            y += btnH
         }
+        y += resetGap
+        show(resetButton, true)
+        let rbw = resetButton.idealWidth
+        place(resetButton, CGRect(x: (mid - rbw / 2).rounded(), y: y, width: rbw, height: btnH))
     }
 
     /// Header: picks the first level whose ideal width fits (0 everything, 1 no art, 2 no light strip, 3 no grid icon).
@@ -1151,9 +1177,11 @@ import SwiftUI
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 }
 
-/// The ±range button under a compact tempo fader: click cycles 8 → 16 → 50.
+/// Sharp 0px mini button under the tempo fader (e.g. ±range or RST).
 @MainActor final class PKRangeButton: PKView {
     var text = "±8" { didSet { if text != oldValue { needsDisplay = true; setAccessibilityValue(text) } } }
+    var active = false { didSet { if active != oldValue { needsDisplay = true } } }
+    var activeColor: NSColor = PKColor.cyan { didSet { if activeColor != oldValue { needsDisplay = true } } }
     var action: () -> Void = {}
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1164,9 +1192,15 @@ import SwiftUI
     required init?(coder: NSCoder) { fatalError() }
     var idealWidth: CGFloat { PKFont.width(text, PKFont.mono(9)) + 6 }
     override func draw(_ r: NSRect) {
-        PKColor.line.setStroke()
+        if active {
+            activeColor.withAlphaComponent(0.18).setFill()
+            bounds.fill()
+            activeColor.setStroke()
+        } else {
+            PKColor.line.setStroke()
+        }
         let b = NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)); b.lineWidth = 1; b.stroke()
-        PKDraw.text(text, PKFont.mono(9), color: PKColor.tube, x: 3, midY: bounds.midY)
+        PKDraw.text(text, PKFont.mono(9), color: active ? activeColor : PKColor.tube, x: 3, midY: bounds.midY)
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {}
