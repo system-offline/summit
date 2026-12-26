@@ -1,4 +1,5 @@
 import Foundation
+import SummitUI
 import Testing
 @testable import Summit
 
@@ -159,5 +160,84 @@ import Testing
         #expect(!LightSettingsMigration.run(d))
         #expect(!LightSettingsMigration.takeToast(d))
         #expect(LightSettingsStore(d).load() == .fresh())
+    }
+
+    // MARK: Phase 3 — Show Palette, Live Pair & Lounge/Peak
+
+    @Test func showPaletteOverrideAndLivePairLifecycle() {
+        let cs = LColorSets.shared
+        defer { cs.inject([], set: "", theme: "") }
+        let base = LColorSets.defaultShowPalette()
+        cs.inject([base], set: "", theme: "")
+
+        #expect(!cs.overrideEnabled, "starts with override off (song colors)")
+        #expect(cs.paletteSlots.count == 6)
+
+        // Turning Override ON activates Slot 1
+        cs.setOverrideEnabled(true)
+        #expect(cs.overrideEnabled)
+        #expect(cs.activeSlotIndex == 0)
+
+        // Switching to Slot 3
+        cs.selectSlot(at: 2)
+        #expect(cs.activeSlotIndex == 2)
+        #expect(cs.activeDisplayName == base.themes[2].name)
+
+        // Toggling Override OFF -> ON remembers Slot 3
+        cs.setOverrideEnabled(false)
+        #expect(!cs.overrideEnabled && cs.activeSet.isEmpty)
+        cs.setOverrideEnabled(true)
+        #expect(cs.overrideEnabled && cs.activeSlotIndex == 2, "restores remembered slot")
+
+        // Live "New Pair" applies ephemeral pair avoiding previous main colour
+        let firstLive = cs.generateNewPair()
+        #expect(cs.overrideEnabled && cs.isLivePairActive)
+        #expect(cs.activeSet == "live" && cs.livePair == firstLive)
+        let secondLive = cs.generateNewPair()
+        #expect(secondLive.main.id != firstLive.main.id, "consecutive New Pair avoids previous main")
+
+        // Toggling Override OFF -> ON remembers the ephemeral live pair
+        cs.setOverrideEnabled(false)
+        #expect(!cs.overrideEnabled && cs.livePair == nil)
+        cs.setOverrideEnabled(true)
+        #expect(cs.overrideEnabled && cs.isLivePairActive && cs.livePair == secondLive)
+
+        // Save live pair to next open slot (slot 7, index 6) and activate it
+        cs.saveLivePairToSlot(nil)
+        #expect(!cs.isLivePairActive && cs.overrideEnabled)
+        #expect(cs.paletteSlots.count == 7)
+        #expect(cs.activeSlotIndex == 6)
+        #expect(cs.paletteSlots[6].colors == [secondLive.main.rgb, secondLive.secondary.rgb])
+
+        // Fill to 8 slots, then overwrite a chosen slot (slot 2, index 1)
+        let thirdLive = cs.generateNewPair()
+        cs.saveLivePairToSlot(nil)
+        #expect(cs.paletteSlots.count == LColorSets.maxSlots)
+        let fourthLive = cs.generateNewPair()
+        cs.saveLivePairToSlot(1)
+        #expect(cs.paletteSlots.count == LColorSets.maxSlots)
+        #expect(cs.activeSlotIndex == 1)
+        #expect(cs.paletteSlots[1].colors == [fourthLive.main.rgb, fourthLive.secondary.rgb])
+        _ = thirdLive
+    }
+
+    @Test func controlBarFitsWithinThresholdsAndFullScreen() {
+        SummitFonts.register()
+        let cs = LColorSets.shared
+        defer { cs.inject([], set: "", theme: "") }
+        cs.inject([LColorSets.defaultShowPalette()], set: "", theme: "")
+        let bar = LightControlBarView(ctx: LightRegionContext(app: nil, router: nil))
+        for fit in LightControlBar.Fit.allCases {
+            let w = bar.rowWidth(fit)
+            let need = LightControlBar.needs[fit] ?? 0
+            print("[bar-width] \(fit): width=\(Int(w)) need=\(Int(need)) [\(bar.rowReport(fit))]")
+            #expect(w <= need, "\(fit) row width \(w) exceeds LightControlBar.needs[\(fit)]=\(need) (\(bar.rowReport(fit)))")
+        }
+        // Also verify 1512 px full-screen width with an active override pair
+        cs.selectSlot(at: 0)
+        bar.frame = CGRect(x: 0, y: 0, width: 1512, height: 40)
+        bar.layoutSubtreeIfNeeded()
+        let fullW = bar.rowWidth(.full)
+        #expect(fullW <= 1512 - 32, "1512 full-screen row width \(fullW) must fit inside 1480 pt")
     }
 }

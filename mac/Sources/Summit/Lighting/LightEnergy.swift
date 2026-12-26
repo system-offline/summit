@@ -1,6 +1,6 @@
-// [energy] The lighting level: Off / Low / High, one control for the whole mix (perform/LIGHTING_ENERGY.md).
-// Off = lighting off (nothing runs). Low and High are the two variants every generated show has; the level
-// applies to every deck and whatever is playing, and a change crossfades over two beats.
+// [energy] The lighting level: Off / Lounge / Peak, one control for the whole mix (perform/LIGHTING_ENERGY.md).
+// Off = lighting off (nothing runs). Lounge ("low") and Peak ("high") are the two variants every generated show has;
+// the level applies to every deck and whatever is playing, and a change crossfades over two beats.
 import PerformEngine
 import SummitUI
 import SwiftUI
@@ -33,14 +33,14 @@ final class LightEnergy {
     /// Lighting was just enabled: play the remembered level.
     func apply(to l: Lighting) { try? l.setEnergy(on) }
 
-    /// "Low · the same show turned down" etc., for the line beside the control.
+    /// Status copy for the line beside the control.
     var statusText: String {
         switch level {
         case .off: return L("light.off", en: "Off · costs nothing")
-        case .low: return L("light.energy.low.status", en: "Low · the same shows, turned down")
-        case .high: return L("light.energy.high.status", en: "High · the full show")
+        case .low: return L("light.energy.low.status", en: "Lounge · early-night / cocktail-hour show")
+        case .high: return L("light.energy.high.status", en: "Peak · full late-night club show")
         }
     }
 }
 
-// [aklight2] Off / Low / High in the control bar: `LEnergyBox` (LightControlBarView.swift).
+// [aklight2] Off / Lounge / Peak in the control bar: `LEnergyBox` (LightControlBarView.swift).
