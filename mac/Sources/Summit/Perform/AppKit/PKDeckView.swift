@@ -224,9 +224,15 @@ import SwiftUI
         }
         remaining.toolTip = PerfS.remainingHelp
         rate.model = m
-        rate.provider = { m in
+        rate.provider = { [weak self] m in
             let r = m.decks.knobs(d).peekRate()
-            return (String(format: "%+.2f%%", (r - 1) * 100), abs(r - 1) < 0.0001 ? NSTokens.faint : NSTokens.tube)
+            let pct = (r - 1) * 100
+            if self?.slim == true {
+                let deck = m.decks[d]
+                guard deck.loaded else { return ("", NSTokens.faint) }
+                return (String(format: "%+.1f%% ±%d", pct, Int(deck.pitchRange)), abs(r - 1) < 0.0001 ? NSTokens.muted : NSTokens.tube)
+            }
+            return (String(format: "%+.2f%%", pct), abs(r - 1) < 0.0001 ? NSTokens.faint : NSTokens.tube)
         }
         rate.toolTip = PerfS.tempoReadoutHelp
         section.model = m
@@ -494,7 +500,8 @@ import SwiftUI
         titleHit.toolTip = id == nil ? PerfS.emptyDeckHint : (titleText + "\n" + PerfS.dragDeckHelp)
         title.setAccessibilityValue(titleText)
         pair.refresh(app: app)
-        bpm.font = PKFont.mono(slim ? 16 : compact ? 14 : 17)
+        bpm.font = slim ? Typo.nsMono(20, weight: .semibold) : PKFont.mono(compact ? 14 : 17)
+        rate.font = PKFont.mono(slim ? 10 : 11)
         remaining.font = .monospacedDigitSystemFont(ofSize: slim ? 14 : 12, weight: slim ? .semibold : .medium)
         onAirBadge.set(loaded: deck.loaded, playing: deck.playing, looping: deck.loopBeats != nil, color: PKColor.deck(d))
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -504,11 +511,11 @@ import SwiftUI
         CATransaction.commit()
         bpmLiveSample = deck.bpm == nil ? "—" : "000.0"
         if n.masterShown {
-            bpmSub.set(PerfS.masterTitle, color: PKColor.green, font: PKFont.label(8.5))
+            bpmSub.set(PerfS.masterTitle, color: PKColor.green, font: PKFont.label(slim ? 9 : 8.5))
             bpmSub.setKern(1)
             bpmSub.toolTip = PerfS.masterBadgeHelp
         } else {
-            bpmSub.set(deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM, color: PKColor.faint, font: PKFont.mono(9.5))
+            bpmSub.set(deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM, color: slim ? PKColor.muted : PKColor.faint, font: PKFont.mono(9.5))
             bpmSub.setKern(0)
             bpmSub.toolTip = nil
         }
@@ -665,15 +672,16 @@ import SwiftUI
         let padV: CGFloat = dense ? 4 : compact ? 6 : Tokens.s2
         let colW: CGFloat = compact ? 34 : 42
         let left = d % 2 == 0
-        if slim {   // [mixfocus] External Hardware (`EXT MIXER`) Rekordbox Classic 4-deck layout: no tempo slider, full-width overview, compact PLAY/CUE/SYNC/MASTER/KEY + 8 flat hot cues on one row
+        if slim {   // [mixfocus] External Hardware (`EXT MIXER`) Rekordbox Classic 4-deck layout: no tempo slider, full-width overview, compact CUE/PLAY/SYNC/MASTER/KEY + 8 flat hot cues on one row
             let cw = max(W - 2 * padH, 0), gap: CGFloat = four ? 4 : 6
-            var y = padV + 2   // leave 2 pt for crisp top ON AIR accent hairline
+            let onAirH: CGFloat = s.playing ? 3 : 2
+            var y = padV + onAirH   // leave room for crisp top ON AIR accent bar
             y += layoutHeader(x: padH, y: y, w: cw) + gap
             let oh = Self.overviewHeight(four: four, compact: compact, tall: tallOverview)
             place(overview, CGRect(x: padH, y: y, width: cw, height: oh))
             place(ribbon, CGRect(x: padH, y: y + oh + 1, width: cw, height: 3))
             y += oh + gap
-            // Compact bottom row: PLAY · CUE · [SYNC|MASTER|KEY] on left, 8 flat hot cue pads on right; stateLine if room or on overflow
+            // Compact bottom row: CUE · PLAY · [SYNC|MASTER|KEY] on left, 8 flat hot cue pads on right; stateLine if room or on overflow
             let bh: CGFloat = 22
             var cf = cueKey.face; cf.width = 36; cf.height = 18; cueKey.face = cf
             var pf = playKey.face; pf.width = 36; pf.height = 18; playKey.face = pf
@@ -681,17 +689,17 @@ import SwiftUI
             var trf = tResetKey.face; trf.height = bh; tResetKey.face = trf
             tRail.set([syncKey, tMaster, tQKey, tResetKey] + (s.hideLock ? [] : [lockIcon]))
             show(cueKey, true); show(playKey, true); show(tRail, true)
-            show(elapsed, false); show(rate, false); show(status, false); show(section, false)
+            show(elapsed, false); show(status, false); show(section, false)
             let unitPads = s.padMode != nil, other = unitPads && s.padMode != .hotCue
             show(padRail, !other); show(modePads, other); show(padKey, unitPads)
             for p in pads { p.compact = true }
             let rowY = min(y, H - padV - bh)
             var lx = padH
-            place(playKey, CGRect(x: lx, y: rowY, width: playKey.idealWidth, height: bh)); lx += playKey.idealWidth + 4
-            place(cueKey, CGRect(x: lx, y: rowY, width: cueKey.idealWidth, height: bh)); lx += cueKey.idealWidth + 6
+            place(cueKey, CGRect(x: lx, y: rowY, width: cueKey.idealWidth, height: bh)); lx += cueKey.idealWidth + 4
+            place(playKey, CGRect(x: lx, y: rowY, width: playKey.idealWidth, height: bh)); lx += playKey.idealWidth + 6
             place(tRail, CGRect(x: lx, y: rowY, width: tRail.idealWidth, height: bh)); tRail.needsLayout = true; lx += tRail.idealWidth + 8
-            // Reserve right half for 8 hot cue pads, and show stateLine between rail and pads when room permits
-            let padsW = min(max(cw * 0.48, 220), max(padH + cw - lx, 0))
+            // Reserve right half+ for 8 scannable hot cue pads (badge + mm:ss), and show stateLine between rail and pads when room permits
+            let padsW = min(max(cw * 0.56, 360), max(padH + cw - lx, 0))
             let px0 = padH + cw - padsW
             let stateRoom = px0 - lx - 8
             show(stateLine, stateRoom >= 60)
@@ -704,7 +712,7 @@ import SwiftUI
             place(pr, CGRect(x: px0 + kw, y: rowY, width: max(padsW - kw, 0), height: bh))
             pr.needsLayout = true
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            onAirBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
+            onAirBar.frame = CGRect(x: 0, y: 0, width: W, height: onAirH)
             dropBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
             CATransaction.commit()
             return
@@ -765,7 +773,7 @@ import SwiftUI
             y += 25
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        onAirBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
+        onAirBar.frame = CGRect(x: 0, y: 0, width: W, height: s.playing ? 3 : 2)
         dropBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
         CATransaction.commit()
     }
@@ -811,12 +819,17 @@ import SwiftUI
     /// Header: picks the first level whose ideal width fits (0 everything, 1 no art, 2 no light strip, 3 no grid icon).
     private func layoutHeader(x: CGFloat, y: CGFloat, w: CGFloat) -> CGFloat {
         let compact = self.compact, four = self.four
-        let bpmSize: CGFloat = slim ? 16 : compact ? 14 : 17
-        let bpmFont = PKFont.mono(bpmSize)
+        let bpmSize: CGFloat = slim ? 20 : compact ? 14 : 17
+        let bpmFont = slim ? Typo.nsMono(bpmSize, weight: .semibold) : PKFont.mono(bpmSize)
         let bpmW = PKFont.liveWidth(bpmLiveSample, bpmFont)
         let bpmH = LiveFont.textHeight(bpmSize)
         let bs = bpmSub.ideal
-        let bpmBlockW = max(bpmW, bs.width)
+        let showSlimRate = slim && s.loaded && !s.masterShown
+        let rateSubW = showSlimRate ? PKFont.liveWidth("+00.0% ±\(Int(s.pitchRange))", PKFont.mono(10)) : 0
+        let rateSubH = showSlimRate ? LiveFont.textHeight(10) : 0
+        let bpmSubW = showSlimRate ? rateSubW : bs.width
+        let bpmSubH = showSlimRate ? rateSubH : bs.height
+        let bpmBlockW = max(bpmW, bpmSubW)
         let ks = key.ideal, kss = keySub.ideal
         let keyW = max(30, ks.width, kss.width)
         let badgeW = onAirBadge.idealWidth
@@ -846,7 +859,7 @@ import SwiftUI
         let showGrid = !four && !slim && level < 3 && s.hasID
         // height: the tallest item
         let titleBlockH = PKFont.box(PKFont.body(13, .semibold)) + 2 + max(PKFont.box(PKFont.body(11.5)), pair.other == nil ? 0 : PKFont.box(PKFont.body(10.5, .medium)))
-        let bpmBlockH = bpmH + 1 + bs.height
+        let bpmBlockH = bpmH + 1 + bpmSubH
         let keyBlockH = ks.height + 1 + kss.height
         let hh = ceil(max(showArt ? 38 : 0, titleBlockH, bpmBlockH, keyBlockH, 22, PKFont.box(PKFont.display(15)), s.hasID ? 25 : 0, showLight ? lightFit.height : 0))
         func cy(_ h: CGFloat) -> CGFloat { y + ((hh - h) / 2).rounded() }
@@ -884,7 +897,13 @@ import SwiftUI
         let by = cy(bpmBlockH)
         // PerformLiveReadout: the label overhangs its text box by 2 pt each side and sits 2 pt higher
         place(bpm, CGRect(x: r + bpmBlockW - bpmW - 2, y: by - 2, width: bpmW + 4, height: bpmH))
-        bpmSub.place(in: CGRect(x: r + bpmBlockW - bs.width, y: by + bpmH + 1, width: bs.width, height: bs.height))
+        show(bpmSub, !showSlimRate)
+        if slim { show(rate, showSlimRate) }
+        if showSlimRate {
+            place(rate, CGRect(x: r + bpmBlockW - rateSubW - 2, y: by + bpmH + 1 - 2, width: rateSubW + 4, height: rateSubH))
+        } else {
+            bpmSub.place(in: CGRect(x: r + bpmBlockW - bs.width, y: by + bpmH + 1, width: bs.width, height: bs.height))
+        }
         r -= Tokens.s2
 
         var lx = x
