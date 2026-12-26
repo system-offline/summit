@@ -17,6 +17,8 @@ const MAP_KEY: &str = "control-one";
 pub struct ControlState {
     pub shared: Option<Arc<Mutex<Shared>>>,
     input: Option<midir::MidiInputConnection<()>>,
+    /// The port connected last (kept while it is unplugged).
+    last: Option<String>,
     /// A mock surface is attached (tests / simulated interface): `control.midi_in` drives it.
     mock: bool,
     /// The user turned the surface off (no auto-connect on enable).
@@ -60,7 +62,7 @@ fn find_port() -> Option<(midir::MidiInput, midir::MidiInputPort, String)> {
     let ports = mi.ports();
     let hit = ports.iter().find_map(|p| {
         let n = mi.port_name(p).ok()?;
-        control::CONTROL_ONE_PORTS.iter().any(|c| n.to_lowercase().contains(&c.to_lowercase())).then(|| (p.clone(), n))
+        is_control_one(&n).then(|| (p.clone(), n))
     })?;
     Some((mi, hit.0, hit.1))
 }
@@ -89,6 +91,7 @@ fn connect(l: &mut LightState, port: Option<&str>) -> Result<String, String> {
         .map_err(|e| format!("MIDI connect {name}: {e}"))?;
     l.live.control.input = Some(conn);
     l.live.control.disabled = false;
+    l.live.control.last = Some(name.clone());
     install(l);
     let sh = shared(l);
     let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
@@ -107,6 +110,47 @@ pub fn on_enable(l: &mut LightState) {
     } else if find_port().is_some() {
         let _ = connect(l, None);
     }
+}
+
+/// `control.check` (the app calls it every couple of seconds): the Control One was plugged in or out. A port that
+/// appears is connected; one that is gone is let go, with everything held down on it. `ports` = the MIDI inputs now
+/// (looked up before the lighting lock was taken). True when something changed.
+pub fn check(l: &mut LightState, ports: &[String]) -> bool {
+    let c = &mut l.live.control;
+    if c.input.is_some() {
+        let port = c.shared.as_ref().and_then(|s| s.lock().unwrap_or_else(|e| e.into_inner()).port.clone());
+        if port.is_none_or(|p| ports.contains(&p)) {
+            return false;
+        }
+        c.input = None;
+        if let Some(s) = l.system.as_ref().filter(|_| !l.live.control.mock) {
+            s.set_surface(None); // releases what was held
+        }
+        if let Some(sh) = &l.live.control.shared {
+            let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            g.connected = false;
+            g.port = None;
+        }
+        return true;
+    }
+    if c.disabled || c.mock || l.system.is_none() {
+        return false;
+    }
+    // the port used last (it may be one the user picked), else a Control One
+    if let Some(p) = c.last.clone().filter(|p| ports.contains(p)) {
+        return connect(l, Some(&p)).is_ok();
+    }
+    ports.iter().any(|p| is_control_one(p)) && connect(l, None).is_ok()
+}
+
+/// The MIDI inputs plugged in now (None = CoreMIDI didn't answer).
+pub fn input_ports() -> Option<Vec<String>> {
+    let mi = midir::MidiInput::new("Summit Lighting").ok()?;
+    Some(mi.ports().iter().filter_map(|p| mi.port_name(p).ok()).collect())
+}
+
+fn is_control_one(name: &str) -> bool {
+    control::CONTROL_ONE_PORTS.iter().any(|c| name.to_lowercase().contains(&c.to_lowercase()))
 }
 
 /// Before `pe_light_disable`: close the MIDI input.

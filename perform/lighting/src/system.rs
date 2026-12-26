@@ -144,6 +144,8 @@ struct Pending {
 /// the render thread (`control.rs`).
 pub trait SurfaceHandler: Send + 'static {
     fn handle(&mut self, msg: &[u8], settings: &mut Settings, live: &mut dyn FnMut(LiveCmd), status: &Status);
+    /// The surface went away (unplugged, replaced): release what is held down on it.
+    fn detach(&mut self, _live: &mut dyn FnMut(LiveCmd)) {}
     /// After each frame: compare the status to what the device shows and emit feedback (LEDs).
     fn feedback(&mut self, status: &Status);
 }
@@ -173,6 +175,21 @@ impl MidiInlet {
         if p.midi.len() < 256 {
             p.midi.push(msg.to_vec());
         }
+    }
+}
+
+/// Changes settings (blackout, master, roles…) and sends live commands without the owner's lock, so Blackout answers
+/// at once whatever else the app is doing with the lights (see `LightingSystem::quick`).
+#[derive(Clone)]
+pub struct Quick(Arc<Mutex<Pending>>);
+
+impl Quick {
+    pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.0.lock().unwrap().settings);
+    }
+
+    pub fn send(&self, cmd: LiveCmd) {
+        self.0.lock().unwrap().live.push(cmd);
     }
 }
 
@@ -263,6 +280,10 @@ impl LightingSystem {
     /// A cloneable handle that feeds MIDI in from another thread (a CoreMIDI callback).
     pub fn midi_inlet(&self) -> MidiInlet {
         MidiInlet(self.pending.clone())
+    }
+
+    pub fn quick(&self) -> Quick {
+        Quick(self.pending.clone())
     }
 
     /// Install (or remove) the control-surface handler.
@@ -411,6 +432,10 @@ impl Drop for LightingSystem {
     }
 }
 
+fn with_parked(ids: &[u16], parked: &[(u16, [u8; 512])]) -> Vec<u16> {
+    ids.iter().copied().chain(parked.iter().map(|p| p.0)).collect()
+}
+
 fn run(
     venue: Venue,
     mut source: Box<dyn DeckSource>,
@@ -421,6 +446,8 @@ fn run(
     hook: Arc<std::sync::OnceLock<PublishHook>>,
 ) {
     let mut universe_ids = venue.universes();
+    let mut parked: Vec<(u16, [u8; 512])> = Vec::new(); // universes of earlier rigs on this output, at zero
+    let mut sent: Vec<(u16, [u8; 512])> = Vec::new();
     let mut r = Renderer::new(venue);
     let mut surface: Option<Box<dyn SurfaceHandler>> = None;
     let mut cmds: Vec<LiveCmd> = Vec::new();
@@ -457,11 +484,18 @@ fn run(
         // [perf] never wait on a UI / worker thread: if one holds the queue right now, take it next frame
         if let Some(mut p) = try_lock(&pending) {
             if let Some(v) = p.venue.take() {
-                universe_ids = v.universes();
+                let new = v.universes();
+                // Lights on a universe the new rig doesn't use would hold their last look for ever: it goes on
+                // being sent, at zero.
+                parked.retain(|(u, _)| !new.contains(u));
+                parked.extend(universe_ids.iter().filter(|u| !new.contains(u)).map(|u| (*u, [0u8; 512])));
+                universe_ids = new;
                 r.set_venue(v);
             }
             if let Some(h) = p.surface.take() {
-                surface = h;
+                if let Some(mut old) = std::mem::replace(&mut surface, h) {
+                    old.detach(&mut |c| p.live.push(c));
+                }
             }
             std::mem::swap(&mut cmds, &mut p.live);
             std::mem::swap(&mut midi, &mut p.midi);
@@ -503,8 +537,9 @@ fn run(
             }
             if let Some(o) = p.output.take() {
                 if let Some(mut old) = output.take() {
-                    old.blackout(&universe_ids);
+                    old.blackout(&with_parked(&universe_ids, &parked));
                 }
+                parked.clear(); // the new output never had them
                 output = o;
                 output_error = None;
                 output_name = output.as_ref().map(|o| o.name()).unwrap_or_default();
@@ -531,7 +566,14 @@ fn run(
         }
         r.render(&input, now, &settings);
         if let Some(o) = output.as_mut() {
-            output_error = o.send(&r.universes).err();
+            output_error = if parked.is_empty() {
+                o.send(&r.universes).err()
+            } else {
+                sent.clear();
+                sent.extend_from_slice(&r.universes);
+                sent.extend_from_slice(&parked);
+                o.send(&sent).err()
+            };
         }
         let dt = t0.elapsed().as_secs_f32() * 1e6;
         render_us = if render_us == 0.0 { dt } else { render_us * 0.95 + dt * 0.05 };
@@ -605,7 +647,7 @@ fn run(
     }
     // off: leave the rig dark, then close the output (drop)
     if let Some(mut o) = output.take() {
-        o.blackout(&universe_ids);
+        o.blackout(&with_parked(&universe_ids, &parked));
     }
     published.lock().unwrap().status.running = false;
 }

@@ -14,10 +14,9 @@ use perform_lighting::dropsync::{self, SyncHints, SyncRef};
 use perform_lighting::Show;
 use serde_json::{json, Value};
 
-use super::lighting::LightState;
 use super::{guard_ptr, into_c_string, set_error, PEEngine};
 
-pub fn call(_l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
+pub fn call(m: &str, p: &Value) -> Result<Value, String> {
     let id = || p.get("track_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).ok_or_else(|| "track_id required".to_string());
     let sync_ref = |v: Option<&Value>| -> Result<SyncRef, String> {
         match v {
@@ -71,15 +70,17 @@ pub unsafe extern "C" fn pe_light_follow_grid(h: *const PEEngine, deck: i32, on:
         let gen = p.engine.frame().load_gen[d];
         let beats: Vec<f64> = if on { p.engine.grid_beats(d as u8, 0.0, 3599.0).into_iter().map(|b| b.0 * 1000.0).collect() } else { Vec::new() };
         let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
-        let track = l.follow.engine_loads[d].as_ref().filter(|x| x.1 == gen).map(|x| x.0.clone());
-        let following = on && beats.len() >= 8 && l.system.is_some();
+        let on_now = l.system.is_some();
+        let track = l.follow.engine_loads.lock().unwrap_or_else(|e| e.into_inner())[d].as_ref().filter(|x| x.1 == gen).map(|x| x.0.clone());
+        drop(l); // the show is read below: not under the lock Blackout may need
+        let following = on && beats.len() >= 8 && on_now;
         let shift = if following {
             track.as_deref().and_then(|id| Show::load(id).ok()).and_then(|s| dropsync::build_warp(&s, &beats)).map(|w| w.max_shift_ms()).unwrap_or(0.0)
         } else {
             0.0
         };
         let n = beats.len();
-        if let Some(s) = &l.system {
+        if let Some(s) = &p.light.lock().unwrap_or_else(|e| e.into_inner()).system {
             s.set_deck_grid(d, if following { Some((gen, beats)) } else { None });
         }
         into_c_string(json!({"following": following, "beats": n, "shift_ms": shift, "track_id": track}).to_string())
