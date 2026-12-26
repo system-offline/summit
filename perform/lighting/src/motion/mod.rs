@@ -367,7 +367,14 @@ pub struct MotionFx {
     /// The moment of the move (beats from its start) the held picture is taken from.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub hold_at: f32,
+    /// [glide] Beats a light takes to fade in and out as the move passes over it: neighbours overlap, nothing switches.
+    /// 0 = as the shape draws it (hard with `snap`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub glide: f32,
 }
+
+/// [glide] Weights of the moments a gliding light is averaged over (a triangle, adding up to 1).
+const GLIDE: [f32; 12] = [1.0 / 42.0, 2.0 / 42.0, 3.0 / 42.0, 4.0 / 42.0, 5.0 / 42.0, 6.0 / 42.0, 6.0 / 42.0, 5.0 / 42.0, 4.0 / 42.0, 3.0 / 42.0, 2.0 / 42.0, 1.0 / 42.0];
 
 impl MotionFx {
     pub fn new(shape: Shape, period: f32) -> MotionFx {
@@ -397,6 +404,7 @@ impl MotionFx {
             snap: false,
             hold: 0.0,
             hold_at: 0.0,
+            glide: 0.0,
         }
     }
 
@@ -404,7 +412,7 @@ impl MotionFx {
     /// fixtures (`bars` = as the pixel bars draw it).
     pub fn hold_for(&mut self, beats: f32, bars: bool) {
         let mut probe = self.clone();
-        (probe.origin, probe.delay, probe.hold, probe.pump, probe.floor) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        (probe.origin, probe.delay, probe.hold, probe.pump, probe.floor, probe.glide) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         let share = |at: f32| -> f32 {
             let (cols, rows) = if bars { (5, 8) } else { (10, 1) };
             let mut sum = 0.0;
@@ -1218,29 +1226,54 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
     } else {
         x.clamp(0.0, 1.0)
     };
-    let tb = beat - fx.origin - fx.delay as f64;
-    let beats = tb;
+    let beats = beat - fx.origin - fx.delay as f64;
     // walking: the picture stands still from kick to kick, and falls with it
     let walks = fx.walk && fx.shape != Shape::Groove;
-    let tb = if walks { tb.floor() + 0.5 } else { tb };
-    let held = fx.hold > 0.0 && fx.shape != Shape::Groove && (0.0..fx.hold as f64).contains(&beats);
-    let tb = if held { fx.hold_at as f64 } else { tb };
-    let (lv, ci) = match y {
-        Some(y) => cell(fx, tb, x, y),
-        None if fx.bars == BarMode::Across => row(fx, tb - 0.5 * fx.lag as f64, x),
-        None => {
-            // a whole bar at once (thumbnails, 8-ch bars): 5 samples including centre y = 0.5
-            let (mut sum, mut ci, mut top) = (0.0, 0, -1.0);
-            for k in 0..5 {
-                let (l, c) = cell(fx, tb, x, (k as f32 + 0.5) / 5.0);
-                sum += l;
-                if l > top {
-                    top = l;
-                    ci = c;
+    let held_at = |b: f64| fx.hold > 0.0 && fx.shape != Shape::Groove && (0.0..fx.hold as f64).contains(&b);
+    let held = held_at(beats);
+    // the picture at one moment
+    let at = |b: f64| -> (f32, i64) {
+        let tb = if held_at(b) {
+            fx.hold_at as f64
+        } else if walks {
+            b.floor() + 0.5
+        } else {
+            b
+        };
+        match y {
+            Some(y) => cell(fx, tb, x, y),
+            None if fx.bars == BarMode::Across => row(fx, tb - 0.5 * fx.lag as f64, x),
+            None => {
+                // a whole bar at once (thumbnails, 8-ch bars): 5 samples including centre y = 0.5
+                let (mut sum, mut ci, mut top) = (0.0, 0, -1.0);
+                for k in 0..5 {
+                    let (l, c) = cell(fx, tb, x, (k as f32 + 0.5) / 5.0);
+                    sum += l;
+                    if l > top {
+                        top = l;
+                        ci = c;
+                    }
                 }
+                ((sum / 5.0 * 1.6).min(1.0), ci)
             }
-            ((sum / 5.0 * 1.6).min(1.0), ci)
         }
+    };
+    let g = fx.glide as f64;
+    let (lv, ci) = if g <= 0.0 || (held && held_at(beats + 0.5 * g) && held_at(beats - 0.5 * g)) {
+        at(beats)
+    } else {
+        // [glide] the mean of the moments around now, nearer ones counting more: a hard edge becomes a fade and
+        // neighbours overlap, on the same beat as before
+        let (mut sum, mut ci, mut top) = (0.0, 0, -1.0);
+        for (k, w) in GLIDE.iter().enumerate() {
+            let q = (k as f64 + 0.5) / GLIDE.len() as f64 - 0.5;
+            let (l, c) = at(beats + q * g);
+            sum += w * l;
+            if w * l > top {
+                (top, ci) = (w * l, c);
+            }
+        }
+        (sum.min(1.0), ci)
     };
     let lv = if held {
         if fx.steps.is_empty() { lv } else { lv * (0.72 + 0.28 * kick(fx, beats)) }
@@ -1650,6 +1683,35 @@ mod tests {
                 "{shape:?} snap=true on 16-cell bar had only {changes} transitions in 4 beats (need >= {min_changes})"
             );
         }
+    }
+
+    /// [glide] Whatever the shape, a gliding move changes no light by more than a fifth of its range in a DMX frame, and
+    /// still lights and darkens the stage.
+    #[test]
+    fn a_gliding_move_never_jumps() {
+        let dt = (126.0 / 60.0) / 44.0;
+        for shape in Shape::ALL.into_iter().filter(|s| *s != Shape::Groove) {
+            for mirror in [false, true] {
+                let mut fx = MotionFx::preset(shape);
+                (fx.snap, fx.mirror, fx.period, fx.glide) = (true, mirror, 4.0, 0.8);
+                let f: Vec<Vec<f32>> = (0..170).map(|k| levels(&fx, k as f64 * dt, 10)).collect();
+                let top = f.windows(2).flat_map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| (a - b).abs()).collect::<Vec<_>>()).fold(0.0f32, f32::max);
+                assert!(top < 0.2, "{shape:?} mirror {mirror} jumps by {top}");
+                assert!(f.iter().flatten().any(|l| *l > 0.6), "{shape:?} still lights up");
+            }
+        }
+    }
+
+    /// [glide] Groove lock on a busy bass line swells from note to note: no light jumps.
+    #[test]
+    fn groove_lock_swells() {
+        let dt = (126.0 / 60.0) / 44.0;
+        let mut fx = MotionFx::new(Shape::Groove, 4.0);
+        (fx.mirror, fx.walk, fx.tail, fx.glide, fx.steps) = (true, true, 1.0, 0.7, vec![5397, 21781]);
+        let f: Vec<Vec<f32>> = (0..340).map(|k| levels(&fx, 1.0 + k as f64 * dt, 10)).collect();
+        let top = f.windows(2).flat_map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| (a - b).abs()).collect::<Vec<_>>()).fold(0.0f32, f32::max);
+        assert!(top < 0.2, "jumps by {top}");
+        assert!(f.iter().flatten().any(|l| *l > 0.6) && f.iter().flatten().any(|l| *l < 0.1), "and still has a pulse");
     }
 
     #[test]
