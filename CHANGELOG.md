@@ -2,6 +2,14 @@
 
 Newest first. Each release is a build from the release train (`~/summit/mac/build/Summit.app`).
 
+## Release 41 · 2026-12-25 · 2aaebbfa
+
+- **4-channel max Rekordbox Classic horizontal layout:** Perform's deck switcher is capped at `2 | 4` channels (defaulting to 4 channels on launch) with 4 stacked horizontal beatgrid waveforms on by default and a roomy 10–11 row crate below.
+- **External Mixer primary view (`EXT MIXER` / `INT MIXER`):** Perform launches in External Mixer view—hiding the duplicated software mixer, EQ knobs, channel faders, tempo sliders, and open Beat FX rack—with one click (or `⌥⌘C`) bringing back `INT MIXER` for Mac-only prep and testing.
+- **Sharp 0 px corners and clean 1 px separators:** Replaced rounded control corners across Perform with flat square controls and crisp 1 px hairline dividers.
+- **Booth-ready 2×2 decks:** Added top deck-color `ON AIR` accent bars, `ON AIR` / `CUED` status badges, live 10-segment per-deck signal meters, larger remaining time readouts, and compact `PLAY` / `CUE` / `SYNC` / `MASTER` / `KEY` + 8 hot cue pads on one row.
+- **Visual Load Lock and Spacebar Browse Expand:** Playing decks dim their `LOAD` button in the crate with a top lock bar, and pressing `Space` on Perform (or clicking `BROWSE`) expands the track list to full height (`Space` or `Esc` returns to the 4 decks).
+
 ## Release 40 · 2026-12-25 · d2a4ccbb
 
 - **Scrolling waveforms are off by default** (WAVES key in Perform's top bar, View › Scrolling Waveforms ⌥⌘L, Settings › Perform screen › Scrolling waveforms): the big lanes across the top are gone, the track list gets their room, and each deck's whole-track waveform is twice as tall. One click brings the lanes back as they were. While hidden nothing is drawn for them. With them hidden, Mix focus only hides the sidebar and the list stays whole.

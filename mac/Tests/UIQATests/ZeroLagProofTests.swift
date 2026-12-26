@@ -955,12 +955,10 @@ final class ZLRun {
         #expect(m.deckCount == 2, "the switch to 2 decks was refused: nothing measured")
         measure(s, "deck switch", "2 → 4 decks", settle: 0.6) { m.setDeckCount(4) }
         #expect(m.deckCount == 4)
-        measure(s, "deck switch", "4 → 6 decks", settle: 0.6) { m.setDeckCount(6) }
-        #expect(m.deckCount == 6)
-        measure(s, "deck switch", "6 → 4 decks", settle: 0.6) { m.setDeckCount(4) }
         measure(s, "deck switch", "4 → 2 decks again", settle: 0.6) { m.setDeckCount(2) }
-        measure(s, "deck switch", "2 → 6 decks", settle: 0.6) { m.setDeckCount(6) }
-        measure(s, "deck switch", "6 → 2 decks", settle: 0.6) { m.setDeckCount(2) }
+        #expect(m.deckCount == 2)
+        measure(s, "deck switch", "2 → 4 decks again", settle: 0.6) { m.setDeckCount(4) }
+        #expect(m.deckCount == 4)
         m.setDeckCount(Self.decks); spin(0.6)
         for d in 2..<Self.decks where !m.decks[d].playing { m.togglePlay(d) }
         spin(0.3)

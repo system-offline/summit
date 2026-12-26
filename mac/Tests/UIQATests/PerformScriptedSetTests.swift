@@ -33,7 +33,7 @@ extension UIQA {
         h.savePNG("\(dir)/\(n).png")
     }
 
-    @Test(arguments: [2, 4, 6]) func aWholeSet(_ decks: Int) async throws {
+    @Test(arguments: [2, 4]) func aWholeSet(_ decks: Int) async throws {
         ControllerViewTests.reset(); defer { ControllerViewTests.reset() }
         try await PerformDragTests.perform(decks, playing: 0) { h, hand, m in
             let e = try #require(m.engine), fxHand = FXStripTests.Hand(h: h), fx = PerformFXModel.shared
@@ -140,9 +140,10 @@ extension UIQA {
             #expect(h.window.firstResponder === table && table.selectedRow == 1, "a row click: \(String(describing: h.window.firstResponder)) \(table.selectedRow)")
             type(" ", 49)
             #expect(m.decks[0].playing)
+            if PerformFocus.shared.browseOn { type(" ", 49); h.pump(0.2) }
 
             // Deck counts and views in the middle of it.
-            for n in [2, 4, 6, 4, decks] {
+            for n in [2, 4, 2, decks] {
                 let seg = try #require(PerformDragTests.shown(h, PKSegmented.self).first { $0.options == PerformModel.deckCounts.map(String.init) })
                 let k = PerformModel.deckCounts.firstIndex(of: n)!, c = seg.convert(CGPoint(x: seg.segmentCenters[k], y: seg.bounds.midY), to: nil), was = m.deckCount
                 hand.click(CGPoint(x: c.x, y: h.host.bounds.height - c.y)); h.pump(0.6)
