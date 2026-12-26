@@ -27,8 +27,8 @@ import SwiftUI
     private var faders: [PKChannelFader] = []
     private let meters = PKMeters()
     private let xfader = PerformLiveFaderView(frame: .zero)
-    private let xA = PKLabel("A", font: PKFont.display(9), color: PKColor.deck(0))
-    private let xB = PKLabel("B", font: PKFont.display(9), color: PKColor.deck(1))
+    private let xA = PKLabel(performDeckLetter(0), font: PKFont.display(9), color: PKColor.deck(0))
+    private let xB = PKLabel(performDeckLetter(1), font: PKFont.display(9), color: PKColor.deck(1))
     private let xReadout = PerformLiveLabel(font: LiveFont.mono(8.5), align: .center)
     private var outKnobs: [PKKnobCell] = []
     /// [ctlview] All three; `outKnobs` is those the view shows. The channels' FILTER and COLOR knobs share a place.
@@ -351,7 +351,7 @@ import SwiftUI
             inner.place(xfader, CGRect(x: cx, y: xy, width: len, height: 20)); cx += len + 6
             xB.place(in: CGRect(x: cx, y: xy + ((20 - b.height) / 2).rounded(), width: b.width, height: b.height))
             // the readout overlays the row's top, 9 pt up
-            let rw = PKFont.liveWidth("A 100%", LiveFont.mono(8.5)), rh = LiveFont.textHeight(8.5)
+            let rw = PKFont.liveWidth("\(performDeckLetter(0)) 100%", LiveFont.mono(8.5)), rh = LiveFont.textHeight(8.5)
             inner.place(xReadout, CGRect(x: ((W - rw) / 2).rounded() - 2, y: xy - 9 - 2, width: rw + 4, height: rh))
             y += rowH
         }

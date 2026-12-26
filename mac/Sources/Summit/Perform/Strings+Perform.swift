@@ -231,10 +231,11 @@ enum PerfS {
     static var cueMeterHelp: String { t("cueMeterHelp", "Cue level (what you hear in phones from cued decks)") }
     static var cueShort: String { t("cueShort2", "CUE") }
     static var mixShort: String { t("mixShort", "MIX") }
-    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = deck A, right = deck B, middle = both. Double-click centers it. Controller: crossfader") }
+    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = deck 1, right = deck 2, middle = both. Double-click centers it. Controller: crossfader") }
     static func crossfaderText(_ v: Double) -> String {
-        if abs(v - 0.5) < 0.02 { return "A + B" }
-        return v < 0.5 ? String(format: "A %.0f%%", (0.5 - v) * 200) : String(format: "B %.0f%%", (v - 0.5) * 200)
+        let a = performDeckLetter(0), b = performDeckLetter(1)
+        if abs(v - 0.5) < 0.02 { return "\(a) + \(b)" }
+        return v < 0.5 ? String(format: "%@ %.0f%%", a, (0.5 - v) * 200) : String(format: "%@ %.0f%%", b, (v - 0.5) * 200)
     }
     static var master: String { t("master", "MASTER") }
     static var phones: String { t("phones", "PHONES") }
@@ -323,7 +324,7 @@ enum PerfS {
         t("doubled", "Deck {to} now plays deck {from}'s track, in step", ["from": deck(from), "to": deck(to)])
     }
     static func deckStillPlaying(_ d: Int, _ n: Int) -> String { "Deck \(performDeckLetter(d)) is playing: stop it before going to \(n) decks" }
-    static var decksHelp: String { t("decksHelp", "Show 2, 4 or 6 decks. C and D sit under A and B, E and F under them; on the mixer C is on the crossfader's A side and D on B.") }
+    static var decksHelp: String { t("decksHelp", "Show 2 or 4 decks. Decks 3 and 4 sit under 1 and 2; on the mixer, deck 3 is on the left side of the crossfader and deck 4 on the right.") }
     static var slipTitle: String { t("slipTitle", "SLIP") }
     static var slipHelp: String { t("slipHelp", "Slip: scratch, loop, reverse or pause, and when you let go the track carries on where it would have been") }
     static var quantizeTitle: String { t("quantizeTitle", "Q") }
