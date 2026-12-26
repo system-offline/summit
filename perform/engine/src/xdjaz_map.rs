@@ -201,7 +201,7 @@ impl AzMapper {
 
     /// A pad or button for a loop of `beats`: the one that started the loop ends it, however long it is by now.
     fn loop_pad(&mut self, deck: u8, beats: f64, snap: &Snapshot) -> Command {
-        let ends = (snap.decks[deck as usize].loop_beats - beats).abs() < 1e-9 || self.loops.started(deck, beats, snap);
+        let ends = snap.decks[deck as usize].loop_is(beats) || self.loops.started(deck, beats, snap);
         if !ends {
             self.loops.start(deck, beats, self.now);
         }
@@ -607,7 +607,7 @@ impl AzMapper {
             v.push((st, 0x06, on(looping)));
             v.push((st, 0x07, on(looping)));
             v.push((st, 0x08, on(looping)));
-            v.push((st, 0x45, on(looping && s.loop_beats == 4.0)));
+            v.push((st, 0x45, on(s.loop_is(4.0))));
             for (note, m) in [
                 (0x22, PadMode::HotCue),
                 (0x23, PadMode::BeatLoop),
@@ -626,7 +626,7 @@ impl AzMapper {
                 let base = (pad % 4) as u8 * 0x13;
                 let lit = match self.pad_mode[i] {
                     PadMode::HotCue => !s.hotcues[pad].is_nan(),
-                    PadMode::BeatLoop => looping && (s.loop_beats - PAD_LOOP_BEATS[pad]).abs() < 1e-9,
+                    PadMode::BeatLoop => s.loop_is(PAD_LOOP_BEATS[pad]),
                     PadMode::BeatJump => s.loaded,
                     PadMode::KeyShift => (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6,
                     PadMode::Stems => s.stems.ready

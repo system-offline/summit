@@ -155,7 +155,7 @@ enum PadTable {
             return PadJob(text: (b > 0 ? "+" : "−") + PadS.beats(abs(b)), help: PadS.jump(b), color: PKColor.cyan, reason: deck.bpm == nil ? PerfS.loopNoBPM : nil, run: once { m.padJump(d, b) })
         case .beatLoop:
             let b = PadTable.loop[i]
-            return PadJob(text: PadS.beats(b), help: PadS.loop(b), color: PKColor.green, reason: deck.bpm == nil ? PerfS.loopNoBPM : nil, lit: deck.loopBeats == b, run: once { m.loop(d, beats: b) })
+            return PadJob(text: PadS.beats(b), help: PadS.loop(b), color: PKColor.green, reason: deck.bpm == nil ? PerfS.loopNoBPM : nil, lit: deck.isLooping(b), run: once { m.loop(d, beats: b) })
         case .keyShift:
             let s = PadTable.key[i], on = abs(keyShift - s) < 1e-6
             return PadJob(text: PadS.signed(s), help: PadS.key(s), color: PKColor.violet, lit: on, run: once { m.padKey(d, on ? 0 : s) })

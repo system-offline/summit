@@ -124,6 +124,7 @@ rendered while empty). Knobs are 0..1 with 0.5 = centre/flat unless noted.
 | `play` / `pause` / `toggle_play` | deck |
 | `cue` | deck, `down: bool` (CDJ cue: stopped → set/return; held at cue point → preview) |
 | `seek` | deck, `seconds` |
+| `set_cue` | deck, `seconds` (the cue point exactly there, whatever quantize says; a deck that does not play goes to it) |
 | `jog` | deck, `delta` (ticks, ±), `mode`: `scratch` \| `nudge` \| `seek` |
 | `jog_touch` | deck, `down` |
 | `pitch` | deck, `value` −1..1 (scaled by range) |
@@ -152,7 +153,7 @@ rendered while empty). Knobs are 0..1 with 0.5 = centre/flat unless noted.
 | `key_shift` | deck, `semitones` −12..12 (through the stretcher; turns key sync off) |
 | `beat_jump` | deck, `beats` (±, on the grid; 120 BPM without one) |
 | `loop_in` / `loop_out` / `reloop` | deck (manual loop; reloop exits or re-enters the last loop) |
-| `quantize` | deck, `on` (hot cues and loop points snap to the nearest beat) |
+| `quantize` | deck, `on` (CUE, hot cues, beat loops and loop points are set on the nearest beat, and a hot cue pressed while playing keeps the place in the beat; off: exactly where pressed) |
 | `slip` | deck, `on` (a shadow playhead runs during scratch, reverse, loops and pause; when they end the deck jumps to it) |
 | `memory_cue` | deck, `action`: `set` \| `delete` \| `clear`; optional `seconds` (default: current position; delete = nearest within 0.5 s). Up to 32, sorted |
 | `call_cue` | deck, `direction` −1 \| 1 (jump to the previous/next memory cue and stop there, CDJ CALL) |
@@ -434,7 +435,7 @@ marker per beat (flag bit 2 = low confidence from that marker on). The app sends
 `set_grids(deck, gen, json)` (FFI `pe_set_grids`; `GridsSpec` in `engine/src/grid.rs`), built by the core's
 `app.perform_track` (`grids`, `sync_grid`). Until then a deck uses a constant grid estimated at load from the BPM.
 Each deck has a mode (`sync_grid` command; per track remembered in `tracks.sync_grid`, else setting
-`perform.sync_grid`, else static). Beat phase, quantize, beat loops (start on the nearest beat, end N grid beats
+`perform.sync_grid`, else static). Beat phase, quantize, beat loops (with quantize on, start on the nearest beat, end N grid beats
 later), beat jumps, jog seek, hot-cue snapping and sync all use the selected grid. In the engine a grid is a sorted
 list of beat frames, linear between beats, edge tempos extrapolated (`Grid::beat_at` / `frame_at`: a binary search
 plus one interpolation, no allocation); markers expand exactly like `summit_analysis::BeatGrid::beats`. A static

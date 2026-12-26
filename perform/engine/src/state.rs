@@ -37,6 +37,8 @@ pub struct DeckSnap {
     pub loop_start: f64,
     pub loop_end: f64,
     pub loop_beats: f64,
+    /// Beats asked for when the loop had to be made shorter to fit before the end of the track (0 = it fits).
+    pub loop_asked: f64,
     pub bpm: f64,
     pub beat_offset: f64,
     pub scratch: bool,
@@ -77,6 +79,13 @@ pub struct DeckSnap {
     /// [fidelity] The time-stretcher is in the path (keylock or key shift), and the tempo it runs at.
     pub stretching: bool,
     pub tempo: f64,
+}
+
+impl DeckSnap {
+    /// The loop running is the one a pad or button of `beats` starts (also when it had to be cut short to fit).
+    pub fn loop_is(&self, beats: f64) -> bool {
+        beats > 0.0 && [self.loop_beats, self.loop_asked].iter().any(|b| (b - beats).abs() < 1e-9)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

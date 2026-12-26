@@ -92,7 +92,7 @@ pub extern "system" fn Java_com_willlauer_summit_perform_PerformEngine_nativeCre
         ensure_android_context(env)?;
         // AAudio picks its own burst size; ask for a small buffer, fall back to the default.
         let cfg = OutputConfig { midi_autoconnect: false, buffer_frames: Some(256), ..Default::default() };
-        let e = Engine::new(cfg)?;
+        let e = phone_engine(cfg)?;
         Ok(Box::into_raw(Box::new(e)) as jlong)
     })
     .resolve::<Policy>()
@@ -243,6 +243,13 @@ fn phone_deck_check(json: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The engine as the phone runs it: SYNC takes the other deck's tempo and never moves the track (as on the Mac).
+fn phone_engine(cfg: OutputConfig) -> Result<Engine, String> {
+    let e = Engine::new(cfg)?;
+    e.command_json(r#"{"type":"sync_phase","on":false}"#)?;
+    Ok(e)
+}
+
 /// The state JSON with `decks` cut to the phone's two.
 fn phone_state(json: String) -> String {
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&json) else { return json };
@@ -264,5 +271,33 @@ mod tests {
         let e = Engine::new(OutputConfig::null(44_100)).unwrap();
         let s: serde_json::Value = serde_json::from_str(&phone_state(e.state_json())).unwrap();
         assert_eq!(s["decks"].as_array().unwrap().len(), 2);
+    }
+
+    /// SYNC on the phone: the other deck's tempo, and the track stays where it is.
+    #[test]
+    fn sync_does_not_move_the_track() {
+        let e = phone_engine(OutputConfig::null(48_000)).unwrap();
+        let until = |f: &dyn Fn(&perform_engine::State) -> bool| {
+            for _ in 0..600 {
+                if f(&e.state()) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("timed out");
+        };
+        for (d, bpm) in [(0u8, 126.0), (1, 120.0)] {
+            let quiet = perform_engine::Track::from_samples(vec![0.0; 2 * 48_000 * 60], 48_000, Some(bpm));
+            e.load_track(d, quiet, "t").unwrap();
+        }
+        until(&|s| s.decks[..2].iter().all(|d| d.status == "ready"));
+        e.command_json(r#"{"type":"play","deck":0}"#).unwrap();
+        until(&|s| s.decks[0].position > 0.2);
+        e.command_json(r#"{"type":"seek","deck":1,"seconds":10.2}"#).unwrap();
+        e.command_json(r#"{"type":"sync_mode","deck":1,"on":true}"#).unwrap();
+        until(&|s| (s.decks[1].rate - 1.05).abs() < 1e-6);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let s = e.state();
+        assert!((s.decks[1].position - 10.2).abs() < 1e-3, "moved to {}", s.decks[1].position);
     }
 }

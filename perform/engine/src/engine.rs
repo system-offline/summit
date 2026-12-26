@@ -550,6 +550,9 @@ impl Engine {
                 grids: None,
                 stems: None,
             });
+            // From now on the deck's old track isn't there for anyone: PLAY on a controller started it, unseen, until
+            // the new one landed. (Under `meta`, so it can't come after this load's own end.)
+            let _ = self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Loading { deck });
             drop(meta);
             drop(old); // [perf] the previous track is freed outside the lock
         }
@@ -594,6 +597,7 @@ impl Engine {
                         m.status = "error";
                         m.error = Some(e);
                         m.load_ms = Some(ms);
+                        let _ = inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::LoadFailed { deck });
                     }
                 }
             })

@@ -55,7 +55,7 @@ fn a_held_platter_stays_where_it_is_put() {
             ("hot cue five times", vec![cue(None); 5], 30.0),
             ("beat jump", vec![Command::BeatJump { deck: 0, beats: 16.0 }], 18.5),
             ("seek", vec![Command::Seek { deck: 0, seconds: 40.0 }], 40.0),
-            ("loop", vec![cue(None), Command::Loop { deck: 0, beats: 1.0 }, Command::BeatJump { deck: 0, beats: -8.0 }], 26.0),
+            ("loop", vec![cue(None), Command::Quantize { deck: 0, on: true }, Command::Loop { deck: 0, beats: 1.0 }, Command::BeatJump { deck: 0, beats: -8.0 }], 26.0),
         ];
         for (name, cmds, to) in moves {
             let mut r = Rig::new(keylock);

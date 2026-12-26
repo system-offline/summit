@@ -723,7 +723,9 @@ impl Helix {
             if self.live {
                 (self.d, self.to, self.left) = (t, t, 0);
             }
-            self.out = 1.0;
+            if self.live {
+                self.out = 1.0;
+            }
         } else if !on && self.phase == HelixPhase::Engaged {
             self.phase = HelixPhase::Released;
         }
@@ -740,6 +742,7 @@ impl Helix {
         }
         let step = 1.0 / (super::unit::FADE_MS * 0.001 * sr);
         let fall = (-6.9 / (RELEASE_S * sr)).exp();
+        let rise = 1.0 / t.max(16.0) as f32;
         let k = kernels();
         let row = speed_row(self.v);
         for fr in buf.chunks_exact_mut(2) {
@@ -778,6 +781,9 @@ impl Helix {
             self.wet += (want - self.wet).clamp(-step, step);
             if self.phase == HelixPhase::Released {
                 self.out *= fall;
+            } else {
+                // (Taken up again while it faded: back to full within a pass, no jump.)
+                self.out = (self.out + rise).min(1.0);
             }
             let g = self.wet * self.out * kf * smoothstep(2.0 * dep);
             for c in 0..2 {
