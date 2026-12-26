@@ -232,6 +232,8 @@ struct State {
     cache: Option<CacheInfo>,
     wants: [Option<Want>; perform_engine::command::DECKS],
     cancel_running: bool,
+    /// Tracks whose saved stems turned out damaged: as if not prepared, until they are made again.
+    bad: HashSet<PathBuf>,
     /// Queued on demand (front): they run even while paused.
     on_demand: HashSet<PathBuf>,
     paused: bool,
@@ -245,6 +247,23 @@ pub struct Service {
     cv: Condvar,
     /// Set to stop the running native separation (polled between segment batches).
     cancel_flag: AtomicI32,
+    /// Makes the separator (again after a crash).
+    make: fn() -> Box<dyn Separator>,
+}
+
+/// What a separation holds at its peak, per frame: the mix twice and the four stems twice, in 32-bit stereo.
+const JOB_BYTES_PER_FRAME: u64 = 80;
+
+/// The longest track separated on a computer with `ram` bytes: half of it may go to the job, so that a set playing
+/// beside it never starts to swap.
+fn longest_frames(ram: u64) -> u64 {
+    ram / 2 / JOB_BYTES_PER_FRAME
+}
+
+fn ram_bytes() -> u64 {
+    // SAFETY: two plain queries.
+    let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    if pages > 0 && size > 0 { pages as u64 * size as u64 } else { 8 << 30 }
 }
 
 static GLOBAL: OnceLock<Arc<Service>> = OnceLock::new();
@@ -256,9 +275,13 @@ impl Service {
     }
 
     pub fn start(cfg: Config) -> Arc<Service> {
-        let s = Arc::new(Service { cfg, st: Mutex::new(State::default()), cv: Condvar::new(), cancel_flag: AtomicI32::new(0) });
+        Service::start_with(cfg, || Box::new(NativeSeparator { model: None }))
+    }
+
+    fn start_with(cfg: Config, make: fn() -> Box<dyn Separator>) -> Arc<Service> {
+        let s = Arc::new(Service { cfg, st: Mutex::new(State::default()), cv: Condvar::new(), cancel_flag: AtomicI32::new(0), make });
         {
-            let mut st = s.st.lock().unwrap();
+            let mut st = s.lock();
             st.worker.state = "stopped".into();
             st.worker.runtime = "native".into();
             st.worker.model = s.cfg.model.clone();
@@ -272,6 +295,11 @@ impl Service {
         s
     }
 
+    /// The state, also after a panic somewhere with it in hand.
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn config(&self) -> &Config {
         &self.cfg
     }
@@ -280,8 +308,11 @@ impl Service {
         Ok(self.cfg.cache_dir.join(cache_key(path)?))
     }
 
-    /// Meta of a track whose stems are all in the cache.
+    /// Meta of a track whose stems are all in the cache (and not known to be damaged).
     pub fn cached(&self, path: &Path) -> Option<Meta> {
+        if self.lock().bad.contains(path) {
+            return None;
+        }
         let dir = self.track_dir(path).ok()?;
         let meta: Meta = serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()?;
         if meta.version != META_VERSION || !STORED.iter().all(|k| dir.join(format!("{k}.flac")).is_file()) {
@@ -299,7 +330,7 @@ impl Service {
         if self.cached(path).is_some() {
             return Ok(());
         }
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.lock();
         st.errors.remove(path);
         if st.running.as_ref().is_some_and(|r| r.0 == path) {
             return Ok(());
@@ -326,23 +357,24 @@ impl Service {
         paths.iter().filter(|p| self.cached(p).is_none() && self.prepare(p, false).is_ok()).count()
     }
 
-    /// Cancel one queued track, or (None) everything: the queue, and the running job (it stops
-    /// at the next segment batch; the model stays loaded).
+    /// The tracks that are on a deck now, waiting for their stems.
+    fn awaited(&self) -> HashSet<PathBuf> {
+        let waiting: Vec<_> = self.lock().wants.iter().flatten().filter(|w| w.info.state == "waiting")
+            .map(|w| (w.engine.clone(), w.info.deck, w.gen, PathBuf::from(&w.info.path))).collect();
+        waiting.into_iter().filter(|(e, d, gen, _)| e.upgrade().is_some_and(|e| e.deck_load_info(*d).2 == *gen)).map(|w| w.3).collect()
+    }
+
+    /// Cancel one track, or (None) everything but what a deck is waiting for: queued ones, and the running job (it
+    /// stops at the next segment batch; the model stays loaded).
     pub fn cancel(&self, path: Option<&Path>) {
-        let mut st = self.st.lock().unwrap();
-        match path {
-            Some(p) => {
-                st.queue.retain(|q| q != p);
-                st.on_demand.remove(p);
-            }
-            None => {
-                st.queue.clear();
-                st.on_demand.clear();
-                if st.running.is_some() {
-                    st.cancel_running = true;
-                    self.cancel_flag.store(1, Ordering::SeqCst);
-                }
-            }
+        let awaited = if path.is_none() { self.awaited() } else { HashSet::new() };
+        let goes = |q: &PathBuf| path.map_or(!awaited.contains(q), |p| q == p);
+        let mut st = self.lock();
+        st.queue.retain(|q| !goes(q));
+        st.on_demand.retain(|q| !goes(q));
+        if st.running.as_ref().is_some_and(|r| goes(&r.0)) {
+            st.cancel_running = true;
+            self.cancel_flag.store(1, Ordering::SeqCst);
         }
         self.cv.notify_all();
     }
@@ -351,23 +383,23 @@ impl Service {
     /// for on demand (Prepare stems, auto-prepare on load) still run. A job already running
     /// finishes. Resuming starts the queue again.
     pub fn set_paused(&self, paused: bool) {
-        self.st.lock().unwrap().paused = paused;
+        self.lock().paused = paused;
         self.cv.notify_all();
     }
 
     /// [perflib] While any deck plays, background (batch) jobs wait, exactly like analysis: the track being separated
     /// finishes (its work is kept), nothing new starts; on-demand jobs (a deck waiting for its stems) still run.
     pub fn set_held(&self, held: bool) {
-        self.st.lock().unwrap().held = held;
+        self.lock().held = held;
         self.cv.notify_all();
     }
 
     pub fn held(&self) -> bool {
-        self.st.lock().unwrap().held
+        self.lock().held
     }
 
     pub fn paused(&self) -> bool {
-        self.st.lock().unwrap().paused
+        self.lock().paused
     }
 
     /// Delete a track's cached stems.
@@ -376,12 +408,14 @@ impl Service {
         if dir.starts_with(&self.cfg.cache_dir) && dir.is_dir() {
             std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
         }
-        self.st.lock().unwrap().cache = None;
+        let mut st = self.lock();
+        st.cache = None;
+        st.bad.remove(path);
         Ok(())
     }
 
     pub fn track_status(&self, path: &Path) -> TrackStatus {
-        let st = self.st.lock().unwrap();
+        let st = self.lock();
         if let Some((p, stage, prog, _)) = &st.running {
             if p == path {
                 return TrackStatus { state: "running".into(), progress: *prog, stage: Some(stage.clone()), error: None, meta: None };
@@ -402,12 +436,12 @@ impl Service {
     }
 
     pub fn status(&self) -> Status {
-        let need_scan = self.st.lock().unwrap().cache.is_none();
+        let need_scan = self.lock().cache.is_none();
         if need_scan {
             let c = scan_cache(&self.cfg.cache_dir);
-            self.st.lock().unwrap().cache = Some(c);
+            self.lock().cache = Some(c);
         }
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.lock();
         if st.worker.weights_bytes == 0 {
             st.worker.weights_bytes = dir_bytes(&self.cfg.models_dir);
         }
@@ -434,7 +468,7 @@ impl Service {
     pub fn want_on_deck(self: &Arc<Self>, engine: &Arc<Engine>, deck: u8, path: &Path, gen: u64, auto_prepare: bool) {
         let d = (deck as usize).min(perform_engine::command::DECKS - 1);
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.wants[d] = Some(Want {
                 engine: Arc::downgrade(engine),
                 gen,
@@ -452,7 +486,7 @@ impl Service {
     pub fn attach_if_wanted(self: &Arc<Self>, path: &Path) {
         for d in 0..perform_engine::command::DECKS {
             let hit = {
-                let st = self.st.lock().unwrap();
+                let st = self.lock();
                 st.wants[d].as_ref().is_some_and(|w| Path::new(&w.info.path) == path && w.info.state == "waiting")
             };
             if hit {
@@ -462,7 +496,7 @@ impl Service {
     }
 
     fn set_want(&self, d: usize, gen: u64, f: impl FnOnce(&mut DeckWant)) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.lock();
         if let Some(w) = st.wants[d].as_mut() {
             if w.gen == gen {
                 f(&mut w.info);
@@ -472,7 +506,7 @@ impl Service {
 
     fn start_attach(self: &Arc<Self>, d: usize) {
         let (engine, gen, path) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let Some(w) = st.wants[d].as_mut() else { return };
             if w.info.state != "waiting" {
                 return;
@@ -523,21 +557,23 @@ impl Service {
     pub fn load_set(&self, path: &Path, sample_rate: u32) -> Result<StemSet, String> {
         let meta = self.cached(path).ok_or("stems are not prepared")?;
         let dir = self.track_dir(path)?;
-        load_set_from_dir(&dir, &meta, sample_rate)
+        load_set_from_dir(&dir, &meta, sample_rate).map_err(|e| {
+            let e = format!("the saved stems are damaged, prepare them again ({e})");
+            let mut st = self.lock();
+            st.bad.insert(path.to_path_buf());
+            st.errors.insert(path.to_path_buf(), e.clone());
+            e
+        })
     }
 
     // -------------------------------------------------------------- the job runner
 
     fn set_progress(&self, stage: &str, p: f64) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.lock();
         if let Some(r) = st.running.as_mut() {
             r.1 = stage.into();
             r.2 = p;
         }
-    }
-
-    fn separator(&self) -> Box<dyn Separator> {
-        Box::new(NativeSeparator { model: None })
     }
 
     fn run_job(&self, sep: &mut dyn Separator, path: &Path, id: u64) -> Result<Meta, String> {
@@ -547,6 +583,11 @@ impl Service {
         self.set_progress("decode", 0.0);
         // Same decoder as the deck: the stems line up with what it plays.
         let dec = decode_file(path)?;
+        let minutes = |frames: u64, rate: u32| frames / rate.max(1) as u64 / 60;
+        let (long, longest) = (minutes(dec.samples.len() as u64 / 2, dec.sample_rate), minutes(longest_frames(ram_bytes()), MODEL_RATE));
+        if long > longest {
+            return Err(format!("too long for stems on this computer: {long} minutes, and its memory is enough for {longest}"));
+        }
         let source_rate = dec.sample_rate;
         let pcm = resample_stereo_parallel(&dec.samples, source_rate, MODEL_RATE)?;
         drop(dec);
@@ -555,7 +596,7 @@ impl Service {
         self.set_progress("separate", 0.05);
         if let Err(e) = sep.ensure(self) {
             // A runtime problem (weights, library, GPU), not this track's: show it on the service.
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.worker.state = "error".into();
             st.worker.error = Some(e.clone());
             return Err(e);
@@ -570,7 +611,7 @@ impl Service {
             .iter()
             .map(|(k, v)| (if k == "other" { "inst".to_string() } else { k.clone() }, *v))
             .collect();
-        let device = self.st.lock().unwrap().worker.device.clone();
+        let device = self.lock().worker.device.clone();
         let meta = Meta {
             version: META_VERSION,
             path: path.display().to_string(),
@@ -608,7 +649,7 @@ impl Service {
         if std::env::var_os("SUMMIT_STEMS_NO_DOWNLOAD").is_some() {
             return Err(format!("model weights missing in {} (downloads are off)", dir.display()));
         }
-        self.st.lock().unwrap().worker.state = "downloading".into();
+        self.lock().worker.state = "downloading".into();
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for (name, size, sha) in WEIGHTS {
             if ok(name, size) {
@@ -666,13 +707,13 @@ impl Separator for NativeSeparator {
             }
         }
         {
-            let mut st = svc.st.lock().unwrap();
+            let mut st = svc.lock();
             st.worker.state = "starting".into();
         }
         let t0 = Instant::now();
         let (info, lib) = native::runtime_info()?;
         let model = native::Model::load(&weights)?;
-        let mut st = svc.st.lock().unwrap();
+        let mut st = svc.lock();
         st.worker.state = "ready".into();
         st.worker.error = None;
         st.worker.model = DEFAULT_MODEL.into();
@@ -809,7 +850,7 @@ fn runner(weak: Weak<Service>) {
     loop {
         let Some(s) = weak.upgrade() else { break };
         let path = {
-            let mut st = s.st.lock().unwrap();
+            let mut st = s.lock();
             loop {
                 // While paused (live mode), only on-demand jobs start.
                 let pick = if st.paused || st.held {
@@ -828,7 +869,7 @@ fn runner(weak: Weak<Service>) {
                     s.cancel_flag.store(0, Ordering::SeqCst);
                     break Some(p);
                 }
-                let (g, _) = s.cv.wait_timeout(st, Duration::from_millis(500)).unwrap();
+                let (g, _) = s.cv.wait_timeout(st, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner());
                 st = g;
                 if Arc::strong_count(&s) <= 1 {
                     break None;
@@ -837,12 +878,18 @@ fn runner(weak: Weak<Service>) {
         };
         let Some(path) = path else { break };
         id += 1;
-        let sp = sep.get_or_insert_with(|| s.separator());
+        let sp = sep.get_or_insert_with(|| (s.make)());
         let t0 = Instant::now();
-        let res = s.run_job(sp.as_mut(), &path, id);
-        let loaded = sp.loaded();
+        // A crash in one job is that track's error; the next job gets a new separator.
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run_job(sp.as_mut(), &path, id)));
+        let crashed = res.is_err();
+        let res = res.unwrap_or_else(|_| Err("the separation crashed on this track".into()));
+        let loaded = !crashed && sp.loaded();
+        if crashed {
+            sep = None;
+        }
         {
-            let mut st = s.st.lock().unwrap();
+            let mut st = s.lock();
             st.running = None;
             if !loaded && st.worker.state == "ready" {
                 st.worker.state = "stopped".into();
@@ -859,6 +906,7 @@ fn runner(weak: Weak<Service>) {
             };
             match &res {
                 Ok(m) => {
+                    st.bad.remove(&path);
                     if let Some(c) = st.cache.as_mut() {
                         c.tracks += 1;
                         c.bytes += m.bytes;
@@ -892,6 +940,9 @@ pub fn load_set_from_dir(dir: &Path, meta: &Meta, sample_rate: u32) -> Result<St
                 sc.spawn(move || -> Result<Vec<f32>, String> {
                     qos::set(q);
                     let d = decode_file(&p)?;
+                    if d.damaged > 0.0 || d.sample_rate == meta.sample_rate && d.samples.len() as u64 / 2 != meta.frames {
+                        return Err(format!("{k}.flac"));
+                    }
                     let mut s = if d.sample_rate == sample_rate {
                         d.samples
                     } else {
@@ -936,4 +987,133 @@ fn scan_cache(dir: &Path) -> CacheInfo {
         }
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use perform_engine::OutputConfig;
+
+    /// No model: silent stems; crashes on a track called "crash", and waits at one called "slow" until cancelled.
+    struct Fake;
+    impl Separator for Fake {
+        fn ensure(&mut self, _: &Service) -> Result<(), String> {
+            Ok(())
+        }
+        fn separate(&mut self, svc: &Service, pcm: Vec<f32>, dir: &Path, _: u64) -> Result<Separated, String> {
+            let name = svc.lock().running.as_ref().unwrap().0.file_name().unwrap().to_string_lossy().into_owned();
+            if name.contains("crash") {
+                panic!("a crash in the separator");
+            }
+            let t0 = Instant::now();
+            while name.contains("slow") && t0.elapsed() < Duration::from_millis(1500) {
+                if svc.cancel_flag.load(Ordering::SeqCst) != 0 {
+                    return Err("cancelled".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let quiet = vec![0.1f32; pcm.len() / 2];
+            for k in STORED {
+                write_flac(&dir.join(format!("{k}.flac")), &quiet, &quiet, 1.0)?;
+            }
+            Ok(Separated { model: "fake".into(), separate_ms: 0.0, encode_ms: 0.0, scale: 1.0, residual_db: 0.0, levels_db: BTreeMap::new() })
+        }
+        fn loaded(&self) -> bool {
+            true
+        }
+    }
+
+    struct Rig {
+        dir: PathBuf,
+        svc: Arc<Service>,
+    }
+    impl Rig {
+        fn new(name: &str) -> Rig {
+            let dir = std::env::temp_dir().join(format!("summit-stems-unit-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let cfg = Config { cache_dir: dir.join("cache"), models_dir: dir.join("models"), model: "fake".into() };
+            Rig { svc: Service::start_with(cfg, || Box::new(Fake)), dir }
+        }
+        /// A second of a quiet tone.
+        fn song(&self, name: &str) -> PathBuf {
+            let p = self.dir.join(format!("{name}.flac"));
+            let l: Vec<f32> = (0..44100).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+            write_flac(&p, &l, &l, 1.0).unwrap();
+            p
+        }
+        fn until(&self, p: &Path, state: &str) -> TrackStatus {
+            let t0 = Instant::now();
+            loop {
+                let s = self.svc.track_status(p);
+                if s.state == state {
+                    return s;
+                }
+                assert!(t0.elapsed() < Duration::from_secs(20), "still {} ({:?}), not {state}", s.state, s.error);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_crash_in_one_job_leaves_the_others_running() {
+        let r = Rig::new("crash");
+        let (bad, good) = (r.song("crash"), r.song("good"));
+        r.svc.prepare(&bad, true).unwrap();
+        assert!(r.until(&bad, "error").error.unwrap().contains("crashed"));
+        r.svc.prepare(&good, true).unwrap();
+        r.until(&good, "ready");
+    }
+
+    #[test]
+    fn damaged_saved_stems_can_be_prepared_again() {
+        let r = Rig::new("damaged");
+        let song = r.song("song");
+        r.svc.prepare(&song, true).unwrap();
+        r.until(&song, "ready");
+        r.svc.load_set(&song, 44100).unwrap();
+        // Cut short on the disk.
+        let f = r.svc.track_dir(&song).unwrap().join("drums.flac");
+        let b = std::fs::read(&f).unwrap();
+        std::fs::write(&f, &b[..b.len() / 2]).unwrap();
+        assert!(r.svc.load_set(&song, 44100).is_err());
+        assert!(r.until(&song, "error").error.unwrap().contains("damaged"));
+        r.svc.prepare(&song, true).unwrap();
+        r.until(&song, "ready");
+        r.svc.load_set(&song, 44100).unwrap();
+    }
+
+    #[test]
+    fn cancel_all_keeps_what_a_deck_waits_for() {
+        let r = Rig::new("cancel");
+        let e = Arc::new(Engine::new(OutputConfig::null(44100)).unwrap());
+        let (busy, deck, batch) = (r.song("slow batch"), r.song("deck"), r.song("batch"));
+        r.svc.prepare(&busy, false).unwrap();
+        r.until(&busy, "running");
+        r.svc.prepare(&batch, false).unwrap();
+        let gen = e.load_with_gen(0, deck.to_str().unwrap(), None).unwrap();
+        r.svc.want_on_deck(&e, 0, &deck, gen, true);
+        assert_eq!(r.svc.track_status(&deck).state, "queued");
+        r.svc.cancel(None);
+        assert_eq!(r.until(&busy, "error").error.as_deref(), Some("cancelled"));
+        assert_eq!(r.svc.track_status(&batch).state, "none");
+        r.until(&deck, "ready");
+        // One track by name is stopped even while it runs.
+        r.svc.prepare(&busy, true).unwrap();
+        r.until(&busy, "running");
+        r.svc.cancel(Some(&busy));
+        assert_eq!(r.until(&busy, "error").error.as_deref(), Some("cancelled"));
+    }
+
+    #[test]
+    fn the_longest_track_follows_the_memory() {
+        let minutes = |gb: u64| longest_frames(gb << 30) / MODEL_RATE as u64 / 60;
+        assert_eq!((minutes(8), minutes(16), minutes(64)), (20, 40, 162));
+        assert!(ram_bytes() > 1 << 30);
+    }
 }
