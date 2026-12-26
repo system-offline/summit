@@ -88,12 +88,19 @@ extension LightModel {
 
     /// A deck was loaded or started from the Lighting screen while lighting is off: turn it on so the stage, the
     /// timeline and builds follow what's playing. Output stays as chosen (never hardware picked here).
+    /// Not after the user turned it off: Off stays off, also after a restart, until they turn it on.
     func autoOn() {
-        guard !isOn, !starting else { return }
+        guard !isOn, !starting, !Self.keptOff else { return }
         turnOn()
         if isOn {
             app?.toasts.show(L("light.autoOn", en: "Lighting on: following your decks"))
         }
+    }
+
+    /// The user turned the lights off and hasn't turned them on since.
+    static var keptOff: Bool {
+        get { UserDefaults.standard.bool(forKey: "light.keptOff") }
+        set { if !isSnapshot { UserDefaults.standard.set(newValue, forKey: "light.keptOff") } }
     }
 
     // MARK: follow source

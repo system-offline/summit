@@ -620,6 +620,7 @@ final class LightModel {
         if let v = l.venue() { venue = v }
         liveSource = VizEngineSource(engine: e)
         isOn = true
+        Self.keptOff = false
         starting = false
         for d in 0..<min(Lighting.decks, perf.trackIDs.count) { if let id = perf.trackIDs[d] { _ = try? l.loadSavedShow(deck: d, trackId: id) } }
         startPolling()
@@ -629,6 +630,7 @@ final class LightModel {
     /// Off: render thread joined, output blacked out and closed, shows freed. Nothing lighting-related runs after.
     func turnOff() {
         guard isOn else { return }
+        Self.keptOff = true
         LightRigModel.shared.stopCheck()   // [rig]
         holding = false; holdIDs = []; lastLook = [:]; openError = nil; applied = .none; outputNoticeDismissed = false   // [rig]
         seenSettings = nil

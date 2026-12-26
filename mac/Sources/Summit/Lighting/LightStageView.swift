@@ -480,7 +480,10 @@ struct LStageDarkText: View {
 @MainActor final class LOffCardView: PKView {
     static let width: CGFloat = 452
     private let titleText = L("light.offOverlay", en: "Lighting is off · this is a demo preview")
-    private let subText = L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colors follow the decks. Playing a track here turns it on too.")
+    private var subText: String {
+        LightModel.keptOff ? L("light.offOverlay.kept", en: "You turned it off, so it stays off until you turn it on. Then your tracks' shows, builds and colors follow the decks.")
+            : L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colors follow the decks. Playing a track here turns it on too.")
+    }
     private let buttonText = L("light.turnOn", en: "Turn Lighting On")
     private let titleFont = PKFont.body(15, .medium), subFont = PKFont.body(11), buttonFont = PKFont.label(11)
     private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }

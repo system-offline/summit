@@ -15,7 +15,7 @@ extension UIQA {
             #expect(LightModel.dataDir.path.contains("summit-uiqa"), "not the scratch folder: \(LightModel.dataDir.path)")
             guard LightModel.dataDir.path.contains("summit-uiqa") else { return }
             let d = UserDefaults.standard
-            let keep = ["light.panelWidth", "light.side", "light.view", "light.pixelBars", LightRigPrefs.key].map { ($0, d.object(forKey: $0)) }
+            let keep = ["light.panelWidth", "light.side", "light.view", "light.pixelBars", "light.keptOff", LightRigPrefs.key].map { ($0, d.object(forKey: $0)) }
             let m = LightModel.shared
             LightModel.outputLockedForTests = true
             defer {
@@ -48,6 +48,21 @@ extension UIQA {
     private func show(_ id: String, edited: Bool, bpm: Double = 120) -> Data {
         let edit = edited ? #","edit":{"version":1,"parent":0,"edited_at":1,"base_generator":"summit-autoscript","base_seed":1,"base_style":"club","ops":1}"# : ""
         return Data(#"{"version":1,"meta":{"track_id":"\#(id)","title":"T","bpm":\#(bpm),"duration_ms":120000,"generator":"summit-autoscript","style":"club","seed":1},"timebase":"beats","sections":[{"start":0,"end":64,"kind":"intro","label":"Intro","energy":0.4,"why":""},{"start":64,"end":240,"kind":"drop","label":"Drop","energy":1,"why":""}],"tracks":[{"group":"wedges","cues":[{"start":0,"end":240,"intensity":1,"color":{"r":255,"g":0,"b":0}}]}]\#(edit)}"#.utf8)
+    }
+
+    // L20
+    @Test func offStaysOffUntilTurnedOn() async throws {
+        try await with { app, h, m in
+            LightModel.keptOff = false
+            m.autoOn(); h.pump(0.1)
+            #expect(m.isOn, "never turned off: the lights come on with the decks")
+            m.toggle(); h.pump(0.1)
+            #expect(!m.isOn && LightModel.keptOff)
+            m.autoOn(); h.pump(0.1)
+            #expect(!m.isOn, "a deck turned the lights on again")
+            m.toggle(); h.pump(0.1)
+            #expect(m.isOn && !LightModel.keptOff)
+        }
     }
 
     // D135, D136
