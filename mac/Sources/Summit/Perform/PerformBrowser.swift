@@ -441,7 +441,7 @@ struct PerformBrowserPane: View {
         let shiftRef = shift.reference(model, library)   // [shift-match]
         VStack(spacing: 0) {
             header(shiftRef)
-            PerformShiftBar(model: model, state: state)   // [shift-match] pinned track / "Match tempo, keylock off"
+            PerformShiftBar(model: model, state: state, offered: false)   // [shift-match] pinned track
             if state.tagFilter.isActive {   // [tagui] active tag / BPM filters
                 Hairline(color: Tokens.lineSoft)
                 TrackFilterChips(filter: $state.tagFilter)
@@ -473,6 +473,7 @@ struct PerformBrowserPane: View {
                 if rows.isEmpty && !state.isComputing { emptyState(editable: editable) }
             }
             .uiAnchor("br.table")
+            PerformShiftBar(model: model, state: state, pin: false)   // "Match tempo, keylock off": under the list, no row moves
             Hairline()
             footer(rows.count, editable: editable, canReorder: canReorder)
         }
