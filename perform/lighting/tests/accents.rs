@@ -363,8 +363,8 @@ fn on_pixel_bars_a_dash_is_a_band_of_segments_over_the_pattern() {
             assert_eq!(brighter[3] - brighter[0], 3);
             for k in (0..16).filter(|k| !brighter.contains(k)) {
                 assert!(sum(&with[k]) <= sum(&without[k]) + 3, "segment {k} outside the dash got brighter");
-                // ducked, not black: the pattern underneath is still there
-                assert!(sum(&without[k]) == 0 || sum(&with[k]) > 0, "segment {k} went black");
+                // ducked, not black: the pattern underneath is still there (ignoring 1-bit u8 rounding at the floor)
+                assert!(sum(&without[k]) <= 3 || sum(&with[k]) > 0, "segment {k} went black");
             }
         }
         // 1 ms before the accent: identical to the show without accents

@@ -440,8 +440,10 @@ fn groove(fx: &MotionFx, tb: f64, x: f32) -> (f32, i64) {
 /// the origin.
 fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
     let centred = fx.shape.centred() || fx.mirror;
-    // a mirrored picture has half the room: the head is twice as wide in path units
-    let w = (fx.width.clamp(0.02, 1.0) * if centred { 2.0 } else { 1.0 }).min(1.0);
+    // a mirrored picture has half the room: the head is twice as wide in path units.
+    // Snap mode widens narrow heads so stepped architectural blocks punch cleanly on drops.
+    let base_w = if fx.snap { fx.width.max(0.28) } else { fx.width };
+    let w = (base_w.clamp(0.02, 1.0) * if centred { 2.0 } else { 1.0 }).min(1.0);
     let cp = cycles(fx, tb);
     let cyc = cp.floor();
     let ph = (cp - cyc) as f32;

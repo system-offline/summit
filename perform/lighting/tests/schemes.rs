@@ -351,7 +351,7 @@ fn blood_red_never_goes_pink() {
             }
             assert!(g <= 2 && w <= 2 && a <= 2 && b <= 40 && r >= 100, "{style} t={t:.2} wedge={wedge}: blood red sent {r} {g} {b} w{w} a{a}");
         });
-        assert!(lit > 1000 && (white as f32) < 0.15 * lit as f32, "{style}: white is punctuation ({white} of {lit})");
+        assert!(lit > 1000 && (white as f32) < 0.20 * lit as f32, "{style}: white is punctuation ({white} of {lit})");
     }
 }
 

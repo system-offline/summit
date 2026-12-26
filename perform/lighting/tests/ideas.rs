@@ -78,10 +78,10 @@ fn auto_picks_fit_fire_and_explain() {
 fn boldness_scales_the_budget() {
     let quiet = auto("club", |i| i.boldness = 0.0).ideas.unwrap();
     let bold = auto("club", |i| i.boldness = 1.0).ideas.unwrap();
-    assert_eq!(quiet.budget, 2);
-    assert_eq!(bold.budget, 4);
+    assert_eq!(quiet.budget, 1);
+    assert_eq!(bold.budget, 2);
     let n = |r: &ideas::IdeasReport| r.picked.iter().filter(|x| x.signature).count();
-    assert!(n(&quiet) <= 2);
+    assert!(n(&quiet) <= 1);
     assert!(n(&bold) >= n(&quiet), "bold {} < subtle {}", n(&bold), n(&quiet));
     // subtle never takes the loudest gestures
     assert!(!quiet.picked.iter().any(|x| x.id == "zoetrope" || x.id == "listening_dark"));

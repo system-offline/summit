@@ -379,7 +379,7 @@ impl Director {
             en,
             kit,
             seed,
-            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, 0.65) * en.motion_share,
+            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, 0.85) * en.motion_share,
             base: (if half || a.bpm > 150.0 { 8.0 } else { 4.0 }) * en.period,
             chase_speed: p.chase_speed.clamp(0.25, 4.0),
             shape: m.shape,

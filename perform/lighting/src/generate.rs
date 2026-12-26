@@ -1226,10 +1226,15 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // impacts (not on a drop downbeat): short white hit that decays over a beat
     if strobe >= 0.6 {
         let drop_starts: Vec<f64> = show.sections.iter().filter(|s| s.kind == SectionKind::Drop).map(|s| s.start).collect();
+        let intro_spans: Vec<(f64, f64)> = if p.dark_intro {
+            show.sections.iter().filter(|s| s.kind == SectionKind::Intro).map(|s| (s.start, s.end)).collect()
+        } else {
+            vec![]
+        };
         let mut n = 0;
         for &t in &a.impacts {
             let b = (a.beat_at(t) - a.downbeat_phase as f64).round();
-            if drop_starts.iter().any(|d| (d - b).abs() < 2.0) {
+            if drop_starts.iter().any(|d| (d - b).abs() < 2.0) || intro_spans.iter().any(|&(s, e)| b >= s && b < e) {
                 continue;
             }
             let mut c = cue(b, b + 1.0, WHITE, master);

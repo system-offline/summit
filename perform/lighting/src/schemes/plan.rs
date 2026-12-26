@@ -832,7 +832,8 @@ fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, p: &SchemeParams) {
                 fx.pattern,
                 P::Waterfall | P::Matrix | P::Fire | P::Plasma | P::Kaleido | P::Helix | P::Comet | P::Bounce | P::Shockwave | P::Spectrum | P::Sparks | P::Particles | P::Meter
             );
-            let keep_white = s.kind == SchemeKind::Whites || !blends;
+            let hue_white = s.contrast.id == "white" || s.contrast.id == "warm_white";
+            let keep_white = s.kind == SchemeKind::Whites || (hue_white && !blends);
             if fx.colors.is_empty() {
                 fx.colors = if keep_white {
                     vec![s.base.target, s.punct.target]
