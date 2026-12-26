@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>A map of your music library, arranged by how the tracks actually sound.</b><br>
-  Explore it, search it by vibe, build playlists and DJ sets, and take it with you on your phone.
+  Explore it, search it by vibe, and build playlists and DJ sets.
 </p>
 
 <p align="center">
