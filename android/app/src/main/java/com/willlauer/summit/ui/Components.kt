@@ -44,18 +44,18 @@ fun fmtLong(s: Int): String { val h = s / 3600; val m = (s % 3600) / 60; return 
 
 /** Cover art, over a glow in the track's cluster colour (which is all you see when a file has no artwork). */
 @Composable
-fun Art(i: Int, size: Dp, modifier: Modifier = Modifier, corner: Dp = 8.dp, @Suppress("UNUSED_PARAMETER") px: Int = 0) {
+fun Art(id: String, size: Dp, modifier: Modifier = Modifier, corner: Dp = 8.dp, @Suppress("UNUSED_PARAMETER") px: Int = 0) {
     val app = LocalApp.current
-    val space = app.repo.spaceData()
+    val space by app.repo.space.collectAsStateWithLifecycle()
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
-    val c = Color(space?.colorOf(i) ?: 0xFF3EE6FF.toInt())
+    val c = Color(lib.colorIn(lib.spaces[space], id) ?: 0xFF3EE6FF.toInt())
     Box(modifier.size(size).clip(if (corner >= 16.dp) PxBig else if (corner >= 8.dp) Px else PxSmall)
         .background(Brush.linearGradient(listOf(c.copy(alpha = .55f), Color(0xFF11111B), c.copy(alpha = .25f))))) {
         Icon(PI.Note, null, Modifier.align(Alignment.Center).size(size * 0.4f), tint = c.copy(alpha = .7f))
         // Pixel look: one source pixel per pixel unit, scaled up without smoothing. Classic: sharp art.
         val pixel = LookState.current.pixel
         val px = if (pixel) (size / P).toInt().coerceIn(16, 200) else if (size > 120.dp) 768 else if (size > 50.dp) 256 else 128
-        AsyncImage(model = app.repo.api.artUrl(lib.tracks[i].id, px), contentDescription = null, contentScale = ContentScale.Crop,
+        AsyncImage(model = app.repo.api.artUrl(id, px), contentDescription = null, contentScale = ContentScale.Crop,
             filterQuality = if (pixel) androidx.compose.ui.graphics.FilterQuality.None else androidx.compose.ui.graphics.FilterQuality.Low, modifier = Modifier.fillMaxSize())
     }
 }
@@ -64,14 +64,15 @@ fun Art(i: Int, size: Dp, modifier: Modifier = Modifier, corner: Dp = 8.dp, @Sup
 @Composable
 fun Mosaic(p: Playlist, size: Dp, corner: Dp = 10.dp) {
     val app = LocalApp.current
-    val idxs = remember(p.ids) { app.repo.idxs(p).take(4) }
+    val lib by app.repo.lib.collectAsStateWithLifecycle()
+    val ids = remember(p.ids, lib) { p.ids.asSequence().filter { lib?.get(it) != null }.distinct().take(4).toList() }
     Box(Modifier.size(size).clip(Px).background(C.Raised)) {
         when {
-            idxs.isEmpty() -> Icon(PI.Queue, null, Modifier.align(Alignment.Center).size(size * .4f), tint = C.Faint)
-            idxs.size < 4 -> Art(idxs[0], size, corner = 0.dp)
+            ids.isEmpty() -> Icon(PI.Queue, null, Modifier.align(Alignment.Center).size(size * .4f), tint = C.Faint)
+            ids.size < 4 -> Art(ids[0], size, corner = 0.dp)
             else -> Column {
-                Row { Art(idxs[0], size / 2, corner = 0.dp, px = 128); Art(idxs[1], size / 2, corner = 0.dp, px = 128) }
-                Row { Art(idxs[2], size / 2, corner = 0.dp, px = 128); Art(idxs[3], size / 2, corner = 0.dp, px = 128) }
+                Row { Art(ids[0], size / 2, corner = 0.dp, px = 128); Art(ids[1], size / 2, corner = 0.dp, px = 128) }
+                Row { Art(ids[2], size / 2, corner = 0.dp, px = 128); Art(ids[3], size / 2, corner = 0.dp, px = 128) }
             }
         }
     }
@@ -79,7 +80,7 @@ fun Mosaic(p: Playlist, size: Dp, corner: Dp = 10.dp) {
 
 /** ＋ / ✓ for the playlist being built. */
 @Composable
-fun AddButton(i: Int) {
+fun AddButton(i: String) {
     val app = LocalApp.current
     val pls by app.repo.playlists.collectAsStateWithLifecycle()
     val active by app.repo.active.collectAsStateWithLifecycle()
@@ -98,7 +99,7 @@ fun AddButton(i: Int) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongRow(
-    i: Int, onClick: () -> Unit, modifier: Modifier = Modifier, number: Int? = null, playlistId: Int? = null,
+    i: String, onClick: () -> Unit, modifier: Modifier = Modifier, number: Int? = null, playlistId: Int? = null, nth: Int? = null,
     showAdd: Boolean = true, subtitle: String? = null, trailing: (@Composable () -> Unit)? = null,
 ) {
     val app = LocalApp.current
@@ -110,11 +111,11 @@ fun SongRow(
     val pls by app.repo.playlists.collectAsStateWithLifecycle()
     val active by app.repo.active.collectAsStateWithLifecycle()
     val dim = remember(pls, active, i) { playlistId == null && app.repo.inActive(i) }
-    val t = lib.tracks[i]
+    val t = lib[i] ?: return
     val playing = now.first
     Row(
         modifier.fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = { app.sheet = Sheet.Track(i, playlistId) })
+            .combinedClickable(onClick = onClick, onLongClick = { app.sheet = Sheet.Track(i, playlistId, nth) })
             .background(if (playing) C.Cyan.copy(alpha = .07f) else Color.Transparent)
             .padding(start = S.Edge, end = 0.dp, top = S.Xs, bottom = S.Xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -132,7 +133,7 @@ fun SongRow(
         }
         if (trailing != null) trailing()
         if (showAdd) AddButton(i)
-        IconButton(onClick = { app.sheet = Sheet.Track(i, playlistId) }) { Icon(PI.More, "More", tint = C.Faint) }
+        IconButton(onClick = { app.sheet = Sheet.Track(i, playlistId, nth) }) { Icon(PI.More, "More", tint = C.Faint) }
     }
 }
 

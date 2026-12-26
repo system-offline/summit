@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.willlauer.summit.data.Library
 import com.willlauer.summit.data.SpaceData
 import com.willlauer.summit.map.GalaxyView
 import kotlinx.coroutines.launch
@@ -85,10 +86,10 @@ private fun constellationsFor(s: SpaceData): List<Constellation> {
     }
 }
 
-private fun colorsFor(s: SpaceData, mode: String, lib: com.willlauer.summit.data.Library): IntArray = IntArray(s.n) { i ->
+private fun colorsFor(s: SpaceData, mode: String, lib: Library): IntArray = IntArray(s.n) { i ->
     when (mode) {
         "family" -> s.familyHue(s.family[i])
-        "bpm" -> bpmColor(lib.tracks[i].bpm)
+        "bpm" -> bpmColor(lib.tracks.getOrNull(i)?.bpm)
         else -> s.colorOf(i)
     }
 }
@@ -104,11 +105,15 @@ private fun bpmColor(bpm: Int?): Int {
 
 class MapUi {  // survives leaving the Map tab
     var view by mutableStateOf<GalaxyView?>(null)
-    var selected by mutableStateOf<Int?>(null)
-    var nbrs by mutableStateOf<List<Int>>(emptyList())
+    var selected by mutableStateOf<String?>(null)
+    var nbrs by mutableStateOf<List<String>>(emptyList())
     var color by mutableStateOf("cluster")
     var labels by mutableStateOf(true)
-    var shownKey: String? = null
+    /** What the view's points are now. A point's number means a song of [library] only, which can lag the app's library
+     *  for a moment after an update. */
+    var space by mutableStateOf<SpaceData?>(null)
+    var library: Library? = null
+    fun songAt(i: Int?) = i?.let { library?.tracks?.getOrNull(it)?.id }
 }
 
 @Composable
@@ -134,34 +139,45 @@ fun MapScreen(ui: MapUi, bottomPad: androidx.compose.ui.unit.Dp) {
         modifier = Modifier.fillMaxSize(),
         update = { v ->
             v.listener = object : GalaxyView.Listener {
-                override fun onTap(i: Int?, x: Float, y: Float) { ui.selected = i }
-                override fun onLongPress(i: Int) { ui.selected = i; app.add(i) }
+                override fun onTap(i: Int?, x: Float, y: Float) { ui.selected = ui.songAt(i) }
+                override fun onLongPress(i: Int) { val id = ui.songAt(i) ?: return; ui.selected = id; app.add(id) }
                 override fun onFrame() { frame = v.frameNo }
             }
         },
     )
     val gv = ui.view
 
-    // Space / colour changes morph the points; the first time, fit the whole map.
+    // Another space morphs the points (the first one: fit the whole map). An updated library puts them where they are
+    // now, without moving the camera.
     LaunchedEffect(gv, look) { gv?.setStyle(look.pixel, look.wind, look.skyTop.toArgb(), look.skyBottom.toArgb()) }
     LaunchedEffect(gv, space, ui.color, look) {
         val v = gv ?: return@LaunchedEffect
-        val key = "${space.key}:${ui.color}"
-        if (ui.shownKey?.substringBefore(':') != space.key) { v.setPositions(space.x, space.y, space.xyz, animate = ui.shownKey != null); v.fit() }
+        val was = ui.space
+        if (was !== space || v.n != space.n) {
+            v.setPositions(space.x, space.y, space.xyz, animate = was != null && ui.library === lib)
+            if (was?.key != space.key) v.fit()
+            ui.space = space; ui.library = lib
+        }
         v.setColors(colorsFor(space, ui.color, lib))
-        ui.shownKey = key
     }
     LaunchedEffect(gv, v3d) { gv?.set3D(v3d) }
     // Entering 3D: say how to move around it, briefly.
     var hint by remember { mutableStateOf(false) }
     LaunchedEffect(v3d) { if (v3d) { hint = true; kotlinx.coroutines.delay(5000) }; hint = false }
-    LaunchedEffect(ui.selected, spaceKey) { ui.nbrs = ui.selected?.let { repo.neighbors(it, 12) } ?: emptyList() }
-    LaunchedEffect(gv, focus) {
+    LaunchedEffect(ui.selected, lib) { if (ui.selected != null && lib[ui.selected] == null) ui.selected = null }
+    LaunchedEffect(ui.selected, spaceKey, lib) { ui.nbrs = ui.selected?.let { repo.neighbors(it, 12) } ?: emptyList() }
+    val point = { id: String? -> lib.byId[id]?.takeIf { it < space.n } }
+    val route = remember(focus, lib, space) { focus?.ids.orEmpty().mapNotNull(point) }
+    LaunchedEffect(gv, focus, space) {
         val v = gv ?: return@LaunchedEffect
         if (focus == null) { v.setAlpha(null); return@LaunchedEffect }
-        val a = FloatArray(v.n) { 0.1f }; focus.idxs.forEach { if (it in a.indices) a[it] = 1f }
+        val a = FloatArray(v.n) { 0.1f }; route.forEach { if (it in a.indices) a[it] = 1f }
         v.setAlpha(a)
-        if (focus.select != null) { ui.selected = focus.select; v.centerOn(focus.select) } else v.fit(idxs = focus.idxs.toIntArray())
+    }
+    LaunchedEffect(gv, focus) {
+        val v = gv ?: return@LaunchedEffect
+        if (focus == null) return@LaunchedEffect
+        if (focus.select != null) { ui.selected = focus.select; point(focus.select)?.let { v.centerOn(it) } } else if (route.isNotEmpty()) v.fit(idxs = route.toIntArray())
     }
 
     // ---- overlay: bright-star glints, route, rings, playing pulse, labels. Pixel look: all in whole pixel units. ----
@@ -180,7 +196,7 @@ fun MapScreen(ui: MapUi, bottomPad: androidx.compose.ui.unit.Dp) {
     Canvas(Modifier.fillMaxSize()) {
         frame  // redraw on every map frame
         val v = gv ?: return@Canvas
-        if (v.n == 0) return@Canvas
+        if (v.n == 0 || ui.space !== space || v.n != space.n) return@Canvas  // the points are still the ones before an update
         val px = look.pixel
         val u = if (px) P.toPx() else 1f
         val snap = { x: Float -> if (px) floor(x / u) * u else x }
@@ -205,23 +221,23 @@ fun MapScreen(ui: MapUi, bottomPad: androidx.compose.ui.unit.Dp) {
                 drawRect(C.Glacier.copy(alpha = .85f), Offset(x, y), Size(u, u))
             }
         }
-        if (focus != null && focus.path && focus.idxs.size > 1 && !px) {
+        if (focus != null && focus.path && route.size > 1 && !px) {
             val path = Path()
-            focus.idxs.forEachIndexed { k, i -> val s = v.screenOf(i); if (k == 0) path.moveTo(s[0], s[1]) else path.lineTo(s[0], s[1]) }
+            route.forEachIndexed { k, i -> val s = v.screenOf(i); if (k == 0) path.moveTo(s[0], s[1]) else path.lineTo(s[0], s[1]) }
             drawPath(path, Color.White.copy(alpha = .1f), style = Stroke(10.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             drawPath(path, Color.White.copy(alpha = .85f), style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-        } else if (focus != null && focus.path && focus.idxs.size > 1) {
+        } else if (focus != null && focus.path && route.size > 1) {
             pts.clear()
-            for (k in 1 until focus.idxs.size) cells(v.screenOf(focus.idxs[k - 1]), v.screenOf(focus.idxs[k]), pts)
+            for (k in 1 until route.size) cells(v.screenOf(route[k - 1]), v.screenOf(route[k]), pts)
             drawPoints(pts, PointMode.Points, C.Glacier.copy(alpha = .18f), strokeWidth = u * 4, cap = StrokeCap.Square)
             drawPoints(pts, PointMode.Points, C.Glacier, strokeWidth = u, cap = StrokeCap.Square)
         }
-        ui.nbrs.forEach { ring(it, 3.5f * u, Color.White.copy(alpha = .8f)) }
-        ps.current?.let { i ->
+        ui.nbrs.forEach { id -> point(id)?.let { ring(it, 3.5f * u, Color.White.copy(alpha = .8f)) } }
+        point(ps.current)?.let { i ->
             ring(i, 5 * u, Color.White, 1)
             if (ps.playing) ring(i, (5 + floor(pulse * 6)) * u, Color.White.copy(alpha = (1 - pulse) * .7f))
         }
-        ui.selected?.let { ring(it, 4.5f * u, C.Yellow, 1) }
+        point(ui.selected)?.let { ring(it, 4.5f * u, C.Yellow, 1) }
         if (ui.labels) {
             val z = v.zoomLevel
             val taken = ArrayList<FloatArray>()
@@ -295,7 +311,7 @@ fun MapScreen(ui: MapUi, bottomPad: androidx.compose.ui.unit.Dp) {
         AnimatedVisibility(ui.selected != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
             val i = ui.selected ?: return@AnimatedVisibility
             TrackCard(i, space, onClose = { ui.selected = null }, onPlay = {
-                scope.launch { val q = listOf(i) + repo.neighbors(i, 12); app.player.play(q, 0, "Similar to ${lib.tracks[i].name}") }
+                scope.launch { val q = listOf(i) + repo.neighbors(i, 12); app.player.play(q, 0, "Similar to ${lib[i]?.name}") }
             })
         }
     }
@@ -311,11 +327,12 @@ private fun RoundIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, des
 }
 
 @Composable
-private fun TrackCard(i: Int, space: SpaceData, onClose: () -> Unit, onPlay: () -> Unit) {
+private fun TrackCard(i: String, space: SpaceData, onClose: () -> Unit, onPlay: () -> Unit) {
     val app = LocalApp.current
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val liked by app.repo.liked.collectAsStateWithLifecycle()
-    val t = lib.tracks[i]
+    val t = lib[i] ?: return
+    val at = lib.byId[i]?.takeIf { it < space.n }
     Column(
         // docked, not floating: a solid strip with an accent hairline on top, like a sheet
         Modifier.fillMaxWidth().background(C.Panel).hairline(color = C.Tube.copy(alpha = .45f))
@@ -325,7 +342,7 @@ private fun TrackCard(i: Int, space: SpaceData, onClose: () -> Unit, onPlay: () 
             Art(i, 56.dp, corner = 12.dp)
             Spacer(Modifier.width(S.Md))
             Column(Modifier.weight(1f)) {
-                Text(space.groupName(i), style = MaterialTheme.typography.labelSmall, color = Color(space.colorOf(i)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (at != null) Text(space.groupName(at), style = MaterialTheme.typography.labelSmall, color = Color(space.colorOf(at)), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(t.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(listOfNotNull(t.by, t.bpm?.let { "$it BPM" }, t.key).joinToString(" · "), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

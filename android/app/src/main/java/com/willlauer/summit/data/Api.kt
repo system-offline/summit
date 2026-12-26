@@ -3,7 +3,9 @@ package com.willlauer.summit.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -20,7 +22,7 @@ import java.util.concurrent.TimeUnit
 class HttpError(val code: Int, val body: String) : Exception("HTTP $code")
 
 /** The Summit server's JSON API. [base] is e.g. https://my-mac.tailnet.ts.net or http://127.0.0.1:8766 (adb reverse). */
-class Api(val http: OkHttpClient, var base: String) {
+class Api(val http: OkHttpClient, @Volatile var base: String) {
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val JSON = "application/json".toMediaType()
 
@@ -50,10 +52,12 @@ class Api(val http: OkHttpClient, var base: String) {
     suspend fun folders(): List<Folder> = json.decodeFromString(call("GET", "/api/folders?lite=1"))
     /** [mode]: both | vibe (by sound only) | name. */
     suspend fun search(q: String, n: Int = 40, mode: String = "both"): List<SearchHit> =
-        json.decodeFromString(call("GET", "/api/search?q=${URLEncoder.encode(q, "UTF-8")}&n=$n&mode=$mode"))
-    suspend fun neighbors(i: Int, k: Int, space: String): List<Int> = json.decodeFromString(call("GET", "/api/neighbors?i=$i&k=$k&space=$space"))
-    suspend fun suggest(ids: List<String>, k: Int, space: String): List<Int> = json.decodeFromString(call("POST", "/api/suggest", buildJsonObject {
-        putJsonArray("ids") { ids.forEach { add(it) } }; put("k", k); put("space", space)
+        json.decodeFromString(call("GET", "/api/search?q=${URLEncoder.encode(q, "UTF-8")}&n=$n&mode=$mode&as=ids"))
+    /** Songs like [id] ([i]: its position in the phone's library, for a Mac too old to know `id`): [trackIds] reads the reply. */
+    suspend fun neighbors(id: String, i: Int, k: Int, space: String): JsonArray =
+        json.decodeFromString(call("GET", "/api/neighbors?id=${URLEncoder.encode(id, "UTF-8")}&i=$i&k=$k&space=$space&as=ids"))
+    suspend fun suggest(ids: List<String>, k: Int, space: String): JsonArray = json.decodeFromString(call("POST", "/api/suggest", buildJsonObject {
+        putJsonArray("ids") { ids.forEach { add(it) } }; put("k", k); put("space", space); put("as", "ids")
     }))
     suspend fun extPlaylists(): ExtPlaylists = json.decodeFromString(call("GET", "/api/extplaylists", timeoutS = 60))
     suspend fun like(id: String, liked: Boolean) { call("POST", "/api/likes", buildJsonObject { put("id", id); put("liked", liked) }) }
@@ -90,9 +94,15 @@ class Api(val http: OkHttpClient, var base: String) {
     }
 }
 
+/** Songs named by the Mac: ids, or positions in its library from a Mac that doesn't send ids yet. */
+fun trackIds(a: JsonArray, lib: Library?): List<String> = a.mapNotNull { e ->
+    val p = e as? JsonPrimitive ?: return@mapNotNull null
+    if (p.isString) p.content else p.content.toIntOrNull()?.let { lib?.tracks?.getOrNull(it)?.id }
+}.distinct()
+
 class ConflictException(val current: Playlist) : Exception("playlist changed elsewhere")
 
-// ---- the FiiO card over Wi-Fi (src/summit/sync/wifi.py; data/CardSync.kt) ----
+// ---- the FiiO card over Wi-Fi (perform/server devsync.rs; data/CardSync.kt) ----
 @kotlinx.serialization.Serializable
 data class CardFile(val card: String, val size: Long)
 @kotlinx.serialization.Serializable

@@ -43,16 +43,64 @@ import java.util.concurrent.TimeUnit
 /** Edits made on a synced card's player (the JM21) with no Mac in reach, waiting for the next Wi-Fi sync. */
 @Serializable
 data class PendingNew(val temp: Int, val name: String, val ids: List<String>, val folder: Int? = null)
+/** [from]: the songs it held when the edit began, so a push can tell "removed here" from "added on the Mac". */
 @Serializable
-data class PendingEdit(val base: Int, val ids: List<String>? = null, val name: String? = null, val folder: Int? = null)
+data class PendingEdit(val base: Int, val ids: List<String>? = null, val name: String? = null, val folder: Int? = null, val from: List<String>? = null)
 @Serializable
 data class Pending(
     val created: List<PendingNew> = emptyList(),
     val edits: Map<Int, PendingEdit> = emptyMap(),
     val deleted: List<Int> = emptyList(),
     val likes: Map<String, Boolean> = emptyMap(),
+    /** Playlists made here that the Mac has now: the number they had on the player → the Mac's. A screen still open on
+     *  the first (or an edit made there during the sync) finds the playlist through this. */
+    val made: Map<Int, Int> = emptyMap(),
 ) {
     val count get() = created.size + edits.size + deleted.size + likes.size
+
+    /** The playlist [id] stands for now. */
+    fun real(id: Int) = made[id] ?: id
+    /** A number for a new playlist, never one that was used before. */
+    fun nextTemp(taken: Int) = maxOf(900_000_000, taken + 1, (created.maxOfOrNull { it.temp } ?: 0) + 1, (made.keys.maxOrNull() ?: 0) + 1)
+
+    /** A change to [p] (as it was before it). */
+    fun edit(p: Playlist, ids: List<String>? = null, name: String? = null, folder: Int? = null): Pending {
+        if (created.any { it.temp == p.id })
+            return copy(created = created.map { if (it.temp == p.id) it.copy(ids = ids ?: it.ids, name = name ?: it.name, folder = folder ?: it.folder) else it })
+        val id = real(p.id)
+        val e = edits[id] ?: PendingEdit(base = p.version, from = p.ids)
+        return copy(edits = edits + (id to e.copy(ids = ids ?: e.ids, name = name ?: e.name, folder = folder ?: e.folder)))
+    }
+    fun delete(id: Int): Pending = if (created.any { it.temp == id }) copy(created = created.filter { it.temp != id })
+        else real(id).let { r -> copy(edits = edits - r, deleted = (deleted - r) + r) }
+
+    // ---- after the Mac took something: only what it took goes; a change made meanwhile stays for the next push ----
+    /** The Mac made [sent] as playlist [id]. */
+    fun pushedNew(sent: PendingNew, id: Int, version: Int): Pending {
+        val now = created.firstOrNull { it.temp == sent.temp } ?: return copy(deleted = deleted + id, made = made + (sent.temp to id))  // deleted here meanwhile
+        val rest = if (now == sent) emptyMap() else mapOf(id to PendingEdit(version, now.ids.takeIf { it != sent.ids }, now.name.takeIf { it != sent.name },
+            now.folder.takeIf { it != sent.folder }, sent.ids))
+        return copy(created = created - now, edits = edits + rest, made = made + (sent.temp to id))
+    }
+    /** The Mac took [sent] for playlist [id], which is [saved] now (null: the playlist isn't there to change). */
+    fun pushedEdit(id: Int, sent: PendingEdit, saved: Playlist?): Pending {
+        val now = edits[id] ?: return this
+        if (now == sent || saved == null) return copy(edits = edits - id)
+        val ids = now.ids?.takeIf { it != sent.ids }?.let { mergeSongs(sent.ids ?: sent.from, it, saved.ids) }
+        return copy(edits = edits + (id to PendingEdit(saved.version, ids, now.name.takeIf { it != sent.name }, now.folder.takeIf { it != sent.folder }, saved.ids)))
+    }
+    fun pushedDelete(id: Int) = copy(deleted = deleted - id)
+    fun pushedLike(id: String, on: Boolean) = if (likes[id] == on) copy(likes = likes - id) else this
+}
+
+/**
+ * Both sides changed a playlist that held [from]: [mine] in its order, without the songs the Mac ([theirs]) took out,
+ * plus the ones it added. A song removed here stays removed. Without [from] (an edit kept by an older version), everything
+ * the Mac has stays.
+ */
+fun mergeSongs(from: List<String>?, mine: List<String>, theirs: List<String>): List<String> {
+    val before = from?.toSet() ?: emptySet(); val there = theirs.toSet(); val here = mine.toSet()
+    return mine.filter { it in there || it !in before } + theirs.filter { it !in here && it !in before }
 }
 
 /** The Mac's rekordbox / Music app playlists (GET /api/extplaylists), read-only in the app. */
@@ -64,7 +112,7 @@ data class LanState(
     val reachable: Boolean? = null, val syncing: Boolean = false, val note: String = "", val lastSync: Long = 0,
     val pending: Int = 0, val searching: Boolean = false, val found: List<Pair<String, String>> = emptyList(),
     val done: Int = 0, val total: Int = 0,
-    val card: String = "", val confirm: Int = 0,  // the card's last Wi-Fi sync (data/CardSync.kt); deletions waiting for an OK
+    val card: String = "", val ask: CardAsk? = null,  // the card's last Wi-Fi sync (data/CardSync.kt); removals waiting for an answer
 )
 
 /**
@@ -91,7 +139,7 @@ object Lan {
     private lateinit var dir: File
     @Volatile private var host: HttpUrl? = null
     @Volatile var token: String? = null; private set
-    var pending = Pending(); private set
+    @Volatile var pending = Pending(); private set
 
     val paired get() = token != null && url.isNotEmpty()
     val url: String get() = state.value.url
@@ -102,7 +150,7 @@ object Lan {
         token = prefs.getString("lan_token", null)
         val u = prefs.getString("lan_url", "") ?: ""
         host = u.toHttpUrlOrNull()
-        pending = runCatching { json.decodeFromString<Pending>(File(dir, "pending.json").readText()) }.getOrDefault(Pending())
+        pending = readPending(dir)
         state.value = LanState(paired = token != null && u.isNotEmpty(), name = prefs.getString("lan_name", "") ?: "", url = u,
             lastSync = prefs.getLong("lan_last", 0), pending = pending.count, card = prefs.getString("lan_card", "") ?: "")
     }
@@ -110,10 +158,32 @@ object Lan {
     /** The token for requests to the paired Mac (an OkHttp interceptor adds it). */
     fun tokenFor(u: HttpUrl): String? { val h = host ?: return null; return if (u.host == h.host && u.port == h.port) token else null }
 
-    fun savePending(p: Pending) {
+    internal fun readPending(dir: File): Pending {
+        val f = File(dir, "pending.json")
+        if (!f.exists()) return Pending()
+        return runCatching { json.decodeFromString<Pending>(f.readText()) }.getOrElse {
+            f.renameTo(File(dir, "pending.bad.json"))  // unreadable: kept aside, never written over
+            Pending()
+        }
+    }
+
+    /** Write [text] so that a kill or a full disk leaves the old file whole. */
+    internal fun writeWhole(f: File, text: String) {
+        val part = File(f.path + ".part")
+        try {
+            part.outputStream().use { o -> o.write(text.toByteArray()); o.fd.sync() }
+            java.nio.file.Files.move(part.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: java.io.IOException) { part.delete(); throw e }
+    }
+
+    /** Change the waiting edits (from the screen and from a running sync at once: each change applies to the latest).
+     *  False when it couldn't be written to the player's storage; it's still sent if the app stays open. */
+    @Synchronized fun updatePending(f: (Pending) -> Pending): Boolean {
+        val p = f(pending)
         pending = p
-        runCatching { File(dir, "pending.json").writeText(json.encodeToString(Pending.serializer(), p)) }
+        val ok = runCatching { writeWhole(File(dir, "pending.json"), json.encodeToString(Pending.serializer(), p)) }.isSuccess
         state.value = state.value.copy(pending = p.count)
+        return ok
     }
 
     // ---- what the last sync brought (used on a card's player instead of the card's older copy) ----
@@ -212,10 +282,14 @@ object Lan {
         }
     }
 
-    /** Sync whenever an unmetered network (Wi-Fi) comes up. */
+    fun say(note: String) { state.value = state.value.copy(note = note) }
+
+    /** Sync whenever an unmetered network (Wi-Fi) comes up; on any change of network, see which address reaches the Mac. */
     fun watchWifi(app: SummitApp) {
         val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            private var last = cm.activeNetwork  // the one at start-up: Repo.load picks the address then
+            override fun onAvailable(network: Network) { if (network != last) { last = network; app.repo.networkChanged() } }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) kick(app)
             }
@@ -225,71 +299,65 @@ object Lan {
     fun start(app: SummitApp) { scope.launch { sync(app) } }
 
     /** Push edits made on the player, pull the Mac's library and playlists, bring the card in line, fetch what's left.
-     *  setupCard: fill a removable card Summit hasn't synced yet. confirmDeletes: go ahead with a large deletion. */
-    suspend fun sync(app: SummitApp, setupCard: Boolean = false, confirmDeletes: Boolean = false) {
-        syncOnce(app, setupCard, confirmDeletes)
-        if (again) { again = false; if (reachable(app)) syncOnce(app, false, false) }
+     *  setupCard: fill a removable card Summit hasn't synced yet. answer: what to do with the files the last sync asked about. */
+    suspend fun sync(app: SummitApp, setupCard: Boolean = false, answer: CardAnswer? = null) {
+        syncOnce(app, setupCard, answer)
+        if (again) { again = false; if (reachable(app)) syncOnce(app, false, null) }
     }
 
-    private suspend fun syncOnce(app: SummitApp, setupCard: Boolean, confirmDeletes: Boolean) = lock.withLock {
+    private suspend fun syncOnce(app: SummitApp, setupCard: Boolean, answer: CardAnswer?) = lock.withLock {
         if (!paired) return@withLock
         state.value = state.value.copy(syncing = true, note = "Syncing…", done = 0, total = 0)
         try {
             if (!reachable(app)) { state.value = state.value.copy(syncing = false, note = "Mac not found on this Wi-Fi"); return@withLock }
             val api = Api(app.http, url)
-            push(app, api)
+            push(api, app.repo::say)
             val raw = api.libraryRaw()
             val ext = runCatching { api.extPlaylists() }.getOrNull()
             withContext(Dispatchers.IO) {
-                File(dir, "lan_library.json").writeText(raw)
-                if (ext != null) File(dir, "lan_ext.json").writeText(json.encodeToString(ExtPlaylists.serializer(), ext))
+                writeWhole(File(dir, "lan_library.json"), raw)
+                if (ext != null) writeWhole(File(dir, "lan_ext.json"), json.encodeToString(ExtPlaylists.serializer(), ext))
             }
-            val card = CardSync.run(app, api, setupCard, confirmDeletes) { n, d, t -> state.value = state.value.copy(note = n, done = d, total = t) }
+            val card = CardSync.run(app, api, setupCard, answer) { n, d, t -> state.value = state.value.copy(note = n, done = d, total = t) }
             // No Summit card in the player (taken out, or a new blank one): the last card's note no longer applies.
             prefs.edit().putString("lan_card", card?.note ?: "").apply()
-            state.value = state.value.copy(card = card?.note ?: "", confirm = card?.confirm ?: 0, done = 0, total = 0)
+            state.value = state.value.copy(card = card?.note ?: "", ask = card?.ask, done = 0, total = 0)
             val now = System.currentTimeMillis()
             prefs.edit().putLong("lan_last", now).apply()
             withContext(Dispatchers.Main) { if (setupCard && card?.ok == true && !app.repo.local) app.repo.refresh() else app.repo.afterLanSync() }
             if (Updater.check(app) != null) app.repo.say("Summit update available: Settings › Updates")
             // Not while the card waits for an OK: after it, much of what's missing comes onto the card itself.
-            if (app.repo.local && (card == null || card.confirm == 0)) fetchMissing(app, api)
+            if (app.repo.local && (card == null || card.ok)) fetchMissing(app, api)
             state.value = state.value.copy(syncing = false, lastSync = now, done = 0, total = 0,
-                note = when { card == null || card.ok -> "Up to date"; card.confirm > 0 -> "Waiting for your OK"; else -> "Card not synced" })
+                note = when { card?.ask != null -> "Waiting for your answer about the card"; card == null || card.ok -> "Up to date"; else -> "Card not synced" })
         } catch (e: Exception) {
             state.value = state.value.copy(syncing = false, note = "Sync failed: ${e.message ?: e.javaClass.simpleName}")
+            if (e is kotlinx.coroutines.CancellationException) throw e
         }
     }
 
-    private suspend fun push(app: SummitApp, api: Api) {
-        var p = pending
-        if (p.count == 0) return
-        val real = HashMap<Int, Int>()
-        for (n in p.created) {
+    /** Send the waiting edits. Whatever fails stays waiting (this throws); what's changed here meanwhile does too. */
+    internal suspend fun push(api: Api, say: (String) -> Unit) {
+        // The Mac refuses any device change to rekordbox's playlists (403), and 404 is something deleted there: neither can ever be sent.
+        suspend fun <T> sent(block: suspend () -> T): T? = try { block() } catch (h: HttpError) {
+            if (h.code == 403) say("Not sent: rekordbox playlists are read-only here") else if (h.code != 404) throw h
+            null
+        }
+        for (n in pending.created) {
             val c = api.createPlaylist(n.name, n.ids, n.folder?.takeIf { it > 0 })
-            real[n.temp] = c.id
-            p = p.copy(created = p.created.filter { it.temp != n.temp }); savePending(p)
+            updatePending { it.pushedNew(n, c.id, c.version) }
         }
-        for ((id, e) in p.edits) {
-            val target = real[id] ?: id
-            try { api.updatePlaylist(target, e.base, ids = e.ids, name = e.name, folder = e.folder) }
-            catch (c: ConflictException) {  // changed on the Mac too: this device's version, plus what the Mac added
-                val ids = e.ids?.let { mine -> mine + c.current.ids.filter { it !in mine } }
-                api.updatePlaylist(target, c.current.version, ids = ids, name = e.name, folder = e.folder)
-            } catch (h: HttpError) {
-                if (h.code == 403) app.repo.say("Not sent: rekordbox playlists are read-only here")  // the Mac refuses any device change to them
-                else if (h.code != 404) throw h  // 404: deleted on the Mac meanwhile
+        for ((id, e) in pending.edits) {
+            val saved = sent {
+                try { api.updatePlaylist(id, e.base, ids = e.ids, name = e.name, folder = e.folder) }
+                catch (c: ConflictException) {  // changed on the Mac too
+                    api.updatePlaylist(id, c.current.version, ids = e.ids?.let { mergeSongs(e.from, it, c.current.ids) }, name = e.name, folder = e.folder)
+                }
             }
-            p = p.copy(edits = p.edits - id); savePending(p)
+            updatePending { it.pushedEdit(id, e, saved) }
         }
-        for (id in p.deleted) {
-            runCatching { api.deletePlaylist(id) }
-            p = p.copy(deleted = p.deleted - id); savePending(p)
-        }
-        for ((id, on) in p.likes) {
-            api.like(id, on)
-            p = p.copy(likes = p.likes - id); savePending(p)
-        }
+        for (id in pending.deleted) { sent { api.deletePlaylist(id) }; updatePending { it.pushedDelete(id) } }
+        for ((id, on) in pending.likes) { sent { api.like(id, on) }; updatePending { it.pushedLike(id, on) } }
     }
 
     /** Tracks in playlists / likes that aren't on the card: downloaded whole into the offline store (high quality). */

@@ -47,14 +47,23 @@ fun SummitRoot(app: AppState) {
     val status by app.repo.status.collectAsStateWithLifecycle()
     val ps by app.player.state.collectAsStateWithLifecycle()
     val snack = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) { app.repo.messages.collect { snack.currentSnackbarData?.dismiss(); launch { snack.showSnackbar(it) } } }
+    LaunchedEffect(Unit) { app.repo.messages.collect { m ->
+        snack.currentSnackbarData?.dismiss()
+        launch { if (snack.showSnackbar(m.text, m.action, withDismissAction = m.action != null, duration = if (m.action != null || m.text.length > 60) SnackbarDuration.Long else SnackbarDuration.Short) == SnackbarResult.ActionPerformed) m.run() }
+    } }
 
     CompositionLocalProvider(LocalApp provides app, LocalMapUi provides mapUi) {
         Box(Modifier.fillMaxSize().background(C.Bg).pointerInput(Unit) {
             awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); Landing.lastTouch = System.currentTimeMillis() } }
         }) {
             Backdrop(snow = lib == null)
-            if (lib == null) { ConnectScreen(status); LandingScreen(); SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()); return@Box }
+            if (lib == null) {
+                ConnectScreen(status)
+                AppKeyboard()
+                LandingScreen()
+                SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (Keys.target != null) Keys.height else 0.dp))
+                return@Box
+            }
             val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val bottomPad = navBar + 56.dp + (if (ps.current != null) 50.dp else 0.dp) + (if (Keys.target != null && !Keys.inDialog) Keys.height else 0.dp)
             // Back at the top level (nothing left to go back to) does nothing: Summit stays open, it's the home screen.
@@ -82,11 +91,13 @@ fun SummitRoot(app: AppState) {
                 composable("album/{name}") { AlbumScreen(android.net.Uri.decode(it.arguments?.getString("name") ?: ""), bottomPad) }
                 composable("artist/{name}") { ArtistScreen(android.net.Uri.decode(it.arguments?.getString("name") ?: ""), bottomPad) }
                 composable("playlist/{id}") { PlaylistScreen(it.arguments?.getString("id")?.toIntOrNull() ?: -1, bottomPad) }
-                composable("similar/{chain}") { e -> SimilarScreen(e.arguments?.getString("chain").orEmpty().split(',').mapNotNull { it.toIntOrNull() }.ifEmpty { listOf(0) }, bottomPad) }
+                composable("similar/{chain}") { e -> SimilarScreen(e.arguments?.getString("chain").orEmpty().split(','), bottomPad) }
                 composable("settings") { SettingsScreen(bottomPad) }
                 composable("perform") { com.willlauer.summit.perform.PerformScreen() }  // Summit: Perform (full screen, no tabs)
             }
-            val onPerform = nav.currentBackStackEntryAsState().value?.destination?.route == "perform"
+            val route = nav.currentBackStackEntryAsState().value?.destination?.route
+            LaunchedEffect(route) { app.shown(route) }
+            val onPerform = route == "perform"
             if (!onPerform) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .background(C.Bg)) {  // solid; the mini player's progress line or a hairline is its top edge
                 MiniPlayer()
@@ -94,8 +105,7 @@ fun SummitRoot(app: AppState) {
             }
             AnimatedVisibility(app.nowPlaying, enter = slideInVertically { it }, exit = slideOutVertically { it }) { NowPlaying() }
             // Summit's keyboard for the focused field (dialogs show their own: KeyDialog)
-            AnimatedVisibility(Keys.target != null && !Keys.inDialog, Modifier.align(Alignment.BottomCenter),
-                enter = slideInVertically(androidx.compose.animation.core.tween(220)) { it }, exit = slideOutVertically(androidx.compose.animation.core.tween(180)) { it }) { SummitKeyboard() }
+            AppKeyboard()
             BackHandler(app.nowPlaying) { app.nowPlaying = false }
             SheetHost()
             DialogHost()
@@ -106,6 +116,10 @@ fun SummitRoot(app: AppState) {
         }
     }
 }
+
+@Composable
+private fun BoxScope.AppKeyboard() = AnimatedVisibility(Keys.target != null && !Keys.inDialog, Modifier.align(Alignment.BottomCenter),
+    enter = slideInVertically(androidx.compose.animation.core.tween(220)) { it }, exit = slideOutVertically(androidx.compose.animation.core.tween(180)) { it }) { SummitKeyboard() }
 
 @Composable
 private fun BottomTabs(app: AppState) {
@@ -131,7 +145,8 @@ private fun BottomTabs(app: AppState) {
 fun ConnectScreen(status: Status) {
     val app = LocalApp.current
     var url by remember { mutableStateOf(app.repo.serverUrl) }
-    Column(Modifier.fillMaxSize().statusBarsPadding().imePadding().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(bottom = if (Keys.target != null) Keys.height else 0.dp)
+        .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("SUMMIT", style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = androidx.compose.ui.unit.TextUnit(8f, androidx.compose.ui.unit.TextUnitType.Sp)), color = C.Glacier)
         Spacer(Modifier.height(10.dp))
         when (status) {

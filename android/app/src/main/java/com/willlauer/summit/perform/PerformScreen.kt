@@ -5,8 +5,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -147,7 +151,7 @@ private fun TopBar(standIn: Boolean, midi: MidiLink.Status, onBack: () -> Unit, 
 private fun deckTitle(i: Int, s: PerformState): Pair<String, String?> {
     val lib by LocalApp.current.repo.lib.collectAsStateWithLifecycle()
     val d = s.deck(i)
-    val track = Perform.trackOn(i, s)?.let { lib?.tracks?.getOrNull(it) }
+    val track = lib?.get(Perform.trackOn(i, s))
     val title = when (d.status) {
         "empty" -> "Empty"
         "loading" -> "Loading ${track?.name ?: ""}…"
@@ -288,9 +292,24 @@ private fun DeckSheet(i: Int, snap: Snapshot, wave: Waveform?, frame: State<Long
             }
         }
         // the whole track, taller: tap to jump there (on the beat), drag to scrub; works while playing
+        // A drag that starts in the outer strip is Android's back swipe: it never moves the track. (Taps there still jump.)
+        val dir = androidx.compose.ui.platform.LocalLayoutDirection.current
+        val edges = WindowInsets.systemGestures
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val pad = with(density) { PanelPad.toPx() }
+        val left = (edges.getLeft(density, dir) - pad).coerceAtLeast(0f); val right = (edges.getRight(density, dir) - pad).coerceAtLeast(0f)
         MiniWave(i, snap, wave, frame, Modifier.fillMaxWidth().height(56.dp).padding(horizontal = PanelPad).pointerInput(i) {
             detectTapGestures { seek(it.x, size.width.toFloat(), i, snapToBeat = true) }
-        }.pointerInput(i) { detectHorizontalDragGestures { ch, _ -> ch.consume(); seek(ch.position.x, size.width.toFloat(), i, snapToBeat = false) } })
+        }.pointerInput(i, left, right) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (inBackZone(down.position.x, size.width.toFloat(), left, right)) return@awaitEachGesture
+                val scrub = { ch: androidx.compose.ui.input.pointer.PointerInputChange -> ch.consume(); seek(ch.position.x, size.width.toFloat(), i, snapToBeat = false) }
+                val start = awaitHorizontalTouchSlopOrCancellation(down.id) { ch, _ -> ch.consume() } ?: return@awaitEachGesture
+                scrub(start)
+                horizontalDrag(start.id) { scrub(it) }
+            }
+        })
         Text(if (d.ready) "Tap the waveform to jump there (on the beat), drag to scrub." else "Load a track: drag one onto this deck, or tap ${"AB"[i]} on a track.",
             Modifier.padding(horizontal = PanelPad, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, color = C.Faint)
         Spacer(Modifier.height(8.dp))
@@ -437,7 +456,7 @@ fun FlatButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
 @Composable
 private fun DragGhost(d: Drag, origin: Offset) {
     val lib by LocalApp.current.repo.lib.collectAsStateWithLifecycle()
-    val t = lib?.tracks?.getOrNull(d.track) ?: return
+    val t = lib?.get(d.track) ?: return
     val p = d.at - origin
     Box(Modifier.zIndex(10f).offset { IntOffset((p.x - 60.dp.toPx()).coerceAtLeast(0f).toInt(), (p.y - 56.dp.toPx()).toInt()) }
         .widthIn(max = 220.dp).background(C.Raised2).border(1.dp, C.Tube).padding(horizontal = 10.dp, vertical = 6.dp)) {

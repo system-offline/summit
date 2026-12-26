@@ -146,7 +146,7 @@ fun LandingScreen() {
                     }
                     Spacer(Modifier.weight(1f))
                     Column(Modifier.graphicsLayer { alpha = chrome * gone; translationY = (1f - chrome) * 40f }, horizontalAlignment = Alignment.CenterHorizontally) {
-                        val t = ps.current?.let { lib?.tracks?.getOrNull(it) }
+                        val t = lib?.get(ps.current)
                         if (t != null) Text("${t.name} · ${t.by}", style = MaterialTheme.typography.bodyMedium, color = C.Text, maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(18.dp))

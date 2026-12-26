@@ -42,20 +42,20 @@ fun SearchScreen(ui: SearchUi, bottomPad: Dp) {
     val app = LocalApp.current
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val q = ui.query
-    var songs by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var songs by remember { mutableStateOf<List<String>>(emptyList()) }
     var artists by remember { mutableStateOf<List<com.willlauer.summit.data.Artist>>(emptyList()) }
     LaunchedEffect(q, lib) {  // off the main thread, so typing never waits for the search; once typing pauses
         if (q.isNotEmpty()) delay(140)
         val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { lib.searchSongs(q) to lib.searchArtists(q) }
         songs = r.first; artists = r.second
     }
-    var vibe by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var vibe by remember { mutableStateOf<List<String>>(emptyList()) }
     var vibeLoading by remember { mutableStateOf(false) }
     var showAll by remember(q) { mutableStateOf(false) }
     val vibeN by app.repo.vibeResults.collectAsStateWithLifecycle()
     var opts by remember { mutableStateOf(false) }
     LaunchedEffect(q, vibeN) {  // "Sounds like": the server's vibe search (CLAP text embedding), after typing pauses
-        vibe = emptyList()
+        vibe = emptyList(); vibeLoading = false  // typing on cancels the search before this one, spinner and all
         if (q.trim().length < 3) return@LaunchedEffect
         delay(350); vibeLoading = true
         val have = songs.toSet()  // already listed under Songs
@@ -113,7 +113,7 @@ fun SearchScreen(ui: SearchUi, bottomPad: Dp) {
                     artists.forEach { a ->
                         Row(Modifier.clickable { app.artist(a.name) }.padding(horizontal = S.Sm, vertical = S.Xs),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Art(a.tracks[0], 32.dp, corner = 16.dp, px = 96)
+                            Art(a.tracks.first(), 32.dp, corner = 16.dp, px = 96)
                             Spacer(Modifier.width(8.dp))
                             Column { Text(a.name, style = MaterialTheme.typography.labelLarge, maxLines = 1); Text("${a.tracks.size} songs", style = MaterialTheme.typography.bodySmall) }
                         }
@@ -194,7 +194,7 @@ fun LibraryScreen(ui: LibraryUi, bottomPad: Dp) {
                 }
             }
             else -> {
-                val list = remember(liked, lib) { app.repo.likedIdxs }
+                val list = remember(liked, lib) { liked.filter { lib[it] != null } }
                 LazyColumn(contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
                     if (list.isEmpty()) item { Empty("Songs you ♥ show up here", PI.HeartOutline) }
                     else {
@@ -230,7 +230,7 @@ fun Chip(text: String, on: Boolean, small: Boolean = false, onClick: () -> Unit)
 }
 
 @Composable
-fun PlayShuffle(list: List<Int>, label: String, extra: (@Composable RowScope.() -> Unit)? = null) {
+fun PlayShuffle(list: List<String>, label: String, extra: (@Composable RowScope.() -> Unit)? = null) {
     val app = LocalApp.current
     Row(Modifier.padding(horizontal = S.Edge, vertical = S.Sm), horizontalArrangement = Arrangement.spacedBy(S.Sm), verticalAlignment = Alignment.CenterVertically) {
         PillButton("Play", PI.Play, { app.player.play(list, 0, label) }, primary = true, enabled = list.isNotEmpty())
@@ -246,9 +246,9 @@ fun AlbumScreen(name: String, bottomPad: Dp) {
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val list = remember(name, lib) { lib.album(name) }
     if (list.isEmpty()) { Empty("No album called $name"); return }
-    val artists = remember(list) { list.flatMap { com.willlauer.summit.data.splitArtists(lib.tracks[it].by) }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
+    val artists = remember(list) { list.flatMap { com.willlauer.summit.data.splitArtists(lib[it]?.by ?: "") }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }
     val by = if (artists.size > 3) "Various artists" else artists.joinToString(", ")
-    val dur = remember(list) { list.sumOf { lib.tracks[it].dur } }
+    val dur = remember(list, lib) { list.sumOf { lib[it]?.dur ?: 0 } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
         item { Header(name, "$by · ${list.size} songs · ${fmtLong(dur)}", back = true) }
         item { Art(list[0], 200.dp, Modifier.padding(horizontal = S.Edge, vertical = S.Sm), corner = 16.dp) }
@@ -258,8 +258,8 @@ fun AlbumScreen(name: String, bottomPad: Dp) {
             }
         }
         items(list, key = { "al$it" }) { i ->
-            SongRow(i, { app.player.play(list, list.indexOf(i), name) }, number = lib.tracks[i].no?.rem(100) ?: (list.indexOf(i) + 1),
-                subtitle = listOfNotNull(lib.tracks[i].by.takeIf { artists.size > 1 }, lib.tracks[i].bpm?.let { "$it BPM" }).joinToString(" · "))
+            SongRow(i, { app.player.play(list, list.indexOf(i), name) }, number = lib[i]?.no?.rem(100) ?: (list.indexOf(i) + 1),
+                subtitle = listOfNotNull(lib[i]?.by?.takeIf { artists.size > 1 }, lib[i]?.bpm?.let { "$it BPM" }).joinToString(" · "))
         }
     }
 }
@@ -270,8 +270,8 @@ fun ArtistScreen(name: String, bottomPad: Dp) {
     val app = LocalApp.current
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val a = remember(name, lib) { lib.artist(name) } ?: return
-    val list = a.tracks.toList()
-    val dur = remember(a) { list.sumOf { lib.tracks[it].dur } }
+    val list = a.tracks
+    val dur = remember(a) { list.sumOf { lib[it]?.dur ?: 0 } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
         item { Header(a.name, "${list.size} songs · ${fmtLong(dur)}", back = true) }
         item {
@@ -279,6 +279,6 @@ fun ArtistScreen(name: String, bottomPad: Dp) {
                 IconButton(onClick = { app.showOnMap(MapFocus(list, a.name)) }) { Icon(PI.Compass, "On the map", tint = C.Muted) }
             }
         }
-        items(list, key = { "a$it" }) { i -> SongRow(i, { app.player.play(list, list.indexOf(i), a.name) }, subtitle = listOfNotNull(lib.tracks[i].album, lib.tracks[i].bpm?.let { "$it BPM" }).joinToString(" · ")) }
+        items(list, key = { "a$it" }) { i -> SongRow(i, { app.player.play(list, list.indexOf(i), a.name) }, subtitle = listOfNotNull(lib[i]?.album, lib[i]?.bpm?.let { "$it BPM" }).joinToString(" · ")) }
     }
 }
