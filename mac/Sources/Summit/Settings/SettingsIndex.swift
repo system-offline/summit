@@ -26,8 +26,8 @@ struct SettingsEntry: Identifiable, Equatable {
          SettingsEntry(section: "perform", title: FocusS.section, also: "controls controller hide eq knobs faders mix focus waveforms sidebar display"),
          SettingsEntry(section: "waveforms", title: L("wavelook.title", en: "Waveforms"), also: "perform dim decks colours colors 3-band blue display"),
          SettingsEntry(section: "library", title: L("si.library", en: "Music and devices"), also: "library folder rekordbox xml"),
-         SettingsEntry(section: "phone", title: L("cmd.set.phone", en: "Phone sync"), also: "android streaming"),
-         SettingsEntry(section: "wifi", title: L("cmd.set.wifi", en: "Pair a phone"), also: "android wi-fi wifi code qr"),
+         SettingsEntry(section: "phone", title: L("cmd.set.phone", en: "FiiO over Wi-Fi"), also: "jm21 phone sync wi-fi wifi"),
+         SettingsEntry(section: "wifi", title: L("cmd.set.wifi", en: "Pair the FiiO"), also: "jm21 phone wi-fi wifi code"),
          SettingsEntry(section: "about", title: L("set.about"), also: "version release what's new")]
     }
     /// Rows worth finding by name.

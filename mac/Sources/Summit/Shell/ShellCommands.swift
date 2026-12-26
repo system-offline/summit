@@ -119,8 +119,8 @@ struct ShellCommand: Identifiable {
                              ("audio", AudioOutS.title, "sound device headphones speakers controller phones master"),
                              ("library", L("cmd.set.folder", en: "Music folder"), "library location"),
                              ("devices", L("set.devicesOnly", en: "Devices"), "garmin fiio watch card"),
-                             ("phone", L("cmd.set.phone", en: "Phone sync"), "android streaming"),
-                             ("wifi", L("cmd.set.wifi", en: "Pair a phone"), "android wifi code qr"),
+                             ("phone", L("cmd.set.phone", en: "FiiO over Wi-Fi"), "jm21 phone sync wifi"),
+                             ("wifi", L("cmd.set.wifi", en: "Pair the FiiO"), "jm21 phone wifi code"),
                              ("about", L("set.about"), "version release")] {
             out.append(c("set." + p, t, set, also) { r.go(.settings, p) })
         }

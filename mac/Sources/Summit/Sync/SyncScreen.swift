@@ -2,7 +2,7 @@ import SummitKit
 import SummitUI
 import SwiftUI
 
-/// Sync: the devices on the left (Garmin, FiiO card, phone), the open device on the right: what's on it, what to put
+/// Sync: the devices on the left (Garmin, FiiO card, FiiO over Wi-Fi), the open device on the right: what's on it, what to put
 /// on it, preview → sync, and the running job with its log. Route param: a device id ("garmin" | "fiio" | "phone"),
 /// or "preselect:<summit playlist id>" (also "send:…") to tick a playlist for the device on screen (Playlists › Send to device…).
 struct SyncScreen: View {
@@ -206,7 +206,7 @@ private struct DeviceTile: View {
     }
 
     var symbol: String {
-        switch id { case "garmin": return "applewatch"; case "fiio": return "sdcard"; default: return "iphone.gen3" }
+        switch id { case "garmin": return "applewatch"; case "fiio": return "sdcard"; default: return "wifi" }
     }
 
     func stateText(connected: Bool, busy: Bool) -> String {

@@ -2,7 +2,7 @@
 // devices' side of Summit (the retired Python helper's job until 2026-12-18). See perform/NATIVE.md.
 //
 // - `NativeServices` (observable): Settings › Phone sync. Turns the built-in phone sync on/off (Wi-Fi listener +
-//   Bonjour, optionally the localhost port `tailscale serve` forwards to), shows pairing and status.
+//   Bonjour), shows pairing and status.
 // - `NSRoutes` (LocalRoutes, in front of CoreBackend): answers the API paths the native services own, in-process:
 //     always     /api/sync/* (FiiO card, Garmin watch), /api/stream/*,
 //                /api/offline, /api/extplaylists
@@ -42,10 +42,8 @@ public struct NSPhoneStatus: Decodable, Hashable, Sendable {
 public struct NSSettings: Codable, Hashable, Sendable {
     /// Phone sync listener on (Wi-Fi 8767 + Bonjour).
     public var phone = false
-    /// Also serve on 127.0.0.1:8766 for `tailscale serve`.
-    public var tailscale = false
     public init() {}
-    public init(phone: Bool, tailscale: Bool) { self.phone = phone; self.tailscale = tailscale }
+    public init(phone: Bool) { self.phone = phone }
 }
 
 final class NSFlags: @unchecked Sendable {
@@ -106,13 +104,13 @@ public final class NativeServices {
         flags.phone = settings.phone
     }
 
-    /// Settings for a user who never touched built-in phone sync: on (Wi-Fi + the Tailscale port the helper served)
+    /// Settings for a user who never touched built-in phone sync: on (Wi-Fi)
     /// when the helper's pairing file says its phone sync was on; nil (stay off) otherwise.
     nonisolated static func migrated(dataDir: URL) -> NSSettings? {
         guard let d = try? Data(contentsOf: dataDir.appendingPathComponent("lan.json")),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
         guard o["enabled"] as? Bool ?? true else { return nil }
-        return NSSettings(phone: true, tailscale: true)
+        return NSSettings(phone: true)
     }
 
     private func save() {
@@ -142,18 +140,12 @@ public final class NativeServices {
         await apply()
     }
 
-    public func setTailscale(_ on: Bool) async {
-        settings.tailscale = on
-        save()
-        if settings.phone { await apply(restart: true) }
-    }
-
-    private func apply(restart: Bool = false) async {
+    private func apply() async {
         let c = caller, s = settings, v = version
         await Task.detached(priority: .userInitiated) {
-            if restart || !s.phone { _ = try? c.raw("phone.stop") }
+            if !s.phone { _ = try? c.raw("phone.stop") }
             if s.phone {
-                _ = try? c.raw("phone.start", ["lan_port": 8767, "local_port": s.tailscale ? 8766 : NSNull(), "advertise": true, "version": v] as [String: Any])
+                _ = try? c.raw("phone.start", ["lan_port": 8767, "local_port": NSNull(), "advertise": true, "version": v] as [String: Any])
             }
         }.value
         await refresh()

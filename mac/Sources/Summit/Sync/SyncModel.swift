@@ -446,19 +446,8 @@ final class SyncModel {
         }
     }
 
-    func streamCopies(_ run: Bool) {
-        Task {
-            do {
-                _ = run ? try await api.startStreamCopies() : try await api.stopStreamCopies()
-                stream = try? await api.streamInfo()
-            } catch { toasts.error(error.summitMessage) }
-        }
-    }
-
-    /// Phone tile LED: a Tailscale phone online, or a paired device seen in the last 10 minutes.
+    /// Wi-Fi tile LED: a paired device seen in the last 10 minutes.
     var phoneActive: Bool {
-        let peers = stream?.tailscale?["peers"]?.array ?? []
-        if peers.contains(where: { $0["online"]?.bool == true }) { return true }
         let now = Date().timeIntervalSince1970
         return lan?.devices.contains { ($0.seen ?? 0) > now - 600 } ?? false
     }
