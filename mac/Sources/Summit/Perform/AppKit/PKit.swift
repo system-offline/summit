@@ -21,7 +21,7 @@ import SwiftUI
     static let text = NSColor(Tokens.text)
     static let muted = NSColor(Tokens.muted)
     static let faint = NSColor(Tokens.faint)
-    static let hi = NSColor.white
+    static let hi = NSColor(Tokens.hi)
     static let tube = NSColor(Tokens.tube)
     static let sign = NSColor(Tokens.sign)
     static let cyan = NSColor(Tokens.cyan)

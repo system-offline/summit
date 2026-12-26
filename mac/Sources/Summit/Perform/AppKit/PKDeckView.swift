@@ -422,7 +422,7 @@ import SwiftUI
         slimQKey.onRefuse = refuse
         slimQKey.action = { m.setQuantize(d, !m.decks[d].quantize) }
 
-        slimMTKey.face = PKKey.Face(title: "MT", role: .toggle, color: PKColor.hex(0x2B7FFF), width: 44, height: 20, matte: true)
+        slimMTKey.face = PKKey.Face(title: "MT", role: .toggle, color: PKColor.cyan, width: 44, height: 20, matte: true)
         slimMTKey.help = PerfS.keylockHelp
         slimMTKey.onRefuse = refuse
         slimMTKey.action = { m.setKeylock(d, !m.decks[d].keylock) }

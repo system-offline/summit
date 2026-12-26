@@ -437,6 +437,6 @@ enum PerformColors {
     /// Rekordbox default Colorful hot-cue palette (A–H): Pink, Sky Blue, Lime, Purple, Green, Orange, Cyan, Yellow.
     static let pads: [UInt32] = [0xE6487E, 0x32A6EA, 0x8ED628, 0x9E60EA, 0x32C458, 0xEB7C2A, 0x28C4C4, 0xE8C828]
     static let cue: UInt32 = 0xFFD84D
-    static let bg: UInt32 = 0x03060F
+    static let bg: UInt32 = 0x0E0E10
     static let lane: UInt32 = 0x050A18
 }

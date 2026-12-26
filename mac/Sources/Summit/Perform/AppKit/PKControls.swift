@@ -532,7 +532,7 @@ import SwiftUI
             let bg: NSColor = {
                 if let _ = at {
                     if pressed { return c.withAlphaComponent(0.32) }
-                    return live ? PKColor.hex(0x1E232E) : PKColor.hex(0x161920)
+                    return live ? PKColor.hex(0x232328) : PKColor.hex(0x18181C)
                 }
                 if pressed { return c.withAlphaComponent(0.18) }
                 return live ? PKColor.hex(0x1A1E27) : PKColor.hex(0x12151B)
@@ -901,16 +901,16 @@ final class PKMenuItem: NSMenuItem {
             l.actions = noAnim
         }
 
-        discLayer.fillColor = PKColor.hex(0x0E1015).cgColor
-        discLayer.strokeColor = PKColor.hex(0x222631).cgColor
+        discLayer.fillColor = PKColor.hex(0x111114).cgColor
+        discLayer.strokeColor = PKColor.hex(0x27272C).cgColor
         discLayer.lineWidth = 1
 
         outerRing.fillColor = nil
-        outerRing.strokeColor = PKColor.hex(0x262B36).cgColor
+        outerRing.strokeColor = PKColor.hex(0x2D2D33).cgColor
         outerRing.lineWidth = 2.5
 
         innerRing.fillColor = nil
-        innerRing.strokeColor = PKColor.hex(0x2B7FFF).withAlphaComponent(0.3).cgColor
+        innerRing.strokeColor = PKColor.hex(0x6E717A).withAlphaComponent(0.35).cgColor
         innerRing.lineWidth = 1.5
 
         for arrow in [nudgeBackLayer, nudgeFwdLayer] {
@@ -998,7 +998,7 @@ final class PKMenuItem: NSMenuItem {
             CATransaction.begin(); CATransaction.setDisableActions(true)
             innerRing.strokeColor = (loaded && hoverCenter
                 ? PKColor.cyan
-                : PKColor.hex(0x2B7FFF).withAlphaComponent(loaded ? 0.85 : 0.28)).cgColor
+                : PKColor.hex(0x787B85).withAlphaComponent(loaded ? 0.65 : 0.25)).cgColor
             CATransaction.commit()
         }
     }
@@ -1159,7 +1159,7 @@ final class PKMenuItem: NSMenuItem {
             outerRing.strokeColor = loaded
                 ? (playing ? PKColor.hi : PKColor.hi.withAlphaComponent(0.78)).cgColor
                 : PKColor.hex(0x262B36).cgColor
-            innerRing.strokeColor = PKColor.hex(0x2B7FFF).withAlphaComponent(loaded ? 0.85 : 0.28).cgColor
+            innerRing.strokeColor = PKColor.hex(0x787B85).withAlphaComponent(loaded ? 0.65 : 0.25).cgColor
             tickMark.isHidden = !loaded
             updateArrowColors(loaded: loaded)
         }
@@ -1290,7 +1290,7 @@ struct PKTempoEditPopover: View {
                     .focused($focused)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(Color(nsColor: PKColor.hex(0x0E1015)))
+                    .background(Color(nsColor: PKColor.hex(0x111114)))
                     .overlay(Rectangle().stroke(invalid ? Tokens.danger : Tokens.sign, lineWidth: 1))
                     .onSubmit { submit() }
                     .onChange(of: text) { _, _ in if invalid { invalid = false } }

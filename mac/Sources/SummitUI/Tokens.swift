@@ -1,56 +1,56 @@
 import AppKit
 import SwiftUI
 
-/// Ice Wire design tokens (from src/summit/web/shared.css `:root` Ice Wire block and android ui/Theme.kt).
+/// Carbon Graphite design tokens (neutral matte dark greys & carbon blacks for Space Black / Dark Grey MacBook Pro,
+/// tuned to ease eye strain in dark booths while letting RGB waveforms and hot cues carry color).
 /// Use these, never literal colours. Areas are divided by `Tokens.line` hairlines or whitespace: no cards.
 public enum Tokens {
     // MARK: colours
-    /// Window background: near-black navy.
-    public static let bg = Color(hex: 0x03060F)
-    /// Side areas (sidebar, header strips): slightly lifted navy.
-    public static let panel = Color(hex: 0x060C1C)
+    /// Window background: soft carbon black (zero blue cast).
+    public static let bg = Color(hex: 0x0E0E10)
+    /// Side areas (sidebar, header strips): matte dark graphite.
+    public static let panel = Color(hex: 0x151518)
     /// Popovers, menus, sheets (solid surface + hairline edge are allowed there).
-    public static let raised = Color(hex: 0x0C1A3A)
-    public static let raised2 = Color(hex: 0x12244A)
-    public static let surface = Color(red: 10 / 255, green: 20 / 255, blue: 44 / 255, opacity: 0.84)
-    public static let menuBg = Color(red: 6 / 255, green: 12 / 255, blue: 30 / 255, opacity: 0.97)
-    public static let mapBg = Color(hex: 0x02040A)
-    public static let labelBg = Color(red: 3 / 255, green: 7 / 255, blue: 18 / 255, opacity: 0.86)
+    public static let raised = Color(hex: 0x1E1E22)
+    public static let raised2 = Color(hex: 0x27272C)
+    public static let surface = Color(red: 24 / 255, green: 24 / 255, blue: 28 / 255, opacity: 0.90)
+    public static let menuBg = Color(red: 20 / 255, green: 20 / 255, blue: 24 / 255, opacity: 0.97)
+    public static let mapBg = Color(hex: 0x0A0A0C)
+    public static let labelBg = Color(red: 15 / 255, green: 15 / 255, blue: 18 / 255, opacity: 0.88)
 
-    /// Body text.
-    public static let text = Color(hex: 0xE2EFFF)
-    /// Secondary text, labels, inactive icons.
-    public static let muted = Color(hex: 0x8EA8D6)
-    /// Tertiary text, disabled, placeholders. [swshell] 0x4C6290 was 3.3:1 on the background: small print (counts, hints,
-    /// section heads at 9.5-11 pt) was hard to read, more so on a dimmed screen in a dark room. Now 4.6:1 (WCAG AA: 4.5).
-    public static let faint = Color(hex: 0x6078AA)
-    /// Brightest text: titles, the playing track.
-    public static let hi = Color.white
+    /// Body text: soft neutral off-white (eases contrast fatigue vs glaring pure white).
+    public static let text = Color(hex: 0xD4D4D8)
+    /// Secondary text, labels, inactive icons: neutral mid-grey.
+    public static let muted = Color(hex: 0x94949D)
+    /// Tertiary text, disabled, placeholders: neutral dark-grey (readable in dark rooms without glare).
+    public static let faint = Color(hex: 0x6E6E77)
+    /// Brightest text: titles, the playing track (soft off-white rather than blinding #FFFFFF).
+    public static let hi = Color(hex: 0xECECEF)
 
-    /// 1 px dividers: rgba(47,123,255,.26).
-    public static let line = Color(red: 47 / 255, green: 123 / 255, blue: 1, opacity: 0.26)
-    /// Fainter dividers (row separators): white 7 %.
-    public static let lineSoft = Color.white.opacity(0.07)
+    /// 1 px dividers: neutral graphite hairline.
+    public static let line = Color.white.opacity(0.13)
+    /// Fainter dividers (row separators): white 6 %.
+    public static let lineSoft = Color.white.opacity(0.06)
 
-    /// Ice white "tube": outline button text/borders, focus, active text.
-    public static let tube = Color(hex: 0xD8F6FF)
-    /// Electric blue "sign": primary / accent / selection / like.
-    public static let sign = Color(hex: 0x2F7BFF)
+    /// Crisp silver-white "tube": outline button text/borders, focus, active text.
+    public static let tube = Color(hex: 0xE2E2E6)
+    /// Primary interactive accent: refined neutral titanium-silver (replaces distracting electric blue).
+    public static let sign = Color(hex: 0xA8ABB4)
     public static let accent = sign
-    public static let cyan = Color(hex: 0x7CC8FF)
-    public static let green = Color(hex: 0x6FFFE0)
-    public static let violet = Color(hex: 0x6E8BFF)
-    public static let danger = Color(hex: 0xFF5D7A)
+    public static let cyan = Color(hex: 0x7EB4CE)
+    public static let green = Color(hex: 0x52C98A)
+    public static let violet = Color(hex: 0x9B8CE0)
+    public static let danger = Color(hex: 0xE05A6D)
     /// Needs a look (amber): not an error, not fine.
-    public static let caution = Color(hex: 0xFFC46B)
-    /// Text on a tube / light fill.
-    public static let ink = Color(hex: 0x020814)
-    /// Like heart (Ice Wire: the sign blue).
-    public static let like = sign
-    /// Overlays (hovers, fills): rgb(226 239 255) at small opacities.
-    public static func tint(_ opacity: Double) -> Color { Color(red: 226 / 255, green: 239 / 255, blue: 1, opacity: opacity) }
+    public static let caution = Color(hex: 0xE5A84B)
+    /// Text on a bright / light fill.
+    public static let ink = Color(hex: 0x0E0E10)
+    /// Like heart: subtle warm rose.
+    public static let like = Color(hex: 0xE06C7A)
+    /// Overlays (hovers, fills): neutral white at small opacities.
+    public static func tint(_ opacity: Double) -> Color { Color.white.opacity(opacity) }
     public static let hover = tint(0.05)
-    public static let selection = sign.opacity(0.24)
+    public static let selection = Color.white.opacity(0.14)
 
     /// Map cluster palette (16), Ice Wire.
     public static let palette: [Color] = [0x2F7BFF, 0x7CC8FF, 0x6FFFE0, 0xA48BFF, 0xD8F6FF, 0x38B6FF, 0x5CE1E6, 0x6E8BFF,
@@ -95,7 +95,7 @@ public enum NSTokens {
     public static let text = NSColor(Tokens.text)
     public static let muted = NSColor(Tokens.muted)
     public static let faint = NSColor(Tokens.faint)
-    public static let hi = NSColor.white
+    public static let hi = NSColor(Tokens.hi)
     public static let line = NSColor(Tokens.line)
     /// `line` as it looks on `bg`, without transparency (for a line with something behind it).
     public static let solidLine: NSColor = {
@@ -106,6 +106,6 @@ public enum NSTokens {
     public static let lineSoft = NSColor(Tokens.lineSoft)
     public static let sign = NSColor(Tokens.sign)
     public static let tube = NSColor(Tokens.tube)
-    public static let selection = NSColor(Tokens.sign.opacity(0.24))
+    public static let selection = NSColor(Tokens.selection)
     public static let hover = NSColor(Tokens.tint(0.05))
 }
