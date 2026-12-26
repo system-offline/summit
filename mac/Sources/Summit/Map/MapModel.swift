@@ -140,10 +140,28 @@ final class MapModel {
         syncEnd(first)
     }
     private func syncStart(_ first: Bool) {
+        if !first { followTracks() }
         revision = library.revision
+        shownTracks = library.tracks
         if library.spaces[space] == nil { space = library.spaces[library.defaultSpace] != nil ? library.defaultSpace : library.spaceList.first?.key ?? space }
         neighbourCache = [:]
         rebuildTaxonomy()
+    }
+    /// The tracks everything here is numbered by (the library's at the last sync).
+    @ObservationIgnored private var shownTracks: [Track] = []
+    /// A library reload can move every row: the open track, the selection and the Back steps keep their songs.
+    private func followTracks() {
+        let old = shownTracks
+        func now(_ i: Int) -> Int? { old.indices.contains(i) ? library.index(of: old[i].id) : nil }
+        func now(_ a: [Int]) -> [Int] { a.compactMap { now($0) } }
+        let c = current.flatMap { now($0) }
+        if c != current { current = c }
+        let n = c == nil ? [] : now(neighbours)
+        if n != neighbours { neighbours = n }
+        let s = now(selection)
+        if s != selection { selection = s }
+        lastAudition = lastAudition.flatMap { now($0) }
+        history = history.mapValues { var h = $0; h.current = h.current.flatMap { now($0) }; h.selection = now(h.selection); return h }
     }
     private func syncEnd(_ first: Bool) {
         if first { engine?.fit(animate: false) }
@@ -525,7 +543,11 @@ final class MapModel {
         Task {
             defer { searching = false }
             do {
-                let hits = try await library.search(q, mode: app.searchMode, limit: app.searchCount)
+                let rev = library.revision
+                var hits = try await library.search(q, mode: app.searchMode, limit: app.searchCount)
+                if library.revision != rev {   // the rows moved while it searched: its row numbers are the old ones
+                    hits = try await library.search(q, mode: app.searchMode, limit: app.searchCount)
+                }
                 let idx = hits.map(\.i).filter { $0 < library.tracks.count }
                 if push { select(idx, kind: .search, name: q) } else { setSel(idx, .search, q, nil) }
                 if hits.isEmpty { toasts.show(MapStr.noResults) }

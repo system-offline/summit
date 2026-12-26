@@ -346,11 +346,7 @@ final class MapCanvasView: NSView, NSDraggingSource {
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
-    override func otherMouseUp(with e: NSEvent) {
-        // Mouse buttons 4 / 5 = back / forward.
-        if e.buttonNumber == 3 { delegate?.canvasNavigate(back: true) }
-        if e.buttonNumber == 4 { delegate?.canvasNavigate(back: false) }
-    }
+    // (Mouse buttons 4 / 5 = back / forward: the app's event monitor does it for every screen.)
 
     // MARK: trackpad / wheel
 
