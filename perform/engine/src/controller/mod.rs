@@ -7,6 +7,7 @@ pub mod known;
 pub mod map;
 pub mod rekordbox;
 pub mod runner;
+pub(crate) mod takeover;
 pub mod units;
 
 pub use map::{ControllerMap, ACTIONS};

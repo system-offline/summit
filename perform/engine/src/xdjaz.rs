@@ -62,22 +62,13 @@ pub(crate) fn releases(snap: &crate::state::Snapshot) -> Vec<crate::command::Com
 fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     let snap = inner.snapshot();
     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
-    let cmds = m.feed(bytes, &snap);
-    let doubles: Vec<(u8, u8)> = m
-        .events
-        .iter()
-        .skip(m.events_done)
-        .filter_map(|e| match *e {
-            crate::xdjaz_map::CtlEvent::InstantDouble { deck, from } => Some((deck, from)),
-            _ => None,
-        })
-        .collect();
-    m.events_done = m.events.len();
+    let cmds = m.feed_at(bytes, &snap, t);
+    let doubles = std::mem::take(&mut m.doubles);
     // [units] Sent under the mapper's lock, like the other units': a press can't overtake `let_go`.
     let keys: Vec<String> = cmds.iter().flat_map(crate::controller::Runner::takeover_keys).collect();
     inner.controller_commands_at(cmds, t); // each at its own sample ([perf] timed)
     drop(m);
-    inner.tell_units(&keys, None);
+    inner.tell_units(&keys, Some(crate::controller::units::AZ));
     // Instant doubles happen here, at once (the app only updates its bookkeeping).
     for (deck, from) in doubles {
         let _ = inner.instant_double(deck, from);

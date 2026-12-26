@@ -286,7 +286,10 @@ impl Inner {
             drop(old); // [perf] a replaced track is freed outside the lock (frame reads never wait on it)
             t
         };
-        self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Double { deck, from, track, gen })
+        self.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Double { deck, from, track, gen })?;
+        // It brings its own tempo: every slider waits until it passes it.
+        self.tell_units(&[format!("deck.pitch/{deck}")], None);
+        Ok(())
     }
 
     /// What a display needs for deck `d`: load generation, status, decoded track, app info.
@@ -324,6 +327,10 @@ impl Inner {
         c.validate()?;
         for u in self.units.read().unwrap_or_else(|e| e.into_inner()).iter() {
             u.runner().note_external(&c);
+        }
+        {
+            let mut az = self.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+            crate::controller::Runner::takeover_keys(&c).iter().for_each(|k| az.note_other(k));
         }
         if let Command::SamplerMode { slot, .. } | Command::SamplerLevel { slot, .. } = c {
             // (Sent under the lock, as in `sampler_put`: a sound that just finished loading can't undo it.)
