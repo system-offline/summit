@@ -246,8 +246,8 @@ enum PerformFocusText {
         var n = Self.items(deck: deck, masterShown: masterShown, eq: (k.eqLow, k.eqMid, k.eqHigh), filter: k.filter, filterOn: k.filterOn,
                            covered: PerformFocus.shared.covered)
         if omitTransport {
-            // SYNC, MASTER and KEY LOCK are already right beside this line in EXT MIXER mode: only show active secondary states.
-            let dup: Set<String> = [FocusS.sync, PerfS.masterTitle, FocusS.keyLock]
+            // SYNC, MASTER, Q and KEY LOCK are already right beside this line in EXT MIXER mode: only show active secondary states.
+            let dup: Set<String> = [FocusS.sync, PerfS.masterTitle, PerfS.quantizeTitle, FocusS.keyLock]
             n = n.filter { !dup.contains($0.text) && ($0.on || $0.click) }
         }
         if n != items {
