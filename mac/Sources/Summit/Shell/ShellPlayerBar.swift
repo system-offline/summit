@@ -520,6 +520,9 @@ import SummitUI
     private let title = NSTextField(labelWithString: "")
     private let time: PerformLiveLabel
     private var loop: ShellObservation?
+    private var hover = false { didSet { if hover != oldValue { restyleHover() } } }
+    private var downInside = false
+    private var tracking: NSTrackingArea?
     var active = false { didSet { PerformModel.shared.setSink(time, suspended: !active) } }
     override var isFlipped: Bool { true }
 
@@ -528,6 +531,8 @@ import SummitUI
         self.model = model
         time = PerformLiveLabel(font: .monospacedDigitSystemFont(ofSize: 11, weight: .medium), align: .right)
         super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 4
         let pm = PerformModel.shared
         let color = NSColor(performDeckColor(d))
         letter.attributedStringValue = NSAttributedString(string: performDeckLetter(d), attributes: [
@@ -586,5 +591,34 @@ import SummitUI
         let w = min(tw, max(0, room))
         title.frame = CGRect(x: x - 2, y: (H - 16) / 2, width: w, height: 16)
         time.frame = CGRect(x: x + w - 4 + s2, y: (H - 14) / 2, width: 46, height: 14)
+    }
+
+    private func restyleHover() {
+        let clickable = model.router.screen != .perform
+        layer?.backgroundColor = (hover && clickable) ? NSColor(Tokens.tint(0.06)).cgColor : nil
+        toolTip = clickable ? L("perf.strip.openPerform", en: "Click to switch to Perform") : nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(t); tracking = t
+    }
+    override func mouseEntered(with e: NSEvent) { hover = true }
+    override func mouseExited(with e: NSEvent) { hover = false }
+    override func hitTest(_ p: NSPoint) -> NSView? { super.hitTest(p) == nil ? nil : self }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) { downInside = true }
+    override func mouseUp(with e: NSEvent) {
+        defer { downInside = false }
+        guard downInside, bounds.contains(convert(e.locationInWindow, from: nil)),
+              model.router.screen != .perform else { return }
+        model.router.go(.perform)
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard model.router.screen != .perform else { return false }
+        model.router.go(.perform)
+        return true
     }
 }
