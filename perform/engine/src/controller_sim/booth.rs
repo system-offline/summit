@@ -517,7 +517,7 @@ impl Booth {
             }
             Brain::Az(m) => {
                 let c = m.feed(bytes, &snap);
-                m.events_done = 0;
+                m.doubles.clear(); // (carried out below, from its event)
                 (c, m.log.back().and_then(|l| l.note.clone()).unwrap_or_default(), std::mem::take(&mut m.events))
             }
         };

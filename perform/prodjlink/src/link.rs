@@ -52,7 +52,10 @@ pub struct Player {
     pub slot: Option<u8>,
     /// Status-packet beat counter.
     pub beat: Option<u32>,
-    /// Changes whenever the loaded track evidently changed (new id, new length, position jump back).
+    /// Time of the last status packet (listener clock, s).
+    #[serde(skip)]
+    pub status_at: Option<f64>,
+    /// Changes whenever the loaded track evidently changed (new id, new length).
     pub track_gen: u64,
     pub last_seen: f64,
 }
@@ -98,6 +101,8 @@ pub struct Link {
     pub devices: BTreeMap<u8, Device>,
     pub players: BTreeMap<u8, Player>,
     pub counters: Counters,
+    /// The track each player that left had loaded, so one that comes back with another track counts as changed.
+    left: BTreeMap<u8, (u64, Option<f64>, Option<u32>)>,
     /// Last few undecodable packets, for the "why" view.
     pub rejects: Vec<String>,
 }
@@ -126,9 +131,18 @@ impl Link {
     }
 
     fn player(&mut self, n: u8, now: f64) -> &mut Player {
-        let p = self.players.entry(n).or_insert_with(|| Player { number: n, pitch: 1.0, ..Default::default() });
+        let left = &mut self.left;
+        let p = self.players.entry(n).or_insert_with(|| {
+            let (track_gen, track_length, rekordbox_id) = left.remove(&n).unwrap_or_default();
+            Player { number: n, pitch: 1.0, track_gen, track_length, rekordbox_id, ..Default::default() }
+        });
         p.last_seen = now;
         p
+    }
+
+    /// A mixer sends beats of its own (its tempo, always "audible"): never a player.
+    fn is_mixer(&self, n: u8, name: &str) -> bool {
+        name.starts_with("DJM") || self.devices.get(&n).is_some_and(|d| d.kind == "mixer")
     }
 
     fn apply(&mut self, p: &Packet, now: f64) {
@@ -149,6 +163,12 @@ impl Link {
                         }
                     }
                 };
+                // A paused player on an older CDJ sends nothing else: it is still there, with its track.
+                if kind == "mixer" {
+                    self.players.remove(&k.device);
+                } else if let Some(p) = self.players.get_mut(&k.device) {
+                    p.last_seen = now;
+                }
                 self.devices.insert(
                     k.device,
                     Device { number: k.device, name: k.name.clone(), ip: k.ip.clone(), mac: k.mac.clone(), kind, last_seen: now },
@@ -157,6 +177,9 @@ impl Link {
             Packet::Beat(b) => {
                 self.counters.beat += 1;
                 self.seen(b.device, &b.name, now);
+                if self.is_mixer(b.device, &b.name) {
+                    return;
+                }
                 let pl = self.player(b.device, now);
                 pl.name = b.name.clone();
                 pl.bpm = b.bpm;
@@ -204,7 +227,11 @@ impl Link {
             Packet::Status(s) => {
                 self.counters.status += 1;
                 self.seen(s.device, &s.name, now);
+                if self.is_mixer(s.device, &s.name) {
+                    return;
+                }
                 let pl = self.player(s.device, now);
+                pl.status_at = Some(now);
                 pl.name = s.name.clone();
                 if pl.rekordbox_id.is_some_and(|id| id != s.rekordbox_id) {
                     pl.track_gen += 1;
@@ -238,8 +265,20 @@ impl Link {
     /// Age out silent devices and stop players whose beats stopped.
     pub fn tick(&mut self, now: f64) {
         self.devices.retain(|_, d| now - d.last_seen < DEVICE_TIMEOUT_S);
-        self.players.retain(|_, p| now - p.last_seen < DEVICE_TIMEOUT_S);
+        let left = &mut self.left;
+        self.players.retain(|n, p| {
+            let here = now - p.last_seen < DEVICE_TIMEOUT_S;
+            if !here {
+                left.insert(*n, (p.track_gen, p.track_length, p.rekordbox_id));
+            }
+            here
+        });
         for p in self.players.values_mut() {
+            // status packets stopped while the player is still announced: beats and position decide again
+            if p.playing_source == "status" && p.status_at.is_some_and(|t| now - t > DEVICE_TIMEOUT_S) {
+                p.playing = false;
+                p.playing_source = "";
+            }
             if p.playing_source == "beats" {
                 let beat_len = if p.effective_bpm() > 0.0 { 60.0 / p.effective_bpm() } else { 0.5 };
                 if p.last_beat_at.is_some_and(|t| now - t > BEATS_UNTIL_STOPPED * beat_len) {

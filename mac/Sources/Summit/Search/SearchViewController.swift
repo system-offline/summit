@@ -62,9 +62,12 @@ extension ShellScreens {
     private var vibe: [SearchHit] = []
     private var vibeBusy = false
     private var vibeFor = ""
+    /// The query `vibe` answers (the list keeps it up, dimmed, while the next search runs) and its songs' ids.
+    private(set) var vibeShown = ""
+    private var vibeIDs: [String] = []
     private var vibeOpts = ""
     private var vibeTask: Task<Void, Never>?
-    private var seq = 0
+    private var seq = 0, simSeq = 0
     private(set) var sim: [Int] = []
     private var simIDs: [String] = []
     private var simBusy = false
@@ -258,6 +261,9 @@ extension ShellScreens {
         if observingSetup { return }   // first call from the observation's setup: the songs table and render are their own steps
         namesFor = "\u{0}"
         runNames()
+        // The rows moved: the same songs under their new numbers, without the ones that are gone.
+        vibe = zip(vibe, vibeIDs).compactMap { h, id in library.index(of: id).map { n in var h = h; h.i = n; return h } }
+        vibeIDs = library.tracks(indices: vibe.map(\.i)).map(\.id)
         root.rebuildSongsTable(self)
         render()
     }
@@ -301,7 +307,8 @@ extension ShellScreens {
 
     private func runVibe(_ q: String, immediate: Bool) async {
         guard !q.isEmpty, wantVibe else {
-            vibe = []; vibeBusy = false; vibeFor = ""; render(); return
+            seq += 1   // an answer still on its way is for nothing now
+            setVibe([], for: ""); vibeBusy = false; render(); return
         }
         if !immediate {
             try? await Task.sleep(for: .milliseconds(350))
@@ -309,7 +316,7 @@ extension ShellScreens {
         }
         if vibeFor == q && !vibeBusy { return }
         seq += 1
-        let my = seq
+        let my = seq, revision = library.revision
         vibeBusy = true
         render()
         let have = Set(wantNames ? await BrowseModel.songs(q, library.snapshot) : [])
@@ -317,10 +324,11 @@ extension ShellScreens {
         do {
             let r = try await app.api.search(q, n: n + min(have.count, 200), mode: .vibe)
             guard my == seq else { return }
-            vibe = Array(r.filter { !have.contains($0.i) }.prefix(n))
-            vibeFor = q
+            if revision != library.revision { vibeBusy = false; await runVibe(q, immediate: true); return }   // the rows moved meanwhile
+            setVibe(Array(r.filter { !have.contains($0.i) }.prefix(n)), for: q)
         } catch {
             guard my == seq else { return }
+            setVibe([], for: "")   // not the last search's songs under this one's name
             if !((error as? SummitError) == .cancelled || error is CancellationError) {
                 app.toasts.error(error, prefix: L("soundsLikeQ", ["x": q]))
             }
@@ -328,6 +336,15 @@ extension ShellScreens {
         if my == seq { vibeBusy = false }
         render()
     }
+
+    private func setVibe(_ hits: [SearchHit], for q: String) {
+        vibe = hits
+        vibeIDs = library.tracks(indices: hits.map(\.i)).map(\.id)
+        vibeFor = q
+        vibeShown = q
+    }
+    /// The sound matches of the query in the field (none while another query's are still up).
+    private var vibeNow: [SearchHit] { vibeShown == query ? vibe : [] }
 
     // MARK: similar
 
@@ -343,8 +360,8 @@ extension ShellScreens {
     }
 
     private func runSimilar(_ i: Int, space: String) async {
-        seq += 1
-        let my = seq
+        simSeq += 1
+        let my = simSeq
         simBusy = true
         simWaiting = false
         render()
@@ -353,13 +370,13 @@ extension ShellScreens {
         for _ in 0..<240 {
             do {
                 let r = try await browse.neighbors(api: app.api, of: i, k: browse.similarN, space: space)
-                guard my == seq else { return }
+                guard my == simSeq else { return }
                 sim = r
                 simIDs = library.tracks(indices: r).map(\.id)
                 simWaiting = false
                 break
             } catch {
-                guard my == seq else { return }
+                guard my == simSeq else { return }
                 guard "\(error) \(error.localizedDescription)".contains("no sound fingerprint yet") else {
                     app.toasts.error(error, prefix: L("ctx.similar"))
                     break
@@ -369,10 +386,10 @@ extension ShellScreens {
                 simBusy = false
                 render()
                 try? await Task.sleep(for: .seconds(5))
-                if Task.isCancelled || my != seq { return }
+                if Task.isCancelled || my != simSeq { return }
             }
         }
-        if my == seq { simBusy = false }
+        if my == simSeq { simBusy = false }
         render()
     }
 
@@ -381,7 +398,7 @@ extension ShellScreens {
     private func everything() -> [String] {
         let songs = wantNames && !query.isEmpty ? names.songs : []
         let have = Set(songs)
-        return library.tracks(indices: songs + vibe.map(\.i).filter { !have.contains($0) }).map(\.id)
+        return library.tracks(indices: songs + vibeNow.map(\.i).filter { !have.contains($0) }).map(\.id)
     }
 
     func render() {
@@ -395,7 +412,7 @@ extension ShellScreens {
         let shownNames: BrowseModel.NameHits = !query.isEmpty && wantNames && namesFor == query ? names
             : (!query.isEmpty && wantNames ? names : ([], []))   // the last answer stays up until the new one lands
         root.showQuery(query: query, names: shownNames, all: everything(), wantVibe: wantVibe,
-                       vibe: vibe, vibeBusy: vibeBusy, vibeEmptyText: vibeFor == query ? Strings.searchVibeEmpty : "—",
+                       vibe: vibe, vibeQuery: vibe.isEmpty ? query : vibeShown, vibeBusy: vibeBusy, vibeEmptyText: vibeFor == query ? Strings.searchVibeEmpty : "—",
                        space: space, vc: self)
     }
 
@@ -568,7 +585,7 @@ extension ShellScreens {
         needsLayout = true
     }
 
-    func showQuery(query: String, names: BrowseModel.NameHits, all: [String], wantVibe: Bool, vibe: [SearchHit], vibeBusy: Bool,
+    func showQuery(query: String, names: BrowseModel.NameHits, all: [String], wantVibe: Bool, vibe: [SearchHit], vibeQuery: String, vibeBusy: Bool,
                    vibeEmptyText: String, space: String, vc: SearchViewController) {
         mode = .query
         let lib = vc.app.library
@@ -584,10 +601,11 @@ extension ShellScreens {
         songsHead.set(vc.spelled.map { L("search.spelled", en: "Closest spelling: {x}", ["x": $0]) } ?? L("songs"), count: tracks.count)
         pendingTracks = tracks
         songs?.update { $0.tracks = tracks }
-        vibeHead.set(L("soundsLikeQ", ["x": query]), count: vibeBusy ? nil : vibe.count)
+        let old = vibeQuery != query   // the last search's songs, until this one's land
+        vibeHead.set(L("soundsLikeQ", ["x": vibeQuery]), count: vibeBusy || old ? nil : vibe.count)
         let scores = Dictionary(vibe.map { ($0.i, $0.score) }, uniquingKeysWith: { a, _ in a })
-        vibeList.set(indices: vibe.map(\.i), scores: scores, space: space, label: L("search", ["x": query]), library: lib)
-        vibeList.alphaValue = vibeBusy ? 0.45 : 1
+        vibeList.set(indices: vibe.map(\.i), scores: scores, space: space, label: L("search", ["x": vibeQuery]), library: lib)
+        vibeList.alphaValue = vibeBusy || old ? 0.45 : 1
         let p = NSMutableParagraphStyle(); p.alignment = .center
         vibeEmpty.attributedStringValue = NSAttributedString(string: vibeEmptyText, attributes: [.font: Typo.nsBody(11), .foregroundColor: NSTokens.muted, .paragraphStyle: p])
         vibeEmpty.isHidden = !(vibe.isEmpty && !vibeBusy)

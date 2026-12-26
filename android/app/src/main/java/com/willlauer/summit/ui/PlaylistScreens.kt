@@ -26,6 +26,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import com.willlauer.summit.data.Folder
 import com.willlauer.summit.data.Playlist
+import com.willlauer.summit.data.named
+import com.willlauer.summit.data.reordered
+import com.willlauer.summit.data.slots
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -100,7 +103,7 @@ fun PlaylistsScreen(bottomPad: Dp) {
 private fun PlaylistRow(p: Playlist, active: Int?, indent: Dp = 0.dp) {
     val app = LocalApp.current
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
-    val dur = remember(p.ids) { app.repo.idxs(p).sumOf { lib.tracks[it].dur } }
+    val dur = remember(p.ids, lib) { p.ids.sumOf { lib[it]?.dur ?: 0 } }
     Row(Modifier.fillMaxWidth().clickable { app.playlist(p.id) }.padding(start = S.Edge + indent, end = S.Edge, top = S.Xs, bottom = S.Xs), verticalAlignment = Alignment.CenterVertically) {
         Mosaic(p, 44.dp)
         Spacer(Modifier.width(S.Md))
@@ -121,30 +124,29 @@ fun PlaylistScreen(id: Int, bottomPad: Dp) {
     val lib = repo.lib.collectAsStateWithLifecycle().value ?: return
     val pls by repo.playlists.collectAsStateWithLifecycle()
     val active by repo.active.collectAsStateWithLifecycle()
-    val p = pls.find { it.id == id } ?: run { Empty("This playlist was deleted"); return }
+    val p = pls.named(id) ?: run { Empty("This playlist was deleted"); return }
     val editable = p.kind == "playlist"
-    val scope = rememberCoroutineScope()
+    val scope = app.scope  // a save must finish after the screen closes
     val haptic = LocalHapticFeedback.current
     var editing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     // Local order while dragging; saved on drop.
-    var order by remember(p.ids) { mutableStateOf(repo.idxs(p)) }
-    val dur = order.sumOf { lib.tracks[it].dur }
-    var suggestions by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var order by remember(p.ids, lib) { mutableStateOf(slots(p.ids).filter { lib[it.id] != null }) }
+    val songs = order.map { it.id }
+    val dur = songs.sumOf { lib[it]?.dur ?: 0 }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(p.ids) { suggestions = if (p.ids.isEmpty()) emptyList() else repo.suggest(p, 20) }
 
     val listState = rememberLazyListState()
     val reorder = rememberReorderableLazyListState(listState) { from, to ->
-        val track = { key: Any -> (key as? String)?.takeIf { it.startsWith("t") }?.drop(1)?.toIntOrNull() }
-        val a = order.indexOf(track(from.key) ?: return@rememberReorderableLazyListState)
-        val b = order.indexOf(track(to.key) ?: return@rememberReorderableLazyListState)
+        val a = order.indexOfFirst { "t${it.key}" == from.key }
+        val b = order.indexOfFirst { "t${it.key}" == to.key }
         if (a < 0 || b < 0) return@rememberReorderableLazyListState
         order = order.toMutableList().apply { add(b, removeAt(a)) }
         haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
     }
     fun saveOrder() {
-        val offMap = p.ids.filter { lib.byId[it] == null }  // tracks not on the map keep their place at the end
-        val ids = order.map { lib.tracks[it].id } + offMap
+        val ids = reordered(p.ids, songs) { lib[it] != null }  // songs not in this library keep their places
         if (ids != p.ids) scope.launch { repo.reorder(p.id, ids) }
     }
 
@@ -158,7 +160,7 @@ fun PlaylistScreen(id: Int, bottomPad: Dp) {
                         DropdownMenu(menu, { menu = false }, containerColor = C.Raised2) {
                             if (editable) DropdownMenuItem({ Text("Rename") }, { menu = false; app.dialog = Dialog.Rename(p.id) }, leadingIcon = { Icon(PI.Edit, null) })
                             DropdownMenuItem({ Text("Move to folder…") }, { menu = false; app.sheet = Sheet.MoveTo(p.id) }, leadingIcon = { Icon(PI.Folder, null) })
-                            DropdownMenuItem({ Text("Show route on map") }, { menu = false; app.showOnMap(MapFocus(order, p.name, path = true)) }, leadingIcon = { Icon(PI.Route, null) })
+                            DropdownMenuItem({ Text("Show route on map") }, { menu = false; app.showOnMap(MapFocus(songs, p.name, path = true)) }, leadingIcon = { Icon(PI.Route, null) })
                             DropdownMenuItem({ Text("Delete", color = C.Magenta) }, { menu = false; app.dialog = Dialog.Delete(p.id) }, leadingIcon = { Icon(PI.Delete, null, tint = C.Magenta) })
                         }
                     }
@@ -185,18 +187,19 @@ fun PlaylistScreen(id: Int, bottomPad: Dp) {
                         }
                     }
                 }
-                PlayShuffle(order, p.name) {
-                    IconButton(onClick = { app.showOnMap(MapFocus(order, p.name, path = true)) }) { Icon(PI.Route, "Route on map", tint = C.Muted) }
+                PlayShuffle(songs, p.name) {
+                    IconButton(onClick = { app.showOnMap(MapFocus(songs, p.name, path = true)) }) { Icon(PI.Route, "Route on map", tint = C.Muted) }
                 }
             }
         }
         if (order.isEmpty()) item(key = "empty") { Empty("Empty for now. Tap ＋ on songs anywhere while this playlist is the one you're building", PI.PlaylistAdd) }
-        itemsIndexed(order, key = { _, i -> "t$i" }) { k, i ->  // playlists never hold a track twice
-            ReorderableItem(reorder, key = "t$i", enabled = editing) { dragging ->
+        itemsIndexed(order, key = { _, x -> "t${x.key}" }) { k, x ->
+            val i = x.id
+            ReorderableItem(reorder, key = "t${x.key}", enabled = editing) { dragging ->
                 Box(Modifier.background(if (dragging) C.Raised2 else androidx.compose.ui.graphics.Color.Transparent)) {
-                    SongRow(i, { if (!editing) app.player.play(order, k, p.name) }, number = k + 1, playlistId = if (editable) p.id else null, showAdd = false,
+                    SongRow(i, { if (!editing) app.player.play(songs, k, p.name) }, number = k + 1, playlistId = if (editable) p.id else null, nth = x.nth, showAdd = false,
                         trailing = if (editing) ({
-                            IconButton(onClick = { scope.launch { repo.remove(p.id, i) } }) { Icon(PI.RemoveBox, "Remove", tint = C.Magenta) }
+                            IconButton(onClick = { scope.launch { repo.remove(p.id, i, x.nth) } }) { Icon(PI.RemoveBox, "Remove", tint = C.Magenta) }
                             Icon(PI.Drag, "Reorder", Modifier.draggableHandle(onDragStopped = { saveOrder() }).padding(12.dp), tint = C.Muted)
                         }) else null)
                 }
@@ -204,9 +207,9 @@ fun PlaylistScreen(id: Int, bottomPad: Dp) {
         }
         if (editable && suggestions.isNotEmpty() && !editing) {
             item(key = "sugg") { SectionTitle("Fits this playlist", action = { Icon(PI.Sparkle, null, Modifier.padding(end = 12.dp).size(18.dp), tint = C.Violet) }) }
-            items(suggestions.filter { lib.tracks[it].id !in p.ids }, key = { "g$it" }) { i ->
+            items(suggestions.filter { it !in p.ids && lib[it] != null }, key = { "g$it" }) { i ->
                 SongRow(i, { app.player.play(suggestions, suggestions.indexOf(i), "Fits ${p.name}") }, showAdd = false, trailing = {
-                    IconButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.Confirm); scope.launch { repo.add(p.id, listOf(i)); repo.say("Added to ${p.name}") } }) {
+                    IconButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.Confirm); scope.launch { if (repo.add(p.id, listOf(i)) != null) repo.say("Added to ${p.name}") } }) {
                         Icon(PI.AddBox, "Add to ${p.name}", tint = C.Cyan)
                     }
                 })
@@ -217,16 +220,16 @@ fun PlaylistScreen(id: Int, bottomPad: Dp) {
 
 // ---------------- Similar (drill down) ----------------
 @Composable
-fun SimilarScreen(chain: List<Int>, bottomPad: Dp) {
+fun SimilarScreen(chain: List<String>, bottomPad: Dp) {
     val app = LocalApp.current
     val repo = app.repo
     val lib = repo.lib.collectAsStateWithLifecycle().value ?: return
     val seed = chain.last()
-    var list by remember { mutableStateOf<List<Int>?>(null) }
+    var list by remember { mutableStateOf<List<String>?>(null) }
     val n by repo.similarResults.collectAsStateWithLifecycle()
     var opts by remember { mutableStateOf(false) }
-    LaunchedEffect(chain, n) { list = null; val skip = chain.toSet(); list = repo.neighbors(seed, n + skip.size).filter { it !in skip }.take(n) }
-    val t = lib.tracks[seed]
+    LaunchedEffect(chain, n, lib) { list = null; val skip = chain.toSet(); list = repo.neighbors(seed, n + skip.size).filter { it !in skip }.take(n) }
+    val t = lib[seed] ?: run { Empty("That song isn't in the library any more"); return }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
         item { Header("Similar to ${t.name}", t.by, back = true, actions = {
             Box {
@@ -242,7 +245,7 @@ fun SimilarScreen(chain: List<Int>, bottomPad: Dp) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = S.Xs), verticalAlignment = Alignment.CenterVertically) {
                 chain.forEachIndexed { k, i ->
                     if (k > 0) Icon(PI.Right, null, Modifier.size(16.dp), tint = C.Faint)
-                    Text(lib.tracks[i].name, Modifier
+                    Text(lib[i]?.name ?: "…", Modifier
                         .clickable(enabled = k < chain.lastIndex) { repeat(chain.lastIndex - k) { app.nav.popBackStack() } }.padding(horizontal = S.Sm, vertical = S.Md)
                         .widthIn(max = 160.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (k == chain.lastIndex) C.Text else C.Muted)

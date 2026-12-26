@@ -104,7 +104,7 @@ struct ShellCommand: Identifiable {
             c("live.set", TonightPanel.menu, live, "prepare playlist stems shows analyze missing files ready") { TonightPanel.shared.open(model) },
             c("live.gig", GigCheckPanel.menu, live, keys: "⇧⌘G", "ready preflight sound controller power disk") { GigCheckPanel.shared.open(model) },
             c("live.audio", perf.audioOn ? L("cmd.audioOff", en: "Stop Perform's Audio") : L("cmd.audioOn", en: "Start Perform's Audio"), live, "sound engine decks") {
-                perf.audioOn ? perf.stopAudio() : perf.startAudio()
+                perf.audioOn ? perf.stopAudioAsking() : perf.startAudio()
             },
             c("live.lights", light.isOn ? L("cmd.lightsOff", en: "Turn Lighting Off") : L("cmd.lightsOn", en: "Turn Lighting On"), live, "dmx lights rig") { light.toggle() },
             c("live.mode", LiveMode.shared.isOn ? L("cmd.liveOff", en: "Turn Live Mode Off") : L("cmd.liveOn", en: "Turn Live Mode On"), live, "gig awake sleep pause background") { LiveMode.shared.toggle() },
@@ -119,8 +119,8 @@ struct ShellCommand: Identifiable {
                              ("audio", AudioOutS.title, "sound device headphones speakers controller phones master"),
                              ("library", L("cmd.set.folder", en: "Music folder"), "library location"),
                              ("devices", L("set.devicesOnly", en: "Devices"), "garmin fiio watch card"),
-                             ("phone", L("cmd.set.phone", en: "Phone sync"), "android streaming"),
-                             ("wifi", L("cmd.set.wifi", en: "Pair a phone"), "android wifi code qr"),
+                             ("phone", L("cmd.set.phone", en: "FiiO over Wi-Fi"), "jm21 phone sync wifi"),
+                             ("wifi", L("cmd.set.wifi", en: "Pair the FiiO"), "jm21 phone wifi code"),
                              ("about", L("set.about"), "version release")] {
             out.append(c("set." + p, t, set, also) { r.go(.settings, p) })
         }

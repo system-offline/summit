@@ -56,7 +56,7 @@ extension LightModel {
     }
 
     private static func statusKey(_ s: Lighting.SourceStatus) -> String {
-        "\(s.source.rawValue)|\(s.link_running)|" + s.decks.map { "\($0.player ?? -1):\($0.track_id ?? ""):\($0.why)" }.joined(separator: ",")
+        "\(s.source.rawValue)|\(s.link_running)|\(s.following?.rawValue ?? "")|" + s.decks.map { "\($0.player ?? -1):\($0.track_id ?? ""):\($0.why)" }.joined(separator: ",")
     }
 
     /// Per display frame (countdowns): the engine's live frame, nil when off.
@@ -88,12 +88,25 @@ extension LightModel {
 
     /// A deck was loaded or started from the Lighting screen while lighting is off: turn it on so the stage, the
     /// timeline and builds follow what's playing. Output stays as chosen (never hardware picked here).
+    /// Not after the user turned it off: Off stays off, also after a restart, until they turn it on.
     func autoOn() {
-        guard !isOn, !starting else { return }
+        guard !isOn, !starting, !Self.keptOff else { return }
         turnOn()
         if isOn {
             app?.toasts.show(L("light.autoOn", en: "Lighting on: following your decks"))
         }
+    }
+
+    /// The user turned the lights off and hasn't turned them on since.
+    static var keptOff: Bool {
+        get { UserDefaults.standard.bool(forKey: "light.keptOff") }
+        set { if !isSnapshot { UserDefaults.standard.set(newValue, forKey: "light.keptOff") } }
+    }
+
+    /// What the "Lighting is off" card says.
+    static var offText: String {
+        keptOff ? L("light.offOverlay.kept", en: "You turned it off, so it stays off until you turn it on. Then your tracks' shows, builds and colors follow the decks.")
+            : L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colors follow the decks. Playing a track here turns it on too.")
     }
 
     // MARK: follow source
@@ -116,8 +129,7 @@ extension LightModel {
     /// Undo (⌘Z, or the toast) puts the show file back as it was.
     func editShow(_ id: String, _ ops: [Lighting.ShowOp], done: String? = nil) {
         guard !ops.isEmpty else { return }
-        let url = Self.showsDir.appendingPathComponent("\(id).json")
-        let before = try? Data(contentsOf: url)
+        let before = LightShowFiles.data(id)
         var usedWorker = false
         do {
             let l: Lighting
@@ -144,26 +156,11 @@ extension LightModel {
             return
         }
         updateShow(id)
-        let after = try? Data(contentsOf: url)
-        registerShowUndo(id, before: before, after: after, name: done ?? L("light.edit.undo", en: "Light Show Edit"))
-        if let done { app?.toasts.show(done, undo: { [weak self] in self?.app?.undoManager.undo() }) }
-    }
-
-    private func registerShowUndo(_ id: String, before: Data?, after: Data?, name: String) {
-        guard let um = app?.undoManager else { return }
-        um.registerUndo(withTarget: self) { m in
-            MainActor.assumeIsolated {
-                m.writeShow(id, before)
-                m.registerShowUndo(id, before: after, after: before, name: name)
-            }
-        }
-        um.setActionName(name)
-    }
-
-    private func writeShow(_ id: String, _ d: Data?) {
-        let url = Self.showsDir.appendingPathComponent("\(id).json")
-        if let d { try? d.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
-        updateShow(id)
+        let name = done ?? L("light.edit.undo", en: "Light Show Edit")
+        var from: [String: Data] = [:]
+        from[id] = before
+        let undo = showsChanged([id], from: from, name: name)
+        if let done { app?.toasts.show(done, undo: undo) }
     }
 
     /// Snapshots: add a build into the track's first drop (or bars 16–24) once the show index is loaded, and select it.
@@ -296,7 +293,7 @@ struct LightSourceStatusText: View {
                 "\(d.player.map { "CDJ \($0)" } ?? performDeckLetter(i)) \(LightNames.sourceWhy(d.why))"
             }
             let link = s.source == .prodjlink && !s.link_running
-                ? L("light.src.noLink", en: "Pro DJ Link not running") : nil
+                ? L("light.src.noLink", en: "Pro DJ Link is off: following Summit's decks") : nil
             Text(([link].compactMap { $0 } + decks).joined(separator: "  ·  "))
                 .font(Typo.small).foregroundStyle(link != nil ? Tokens.danger : Tokens.muted).lineLimit(1)
         }
@@ -423,7 +420,7 @@ struct LightOffCard: View {
                 Image(systemName: "lightbulb.slash").font(.system(size: 26, weight: .light)).foregroundStyle(Tokens.muted)
                 Text(L("light.offOverlay", en: "Lighting is off · this is a demo preview"))
                     .font(Typo.body(15, .medium)).foregroundStyle(Tokens.hi)
-                Text(L("light.offOverlay.sub", en: "Turn it on to see your tracks' shows, builds and colors follow the decks. Playing a track here turns it on too."))
+                Text(LightModel.offText)
                     .font(Typo.small).foregroundStyle(Tokens.text).multilineTextAlignment(.center).frame(maxWidth: 420)
                 Button { m.turnOn() } label: { Label(L("light.turnOn", en: "Turn Lighting On"), systemImage: "power") }
                     .buttonStyle(FlatButtonStyle(.primary))

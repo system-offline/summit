@@ -141,7 +141,7 @@ impl Library {
     }
 }
 
-/// Load the selection. Smart playlists export their current tracks only if the core has materialised items.
+/// Load the selection. A smart playlist exports as what its rules match now.
 pub fn load(c: &Connection, sel: &Selection) -> summit_core::Result<Library> {
     let all = library::playlists(c)?;
     let by_id: HashMap<i64, &library::PlaylistNode> = all.iter().map(|n| (n.id, n)).collect();
@@ -185,7 +185,15 @@ pub fn load(c: &Connection, sel: &Selection) -> summit_core::Result<Library> {
             continue;
         }
         let folder = n.kind == "folder";
-        let tracks = if folder || !chosen.contains(&n.id) { vec![] } else { library::playlist_track_ids(c, n.id)? };
+        let tracks = if folder || !chosen.contains(&n.id) {
+            vec![]
+        } else if n.kind == "smart" {
+            // Songs whose file is missing right now still match: they are what an export must leave on the stick.
+            let rules = n.smart.clone().unwrap_or_default();
+            summit_core::smart::evaluate_with_missing(c, &rules, &summit_core::smart::Ctx::default())?
+        } else {
+            library::playlist_track_ids(c, n.id)?
+        };
         for &t in &tracks {
             if seen.insert(t) {
                 track_ids.push(t);
@@ -305,6 +313,13 @@ pub fn prepare(lib: &mut Library, reference: &HashMap<String, ReferenceGrid>, ad
         let sg = t.grid.as_ref().map(|g| (g.first_beat_ms, g.bpm));
         t.timing = Some(mp3::timing(&p, t.format.as_deref(), sg, rf, adjust_mp3_ms));
     }
+}
+
+/// The timing of a song whose own file is missing, measured on a copy of it.
+pub fn time_from(t: &mut Track, copy: &Path, reference: &HashMap<String, ReferenceGrid>, adjust_mp3_ms: f64) {
+    let rf = t.path.as_ref().and_then(|p| reference.get(&path_key(p)).copied());
+    let sg = t.grid.as_ref().map(|g| (g.first_beat_ms, g.bpm));
+    t.timing = Some(mp3::timing(copy, t.format.as_deref(), sg, rf, adjust_mp3_ms));
 }
 
 pub fn path_key(p: &Path) -> String {

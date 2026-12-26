@@ -50,13 +50,13 @@ fun reference(target: Int, s: PerformState, keyOf: (Int) -> String?): Reference?
 enum class Match { All, Tempo, Key, Both }
 
 /**
- * The rows to show from [pool] (library indexes): only those that fit [match] against [ref], then ordered.
+ * The rows to show from [pool] (song ids): only those that fit [match] against [ref], then ordered.
  * [keepOrder] (a search's relevance) keeps the pool's order; otherwise nearest tempo to the reference first, or by BPM
  * with no reference. Tracks without a BPM go last.
  */
-fun rankTracks(pool: List<Int>, bpm: (Int) -> Double?, key: (Int) -> String?, ref: Reference?, match: Match, keepOrder: Boolean, limit: Int = 300): List<Int> {
-    val tempo = { i: Int -> bpmMatch(bpm(i), ref?.bpm) }
-    val keyOk = { i: Int -> Camelot.compatible(key(i), ref?.key) }
+fun <T> rankTracks(pool: List<T>, bpm: (T) -> Double?, key: (T) -> String?, ref: Reference?, match: Match, keepOrder: Boolean, limit: Int = 300): List<T> {
+    val tempo = { i: T -> bpmMatch(bpm(i), ref?.bpm) }
+    val keyOk = { i: T -> Camelot.compatible(key(i), ref?.key) }
     val f = when (match) {
         Match.All -> pool
         Match.Tempo -> pool.filter(tempo)
@@ -73,13 +73,13 @@ fun rankTracks(pool: List<Int>, bpm: (Int) -> Double?, key: (Int) -> String?, re
 
 /** Tracks the player can load: those on the card (all of them with the stand-in engine and no card). */
 @Composable
-fun rememberPool(): List<Int> {
+fun rememberPool(): List<String> {
     val lib = LocalApp.current.repo.lib.collectAsStateWithLifecycle().value ?: return emptyList()
     val card by Card.state.collectAsStateWithLifecycle()
     val onCard = card.info != null
     val native = Perform.engine?.native == true
     // the real engine plays files only: without a card, list just what it can open (test files in debug builds)
-    return remember(lib, onCard, native) { lib.tracks.indices.filter { if (onCard) Card.has(lib.tracks[it].id) else !native || Perform.canLoad(it) } }
+    return remember(lib, card, native) { lib.tracks.map { it.id }.filter { if (onCard) Card.has(it) else !native || Perform.canLoad(it) } }
 }
 
 /**
@@ -106,22 +106,33 @@ fun PerformBrowser(s: PerformState, modifier: Modifier) {
 @Composable
 private fun TracksTab(s: PerformState, modifier: Modifier) {
     val app = LocalApp.current
+    val ui = LocalPerform.current
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val card by Card.state.collectAsStateWithLifecycle()
     var q by rememberSaveable { mutableStateOf("") }
     var match by rememberSaveable { mutableStateOf(Match.All) }
     val target = loadTarget(s)
-    val ref = reference(target, s) { d -> Perform.trackOn(d, s)?.let { lib.tracks.getOrNull(it)?.key } }
+    val ref = reference(target, s) { d -> lib[Perform.trackOn(d, s)]?.key }
     val pool = rememberPool()
     // the track being matched against (it would always "fit" itself, so filters leave it out)
-    val refTrack = ref?.let { Perform.trackOn(it.deck, s) ?: -1 }
-    val rows = remember(lib, pool, q, match, ref, refTrack) {
-        val base = if (q.isBlank()) pool else { val inPool = pool.toHashSet(); lib.searchSongs(q, 1000).filter { it in inPool } }
-        rankTracks(if (match == Match.All) base else base.filter { it != refTrack }, { lib.tracks[it].bpm?.toDouble() }, { lib.tracks[it].key }, ref, match, keepOrder = q.isNotBlank())
-    }
+    val refTrack = ref?.let { Perform.trackOn(it.deck, s) }
     val list = rememberLazyListState()
+    // Ranked by the tempo that deck had when it was picked (or the search or filter changed), not by every move of its fader.
+    var held by remember(ref?.deck, refTrack, ref?.bpm == null, q, match) { mutableStateOf(ref?.bpm) }
+    val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
+    val busy = ui.drag != null || list.isScrollInProgress
+    LaunchedEffect(ref?.bpm?.let { Math.round(it * 20) }, atTop, busy, q, match) {
+        kotlinx.coroutines.delay(1500)
+        val next = rankTempo(held, ref?.bpm, still = true, atTop = atTop, busy = busy)
+        if (next != held) { held = next; list.requestScrollToItem(0) }
+    }
+    val rank = ref?.copy(bpm = held)
+    val rows = remember(lib, pool, q, match, rank, refTrack) {
+        val base = if (q.isBlank()) pool else { val inPool = pool.toHashSet(); lib.searchSongs(q, 1000).filter { it in inPool } }
+        rankTracks(if (match == Match.All) base else base.filter { it != refTrack }, { lib[it]?.bpm?.toDouble() }, { lib[it]?.key }, rank, match, keepOrder = q.isNotBlank())
+    }
     // a new search, filter or track to match against re-ranks the list: show its top (the best fits)
-    LaunchedEffect(q, match, ref?.deck, refTrack, ref?.bpm?.let { Math.round(it) }, ref?.key) { list.scrollToItem(0) }
+    LaunchedEffect(q, match, ref?.deck, refTrack, ref?.bpm == null, ref?.key) { list.scrollToItem(0) }
     LaunchedEffect(ref == null) { if (ref == null) match = Match.All }   // filters only exist with something to match
     Column(modifier) {
         Row(Modifier.fillMaxWidth().height(44.dp).padding(start = PanelPad), verticalAlignment = Alignment.CenterVertically) {
@@ -176,11 +187,11 @@ fun Empty(text: String) {
  * + adds it to a playlist. [trailing] replaces + (a playlist's remove and reorder controls).
  */
 @Composable
-fun TrackRow(i: Int, s: PerformState, target: Int, ref: Reference?, modifier: Modifier = Modifier, trailing: (@Composable RowScope.() -> Unit)? = null) {
+fun TrackRow(i: String, s: PerformState, target: Int, ref: Reference?, modifier: Modifier = Modifier, trailing: (@Composable RowScope.() -> Unit)? = null) {
     val app = LocalApp.current
     val ui = LocalPerform.current
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
-    val t = lib.tracks[i]
+    val t = lib[i] ?: return
     val tempoOk = bpmMatch(t.bpm?.toDouble(), ref?.bpm)
     val keyOk = Camelot.compatible(t.key, ref?.key)
     val loadable = Perform.canLoad(i)
@@ -216,7 +227,7 @@ fun TrackRow(i: Int, s: PerformState, target: Int, ref: Reference?, modifier: Mo
 
 /** + on a track: pick a playlist to add it to, or start a new one with it. */
 @Composable
-private fun AddMenu(i: Int) {
+private fun AddMenu(i: String) {
     val app = LocalApp.current
     val ui = LocalPerform.current
     val playlists by app.repo.playlists.collectAsStateWithLifecycle()
@@ -240,13 +251,16 @@ fun editable(ps: List<com.willlauer.summit.data.Playlist>) = ps.filter { it.id >
 
 /** Hold and drag this track: it follows the finger and drops on a deck or a playlist (PerformUi.drop). */
 @Composable
-fun Modifier.dragSource(i: Int): Modifier {
+fun Modifier.dragSource(i: String): Modifier {
     val ui = LocalPerform.current
     val haptic = LocalHapticFeedback.current
+    val fm = androidx.compose.ui.platform.LocalFocusManager.current
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     return this.onGloballyPositioned { coords = it }.pointerInput(i) {
         detectDragGesturesAfterLongPress(
-            onDragStart = { o -> coords?.let { c -> haptic.performHapticFeedback(HapticFeedbackType.LongPress); ui.drag = Drag(i, c.localToRoot(o)) } },
+            onDragStart = { o ->
+                fm.clearFocus(); Keys.target = null  // the keyboard would cover the playlists to drop on
+                coords?.let { c -> haptic.performHapticFeedback(HapticFeedbackType.LongPress); ui.drag = Drag(i, c.localToRoot(o)) } },
             onDrag = { ch, amount -> ch.consume(); ui.drag = ui.drag?.let { it.copy(at = it.at + amount) } },
             onDragEnd = { ui.drop() },
             onDragCancel = { ui.drag = null },

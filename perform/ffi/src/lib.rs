@@ -31,6 +31,9 @@ pub struct PEEngine {
     /// Lighting subsystem (Mac only, feature `lighting`): empty until `pe_light_enable`.
     #[cfg(feature = "lighting")]
     light: std::sync::Mutex<lighting::LightState>,
+    /// The running lighting system's settings and live commands (Blackout), reached without `light`.
+    #[cfg(feature = "lighting")]
+    light_quick: std::sync::Mutex<Option<perform_lighting::system::Quick>>,
     /// [zerocopy] The lighting render thread's lock-free region (`pe_light_shared`).
     #[cfg(feature = "lighting")]
     light_shared: std::sync::Arc<lighting::LightRegion>,
@@ -43,6 +46,10 @@ pub struct PEEngine {
 impl Drop for PEEngine {
     fn drop(&mut self) {
         // lighting first: its render thread holds a reference to the engine
+        #[cfg(feature = "lighting")]
+        if let Ok(mut q) = self.light_quick.lock() {
+            *q = None;
+        }
         #[cfg(feature = "lighting")]
         if let Ok(mut l) = self.light.lock() {
             *l = lighting::LightState::default();
@@ -391,6 +398,8 @@ pub unsafe extern "C" fn pe_create(cfg: *const PEConfig) -> *mut PEEngine {
                     engine,
                     #[cfg(feature = "lighting")]
                     light: Default::default(),
+                    #[cfg(feature = "lighting")]
+                    light_quick: Default::default(),
                     #[cfg(feature = "lighting")]
                     light_shared: std::sync::Arc::new(lighting::LightRegion::new(Default::default())),
                 }))

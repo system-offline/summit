@@ -49,7 +49,7 @@ extension UIQA {
     /// process a run-loop pass didn't always end the step, and two actions became one undo.)
     private func step(_ r: Rigged) {
         r.host.pump(0.05)
-        let u = r.app.undoManager
+        let u = r.app.lightUndo
         while u.groupingLevel > 0 { u.endUndoGrouping() }
     }
 
@@ -87,9 +87,9 @@ extension UIQA {
             #expect(LightRigFile.conflicts(try #require(r.rig.doc)).isEmpty)
             #expect(r.rig.fixture(a.id)?.address == a.address, "only the later light moves")
             let fixed = r.rig.fixture(b.id)?.address
-            r.app.undoManager.undo(); step(r)
+            r.app.lightUndo.undo(); step(r)
             #expect(r.rig.fixture(b.id)?.address == a.address, "undo puts the clash back")
-            r.app.undoManager.redo(); step(r)
+            r.app.lightUndo.redo(); step(r)
             #expect(r.rig.fixture(b.id)?.address == fixed)
 
             // Dragged across the row, the chase order follows.
@@ -304,7 +304,7 @@ extension UIQA {
             #expect(LightRigFile.canRestore("MAIN") && !LightRigFile.names().contains("originals"))
             r.rig.restoreOriginal(); step(r)
             #expect(try Data(contentsOf: file) == original && r.rig.fixture(first.id)?.position == first.position)
-            r.app.undoManager.undo(); step(r)
+            r.app.lightUndo.undo(); step(r)
             #expect(r.rig.fixture(first.id)?.position?.first == 2.5, "restoring can be undone")
 
             // Rename and delete: not the rig in use, not MAIN; both undoable.
@@ -316,9 +316,9 @@ extension UIQA {
             #expect(r.rig.rename(a, to: b) && r.rig.names.contains(b) && !r.rig.names.contains(a) && LightRigFile.load(b)?.name == b)
             step(r)   // its own undo step, as two clicks are
             #expect(r.rig.rename(b, to: nil) && !r.rig.names.contains(b))
-            r.app.undoManager.undo(); step(r)
+            r.app.lightUndo.undo(); step(r)
             #expect(r.rig.names.contains(b), "undo brings a deleted rig back")
-            r.app.undoManager.undo(); step(r)
+            r.app.lightUndo.undo(); step(r)
             #expect(r.rig.names.contains(a) && !r.rig.names.contains(b), "undo renames it back")
         }
     }

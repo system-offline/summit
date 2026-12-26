@@ -307,6 +307,8 @@ struct SVPJobRow: View {
 struct SVPPlayerPane: View {
     let film: SVPStorage.Film
     @State private var player = AVPlayer()
+    /// Muted because a set is playing (said under the picture).
+    @State private var hushed = false
     private var q: SVPQueue { SVPQueue.shared }
 
     var body: some View {
@@ -324,6 +326,11 @@ struct SVPPlayerPane: View {
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .background(Color.black)
             Hairline()
+            if hushed {
+                Label(L("video.hushed", en: "Muted: a deck is playing or Live mode is on"), systemImage: "speaker.slash")
+                    .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
+                    .padding(.horizontal, Tokens.s4).padding(.top, Tokens.s2)
+            }
             HStack(spacing: Tokens.s2) {
                 Button { q.copyToDownloads([film.id]) } label: { Label(SVPS.copyDownloads, systemImage: "arrow.down.circle") }
                     .buttonStyle(FlatButtonStyle(.outline, compact: true)).fixedSize()
@@ -342,10 +349,24 @@ struct SVPPlayerPane: View {
         }
         .onAppear { load() }
         .onChange(of: film.id) { _, _ in load() }
+        .task(id: film.id) {
+            // Music that starts while the film plays mutes it too. Once: the player's own volume button is the user's.
+            while !Task.isCancelled, !hushed { hush(); try? await Task.sleep(for: .milliseconds(500)) }
+        }
         .onScreenHidden { player.pause() }
     }
 
+    /// Never the film's sound over a set: the Mac's default output may be the one the decks play on.
+    private func hush() {
+        guard !hushed, Self.mustHush(live: LiveMode.shared.isOn, playing: PerformModel.shared.decks.contains { $0.playing }) else { return }
+        hushed = true
+        player.isMuted = true
+    }
+    nonisolated static func mustHush(live: Bool, playing: Bool) -> Bool { live || playing }
+
     private func load() {
+        hushed = false; player.isMuted = false
+        hush()
         let uiqa = ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil
         if uiqa { player.isMuted = true }
         player.replaceCurrentItem(with: AVPlayerItem(url: film.url))

@@ -39,7 +39,7 @@ extension AppModel {
             .action(L("tm.audition", en: "Audition"), symbol: "ear", enabled: n == 1) { [player] in player.audition(first) },
         ]
         if router.route.screen != .perform, leadingExtra.isEmpty {
-            let deckItems: [TrackMenuItem] = (0..<4).map { d in
+            let deckItems: [TrackMenuItem] = (0..<PerformModel.shared.deckCount).map { d in   // only decks on screen
                 .action(PerfS.loadOn(d), symbol: "\(performDeckLetter(d).lowercased()).square", enabled: n == 1) { [router] in
                     PerformModel.shared.load(first, deck: d)
                     router.go(.perform)

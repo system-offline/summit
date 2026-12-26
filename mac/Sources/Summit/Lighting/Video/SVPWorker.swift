@@ -158,17 +158,23 @@ enum SVPWorker {
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: part)
         }
-        for f in renderer.frames(in: range) {
-            if let stop = control.stop { abandon(); throw SVPError.stopped(stop) }
-            overlays.draw(into: f.pixelBuffer, atMs: Double(f.index) * 1000 / Double(s.fps))
-            while !input.isReadyForMoreMediaData {
-                if writer.status == .failed { break }
-                usleep(500)
+        var frames = renderer.frames(in: range).makeIterator()
+        var more = true
+        while more {
+            // One pool per frame: this thread runs for the whole film and has no run loop to empty its own.
+            try autoreleasepool {
+                guard let f = frames.next() else { more = false; return }
+                if let stop = control.stop { abandon(); throw SVPError.stopped(stop) }
+                overlays.draw(into: f.pixelBuffer, atMs: Double(f.index) * 1000 / Double(s.fps))
+                while !input.isReadyForMoreMediaData {
+                    if writer.status == .failed { break }
+                    usleep(500)
+                }
+                if writer.status == .failed { more = false; return }
+                adaptor.append(f.pixelBuffer, withPresentationTime: CMTime(value: CMTimeValue(f.index - range.lowerBound) * 100, timescale: scale))
+                n += 1
+                if n % 12 == 0 { progress(n) }
             }
-            if writer.status == .failed { break }
-            adaptor.append(f.pixelBuffer, withPresentationTime: CMTime(value: CMTimeValue(f.index - range.lowerBound) * 100, timescale: scale))
-            n += 1
-            if n % 12 == 0 { progress(n) }
         }
         if let e = renderer.lastError { abandon(); throw SVPError.failed("Renderer: \(e)") }
         if writer.status == .failed || n != range.count {
@@ -372,11 +378,19 @@ enum SVPWorker {
             if control.stop == .cancel { fail("cancelled"); break }
         }
         failLock.lock(); let failedNow = failure; failLock.unlock()
-        if let f = failedNow { writer.cancelWriting(); try? FileManager.default.removeItem(at: url); throw SVPError.failed("Mux: \(f)") }
+        if let f = failedNow {
+            writer.cancelWriting(); try? FileManager.default.removeItem(at: url)
+            throw muxError(f, stop: control.stop)
+        }
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
         sem.wait()
         guard writer.status == .completed else { throw SVPError.failed("Mux: \(writer.error?.localizedDescription ?? "didn't finish")") }
+    }
+
+    /// Cancelled while finishing is a cancel, not a failed job.
+    static func muxError(_ why: String, stop: SVPStop?) -> SVPError {
+        stop == .cancel ? .stopped(.cancel) : .failed("Mux: \(why)")
     }
 
     private static func retimed(_ sb: CMSampleBuffer, by offset: CMTime) -> CMSampleBuffer? {

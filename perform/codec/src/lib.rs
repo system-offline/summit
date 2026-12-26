@@ -64,6 +64,9 @@ pub struct Info {
     pub valid_frames: Option<u64>,
     /// Decoded sample rate.
     pub sample_rate: u32,
+    /// Frames that couldn't be decoded: damaged spots (silence in their place, so nothing after them moves) and an end
+    /// the file promises but doesn't have. 0 = the file is whole.
+    pub damaged_frames: u64,
     /// Where the trim came from: "mp4 edit list", "iTunSMPB", "LAME/Xing header", … ("none").
     pub gapless_basis: String,
 }
@@ -119,6 +122,8 @@ pub enum DecodeError {
     Protected,
     Unsupported(String),
     Decode(String),
+    /// The drive stopped answering part of the way through the file. Never a shortened track: load it again.
+    Read(String),
     Cancelled,
 }
 
@@ -132,6 +137,7 @@ impl std::fmt::Display for DecodeError {
             ),
             DecodeError::Unsupported(m) => write!(f, "unsupported: {m}"),
             DecodeError::Decode(m) => write!(f, "can't decode: {m}"),
+            DecodeError::Read(m) => write!(f, "reading the file stopped part of the way ({m}): check the drive and load it again"),
             DecodeError::Cancelled => write!(f, "cancelled"),
         }
     }

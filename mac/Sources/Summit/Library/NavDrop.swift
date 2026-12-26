@@ -64,7 +64,7 @@ private struct NavDropDelegate: DropDelegate {
         return TrackDrag.ids(from: info.itemProviders(for: [TrackDrag.utType])) { ids in
             let new = ids.filter { !model.library.isLiked($0) }
             for id in new { model.library.setLiked(id, true) }
-            if !new.isEmpty { model.toasts.show(Strings.libLikedN(new.count), undo: { model.undoManager.undo() }) }
+            if !new.isEmpty { model.toasts.show(Strings.libLikedN(new.count), undoing: model.undoManager) }
         }
     }
 }

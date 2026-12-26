@@ -964,8 +964,21 @@ pub fn set_cues(c: &Connection, track: i64, cues: &[Cue]) -> Result<()> {
 /// untouched. A cue that would collide with one of them (a taken hot-cue slot, a second load cue) is skipped,
 /// as is a memory cue within 20 ms of an existing cue. Returns how many were stored.
 pub fn put_auto_cues(c: &Connection, track: i64, cues: &[Cue]) -> Result<usize> {
+    let old: Vec<(String, Option<i64>, f64)> = c
+        .prepare_cached("SELECT kind, slot, start_ms FROM cues WHERE track_id = ? AND source = 'analyzed' AND end_ms IS NULL")?
+        .query_map([track], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     c.execute("DELETE FROM cues WHERE track_id = ? AND source = 'analyzed'", [track])?;
     let now = now_ms();
+    // A deck loaded before this still shows the old ones: `retired_cues` lets its next save tell them from the user's.
+    let retired: Vec<&(String, Option<i64>, f64)> =
+        old.iter().filter(|o| !cues.iter().any(|q| q.kind == o.0 && q.slot == o.1 && (q.start_ms - o.2).abs() < 1.0)).collect();
+    if !retired.is_empty() {
+        c.execute(
+            "INSERT OR REPLACE INTO analysis_blobs (track_id, kind, format, data, analyzer_version, updated_at) VALUES (?, 'retired_cues', 'json', ?, 1, ?)",
+            params![track, serde_json::to_vec(&retired)?, now],
+        )?;
+    }
     let mut n = 0;
     for q in cues {
         if q.kind == "memory" {
@@ -985,6 +998,13 @@ pub fn put_auto_cues(c: &Connection, track: i64, cues: &[Cue]) -> Result<usize> 
         )?;
     }
     Ok(n)
+}
+
+/// The auto cues the last re-analysis replaced: (kind, slot, ms).
+pub fn retired_cues(c: &Connection, track: i64) -> Result<Vec<(String, Option<i64>, f64)>> {
+    let b: Option<Vec<u8>> =
+        c.query_row("SELECT data FROM analysis_blobs WHERE track_id = ? AND kind = 'retired_cues'", [track], |r| r.get(0)).optional()?;
+    Ok(b.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
 }
 
 /// Accept auto cues: they become the user's (`source = 'user'`), so re-analysis leaves them alone.

@@ -3,6 +3,8 @@ import SummitUI
 /// Strings the web never had (Playlists + Tree). Web keys (i18n.js) are used directly with `L("key")`.
 @MainActor
 enum PLS {
+    static var mixInPerform: String { L("pl.mixInPerform", en: "Mix in Perform") }
+    static var mixInPerformTip: String { L("pl.mixInPerformTip", en: "Open this playlist in Perform") }
     static var newPlaylistDrop: String { L("playlists.newDrop", en: "New playlist") }
     static var newPlaylistDropHint: String { L("playlists.newDropHint", en: "Click, or drop songs here") }
     static var newPlaylistDropTip: String {

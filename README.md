@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>A map of your music library, arranged by how the tracks actually sound.</b><br>
-  Explore it, search it by vibe, build playlists and DJ sets, and take it with you on your phone.
+  Explore it, search it by vibe, and build playlists and DJ sets.
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
 Summit listens to every track in your Music library with two audio models (CLAP and Discogs-EffNet) and lays the
 library out as a map: tracks that sound alike sit together, and dense regions become named genre families and
 sub-genres. Everything runs locally on your Mac, inside one native app (SwiftUI + Metal, with the Rust engine in
-`perform/`). An Android app plays the same library from the Mac, and playlists export to CDJs and rekordbox.
+`perform/`). Playlists export to CDJs and rekordbox.
 
 ## Highlights
 
@@ -27,25 +27,8 @@ sub-genres. Everything runs locally on your Mac, inside one native app (SwiftUI 
 - **DJ tools.** Beat grids, BPM and key for every track, Perform (decks, stems, the XDJ-AZ), Lighting (DMX shows
   generated from the music), and export to a CDJ USB stick or a rekordbox XML that keeps your original, lossless
   files.
-- **On your phone.** The full library, map, search, playlists and player on Android, streamed from your Mac over
-  Tailscale. Playlists sync both ways.
 - **To your watch and MP3 player.** Send playlists to a Garmin watch and mirror your library onto a FiiO MicroSD card
-  from the Mac app (MusicSync, built in).
-
-## The phone app
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/images/map.png" width="220"><br><sub>The map, with named genre families</sub></td>
-    <td align="center"><img src="docs/images/search.png" width="220"><br><sub>Search by vibe</sub></td>
-    <td align="center"><img src="docs/images/now-playing.png" width="220"><br><sub>Now playing: BPM, key, genre</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/images/similar.png" width="220"><br><sub>Tracks that sound similar</sub></td>
-    <td align="center"><img src="docs/images/playlists.png" width="220"><br><sub>Playlists, synced with the Mac</sub></td>
-    <td align="center"><img src="docs/images/library.png" width="220"><br><sub>The whole library, A to Z</sub></td>
-  </tr>
-</table>
+  from the Mac app (MusicSync, built in), over a cable or, for the FiiO, over Wi-Fi.
 
 ## How it works
 
@@ -68,10 +51,8 @@ flowchart TB
         core --> exp
     end
 
-    phone["📱 <b>Android app</b><br/>library · search · player"]
     cdj["🎛️ <b>CDJ / XDJ · rekordbox</b>"]
 
-    server <-- "Wi-Fi, or Tailscale (127.0.0.1:8766)" --> phone
     exp --> cdj
 ```
 
@@ -105,12 +86,10 @@ the card, preview, then sync. Quit Garmin Express and Android File Transfer befo
 its connection. Settings and the watch's track index are shared with the standalone MusicSync app
 (`~/Library/Application Support/MusicSync/`).
 
-## Phone (Android)
+## The FiiO's app (Android)
 
-The app in `android/` plays from your Mac. Turn on **Settings › Phone sync** in the Mac app (it is on already if you
-used the old helper's phone sync), then pair the phone with the code in **Settings › Wi-Fi sync**. Away from home:
-turn on the Tailscale option and run `tailscale serve --bg 8766` on the Mac once. Lossless tracks are converted to AAC
-for the phone in the background (Tools › Phone streaming).
+The app in `android/` runs on the FiiO JM21. It copies the library from the Mac onto the player's card over Wi-Fi and
+plays it from there: turn on Wi-Fi sync on the Mac, then pair the player once with the code shown there.
 
 ## rekordbox and CDJs
 
@@ -126,7 +105,7 @@ mac/             The Mac app (SwiftPM): SummitKit (models, stores), SummitCoreKi
                  SummitUI (design system), Summit (screens), scripts/ (build-engine, bundle, snap), UITests/
 perform/         Rust workspace: core (library DB), analysis, ml, engine (decks), ffi (C ABI for the app), server
                  (phone + device sync), export (CDJ/rekordbox), stems, lighting, xdjaz, prodjlink, codec, android
-android/         Android app (Kotlin, Jetpack Compose, Media3, OpenGL map)
+android/         The FiiO's app (Kotlin, Jetpack Compose, Media3, OpenGL map)
 scripts/         App icon renderer (make_icon.py, `uv run --with pillow`)
 docs/images/     Screenshots for this README
 mockups/         Throwaway UI mockups from the design phase

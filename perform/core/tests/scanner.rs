@@ -221,3 +221,76 @@ fn watcher_picks_up_new_files() {
     }
     panic!("watcher didn't add the new file within 15 s");
 }
+
+fn state(core: &Core, id: i64, kind: &str) -> Option<String> {
+    core.db
+        .read(|c| Ok(c.query_row("SELECT status FROM analysis_state WHERE track_id = ? AND kind = ?", rusqlite::params![id, kind], |r| r.get(0)).ok()))
+        .unwrap()
+}
+
+/// D175: a date tag with an accent or a symbol is a year like any other, and no song stops the scan.
+#[test]
+fn any_text_in_a_date_tag_is_scanned() {
+    use lofty::config::WriteOptions;
+    use lofty::prelude::*;
+    use lofty::tag::{ItemKey, Tag, TagType};
+    let (_d, core, music, folder) = setup();
+    for (i, date) in ["©2019", "Août 2019", "2019年", "é", "🎧"].iter().enumerate() {
+        let p = music.join(format!("A/B/{i}.wav"));
+        write_wav(&p, 3.0, 440.0 + i as f64);
+        let mut t = Tag::new(TagType::Id3v2);
+        t.insert_text(ItemKey::RecordingDate, date.to_string());
+        t.insert_text(ItemKey::Year, date.to_string());
+        t.save_to_path(&p, WriteOptions::default()).unwrap();
+    }
+    let s = core.scanner.scan_folder(folder).unwrap();
+    assert_eq!(s.new, 5, "{s:?}");
+    assert!(!core.scanner.progress().running);
+    let years: Vec<Option<i64>> = core
+        .db
+        .read(|c| Ok(c.prepare("SELECT year FROM tracks ORDER BY title")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?))
+        .unwrap();
+    assert_eq!(&years[3..], &[None, None]);
+}
+
+/// D68: a song that couldn't be read for a moment is back after the next normal rescan.
+#[test]
+fn an_unreadable_song_is_looked_at_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, core, music, folder) = setup();
+    let p = music.join("A/B/Song.wav");
+    write_wav(&p, 3.0, 440.0);
+    core.scanner.scan_folder(folder).unwrap();
+    write_wav(&p, 3.2, 440.0);
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let s = core.scanner.scan_folder(folder).unwrap();
+    assert_eq!(s.unreadable, 1, "{s:?}");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let s = core.scanner.scan_folder(folder).unwrap();
+    assert_eq!((s.updated, s.unreadable), (1, 0), "{s:?}");
+    assert_eq!(core.db.read(|c| library::list_tracks(c, &ListQuery::default())).unwrap().len(), 1);
+}
+
+/// D67: a failed analysis runs again when the file changed. D91: a new song is queued by the scan itself.
+#[test]
+fn new_songs_and_mended_files_are_queued_for_analysis() {
+    let (_d, core, music, folder) = setup();
+    let p = music.join("A/B/Song.wav");
+    write_wav(&p, 3.0, 440.0);
+    core.start_watching().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    write_wav(&p, 3.1, 440.0); // the watcher finds it while the app is open
+    let t0 = Instant::now();
+    while core.db.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM analysis_state", [], |r| r.get::<_, i64>(0))?)).unwrap() == 0 && t0.elapsed().as_secs() < 20 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    core.stop_watching();
+    let id = all(&core)[0].id;
+    assert_eq!(state(&core, id, "beatgrid").as_deref(), Some("queued"));
+    core.db.write(|c| Ok(c.execute("UPDATE analysis_state SET status = 'failed', error = 'decode: broken'", [])?)).unwrap();
+    core.scanner.scan_folder(folder).unwrap();
+    assert_eq!(state(&core, id, "beatgrid").as_deref(), Some("failed"), "the same file isn't tried forever");
+    write_wav(&p, 3.5, 440.0);
+    core.scanner.scan_folder(folder).unwrap();
+    assert_eq!(state(&core, id, "beatgrid").as_deref(), Some("queued"));
+}

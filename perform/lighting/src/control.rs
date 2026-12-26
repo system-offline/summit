@@ -210,13 +210,14 @@ pub struct Surface {
     feedback_due: bool,
     /// Build buttons held: when they went down.
     build_down: HashMap<InputKey, std::time::Instant>,
+    fog_down: bool,
 }
 
 const STROBE_STEPS: [f32; 5] = [1.0, 0.5, 0.25, 0.125, 0.0625];
 
 impl Surface {
     pub fn new(shared: Arc<Mutex<Shared>>, sink: Box<dyn MidiSink>) -> Surface {
-        Surface { shared, sink, strobe_beats: 0.25, held: HashMap::new(), leds: HashMap::new(), feedback_due: true, build_down: HashMap::new() }
+        Surface { shared, sink, strobe_beats: 0.25, held: HashMap::new(), leds: HashMap::new(), feedback_due: true, build_down: HashMap::new(), fog_down: false }
     }
 
     fn strobe_fixup(&self, mut ov: Override) -> Override {
@@ -267,6 +268,7 @@ impl SurfaceHandler for Surface {
                 if ov.latched {
                     if pressed {
                         live(LiveCmd::Toggle(ov.clone()));
+                        self.held.retain(|k, o| *k == key || o.id != ov.id); // another pad of the same choice
                         if self.held.remove(&key).is_none() {
                             self.held.insert(key.clone(), ov);
                         }
@@ -369,7 +371,10 @@ impl SurfaceHandler for Surface {
                     live(LiveCmd::Release(SURFACE_BUILD.into()));
                 }
             }
-            Action::FogHold => live(LiveCmd::FogHold(pressed)),
+            Action::FogHold => {
+                self.fog_down = pressed;
+                live(LiveCmd::FogHold(pressed));
+            }
             Action::FogBurst => {
                 if pressed {
                     live(LiveCmd::FogBurst { ms: None });
@@ -382,6 +387,17 @@ impl SurfaceHandler for Surface {
             }
         }
         self.feedback_due = true;
+    }
+
+    /// Unplugged or switched off: nobody can let go of what is held on it any more (latched ones stay on; the app
+    /// shows and releases them).
+    fn detach(&mut self, live: &mut dyn FnMut(LiveCmd)) {
+        for (_, ov) in self.held.drain().filter(|(_, o)| !o.latched) {
+            live(LiveCmd::Release(ov.id));
+        }
+        if std::mem::take(&mut self.fog_down) {
+            live(LiveCmd::FogHold(false));
+        }
     }
 
     fn feedback(&mut self, status: &Status) {
@@ -400,7 +416,7 @@ impl SurfaceHandler for Surface {
             let active = match &b.action {
                 Action::SceneSlot { slot } => sh.scene_slots.get(*slot).map(|sc| lv.scene.as_deref() == Some(sc.id.as_str()) && lv.scene_level > 0.0).unwrap_or(false),
                 Action::Blackout => status.settings.blackout,
-                Action::Override { ov } => lv.overrides.iter().any(|o| o.id == ov.id && !o.releasing),
+                Action::Override { ov } => lv.overrides.iter().any(|o| o.id == ov.id && !o.releasing && o.color == ov.kind.pad_color()),
                 Action::Scene { id, .. } => lv.scene.as_deref() == Some(id.as_str()) && lv.scene_level > 0.0,
                 Action::StackGo { id } => match (id, &lv.stack) {
                     (Some(i), Some(s)) => &s.id == i,

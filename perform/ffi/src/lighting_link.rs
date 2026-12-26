@@ -5,15 +5,21 @@
 //! enable/disable, applies without restarting the lighting system: output, live state and editors
 //! stay). Status: `pe_light_call("source.status")`.
 //!
+//! Pro DJ Link chosen but its listener isn't running (the app was restarted, the listener was
+//! stopped): the lights follow Summit's own decks until it runs (`following` in the status), so a rig
+//! never stays dark for a setting. The choice is kept.
+//!
 //! In Pro DJ Link mode the source loads each deck's show itself: the Summit track matched to the
 //! player (`prodjlink.set_match`) → `shows/<id>.json`, read on a loader thread, handed to the render
 //! thread through `DeckSource::take_show` with the player's load generation. Only players that report
 //! an absolute playhead (CDJ-3000) can position a track-timed show; the others (beat clock only)
-//! and unmatched tracks get the autoloop, and the status says why. Switching back to Summit's
-//! decks restores the shows last loaded with `pe_light_load_track` (if those tracks are still loaded).
-//! Zero cost in engine mode: one relaxed atomic load per frame.
+//! and unmatched tracks get the autoloop, and the status says why. A match holds for the track it was
+//! made for (`DeckAssign::holds_for`): the next one on that player has none. A show saved later is picked
+//! up (`perform_lighting::show::saves`). Switching back to Summit's decks restores the shows last loaded
+//! with `pe_light_load_track` (if those tracks are still loaded).
+//! In engine mode a frame costs two relaxed atomic operations.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -41,25 +47,32 @@ pub struct LinkDeckStatus {
     pub show: bool,
     /// The player reports an absolute playhead (a show can be positioned).
     pub absolute: bool,
-    /// Why there is (no) show: "show", "no match", "no show for this track", "beats only", "no player".
+    /// Why there is (no) show: "show", "no match", "no show for this track", "show can't be read",
+    /// "beats only", "no player".
     pub why: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct FollowStatus {
     pub source: String,
+    /// What they follow right now: "engine" also while Pro DJ Link is chosen but not running.
+    pub following: String,
     /// Pro DJ Link listener running (or simulated).
     pub link_running: bool,
     pub decks: [LinkDeckStatus; DECKS],
 }
+
+/// Last `pe_light_load_track` per Summit deck: (track id, engine load generation).
+pub type EngineLoads = Arc<Mutex<[Option<(String, u64)>; DECKS]>>;
 
 /// Shared between the FFI (setting, status, saved engine loads) and the source in the render thread.
 #[derive(Default)]
 pub struct Follow {
     pub mode: Arc<AtomicU8>,
     pub status: Arc<Mutex<FollowStatus>>,
-    /// Last `pe_light_load_track` per Summit deck: (track id, engine load generation).
-    pub engine_loads: [Option<(String, u64)>; DECKS],
+    /// The source the render thread reads now (`mode`, or the engine while the link isn't running).
+    pub following: Arc<AtomicU8>,
+    pub engine_loads: EngineLoads,
 }
 
 impl Follow {
@@ -67,6 +80,7 @@ impl Follow {
         let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let m = self.mode.load(Ordering::Relaxed);
         s.source = source_name(m).into();
+        s.following = source_name(self.following.load(Ordering::Relaxed)).into();
         if m != SOURCE_PRODJLINK {
             s.link_running = crate::controllers::prodjlink_shared().is_some();
         }
@@ -76,16 +90,30 @@ impl Follow {
 
 type Key = (Option<u8>, Option<String>, u64, bool);
 
+/// What the loader threads share with the source: the newest request per deck (an older load that finishes
+/// late is dropped) and the show file each deck got (a save of another track's show changes nothing).
+#[derive(Default)]
+struct Loads {
+    ticket: [AtomicU64; DECKS],
+    file: Mutex<[Option<(String, std::time::SystemTime)>; DECKS]>,
+}
+
 /// The lighting deck source: the engine, or the Pro DJ Link players, switchable live.
 pub struct FollowSource<E: DeckSource> {
     engine: E,
     mode: Arc<AtomicU8>,
     status: Arc<Mutex<FollowStatus>>,
+    following: Arc<AtomicU8>,
+    engine_loads: EngineLoads,
+    loads: Arc<Loads>,
+    /// `show::saves()` the decks' shows were last checked at.
+    saves: u64,
     /// Override of where the link comes from (tests); None = the running listener.
     fixed: Option<Arc<Shared>>,
     link: Option<(Arc<Shared>, LinkDeckSource)>,
     next_try: f64,
-    last_mode: u8,
+    /// The source read last frame.
+    last: u8,
     keys: [Option<Key>; DECKS],
     tx: Sender<(usize, Option<Show>, u64)>,
     rx: Receiver<(usize, Option<Show>, u64)>,
@@ -94,7 +122,23 @@ pub struct FollowSource<E: DeckSource> {
 impl<E: DeckSource> FollowSource<E> {
     pub fn new(engine: E, f: &Follow) -> Self {
         let (tx, rx) = channel();
-        FollowSource { engine, mode: f.mode.clone(), status: f.status.clone(), fixed: None, link: None, next_try: f64::NEG_INFINITY, last_mode: SOURCE_ENGINE, keys: Default::default(), tx, rx }
+        f.following.store(SOURCE_ENGINE, Ordering::Relaxed);
+        FollowSource {
+            engine,
+            mode: f.mode.clone(),
+            status: f.status.clone(),
+            following: f.following.clone(),
+            engine_loads: f.engine_loads.clone(),
+            loads: Default::default(),
+            saves: 0,
+            fixed: None,
+            link: None,
+            next_try: f64::NEG_INFINITY,
+            last: SOURCE_ENGINE,
+            keys: Default::default(),
+            tx,
+            rx,
+        }
     }
 
     /// Follow this listener state instead of the running listener (tests, simulation).
@@ -137,70 +181,120 @@ impl<E: DeckSource> FollowSource<E> {
             let mut auto = link.players.keys().copied().filter(|n| !assign.iter().any(|d| d.player == Some(*n)));
             for i in 0..DECKS.min(assign.len()) {
                 let player = assign[i].player.or_else(|| auto.next());
-                let abs = player.and_then(|n| link.players.get(&n)).map(|p| p.position_at_time(now).is_some()).unwrap_or(false);
+                let p = player.and_then(|n| link.players.get(&n));
+                let abs = p.is_some_and(|p| p.position_at_time(now).is_some());
+                // the match is about the track it was made for, not whatever the player loads next
+                let track = assign[i].track_id.as_ref().filter(|_| p.is_none_or(|p| assign[i].holds_for(p.number, p.track_gen)));
                 let gen = input.decks[i].load_gen;
-                let same = self.keys[i].as_ref().is_some_and(|k| k.0 == player && k.1.as_deref() == assign[i].track_id.as_deref() && k.2 == gen && k.3 == abs);
+                let same = self.keys[i].as_ref().is_some_and(|k| k.0 == player && k.1.as_ref() == track && k.2 == gen && k.3 == abs);
                 if !same {
-                    changed[i] = Some((player, assign[i].track_id.clone(), gen, abs));
+                    changed[i] = Some((player, track.cloned(), gen, abs));
                 }
             }
         }
+        // a show was saved or removed: decks whose own file changed get it (checked off this thread)
+        let saves = perform_lighting::show::saves();
+        let saved = std::mem::replace(&mut self.saves, saves) != saves;
         for (i, key) in changed.into_iter().enumerate() {
-            let Some(key) = key else { continue };
-            self.keys[i] = Some(key.clone());
-            let (player, track, gen, abs) = key;
-            let mut st = LinkDeckStatus { player, track_id: track.clone(), absolute: abs, ..Default::default() };
-            st.why = match (&player, &track) {
-                (None, _) => "no player".into(),
-                (_, None) => "no match".into(),
-                (_, Some(id)) if !Show::path_for(id).exists() => "no show for this track".into(),
-                _ if !abs => "beats only".into(),
-                _ => "show".into(),
-            };
-            st.show = st.why == "show";
-            if st.show {
-                let id = track.unwrap();
-                let tx = self.tx.clone();
-                // disk read off the render thread
-                let _ = std::thread::Builder::new().name("lighting-link-load".into()).spawn(move || {
-                    let _ = tx.send((i, Show::load(&id).ok(), gen));
-                });
-            } else {
-                let _ = self.tx.send((i, None, gen));
+            let fresh = key.is_some();
+            if fresh {
+                self.keys[i] = key;
+            } else if !saved || self.keys[i].as_ref().is_none_or(|k| k.1.is_none()) {
+                continue;
             }
+            let key = self.keys[i].clone().unwrap();
+            let ticket = self.loads.ticket[i].fetch_add(1, Ordering::Relaxed) + 1;
+            let (tx, status, loads) = (self.tx.clone(), self.status.clone(), self.loads.clone());
+            // disk reads off the render thread
+            let _ = std::thread::Builder::new().name("lighting-link-load".into()).spawn(move || load(i, key, fresh, ticket, &loads, &status, &tx));
+        }
+    }
+
+    /// Another source from this frame on: nothing of the old one stays on the decks.
+    fn switch(&mut self, to: u8, input: &MixInput) {
+        self.last = to;
+        self.following.store(to, Ordering::Relaxed);
+        self.keys = Default::default();
+        for t in &self.loads.ticket {
+            t.fetch_add(1, Ordering::Relaxed);
+        }
+        while self.rx.try_recv().is_ok() {}
+        for i in 0..DECKS {
+            let _ = self.tx.send((i, None, 0));
+        }
+        {
             let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            s.link_running = true;
-            s.decks[i] = st;
+            s.decks = Default::default();
+            s.link_running = to == SOURCE_PRODJLINK;
+        }
+        if to == SOURCE_ENGINE {
+            // Summit's decks again: the shows of the tracks still on them
+            let gens = input.decks.map(|d| d.load_gen);
+            let (tx, engine_loads, loads) = (self.tx.clone(), self.engine_loads.clone(), self.loads.clone());
+            let tickets: [u64; DECKS] = std::array::from_fn(|i| loads.ticket[i].load(Ordering::Relaxed));
+            let _ = std::thread::Builder::new().name("lighting-link-load".into()).spawn(move || {
+                let want = engine_loads.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                for (i, w) in want.into_iter().enumerate() {
+                    let Some((id, gen)) = w.filter(|w| w.1 == gens[i]) else { continue };
+                    let Some(show) = Show::load(&id).ok().filter(|s| !s.is_blank()) else { continue };
+                    if loads.ticket[i].load(Ordering::Relaxed) == tickets[i] {
+                        let _ = tx.send((i, Some(show), gen));
+                    }
+                }
+            });
         }
     }
 }
 
+/// Find and read the show for one deck's matched track (loader thread). `fresh` = the deck's track or player
+/// changed; otherwise only a changed file is handed over.
+fn load(i: usize, key: Key, fresh: bool, ticket: u64, loads: &Loads, status: &Mutex<FollowStatus>, tx: &Sender<(usize, Option<Show>, u64)>) {
+    let (player, track, gen, abs) = key;
+    let file = track.as_ref().and_then(|id| Some((id.clone(), std::fs::metadata(Show::path_for(id)).ok()?.modified().ok()?)));
+    let mut show = None;
+    let why = match (&player, &track) {
+        (None, _) => "no player",
+        (_, None) => "no match",
+        _ if file.is_none() => "no show for this track",
+        _ if !abs => "beats only",
+        (_, Some(id)) => {
+            if !fresh && loads.file.lock().unwrap_or_else(|e| e.into_inner())[i] == file {
+                return;
+            }
+            match Show::load(id) {
+                Ok(s) if s.is_blank() => "no show for this track",
+                Ok(s) => {
+                    show = Some(s);
+                    "show"
+                }
+                Err(_) => "show can't be read",
+            }
+        }
+    };
+    let mut f = loads.file.lock().unwrap_or_else(|e| e.into_inner());
+    if loads.ticket[i].load(Ordering::Relaxed) != ticket {
+        return; // the deck moved on while this was read
+    }
+    f[i] = file.filter(|_| show.is_some());
+    let st = LinkDeckStatus { player, track_id: track, absolute: abs, show: show.is_some(), why: why.into() };
+    let _ = tx.send((i, show, gen));
+    status.lock().unwrap_or_else(|e| e.into_inner()).decks[i] = st;
+}
+
 impl<E: DeckSource> DeckSource for FollowSource<E> {
     fn read(&mut self) -> MixInput {
-        let mode = self.mode.load(Ordering::Relaxed);
-        if mode != self.last_mode {
-            self.last_mode = mode;
-            self.keys = Default::default();
-            while self.rx.try_recv().is_ok() {}
-            let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            s.decks = Default::default();
-            s.link_running = false;
+        let link = self.mode.load(Ordering::Relaxed) == SOURCE_PRODJLINK && {
+            let now = self.engine.now();
+            self.ensure_link(now)
+        };
+        let input = if link { self.link.as_mut().unwrap().1.read() } else { self.engine.read() };
+        let source = if link { SOURCE_PRODJLINK } else { SOURCE_ENGINE };
+        if source != self.last {
+            self.switch(source, &input);
         }
-        if mode != SOURCE_PRODJLINK {
-            return self.engine.read();
+        if link {
+            self.follow_link(&input);
         }
-        let now = self.engine.now();
-        if !self.ensure_link(now) {
-            let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            if s.link_running {
-                s.link_running = false;
-                s.decks = Default::default();
-            }
-            // decks unloaded: dark, nothing to follow
-            return MixInput { decks: [perform_lighting::DeckInput { loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() }; DECKS], crossfader: 0.5, published_at: 0.0 };
-        }
-        let input = self.link.as_mut().unwrap().1.read();
-        self.follow_link(&input);
         input
     }
 
@@ -211,9 +305,6 @@ impl<E: DeckSource> DeckSource for FollowSource<E> {
     }
 
     fn take_show(&mut self) -> Option<(usize, Option<Show>, u64)> {
-        if self.last_mode != SOURCE_PRODJLINK {
-            return None;
-        }
         self.rx.try_recv().ok()
     }
 }

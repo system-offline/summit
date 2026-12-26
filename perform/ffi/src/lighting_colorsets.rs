@@ -112,8 +112,26 @@ pub fn on_enable(l: &LightState) {
     }
 }
 
-pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
+/// `colorsets.variant`: reads the show and may make the variant, so it runs without the lighting lock.
+pub fn variant(p: &Value, venue: Option<&perform_lighting::Venue>) -> Result<Value, String> {
     let s = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = s("track_id");
+    if id.is_empty() {
+        return Err("track_id required".into());
+    }
+    let (set, theme) = store::find(&s("set"), &s("theme")).ok_or("no such colour theme")?;
+    let high = Show::load(&id)?;
+    let (hi, _lo, src) = store::variants_for(&high, &set, &theme, venue);
+    let why = hi.theme.as_ref().map(|t| t.why()).unwrap_or_default();
+    let outside = colorsets::outside(&hi, &theme).len();
+    let mut out = json!({"source": src.id(), "why": why, "outside": outside});
+    if p.get("show").and_then(|v| v.as_bool()) == Some(true) {
+        out["show"] = serde_json::to_value(&hi).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
     match m {
         "colorsets.list" => {
             let (bytes, files) = store::disk_use();
@@ -182,23 +200,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
                 "spec": pair.spec(),
             }))
         }
-        "colorsets.variant" => {
-            let id = s("track_id");
-            if id.is_empty() {
-                return Err("track_id required".into());
-            }
-            let (set, theme) = store::find(&s("set"), &s("theme")).ok_or("no such colour theme")?;
-            let high = Show::load(&id)?;
-            let venue = l.system.as_ref().map(|sys| sys.venue());
-            let (hi, _lo, src) = store::variants_for(&high, &set, &theme, venue.as_deref());
-            let why = hi.theme.as_ref().map(|t| t.why()).unwrap_or_default();
-            let outside = colorsets::outside(&hi, &theme).len();
-            let mut out = json!({"source": src.id(), "why": why, "outside": outside});
-            if p.get("show").and_then(|v| v.as_bool()) == Some(true) {
-                out["show"] = serde_json::to_value(&hi).map_err(|e| e.to_string())?;
-            }
-            Ok(out)
-        }
+        "colorsets.variant" => variant(p, l.system.as_ref().map(|sys| sys.venue()).as_deref()),
         _ => Err(format!("unknown method {m:?}")),
     }
 }

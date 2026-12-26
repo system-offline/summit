@@ -302,7 +302,7 @@ struct LightRigCheck: Equatable {
     }
 
     private func registerUndo(_ n: String, _ data: Data, _ what: String) {
-        guard let undo = light.app?.undoManager else { return }
+        guard let undo = light.app?.lightUndo else { return }
         undo.registerUndo(withTarget: self) { m in
             MainActor.assumeIsolated {
                 let url = LightRigFile.file(n)
@@ -326,6 +326,9 @@ struct LightRigCheck: Equatable {
         registerUndo(n, now, L("rig.undo.restore", en: "Restore Original Rig"))
     }
 
+    /// Undo for the message about the last rename or delete: that one and nothing else.
+    @ObservationIgnored private(set) var renameUndo: @MainActor () -> Void = {}
+
     /// Rename or delete (`to` nil) a rig that isn't in use; its original goes with it. One undo step.
     @discardableResult func rename(_ n: String, to raw: String?) -> Bool {
         guard n != name, !LightRigFile.isBuiltIn(n) else { return false }
@@ -346,7 +349,7 @@ struct LightRigCheck: Equatable {
         } catch { self.error = error.localizedDescription; put(before); return false }
         error = nil
         load()
-        undoFiles(before, new == nil ? L("rig.undo.delete", en: "Delete Rig") : L("rig.undo.rename", en: "Rename Rig"))
+        renameUndo = undoFiles(before, new == nil ? L("rig.undo.delete", en: "Delete Rig") : L("rig.undo.rename", en: "Rename Rig"))
         return true
     }
 
@@ -357,18 +360,22 @@ struct LightRigCheck: Equatable {
         load()
     }
 
-    private func undoFiles(_ files: [(URL, Data?)], _ what: String) {
-        guard let undo = light.app?.undoManager else { return }
-        undo.registerUndo(withTarget: self) { m in
-            MainActor.assumeIsolated {
-                let now = files.map { ($0.0, try? Data(contentsOf: $0.0)) }
-                // The renamed rig may be in use by now: the lights go to MAIN before its file goes.
-                if files.contains(where: { $0.0 == LightRigFile.file(m.name) && $0.1 == nil }) { m.choose("MAIN") }
-                m.put(files)
-                m.undoFiles(now, what)
+    /// Undo puts `files` back unless one of them has changed since (another rig made under the deleted one's name).
+    private func undoFiles(_ files: [(URL, Data?)], _ what: String) -> @MainActor () -> Void {
+        guard let undo = light.app?.lightUndo else { return {} }
+        let left = files.map { try? Data(contentsOf: $0.0) }
+        return LightUndoStep.add(to: undo, name: what) { [weak self] step in
+            guard let self else { return }
+            let now = files.map { ($0.0, try? Data(contentsOf: $0.0)) }
+            guard zip(now, left).allSatisfy({ $0.1 == $1 }) else {
+                self.light.app?.toasts.show(L("rig.undo.changed", en: "Not undone: that rig has changed since"))
+                return
             }
+            // The renamed rig may be in use by now: the lights go to MAIN before its file goes.
+            if files.contains(where: { $0.0 == LightRigFile.file(self.name) && $0.1 == nil }) { self.choose("MAIN") }
+            self.put(files)
+            if step == .command { _ = self.undoFiles(now, what) }
         }
-        undo.setActionName(what)
     }
 
     /// A venue file changed: reload it, and put it on the running lights when it is the one in use.
@@ -448,7 +455,7 @@ struct LightRigCheck: Equatable {
         if !light.isOn { light.turnOn() }
         guard light.isOn else { error = light.lastError; return }
         error = nil
-        let playing = PerformModel.shared.decks.contains { $0.playing }
+        let playing = light.musicPlaying
         check = LightRigCheck(order: order, index: id.flatMap { order.firstIndex(of: $0) } ?? 0, darkens: !playing)
         showCheck()
     }

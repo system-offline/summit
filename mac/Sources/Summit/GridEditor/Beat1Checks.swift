@@ -134,7 +134,7 @@ final class Beat1Model {
         guard let p = item?.path else { return }
         audition.play(path: p, from: playhead, beats: clicks, metronome: true)
         playing = audition.playing
-        error = playing ? nil : Beat1S.noFile
+        error = playing ? nil : GridEditorAudition.blocked ? GES.decksPlaying : Beat1S.noFile
     }
 
     func toggle() { if playing { audition.stop(); playing = false } else { play() } }
@@ -152,6 +152,7 @@ final class Beat1Model {
 
     func tick() {
         guard playing else { return }
+        guard audition.playing else { playing = false; return }   // a deck started
         let t = audition.position
         if t >= loop.upperBound { audition.jump(to: loop.lowerBound); playhead = loop.lowerBound } else { playhead = t }
     }

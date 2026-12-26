@@ -194,6 +194,9 @@ final class TagPanelModel {
             if let n = createName(s), items.count == 1 || !items.contains(where: { if case .tag = $0 { return true }; return false }) {
                 activate(.create(n), ids: ids, store: s)
             } else if let first = items.first, !query.isEmpty {
+                // A typed name only ever adds: the match may not be the tag meant, and taking it off every song must be
+                // a choice (its tick, or ↓ and Space).
+                if case .tag(let id) = first, !ids.isEmpty, !TagCheck(s.coverage(ids)[id] ?? 0, of: Set(ids).count).clickAdds { return .handled }
                 activate(first, ids: ids, store: s)
             }
             return .handled

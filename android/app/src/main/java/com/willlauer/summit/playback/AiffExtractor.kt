@@ -37,6 +37,7 @@ class AiffExtractor : Extractor {
     private var float = false
     private var startTimeUs = 0L
     private var framesOut = 0L
+    private var next = -1L  // where the next sample to hand over starts; -1: wherever a seek lands
     private var buf = ByteArray(0)
 
     override fun sniff(input: ExtractorInput): Boolean {
@@ -133,6 +134,10 @@ class AiffExtractor : Extractor {
         val t = track ?: return Extractor.RESULT_END_OF_INPUT
         val bpf = channels * bytesPerSample
         if (input.position < dataStart) { seekPosition.position = dataStart; return Extractor.RESULT_SEEK }
+        // A read that failed part-way used up bytes that were never handed over, and the player tries again from where it
+        // stopped, often in the middle of a sample. Back to the first byte still owed, or the rest plays as static.
+        if (next < 0) next = input.position - (input.position - dataStart) % bpf
+        if (input.position != next) { seekPosition.position = next; return Extractor.RESULT_SEEK }
         val left = dataEnd - input.position
         if (left < bpf) return Extractor.RESULT_END_OF_INPUT
         val want = minOf(buf.size.toLong(), left - left % bpf).toInt()
@@ -156,12 +161,14 @@ class AiffExtractor : Extractor {
         t.sampleData(ParsableByteArray(buf.copyOf(got)), got)
         t.sampleMetadata(startTimeUs + framesOut * 1_000_000L / rate, C.BUFFER_FLAG_KEY_FRAME, got, 0, null)
         framesOut += got / bpf
+        next += got
         return Extractor.RESULT_CONTINUE
     }
 
     override fun seek(position: Long, timeUs: Long) {
         startTimeUs = timeUs
         framesOut = 0
+        next = -1
     }
 
     override fun release() {}

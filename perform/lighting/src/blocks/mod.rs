@@ -70,12 +70,18 @@ impl Caps {
         Caps { white: f.has(crate::venue::ChannelKind::White), amber: f.has(crate::venue::ChannelKind::Amber), stage: None }
     }
 
-    /// Every fixture of a rig, with its place across the stage.
+    /// Every fixture of a rig, with its place across the stage. None when nothing that lights stands inside the
+    /// outer fifths (a pair of side trees): a held-back build, which leaves those dark, would be a blackout there.
     pub fn of_rig(v: &crate::venue::Venue) -> Vec<Caps> {
         let x = |f: &crate::venue::Fixture| f.position.map(|p| p[0] as f64).filter(|x| x.is_finite());
         let (lo, hi) = v.fixtures.iter().filter_map(x).fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
         let last = (crate::build::STAGE - 1) as f64;
-        v.fixtures.iter().map(|f| Caps { stage: x(f).filter(|_| hi > lo).map(|x| ((x - lo) / (hi - lo) * last).round() as u8), ..Caps::of(f) }).collect()
+        let place = |f: &crate::venue::Fixture| x(f).filter(|_| hi > lo).map(|x| ((x - lo) / (hi - lo) * last).round() as u8);
+        use crate::venue::ChannelKind as K;
+        let lights = |f: &crate::venue::Fixture| !f.has(K::Fog) && [K::Intensity, K::Red, K::Green, K::Blue, K::White, K::Amber].iter().any(|k| f.has(*k));
+        let out = crate::build::STAGE / 5;
+        let inner = v.fixtures.iter().any(|f| lights(f) && place(f).is_some_and(|s| (out..crate::build::STAGE - out).contains(&(s as usize))));
+        v.fixtures.iter().map(|f| Caps { stage: place(f).filter(|_| inner), ..Caps::of(f) }).collect()
     }
 }
 

@@ -66,6 +66,12 @@ pub fn available() -> bool {
     model_path().exists()
 }
 
+/// Load the model (or do nothing if it is loaded): whether it can be used now.
+pub fn load() -> Result<(), String> {
+    let (ep, threads) = models::resolve(DEFAULT_EP, DEFAULT_THREADS);
+    models::beat_this(ep, threads.max(1)).map(|_| ())
+}
+
 /// Beats and downbeats of a mono signal, with the default execution provider.
 pub fn track(mono: &[f32], sample_rate: u32) -> Result<BeatThisOut, String> {
     let (ep, threads) = models::resolve(DEFAULT_EP, DEFAULT_THREADS);

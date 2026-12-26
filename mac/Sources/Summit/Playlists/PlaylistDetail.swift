@@ -166,17 +166,8 @@ struct PlaylistDetail: View {
                 player.play(ids: shown.ids.shuffled(), startAt: 0, label: PLS.shuffled(shown.name))
             }
             .disabled(shown.ids.count < 2)
-            act(L("pl.mixInPerform", en: "Mix in Perform"), "headphones", .outline, labels: labels,
-                tip: L("pl.mixInPerformTip", en: "Open this playlist in Perform")) {
-                let src: PerformBrowserSource? = shown.summit.map { .playlist($0.id) } ?? shown.rb.map { .rekordbox($0.key) }
-                if let src {
-                    if let browser = PerformBrowserState.current {
-                        browser.source = src
-                    } else {
-                        FastPrefs.store.set(src.key, forKey: "perform.src")
-                    }
-                }
-                router.go(.perform)
+            act(PLS.mixInPerform, "headphones", .outline, labels: labels, tip: PLS.mixInPerformTip) {
+                PlaylistActions.mixInPerform(shown, router: router)
             }
             .disabled(shown.ids.isEmpty)
             act(PLS.showOnMap, "circle.hexagongrid", .ghost, labels: labels) {

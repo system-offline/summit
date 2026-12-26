@@ -184,6 +184,25 @@ impl Override {
     }
 }
 
+impl OverrideKind {
+    /// The colour of a Color override (None for the other kinds).
+    pub fn pad_color(&self) -> Option<Color> {
+        match self {
+            OverrideKind::Color { color } => Some(*color),
+            _ => None,
+        }
+    }
+
+    /// The same id with another colour or scheme: pressing it changes the look instead of ending it.
+    fn other_choice(&self, new: &OverrideKind) -> bool {
+        match (self, new) {
+            (OverrideKind::Color { color: a }, OverrideKind::Color { color: b }) => a != b,
+            (OverrideKind::Scheme { scheme: a, .. }, OverrideKind::Scheme { scheme: b, .. }) => a != b,
+            _ => false,
+        }
+    }
+}
+
 /// Show / scene / mix.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -315,6 +334,9 @@ pub struct OverrideStatus {
     pub progress: Option<f32>,
     #[serde(default)]
     pub beats_left: Option<f32>,
+    /// Color: which one is on (pads that share an id light up one at a time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -587,10 +609,16 @@ struct Active {
     house: Option<((usize, u64, usize), f64)>,
 }
 
+/// A running build counts its own beats (`at`, from 0 to `end`): the deck's beat number jumps when another deck
+/// takes the lead, and on a loop or a seek, and a build must go on through all of them.
 #[derive(Clone, Copy, Debug)]
 struct BuildRun {
-    start: f64,
+    at: f64,
     end: f64,
+    /// Deck and beat at the last frame.
+    last: (i32, f64),
+    /// The drop it ends on (deck, load_gen, section): a loop before it moves the end back.
+    drop: Option<(usize, u64, usize)>,
     fog_fired: bool,
     p: f32,
     left: f64,
@@ -632,6 +660,8 @@ pub struct Live {
     last_now: Option<f64>,
     pub clock: Clock,
     pending_freeze: bool,
+    /// The deck the clock follows plays and the room hears it (set by the renderer each frame).
+    pub lead_heard: bool,
     /// [blocks] Slow Accretion set clock.
     pub accretion: crate::blocks::accretion::SetClock,
 }
@@ -659,6 +689,7 @@ impl Live {
             last_now: None,
             clock: Clock { beat: 0.0, bpm: 120.0, deck: -1 },
             pending_freeze: false,
+            lead_heard: true,
             accretion: Default::default(),
         }
     }
@@ -691,7 +722,7 @@ impl Live {
     pub fn wants_drops(&self) -> bool {
         (self.fog.s.armed && self.fog.s.before_drop)
             || self.overrides.iter().any(|a| matches!(a.ov.kind, OverrideKind::House { .. }) && !a.releasing)
-            || self.overrides.iter().any(|a| matches!(a.ov.kind, OverrideKind::Build { until_drop: true, .. }) && a.build.is_none())
+            || self.overrides.iter().any(|a| matches!(a.ov.kind, OverrideKind::Build { until_drop: true, .. }))
     }
 
     pub fn fog_settings(&self) -> &FogSettings {
@@ -725,16 +756,20 @@ impl Live {
             LiveCmd::Press(ov) => self.press(ov, venue, now),
             LiveCmd::Release(id) => self.release(&id, None),
             LiveCmd::Toggle(ov) => {
-                if self.overrides.iter().any(|a| a.ov.id == ov.id && !a.releasing) {
+                if self.overrides.iter().any(|a| a.ov.id == ov.id && !a.releasing && !a.ov.kind.other_choice(&ov.kind)) {
                     self.release(&ov.id, None);
                 } else {
                     self.press(ov, venue, now);
                 }
             }
             LiveCmd::ReleaseAll { fade_ms } => {
-                let ids: Vec<String> = self.overrides.iter().map(|a| a.ov.id.clone()).collect();
-                for id in ids {
-                    self.release(&id, fade_ms);
+                // a clean way out: a build ends without its hit (releasing it by itself is the drop)
+                for a in &mut self.overrides {
+                    a.releasing = true;
+                    a.finish = false;
+                    if let Some(f) = fade_ms {
+                        a.ov.fade_out_ms = f;
+                    }
                 }
             }
             LiveCmd::FogBurst { ms } => {
@@ -933,6 +968,7 @@ impl Live {
             Some(t) => (now - t).clamp(0.0, 0.25) as f32,
             None => 0.0,
         };
+        let elapsed = self.last_now.map_or(0.0, |t| (now - t).clamp(0.0, 5.0));
         self.last_now = Some(now);
         self.clock = clock;
 
@@ -1099,6 +1135,8 @@ impl Live {
                 OverrideKind::House { kelvin, level } => {
                     let key = drop.map(|d| ((d.deck, d.load_gen, d.section), d.in_ms));
                     match (key, a.house) {
+                        // the music stopped: that is no drop, the room stays lit
+                        _ if !self.lead_heard => {}
                         (Some((k, ms)), None) => a.house = Some((k, ms)),
                         (Some((k, ms)), Some((h, _))) if k == h => a.house = Some((h, ms)),
                         (_, Some(_)) => {
@@ -1153,26 +1191,33 @@ impl Live {
                 OverrideKind::Build { bars, until_drop, manual, params } => {
                     let beat = clock.beat;
                     let mpb = 60.0 / clock.bpm.max(1.0);
-                    // start on the first frame; a seek back before the start restarts it
-                    if a.build.map(|b| beat < b.start - 0.5).unwrap_or(true) {
-                        let end = if *manual {
-                            beat + if *bars > 0 { *bars as f64 * 4.0 } else { 32.0 }
-                        } else if *until_drop && drop.is_some() {
-                            let d = drop.unwrap();
-                            beat + d.in_ms / 1000.0 / mpb
+                    let to_drop = drop.filter(|_| *until_drop && !*manual).map(|d| ((d.deck, d.load_gen, d.section), d.in_ms / 1000.0 / mpb));
+                    let mut run = a.build.unwrap_or_else(|| {
+                        let len = if *manual {
+                            if *bars > 0 { *bars as f64 * 4.0 } else { 32.0 }
+                        } else if let Some((_, beats)) = to_drop {
+                            beats
                         } else {
-                            crate::build::end_beat(beat, *bars)
+                            crate::build::end_beat(beat, *bars) - beat
                         };
-                        a.build = Some(BuildRun { start: beat, end: end.max(beat + 1.0), fog_fired: false, p: 0.0, left: end - beat });
+                        BuildRun { at: 0.0, end: len.max(1.0), last: (clock.deck, beat), drop: to_drop.map(|d| d.0), fog_fired: false, p: 0.0, left: len }
+                    });
+                    let steady = elapsed / mpb;
+                    let step = beat - run.last.1;
+                    // the deck's own beats while they run on; a jump or another deck: time at its tempo
+                    run.at += if run.last.0 == clock.deck && step >= 0.0 && step <= steady * 1.5 + 0.5 { step } else { steady };
+                    run.last = (clock.deck, beat);
+                    if let Some((key, beats)) = to_drop {
+                        if run.drop == Some(key) {
+                            run.end = (run.at + beats).max(1.0);
+                        }
                     }
-                    let mut run = a.build.unwrap();
-                    let span = (run.end - run.start).max(1.0);
-                    let mut p = ((beat - run.start) / span) as f32;
-                    let mut left = run.end - beat;
+                    let mut p = (run.at / run.end.max(1.0)) as f32;
+                    let mut left = run.end - run.at;
                     if *manual {
                         p = p.min(0.97);
                         left = left.max(2.0);
-                    } else if beat >= run.end {
+                    } else if run.at >= run.end && !a.releasing {
                         a.finish = true;
                     }
                     run.p = p.clamp(0.0, 1.0);
@@ -1255,6 +1300,7 @@ impl Live {
             o.level = a.level;
             o.priority = a.prio;
             o.releasing = a.releasing;
+            o.color = a.ov.kind.pad_color();
             let manual = matches!(a.ov.kind, OverrideKind::Build { manual: true, .. });
             o.progress = a.build.filter(|_| !manual).map(|b| b.p);
             o.beats_left = a.build.filter(|_| !manual).map(|b| b.left as f32);

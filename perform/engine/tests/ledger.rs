@@ -53,7 +53,7 @@ fn stretch_key_and_src_from_engine_state() {
         let v = 0.25 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 44_100.0).sin();
         [v, v]
     }).collect();
-    let t = Track::from_decoded(Decoded { samples, sample_rate: 44_100 }, SR, Some(120.0)).unwrap();
+    let t = Track::from_decoded(Decoded { samples, sample_rate: 44_100, damaged: 0.0 }, SR, Some(120.0)).unwrap();
     e.load_track(0, t, "a").unwrap();
     e.load_track(1, Track::from_samples(sine(440.0, 4.0, 0.25), SR, Some(120.0)), "b").unwrap();
     wait_ready(&e, 0);

@@ -215,8 +215,8 @@ final class TagPanelView: LKView {
     func typed(_ chars: String) {
         m.query += chars
         m.cursor = nil
+        field.set(text: m.query)   // before the field is being edited: `set` leaves an open editor alone, and the letter was lost
         window?.makeFirstResponder(field.field)
-        field.set(text: m.query)
         (field.field.currentEditor() as? NSTextView)?.moveToEndOfDocument(nil)
     }
 }

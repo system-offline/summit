@@ -27,8 +27,8 @@ sealed interface DropTarget {
 fun <T> hitTest(targets: Map<T, Rect>, p: Offset): T? =
     targets.entries.filter { it.value.contains(p) }.minByOrNull { it.value.width * it.value.height }?.key
 
-/** A track being dragged: its library index and where the finger is (in the Perform screen's coordinates). */
-data class Drag(val track: Int, val at: Offset)
+/** A track being dragged: its song id and where the finger is (in the Perform screen's coordinates). */
+data class Drag(val track: String, val at: Offset)
 
 /** Which part of the browser shows: tracks, the playlist list, or one playlist. */
 sealed interface BrowseTab {
@@ -46,7 +46,7 @@ class PerformUi(/** Lives as long as the Perform screen: edits started here fini
     val targets = mutableStateMapOf<DropTarget, Rect>()
     var tab by mutableStateOf<BrowseTab>(BrowseTab.Tracks)
     /** A track waiting for the playlist being named (dropped on "New playlist"). */
-    var pendingNew by mutableStateOf<Int?>(null)
+    var pendingNew by mutableStateOf<String?>(null)
     var naming by mutableStateOf(false)
 
     val over: DropTarget? get() = drag?.let { hitTest(targets, it.at) }
@@ -66,27 +66,25 @@ class PerformUi(/** Lives as long as the Perform screen: edits started here fini
         if (r == SnackbarResult.ActionPerformed) undo?.invoke()
     }
 
-    /** Load [i] into [deck]: refused (with why) if the deck is playing; replacing a paused track can be undone. */
-    fun load(deck: Int, i: Int) = scope.launch {
+    /** Load song [id] into [deck]: refused (with why) if the deck is playing; replacing a paused track can be undone. */
+    fun load(deck: Int, id: String) = scope.launch {
         val s = Perform.snap.value.s
-        val before = Perform.trackOn(deck, s)?.takeIf { s.deck(deck).path != null && it != i }
-        val err = Perform.load(deck, i)
-        val name = repo.lib.value?.tracks?.getOrNull(i)?.name ?: "Track"
+        val before = Perform.trackOn(deck, s)?.takeIf { s.deck(deck).path != null && it != id }
+        val err = Perform.load(deck, id)
+        val name = repo.lib.value?.get(id)?.name ?: "Track"
         when {
             err != null -> say(err)
             before != null -> say("“$name” is on deck ${"AB"[deck]}", undo = { Perform.load(deck, before)?.let { say(it) } })
         }
     }
 
-    /** Add [i] to playlist [id] (with Undo). */
-    fun addTo(id: Int, i: Int) = scope.launch {
+    /** Add [song] to playlist [id] (with Undo). */
+    fun addTo(id: Int, song: String) = scope.launch {
         val p = repo.playlist(id) ?: return@launch
-        val tid = repo.lib.value?.tracks?.getOrNull(i)?.id ?: return@launch
         if (id < 0) { say("“${p.name}” comes from rekordbox or the Music app, so it can't be changed here."); return@launch }
-        if (tid in p.ids) { say("Already in “${p.name}”"); return@launch }
+        if (song in p.ids) { say("Already in “${p.name}”"); return@launch }
         touch(id)
-        repo.add(id, listOf(i))
-        say("Added to “${p.name}”", undo = { repo.remove(id, i) })
+        if (repo.add(id, listOf(song)) != null) say("Added to “${p.name}”", undo = { repo.remove(id, song) })
     }
 
     /** Drop the dragged track where the finger is. */
@@ -117,6 +115,15 @@ fun <T, K> recentFirst(items: List<T>, recent: List<K>, key: (T) -> K): List<T> 
     val rank = recent.withIndex().associate { it.value to it.index }
     return items.sortedBy { rank[key(it)] ?: Int.MAX_VALUE }
 }
+
+/**
+ * The tempo the track list is ranked by. It follows the other deck's tempo ([live]) only once that has stood still, while
+ * the list is at its top and nobody is busy with it: rows never move under a finger while a tempo fader does.
+ */
+fun rankTempo(held: Double?, live: Double?, still: Boolean, atTop: Boolean, busy: Boolean): Double? = if (still && atTop && !busy) live else held
+
+/** Did a touch at [x] start where Android's back swipe does (the outer [left] / [right] px of a [width] px strip)? */
+fun inBackZone(x: Float, width: Float, left: Float, right: Float) = x < left || x > width - right
 
 /** "1 track", "5 tracks". */
 fun tracks(n: Int) = if (n == 1) "1 track" else "$n tracks"

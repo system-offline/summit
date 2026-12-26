@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17: Wi-Fi sync talks to the Mac on the local network (ui/Sheets.kt asks for it). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -31,6 +33,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -45,7 +48,7 @@
         </activity>
         <!-- Hardware / Bluetooth play button with the app closed: resumes the last queue (PlaybackService.Resume). -->
         <receiver android:name=".data.InstallReceiver" android:exported="false" />
-        <receiver android:name="androidx.media3.session.MediaButtonReceiver" android:exported="true">
+        <receiver android:name=".playback.PlayButtonReceiver" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>
         </receiver>
         <service
@@ -56,5 +59,7 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <!-- A Perform session: keeps Android from stopping the mix in the background (perform/PerformService.kt). -->
+        <service android:name=".perform.PerformService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

@@ -22,8 +22,10 @@ final class AppModel {
     let router: Router
     /// Summit's own library database (perform/core) and services: the app's only data source.
     let core: CoreModel
-    /// The window's undo manager (Edit › Undo, ⌘Z); stores register their undo actions here.
-    let undoManager = UndoManager()
+    /// Undo for the library, playlists, tags, pairs and hot cues; stores register their undo actions here.
+    let undoManager = SummitUndoManager()
+    /// Undo for the lights (rig, shows, films), on its own: ⌘Z anywhere else never reaches the live rig.
+    let lightUndo = SummitUndoManager()
     let snapshot: Bool
     /// The main window (menus that pop up at the pointer).
     weak var window: NSWindow?
@@ -31,8 +33,13 @@ final class AppModel {
     var launchedAt = Date()
     var libraryLoadedAt: Date?
 
-    /// Track info sheet: the track index being shown (nil = closed). `showTrackInfo(index)`.
-    var trackInfoIndex: Int?
+    /// Track info sheet: the track index being shown (nil = closed). `showTrackInfo(index)`. Kept as the song's id: a
+    /// library reload moves the rows, and the sheet stays on its song (or closes when it is gone).
+    var trackInfoIndex: Int? {
+        get { trackInfoID.flatMap { library.index(of: $0) } }
+        set { trackInfoID = newValue.flatMap { library.track(at: $0)?.id } }
+    }
+    private var trackInfoID: String?
     /// Search options (the top bar ⚙): result count 1…2000 and match mode; persisted.
     var searchCount: Int = UserDefaults.standard.object(forKey: "search.n") as? Int ?? 60 {
         didSet { searchCount = min(max(searchCount, 1), 2000); UserDefaults.standard.set(searchCount, forKey: "search.n") }
@@ -49,6 +56,33 @@ final class AppModel {
     /// True after a library update this window watched finished: offer "Reload".
     var updateFinished = false
 
+    /// The screen in the window being used.
+    private var activeScreen: Screen { (ShellWindows.shared?.activeRouter ?? router).screen }
+
+    /// What ⌘Z works on in a window showing `screen`: the newest step made there, else that screen's own kind.
+    func undoManager(for screen: Screen) -> UndoManager {
+        let here = [undoManager, lightUndo].filter { $0.latest?.origin == screen.rawValue }
+        return here.max { ($0.latest?.stamp ?? 0) < ($1.latest?.stamp ?? 0) } ?? (screen == .lighting ? lightUndo : undoManager)
+    }
+
+    /// ⌘Z says what it did, and on Perform it never takes back something made on another screen without a click.
+    private func attach(_ m: SummitUndoManager) {
+        m.origin = { [weak self] in MainActor.assumeIsolated { self?.activeScreen.rawValue } }
+        m.allow = { [weak self, weak m] name, origin, redo in
+            MainActor.assumeIsolated {
+                guard let self, self.activeScreen == .perform, origin != Screen.perform.rawValue else { return true }
+                self.toasts.show(UndoS.elsewhere(name, origin.flatMap(Screen.init(rawValue:))?.title), action: redo ? UndoS.redo : UndoS.undo) { m?.undoNow(redo: redo) }
+                return false
+            }
+        }
+        m.did = { [weak self] name, redo in
+            MainActor.assumeIsolated {
+                guard let self, !name.isEmpty, !((ShellWindows.shared?.keyWindow ?? self.window)?.firstResponder is NSText) else { return }
+                self.toasts.show(redo ? UndoS.redone(name) : UndoS.undone(name), seconds: 3)
+            }
+        }
+    }
+
     init(api: APIClient = APIClient(), route: Route? = nil, snapshot: Bool = false) {
         KeyLoop.install()   // [aklower] (tests build an AppModel without the AppDelegate)
         self.api = api
@@ -64,6 +98,13 @@ final class AppModel {
         library.undoManager = undoManager
         playlists.undoManager = undoManager
         pairs.undoManager = undoManager   // [library]
+        player.heldBack = { [weak self] in
+            let p = PerformModel.shared
+            guard p.audioOn, p.engine != nil else { return false }
+            self?.toasts.show(PerfS.playerPaused)
+            return true
+        }
+        for m in [undoManager, lightUndo] { attach(m) }
         if snapshot { player.publishesNowPlaying = false }
         library.onPayload.append { [weak playlists] p in playlists?.apply(p) }
         // [aklists] Library / Liked lists of a big library computed in the background right after it loads.
@@ -80,13 +121,41 @@ final class AppModel {
 
     /// Open the library database, load the library, start the background polling.
     func start() async {
+        core.onRecovered = { [weak self] in await self?.coreStarted() }
         await startCore()
-        if core.isOn { await loadLibrary() }
-        if core.isOn { TagsUI.shared.install(self) }   // [tagui] tags: load, chips, menus
-        if core.isOn { PairsUI.shared.install(self) }   // [library] pairs: load, scan set history, badges, ⌥-drop
+        await coreStarted()
         guard !snapshot else { await pollPending(); await pollDevices(); return }
         startPolling()
     }
+
+    /// The database is open (at launch, or after a copy was put back): load the library.
+    private func coreStarted() async {
+        if core.isOn { hookCore() }
+        if core.isOn { await loadLibrary() }
+        if core.isOn { TagsUI.shared.install(self) }   // [tagui] tags: load, chips, menus
+        if core.isOn { PairsUI.shared.install(self) }   // [library] pairs: load, scan set history, badges, ⌥-drop
+    }
+
+    enum Reopen { case asItIs, backup(CoreBackup), oldLibrary }
+
+    /// The database is missing or didn't open: try again as it is, with a daily copy in its place, or from the old library.
+    func reopenCore(_ how: Reopen = .asItIs) async {
+        guard coreFailed, !reopening else { return }
+        reopening = true
+        defer { reopening = false }
+        switch how {
+        case .asItIs: await core.retryOpen()
+        case .backup(let b): await core.restore(b)
+        case .oldLibrary: await core.importOldLibrary()
+        }
+        if case .failed(let m) = core.phase { return toasts.error(L("core.stillFailed", en: "The library still doesn't open: {m}", ["m": m])) }
+        guard case .backup = how, core.isOn else { return }
+        guard let aside = core.replacedFolder else { return toasts.show(L("core.restored2", en: "Your library is back, as it was in that backup.")) }
+        toasts.show(L("core.restored", en: "Your library is back, as it was in that backup. The file that didn't open is kept."),
+                    action: L("core.reveal", en: "Show in Finder"), seconds: 12) { NSWorkspace.shared.activateFileViewerSelecting([aside]) }
+    }
+    private(set) var reopening = false
+    var coreFailed: Bool { if case .failed = core.phase { return true }; return false }
 
     func showTrackInfo(_ index: Int) { trackInfoIndex = index }
 
@@ -108,9 +177,17 @@ final class AppModel {
         if case .failed(let m) = core.phase {
             toasts.error(L("core.failed2", en: "Summit's library database didn't open ({m}). See Settings › Library database.", ["m": m]))
         }
-        guard core.backend != nil else { return }
+        if let e = core.restoreError {
+            toasts.error(L("core.restoreFailed2", en: "The library copy couldn't be put back ({m}). Your library is as it was.", ["m": e]))
+        }
+    }
+
+    private func hookCore() {
         core.onLibraryChanged = { [weak self] in Task { await self?.loadLibrary() } }
-        core.onAnalysisChanged = { PerformModel.shared.analysisChanged(core: $0) }   // [swperf] new sections on loaded decks
+        core.onAnalysisChanged = { [weak self] in
+            PerformModel.shared.analysisChanged(core: $0)   // [swperf] new sections on loaded decks
+            self?.showNewAnalysis()
+        }
         if core.importedThisLaunch {
             toasts.show(L("core.imported", en: "Summit now runs on its own library database. Your library was imported; details in Settings › Library database."))
         }
@@ -119,6 +196,8 @@ final class AppModel {
     /// Background polling: sync devices (8 s), pending files / update progress (1.5 s while running, else 30 s),
     /// playlists edited on the phone (20 s, and when the window becomes key).
     func startPolling() {
+        guard !polling else { return }   // (again after a recovery)
+        polling = true
         Task { [weak self] in
             while let self, !Task.isCancelled, self.syncAvailable {
                 await self.pollDevices()
@@ -138,6 +217,8 @@ final class AppModel {
             }
         }
     }
+
+    @ObservationIgnored private var polling = false
 
     func pollDevices() async {
         do { let d = try await api.syncDeviceList(); if d != syncDevices { syncDevices = d } }   // [uifix] change-only
@@ -173,14 +254,47 @@ final class AppModel {
         if library.state.isLoaded, libraryLoadedAt == nil { libraryLoadedAt = Date() }
     }
 
+    /// Songs got their BPM and key: the lists show them, at most every 20 s while a long analysis runs.
+    private func showNewAnalysis() {
+        let counts = core.status?.analysis.counts ?? [:]
+        let done = ["beatgrid", "key"].map { counts[$0]?["done"] ?? 0 }
+        guard done != analysisShown else { return }
+        analysisShown = done
+        guard analysisReload == nil else { return }
+        analysisReload = Task { [weak self] in
+            let wait = self?.analysisShownAt.map { max(0, 20 - Date().timeIntervalSince($0)) } ?? 0
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, !Task.isCancelled else { return }
+            self.analysisReload = nil
+            self.analysisShownAt = Date()
+            await self.loadLibrary()
+        }
+    }
+    @ObservationIgnored private var analysisReload: Task<Void, Never>?
+    @ObservationIgnored private var analysisShownAt: Date?
+    @ObservationIgnored private var analysisShown: [Int] = []
+
     func reload() async {
         if core.isOn { await loadLibrary() }
     }
 
     /// File › New Playlist: create one (from the selection when given) and open it.
     func newPlaylist(ids: [String] = [], name: String = "New Playlist", folder: Int? = nil) async {
-        if let id = await playlists.create(name: name, ids: ids, folder: folder) {
+        // (On Perform the decks stay on screen: the playlist is in its sidebar, and the message names it.)
+        if let id = await playlists.create(name: name, ids: ids, folder: folder), activeScreen != .perform {
             router.go(.playlists, String(id))
         }
+    }
+}
+
+@MainActor enum UndoS {
+    static var undo: String { L("undo.undo", en: "Undo") }
+    static var redo: String { L("undo.redo", en: "Redo") }
+    static func undone(_ n: String) -> String { L("undo.undone", en: "Undone: {n}", ["n": n]) }
+    static func redone(_ n: String) -> String { L("undo.redone", en: "Redone: {n}", ["n": n]) }
+    static func elsewhere(_ n: String, _ screen: String?) -> String {
+        let what = n.isEmpty ? L("undo.change", en: "a change") : "“\(n)”"
+        return screen.map { L("undo.elsewhere", en: "Nothing undone: the last step was {n}, in {s}", ["n": what, "s": $0]) }
+            ?? L("undo.elsewhere2", en: "Nothing undone: the last step was {n}, not made in Perform", ["n": what])
     }
 }

@@ -20,6 +20,8 @@ use std::collections::VecDeque;
 use serde::Serialize;
 
 use crate::command::{Command, HotcueAction, JogMode, MemoryAction};
+use crate::controller::runner::{widen, LoopPads};
+use crate::controller::takeover::{self, Move, Takeover};
 
 /// The XDJ-AZ's decks (hardware: 4), whatever the engine's deck count.
 pub const DECKS: usize = 4;
@@ -46,6 +48,8 @@ pub const PAD_JUMP_BEATS: [f64; 8] = [-1.0, 1.0, -2.0, 2.0, -4.0, 4.0, -8.0, 8.0
 pub const PAD_LOOP_BEATS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 /// Pads in KEY SHIFT mode: top row +1..+4, bottom row −1..−4 semitones.
 pub const PAD_KEY_SHIFT: [f64; 8] = [1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0];
+/// How near the tempo fader comes to the tempo in use to take over (as `controller::map::Options::pitch_takeover`).
+const TEMPO_PICKUP: f64 = 0.05;
 /// Pad LED value when lit.
 pub const PAD_ON: u8 = 0x7F;
 /// Needle search works only while the deck is paused (CDJ needle lock). Tunable.
@@ -109,21 +113,24 @@ pub struct AzMapper {
     pub vinyl: [bool; DECKS],
     touch: [bool; DECKS],
     pub pad_mode: [PadMode; DECKS],
-    /// [build] The pad that builds while it is held, per deck.
-    build_pad: [Option<u8>; DECKS],
+    /// What lets go of each pad held down, whatever SHIFT and the pad mode are by then.
+    pad_down: [[Option<Command>; 8]; DECKS],
     tempo_msb: [Option<u8>; DECKS],
     needle_msb: [Option<u8>; DECKS],
-    range_index: [usize; DECKS],
+    /// The tempo faders' soft takeover, and those the app shows as waiting.
+    takeover: [Option<Takeover>; DECKS],
+    told: Vec<String>,
+    loops: LoopPads,
+    /// Host time of the message being mapped (seconds, 0 = unknown).
+    now: f64,
     /// Stems pads solo instead of mute (pad 4 toggles).
     stem_solo: [bool; DECKS],
-    /// [sampler] The slot each held sampler pad started.
-    sampler_down: [[Option<u8>; 8]; DECKS],
     running: Option<u8>,
     partial: Vec<u8>,
     pub log: VecDeque<MidiLogEntry>,
     pub events: Vec<CtlEvent>,
-    /// Events already acted on by the AZ thread (instant doubles).
-    pub events_done: usize,
+    /// Instant doubles asked for and not carried out yet: (deck, from).
+    pub doubles: Vec<(u8, u8)>,
     leds_sent: std::collections::HashMap<(u8, u8), u8>,
     ring_sent: [Option<u8>; 2 * DECKS],
     /// [units] What lets go of the buttons held right now.
@@ -141,20 +148,14 @@ pub fn rel40(v: u8) -> f64 {
 
 impl AzMapper {
     pub fn new() -> AzMapper {
-        AzMapper { vinyl: [true; DECKS], range_index: [0; DECKS], ..Default::default() }
-    }
-
-    /// The unit went away: the sampler pads held on it, let go (a Hold sound would play on to its end).
-    pub fn release_sampler(&mut self) -> Vec<Command> {
-        let mut v = Vec::new();
-        for (deck, pads) in self.sampler_down.iter_mut().enumerate() {
-            v.extend(pads.iter_mut().filter_map(|p| p.take()).map(|slot| Command::SamplerPad { slot, down: false, deck: deck as u8 }));
-        }
-        v
+        AzMapper { vinyl: [true; DECKS], ..Default::default() }
     }
 
     pub fn reset_connection(&mut self) {
-        self.sampler_down = Default::default();
+        self.pad_down = Default::default();
+        self.takeover = [None; DECKS];
+        takeover::tell_none(&mut self.events, &mut self.told);
+        self.loops = Default::default();
         self.running = None;
         self.partial.clear();
         self.leds_sent.clear();
@@ -165,8 +166,51 @@ impl AzMapper {
         self.needle_msb = [None; DECKS];
     }
 
+    /// Something else set a value one of the unit's own faders sets (`Runner::takeover_keys`): it waits until it passes it.
+    pub fn note_other(&mut self, key: &str) {
+        if let Some(t) = key.strip_prefix("deck.pitch/").and_then(|d| self.takeover.get_mut(d.parse::<usize>().ok()?)) {
+            t.get_or_insert_default().needs_pickup = true;
+        }
+    }
+
+    /// `feed` with the messages' host time (seconds).
+    pub fn feed_at(&mut self, bytes: &[u8], snap: &Snapshot, t: f64) -> Vec<Command> {
+        self.now = t;
+        self.feed(bytes, snap)
+    }
+
+    /// The tempo fader stands at `value`: the same rule as every other controller's.
+    fn tempo(&mut self, deck: u8, value: f64, snap: &Snapshot) -> (Vec<Command>, Option<String>) {
+        let i = deck as usize;
+        let ds = &snap.decks[i];
+        let thr = takeover::pitch_window(TEMPO_PICKUP, ds.pitch_range);
+        let heard = ds.playing || ds.running || ds.synced;
+        let t = self.takeover[i].get_or_insert(Takeover::new(heard || ds.pitch.abs() > thr));
+        let follows = takeover::follows(snap, i);
+        let m = Move { hw: value, engine: ds.pitch, thr, now: self.now, seen: takeover::seen_at(snap), free: false, ignored: follows, live: true };
+        let ok = t.takes(&m);
+        takeover::tell(&mut self.events, &mut self.told, &format!("deck.pitch/{deck}"), deck, (!ok).then_some(value), ds.pitch);
+        if ok {
+            return (vec![Command::Pitch { deck, value }], None);
+        }
+        if let Some(cmds) = (!follows).then(|| widen(deck, ds, &TEMPO_RANGES)).flatten() {
+            return (cmds, Some("the tempo range is widened to hold the tempo".into()));
+        }
+        (Vec::new(), Some(format!("soft takeover: waiting (control {value:.3}, engine {:.3})", ds.pitch)))
+    }
+
+    /// A pad or button for a loop of `beats`: the one that started the loop ends it, however long it is by now.
+    fn loop_pad(&mut self, deck: u8, beats: f64, snap: &Snapshot) -> Command {
+        let ends = snap.decks[deck as usize].loop_is(beats) || self.loops.started(deck, beats, snap);
+        if !ends {
+            self.loops.start(deck, beats, self.now);
+        }
+        Command::Loop { deck, beats: if ends { 0.0 } else { beats } }
+    }
+
     /// Feed raw MIDI bytes (SysEx and realtime skipped). Returns the commands.
     pub fn feed(&mut self, bytes: &[u8], snap: &Snapshot) -> Vec<Command> {
+        self.loops.look(snap);
         let mut out = Vec::new();
         for &b in bytes {
             if b >= 0xF8 {
@@ -210,8 +254,6 @@ impl AzMapper {
         let up = match *c {
             Command::Cue { deck, .. } => Command::Cue { deck, down: false },
             Command::JogTouch { deck, .. } => Command::JogTouch { deck, down: false },
-            Command::FxPad { unit, deck, kind, beats, part, .. } => Command::FxPad { unit, deck, kind, beats, part, down: false },
-            Command::BuildHold { deck, .. } | Command::BuildRelease { deck } => Command::BuildRelease { deck },
             _ => return,
         };
         self.held.retain(|h| *h != up);
@@ -225,7 +267,8 @@ impl AzMapper {
         self.touch = [false; DECKS];
         self.shift = [false; DECKS];
         let mut up = std::mem::take(&mut self.held);
-        up.extend(self.release_sampler());
+        up.extend(self.pad_down.iter_mut().flatten().filter_map(|p| p.take()));
+        takeover::tell_none(&mut self.events, &mut self.told);
         up
     }
 
@@ -242,6 +285,31 @@ impl AzMapper {
 
     /// Map one complete message: commands (usually 0 or 1) and a note for the log.
     pub fn map(&mut self, msg: &[u8], snap: &Snapshot) -> (Vec<Command>, Option<String>) {
+        let (kind, ch, d1) = (msg[0] & 0xF0, msg[0] & 0x0F, msg.get(1).copied().unwrap_or(0));
+        let pad = (d1 / 0x13) as usize + if ch >= 9 { 4 } else { 0 };
+        if !matches!(kind, 0x80 | 0x90) || !(5..=12).contains(&ch) || pad >= 8 {
+            return self.map_message(msg, snap);
+        }
+        // A pad: its press ends when it comes up, whichever message that is by then (SHIFT, another pad mode).
+        let press = kind == 0x90 && msg.get(2).is_some_and(|v| *v > 0);
+        let up = self.pad_down[((ch - 5) % 4) as usize][pad].take();
+        match (up, press) {
+            (Some(c), false) => (vec![c], Some("pad: let go".into())),
+            (up, _) => {
+                let (mut v, note) = self.map_message(msg, snap);
+                self.pad_down[((ch - 5) % 4) as usize][pad] = v.iter().find_map(|c| match *c {
+                    Command::FxPad { unit, deck, kind, beats, part, down: true } => Some(Command::FxPad { unit, deck, kind, beats, part, down: false }),
+                    Command::BuildHold { deck, .. } => Some(Command::BuildRelease { deck }),
+                    Command::SamplerPad { slot, down: true, deck } => Some(Command::SamplerPad { slot, down: false, deck }),
+                    _ => None,
+                });
+                v.splice(0..0, up); // (a release that never came)
+                (v, note)
+            }
+        }
+    }
+
+    fn map_message(&mut self, msg: &[u8], snap: &Snapshot) -> (Vec<Command>, Option<String>) {
         let status = msg[0];
         let d1 = msg.get(1).copied().unwrap_or(0);
         let mut d2 = msg.get(2).copied().unwrap_or(0);
@@ -275,7 +343,10 @@ impl AzMapper {
                     0x01 => one(Command::Cue { deck, down: press }),
                     _ if !press => (Vec::new(), None),
                     0x00 => one(Command::TogglePlay { deck }),
-                    0x1F => one(Command::SyncMode { deck, on: !ds.synced }),
+                    0x1F => {
+                        self.note_other(&format!("deck.pitch/{deck}"));
+                        one(Command::SyncMode { deck, on: !ds.synced })
+                    }
                     0x47 => {
                         // From the master deck, else the paired deck (1↔2, 3↔4).
                         let from = match snap.master {
@@ -289,17 +360,22 @@ impl AzMapper {
                             return none("sync held: instant double refused, this deck is playing");
                         }
                         self.events.push(CtlEvent::InstantDouble { deck, from });
+                        self.doubles.push((deck, from));
                         (Vec::new(), Some(format!("sync held: instant double from deck {}", from + 1)))
                     }
                     0x1E => one(Command::Master { deck }),
                     0x14 => one(Command::KeySync { deck, on: !ds.key_sync }),
                     0x11 => one(Command::Keylock { deck, on: !ds.keylock }),
-                    0x13 => one(Command::Pitch { deck, value: 0.0 }),
+                    0x13 => {
+                        // As on every controller: SYNC off, then the track's own tempo; the fader waits until it passes 0 %.
+                        self.note_other(&format!("deck.pitch/{deck}"));
+                        let pitch = Command::Pitch { deck, value: 0.0 };
+                        (if ds.synced { vec![Command::SyncMode { deck, on: false }, pitch] } else { vec![pitch] }, None)
+                    }
                     0x10 => {
-                        let cur = TEMPO_RANGES.iter().position(|r| (r - ds.pitch_range).abs() < 0.5);
-                        let next = cur.map(|c| (c + 1) % TEMPO_RANGES.len()).unwrap_or(0);
-                        self.range_index[i] = next;
-                        one(Command::PitchRange { deck, percent: TEMPO_RANGES[next] })
+                        // The next wider one (a deck starts at 8 %, which the unit doesn't have), then from the start.
+                        let next = TEMPO_RANGES.iter().copied().find(|r| *r > ds.pitch_range + 1e-9).unwrap_or(TEMPO_RANGES[0]);
+                        one(Command::PitchRange { deck, percent: next })
                     }
                     0x12 => {
                         self.vinyl[i] = !self.vinyl[i];
@@ -315,11 +391,14 @@ impl AzMapper {
                     0x0C => one(Command::CallCue { deck, direction: -1 }),
                     0x36 => none("needle search touch"),
                     0x06 => one(Command::LoopIn { deck }),
-                    0x45 => one(Command::Loop { deck, beats: 4.0 }),
+                    0x45 => {
+                        self.loops.start(deck, 4.0, self.now);
+                        one(Command::Loop { deck, beats: 4.0 })
+                    }
                     0x07 => one(Command::LoopOut { deck }),
                     0x08 => one(Command::Reloop { deck }),
-                    0x43 => one(Command::Loop { deck, beats: if ds.loop_is(4.0) { 0.0 } else { 4.0 } }),
-                    0x44 => one(Command::Loop { deck, beats: if ds.loop_is(8.0) { 0.0 } else { 8.0 } }),
+                    0x43 => one(self.loop_pad(deck, 4.0, snap)),
+                    0x44 => one(self.loop_pad(deck, 8.0, snap)),
                     0x16 => one(Command::BeatJump { deck, beats: BEAT_JUMP_BEATS }),
                     0x18 => one(Command::BeatJump { deck, beats: -BEAT_JUMP_BEATS }),
                     0x17 => one(Command::BeatJump { deck, beats: 4.0 * BEAT_JUMP_BEATS }),
@@ -358,13 +437,8 @@ impl AzMapper {
                 let off = d1 % 0x13;
                 // [build] Held in PAD FX, SHIFT + pads 1 to 4 (no function in rekordbox's file) build up over 16 beats, Lift,
                 // Echo, Roll, Pump; the pad up lets go on the beat, whichever way SHIFT is by then.
-                if pad < 8 && !press && self.build_pad[deck as usize] == Some(pad as u8) {
-                    self.build_pad[deck as usize] = None;
-                    return (vec![Command::BuildRelease { deck }], Some("build: let go".into()));
-                }
                 if off == 0x08 && pad < 4 && press {
                     let kind = crate::fx::BuildKind::ALL[pad];
-                    self.build_pad[deck as usize] = Some(pad as u8);
                     return (vec![Command::BuildSelect { kind }, Command::BuildHold { deck, beats: 16.0 }], Some(format!("build: {}", kind.name())));
                 }
                 if (0x04..=0x07).contains(&off) && pad < 8 {
@@ -380,12 +454,7 @@ impl AzMapper {
                 }
                 if (0x11..=0x12).contains(&off) && pad < 8 {
                     // [sampler] SHIFT + pad stops it.
-                    let mut slot = crate::sampler::pad_slot(snap.sampler.bank, deck, pad as u8);
-                    if off == 0x11 {
-                        // (Let go in another bank: the slot it was pressed on.)
-                        let held = &mut self.sampler_down[deck as usize][pad];
-                        slot = if press { *held.insert(slot) } else { held.take().unwrap_or(slot) };
-                    }
+                    let slot = crate::sampler::pad_slot(snap.sampler.bank, deck, pad as u8);
                     return match (off, press) {
                         (0x11, _) => (vec![Command::SamplerPad { slot, down: press, deck }], press.then(|| format!("sampler slot {}", slot + 1))),
                         (_, true) => (vec![Command::SamplerStop { slot }], Some(format!("sampler slot {}: stop", slot + 1))),
@@ -409,11 +478,7 @@ impl AzMapper {
                         vec![Command::Hotcue { deck, index: pad as u8, action: HotcueAction::Clear, seconds: None }],
                         Some("shift + pad: delete hot cue".into()),
                     ),
-                    0x02 | 0x03 => {
-                        let beats = PAD_LOOP_BEATS[pad];
-                        let b = if ds.loop_is(beats) { 0.0 } else { beats };
-                        one(Command::Loop { deck, beats: b })
-                    }
+                    0x02 | 0x03 => one(self.loop_pad(deck, PAD_LOOP_BEATS[pad], snap)),
                     0x09 => one(Command::BeatJump { deck, beats: PAD_JUMP_BEATS[pad] }),
                     0x0F => {
                         let s = PAD_KEY_SHIFT[pad];
@@ -469,10 +534,9 @@ impl AzMapper {
                         one(Command::Jog { deck, delta: rel40(d2) * scale, mode })
                     }
                     0x21 | 0x26 => one(Command::Jog { deck, delta: rel40(d2) * scale * SIDE_BEND_SCALE, mode: JogMode::Nudge }),
-                    0x29 => (
-                        vec![Command::Jog { deck, delta: rel40(d2).signum(), mode: JogMode::Seek }],
-                        Some("shift + jog: search".into()),
-                    ),
+                    // By how far it turns, as on every controller, and never on a deck that plays (as the needle search).
+                    0x29 if snap.decks[i].playing && !NEEDLE_WHILE_PLAYING => none("shift + jog: pause first to search"),
+                    0x29 => (vec![Command::Jog { deck, delta: rel40(d2) * scale, mode: JogMode::Seek }], Some("shift + jog: search".into())),
                     0x00 => {
                         self.tempo_msb[i] = Some(d2);
                         (Vec::new(), Some("tempo MSB (waiting for LSB)".into()))
@@ -482,14 +546,7 @@ impl AzMapper {
                             let v14 = ((msb as u16) << 7) | d2 as u16;
                             // Fader away from the DJ (top) = 0 = slower (measured).
                             let value = (v14 as f64 / 16383.0) * 2.0 - 1.0;
-                            if ds_synced(snap, i) {
-                                (
-                                    vec![Command::Pitch { deck, value }],
-                                    Some("tempo moved: beat sync off".into()),
-                                )
-                            } else {
-                                one(Command::Pitch { deck, value })
-                            }
+                            self.tempo(deck, value, snap)
                         }
                         None => none("tempo LSB before MSB"),
                     },
@@ -597,6 +654,7 @@ impl AzMapper {
 
     /// Changed LED bytes (all when `force`).
     pub fn led_updates(&mut self, snap: &Snapshot, blink: bool, force: bool) -> Vec<u8> {
+        self.loops.look(snap);
         let mut out = Vec::new();
         for (st, note, val) in self.leds(snap, blink) {
             if force || self.leds_sent.get(&(st, note)) != Some(&val) {
@@ -705,7 +763,6 @@ impl AzShared {
         // The AZ thread acts on instant doubles under the same lock as `feed`, so every event
         // here has been seen.
         let mut m = self.mapper.lock().unwrap_or_else(|e| e.into_inner());
-        m.events_done = 0;
         std::mem::take(&mut m.events)
     }
 }
@@ -723,10 +780,6 @@ impl AzMapper {
         self.ring_sent = [None; 2 * DECKS];
         out
     }
-}
-
-fn ds_synced(snap: &Snapshot, i: usize) -> bool {
-    snap.decks[i].synced
 }
 
 #[cfg(test)]
@@ -839,10 +892,108 @@ mod tests {
     }
 
     #[test]
+    fn tempo_fader_waits_until_it_passes_the_tempo_in_use() {
+        let mut s = snap();
+        let mut m = AzMapper::new();
+        let at = |v: f64| {
+            let x = ((v + 1.0) / 2.0 * 16383.0).round() as u16;
+            [0xB0, 0x00, (x >> 7) as u8, 0xB0, 0x20, (x & 0x7F) as u8]
+        };
+        // BEAT SYNC took the deck to +60 %; SYNC off again: the fader still stands at -20 %.
+        s.decks[0].pitch = 0.6;
+        m.note_other("deck.pitch/0");
+        assert!(cmds(&mut m, &s, &at(-0.2)).is_empty());
+        assert!(cmds(&mut m, &s, &at(0.3)).is_empty());
+        assert!(matches!(m.events[..], [CtlEvent::Pickup { deck: 0, hardware: Some(_), .. }]), "the app is told once: {:?}", m.events);
+        assert_eq!(cmds(&mut m, &s, &at(0.7)).len(), 1, "passed it");
+        assert!(matches!(m.events[..], [CtlEvent::Pickup { hardware: None, .. }]));
+        assert_eq!(cmds(&mut m, &s, &at(0.1)).len(), 1, "and leads from then on");
+        // Never touched, and the deck's tempo was changed by somebody else before.
+        let mut m = AzMapper::new();
+        assert!(cmds(&mut m, &s, &at(-0.2)).is_empty());
+        // While the deck follows, a touch doesn't use the pickup up: as the master later it still waits.
+        s.decks[0].synced = true;
+        s.decks[1].loaded = true;
+        s.decks[1].bpm = 120.0;
+        s.master = 1;
+        cmds(&mut m, &s, &at(0.6));
+        cmds(&mut m, &s, &at(0.2));
+        s.master = 0;
+        assert!(cmds(&mut m, &s, &at(0.1)).is_empty());
+        // Unplugged: nothing waits on the screen any more.
+        m.events.clear();
+        m.let_go();
+        assert!(matches!(m.events[..], [CtlEvent::Pickup { hardware: None, .. }]), "{:?}", m.events);
+    }
+
+    #[test]
+    fn tempo_reset_takes_sync_off_first() {
+        let mut s = snap();
+        s.decks[0].synced = true;
+        s.decks[0].pitch = 0.4;
+        let mut m = AzMapper::new();
+        assert_eq!(
+            cmds(&mut m, &s, &[0x90, 0x13, 0x7F]),
+            vec![Command::SyncMode { deck: 0, on: false }, Command::Pitch { deck: 0, value: 0.0 }]
+        );
+    }
+
+    #[test]
+    fn a_loop_pad_ends_its_loop_after_it_was_halved() {
+        let mut s = snap();
+        let mut m = AzMapper::new();
+        for (press, up) in [([0x90, 0x43, 0x7F], [0x90, 0x43, 0]), ([0x95, 0x02 + 0x13, 0x7F], [0x95, 0x02 + 0x13, 0])] {
+            s.decks[0].loop_start = f64::NAN;
+            s.decks[0].loop_beats = 0.0;
+            m.led_updates(&s, false, false);
+            let c = cmds(&mut m, &s, &press);
+            let [Command::Loop { beats, .. }] = c[..] else { panic!("{c:?}") };
+            assert!(beats > 0.0);
+            cmds(&mut m, &s, &up);
+            s.decks[0].loop_start = 10.0;
+            s.decks[0].loop_beats = beats / 2.0;
+            assert_eq!(cmds(&mut m, &s, &press), vec![Command::Loop { deck: 0, beats: 0.0 }]);
+            cmds(&mut m, &s, &up);
+        }
+    }
+
+    #[test]
+    fn a_pad_lets_go_whatever_shift_and_the_mode_are_by_then() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        for (down, up) in [
+            ([0x95, 0x04, 0x7F], [0x95, 0x05, 0x00]),        // PAD FX, SHIFT pressed meanwhile
+            ([0x95, 0x05, 0x7F], [0x95, 0x04, 0x00]),        // SHIFT + PAD FX, SHIFT let go first
+            ([0x95, 0x04, 0x7F], [0x95, 0x00, 0x00]),        // another pad mode
+            ([0x95, 0x11, 0x7F], [0x95, 0x12, 0x00]),        // sampler, SHIFT
+        ] {
+            let c = cmds(&mut m, &s, &down);
+            let up = cmds(&mut m, &s, &up);
+            match (&c[..], &up[..]) {
+                ([Command::FxPad { kind: a, beats: x, down: true, .. }], [Command::FxPad { kind: b, beats: y, down: false, .. }]) => assert!(a == b && x == y),
+                ([Command::SamplerPad { slot: a, down: true, .. }], [Command::SamplerPad { slot: b, down: false, .. }]) => assert_eq!(a, b),
+                x => panic!("{x:?}"),
+            }
+            assert!(m.let_go().is_empty());
+        }
+    }
+
+    #[test]
+    fn shift_and_jog_searches_by_its_turn_and_only_when_paused() {
+        let mut s = snap();
+        let mut m = AzMapper::new();
+        let c = cmds(&mut m, &s, &[0xB0, 0x29, 0x41]);
+        assert!(matches!(c[..], [Command::Jog { mode: JogMode::Seek, delta, .. }] if delta > 0.0 && delta < 0.1), "{c:?}");
+        s.decks[0].playing = true;
+        assert!(cmds(&mut m, &s, &[0xB0, 0x29, 0x41]).is_empty());
+    }
+
+    #[test]
     fn tempo_range_cycles() {
         let mut s = snap();
         let mut m = AzMapper::new();
-        assert_eq!(cmds(&mut m, &s, &[0x90, 0x10, 0x7F]), vec![Command::PitchRange { deck: 0, percent: 6.0 }]);
+        // A deck starts at 8 %: the first press goes up, not down.
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x10, 0x7F]), vec![Command::PitchRange { deck: 0, percent: 10.0 }]);
         s.decks[0].pitch_range = 16.0;
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x10, 0x7F]), vec![Command::PitchRange { deck: 0, percent: 100.0 }]);
         s.decks[0].pitch_range = 100.0;

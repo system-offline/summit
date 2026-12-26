@@ -265,6 +265,8 @@ pub struct DeckState {
     pub path: Option<String>,
     pub status: &'static str,
     pub error: Option<String>,
+    /// The file on this deck is damaged: this many seconds of it are silence or missing at the end.
+    pub damaged: Option<f64>,
     pub duration: f64,
     pub position: f64,
     pub playing: bool,

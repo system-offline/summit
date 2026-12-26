@@ -128,12 +128,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { model.undoManager }
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { model.undoManager(for: model.router.screen) }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// ⌘Q, the Dock and Apple events: while a deck plays or a recording runs, asked first.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard snapshot == nil, !UITest.isRequested, model != nil else { return .terminateNow }
+        return MixGuard.shouldTerminate(over: windows?.keyWindow ?? window)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { MixGuard.mayClose(sender, toasts: model.toasts) }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { window.makeKeyAndOrderFront(nil) }
+        // The main window was closed: it comes back also when another Summit window is open.
+        if !flag || (!window.isVisible && !window.isMiniaturized) { window.makeKeyAndOrderFront(nil) }
         return true
     }
 
@@ -176,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return Self.textKey(e, mods0, text) ? nil : e
             }
             let mods = mods0
+            if win.firstResponder is TagPanelList, e.keyCode == 49, mods0.isEmpty { return e }   // Space ticks the tag
             // [swshell] Like Space below: on the mix screens (here, or in their own window) no key starts the player.
             let mixing = r.screen == .perform || r.screen == .lighting || windows?.entry(slot: .perform) != nil || windows?.entry(slot: .lighting) != nil
             switch (e.keyCode, mods) {

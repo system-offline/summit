@@ -112,14 +112,14 @@ final class TagsUI {
         guard let s = store, let t = s.tag(tag), let m = model else { return }
         let n = s.add(tag, to: ids, actionName: TagS.addTag)
         if n == 0 { m.toasts.show(TagS.already(t.name)); return }
-        m.toasts.show(TagS.added(t.name, n), undo: { [weak m] in m?.undoManager.undo() })
+        m.toasts.show(TagS.added(t.name, n), undoing: m.undoManager)
     }
 
     func remove(_ tag: Int, from ids: [String]) {
         guard let s = store, let t = s.tag(tag), let m = model else { return }
         let n = s.remove(tag, from: ids, actionName: TagS.removeTag)
         guard n > 0 else { return }
-        m.toasts.show(TagS.removed(t.name, n), undo: { [weak m] in m?.undoManager.undo() })
+        m.toasts.show(TagS.removed(t.name, n), undoing: m.undoManager)
     }
 
     /// Library › Songs, ranked by how many tags each track shares with this one.

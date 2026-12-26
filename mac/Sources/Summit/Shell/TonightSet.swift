@@ -16,6 +16,7 @@ struct TonightFacts: Equatable, Sendable {
     var missing: [String] = []      // titles
     var analysis: [Int64] = []      // core ids still to analyze
     var failed = 0                  // tried, couldn't be analyzed
+    var noGrid = 0                  // of those, the ones left without a beat grid or a key
     var stems: [String] = []        // uids without stems
     var shows: [String] = []        // uids without a light show
     var stemsBusy = 0
@@ -42,8 +43,9 @@ struct TonightItem: Identifiable, Equatable {
                                text: f.missing.isEmpty ? L("tn.filesOK", en: "All here.") : L("tn.filesBad", en: "Can't find {n} files: {x}", ["n": f.missing.count, "x": names])))
         let held = f.live ? " " + L("tn.held", en: "Live mode is on, so this waits.") : ""
         out.append(TonightItem(id: .analysis, title: L("tn.analysis", en: "Beat grid and key"),
-                               state: !f.analysis.isEmpty ? .warn : f.failed > 0 ? .info : .ok,
+                               state: !f.analysis.isEmpty ? .warn : f.noGrid > 0 ? .warn : f.failed > 0 ? .info : .ok,
                                text: !f.analysis.isEmpty ? done(f.analysis.count + f.failed) + " " + L("tn.analyzed", en: "analyzed.") + held
+                                   : f.noGrid > 0 ? L("tn.anNoGrid", en: "{n} tracks have no beat grid or key: SYNC and key matching don't work on them.", ["n": f.noGrid])
                                    : f.failed > 0 ? L("tn.anFailed", en: "{n} tracks couldn't be analyzed.", ["n": f.failed]) : L("tn.anOK", en: "All analyzed."),
                                button: f.analysis.isEmpty || f.live ? nil : L("tn.doAnalysis", en: "Analyze")))
         out.append(TonightItem(id: .stems, title: L("tn.stems", en: "Stems"), state: f.stems.isEmpty ? .ok : .info,
@@ -63,6 +65,8 @@ struct TonightItem: Identifiable, Equatable {
         if f.total == 0 { return (L("tn.empty", en: "This playlist is empty"), .info) }
         if !f.missing.isEmpty { return (L("tn.v.files", en: "{n} files missing", ["n": f.missing.count]), .fail) }
         if !f.analysis.isEmpty { return (L("tn.v.analysis", en: "{n} tracks to analyze", ["n": f.analysis.count]), .warn) }
+        if f.noGrid > 0 { return (L("tn.v.noGrid", en: "{n} tracks have no beat grid or key", ["n": f.noGrid]), .warn) }
+        if f.failed > 0 { return (L("tn.v.failed", en: "Ready to mix, but {n} tracks aren't fully analyzed", ["n": f.failed]), .info) }
         return items.contains { $0.state == .info } ? (L("tn.v.play", en: "Ready to mix; stems or shows are missing"), .info) : (L("tn.v.ok", en: "Everything is ready"), .ok)
     }
 
@@ -73,6 +77,9 @@ struct TonightItem: Identifiable, Equatable {
         return (kinds.contains { by[$0] != "done" && by[$0] != "failed" }, kinds.contains { by[$0] == "failed" })
     }
 
+    /// Tried, and there is no beat grid or no key.
+    nonisolated static func noGrid(_ a: [CoreAnalysisState]) -> Bool { a.contains { ["beatgrid", "key"].contains($0.kind) && $0.status == "failed" } }
+
     /// Off the main thread: one list call, then the tracks' analysis states.
     nonisolated static func read(core: SummitCore, playlist: Int64) -> TonightFacts? {
         guard let rows = try? core.playlistTracks(id: playlist) else { return nil }
@@ -82,8 +89,9 @@ struct TonightItem: Identifiable, Equatable {
             f.total += 1
             f.seconds += Int((r.durationMs ?? 0) / 1000)
             guard let path = r.path, !r.missing, FileManager.default.fileExists(atPath: path) else { f.missing.append(r.title ?? r.uid); continue }
-            let a = analysisState((try? core.track(id: r.id))??.analysis ?? [])
+            let st = (try? core.track(id: r.id))??.analysis ?? [], a = analysisState(st)
             if a.todo { f.analysis.append(r.id) } else if a.failed { f.failed += 1 }
+            if !a.todo, noGrid(st) { f.noGrid += 1 }
             if !ready.contains(path) { f.stems.append(r.uid) }
             if !r.hasShow && !Lighting.hasShow(trackId: r.uid) { f.shows.append(r.uid) }
         }

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::map::{
     action_info, hex, key_of, msg_key, parse_hex, ActionKind, Binding, ControllerMap, Encoding, Layer,
 };
+use super::takeover::{self, Move, Takeover};
 use crate::command::{Command, EqBand, HeadphoneMode, HotcueAction, JogMode};
 use crate::midi::LOG_LEN;
 use crate::state::{MidiLogEntry, Snapshot};
@@ -28,6 +29,10 @@ pub const MAX_DECKS: usize = 6;
 /// Most steps one message of an endless knob makes.
 const MAX_STEPS: f64 = 8.0;
 
+/// MIDI learn: how far a slider or knob that has a job must move to be taken (of 127), and an endless one in steps.
+const LEARN_TRAVEL: u8 = 24;
+const LEARN_TICKS: u32 = 6;
+
 /// A trim knob's travel (0..1) in dB: -12 to +12, 0 in the middle.
 pub fn trim_from_knob(v: f64) -> f64 {
     (v.clamp(0.0, 1.0) - 0.5) * 24.0
@@ -41,12 +46,6 @@ pub const FX_CYCLE: [crate::fx::FxKind; 12] = {
     use crate::fx::FxKind::*;
     [Echo, Reverb, PingPong, Delay, Spiral, Trans, Roll, Flanger, Phaser, Filter, VinylBrake, Mobius]
 };
-#[derive(Default, Clone, Copy, Debug)]
-struct Takeover {
-    last_hw: Option<f64>,
-    needs_pickup: bool,
-}
-
 #[derive(Default, Clone, Copy, Debug)]
 struct Fourteen {
     msb: Option<u8>,
@@ -129,7 +128,11 @@ pub struct Runner {
     learn: Option<LearnTarget>,
     learned: Option<LearnResult>,
     refine: Option<Refine>,
+    /// Learning: controls with a job that have moved: where each one started, and how many messages it sent.
+    learn_seen: HashMap<u16, (u8, u32)>,
     events: Vec<CtlEvent>,
+    /// Instant doubles asked for and not carried out yet: (deck, from).
+    pub(crate) doubles: Vec<(u8, u8)>,
     /// [units] Buttons held down that must come up again: the control, its binding, the command that lets go.
     held: Vec<(u16, usize, Command)>,
     /// Commands that go before the one `exec` returns.
@@ -161,6 +164,10 @@ pub struct Runner {
     epoch: std::time::Instant,
     /// [fx] The unit was on already when its X-PAD was touched (letting go leaves it on).
     xpad_was_on: [Option<bool>; crate::fx::FX_UNITS],
+    /// The loops this controller's pads started.
+    loops: LoopPads,
+    /// Buttons down now (a release without its press belongs to a button pressed in another layer).
+    down: std::collections::HashSet<u16>,
     /// Bumped whenever the map changes (set, learn, edit): the app saves on change.
     pub revision: u64,
 }
@@ -172,6 +179,43 @@ impl Default for Runner {
 }
 
 type Out = (Option<Command>, Option<String>);
+
+/// The loop each deck's pad started: the same pad ends it, however long it has become since.
+#[derive(Default, Debug)]
+pub(crate) struct LoopPads([Option<LoopPad>; MAX_DECKS]);
+
+#[derive(Clone, Copy, Debug)]
+struct LoopPad {
+    beats: f64,
+    /// When it was pressed (host seconds, 0 = unknown), and whether its loop has been seen running.
+    at: f64,
+    ran: bool,
+}
+
+impl LoopPads {
+    pub fn start(&mut self, deck: u8, beats: f64, now: f64) {
+        self.0[deck as usize] = Some(LoopPad { beats, at: now, ran: false });
+    }
+
+    /// The loop that runs on `deck` is the one the pad of `beats` started.
+    pub fn started(&self, deck: u8, beats: f64, snap: &Snapshot) -> bool {
+        !snap.decks[deck as usize].loop_start.is_nan() && self.0[deck as usize].is_some_and(|p| p.beats == beats)
+    }
+
+    /// Forget the loops that have ended.
+    pub fn look(&mut self, snap: &Snapshot) {
+        let seen = takeover::seen_at(snap);
+        for (p, s) in self.0.iter_mut().zip(&snap.decks) {
+            if let Some(l) = p {
+                let runs = !s.loop_start.is_nan();
+                l.ran |= runs;
+                if !runs && (l.ran || (l.at > 0.0 && seen > l.at + 1.0)) {
+                    *p = None;
+                }
+            }
+        }
+    }
+}
 
 fn deck_tkey(action: &str, deck: u8) -> String {
     format!("{action}/{deck}")
@@ -206,7 +250,9 @@ impl Runner {
             learn: None,
             learned: None,
             refine: None,
+            learn_seen: HashMap::new(),
             events: Vec::new(),
+            doubles: Vec::new(),
             held: Vec::new(),
             before: Vec::new(),
             now: 0.0,
@@ -224,6 +270,8 @@ impl Runner {
             ranged: [false; crate::fx::FX_UNITS],
             epoch: std::time::Instant::now(),
             xpad_was_on: Default::default(),
+            loops: Default::default(),
+            down: Default::default(),
             revision: 0,
         };
         r.reindex();
@@ -294,12 +342,9 @@ impl Runner {
         self.pad_beat = Default::default();
         self.xpad_was_on = Default::default();
         self.jog_measure = None;
-        for k in std::mem::take(&mut self.told) {
-            let mut p = k.split('/');
-            let control = p.next().unwrap_or("").to_string();
-            let deck = p.next().and_then(|d| d.parse().ok()).unwrap_or(0);
-            self.events.push(CtlEvent::Pickup { control, deck, hardware: None, value: 0.0 });
-        }
+        self.down.clear();
+        self.loops = Default::default();
+        takeover::tell_none(&mut self.events, &mut self.told);
     }
 
     /// [units] The controller went away (unplugged, switched off, another map): whatever its buttons held is let go.
@@ -312,6 +357,8 @@ impl Runner {
         self.pad_beat = Default::default();
         self.xpad_was_on = Default::default();
         self.jog_measure = None;
+        self.down.clear();
+        takeover::tell_none(&mut self.events, &mut self.told);
         self.held.drain(..).map(|(_, _, c)| c).collect()
     }
 
@@ -347,11 +394,11 @@ impl Runner {
     }
 
     /// Something other than the controller changed a value the controller also owns: the control
-    /// must pass through the new value before it takes effect again (soft takeover).
+    /// must pass through the new value before it takes effect again (soft takeover), also when it has not been touched yet.
     pub fn note_external(&mut self, cmd: &Command) {
         for key in Self::takeover_keys(cmd) {
             let t = self.takeover.entry(key).or_default();
-            if t.last_hw.is_some() {
+            if self.live || t.last_hw.is_some() {
                 t.needs_pickup = true;
             }
         }
@@ -398,6 +445,7 @@ impl Runner {
 
     /// Feed raw bytes (any number of messages, running status allowed). Returns the commands.
     pub fn feed(&mut self, bytes: &[u8], snap: &Snapshot) -> Vec<Command> {
+        self.loops.look(snap);
         let mut out = Vec::new();
         for &b in bytes {
             if b >= 0xF8 {
@@ -481,6 +529,11 @@ impl Runner {
         std::mem::take(&mut self.events)
     }
 
+    /// The last events of a controller that is taken away (its pad modes were never shown).
+    pub(crate) fn events_from(&mut self, left: Vec<CtlEvent>) {
+        self.events.extend(left.into_iter().filter(|e| !matches!(e, CtlEvent::PadMode { .. })));
+    }
+
     // ------------------------------------------------------------------ MIDI learn
 
     pub fn learn_arm(&mut self, target: LearnTarget) -> Result<(), String> {
@@ -492,6 +545,7 @@ impl Runner {
             return Err(format!("\"{}\" needs \"{}\"", target.action, info.param));
         }
         self.learn = Some(target);
+        self.learn_seen.clear();
         self.learned = None;
         self.refine = None;
         Ok(())
@@ -532,6 +586,19 @@ impl Runner {
         }
         self.map.routing.push(Some(summit));
         (self.map.routing.len() - 1) as u8
+    }
+
+    /// Learning: a slider or knob without a job is taken at its first move. One that has a job is only taken when it is
+    /// clearly moved, so a brush against the crossfader doesn't take the crossfader away.
+    fn meant(&mut self, key: u16, v: u8) -> bool {
+        if self.lsb_index.contains_key(&key) {
+            return false; // the fine half of a slider: its other half decides
+        }
+        let Some(b) = self.index.get(&key).and_then(|i| self.map.inputs.get(*i.first()?)) else { return true };
+        let relative = b.enc.is_relative();
+        let (first, n) = self.learn_seen.entry(key).or_insert((v, 0));
+        *n += 1;
+        if relative { *n >= LEARN_TICKS } else { v.abs_diff(*first) >= LEARN_TRAVEL }
     }
 
     /// A message while learn is armed or refining. Some(..) = consumed.
@@ -585,6 +652,9 @@ impl Runner {
         // Buttons are learned on the press; a release (or a fader at zero) is not a choice.
         if kind == 0x80 || (kind == 0x90 && d2 == 0) {
             return Some((None, Some("learn: waiting for a press".into())));
+        }
+        if kind == 0xB0 && !self.meant(key, d2) {
+            return None; // and it does its own job
         }
         let enc = match info.kind {
             ActionKind::Button => Encoding::Button,
@@ -664,13 +734,23 @@ impl Runner {
             d2 = 0;
         }
         // [units] A button let go lets go of what its press did, whatever layer, map or learn state it is in by now.
-        if d2 == 0 && !self.held.is_empty() && matches!(kind, 0x80 | 0x90 | 0xB0) {
-            let key = msg_key(status, d1);
-            if let Some(h) = self.held.iter().position(|h| h.0 == key) {
+        let key = msg_key(status, d1);
+        if d2 == 0 && matches!(kind, 0x80 | 0x90 | 0xB0) {
+            let pressed = self.down.remove(&key);
+            let exact = self.held.iter().position(|h| h.0 == key);
+            if let Some(h) = exact.or_else(|| if pressed || kind == 0xB0 || !self.live { None } else { self.same_button(key) }) {
                 let (_, i, c) = self.held.remove(h);
                 self.released(&c);
                 let b = self.map.inputs.get(i).filter(|b| key_of(&b.midi) == Ok(key));
                 return (Some(c), b.and_then(|b| b.note.clone()), b.map(|_| i));
+            }
+        } else if kind == 0x90 {
+            self.down.insert(key);
+            // The pad's last release never came (its mode changed under the finger): that press ends here.
+            if let Some(h) = self.same_pad(key).filter(|&h| self.held[h].0 != key) {
+                let (_, _, c) = self.held.remove(h);
+                self.released(&c);
+                self.before.push(c);
             }
         }
         if self.learn.is_some() || self.refine.is_some() {
@@ -679,7 +759,6 @@ impl Runner {
             }
         }
         if matches!(kind, 0x80 | 0x90 | 0xA0 | 0xB0) {
-            let key = msg_key(status, d1);
             let want = if self.shift { Layer::Shift } else { Layer::Normal };
             let hit = self.index.get(&key).and_then(|v| {
                 v.iter().copied().find(|&i| self.map.inputs[i].layer == want).or_else(|| {
@@ -692,6 +771,8 @@ impl Runner {
                 if let Some(up) = c.as_ref().filter(|_| d2 > 0 && !stays).and_then(|c| release_of(c, &self.map.inputs[i].action)) {
                     self.held.retain(|h| h.0 != key);
                     self.held.push((key, i, up));
+                } else if d2 == 0 {
+                    self.held.retain(|h| Some(h.2) != c);
                 }
                 return (c, n, Some(i));
             }
@@ -704,6 +785,36 @@ impl Runner {
         }
         let (c, n) = self.fallback(status, d2);
         (c, n, None)
+    }
+
+    /// The held press of the same pad as `key`: Pioneer units send another message for a pad with SHIFT and in every pad
+    /// mode, the pad's own place in it stays.
+    fn same_pad(&self, key: u16) -> Option<usize> {
+        let pad = |k: u16, mask: u16| ((0x97..=0x9E).contains(&(k >> 8)) && k & 0xFF < 0x80).then(|| ((k >> 8) - 0x97) / 2 * 16 + (k & mask));
+        if self.held.is_empty() || pad(key, 0).is_none() || !self.map.inputs.iter().any(|b| b.action == "app.pad_mode") {
+            return None;
+        }
+        [0x0F, 0x07].iter().find_map(|&m| self.held.iter().position(|h| pad(h.0, m) == pad(key, m)))
+    }
+
+    /// `key` came up without having gone down: SHIFT moved while the button was held, so its press came as another
+    /// message. The held press it belongs to.
+    fn same_button(&self, key: u16) -> Option<usize> {
+        if self.held.is_empty() {
+            return None;
+        }
+        self.same_pad(key).or_else(|| {
+            let twins = |a: &Binding, b: &Binding| {
+                let both = |x: &str, y: &str| (a.action == x && b.action == y) || (a.action == y && b.action == x);
+                a.deck == b.deck
+                    && ((a.action == b.action && a.params == b.params) || both("deck.cue", "deck.start") || both("deck.slip_reverse", "deck.reverse_toggle"))
+            };
+            let ups = self.index.get(&key)?;
+            self.held.iter().position(|h| {
+                let down = self.map.inputs.get(h.1).filter(|b| key_of(&b.midi) == Ok(h.0));
+                down.is_some_and(|d| ups.iter().any(|&u| twins(d, &self.map.inputs[u])))
+            })
+        })
     }
 
     fn fallback(&self, status: u8, d2: u8) -> Out {
@@ -737,23 +848,14 @@ impl Runner {
         }
     }
 
-    fn absolute(&mut self, key: String, hw: f64, engine: f64, thr: f64, enabled: bool, heard: bool, strict_pickup: bool) -> Result<(), String> {
-        let live = self.live;
-        let first = self.pickup_all || (live && heard);
-        let t = self.takeover.entry(key).or_insert(Takeover { last_hw: None, needs_pickup: first });
-        let accept = if !enabled || !t.needs_pickup || (!strict_pickup && live && !heard) {
-            true
-        } else {
-            let near = (hw - engine).abs() <= thr;
-            let crossed = t.last_hw.map(|p| (p - engine).signum() != (hw - engine).signum()).unwrap_or(false);
-            near || crossed
-        };
-        t.last_hw = Some(hw);
-        if accept {
-            t.needs_pickup = false;
+    /// Whether the control `key` takes over with this move. Its first move ever waits if a jump would be heard.
+    fn absolute(&mut self, key: &str, m: &Move, wait_first: bool) -> Result<(), String> {
+        let first = self.pickup_all || (self.live && wait_first);
+        let t = self.takeover.entry(key.into()).or_insert(Takeover::new(first));
+        if t.takes(m) {
             Ok(())
         } else {
-            Err(format!("soft takeover: waiting (control {hw:.3}, engine {engine:.3})"))
+            Err(format!("soft takeover: waiting (control {:.3}, engine {:.3})", m.hw, m.engine))
         }
     }
 
@@ -1079,9 +1181,10 @@ impl Runner {
             }
             "deck.loop" => {
                 let beats = param("beats").unwrap_or(4.0);
-                if ds.loop_is(beats) {
+                if ds.loop_is(beats) || self.loops.started(d, beats, snap) {
                     (Some(Command::Loop { deck: d, beats: 0.0 }), Some("same loop pad: exit loop".into()))
                 } else {
+                    self.loops.start(d, beats, self.now);
                     cmd(Command::Loop { deck: d, beats })
                 }
             }
@@ -1117,6 +1220,7 @@ impl Runner {
                     if snap.decks[from as usize].loaded {
                         self.loaded_at = None;
                         self.events.push(CtlEvent::InstantDouble { deck: d, from });
+                        self.doubles.push((d, from));
                         return (None, Some(format!("LOAD twice: instant double from deck {}", (b'A' + from) as char)));
                     }
                 }
@@ -1343,11 +1447,13 @@ impl Runner {
         let v = if pitch { raw * 2.0 - 1.0 } else { raw };
         let ds = &snap.decks[d as usize];
         let mut more: Vec<Command> = Vec::new();
+        // Where the control stands on the scale of the engine's value.
+        let mut stands = v;
         // [build] A knob with two jobs: the one it isn't doing now knows where it stands, and waits for it there.
         let two_jobs = b.params.get("build").and_then(|v| v.as_bool()) == Some(true);
         if two_jobs {
             let other = if snap.build.knobs { deck_tkey(action, d) } else { deck_tkey("build", d) };
-            let t = self.takeover.entry(other).or_insert(Takeover { last_hw: None, needs_pickup: true });
+            let t = self.takeover.entry(other).or_insert(Takeover::new(true));
             (t.last_hw, t.needs_pickup) = (Some(v), true);
         }
         let (c, engine, key) = match action {
@@ -1361,7 +1467,7 @@ impl Runner {
             // The knob's middle is the automatic gain alone. Wherever the knob stands when it is first
             // touched, it takes over only once it passes the trim in use: loudness never jumps.
             "deck.trim" => {
-                self.takeover.entry(deck_tkey(action, d)).or_insert(Takeover { last_hw: None, needs_pickup: true });
+                self.takeover.entry(deck_tkey(action, d)).or_insert(Takeover::new(true));
                 let v = if (v - 0.5).abs() < 0.012 { 0.5 } else { v };
                 (Command::Trim { deck: d, db: trim_from_knob(v), knob: true }, trim_to_knob(ds.trim_db), deck_tkey(action, d))
             }
@@ -1384,6 +1490,7 @@ impl Runner {
                     Command::Stem { deck: d, stem, action, level: Some(level) }
                 };
                 more.extend(it.map(c));
+                stands = v.min(0.5);
                 (c(first), (ds.stems.level[first as usize] as f64) / 2.0, format!("deck.part_level/{d}/{part}"))
             }
             "fx.depth" => {
@@ -1408,28 +1515,34 @@ impl Runner {
             "cue_mix" => (Command::CueMix { value: v }, snap.cue_mix, action.into()),
             _ => return (None, Some(format!("unhandled action {action}"))),
         };
-        let thr = if pitch { self.map.options.pitch_takeover } else { self.map.options.takeover };
         let heard = heard(&c, snap);
-        let waiting = |hardware| CtlEvent::Pickup {
-            control: key.split('/').next().unwrap_or("").to_string(),
-            deck: match c {
+        let follows = pitch && self.live && takeover::follows(snap, d as usize);
+        let thr = if pitch { takeover::pitch_window(self.map.options.pitch_takeover, ds.pitch_range) } else { self.map.options.takeover };
+        let always = !b.takeover.unwrap_or(true) && action != "deck.trim";
+        let m = Move {
+            hw: stands,
+            engine,
+            thr,
+            now: self.now,
+            seen: takeover::seen_at(snap),
+            // Tempo is never set by surprise, heard or not: it stays with the track until PLAY.
+            free: always || (self.live && !heard && !pitch),
+            ignored: follows,
+            live: self.live,
+        };
+        let r = self.absolute(&key, &m, heard || (pitch && engine.abs() > thr));
+        if self.live {
+            let deck = match c {
                 Command::FxDepth { unit, .. } | Command::FxParam { unit, .. } => unit,
                 _ => c.deck().unwrap_or(0),
-            },
-            hardware,
-            value: engine,
-        };
-        let waited = self.told.contains(&key);
-        let r = self.absolute(key.clone(), v, engine, thr, b.takeover.unwrap_or(true) || action == "deck.trim", heard, pitch);
-        if self.live && (r.is_err() || waited) {
-            // Only the newest per control: a fast fader must not fill the queue.
-            let e = waiting(r.is_err().then_some(v));
-            let same = |x: &CtlEvent| matches!((x, &e), (CtlEvent::Pickup { control: a, deck: b, .. }, CtlEvent::Pickup { control: c, deck: d, .. }) if a == c && b == d);
-            self.events.retain(|x| !same(x));
-            self.events.push(e);
-            self.told.retain(|k| *k != key);
-            if r.is_err() {
-                self.told.push(key);
+            };
+            takeover::tell(&mut self.events, &mut self.told, &key, deck, r.is_err().then_some(v), engine);
+        }
+        if let (true, true, false) = (pitch && self.live, r.is_err(), follows) {
+            if let Some(cmds) = widen(d, ds, &self.pitch_ranges(d)) {
+                let first = cmds[0];
+                self.extra.extend_from_slice(&cmds[1..]);
+                return (Some(first), Some("the tempo range is widened to hold the tempo".into()));
             }
         }
         match r {
@@ -1439,6 +1552,14 @@ impl Runner {
             }
             Err(n) => (None, Some(n)),
         }
+    }
+
+    /// The tempo ranges this controller offers for `deck`.
+    fn pitch_ranges(&self, deck: u8) -> Vec<f64> {
+        let own = self.map.inputs.iter().filter(|b| b.action == "deck.pitch_range_cycle" && b.deck.and_then(|d| self.map.route(d)) == Some(deck));
+        let mut v: Vec<f64> = own.filter_map(|b| serde_json::from_value(b.params.get("ranges")?.clone()).ok()).next().unwrap_or(PITCH_RANGES.to_vec());
+        v.push(100.0);
+        v
     }
 
     // ------------------------------------------------------------------ LEDs
@@ -1514,6 +1635,7 @@ impl Runner {
 
     /// Bytes for LEDs that changed since last time (all of them when `force`).
     pub fn led_updates(&mut self, snap: &Snapshot, force: bool) -> Vec<u8> {
+        self.loops.look(snap);
         let mut out = Vec::new();
         for (st, n, val) in self.leds(snap) {
             let k = ((st as u16) << 8) | n as u16;
@@ -1533,6 +1655,16 @@ impl Runner {
 // ------------------------------------------------------------------ [units]
 
 const FILTER_KNOBS: [&str; 3] = ["filter.resonance", "filter.width", "filter.drive"];
+
+/// The slider can't reach the tempo in use (SYNC took it outside the range): the range that holds it, the tempo unchanged.
+pub(crate) fn widen(deck: u8, ds: &crate::state::DeckSnap, ranges: &[f64]) -> Option<Vec<Command>> {
+    let (percent, value) = takeover::reachable(ds.pitch, ds.pitch_range, ranges)?;
+    let mut v = vec![Command::PitchRange { deck, percent }, Command::Pitch { deck, value }];
+    if ds.synced {
+        v.push(Command::SyncMode { deck, on: true }); // (the tempo master's SYNC stays lit; a new range takes it off)
+    }
+    Some(v)
+}
 
 /// What lets go of a press that holds something.
 fn release_of(c: &Command, action: &str) -> Option<Command> {

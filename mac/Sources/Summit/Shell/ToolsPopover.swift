@@ -3,7 +3,7 @@ import SummitUI
 import SwiftUI
 
 /// Top-bar "Analysis tools" button: shows the new-files indicator ("12 new files", "Scanning 12/340", "Library
-/// updated: reload") and opens the Tools popover (Library update, Phone streaming, Loudness). PARITY 1.4.
+/// updated: reload") and opens the Tools popover (Library update, Loudness). PARITY 1.4.
 struct ToolsButton: View {
     @Environment(AppModel.self) private var model
     @State private var open = false
@@ -25,7 +25,7 @@ struct ToolsButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .tip(L("toolsTipWT", en: "Analysis tools: library update, phone copies, loudness"))
+        .tip(L("toolsTip3", en: "Analysis tools: library update, loudness"))
         .framedPopover("tools", isPresented: $open) { ToolsPopover().environment(model) }
     }
 
@@ -47,7 +47,6 @@ struct ToolsButton: View {
 
 struct ToolsPopover: View {
     @Environment(AppModel.self) private var model
-    @State private var stream: StreamInfo?
     @State private var loud: Loudness?
 
     var body: some View {
@@ -56,7 +55,6 @@ struct ToolsPopover: View {
             VStack(alignment: .leading, spacing: Tokens.s4) {
                 Text(L("tools.title", en: "Tools")).titleStyle(13)
                 librarySection
-                streamSection
                 loudnessSection
                 FlatButton(L("tools.loudScreen", en: "Loudness screen"), icon: "arrow.right", compact: true) { model.router.go(.tagging) }
             }
@@ -74,11 +72,10 @@ struct ToolsPopover: View {
         }
     }
 
-    var running: Bool { model.pending?.job.running == true || stream?.job.running == true || loud?.job.running == true }
+    var running: Bool { model.pending?.job.running == true || loud?.job.running == true }
 
     func refresh() async {
         await model.pollPending()
-        stream = try? await model.api.streamInfo()
         loud = try? await model.api.loudness()
     }
 
@@ -117,60 +114,6 @@ struct ToolsPopover: View {
             } else {
                 ProgressView().controlSize(.small)
             }
-        }
-    }
-
-    // MARK: phone streaming
-
-    @ViewBuilder var streamSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(L("tools.stream", en: "Phone streaming")) 
-            if let s = stream {
-                ForEach(["high", "low"], id: \.self) { q in
-                    if let c = s.coverage[q] {
-                        HStack {
-                            Text(q == "high" ? L("tools.high", en: "High (256k)") : L("tools.low", en: "Data saver (128k)"))
-                                .font(Typo.small).foregroundStyle(Tokens.muted)
-                            Spacer()
-                            Text("\(c.ready) / \(c.total)  \(c.total > 0 ? c.ready * 100 / c.total : 0)%").font(Typo.mono(11))
-                        }
-                    }
-                }
-                if s.job.running {
-                    ToolsJobProgress(job: s.job) { Task { _ = try? await model.api.stopStreamCopies(); await refresh() } }
-                } else {
-                    let missing = s.coverage.values.map { $0.total - $0.ready }.max() ?? 0
-                    FlatButton(L("tools.copies", en: "Make copies ({n})", ["n": missing]), compact: true) {
-                        Task { _ = try? await model.api.startStreamCopies(); await refresh() }
-                    }.disabled(missing == 0)
-                }
-                if let o = s.offline {
-                    Text(L("tools.offline", en: "Offline on the phone: {n} newest tracks, {gb} GB of {b} GB",
-                           ["n": o.tracks, "gb": String(format: "%.1f", Double(o.bytes) / 1e9), "b": String(format: "%.0f", Double(o.budget_mb) / 1024)]))
-                        .font(Typo.small).foregroundStyle(Tokens.muted)
-                }
-                if let a = s.awake {
-                    HStack {
-                        Text(L("tools.awake", en: "Keep the Mac awake while serving")).font(Typo.small).foregroundStyle(Tokens.muted)
-                        Spacer()
-                        Segmented(selection: Binding(get: { a.keep_awake }, set: { v in Task { _ = try? await model.api.setKeepAwake(v); await refresh() } }),
-                                  options: [(false, "Off"), (true, "On")], compact: true)
-                    }
-                }
-                if let peers = s.tailscale?["peers"]?.array, !peers.isEmpty {
-                    ForEach(Array(peers.enumerated()), id: \.offset) { _, p in
-                        HStack(spacing: 6) {
-                            Circle().fill(p["online"]?.bool == true ? Tokens.green : Tokens.faint).frame(width: 6, height: 6)
-                            Text(p["name"]?.string ?? "?").font(Typo.small)
-                            Spacer()
-                            Text(p["online"]?.bool != true ? L("tools.offlinePeer", en: "offline")
-                                 : p["direct"]?.bool == true ? L("tools.direct", en: "direct")
-                                 : L("tools.relay", en: "relay via {r}", ["r": p["relay"]?.string ?? "?"]))
-                                .font(Typo.small).foregroundStyle(Tokens.muted)
-                        }
-                    }
-                }
-            } else { ProgressView().controlSize(.small) }
         }
     }
 

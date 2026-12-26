@@ -77,7 +77,7 @@ pub unsafe extern "C" fn pe_stems_prepare_batch(paths_json: *const c_char) -> i3
     guard(|| Service::global().prepare_batch(&paths) as i32)
 }
 
-/// Cancel one queued track, or everything (path NULL: the queue and the running job).
+/// Cancel one track (queued or running), or everything but what a deck waits for (path NULL).
 #[no_mangle]
 pub unsafe extern "C" fn pe_stems_cancel(path: *const c_char) -> i32 {
     let p = if path.is_null() {

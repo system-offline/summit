@@ -630,6 +630,7 @@ final class GridEditorModel {
             audition.stop()
         } else if let path {
             audition.play(path: path, from: playhead, beats: beats, metronome: metronome)
+            if GridEditorAudition.blocked { error = GES.decksPlaying } else if error == GES.decksPlaying { error = nil }
         }
     }
 

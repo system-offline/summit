@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -59,8 +60,16 @@ object Streaming {
     fun setQuality(q: String) {
         quality.value = q
         prefs?.edit()?.putString("stream_q", q)?.apply()
-        sticky.clear()  // tracks not yet started follow the new setting
+        old = sticky.keys.toSet(); dropOld()  // songs not started yet follow the new setting
     }
+
+    // A song that's open in the player (or read ahead) keeps its quality to its end: seeking reopens it, and the two
+    // qualities are different files.
+    @Volatile private var open: Set<String> = emptySet()
+    @Volatile private var old: Set<String> = emptySet()
+    /** The songs the player has open now. */
+    fun opened(ids: Set<String>) { open = ids; dropOld() }
+    private fun dropOld() { val go = old - open; go.forEach { sticky.remove(it) }; old = old - go }
 
     fun cacheKey(id: String, q: String) = if (q == "low") "$id~low" else id  // "high" keeps the older cache entries
 
@@ -97,7 +106,9 @@ object Streaming {
         val id = uri.lastPathSegment ?: return spec
         Card.file(id)?.let { return spec.buildUpon().setUri(Uri.fromFile(it)).setKey(null).build() }
         val q = qualityFor(ctx, id)
-        return spec.buildUpon().setUri(uri.buildUpon().clearQuery().appendQueryParameter("q", q).build()).setKey(cacheKey(id, q)).build()
+        // The queue remembers the address it was made with; the Mac may be reached at another one by now.
+        val at = (ctx.applicationContext as? SummitApp)?.let { Uri.parse(it.repo.api.streamUrl(id)) } ?: uri
+        return spec.buildUpon().setUri(at.buildUpon().clearQuery().appendQueryParameter("q", q).build()).setKey(cacheKey(id, q)).build()
     }
 
     @OptIn(UnstableApi::class)
@@ -128,6 +139,7 @@ class Precacher(private val ctx: Context, private val cacheFactory: CacheDataSou
         }
         val current = player.currentMediaItem?.mediaId
         val watch = listOfNotNull(current) + ids
+        Streaming.opened(watch.take(2).toSet())  // the next one may be read ahead already
         refreshOnPhone(watch)
         job?.cancel(); writer?.cancel()
         job = scope.launch {
@@ -170,12 +182,17 @@ object OfflineSync {
     private var job: Job? = null
     @Volatile private var writer: CacheWriter? = null
 
-    fun start(app: SummitApp) {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("summit", Context.MODE_PRIVATE)
+
+    /** [asked]: from the Sync button. By itself it doesn't start again after a Stop. */
+    fun start(app: SummitApp, asked: Boolean = false) {
+        if (asked) prefs(app).edit().putBoolean("offline_stopped", false).apply()
+        else if (prefs(app).getBoolean("offline_stopped", false)) { if (state.value.note.isEmpty()) state.value = state.value.copy(note = "Stopped"); return }
         if (job?.isActive == true || app.repo.local) return  // a synced card is the offline copy; never contact the Mac
-        job = scope.launch { runCatching { sync(app) }.onFailure { state.value = state.value.copy(running = false, note = "Couldn't sync: ${it.message}") } }
+        job = scope.launch { runCatching { sync(app) }.onFailure { if (it !is kotlinx.coroutines.CancellationException) state.value = state.value.copy(running = false, note = "Couldn't sync: ${it.message}") } }
     }
 
-    fun stop() { writer?.cancel(); job?.cancel(); state.value = state.value.copy(running = false, note = "Stopped") }
+    fun stop(app: SummitApp) { prefs(app).edit().putBoolean("offline_stopped", true).apply(); job?.cancel(); writer?.cancel(); state.value = state.value.copy(running = false, note = "Stopped") }
 
     /** Start again whenever an unmetered network (Wi-Fi) comes up. */
     fun watchWifi(app: SummitApp) {
@@ -203,10 +220,11 @@ object OfflineSync {
             .setCacheKeyFactory { spec -> spec.key ?: spec.uri.toString() }
         var done = total - todo.size
         for (t in todo) {
-            if (!(job?.isActive ?: false)) return
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (Streaming.metered(app)) { state.value = state.value.copy(running = false, note = "Paused: not on Wi-Fi"); return }
             val spec = Streaming.streamSpec(Uri.parse(app.repo.api.streamUrl(t.id)), t.id, "low")
             val ok = runCatching { CacheWriter(source.createDataSource(), spec, null, null).also { writer = it }.cache() }.isSuccess
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()  // stopped: leave its note alone
             if (ok) done++
             state.value = state.value.copy(done = done, bytesOnPhone = onPhoneBytes())
         }

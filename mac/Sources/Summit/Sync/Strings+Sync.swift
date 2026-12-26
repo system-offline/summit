@@ -8,14 +8,14 @@ enum SyncText {
         switch id {
         case "garmin": return L("sy.garmin", en: "Garmin")
         case "fiio": return L("sync.fiioName", en: "FiiO JM21")
-        default: return L("sync.phone", en: "Phone")
+        default: return L("sync.fiioWifi", en: "FiiO over Wi-Fi")
         }
     }
     static func kind(_ id: String) -> String {
         switch id {
         case "garmin": return L("sy.kind.garmin", en: "Watch · the playlists you pick")
         case "fiio": return L("sync.kind.fiio", en: "microSD card · library + playlists")
-        default: return L("sync.kind.phone", en: "Android · streams and syncs over Wi-Fi")
+        default: return L("sync.kind.fiioWifi", en: "JM21 · pairing and Wi-Fi sync")
         }
     }
     static func source(_ s: String) -> String {

@@ -14,6 +14,8 @@ use super::map::ControllerMap;
 use super::Runner;
 use crate::engine::{Engine, Inner};
 
+/// The XDJ-AZ in `tell_units`: it has no unit number.
+pub(crate) const AZ: u32 = u32::MAX;
 /// Most controllers at once (unit 0 included).
 pub const MAX_UNITS: usize = 8;
 
@@ -117,7 +119,7 @@ impl Inner {
     /// Raw MIDI from unit `u` that arrived at host time `t` (seconds).
     pub(crate) fn unit_midi_in(&self, u: &Unit, bytes: &[u8], t: f64) {
         let snap = self.snapshot();
-        let keys: Vec<String> = {
+        let (keys, doubles): (Vec<String>, _) = {
             // The lock is kept until the commands are sent: a press can't overtake `unit_gone`'s release.
             let mut r = u.runner();
             if !u.on.load(Ordering::SeqCst) {
@@ -126,10 +128,14 @@ impl Inner {
             let cmds = r.feed_at(bytes, &snap, t);
             let keys = cmds.iter().flat_map(Runner::takeover_keys).collect();
             self.controller_commands_at(cmds, t);
-            keys
+            (keys, std::mem::take(&mut r.doubles))
         };
         self.ctl_changed();
         self.tell_units(&keys, Some(u.id));
+        // LOAD twice: the deck is doubled here, at once (the app only follows with what it shows).
+        for (deck, from) in doubles {
+            let _ = self.instant_double(deck, from);
+        }
     }
 
     /// Every other unit's knobs for what moved (`Runner::takeover_keys`) wait until they pass the new value.
@@ -141,6 +147,11 @@ impl Inner {
         for o in units.iter().filter(|o| Some(o.id) != from) {
             let mut r = o.runner();
             keys.iter().for_each(|k| r.note_other(k));
+        }
+        drop(units);
+        if from != Some(AZ) {
+            let mut m = self.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+            keys.iter().for_each(|k| m.note_other(k));
         }
     }
 
@@ -219,6 +230,9 @@ impl Engine {
         }
         let u = self.inner.unit(id)?;
         self.unit_switch(id, false)?;
+        // What it still had to tell the app ("nothing waits any more") goes out with the main controller's events.
+        let left = u.runner().take_events();
+        self.inner.main.runner().events_from(left);
         // Not back by itself a second later.
         let mut k = self.inner.known.lock().unwrap_or_else(|e| e.into_inner());
         let mut p = k.prefs(&u.port);

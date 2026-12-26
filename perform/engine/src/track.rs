@@ -29,6 +29,8 @@ pub struct Track {
     pub gain_over_db: f64,
     /// [sound] The largest sample value in `samples`: the ceiling of the key-lock peak stage (`peakshave`).
     pub peak: f32,
+    /// Seconds of the file that are damaged: silence, or missing at its end.
+    pub damaged: f64,
 }
 
 /// The largest sample value (four at a time: 25 million samples in a few milliseconds, on the loader's thread).
@@ -59,7 +61,7 @@ impl Track {
             (w, grid.join().unwrap_or(0.0))
         });
         let peak = sample_peak(&samples);
-        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0, gain_over_db: 0.0, peak }
+        Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: sample_rate, gain_db: 0.0, gain_over_db: 0.0, peak, damaged: 0.0 }
     }
 
     /// Build from decoded audio at its own rate: resampling (both channels in parallel) and the
@@ -80,7 +82,7 @@ impl Track {
         };
         let frames = samples.len() / 2;
         let peak = sample_peak(&samples);
-        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0, gain_over_db: 0.0, peak })
+        Ok(Track { samples, frames, sample_rate, bpm, beat_offset, waveform, grid: est_grid(bpm, beat_offset, sample_rate), source_rate: src, gain_db: 0.0, gain_over_db: 0.0, peak, damaged: d.damaged })
     }
 
     pub fn duration(&self) -> f64 {
@@ -100,6 +102,8 @@ impl Track {
 pub struct Decoded {
     pub samples: Vec<f32>, // interleaved stereo
     pub sample_rate: u32,
+    /// Seconds that couldn't be decoded (`summit_codec::Info::damaged_frames`).
+    pub damaged: f64,
 }
 
 /// Decode a whole file to interleaved stereo f32 at its own rate, through Summit's one decoder
@@ -108,7 +112,8 @@ pub struct Decoded {
 pub fn decode_file(path: &Path) -> Result<Decoded, String> {
     let mut pcm = summit_codec::decode_stereo(path).map_err(|e| e.to_string())?;
     drop_damage(&mut pcm.samples);
-    Ok(Decoded { samples: pcm.samples, sample_rate: pcm.sample_rate })
+    let damaged = pcm.info.damaged_frames as f64 / pcm.sample_rate.max(1) as f64;
+    Ok(Decoded { samples: pcm.samples, sample_rate: pcm.sample_rate, damaged })
 }
 
 /// Samples no sound has (not a number, infinite, or 36 dB past full scale, in a damaged float file) become silence: one

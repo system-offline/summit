@@ -234,6 +234,7 @@ impl Queue {
     /// Start `n` worker threads (no-op if already running).
     pub fn start(&self, n: usize) {
         let mut threads = self.threads.lock().unwrap();
+        threads.retain(|t| !t.is_finished());
         if !threads.is_empty() {
             return;
         }
@@ -288,7 +289,12 @@ impl Queue {
     }
 
     pub fn running(&self) -> bool {
-        !self.threads.lock().unwrap().is_empty()
+        self.workers() > 0
+    }
+
+    /// Workers that are alive.
+    fn workers(&self) -> usize {
+        self.threads.lock().unwrap().iter().filter(|t| !t.is_finished()).count()
     }
 
     /// Remove queued work (running jobs finish).
@@ -324,7 +330,7 @@ impl Queue {
         })?;
         Ok(QueueStatus {
             running: self.running(),
-            workers: self.threads.lock().unwrap().len(),
+            workers: self.workers(),
             kinds: self.kinds(),
             counts,
             current: self.current.lock().unwrap().clone(),
@@ -384,7 +390,15 @@ fn worker(
         match next {
             Ok(Some((t, kinds))) => {
                 current.lock().unwrap_or_else(|e| e.into_inner()).push(t.uid.clone());
-                let _ = process(&db, &analyzers, &t, &kinds, &cancel);
+                // A song that crashes the analysis fails; the worker goes on with the next one.
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&db, &analyzers, &t, &kinds, &cancel))).is_err() {
+                    let _ = db.write(|c| {
+                        Ok(c.execute(
+                            "UPDATE analysis_state SET status = 'failed', error = 'the analysis crashed on this file', finished_at = ?2 WHERE track_id = ?1 AND status = 'running'",
+                            params![t.id, now_ms()],
+                        )?)
+                    });
+                }
                 current.lock().unwrap_or_else(|e| e.into_inner()).retain(|u| u != &t.uid);
             }
             Ok(None) | Err(_) => {

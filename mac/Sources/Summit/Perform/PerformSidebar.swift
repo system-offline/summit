@@ -24,7 +24,7 @@ struct PerformSidebar: View {
         guard let id = await playlists.create(name: name, ids: ids, announce: false) else { return }
         state.renaming = id
         if ids.isEmpty { state.source = .playlist(id) }
-        toasts.show(PerfS.createdPlaylist(ids.count), undo: { [weak playlists] in playlists?.undoManager?.undo() })
+        toasts.show(PerfS.createdPlaylist(ids.count), undoing: playlists.undoManager)
     }
 }
 
@@ -153,7 +153,7 @@ struct PerformSidebarLegacy: View {
         let lib = library
         app.undoManager.registerUndo(withTarget: lib) { l in MainActor.assumeIsolated { for id in new { l.setLiked(id, false, undoable: false) } } }
         app.undoManager.setActionName(PerfS.like)
-        app.toasts.show(PerfS.likedN(new.count), undo: { [weak app] in app?.undoManager.undo() })
+        app.toasts.show(PerfS.likedN(new.count), undoing: app.undoManager)
     }
 }
 

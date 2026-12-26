@@ -15,6 +15,13 @@ final class CtlModel {
     private(set) var actions: [ControllerAction] = []
     private(set) var state: ControllerEngineState?
     private(set) var map: ControllerMapDoc?
+    /// The map picked to look at while audio is off (its id).
+    var previewID: String?
+    /// The map the screen shows: the controller's own, or with audio off one of the saved or built-in ones to look at.
+    var shownMap: ControllerMapDoc? {
+        if audioOn { return map }
+        return (saved + builtin).first { $0.id == previewID } ?? saved.first ?? builtin.first
+    }
     private(set) var monitor: [ControllerMonitorEntry] = []
     private(set) var saved: [ControllerMapDoc] = []
     private(set) var builtin: [ControllerMapDoc] = []
@@ -170,7 +177,7 @@ final class CtlModel {
         guard Prewarm.enabled else {
             loadSaved()
             guard let st = try? ControllerAPI.call(e, "state", as: ControllerEngineState.self) else { return }
-            if let user = saved.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
+            if let user = saved.first(where: { Self.isMine($0, for: st.map) }) {
                 _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
             }
             CtlUnits.push(e, CtlUnits.shared.prefs, dir: dir)
@@ -180,7 +187,7 @@ final class CtlModel {
         pollQueue.async {
             let list = Self.readSaved(dir)
             if let st = try? ControllerAPI.call(e, "state", as: ControllerEngineState.self),
-               let user = list.first(where: { $0.id == "user-" + st.map.id || ($0.ports ?? []) == st.map.ports }) {
+               let user = list.first(where: { Self.isMine($0, for: st.map) }) {
                 _ = try? ControllerAPI.call(e, "map.set", key: "map", value: user, as: Bool.self)
             }
             CtlUnits.push(e, units, dir: dir)   // [ctlview] from here on known controllers connect by themselves
@@ -341,8 +348,9 @@ final class CtlModel {
                 if case .some(let m) = r.map, st.revision != lastRevision || map?.id != st.map.id {
                     let changed = lastRevision != nil && st.revision != lastRevision
                     lastRevision = st.revision
+                    let old = map
                     map = m
-                    if changed { autosave() }
+                    if changed, Self.edited(old, m) { autosave() }
                 }
             }
             let new = r.monitor.filter { $0.seq > lastSeq }
@@ -384,8 +392,9 @@ final class CtlModel {
                 if st.revision != lastRevision || map?.id != st.map.id {
                     let changed = lastRevision != nil && st.revision != lastRevision
                     lastRevision = st.revision
+                    let old = map
                     map = try? ControllerAPI.call(e, "map.get", ["unit": unit], as: ControllerMapDoc.self)
-                    if changed { autosave() }
+                    if changed, Self.edited(old, map) { autosave() }
                 }
                 let new = try ControllerAPI.call(e, "monitor", ["since": lastSeq, "unit": unit], as: [ControllerMonitorEntry].self)
                 if let last = new.last {
@@ -459,9 +468,46 @@ final class CtlModel {
             _ = try ControllerAPI.call(e, "map.set", key: "map", value: m, unit: unit, as: Bool.self)
             undoStack = []
             message = CtlS.using(m.name)
+            if let port = state?.port { give(port, m) }
         } catch { self.error = error.localizedDescription }
         poll()
         firstDecks()
+    }
+
+    /// The revision also counts connecting and choosing a map: only another set of bindings in the same map is an edit.
+    /// (Saving on every revision froze a copy of a built-in map that nobody had touched, and it never got a fix again.)
+    nonisolated static func edited(_ old: ControllerMapDoc?, _ new: ControllerMapDoc?) -> Bool {
+        guard let old, let new, old.id == new.id else { return false }
+        return old.inputs != new.inputs
+    }
+
+    /// The saved map the controller with map `m` gets when audio starts. (One without ports was put aside.)
+    nonisolated private static func isMine(_ s: ControllerMapDoc, for m: ControllerMapSummary) -> Bool {
+        guard let ports = s.ports, !ports.isEmpty else { return false }
+        return s.id == "user-" + m.id || ports == m.ports
+    }
+
+    /// `m` is about to be saved over another map with its id: that one stays in the list, under another name and for no
+    /// controller. Returns its new name.
+    @discardableResult
+    func keepAside(before m: ControllerMapDoc) -> String? {
+        guard var old = saved.first(where: { $0.id == m.id }), old.inputs != m.inputs else { return nil }
+        var n = 1
+        while saved.contains(where: { $0.id == "\(m.id)-earlier-\(n)" }) { n += 1 }
+        old.id = "\(m.id)-earlier-\(n)"
+        old.name = CtlS.earlier(old.name, n)
+        old.ports = []
+        save(old)
+        return old.name
+    }
+
+    /// The user chose `m` for the controller at `port`: it gets this one the next time too. Maps that would come first
+    /// stay in the list, for no controller.
+    private func give(_ port: String, _ m: ControllerMapDoc) {
+        for var s in saved where s.id != m.id && s.matches(port: port) { s.ports = []; save(s) }
+        guard var mine = saved.first(where: { $0.id == m.id }), !mine.matches(port: port) else { return }
+        mine.ports = (mine.ports ?? []) + [port]
+        save(mine)
     }
 
     /// Edited maps are saved on every change. A built-in becomes the user's copy on the first edit.
@@ -471,6 +517,7 @@ final class CtlModel {
             m.source = "user"
             m.id = "user-" + m.id
             m.name = CtlS.myCopy(m.name)
+            if let kept = keepAside(before: m) { message = CtlS.keptEarlier(kept) }
             if let e = engine { _ = try? ControllerAPI.call(e, "map.set", key: "map", value: m, unit: unit, as: Bool.self) }
             map = m
             }
@@ -493,13 +540,17 @@ final class CtlModel {
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    @ObservationIgnored weak var toasts: ToastCenter?
+
     func deleteSaved(_ m: ControllerMapDoc) {
-        try? FileManager.default.removeItem(at: Self.dir.appendingPathComponent(ctlSlug(m.id) + ".json"))
+        do { try FileManager.default.removeItem(at: Self.dir.appendingPathComponent(ctlSlug(m.id) + ".json")) }
+        catch { self.error = error.localizedDescription; return }
         loadSaved()
+        toasts?.show(CtlS.deleted(m.name), undo: { [weak self] in self?.save(m) })
     }
 
     func exportMap() {
-        guard let m = map else { return }
+        guard let m = shownMap else { return }
         let p = NSSavePanel()
         p.nameFieldStringValue = ctlSlug(m.name) + ".summit-controller.json"
         p.allowedContentTypes = [.json]
@@ -520,9 +571,10 @@ final class CtlModel {
         do {
             let m = try ControllerAPI.decodeMap(Data(contentsOf: url))
             _ = try ControllerAPI.call(nil, "map.validate", key: "map", value: m, as: Bool.self)
+            let kept = keepAside(before: m)
             save(m)
             if engine != nil { use(m) }
-            message = CtlS.imported(m.name)
+            message = kept.map(CtlS.keptEarlier) ?? CtlS.imported(m.name)
         } catch { self.error = CtlS.importFailed(error.localizedDescription) }
     }
 
@@ -540,8 +592,10 @@ final class CtlModel {
 
     func adoptImport() {
         guard let r = importReport else { return }
+        let kept = keepAside(before: r.map)
         save(r.map)
         if engine != nil { use(r.map) }
+        if let kept { message = CtlS.keptEarlier(kept) }
         importReport = nil
     }
 
@@ -567,6 +621,7 @@ final class CtlModel {
     }
 
     func remove(_ b: ControllerBinding) {
+        guard engine != nil else { error = CtlS.needsAudio; return }
         guard let m = map else { return }
         setInputs(m.inputs.filter { $0 != b }, undoable: true)
     }
@@ -591,7 +646,7 @@ final class CtlModel {
 
     /// Bindings for an action (and deck / params), for the function table.
     func bindings(_ action: String, deck: Int?, params: ControllerJSON? = nil) -> [ControllerBinding] {
-        guard let m = map else { return [] }
+        guard let m = shownMap else { return [] }
         let route = m.routing ?? []
         return m.inputs.filter { b in
             guard b.action == action else { return false }
@@ -625,6 +680,10 @@ final class CtlModel {
         linkEpoch += 1
         poll()
     }
+
+    /// "Auto" for a player: the deck it drives finds its own player again. A player on no deck is automatic already (this
+    /// used to clear deck A's choice).
+    func assignAuto(_ p: ProLinkPlayer) { if let d = p.summitDeck { assign(deck: d, player: nil) } }
 
     func assign(deck: Int, player: Int?) {
         var p: [String: Any] = ["deck": deck]

@@ -143,8 +143,10 @@ struct DiscoverScreen: View {
             selFar = []; selNear = []
         } catch {
             if browse.discover == nil { browse.discoverError = error.summitMessage }
-            model.toasts.error(error, prefix: L("nav.discover"))
+            if !model.coreFailed { model.toasts.error(error, prefix: L("nav.discover")) }   // (the failure screen says it, and what to do)
         }
         browse.discoverBusy = false
+        // The map space was changed meanwhile: its picks. (A new task: this one ended with the old space.)
+        if space != sp { Task { await load(fresh: false) } }
     }
 }

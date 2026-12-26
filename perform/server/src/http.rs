@@ -102,6 +102,12 @@ async fn handle(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<Sock
     let gzip = parts.headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("gzip"));
     let range = parts.headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
     let head = parts.method == Method::HEAD;
+    // A web page open on this Mac can send requests to the local port, which has no login. No Summit client is a page.
+    let page = parts.headers.contains_key(header::ORIGIN)
+        || parts.headers.get("sec-fetch-site").is_some_and(|v| v.as_bytes() != b"none");
+    if page && !head && parts.method != Method::GET {
+        return json_response(403, &json!({"detail": "not available to web pages"}), false, &path);
+    }
 
     if ctx.lan {
         if !lan::allowed(&method, &path) {
@@ -357,11 +363,15 @@ pub fn route(inner: &Arc<Inner>, r: &Req) -> Result<Resp, ApiError> {
         }
         ("GET", ["api", "search"]) => {
             let q = r.q("q").ok_or_else(|| ApiError::new(422, "q is required"))?;
-            ok(similar(inner, "search", &json!({"q": q, "n": r.q("n").and_then(|s| s.parse::<i64>().ok()), "mode": r.q("mode")}))?)
+            ok(similar(inner, "search", &json!({"q": q, "n": r.q("n").and_then(|s| s.parse::<i64>().ok()), "mode": r.q("mode"), "as": r.q("as")}))?)
         }
         ("GET", ["api", "neighbors"]) => {
-            let i = r.q("i").and_then(|s| s.parse::<i64>().ok()).ok_or_else(|| ApiError::new(422, "i is required"))?;
-            ok(similar(inner, "neighbors", &json!({"i": i, "k": r.q("k").and_then(|s| s.parse::<i64>().ok()), "space": r.q("space")}))?)
+            let i = r.q("i").and_then(|s| s.parse::<i64>().ok());
+            if i.is_none() && r.q("id").is_none() {
+                return Err(ApiError::new(422, "i or id is required"));
+            }
+            let k = r.q("k").and_then(|s| s.parse::<i64>().ok());
+            ok(similar(inner, "neighbors", &json!({"i": i, "id": r.q("id"), "k": k, "space": r.q("space"), "as": r.q("as")}))?)
         }
         ("POST", ["api", "suggest"]) => ok(similar(inner, "suggest", &r.body)?),
         ("POST", ["api", "discover"]) => ok(similar(inner, "discover", &r.body)?),
@@ -397,7 +407,7 @@ pub fn route(inner: &Arc<Inner>, r: &Req) -> Result<Resp, ApiError> {
             let a = apk_info(&inner.cfg.read().unwrap().apk_dirs).and_then(|a| a.dm).ok_or_else(|| ApiError::new(404, "no compile profile"))?;
             Ok(Resp::File { path: a, mime: "application/octet-stream".into(), extra: vec![("content-disposition", "attachment; filename=\"summit.dm\"".into())] })
         }
-        (_, ["api", "card", ..]) | (_, ["api", "sync", ..]) => crate::devsync::http(inner, r, &segs),
+        (_, ["api", "card", ..]) => crate::devsync::http(inner, r, &segs),
         _ => Err(ApiError::new(404, "Not Found")),
     }
 }
@@ -415,7 +425,10 @@ fn names(c: &rusqlite::Connection) -> summit_core::Result<Vec<String>> {
 
 /// search {q, n, mode}, neighbors {i, k, space}, suggest {ids, k, space}, discover {space, n, exclude}: indices
 /// into the library order.
+/// A device's library can be older than this one, and its positions then name other tracks: it asks by `id` and, with
+/// `as=ids`, gets track ids back instead of positions.
 pub fn similar(inner: &Inner, kind: &str, p: &Value) -> Result<Value, ApiError> {
+    let by_id = p["as"].as_str() == Some("ids");
     let space = p.get("space").and_then(Value::as_str).unwrap_or(match kind {
         "discover" => vectors::DEFAULT_SPACE,
         _ => "combined",
@@ -424,6 +437,8 @@ pub fn similar(inner: &Inner, kind: &str, p: &Value) -> Result<Value, ApiError> 
         .db
         .read(|c| {
             let order = phone::order(c)?;
+            let listed = |rows: Vec<usize>| if by_id { json!(rows.iter().map(|&r| &order[r].1).collect::<Vec<_>>()) } else { json!(rows) };
+            let hit = |k: usize, score: f32| if by_id { json!({"i": k, "id": order[k].1, "score": score}) } else { json!({"i": k, "score": score}) };
             Ok(match kind {
                 "search" => {
                     let q = p["q"].as_str().unwrap_or("").trim().to_lowercase();
@@ -437,11 +452,11 @@ pub fn similar(inner: &Inner, kind: &str, p: &Value) -> Result<Value, ApiError> 
                     let enc = inner.text.read().unwrap().clone();
                     let qv = if mode == "name" { None } else { enc.and_then(|e| e.embed(&q)) };
                     let Some(mut qv) = qv else {
-                        return Ok(json!(hits.iter().take(n).map(|k| json!({"i": k, "score": 1.0})).collect::<Vec<_>>()));
+                        return Ok(json!(hits.iter().take(n).map(|&k| hit(k, 1.0)).collect::<Vec<_>>()));
                     };
                     let m = inner.spaces.get(c, &order, "clap")?;
                     if qv.len() != m.dim {
-                        return Ok(json!(hits.iter().take(n).map(|k| json!({"i": k, "score": 1.0})).collect::<Vec<_>>()));
+                        return Ok(json!(hits.iter().take(n).map(|&k| hit(k, 1.0)).collect::<Vec<_>>()));
                     }
                     let norm = qv.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
                     qv.iter_mut().for_each(|x| *x /= norm);
@@ -457,23 +472,26 @@ pub fn similar(inner: &Inner, kind: &str, p: &Value) -> Result<Value, ApiError> 
                     let (hi, lo) = (sims[idx[0]], sims[*idx.last().unwrap()]);
                     json!(idx
                         .iter()
-                        .map(|&k| json!({"i": k, "score": (((sims[k] - lo) / (hi - lo).max(1e-6)) * 1000.0).round() / 1000.0}))
+                        .map(|&k| hit(k, (((sims[k] - lo) / (hi - lo).max(1e-6)) * 1000.0).round() / 1000.0))
                         .collect::<Vec<_>>())
                 }
                 "neighbors" => {
                     let m = inner.spaces.get(c, &order, space)?;
-                    let i = p["i"].as_i64().unwrap_or(-1);
+                    let i = match p["id"].as_str() {
+                        Some(id) => order.iter().position(|(_, u)| u == id).map_or(-1, |x| x as i64),
+                        None => p["i"].as_i64().unwrap_or(-1),
+                    };
                     if i < 0 || i as usize >= m.n {
                         return Err(summit_core::Error::Msg("404: no such track".into()));
                     }
-                    json!(vectors::neighbors(&m, i as usize, p["k"].as_i64().unwrap_or(10).max(0) as usize))
+                    listed(vectors::neighbors(&m, i as usize, p["k"].as_i64().unwrap_or(10).max(0) as usize))
                 }
                 "suggest" => {
                     let m = inner.spaces.get(c, &order, space)?;
                     let pos: HashMap<&str, usize> = order.iter().enumerate().map(|(i, (_, u))| (u.as_str(), i)).collect();
                     let rows: Vec<usize> =
                         p["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().and_then(|u| pos.get(u).copied())).collect()).unwrap_or_default();
-                    json!(vectors::suggest(&m, &rows, p["k"].as_i64().unwrap_or(20).max(0) as usize))
+                    listed(vectors::suggest(&m, &rows, p["k"].as_i64().unwrap_or(20).max(0) as usize))
                 }
                 "discover" => {
                     let m = inner.spaces.get(c, &order, space)?;
@@ -578,4 +596,41 @@ pub fn apk_info(dirs: &[PathBuf]) -> Option<Apk> {
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three songs a, b, c (b sounds like a), with "gone" hidden before them all: a device with an older library counts
+    /// it, so its positions are off by one. Asking and answering by id must not care.
+    #[test]
+    fn devices_ask_and_are_answered_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = summit_core::Db::open(dir.path().join("core.db")).unwrap();
+        db.write(|t| {
+            for (i, (uid, hidden, v)) in [("gone", 1, [1f32, 0.0]), ("a", 0, [1.0, 0.0]), ("b", 0, [0.9, 0.1]), ("c", 0, [0.0, 1.0])].iter().enumerate() {
+                let id = i as i64 + 1;
+                t.execute("INSERT INTO files (id, path, path_key, size, mtime_ns, first_seen_at, last_seen_at) VALUES (?1, ?2, ?2, 1, 0, 0, 0)", (id, format!("/x/{uid}.wav")))?;
+                t.execute("INSERT INTO tracks (id, uid, file_id, title, hidden, added_at, updated_at) VALUES (?1, ?2, ?1, ?2, ?3, 0, 0)", (id, uid, hidden))?;
+                let vec: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+                t.execute("INSERT INTO embeddings (track_id, kind, dim, vec, updated_at) VALUES (?1, 'clap', 2, ?2, 0)", (id, vec))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut cfg = crate::Config::new(dir.path().join("data"));
+        cfg.sync_dir = dir.path().join("sync");
+        let s = crate::Server::new(Arc::new(db), cfg);
+        let ask = |kind: &str, p: Value| similar(&s.inner, kind, &p).unwrap();
+        // the position (2 on the device, 1 here) is only there for a Mac that doesn't know `id`
+        assert_eq!(ask("neighbors", json!({"i": 2, "id": "b", "k": 2, "space": "clap", "as": "ids"})), json!(["a", "c"]));
+        assert_eq!(ask("suggest", json!({"ids": ["b"], "k": 1, "space": "clap", "as": "ids"})), json!(["a"]));
+        assert_eq!(ask("search", json!({"q": "c", "n": 5, "mode": "name", "as": "ids"})), json!([{"i": 2, "id": "c", "score": 1.0}]));
+        assert!(similar(&s.inner, "neighbors", &json!({"id": "gone", "as": "ids"})).is_err());
+        // an app that asks the old way gets the old answer
+        assert_eq!(ask("neighbors", json!({"i": 1, "k": 2, "space": "clap"})), json!([0, 2]));
+        assert_eq!(ask("suggest", json!({"ids": ["b"], "k": 1, "space": "clap"})), json!([0]));
+        assert_eq!(ask("search", json!({"q": "c", "n": 5, "mode": "name"})), json!([{"i": 2, "score": 1.0}]));
+    }
 }

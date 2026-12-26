@@ -203,7 +203,7 @@ func makeLegacy(_ path: String) {
         try Data(#"{"enabled": false, "code": "1234", "devices": {}}"#.utf8).write(to: dir.appendingPathComponent("lan.json"))
         #expect(NativeServices.migrated(dataDir: dir) == nil, "helper's Wi-Fi was off: off")
         try Data(#"{"enabled": true, "code": "1234", "devices": {}}"#.utf8).write(to: dir.appendingPathComponent("lan.json"))
-        #expect(NativeServices.migrated(dataDir: dir) == NSSettings(phone: true, tailscale: true))
+        #expect(NativeServices.migrated(dataDir: dir) == NSSettings(phone: true))
     }
 
     /// The seam: any SoundServices plugs in without the screens noticing (uids in, indices out).

@@ -121,6 +121,14 @@ fn fidelity_source_is_measured_once_then_stored() {
         let again = call(h, "fidelity.source", &format!(r#"{{"uid": "{uid}"}}"#));
         assert_eq!(again["ok"]["cached"], true);
         assert_eq!(again["ok"]["source"], *s);
+        // D177: the song file was replaced: the stored line describes the old one, so it is measured again
+        let wav = std::fs::read_dir(&music).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "wav")).unwrap();
+        let mut b = std::fs::read(&wav).unwrap();
+        b.truncate(b.len() - 44_100 * 4);
+        std::fs::write(&wav, b).unwrap();
+        let new = call(h, "fidelity.source", &format!(r#"{{"uid": "{uid}"}}"#));
+        assert_eq!(new["ok"]["cached"], false, "{new}");
+        assert_eq!(call(h, "fidelity.source", &format!(r#"{{"uid": "{uid}"}}"#))["ok"]["cached"], true);
         sc_close(h);
     }
     let _ = std::fs::remove_dir_all(dir);

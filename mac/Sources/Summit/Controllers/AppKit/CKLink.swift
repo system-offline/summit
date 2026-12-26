@@ -173,9 +173,8 @@ import SummitUI
         }
         follow.items = { [weak self] in
             guard let p = self?.player else { return [] }
-            return [(CtlS.auto, { CtlModel.shared.assign(deck: p.summitDeck ?? 0, player: nil) }),
-                    ("A", { CtlModel.shared.assign(deck: 0, player: p.number) }),
-                    ("B", { CtlModel.shared.assign(deck: 1, player: p.number) })]
+            return [(CtlS.auto, { CtlModel.shared.assignAuto(p) })]
+                + (0..<4).map { d in (performDeckLetter(d), { CtlModel.shared.assign(deck: d, player: p.number) }) }
         }
         [num, name, state, bpm, pitch, dots, pos, follow, find, best, why, note].forEach(addSubview)
     }
@@ -194,7 +193,7 @@ import SummitUI
         dots.set(beat: p.beatInBar, playing: p.playing)
         show(pos, p.position != nil)
         if let s = p.position { pos.set(mmss(s) + (p.trackLength.map { " / " + mmss($0) } ?? "")) }
-        follow.title = "\(CtlS.lightingDecks): \(p.summitDeck.map { $0 == 0 ? "A" : "B" } ?? "—")"
+        follow.title = "\(CtlS.lightingDecks): \(p.summitDeck.map(performDeckLetter) ?? "—")"
         hasMatch = m != nil
         if let m {
             let b = m.best.flatMap { b in lib.first { $0.id == b.id } }

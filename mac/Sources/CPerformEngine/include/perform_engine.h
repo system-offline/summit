@@ -674,7 +674,7 @@ char *pe_stems_status_json(void);                        /* worker, running job,
 char *pe_stems_track_json(const char *path);             /* {"state":"none|queued|running|ready|error","progress","stage","error","meta"} */
 int32_t pe_stems_prepare(const char *path, bool front);  /* queue (front = on demand, next up) */
 int32_t pe_stems_prepare_batch(const char *paths_json);  /* JSON array of paths; returns how many were queued */
-int32_t pe_stems_cancel(const char *path);               /* NULL = everything, incl. the running job */
+int32_t pe_stems_cancel(const char *path);               /* NULL = all but what a deck waits for */
 int32_t pe_stems_remove(const char *path);               /* delete a track's cached stems */
 /* Live mode: paused = batch (background) jobs stay queued; on-demand jobs (prepare front, auto-prepare on
  * load) still run; a running job finishes. Shows as "paused" in pe_stems_status_json. */

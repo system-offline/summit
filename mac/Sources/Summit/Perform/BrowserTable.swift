@@ -523,25 +523,26 @@ struct PerformBrowserTable: NSViewRepresentable {
 
         func tableView(_ tv: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                        proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
-            if op == .on, TrackTable.pairDropAllowed(info), row < rows.count { return .copy }   // [library] ⌥-drop = pair
+            if op == .on, TrackTable.pairDropAllowed(info), rows.indices.contains(row) { return .copy }   // [library] ⌥-drop = pair
             guard p.acceptsDrops, !TrackDrag.ids(from: info.draggingPasteboard).isEmpty else { return [] }
             let fromSelf = (info.draggingSource as? NSTableView) === tv
             if fromSelf && !p.reorderable { return [] }
-            if op == .on { tv.setDropRow(row, dropOperation: .above) }
+            if !fromSelf, p.sort.column != nil { tv.setDropRow(-1, dropOperation: .on) }   // sorted: no place to point at, they go to the end
+            else if op == .on { tv.setDropRow(row, dropOperation: .above) }
             return fromSelf ? .move : .copy
         }
 
         func tableView(_ tv: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
             let ids = TrackDrag.ids(from: info.draggingPasteboard)
             guard !ids.isEmpty else { return false }
-            if dropOperation == .on, TrackTable.pairDropAllowed(info), row < rows.count, ids[0] != rows[row].id {   // [library]
+            if dropOperation == .on, TrackTable.pairDropAllowed(info), rows.indices.contains(row), ids[0] != rows[row].id {   // [library]
                 TrackTable.onPairDrop?(ids[0], rows[row].id)
                 return true
             }
             if (info.draggingSource as? NSTableView) === tv, let from = dragRows {
                 p.onReorder(from, row)
             } else {
-                p.onDropIDs(ids, row)
+                p.onDropIDs(ids, row < 0 || p.sort.column != nil ? rows.count : row)
             }
             return true
         }

@@ -32,6 +32,57 @@ pub struct MidiIo {
     /// The port connected last (kept while the unit is switched off).
     pub last: Option<String>,
     goodbye: Vec<u8>,
+    /// Messages refused one after the other.
+    refused: u32,
+}
+
+/// This many refused lights in a row: the connection is dead, whatever the port list says.
+const DEAD_AFTER: u32 = 4;
+
+/// The MIDI sources there are now: their identity and name. Cheap (no client is made), so it can be asked ten times a
+/// second: a cable that is back within the second leaves the list of names as it was, but not this one.
+#[cfg(target_os = "macos")]
+pub fn sources() -> Vec<(u32, String)> {
+    use std::ffi::{c_char, c_void, CStr};
+    #[link(name = "CoreMIDI", kind = "framework")]
+    extern "C" {
+        fn MIDIGetNumberOfSources() -> usize;
+        fn MIDIGetSource(i: usize) -> u32;
+        fn MIDIObjectGetStringProperty(obj: u32, prop: *const c_void, out: *mut *const c_void) -> i32;
+        static kMIDIPropertyDisplayName: *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringGetCString(s: *const c_void, buf: *mut c_char, len: isize, enc: u32) -> u8;
+        fn CFRelease(r: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    unsafe {
+        (0..MIDIGetNumberOfSources())
+            .map(|i| {
+                let src = MIDIGetSource(i);
+                let mut s: *const c_void = std::ptr::null();
+                let mut name = String::new();
+                if MIDIObjectGetStringProperty(src, kMIDIPropertyDisplayName, &mut s) == 0 && !s.is_null() {
+                    let mut buf = [0 as c_char; 256];
+                    if CFStringGetCString(s, buf.as_mut_ptr(), 256, UTF8) != 0 {
+                        name = CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned();
+                    }
+                    CFRelease(s);
+                }
+                (src, name)
+            })
+            .collect()
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn sources() -> Vec<(u32, String)> {
+    Vec::new()
+}
+
+/// Names of the sources in `before` that are gone, or there again as another one.
+pub fn went(before: &[(u32, String)], now: &[(u32, String)]) -> Vec<String> {
+    before.iter().filter(|b| !now.contains(b)).map(|b| b.1.clone()).collect()
 }
 
 /// Connections taken out of the lock to be dropped (closing can wait on CoreMIDI callbacks).
@@ -51,7 +102,7 @@ pub fn list_ports() -> Vec<String> {
 
 impl MidiIo {
     pub fn new(auto: bool) -> MidiIo {
-        MidiIo { target: DEFAULT_MATCH.into(), exact: false, auto, picked: false, input: None, output: None, port: None, last: None, goodbye: GOODBYE.to_vec() }
+        MidiIo { target: DEFAULT_MATCH.into(), exact: false, auto, picked: false, input: None, output: None, port: None, last: None, goodbye: GOODBYE.to_vec(), refused: 0 }
     }
 
     /// [units] For one port, by its whole name.
@@ -151,6 +202,7 @@ impl MidiIo {
                 }
             }
         }
+        self.refused = 0;
         self.input = Some(conn);
         self.output = out;
         self.last = Some(name.clone());
@@ -158,10 +210,11 @@ impl MidiIo {
         Ok(())
     }
 
-    /// Drop the connection if its port has gone. Returns what to close (outside the lock).
-    pub fn check_alive(&mut self, ports: &[String]) -> Closing {
+    /// Drop the connection if its port has gone, is among those that `went` since the last look, or takes nothing any
+    /// more. Returns what to close (outside the lock).
+    pub fn check_alive(&mut self, ports: &[String], went: &[String]) -> Closing {
         let Some(port) = self.port.clone() else { return Closing(None, None) };
-        if self.input.is_some() && !ports.contains(&port) {
+        if self.input.is_some() && (!ports.contains(&port) || went.contains(&port) || self.refused >= DEAD_AFTER) {
             self.port = None;
             return Closing(self.input.take(), self.output.take());
         }
@@ -172,8 +225,10 @@ impl MidiIo {
         if let Some(o) = self.output.as_mut() {
             for msg in bytes.chunks(3) {
                 if o.send(msg).is_err() {
+                    self.refused += 1;
                     break;
                 }
+                self.refused = 0;
             }
         }
     }
@@ -201,6 +256,16 @@ impl MidiIo {
 mod tests {
     use std::sync::{mpsc, Arc};
     use std::time::Duration;
+
+    #[test]
+    fn a_cable_back_within_a_second_is_seen() {
+        let s = |v: &[(u32, &str)]| v.iter().map(|(r, n)| (*r, n.to_string())).collect::<Vec<_>>();
+        let before = s(&[(7, "DDJ-FLX10"), (9, "Box")]);
+        assert!(super::went(&before, &before).is_empty());
+        assert!(super::went(&before, &s(&[(7, "DDJ-FLX10"), (9, "Box"), (12, "New")])).is_empty());
+        assert_eq!(super::went(&before, &s(&[(9, "Box")])), ["DDJ-FLX10"]);
+        assert_eq!(super::went(&before, &s(&[(11, "DDJ-FLX10"), (9, "Box")])), ["DDJ-FLX10"], "back as another one");
+    }
 
     /// [r35] The housekeeping thread holds `midi` while it connects a controller (CoreMIDI, tens of ms) and then takes
     /// the mapper for the hello bytes. `state()` took them the other way round: a deadlock on a replug, and until then

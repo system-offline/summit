@@ -37,8 +37,8 @@ fun SheetHost() {
         }) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 8.dp)) {
             when (sheet) {
-                is Sheet.Track -> TrackSheet(sheet.i, sheet.playlistId)
-                is Sheet.AddTo -> AddToSheet(sheet.idxs)
+                is Sheet.Track -> TrackSheet(sheet.id, sheet.playlistId, sheet.nth)
+                is Sheet.AddTo -> AddToSheet(sheet.ids)
                 is Sheet.MoveTo -> MoveToSheet(sheet.playlistId, sheet.folderId)
                 is Sheet.FolderActions -> FolderSheet(sheet.id)
                 Sheet.Active -> ActiveSheet()
@@ -58,11 +58,11 @@ private fun SheetItem(icon: ImageVector?, text: String, tint: Color = C.Text, le
 }
 
 @Composable
-private fun TrackSheet(i: Int, playlistId: Int?) {
+private fun TrackSheet(i: String, playlistId: Int?, nth: Int?) {
     val app = LocalApp.current
     val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val liked by app.repo.liked.collectAsStateWithLifecycle()
-    val t = lib.tracks[i]
+    val t = lib[i] ?: run { LaunchedEffect(Unit) { app.sheet = null }; return }  // it left the library meanwhile
     val close = { app.sheet = null }
     Row(Modifier.padding(horizontal = S.Lg, vertical = S.Xs), verticalAlignment = Alignment.CenterVertically) {
         Art(i, 48.dp, corner = 10.dp)
@@ -84,27 +84,25 @@ private fun TrackSheet(i: Int, playlistId: Int?) {
     SheetItem(null, if (on) "Unlike" else "Like", lead = { LikeIcon(on) }) { app.repo.toggleLike(i); close() }
     if (playlistId != null) {
         val p = app.repo.playlist(playlistId)
-        if (p != null && p.kind == "playlist") SheetItem(PI.RemoveBox, "Remove from ${p.name}", C.Magenta) { app.scope.launch { app.repo.remove(p.id, i) }; close() }
+        if (p != null && p.kind == "playlist") SheetItem(PI.RemoveBox, "Remove from ${p.name}", C.Magenta) { app.scope.launch { app.repo.remove(p.id, i, nth) }; close() }
     }
 }
 
 @Composable
-private fun AddToSheet(idxs: List<Int>) {
+private fun AddToSheet(ids: List<String>) {
     val app = LocalApp.current
-    val lib = app.repo.lib.collectAsStateWithLifecycle().value ?: return
     val pls by app.repo.playlists.collectAsStateWithLifecycle()
     val active by app.repo.active.collectAsStateWithLifecycle()
-    val ids = idxs.map { lib.tracks[it].id }
     val mine = pls.filter { it.kind == "playlist" }.sortedByDescending { if (it.id == active) Double.MAX_VALUE else it.updated ?: 0.0 }
-    Text(if (idxs.size == 1) "Add to playlist" else "Add ${idxs.size} songs to…", Modifier.padding(horizontal = S.Lg, vertical = S.Sm), style = MaterialTheme.typography.titleMedium)
-    SheetItem(PI.Add, "New playlist…", C.Cyan) { app.sheet = null; app.dialog = Dialog.NewPlaylist(add = idxs) }
+    Text(if (ids.size == 1) "Add to playlist" else "Add ${ids.size} songs to…", Modifier.padding(horizontal = S.Lg, vertical = S.Sm), style = MaterialTheme.typography.titleMedium)
+    SheetItem(PI.Add, "New playlist…", C.Cyan) { app.sheet = null; app.dialog = Dialog.NewPlaylist(add = ids) }
     LazyColumn(Modifier.heightIn(max = 420.dp)) {
         items(mine, key = { it.id }) { p ->
             val has = ids.all { it in p.ids }
             Row(Modifier.fillMaxWidth().clickable {
                 app.scope.launch {
-                    if (has && idxs.size == 1) { app.repo.remove(p.id, idxs[0]); app.repo.say("Removed from ${p.name}") }
-                    else { val n = app.repo.add(p.id, idxs); app.repo.say(if (n > 0) "Added to ${p.name}" else "Already in ${p.name}") }
+                    if (has && ids.size == 1) { if (app.repo.remove(p.id, ids[0])) app.repo.say("Removed from ${p.name}") }
+                    else app.repo.add(p.id, ids)?.let { n -> app.repo.say(if (n > 0) "Added to ${p.name}" else "Already in ${p.name}") }
                 }
                 app.sheet = null
             }.padding(horizontal = S.Lg, vertical = S.Xs), verticalAlignment = Alignment.CenterVertically) {
@@ -133,7 +131,7 @@ private fun MoveToSheet(playlistId: Int?, folderId: Int?) {
     val banned = f?.let { app.repo.subtree(it.id) }.orEmpty()
     val move = { to: Int? ->
         app.sheet = null
-        if (to != here) app.scope.launch { if (p != null) app.repo.move(p.id, to) else app.repo.moveFolder(f!!.id, to); app.repo.say("Moved $name") }
+        if (to != here) app.scope.launch { if (if (p != null) app.repo.move(p.id, to) else app.repo.moveFolder(f!!.id, to)) app.repo.say("Moved $name") }
     }
     Text("Move $name to…", Modifier.padding(horizontal = S.Lg, vertical = S.Sm), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     SheetItem(PI.Add, "New folder…", C.Cyan) { app.sheet = null; app.dialog = Dialog.NewFolder(movePlaylist = p?.id, moveFolder = f?.id) }
@@ -242,8 +240,8 @@ fun DialogHost() {
             app.scope.launch {
                 val id = app.repo.createFolder(name, d.parent) ?: return@launch
                 when {
-                    d.movePlaylist != null -> { app.repo.move(d.movePlaylist, id); app.repo.say("Moved to $name") }
-                    d.moveFolder != null -> { app.repo.moveFolder(d.moveFolder, id); app.repo.say("Moved to $name") }
+                    d.movePlaylist != null -> if (app.repo.move(d.movePlaylist, id)) app.repo.say("Moved to $name")
+                    d.moveFolder != null -> if (app.repo.moveFolder(d.moveFolder, id)) app.repo.say("Moved to $name")
                 }
             }
             close()
@@ -333,8 +331,8 @@ fun OfflinePanel() {
     if (st.note.isNotEmpty()) Text(st.note, style = MaterialTheme.typography.bodySmall, color = C.Muted)
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (st.running) Chip("Stop", false) { com.willlauer.summit.playback.OfflineSync.stop() }
-        else Chip("Sync now", false) { com.willlauer.summit.playback.OfflineSync.start(summit) }
+        if (st.running) Chip("Stop", false) { com.willlauer.summit.playback.OfflineSync.stop(summit) }
+        else Chip("Sync now", false) { com.willlauer.summit.playback.OfflineSync.start(summit, asked = true) }
     }
 }
 
@@ -371,9 +369,18 @@ fun WifiPanel() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val summit = ctx.applicationContext as com.willlauer.summit.SummitApp
     val st by com.willlauer.summit.data.Lan.state.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val scope = summit.scope  // the app's, not this page's: a sync goes on when Settings is left
     var pairing by remember { mutableStateOf<Pair<String, String>?>(null) }
     var code by remember { mutableStateOf("") }
+    // Android 17 keeps apps off the local network until the user allows it: asked for when it's first needed.
+    var localNet by remember { mutableStateOf(hasLocalNetwork(ctx)) }
+    var then by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val askNet = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        localNet = ok
+        if (ok) then?.invoke() else com.willlauer.summit.data.Lan.say("Summit may not use the local network, so it can't reach the Mac. Allow it in Android's Settings › Apps › Summit › Permissions.")
+        then = null
+    }
+    val withNet = { go: () -> Unit -> if (localNet) go() else { then = go; askNet.launch(LOCAL_NETWORK) } }
     PanelTitle("Wi-Fi sync", line = false)
     if (st.paired) {
         Text("Paired with ${st.name}" + when (st.reachable) { true -> " · on this Wi-Fi"; false -> " · not on this Wi-Fi"; null -> "" },
@@ -393,12 +400,19 @@ fun WifiPanel() {
     Spacer(Modifier.height(8.dp))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {  // wraps on the JM21's narrow screen
         if (st.paired) {
-            Chip(if (st.syncing) "Syncing…" else "Sync now", false) { if (!st.syncing) scope.launch { com.willlauer.summit.data.Lan.sync(summit) } }
-            if (st.confirm > 0 && !st.syncing) Chip("Remove ${st.confirm} and sync", true) { scope.launch { com.willlauer.summit.data.Lan.sync(summit, confirmDeletes = true) } }
+            Chip(if (st.syncing) "Syncing…" else "Sync now", false) { if (!st.syncing) withNet { scope.launch { com.willlauer.summit.data.Lan.sync(summit) } } }
+            if (!localNet) Chip("Allow local network", true) { askNet.launch(LOCAL_NETWORK) }
             if (freshCard && !st.syncing) Chip("Fill this card", true) { scope.launch { com.willlauer.summit.data.Lan.sync(summit, setupCard = true) } }
             Chip("Unpair", false) { com.willlauer.summit.data.Lan.unpair() }
-        } else Chip(if (st.searching) "Looking…" else "Find my Mac", false) { if (!st.searching) scope.launch { com.willlauer.summit.data.Lan.discover(summit) } }
+        } else Chip(if (st.searching) "Looking…" else "Find my Mac", false) { if (!st.searching) withNet { scope.launch { com.willlauer.summit.data.Lan.discover(summit) } } }
     }
+    // It stays put while a sync runs (they start by themselves): an answer given then takes effect right after it.
+    var answered by remember { mutableStateOf(false) }
+    LaunchedEffect(st.syncing) { if (!st.syncing) answered = false }
+    st.ask?.takeIf { st.paired && !answered }?.let { CardQuestion(it) { a ->
+        answered = true
+        scope.launch { com.willlauer.summit.data.Lan.sync(summit, setupCard = freshCard, answer = a); answered = false }
+    } }
     st.found.forEach { f ->
         Spacer(Modifier.height(S.Sm))
         Row(Modifier.fillMaxWidth().hairline().clickable { pairing = f; code = "" }.defaultMinSize(minHeight = 44.dp).padding(vertical = S.Sm), verticalAlignment = Alignment.CenterVertically) {
@@ -427,13 +441,40 @@ fun WifiPanel() {
 }
 
 
+private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+private fun hasLocalNetwork(ctx: android.content.Context) = android.os.Build.VERSION.SDK_INT < 37 ||
+    ctx.checkSelfPermission(LOCAL_NETWORK) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+/** The files a card sync won't remove by itself: which they are, and what to do with them. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CardQuestion(ask: com.willlauer.summit.data.CardAsk, onAnswer: (com.willlauer.summit.data.CardAnswer) -> Unit) {
+    var open by remember(ask) { mutableStateOf(false) }
+    val n = ask.files.size
+    val files = if (n == 1) "1 file" else "$n files"
+    Spacer(Modifier.height(S.Md))
+    Text(if (ask.mine) "This sync would remove $files that Summit put on the card." else
+        "The card has $files that ${if (n == 1) "isn't" else "aren't"} in the Mac's selection, and Summit has no record of putting ${if (n == 1) "it" else "them"} there. Remove ${if (n == 1) "it" else "them"}?",
+        style = MaterialTheme.typography.bodyMedium)
+    Spacer(Modifier.height(S.Sm))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Chip(if (open) "Hide the list" else "Show the list", open) { open = !open }
+        Chip("Remove $files", false) { onAnswer(com.willlauer.summit.data.CardAnswer(ask.files.toSet(), remove = true)) }
+        Chip("Keep ${if (n == 1) "it" else "them"}", false) { onAnswer(com.willlauer.summit.data.CardAnswer(ask.files.toSet(), remove = false)) }
+    }
+    if (open) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).padding(top = S.Sm).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+        ask.files.take(500).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = C.Muted) }
+        if (n > 500) Text("and ${n - 500} more", style = MaterialTheme.typography.bodySmall, color = C.Muted)
+    }
+}
+
 /** Settings › Updates: install the Mac's newer build over Wi-Fi (data/Updater.kt). */
 @Composable
 fun UpdatePanel() {
     val summit = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.willlauer.summit.SummitApp
     val lan by com.willlauer.summit.data.Lan.state.collectAsStateWithLifecycle()
     val st by com.willlauer.summit.data.Updater.state.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val scope = summit.scope  // the app's: a download goes on when Settings is left
     if (!lan.paired) return
     LaunchedEffect(lan.url) { com.willlauer.summit.data.Updater.check(summit) }
     PanelTitle("Updates")
@@ -443,7 +484,7 @@ fun UpdatePanel() {
     if (st.note.isNotEmpty()) Text(st.note, style = MaterialTheme.typography.bodySmall, color = C.Muted)
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (a != null) Chip(if (st.installing) "Installing…" else "Install update", true) { if (!st.installing) scope.launch { com.willlauer.summit.data.Updater.install(summit) } }
+        if (a != null) Chip(if (st.installing) "Installing…" else if (st.confirm != null) "Finish installing" else "Install update", true) { if (!st.installing) scope.launch { com.willlauer.summit.data.Updater.install(summit) } }
         else Chip("Check", false) { scope.launch { com.willlauer.summit.data.Updater.check(summit) } }
     }
 }

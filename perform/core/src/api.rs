@@ -415,10 +415,13 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
                 .name("summit-core-scan".into())
                 .spawn(move || {
                     crate::jobs::utility_priority();
-                    let _ = match folder {
+                    let r = match folder {
                         Some(f) => s.scan_folder_with(f, force),
                         None => s.scan_all_with(force),
                     };
+                    if let Ok(r) = r {
+                        s.follow_up(&r);
+                    }
                 })
                 .map_err(|e| Error::Msg(e.to_string()))?;
             json!(true)
@@ -535,7 +538,7 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
         "analysis.queue_missing" => {
             // {kinds?}: queue what tracks don't have yet (low priority); loudness only where none was imported.
             let kinds: Vec<String> = opt(p, "kinds")?.unwrap_or_else(|| {
-                ["beatgrid", "key", "waveform", "loudness", "structure"].iter().map(|s| s.to_string()).collect()
+                compat::MISSING_KINDS.iter().map(|s| s.to_string()).collect()
             });
             let k: Vec<&str> = kinds.iter().map(String::as_str).collect();
             let n = db.write(|c| compat::queue_missing_analysis(c, &k))?;

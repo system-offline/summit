@@ -24,6 +24,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.willlauer.summit.data.Playlist
+import com.willlauer.summit.data.named
+import com.willlauer.summit.data.reordered
+import com.willlauer.summit.data.slots
 import com.willlauer.summit.ui.C
 import com.willlauer.summit.ui.IconButton
 import com.willlauer.summit.ui.Keys
@@ -42,9 +45,12 @@ fun freshName(taken: Collection<String>, base: String = "New playlist"): String 
     return "$base $n"
 }
 
-/** [ids] with [id] put back at [index] (for Undo after a remove), unless it's already there. */
-fun reinsert(ids: List<String>, id: String, index: Int): List<String> =
-    if (id in ids) ids else ids.toMutableList().apply { add(index.coerceIn(0, size), id) }
+/** Undo of removing the [nth] copy of [id] from [before]: back where it was, unless as many copies are there again. */
+fun putBack(before: List<String>, ids: List<String>, id: String, nth: Int): List<String> {
+    if (ids.count { it == id } >= before.count { it == id }) return ids
+    val at = slots(before).indexOfFirst { it.id == id && it.nth == nth }
+    return ids.toMutableList().apply { add(at.coerceIn(0, size), id) }
+}
 
 /**
  * A field for naming a playlist, focused straight away; Save (or the keyboard's Done) saves, × cancels. [placeholder]
@@ -82,7 +88,7 @@ fun PlaylistsTab(modifier: Modifier) {
     val theirs = playlists.filter { it.id < 0 }
     Column(modifier) {
         if (ui.naming) {
-            val track = ui.pendingNew?.let { lib?.tracks?.getOrNull(it) }
+            val track = lib?.get(ui.pendingNew)
             NameField("", if (track != null) "NEW PLAYLIST WITH “${track.name.uppercase()}”" else "NAME YOUR NEW PLAYLIST", onSave = { name ->
                 val first = ui.pendingNew
                 ui.naming = false; ui.pendingNew = null
@@ -138,25 +144,25 @@ fun PlaylistView(id: Int, s: PerformState, modifier: Modifier) {
     val haptic = LocalHapticFeedback.current
     val playlists by repo.playlists.collectAsStateWithLifecycle()
     val lib = repo.lib.collectAsStateWithLifecycle().value ?: return
-    val p = playlists.firstOrNull { it.id == id } ?: run { LaunchedEffect(Unit) { ui.tab = BrowseTab.Playlists }; return }
+    val p = playlists.named(id) ?: run { LaunchedEffect(Unit) { ui.tab = BrowseTab.Playlists }; return }
     val canEdit = p.id >= 0
     LaunchedEffect(p.id) { if (canEdit) ui.touch(p.id) }
     var renaming by remember { mutableStateOf(false) }
-    var order by remember(p.ids) { mutableStateOf(p.ids.mapNotNull { lib.byId[it] }) }
+    var order by remember(p.ids, lib) { mutableStateOf(slots(p.ids).filter { lib[it.id] != null }) }
     val target = loadTarget(s)
-    val ref = reference(target, s) { d -> Perform.trackOn(d, s)?.let { lib.tracks.getOrNull(it)?.key } }
+    val ref = reference(target, s) { d -> lib[Perform.trackOn(d, s)]?.key }
     val list = rememberLazyListState()
     val reorder = rememberReorderableLazyListState(list) { from, to ->
-        val a = order.indexOf(from.key as? Int ?: return@rememberReorderableLazyListState)
-        val b = order.indexOf(to.key as? Int ?: return@rememberReorderableLazyListState)
+        val a = order.indexOfFirst { it.key == from.key }
+        val b = order.indexOfFirst { it.key == to.key }
         if (a < 0 || b < 0) return@rememberReorderableLazyListState
         order = order.toMutableList().apply { add(b, removeAt(a)) }
         haptic.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
     }
     fun saveOrder() {
         val before = p.ids
-        val ids = order.map { lib.tracks[it].id } + p.ids.filter { lib.byId[it] == null }
-        if (ids != before) scope.launch { repo.reorder(p.id, ids); ui.say("Order saved", undo = { repo.reorder(p.id, before) }) }
+        val ids = reordered(before, order.map { it.id }) { lib[it] != null }
+        if (ids != before) scope.launch { if (repo.reorder(p.id, ids)) ui.say("Order saved", undo = { repo.reorder(p.id, before) }) }
     }
     val dropT = DropTarget.Playlist(p.id)
     val lit = ui.drag != null && ui.over == dropT
@@ -166,7 +172,7 @@ fun PlaylistView(id: Int, s: PerformState, modifier: Modifier) {
         if (renaming) NameField(p.name, "RENAME", onSave = { name ->
             renaming = false
             val old = p.name
-            if (name != old) scope.launch { repo.rename(p.id, name); ui.say("Renamed to “$name”", undo = { repo.rename(p.id, old) }) }
+            if (name != old) scope.launch { if (repo.rename(p.id, name)) ui.say("Renamed to “$name”", undo = { repo.rename(p.id, old) }) }
         }, onCancel = { renaming = false })
         else Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { ui.tab = BrowseTab.Playlists }) { Icon(PI.Back, "All playlists", tint = C.Muted) }
@@ -176,11 +182,10 @@ fun PlaylistView(id: Int, s: PerformState, modifier: Modifier) {
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp), color = C.Muted, maxLines = 1)
             }
             if (canEdit) FlatButton("Delete", {
-                val name = p.name; val idxs = order; val folder = p.folder
+                val name = p.name; val ids = p.ids; val folder = p.folder
                 ui.tab = BrowseTab.Playlists
                 scope.launch {
-                    repo.delete(p.id)
-                    ui.say("Deleted “$name”", undo = { repo.create(name, idxs, folder)?.let { ui.tab = BrowseTab.Open(it) } })
+                    if (repo.delete(p.id)) ui.say("Deleted “$name”", undo = { repo.create(name, ids, folder)?.let { ui.tab = BrowseTab.Open(it) } })
                 }
             }, Modifier.padding(end = 6.dp))
         }
@@ -188,15 +193,15 @@ fun PlaylistView(id: Int, s: PerformState, modifier: Modifier) {
         if (lit) Text("Drop to add to “${p.name}”", Modifier.fillMaxWidth().padding(PanelPad), style = MaterialTheme.typography.labelMedium, color = C.Green)
         if (order.isEmpty()) Empty(if (canEdit) "Empty. Go to TRACKS and tap ＋ on a track, or hold a track and drop it here." else "Nothing from this playlist is on the card.")
         LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(bottom = if (Keys.target != null) Keys.height else 4.dp)) {
-            itemsIndexed(order, key = { _, i -> i }) { k, i ->
-                ReorderableItem(reorder, key = i, enabled = canEdit) { dragging ->
+            itemsIndexed(order, key = { _, x -> x.key }) { _, x ->
+                val i = x.id
+                ReorderableItem(reorder, key = x.key, enabled = canEdit) { dragging ->
                     TrackRow(i, s, target, ref, Modifier.background(if (dragging) C.Raised2 else Color.Transparent), trailing = if (!canEdit) ({}) else ({
                         // ×: remove (with Undo); ≡: hold and drag to reorder
                         Box(Modifier.size(width = 34.dp, height = 44.dp).clickable {
-                            val tid = lib.tracks[i].id
+                            val before = p.ids
                             scope.launch {
-                                repo.remove(p.id, i)
-                                ui.say("Removed “${lib.tracks[i].name}”", undo = { repo.edit(p.id) { ids -> reinsert(ids, tid, k) } })
+                                if (repo.remove(p.id, i, x.nth)) ui.say("Removed “${lib[i]?.name}”", undo = { repo.edit(p.id) { ids -> putBack(before, ids, i, x.nth) } })
                             }
                         }, contentAlignment = Alignment.Center) { Icon(PI.Close, "Remove from playlist", Modifier.size(16.dp), tint = C.Muted) }
                         Box(Modifier.size(width = 34.dp, height = 44.dp).draggableHandle(onDragStopped = { saveOrder() }), contentAlignment = Alignment.Center) {

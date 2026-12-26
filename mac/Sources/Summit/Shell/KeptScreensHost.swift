@@ -519,7 +519,7 @@ extension NSView {
         }
         v.setAccessibilityElement(false)
         v.setAccessibilityHidden(on)
-        if !on { VeiledDrops.shown(v) }
+        if !on { VeiledDrops.shown(v) } else if NSEvent.pressedMouseButtons & 1 != 0 { VeiledDrops.sweep() }   // a drag switched screens on its way: the one left takes no drop
     }
     nonisolated(unsafe) private static var holdKey = 0
     /// [sw-bugs] Keeps a veiled view's layer hidden. AppKit writes its own idea of isHidden into the layer whenever the

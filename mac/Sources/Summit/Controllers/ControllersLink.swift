@@ -81,11 +81,10 @@ struct CtlLinkView: View {
                 }
                 Spacer()
                 Menu {
-                    Button(CtlS.auto) { model.assign(deck: p.summitDeck ?? 0, player: nil) }
-                    Button("A") { model.assign(deck: 0, player: p.number) }
-                    Button("B") { model.assign(deck: 1, player: p.number) }
+                    Button(CtlS.auto) { model.assignAuto(p) }
+                    ForEach(0..<4, id: \.self) { d in Button(performDeckLetter(d)) { model.assign(deck: d, player: p.number) } }
                 } label: {
-                    Text("\(CtlS.lightingDecks): \(p.summitDeck.map { $0 == 0 ? "A" : "B" } ?? "—")").font(Typo.body(11))
+                    Text("\(CtlS.lightingDecks): \(p.summitDeck.map(performDeckLetter) ?? "—")").font(Typo.body(11))
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 FlatButton(CtlS.match, compact: true) { model.match(player: p, library: library) }
