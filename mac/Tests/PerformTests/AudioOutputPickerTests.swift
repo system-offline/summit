@@ -198,6 +198,19 @@ import Testing
         #expect(AudioOutputLogic.autoSwitchTarget(old: [Self.mac], new: [Self.mac, Self.iface], choice: AudioOutputChoice()) == nil)
     }
 
+    /// Picking the device that is ticked already keeps its layout and pairs (and doesn't restart the sound).
+    @Test func pickingTheTickedDeviceKeepsItsPairs() {
+        let (m, _) = model()
+        m.devicesChanged([Self.mac, Self.flx], initial: true)
+        m.choose(Self.flx)
+        m.setPairs(master: 2, phones: 0)
+        let was = m.choice
+        m.choose(Self.flx)
+        #expect(m.choice == was)
+        m.choose(nil)
+        #expect(m.choice == AudioOutputChoice(), "the system default is another pick")
+    }
+
     @Test func menuListsDevicesLayoutAndPairs() {
         let (m, _) = model()
         m.devicesChanged([Self.mac, Self.flx], initial: true)
@@ -223,7 +236,7 @@ import Testing
         #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0, fallback: "DDJ-FLX10 isn't connected")?
             .contains("missing") == true)
         #expect(AudioOutputLogic.status(device: "MacBook Pro Speakers", masterPair: nil, phonesPair: 0,
-                                        fallback: "DDJ-FLX10 won't open: playing on MacBook Pro Speakers until it does") == "MacBook Pro Speakers · picked device won't open")
+                                        fallback: "DDJ-FLX10 won't open: playing on MacBook Pro Speakers until it does") == "picked device won't open · MacBook Pro Speakers", "the warning first: the header cuts the end off")
         #expect(AudioOutputLogic.status(device: "null", masterPair: nil, phonesPair: nil, fallback: nil) == nil)
         #expect(AudioOutputLogic.pairs(channels: 4) == [0, 2] && AudioOutputLogic.pairs(channels: 2) == [0] && AudioOutputLogic.pairs(channels: 7) == [0, 2, 4])
     }

@@ -74,9 +74,10 @@ enum AudioOutputLogic {
         var s = d
         if let m = masterPair { s += " · " + AudioOutS.masterPair(pairLabel(m)) }
         if let p = phonesPair, masterPair != nil { s += " · " + AudioOutS.phonesPair(pairLabel(p)) }
-        if let fallback { s += " · " + (fallback.contains("won't open") ? AudioOutS.wontOpenShort : AudioOutS.fallbackShort) }
+        if let fallback { s = warning(fallback) + " · " + s }   // first: the header cuts the end off
         return s
     }
+    static func warning(_ fallback: String) -> String { fallback.contains("won't open") ? AudioOutS.wontOpenShort : AudioOutS.fallbackShort }
 
     /// The normal player's CoreAudio UID for a player setting: "" = system default (nil),
     /// "perform" = Perform's device, else a UID. [sw-bugs] A device that isn't in `devices` is unplugged: nil (the
@@ -163,7 +164,9 @@ final class AudioOutputModel {
 
     // MARK: choosing
 
+    /// The ticked one again: nothing. (It used to put the layout back to the device's own, and the headphones on the master.)
     func choose(_ d: OutputDeviceEntry?) {
+        guard d?.uid != choice.uid else { return }
         set(AudioOutputChoice.picking(d))
     }
 
