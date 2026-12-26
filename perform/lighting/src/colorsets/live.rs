@@ -80,7 +80,7 @@ pub struct ThemeLive {
     pub retired: Vec<Arc<PreparedShow>>,
     /// [perf] One worker makes the variants for the whole night (started at the first theme, ends with this): no
     /// thread start or venue copy on the render thread per click. Its venue is the one it was started with
-    /// (`reset` on a venue change drops it).
+    /// (`rebind` on a venue change drops it).
     worker: Option<std::sync::mpsc::SyncSender<Job>>,
 }
 
@@ -158,6 +158,13 @@ impl ThemeLive {
                 slot.last = None;
             } else {
                 slot.key = "\u{0}stale".into(); // the edited show's variant is made again (and faded to)
+            }
+        }
+        // chosen and taken back before it was ready: it must not arrive now
+        if slot.pending.as_ref().is_some_and(|(k, _)| k != want_key) {
+            slot.pending = None;
+            if slot.source == "pending" {
+                slot.source = "";
             }
         }
         if slot.key != want_key && !slot.pending.as_ref().is_some_and(|(k, _)| k == want_key) {
@@ -272,10 +279,18 @@ impl ThemeLive {
         }
     }
 
-    /// The venue changed: everything prepared against the old one goes.
-    pub fn reset(&mut self) {
+    /// The venue changed: the variants playing are put on the new rig at once (never the shows' own colours in
+    /// between), and made again for it off this thread. Allocates, like the rest of a venue change.
+    pub fn rebind(&mut self, venue: &Venue) {
         self.worker = None; // [perf] made against the old venue: the next theme starts one on the new venue
-        self.slots.clear();
         self.looks.clear();
+        let on = |s: &Arc<PreparedShow>| Arc::new(PreparedShow::new(s.compiled.show.clone(), venue));
+        for slot in &mut self.slots {
+            slot.cur = slot.cur.as_ref().map(|(hi, lo)| (on(hi), on(lo)));
+            slot.prev = None;
+            slot.fade = 1.0;
+            slot.pending = None;
+            slot.px = EnergyPx::default();
+        }
     }
 }

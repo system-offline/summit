@@ -130,14 +130,97 @@ pub unsafe extern "C" fn pe_light_call(h: *const PEEngine, method: *const c_char
                 Err(e) => return into_c_string(err(format!("params JSON: {e}"))),
             }
         };
-        let r = {
-            let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
-            call(&mut l, &m, &params)
-        };
+        let r = dispatch(p, &m, &params);
         into_c_string(match r {
             Ok(v) => ok(v),
             Err(e) => err(e),
         })
+    })
+}
+
+fn lock(p: &PEEngine) -> std::sync::MutexGuard<'_, LightState> {
+    p.light.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The lighting lock is what every screen refresh and most controls wait for, so nothing slow runs under it: methods
+/// that read shows, check them or render strips work before it is taken, and overrides (a blackout or strobe pad)
+/// don't need it at all.
+fn dispatch(p: &PEEngine, m: &str, a: &Value) -> R {
+    match m {
+        "override.press" | "override.toggle" | "override.release" | "override.release_all" => {
+            if let Some(q) = crate::lighting::quick(p) {
+                q.send(override_cmd(m, a)?);
+                return Ok(Value::Null);
+            }
+        }
+        // files and computing only
+        "show.strip" | "show.versions" | "energy.low" | "energy.measure" | "blocks.catalog" | "blocks2.catalog" | "pixel.catalog" | "pixel.venue"
+        | "colorsets.realise" | "colorsets.pool" | "colorsets.sample_pair" | "scene.list" | "scene.get" | "scene.save" | "scene.delete" | "stack.list"
+        | "stack.get" | "stack.save" | "stack.delete" | "profiles.list" | "profile.save" | "profile.delete" => return call(&mut LightState::default(), m, a),
+        _ if ["dropsync.", "accents.", "schemes.", "rows.", "ideas."].iter().any(|x| m.starts_with(x)) => return call(&mut LightState::default(), m, a),
+        "colorsets.list" => {
+            let mut only = LightState { theme: lock(p).theme.clone(), ..Default::default() };
+            return call(&mut only, m, a);
+        }
+        "colorsets.variant" => {
+            let venue = lock(p).system.as_ref().map(|s| s.venue());
+            return crate::lighting_colorsets::variant(a, venue.as_deref());
+        }
+        "control.check" => {
+            if lock(p).system.is_none() {
+                return Ok(json!(false));
+            }
+            let Some(ports) = crate::lighting_control::input_ports() else { return Ok(json!(false)) };
+            return Ok(json!(crate::lighting_control::check(&mut lock(p), &ports)));
+        }
+        "show.regenerate_section" => return regenerate_section(p, a),
+        "show.restore" | "show.adopt_generated" => {
+            let id = s_arg(a, "track_id")?;
+            let show = if m == "show.restore" {
+                perform_lighting::edit::restore_version(id, s_arg(a, "version")?)?
+            } else {
+                perform_lighting::edit::adopt_generated(id)?
+            };
+            let mut l = lock(p);
+            l.live.shows.remove(id);
+            preview(&l, &show);
+            drop(l);
+            return Ok(to(&show));
+        }
+        _ if m.starts_with("show.") && m != "show.close" => open_editor(p, a)?,
+        _ => {}
+    }
+    call(&mut lock(p), m, a)
+}
+
+/// Read the show an editor call is about before the lock is taken (nothing to do when it is open).
+fn open_editor(p: &PEEngine, a: &Value) -> Result<(), String> {
+    let id = s_arg(a, "track_id")?;
+    let reload = a.get("reload").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !reload && lock(p).live.shows.contains_key(id) {
+        return Ok(());
+    }
+    let e = ShowEditor::open(id)?;
+    let mut l = lock(p);
+    if reload {
+        l.live.shows.insert(id.to_string(), e);
+    } else {
+        l.live.shows.entry(id.to_string()).or_insert(e);
+    }
+    Ok(())
+}
+
+fn override_cmd(m: &str, p: &Value) -> Result<LiveCmd, String> {
+    Ok(match m {
+        "override.press" | "override.toggle" => {
+            let ov: Override = de(arg(p, "override").unwrap_or(p), "override")?;
+            if ov.id.trim().is_empty() {
+                return Err("override needs an id".into());
+            }
+            if m == "override.press" { LiveCmd::Press(ov) } else { LiveCmd::Toggle(ov) }
+        }
+        "override.release" => LiveCmd::Release(s_arg(p, "id")?.to_string()),
+        _ => LiveCmd::ReleaseAll { fade_ms: p.get("fade_ms").and_then(|v| v.as_f64()).map(|v| v as f32) },
     })
 }
 
@@ -150,7 +233,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> R {
         "show" => show_call(l, m, p),
         "venue" | "profile" | "profiles" => venue_call(l, m, p),
         "control" => crate::lighting_control::call(l, m, p),
-        "dropsync" => crate::lighting_dropsync::call(l, m, p), // [dropsync]
+        "dropsync" => crate::lighting_dropsync::call(m, p), // [dropsync]
         "energy" => crate::lighting_energy::call(l, m, p), // [energy]
         "colorsets" => crate::lighting_colorsets::call(l, m, p), // [colorsets]
         "pixel" => crate::lighting_pixels::call(l, m, p), // [pixels]
@@ -214,23 +297,8 @@ fn live_call(l: &mut LightState, m: &str, p: &Value) -> R {
             let s = sys(l)?;
             Ok(s.with_status(|st| to(&st.live)))
         }
-        "override.press" | "override.toggle" => {
-            let ov: Override = de(arg(p, "override").unwrap_or(p), "override")?;
-            if ov.id.trim().is_empty() {
-                return Err("override needs an id".into());
-            }
-            let s = sys(l)?;
-            s.send(if m == "override.press" { LiveCmd::Press(ov) } else { LiveCmd::Toggle(ov) });
-            Ok(Value::Null)
-        }
-        "override.release" => {
-            let id = s_arg(p, "id")?.to_string();
-            sys(l)?.send(LiveCmd::Release(id));
-            Ok(Value::Null)
-        }
-        "override.release_all" => {
-            let fade = p.get("fade_ms").and_then(|v| v.as_f64()).map(|v| v as f32);
-            sys(l)?.send(LiveCmd::ReleaseAll { fade_ms: fade });
+        "override.press" | "override.toggle" | "override.release" | "override.release_all" => {
+            sys(l)?.send(override_cmd(m, p)?);
             Ok(Value::Null)
         }
         "fog.settings" => {
@@ -397,9 +465,6 @@ fn show_call(l: &mut LightState, m: &str, p: &Value) -> R {
     let want_show = p.get("return_show").and_then(|v| v.as_bool()).unwrap_or(true);
     match m {
         "show.open" => {
-            if p.get("reload").and_then(|v| v.as_bool()).unwrap_or(false) {
-                l.live.shows.remove(&id);
-            }
             let e = editor(l, &id)?;
             Ok(json!({"show": e.show, "state": e.result(None)}))
         }
@@ -461,62 +526,59 @@ fn show_call(l: &mut LightState, m: &str, p: &Value) -> R {
             Ok(v)
         }
         "show.versions" => Ok(to(&perform_lighting::edit::versions(&id))),
-        "show.restore" => {
-            let v = s_arg(p, "version")?;
-            let show = perform_lighting::edit::restore_version(&id, v)?;
-            l.live.shows.remove(&id);
-            preview(l, &show);
-            Ok(to(&show))
-        }
-        "show.adopt_generated" => {
-            let show = perform_lighting::edit::adopt_generated(&id)?;
-            l.live.shows.remove(&id);
-            preview(l, &show);
-            Ok(to(&show))
-        }
-        "show.regenerate_section" => {
-            // Slow path when the analysis isn't cached (decodes the track): call off the main thread.
-            let section = arg(p, "section")?.as_u64().ok_or("section must be a number")? as usize;
-            let params = match p.get("params") {
-                Some(Value::String(s)) => s.clone(),
-                Some(v @ Value::Object(_)) => v.to_string(),
-                _ => String::new(),
-            };
-            let base = editor(l, &id)?.show.clone();
-            let analysis = match perform_lighting::edit::load_analysis(&id) {
-                Some(a) => a,
-                None => {
-                    let path = base.meta.track_path.clone().ok_or("the show has no track path to analyse")?;
-                    let req = perform_lighting::analysis::AnalysisRequest {
-                        track_id: id.clone(),
-                        path,
-                        bpm: base.meta.bpm,
-                        beat_offset_ms: base.meta.beat_offset_ms,
-                        duration_ms: base.meta.duration_ms,
-                    };
-                    let a = perform_lighting::analysis::analyze(&req, &|_| {}, &std::sync::atomic::AtomicBool::new(false))?;
-                    let _ = perform_lighting::edit::save_analysis(&a);
-                    a
-                }
-            };
-            let mut gp = if params.is_empty() {
-                perform_lighting::generate::GenParams::preset(if base.meta.style.is_empty() { "club" } else { &base.meta.style })
-            } else {
-                perform_lighting::generate::GenParams::parse(&params).0
-            };
-            // a different look than before unless the caller pinned the seed
-            if !params.contains("\"seed\"") {
-                gp.seed = base.meta.seed.wrapping_add(1 + section as u64);
-            }
-            let generated = perform_lighting::generate::generate_with(&analysis, &gp);
-            let e = editor(l, &id)?;
-            let r = e.apply(&EditOp::RegenerateSection { section, from: Box::new(generated) })?;
-            let show = e.show.clone();
-            preview(l, &show);
-            Ok(json!({"state": r, "seed": gp.seed, "show": if want_show { to(&show) } else { Value::Null }}))
-        }
         _ => Err(format!("unknown method {m:?}")),
     }
+}
+
+/// Generate one section of a show again: analysis and generation outside the lock, the edit under it.
+fn regenerate_section(p: &PEEngine, a: &Value) -> R {
+    let id = s_arg(a, "track_id")?.to_string();
+    let want_show = a.get("return_show").and_then(|v| v.as_bool()).unwrap_or(true);
+    // Slow path when the analysis isn't cached (decodes the track): call off the main thread.
+    let section = arg(a, "section")?.as_u64().ok_or("section must be a number")? as usize;
+    let params = match a.get("params") {
+        Some(Value::String(s)) => s.clone(),
+        Some(v @ Value::Object(_)) => v.to_string(),
+        _ => String::new(),
+    };
+    open_editor(p, a)?;
+    let base = editor(&mut lock(p), &id)?.show.clone();
+    let analysis = match perform_lighting::edit::load_analysis(&id) {
+        Some(a) => a,
+        None => {
+            let path = base.meta.track_path.clone().ok_or("the show has no track path to analyse")?;
+            let req = perform_lighting::analysis::AnalysisRequest {
+                track_id: id.clone(),
+                path,
+                bpm: base.meta.bpm,
+                beat_offset_ms: base.meta.beat_offset_ms,
+                duration_ms: base.meta.duration_ms,
+            };
+            let an = perform_lighting::analysis::analyze(&req, &|_| {}, &std::sync::atomic::AtomicBool::new(false))?;
+            let _ = perform_lighting::edit::save_analysis(&an);
+            an
+        }
+    };
+    let mut gp = if params.is_empty() {
+        perform_lighting::generate::GenParams::preset(if base.meta.style.is_empty() { "club" } else { &base.meta.style })
+    } else {
+        perform_lighting::generate::GenParams::parse(&params).0
+    };
+    // a different look than before unless the caller pinned the seed
+    if !params.contains("\"seed\"") {
+        gp.seed = base.meta.seed.wrapping_add(1 + section as u64);
+    }
+    let generated = perform_lighting::generate::generate_with(&analysis, &gp);
+    let mut l = lock(p);
+    let e = editor(&mut l, &id)?;
+    if e.show.sections != base.sections {
+        return Err("the show's sections changed meanwhile: try again".into());
+    }
+    let r = e.apply(&EditOp::RegenerateSection { section, from: Box::new(generated) })?;
+    let show = e.show.clone();
+    preview(&l, &show);
+    drop(l);
+    Ok(json!({"state": r, "seed": gp.seed, "show": if want_show { to(&show) } else { Value::Null }}))
 }
 
 // ------------------------------------------------------------------ venue editor

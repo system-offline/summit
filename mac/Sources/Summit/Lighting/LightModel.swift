@@ -386,7 +386,8 @@ final class LightModel {
     @ObservationIgnored private var workerUsers = 0
     @ObservationIgnored private var workerIdle: Task<Void, Never>?
     @ObservationIgnored private var importTask: Task<Void, Never>?
-    @ObservationIgnored private var cancelGenerate = false
+    /// The generations under way: each is stopped by itself, a new one never restarts a stopped one.
+    @ObservationIgnored private var generateRuns: [LightGenRun] = []
     @ObservationIgnored var screenVisible = false
 
     static let isSnapshot = CommandLine.arguments.contains("--snapshot")
@@ -640,14 +641,14 @@ final class LightModel {
         fps = 0; renderMicros = 0; outputOK = false; outputError = nil; outputName = nil
         deckLight = Array(repeating: .none, count: Lighting.decks); deckWeight = Array(repeating: 0, count: Lighting.decks)
         mix = LightMixState()
-        building = false; buildHeld = false; sourceStatus = nil
+        building = false; buildHeld = false; sourceStatus = nil; rigWaiting = nil
         stopPolling()
     }
 
     /// Summit is quitting: the rig goes dark instead of holding its last frame. At most a second, so a stuck interface
     /// can't hold up the quit. With another DJ's players as the source the rig is theirs: left as it is.
     func goDarkForQuit(wait: Double = 1) {
-        guard isOn, source == .engine, let l = engine?.lighting else { return }
+        guard isOn, source == .engine || sourceStatus?.following == .engine, let l = engine?.lighting else { return }
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInteractive).async {
             l.disable()
@@ -659,11 +660,19 @@ final class LightModel {
 
     /// [rig] The chosen rig changed (another venue, or its file): the running lights take it over without a restart
     /// (the output, holds and overrides stay); the stage is rebuilt on it.
+    /// A rig without lights yet (just made) doesn't take the running lights: they stay on the rig they are on until
+    /// it has its first one (`rigWaiting`, said in the Rig tab).
     func useRig() {
         rigRevision += 1
+        rigWaiting = nil
         if let l = liveLighting, let e = engine {
+            let want = LightRigPrefs.name
+            if let now = venue, now.name != want, !now.fixtures.isEmpty, LightRigFile.load(want)?.fixtures.isEmpty == true {
+                rigWaiting = now.name
+                return
+            }
             do {
-                try l.useVenue(LightRigPrefs.name)
+                try l.useVenue(want)
                 venue = l.venue() ?? venue
                 liveSource = VizEngineSource(engine: e)
                 return
@@ -672,6 +681,8 @@ final class LightModel {
     }
     /// Bumped when the rig or its file changes (the stage's demo redraws on it).
     private(set) var rigRevision = 0
+    /// The rig the running lights stay on while the chosen one has no lights yet (nil = they are on the chosen one).
+    private(set) var rigWaiting: String?
 
     func toggle() { isOn ? turnOff() : turnOn() }
 
@@ -732,7 +743,8 @@ final class LightModel {
         // A show bound right as a load finished can land on the previous load generation (the engine then drops it
         // and plays the autoloop): rebind once per second while a deck with a saved show is on its autoloop.
         let perf = PerformModel.shared
-        for d in 0..<Lighting.decks where dl[d] == .autoloop {
+        // Also a deck with no light at all: filled by an instant double with "Without a show: Dark".
+        for d in 0..<Lighting.decks where dl[d] == .autoloop || dl[d] == .none {
             guard d < perf.trackIDs.count, let id = perf.trackIDs[d], shows[id] != nil, perf.decks[d].loaded else { continue }
             let now = Date().timeIntervalSince1970
             if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
@@ -741,7 +753,7 @@ final class LightModel {
             : darkReason()   // [perf] the stage's "why dark" line, updated here (4 Hz) only when it changes
         if dark != darkText { darkText = dark }
         applyGridFollow()   // [dropsync]
-        LightRigModel.shared.deckPlaying(perf.decks.contains { $0.playing })   // [rig]
+        LightRigModel.shared.deckPlaying(musicPlaying)   // [rig]
         refreshLive(e.lighting)
         let w = (0..<Lighting.decks).map { (Double(f.weight($0)) * 20).rounded() / 20 }
         if w != deckWeight { deckWeight = w }
@@ -757,7 +769,32 @@ final class LightModel {
             if (openError ?? s.output_error) != outputError { outputError = openError ?? s.output_error }
             if s.autoloops != autoloops, !s.autoloops.isEmpty { autoloops = s.autoloops }
         }
-        if screenVisible, Int(Date().timeIntervalSince1970 * 4) % 8 == 0 { refreshDevices() }
+        if Int(Date().timeIntervalSince1970 * 4) % 8 == 0 {
+            if screenVisible { refreshDevices() }
+            checkControlSurface(e.lighting)
+        }
+    }
+
+    /// Music is playing: on one of Summit's decks, or on a player the lights follow over Pro DJ Link.
+    var musicPlaying: Bool {
+        if PerformModel.shared.decks.contains(where: { $0.playing }) { return true }
+        guard let l = liveLighting else { return false }
+        return Self.linkPlaying(source: source, following: sourceStatus?.following, clockDeck: l.liveFrame().clockDeck)
+    }
+    /// The light clock runs on a deck that isn't Summit's: a player on the link is playing.
+    nonisolated static func linkPlaying(source: Lighting.Source, following: Lighting.Source?, clockDeck: Int?) -> Bool {
+        source == .prodjlink && following != .engine && clockDeck != nil
+    }
+
+    @ObservationIgnored private var controlChecking = false
+    /// A lighting surface plugged in mid-set connects, an unplugged one lets go of what it held. One check at a time.
+    private func checkControlSurface(_ l: Lighting) {
+        guard !controlChecking, !Self.isSnapshot, !Self.outputLockedForTests else { return }
+        controlChecking = true
+        Task.detached(priority: .utility) {
+            l.checkControl()
+            await MainActor.run { LightModel.shared.controlChecking = false }
+        }
     }
 
     func refreshDevices() {
@@ -880,9 +917,16 @@ final class LightModel {
         holdIDs = []; holding = false
     }
 
+    /// Every light of the rig into `darkBuffer`.
+    private func readFixtures() -> Int {
+        let want = Self.fixtureRoom(venue?.fixtures.count ?? 0)
+        if darkBuffer.count < want { darkBuffer = Array(repeating: LightFixture(), count: want) }
+        return fixtures(into: &darkBuffer)
+    }
+    nonisolated static func fixtureRoom(_ lights: Int) -> Int { max(32, lights) }
+
     private func rememberLook() {
-        if darkBuffer.isEmpty { darkBuffer = Array(repeating: LightFixture(), count: 32) }
-        let n = fixtures(into: &darkBuffer)
+        let n = readFixtures()
         for f in darkBuffer.prefix(n) where f.intensity > 0.02 {
             lastLook[f.id] = Self.color(f)
         }
@@ -954,8 +998,7 @@ final class LightModel {
     /// A plain reason when the rig is dark while lighting is on, nil when something is lit.
     func darkReason() -> String? {
         guard isOn else { return nil }
-        if darkBuffer.isEmpty { darkBuffer = Array(repeating: LightFixture(), count: 32) }
-        let n = fixtures(into: &darkBuffer)
+        let n = readFixtures()
         var lit = false
         for f in darkBuffer.prefix(n) where f.intensity > 0.02 {
             lit = true
@@ -1158,6 +1201,7 @@ final class LightModel {
         showsRevision += 1
         badgesChanged()
         rebind(id)
+        liveLighting?.showsChanged()
     }
 
     private func badgesChanged() {
@@ -1208,17 +1252,25 @@ final class LightModel {
     /// waits while a deck plays. A track is listened to once: its frames are kept (data/cache/sections).
     static let sectionsSeparateMax = 3
 
+    /// Shows edited by hand: with several tracks they are left as they are, and the message says so. For one track the
+    /// new show replaces it (it was asked for by name); the edited one is kept in its menu's Earlier Versions.
     func generate(_ ids: [String], params given: LightGenParams? = nil, newVariation: Bool = false) {
         guard let app else { return }
-        let todo = ids.filter { jobs[$0] == nil }
-        guard !todo.isEmpty else { return }
-        dismissGenerateDone()
+        let idle = ids.filter { jobs[$0] == nil }
+        guard !idle.isEmpty else { return }
         var previous: [String: Data] = [:]
-        for id in todo { previous[id] = try? Data(contentsOf: Self.showsDir.appendingPathComponent("\(id).json")) }
+        for id in idle { previous[id] = LightShowFiles.data(id) }
+        let todo = idle.count > 1 ? idle.filter { !(previous[$0].map(LightShowFiles.isEdited) ?? false) } : idle
+        let kept = idle.count - todo.count
+        guard !todo.isEmpty else {
+            app.toasts.show(L("light.gen.allEdited", en: "You edited all {n} of these shows by hand, so they stay as they are. To replace one, regenerate it by itself.", ["n": kept]))
+            return
+        }
+        dismissGenerateDone()
         for id in todo { jobs[id] = LightJobUI(progress: 0, label: L("light.job.queued", en: "Queued")) }
         activeGenerateID = todo.first
         generateProgress = (0, todo.count)
-        cancelGenerate = false
+        let run = LightGenRun()
         let worker: Engine
         do { worker = try acquireWorker() } catch {
             for id in todo { jobs[id] = nil }
@@ -1227,9 +1279,12 @@ final class LightModel {
             app.toasts.error(L("light.err.worker", en: "Couldn't start the show generator: {e}", ["e": error.localizedDescription]))
             return
         }
-        Task { [weak self] in
+        generateRuns.append(run)
+        run.task = Task { [weak self] in
             guard let self else { return }
+            defer { self.generateRuns.removeAll { $0 === run } }
             var ok = 0
+            var finished: [String: Data?] = [:]   // each new show's digest, for its undo
             var lastError: String?
             var recent: [[String]] = []   // [ideas] the previous tracks' signature ideas: a set gets different ones
             var recentSchemes: [[String]] = []   // [schemes] … and their schemes
@@ -1237,7 +1292,7 @@ final class LightModel {
             var unheard: [String] = []   // [songform2] made without the section model, which would listen with stems
             let batch = todo.count > Self.sectionsSeparateMax
             for (k, id) in todo.enumerated() {
-                if self.cancelGenerate { self.jobs[id] = nil; continue }
+                if run.stopped { self.jobs[id] = nil; continue }
                 self.activeGenerateID = id
                 self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analyzing…"))
                 do {
@@ -1286,13 +1341,15 @@ final class LightModel {
                         }
                     }
                     if batch, job.model_pending == true { unheard.append(id) }
-                    Self.adoptGenerated(id, since: started)
+                    try await Self.adoptGenerated(id, since: started, replacing: previous[id], with: worker.lighting)
+                    let now = await Task.detached(priority: .userInitiated) { LightShowFiles.digest(LightShowFiles.data(id)) }.value
+                    finished.updateValue(now, forKey: id)
                     if let r = LightIdeasReport.load(id) { recent.append(r.picked.filter(\.signature).map(\.id)) }
                     recentSchemes.append(LightIdeasReport.schemes(id))
                     if let m = LightMotif.id(id) { recentMotifs.append(m) }
                     ok += 1
                 } catch {
-                    lastError = (error as? LightError)?.message ?? error.localizedDescription
+                    if !run.stopped { lastError = (error as? LightError)?.message ?? error.localizedDescription }
                 }
                 self.jobs[id] = nil
                 self.generateProgress = (k + 1, todo.count)
@@ -1300,9 +1357,10 @@ final class LightModel {
             }
             self.activeGenerateID = nil
             self.generateProgress = nil
-            let listen = self.cancelGenerate ? [] : unheard
-            self.finishGenerate(todo: todo, ok: ok, error: lastError, previous: previous, listening: listen.count)
-            if !listen.isEmpty { await self.listenPass(listen, worker: worker) }
+            let listen = run.stopped ? [] : unheard
+            self.finishGenerate(todo: todo, ok: ok, error: lastError, previous: previous, made: finished, listening: listen.count, kept: kept, stopped: run.stopped,
+                                far: await LightSyncModel.shared.stillOff(todo).count)
+            if !listen.isEmpty { await self.listenPass(listen, worker: worker, run: run) }
             self.releaseWorker()
         }
     }
@@ -1314,7 +1372,7 @@ final class LightModel {
     /// show as it is; no new track starts while a deck plays.
     static let listenWide = 2
 
-    private func listenPass(_ ids: [String], worker: Engine) async {
+    private func listenPass(_ ids: [String], worker: Engine, run: LightGenRun) async {
         guard let app else { return }
         let made = Dictionary(uniqueKeysWithValues: ids.map { ($0, Self.showStamp($0)) })
         listenProgress = LightListenProgress(done: 0, total: ids.count)
@@ -1326,13 +1384,13 @@ final class LightModel {
             var queue = ids.makeIterator()
             var running = 0
             while true {
-                while running < Self.listenWide, !cancelGenerate, !gaveUp {
+                while running < Self.listenWide, !run.stopped, !gaveUp {
                     // never mid-mix: the separation is seconds of GPU a track
                     if PerformBackgroundHold.shared.held {
                         if running > 0 { break }   // let the one in flight finish, then wait here
                         listenProgress?.spent += Date().timeIntervalSince(clock)
                         listenProgress?.held = true
-                        while PerformBackgroundHold.shared.held, !cancelGenerate { try? await Task.sleep(for: .seconds(1)) }
+                        while PerformBackgroundHold.shared.held, !run.stopped { try? await Task.sleep(for: .seconds(1)) }
                         listenProgress?.held = false
                         clock = Date()
                         continue
@@ -1362,7 +1420,7 @@ final class LightModel {
         listenProgress = nil
         if gaveUp {
             app.toasts.error(L("light.listen.failed", en: "The section model couldn't listen: {e}. The shows stay as they are.", ["e": note ?? "?"]))
-        } else if cancelGenerate, pr.done < pr.total {
+        } else if run.stopped, pr.done < pr.total {
             app.toasts.show(L("light.listen.stopped", en: "Section model stopped after {d} of {n} tracks ({c} shows changed). The other shows stay as they are.", ["d": pr.done, "n": pr.total, "c": pr.changed]))
         } else {
             app.toasts.show(L("light.listen.done", en: "Section model listened to {n} tracks: {c} shows got new sections", ["n": pr.total - failed, "c": pr.changed]))
@@ -1400,11 +1458,13 @@ final class LightModel {
                     if m.jobs[id] != nil { m.jobs[id] = LightJobUI(progress: Double(max(0.02, p)), label: LightJobUI.label(stage: stage)) }
                 }
             }
-            Self.adoptGenerated(id, since: started)
+            try await Self.adoptGenerated(id, since: started, replacing: before, with: wl)
+            refined[id] = await Task.detached(priority: .utility) { (LightShowFiles.digest(before), LightShowFiles.digest(LightShowFiles.data(id))) }.value
             guard job.model_used == true else { return .failed(job.model_note) }
             SecfuseDeckLoad.loaded(id)   // the library's sections and auto cues follow (the frames are kept: no second listen)
             return .listened(changed: Self.sectionsDiffer(before, try? Data(contentsOf: url)))
         } catch {
+            if Task.isCancelled { return .skipped }
             return .failed((error as? LightError)?.message ?? error.localizedDescription)
         }
     }
@@ -1419,71 +1479,127 @@ final class LightModel {
     }
 
     /// A show with timeline edits (builds…) keeps the edit and the engine puts a new generation aside as
-    /// `<id>.generated.json`. Generating from here is an explicit ask, so the new show becomes active (undo restores).
-    nonisolated static func adoptGenerated(_ id: String, since: Date) {
-        let fm = FileManager.default
+    /// `<id>.generated.json`. Generating from here is an explicit ask, so the new show becomes active and the edited one
+    /// is archived. Edited again while it was generating (`replacing` is the show it started from): the edit wins.
+    nonisolated static func adoptGenerated(_ id: String, since: Date, replacing before: Data?, with l: Lighting) async throws {
         let gen = showsDir.appendingPathComponent("\(id).generated.json")
-        guard let m = (try? fm.attributesOfItem(atPath: gen.path))?[.modificationDate] as? Date, m >= since.addingTimeInterval(-1) else { return }
-        let active = showsDir.appendingPathComponent("\(id).json")
-        _ = try? fm.replaceItemAt(active, withItemAt: gen)
+        guard let m = (try? FileManager.default.attributesOfItem(atPath: gen.path))?[.modificationDate] as? Date, m >= since.addingTimeInterval(-1) else { return }
+        guard LightShowFiles.data(id) == before else {
+            throw LightError.edited
+        }
+        try await Task.detached(priority: .userInitiated) { _ = try l.adoptGeneratedShow(trackId: id) }.value
     }
 
-    private func finishGenerate(todo: [String], ok: Int, error: String?, previous: [String: Data], listening: Int = 0) {
+    private func finishGenerate(todo: [String], ok: Int, error: String?, previous: [String: Data], made: [String: Data?], listening: Int = 0, kept: Int = 0, stopped: Bool = false, far: Int = 0) {
         guard let app else { return }
         if ok == 0 {
+            if stopped, error == nil {
+                app.toasts.show(L("light.gen.stopped", en: "Stopped: no light show was changed"))
+                return
+            }
             let msg = L("light.gen.failed", en: "Light show not generated: {e}", ["e": error ?? "?"])
             setGenerateDone(LightGenDone(ok: 0, total: todo.count, trackID: todo.count == 1 ? todo.first : nil, message: msg, isError: true))
             app.toasts.error(msg)
             return
         }
         let title = todo.count == 1 ? (app.library.track(id: todo[0])?.title ?? "") : ""
-        let msg = todo.count == 1
+        var msg = todo.count == 1
             ? L("light.gen.done1", en: "Light show ready: {t}", ["t": title])
             : listening > 0
             ? L("light.gen.doneListen", en: "{n} light shows ready. The section model now listens to {k} tracks ({t}) and refines their sections.",
                 ["n": ok, "k": listening, "t": LightListenProgress.duration(Double(listening) * LightListenProgress.guess)])
             : L("light.gen.doneN", en: "{n} light shows ready", ["n": ok])
+        if todo.count == 1, let was = previous[todo[0]], LightShowFiles.isEdited(was) { msg += ". " + Self.editedKeptText }
+        if far > 0 { msg += ". " + LightSyncModel.tooFar(far) }
+        if kept > 0 { msg += ". " + Self.leftAlone(kept) }
         setGenerateDone(LightGenDone(ok: ok, total: todo.count, trackID: todo.count == 1 ? todo.first : nil, message: msg, isError: false))
-        let replaced = previous.filter { $0.value != nil }
         // [seeds] ⌘Z (Edit › Undo) brings the replaced shows back, like the toast's Undo
-        app.lightUndo.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restore(previous, ids: todo) } }
-        app.lightUndo.setActionName(L("light.undo.gen", en: "Generate Light Show"))
-        if !replaced.isEmpty {
-            app.toasts.show(msg, undoing: app.lightUndo)
-        } else if app.router.screen != .lighting {
+        let undo = showsChanged(made, from: previous, name: L("light.undo.gen", en: "Generate Light Show"))
+        if previous.isEmpty, kept == 0, app.router.screen != .lighting {
             app.toasts.show(msg, action: L("light.open", en: "Open")) { [weak self] in
                 self?.selectedID = todo.first
                 app.router.go(.lighting)
             }
         } else {
-            app.toasts.show(msg, undo: { [weak self] in self?.restore(previous, ids: todo) })
+            app.toasts.show(msg, undo: undo)
         }
     }
 
-    /// Put back show files as they were (nil = no show).
-    private func restore(_ previous: [String: Data], ids: [String]) {
-        try? FileManager.default.createDirectory(at: Self.showsDir, withIntermediateDirectories: true)
-        for id in ids {
-            let url = Self.showsDir.appendingPathComponent("\(id).json")
-            if let d = previous[id] { try? d.write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
+    static var editedKeptText: String { L("light.gen.editedKept", en: "The one you edited is in its right-click menu, under Earlier Versions") }
+    static func leftAlone(_ n: Int) -> String {
+        n == 1 ? L("light.gen.left1", en: "1 show you edited by hand was left as it is") : L("light.gen.leftN", en: "{n} shows you edited by hand were left as they are", ["n": n])
+    }
+
+    /// Show files just changed: one ⌘Z step, and the message's own Undo (returned), which takes back these files and
+    /// nothing else whatever was done since. Either way a show changed again in the meantime is left alone, and said so.
+    func showsChanged(_ ids: [String], from before: [String: Data], name: String) -> @MainActor () -> Void {
+        showsChanged(Dictionary(uniqueKeysWithValues: ids.map { ($0, LightShowFiles.digest(LightShowFiles.data($0))) }), from: before, name: name)
+    }
+
+    /// `after`: the digest of each show as the action left it (nil = no show).
+    private func showsChanged(_ after: [String: Data?], from before: [String: Data], name: String) -> @MainActor () -> Void {
+        guard let um = app?.lightUndo, !after.isEmpty else { return {} }
+        return LightUndoStep.add(to: um, name: name) { [weak self] step in
+            self?.putShows(before, replacing: after, name: name, redo: step == .command)
+        }
+    }
+
+    private func putShows(_ want: [String: Data], replacing after: [String: Data?], name: String, redo: Bool) {
+        var was: [String: Data] = [:]
+        var mine: [String] = []
+        for (id, left) in after {
+            let now = LightShowFiles.data(id), d = LightShowFiles.digest(now)
+            guard d == left || (refined[id].map { $0.from == left && $0.to == d } ?? false) else { continue }
+            was[id] = now
+            mine.append(id)
+            LightShowFiles.write(id, want[id])
             updateShow(id)
         }
+        if redo, !mine.isEmpty { _ = showsChanged(mine, from: was, name: name) }
+        let left = after.count - mine.count
+        if left > 0 {
+            app?.toasts.show(after.count == 1
+                ? L("light.undo.changed1", en: "Not undone: this show has changed since. Earlier Versions in its right-click menu has the old one.")
+                : L("light.undo.changedN", en: "{n} shows have changed since and were left as they are", ["n": left]))
+        }
     }
+    /// The listening pass made a batch's show again: undoing the batch takes it back too (digests).
+    @ObservationIgnored private var refined: [String: (from: Data?, to: Data?)] = [:]
 
-    func cancelGenerating() { cancelGenerate = true }
+    /// Stop every generation under way: the show being made now is dropped, those already made stay.
+    func cancelGenerating() {
+        for r in generateRuns { r.stop() }
+    }
 
     /// Remove shows (undo puts them back).
     func remove(_ ids: [String]) {
         var previous: [String: Data] = [:]
         for id in ids where shows[id] != nil {
-            previous[id] = try? Data(contentsOf: Self.showsDir.appendingPathComponent("\(id).json"))
+            previous[id] = LightShowFiles.data(id)
+            LightShowFiles.archive(id)
             try? Lighting.removeShow(trackId: id)
             updateShow(id)
         }
         guard !previous.isEmpty else { return }
+        let undo = showsChanged(Array(previous.keys), from: previous, name: L("light.undo.remove", en: "Remove Light Show"))
         app?.toasts.show(previous.count == 1 ? L("light.removed1", en: "Light show removed")
                                              : L("light.removedN", en: "{n} light shows removed", ["n": previous.count]),
-                         undo: { [weak self] in self?.restore(previous, ids: Array(previous.keys)) })
+                         undo: undo)
+    }
+
+    /// Bring an earlier version of a track's show back; the current one joins the earlier versions.
+    func restoreVersion(_ id: String, _ v: LightShowFiles.Version) {
+        guard jobs[id] == nil, let d = try? Data(contentsOf: v.url) else {
+            app?.toasts.error(L("light.ver.err", en: "That version can't be read"))
+            return
+        }
+        var before: [String: Data] = [:]
+        before[id] = LightShowFiles.data(id)
+        LightShowFiles.archive(id)
+        LightShowFiles.write(id, d)
+        updateShow(id)
+        let undo = showsChanged([id], from: before, name: L("light.ver.undo", en: "Earlier Light Show"))
+        app?.toasts.show(L("light.ver.done", en: "Light show from {d} is back", ["d": v.title]), undo: undo)
     }
 
     /// Open the Generate sheet for these tracks (on the Lighting screen).
@@ -1519,12 +1635,15 @@ final class LightModel {
 
     /// Import every library track SoundSwitch has a script for (skips tracks that already have one imported unless
     /// `replace`). Read-only on SoundSwitch's files. Progress in `importProgress`.
+    /// `replace`: one edited show is replaced too (archived first); among several, edited ones are left as they are.
     func importSoundSwitch(ids: [String]? = nil, replace: Bool = false) {
         guard importTask == nil, let app else { return }
-        let all = (ids ?? Array(ssAvailable)).filter { replace || shows[$0] == nil }
+        let asked = (ids ?? Array(ssAvailable)).filter { replace || shows[$0] == nil }
+        let all = asked.count > 1 ? asked.filter { !LightShowFiles.isEdited(track: $0) } : asked
+        let kept = asked.count - all.count
         let list = all.sorted { (app.library.track(id: $0)?.title ?? "") < (app.library.track(id: $1)?.title ?? "") }
         guard !list.isEmpty else {
-            app.toasts.show(L("light.ss.nothing", en: "Every SoundSwitch script is already imported."))
+            app.toasts.show(kept > 0 ? Self.leftAlone(kept) : L("light.ss.nothing", en: "Every SoundSwitch script is already imported."))
             return
         }
         let worker: Engine
@@ -1541,6 +1660,8 @@ final class LightModel {
             guard let self else { return }
             var failed = 0, done = 0
             var firstError: String?
+            var previous: [String: Data] = [:]
+            var imported: [String] = []
             for id in list {
                 if Task.isCancelled { break }
                 do {
@@ -1548,15 +1669,22 @@ final class LightModel {
                     let lighting = worker.lighting
                     // Hand the importer SoundSwitch's own spelling of the path (Unicode form, title-only matches).
                     let path = self.ssEntryPath[id] ?? info.path
+                    let before = LightShowFiles.data(id)
+                    previous[id] = before
+                    let started = Date()
                     try await Task.detached(priority: .userInitiated) {
                         try lighting.importSoundSwitchShow(trackId: id, path: path, bpm: info.bpm)
                     }.value
+                    // An edited show keeps its place and the import waits beside it: this was asked for by name
+                    try await Self.adoptGenerated(id, since: started, replacing: before, with: lighting)
+                    imported.append(id)
                     self.updateShow(id)
                     self.importErrors[id] = nil
                 } catch {
                     failed += 1
-                    if firstError == nil { firstError = error.localizedDescription }
-                    self.importErrors[id] = error.localizedDescription
+                    let why = (error as? LightError)?.message ?? error.localizedDescription
+                    if firstError == nil { firstError = why }
+                    self.importErrors[id] = why
                 }
                 done += 1
                 self.importProgress = (done, list.count, failed)
@@ -1566,11 +1694,14 @@ final class LightModel {
             self.importTask = nil
             self.releaseWorker()
             let ok = done - failed
+            let undo: (@MainActor () -> Void)? = imported.isEmpty ? nil : self.showsChanged(imported, from: previous, name: L("light.ss.undo", en: "Import SoundSwitch Shows"))
+            var more = kept > 0 ? ". " + Self.leftAlone(kept) : ""
+            if imported.count == 1, let was = previous[imported[0]], LightShowFiles.isEdited(was) { more += ". " + Self.editedKeptText }
             if failed > 0 {
                 app.toasts.show(L("light.ss.doneErr", en: "Imported {ok} SoundSwitch shows; {f} couldn't be read ({e})",
-                                  ["ok": ok, "f": failed, "e": firstError ?? ""]))
+                                  ["ok": ok, "f": failed, "e": firstError ?? ""]) + more, undo: undo)
             } else {
-                app.toasts.show(L("light.ss.done", en: "Imported {ok} SoundSwitch shows", ["ok": ok]))
+                app.toasts.show(L("light.ss.done", en: "Imported {ok} SoundSwitch shows", ["ok": ok]) + more, undo: undo)
             }
         }
     }
@@ -1605,6 +1736,14 @@ final class LightModel {
         items.append(.action(have.isEmpty ? L("light.menu.genOpts", en: "Generate Light Show with Options…")
                                           : L("light.menu.regen", en: "Regenerate Light Show…"),
                              symbol: "slider.horizontal.3", enabled: !busy) { [weak self] in self?.askGenerate(ids) })
+        if n == 1, !busy {
+            let versions = LightShowFiles.versions(ids[0])
+            if !versions.isEmpty {
+                items.append(.submenu(L("light.menu.versions", en: "Earlier Versions"), symbol: "clock.arrow.circlepath", versions.map { v in
+                    .action(v.title + " · " + v.what) { [weak self] in self?.restoreVersion(ids[0], v) }
+                }))
+            }
+        }
         if !have.isEmpty {
             items.append(.action(have.count == 1 ? L("light.menu.newVar", en: "New Variation")
                                                  : L("light.menu.newVarN", en: "New Variations for {n}", ["n": have.count]),
@@ -1623,8 +1762,11 @@ final class LightModel {
 
 enum LightError: Error {
     case missing(String)
+    /// The show was edited by hand while a new one was being made.
+    case edited
     @MainActor var message: String {
         switch self {
+        case .edited: L("light.err.edited", en: "you edited this show while the new one was being made, so yours stays")
         case .missing(let p): L("light.err.missing", en: "The file isn't there: {p}", ["p": p])
         }
     }

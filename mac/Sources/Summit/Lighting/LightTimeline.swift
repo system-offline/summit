@@ -115,7 +115,8 @@ struct LightShowDoc: Decodable, Sendable {
 }
 
 /// The "why" view: a show's sections (with the auto-scripter's reasons) and looks per fixture group on a time
-/// axis. Click jumps the deck holding the track there; otherwise click picks a section and shows why.
+/// axis. A click only looks: it picks the section and the moment and shows why. Moving the deck that holds the track
+/// is asked for by name ("Move deck 1 to 1:23", in the line under the lanes and in the right-click menu).
 struct LightTimeline: View {
     var compact: Bool
     /// [aklight] Built ahead in two passes (each under the 4 ms prewarm step): the header first, then the rest.
@@ -250,7 +251,7 @@ struct LightTimeline: View {
             why = LightWhy.target(d, lane: lane, u: u)
             whyX = CGFloat(at) * 600
         }
-        pickedT = Self.testPick?.at
+        pickedT = LightModel.isSnapshot ? ProcessInfo.processInfo.environment["SUMMIT_LIGHT_AT"].flatMap(Double.init) : Self.testPick?.at   // snapshot QA: a clicked moment (seconds)
         strip = nil
         guard d != nil else { return }
         await LightSyncModel.shared.check([id])   // [dropsync]
@@ -307,8 +308,8 @@ struct LightTimeline: View {
                 .layoutPriority(1)
             } else {
                 if let id = m.selectedID, LightSyncModel.shared.reports[id]?.isOff != true {   // [dropsync] the offset line takes this room
-                    Text(deck.map { L("light.tl.seek", en: "Click to jump deck {d}", ["d": performDeckLetter($0)]) }
-                         ?? L("light.tl.load", en: "Load it on a deck to click-seek"))
+                    Text(deck.map { L("light.tl.seek", en: "Right-click to move deck {d}", ["d": performDeckLetter($0)]) }
+                         ?? L("light.tl.load", en: "Load it on a deck to jump from here"))
                         .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
                 }
                 if let id = m.selectedID, let done = m.lastGenerateDone, done.trackID == id || (done.trackID == nil && !done.isError) {
@@ -472,7 +473,7 @@ struct LightTimeline: View {
                             draft(d, doc, w: size.width, dur: dur).map { (xOf($0.0, doc, size.width, dur), xOf($0.1, doc, size.width, dur)) }
                         },
                         end: { st, p, size in
-                            if abs(p.x - st.x0) < 3 {
+                            if abs(p.x - st.x0) < Self.dragStart {
                                 tap(p, doc: doc, builds: builds, laneH: laneH, w: size.width, dur: dur)
                                 return
                             }
@@ -487,6 +488,11 @@ struct LightTimeline: View {
                         },
                         menu: { p, size in
                             var items: [TrackMenuItem] = []
+                            if let deck {
+                                let t = Double(p.x / max(1, size.width)) * dur
+                                items.append(.action(moveTitle(deck, t), symbol: "arrow.right.to.line") { move(deck, t) })
+                                items.append(.divider)
+                            }
                             let u = doc.units(Double(p.x / max(1, size.width)) * dur)
                             // [rows] which lane was right-clicked, and what's there
                             if let spec = specs[safe: Int(p.y / (laneH + 2))], !spec.sync, let t = LightWhy.target(doc, lane: spec.whyLane, u: u) {
@@ -558,6 +564,8 @@ struct LightTimeline: View {
     private func uOf(_ x: CGFloat, _ doc: LightShowDoc, _ w: CGFloat, _ dur: Double) -> Double { doc.units(Double(x / max(1, w)) * dur) }
 
     static let momentHeight: CGFloat = 20
+    /// A press must travel this far to draw or move a build; anything less is a click.
+    static let dragStart: CGFloat = 10
 
     /// [rig] A dragged span inside the track: a build pulled past either end kept its length but began before 0:00 (or
     /// dropped after the track had ended), where it could never play and could hardly be grabbed again.
@@ -569,7 +577,7 @@ struct LightTimeline: View {
     }
 
     /// What a press at `p` will do: on a build (Builds lane): move or resize; on the Sections / Builds lanes: draw a
-    /// new build; elsewhere: a click (seek).
+    /// new build; elsewhere: a click (look).
     private func mode(at p: CGPoint, doc: LightShowDoc, builds: [LightBuildSeg], laneH: CGFloat, w: CGFloat, dur: Double) -> DragMode {
         let lane = Int(p.y / (laneH + 2))
         guard lane <= 1 else { return .tap }
@@ -588,7 +596,7 @@ struct LightTimeline: View {
     /// The span the current drag would produce (show units, bar-snapped). For a resize/move it is the whole cue
     /// (hit included); for a new build it is [start, drop) (the engine adds the hit after).
     private func draft(_ d: DragState, _ doc: LightShowDoc, w: CGFloat, dur: Double) -> (Double, Double)? {
-        guard abs(d.x - d.x0) >= 3 else { return nil }
+        guard abs(d.x - d.x0) >= Self.dragStart else { return nil }
         let bar = doc.bar
         switch d.mode {
         case .tap: return nil
@@ -615,8 +623,12 @@ struct LightTimeline: View {
         m.pickedBuild = nil
         pickedT = t
         picked = doc.sections?.firstIndex { doc.seconds($0.start) <= t && t < doc.seconds($0.end) }
-        if let d = deck { PerformModel.shared.send(.seek(deck: d, seconds: max(0, t))) }
     }
+
+    private func moveTitle(_ d: Int, _ t: Double) -> String {
+        L("light.tl.move", en: "Move deck {d} to {t}", ["d": performDeckLetter(d), "t": time(t)])
+    }
+    private func move(_ d: Int, _ t: Double) { PerformModel.shared.send(.seek(deck: d, seconds: max(0, t))) }
 
     /// "Add Build Here": into the next section change (the whole section if it is a build, else its last 4 bars);
     /// with no sections, 4 bars from the bar under the pointer.
@@ -771,6 +783,11 @@ struct LightTimeline: View {
             Text(L("light.tl.at", en: "At {t}", ["t": time(t)])).labelStyle(9.5, color: Tokens.tube).fixedSize()
             Text(text).font(Typo.mono(10)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail).help(text + (out.isEmpty ? "" : "\n→ " + out))
             Spacer(minLength: 0)
+            if let d = deck {
+                Button { move(d, t) } label: { Text(moveTitle(d, t)).font(Typo.small).foregroundStyle(Tokens.sign).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).fixedSize().layoutPriority(2)
+                    .help(L("light.tl.move.help", en: "The deck jumps there, playing or not. Clicking the timeline only shows what the lights do."))
+            }
             if !out.isEmpty {
                 Text("→ " + out).font(Typo.mono(10)).foregroundStyle(Tokens.muted).lineLimit(1).layoutPriority(1)   // [lightfit] was fixedSize: wider than a narrow column
                     .help(L("light.tl.outHelp", en: "What the lights actually output here (average per group)"))

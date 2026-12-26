@@ -454,7 +454,7 @@ master/blackout, and is skipped entirely while idle (no overrides, no scene, no 
 | stacks | `stack.list/get/save/delete/load/go/back/goto/release` |
 | show editor | `show.open/get/apply {op}/undo/redo/save/close {discard?}/versions/restore/adopt_generated/regenerate_section` |
 | venues | `venue.list/get/create/rename/delete/open/apply/undo/redo/save/close/use`, `profiles.list`, `profile.save/delete` |
-| control | `control.status/ports/connect/disconnect/mock/midi_in/map/map.set/map.reset/binding.delete/learn/learn.cancel/refresh` |
+| control | `control.status/ports/connect/check/disconnect/mock/midi_in/map/map.set/map.reset/binding.delete/learn/learn.cancel/refresh` |
 | source | `source.status` |
 
 **Override JSON:** `{"id","kind":{"type":…},"groups"?,"priority"?,"fade_in_ms","fade_out_ms","latched"}`.
@@ -531,9 +531,11 @@ one.
     through the new `DeckSource::take_show` with the player's `load_gen`;
   - shows load only for players with an absolute playhead (CDJ-3000); beats-only players and unmatched tracks get
     the autoloop;
-  - if the listener stops, the decks go dark and it reconnects when the listener runs again.
-- `source.status`: `{source, link_running, decks:[{player, track_id, show, absolute, why}]}`, where `why` is one of
-  "show", "no match", "no show for this track", "beats only", "no player".
+  - while the listener isn't running, the lights follow Summit's own decks (the choice stays, and the players lead
+    again when the listener runs).
+- `source.status`: `{source, link_running, following, decks:[{player, track_id, show, absolute, why}]}`, where `why` is one of
+  "show", "no match", "no show for this track", "beats only", "no player", "show can't be read". `following` is what the
+  lights follow right now ("engine" | "prodjlink").
 - Switching back to the engine restores the shows last loaded with `pe_light_load_track` if those tracks are still on
   the decks. While following Pro DJ Link, `pe_light_load_track` only remembers.
 - Tested with the listener's simulation (`prodjlink.start {simulate:true}`, no sockets) in `ffi/tests/lighting_live.rs`.

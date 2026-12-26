@@ -196,6 +196,11 @@ extension Lighting {
         public var hit_beats: Double? = nil
         /// Inserted by the user: regenerating the section keeps it.
         public var user: Bool? = nil
+        /// A generated build's climb, chase pattern and held-back look: not edited here, but sent back unchanged
+        /// (changing any other control used to reset them).
+        public var ramp: [Double]? = nil
+        public var style: Int? = nil
+        public var held_back: Bool? = nil
         public init() {}
     }
 
@@ -326,7 +331,8 @@ extension Lighting {
         /// "show", "no match", "no show for this track", "beats only", "no player".
         public var why: String
     }
-    public struct SourceStatus: Codable, Sendable { public var source: Source; public var link_running: Bool; public var decks: [SourceDeck] }
+    /// `following`: what the lights really follow now. Pro DJ Link chosen with the link off = Summit's decks.
+    public struct SourceStatus: Codable, Sendable { public var source: Source; public var link_running: Bool; public var following: Source?; public var decks: [SourceDeck] }
     /// Live switch (no restart). Pro DJ Link: shows load for matched tracks on CDJ-3000s; others autoloop.
     public func setSource(_ s: Source) throws {
         let r = pe_light_command(engine.h, #"{"type":"source","name":"\#(s.rawValue)"}"#)
@@ -556,6 +562,8 @@ extension Lighting {
     @discardableResult public func restoreShowVersion(trackId: String, version: String) throws -> LightJSON {
         try call("show.restore", ["track_id": .string(trackId), "version": .string(version)])
     }
+    /// The app wrote or removed show files itself: decks on Pro DJ Link look for their shows again.
+    public func showsChanged() { _ = pe_light_command(engine.h, #"{"type":"shows_changed"}"#) }
     @discardableResult public func adoptGeneratedShow(trackId: String) throws -> LightJSON { try call("show.adopt_generated", ["track_id": .string(trackId)]) }
 
     /// Regenerate one section with other parameters (style name or GenParams JSON; nil = the show's
@@ -738,6 +746,9 @@ extension Lighting {
     /// Open a MIDI input (nil = the Control One's port). Input only.
     @discardableResult public func connectControl(port: String? = nil) throws -> LightJSON { try call("control.connect", port.map { ["port": .string($0)] } ?? [:]) }
     public func disconnectControl() throws { try call("control.disconnect") }
+    /// Pick up a surface that was plugged in, let go of one that was unplugged (its held buttons are released).
+    /// Asks the MIDI system for its ports: call it off the main thread, every couple of seconds.
+    public func checkControl() { _ = try? call("control.check") }
     /// Simulated interface: a surface with no device; drive it with `injectMIDI`.
     public func setControlMock(_ on: Bool) throws { try call("control.mock", ["on": .bool(on)]) }
     public func injectMIDI(_ bytes: [UInt8]) throws { try call("control.midi_in", ["bytes": .array(bytes.map { .number(Double($0)) })]) }

@@ -26,8 +26,19 @@ pub struct DeckAssign {
     /// The matched track's BPM and first-beat offset (s), so a show lines up with an absolute position.
     pub bpm: Option<f64>,
     pub beat_offset: Option<f64>,
+    /// The player and the track on it (`Player::track_gen`) the match was made for: another track there is unmatched.
+    /// None = whatever plays (nothing was on the deck yet).
+    #[serde(default)]
+    pub matched: Option<(u8, u64)>,
     /// Bumped on every change (part of the lighting load generation).
     pub gen: u64,
+}
+
+impl DeckAssign {
+    /// Is the match about the track this player has loaded now?
+    pub fn holds_for(&self, player: u8, track_gen: u64) -> bool {
+        self.matched.is_none_or(|m| m == (player, track_gen))
+    }
 }
 
 /// Lighting decks a link can feed (one per player, up to four).
@@ -233,8 +244,14 @@ impl Listener {
 pub fn state_json(sh: &Shared, running: bool) -> Value {
     let now = sh.now();
     let assign = sh.deck_players();
-    let decks = sh.decks.lock().unwrap().clone();
+    let mut decks = sh.decks.lock().unwrap().clone();
     let link = sh.link.lock().unwrap();
+    // a match made for the track before this one is over
+    for (d, n) in decks.iter_mut().zip(assign) {
+        if n.and_then(|n| link.players.get(&n)).is_some_and(|p| !d.holds_for(p.number, p.track_gen)) {
+            (d.track_id, d.bpm, d.beat_offset) = (None, None, None);
+        }
+    }
     let players: Vec<Value> = link
         .players
         .values()

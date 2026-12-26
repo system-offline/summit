@@ -391,6 +391,19 @@ impl Effect {
 
 // ------------------------------------------------------------------ IO
 
+static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Goes up whenever a saved show was written or removed in this process (cheap: the Pro DJ Link source reads it
+/// every frame to pick up a show made after a player's track was matched).
+pub fn saves() -> u64 {
+    SAVES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A show file changed other than through `Show::save` (removed, or put back by the app).
+pub fn note_saved() {
+    SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Show {
     pub fn new(meta: ShowMeta) -> Show {
         Show { version: SHOW_VERSION, meta, timebase: Timebase::Ms, loop_beats: None, sections: vec![], tracks: vec![], edit: None, blocks: vec![], marks: vec![], schemes: vec![], ideas: None, motif: None, accents: None, params: None, timeline: None, sync: None, energy: None, theme: None }
@@ -473,7 +486,13 @@ impl Show {
     pub fn save(&self) -> Result<std::path::PathBuf, String> {
         let p = Show::path_for(&self.meta.track_id);
         crate::write_atomic(&p, self.to_json().as_bytes())?;
+        note_saved();
         Ok(p)
+    }
+
+    /// Nothing in it, and nobody made it so: a track with it plays the automatic look, not dark.
+    pub fn is_blank(&self) -> bool {
+        self.tracks.iter().all(|t| t.cues.is_empty()) && !self.is_user_edited()
     }
 
     /// Milliseconds per beat of the track grid (120 BPM when unknown).

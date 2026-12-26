@@ -21,20 +21,32 @@ final class LColorSets {
     private(set) var pool: [Lighting.PoolColor] = []
     private(set) var loaded = false
     /// The night's set and theme ("" = no override / song colors; "live" = ephemeral live pair).
-    private(set) var activeSet: String = {
-        let saved = UserDefaults.standard.string(forKey: "light.colorset") ?? ""
-        return saved == "live" ? "" : saved
-    }()
-    private(set) var activeTheme: String = UserDefaults.standard.string(forKey: "light.colortheme") ?? ""
+    private(set) var activeSet: String
+    private(set) var activeTheme: String
     /// Current ephemeral live pair (generated via "New Pair" during performance; not yet saved to a slot).
     private(set) var livePair: Lighting.SampledColorPair?
     /// Remembered last override target so toggling Override OFF -> ON restores cleanly.
-    private var lastSavedSet: String = UserDefaults.standard.string(forKey: "light.colorset.lastSet") ?? ""
-    private var lastSavedTheme: String = UserDefaults.standard.string(forKey: "light.colorset.lastTheme") ?? ""
+    private var lastSavedSet: String
+    private var lastSavedTheme: String
     private var lastLivePair: Lighting.SampledColorPair?
+    @ObservationIgnored private let defaults: UserDefaults
     private var fallbackSeq: UInt64 = 1
     /// True when `inject(...)` seeded test state so tests never mutate disk or live UserDefaults.
     private var injected = false
+
+    /// Starts with what was playing when the app was last used, a New Pair included. `defaults`: tests pass their own.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        activeSet = defaults.string(forKey: "light.colorset") ?? ""
+        activeTheme = defaults.string(forKey: "light.colortheme") ?? ""
+        lastSavedSet = defaults.string(forKey: "light.colorset.lastSet") ?? ""
+        lastSavedTheme = defaults.string(forKey: "light.colorset.lastTheme") ?? ""
+        lastLivePair = defaults.data(forKey: "light.colorset.livePair").flatMap { try? JSONDecoder().decode(Lighting.SampledColorPair.self, from: $0) }
+        if activeSet == "live" {
+            livePair = lastLivePair
+            if livePair == nil { activeSet = ""; activeTheme = "" } else { activeTheme = "live_pair" }
+        }
+    }
 
     /// The editor overlay (in place over the Lighting screen; Esc or click outside closes it).
     var editorOpen = false
@@ -168,6 +180,7 @@ final class LColorSets {
             livePair = lp
             activeSet = "live"
             activeTheme = "live_pair"
+            remember()
             sendLivePair(lp)
             return
         }
@@ -243,10 +256,12 @@ final class LColorSets {
         send()
     }
 
-    /// ⌥⌘1 … ⌥⌘8: the active set's themes by position.
+    /// ⌥⌘1 … ⌥⌘8: the active set's themes by position; with a New Pair playing or the override off, the Show Palette's
+    /// slots (which turns the override on, as clicking the slot does).
     func pick(index: Int) {
         ensureLoaded()
-        guard let s = currentSet, index >= 0, index < s.themes.count else { return }
+        guard let s = currentSet else { selectSlot(at: index); return }
+        guard index >= 0, index < s.themes.count else { return }
         pick(s.themes[index].id)
     }
 
@@ -265,6 +280,7 @@ final class LColorSets {
         lastLivePair = sampled
         activeSet = "live"
         activeTheme = "live_pair"
+        remember()
         sendLivePair(sampled)
         if !injected { fetchInks(extra: [sampled.main.rgb, sampled.secondary.rgb]) }
         return sampled
@@ -361,10 +377,24 @@ final class LColorSets {
         updatePaletteSlot(at: index, main: p.secondary, secondary: p.main)
     }
 
-    /// Remove a slot from the global Show Palette (keeps at least 1 slot).
+    /// Remove a slot from the global Show Palette (keeps at least 1 slot). The rig keeps its colors: the slot in use
+    /// plays on as an unsaved pair.
     func removePaletteSlot(at index: Int) {
         var all = sets.isEmpty ? [Self.defaultShowPalette()] : sets
         guard all[0].themes.count > 1, index >= 0, index < all[0].themes.count else { return }
+        if index == activeSlotIndex {
+            let p = Self.pairColors(all[0].themes[index])
+            func color(_ rgb: [Int], main: Bool) -> Lighting.PoolColor {
+                poolColor(forRGB: rgb) ?? Lighting.PoolColor(id: main ? "custom_main" : "custom_sec", name: colorName(forRGB: rgb), rgb: rgb, role_main: main)
+            }
+            let pair = Lighting.SampledColorPair(main: color(p.main, main: true), secondary: color(p.secondary, main: false), name: all[0].themes[index].name)
+            livePair = pair
+            lastLivePair = pair
+            activeSet = "live"
+            activeTheme = "live_pair"
+            remember()
+            sendLivePair(pair)
+        }
         all[0].themes.remove(at: index)
         save(all)
     }
@@ -376,25 +406,31 @@ final class LColorSets {
     // MARK: Persistence & engine sync
 
     private func remember() {
-        guard !LightModel.isSnapshot, !injected else { return }
-        let persistSet = activeSet == "live" ? "" : activeSet
-        let persistTheme = activeSet == "live" ? "" : activeTheme
-        UserDefaults.standard.set(persistSet, forKey: "light.colorset")
-        UserDefaults.standard.set(persistTheme, forKey: "light.colortheme")
-        UserDefaults.standard.set(lastSavedSet, forKey: "light.colorset.lastSet")
-        UserDefaults.standard.set(lastSavedTheme, forKey: "light.colorset.lastTheme")
+        guard !LightModel.isSnapshot, !injected || defaults !== UserDefaults.standard else { return }
+        defaults.set(activeSet, forKey: "light.colorset")
+        defaults.set(activeSet == "live" ? "" : activeTheme, forKey: "light.colortheme")
+        defaults.set(lastSavedSet, forKey: "light.colorset.lastSet")
+        defaults.set(lastSavedTheme, forKey: "light.colorset.lastTheme")
+        // The pair playing, or the one Override brings back
+        defaults.set((livePair ?? lastLivePair).flatMap { try? JSONEncoder().encode($0) }, forKey: "light.colorset.livePair")
     }
 
     private func send() {
         guard !injected else { return }
-        if let l = LightModel.shared.liveLighting { apply(to: l) }
+        if let l = LightModel.shared.liveLighting { dropScheme(l); apply(to: l) }
     }
 
     private func sendLivePair(_ pair: Lighting.SampledColorPair) {
         guard !injected else { return }
         if let l = LightModel.shared.liveLighting {
+            dropScheme(l)
             try? l.setLiveColorPair(main: pair.main.rgb, secondary: pair.secondary.rgb, name: pair.name)
         }
+    }
+
+    /// A color scheme picked live lies over everything: it gives way to the colors chosen after it.
+    private func dropScheme(_ l: Lighting) {
+        if !activeSet.isEmpty { try? l.release(override: "scheme") }
     }
 
     /// Lighting was just enabled: play the remembered slot or live pair.

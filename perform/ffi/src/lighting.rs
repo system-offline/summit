@@ -189,6 +189,15 @@ unsafe fn opt_str<'a>(p: *const c_char) -> Option<&'a str> {
     }
 }
 
+/// The running system's quick handle (None = lighting is off). Never waits for `p.light`.
+pub(crate) fn quick(p: &PEEngine) -> Option<perform_lighting::system::Quick> {
+    p.light_quick.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_quick(p: &PEEngine, l: &LightState) {
+    *p.light_quick.lock().unwrap_or_else(|e| e.into_inner()) = l.system.as_ref().map(|s| s.quick());
+}
+
 /// Resolve the `venue` argument of `pe_light_enable`.
 pub fn resolve_venue(arg: Option<&str>) -> Result<Venue, String> {
     let a = arg.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("MAIN");
@@ -244,6 +253,7 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
         };
         let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = l.system.take() {
+            set_quick(p, &l);
             l.settings = Some(old.settings());
             drop(old);
         }
@@ -252,6 +262,7 @@ pub unsafe extern "C" fn pe_light_enable(h: *const PEEngine, venue: *const c_cha
             s.set_publish_hook(light_hook(p.light_shared.clone())); // [zerocopy]
             l.system = Some(s);
         }));
+        set_quick(p, &l);
         if r == PE_OK {
             crate::lighting_energy::on_enable(&l); // [energy]
             crate::lighting_colorsets::on_enable(&l); // [colorsets]
@@ -269,6 +280,7 @@ pub unsafe extern "C" fn pe_light_disable(h: *const PEEngine) -> i32 {
         let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         crate::lighting_control::on_disable(&mut l);
         if let Some(s) = l.system.take() {
+            set_quick(p, &l);
             l.settings = Some(s.settings());
             drop(s);
         }
@@ -298,6 +310,7 @@ pub unsafe extern "C" fn pe_light_move(from: *const PEEngine, to: *const PEEngin
             let jobs = std::mem::take(&mut l.jobs); // generation goes on where it runs
             let m = std::mem::take(&mut *l);
             l.jobs = jobs;
+            set_quick(a, &l);
             m
         };
         // [r31] A system `to` already runs stops first: two threads publishing to one region could mix a frame.
@@ -309,13 +322,14 @@ pub unsafe extern "C" fn pe_light_move(from: *const PEEngine, to: *const PEEngin
             old
         };
         drop(old); // joins its thread, outside the lock
-        moved.follow.engine_loads = Default::default();
+        *moved.follow.engine_loads.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         let src = crate::lighting_link::FollowSource::new(EngineSource(b.engine.clone()), &moved.follow);
         let ok = moved.system.as_ref().is_some_and(|s| s.attach(Box::new(src), light_hook(b.light_shared.clone())));
         a.light_shared.write(PELightShared::default());
         let mut l = b.light.lock().unwrap_or_else(|e| e.into_inner());
         moved.jobs = std::mem::take(&mut l.jobs);
         let old = std::mem::replace(&mut *l, moved);
+        set_quick(b, &l);
         drop(l);
         drop(old);
         if ok { PE_OK } else { set_error("the lighting thread didn't answer"); PE_ERR_ENGINE }
@@ -384,7 +398,7 @@ pub unsafe extern "C" fn pe_light_load_track(h: *const PEEngine, deck: i32, trac
         let exists = Show::path_for(&id).exists();
         let show = if exists {
             match Show::load(&id) {
-                Ok(s) => Some(s),
+                Ok(s) => Some(s).filter(|s| !s.is_blank()),
                 Err(e) => {
                     set_error(e);
                     return PE_ERR_ENGINE;
@@ -396,10 +410,10 @@ pub unsafe extern "C" fn pe_light_load_track(h: *const PEEngine, deck: i32, trac
         let gen = p.engine.frame().load_gen[deck as usize];
         let loaded = show.is_some();
         {
-            let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
-            l.follow.engine_loads[deck as usize] = Some((id.clone(), gen));
+            let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
+            l.follow.engine_loads.lock().unwrap_or_else(|e| e.into_inner())[deck as usize] = Some((id.clone(), gen));
             // following Pro DJ Link: remembered for when the lights follow Summit's decks again
-            if l.follow.mode.load(std::sync::atomic::Ordering::Relaxed) == crate::lighting_link::SOURCE_PRODJLINK {
+            if l.follow.following.load(std::sync::atomic::Ordering::Relaxed) == crate::lighting_link::SOURCE_PRODJLINK {
                 return if loaded { 1 } else { 0 };
             }
         }
@@ -451,7 +465,10 @@ pub unsafe extern "C" fn pe_light_remove_show(track_id: *const c_char) -> i32 {
     perform_lighting::energy::store::remove_low(id); // [energy]
     perform_lighting::colorsets::store::remove_variants(id); // [colorsets]
     match std::fs::remove_file(&p) {
-        Ok(()) => PE_OK,
+        Ok(()) => {
+            perform_lighting::show::note_saved();
+            PE_OK
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => PE_OK,
         Err(e) => {
             set_error(format!("{}: {e}", p.display()));
@@ -622,7 +639,22 @@ pub unsafe extern "C" fn pe_light_set_output(h: *const PEEngine, kind: i32, targ
             return PE_ERR_ARG;
         }
     };
-    guard(|| with_system(p, |s| result(s.set_output(&spec))))
+    guard(|| {
+        // the port opens before the lock: a slow serial device must not hold up Blackout
+        if quick(p).is_none() {
+            return with_system(p, |_| PE_OK); // "lighting is off"
+        }
+        match spec.open() {
+            Ok(out) => with_system(p, |s| {
+                s.set_output_boxed(out);
+                PE_OK
+            }),
+            Err(e) => {
+                set_error(e);
+                PE_ERR_ENGINE
+            }
+        }
+    })
 }
 
 /// JSON array of serial devices that may be DMX interfaces (/dev/cu.usbserial*, /dev/cu.usbmodem*).
@@ -634,7 +666,8 @@ pub extern "C" fn pe_light_serial_ports_json() -> *mut c_char {
 /// Commands as JSON: {"type":"blackout","on":bool} | {"type":"master","value":0..1} |
 /// {"type":"follow","mode":"auto"|"faders"|"loudest"} | {"type":"hold","deck":0..3|null} |
 /// {"type":"role","deck":0..3,"role":"auto"|"primary"|"layer"|"off"} | {"type":"follow_master","on":bool} (legacy) | {"type":"autoloop","name":"dynamic"|"upbeat"|"smooth"|"random"|null} |
-/// {"type":"source","name":"engine"|"prodjlink"} (which decks the lights follow; lighting_link.rs).
+/// {"type":"source","name":"engine"|"prodjlink"} (which decks the lights follow; lighting_link.rs) |
+/// {"type":"shows_changed"} (the app wrote or removed a show file itself).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_char) -> i32 {
     let Some(p) = state(h) else { return PE_ERR_NULL };
@@ -649,6 +682,10 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
         let ty = j["type"].as_str().unwrap_or("");
         if ty == "source" {
             return set_source(p, j["name"].as_str().unwrap_or(""));
+        }
+        if ty == "shows_changed" {
+            perform_lighting::show::note_saved();
+            return PE_OK;
         }
         if ty == "colorset" {
             return crate::lighting_colorsets::set_active(p, j["set"].as_str().unwrap_or(""), j["theme"].as_str().unwrap_or("")); // [colorsets]
@@ -730,6 +767,10 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
                 return PE_ERR_ARG;
             }
         };
+        if let Some(q) = quick(p) {
+            q.update_settings(apply);
+            return PE_OK;
+        }
         let mut l = p.light.lock().unwrap_or_else(|e| e.into_inner());
         match &l.system {
             Some(s) => s.update_settings(apply),
@@ -752,22 +793,7 @@ fn set_source(p: &PEEngine, name: &str) -> i32 {
         }
     };
     let l = p.light.lock().unwrap_or_else(|e| e.into_inner());
-    let old = l.follow.mode.swap(m, std::sync::atomic::Ordering::Relaxed);
-    if let Some(s) = &l.system {
-        if old != m {
-            let gens = p.engine.frame().load_gen;
-            for d in 0..PE_LIGHT_DECKS {
-                let show = match (&l.follow.engine_loads[d], m) {
-                    (Some((id, g)), SOURCE_ENGINE) if gens.get(d) == Some(g) => Show::load(id).ok().map(|sh| (sh, *g)),
-                    _ => None,
-                };
-                match show {
-                    Some((sh, g)) => s.load_show(d, Some(sh), Some(g)),
-                    None => s.load_show(d, None, None),
-                }
-            }
-        }
-    }
+    l.follow.mode.store(m, std::sync::atomic::Ordering::Relaxed); // the source reloads the decks' shows (off this lock)
     PE_OK
 }
 

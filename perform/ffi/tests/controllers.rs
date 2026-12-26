@@ -95,6 +95,11 @@ fn prodjlink_simulation() {
     assert_eq!(r["result"]["confident"], true);
     call(n, "prodjlink.assign", json!({"deck": 1, "player": 2})).unwrap();
     call(n, "prodjlink.set_match", json!({"deck": 0, "track_id": "y", "bpm": 124.0})).unwrap();
+    // the third and fourth players' decks take a match too
+    for d in [2, 3] {
+        call(n, "prodjlink.set_match", json!({"deck": d, "track_id": "z"})).unwrap();
+    }
+    assert!(call(n, "prodjlink.set_match", json!({"deck": 4, "track_id": "z"})).is_err());
     let st = call(n, "prodjlink.state", json!({})).unwrap();
     assert_eq!(st["deck_players"], json!([1, 2, null, null]));   // [mixlight] four decks, no reserved ones
     assert_eq!(st["decks"][0]["track_id"], "y");

@@ -91,7 +91,7 @@ import SwiftUI
             let decks = s.decks.enumerated().filter { !$0.element.why.isEmpty }.map { i, d in
                 "\(d.player.map { "CDJ \($0)" } ?? performDeckLetter(i)) \(LightNames.sourceWhy(d.why))"
             }
-            let link = s.source == .prodjlink && !s.link_running ? L("light.src.noLink", en: "Pro DJ Link not running") : nil
+            let link = s.source == .prodjlink && !s.link_running ? L("light.src.noLink", en: "Pro DJ Link is off: following Summit's decks") : nil
             st = ([link].compactMap { $0 } + decks).joined(separator: "  ·  ")
             if link != nil { stColor = PKColor.danger }
         }

@@ -102,6 +102,10 @@ impl Jobs {
                             s.model_note = rep.model_note.clone();
                         }
                     });
+                    // an empty show would play dark: without one the track keeps the automatic look
+                    if a.beats.is_empty() || a.sections.is_empty() {
+                        return Err("no beats found in this track (too short or silent): it keeps the automatic look".into());
+                    }
                     // cached for "regenerate this section" (best effort)
                     let _ = crate::edit::save_analysis(&a);
                     let sync = crate::dropsync::before_generate(&mut a); // [dropsync] drops onto the analysis layer's

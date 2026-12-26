@@ -65,7 +65,7 @@ struct LightRigPanel: View {
                 Menu(L("rig.rename", en: "Rename")) { ForEach(others, id: \.self) { n in Button(n + "…") { begin(.rename(n)) } } }.disabled(others.isEmpty)
                 Menu(L("rig.delete", en: "Delete")) {
                     ForEach(others, id: \.self) { n in
-                        Button(n) { if rig.rename(n, to: nil) { m.app?.toasts.show(L("rig.deleted", en: "Deleted {n}", ["n": n]), undoing: m.app?.lightUndo) } }
+                        Button(n) { if rig.rename(n, to: nil) { m.app?.toasts.show(L("rig.deleted", en: "Deleted {n}", ["n": n]), undo: rig.renameUndo) } }
                     }
                 }.disabled(others.isEmpty)
             } label: {
@@ -131,6 +131,10 @@ struct LightRigPanel: View {
             Text(L("rig.empty", en: "Add your lights")).font(Typo.body()).foregroundStyle(Tokens.text)
             Text(L("rig.empty.msg", en: "Pick a kind below and how many you have. Summit places them in a row and gives each a free DMX address; set the same address on the light itself, then run Check lights. Your saved shows fit themselves to the new rig."))
                 .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            if let old = m.rigWaiting {
+                Text(L("rig.waiting", en: "The lights stay on {n} until this rig has its first light.", ["n": old]))
+                    .font(Typo.small).foregroundStyle(Tokens.text).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(Tokens.s3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -151,7 +155,7 @@ struct LightRigPanel: View {
             .uiAnchor("light.rig.plan")
         Hairline(color: Tokens.lineSoft)
         Group {
-            if !at(3) { Color.clear } else if let c = rig.check { checkSlot(c, d) } else if let f = rig.fixture(rig.selected) { settings(f, d, clash) }
+            if !at(3) { Color.clear } else if let c = rig.check { checkSlot(c, d) } else if let f = rig.fixture(rig.selected) { settings(f, d, clash).id("\(rig.name)#\(f.id)") }   // [rig] new fields per light: what was typed goes to the light it was typed for
         }
         .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -207,9 +211,13 @@ struct LightRigPanel: View {
     // MARK: one light
 
     private func settings(_ f: Lighting.VenueFixture, _ d: Lighting.VenueDoc, _ clash: [UInt32: UInt32?]) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.s2) {
+        let on = rig.name
+        // A field closing late (another rig chosen, the light removed) never edits something else.
+        let here = { rig.name == on && rig.fixture(f.id) != nil }
+        return VStack(alignment: .leading, spacing: Tokens.s2) {
             HStack(spacing: Tokens.s2) {
                 LightRigField(value: LightRigNames.short(f), width: nil, label: L("rig.f.name", en: "Name")) { n in
+                    guard here() else { return }
                     rig.edit(L("rig.undo.name", en: "Rename Light"), [.renameFixture(f.id, n)])
                 }
                 Spacer(minLength: 0)
@@ -218,9 +226,9 @@ struct LightRigPanel: View {
             }
             HStack(spacing: Tokens.s2) {
                 Text("DMX").labelStyle(9.5)
-                LightRigField(value: "\(f.universe + 1)", width: 24, label: L("rig.f.universe", en: "DMX universe")) { rig.patch(f, universe: Int($0).map { $0 - 1 }) }
+                LightRigField(value: "\(f.universe + 1)", width: 24, label: L("rig.f.universe", en: "DMX universe")) { if here() { rig.patch(f, universe: Int($0).map { $0 - 1 }) } }
                 Text(L("rig.f.addr", en: "Address")).labelStyle(9.5)
-                LightRigField(value: "\(f.address)", width: 34, label: L("rig.f.addr", en: "Address")) { rig.patch(f, address: Int($0)) }
+                LightRigField(value: "\(f.address)", width: 34, label: L("rig.f.addr", en: "Address")) { if here() { rig.patch(f, address: Int($0)) } }
                 Text(clashText(f, d, clash)).font(Typo.small).foregroundStyle(clash[f.id] != nil ? Tokens.danger : Tokens.faint).lineLimit(1)
             }
             HStack(spacing: Tokens.s2) {
@@ -381,6 +389,7 @@ private struct LightRigField: View {
     var label: String
     var apply: (String) -> Void
     @State private var text = ""
+    @State private var loaded = false
     /// Return applies and then the field loses focus: the same text is sent once.
     @State private var sent: String?
     @FocusState private var focus: Bool
@@ -391,11 +400,12 @@ private struct LightRigField: View {
             .padding(.vertical, 2)
             .overlay(alignment: .bottom) { Rectangle().fill(focus ? Tokens.sign : Tokens.line).frame(height: 1) }
             .accessibilityLabel(label)
-            .onAppear { text = value }
+            .onAppear { text = value; loaded = true }
             .onChange(of: value) { _, v in text = v; sent = nil }
             .onSubmit(commit)
             .onExitCommand { text = value; focus = false }
             .onChange(of: focus) { _, on in if !on { commit() } }
+            .onDisappear { if loaded { commit() } }   // another light was clicked while typing
     }
     private func commit() {
         let t = text.trimmingCharacters(in: .whitespaces)
