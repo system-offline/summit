@@ -360,7 +360,7 @@ impl Runner {
     /// The controls that own what `cmd` sets (soft takeover's names for them).
     pub fn takeover_keys(cmd: &Command) -> Vec<String> {
         vec![match *cmd {
-            Command::Pitch { deck, .. } | Command::Sync { deck } => deck_tkey("deck.pitch", deck),
+            Command::Pitch { deck, .. } | Command::Sync { deck } | Command::SyncMode { deck, .. } => deck_tkey("deck.pitch", deck),
             Command::Volume { deck, .. } => deck_tkey("deck.volume", deck),
             Command::Eq { deck, band, .. } => deck_tkey(
                 match band {
@@ -737,11 +737,11 @@ impl Runner {
         }
     }
 
-    fn absolute(&mut self, key: String, hw: f64, engine: f64, thr: f64, enabled: bool, heard: bool) -> Result<(), String> {
+    fn absolute(&mut self, key: String, hw: f64, engine: f64, thr: f64, enabled: bool, heard: bool, strict_pickup: bool) -> Result<(), String> {
         let live = self.live;
         let first = self.pickup_all || (live && heard);
         let t = self.takeover.entry(key).or_insert(Takeover { last_hw: None, needs_pickup: first });
-        let accept = if !enabled || !t.needs_pickup || (live && !heard) {
+        let accept = if !enabled || !t.needs_pickup || (!strict_pickup && live && !heard) {
             true
         } else {
             let near = (hw - engine).abs() <= thr;
@@ -860,9 +860,14 @@ impl Runner {
             "deck.slip_reverse" => cmd(Command::SlipReverse { deck: d, on: press }),
             "deck.reverse_toggle" => cmd(Command::Reverse { deck: d, on: !ds.reverse }),
             "deck.pitch_reset" => {
-                let c = Command::Pitch { deck: d, value: 0.0 };
-                self.note_external(&c); // the slider takes over again once it passes 0 %
-                cmd(c)
+                let pitch = Command::Pitch { deck: d, value: 0.0 };
+                self.note_external(&pitch); // the slider takes over again once it passes 0 %
+                if ds.synced {
+                    self.extra.push(pitch);
+                    cmd(Command::SyncMode { deck: d, on: false })
+                } else {
+                    cmd(pitch)
+                }
             }
             "deck.memory_set" => cmd(Command::MemoryCue { deck: d, action: crate::command::MemoryAction::Set, seconds: None }),
             "deck.memory_delete" => cmd(Command::MemoryCue { deck: d, action: crate::command::MemoryAction::Delete, seconds: None }),
@@ -1415,7 +1420,7 @@ impl Runner {
             value: engine,
         };
         let waited = self.told.contains(&key);
-        let r = self.absolute(key.clone(), v, engine, thr, b.takeover.unwrap_or(true) || action == "deck.trim", heard);
+        let r = self.absolute(key.clone(), v, engine, thr, b.takeover.unwrap_or(true) || action == "deck.trim", heard, pitch);
         if self.live && (r.is_err() || waited) {
             // Only the newest per control: a fast fader must not fill the queue.
             let e = waiting(r.is_err().then_some(v));
@@ -1711,5 +1716,95 @@ fn fx_led(state: &str, p: &Value, d: usize, snap: &Snapshot) -> bool {
             s.ready && part != 0 && (0..4).filter(|k| part & (1 << k) != 0).all(|k| s.on[k])
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pitch_test_runner() -> Runner {
+        let map: ControllerMap = serde_json::from_value(json!({
+            "id": "pitch-test",
+            "name": "Pitch Test",
+            "inputs": [
+                { "midi": "B0 00", "enc": "abs7", "deck": 0, "action": "deck.pitch", "label": "Pitch A" },
+                { "midi": "90 01", "enc": "button", "deck": 0, "action": "deck.pitch_reset", "label": "Tempo Reset A" }
+            ]
+        }))
+        .unwrap();
+        let mut r = Runner::with_map(map);
+        r.live = true;
+        r
+    }
+
+    #[test]
+    fn sync_mode_arms_pitch_takeover_when_paused() {
+        let mut r = pitch_test_runner();
+        let mut snap = Snapshot::default();
+        assert!(!heard(&Command::Pitch { deck: 0, value: 0.0 }, &snap));
+
+        // Initial touch on a paused deck without prior note_external is accepted.
+        let cmds = r.feed(&[0xB0, 0x00, 127], &snap);
+        assert_eq!(cmds, vec![Command::Pitch { deck: 0, value: 1.0 }]);
+        snap.decks[0].pitch = 1.0;
+
+        // Toggling SyncMode arms soft takeover on deck.pitch even while paused (!heard).
+        r.note_external(&Command::SyncMode { deck: 0, on: true });
+        snap.decks[0].pitch = 0.0;
+        assert!(!heard(&Command::Pitch { deck: 0, value: 0.0 }, &snap));
+
+        assert!(r.feed(&[0xB0, 0x00, 120], &snap).is_empty(), "fader above 0 must wait for pickup");
+        assert!(r.feed(&[0xB0, 0x00, 90], &snap).is_empty(), "still above pickup window");
+
+        // Crossing 0.0 picks up and emits Pitch.
+        let picked = r.feed(&[0xB0, 0x00, 40], &snap);
+        assert_eq!(picked.len(), 1);
+        assert!(matches!(picked[0], Command::Pitch { deck: 0, value } if value < 0.0));
+
+        // Once picked up, subsequent fader moves pass through immediately.
+        let next = r.feed(&[0xB0, 0x00, 30], &snap);
+        assert_eq!(next.len(), 1);
+        assert!(matches!(next[0], Command::Pitch { deck: 0, .. }));
+    }
+
+    #[test]
+    fn pitch_reset_arms_takeover_when_paused() {
+        let mut r = pitch_test_runner();
+        let mut snap = Snapshot::default();
+
+        // Establish hardware fader at +1.0.
+        assert_eq!(r.feed(&[0xB0, 0x00, 127], &snap), vec![Command::Pitch { deck: 0, value: 1.0 }]);
+        snap.decks[0].pitch = 1.0;
+
+        // Tempo reset while paused and unsynced emits Pitch(0.0) and arms pickup.
+        assert_eq!(r.feed(&[0x90, 0x01, 0x7F], &snap), vec![Command::Pitch { deck: 0, value: 0.0 }]);
+        snap.decks[0].pitch = 0.0;
+        assert!(!heard(&Command::Pitch { deck: 0, value: 0.0 }, &snap));
+
+        assert!(r.feed(&[0xB0, 0x00, 120], &snap).is_empty(), "fader must not snap back to +0.89");
+        assert!(r.feed(&[0xB0, 0x00, 90], &snap).is_empty(), "still waiting for pickup");
+
+        // Crossing 0.0 picks up.
+        let picked = r.feed(&[0xB0, 0x00, 40], &snap);
+        assert_eq!(picked.len(), 1);
+        assert!(matches!(picked[0], Command::Pitch { deck: 0, value } if value < 0.0));
+    }
+
+    #[test]
+    fn pitch_reset_while_synced_turns_off_sync_first() {
+        let mut r = pitch_test_runner();
+        let mut snap = Snapshot::default();
+        snap.decks[0].synced = true;
+        snap.decks[0].pitch = 0.25;
+
+        let cmds = r.feed(&[0x90, 0x01, 0x7F], &snap);
+        assert_eq!(
+            cmds,
+            vec![
+                Command::SyncMode { deck: 0, on: false },
+                Command::Pitch { deck: 0, value: 0.0 },
+            ]
+        );
     }
 }
