@@ -22,7 +22,8 @@ import SwiftUI
     private var tabs: LSegmented?
     private var pixelStage: LightPanelStage?
     private var showsStage: LightPanelStage?
-    private var badge: LLeafHost?
+    private var badge: KeptHostingView?
+    private let badgeLine = ShellLine(color: NSTokens.lineSoft)
     /// Built one part per main-thread pass (`buildSteps`, run by LightScreenView): the shown tab waits until the last.
     private var staging = true
     private let tabsLine = ShellLine(color: NSTokens.lineSoft)
@@ -57,6 +58,8 @@ import SwiftUI
     private var settle = 0
 
     private var observation: ShellObservation?
+    private var bannerObservation: ShellObservation?
+    private var bannerShown = false
     private var defaultsToken: NSObjectProtocol?
     private var shownSide: String?
 
@@ -77,11 +80,20 @@ import SwiftUI
         addSubview(content)
         content.addSubview(showsBg)
         addSubview(tabsLine)
+        badgeLine.isHidden = true
+        addSubview(badgeLine)
         uiAnchor("light.panel")
         observation = ShellObservation(read: { [weak self] in
             _ = self?.m.snapshotSide
             _ = LightShowsListState.shared.sorting; _ = LightShowsListState.shared.isEmpty
         }, apply: { [weak self] in self?.shownSide = nil; self?.sideChanged() })
+        bannerObservation = ShellObservation(read: { [weak self] in
+            _ = self?.m.generateBanner
+        }, apply: { [weak self] in
+            guard let self else { return }
+            let shown = self.m.generateBanner != nil
+            if shown != self.bannerShown { self.bannerShown = shown; self.needsLayout = true }
+        })
         defaultsToken = MainDefaults.observe { [weak self] in self?.sideChanged() }   // [int] any thread may write defaults
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -125,7 +137,13 @@ import SwiftUI
         var a: [Step] = [
             step("panel tabs", { p in p.buildTabs() }),
             step("panel badge", { p in
-                p.badge = p.leaf(LightJobsBadge { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set("shows", forKey: "light.side") }, in: p)
+                let h = KeptHostingView(rootView: p.wrap(AnyView(LightJobsBanner { LightModel.shared.snapshotSide = nil; UserDefaults.standard.set("shows", forKey: "light.side") })))
+                h.sizingOptions = []
+                h.safeAreaRegions = []
+                h.autoresizingMask = []
+                h.isHidden = p.m.generateBanner == nil
+                p.addSubview(h)
+                p.badge = h
                 p.needsLayout = true
             }),
             step("panel state", { p in if p.isTracks(p.side) { _ = p.browserState } }),
@@ -290,15 +308,20 @@ import SwiftUI
         let W = bounds.width, H = bounds.height
         func set(_ v: NSView?, _ r: CGRect) { if let v, v.frame != r { v.frame = r } }
 
-        // Tabs row: the tabs at the left; the badge at the right only when it fits beside them.
+        // Tabs row at top; jobs banner sits full-width below tabsLine whenever active.
         let th = LightScreenLayout.tabsHeight
-        let ts = tabs.map { CGSize(width: $0.idealWidth, height: 22) } ?? .zero, bs = badge?.intrinsicContentSize ?? .zero
+        let ts = tabs.map { CGSize(width: $0.idealWidth, height: 22) } ?? .zero
         set(tabs, CGRect(x: Tokens.s3, y: ((th - ts.height) / 2).rounded(), width: ts.width, height: ts.height))
-        let fits = bs.width > 0 && ts.width + Tokens.s2 + bs.width <= W - 2 * Tokens.s3
-        badge?.isHidden = !fits
-        set(badge, CGRect(x: W - Tokens.s3 - bs.width, y: ((th - bs.height) / 2).rounded(), width: bs.width, height: bs.height))
         set(tabsLine, CGRect(x: 0, y: th, width: W, height: 1))
-        set(content, CGRect(x: 0, y: th + 1, width: W, height: max(0, H - th - 1)))
+        let showBanner = m.generateBanner != nil
+        bannerShown = showBanner
+        let bannerH: CGFloat = showBanner ? LightJobsBanner.height : 0
+        badge?.isHidden = !showBanner
+        badgeLine.isHidden = !showBanner
+        set(badge, CGRect(x: 0, y: th + 1, width: W, height: bannerH))
+        if showBanner { set(badgeLine, CGRect(x: 0, y: th + 1 + bannerH, width: W, height: 1)) }
+        let contentY = th + 1 + (showBanner ? bannerH + 1 : 0)
+        set(content, CGRect(x: 0, y: contentY, width: W, height: max(0, H - contentY)))
 
         // Width-dependent hosts: the new width now, or (dragging) when the drag pauses.
         if applied != W {

@@ -345,4 +345,82 @@ extension UIQA {
         }
     }
 }
+
+@MainActor @Suite(.serialized) struct LightingGenerateIndicatorTests {
+    @Test func generationBannerAndTimelineIndicatorsStayVisible() async throws {
+        try await SharedStateGate.run {
+        UIQAEnv.setUp()
+        let defaults = UserDefaults.standard
+        let savedWidth = defaults.object(forKey: "light.panelWidth")
+        let savedSide = defaults.object(forKey: "light.side")
+        let m = LightModel.shared
+        let savedSnapSide = m.snapshotSide
+        defer {
+            if let savedWidth { defaults.set(savedWidth, forKey: "light.panelWidth") } else { defaults.removeObject(forKey: "light.panelWidth") }
+            if let savedSide { defaults.set(savedSide, forKey: "light.side") } else { defaults.removeObject(forKey: "light.side") }
+            m.snapshotSide = savedSnapSide
+            m.runSnapshotScript("gendone")
+            m.dismissGenerateDone()
+        }
+        defaults.set(420.0, forKey: "light.panelWidth")
+        defaults.set("tracks", forKey: "light.side")
+        let app = AppModel(route: Route(.lighting), snapshot: true)
+        app.library.apply(try UIQALibrary.payload())
+        let h = UIHost(size: UIHost.fullScreen1512) { RootView().environment(app) }
+        defer { h.close() }
+        h.pump(0.8)
+        m.attach(app)
+        m.selectedID = app.library.tracks.first?.id
+
+        m.runSnapshotScript("genui")
+        #expect(abs(m.activeGenerateFraction - 0.58) < 0.001)
+        if case .running(let done, let total, let fraction, let stage, _) = m.generateBanner?.phase {
+            #expect(done == 0 && total == 1)
+            #expect(abs(fraction - 0.58) < 0.001)
+            #expect(stage.contains("Separating stems"))
+        } else {
+            Issue.record("expected .running banner phase for genui, got \(String(describing: m.generateBanner))")
+        }
+
+        for panelWidth in [420.0, 300.0] {
+            defaults.set(panelWidth, forKey: "light.panelWidth")
+            h.pump(0.3)
+            await Task.yield()
+            guard let panel = h.frame("light.panel"), let badge = h.frame("light.jobs.badge") else {
+                Issue.record("light.jobs.badge missing at panel width \(Int(panelWidth))"); continue
+            }
+            #expect(abs(badge.minX - panel.minX) < 1 && abs(badge.width - panel.width) < 1,
+                    "banner not full-width at \(Int(panelWidth)): \(badge) / \(panel)")
+            #expect(abs(badge.height - LightJobsBanner.height) < 1,
+                    "banner height \(badge.height) != \(LightJobsBanner.height)")
+            guard let timeline = h.frame("light.timeline"), let gen = h.frame("light.tl.generating") else {
+                Issue.record("light.tl.generating missing at panel width \(Int(panelWidth))"); continue
+            }
+            #expect(UIGeometry.outside(["light.tl.generating": gen], bounds: timeline).isEmpty,
+                    "generating view outside timeline: \(gen) / \(timeline)")
+        }
+
+        m.runSnapshotScript("gendone")
+        h.pump(0.3)
+        await Task.yield()
+        if case .completed(let done) = m.generateBanner?.phase {
+            #expect(done.ok == 1 && done.total == 1 && !done.isError)
+            #expect(done.message.contains("Light show ready"))
+        } else {
+            Issue.record("expected .completed banner phase for gendone, got \(String(describing: m.generateBanner))")
+        }
+        if let panel = h.frame("light.panel"), let badge = h.frame("light.jobs.badge") {
+            #expect(abs(badge.width - panel.width) < 1 && abs(badge.height - LightJobsBanner.height) < 1,
+                    "completed banner frame wrong: \(badge) / \(panel)")
+        } else {
+            Issue.record("light.jobs.badge missing in gendone state")
+        }
+
+        m.dismissGenerateDone()
+        h.pump(0.2)
+        await Task.yield()
+        #expect(m.generateBanner == nil)
+        }
+    }
+}
 }
