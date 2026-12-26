@@ -19,6 +19,7 @@
 
 pub mod affinity;
 pub mod plan;
+pub mod pool;
 
 use serde::{Deserialize, Serialize};
 
@@ -413,11 +414,11 @@ pub const LIBRARY: [Scheme; 33] = [
 ];
 
 pub fn by_id(id: &str) -> Option<&'static Scheme> {
-    LIBRARY.iter().find(|s| s.id == id)
+    LIBRARY.iter().find(|s| s.id == id).or_else(|| pool::scheme_by_id(id))
 }
 
 pub fn swatch_of(target: Color) -> Option<&'static Swatch> {
-    sw::ALL.iter().find(|s| s.target == target)
+    sw::ALL.iter().find(|s| s.target == target).or_else(|| pool::swatch_of(target))
 }
 
 /// The reference board's palette archetypes (data/lighting-refs/REFERENCES.md › "Palette
@@ -473,8 +474,21 @@ impl Archetype {
     }
 }
 
-/// Which archetype a library scheme realises.
+/// Which archetype a library or pool-pair scheme realises.
 pub fn archetype(s: &Scheme) -> Archetype {
+    if s.id.starts_with("pair:") {
+        return if s.hues <= 1 {
+            Archetype::HueWhiteKey
+        } else if s.kind == SchemeKind::Analogous {
+            if s.temperature < 0.0 {
+                Archetype::AnalogousFire
+            } else {
+                Archetype::DeepCool
+            }
+        } else {
+            Archetype::SignatureContrast
+        };
+    }
     match s.id {
         "blood_red" | "congo" | "mono_teal" | "mono_magenta" | "laser_green" | "sodium" | "ganzfeld" => Archetype::MonochromeFlood,
         "noir" | "daylight_steel" | "earned" => Archetype::WhiteArchitecture,

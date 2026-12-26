@@ -55,8 +55,8 @@ pub struct ColorSet {
     pub themes: Vec<ColorTheme>,
 }
 
-/// Most themes in a set and colours in a theme (the editor's limits; the engine takes what it gets).
-pub const MAX_THEMES: usize = 6;
+/// Most themes in a set (1–8 slots in the global Show Palette) and colours in a theme.
+pub const MAX_THEMES: usize = 8;
 pub const MAX_COLORS: usize = 6;
 
 impl ColorTheme {
@@ -74,16 +74,20 @@ impl ColorTheme {
     }
 }
 
-/// The example set shipped on first use (the user's three themes; edit or delete it).
+/// The default global Show Palette shipped on first use: 6 iconic 2-colour (main + secondary)
+/// Dog Blood / Justice club pairs (up to [`MAX_THEMES`] = 8 slots; edit, add or delete freely).
 pub fn example() -> ColorSet {
     let t = |id: &str, name: &str, colors: &[[u8; 3]]| ColorTheme { id: id.into(), name: name.into(), colors: colors.to_vec() };
     ColorSet {
-        id: "example".into(),
-        name: "Example: green / blue / red".into(),
+        id: "club_palette".into(),
+        name: "Club Palette".into(),
         themes: vec![
-            t("green", "Green", &[[0, 255, 60], [0, 190, 255], [255, 255, 255]]),
-            t("blue", "Blue", &[[0, 30, 255], [0, 190, 255], [255, 255, 255]]),
-            t("red", "Red", &[[255, 0, 0], [255, 60, 0]]),
+            t("crimson_white", "Crimson + White", &[[0xE6, 0x19, 0x2E], [0xFF, 0xFF, 0xFF]]),
+            t("gold_warm_white", "Gold + Warm White", &[[0xF5, 0xA6, 0x23], [0xFF, 0xF1, 0xD6]]),
+            t("acid_green_white", "Acid Green + White", &[[0x28, 0xE6, 0x3C], [0xFF, 0xFF, 0xFF]]),
+            t("cobalt_ice", "Electric Cobalt + Ice", &[[0x24, 0x58, 0xFF], [0xA8, 0xE6, 0xFF]]),
+            t("deep_red_amber", "Deep Red + Amber", &[[0xD4, 0x11, 0x1E], [0xFF, 0x98, 0x1A]]),
+            t("uv_violet_cyan", "UV Violet + Cyan", &[[0x8C, 0x3D, 0xFF], [0x2C, 0xE6, 0xFF]]),
         ],
     }
 }
@@ -140,6 +144,9 @@ fn u(x: f32) -> u8 {
 /// carrying whites and the white part of tints; bars are the colour's RGB).
 pub fn ink(rgb: [u8; 3]) -> Ink {
     let target = Color::rgb(rgb[0], rgb[1], rgb[2]);
+    if let Some(pc) = crate::schemes::pool::near_rgb(rgb, 4.0) {
+        return Ink { target, wedge: pc.swatch.wedge, bar: pc.swatch.bar };
+    }
     let d = |s: &Swatch| {
         let t = s.target;
         let (a, b, c) = (t.r as f32 - rgb[0] as f32, t.g as f32 - rgb[1] as f32, t.b as f32 - rgb[2] as f32);
@@ -548,7 +555,12 @@ pub fn for_role(t: Color, s: &crate::schemes::Scheme, ord: usize, pal: &Palette)
     if t == s.base.target {
         Some(if white(&s.base) { pal.white } else { k(0) })
     } else if t == s.contrast.target {
-        Some(if white(&s.contrast) { pal.white } else { k(1) })
+        if s.id.starts_with("pair:") {
+            // Pair contrast maps cleanly to the theme's secondary colour (chromatic 2nd ink or white).
+            Some(if n >= 2 { k(1) } else { pal.white })
+        } else {
+            Some(if white(&s.contrast) { pal.white } else { k(1) })
+        }
     } else if t == s.accent.target {
         Some(if white(&s.accent) {
             pal.white
@@ -588,10 +600,20 @@ mod tests {
 
     #[test]
     fn palette_keeps_white_apart() {
-        let p = Palette::of(&example().themes[0]);
-        assert_eq!(p.chroma.len(), 2);
+        let ex = example();
+        assert_eq!(ex.themes.len(), 6);
+        assert_eq!(MAX_THEMES, 8);
+        // Crimson + White: 1 chroma + white
+        let p = Palette::of(&ex.themes[0]);
+        assert_eq!(p.chroma.len(), 1);
         assert_eq!(p.white.target, Color::WHITE);
-        let r = Palette::of(&example().themes[2]);
+        // Gold + Warm White: 1 chroma + warm white
+        let g = Palette::of(&ex.themes[1]);
+        assert_eq!(g.chroma.len(), 1);
+        assert_eq!(g.white.target, Color::rgb(0xFF, 0xF1, 0xD6));
+        // Deep Red + Amber: 2 chroma, white still allowed implicitly for strobes/hits
+        let r = Palette::of(&ex.themes[4]);
+        assert_eq!(r.chroma.len(), 2);
         assert_eq!(r.white.wedge, sw::WHITE.wedge, "no white listed: white is still allowed");
     }
 

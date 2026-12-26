@@ -194,7 +194,7 @@ fn variants_are_stored_found_and_remade_when_the_show_changes() {
     high.meta.created = 1_800_000_000;
     perform_lighting::edit::save_generated(&high).unwrap();
     let (n, _ms) = store::generate_variants(&a, &style, &high);
-    assert_eq!(n, 3);
+    assert_eq!(n, set.themes.len());
     let loaded = Show::load("colorsets-store").unwrap();
     for t in &set.themes {
         let (hi, lo, src) = store::variants_for(&loaded, &set, t, None);
@@ -365,4 +365,39 @@ fn autoloops_play_in_the_theme() {
         }
     }
     assert!(seen > 0 && ok == seen, "autoloop: {ok} of {seen} lit fixtures in {}'s colours", t.name);
+}
+
+#[test]
+fn show_palette_supports_eight_slots_and_live_ephemeral_pair() {
+    scratch();
+    // Default Club Palette ships 6 iconic 2-colour pairs
+    let ex = colorsets::example();
+    assert_eq!(ex.name, "Club Palette");
+    assert_eq!(ex.themes.len(), 6);
+    assert_eq!(colorsets::MAX_THEMES, 8);
+    for t in &ex.themes {
+        assert_eq!(t.colors.len(), 2, "{}: expected 2-colour pair", t.name);
+    }
+
+    // Saving up to 8 slots preserves all 8; > 8 truncates to 8.
+    let mut ten = ex.clone();
+    ten.id = "eight_slot_test".into();
+    for i in 0..4u64 {
+        let p = perform_lighting::schemes::pool::sample_pair(100 + i, None);
+        ten.themes.push(perform_lighting::schemes::pool::pair_to_theme(&p, &format!("extra_{i}"), &p.display_name()));
+    }
+    assert_eq!(ten.themes.len(), 10);
+    let saved = store::save_sets(&[ten]).unwrap();
+    assert_eq!(saved[0].themes.len(), 8);
+
+    // Ephemeral live pair renders strictly inside its 2 colours without writing cache files to disk.
+    let a = with_id(story(), "colorsets-ephemeral-pair");
+    let high = generate_with(&a, &GenParams::preset("club"));
+    let pair = perform_lighting::schemes::pool::sample_pair(42, None);
+    let theme = perform_lighting::schemes::pool::pair_to_theme(&pair, "live_pair", &pair.display_name());
+    let live_set = colorsets::ColorSet { id: "live".into(), name: "Live".into(), themes: vec![theme.clone()] };
+    let (hi, lo, _src) = store::variants_for(&high, &live_set, &theme, Some(&rig()));
+    assert!(colorsets::outside(&hi, &theme).is_empty());
+    assert!(colorsets::outside(&lo, &theme).is_empty());
+    assert!(!store::variant_path(&theme.key(), "colorsets-ephemeral-pair", false).exists(), "ephemeral live pairs should not write variant files to disk");
 }

@@ -241,7 +241,8 @@ pub fn variants_for(high: &Show, set: &ColorSet, theme: &ColorTheme, venue: Opti
     let vname = venue.map(|v| v.name.as_str()).unwrap_or("");
     let id = &high.meta.track_id;
     let fp = fingerprint(high);
-    if !id.is_empty() && high.energy.is_none() {
+    let ephemeral = set.id == "live";
+    if !ephemeral && !id.is_empty() && high.energy.is_none() {
         if let (Some(hi), Some(lo)) = (read_gz(&variant_path(&key, id, false)), read_gz(&variant_path(&key, id, true))) {
             if valid(&hi, high, &key, &fp, vname) && valid(&lo, high, &key, &fp, vname) {
                 return (hi, lo, Source::Stored);
@@ -266,7 +267,9 @@ pub fn variants_for(high: &Show, set: &ColorSet, theme: &ColorTheme, venue: Opti
                 stamp(high, &mut hi, set, theme, false, "");
                 stamp(high, &mut lo, set, theme, false, "");
                 if lines_up(high, &hi) && lines_up(high, &lo) {
-                    let _ = save_pair(high, &hi, &lo, &key);
+                    if !ephemeral {
+                        let _ = save_pair(high, &hi, &lo, &key);
+                    }
                     return (hi, lo, Source::Generated);
                 }
             }
@@ -276,7 +279,7 @@ pub fn variants_for(high: &Show, set: &ColorSet, theme: &ColorTheme, venue: Opti
     let mut lo = crate::energy::soften::derive(&hi);
     stamp(high, &mut hi, set, theme, true, vname);
     stamp(high, &mut lo, set, theme, true, vname);
-    if high.energy.is_none() {
+    if !ephemeral && high.energy.is_none() {
         let _ = save_pair(high, &hi, &lo, &key);
     }
     (hi, lo, Source::Derived)

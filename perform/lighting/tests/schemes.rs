@@ -384,24 +384,118 @@ fn themed_builds_do_not_wash_to_white() {
     assert!(builds(&d).iter().all(|d| *d == 0.0));
 }
 
-// ------------------------------------------------------------------ [looks] the color journey
+// ------------------------------------------------------------------ [pool] 1 main + 1 secondary club pairs
 
 #[test]
-fn the_last_peak_earns_a_new_color_and_says_why() {
-    let hue_of = |s: &Show, sec: &Section| {
-        let sp = s.schemes.iter().find(|x| x.start <= sec.start + 1e-6 && sec.start < x.end).unwrap();
-        by_id(&sp.scheme).unwrap()
-    };
-    let peaks = |s: &Show| s.sections.iter().filter(|x| matches!(x.kind, SectionKind::Drop | SectionKind::Chorus)).cloned().collect::<Vec<_>>();
+fn auto_stays_cohesive_on_one_pair_and_diversifies_across_keys_and_seeds() {
     let (_, s) = with("club", |p| p.scheme = "auto".into());
-    let p = peaks(&s);
-    let (first, last) = (hue_of(&s, &p[0]), hue_of(&s, p.last().unwrap()));
-    assert!(schemes::hue_deg(first.base.target, last.base.target) >= 60.0, "{} then {}", first.name, last.name);
-    assert!(p.last().unwrap().why.contains("the last peak earns a new color"), "{}", p.last().unwrap().why);
-    // a chosen scheme, and params that ask for few colour changes, keep to theirs
-    for s in [with("club", |p| p.scheme = "congo".into()).1, with("club", |p| p.colour_variety = 0.1).1] {
-        assert!(!s.sections.iter().any(|x| x.why.contains("earns a new color")));
+    assert_eq!(s.schemes.len(), 1, "auto stays cohesive on one 1+1 pair throughout the song: {:?}", s.schemes);
+    assert!(s.schemes[0].scheme.starts_with("pair:"), "expected pool pair, got {}", s.schemes[0].scheme);
+    let pr = schemes::pool::parse_pair(&s.schemes[0].scheme).expect("valid pool pair");
+    assert!(schemes::pool::is_compatible(pr.main, pr.secondary));
+
+    // Across 12 keys of the same track, auto yields diverse main colours without jumping mid-track.
+    let mut key_mains = std::collections::BTreeSet::new();
+    for k in 0..12u8 {
+        let mut a = story().clone();
+        for t in &mut a.traits {
+            (t.tonic, t.mode, t.key_clarity) = (k, 1.0, 0.8);
+        }
+        let mut p = GenParams::preset("club");
+        p.scheme = "auto".into();
+        let sh = generate_with(&a, &p);
+        assert_eq!(sh.schemes.len(), 1, "key {k}: must stay cohesive on one pair");
+        let pr = schemes::pool::parse_pair(&sh.schemes[0].scheme).unwrap();
+        key_mains.insert(pr.main.id);
     }
+    assert!(key_mains.len() >= 4, "expected diverse main colours across 12 keys: {key_mains:?}");
+
+    // Across 20 seeds, auto yields diverse compatible pairs.
+    let mut seed_pairs = std::collections::BTreeSet::new();
+    for seed in 1..=20u64 {
+        let (_, sh) = with("club", |p| {
+            p.scheme = "auto".into();
+            p.seed = seed;
+        });
+        assert_eq!(sh.schemes.len(), 1);
+        let pr = schemes::pool::parse_pair(&sh.schemes[0].scheme).unwrap();
+        assert!(schemes::pool::is_compatible(pr.main, pr.secondary));
+        seed_pairs.insert(sh.schemes[0].scheme.clone());
+    }
+    assert!(seed_pairs.len() >= 8, "expected diverse pairs across 20 seeds: {seed_pairs:?}");
+}
+
+#[test]
+fn pair_scheme_surfaces_main_and_secondary_without_third_hue() {
+    for spec in ["pair:cobalt+ice_cyan", "pair:crimson+amber_gold", "pair:crimson+stark_white", "pair:uv_violet+electric_cyan"] {
+        let pr = schemes::pool::parse_pair(spec).unwrap();
+        let (_, s) = with("club", |p| p.scheme = spec.into());
+        assert_eq!(s.schemes.len(), 1);
+        assert_eq!(s.schemes[0].scheme, spec);
+
+        let main_fam = hue_family(&pr.main.swatch.bar.to_f()).unwrap();
+        let sec_fam = hue_family(&pr.secondary.swatch.bar.to_f()).unwrap();
+        let norm = |c: [f32; 3]| -> [f32; 3] {
+            let m = c[0].max(c[1]).max(c[2]).max(1.0);
+            [c[0] / m, c[1] / m, c[2] / m]
+        };
+        let dist3 = |a: [f32; 3], b: [f32; 3]| -> f32 {
+            let (dr, dg, db) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+            (dr * dr + dg * dg + db * db).sqrt()
+        };
+        let main_w = norm(schemes::appearance(&pr.main.swatch.wedge.to_f()));
+        let main_b = norm(schemes::appearance(&pr.main.swatch.bar.to_f()));
+        let sec_w = norm(schemes::appearance(&pr.secondary.swatch.wedge.to_f()));
+        let sec_b = norm(schemes::appearance(&pr.secondary.swatch.bar.to_f()));
+
+        let mut main_hits = 0usize;
+        let mut sec_hits = 0usize;
+        let mut total_lit = 0usize;
+        let mut third_hue = 0usize;
+        let near = |f: u8, target: u8| {
+            if f == 12 || target == 12 {
+                return f == target;
+            }
+            let d = (f as i32 - target as i32).rem_euclid(12);
+            d.min(12 - d) <= 1
+        };
+        sweep(&s, |wedge, [r, g, b], w, a, _t| {
+            let col = [r as f32, g as f32, b as f32, w as f32, a as f32, 0.0];
+            let Some(f) = hue_family(&col) else { return };
+            total_lit += 1;
+            let app = norm(schemes::appearance(&col));
+            let dm = dist3(app, if wedge { main_w } else { main_b });
+            let ds = dist3(app, if wedge { sec_w } else { sec_b });
+            if f == sec_fam && f != main_fam {
+                sec_hits += 1;
+            } else if f == main_fam && f != sec_fam {
+                main_hits += 1;
+            } else if ds < dm && near(f, sec_fam) {
+                sec_hits += 1;
+            } else if near(f, main_fam) {
+                main_hits += 1;
+            } else if near(f, sec_fam) {
+                sec_hits += 1;
+            } else if f != 12 {
+                third_hue += 1;
+            }
+        });
+        assert!(total_lit > 1000, "{spec}: too few lit frames ({total_lit})");
+        let main_share = main_hits as f32 / total_lit as f32;
+        let sec_share = sec_hits as f32 / total_lit as f32;
+        eprintln!("{spec}: main={:.1}% sec={:.1}% third={third_hue} (of {total_lit})", main_share * 100.0, sec_share * 100.0);
+        assert!(main_share >= 0.60, "{spec}: main should dominate ({main_share:.2})");
+        assert!(sec_hits > 0 && sec_share >= 0.08, "{spec}: secondary must visibly surface ({sec_share:.3})");
+        assert_eq!(third_hue, 0, "{spec}: must never introduce a 3rd chromatic hue");
+    }
+
+    // Live Scheme override also accepts pair:<main>+<sec>
+    let (_, s) = with("club", |p| p.scheme = "pair:cobalt+ice_cyan".into());
+    let drop = s.sections.iter().find(|x| x.kind == SectionKind::Drop).unwrap();
+    let t = s.to_ms(drop.start + 9.0) / 1000.0;
+    let ov = Override::new("scheme", OverrideKind::Scheme { scheme: "pair:crimson+amber_gold".into(), params: None, realised: vec![] });
+    let (r1, _) = dmx(&s, t, Some(ov));
+    assert!(r1.looks.iter().any(|l| l.intensity > 0.05 && l.color[0] > 100.0), "live pair override applied");
 }
 
 #[test]
@@ -430,24 +524,4 @@ fn a_voice_alone_gets_the_center_light() {
     assert!(on(&a, false));
     assert!(!on(&a, true), "Big moments off");
     assert!(!on(story(), false), "nobody sings there");
-}
-
-/// The last peak's new color comes from the song: the same track in twelve keys does not always end in one color.
-#[test]
-fn the_last_peaks_color_follows_the_key() {
-    let ends: std::collections::BTreeSet<Option<u8>> = (0..12)
-        .map(|k| {
-            let mut a = story().clone();
-            for t in &mut a.traits {
-                (t.tonic, t.mode, t.key_clarity) = (k, 1.0, 0.8);
-            }
-            let mut p = GenParams::preset("club");
-            p.scheme = "auto".into();
-            let s = generate_with(&a, &p);
-            let last = s.sections.iter().filter(|x| x.why.contains("earns a new color")).last().unwrap_or_else(|| panic!("key {k}: no new color"));
-            let sp = s.schemes.iter().find(|x| x.start <= last.start + 1e-6 && last.start < x.end).unwrap();
-            hue_family(&by_id(&sp.scheme).unwrap().base.target.to_f())
-        })
-        .collect();
-    assert!(ends.len() >= 4, "{ends:?}");
 }

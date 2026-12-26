@@ -653,6 +653,9 @@ pub unsafe extern "C" fn pe_light_command(h: *const PEEngine, json: *const c_cha
         if ty == "colorset" {
             return crate::lighting_colorsets::set_active(p, j["set"].as_str().unwrap_or(""), j["theme"].as_str().unwrap_or("")); // [colorsets]
         }
+        if ty == "colorset_pair" {
+            return crate::lighting_colorsets::set_pair(p, &j); // [colorsets]
+        }
         if ty == "energy" {
             return crate::lighting_energy::set_level(p, j["level"].as_str().unwrap_or("")); // [energy]
         }

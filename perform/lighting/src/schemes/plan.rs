@@ -69,8 +69,6 @@ struct Feat {
     clear: bool,
     tension: f32,
     lead_alone: bool,
-    beats: f32,
-    silent: bool,
     /// Raw traits for Emotional Temperature: mode, key clarity, harmonic tension.
     mode: f32,
     clarity: f32,
@@ -101,8 +99,6 @@ fn features(a: &Analysis) -> Vec<Feat> {
                 clear,
                 tension,
                 lead_alone: t.is_some_and(|t| t.lead_alone),
-                beats: (s.end_beat.saturating_sub(s.start_beat)) as f32,
-                silent: s.energy < 0.06,
                 mode: t.map(|t| t.mode).unwrap_or(0.0),
                 clarity: t.map(|t| t.key_clarity).unwrap_or(0.0),
                 harm_tension: t.map(|t| t.tension).unwrap_or(0.0),
@@ -235,21 +231,6 @@ fn song_hue(a: &Analysis) -> Option<SongHue> {
     Some((hue, NAMES[i], (x / clear.max(1e-3)).min(1.0) * (clear / tot * 2.0).min(1.0), bright))
 }
 
-/// 0..1: how near a scheme's lead color is to the song's hue. Whites have no hue: they sit in the middle.
-fn near_song(s: &Scheme, song: Option<SongHue>) -> f32 {
-    let Some((h, _, sure, _)) = song else { return 0.5 };
-    let (sh, sat, _) = super::hsv(super::appearance(&s.base.target.to_f()));
-    if sat < 0.3 {
-        return 0.5;
-    }
-    let d = (sh - h).rem_euclid(1.0);
-    0.5 + sure * (0.5 - 2.0 * d.min(1.0 - d))
-}
-
-/// How far the song's key moves a scheme's score: a lean for the song, a real say in what its last peak earns.
-const KEY_LEAN: f32 = 0.08;
-const KEY_EARNS: f32 = 0.4;
-
 /// How well `s` suits section `f` (0..1) and the effect reason worth telling.
 fn score(track: u64, s: &Scheme, si: usize, f: &Feat, p: &GenParams, effects: &[(EffectKind, f32)]) -> (f32, Option<(EffectKind, &'static str)>) {
     let (lo, hi) = s.energy;
@@ -372,164 +353,37 @@ pub fn plan(a: &Analysis, p: &GenParams) -> Option<SchemePlan> {
             return Some(SchemePlan { sections, reference: true, params: p.scheme_params.clone(), fixed: false, notes });
         }
     }
-    // with Earned Colour on, the whites are already the block's: the scheme is the colour it earns
-    let earn = p.blocks.earned_colour.on;
-    let cands: Vec<&'static Scheme> = LIBRARY.iter().filter(|s| !s.explicit_only && !(earn && s.kind == SchemeKind::Whites)).collect();
+    // Curated 1 main + 1 secondary club pair sampled deterministically per track, seed and harmony.
+    // Stays cohesive across the entire song (never jumps to an unrelated 3rd hue mid-track).
     let song = song_hue(a);
-    // S[c][i]
-    let table: Vec<Vec<(f32, Option<(EffectKind, &'static str)>)>> =
-        cands
-            .iter()
-            .map(|s| {
-                let lean = KEY_LEAN * near_song(s, song);
-                (0..n).map(|i| { let x = score(track, s, i, &feats[i], p, &effects[i]); (x.0 + lean, x.1) }).collect()
-            })
-            .collect();
-    let total = |c: usize, pick: &dyn Fn(&Feat) -> bool| -> (f32, f32) {
-        let mut s = 0.0;
-        let mut w = 0.0;
-        for (i, f) in feats.iter().enumerate() {
-            if f.silent || !pick(f) {
-                continue;
-            }
-            s += table[c][i].0 * f.beats.max(1.0);
-            w += f.beats.max(1.0);
+    let key_salt: u64 = match song {
+        Some((h, name, sure, bright)) => {
+            let nh = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |acc, b| (acc ^ b as u64).wrapping_mul(0x100_0000_01b3));
+            nh ^ ((h * 360.0).round() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (((bright + 1.0) * 100.0).round() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+                ^ ((sure * 100.0).round() as u64)
         }
-        (s, w)
+        None => 0x517c_c1b7_2722_0a95,
     };
-    let best = |pick: &dyn Fn(&Feat) -> bool, not: &[usize]| -> Option<(usize, f32)> {
-        (0..cands.len())
-            .filter(|c| !not.contains(c))
-            .map(|c| {
-                let (s, w) = total(c, pick);
-                (c, if w > 0.0 { s / w } else { 0.0 })
-            })
-            .max_by(|x, y| x.1.total_cmp(&y.1))
-    };
-    let (home, home_score) = best(&|_| true, &[])?;
-    let mut chosen = vec![home; n];
-    let max = match p.scheme_params.max_schemes {
-        0 => {
-            if p.colour_variety < 0.5 {
-                1
-            } else if p.colour_variety < 0.85 {
-                2
-            } else {
-                3
-            }
-        }
-        m => m.min(3),
-    };
-    let is_drop = |f: &Feat| matches!(f.kind, SectionKind::Drop | SectionKind::Chorus);
-    let is_quiet = |f: &Feat| matches!(f.kind, SectionKind::Break | SectionKind::Intro | SectionKind::Outro) && f.energy < 0.5;
-    let mut used = vec![home];
-    let margin = 0.03;
-    // The drop scheme takes over at the first drop and holds through the last drop (sections in
-    // between keep it: no flipping back and forth); the outro returns to the home scheme (a
-    // bookend). So at most 2 changes, plus 2 for one breakdown scheme at 3 schemes.
-    let first_drop = feats.iter().position(is_drop);
-    let last_drop = feats.iter().rposition(is_drop);
-    if let (true, Some(d0), Some(d1)) = (max >= 2 && p.colour_variety >= 0.7, first_drop, last_drop) {
-        let span = |i: usize| i >= d0 && i <= d1;
-        let in_span = |f: &Feat| is_drop(f);
-        let here = {
-            let (s, w) = total(home, &in_span);
-            s / w.max(1.0)
-        };
-        // the drop scheme shares a hue with home where it can: 2 hue families per track
-        let fams = |s: &Scheme| [s.base, s.contrast].iter().filter_map(|w| super::hue_family(&w.target.to_f())).collect::<Vec<u8>>();
-        let hf = fams(cands[home]);
-        let alt_best = (0..cands.len())
-            .filter(|c| !used.contains(c))
-            .map(|c| {
-                let (s, w) = total(c, &in_span);
-                let share = if fams(cands[c]).iter().any(|f| hf.contains(f)) { 0.04 } else { -0.02 };
-                (c, if w > 0.0 { s / w + share } else { 0.0 })
-            })
-            .max_by(|x, y| x.1.total_cmp(&y.1));
-        if let Some((alt, sc)) = alt_best {
-            if sc > here + margin {
-                for (i, c) in chosen.iter_mut().enumerate() {
-                    if span(i) {
-                        *c = alt;
-                    }
-                }
-                used.push(alt);
-                notes.push(format!(
-                    "scheme change at the drop: {} → {} ({:.2} vs {:.2} on the drops), back to {} after the last drop",
-                    cands[home].name, cands[alt].name, sc, here, cands[home].name
-                ));
-                // one breakdown scheme: the longest quiet section inside the drop span
-                if max >= 3 {
-                    let bd = (d0..=d1).filter(|&i| is_quiet(&feats[i])).max_by(|&x, &y| feats[x].beats.total_cmp(&feats[y].beats));
-                    if let Some(bi) = bd {
-                        let bdone = |f: &Feat| std::ptr::eq(f, &feats[bi]);
-                        let here = total(alt, &bdone).0 / feats[bi].beats.max(1.0);
-                        if let Some((q, qs)) = best(&bdone, &used) {
-                            if qs > here + 2.0 * margin {
-                                chosen[bi] = q;
-                                notes.push(format!("breakdown in {} ({:.2} vs {:.2})", cands[q].name, qs, here));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // [looks] the journey: when every peak so far wore the same hue, the last one earns another. The song has
-    // said its color by then; a new one on the biggest moment says "this is it". The outro goes back home.
-    let mut earned: Option<(usize, String)> = None;
-    if p.scheme_params.max_schemes == 0 && p.colour_variety >= 0.4 && !earn && used.len() < max as usize {
-        // a peak = a run of drops / choruses with something else (or 32 bars) since the last one
-        let starts: Vec<usize> = (0..n).filter(|&i| is_drop(&feats[i]) && (i == 0 || !is_drop(&feats[i - 1]))).collect();
-        let hue = |c: usize| cands[c].base.target;
-        let apart = |a: usize, b: usize| super::hue_deg(hue(a), hue(b));
-        let sat = |c: usize| super::hue_family(&hue(c).to_f()).is_some_and(|f| f < 12);
-        if let (true, Some(&at)) = (starts.len() >= 2, starts.last()) {
-            let now = chosen[at];
-            if sat(now) && starts.iter().all(|&i| apart(chosen[i], now) < 45.0) {
-                let end = last_drop.unwrap_or(at);
-                let on = |f: &Feat| (at..=end).any(|i| std::ptr::eq(f, &feats[i]));
-                let fit = |c: usize| { let (s, w) = total(c, &on); s / w.max(1.0) };
-                // prefer WhiteArchitecture / HueWhiteKey over an unrelated 60°+ hue; key on the color wheel still steers the choice
-                let bright = (at..=end).map(|i| feats[i].high).sum::<f32>() / (end + 1 - at) as f32;
-                // (a song that keeps changing key still has a main one: here it counts in full)
-                let song = song.filter(|s| s.2 >= 0.2).map(|s| (s.0, s.1, 1.0, s.3));
-                let white_key = |c: usize| matches!(super::archetype(cands[c]), super::Archetype::WhiteArchitecture | super::Archetype::HueWhiteKey);
-                let own = |c: usize| {
-                    let white = if sat(c) { 0.0 } else { 0.25 * (bright - 0.5) + if song.is_none() { 0.05 } else { -0.05 } };
-                    let wk = if white_key(c) { 0.25 } else { 0.0 };
-                    0.4 * fit(c) + KEY_EARNS * near_song(cands[c], song) + white + wk
-                };
-                let next = (0..cands.len()).filter(|&c| !used.contains(&c) && (white_key(c) || !sat(c) || apart(c, now) >= 60.0) && fit(c) >= fit(now) - 0.3).max_by(|&x, &y| own(x).total_cmp(&own(y)));
-                if let Some(c) = next {
-                    let key = song.filter(|_| near_song(cands[c], song) > 0.65).map(|s| format!(", from {}{}", s.1, if s.3 > 0.05 { " and a bright mix" } else if s.3 < -0.05 { " and a dark mix" } else { "" })).unwrap_or_default();
-                    let why = format!("the last peak earns a new color: {} after {}{key}", cands[c].name, cands[now].name);
-                    chosen[at..=end].fill(c);
-                    used.push(c);
-                    notes.push(format!("{why} ({:.2} vs {:.2} there)", fit(c), fit(now)));
-                    earned = Some((at, why));
-                }
-            }
-        }
-    }
-    notes.insert(0, format!("home scheme {} (fit {:.2})", cands[home].name, home_score));
+    let genre_salt: u64 = p.genre.trim().to_lowercase().bytes().fold(0u64, |acc, b| (acc ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    let avoid = p.ideas.recent_schemes.last().and_then(|id| super::pool::parse_pair(id)).map(|pr| (pr.main.id, pr.secondary.id));
+    let pair_seed = crate::seeds::stream(p, crate::seeds::SCHEMES)
+        ^ track.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ key_salt
+        ^ genre_salt;
+    let pair = super::pool::sample_pair(pair_seed, avoid);
+    let s = super::pool::pair_scheme(pair);
+    notes.push(format!("club pair: {} ({} main + {} secondary)", s.name, pair.main.name, pair.secondary.name));
     let sections = (0..n)
         .map(|i| {
-            let c = chosen[i];
-            let s = cands[c];
-            let tag = if let Some((_, why)) = earned.as_ref().filter(|e| i >= e.0 && Some(i) <= last_drop) {
-                why.as_str()
-            } else if c == home {
-                "home scheme"
-            } else if first_drop == Some(i) {
-                "changes at the drop"
-            } else if is_quiet(&feats[i]) && used.get(1) != Some(&c) {
-                "breakdown scheme"
-            } else {
-                "drop scheme"
-            };
-            Choice { scheme: s, kind: feats[i].kind, why: reason(s, &feats[i], table[c][i].1, tag), score: table[c][i].0, emotion: emotion(p, &feats, i) }
+            let (sc, why) = score(track, s, i, &feats[i], p, &effects[i]);
+            Choice {
+                scheme: s,
+                kind: feats[i].kind,
+                why: reason(s, &feats[i], why, "1 main + 1 secondary pair"),
+                score: sc,
+                emotion: emotion(p, &feats, i),
+            }
         })
         .collect();
     Some(SchemePlan { sections, reference: true, params: p.scheme_params.clone(), fixed: false, notes })
@@ -624,6 +478,23 @@ impl SchemePlan {
         // track). `dark` = black in a slot: that part of the rig stays off.
         if self.reference {
             let d = Color::BLACK;
+            if s.id.starts_with("pair:") {
+                // Curated 1 main + 1 secondary club pair: main owns the room (~75-85% of lit
+                // fixtures) while secondary surfaces cleanly on bars, drop accents, alternate
+                // phrases and pixel bars without ever introducing a 3rd hue.
+                return match ch.kind {
+                    SectionKind::Drop | SectionKind::Chorus => {
+                        if odd { [b.target, d, c.target] } else { [b.target, c.target, c.target] }
+                    }
+                    SectionKind::Verse | SectionKind::Other | SectionKind::Bridge => {
+                        if odd { [b.target, c.target, b.target] } else { [b.target, d, c.target] }
+                    }
+                    SectionKind::Build => [b.target, d, c.target],
+                    _ => {
+                        if odd { [b.target, d, c.target] } else { [b.target, d, b.target] }
+                    }
+                };
+            }
             let arch = super::archetype(s);
             let neighbour = c.target != a.target && super::hue_deg(b.target, c.target) <= 60.0 || matches!(s.kind, SchemeKind::Whites);
             return match ch.kind {
@@ -755,7 +626,7 @@ impl SchemePlan {
                 }
                 match &theme {
                     Some((pal, ord)) => theme_cue(c, role, s, ord[si], pal),
-                    None => realise_cue(c, role, s, &sp),
+                    None => realise_cue(c, role, s, self.contrast(s), &sp),
                 }
             }
         }
@@ -804,7 +675,7 @@ fn realise(c: Color, role: Role, p: &SchemeParams) -> Color {
     p.adjust(o)
 }
 
-fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, p: &SchemeParams) {
+fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, contrast: Swatch, p: &SchemeParams) {
     c.color = realise(c.color, role, p);
     if let Some(t) = c.color_to {
         c.color_to = Some(realise(t, role, p));
@@ -829,19 +700,33 @@ fn realise_cue(c: &mut Cue, role: Role, s: &Scheme, p: &SchemeParams) {
                 fx.pattern,
                 P::Waterfall | P::Matrix | P::Fire | P::Plasma | P::Kaleido | P::Helix | P::Comet | P::Bounce | P::Shockwave | P::Spectrum | P::Sparks | P::Particles | P::Meter
             );
-            let hue_white = s.contrast.id == "white" || s.contrast.id == "warm_white";
-            let keep_white = s.kind == SchemeKind::Whites || (hue_white && !blends);
-            if fx.colors.is_empty() {
-                fx.colors = if keep_white {
-                    vec![s.base.target, s.punct.target]
-                } else {
-                    vec![s.base.target, if s.hues >= 2 { s.contrast.target } else { s.accent.target }]
-                };
-            }
-            if !keep_white {
-                for x in fx.colors.iter_mut() {
-                    if *x == Color::WHITE {
-                        *x = if s.hues >= 2 { s.contrast.target } else { s.accent.target };
+            if s.id.starts_with("pair:") {
+                let sec_is_white = matches!(contrast.id, "white" | "stark_white" | "warm_white" | "tungsten");
+                let pair_ok = !blends || (!sec_is_white && super::hue_deg(s.base.target, contrast.target) <= 100.0);
+                if fx.colors.is_empty() || (fx.colors.len() == 1 && fx.colors[0] == s.base.target) {
+                    fx.colors = if pair_ok { vec![s.base.target, contrast.target] } else { vec![s.base.target] };
+                } else if !pair_ok {
+                    for x in fx.colors.iter_mut() {
+                        if *x == Color::WHITE || (sec_is_white && *x == contrast.target) {
+                            *x = s.base.target;
+                        }
+                    }
+                }
+            } else {
+                let hue_white = matches!(s.contrast.id, "white" | "stark_white" | "warm_white");
+                let keep_white = s.kind == SchemeKind::Whites || (hue_white && !blends);
+                if fx.colors.is_empty() {
+                    fx.colors = if keep_white {
+                        vec![s.base.target, s.punct.target]
+                    } else {
+                        vec![s.base.target, if s.hues >= 2 { s.contrast.target } else { s.accent.target }]
+                    };
+                }
+                if !keep_white {
+                    for x in fx.colors.iter_mut() {
+                        if *x == Color::WHITE {
+                            *x = if s.hues >= 2 { s.contrast.target } else { s.accent.target };
+                        }
                     }
                 }
             }
@@ -863,7 +748,11 @@ fn theme_cue(c: &mut Cue, role: Role, s: &Scheme, ord: usize, pal: &crate::color
         Role::Both => R::Both,
     };
     let map = |x: Color, r: R| crate::colorsets::for_role(x, s, ord, pal).map(|k| k.on(r)).unwrap_or(x);
-    c.color = map(c.color, r);
+    if c.strobe.is_some() && c.color == s.punct.target {
+        c.color = pal.white.on(r);
+    } else {
+        c.color = map(c.color, r);
+    }
     if let Some(t) = c.color_to {
         c.color_to = Some(map(t, r));
     }
@@ -875,10 +764,12 @@ fn theme_cue(c: &mut Cue, role: Role, s: &Scheme, ord: usize, pal: &crate::color
         Some(Effect::Sweep(sw)) => sw.colors.iter_mut().for_each(|x| *x = map(*x, r)),
         Some(Effect::Pixel(fx)) => {
             if fx.colors.is_empty() {
-                fx.colors = vec![pal.hue(0).target, pal.white.target];
+                fx.colors = vec![pal.hue(0).target, if pal.chroma.len() >= 2 { pal.hue(1).target } else { pal.white.target }];
             }
             for x in fx.colors.iter_mut() {
-                *x = if *x == Color::WHITE || *x == pal.white.target {
+                *x = if s.id.starts_with("pair:") && *x == s.contrast.target {
+                    map(*x, R::Bar)
+                } else if *x == Color::WHITE || *x == pal.white.target {
                     pal.white.bar
                 } else {
                     map(*x, R::Bar)
