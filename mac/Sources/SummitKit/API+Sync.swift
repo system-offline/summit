@@ -42,6 +42,8 @@ public struct SyncLibrary: Codable, Hashable, Sendable {
         public var tracks: Int?
     }
     public var library_root: String?
+    /// Why the card can't be synced now (what the Music app's playlists hold isn't known).
+    public var hold: String?
     public var rekordbox: Rekordbox?
     public var itunes: ITunes?
     /// Tracks that can go to devices.
@@ -136,6 +138,8 @@ public struct SyncPlan: Codable, Hashable, Sendable {
     public var capacity: Double?
     public var net: Double?
     public var fits: Bool?
+    /// Not enough room beside the old songs: what is removed goes first.
+    public var delete_first: Bool?
     public var add_sample: [String]?
     public var delete_sample: [String]?
     public var skipped_streaming: Int?
