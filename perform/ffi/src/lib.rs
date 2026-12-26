@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 7; // 7: lean_db (the gain that leans on the limiter). [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
+pub const PE_ABI_VERSION: u32 = 8; // 8: loop_asked. 7: lean_db (the gain that leans on the limiter). [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -157,6 +157,8 @@ pub struct PEDeckFrame {
     pub heard_rate: f64,
     /// The part of `gain_db` that leans on the master limiter, dB (0 for most tracks).
     pub lean_db: f64,
+    /// Beats asked for when the loop was cut short to fit before the end of the track (0 = it fits).
+    pub loop_asked: f64,
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
@@ -638,6 +640,7 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             gain_db: d.gain_db,
             trim_db: d.trim_db,
             heard_rate: d.heard_rate,
+            loop_asked: if d.loop_start.is_nan() { 0.0 } else { d.loop_asked },
             lean_db: d.lean_db,
         }
     };

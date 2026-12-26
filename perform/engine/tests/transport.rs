@@ -93,6 +93,7 @@ fn loop_test(keylock: bool) {
     let t = load(&mut h, 0, clicks(120.0, 0.0, 30.0), Some(120.0));
     assert!(t.beat_offset < 0.004 || t.beat_offset > 0.496, "grid offset {}", t.beat_offset);
     render(&mut core, 256);
+    h.command(Command::Quantize { deck: 0, on: true }).unwrap();
     h.command(Command::Keylock { deck: 0, on: keylock }).unwrap();
     h.command(Command::Seek { deck: 0, seconds: 1.1 }).unwrap();
     h.command(Command::Play { deck: 0 }).unwrap();

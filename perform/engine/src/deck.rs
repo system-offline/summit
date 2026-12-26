@@ -129,6 +129,10 @@ pub struct Deck {
     pending_load: Option<(Arc<Track>, u64)>,
     pending_unload: bool,
     pending_resync: bool,
+    /// Another track is being decoded for this deck: the one here may play on, but nothing starts it any more.
+    leaving: bool,
+    /// That track could not be decoded: this one goes as soon as it doesn't play.
+    unload_at_rest: bool,
     /// Old tracks waiting to be handed back to a non-real-time thread for dropping.
     pub garbage: [Option<Arc<Track>>; 2],
     /// [sync] The track's static/dynamic grids (`Msg::Grids`), ones waiting for a pending load,
@@ -184,15 +188,22 @@ pub struct Deck {
     loop_in_mark: Option<f64>,
     /// Last loop (for RELOOP after exit).
     last_loop: Option<(f64, f64, f64)>,
+    /// Beats asked for when the loop had to be made shorter to fit before the end of the track (0 = it fits).
+    loop_asked: f64,
     pub quantize: bool,
     /// Memory cues (frames), sorted, `memory_n` used.
     pub memory: [f64; MEMORY_CUES],
     pub memory_n: usize,
-    /// Slip mode and its shadow playhead (frames) while a slip action runs.
+    /// Slip mode and its shadow playhead (frames): where the song would be by now without the slip action going on.
+    ///
+    /// A slip action is something done to a deck that PLAYS with slip on: a hand on the platter, reverse, a loop started
+    /// then, a pause. Only those keep the shadow (`slip_active`). A loop that was there before, or was set on a stopped
+    /// deck, is part of the song: the shadow goes round in it. A place the DJ asks for (CUE, hot cue, call, search,
+    /// waveform) moves the song itself (`go_to`), so nothing slips back from there.
     pub slip: bool,
     pub slip_pos: Option<f64>,
-    /// The shadow advances (the deck was playing when the slip action began).
-    slip_running: bool,
+    /// The loop running is a slip action.
+    slip_loop: bool,
     /// Paused in slip mode: the shadow keeps going; PLAY resumes from it.
     slip_paused: bool,
     /// [ctlview] Slip was turned on by SLIP REVERSE alone: off again once it has returned.
@@ -479,6 +490,8 @@ impl Deck {
             pending_load: None,
             pending_unload: false,
             pending_resync: false,
+            leaving: false,
+            unload_at_rest: false,
             garbage: [None, None],
             grids: None,
             pending_grids: None,
@@ -503,6 +516,7 @@ impl Deck {
             ramp_t: 0.0,
             loop_in_mark: None,
             last_loop: None,
+            loop_asked: 0.0,
             quantize: false,
             key: -1,
             key_shift: 0.0,
@@ -524,7 +538,7 @@ impl Deck {
             memory_n: 0,
             slip: false,
             slip_pos: None,
-            slip_running: false,
+            slip_loop: false,
             slip_paused: false,
             slip_borrowed: false,
             volume: 1.0,
@@ -887,6 +901,7 @@ impl Deck {
         }
         self.pending_load = Some((track, gen));
         self.pending_unload = false;
+        (self.leaving, self.unload_at_rest) = (false, false);
         self.forget_jump();
         if !self.running {
             // Silent already: swap now, so commands queued right behind the load apply to it.
@@ -898,9 +913,32 @@ impl Deck {
             self.push_garbage(old);
         }
         self.pending_unload = true;
+        (self.leaving, self.unload_at_rest) = (false, false);
         self.forget_jump();
         self.playing = false;
         self.preview = false;
+    }
+    /// Another track is on its way (it is being decoded): from now on PLAY, CUE, a hot cue or a hand on the platter no
+    /// longer start the one that is here. One that plays goes on.
+    pub fn expect_load(&mut self) {
+        self.leaving = true;
+    }
+    /// It could not be decoded: the deck is empty, once what is here has stopped.
+    pub fn load_failed(&mut self) {
+        self.unload_at_rest = self.loaded() || self.pending_load.is_some();
+    }
+    fn may_start(&self) -> bool {
+        self.loaded() && (!self.leaving || self.playing || self.preview)
+    }
+    /// Heard only under a hand (on the platter, on CUE) or while braking: let go, and be silent within a few ms.
+    pub fn let_go(&mut self) {
+        self.preview = false;
+        self.jog_touch(false);
+        self.ramp_t = 0.0;
+    }
+    /// A track that turned out not to be needed, to be freed off the audio thread.
+    pub fn discard(&mut self, t: Arc<Track>) {
+        self.push_garbage(t);
     }
     /// The deck is empty and nothing of it is heard any more: its EQ and filter forget the last track.
     pub fn settle(&mut self) {
@@ -1010,9 +1048,11 @@ impl Deck {
         self.loop_beats = 0.0;
         self.loop_in_mark = None;
         self.last_loop = None;
+        self.loop_asked = 0.0;
         self.memory = [NO_CUE; MEMORY_CUES];
         self.memory_n = 0;
         self.slip_pos = None;
+        self.slip_loop = false;
         self.slip_paused = false;
         self.key_shift = 0.0;
         self.shift_step = 1.0;
@@ -1035,8 +1075,8 @@ impl Deck {
     // --------------------------------------------------------------- commands
 
     pub fn play(&mut self) {
-        self.slip_paused = false;
-        if self.loaded() {
+        if self.may_start() {
+            self.slip_paused = false;
             if self.pos >= self.frames() - 1.0 && !self.reverse {
                 return;
             }
@@ -1074,23 +1114,34 @@ impl Deck {
         (self.target_pos() - self.cue_point).abs() <= 0.01 * self.sr
     }
 
-    /// CDJ cue. Playing: back to cue and stop. Stopped at cue: preview while held. Stopped
-    /// elsewhere: set the cue here. Release while previewing: back to cue.
+    /// CDJ cue. Playing, or run out at the end of the track: back to cue and stop. Stopped at cue: preview while held.
+    /// Stopped elsewhere: set the cue here (on the nearest beat with quantize on, and the deck goes there). Release
+    /// while previewing: back to cue.
     pub fn cue(&mut self, down: bool) {
-        if !self.loaded() {
+        if !self.loaded() || down && !self.may_start() {
             return;
         }
         if down {
-            if self.playing {
+            // (A cue there could never be played from.)
+            let last = self.frames() - 0.01 * self.sr;
+            if self.playing || self.target_pos() >= last {
                 self.playing = false;
                 self.preview = false;
-                self.leave_loop_for(self.cue_point);
-                self.jump(self.cue_point);
+                if self.cue_point >= last {
+                    self.cue_point = 0.0;
+                }
+                self.loop_in_mark = None;
+                self.go_to(self.cue_point);
             } else if self.at_cue() {
-                self.jump(self.cue_point);
+                self.go_to(self.cue_point);
                 self.preview = true;
             } else {
-                self.cue_point = self.target_pos();
+                let here = self.target_pos();
+                self.cue_point = Some(self.quantized(here)).filter(|&q| q < last).unwrap_or(here);
+                self.settle_slip();
+                if self.cue_point != here {
+                    self.go_to(self.cue_point);
+                }
             }
         } else if self.preview {
             self.preview = false;
@@ -1100,11 +1151,41 @@ impl Deck {
         }
     }
 
+    /// Put the cue point exactly there (a saved one comes back), and the deck on it if it doesn't play. One at the very
+    /// end can't be played from: the start.
+    pub fn set_cue(&mut self, seconds: f64) {
+        if self.loaded() && seconds.is_finite() {
+            let at = (seconds * self.sr).max(0.0);
+            self.cue_point = if at < self.frames() - 0.01 * self.sr { at } else { 0.0 };
+            if !self.playing && !self.preview {
+                self.go_to(self.cue_point);
+            }
+        }
+    }
+
     pub fn seek(&mut self, seconds: f64) {
         if self.loaded() {
-            self.leave_loop_for(seconds * self.sr);
-            self.jump(seconds * self.sr);
+            self.go_to(seconds * self.sr);
         }
+    }
+
+    /// The DJ sends the deck to `to`: the song goes on from there, under a slip action too.
+    fn go_to(&mut self, to: f64) {
+        if !to.is_finite() {
+            return;
+        }
+        self.leave_loop_for(to);
+        self.settle_slip();
+        if self.slip && self.playing && self.slip_active() {
+            self.slip_pos = Some(to.clamp(0.0, self.frames()));
+        }
+        self.jump(to);
+    }
+
+    /// Where the deck is now is where the song is: nothing to slip back to.
+    fn settle_slip(&mut self) {
+        self.slip_pos = None;
+        self.slip_paused = false;
     }
 
     /// The deck is sent to `to`: a loop that doesn't hold that place is over (RELOOP brings it back). It used to
@@ -1116,11 +1197,17 @@ impl Deck {
             return;
         }
         self.last_loop = Some((s, e, self.loop_beats));
-        self.loop_ = None;
-        self.loop_beats = 0.0;
+        self.end_loop();
         if !self.slip_active() {
             self.slip_pos = None; // (asked for this place: don't slip back)
         }
+    }
+
+    fn end_loop(&mut self) {
+        self.loop_ = None;
+        self.loop_beats = 0.0;
+        self.loop_asked = 0.0;
+        self.slip_loop = false;
     }
 
     fn jump(&mut self, frames: f64) {
@@ -1192,7 +1279,7 @@ impl Deck {
             JogMode::Seek => {
                 let p = self.target_pos();
                 let to = if self.bpm().is_some() { self.beats_from(p, delta) } else { p + delta * 0.5 * self.sr };
-                self.shift(to - p);
+                self.move_song(to - p);
             }
         }
     }
@@ -1207,6 +1294,9 @@ impl Deck {
             return;
         }
         if down && !self.scratch {
+            if !self.may_start() {
+                return;
+            }
             self.slip_begin();
             self.scratch = true;
             self.scratch_target = self.pos; // (a jump still to land takes it along)
@@ -1233,8 +1323,10 @@ impl Deck {
         // Keep the fader position, change what it means (Mixxx/rekordbox behaviour).
         let p = self.pitch().clamp(-1.0, 1.0);
         self.range = percent / 100.0;
-        self.rate = 1.0 + p * self.range;
-        self.synced = false;
+        // (A synced deck's tempo is the master's, not its fader's: it stays, and so does SYNC.)
+        if !self.synced {
+            self.rate = 1.0 + p * self.range;
+        }
     }
     pub fn set_rate(&mut self, rate: f64) {
         self.rate = rate.clamp(0.25, MAX_TEMPO / 1.5);
@@ -1300,13 +1392,22 @@ impl Deck {
                 }
                 self.loop_ = Some((ns, ne));
                 self.last_loop = Some((ns, ne, self.loop_beats));
+                if !self.slip_loop {
+                    self.slip_pos = self.slip_pos.map(|x| wrap_into(x + ns - s, ns, ne)); // (the song is in this loop)
+                }
                 self.shift(wrap_into(ns + (p - s), ns, ne) - p);
                 return;
             }
             let to = self.beats_from(p, beats);
             self.leave_loop_for(to);
-            self.shift(to - p);
+            self.move_song(to - p);
         }
+    }
+
+    /// Move by `frames`, and the song under a slip action with it.
+    fn move_song(&mut self, frames: f64) {
+        self.slip_pos = self.slip_pos.map(|s| (s + frames).clamp(0.0, self.frames()));
+        self.shift(frames);
     }
 
     pub fn loop_in(&mut self) {
@@ -1333,7 +1434,8 @@ impl Deck {
     }
 
     fn start_loop(&mut self, s: f64, e: f64) {
-        self.slip_begin();
+        self.slip_begin_loop();
+        self.loop_asked = 0.0;
         let was = self.loop_.replace((s, e));
         self.loop_beats = match self.grid() {
             Some(g) => g.beat_at(e) - g.beat_at(s),
@@ -1375,11 +1477,12 @@ impl Deck {
         }
         if let Some((s, e)) = self.loop_ {
             self.last_loop = Some((s, e, self.loop_beats));
-            self.loop_ = None;
-            self.loop_beats = 0.0;
+            self.end_loop();
+            self.loop_in_mark = None;
             self.loop_changed(Some((s, e)));
         } else if let Some((s, e, beats)) = self.last_loop {
-            self.slip_begin();
+            self.slip_begin_loop();
+            self.loop_in_mark = None;
             self.loop_ = Some((s, e));
             self.loop_beats = beats;
             self.jump(s);
@@ -1393,27 +1496,38 @@ impl Deck {
         self.slip_borrowed = false;
         if !on {
             // Turning slip off mid-action keeps playing from where the deck is.
-            self.slip_pos = None;
-            self.slip_paused = false;
+            self.settle_slip();
+            self.slip_loop = false;
         }
     }
 
-    /// A slip action starts (scratch, loop, reverse, pause): remember where playback would be.
+    /// A slip action starts (scratch, loop, reverse, pause): remember where playback would be. (On a stopped deck
+    /// nothing goes on underneath: what is done there stays.)
     fn slip_begin(&mut self) {
-        if self.slip && self.slip_pos.is_none() && self.loaded() {
+        if self.slip && self.playing && self.slip_pos.is_none() && self.loaded() {
             self.slip_pos = Some(self.target_pos());
-            self.slip_running = self.playing;
+        }
+    }
+
+    /// The same for a loop about to start. (Not under SLIP REVERSE alone: that slip ends with the button, not the loop.)
+    fn slip_begin_loop(&mut self) {
+        if !self.slip_borrowed {
+            self.slip_begin();
+            self.slip_loop = self.slip_pos.is_some();
         }
     }
 
     fn slip_active(&self) -> bool {
-        self.scratch || self.loop_.is_some() || self.reverse || (self.slip_paused && !self.playing)
+        self.scratch || self.slip_loop || self.reverse || (self.slip_paused && !self.playing)
     }
 
     /// Per control block: advance the shadow; when no slip action is left, continue from it.
     fn slip_control(&mut self, m: usize) {
         let Some(p) = self.slip_pos else { return };
-        let p = if self.slip_running { (p + self.rate * m as f64).min(self.frames()) } else { p };
+        let mut p = (p + self.rate * m as f64).min(self.frames());
+        if let Some((s, e)) = self.loop_.filter(|&(_, e)| !self.slip_loop && p >= e) {
+            p = wrap_into(p, s, e); // (a loop that is no slip action holds the song as well)
+        }
         if self.slip_active() {
             self.slip_pos = Some(p);
         } else {
@@ -1493,11 +1607,9 @@ impl Deck {
         let Some(at) = pick else { return };
         self.playing = false;
         self.preview = false;
-        self.slip_pos = None;
-        self.slip_paused = false;
         self.cue_point = at;
-        self.leave_loop_for(at);
-        self.jump(at);
+        self.loop_in_mark = None;
+        self.go_to(at);
     }
 
     // ---------------------------------------------------------- instant double
@@ -1524,6 +1636,7 @@ impl Deck {
         self.memory_n = src.memory_n;
         self.loop_ = src.loop_;
         self.loop_beats = src.loop_beats;
+        self.loop_asked = src.loop_asked;
         self.last_loop = src.last_loop;
         self.reverse = src.reverse;
         self.jump(src.target_pos());
@@ -1620,13 +1733,16 @@ impl Deck {
                 let at = seconds.map(|s| s * self.sr).unwrap_or_else(|| self.quantized(self.target_pos()));
                 self.hotcues[index] = at.clamp(0.0, self.frames());
             }
+            HotcueAction::Trigger if !self.may_start() => {}
             HotcueAction::Trigger => {
                 let h = self.hotcues[index];
                 if h.is_nan() {
                     self.hotcues[index] = self.quantized(self.target_pos());
                 } else {
+                    self.loop_in_mark = None;
+                    let to = self.on_the_beat(h);
                     self.leave_loop_for(h);
-                    self.jump(h);
+                    self.go_to(to);
                     self.play();
                 }
             }
@@ -1634,40 +1750,57 @@ impl Deck {
         }
     }
 
-    /// Where a beat loop pressed now starts: the nearest beat.
-    fn loop_start(&self) -> f64 {
+    /// A jump to `h` in time: with quantize on a playing deck keeps its place in the beat (pressed a little early or
+    /// late, it lands as much before or after the beat at `h`), so the beat goes on through the jump.
+    fn on_the_beat(&self, h: f64) -> f64 {
+        let Some(g) = self.grid().filter(|_| self.quantize && self.playing && !self.scratch) else { return h };
         let p = self.target_pos();
-        self.grid().map(|g| g.nearest_beat(p)).unwrap_or(p).max(0.0)
+        let off = g.beat_at(p) - g.beat_at(g.nearest_beat(p));
+        let to = g.offset_by(g.nearest_beat(h), off);
+        match self.loop_ {
+            Some((s, e)) if h >= s - 0.03 * self.sr && h < e => wrap_into(to, s, e),
+            _ if to < 0.0 => g.offset_by(to, 1.0),
+            _ => to,
+        }
     }
 
-    /// Beat loop of `beats` beats (0 = exit). Starts on the nearest beat of the grid.
+    /// Where a beat loop pressed now starts: with quantize on, on the nearest beat; else here. (On a whole frame, just
+    /// behind: a hand that holds the deck there settles by less than a frame, and must not fall out of the loop's start.)
+    fn loop_start(&self) -> f64 {
+        let p = self.target_pos();
+        if self.quantize && self.grid().is_some() { self.quantized(p) } else { (p.floor() - 1.0).max(0.0) }
+    }
+
+    /// Beat loop of `beats` beats (0 = exit). Starts here; with quantize on, on the nearest beat of the grid.
     pub fn set_loop(&mut self, beats: f64) {
         if !self.loaded() {
             return;
         }
         let was = self.loop_;
+        self.loop_in_mark = None;
         if beats <= 0.0 {
             if let Some((s, e)) = self.loop_ {
                 self.last_loop = Some((s, e, self.loop_beats));
             }
-            self.loop_ = None;
-            self.loop_beats = 0.0;
+            self.end_loop();
             self.loop_changed(was);
             return;
         }
         // Past the end of the track the deck would stop before it ever came round: the longest that fits.
         let from = self.loop_.map(|l| l.0).unwrap_or_else(|| self.loop_start());
+        let asked = beats;
         let mut beats = beats;
         while beats > 1.0 / 32.0 && self.beats_from(from, beats) > self.frames() {
             beats /= 2.0;
         }
+        self.loop_asked = if beats < asked { asked } else { 0.0 };
         if let Some((s, _)) = self.loop_ {
             if (self.loop_beats - beats).abs() < 1e-9 {
                 return;
             }
             self.loop_ = Some((s, self.beats_from(s, beats)));
         } else {
-            self.slip_begin();
+            self.slip_begin_loop();
             let start = from;
             self.loop_ = Some((start, self.beats_from(start, beats)));
         }
@@ -1676,8 +1809,7 @@ impl Deck {
         // on the audio thread, holding the core lock (found by ffi/tests/crashproof.rs).
         if let Some((s, e)) = self.loop_ {
             if !(s.is_finite() && e.is_finite() && e - s >= MIN_LOOP_FRAMES) {
-                self.loop_ = None;
-                self.loop_beats = 0.0;
+                self.end_loop();
                 return;
             }
         }
@@ -1744,6 +1876,11 @@ impl Deck {
 
     fn control(&mut self, m: usize) {
         self.slip_control(m);
+        if self.unload_at_rest && !self.want_running() {
+            self.unload_at_rest = false;
+            self.pending_unload = true;
+            self.forget_jump();
+        }
         if self.hold > 0.0 {
             if self.hold >= 0.5 * m as f64 && self.want_running() && !self.scratch {
                 self.hold -= m as f64;
@@ -2041,7 +2178,7 @@ impl Deck {
     }
 
     fn end_of_track(&mut self) {
-        if self.reverse && self.slip_running && self.slip_pos.is_some() {
+        if self.reverse && self.slip_pos.is_some() {
             return; // backwards into the start with slip on: the song goes on underneath, wait for it
         }
         self.playing = false;
@@ -3010,6 +3147,7 @@ impl Deck {
             loop_start: self.loop_.map(|l| l.0 / sr).unwrap_or(f64::NAN),
             loop_end: self.loop_.map(|l| l.1 / sr).unwrap_or(f64::NAN),
             loop_beats: self.loop_beats,
+            loop_asked: self.loop_asked,
             bpm,
             beat_offset: match g {
                 Some(g) => (g.frame_at(0.0) / sr).rem_euclid(60.0 / g.bpm),

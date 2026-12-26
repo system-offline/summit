@@ -308,7 +308,7 @@ impl Mapper {
                         ),
                         0x30..=0x33 => {
                             let beats = LOOP_PAD_BEATS[(d1 - 0x30) as usize];
-                            if ds.loop_beats == beats {
+                            if ds.loop_is(beats) {
                                 (Some(Command::Loop { deck, beats: 0.0 }), Some("same loop pad: exit loop".into()))
                             } else {
                                 (Some(Command::Loop { deck, beats }), None)
@@ -421,7 +421,7 @@ impl Mapper {
             let pads = 0x96 + d;
             for i in 0..4u8 {
                 v.push((pads, i, on(!s.hotcues[i as usize].is_nan())));
-                v.push((pads, 0x30 + i, on(s.loop_beats == LOOP_PAD_BEATS[i as usize])));
+                v.push((pads, 0x30 + i, on(s.loop_is(LOOP_PAD_BEATS[i as usize]))));
             }
         }
         v

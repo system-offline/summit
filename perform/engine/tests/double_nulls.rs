@@ -30,6 +30,8 @@ fn doubled(keylock: bool, pitch: f64, looped: bool, late: usize) -> (f64, f64) {
         h.command(C::Play { deck: 0 }).unwrap();
         render(&mut c, 256 * (400 + late));
         if looped {
+            // On the beat. (Of a loop off the grid the double is a copy to some −40 to −90 dB, as with LOOP IN / OUT before.)
+            h.command(C::Quantize { deck: 0, on: true }).unwrap();
             h.command(C::Loop { deck: 0, beats: 1.0 }).unwrap();
             render(&mut c, 256 * 60);
         }

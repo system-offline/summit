@@ -39,6 +39,13 @@ extension UIQA {
         #expect(PerformFocusText.beats(0.5) == "1/2")
     }
 
+    @Test func aLoopCutShortLightsTheKeyThatAskedForIt() {
+        var deck = PerformDeckUI()
+        #expect(!deck.isLooping(8) && !deck.isLooping(32))
+        deck.loopBeats = 8; deck.loopAsked = 32
+        #expect(deck.isLooping(32) && deck.isLooping(8) && !deck.isLooping(16))
+    }
+
     private func frames(_ v: NSView) -> [String] {
         var out: [String] = []
         func walk(_ v: NSView, _ path: String) {

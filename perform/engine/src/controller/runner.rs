@@ -1079,7 +1079,7 @@ impl Runner {
             }
             "deck.loop" => {
                 let beats = param("beats").unwrap_or(4.0);
-                if ds.loop_beats == beats {
+                if ds.loop_is(beats) {
                     (Some(Command::Loop { deck: d, beats: 0.0 }), Some("same loop pad: exit loop".into()))
                 } else {
                     cmd(Command::Loop { deck: d, beats })
@@ -1492,7 +1492,7 @@ impl Runner {
                     let i = p("index").unwrap_or(0.0) as usize;
                     i < 8 && !s.hotcues[i].is_nan()
                 }
-                "deck.loop" => s.loop_beats == p("beats").unwrap_or(-1.0),
+                "deck.loop" => s.loop_is(p("beats").unwrap_or(-1.0)),
                 "fx.on" | "fx.band" | "fx.quantize" | "fx.tempo" | "fx.channel" | "fx.part" | "fx.kind" | "fx.pad" | "colour.kind" | "build.on" | "deck.stem_on" => {
                     fx_led(&l.state, &l.params, deck.unwrap_or(0), snap)
                 }

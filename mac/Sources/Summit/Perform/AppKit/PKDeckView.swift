@@ -709,7 +709,7 @@ import SwiftUI
         let loopReason = reason ?? (deck.bpm == nil ? PerfS.loopNoBPM : nil)
         for (i, b) in [1.0, 2.0, 4.0, 8.0].enumerated() {
             loopKeys[i].reason = loopReason
-            var f = loopKeys[i].face; f.lit = deck.loopBeats == b; loopKeys[i].face = f
+            var f = loopKeys[i].face; f.lit = deck.isLooping(b); loopKeys[i].face = f
         }
         exitKey.reason = deck.loopBeats == nil ? (loopReason ?? PerfS.noLoop) : nil
         let jl = String(n.jump)

@@ -85,6 +85,32 @@ private func madeFile(_ ext: String) -> String? {
         #expect(recent.last?.command?.contains("crossfader") == true)
     }
 
+    /// A loop too long for the rest of the track is cut short, and still known by what was asked for. A saved cue comes
+    /// back exactly, with Quantize on too.
+    @Test func aCutLoopAndASavedCueInTheFrame() async throws {
+        let sr = 48_000, frames = 12 * sr
+        var wav = Data("RIFF".utf8)
+        func put<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { wav.append(contentsOf: $0) } }
+        put(UInt32(36 + frames * 4)); wav.append(Data("WAVEfmt ".utf8)); put(UInt32(16)); put(UInt16(1)); put(UInt16(2))
+        put(UInt32(sr)); put(UInt32(sr * 4)); put(UInt16(4)); put(UInt16(16)); wav.append(Data("data".utf8)); put(UInt32(frames * 4))
+        for i in 0..<frames { let v = Int16(i % 200) - 100; put(v); put(v) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("summit-\(UUID().uuidString).wav")
+        try wav.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let e = try Engine(.null)
+        _ = try await e.load(deck: 0, path: file.path, bpm: 120)
+        try e.send(.loop(deck: 0, beats: 64))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(e.snapshot().a.loop?.beats == 16 && e.snapshot().a.loopAsked == 64)
+        try e.send(.loop(deck: 0, beats: 4))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(e.snapshot().a.loop?.beats == 4 && e.snapshot().a.loopAsked == nil)
+        try e.send(json: #"{"type":"quantize","deck":0,"on":true}"#)
+        try e.send(json: #"{"type":"set_cue","deck":0,"seconds":1.13}"#)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(abs(e.snapshot().a.cuePoint - 1.13) < 1e-6 && abs(e.snapshot().a.position - 1.13) < 0.01)
+    }
+
     @Test func loadTwoLibraryFilesPlayAndFramesMove() async throws {
         guard let mp3 = libraryFile("mp3"), let m4a = libraryFile("m4a") else {
             Issue.record("no mp3/m4a in the music library"); return

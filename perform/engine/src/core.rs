@@ -30,11 +30,15 @@ pub enum Msg {
     /// starts" (0..1 buffer of jitter).
     At(Command, f64),
     Load { deck: u8, track: Arc<Track>, gen: u64 },
+    /// A file is being decoded for this deck (its `Load` follows): what is on it can't be started any more.
+    Loading { deck: u8 },
+    /// It could not be decoded: no `Load` follows. The deck empties once it doesn't play.
+    LoadFailed { deck: u8 },
     /// Stems for the track loaded with `gen` (ignored if the deck has moved on). The sender keeps
     /// a reference (`stems::keep`), so the audio thread never frees a set.
     Stems { deck: u8, gen: u64, set: Arc<crate::stems::StemSet> },
     /// Instant double: `deck` takes `from`'s track (`track`, the same Arc), position, play state,
-    /// tempo, cues and loop. Ignored if `deck` is playing.
+    /// tempo, cues and loop. Ignored if `deck` is playing; a hand on its platter is let go first.
     Double { deck: u8, from: u8, track: Arc<Track>, gen: u64 },
     /// [sync] The static/dynamic grids of the track loaded with `gen` (kept for a pending load
     /// of that gen; dropped otherwise).
@@ -161,6 +165,8 @@ pub struct Core {
     echo_onto: [Option<usize>; crate::fx::FX_UNITS],
     /// Each channel before its colour FX (only filled while one with a tail is on).
     dry: Vec<f32>,
+    /// Instant doubles waiting until their deck is silent: from which deck, the track, its load.
+    doubles: [Option<(usize, Arc<Track>, u64)>; DECKS],
     /// Channels with something still coming out of their EQ, filter or colour FX.
     rings: [bool; DECKS],
     colour_kind: crate::fx::ColourKind,
@@ -367,6 +373,7 @@ impl Core {
             filter_character: Default::default(),
             meters: { let _ = crate::fidelity::FX_HOOK.set(crate::fx::fidelity_items); crate::meter::Meters::new(sample_rate) },
             mbuf: vec![0.0; 2 * MAX_BLOCK],
+            doubles: std::array::from_fn(|_| None),
             limiting: false,
             lim: [crate::limiter::Limiter::new(sr as u32), crate::limiter::Limiter::new(sr as u32)],
             block_clock: 0,
@@ -453,6 +460,7 @@ impl Core {
             Pause { deck } => self.decks[deck as usize].pause(),
             TogglePlay { deck } => self.decks[deck as usize].toggle_play(),
             Cue { deck, down } => self.decks[deck as usize].cue(down),
+            SetCue { deck, seconds } => self.decks[deck as usize].set_cue(seconds),
             Seek { deck, seconds } => self.decks[deck as usize].seek(seconds),
             Jog { deck, delta, mode } => self.decks[deck as usize].jog(delta, mode),
             JogTouch { deck, down } => self.decks[deck as usize].jog_touch(down),
@@ -461,10 +469,12 @@ impl Core {
                 // follows again after a hand-over. A synced follower's fader is ignored (the app says
                 // "press MASTER here to lead"); SYNC off or MASTER gives it back.
                 let d = deck as usize;
-                if self.decks[d].synced && self.leader(d).is_some() {
+                // Without a beat grid SYNC can't move it: its fader works, and SYNC waits for the next track.
+                let grid = self.decks[d].bpm().is_some();
+                if self.decks[d].synced && grid && self.leader(d).is_some() {
                     return;
                 }
-                let keep = self.master == Some(d) && self.decks[d].synced;
+                let keep = (self.master == Some(d) || !grid) && self.decks[d].synced;
                 self.decks[d].set_pitch(value);
                 if keep {
                     self.decks[d].synced = true;
@@ -560,7 +570,10 @@ impl Core {
                 }
             }
             Loop { deck, beats } => self.decks[deck as usize].set_loop(beats),
-            Eject { deck } => self.decks[deck as usize].eject(),
+            Eject { deck } => {
+                self.drop_double(deck as usize);
+                self.decks[deck as usize].eject()
+            }
             VinylSpeed { deck, on, method, time } => {
                 self.decks[deck as usize].set_vinyl(crate::deck::Vinyl::az(on, method, time))
             }
@@ -582,7 +595,10 @@ impl Core {
             }
             Master { deck } => {
                 let d = deck as usize;
-                if self.decks[d].loaded() && self.decks[d].bpm().is_some() {
+                // (Beside one that plays, a deck that stands can't lead: it would be handed back in the same moment, the
+                // playing one thrown to this one's tempo on the way.)
+                let leads = |i: usize| self.decks[i].bpm().is_some() && (self.decks[i].playing || self.decks[i].preview);
+                if self.decks[d].bpm().is_some() && (leads(d) || !(0..DECKS).any(leads)) {
                     let old = self.master.replace(d);
                     // The old master follows the new one if it was synced (CDJ hand-over). The new
                     // master must be set first: sync() follows the leader, and the old master had none.
@@ -716,6 +732,31 @@ impl Core {
                         self.lock[f].ff = 0.0;
                     }
                 }
+                self.regridded(d);
+            }
+        }
+    }
+
+    /// Deck `d` has another beat grid (corrected, ×2 or ÷2 in the grid editor): the synced decks it concerns go on at
+    /// the speed they play at. Counted anew, the beats of one may be half or twice as many to one of the other's, and
+    /// SYNC held it to the old count: the deck went to half or double speed.
+    fn regridded(&mut self, d: usize) {
+        for f in 0..DECKS {
+            let Some(o) = self.leader(f).filter(|&o| f == d || o == d) else { continue };
+            if !self.decks[f].synced || self.decks[f].resync {
+                continue; // (`resync`: a new track, matched when it is its turn)
+            }
+            let (Some(gf), Some(gm)) = (self.decks[f].grid(), self.decks[o].grid()) else { continue };
+            let one = self.decks[o].rate * gf.period_at(self.decks[f].audible()) / gm.period_at(self.decks[o].audible());
+            let far = |m: f64| (self.decks[f].rate / (m * one)).log2().abs();
+            let was = self.sync_mult[f];
+            let m = [1.0, 0.5, 2.0, 0.25, 4.0].into_iter().min_by(|&a, &b| far(a).total_cmp(&far(b))).unwrap_or(was);
+            if far(m) + 1e-3 < far(was) {
+                self.sync_mult[f] = m;
+                if f == d {
+                    self.lock[f].offset *= m / was; // (in its own beats)
+                }
+                (self.lock[f].integ, self.lock[f].ff) = (0.0, 0.0);
             }
         }
     }
@@ -1162,6 +1203,11 @@ impl Core {
     }
 
     fn drain(&mut self, total: usize) {
+        for d in 0..DECKS {
+            if self.doubles[d].is_some() && !self.decks[d].is_running() {
+                self.land_double(d);
+            }
+        }
         let now = self.host_now.take().unwrap_or_else(|| crate::state::host_seconds(crate::state::host_ticks()));
         // Events held over from the last render first (they happened after its start).
         let held = self.n_carry;
@@ -1190,11 +1236,22 @@ impl Core {
                 Msg::At(c, t) => self.timed(c, t, now, total),
                 Msg::Load { deck, track, gen } => {
                     if (deck as usize) < DECKS {
+                        self.drop_double(deck as usize);
                         self.decks[deck as usize].load(track, gen);
                         self.decks[deck as usize].key = -1; // a Key command follows when known
                         self.lock[deck as usize] = SyncLock::default();
                     } else {
                         let _ = self.garbage.push(Garbage::Track(track));
+                    }
+                }
+                Msg::Loading { deck } => {
+                    if let Some(d) = self.decks.get_mut(deck as usize) {
+                        d.expect_load();
+                    }
+                }
+                Msg::LoadFailed { deck } => {
+                    if let Some(d) = self.decks.get_mut(deck as usize) {
+                        d.load_failed();
                     }
                 }
                 Msg::Grids { deck, gen, grids } => {
@@ -1212,6 +1269,7 @@ impl Core {
                         dk.set_grids(grids);
                         self.lock[d].integ = 0.0;
                         self.lock[d].ff = 0.0;
+                        self.regridded(d);
                     } else {
                         let _ = self.garbage.push(Garbage::Grids(grids));
                     }
@@ -1230,24 +1288,49 @@ impl Core {
                 Msg::Double { deck, from, track, gen } => {
                     let (d, f) = (deck as usize, from as usize);
                     let same = self.decks[f].track.as_ref().is_some_and(|t| Arc::ptr_eq(t, &track));
-                    if d < DECKS && f < DECKS && d != f && same && !self.decks[d].is_running() {
-                        self.decks[d].load(track, gen); // silent deck: swapped in now
-                        let [a, b] = self.decks.get_disjoint_mut([d, f]).unwrap();
-                        a.copy_from(b);
-                        a.stems.copy_from(&b.stems); // before its first block: the double starts as the source sounds
-                        a.copy_stretch(b);
-                        self.sync_mult[d] = self.sync_mult[f];
-                        self.decks[d].synced = self.decks[f].synced;
-                        // Same track, same grids (the Arc is shared, not copied).
-                        self.decks[d].grid_mode = self.decks[f].grid_mode;
-                        if let Some(g) = self.decks[f].grids.clone() {
-                            self.decks[d].set_grids(g);
+                    if d < DECKS && f < DECKS && d != f && same && !self.decks[d].playing {
+                        self.drop_double(d);
+                        self.doubles[d] = Some((f, track, gen));
+                        if self.decks[d].is_running() {
+                            // Only a hand is on it, or its brake: let go; the double lands when it is silent, within
+                            // milliseconds. (It was dropped, and the deck stayed on "loading" for good.)
+                            self.decks[d].let_go();
+                            self.decks[d].expect_load();
+                        } else {
+                            self.land_double(d);
                         }
                     } else {
                         let _ = self.garbage.push(Garbage::Track(track));
                     }
                 }
             }
+        }
+    }
+
+    /// The instant double waiting for deck `d` comes on (the deck is silent).
+    fn land_double(&mut self, d: usize) {
+        let Some((f, track, gen)) = self.doubles[d].take() else { return };
+        let same = self.decks[f].track.as_ref().is_some_and(|t| Arc::ptr_eq(t, &track));
+        self.decks[d].load(track, gen);
+        self.lock[d] = SyncLock::default();
+        if !same {
+            return; // (the source got another track in those milliseconds: this one stands at its start)
+        }
+        let [a, b] = self.decks.get_disjoint_mut([d, f]).unwrap();
+        a.copy_from(b);
+        a.stems.copy_from(&b.stems); // before its first block: the double starts as the source sounds
+        a.copy_stretch(b);
+        self.sync_mult[d] = self.sync_mult[f];
+        self.decks[d].synced = self.decks[f].synced;
+        // Same track, same grids (the Arc is shared, not copied).
+        self.decks[d].grid_mode = self.decks[f].grid_mode;
+        if let Some(g) = self.decks[f].grids.clone() {
+            self.decks[d].set_grids(g);
+        }
+    }
+    fn drop_double(&mut self, d: usize) {
+        if let Some((_, track, _)) = self.doubles[d].take() {
+            self.decks[d].discard(track);
         }
     }
 

@@ -318,8 +318,8 @@ impl AzMapper {
                     0x45 => one(Command::Loop { deck, beats: 4.0 }),
                     0x07 => one(Command::LoopOut { deck }),
                     0x08 => one(Command::Reloop { deck }),
-                    0x43 => one(Command::Loop { deck, beats: if ds.loop_beats == 4.0 { 0.0 } else { 4.0 } }),
-                    0x44 => one(Command::Loop { deck, beats: if ds.loop_beats == 8.0 { 0.0 } else { 8.0 } }),
+                    0x43 => one(Command::Loop { deck, beats: if ds.loop_is(4.0) { 0.0 } else { 4.0 } }),
+                    0x44 => one(Command::Loop { deck, beats: if ds.loop_is(8.0) { 0.0 } else { 8.0 } }),
                     0x16 => one(Command::BeatJump { deck, beats: BEAT_JUMP_BEATS }),
                     0x18 => one(Command::BeatJump { deck, beats: -BEAT_JUMP_BEATS }),
                     0x17 => one(Command::BeatJump { deck, beats: 4.0 * BEAT_JUMP_BEATS }),
@@ -411,7 +411,7 @@ impl AzMapper {
                     ),
                     0x02 | 0x03 => {
                         let beats = PAD_LOOP_BEATS[pad];
-                        let b = if (ds.loop_beats - beats).abs() < 1e-9 { 0.0 } else { beats };
+                        let b = if ds.loop_is(beats) { 0.0 } else { beats };
                         one(Command::Loop { deck, beats: b })
                     }
                     0x09 => one(Command::BeatJump { deck, beats: PAD_JUMP_BEATS[pad] }),
@@ -550,7 +550,7 @@ impl AzMapper {
             v.push((st, 0x06, on(looping)));
             v.push((st, 0x07, on(looping)));
             v.push((st, 0x08, on(looping)));
-            v.push((st, 0x45, on(looping && s.loop_beats == 4.0)));
+            v.push((st, 0x45, on(s.loop_is(4.0))));
             for (note, m) in [
                 (0x22, PadMode::HotCue),
                 (0x23, PadMode::BeatLoop),
@@ -569,7 +569,7 @@ impl AzMapper {
                 let base = (pad % 4) as u8 * 0x13;
                 let lit = match self.pad_mode[i] {
                     PadMode::HotCue => !s.hotcues[pad].is_nan(),
-                    PadMode::BeatLoop => looping && (s.loop_beats - PAD_LOOP_BEATS[pad]).abs() < 1e-9,
+                    PadMode::BeatLoop => s.loop_is(PAD_LOOP_BEATS[pad]),
                     PadMode::BeatJump => s.loaded,
                     PadMode::KeyShift => (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6,
                     PadMode::Stems => s.stems.ready

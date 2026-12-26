@@ -119,6 +119,8 @@ pub enum Command {
     VinylSpeed { deck: u8, on: bool, method: VinylMethod, time: f64 },
     /// Vinyl platter times in seconds (0..10, 1× ↔ stop), for tuning against captures.
     VinylTimes { deck: u8, touch: f64, release: f64, brake: f64, start: f64 },
+    /// Put the cue point exactly there: a saved one comes back with its track. A deck that doesn't play goes to it.
+    SetCue { deck: u8, seconds: f64 },
     /// Reverse playback (XDJ-AZ SHIFT + SLIP REV).
     Reverse { deck: u8, on: bool },
     /// [ctlview] SLIP REVERSE held (DDJ-FLX10): backwards while held; let go: on from where the track would have been.
@@ -280,7 +282,7 @@ impl Command {
     pub fn deck(&self) -> Option<u8> {
         use Command::*;
         match *self {
-            Play { deck } | Pause { deck } | TogglePlay { deck } | Cue { deck, .. } | Seek { deck, .. }
+            SetCue { deck, .. } | Play { deck } | Pause { deck } | TogglePlay { deck } | Cue { deck, .. } | Seek { deck, .. }
             | Jog { deck, .. } | JogTouch { deck, .. } | Pitch { deck, .. } | PitchRange { deck, .. }
             | Keylock { deck, .. } | Sync { deck } | Volume { deck, .. } | Eq { deck, .. }
             | Filter { deck, .. } | Pfl { deck, .. } | Hotcue { deck, .. } | Loop { deck, .. }
@@ -316,7 +318,7 @@ impl Command {
         match *self {
             Command::Hotcue { index, seconds, .. } => index <= 7 && seconds.is_none_or(|s| s.is_finite()),
             Command::PitchRange { percent, .. } => percent > 0.0 && percent <= 100.0,
-            Command::Seek { seconds, .. } => seconds.is_finite(),
+            Command::Seek { seconds, .. } | Command::SetCue { seconds, .. } => seconds.is_finite(),
             Command::Jog { delta, .. } => delta.is_finite(),
             Command::VinylSpeed { time, .. } => time.is_finite() && (1.0..=5.0).contains(&time),
             Command::VinylTimes { touch, release, brake, start, .. } => {
@@ -407,7 +409,7 @@ impl Command {
                     return Err(format!("pitch range must be 8, 16 or 50, got {percent}"));
                 }
             }
-            Command::Seek { seconds, .. } => finite(seconds, "seconds")?,
+            Command::Seek { seconds, .. } | Command::SetCue { seconds, .. } => finite(seconds, "seconds")?,
             Command::Jog { delta, .. } => finite(delta, "delta")?,
             Command::VinylSpeed { time, .. } => {
                 if !(time.is_finite() && (1.0..=5.0).contains(&time)) {

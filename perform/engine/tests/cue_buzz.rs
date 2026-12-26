@@ -149,8 +149,9 @@ fn loops_end_and_fit() {
             // One outside: the loop is over, the deck plays on from the cue (slip or not), RELOOP brings it back.
             let s = go(cue(0, None), 0.5);
             assert!(s.loop_beats == 0.0 && s.loop_start.is_nan() && (s.position - 4.52).abs() < 0.03, "slip {slip}: {} at {}", s.loop_beats, s.position);
+            // (It began where it was pressed, 0.21 s in: quantize is off.)
             let s = go(Command::Reloop { deck: 0 }, 0.1);
-            assert!(s.loop_beats == 4.0 && (s.position - 10.12).abs() < 0.03, "{} {}", s.loop_beats, s.position);
+            assert!(s.loop_beats == 4.0 && (s.position - 10.31).abs() < 0.03, "{} {}", s.loop_beats, s.position);
             go(Command::Loop { deck: 0, beats: 0.0 }, 0.1);
             // 8 beats don't fit any more 2 s before the end: 4 do, and the deck plays on.
             go(Command::Seek { deck: 0, seconds: LEN - 1.99 }, 0.1);
