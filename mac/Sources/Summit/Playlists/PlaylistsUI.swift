@@ -98,6 +98,15 @@ final class PlaylistsUI {
 
 @MainActor
 enum PlaylistActions {
+    /// Perform, with its browser on this playlist.
+    static func mixInPerform(_ s: ShownPlaylist, router: Router) {
+        let src: PerformBrowserSource? = s.summit.map { .playlist($0.id) } ?? s.rb.map { .rekordbox($0.key) }
+        if let src {
+            if let browser = PerformBrowserState.current { browser.source = src } else { FastPrefs.store.set(src.key, forKey: "perform.src") }
+        }
+        router.go(.perform)
+    }
+
     /// Create a playlist (optionally with tracks / in a folder), open it and start renaming it inline.
     @discardableResult
     static func newPlaylist(_ model: AppModel, ids: [String] = [], folder: Int? = nil, open: Bool = true) async -> Int? {

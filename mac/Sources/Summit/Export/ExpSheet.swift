@@ -210,7 +210,8 @@ struct ExpSheet: View {
                 Image(systemName: on ? "largecircle.fill.circle" : "circle").foregroundStyle(on ? Tokens.sign : Tokens.faint)
                 Image(systemName: "externaldrive").foregroundStyle(Tokens.muted)
                 Text(v.name)
-                Text(v.summitStick ? L("exp.summitStick", en: "Summit stick: updates only what changed")
+                Text(!v.usable ? L("exp.holdsLibrary", en: "your music library is on it: Summit never writes there")
+                     : v.summitStick ? L("exp.summitStick", en: "Summit stick: updates only what changed")
                      : v.foreignRekordbox ? L("exp.rbStick", en: "has a rekordbox library")
                      : L("exp.newStick", en: "new"))
                     .font(Typo.small).foregroundStyle(v.foreignRekordbox && !v.summitStick ? Tokens.danger : Tokens.muted)
@@ -219,6 +220,7 @@ struct ExpSheet: View {
             .font(Typo.body(12)).frame(height: Tokens.rowHeight).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!v.usable).opacity(v.usable ? 1 : 0.6)
     }
 
     var xmlTarget: some View {
@@ -330,6 +332,7 @@ struct ExpSheet: View {
         if let x = r.removed, x > 0 { parts.append(L("exp.s.removed", en: "{n} removed", ["n": x])) }
         if let s = r.unchanged, s > 0 { parts.append(L("exp.s.unchanged", en: "{n} unchanged", ["n": s])) }
         if let s = r.skipped, s > 0 { parts.append(L("exp.s.skipped", en: "{n} skipped", ["n": s])) }
+        if let k = r.kept, k > 0 { parts.append(L("exp.s.kept", en: "{n} kept (missing on this Mac)", ["n": k])) }
         let pl = (r.playlistsAdded ?? []).map { "+ \($0)" } + (r.playlistsChanged ?? []).map { "~ \($0)" } + (r.playlistsRemoved ?? []).map { "− \($0)" }
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -341,6 +344,16 @@ struct ExpSheet: View {
             }
             if !pl.isEmpty {
                 Text(L("exp.plChanges", en: "Playlists: {l}", ["l": pl.joined(separator: "  ")])).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(2)
+            }
+            if dry, let need = r.needBytes, let free = r.freeBytes, r.room == "no" || r.room == "after_removing" {
+                Text(r.room == "no"
+                     ? L("exp.noRoom", en: "Not enough space: this needs {n} and {f} is free.", ["n": ExpText.bytes(need), "f": ExpText.bytes(free)])
+                     : L("exp.roomAfter", en: "Tight on space: what was taken out is removed before the new songs are copied."))
+                    .font(Typo.small).foregroundStyle(r.room == "no" ? Tokens.danger : Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if let d = r.playlistsDoubled, !d.isEmpty {
+                Text(L("exp.doubled", en: "Players list a song once per playlist; these have one more than once: {l}", ["l": d.joined(separator: ", ")]))
+                    .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(2).help(d.joined(separator: "\n"))
             }
         }
         .padding(Tokens.s3)
@@ -408,6 +421,9 @@ struct ExpSheet: View {
                     Text(L("exp.why.timing", en: "MP3 timing: +{ms} ms ({why})", ["ms": String(format: "%.1f", t.offsetMs), "why": ExpText.basis(t.basis)]))
                         .font(Typo.small).foregroundStyle(Tokens.muted)
                 }
+            } else if c.what == "kept" {
+                Text(L("exp.why.kept", en: "Its file is missing on this Mac, so the copy on the stick stays as it is."))
+                    .font(Typo.small).foregroundStyle(Tokens.muted)
             } else if c.what == "removed" {
                 Text(L("exp.why.removed", en: "No longer in the chosen playlists: its file and analysis are removed from the stick."))
                     .font(Typo.small).foregroundStyle(Tokens.muted)

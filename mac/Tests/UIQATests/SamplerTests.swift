@@ -21,7 +21,8 @@ extension UIQA {
         var draggedImageLocation: NSPoint { .zero }
         var draggedImage: NSImage? { nil }
         var draggingPasteboard: NSPasteboard { board }
-        var draggingSource: Any? { nil }
+        var source: Any?
+        var draggingSource: Any? { source }
         var draggingSequenceNumber: Int { 1 }
         func slideDraggedImage(to screenPoint: NSPoint) {}
         var draggingFormation: NSDraggingFormation = .default
