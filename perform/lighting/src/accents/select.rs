@@ -20,7 +20,7 @@ use crate::generate::GenParams;
 
 pub const MIN_GROUP: usize = 4;
 pub const MIN_CONFIDENCE: f32 = 0.4;
-pub const MIN_STRENGTH: f32 = 0.15;
+pub const MIN_STRENGTH: f32 = 0.35;
 /// Kinds the analysis layer calls weak (judged precision 0.33–0.57 or unmeasured, ACCENTS.md):
 /// only a confident one gets a light.
 pub const WEAK_KIND_CONFIDENCE: f32 = 0.7;
@@ -229,12 +229,12 @@ pub struct Plan {
 
 /// Signature pings allowed per bar in a section of this energy.
 pub fn per_bar_cap(boldness: f32, energy: f32) -> usize {
-    ((1.5 + 4.5 * boldness.clamp(0.0, 1.0)) * (0.4 + 0.6 * energy.clamp(0.0, 1.0))).round().clamp(1.0, 8.0) as usize
+    ((1.0 + 1.5 * boldness.clamp(0.0, 1.0)) * (0.4 + 0.6 * energy.clamp(0.0, 1.0))).round().clamp(1.0, 2.0) as usize
 }
 
 /// One-offs allowed over the track.
 pub fn oneoff_budget(boldness: f32, minutes: f64) -> usize {
-    (((1.0 + 3.0 * boldness.clamp(0.0, 1.0) as f64) * minutes).round() as usize).clamp(2, 24)
+    (((1.0 + 3.0 * boldness.clamp(0.0, 1.0) as f64) * minutes).round() as usize).clamp(2, 10)
 }
 
 fn section_at(a: &Analysis, s: f64) -> Option<usize> {
@@ -408,8 +408,8 @@ pub fn select(a: &Analysis, p: &GenParams, set: &AccentSet, marked: &[(f64, f64)
         let si = si_of[i];
         let ms = ac.moment_ms();
         let sec_cap = 1 + a.sections[si].bars / 8;
-        // one-offs keep two beats apart, so each one reads
-        if used >= budget || per_sec[si] >= sec_cap || taken.iter().any(|t| (t - ms).abs() < 2.0 * period_ms) {
+        // one-offs keep at least one bar apart, so each one reads
+        if used >= budget || per_sec[si] >= sec_cap || taken.iter().any(|t| (t - ms).abs() < 4.0 * period_ms) {
             plan.skipped[i] = Some(Skip::Budget);
             continue;
         }

@@ -436,7 +436,7 @@ pub fn active(p: &GenParams) -> bool {
 pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str) -> f32, anchor: Color) -> Motif {
     let mv = p.movement.clamp(0.0, 1.0);
     let style = p.style.as_str();
-    let cands: [(Family, Shape); 10] = [
+    let cands: [(Family, Shape); 11] = [
         (Family::Pulse, Shape::CentreOut),
         (Family::Pulse, Shape::Linear),
         (Family::Pulse, Shape::EdgesIn),
@@ -446,6 +446,7 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
         (Family::Run, Shape::Linear),
         (Family::Run, Shape::CentreOut),
         (Family::Alternate, Shape::Linear),
+        (Family::Alternate, Shape::CentreOut),
         (Family::Wash, Shape::CentreOut),
     ];
     let mut best = (f32::MIN, cands[0], vec![]);
@@ -506,14 +507,11 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
             sc += 0.12;
             why.push(("minor key: closing in from the edges", "短調：外から中心へ閉じる"));
         }
-        if s == Shape::EdgesIn {
-            sc -= 0.05;
-        }
         // the set moves on: the previous tracks' motifs score lower
         let id = format!("{}/{}", f.id(), shape_id(s));
         let rec = &p.ideas.recent_motifs;
         if rec.contains(&id) {
-            sc -= 0.15;
+            sc -= 0.22;
         } else if rec.iter().any(|r| r.split('/').next() == Some(f.id())) {
             sc -= 0.06;
         }
@@ -579,7 +577,7 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
         if best.0 == f32::MAX {
             break;
         }
-        let rec = if p.ideas.recent_motifs.iter().any(|r| r == sf.id) { 0.15 } else { 0.0 };
+        let rec = if p.ideas.recent_motifs.iter().any(|r| r == sf.id) { 0.22 } else { 0.0 };
         let sc = 0.5 + (sf.fit)(prof, p) - rec + 0.22 * h01(crate::seeds::stream(p, crate::seeds::MOTIF) ^ track_hash(&a.track_id), 0x5a00 + k as u64);
         if sc > top {
             top = sc;
@@ -601,12 +599,10 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
     };
     let soft = match family {
         Family::Chase => {
-            if prof.gritty() {
-                0.0
-            } else if prof.smooth() {
+            if prof.smooth() {
                 0.4
             } else {
-                0.15
+                0.0
             }
         }
         Family::Pulse => {
@@ -618,7 +614,7 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
                 0.55
             }
         }
-        Family::Run => 2.5,
+        Family::Run => 0.75,
         _ => 0.0,
     };
     let stagger = match family {
@@ -627,12 +623,12 @@ pub fn choose(a: &Analysis, p: &GenParams, prof: &Profile, weight: &dyn Fn(&str)
     };
     // pixel bars: the same movement, in pixels
     let (px_peak, px_calm) = match (family, shape) {
-        (Family::Pulse, Shape::CentreOut) | (Family::Wash, _) => (Pattern::Shockwave, Pattern::Kaleido),
-        (Family::Pulse, _) => (Pattern::Spectrum, Pattern::Plasma),
-        (Family::Chase, Shape::CentreOut) => (Pattern::Shockwave, Pattern::Kaleido),
-        (Family::Chase, _) => (if prof.gritty() { Pattern::Barcode } else { Pattern::Wipe }, Pattern::Waterfall),
-        (Family::Run, _) => (Pattern::Comet, Pattern::Scanner),
-        (Family::Alternate, _) => (Pattern::Alternate, Pattern::Helix),
+        (Family::Pulse, Shape::CentreOut) | (Family::Wash, _) => (Pattern::CentreOut, Pattern::Scan),
+        (Family::Pulse, _) => (Pattern::BarPairs, Pattern::Scan),
+        (Family::Chase, Shape::CentreOut) => (Pattern::BarPairs, Pattern::CentreOut),
+        (Family::Chase, _) => (if prof.gritty() { Pattern::Barcode } else { Pattern::Wipe }, Pattern::Scan),
+        (Family::Run, _) => (Pattern::BarPairs, Pattern::Scan),
+        (Family::Alternate, _) => (Pattern::Alternate, Pattern::CentreOut),
     };
     let colour = colour_names(anchor);
     let lift = 0.3 * (1.0 - mv);
@@ -1007,12 +1003,17 @@ pub fn looks(m: &Motif, v: &Variation, pal: [Color; 3], f: f32, odd: bool, quant
     };
     let floor = match m.family {
         Family::Pulse => {
-            (if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse | VarKind::Resolve) { 0.25 } else { 0.08 } + m.lift).min(0.6)
+            if matches!(v.kind, VarKind::Statement | VarKind::Escalated) {
+                0.0
+            } else {
+                (if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse | VarKind::Resolve) { 0.25 } else { 0.08 } + m.lift).min(0.6)
+            }
         }
-        // a glow under the running light at the peaks (the rig doesn't read as mostly off)
         Family::Run => {
-            if matches!(v.kind, VarKind::Statement | VarKind::Escalated | VarKind::Groove | VarKind::Develop) {
-                0.15 + 0.5 * m.lift
+            if matches!(v.kind, VarKind::Statement | VarKind::Escalated) {
+                0.0
+            } else if matches!(v.kind, VarKind::Groove | VarKind::Develop) {
+                0.08 + 0.5 * m.lift
             } else {
                 0.2 // the afterimage glows: the running light over a lit half rig
             }
@@ -1037,7 +1038,7 @@ pub fn looks(m: &Motif, v: &Variation, pal: [Color; 3], f: f32, odd: bool, quant
         step_beats: bar_step,
         reverse: !reverse,
         width: lerp(v.width),
-        floor: if m.family == Family::Pulse || m.family == Family::Alternate { 0.15 } else { floor },
+        floor: if matches!(v.kind, VarKind::Statement | VarKind::Escalated) { 0.0 } else if m.family == Family::Pulse || m.family == Family::Alternate { 0.15 } else { floor },
         soft: if m.family == Family::Alternate { 0.5 } else { soft },
         stagger: if m.family == Family::Alternate { 0.18 } else { m.stagger },
     };
@@ -1106,10 +1107,132 @@ impl PartialEq for SpatialFamily {
     }
 }
 
+fn sweep_call(fam: crate::spatial::Family, call: &SpatialCall, tail: f32) -> Option<Effect> {
+    let mut f = crate::spatial::SweepFx::new(fam);
+    f.step_beats = call.step_beats.max(0.0625);
+    f.reverse = call.mirror;
+    f.span = call.width.clamp(0.0, 1.0);
+    f.floor = 0.0;
+    f.tail = tail;
+    f.colors = call.colors.to_vec();
+    Some(Effect::Sweep(f))
+}
+
+fn spatial_gate(p: &GenParams) -> Option<f32> {
+    if p.movement < 0.15 || crate::rows::off(p, crate::rows::Row::Chases) {
+        Some(-100.0)
+    } else {
+        None
+    }
+}
+
 /// Registered spatial families. `// [spatial]`: add `SpatialFamily { … }` entries here (the
 /// spatial module owns their renderers; this list is the only shared line).
 pub static SPATIAL: &[SpatialFamily] = &[
-    // [spatial]
+    SpatialFamily {
+        id: "pairs_in",
+        name: ("mirror pairs in", "鏡像ペア（外→内）"),
+        why: ("mirror pairs stepping in from the edges", "外から中央へ鏡像ペアがステップ"),
+        nearest: (Family::Run, Shape::EdgesIn),
+        fit: |prof, p| {
+            if let Some(v) = spatial_gate(p) {
+                return v;
+            }
+            let mut sc = 0.05;
+            if prof.mode < -0.25 {
+                sc += 0.15;
+            }
+            if prof.gritty() {
+                sc += 0.1;
+            }
+            if p.style == "big_room" {
+                sc += 0.12;
+            }
+            if crate::rows::on(p, crate::rows::Row::Chases) {
+                sc += 0.6;
+            }
+            sc
+        },
+        cue: |call| sweep_call(crate::spatial::Family::PairsIn, call, if call.soft > 0.3 { 0.5 } else { 0.25 }),
+    },
+    SpatialFamily {
+        id: "pairs_out",
+        name: ("mirror pairs out", "鏡像ペア（内→外）"),
+        why: ("mirror pairs stepping out from the centre", "中央から外へ鏡像ペアがステップ"),
+        nearest: (Family::Run, Shape::CentreOut),
+        fit: |prof, p| {
+            if let Some(v) = spatial_gate(p) {
+                return v;
+            }
+            let mut sc = 0.06;
+            if prof.dynamics > 0.45 {
+                sc += 0.15;
+            }
+            if prof.vocal > 0.3 {
+                sc += 0.08;
+            }
+            if p.style == "big_room" {
+                sc += 0.15;
+            }
+            if crate::rows::on(p, crate::rows::Row::Chases) {
+                sc += 0.6;
+            }
+            sc
+        },
+        cue: |call| sweep_call(crate::spatial::Family::PairsOut, call, if call.soft > 0.3 { 0.5 } else { 0.25 }),
+    },
+    SpatialFamily {
+        id: "sides",
+        name: ("left-right sides", "左右交互"),
+        why: ("left and right halves alternating cleanly", "左右の半分がくっきり交互に"),
+        nearest: (Family::Alternate, Shape::CentreOut),
+        fit: |prof, p| {
+            if let Some(v) = spatial_gate(p) {
+                return v;
+            }
+            let mut sc = 0.05;
+            if matches!(prof.pulse, Pulse::Straight | Pulse::Swung) {
+                sc += 0.15;
+            }
+            if prof.gritty() {
+                sc += 0.1;
+            }
+            if p.style == "party" {
+                sc += 0.1;
+            }
+            if crate::rows::on(p, crate::rows::Row::Chases) {
+                sc += 0.6;
+            }
+            sc
+        },
+        cue: |call| sweep_call(crate::spatial::Family::Sides, call, if call.soft > 0.3 { 0.25 } else { 0.0 }),
+    },
+    SpatialFamily {
+        id: "odd_even",
+        name: ("odd-even architecture", "奇数・偶数交互"),
+        why: ("odd and even fixtures alternating with hard cuts", "奇数と偶数がハードカットで交互に"),
+        nearest: (Family::Alternate, Shape::Linear),
+        fit: |prof, p| {
+            if let Some(v) = spatial_gate(p) {
+                return v;
+            }
+            let mut sc = 0.05;
+            if matches!(prof.pulse, Pulse::Swung | Pulse::Driving) {
+                sc += 0.15;
+            }
+            if prof.gritty() {
+                sc += 0.1;
+            }
+            if p.style == "party" {
+                sc += 0.1;
+            }
+            if crate::rows::on(p, crate::rows::Row::Chases) {
+                sc += 0.6;
+            }
+            sc
+        },
+        cue: |call| sweep_call(crate::spatial::Family::OddEven, call, if call.soft > 0.3 { 0.25 } else { 0.0 }),
+    },
 ];
 
 /// The cue effect for a motif variation: the registered family's, else the built-in renderer's.

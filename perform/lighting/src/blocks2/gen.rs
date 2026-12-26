@@ -96,7 +96,7 @@ pub struct TimbreLight {
 }
 impl Default for TimbreLight {
     fn default() -> Self {
-        TimbreLight { on: false, grain: 0.8, temperature: true, warm_k: 2400.0, cool_k: 9000.0 }
+        TimbreLight { on: false, grain: 0.35, temperature: true, warm_k: 2400.0, cool_k: 9000.0 }
     }
 }
 
@@ -397,10 +397,20 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     if show.sections.len() != a.sections.len() || a.sections.is_empty() {
         return;
     }
-    let spans = show.sections.iter().map(|s| (s.start, s.end)).collect();
+    let spans: Vec<(f64, f64)> = show.sections.iter().map(|s| (s.start, s.end)).collect();
+    let taken: Vec<bool> = spans
+        .iter()
+        .map(|&(a0, a1)| {
+            show.blocks.iter().any(|b| {
+                matches!(b.block.as_str(), "house" | "note_lights" | "single_source" | "slow_sheet" | "zoetrope")
+                    && b.start < a1 - 1e-6
+                    && b.end > a0 + 1e-6
+            })
+        })
+        .collect();
     let primary = show.tracks.iter().position(|t| t.group == p.primary_group);
     let secondary = show.tracks.iter().position(|t| t.group == p.secondary_group);
-    let mut cx = Ctx { a, p, beat0: -(a.downbeat_phase as f64), spans, primary, secondary, notes: vec![], taken: vec![false; a.sections.len()] };
+    let mut cx = Ctx { a, p, beat0: -(a.downbeat_phase as f64), spans, primary, secondary, notes: vec![], taken };
     let have_traits = a.traits.len() == a.sections.len();
     if !have_traits {
         show.meta.notes.push("batch-2 blocks need a fresh analysis (motif, mode, timbre): regenerate the show".into());
@@ -1000,9 +1010,8 @@ fn timbre_light(cx: &mut Ctx, show: &mut Show) {
         let s = &cx.a.sections[si];
         let t = &cx.a.traits[si];
         let riser = cx.a.risers.iter().any(|r| r.end > s.start && r.start < s.end);
-        // risers and sound design that moves (not a steady groove's hats)
-        let calm = matches!(s.kind, SectionKind::Verse | SectionKind::Other);
-        let noisy = riser || (!calm && t.flatness_sd > 0.25) || (t.flatness > 0.45 && s.kind == SectionKind::Build);
+        // grain is restricted to riser spans only
+        let noisy = riser;
         let sweep = tl.temperature && t.centroid_range > 0.5 && matches!(s.kind, SectionKind::Build | SectionKind::Break | SectionKind::Intro | SectionKind::Outro);
         if !(noisy || sweep) || cx.taken[si] && !riser {
             continue;
@@ -1013,7 +1022,7 @@ fn timbre_light(cx: &mut Ctx, show: &mut Show) {
         let mut parts = vec![];
         if noisy {
             envs.push(Envelope { target: EnvTarget::Grain, values: tc.slice(&tc.flatness, b0, b1), range: [0.0, tl.grain.clamp(0.0, 1.0)], mix: 0.0 });
-            parts.push(if riser { "noise riser: the light fizzes with the noise" } else { "noisy sound design: grain follows the noisiness" });
+            parts.push("noise riser: the light fizzes with the noise");
         }
         if sweep {
             envs.push(Envelope { target: EnvTarget::Temperature, values: tc.slice(&tc.centroid, b0, b1), range: [tl.warm_k, tl.cool_k], mix: 0.6 });

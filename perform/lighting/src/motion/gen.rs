@@ -103,13 +103,16 @@ impl Move {
     /// [looks] What it looks like from the floor: chevrons, diagonals, blocks of light or alternating halves.
     pub fn picture(self) -> u8 {
         match self {
-            Move::CentreOut | Move::OutsideIn | Move::Mirror | Move::Wave => 0,
+            Move::CentreOut => 0,
             Move::PingPong | Move::Comet => 1,
             Move::Fill | Move::ColourSweep => 2,
             Move::Bounce => 3,
             Move::Answer => 4,
             Move::Groove => 5,
             Move::Roll => 6,
+            Move::Wave => 7,
+            Move::OutsideIn => 8,
+            Move::Mirror => 9,
         }
     }
     pub fn name(self) -> (&'static str, &'static str) {
@@ -376,7 +379,7 @@ impl Director {
             en,
             kit,
             seed,
-            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, 0.95) * en.motion_share,
+            share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, 0.65) * en.motion_share,
             base: (if half || a.bpm > 150.0 { 8.0 } else { 4.0 }) * en.period,
             chase_speed: p.chase_speed.clamp(0.25, 4.0),
             shape: m.shape,
@@ -627,13 +630,12 @@ impl Director {
             let ramps = matches!(v.kind, VarKind::Develop | VarKind::Resolve);
             let wl = lerp(v.intensity, if ramps { f0 } else { fm });
             let mut w = Cue { start: a0, end: a1, color: x.pal[0], intensity: wl, effect: Some(Effect::Motion(wfx)), ..Default::default() };
-            // the bars are half of the picture: never left behind
-            let bl = v.bars.max(0.75 * wl);
+            let bl = v.bars;
             let bc = bfx.colors.first().copied().unwrap_or(x.pal[0]);
             let mut b = Cue { start: a0, end: a1, color: bc, intensity: bl, effect: Some(Effect::Motion(bfx)), ..Default::default() };
             if ramps {
                 w.intensity_to = Some(lerp(v.intensity, f1));
-                b.intensity_to = Some(v.bars.max(0.75 * lerp(v.intensity, f1)));
+                b.intensity_to = Some(v.bars);
             }
             if matches!(v.kind, VarKind::Afterimage | VarKind::Sparse) && x.ci == 0 && k == 0 {
                 w.fade_in = ((a1 - a0) / 4.0).min(8.0);
@@ -681,7 +683,8 @@ impl Director {
                 f.period = self.quant(if calm { p0 * if slow { 4.0 } else { 2.0 } } else if peak { p0 / 2.0 } else { p0 }, 2.0);
                 f.mirror = mv == Move::Mirror;
                 f.reverse = rev ^ (mv == Move::Mirror && self.shape != S::CentreOut); // a mirror sweep starts at the edges (at the centre for a centre-out motif)
-                f.tail = (0.18 * f.period).clamp(0.3, 1.5);
+                f.tail = if peak { (0.08 * f.period).clamp(0.0, 0.25) } else { (0.18 * f.period).clamp(0.3, 1.5) };
+                f.snap = peak;
                 f.width = if calm { 0.2 } else { 0.14 };
                 (mode, lagk) = (BarMode::Across, 0.125);
                 text = if mv == Move::Mirror {
@@ -694,7 +697,8 @@ impl Director {
                 f = MotionFx::preset(Shape::Comet);
                 f.period = self.quant(if calm { p0 } else if peak { p0 / 4.0 } else { p0 / 2.0 }, 1.0);
                 f.reverse = rev;
-                f.tail = (0.5 * f.period).clamp(0.3, 1.5);
+                f.tail = if peak { (0.12 * f.period).clamp(0.0, 0.25) } else { (0.5 * f.period).clamp(0.3, 1.5) };
+                f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.125);
                 text = format!("comet: a light with a fading tail crosses {} {}, wedges and bars together", if rev { "right to left" } else { "left to right" }, every(f.period));
             }
@@ -703,7 +707,8 @@ impl Director {
                 let out = (mv == Move::CentreOut) != rev;
                 f = MotionFx::preset(if out { Shape::CentreOut } else { Shape::OutsideIn });
                 f.period = self.quant(if calm { p0 * 2.0 } else if peak { p0 / 2.0 } else { p0 }, 1.0);
-                f.tail = (0.25 * f.period).clamp(0.25, 1.0);
+                f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.25 * f.period).clamp(0.25, 1.0) };
+                f.snap = peak;
                 if peak {
                     f.duty = 0.75; // less dead time between the hits of a drop
                 }
@@ -720,7 +725,7 @@ impl Director {
                 // always symmetric: a one-sided bounce looks wrong when the wedges stand in a U or a V
                 f.mirror = true;
                 f.reverse = rev ^ inward;
-                f.tail = 0.25;
+                f.tail = if peak { 0.15 } else { 0.25 };
                 (mode, lagk) = (BarMode::Along, 0.0);
                 text = format!(
                     "bounce: {} along the wedges, landing on the beat and rebounding lower ({} per round); the bars show the height",
@@ -748,7 +753,8 @@ impl Director {
                 f = MotionFx::preset(if !centred { Shape::Comet } else if inward { Shape::OutsideIn } else { Shape::CentreOut });
                 f.period = self.quant(p0 / 2.0, 1.0);
                 f.duty = if centred { 0.7 } else { 1.0 };
-                f.tail = (0.4 * f.period).clamp(0.25, 1.0);
+                f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.4 * f.period).clamp(0.25, 1.0) };
+                f.snap = peak;
                 f.reverse = rev && !centred;
                 f.slot = Slot::First;
                 (mode, lagk) = if centred { (BarMode::Along, 0.06) } else { (BarMode::Across, 0.125) };
@@ -773,7 +779,8 @@ impl Director {
                 f = MotionFx::preset(Shape::Groove);
                 f.period = 4.0;
                 f.mirror = centred;
-                f.tail = 0.9;
+                f.tail = if peak { 0.25 } else { 0.9 };
+                f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.0);
                 text = "groove lock: the track's own low end: the middle wedges hit the beats, the outer ones the notes between, the bars answer in the gaps".into();
             }
@@ -793,6 +800,8 @@ impl Director {
         f.spread = match v.kind {
             VarKind::Develop => lerp(v.width, f1).max(0.45),
             VarKind::Resolve => lerp(v.width, f0).max(0.5),
+            VarKind::Sparse | VarKind::Afterimage => lerp(v.width, 0.5 * (f0 + f1)).clamp(0.2, 1.0),
+            VarKind::Groove => lerp(v.width, 0.5 * (f0 + f1)).clamp(0.4, 1.0),
             _ => 1.0, // a move needs the whole stage: both outer bars are part of the picture
         } * self.en.spread; // [energy] ×1 at High
         // colours: heads in the main colour (and the second one in escalations), over a low wash
@@ -819,16 +828,16 @@ impl Director {
             let floor = if matches!(mv, Move::Wave | Move::Fill) {
                 0.06
             } else if peak {
-                0.16
+                0.0
             } else if calm {
                 0.1
             } else {
-                0.08
+                0.0
             };
             wfx.floor = floor + self.en.floor; // [energy] +0 at High
             if mv == Move::Groove {
                 (wfx.steps, bfx.steps) = self.rhythm(a0, a1);
-                wfx.floor = 0.06 + self.en.floor;
+                wfx.floor = self.en.floor;
                 bfx.slot = Slot::Second;
                 if self.once {
                     (wfx.walk, bfx.walk) = (true, true);
@@ -850,7 +859,7 @@ impl Director {
                     wfx.steps.clear();
                 }
             }
-            if k != Color::BLACK && k != main && mv != Move::Groove {
+            if k != Color::BLACK && k != main && mv != Move::Groove && !peak {
                 wfx.colors.push(k);
                 wfx.wash = true;
             }

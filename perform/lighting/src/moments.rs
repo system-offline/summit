@@ -52,6 +52,16 @@ pub fn apply(a: &Analysis, bd: &Breakdown, groups: [&str; 2], master: f32, strob
     let secs: Vec<Section> = show.sections.clone();
     let at = |b: f64| secs.iter().position(|s| b >= s.start - 0.01 && b < s.end - 0.01);
     let peak = |si: usize| matches!(secs[si].kind, SectionKind::Drop | SectionKind::Chorus);
+    let claimed: Vec<bool> = secs
+        .iter()
+        .map(|s| {
+            show.blocks.iter().any(|b| {
+                !matches!(b.block.as_str(), "earned_colour" | "accretion" | "pianissimo")
+                    && b.start < s.end - 1e-6
+                    && b.end > s.start + 1e-6
+            })
+        })
+        .collect();
     // hits the generator already placed (a drop's, the breath's): nothing within a bar of them
     let mut busy: Vec<f64> = show.tracks.iter().filter(|t| t.group == "all").flat_map(|t| &t.cues).filter(|c| c.effect.is_none()).map(|c| c.start).collect();
     let (mut masks, mut hits, mut fills): (Vec<Cue>, Vec<Cue>, Vec<Cue>) = Default::default();
@@ -61,6 +71,9 @@ pub fn apply(a: &Analysis, bd: &Breakdown, groups: [&str; 2], master: f32, strob
     for m in &bd.moments {
         let (b0, b1) = (beat(a, m.t), beat(a, m.end).round());
         let Some(si) = at(b0) else { continue };
+        if claimed[si] {
+            continue;
+        }
         let bar = |b: f64| ((b - secs[si].start) / 4.0).round() as i64 + 1;
         match m.kind {
             MomentKind::Stop if black && b1 - b0 >= 0.4 => {
@@ -108,6 +121,14 @@ pub fn apply(a: &Analysis, bd: &Breakdown, groups: [&str; 2], master: f32, strob
         show.tracks.insert(below, GroupTrack { group: g.into(), cues: masks.clone() });
     }
     if !fills.is_empty() {
+        for c in &fills {
+            show.blocks.push(crate::blocks::BlockSpan {
+                block: "moment_fill".into(),
+                start: c.start,
+                end: c.end,
+                why: "drum fill on the bars".into(),
+            });
+        }
         show.tracks.push(GroupTrack { group: groups[1].into(), cues: fills });
     }
     if !hits.is_empty() {

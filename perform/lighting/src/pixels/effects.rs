@@ -704,7 +704,7 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             let k = (b / sp).floor() as i64;
             let u = (b / sp) - k as f32;
             let coord = dir_coord(fx.direction, px, fx.mirror);
-            let soft = 0.08;
+            let soft = 0.01;
             let t = ((u * (1.0 + soft) - coord) / soft).clamp(0.0, 1.0);
             let n = f.npal.max(1) as i64;
             let newc = f.pc(k.rem_euclid(n) as usize);
@@ -713,6 +713,7 @@ pub fn sample(fx: &PixelFx, f: &Frame, px: &Px) -> [f32; 3] {
             add(&mut e, [1.0, 1.0, 1.0], (-(coord - u).abs() / 0.03).exp() * 0.5);
         }
         Pattern::Barcode => {
+            let col = if fx.mirror { col.min(ncol.saturating_sub(1).saturating_sub(col)) } else { col };
             let step = (b / sp).floor() as i64 as u64;
             let mut row = px.row as u64;
             if h3(seed, step, 99) < 0.2 {
@@ -1068,5 +1069,30 @@ pub fn build_meter(base: &Look, p: f32, beat: f64, y: f32, cellh: f32) -> Look {
         Look { color: c, intensity: (base.intensity * (0.85 + 0.3 * pulse)).min(1.0) }
     } else {
         Look { color: base.color, intensity: base.intensity * 0.08 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn barcode_respects_mirror() {
+        let mut fx = PixelFx::preset(Pattern::Barcode);
+        fx.mirror = true;
+        let base = Look { color: [255.0, 0.0, 80.0, 0.0, 0.0, 0.0], intensity: 1.0 };
+        let (ncol, nrow) = (5usize, 16usize);
+        for k in 0..20 {
+            let b = k as f32 * 0.5;
+            let f = prepare(&fx, &Ctx { b, len: 32.0, beat: b as f64 }, &base, ncol, nrow);
+            for r in 0..nrow {
+                for c in 0..ncol {
+                    let px_l = Px { x: c as f32 / (ncol - 1) as f32, y: (r as f32 + 0.5) / nrow as f32, col: c as u16, ncol: ncol as u16, row: r as u16, nrow: nrow as u16 };
+                    let cr = ncol - 1 - c;
+                    let px_r = Px { x: cr as f32 / (ncol - 1) as f32, y: px_l.y, col: cr as u16, ncol: ncol as u16, row: r as u16, nrow: nrow as u16 };
+                    assert_eq!(sample(&fx, &f, &px_l), sample(&fx, &f, &px_r), "b={b} r={r} c={c}");
+                }
+            }
+        }
     }
 }

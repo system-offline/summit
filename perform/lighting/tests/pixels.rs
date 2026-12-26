@@ -298,6 +298,7 @@ fn generator_adds_pixel_patterns_with_reasons() {
     assert!(!dp.is_empty() && dp.iter().all(|x| Some(*x) == m.px_peak || *x == Pattern::Spectrum), "{dp:?} vs {:?}", m.px_peak);
     // the classic pools (cohesion 0): the drop opens with the shockwave
     p.cohesion = 0.0;
+    p.pixels.amount = 1.0;
     let show = perform_lighting::generate::generate_with(&a, &p);
     let px: Vec<&Cue> = show.tracks.iter().flat_map(|t| &t.cues).filter(|c| matches!(c.effect, Some(Effect::Pixel(_)))).collect();
     assert!(px.len() >= 3, "{} pixel cues", px.len());

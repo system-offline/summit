@@ -805,7 +805,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 pal
             };
             let pal = splan.as_ref().map(|sp| sp.palette(si, ci)).unwrap_or(pal); // [schemes]
-            let follow = |lvl: f32| (lvl * (0.55 + 0.45 * en)).clamp(0.0, 1.0) * master;
+            let follow = |lvl: f32| (lvl * (0.20 + 0.80 * en)).clamp(0.0, 1.0) * master;
             // [motif] the section's variation of the track's motif (instead of a pool pick)
             if let Some((mt, vars, _)) = &motif {
                 use crate::motif::VarKind;
@@ -817,6 +817,13 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     }
                     continue;
                 }
+                // a one-phrase intro: dark for its first half (on a bar line)
+                let cs = if sec.kind == SectionKind::Intro && sec.energy < 0.6 && p.dark_intro && chunks.len() == 1 && ce - cb >= 16 {
+                    why.push("dark first half of the intro".into());
+                    ctx.sb(cb + ((ce - cb) / 8) * 4)
+                } else {
+                    cs
+                };
                 let n = chunks.len() as f32;
                 let parts: Vec<(f64, f64)> = if matches!(v.kind, VarKind::Develop | VarKind::Resolve) && cend - cs >= 8.0 {
                     let h = cs + ((cend - cs) / 8.0).round() * 4.0;
@@ -879,8 +886,15 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     if !is_moved {
                         ctx.wedges.push(w);
                     }
-                    // inside the full statement the bars sit out every other phrase (density)
-                    let bl = if matches!(v.kind, VarKind::Statement | VarKind::Escalated) && odd && v.level < 3 { bl * 0.3 } else { bl };
+                    // inside the full statement the bars sit out every other phrase (density);
+                    // quiet phrases silence the bars completely so primary carries the room
+                    let bl = if matches!(v.kind, VarKind::Sparse | VarKind::Afterimage) || (v.kind == VarKind::Groove && en < 0.45) {
+                        0.0
+                    } else if matches!(v.kind, VarKind::Statement | VarKind::Escalated) && odd && v.level < 3 {
+                        bl * 0.3
+                    } else {
+                        bl
+                    };
                     let bc = bf.colors.first().copied().unwrap_or(pal[0]);
                     let mut b = cue(a0, a1, bc, follow(bl));
                     b.effect = Some(crate::motif::effect(mt, bf, true));
@@ -892,7 +906,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     }
                 }
                 // phrase-end fill: the motif's own fragment, doubled and mirrored
-                let fills = matches!(v.kind, VarKind::Statement | VarKind::Escalated) || (v.kind == VarKind::Groove && has_kick);
+                let fills = (matches!(v.kind, VarKind::Statement | VarKind::Escalated) || (v.kind == VarKind::Groove && has_kick))
+                    && sec.kind != SectionKind::Verse
+                    && (last || odd);
                 // [rows] the fills are Sweeps & moves: Off means none (and a wash motif's pulse fill obeys Pulses)
                 let fills = fills && !crate::rows::off(p, crate::rows::Row::Moves) && !(mt.family == crate::motif::Family::Wash && crate::rows::off(p, crate::rows::Row::Pulses));
                 if fills && enp.fills && p.movement >= 0.3 && ce - cb >= 32 && cend - cs >= 32.0 {
@@ -1088,48 +1104,54 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         let into_drop = next.is_some_and(|n| matches!(n.kind, SectionKind::Drop)) && !silent;
         if into_drop {
             let drop_b = ctx.sb(next.unwrap().start_beat);
-            if p.blackout_before_drop && enp.hits {
-                let hold = if p.style == "big_room" { 2.0 } else { 1.0 };
+            let hold = if p.blackout_before_drop && enp.hits {
+                if p.style == "big_room" || p.build_drama >= 0.5 { 2.0 } else { 1.0 }
+            } else {
+                0.0
+            };
+            if hold > 0.0 {
                 ctx.accents.push(cue(drop_b - hold, drop_b, Color::BLACK, 0.0));
                 why.push(format!("{} beat{} of black before the drop", hold, if hold > 1.0 { "s" } else { "" }));
             }
             let drama = p.build_drama.clamp(0.0, 1.0) * enp.build; // [energy]
             if drama > 0.0 && sec.kind == SectionKind::Build {
+                let build_end = drop_b - hold;
                 // Live-lighting agent: the Build effect (build.rs) over the end of the build, on top
                 let max_beats = 4.0 * if drama > 0.75 { 16.0 } else if drama > 0.4 { 8.0 } else { 4.0 };
                 // [motif] the motif develops through the build; the Build effect is its last stretch
                 let max_beats = if motif.is_some() { (max_beats / 2.0f64).max(16.0) } else { max_beats };
-                let st = (drop_b - max_beats).max(s_beat);
-                let palc = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]); // [schemes]
-                let bp = crate::build::BuildParams {
-                    intensity: master.min(1.0),
-                    strobe: strobe * (0.5 + 0.5 * drama),
-                    movement: p.movement.clamp(0.0, 1.0),
-                    tension: drama > 0.85 && sec.energy < 0.5,
-                    // [schemes] with a scheme the build peaks in its own hue (white is punctuation,
-                    // ≈ 10 % of the light on the reference board: the strobe flashes and the hit), not a
-                    // wash to white. Any wash of a saturated scheme colour is a pastel (red → pink), so none.
-                    desaturate: if splan.is_some() { 0.0 } else { 0.4 + 0.6 * drama },
-                    // the black hold and the drop hit are their own accent cues
-                    release: crate::build::BuildRelease::Straight,
-                    fog: false,
-                    colors: vec![palc[0], palc[1]],
-                    hit_beats: 0.0,
-                    ramp: crate::moments::ramp(a, &bd, st, drop_b),
-                    user: false,
-                };
-                let mut c = cue(st, drop_b, palc[0], master);
-                c.effect = Some(Effect::Build(bp));
-                ctx.accents.push(c);
-                why.push(format!(
-                    "build over the last {} bars: chase 1 → ⅛ beat, {}{}{}",
-                    ((drop_b - st) / 4.0).round(),
-                    if drama > 0.85 && sec.energy < 0.5 { "room dims, " } else { "swell, " },
-                    if splan.is_some() { "held in the scheme's hue" } else { "wash to white" },
-                    if strobe > 0.0 { ", strobe ramping" } else { "" }
-                ));
+                let st = (build_end - max_beats).max(s_beat);
+                if build_end > st {
+                    let palc = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]); // [schemes]
+                    let bp = crate::build::BuildParams {
+                        intensity: master.min(1.0),
+                        strobe: strobe * (0.5 + 0.5 * drama),
+                        movement: p.movement.clamp(0.0, 1.0),
+                        tension: drama > 0.85 && sec.energy < 0.5,
+                        // [schemes] with a scheme the build peaks in its own hue (white is punctuation,
+                        // ≈ 10 % of the light on the reference board: the strobe flashes and the hit), not a
+                        // wash to white. Any wash of a saturated scheme colour is a pastel (red → pink), so none.
+                        desaturate: if splan.is_some() { 0.0 } else { 0.4 + 0.6 * drama },
+                        // the black hold and the drop hit are their own accent cues
+                        release: crate::build::BuildRelease::Straight,
+                        fog: false,
+                        colors: vec![palc[0], palc[1]],
+                        hit_beats: 0.0,
+                        ramp: crate::moments::ramp(a, &bd, st, build_end),
+                        user: false,
+                    };
+                    let mut c = cue(st, build_end, palc[0], master);
+                    c.effect = Some(Effect::Build(bp));
+                    ctx.accents.push(c);
+                    why.push(format!(
+                        "build over the last {} bars: chase 1 → ⅛ beat, {}{}{}",
+                        ((build_end - st) / 4.0).round(),
+                        if drama > 0.85 && sec.energy < 0.5 { "room dims, " } else { "swell, " },
+                        if splan.is_some() { "held in the scheme's hue" } else { "wash to white" },
+                        if strobe > 0.0 { ", strobe ramping" } else { "" }
+                    ));
+                }
             } else if strobe >= 0.25 && sec.kind == SectionKind::Build && !crate::rows::off(p, crate::rows::Row::Builds) {
-                let hold = if p.blackout_before_drop && enp.hits { if p.style == "big_room" { 2.0 } else { 1.0 } } else { 0.0 };
                 let bars = if strobe > 0.75 { 2.0 } else { 1.0 };
                 let st = (drop_b - hold - 4.0 * bars).max(s_beat);
                 let mut c = cue(st, drop_b - hold, WHITE, master * 0.9);
@@ -1269,6 +1291,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     }
     // [pixels] pixel patterns on the bars, outside the blocks' spans (no-op at pixels.amount 0)
     crate::pixels::gen::apply(a, p, &mut show);
+    // drum-fill reservation spans are only for keeping pixel overlays off bars, not user-facing block lanes
+    show.blocks.retain(|b| b.block != "moment_fill");
     crate::motion::gen::finish(p, &mut show, director.as_ref(), motion_bars);
     // [accents] punctuation on the accent markers, above everything, at their exact times (no-op unless on)
     crate::accents::gen::apply(a, p, &mut show, motif.as_ref().map(|m| m.0.shape), &|si| splan.as_ref().and_then(|sp| sp.sections.get(si.min(sp.sections.len().max(1) - 1))).map(|c| [c.scheme.base.target, c.scheme.contrast.target, c.scheme.accent.target]).unwrap_or(family[base_pal]));
@@ -1397,8 +1421,13 @@ pub fn autoloop(params: &GenParams, level: f32, variant: u64) -> Show {
     let family = custom_family(p).unwrap_or_else(|| palette_family(&p.palette, &p.style));
     let mut rng = Rng::new(p.seed, 0xA170 + variant * 31 + (level * 10.0) as u64);
     let pi = (rng.next() as usize) % family.len();
-    let pal = family[pi];
-    let pal2 = family[(pi + 1) % family.len()];
+    let base = family[pi];
+    // clean 1-hue + white palette, held steady across the full 8-bar loop
+    let pal = if matches!(p.palette.as_str(), "custom" | "mono") {
+        base
+    } else {
+        [base[0], Color::BLACK, WHITE]
+    };
     let master = p.intensity.clamp(0.05, 1.0);
     let dummy = Analysis::default();
     let mut ctx = Ctx { p, a: &dummy, beat0: 0.0, wedges: vec![], bars: vec![], accents: vec![], period: 1.0 };
@@ -1409,21 +1438,21 @@ pub fn autoloop(params: &GenParams, level: f32, variant: u64) -> Show {
     } else {
         (vec![(LookKind::BeatChase, 1.0), (LookKind::Run, 0.4 + p.movement), (LookKind::Sparkle, 0.5 * p.movement), (LookKind::Alternate, 0.5)], 1.0)
     };
-    // two 4-bar halves, contrasting looks and colours
+    // two 4-bar halves, contrasting looks in the same 1-hue palette
     let l1 = rng.pick(&looks);
     let mut l2 = rng.pick(&looks);
     if l2 == l1 {
         l2 = rng.pick(&looks);
     }
     ctx.look(l1, 0.0, 16.0, pal, lvl * master, lvl * 0.8 * master, level >= 0.34);
-    ctx.look(l2, 16.0, 32.0, [pal2[0], pal2[1], pal2[2]], lvl * master, lvl * 0.8 * master, level >= 0.34);
+    ctx.look(l2, 16.0, 32.0, pal, lvl * master, lvl * 0.8 * master, level >= 0.34);
     show.sections.push(Section {
         start: 0.0,
         end: 32.0,
         kind: SectionKind::Other,
         label: format!("Autoloop ({})", level_name(level)),
         energy: level,
-        why: format!("{} then {}; palettes {} → {}", l1.describe(), l2.describe(), colour_names(&pal), colour_names(&pal2)),
+        why: format!("{} then {}; palette {}", l1.describe(), l2.describe(), colour_names(&pal)),
     });
     show.tracks.push(GroupTrack { group: p.primary_group.clone(), cues: ctx.wedges });
     show.tracks.push(GroupTrack { group: p.secondary_group.clone(), cues: ctx.bars });
@@ -1537,7 +1566,7 @@ mod tests {
         let drop = show.sections.iter().find(|s| s.kind == SectionKind::Drop).unwrap().start;
         let all = show.tracks.iter().find(|t| t.group == "all").unwrap();
         let b = all.cues.iter().find(|c| matches!(c.effect, Some(Effect::Build(_)))).expect("a Build cue");
-        assert!((b.end - drop).abs() < 1e-9 && b.end - b.start >= 16.0, "{} .. {}", b.start, b.end);
+        assert!((b.end - (drop - 2.0)).abs() < 1e-9 && b.end - b.start >= 16.0, "{} .. {}", b.start, b.end);
         assert!(show.sections.iter().any(|s| s.why.contains("chase 1 → ⅛")));
         let flat = generate(&a, r#"{"style":"big_room","build_drama":0}"#);
         assert!(!flat.tracks.iter().flat_map(|t| &t.cues).any(|c| matches!(c.effect, Some(Effect::Build(_)))));

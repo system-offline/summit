@@ -72,9 +72,9 @@ impl IdeaParams {
     pub fn is_auto(&self) -> bool {
         self.mode == "auto"
     }
-    /// Signature ideas per track at this boldness (2 … 4).
+    /// Signature ideas per track at this boldness (1 … 2).
     pub fn budget(&self) -> usize {
-        2 + (2.0 * self.boldness.clamp(0.0, 1.0)).round() as usize
+        1 + self.boldness.clamp(0.0, 1.0).round() as usize
     }
 }
 
@@ -143,11 +143,6 @@ fn style_prior(style: &str, id: &str) -> f32 {
         "restraint" => (&["earned_colour", "slow_sheet", "unfurl", "compression", "zoetrope", "single_source", "freeze", "leitmotif", "listening_dark", "pianissimo", "ganzfeld", "emotional_temperature"], &["data_scroll", "pixel_patterns"]),
         _ => (&["physics_body", "data_scroll", "timbre_light", "pianissimo", "compression", "freeze", "unfurl", "leitmotif", "emotional_temperature", "pixel_patterns"], &[]),
     };
-    // white-until-the-drop is a restraint signature; elsewhere it makes the rig too white (the
-    // reference board: white ≈ 10 % of the light)
-    if id == "earned_colour" && style != "restraint" && !dislike.contains(&id) {
-        return -0.15;
-    }
     if like.contains(&id) {
         0.12
     } else if dislike.contains(&id) {
@@ -889,8 +884,8 @@ mod tests {
     fn budget_scales_with_boldness() {
         let mut p = IdeaParams::auto();
         p.boldness = 0.0;
-        assert_eq!(p.budget(), 2);
+        assert_eq!(p.budget(), 1);
         p.boldness = 1.0;
-        assert_eq!(p.budget(), 4);
+        assert_eq!(p.budget(), 2);
     }
 }

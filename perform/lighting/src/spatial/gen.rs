@@ -192,14 +192,15 @@ fn pixel_for(lang: &str, v: Var, inward: bool) -> (PixelFx, &'static str) {
             why = "escalated: the meters open from the middle of the bars both ways";
         }
         ("pixel_glitter", Var::Statement) => {
-            f = PixelFx::preset(Pattern::Glitter);
-            f.density = 0.3;
-            f.decay = 0.25;
-            why = "sparse glitter on the hats";
+            f = PixelFx::preset(Pattern::Scan);
+            f.speed_beats = 4.0;
+            why = "a sparse scan across the bars once a bar";
         }
         _ => {
-            f = PixelFx::preset(Pattern::Glitter);
-            why = "glitter on every hat";
+            f = PixelFx::preset(Pattern::BarPairs);
+            f.direction = if inward { PxDir::In } else { PxDir::Out };
+            f.speed_beats = 1.0;
+            why = "bar pairs sweep on the beat";
         }
     }
     (f, why)
@@ -298,7 +299,6 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
         if sp.pair_sweeps {
             let level = wl.map(|x| x.1).unwrap_or(0.8).max(0.35);
             let stepped = if inward { Family::PairsIn } else { Family::PairsOut };
-            let ring = if inward { Family::Collapse } else { Family::Burst };
             let cue = match var {
                 Var::Build => {
                     let mut f = SweepFx::preset(stepped);
@@ -313,17 +313,26 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 }
                 Var::Drop | Var::Escalated if kicks >= 2.0 => {
                     let esc = var == Var::Escalated;
-                    let mut f = SweepFx::preset(ring);
-                    f.sweep_beats = if esc { 0.5 } else { 1.0 };
-                    f.every_beats = if esc { 2.0 } else { 4.0 };
-                    f.reverse = esc;
-                    f.tail = if esc { 1.5 } else { 2.0 };
-                    f.floor = 0.2;
+                    let fam = if esc {
+                        if h(seed, 20 + si as u64) < 0.5 {
+                            if inward { Family::PairsOut } else { Family::PairsIn }
+                        } else if inward {
+                            Family::Sides
+                        } else {
+                            Family::OddEven
+                        }
+                    } else {
+                        stepped
+                    };
+                    let mut f = SweepFx::preset(fam);
+                    f.step_beats = if esc { 0.5 } else { 1.0 };
+                    f.tail = if matches!(fam, Family::Sides | Family::OddEven) { 0.0 } else if esc { 0.25 } else { 0.5 };
+                    f.floor = 0.0;
                     f.colors = answer.clone();
                     whys.push(if esc {
-                        format!("mirror sweeps, escalated: a ring every half bar, {} this time", if inward { "bursting out" } else { "collapsing in" })
+                        format!("mirror sweeps, escalated: stepped {} on 8ths", fam.name().0.to_lowercase())
                     } else {
-                        format!("mirror sweeps: a ring {} on every downbeat", if inward { "collapses from the edges onto the centre" } else { "bursts from the centre to the edges" })
+                        format!("mirror sweeps: stepped {} on the beat", fam.name().0.to_lowercase())
                     });
                     Some(super::sweep_cue(s, e, c0, level.max(0.8), f))
                 }
