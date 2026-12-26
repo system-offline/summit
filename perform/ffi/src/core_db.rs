@@ -156,6 +156,29 @@ fn requeue_older_grids(core: &Core) -> Result<usize, String> {
     }
     Ok(n)
 }
+
+/// Queue again the grids that are the basic tracker's only because the beat model didn't load in that session, if it
+/// loads now. Returns how many.
+#[cfg(feature = "ml")]
+fn requeue_unloaded_grids(core: &Core) -> Result<usize, String> {
+    let like = format!("%\"fallback\":\"coarse tracker: {}%", summit_ml::models::LOAD_FAILED);
+    let ids: Vec<i64> = core
+        .db
+        .read(|c| {
+            let mut st = c.prepare(
+                "SELECT b.track_id FROM analysis_blobs b JOIN analysis_state a ON a.track_id = b.track_id AND a.kind = 'beatgrid' AND a.status = 'done'
+                 WHERE b.kind = ?1 AND CAST(b.data AS TEXT) LIKE ?2",
+            )?;
+            let v = st.query_map((summit_analysis::core_adapter::GRID_WHY_BLOB, like), |r| r.get(0))?.collect::<Result<Vec<i64>, _>>()?;
+            Ok(v)
+        })
+        .map_err(|e| e.to_string())?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    summit_ml::beat_this::load()?;
+    core.analysis.enqueue(&ids, &["beatgrid".to_string()], -1, true).map_err(|e| e.to_string())
+}
 // --- end [beatlab]
 
 // --- [fidelity] fidelity.source: a track's source fidelity (codec, bitrate, cutoff, true peak), lazy: measured
@@ -177,20 +200,33 @@ fn fidelity_source(core: &Core, params: &str) -> Result<serde_json::Value, Strin
         .read(|c| {
             let mut st = c.prepare_cached(
                 "SELECT t.id, f.path, l.integrated_lufs, l.true_peak_db,
-                        (SELECT b.data FROM analysis_blobs b WHERE b.track_id = t.id AND b.kind = ?3 AND b.analyzer_version = ?4)
+                        (SELECT b.data FROM analysis_blobs b WHERE b.track_id = t.id AND b.kind = ?3 AND b.analyzer_version = ?4),
+                        (SELECT b.updated_at FROM analysis_blobs b WHERE b.track_id = t.id AND b.kind = ?3 AND b.analyzer_version = ?4)
                  FROM tracks t JOIN files f ON f.id = t.file_id LEFT JOIN loudness l ON l.track_id = t.id
                  WHERE t.id = ?1 OR t.uid = ?2",
             )?;
             let mut rows = st.query((id, uid, FIDELITY_BLOB, FIDELITY_VERSION as i64))?;
             Ok(match rows.next()? {
-                Some(r) => Some((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?, r.get::<_, Option<Vec<u8>>>(4)?)),
+                Some(r) => Some((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?, r.get::<_, Option<Vec<u8>>>(4)?, r.get::<_, Option<i64>>(5)?)),
                 None => None,
             })
         })
         .map_err(|e| e.to_string())?;
-    let Some((tid, path, lufs, _tp, blob)) = row else { return Err("no such track".into()) };
+    let Some((tid, path, lufs, _tp, blob, measured_at)) = row else { return Err("no such track".into()) };
+    // Which file was measured: a song file replaced by a better one is measured again.
+    let file = std::fs::metadata(&path).ok().map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        (format!("{}-{}-{}", m.len(), m.mtime(), m.mtime_nsec()), m.mtime() * 1000)
+    });
     if !force {
-        if let Some(s) = blob.and_then(|b| serde_json::from_slice::<SourceFidelity>(&b).ok()) {
+        let v = blob.and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        let same = match (&file, v.as_ref().and_then(|v| v["file"].as_str())) {
+            (Some((now, _)), Some(then)) => now == then,
+            // stored before the file was noted: good unless the file changed since
+            (Some((_, changed)), None) => measured_at.is_some_and(|t| *changed <= t),
+            (None, _) => true, // the file isn't here now: what is known about it
+        };
+        if let Some(s) = v.filter(|_| same).and_then(|v| serde_json::from_value::<SourceFidelity>(v).ok()) {
             return Ok(serde_json::json!({ "source": s, "cached": true, "ms": 0.0 }));
         }
     }
@@ -201,7 +237,9 @@ fn fidelity_source(core: &Core, params: &str) -> Result<serde_json::Value, Strin
         s.lufs_source = Some("library".into());
     }
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let data = serde_json::to_vec(&s).map_err(|e| e.to_string())?;
+    let mut v = serde_json::to_value(&s).map_err(|e| e.to_string())?;
+    v["file"] = serde_json::json!(file.map(|f| f.0));
+    let data = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
     core.db
         .write(|c| {
@@ -308,7 +346,18 @@ pub unsafe extern "C" fn sc_open(db_path: *const c_char) -> *mut SCCore {
             // --- end [accents]
             // --- Native ML agent: the embedding analyzer ("embed": CLAP + EffNet, then map placement).
             #[cfg(feature = "ml")]
-            let _ = summit_ml::register(&core.db, &core.analysis);
+            {
+                let _ = summit_ml::register(&core.db, &core.analysis);
+                // Songs a scan finds get their sound fingerprint queued with the rest.
+                let mut on_change = core.scanner.on_change.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(rest) = on_change.take() {
+                    let db = core.db.clone();
+                    *on_change = Some(Box::new(move || {
+                        let _ = summit_ml::queue_missing(&db);
+                        rest();
+                    }));
+                }
+            }
             // --- end Native ML agent
             // --- [secml] [fuse] the section choice (`sections_algo`: auto | analysis | model) and the model's provider.
             #[cfg(all(feature = "ml", feature = "stems"))]
@@ -401,6 +450,7 @@ pub unsafe extern "C" fn sc_call(
         // basic tracker's): `analysis.queue_missing` alone only queues tracks with no result at all.
         if method == "analysis.queue_missing" && (*h).beat_tracker == "sbt" && wants_kind(params, "beatgrid") {
             let _ = requeue_older_grids(core);
+            let _ = requeue_unloaded_grids(core);
         }
     }
     // --- end Native ML agent

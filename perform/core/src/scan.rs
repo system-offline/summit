@@ -71,6 +71,8 @@ pub struct Scanner {
     total: AtomicU64,
     state: Mutex<ScanProgress>,
     pub options: Mutex<ScanOptions>,
+    /// What [`Scanner::follow_up`] runs (Core queues the analysis of new songs).
+    pub on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 struct Known {
@@ -79,6 +81,7 @@ struct Known {
     size: i64,
     mtime_ns: i64,
     status: String,
+    hash: Option<String>,
 }
 
 struct Probe {
@@ -101,6 +104,7 @@ impl Scanner {
             total: AtomicU64::new(0),
             state: Mutex::new(ScanProgress::default()),
             options: Mutex::new(ScanOptions::default()),
+            on_change: Mutex::new(None),
         }
     }
 
@@ -156,7 +160,9 @@ impl Scanner {
         self.done.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
         self.state.lock().unwrap().folder = Some(root.clone());
-        let out = self.scan_inner(folder_id, Path::new(&root), force);
+        // A crash on one file must not leave the scan (or the watcher that called it) stuck.
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.scan_inner(folder_id, Path::new(&root), force)))
+            .unwrap_or_else(|_| Err(crate::Error::Msg("the scan crashed".into())));
         self.running.store(false, Ordering::Relaxed);
         let mut st = self.state.lock().unwrap();
         match &out {
@@ -191,6 +197,15 @@ impl Scanner {
         out
     }
 
+    /// After a scan nobody follows up on (the watcher's, "Rescan" in the app): queue what it found for analysis.
+    pub fn follow_up(&self, s: &ScanStats) {
+        if s.new + s.updated + s.moved + s.returned > 0 {
+            if let Some(f) = self.on_change.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                f();
+            }
+        }
+    }
+
     fn scan_inner(&self, folder_id: i64, root: &Path, force: bool) -> Result<ScanStats> {
         let t0 = std::time::Instant::now();
         let opts = *self.options.lock().unwrap();
@@ -204,7 +219,7 @@ impl Scanner {
         // What we know under this folder.
         let known: HashMap<String, Known> = self.db.read(|c| {
             let mut st = c.prepare(
-                "SELECT path, id, track_id, size, mtime_ns, status FROM files WHERE folder_id = ?",
+                "SELECT path, id, track_id, size, mtime_ns, status, content_hash FROM files WHERE folder_id = ?",
             )?;
             let rows = st
                 .query_map([folder_id], |r| {
@@ -216,6 +231,7 @@ impl Scanner {
                             size: r.get(3)?,
                             mtime_ns: r.get(4)?,
                             status: r.get(5)?,
+                            hash: r.get(6)?,
                         },
                     ))
                 })?
@@ -254,6 +270,7 @@ impl Scanner {
                     && k.size == md.len() as i64
                     && (k.mtime_ns - mtime_ns(&md)).abs() < 2_000
                     && k.status != "missing"
+                    && k.status != "unreadable" // a drive or cloud hiccup: look again, the file may be fine
                 {
                     stats.unchanged += 1;
                     continue;
@@ -359,8 +376,12 @@ impl Scanner {
                         apply_tags(c, t, info, artwork, Path::new(&p.path))?;
                         c.execute("UPDATE tracks SET file_id = COALESCE(file_id, ?) WHERE id = ?", params![fid, t])?;
                         // The audio changed (not just moved): analysis results are stale.
-                        if !moved && existing.map(|k| k.size != p.size).unwrap_or(false) {
+                        if !moved && existing.map(|k| k.size != p.size || (k.hash.is_some() && p.hash.is_some() && k.hash != p.hash)).unwrap_or(false) {
                             c.execute("UPDATE analysis_state SET status = 'queued', queued_at = ? WHERE track_id = ? AND status = 'done'", params![now, t])?;
+                        }
+                        // What failed on the old file gets another try on this one.
+                        if !force {
+                            c.execute("UPDATE analysis_state SET status = 'queued', queued_at = ?, error = NULL WHERE track_id = ? AND status = 'failed'", params![now, t])?;
                         }
                         if moved {
                             stats.moved += 1;
@@ -738,7 +759,9 @@ impl Watcher {
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             // Quiet for 1.5 s: rescan what changed.
                             for id in dirty.drain() {
-                                let _ = scanner.scan_folder(id);
+                                if let Ok(s) = scanner.scan_folder(id) {
+                                    scanner.follow_up(&s);
+                                }
                             }
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,

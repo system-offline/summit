@@ -232,10 +232,21 @@ impl BeatGrid {
 // ------------------------------------------------------------------ edits (pure)
 
 /// Set the tempo of the segment in force at `anchor` (constant grid: the whole grid), keeping the
-/// beat nearest `anchor` where it is.
+/// beat nearest `anchor` where it is. A grid that follows the beats one by one (a live or drifting song: most
+/// markers less than a bar apart) has no such segment: the whole song gets the tempo.
 pub fn grid_set_bpm(g: &BeatGrid, bpm: f64, anchor: f64) -> BeatGrid {
     if !(bpm.is_finite() && bpm > 1.0) {
         return g.clone();
+    }
+    let short = g.markers.windows(2).filter(|w| (w[1].time - w[0].time) * w[0].bpm / 60.0 < g.bpb() as f64 - 0.5).count();
+    if g.markers.len() > 2 && short * 2 > g.markers.len() - 1 {
+        let (i, x) = g.local(anchor);
+        let m = &g.markers[i];
+        let in_bar = ((m.beat_in_bar as i64 - 1 + x.round() as i64).rem_euclid(g.bpb()) + 1) as u8;
+        let mut out = g.clone();
+        out.markers = vec![TempoMarker { time: m.time + x.round() * 60.0 / m.bpm, bpm, beat_in_bar: in_bar, flags: 0 }];
+        out.bpm = bpm;
+        return out.edited();
     }
     let mut out = g.clone();
     let i = g.marker_at(anchor);
@@ -475,6 +486,32 @@ mod tests {
         assert_eq!(h.source, GridSource::User);
         assert!(times(&h, 60.0).iter().any(|t| (t - 30.1).abs() < 1e-6));
         assert_eq!(h.bpm, 125.0);
+    }
+
+    /// A grid with a marker on every beat (a live song): a typed BPM is the song's, not one beat's.
+    #[test]
+    fn set_bpm_on_a_drifting_grid_sets_the_whole_song() {
+        let mut g = BeatGrid::constant(120.0, 0.0, 1);
+        let mut t = 0.0;
+        g.markers = (0..64)
+            .map(|k| {
+                let bpm = 120.0 + (k % 5) as f64 * 0.3;
+                let m = TempoMarker { time: t, bpm, beat_in_bar: (k % 4 + 1) as u8, flags: 0 };
+                t += 60.0 / bpm;
+                m
+            })
+            .collect();
+        g.normalize();
+        let at = g.markers[17].time;
+        let h = grid_set_bpm(&g, 121.0, at + 0.01);
+        assert_eq!((h.markers.len(), h.dynamic, h.bpm), (1, false, 121.0));
+        let b = h.beats(60.0);
+        let near = b.iter().find(|b| (b.time - at).abs() < 1e-6).expect("the beat at the playhead stays");
+        assert_eq!(near.in_bar, 2);
+        // Sections of many bars keep their own tempo.
+        let s = grid_add_marker(&grid_add_marker(&BeatGrid::constant(120.0, 0.0, 1), 20.0, Some(125.0), true), 60.0, Some(130.0), true);
+        let h = grid_set_bpm(&s, 126.0, 40.0);
+        assert_eq!(h.markers.iter().map(|m| m.bpm).collect::<Vec<_>>(), vec![120.0, 126.0, 130.0]);
     }
 
     #[test]

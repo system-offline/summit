@@ -574,8 +574,18 @@ pub fn put_perform_cues(c: &Connection, uid: &str, p: &Value) -> Result<Value> {
             .map(|q| (q.3.clone(), q.4.clone(), q.5.clone()))
             .unwrap_or_else(|| ("user".into(), None, None))
     };
+    // The deck was loaded before a re-analysis replaced the auto cues: the old ones it sends back are not the user's,
+    // and the new ones stay.
+    let retired = crate::library::retired_cues(c, id)?;
+    let gone = |kind: &str, slot: Option<i64>, ms: f64| {
+        retired.iter().any(|q| q.0 == kind && q.1 == slot && (q.2 - ms).abs() < 1.0)
+            && !prev.iter().any(|q| q.0 == kind && q.1 == slot && (q.2 - ms).abs() < 1.0)
+    };
+    let fresh = |kind: &str, slot: Option<i64>, ms: f64| -> Option<f64> {
+        if gone(kind, slot, ms) { prev.iter().find(|q| q.0 == kind && q.1 == slot && q.3 == "analyzed").map(|q| q.2) } else { Some(ms) }
+    };
     c.execute("DELETE FROM cues WHERE track_id = ? AND end_ms IS NULL AND kind IN ('load','hot')", [id])?;
-    if let Some(s) = p.get("cue_point").and_then(Value::as_f64).filter(|s| *s >= 0.0) {
+    if let Some(s) = p.get("cue_point").and_then(Value::as_f64).filter(|s| *s >= 0.0).and_then(|s| fresh("load", None, s * 1000.0)).map(|ms| ms / 1000.0) {
         let (src, name, color) = kept("load", None, s * 1000.0);
         c.execute(
             "INSERT INTO cues (track_id, kind, slot, start_ms, name, color, source, created_at, updated_at) VALUES (?, 'load', NULL, ?, ?, ?, ?, ?, ?)",
@@ -584,7 +594,7 @@ pub fn put_perform_cues(c: &Connection, uid: &str, p: &Value) -> Result<Value> {
     }
     if let Some(h) = p.get("hotcues").and_then(Value::as_array) {
         for (slot, v) in h.iter().take(8).enumerate() {
-            if let Some(s) = v.as_f64().filter(|s| *s >= 0.0) {
+            if let Some(s) = v.as_f64().filter(|s| *s >= 0.0).and_then(|s| fresh("hot", Some(slot as i64), s * 1000.0)).map(|ms| ms / 1000.0) {
                 // A hot loop may hold this slot: the plain hot cue replaces it.
                 c.execute("DELETE FROM cues WHERE track_id = ? AND kind = 'hot' AND slot = ?", params![id, slot as i64])?;
                 let (src, name, color) = kept("hot", Some(slot as i64), s * 1000.0);
@@ -603,6 +613,16 @@ pub fn put_perform_cues(c: &Connection, uid: &str, p: &Value) -> Result<Value> {
             .prepare_cached("SELECT start_ms, source, name, color FROM cues WHERE track_id = ? AND kind = 'memory' AND end_ms IS NULL")?
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        let stale = |ms: f64| retired.iter().any(|q| q.0 == "memory" && (q.2 - ms).abs() < 1.0) && !old.iter().any(|q| (q.0 - ms).abs() < 20.0);
+        if want.iter().any(|ms| stale(*ms)) {
+            want.retain(|ms| !stale(*ms));
+            for q in old.iter().filter(|q| q.1 == "analyzed") {
+                if !want.iter().any(|ms| (q.0 - ms).abs() < 20.0) {
+                    want.push(q.0);
+                }
+            }
+            want.sort_by(f64::total_cmp);
+        }
         c.execute("DELETE FROM cues WHERE track_id = ? AND kind = 'memory' AND end_ms IS NULL", [id])?;
         for ms in want {
             let (start, src, name, color) = old
@@ -746,6 +766,9 @@ pub fn search(c: &Connection, q: &str, n: i64) -> Result<Vec<String>> {
     .query_map(params![fq, n], |r| r.get(0))?
     .collect::<rusqlite::Result<_>>()?)
 }
+
+/// What every song is analyzed for without being asked.
+pub const MISSING_KINDS: &[&str] = &["beatgrid", "key", "waveform", "loudness", "structure"];
 
 /// Queue the analysis a track doesn't have yet, at low priority: beatgrid, key and waveform for every present track
 /// without a result or a queued job; loudness only where none was imported (the Python app's measurements are
