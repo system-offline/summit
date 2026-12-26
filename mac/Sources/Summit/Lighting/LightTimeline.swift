@@ -148,14 +148,31 @@ struct LightTimeline: View {
             if frameOnly { Color.clear.frame(height: 30) } else { header }
             if headerOnly || frameOnly {
             } else if let id = m.selectedID, let doc {
-                lanes(doc, id: id)
-                whyLine(doc)
-                // [rig] Always there: the lanes used to shrink under the pointer at the first click.
-                if let t = pickedT { momentLine(doc, t: t).frame(height: Self.momentHeight) } else {
-                    Text(L("light.tl.moment.hint", en: "Click a moment to see what each light does there; right-click for why")).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
-                        .padding(.horizontal, Tokens.s4).padding(.bottom, 4).frame(height: Self.momentHeight, alignment: .leading)
-                        .uiAnchor("light.tl.moment")
+                VStack(alignment: .leading, spacing: 0) {
+                    lanes(doc, id: id)
+                    whyLine(doc)
+                    // [rig] Always there: the lanes used to shrink under the pointer at the first click.
+                    if let t = pickedT { momentLine(doc, t: t).frame(height: Self.momentHeight) } else {
+                        Text(L("light.tl.moment.hint", en: "Click a moment to see what each light does there; right-click for why")).font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
+                            .padding(.horizontal, Tokens.s4).padding(.bottom, 4).frame(height: Self.momentHeight, alignment: .leading)
+                            .uiAnchor("light.tl.moment")
+                    }
                 }
+                .overlay(alignment: .top) {
+                    if let job = m.jobs[id] {
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Tokens.violet.opacity(0.18))
+                                Rectangle().fill(Tokens.violet).frame(width: g.size.width * min(1, max(0, job.progress)))
+                            }
+                        }
+                        .frame(height: 2)
+                        .allowsHitTesting(false)
+                    }
+                }
+            } else if let id = m.selectedID, let job = m.jobs[id] {
+                generatingView(job)
+                    .onAppear { appKitEmpty?(nil) }
             } else if let report = appKitEmpty {
                 let e = LightTimelineEmpty(pick: m.selectedID == nil, message: m.selectedID.map { noShowWhy($0) })
                 Color.clear.frame(maxHeight: .infinity)
@@ -258,19 +275,110 @@ struct LightTimeline: View {
             }
             if let id = m.selectedID, doc != nil { LightSyncBadge(id: id) }   // [dropsync]
             Spacer()
-            if let id = m.selectedID, LightSyncModel.shared.reports[id]?.isOff != true {   // [dropsync] the offset line takes this room
-                Text(deck.map { L("light.tl.seek", en: "Click to jump deck {d}", ["d": performDeckLetter($0)]) }
-                     ?? L("light.tl.load", en: "Load it on a deck to click-seek"))
-                    .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
-            }
-            if let id = m.selectedID, m.shows[id] != nil {
-                Button { m.askGenerate([id]) } label: { Text(L("light.regen", en: "Regenerate…")) }
-                    .buttonStyle(FlatButtonStyle(.ghost, compact: true)).fixedSize()
+            if let id = m.selectedID, let job = m.jobs[id] {
+                HStack(spacing: 6) {
+                    WhenScreenActive { ProgressView().controlSize(.mini).tint(Tokens.violet) }
+                        .frame(width: 11, height: 11)
+                    Text(job.label)
+                        .font(Typo.small)
+                        .foregroundStyle(Tokens.violet)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("\(Int((min(1, max(0, job.progress)) * 100).rounded()))%")
+                        .font(Typo.mono(10))
+                        .foregroundStyle(Tokens.violet)
+                        .monospacedDigit()
+                        .fixedSize()
+                    Button { m.cancelGenerating() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Tokens.violet)
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("light.jobs.stop", en: "Stop (shows already made stay)"))
+                }
+                .padding(.leading, 8)
+                .padding(.trailing, 4)
+                .frame(height: 20)
+                .background(Capsule().fill(Tokens.violet.opacity(0.14)))
+                .overlay(Capsule().strokeBorder(Tokens.violet.opacity(0.32), lineWidth: 1))
+                .layoutPriority(1)
+            } else {
+                if let id = m.selectedID, LightSyncModel.shared.reports[id]?.isOff != true {   // [dropsync] the offset line takes this room
+                    Text(deck.map { L("light.tl.seek", en: "Click to jump deck {d}", ["d": performDeckLetter($0)]) }
+                         ?? L("light.tl.load", en: "Load it on a deck to click-seek"))
+                        .font(Typo.small).foregroundStyle(Tokens.faint).lineLimit(1)
+                }
+                if let id = m.selectedID, let done = m.lastGenerateDone, done.trackID == id || (done.trackID == nil && !done.isError) {
+                    let accent = done.isError ? Tokens.danger : Tokens.green
+                    HStack(spacing: 4) {
+                        Image(systemName: done.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 10))
+                        Text(done.isError ? L("light.tl.failed", en: "Failed") : L("light.tl.ready", en: "Show ready"))
+                            .font(Typo.label(9.5))
+                            .tracking(0.6)
+                    }
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(Capsule().fill(accent.opacity(0.14)))
+                    .overlay(Capsule().strokeBorder(accent.opacity(0.32), lineWidth: 1))
+                    .fixedSize()
+                }
+                if let id = m.selectedID, m.shows[id] != nil {
+                    Button { m.askGenerate([id]) } label: { Text(L("light.regen", en: "Regenerate…")) }
+                        .buttonStyle(FlatButtonStyle(.ghost, compact: true)).fixedSize()
+                }
             }
         }
         .padding(.horizontal, Tokens.s4)
         .frame(height: 30)
         .uiAnchor("light.tl.header")
+    }
+
+    @ViewBuilder private func generatingView(_ job: LightJobUI) -> some View {
+        let clamped = min(1, max(0, job.progress))
+        VStack(spacing: compact ? 5 : 8) {
+            if !compact {
+                Image(systemName: "light.beacon.max")
+                    .font(.system(size: 18, weight: .light))
+                    .foregroundStyle(Tokens.violet)
+                    .shadow(color: Tokens.violet.opacity(0.45), radius: 10)
+            }
+            HStack(spacing: 6) {
+                if compact {
+                    Image(systemName: "light.beacon.max")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Tokens.violet)
+                }
+                Text(L("light.tl.generating", en: "Generating light show"))
+                    .labelStyle(11, color: Tokens.tube)
+            }
+            HStack(spacing: Tokens.s2) {
+                Text(job.label)
+                    .font(Typo.small)
+                    .foregroundStyle(Tokens.muted)
+                    .lineLimit(1)
+                Text("\(Int((clamped * 100).rounded()))%")
+                    .font(Typo.mono(10.5))
+                    .foregroundStyle(Tokens.violet)
+                    .monospacedDigit()
+            }
+            ProgressView(value: clamped, total: 1)
+                .controlSize(.small)
+                .tint(Tokens.violet)
+                .frame(width: 240)
+            Button { m.cancelGenerating() } label: {
+                Text(L("light.gen.stopBtn", en: "Stop"))
+            }
+            .buttonStyle(FlatButtonStyle(.outline, compact: true))
+            .fixedSize()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Tokens.violet.opacity(0.035))
+        .uiAnchor("light.tl.generating")
     }
 
     private struct LaneSpec {

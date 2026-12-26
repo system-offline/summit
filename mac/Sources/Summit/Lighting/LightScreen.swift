@@ -124,18 +124,14 @@ struct LightSidePanel: View {
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         VStack(spacing: 0) {
-            // The badge only when it fits beside the tabs: the row never asks the panel for more width.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) {
-                    sideTabs
-                    Spacer(minLength: Tokens.s2)
-                    LightJobsBadge { m.snapshotSide = nil; side = "shows" }   // generation / listening progress on every tab
-                }
-                sideTabs
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Tokens.s3).frame(height: LightScreenLayout.tabsHeight)
+            sideTabs
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Tokens.s3).frame(height: LightScreenLayout.tabsHeight)
             Hairline(color: Tokens.lineSoft)
+            if m.generateBanner != nil {
+                LightJobsBanner { m.snapshotSide = nil; side = "shows" }
+                Hairline(color: Tokens.lineSoft)
+            }
             if (m.snapshotSide ?? side) == "shows" { LightShowsPanel(narrow: narrow) }
             else if (m.snapshotSide ?? side) == "pixels" { LightPixelPanel() }   // [pixels]
             else if (m.snapshotSide ?? side) == "rig" { LightRigPanel() }   // [rig]

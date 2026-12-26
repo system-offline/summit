@@ -154,6 +154,25 @@ struct LightJobUI: Equatable {
     }
 }
 
+struct LightGenDone: Equatable {
+    var id = UUID()
+    var ok: Int
+    var total: Int
+    var trackID: String?
+    var message: String
+    var isError: Bool
+}
+
+struct LightGenerateBanner: Equatable {
+    enum Phase: Equatable {
+        case running(done: Int, total: Int, fraction: Double, stage: String, trackTitle: String?)
+        case listening(done: Int, total: Int, fraction: Double, line: String, held: Bool)
+        case completed(LightGenDone)
+    }
+
+    var phase: Phase
+}
+
 /// [songform2] What the listening pass did with one track.
 enum LightListenResult: Sendable {
     /// The model listened; `changed`: the show's sections differ from the first pass's.
@@ -296,9 +315,55 @@ final class LightModel {
     /// Bulk import progress (done, total), nil when not importing.
     private(set) var importProgress: (done: Int, total: Int, failed: Int)?
     private(set) var generateProgress: (done: Int, total: Int)?
+    private(set) var activeGenerateID: String?
+    private(set) var lastGenerateDone: LightGenDone?
+    @ObservationIgnored private var doneClearTask: Task<Void, Never>?
     /// [songform2] The second pass of a batch: the shows are made, the section model is now listening to the
     /// tracks it has not heard (stems separated in memory) and remaking the shows whose sections it changes.
     private(set) var listenProgress: LightListenProgress?
+
+    var activeGenerateFraction: Double {
+        guard let g = generateProgress else { return 0 }
+        let activeJobProgress = activeGenerateID.flatMap { jobs[$0]?.progress } ?? 0
+        return min(1, max(0, (Double(g.done) + activeJobProgress) / Double(max(1, g.total))))
+    }
+
+    var generateBanner: LightGenerateBanner? {
+        if let g = generateProgress {
+            let id = activeGenerateID ?? jobs.keys.sorted().first
+            let stage = id.flatMap { jobs[$0]?.label } ?? L("light.job.analyse", en: "Analyzing…")
+            let title = id.flatMap { app?.library.track(id: $0)?.title }
+            return LightGenerateBanner(phase: .running(done: g.done, total: g.total, fraction: activeGenerateFraction, stage: stage, trackTitle: title))
+        }
+        if let l = listenProgress {
+            let frac = min(1, max(0, Double(l.done) / Double(max(1, l.total))))
+            return LightGenerateBanner(phase: .listening(done: l.done, total: l.total, fraction: frac, line: l.line, held: l.held))
+        }
+        if let done = lastGenerateDone {
+            return LightGenerateBanner(phase: .completed(done))
+        }
+        return nil
+    }
+
+    func dismissGenerateDone() {
+        doneClearTask?.cancel()
+        doneClearTask = nil
+        lastGenerateDone = nil
+    }
+
+    private func setGenerateDone(_ done: LightGenDone, autoClear: Bool = true) {
+        doneClearTask?.cancel()
+        doneClearTask = nil
+        lastGenerateDone = done
+        guard autoClear else { return }
+        let doneID = done.id
+        doneClearTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard let self, !Task.isCancelled, self.lastGenerateDone?.id == doneID else { return }
+            self.lastGenerateDone = nil
+            self.doneClearTask = nil
+        }
+    }
 
     /// [rows] The defaults for new shows. They change only through the sheet's "Use these for every new show"
     /// tick (or "Never use it" on the timeline): opening the sheet or Cancel never writes them.
@@ -396,6 +461,56 @@ final class LightModel {
                 listenProgress = l
             }
             else if part.hasPrefix("sel:") { selectedID = String(part.dropFirst(4)) }
+            else if part == "genui" {
+                let apply: @MainActor () -> Void = { [weak self] in
+                    guard let self, let app = self.app else { return }
+                    guard let id = self.selectedID ?? app.library.tracks.first?.id else { return }
+                    if self.selectedID == nil { self.selectedID = id }
+                    self.dismissGenerateDone()
+                    self.activeGenerateID = id
+                    self.generateProgress = (0, 1)
+                    self.jobs[id] = LightJobUI(progress: 0.58, label: L("light.job.stems", en: "Separating stems for the section model…"))
+                }
+                if selectedID != nil || !app.library.tracks.isEmpty {
+                    apply()
+                } else {
+                    Task { @MainActor in
+                        for _ in 0..<100 where app.library.tracks.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+                        apply()
+                    }
+                }
+            }
+            else if part == "gendone" {
+                let apply: @MainActor () -> Void = { [weak self] in
+                    guard let self, let app = self.app else { return }
+                    let id = self.selectedID ?? app.library.tracks.first?.id
+                    if self.selectedID == nil, let id { self.selectedID = id }
+                    let title = id.flatMap { app.library.track(id: $0)?.title } ?? ""
+                    self.generateProgress = nil
+                    self.activeGenerateID = nil
+                    if let id { self.jobs[id] = nil }
+                    self.setGenerateDone(LightGenDone(ok: 1, total: 1, trackID: id,
+                                                      message: L("light.gen.done1", en: "Light show ready: {t}", ["t": title]),
+                                                      isError: false), autoClear: false)
+                }
+                if !app.library.tracks.isEmpty {
+                    apply()
+                } else if selectedID != nil {
+                    apply()
+                    let expectedID = lastGenerateDone?.id
+                    Task { @MainActor [weak self] in
+                        for _ in 0..<100 where app.library.tracks.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+                        guard let self, self.lastGenerateDone?.id == expectedID, let id = self.lastGenerateDone?.trackID,
+                              let title = app.library.track(id: id)?.title, !title.isEmpty else { return }
+                        self.lastGenerateDone?.message = L("light.gen.done1", en: "Light show ready: {t}", ["t": title])
+                    }
+                } else {
+                    Task { @MainActor in
+                        for _ in 0..<100 where app.library.tracks.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+                        apply()
+                    }
+                }
+            }
             else if part.hasPrefix("gen:") { generate(part.dropFirst(4).split(separator: "+").map(String.init)) }   // several ids: "a+b+c" (a batch)
             else if part.hasPrefix("realign:") {   // [dropsync] snapshot QA: the sync check's Realign ("all" = Realign shows)
                 let what = String(part.dropFirst(8))
@@ -1084,14 +1199,17 @@ final class LightModel {
         guard let app else { return }
         let todo = ids.filter { jobs[$0] == nil }
         guard !todo.isEmpty else { return }
+        dismissGenerateDone()
         var previous: [String: Data] = [:]
         for id in todo { previous[id] = try? Data(contentsOf: Self.showsDir.appendingPathComponent("\(id).json")) }
         for id in todo { jobs[id] = LightJobUI(progress: 0, label: L("light.job.queued", en: "Queued")) }
+        activeGenerateID = todo.first
         generateProgress = (0, todo.count)
         cancelGenerate = false
         let worker: Engine
         do { worker = try acquireWorker() } catch {
             for id in todo { jobs[id] = nil }
+            activeGenerateID = nil
             generateProgress = nil
             app.toasts.error(L("light.err.worker", en: "Couldn't start the show generator: {e}", ["e": error.localizedDescription]))
             return
@@ -1107,6 +1225,7 @@ final class LightModel {
             let batch = todo.count > Self.sectionsSeparateMax
             for (k, id) in todo.enumerated() {
                 if self.cancelGenerate { self.jobs[id] = nil; continue }
+                self.activeGenerateID = id
                 self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analyzing…"))
                 do {
                     let info = try await app.api.performTrack(id)
@@ -1166,6 +1285,7 @@ final class LightModel {
                 self.generateProgress = (k + 1, todo.count)
                 self.updateShow(id)
             }
+            self.activeGenerateID = nil
             self.generateProgress = nil
             let listen = self.cancelGenerate ? [] : unheard
             self.finishGenerate(todo: todo, ok: ok, error: lastError, previous: previous, listening: listen.count)
@@ -1298,7 +1418,9 @@ final class LightModel {
     private func finishGenerate(todo: [String], ok: Int, error: String?, previous: [String: Data], listening: Int = 0) {
         guard let app else { return }
         if ok == 0 {
-            app.toasts.error(L("light.gen.failed", en: "Light show not generated: {e}", ["e": error ?? "?"]))
+            let msg = L("light.gen.failed", en: "Light show not generated: {e}", ["e": error ?? "?"])
+            setGenerateDone(LightGenDone(ok: 0, total: todo.count, trackID: todo.count == 1 ? todo.first : nil, message: msg, isError: true))
+            app.toasts.error(msg)
             return
         }
         let title = todo.count == 1 ? (app.library.track(id: todo[0])?.title ?? "") : ""
@@ -1308,6 +1430,7 @@ final class LightModel {
             ? L("light.gen.doneListen", en: "{n} light shows ready. The section model now listens to {k} tracks ({t}) and refines their sections.",
                 ["n": ok, "k": listening, "t": LightListenProgress.duration(Double(listening) * LightListenProgress.guess)])
             : L("light.gen.doneN", en: "{n} light shows ready", ["n": ok])
+        setGenerateDone(LightGenDone(ok: ok, total: todo.count, trackID: todo.count == 1 ? todo.first : nil, message: msg, isError: false))
         let replaced = previous.filter { $0.value != nil }
         // [seeds] ⌘Z (Edit › Undo) brings the replaced shows back, like the toast's Undo
         app.undoManager.registerUndo(withTarget: self) { m in MainActor.assumeIsolated { m.restore(previous, ids: todo) } }

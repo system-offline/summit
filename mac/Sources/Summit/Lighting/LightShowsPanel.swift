@@ -143,8 +143,10 @@ struct LightShowsPanel: View {
             Text("\(m.shows.count)").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
             Spacer()
             if let g = m.generateProgress {
-                ProgressView(value: Double(g.done), total: Double(max(1, g.total))).controlSize(.small).tint(Tokens.violet).frame(width: 60)
-                Text("\(g.done)/\(g.total)").font(Typo.mono(10)).foregroundStyle(Tokens.muted)
+                let frac = m.activeGenerateFraction
+                ProgressView(value: frac, total: 1).controlSize(.small).tint(Tokens.violet).frame(width: 60)
+                Text(g.total == 1 ? "\(Int((frac * 100).rounded()))%" : "\(g.done)/\(g.total)")
+                    .font(Typo.mono(10)).foregroundStyle(Tokens.muted).monospacedDigit()
                 IconButton("xmark", size: 10, help: L("light.gen.stop", en: "Stop after this track")) { m.cancelGenerating() }
             } else {
                 let sel = selectionIDs
