@@ -145,6 +145,12 @@ import SwiftUI
 
     private var live: Bool { face.enabled && hover }
 
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed { needsDisplay = true }
+    }
+
     override func draw(_ r: NSRect) { drawKey(blinkOn: false) }
 
     func drawKey(blinkOn: Bool) {
@@ -406,6 +412,7 @@ import SwiftUI
         self.d = d; self.i = i; self.model = model
         c = PKColor.hex(PerformColors.pads[i])
         super.init(frame: .zero)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(PerfS.padA11y(performPadLetter(i)))
@@ -421,6 +428,12 @@ import SwiftUI
         let t = at.map { PerfS.padSetHelp(p, PerformTimeText.precise($0)) } ?? PerfS.padEmptyHelp(p)
         toolTip = t
         setAccessibilityHelp(t)
+    }
+
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed { needsDisplay = true }
     }
 
     override func draw(_ r: NSRect) {
@@ -551,7 +564,13 @@ final class PKMenuItem: NSMenuItem {
             layer?.masksToBounds = true
         }
         required init?(coder: NSCoder) { fatalError() }
-        override func draw(_ r: NSRect) {
+        override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed { needsDisplay = true }
+    }
+
+    override func draw(_ r: NSRect) {
             guard let o = owner else { return }
             let w = o.optW
             for (k, p) in o.opts.enumerated() {
@@ -619,6 +638,12 @@ final class PKMenuItem: NSMenuItem {
     var segmentCenters: [CGFloat] {
         var x: CGFloat = 0
         return options.indices.map { k in defer { x += w(k) }; return x + w(k) / 2 }
+    }
+
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed { needsDisplay = true }
     }
 
     override func draw(_ r: NSRect) {

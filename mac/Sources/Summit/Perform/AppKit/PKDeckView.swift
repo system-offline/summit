@@ -673,7 +673,9 @@ import SwiftUI
             }
             let kw = unitPads ? PKPadModeKey.oneLine + 4 : 0
             if unitPads { place(padKey, CGRect(x: px0, y: rowY, width: PKPadModeKey.oneLine, height: bh)) }
-            place(other ? modePads : padRail, CGRect(x: px0 + kw, y: rowY, width: max(padsW - kw, 0), height: bh))
+            let pr = other ? modePads : padRail
+            place(pr, CGRect(x: px0 + kw, y: rowY, width: max(padsW - kw, 0), height: bh))
+            pr.needsLayout = true
             CATransaction.begin(); CATransaction.setDisableActions(true)
             onAirBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
             dropBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
