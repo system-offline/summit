@@ -492,9 +492,11 @@ import SwiftUI
         let noMixer = mixerIsOwn || slim
         if lanesOn {
             var gain: CGFloat = slim ? CGFloat(pairs) * (rhFull - rh) + fxSaved : 0
-            // In 4-deck EXT MIXER (non-Focus) mode, cap each stacked lane at ~48 pt so extra freed height goes to the crate.
-            if slim && !focus && four && !six {
-                let cap = max(48 - lh, 0) * CGFloat(n)
+            // In EXT MIXER (non-Focus) mode, keep stacked lanes compact (~2/3 height: 32 pt per lane for 4 decks,
+            // 64 pt for 2 decks) so the freed vertical space goes to the track crate.
+            if slim && !focus && !six {
+                let target: CGFloat = four ? 32 : 64
+                let cap = max(target - lh, 0) * CGFloat(n)
                 gain = min(gain, cap)
             }
             if focus {

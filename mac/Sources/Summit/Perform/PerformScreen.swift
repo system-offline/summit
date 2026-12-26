@@ -45,11 +45,11 @@ struct PerformScreen: View {
     }
 
     /// [fixperf] Zoomed lanes give way first on short full-screen sizes so the browser keeps ≥ 6 rows (UIQA
-    /// PerformLayoutTests): 2 decks 76 pt (52 below 900 pt), 4 decks 36 / 30 below 1000 / 18 below 860.
+    /// PerformLayoutTests): 2 decks 52 pt (38 below 900 pt), 4 decks 28 / 24 below 1000 / 16 below 860.
     static func zoomLaneHeight(decks: Int, height: CGFloat, compact: Bool) -> CGFloat {
-        if decks >= 6 { return height < 860 ? 18 : height < 900 ? 20 : 24 }   // [r36]
-        if decks >= 4 { return height < 860 ? 18 : height < 1000 ? 30 : 36 }
-        return compact ? 44 : height < 900 ? 52 : 76
+        if decks >= 6 { return height < 860 ? 16 : height < 900 ? 18 : 20 }   // [r36]
+        if decks >= 4 { return height < 860 ? 16 : height < 1000 ? 24 : 28 }
+        return compact ? 32 : height < 900 ? 38 : 52
     }
 }
 
