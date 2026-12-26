@@ -26,7 +26,7 @@ enum PerformBrowserColumn: String, CaseIterable {
         case .title: return (220, 110, 2000)
         case .artist: return (150, 70, 1000)
         case .bpm: return (50, 42, 70)
-        case .key: return (42, 36, 60)
+        case .key: return (52, 50, 64)   // ("10A" to "12B" whole)
         case .genre: return (96, 62, 400)   // [fixperf] min fits the GENRE header
         case .time: return (54, 50, 70)
         case .load: return (58, 58, 58)
