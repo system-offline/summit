@@ -1212,6 +1212,11 @@ final class PerformModel {
 
     func togglePlay(_ d: Int) { guard Self.isDeck(d) else { return }; send(.togglePlay(deck: d)) }
     func cue(_ d: Int, down: Bool) { guard Self.isDeck(d) else { return }; send(.cue(deck: d, down: down)) }
+    func nudgeJog(_ d: Int, delta: Double) {
+        guard Self.isDeck(d), delta.isFinite else { return }
+        guard let engine, decks[d].loaded else { return }
+        engine.trySend(.jog(deck: d, delta: delta, mode: .nudge))
+    }
     func sync(_ d: Int) {
         guard Self.isDeck(d) else { return }
         if !decks[d].synced {

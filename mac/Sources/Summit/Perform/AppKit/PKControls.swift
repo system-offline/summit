@@ -846,11 +846,14 @@ final class PKMenuItem: NSMenuItem {
     }
 }
 
-/// Rekordbox-fidelity circular jog / status ring (`84×84`): pure `CALayer`/`CAShapeLayer`/`CATextLayer` frame sink
-/// (zero per-frame AppKit redraw cost). Displays a matte dark platter disc, outer white/deck ring, inner blue ring,
-/// live rotating cue/playhead tick driven by deck playback position, and centered giant tabular BPM over pitch readout.
+/// Rekordbox-fidelity circular jog / status ring (`104×84` with curved left/right rim nudge arrows): pure
+/// `CALayer`/`CAShapeLayer`/`CATextLayer` frame sink (zero per-frame AppKit redraw cost). Displays a matte dark
+/// platter disc, outer white/deck ring, inner blue ring, live rotating cue/playhead tick driven by deck playback
+/// position, centered giant tabular BPM over pitch readout, and interactive curved rim nudge arrows (`↺` slower /
+/// `↻` faster) that pitch-bend while playing or frame-nudge while paused via `JogMode.nudge`.
 @MainActor final class PKJogRingView: NSView, PerformFrameSink {
     static let idealSize: CGFloat = 84
+    static let idealWidth: CGFloat = 104
     let d: Int
     weak var model: PerformModel?
 
@@ -859,6 +862,8 @@ final class PKMenuItem: NSMenuItem {
     private let innerRing = CAShapeLayer()
     private let tickPivot = CALayer()
     private let tickMark = CALayer()
+    private let nudgeBackLayer = CAShapeLayer()
+    private let nudgeFwdLayer = CAShapeLayer()
     private let bpmLayer = CATextLayer()
     private let pitchLayer = CATextLayer()
 
@@ -870,20 +875,26 @@ final class PKMenuItem: NSMenuItem {
     private var lastBpmColor: CGColor?
     private var lastPitchText = ""
     private var lastPitchColor: CGColor?
+    private var hoverSide: Int = 0   // -1 left (slower), +1 right (faster), 0 none
+    private var activeNudge: Int = 0 // -1 holding left, +1 holding right, 0 idle
+    private var fineNudge = false
+    private var tracking: NSTrackingArea?
 
     init(d: Int) {
         self.d = d
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.idealSize, height: Self.idealSize))
+        super.init(frame: CGRect(x: 0, y: 0, width: Self.idealWidth, height: Self.idealSize))
         wantsLayer = true
         layer = CALayer()
         layerContentsRedrawPolicy = .never
+        toolTip = "Jog rim nudge: click or hold left edge to slow down, right edge to speed up (Shift for fine)"
 
         let noAnim: [String: CAAction] = [
             "bounds": NSNull(), "position": NSNull(), "transform": NSNull(),
             "strokeColor": NSNull(), "fillColor": NSNull(), "opacity": NSNull(),
-            "hidden": NSNull(), "string": NSNull(), "foregroundColor": NSNull()
+            "hidden": NSNull(), "string": NSNull(), "foregroundColor": NSNull(),
+            "lineWidth": NSNull()
         ]
-        for l in [discLayer, outerRing, innerRing, tickPivot, tickMark, bpmLayer, pitchLayer] as [CALayer] {
+        for l in [discLayer, outerRing, innerRing, tickPivot, tickMark, nudgeBackLayer, nudgeFwdLayer, bpmLayer, pitchLayer] as [CALayer] {
             l.actions = noAnim
         }
 
@@ -898,6 +909,14 @@ final class PKMenuItem: NSMenuItem {
         innerRing.fillColor = nil
         innerRing.strokeColor = PKColor.hex(0x2B7FFF).withAlphaComponent(0.3).cgColor
         innerRing.lineWidth = 1.5
+
+        for arrow in [nudgeBackLayer, nudgeFwdLayer] {
+            arrow.fillColor = nil
+            arrow.strokeColor = PKColor.hex(0x5A647A).withAlphaComponent(0.55).cgColor
+            arrow.lineWidth = 1.6
+            arrow.lineCap = .round
+            arrow.lineJoin = .round
+        }
 
         tickMark.backgroundColor = PKColor.hex(0xE83B35).cgColor
         tickMark.cornerRadius = 0.5
@@ -915,12 +934,15 @@ final class PKMenuItem: NSMenuItem {
         layer?.addSublayer(outerRing)
         layer?.addSublayer(innerRing)
         layer?.addSublayer(tickPivot)
+        layer?.addSublayer(nudgeBackLayer)
+        layer?.addSublayer(nudgeFwdLayer)
         layer?.addSublayer(bpmLayer)
         layer?.addSublayer(pitchLayer)
         updateScale()
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -929,6 +951,7 @@ final class PKMenuItem: NSMenuItem {
             model?.addSink(self)
             model.map(render)
         } else {
+            activeNudge = 0
             model?.removeSink(self)
         }
     }
@@ -938,22 +961,129 @@ final class PKMenuItem: NSMenuItem {
         updateScale()
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect], owner: self)
+        addTrackingArea(t); tracking = t
+    }
+
+    private func sideFor(_ e: NSEvent) -> Int {
+        let p = convert(e.locationInWindow, from: nil)
+        return p.x < bounds.midX ? -1 : 1
+    }
+
+    override func mouseEntered(with e: NSEvent) {
+        hoverSide = sideFor(e)
+        updateArrowColors(loaded: model?.decks[d].loaded ?? false)
+    }
+
+    override func mouseMoved(with e: NSEvent) {
+        let s = sideFor(e)
+        if s != hoverSide {
+            hoverSide = s
+            updateArrowColors(loaded: model?.decks[d].loaded ?? false)
+        }
+    }
+
+    override func mouseExited(with e: NSEvent) {
+        hoverSide = 0
+        updateArrowColors(loaded: model?.decks[d].loaded ?? false)
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        guard let m = model else { return }
+        guard m.audioOn else { m.refuse(d, PerfS.audioOffHint); return }
+        guard m.decks[d].loaded else { return }
+        activeNudge = sideFor(e)
+        fineNudge = e.modifierFlags.contains(.shift)
+        m.wake()
+        m.nudgeJog(d, delta: Double(activeNudge) * (fineNudge ? 0.5 : 1.5))
+        updateArrowColors(loaded: true)
+    }
+
+    override func mouseDragged(with e: NSEvent) {
+        guard activeNudge != 0 else { return }
+        fineNudge = e.modifierFlags.contains(.shift)
+        let s = sideFor(e)
+        if s != activeNudge {
+            activeNudge = s
+            updateArrowColors(loaded: model?.decks[d].loaded ?? false)
+        }
+    }
+
+    override func mouseUp(with e: NSEvent) {
+        activeNudge = 0
+        updateArrowColors(loaded: model?.decks[d].loaded ?? false)
+    }
+
+    override func scrollWheel(with e: NSEvent) {
+        guard let m = model, m.audioOn, m.decks[d].loaded else { return }
+        let raw = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 6
+        guard abs(raw) > 0.05 else { return }
+        let dir = e.isDirectionInvertedFromDevice ? -raw : raw
+        let fine = e.modifierFlags.contains(.shift) ? 0.35 : 1.0
+        m.wake()
+        m.nudgeJog(d, delta: Double(dir) * 0.12 * fine)
+    }
+
     private func updateScale() {
         let s = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        for l in [discLayer, outerRing, innerRing, tickMark, bpmLayer, pitchLayer] as [CALayer] {
+        for l in [discLayer, outerRing, innerRing, tickMark, nudgeBackLayer, nudgeFwdLayer, bpmLayer, pitchLayer] as [CALayer] {
             l.contentsScale = s
         }
+    }
+
+    private func updateArrowColors(loaded: Bool) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        func style(_ layer: CAShapeLayer, side: Int) {
+            if !loaded {
+                layer.strokeColor = PKColor.hex(0x363C4B).withAlphaComponent(0.35).cgColor
+                layer.lineWidth = 1.4
+            } else if activeNudge == side {
+                layer.strokeColor = PKColor.cyan.cgColor
+                layer.lineWidth = 2.2
+            } else if hoverSide == side {
+                layer.strokeColor = PKColor.hi.cgColor
+                layer.lineWidth = 1.9
+            } else {
+                layer.strokeColor = PKColor.hex(0x6D7891).withAlphaComponent(0.65).cgColor
+                layer.lineWidth = 1.5
+            }
+        }
+        style(nudgeBackLayer, side: -1)
+        style(nudgeFwdLayer, side: 1)
+        CATransaction.commit()
+    }
+
+    /// Curved Rekordbox-style rim arrow path in flipped view coordinates (`y` down, angle 0 = 3 o'clock, +angle = clockwise).
+    private static func rimArrowPath(center: CGPoint, radius: CGFloat, startDeg: CGFloat, endDeg: CGFloat, clockwise: Bool) -> CGPath {
+        let sRad = startDeg * .pi / 180
+        let eRad = endDeg * .pi / 180
+        let p = CGMutablePath()
+        // Note: in flipped coords, CGPath `clockwise: false` visually sweeps clockwise (+angle).
+        p.addArc(center: center, radius: radius, startAngle: sRad, endAngle: eRad, clockwise: !clockwise)
+        // Arrowhead at endDeg tangent to the arc
+        let tip = CGPoint(x: center.x + cos(eRad) * radius, y: center.y + sin(eRad) * radius)
+        let tangent = clockwise ? (eRad + .pi / 2) : (eRad - .pi / 2)
+        let headLen: CGFloat = 4.6
+        let spread: CGFloat = 0.55
+        let w1 = CGPoint(x: tip.x - cos(tangent - spread) * headLen, y: tip.y - sin(tangent - spread) * headLen)
+        let w2 = CGPoint(x: tip.x - cos(tangent + spread) * headLen, y: tip.y - sin(tangent + spread) * headLen)
+        p.move(to: w1); p.addLine(to: tip); p.addLine(to: w2)
+        return p
     }
 
     override func layout() {
         super.layout()
         let b = bounds
         guard b.width > 0, b.height > 0 else { return }
-        let side = min(b.width, b.height)
+        let side = min(b.height, b.width - 16)
         let cx = b.midX, cy = b.midY
         let discR = side / 2 - 1
         let outerR = side / 2 - 2.5
         let innerR = side / 2 - 8.5
+        let rimR = side / 2 + 4.5
 
         CATransaction.begin(); CATransaction.setDisableActions(true)
         discLayer.frame = b
@@ -965,6 +1095,13 @@ final class PKMenuItem: NSMenuItem {
         innerRing.frame = b
         innerRing.path = CGPath(ellipseIn: CGRect(x: cx - innerR, y: cy - innerR, width: innerR * 2, height: innerR * 2), transform: nil)
 
+        // Left rim arrow (counter-clockwise, slow down): wraps left edge from 212° down-counter-clockwise to 148°
+        nudgeBackLayer.frame = b
+        nudgeBackLayer.path = Self.rimArrowPath(center: CGPoint(x: cx, y: cy), radius: rimR, startDeg: 214, endDeg: 146, clockwise: false)
+        // Right rim arrow (clockwise, speed up): wraps right edge from -34° clockwise to +34°
+        nudgeFwdLayer.frame = b
+        nudgeFwdLayer.path = Self.rimArrowPath(center: CGPoint(x: cx, y: cy), radius: rimR, startDeg: -34, endDeg: 34, clockwise: true)
+
         tickPivot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
         tickPivot.position = CGPoint(x: cx, y: cy)
         // Red/orange cue/playhead marker sitting in the track between outer and inner ring at 12 o'clock before rotation.
@@ -975,8 +1112,8 @@ final class PKMenuItem: NSMenuItem {
         let pitchH: CGFloat = 13
         let totalTextH = bpmH + 1 + pitchH
         let topY = (cy - totalTextH / 2).rounded()
-        bpmLayer.frame = CGRect(x: 4, y: topY, width: b.width - 8, height: bpmH)
-        pitchLayer.frame = CGRect(x: 4, y: topY + bpmH + 1, width: b.width - 8, height: pitchH)
+        bpmLayer.frame = CGRect(x: cx - side / 2 + 4, y: topY, width: side - 8, height: bpmH)
+        pitchLayer.frame = CGRect(x: cx - side / 2 + 4, y: topY + bpmH + 1, width: side - 8, height: pitchH)
         CATransaction.commit()
     }
 
@@ -988,6 +1125,10 @@ final class PKMenuItem: NSMenuItem {
         let synced = deck.synced
         let knobs = m.decks.knobs(d)
 
+        if activeNudge != 0 && loaded && m.audioOn {
+            m.nudgeJog(d, delta: Double(activeNudge) * (fineNudge ? 0.25 : 0.75))
+        }
+
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if loaded != lastLoaded || playing != lastPlaying || synced != lastSynced {
             lastLoaded = loaded; lastPlaying = playing; lastSynced = synced
@@ -996,6 +1137,7 @@ final class PKMenuItem: NSMenuItem {
                 : PKColor.hex(0x262B36).cgColor
             innerRing.strokeColor = PKColor.hex(0x2B7FFF).withAlphaComponent(loaded ? 0.85 : 0.28).cgColor
             tickMark.isHidden = !loaded
+            updateArrowColors(loaded: loaded)
         }
 
         if loaded {

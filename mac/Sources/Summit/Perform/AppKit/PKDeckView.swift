@@ -779,13 +779,14 @@ import SwiftUI
             var lx = padX
             place(cueKey, CGRect(x: lx, y: stackY, width: btnSize, height: btnSize))
             place(playKey, CGRect(x: lx, y: stackY + btnSize + btnGap, width: btnSize, height: btnSize))
-            lx += btnSize + 8
+            lx += btnSize + 4
 
-            // Circular 84×84 Jog / Status Ring right beside CUE / PLAY
-            let jogSize: CGFloat = min(PKJogRingView.idealSize, bodyH)
+            // Circular 84×84 Jog / Status Ring with curved left/right rim nudge arrows (104×84)
+            let jogH: CGFloat = min(PKJogRingView.idealSize, bodyH)
+            let jogW: CGFloat = jogH + 20
             show(jogRing, true)
-            place(jogRing, CGRect(x: lx, y: (bodyMidY - jogSize / 2).rounded(), width: jogSize, height: jogSize))
-            lx += jogSize + 10
+            place(jogRing, CGRect(x: lx, y: (bodyMidY - jogH / 2).rounded(), width: jogW, height: jogH))
+            lx += jogW + 6
 
             // Center-Left Mode Stack: 4 sharp 0px buttons (SLIP / Q / MT / RST)
             let modeW: CGFloat = 44
