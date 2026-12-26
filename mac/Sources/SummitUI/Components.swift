@@ -62,11 +62,11 @@ public struct FlatButtonStyle: ButtonStyle {
     }
     private func fill(_ pressed: Bool) -> Color {
         switch kind {
-        case .primary: return pressed ? Tokens.sign.opacity(0.7) : hover ? Tokens.sign.opacity(0.85) : Tokens.sign
+        case .primary: return pressed ? Tokens.cobaltFill.opacity(0.78) : hover ? Tokens.cobaltFill.opacity(0.90) : Tokens.cobaltFill
         case .danger: return hover || pressed ? Tokens.danger.opacity(0.2) : .clear
         case .ghost: return pressed ? Tokens.tint(0.1) : hover ? Tokens.tint(0.06) : .clear
         case .outline:
-            if active { return Tokens.sign.opacity(pressed ? 0.34 : 0.24) }
+            if active { return pressed ? Tokens.cobaltFill.opacity(0.32) : Tokens.cobaltWash }
             return pressed ? Tokens.tube.opacity(0.16) : hover ? Tokens.tube.opacity(0.1) : .clear
         }
     }
@@ -74,7 +74,7 @@ public struct FlatButtonStyle: ButtonStyle {
         switch kind {
         case .primary, .ghost: return .clear
         case .danger: return Tokens.danger.opacity(0.6)
-        case .outline: return active ? Tokens.sign : Tokens.tube.opacity(hover ? 0.6 : 0.32)
+        case .outline: return active ? Tokens.cobaltText : Tokens.tube.opacity(hover ? 0.6 : 0.32)
         }
     }
 }

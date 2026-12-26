@@ -459,15 +459,15 @@ final class ShellPlainRowView: NSTableRowView {
     }
 
     private func restyle() {
-        let c = on ? NSTokens.tube : hover ? NSTokens.text : NSTokens.muted
+        let c = on ? NSTokens.hi : hover ? NSTokens.text : NSTokens.muted
         let img = Self.symbol(screen.symbol, compact ? 14 : 12)   // [akshell] cached: a restyle per switch made it anew
         if icon.image !== img { icon.image = img }
-        icon.contentTintColor = c
+        icon.contentTintColor = on ? NSTokens.cobaltText : c
         title.textColor = c
-        countLabel.textColor = on ? NSTokens.tube : NSTokens.faint
-        layer?.backgroundColor = on ? NSTokens.sign.withAlphaComponent(0.14).cgColor : hover ? NSColor(Tokens.tint(0.04)).cgColor : nil
+        countLabel.textColor = on ? NSTokens.cobaltText : NSTokens.faint
+        layer?.backgroundColor = on ? NSTokens.cobaltWash.cgColor : hover ? NSColor(Tokens.tint(0.04)).cgColor : nil
         layer?.borderWidth = targeted ? 1 : 0
-        layer?.borderColor = NSTokens.sign.cgColor
+        layer?.borderColor = NSTokens.cobaltText.cgColor
         edge.isHidden = !on
         title.isHidden = compact
         setAccessibilityValue(on ? "selected" : nil)

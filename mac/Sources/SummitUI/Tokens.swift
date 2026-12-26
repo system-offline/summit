@@ -34,27 +34,42 @@ public enum Tokens {
 
     /// Crisp silver-white "tube": outline button text/borders, focus, active text.
     public static let tube = Color(hex: 0xE2E2E6)
-    /// Primary interactive accent: refined neutral titanium-silver (replaces distracting electric blue).
-    public static let sign = Color(hex: 0xA8ABB4)
-    public static let accent = sign
-    public static let cyan = Color(hex: 0x7EB4CE)
-    public static let green = Color(hex: 0x52C98A)
-    public static let violet = Color(hex: 0x9B8CE0)
-    public static let danger = Color(hex: 0xE05A6D)
-    /// Needs a look (amber): not an error, not fine.
-    public static let caution = Color(hex: 0xE5A84B)
+
+    // MARK: Seiko 5 GMT dual-hue semantic accents (3-step tonal ramps on Carbon Graphite)
+    /// Primary interactive role — Cobalt Blue (muted wash, solid fill, APCA-legible Oklch-matched text).
+    public static let cobaltWash = Color(hex: 0x3D63D8, opacity: 0.16)
+    public static let cobaltFill = Color(hex: 0x3B5FD4)
+    public static let cobaltText = Color(hex: 0x6C8FF5)
+    /// Secondary / creative / discovery role — Amethyst Purple (muted wash, solid fill, APCA-legible Oklch-matched text).
+    public static let amethystWash = Color(hex: 0x8F4EC6, opacity: 0.18)
+    public static let amethystFill = Color(hex: 0x8B4EC7)
+    public static let amethystText = Color(hex: 0xB07CE8)
+
+    /// Primary interactive accent (active nav, focus rings, links, sort indicators).
+    public static let sign = cobaltText
+    public static let accent = cobaltText
+    /// Steel teal: restrained tempo / BPM / quantize supporting accent.
+    public static let cyan = Color(hex: 0x72B6CC)
+    /// Emerald: booth telemetry (PLAY, SYNC, DB Ready).
+    public static let green = Color(hex: 0x4CC38A)
+    /// Amethyst: discovery, smart tags, active filters, harmonic/analysis highlights.
+    public static let violet = amethystText
+    /// Seiko GMT crimson: REC, errors, destructive actions.
+    public static let danger = Color(hex: 0xDC4C5E)
+    /// Amber: CUE, warnings, needs attention.
+    public static let caution = Color(hex: 0xE0A045)
     /// Text on a bright / light fill.
     public static let ink = Color(hex: 0x0E0E10)
-    /// Like heart: subtle warm rose.
-    public static let like = Color(hex: 0xE06C7A)
-    /// Overlays (hovers, fills): neutral white at small opacities.
+    /// Liked heart: Seiko GMT crimson.
+    public static let like = Color(hex: 0xDC4C5E)
+    /// Overlays (hovers, fills): neutral white hover; muted cobalt selection wash.
     public static func tint(_ opacity: Double) -> Color { Color.white.opacity(opacity) }
     public static let hover = tint(0.05)
-    public static let selection = Color.white.opacity(0.14)
+    public static let selection = Color(hex: 0x3D63D8, opacity: 0.18)
 
-    /// Map cluster palette (16), Ice Wire.
-    public static let palette: [Color] = [0x2F7BFF, 0x7CC8FF, 0x6FFFE0, 0xA48BFF, 0xD8F6FF, 0x38B6FF, 0x5CE1E6, 0x6E8BFF,
-                                          0x9FE8FF, 0x4F6DFF, 0x3DFFC0, 0xC6D8FF, 0x00D2FF, 0x8EF0FF, 0x7A7DFF, 0xB8F2FF].map { Color(hex: $0) }
+    /// Map cluster palette (16): jewel-toned Cobalt, Amethyst, Steel Teal, Emerald, Crimson & Amber on #0A0A0C.
+    public static let palette: [Color] = [0x5B82F0, 0xA876E8, 0x5FB4CC, 0x4CC38A, 0x7F6BE8, 0xDC5E78, 0xE0A045, 0x4D73D9,
+                                          0xC08CF0, 0x52C4B0, 0x8C9EF5, 0xD46AA8, 0x6AAED9, 0x9B72CF, 0x72C99A, 0xC98A55].map { Color(hex: $0) }
     public static func paletteColor(_ i: Int) -> Color { palette[((i % palette.count) + palette.count) % palette.count] }
 
     // MARK: spacing (4/8/12/16 grid)
@@ -104,6 +119,14 @@ public enum NSTokens {
         return NSColor(srgbRed: m(l.redComponent, b.redComponent), green: m(l.greenComponent, b.greenComponent), blue: m(l.blueComponent, b.blueComponent), alpha: 1)
     }()
     public static let lineSoft = NSColor(Tokens.lineSoft)
+    public static let cobaltWash = NSColor(Tokens.cobaltWash)
+    public static let cobaltFill = NSColor(Tokens.cobaltFill)
+    public static let cobaltText = NSColor(Tokens.cobaltText)
+    public static let amethystWash = NSColor(Tokens.amethystWash)
+    public static let amethystFill = NSColor(Tokens.amethystFill)
+    public static let amethystText = NSColor(Tokens.amethystText)
+    public static let cyan = NSColor(Tokens.cyan)
+    public static let like = NSColor(Tokens.like)
     public static let sign = NSColor(Tokens.sign)
     public static let tube = NSColor(Tokens.tube)
     public static let selection = NSColor(Tokens.selection)

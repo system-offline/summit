@@ -174,11 +174,11 @@ final class LKButton: LKControl {
         let h = hover && isEnabled, p = pressed
         let fill: NSColor? = {
             switch kind {
-            case .primary: return NSTokens.sign.withAlphaComponent(p ? 0.7 : h ? 0.85 : 1)
+            case .primary: return NSTokens.cobaltFill.withAlphaComponent(p ? 0.78 : h ? 0.90 : 1)
             case .danger: return h || p ? NSColor(Tokens.danger).withAlphaComponent(0.2) : nil
             case .ghost: return p ? NSColor(Tokens.tint(0.1)) : h ? NSColor(Tokens.tint(0.06)) : nil
             case .outline:
-                if active { return NSTokens.sign.withAlphaComponent(p ? 0.34 : 0.24) }
+                if active { return p ? NSTokens.cobaltFill.withAlphaComponent(0.32) : NSTokens.cobaltWash }
                 return p ? NSTokens.tube.withAlphaComponent(0.16) : h ? NSTokens.tube.withAlphaComponent(0.1) : nil
             }
         }()
@@ -187,7 +187,7 @@ final class LKButton: LKControl {
             switch kind {
             case .primary, .ghost: return nil
             case .danger: return NSColor(Tokens.danger).withAlphaComponent(0.6)
-            case .outline: return active ? NSTokens.sign : NSTokens.tube.withAlphaComponent(h ? 0.6 : 0.32)
+            case .outline: return active ? NSTokens.cobaltText : NSTokens.tube.withAlphaComponent(h ? 0.6 : 0.32)
             }
         }()
         if let border { border.setStroke(); path.lineWidth = 1; path.stroke() }

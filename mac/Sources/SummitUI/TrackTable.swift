@@ -542,7 +542,10 @@ public struct TrackTable: NSViewRepresentable {
             case .liked, .tags: s = ""
             }
             let faintDash = c == .album && s == "–"
-            cell.set(s, color: playing ? (c == .title ? NSTokens.hi : NSTokens.tube) : (c == .title ? NSTokens.text : faintDash ? NSTokens.faint : NSTokens.muted),
+            let colColor: NSColor = playing
+                ? (c == .title ? NSTokens.hi : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : NSTokens.tube)
+                : (c == .title ? NSTokens.hi : c == .artist ? NSTokens.text : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : faintDash ? NSTokens.faint : NSTokens.muted)
+            cell.set(s, color: colColor,
                      playingMark: playing && c == .title, lights: c == .title && TrackBadges.hasLights(t.id),
                      stems: c == .title ? TrackBadges.stems(t.id) : nil, pair: c == .title ? TrackBadges.pair(t.id) : nil)
             return cell
@@ -595,7 +598,9 @@ public struct TrackTable: NSViewRepresentable {
                 }
                 let num = c.numeric || c == .key || c == .format
                 let faintDash = c == .album && s == "–"
-                let color = playing ? (c == .title ? NSTokens.hi : NSTokens.tube) : (c == .title ? NSTokens.text : faintDash ? NSTokens.faint : NSTokens.muted)
+                let color: NSColor = playing
+                    ? (c == .title ? NSTokens.hi : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : NSTokens.tube)
+                    : (c == .title ? NSTokens.hi : c == .artist ? NSTokens.text : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : faintDash ? NSTokens.faint : NSTokens.muted)
                 out.append(FastRowView.Cell(column: col.identifier, text: s, font: num ? TextCell.monoFont : TextCell.bodyFont, color: color, right: num, textInset: 0))   // TextCell: text 8 pt in (the label frame already carries its 2 pt)
             }
             return out
@@ -1053,11 +1058,11 @@ final class IceRowView: FastRowView {
         let x = cell.minX + (cell.width - 20) / 2, y = cell.minY - rowRect.minY + (cell.height - 20) / 2
         return NSRect(x: x, y: y, width: 20, height: 20)
     }
-    /// LikeCell's images in its tints (heart.fill in the sign colour, heart in faint 60 %).
-    static let heartOn: NSImage? = tinted(LikeCell.on, NSTokens.sign)
+    /// LikeCell's images in its tints (heart.fill in Seiko GMT crimson, heart in faint 60 %).
+    static let heartOn: NSImage? = tinted(LikeCell.on, NSTokens.like)
     static let heartOff: NSImage? = tinted(LikeCell.off, NSTokens.faint.withAlphaComponent(0.6))
     /// Pressed: NSButton's highlight darkens the image (about a third toward black).
-    static let heartOnPressed: NSImage? = tinted(LikeCell.on, NSTokens.sign.blended(withFraction: 0.33, of: .black) ?? NSTokens.sign)
+    static let heartOnPressed: NSImage? = tinted(LikeCell.on, NSTokens.like.blended(withFraction: 0.33, of: .black) ?? NSTokens.like)
     static let heartOffPressed: NSImage? = tinted(LikeCell.off, (NSTokens.faint.blended(withFraction: 0.33, of: .black) ?? NSTokens.faint).withAlphaComponent(0.6))
 
     // MARK: heart tooltip (its box only) and accessibility (a button per row)
@@ -1240,7 +1245,7 @@ final class LikeCell: NSTableCellView {
         guard liked != state else { return }
         state = liked
         button.image = liked ? Self.on : Self.off
-        button.contentTintColor = liked ? NSTokens.sign : NSTokens.faint.withAlphaComponent(0.6)
+        button.contentTintColor = liked ? NSTokens.like : NSTokens.faint.withAlphaComponent(0.6)
         button.toolTip = liked ? "Unlike" : "Like"
     }
     private var state: Bool?
@@ -1252,7 +1257,7 @@ final class LikeCell: NSTableCellView {
 
 final class IceHeaderView: NSTableHeaderView {
     override func draw(_ dirtyRect: NSRect) {
-        NSTokens.bg.setFill(); bounds.fill()
+        NSTokens.panel.setFill(); bounds.fill()
         super.draw(dirtyRect)
         NSTokens.line.setFill()
         NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
@@ -1264,7 +1269,7 @@ final class IceHeaderCell: NSTableHeaderCell {
     required init(coder: NSCoder) { super.init(coder: coder) }
 
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
-        NSTokens.bg.setFill(); cellFrame.fill()
+        NSTokens.panel.setFill(); cellFrame.fill()
         NSTokens.line.withAlphaComponent(0.5).setFill()
         NSRect(x: cellFrame.maxX - 1, y: cellFrame.minY + 6, width: 1, height: cellFrame.height - 12).fill()
         drawInterior(withFrame: cellFrame, in: controlView)

@@ -523,7 +523,7 @@ extension ShellScreens {
 
         simTitle.set(LKText.label(L("ctx.similar"), 11, NSTokens.tube, tracking: 2))
         seedCard.vc = vc
-        simRowLabel.set(LKText.label(L("soundsLike"), 10.5, NSTokens.sign, tracking: 2))
+        simRowLabel.set(LKText.label(L("soundsLike"), 10.5, NSTokens.amethystText, tracking: 2))
         simN.options = [10, 25, 50, 100, 250].map { ($0, "\($0)") }
         simN.onSelect = { [weak vc] in vc?.setSimilarN($0) }
         simN.toolTip = L("similarNTip")
@@ -989,7 +989,7 @@ extension ShellScreens {
             note.contentsScale = 2
         }
         art.addSublayer(note)
-        head.set(LKText.label(L("similarHead"), 9.5, NSTokens.sign, tracking: 2))
+        head.set(LKText.label(L("similarHead"), 9.5, NSTokens.amethystText, tracking: 2))
         [head, titleL, sub, heart].forEach(addSubview)
         toolTip = Strings.searchSimilarSeedTip
         heart.action = { [weak self] in if let s = self?.seed { self?.vc?.toggleLike(s.id) } }
@@ -1001,7 +1001,7 @@ extension ShellScreens {
         seed = t
         titleL.set(NSAttributedString(string: t.title, attributes: [.font: Typo.nsBody(16, weight: .semibold), .foregroundColor: NSTokens.hi]))
         sub.set(SText.body("\(t.artist) · \(t.bpm.map { "\($0) BPM" } ?? "— BPM") · \(t.key ?? "—")", 11, NSTokens.muted))
-        heart.set(t.liked ? "heart.fill" : "heart", size: 14, color: t.liked ? NSTokens.sign : NSTokens.muted)
+        heart.set(t.liked ? "heart.fill" : "heart", size: 14, color: t.liked ? NSTokens.like : NSTokens.muted)
         heart.tip(t.liked ? Strings.libUnlike : L("like"))
         CATransaction.begin(); CATransaction.setDisableActions(true)
         colorBar.backgroundColor = color.cgColor

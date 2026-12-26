@@ -25,10 +25,15 @@ final class LibChip: LKControl {
         return w + 6
     }
     override func draw(_ dirtyRect: NSRect) {
-        (on ? NSTokens.selection : NSTokens.hover).setFill()
+        let lit = on || cross
+        (lit ? NSTokens.amethystWash : NSTokens.hover).setFill()
         bounds.fill()
-        if hover && !on { NSTokens.hover.setFill(); bounds.fill() }
-        let c = on ? NSTokens.hi : color
+        if hover && !lit { NSTokens.hover.setFill(); bounds.fill() }
+        if lit {
+            NSTokens.amethystText.withAlphaComponent(0.45).setStroke()
+            let b = NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)); b.lineWidth = 1; b.stroke()
+        }
+        let c = on ? NSTokens.hi : cross ? NSTokens.amethystText : color
         let t = NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: c])
         let ts = t.size()
         var x: CGFloat = 6

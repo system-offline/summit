@@ -108,7 +108,7 @@ struct DiscoverScreen: View {
         let ids = library.tracks(indices: list).map(\.id)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Tokens.s2) {
-                Text(title).labelStyle(11, color: Tokens.sign, tracking: 2).lineLimit(1)
+                Text(title).labelStyle(11, color: Tokens.amethystText, tracking: 2).lineLimit(1)
                 Text("\(list.count)").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
                 Spacer()
                 FlatButton(L("playAllShort"), icon: "play.fill", kind: .primary, compact: true) { actions.play(ids, label: title) }

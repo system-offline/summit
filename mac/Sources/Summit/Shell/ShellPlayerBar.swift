@@ -382,9 +382,9 @@ import SummitUI
         wantsLayer = true
         layer?.masksToBounds = false
         track.backgroundColor = NSColor(Tokens.tint(0.1)).cgColor
-        fill.colors = [NSTokens.sign.cgColor, NSTokens.tube.cgColor]
+        fill.colors = [NSTokens.cobaltFill.cgColor, NSTokens.amethystText.cgColor]
         fill.startPoint = CGPoint(x: 0, y: 0.5); fill.endPoint = CGPoint(x: 1, y: 0.5)
-        fill.shadowColor = NSTokens.sign.withAlphaComponent(0.8).cgColor
+        fill.shadowColor = NSTokens.cobaltText.withAlphaComponent(0.65).cgColor
         fill.shadowOpacity = 1
         fill.shadowOffset = .zero
         head.backgroundColor = NSTokens.hi.cgColor
