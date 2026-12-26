@@ -646,8 +646,10 @@ impl Blend {
             let si = s.intensity * self.w[self.second as usize];
             if si > 0.0 {
                 let k = own.min(1.0);
-                let a = o.intensity * (1.0 - k);
-                let b = si.max(o.intensity * LIT.min(si / LIT_FULL)) * k;
+                let lit = LIT.min(si / LIT_FULL);
+                // (what the second does not colour yet stays the lead's, on a fixture that is all the second's too)
+                let a = o.intensity * (1.0 - k * lit);
+                let b = si.max(o.intensity * lit) * k;
                 for c in 0..6 {
                     o.color[c] = (o.color[c] * a + s.color[c] * b) / (a + b);
                 }

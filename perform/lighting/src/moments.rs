@@ -45,7 +45,7 @@ fn narrow(s: f64, e: f64, width: f32) -> Cue {
 }
 
 /// Lay the moments over the show. `pal(si)` = the section's main color; `black`: stops may go black.
-pub fn apply(a: &Analysis, bd: &Breakdown, groups: [&str; 2], master: f32, strobe: f32, black: bool, pal: &dyn Fn(usize) -> Color, show: &mut Show) {
+pub fn apply(a: &Analysis, bd: &Breakdown, groups: [&str; 2], master: f32, strobe: f32, hit_beats: f32, black: bool, pal: &dyn Fn(usize) -> Color, show: &mut Show) {
     if bd.bars.is_empty() || bd.moments.is_empty() {
         return;
     }
@@ -101,7 +101,8 @@ pub fn apply(a: &Analysis, bd: &Breakdown, groups: [&str; 2], master: f32, strob
             MomentKind::PullBack if m.size >= SMALL && b1 - b0 <= 4.5 && b0.round() > dark_to => masks.push(narrow(b0.round(), b1, 0.75 - 0.45 * m.size)),
             MomentKind::Fill if m.size >= SMALL && b1 - b0 >= 0.9 && secs[si].kind != SectionKind::Build => {
                 let mut c = Cue { start: b0.round(), end: b1, color: pal(si), intensity: master * (0.5 + 0.4 * m.size), ..Default::default() };
-                c.effect = Some(Effect::Chase { colors: vec![pal(si), Color::BLACK], step_beats: 0.25, spread: 1.0, direction: crate::show::Direction::Forward, fade: 0.0 });
+                // [flash] each bar is lit every other step
+                c.effect = Some(Effect::Chase { colors: vec![pal(si), Color::BLACK], step_beats: (hit_beats / 2.0).max(0.25), spread: 1.0, direction: crate::show::Direction::Forward, fade: 0.0 });
                 fills.push(c);
             }
             MomentKind::SecondHit if strobe > 0.0 && peak(si) && !busy.iter().any(|x| (x - b1).abs() < 4.0) => {
@@ -166,7 +167,7 @@ mod tests {
     fn lay(kind: SectionKind, m: Vec<Moment>) -> Show {
         let (a, bd) = song(bars(32, |_| 0.5), m);
         let mut s = show(kind);
-        apply(&a, &bd, ["wedges", "bars"], 1.0, 0.6, true, &|_| Color::rgb(255, 0, 0), &mut s);
+        apply(&a, &bd, ["wedges", "bars"], 1.0, 0.6, 1.0, true, &|_| Color::rgb(255, 0, 0), &mut s);
         s
     }
 
@@ -213,7 +214,7 @@ mod tests {
         assert!(c.iter().any(|c| c.start == 64.0 && c.intensity > 0.8), "{c:?}");
         assert!(all(&lay(SectionKind::Break, vec![moment(MomentKind::SecondHit, 16.0, 16.0, 0.8)])).is_empty(), "second hits are for the peaks");
         let mut t = show(SectionKind::Drop);
-        apply(&song(vec![], vec![]).0, &Breakdown::default(), ["wedges", "bars"], 1.0, 0.6, true, &|_| Color::WHITE, &mut t);
+        apply(&song(vec![], vec![]).0, &Breakdown::default(), ["wedges", "bars"], 1.0, 0.6, 1.0, true, &|_| Color::WHITE, &mut t);
         assert_eq!(serde_json::to_string(&t).unwrap(), serde_json::to_string(&show(SectionKind::Drop)).unwrap());
     }
 }

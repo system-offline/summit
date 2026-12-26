@@ -127,6 +127,16 @@ pub struct MotifFx {
     pub stagger: f32,
 }
 
+impl MotifFx {
+    /// [flash] A pulse lights its fixtures on every step (a chase every other one): not more often than every `hit` beats.
+    pub fn within(mut self, hit: f32) -> MotifFx {
+        if self.family == Family::Pulse {
+            self.step_beats = self.step_beats.max(hit);
+        }
+        self
+    }
+}
+
 /// Position of fixture `idx` of `n` under a shape: (position, positions, distance from centre 0..1).
 fn position(shape: Shape, reverse: bool, idx: usize, n: usize) -> (usize, usize, f32) {
     let n = n.max(1);

@@ -100,7 +100,9 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
     }
     let seed = crate::seeds::stream(p, crate::seeds::PIXELS); // [seeds]
     let master = p.intensity.clamp(0.05, 1.0);
-    let speed = |beats: f32| (beats / p.chase_speed.clamp(0.25, 4.0)).max(0.125);
+    // [flash] a pass over the bars lights each cell once
+    let hit = p.hit_beats(a.bpm).max(0.125);
+    let speed = |beats: f32| (beats / p.chase_speed.clamp(0.25, 4.0)).max(hit);
     let has_build_cue = show.tracks.iter().any(|t| t.cues.iter().any(|c| matches!(c.effect, Some(Effect::Build(_)))));
     let mut cues: Vec<Cue> = vec![];
     let mut whys: Vec<(usize, String)> = vec![];
@@ -302,7 +304,7 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             if mvar.is_some_and(|m| m.2 == crate::motif::VarKind::Escalated) {
                 fx.mirror = true;
                 // [flash] twice as fast, but never faster than the eye may be flashed at (three a second)
-                fx.speed_beats = (fx.speed_beats / 2.0).max(fx.speed_beats.min(if p.once_a_beat(a.bpm) { 1.0 } else { 0.25 }));
+                fx.speed_beats = (fx.speed_beats / 2.0).max(fx.speed_beats.min(hit.max(0.25)));
             }
             // the show's palette for this phrase (wedges main, bars, white)
             let mid = cs + (ce - cs) / 2.0;

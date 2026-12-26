@@ -206,10 +206,10 @@ fn pixel_for(lang: &str, v: Var, inward: bool) -> (PixelFx, &'static str) {
     (f, why)
 }
 
-/// [flash] The same picture with no segment lit more than once a beat (the flash limit's pace).
-fn once_a_beat(f: &mut PixelFx) {
+/// [flash] The same picture with no segment lit more than once every `hit` beats (the flash limit's pace).
+fn within(f: &mut PixelFx, hit: f32) {
     let heads = if f.pattern == Pattern::Cascade { 1.0 + (2.0 * f.density.clamp(0.0, 1.0)).round() } else { 1.0 };
-    f.speed_beats = f.speed_beats.max(heads);
+    f.speed_beats = f.speed_beats.max(heads * hit);
     f.gravity = 0.0;
 }
 
@@ -374,8 +374,11 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
         // ---- bars
         if let Some(lang) = lang {
             let (mut fx, why) = pixel_for(lang, var, inward);
-            if var != Var::Build && p.once_a_beat(a.bpm) {
-                once_a_beat(&mut fx);
+            // (after Chase speed: it used to double what the limit had set)
+            fx.speed_beats = (fx.speed_beats / p.chase_speed.clamp(0.25, 4.0)).max(0.125);
+            let hit = p.hit_beats(a.bpm);
+            if var != Var::Build && hit > 0.0 {
+                within(&mut fx, hit);
             }
             let bcols = colours_in(show, &bg, s, e);
             let mut pal: Vec<Color> = vec![];
@@ -387,7 +390,6 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             fx.colors = pal;
             fx.floor = 0.0;
             fx.seed = (seed as u32).wrapping_mul(97).wrapping_add(si as u32);
-            fx.speed_beats = (fx.speed_beats / p.chase_speed.clamp(0.25, 4.0)).max(0.125);
             let level = match var {
                 Var::Drop | Var::Escalated => 1.0,
                 Var::Build => 0.9,

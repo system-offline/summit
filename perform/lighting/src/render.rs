@@ -11,6 +11,7 @@ use crate::venue::{ChannelKind, Venue};
 
 /// Phase-continuous beat scaling for the chase-speed override: with factor 1 it is the identity
 /// (shows stay locked to the grid); otherwise beats advance `factor` times faster, seeks jump through.
+/// Back at factor 1 the moves run at up to twice or down to no speed until they are on the grid again: no light jumps.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ChaseClock {
     mapped: f64,
@@ -30,8 +31,12 @@ impl ChaseClock {
 
     pub fn map(&mut self, beat: f64, factor: f32) -> f64 {
         if factor == 1.0 || !beat.is_finite() {
-            *self = ChaseClock { mapped: beat, last: beat, init: true };
-            return beat;
+            let d = beat - self.last;
+            // what the moves are ahead of the grid (whole phrases of 32 beats make no difference to them)
+            let ahead = (self.mapped - self.last + 16.0).rem_euclid(32.0) - 16.0;
+            let left = if self.init && self.mapped != self.last && (-0.05..=4.0).contains(&d) { ahead.signum() * (ahead.abs() - d.max(0.0)).max(0.0) } else { 0.0 };
+            *self = ChaseClock { mapped: beat + left, last: beat, init: true };
+            return self.mapped;
         }
         if !self.init {
             *self = ChaseClock { mapped: beat, last: beat, init: true };
@@ -648,7 +653,7 @@ impl Renderer {
         let build = self.live.build_level();
         self.px.finish(&mut self.looks, self.clock, now, master, build);
         // [flash] nothing after this changes a light
-        let cut = settings.blackout || self.live.blacked_out(self.looks.len());
+        let cut = master == 0.0 || self.live.blacked_out(self.looks.len());
         self.flash.apply(&mut self.looks, &mut self.px, self.clock.beat, self.clock.bpm, now, settings.flash_limit, cut);
         // [blocks2] dither low levels while a show that asks for smooth fades contributes
         self.tuning.smooth_show = (0..DECKS).any(|i| w[i] > 0.0 && self.deck_light[i] == DeckLight::Show && self.decks[i].as_ref().is_some_and(|d| d.show.b2.smooth));

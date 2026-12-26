@@ -423,6 +423,11 @@ pub fn blend(a: Look, b: Look, x: f32) -> Look {
     Look { color, intensity: a.intensity + (b.intensity - a.intensity) * x }
 }
 
+/// How much of its level a light shows once it is recoloured: a colour near black is a dark light, not a level of 1.
+fn glow(c: &[f32; 6]) -> f32 {
+    (c.iter().copied().fold(0.0, f32::max) / 51.0).min(1.0)
+}
+
 fn is_black(c: &[f32; 6]) -> bool {
     c.iter().all(|v| *v < 1.0)
 }
@@ -1087,9 +1092,7 @@ impl Live {
                     let c = color.to_f();
                     for &f in &a.fixtures {
                         if let Some(l) = looks.get_mut(f) {
-                            for k in 0..6 {
-                                l.color[k] += (c[k] - l.color[k]) * e;
-                            }
+                            *l = blend(*l, Look { color: c, intensity: l.intensity * glow(&l.color) }, e);
                         }
                     }
                 }
@@ -1097,14 +1100,10 @@ impl Live {
                     let c = color.map(|c| c.to_f());
                     for &f in &a.fixtures {
                         if let Some(l) = looks.get_mut(f) {
-                            if let Some(c) = c {
-                                for k in 0..6 {
-                                    l.color[k] += (c[k] - l.color[k]) * e;
-                                }
-                            } else if is_black(&l.color) {
-                                l.color = WHITE;
-                            }
-                            l.intensity += (level.clamp(0.0, 1.0) - l.intensity) * e;
+                            // (black is dark, however bright: it must not come up in the pad's colour at that level)
+                            let from = if is_black(&l.color) { Look { color: l.color, intensity: 0.0 } } else { *l };
+                            let color = c.unwrap_or(if is_black(&l.color) { WHITE } else { l.color });
+                            *l = blend(from, Look { color, intensity: level.clamp(0.0, 1.0) }, e);
                         }
                     }
                 }
@@ -1181,9 +1180,7 @@ impl Live {
                         for &f in &a.fixtures {
                             if let (Some(l), Some(r)) = (looks.get_mut(f), realised.get(f)) {
                                 let c = crate::schemes::remap(l, s, r);
-                                for k in 0..6 {
-                                    l.color[k] += (c[k] - l.color[k]) * e;
-                                }
+                                *l = blend(*l, Look { color: c, intensity: l.intensity * glow(&l.color) }, e);
                             }
                         }
                     }

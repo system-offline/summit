@@ -139,6 +139,17 @@ impl GenParams {
         self.flash_limit != 0 && 2.0 * bpm / 60.0 > self.flash_limit as f64
     }
 
+    /// [flash] Beats between two hits of the same lights that the flash limit lets through at this tempo (0 = no limit):
+    /// half a beat on slow tracks, a beat, two on the fastest. Faster than that and the output pulses the rig by itself,
+    /// over whatever moves there.
+    pub fn hit_beats(&self, bpm: f64) -> f32 {
+        if self.flash_limit == 0 {
+            return 0.0;
+        }
+        // (its window is a DMX frame longer than a second)
+        [0.25f32, 0.5, 1.0].into_iter().find(|b| 1.025 * bpm / 60.0 / *b as f64 <= self.flash_limit as f64).unwrap_or(2.0)
+    }
+
     pub fn preset(_style: &str) -> GenParams {
         GenParams {
             style: "club".into(),
@@ -624,7 +635,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     let pm = enp.low.then(|| enp.motion_params(p));
     let director = motif.as_ref().and_then(|(m, _, prof)| crate::motion::gen::Director::new(a, pm.as_ref().unwrap_or(p), m, prof));
     // [flash] two looks trading places every quarter beat are two hits a beat for each of them
-    let slowest = if p.once_a_beat(a.bpm) { 0.5 } else { 0.0 };
+    let hit = p.hit_beats(a.bpm);
+    let slowest = hit / 2.0;
     // [breakdown] what changes on which bar, and how the tension runs
     let bd = summit_analysis::breakdown::breakdown(a);
     // [looks] the moves the section before used: neighbours do not wear the same one
@@ -815,7 +827,8 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     let f = (ci as f32 + (k as f32 + 0.5) / np) / n;
                     // [energy] Lounge: the motif steps calmly (at most every half-bar, no doubled drops)
                     let quant = |b: f32| if enp.low { ctx.speed(b).max(2.0) } else { ctx.speed(b).max(slowest) };
-                    let (pf, pl, mut bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
+                    let (mut pf, pl, mut bf, bl) = crate::motif::looks(mt, v, pal, f, odd, &quant);
+                    (pf, bf) = (pf.within(hit), bf.within(hit)); // [flash]
                     // [rows] Pulses off: an alternate motif's bars alternate too (instead of pulsing)
                     if bf.family == crate::motif::Family::Pulse && crate::rows::off(p, crate::rows::Row::Pulses) {
                         bf.family = crate::motif::Family::Alternate;
@@ -861,7 +874,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         }
                     }
                     let quant = |b: f32| ctx.speed(b).max(slowest);
-                    let fx = crate::motif::fill(mt, pal, &quant);
+                    let fx = crate::motif::fill(mt, pal, &quant).within(hit); // [flash]
                     let mut w = cue(fs, cend, fx.colors[0], follow(if v.kind == VarKind::Groove { 0.8 } else { 1.0 }));
                     // [motion] a moving phrase ends on quick passes of the same kind of motion
                     w.effect = Some(match director.as_ref().filter(|_| is_moved).and_then(|d| d.fill(pal, fs)) {
@@ -1227,7 +1240,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // [breakdown] (Low has no hits and keeps its rig even; Big moments off means none)
     if enp.hits && motif.is_some() && !crate::rows::off(p, crate::rows::Row::Moments) {
         let main = |si: usize| splan.as_ref().map(|sp| sp.palette(si, 0)[0]).unwrap_or(family[base_pal][0]);
-        crate::moments::apply(a, &bd, [&p.primary_group, &p.secondary_group], master, strobe, !crate::rows::off(p, crate::rows::Row::Blackout), &main, &mut show);
+        crate::moments::apply(a, &bd, [&p.primary_group, &p.secondary_group], master, strobe, hit, !crate::rows::off(p, crate::rows::Row::Blackout), &main, &mut show);
     }
     keep_whites(&mut show);
     // [blocks2] batch-2 blocks (no-op when none is on)

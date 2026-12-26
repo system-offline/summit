@@ -130,25 +130,29 @@ impl DeckSource for EngineSource {
         let mut decks = [DeckInput::default(); PE_LIGHT_DECKS];
         // the engine's decks (the lighting follows up to PE_LIGHT_DECKS; the rest stay empty)
         for i in 0..PE_LIGHT_DECKS.min(s.decks.len()).min(f.status.len()) {
-            let d = &s.decks[i];
-            decks[i] = DeckInput {
-                loaded: f.status[i] == DeckStatus::Ready,
-                load_gen: f.load_gen[i],
-                playing: d.playing,
-                position: d.heard,
-                rate: d.heard_rate,
-                volume: d.volume,
-                bpm: d.bpm,
-                beat_offset: d.beat_offset,
-                loop_start: d.loop_start,
-                loop_end: d.loop_end,
-                mix: deck_mix(d),
-            };
+            decks[i] = deck_input(&s.decks[i], f.status[i] == DeckStatus::Ready, f.load_gen[i]);
         }
         MixInput { decks, crossfader: s.crossfader, published_at: if s.host_ticks == 0 { 0.0 } else { host_seconds(s.host_ticks) } }
     }
     fn now(&mut self) -> f64 {
         host_seconds(host_ticks())
+    }
+}
+
+/// One of the engine's decks as the lights see it.
+pub fn deck_input(d: &perform_engine::state::DeckSnap, loaded: bool, load_gen: u64) -> DeckInput {
+    DeckInput {
+        loaded,
+        load_gen,
+        playing: d.playing,
+        position: d.heard,
+        rate: d.heard_rate,
+        volume: d.volume,
+        bpm: d.bpm,
+        beat_offset: d.beat_offset,
+        loop_start: d.loop_start,
+        loop_end: d.loop_end,
+        mix: deck_mix(d),
     }
 }
 

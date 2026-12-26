@@ -285,9 +285,9 @@ pub fn build_motion(bp: &BuildParams, p: f32, beat: f64, idx: usize, n: usize) -
     Motion { pan: amp * ph.sin() as f32, tilt: amp * 0.6 * (ph * 0.5).cos() as f32, spin: (m * (0.2 + 0.8 * p)).min(1.0) }
 }
 
-/// The drop hit: white flash decay (ms) for a tempo.
+/// The drop hit: white flash decay (ms) for a tempo (that of a held platter is near 0: the hit still ends).
 pub fn hit_decay_ms(bpm: f64) -> f32 {
-    (1.5 * crate::show::ms_per_beat(bpm)).max(600.0) as f32
+    (1.5 * crate::show::ms_per_beat(bpm)).clamp(600.0, 1500.0) as f32
 }
 
 /// End beat for a live build pressed at `b0`: `bars` > 0 = that many bars, ending on a bar line;

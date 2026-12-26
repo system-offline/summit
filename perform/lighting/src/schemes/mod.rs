@@ -649,7 +649,7 @@ pub fn remap(look: &Look, s: &Scheme, r: &Realised) -> [f32; 6] {
     if v < 1.0 {
         return look.color;
     }
-    if sat < 0.3 {
+    if sat <= 0.25 {
         return r[3];
     }
     let roles: &[usize] = match s.hues {
@@ -662,7 +662,9 @@ pub fn remap(look: &Look, s: &Scheme, r: &Realised) -> [f32; 6] {
     // warm colours land in the first sector (two roles: 300°–120° | 120°–300°; three: thirds from 330°)
     let x = (h + (if k == 2 { 60.0 } else { 30.0 }) / 360.0).rem_euclid(1.0);
     let i = ((x * k as f32) as usize).min(k - 1);
-    r[roles[i]]
+    // (a light that fades between white and a colour fades here too)
+    let k = ((sat - 0.25) / 0.1).min(1.0);
+    std::array::from_fn(|c| r[3][c] + (r[roles[i]][c] - r[3][c]) * k)
 }
 
 /// Fill a live Scheme override's per-fixture recipes for `venue` (no-op for other kinds).

@@ -71,7 +71,12 @@ no limit beside Master on the Lighting screen (`{"type":"flash_limit","per_s":3}
   holding the brightest look asked for and falling to 30 %. The others play on, unless the whole rig is over.
 - Shows are written to stay inside it (`GenParams.flash_limit`): when two hits a beat would be over the limit, moves walk
   with the kick (`MotionFx.walk`), Groove's notes between beats go to one light at a time, bar patterns light a segment
-  once a beat. Made while the limit is 5 or off, they may hit faster. Tests: `looks.rs`.
+  once a beat. `GenParams::hit_beats(bpm)` is the shortest time between two hits of the same lights (half a beat on
+  slow tracks, a beat, two on the fastest); pulses, drum fills and bar patterns keep to it after Chase speed. Builds may
+  go over it on purpose. Made while the limit is 5 or off, they may hit faster. Tests: `looks.rs`, `robot_found.rs`.
+  `cargo run -p perform_lighting --example limited` lists the sections of saved shows that the limit holds back.
+- The lighting robot (`perform/ffi/tests/robot_lights.rs`) plays decks and pads at random against the real engine and
+  renderer and shrinks what breaks a rule to the fewest presses; `a_long_night` (ignored) is the long hunt.
 - It lowers the risk for photosensitive people; it cannot rule it out, and it has not been measured on the real rig.
 
 ### Breakdown moments (`perform/lighting/src/moments.rs`)
