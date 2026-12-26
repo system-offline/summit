@@ -106,8 +106,17 @@ pub struct Decoded {
 /// (`summit_codec`: symphonia with Apple-exact gapless trims, AudioToolbox for HE-AAC on the Mac),
 /// so the analysis, stems and lighting crates see the same samples as playback. Read-only.
 pub fn decode_file(path: &Path) -> Result<Decoded, String> {
-    let pcm = summit_codec::decode_stereo(path).map_err(|e| e.to_string())?;
+    let mut pcm = summit_codec::decode_stereo(path).map_err(|e| e.to_string())?;
+    drop_damage(&mut pcm.samples);
     Ok(Decoded { samples: pcm.samples, sample_rate: pcm.sample_rate })
+}
+
+/// Samples no sound has (not a number, infinite, or 36 dB past full scale, in a damaged float file) become silence: one
+/// of them in an EQ or an echo stays there, and the whole mix was silent until the next start.
+fn drop_damage(samples: &mut [f32]) {
+    for x in samples {
+        *x = if x.abs() < 64.0 { *x } else { 0.0 };
+    }
 }
 
 /// Resample interleaved stereo with rubato's FFT resampler (fixed ratio).

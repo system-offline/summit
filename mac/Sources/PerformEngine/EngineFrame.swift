@@ -127,6 +127,9 @@ public struct DeckFrame: Sendable {
         raw.loop_active ? (raw.loop_start, raw.loop_end, raw.loop_beats) : nil
     }
 
+    /// Beats asked for when the loop had to be cut short to fit before the end of the track.
+    public var loopAsked: Double? { raw.loop_active && raw.loop_asked > 0 ? raw.loop_asked : nil }
+
     /// Seconds per beat at the track's tempo (nil without BPM).
     public var beatLength: Double? { bpm.map { 60 / $0 } }
 

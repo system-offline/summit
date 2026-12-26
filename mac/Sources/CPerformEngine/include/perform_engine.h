@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 7 /* 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
+#define PE_ABI_VERSION 8 /* 8: loop_asked. 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -89,6 +89,7 @@ typedef struct PEDeckFrame {
     double trim_db;          /* the trim alone (0 = automatic) */
     double heard_rate;       /* how fast `position` moves now; behind `rate` by the output's latency */
     double lean_db;          /* the part of gain_db that leans on the master limiter (0 for most tracks) */
+    double loop_asked;       /* beats asked for when the loop was cut short to fit before the track's end (0 = it fits) */
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
@@ -115,8 +116,8 @@ typedef struct PEFrame {
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
-_Static_assert(sizeof(PEDeckFrame) == 280, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 2328, "PEFrame layout");
+_Static_assert(sizeof(PEDeckFrame) == 288, "PEDeckFrame layout");
+_Static_assert(sizeof(PEFrame) == 2392, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */

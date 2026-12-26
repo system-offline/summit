@@ -83,6 +83,7 @@ fn loop_seams_are_click_free() {
     render(&mut core, 256);
     h.command(Command::Play { deck: 0 }).unwrap();
     render(&mut core, secs(0.3));
+    h.command(Command::Quantize { deck: 0, on: true }).unwrap(); // (from the beat: where this tone's seam is widest)
     h.command(Command::Loop { deck: 0, beats: 0.25 }).unwrap();
     let out = left(&render(&mut core, secs(1.5)));
     let bound = 2.0 * std::f32::consts::PI * 437.0 / SR as f32 * amp * 1.3;

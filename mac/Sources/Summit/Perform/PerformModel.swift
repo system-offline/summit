@@ -151,6 +151,10 @@ struct PerformDeckUI: Equatable {
     var cuePoint = 0.0
     var hotcues = PerformHotCues()
     var loopBeats: Double?
+    /// Beats asked for when the loop was cut short to fit before the end of the track.
+    var loopAsked: Double?
+    /// The loop running is the one the `beats` key starts: that key lights, and switches it off again.
+    func isLooping(_ beats: Double) -> Bool { loopBeats != nil && (loopBeats == beats || loopAsked == beats) }
     var volume = 0.8
     var eqHigh = 0.5, eqMid = 0.5, eqLow = 0.5
     /// The gain knob (0.5 = automatic gain alone) and the automatic part, dB.
@@ -793,6 +797,7 @@ final class PerformModel {
                 if let b = x.beatLength { return ((l.end - l.start) / b).rounded() }
                 return 0
             }
+            n.loopAsked = x.loopAsked
             n.volume = held("vol\(d)") ? old.volume : x.volume
             n.eqHigh = held("hi\(d)") ? old.eqHigh : x.eqHigh
             n.eqMid = held("mid\(d)") ? old.eqMid : x.eqMid
@@ -1019,12 +1024,9 @@ final class PerformModel {
                     for (i, at) in info.hotcues.enumerated() where i < 8 {
                         if let at { engine.trySend(.hotcue(deck: d, index: i, action: .set, seconds: at)) }
                     }
-                    if let cue = info.cuePoint, abs(cue - ready.cuePoint) > 0.01 {
-                        engine.trySend(.seek(deck: d, seconds: cue))
-                        engine.trySend(.cue(deck: d, down: true))
-                        engine.trySend(.cue(deck: d, down: false))
-                    }
-                    engine.trySend(.seek(deck: d, seconds: seekTo ?? info.cuePoint ?? 0))
+                    // (Exactly where it was saved, whatever Quantize says; the deck goes there.)
+                    if let cue = info.cuePoint { try? engine.send(json: #"{"type":"set_cue","deck":\#(d),"seconds":\#(cue)}"#) }
+                    if let at = seekTo ?? (info.cuePoint == nil ? 0 : nil) { engine.trySend(.seek(deck: d, seconds: at)) }
                     if play { engine.trySend(.play(deck: d)) }
                 }
                 self.savedCues[d] = Self.rounded(saved)
@@ -1336,7 +1338,8 @@ final class PerformModel {
     /// [fourdeck] The deck a synced deck follows (nil when it isn't synced or is the master itself).
     func syncLeader(of d: Int) -> Int? {
         guard Self.isDeck(d) else { return nil }   // [crashproof] deck index from UI, controller or engine
-        guard decks[d].synced, !decks[d].master else { return nil }
+        // (Without a beat grid nothing leads it: its fader works, as the engine has it.)
+        guard decks[d].synced, !decks[d].master, decks[d].bpm != nil else { return nil }
         if let m = (0..<Self.maxDecks).first(where: { $0 != d && decks[$0].master }) { return m }
         return (0..<Self.maxDecks).first { $0 != d && decks[$0].loaded && decks[$0].bpm != nil }
     }
@@ -1381,8 +1384,7 @@ final class PerformModel {
 
     func loop(_ d: Int, beats: Double) {
         guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
-        let active = decks[d].loopBeats
-        send(.loop(deck: d, beats: active == beats ? 0 : beats))
+        send(.loop(deck: d, beats: decks[d].isLooping(beats) ? 0 : beats))
     }
 
     func hotcue(_ d: Int, _ i: Int) {
