@@ -652,6 +652,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     private var footerShown: String?
     private var shiftTask: (AnyHashable, Task<Void, Never>)?
     private var extrasKey: String?
+    private var offersKey = ""
     private let decksFollow = DecksFollow()
 
     private func apply() {
@@ -720,9 +721,11 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         if hs != headerShown { headerShown = hs; applyHeader(hs) }
         // Shift bar / tag chips (SwiftUI, only while they have something to say).
         let offers = shift.offers(model)
-        let wantsExtras = shift.pinned != nil || !offers.isEmpty || state.tagFilter.isActive
-        let ek = wantsExtras ? "\(shift.pinned ?? "")|\(offers.map(\.deck))|\(state.tagFilter.count)" : ""
+        let wantsExtras = shift.pinned != nil || state.tagFilter.isActive
+        let ek = wantsExtras ? "\(shift.pinned ?? "")|\(state.tagFilter.count)" : ""
         if ek != extrasKey { extrasKey = ek; setExtras(wantsExtras); needsLayout = true }
+        let ok = offers.isEmpty ? "" : "\(offers.map(\.deck))"
+        if ok != offersKey { offersKey = ok; setOffers(offers.count); needsLayout = true }
         // Footer.
         let sel = state.selection.count
         let fk = "\(sel)|\(rows.count)|\(editable != nil)|\(canReorder)|\(state.isPlaylist)"
@@ -746,7 +749,10 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             match: match, onDeck: model.trackIDs, genres: model.genres,
             onActivate: { [playOnActivate] in model.loadToFreeDeck($0.id, play: playOnActivate) },
             onLoad: { t, d in model.load(t.id, deck: d) },
-            onReorder: { from, to in if let p = editable { playlists?.move(from, to: to, in: p.id) } },
+            onReorder: { [library] from, to in   // (rows are the playlist without the songs that are missing)
+                guard let playlists, let library, let p = editable.flatMap({ playlists.playlist($0.id) }) else { return }
+                playlists.setTracks(p.id, PlaylistLogic.reorder(p.ids, visible: { library.index(of: $0) != nil }, positions: from, to: to), action: "Reorder Playlist")
+            },
             onDropIDs: { ids, row in
                 guard let p = editable else { return }
                 let at = row < rows.count ? (p.ids.firstIndex(of: rows[row].id) ?? p.ids.count) : p.ids.count
@@ -936,9 +942,12 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         line1.frame = CGRect(x: x, y: y, width: w, height: px); y += px
         let low = b.height < 170, footH: CGFloat = low ? 0 : 26   // six decks in a low window: tracks before their count
         if footer.isHidden != low { footer.isHidden = low; line2.isHidden = low }
-        scroll.frame = CGRect(x: x, y: y, width: w, height: max(0, b.height - y - px - footH))
+        // The offers come by themselves: under the list, so its rows stay where they are.
+        let offH = offersBar == nil ? 0 : min(offersHeight, max(0, b.height - y - px - footH - 56))
+        scroll.frame = CGRect(x: x, y: y, width: w, height: max(0, b.height - y - px - footH - offH))
+        offersBar?.frame = CGRect(x: x, y: scroll.frame.maxY, width: w, height: offH)
         empty?.frame = scroll.frame
-        line2.frame = CGRect(x: x, y: scroll.frame.maxY, width: w, height: px)
+        line2.frame = CGRect(x: x, y: scroll.frame.maxY + offH, width: w, height: px)
         footer.frame = CGRect(x: x, y: line2.frame.maxY, width: w, height: footH)
         if footerW != w { footerW = w; positionHint() }
     }
@@ -956,7 +965,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         guard let app else { return }
         let state = self.state, model = self.model
         let v = VStack(spacing: 0) {
-            PerformShiftBar(model: model, state: state)
+            PerformShiftBar(model: model, state: state, offered: false)
             if state.tagFilter.isActive {
                 Hairline(color: Tokens.lineSoft)
                 TrackFilterChips(filter: Binding(get: { state.tagFilter }, set: { state.tagFilter = $0 }))
@@ -968,6 +977,22 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         addSubview(h)
         extras = h
         extrasHeight = h.fittingSize.height
+    }
+
+    /// "Fits when sped up": the bar under the list.
+    private(set) var offersBar: NSHostingView<AnyView>?
+    private var offersHeight: CGFloat = 0
+    private func setOffers(_ n: Int) {
+        guard n > 0, let app else { offersBar?.removeFromSuperview(); offersBar = nil; offersHeight = 0; return }
+        if offersBar == nil {
+            let h = NSHostingView(rootView: AnyView(PerformShiftBar(model: model, state: state, pin: false)
+                .environment(app).environment(app.library).environment(app.playlists)))
+            h.sizingOptions = []
+            h.clipsToBounds = true
+            addSubview(h)
+            offersBar = h
+        }
+        offersHeight = CGFloat(n) * PerformShiftBar.rowHeight
     }
 
     private func setEmpty(_ v: AnyView?) {
@@ -1128,12 +1153,33 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
                 return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
             },
             selection: { [state] in state.selection },
-            select: { [weak self, state] id in state.selection = [id]; self?.reveal(id) })
+            select: { [weak self, state] id in self?.controllerRow = nil; state.selection = [id]; self?.reveal(id) },
+            row: { [weak self, state] in
+                guard let self, let (row, id) = self.controllerRow, state.selection == [id], self.hookRows().indices.contains(row), self.hookRows()[row] == id else { return nil }
+                return row
+            },
+            selectRow: { [weak self, state] row in
+                guard let self, self.hookRows().indices.contains(row) else { return }
+                let id = self.hookRows()[row]
+                self.controllerRow = (row, id)
+                state.selection = [id]
+                self.reveal(id, row: row)
+            },
+            back: { [weak self, state] in
+                guard !state.query.isEmpty else { return false }
+                state.setQuery("")
+                self?.search.text = ""
+                return true
+            })
     }
+    /// The row the controller's knob picked last (a song that is in the list twice has two).
+    private var controllerRow: (row: Int, id: String)?
+    private func hookRows() -> [String] { model.browserHook?.rows() ?? [] }
 
     /// [swperf] Keeps a row picked from the controller on screen, with two rows of the list ahead of it.
-    func reveal(_ id: String) {
-        guard let t = scroll.documentView as? NSTableView, let r = coordinator.rowsOf[id]?.first, r < t.numberOfRows else { return }
+    func reveal(_ id: String, row: Int? = nil) {
+        guard let t = scroll.documentView as? NSTableView, let r = row.flatMap({ coordinator.trackID(at: $0) == id ? $0 : nil }) ?? coordinator.rowsOf[id]?.first,
+              r < t.numberOfRows else { return }
         let vis = t.rows(in: t.visibleRect)
         t.scrollRowToVisible(r < vis.location + vis.length / 2 ? max(r - 2, 0) : min(r + 2, t.numberOfRows - 1))
         t.scrollRowToVisible(r)

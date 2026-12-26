@@ -455,8 +455,8 @@ struct PerformBrowserPane: View {
                              onLoad: { t, d in model.load(t.id, deck: d) },
                              onReorder: { from, to in
                                  guard let p = editable else { return }
-                                 // Rows are the playlist in order here (reorder only when unsorted / unfiltered).
-                                 playlists.move(from, to: to, in: p.id)
+                                 // Rows are the playlist in order here (reorder only when unsorted / unfiltered), without its missing songs.
+                                 playlists.setTracks(p.id, PlaylistLogic.reorder(p.ids, visible: { library.index(of: $0) != nil }, positions: from, to: to), action: "Reorder Playlist")
                              },
                              onDropIDs: { ids, row in
                                  guard let p = editable else { return }
@@ -654,7 +654,16 @@ struct PerformBrowserPane: View {
                 return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
             },
             selection: { [state] in state.selection },
-            select: { [state] id in state.selection = [id] })
+            select: { [state] id in state.selection = [id] },
+            row: { nil },
+            selectRow: { [state, model] row in
+                if let r = model.browserHook?.rows(), r.indices.contains(row) { state.selection = [r[row]] }
+            },
+            back: { [state] in
+                guard !state.query.isEmpty else { return false }
+                state.setQuery("")
+                return true
+            })
     }
 
     private func orderedSelection() -> [String] {

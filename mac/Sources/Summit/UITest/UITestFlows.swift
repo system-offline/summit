@@ -259,7 +259,7 @@ enum UITestFlows {
         _ = await c.d.dropTracks([other], at: c.d.center(deckA))
         await c.d.settle(0.5)
         c.check(m.trackIDs[0] == idA, "a drop onto a playing deck doesn't replace it", "deck A now \(m.trackIDs[0] ?? "nil")")
-        c.check(c.model.toasts.history.count > toastsBefore || m.userError != nil, "…and says why",
+        c.check(c.model.toasts.history.count > toastsBefore, "…and says why",
                 "toasts \(c.model.toasts.history.suffix(2))")
 
         // Click the overview waveform: jumps there, on the beat (phase kept) while playing.

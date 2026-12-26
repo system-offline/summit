@@ -75,7 +75,9 @@ enum PerfS {
     static func loaded(_ title: String, _ d: Int, replaced: String) -> String { t("loaded", "Loaded “{t}” onto deck {d} (replacing “{r}”)", ["t": title, "d": deck(d), "r": replaced]) }
     static func loadedElsewhere(_ title: String, _ d: Int) -> String { t("loadedElsewhere", "Loaded “{t}” onto deck {d}", ["t": title, "d": deck(d)]) }
     static func ejected(_ title: String, _ d: Int) -> String { t("ejected", "Ejected “{t}” from deck {d}", ["t": title, "d": deck(d)]) }
-    static func hotcueCleared(_ n: Int) -> String { t("hotcueCleared", "Hot cue {n} cleared", ["n": n]) }
+    static func undoDeckChanged(_ d: Int) -> String { t("undoDeckChanged", "Nothing undone: deck {d} has another track now", ["d": deck(d)]) }
+    static func undoPadChanged(_ n: String) -> String { t("undoPadChanged", "Nothing undone: hot cue {n} or its track has changed since", ["n": n]) }
+    static func hotcueCleared(_ n: String) -> String { t("hotcueCleared", "Hot cue {n} cleared", ["n": n]) }
     static func createdPlaylist(_ n: Int) -> String { t("createdPlaylist", "New playlist with {n} tracks: type its name", ["n": n]) }
     static var alreadyLiked: String { t("alreadyLiked", "Already liked") }
     static func likedN(_ n: Int) -> String { t("likedN", "Liked {n} tracks", ["n": n]) }
@@ -93,6 +95,7 @@ enum PerfS {
     static var keyLabel: String { t("keyLabel", "KEY") }
     static var keyHelp: String { t("keyHelp", "Key (Camelot). Neighbors on the wheel mix cleanly: the same number, or one up or down with the same letter") }
     static func keyShiftHelp(_ n: Int) -> String { t("keyShift", "Key lock is off: the tempo change moves the key {n} semitones", ["n": String(format: "%+d", n)]) }
+    static func keyMovedHelp(_ n: Int) -> String { t("keyMoved", "Shifted by {n} semitones (KEY SHIFT or key sync)", ["n": String(format: "%+d", n)]) }
     static var ejectHelp: String { t("ejectHelp", "Eject this track (Undo puts it back where it was). A playing deck has to be paused first") }
     static var elapsedHelp: String { t("elapsedHelp", "Time played") }
     static var remainingHelp: String { t("remainingHelp", "Time left at the current tempo (turns red in the last 30 seconds)") }
@@ -150,6 +153,7 @@ enum PerfS {
     static var loopTitle: String { t("loopTitle", "LOOP") }
     static func loopHelp(_ n: Int) -> String { t("loopHelp", "Loop {n} beats from the nearest beat (click again to leave it). Controller: pads in Loop mode", ["n": n]) }
     static var exitTitle: String { t("exit", "EXIT") }
+    static func loopExitKey(_ beats: String) -> String { t("loopExitKey", "LOOP {n} · EXIT", ["n": beats]) }
     static var loopExitHelp: String { t("loopExitHelp", "Leave the loop") }
     static var noLoop: String { t("noLoop", "No loop is playing") }
     static var loopNoBPM: String { t("loopNoBPM", "Loops are counted in beats: this track has no BPM") }
@@ -226,12 +230,12 @@ enum PerfS {
         if abs(v - 0.5) < 0.02 { return off }
         return v < 0.5 ? String(format: "LP %.0f%%", (0.5 - v) * 200) : String(format: "HP %.0f%%", (v - 0.5) * 200)
     }
-    static func volumeHelp(_ d: Int) -> String { t("volumeHelp", "Deck {d} volume: drag or scroll; double-click resets. Controller: deck {d} volume fader", ["d": deck(d)]) }
+    static func volumeHelp(_ d: Int) -> String { t("volumeHelp", "Deck {d} volume: drag, scroll or click where you want it; double-click the cap brings it down to 80, never up. Controller: deck {d} volume fader", ["d": deck(d)]) }
     static var masterMeterHelp: String { t("masterMeterHelp", "Master level (what the crowd would hear)") }
     static var cueMeterHelp: String { t("cueMeterHelp", "Cue level (what you hear in phones from cued decks)") }
     static var cueShort: String { t("cueShort2", "CUE") }
     static var mixShort: String { t("mixShort", "MIX") }
-    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = deck 1, right = deck 2, middle = both. Double-click centers it. Controller: crossfader") }
+    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = deck 1, right = deck 2, middle = both. Double-click the cap to center it (not from either end). Controller: crossfader") }
     static func crossfaderText(_ v: Double) -> String {
         let a = performDeckLetter(0), b = performDeckLetter(1)
         if abs(v - 0.5) < 0.02 { return "\(a) + \(b)" }
@@ -385,8 +389,8 @@ enum PerfS {
     static var idleNote: String { t("perfIdle", " · idle: nothing moves, so the decks redraw slowly") }
 
     // Undo menu names for hot cues (integration).
-    @MainActor static func undoSetPad(_ n: Int) -> String { L("perform.undoSetPad", en: "Set Hot Cue {n}", ["n": n]) }
-    @MainActor static func undoClearPad(_ n: Int) -> String { L("perform.undoClearPad", en: "Clear Hot Cue {n}", ["n": n]) }
+    @MainActor static func undoSetPad(_ n: String) -> String { L("perform.undoSetPad", en: "Set Hot Cue {n}", ["n": n]) }
+    @MainActor static func undoClearPad(_ n: String) -> String { L("perform.undoClearPad", en: "Clear Hot Cue {n}", ["n": n]) }
 
     // MARK: [fourdeck] master, beat jump, 4-deck overflow, zoom
     static func syncedFader(_ m: Int) -> String { t("syncedFader", "Synced to deck {d}: press MASTER here to lead, or SYNC to leave sync", ["d": deck(m)]) }

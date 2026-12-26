@@ -104,9 +104,8 @@ final class PerformShiftStore {
         }
         guard let d = model.reference, let id = model.trackIDs[d], let t = lib.track(id: id), let k = t.key,
               let bpm = model.decks[d].bpm, bpm > 0 else { return nil }
-        let deck = model.decks[d]
         let rate = model.decks.knobs(d).settledRate > 0 ? model.decks.knobs(d).settledRate : 1
-        let pitch = deck.keylock ? 0 : 12 * log2(rate)
+        let pitch = model.shiftHeard(d)
         return PerformShiftRef(deck: d, uid: id, bpm: (bpm * rate * 100).rounded() / 100, key: k,
                                pitch: (pitch * 100).rounded() / 100, heardKey: model.key(of: d).shifted ?? k, title: t.title)
     }
@@ -151,7 +150,7 @@ final class PerformShiftStore {
         set(hits, ref: r)
     }
 
-    private func set(_ hits: [PerformShiftHit], ref: PerformShiftRef?) {
+    func set(_ hits: [PerformShiftHit], ref: PerformShiftRef?) {
         var m: [String: PerformShiftHit] = [:]
         for h in hits { m[h.uid] = h }
         ranked = hits.map(\.uid)
@@ -163,7 +162,8 @@ final class PerformShiftStore {
     func offers(_ model: PerformModel) -> [(deck: Int, hit: PerformShiftHit)] {
         guard let ref = table.ref, let rd = ref.deck else { return [] }
         return (0..<model.deckCount).compactMap { d in
-            guard d != rd, let id = model.trackIDs[d], let h = table.hits[id], model.decks[d].loaded,
+            // Never the deck the room hears.
+            guard d != rd, !model.onAir[d], let id = model.trackIDs[d], let h = table.hits[id], model.decks[d].loaded,
                   !(Self.target(d, rd, model).map { abs($0.rate - model.decks.knobs(d).settledRate) < 0.0005 } == true && !model.decks[d].keylock),
                   !dismissedOffers.contains("\(d):\(id)") else { return nil }
             return (d, h)
@@ -210,12 +210,15 @@ final class PerformShiftStore {
     /// it's right with four decks too), keylock off. Undo restores the pitch, its range and keylock.
     func apply(_ d: Int, _ model: PerformModel, toasts: ToastCenter?) {
         guard let rd = table.ref?.deck, let t = Self.target(d, rd, model) else { return }
+        guard !model.onAir[d] else { model.refuse(d, PerfShiftS.onAir(d)); return }
+        let id = model.trackIDs[d]
         let before = (pitch: model.decks[d].pitch, range: model.decks[d].pitchRange, keylock: model.decks[d].keylock)
         model.setKeylock(d, false)
         if t.range != before.range { model.setPitchRange(d, t.range) }
         model.setPitch(d, (t.rate - 1) * 100 / t.range)
         toasts?.show(PerfShiftS.applied(d), undo: { [weak model] in
             guard let model else { return }
+            guard model.trackIDs[d] == id, !model.onAir[d] else { model.refuse(d, model.trackIDs[d] == id ? PerfShiftS.onAir(d) : PerfS.undoDeckChanged(d)); return }
             if model.decks[d].pitchRange != before.range { model.setPitchRange(d, before.range) }
             model.setPitch(d, before.pitch)
             model.setKeylock(d, before.keylock)
@@ -234,6 +237,7 @@ enum PerfShiftS {
     static var help: String {
         t("help", "Tracks that land in a fitting key when you play them at the deck's tempo with keylock off — no keylock, cleaner sound. Slower tracks sped up come first.")
     }
+    static func onAir(_ d: Int) -> String { t("onAir", "Deck {d} is playing to the room: its tempo stays. Bring its fader down first", ["d": performDeckLetter(d)]) }
     static var noDeck: String { t("noDeck", "Load a track onto a deck first: Shift match compares with it") }
     static var noCore: String { t("noCore", "Shift match needs Summit's library database") }
     static var column: String { t("column", "Shift") }
@@ -380,14 +384,19 @@ struct PerformShiftOptions: View {
 struct PerformShiftBar: View {
     let model: PerformModel
     @Bindable var state: PerformBrowserState
+    /// What to show: the pinned track (above the list: the user asked for it), or the offers that come by themselves
+    /// (below it, so that no row moves under the pointer).
+    var pin = true, offered = true
+    /// One row with its line.
+    static let rowHeight: CGFloat = 31
     @Bindable var store = PerformShiftStore.shared
     @Environment(AppModel.self) private var app
     @State private var width: CGFloat = 1000
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
-        let offers = store.offers(model)
-        let pinned = store.pinned.flatMap { app.library.track(id: $0) }
+        let offers = offered ? store.offers(model) : []
+        let pinned = !pin ? nil : store.pinned.flatMap { app.library.track(id: $0) }
         if pinned != nil || !offers.isEmpty {
             VStack(spacing: 0) {
                 if let t = pinned {
@@ -424,7 +433,7 @@ struct PerformShiftBar: View {
             HStack(spacing: Tokens.s2) { content() }
                 .font(Typo.body(11.5))
                 .padding(.horizontal, Tokens.s3)
-                .frame(height: 30)
+                .frame(height: Self.rowHeight - 1)
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { width = $0 })
     }

@@ -39,6 +39,16 @@ final class PerformStemsModel {
         poll()
     }
 
+    /// The deck became a copy of one playing `path` (instant double): the engine brought the stems along if there were any.
+    func deckDoubled(_ d: Int, path: String, gen: UInt64) {
+        guard paths.indices.contains(d) else { return }
+        paths[d] = path
+        gens[d] = gen
+        if engine?.stemsState(deck: d).ready != true { engine?.stemsDeckLoaded(deck: d, path: path, gen: gen, autoPrepare: autoPrepare) }
+        start()
+        poll()
+    }
+
     func deckEjected(_ d: Int) { guard paths.indices.contains(d) else { return }; paths[d] = nil; poll() }
 
     /// "Prepare stems" for the track on a deck: separate now (front of the queue), attach when done.

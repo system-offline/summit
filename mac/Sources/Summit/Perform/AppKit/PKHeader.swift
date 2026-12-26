@@ -324,7 +324,7 @@ import SwiftUI
 
     private func openLiveHealthPopover(from anchor: NSView?) {
         guard let anchor else { return }
-        PKPopover.show(LiveHealthPopover(), state: state, from: anchor, below: true, width: 320)
+        PKPopover.show(LiveHealthPopover(), state: state, from: anchor, below: true, width: 380)
     }
 
     private func openRecordingsPopover(from anchor: NSView?) {
@@ -534,6 +534,11 @@ import SwiftUI
             maxStatusText = 140
             if leftWidth(sp: sp, maxStatusText: maxStatusText) + minMidGap + rightWidth(sp: sp) > avail {
                 maxStatusText = 84
+                if let f = model.output.fallback, model.audioOn {   // the warning whole, where there is any room for it
+                    let need = ceil(PKFont.width(AudioOutputLogic.warning(f), statusText.font ?? PKFont.body(11))) + 4
+                    let room = avail - minMidGap - rightWidth(sp: sp) - leftWidth(sp: sp, maxStatusText: 0) - 6
+                    maxStatusText = max(84, min(need, room))
+                }
             }
         }
 
@@ -804,8 +809,8 @@ struct PKRecSlot: View {
         text.cell?.truncatesLastVisibleLine = true
         text.isSelectable = false
         close.action = { [weak self] in
-            guard let self, let a = self.current else { return }
-            if self.model.userError == a { self.model.userError = nil } else { self.model.dismissedEngineError = self.model.output.error }
+            guard let self, self.current != nil else { return }
+            self.model.dismissedEngineError = self.model.output.error
         }
         addSubview(text)
         addSubview(close)

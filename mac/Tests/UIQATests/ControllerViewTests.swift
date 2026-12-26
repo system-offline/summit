@@ -119,7 +119,6 @@ extension UIQA {
             CtlView.shared.pretend = "DDJ-FLX4"
             try Self.switchView(hand, 0)
             #expect(m.decks[2].playing && m.deckCount == 4)
-            #expect(m.userError == nil)
             m.togglePlay(2)
         }
     }

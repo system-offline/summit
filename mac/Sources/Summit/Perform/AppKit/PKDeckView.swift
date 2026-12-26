@@ -123,7 +123,9 @@ import SwiftUI
     private let slimQKey = PKKey()
     private let slimMTKey = PKKey()
     private let slimRstKey = PKKey()
-    private var slimOnlyViews: [NSView] { [jogRing, headerMeta, slimSlipKey, slimQKey, slimMTKey, slimRstKey] }
+    /// Shown while the deck loops: says so, and lets go.
+    private let slimLoopKey = PKKey()
+    private var slimOnlyViews: [NSView] { [jogRing, headerMeta, slimSlipKey, slimQKey, slimMTKey, slimRstKey, slimLoopKey] }
 
     // drop target
     private let dropBar = CALayer()
@@ -353,6 +355,11 @@ import SwiftUI
             k.action = { m.loop(d, beats: b) }
             return k
         }
+        slimLoopKey.face = PKKey.Face(role: .toggle, color: PKColor.green, height: 22)
+        slimLoopKey.help = PerfS.loopExitHelp
+        slimLoopKey.onRefuse = refuse
+        slimLoopKey.action = { m.send(.loop(deck: d, beats: 0)) }
+        slimLoopKey.uiAnchor("perf.loopexit.\(d)")
         exitKey.face = PKKey.Face(title: PerfS.exitTitle, height: 22)
         exitKey.help = PerfS.loopExitHelp
         exitKey.onRefuse = refuse
@@ -390,6 +397,7 @@ import SwiftUI
             return nil
         }
         fader.defaultValue = 0
+        fader.onReset = { m.centerTempoFader(d) }
         fader.color = PKColor.deck(d)
         pitchReadout.model = m
         pitchReadout.provider = { m in (String(format: "%+.1f", (m.decks.knobs(d).peekRate() - 1) * 100), NSTokens.muted) }
@@ -560,11 +568,12 @@ import SwiftUI
         bpm.font = slim ? Typo.nsMono(20, weight: .semibold) : PKFont.mono(compact ? 14 : 17)
         rate.font = PKFont.mono(slim ? 10 : 11)
         remaining.font = .monospacedDigitSystemFont(ofSize: slim ? 12.5 : 12, weight: slim ? .semibold : .medium)
-        onAirBadge.set(loaded: deck.loaded, playing: deck.playing, looping: deck.loopBeats != nil, color: PKColor.deck(d))
+        let onAir = m.onAir[d]
+        onAirBadge.set(loaded: deck.loaded, playing: deck.playing, onAir: onAir, looping: deck.loopBeats != nil, color: PKColor.deck(d))
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if onAirBar.superlayer == nil { layer?.addSublayer(onAirBar) }
         onAirBar.isHidden = !deck.loaded
-        onAirBar.backgroundColor = (deck.playing ? PKColor.deck(d) : PKColor.deck(d).withAlphaComponent(0.22)).cgColor
+        onAirBar.backgroundColor = (onAir ? PKColor.deck(d) : PKColor.deck(d).withAlphaComponent(0.22)).cgColor
         CATransaction.commit()
         bpmLiveSample = deck.bpm == nil ? "—" : "000.0"
         if n.masterShown {
@@ -584,7 +593,8 @@ import SwiftUI
         headerMeta.set(metaParts.joined(separator: "  "), color: deck.loaded ? PKColor.hi.withAlphaComponent(0.82) : PKColor.faint, font: PKFont.mono(11))
         if let sh = k.shifted {
             keySub.set("→ \(sh)", color: PKColor.cyan, font: PKFont.mono(9.5))
-            keySub.toolTip = PerfS.keyShiftHelp(Int(k.semitones.rounded()))
+            let n = Int(k.semitones.rounded())
+            keySub.toolTip = deck.keyShift != 0 ? PerfS.keyMovedHelp(n) : PerfS.keyShiftHelp(n)
         } else {
             keySub.set(PerfS.keyLabel, color: PKColor.faint, font: PKFont.label(8.5))
             keySub.toolTip = nil
@@ -711,6 +721,8 @@ import SwiftUI
             loopKeys[i].reason = loopReason
             var f = loopKeys[i].face; f.lit = deck.loopBeats == b; loopKeys[i].face = f
         }
+        slimLoopKey.reason = reason
+        var lkf = slimLoopKey.face; lkf.title = PerfS.loopExitKey(deck.loopBeats.map(PerformFocusText.beats) ?? ""); lkf.lit = deck.loopBeats != nil; slimLoopKey.face = lkf
         exitKey.reason = deck.loopBeats == nil ? (loopReason ?? PerfS.noLoop) : nil
         let jl = String(n.jump)
         jumpBack.reason = loopReason
@@ -966,6 +978,14 @@ import SwiftUI
         r -= remW
         place(remaining, CGRect(x: r, y: cy(16), width: remW, height: 16))
         r -= 10
+
+        show(slimLoopKey, s.loopBeats != nil)
+        if s.loopBeats != nil {   // (the title gives the room)
+            let lw = slimLoopKey.idealWidth
+            r -= lw
+            place(slimLoopKey, CGRect(x: r, y: cy(22), width: lw, height: 22))
+            r -= 10
+        }
 
         // Left side: numeral (14 pt) + 28×28 square art + Title / (Artist + orig BPM & Key)
         var lx = x
@@ -1548,9 +1568,9 @@ struct PKOverflowContent: View {
 
     var idealWidth: CGFloat { text.isEmpty ? 0 : PKFont.width(text, Self.font, kern: 0.8) + 10 }
 
-    func set(loaded: Bool, playing: Bool, looping: Bool, color: NSColor) {
-        let nextText = !loaded ? "" : playing ? (looping ? "ON AIR LOOP" : "ON AIR") : "CUED"
-        let nextFill = loaded && playing
+    func set(loaded: Bool, playing: Bool, onAir: Bool, looping: Bool, color: NSColor) {
+        let nextText = !loaded ? "" : playing ? (onAir ? "ON AIR" : "PLAYING") + (looping ? " LOOP" : "") : "CUED"
+        let nextFill = loaded && playing && onAir
         if nextText == text && nextFill == filled && color == self.color { return }
         text = nextText; filled = nextFill; self.color = color
         needsDisplay = true
@@ -1569,8 +1589,8 @@ struct PKOverflowContent: View {
     }
 }
 
-/// Zero-allocation 10-segment horizontal signal bar for External Hardware (`EXT MIXER`) mode, driven directly from
-/// the loaded deck's waveform peak at the playhead (confirms live audio output to the external mixer).
+/// Zero-allocation 10-segment horizontal signal bar for External Hardware (`EXT MIXER`) mode: the sound in the deck's
+/// channel before its fader, as measured by the engine (what an external mixer gets).
 @MainActor final class PKDeckSignalMeter: NSView, PerformFrameSink {
     static let idealWidth: CGFloat = 48
     static let idealHeight: CGFloat = 10
@@ -1617,13 +1637,7 @@ struct PKOverflowContent: View {
     }
 
     func render(_ m: PerformModel) {
-        let deck = m.decks[d]
-        var target = 0.0
-        if deck.playing, deck.loaded, let w = m.waveforms[d], w.binCount > 0 {
-            let b = w.bin(at: m.playhead[d])
-            let peak = max(w.low(b), max(w.mid(b), w.high(b)))
-            target = Double(peak) / 255.0
-        }
+        let target = isHidden ? 0 : m.channelLevel(d)
         smooth = target > smooth ? target : max(0, smooth * 0.86)
         let lit = smooth < 0.02 ? 0 : min(Self.segments, Int((smooth * Double(Self.segments)).rounded(.up)))
         guard lit != lastLit else { return }
