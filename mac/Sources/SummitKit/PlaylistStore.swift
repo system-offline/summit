@@ -44,9 +44,33 @@ public final class PlaylistStore {
 
     /// Fill from a library payload (LibraryStore calls this on every load).
     public func apply(_ p: LibraryPayload) {
-        playlists = p.playlists; folders = p.folders; rbPlaylists = p.rbPlaylists
+        rbPlaylists = p.rbPlaylists
         state = .loaded
+        // The payload may have been read before an edit that is on its way, or that just arrived: ours stay (the
+        // 20-second check picks up the rest).
+        let foldersOurs = folders.contains { isOurs(-$0.id - 1) } || p.folders.contains { isOurs(-$0.id - 1) }
+        let mine = playlists.filter { isOurs(key($0.id)) }
+        guard foldersOurs || !mine.isEmpty || p.playlists.contains(where: { isOurs(key($0.id)) }) else {
+            playlists = p.playlists; folders = p.folders
+            return
+        }
+        let byID = Dictionary(mine.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let known = Set(p.playlists.map(\.id))
+        var out = p.playlists.compactMap { q in isOurs(key(q.id)) ? byID[q.id] : q }   // (ours, and gone here: deleted)
+        out += mine.filter { !known.contains($0.id) }
+        if foldersOurs {
+            let place = Dictionary(playlists.map { ($0.id, $0.folder) }, uniquingKeysWith: { a, _ in a })
+            for k in out.indices { if let f = place[out[k].id] { out[k].folder = f } }
+        } else { folders = p.folders }
+        playlists = out
     }
+
+    /// Changed here a moment ago: being written, or written within the last seconds.
+    private func isOurs(_ key: Int) -> Bool {
+        (inFlight[key] ?? 0) > 0 || (writtenAt[key].map { ContinuousClock.now - $0 < .seconds(5) } ?? false)
+    }
+    /// When the last write of a playlist (or folder: -id - 1) finished.
+    @ObservationIgnored private var writtenAt: [Int: ContinuousClock.Instant] = [:]
 
     /// Reload only playlists and folders.
     public func reload() async {
@@ -63,8 +87,9 @@ public final class PlaylistStore {
     /// Phone-edit pickup: fetch playlists + folders and adopt them if they differ (skipped while our own writes are queued).
     public func refreshIfChanged() async {
         guard inFlight.values.allSatisfy({ $0 <= 0 }) else { return }
+        let before = writtenAt
         guard let p = try? await api.playlists(), let f = try? await api.folders() else { return }
-        guard inFlight.values.allSatisfy({ $0 <= 0 }) else { return }
+        guard inFlight.values.allSatisfy({ $0 <= 0 }), writtenAt == before else { return }   // (an edit came in between)
         if p != playlists { playlists = p }
         if f != folders { folders = f }
     }
@@ -117,6 +142,7 @@ public final class PlaylistStore {
             let p = Playlist(id: r.id, name: name, kind: kind, data: data, ids: ids, version: r.version ?? 1,
                              updated: Date().timeIntervalSince1970, folder: folder)
             playlists.insert(p, at: min(max(position ?? playlists.count, 0), playlists.count))
+            writtenAt[r.id] = .now
             if undoable { registerUndo(Self.text(.newPlaylist)) { s in s.delete(r.id, announce: false) } }
             if announce { toasts?.show(T("pl.created", "Created “{name}”", ["name": name]), undo: { [weak self] in self?.undoManager?.undo() }) }
             return r.id
@@ -217,7 +243,42 @@ public final class PlaylistStore {
         guard let old = playlist(id), old.ids != ids else { return }
         edit(id, action: action, toast: toast, mutate: { $0.ids = ids },
              send: { api, id, base, data in try await api.updatePlaylist(id, ids: ids, data: data, base: base) },
-             undo: { s, back in s.setTracks(id, old.ids, action: action, toast: nil, following: back) }, following: following)
+             undo: { s, back in
+                 let now = s.playlist(s.live(id))?.ids ?? ids
+                 s.setTracks(id, Self.undoing(from: ids, to: old.ids, in: now), action: action, toast: nil, following: back && now == ids)
+             }, following: following)
+    }
+
+    /// Undo of the edit `old` → `new` on a playlist that is `now` by now: what the edit added goes, what it removed is
+    /// back in its place, and everything done since (songs added or removed on the phone) stays.
+    nonisolated static func undoing(from new: [String], to old: [String], in now: [String]) -> [String] {
+        if now == new { return old }
+        struct Entry: Hashable { var id: String, nth: Int }   // a song can be in a playlist more than once
+        func entries(_ a: [String]) -> [Entry] {
+            var n: [String: Int] = [:]
+            return a.map { id in n[id, default: 0] += 1; return Entry(id: id, nth: n[id]!) }
+        }
+        let o = entries(old), e = entries(new), w = entries(now)
+        let inOld = Set(o), inNew = Set(e), inNow = Set(w)
+        // Put each of `extra` (in `source`'s order) after the song it follows in `source`.
+        func insert(_ extra: Set<Entry>, from source: [Entry], into a: [Entry]) -> [Entry] {
+            var a = a
+            for (k, x) in source.enumerated() where extra.contains(x) {
+                let before = source[..<k].last { a.contains($0) }
+                a.insert(x, at: before.flatMap { a.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+            }
+            return a
+        }
+        let reordered = o.filter(inNew.contains) != e.filter(inOld.contains)
+        let out: [Entry]
+        if reordered {
+            // The old order of what is still there, then what came since.
+            let kept = o.filter { inNow.contains($0) || !inNew.contains($0) }
+            out = insert(inNow.subtracting(inOld).subtracting(inNew), from: w, into: kept)
+        } else {
+            out = insert(inOld.subtracting(inNew).subtracting(inNow), from: o, into: w.filter { inOld.contains($0) || !inNew.contains($0) })
+        }
+        return out.map(\.id)
     }
 
     /// Add tracks (at `index`, default the end). Tracks already in it are skipped unless `allowDuplicates`.
@@ -328,6 +389,7 @@ public final class PlaylistStore {
         do {
             let f = try await api.createFolder(name: name, parent: parent)
             folders.append(f)
+            writtenAt[-f.id - 1] = .now
             if undoable { registerUndo(Self.text(.newFolder)) { s in s.deleteFolder(f.id, announce: false) } }
             return f.id
         } catch {
@@ -438,6 +500,7 @@ public final class PlaylistStore {
             await prev?.value
             await work()
             self.inFlight[id, default: 1] -= 1
+            self.writtenAt[id] = .now
         }
     }
 

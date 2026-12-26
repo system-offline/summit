@@ -48,6 +48,9 @@ public final class PlayerStore {
     @ObservationIgnored let player = AVPlayer()
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var brokeObserver: NSObjectProtocol?
+    /// Songs in a row that didn't play: after a few (an unplugged drive) the player stops instead of running through the queue.
+    @ObservationIgnored private var failedInRow = 0
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var paths: [String: String] = [:]
     @ObservationIgnored private var heard = (id: "", secs: 0.0, last: 0.0, sent: false)
@@ -88,6 +91,13 @@ public final class PlayerStore {
             MainActor.assumeIsolated {
                 guard let self, let cur = self.player.currentItem, obj == ObjectIdentifier(cur) else { return }
                 self.next(auto: true)
+            }
+        }
+        brokeObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
+            let obj = n.object.map { ObjectIdentifier($0 as AnyObject) }
+            MainActor.assumeIsolated {
+                guard let self, let cur = self.player.currentItem, obj == ObjectIdentifier(cur) else { return }
+                self.couldntPlay()
             }
         }
         statusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
@@ -223,7 +233,13 @@ public final class PlayerStore {
             let url = await resolve(id)
             guard token == self.loadToken else { return }
             self.source = url.isFileURL ? url.path : url.absoluteString
-            let item = AVPlayerItem(url: url)
+            let asset = AVURLAsset(url: url)
+            if !Self.simulated, (try? await asset.load(.isPlayable)) != true {
+                if token == self.loadToken { self.couldntPlay() }
+                return
+            }
+            guard token == self.loadToken else { return }
+            let item = AVPlayerItem(asset: asset)
             self.player.replaceCurrentItem(with: item)
             if offset > 0 {
                 await self.player.seek(to: CMTime(seconds: offset, preferredTimescale: 600))
@@ -238,6 +254,27 @@ public final class PlayerStore {
                 self.updateNowPlaying()
             }
         }
+    }
+
+    /// The current song is missing or can't be read: say so and go on with the next one.
+    private func couldntPlay() {
+        guard let p = position, let id = currentID else { return }
+        let name = library.track(id: id)?.title ?? id
+        let missing = paths[id].map { !FileManager.default.fileExists(atPath: $0) } ?? true
+        let m = missing ? T("player.missing", "“{t}” can’t play: its file isn’t there (moved, deleted, or its drive isn’t connected).", ["t": name])
+                        : T("player.unreadable", "“{t}” can’t play: its file can’t be read.", ["t": name])
+        failedInRow += 1
+        let wanted = playWhenLoaded || isPlaying
+        let goOn = wanted && failedInRow < 3 && p + 1 < queue.count
+        if !goOn {
+            hwPause()
+            player.replaceCurrentItem(with: nil)
+            isLoading = false
+            updateNowPlaying()
+        }
+        lastError = m
+        toasts?.error(goOn || failedInRow < 3 ? m : m + " " + T("player.stopped", "Playback stopped after 3 songs in a row."))
+        if goOn { load(at: p + 1, autoplay: true); lastError = m } else { failedInRow = 0 }
     }
 
     /// UI tests: play `path` for track `id` (no server lookup).
@@ -256,6 +293,7 @@ public final class PlayerStore {
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
         clock.time = t
+        if isPlaying, t > 0 { failedInRow = 0 }
         // A play counts once 30 s have been heard (half a shorter track); seeking doesn't add up.
         let d = t - heard.last
         heard.last = t

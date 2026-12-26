@@ -157,6 +157,48 @@ func loadedLibrary() throws -> LibraryStore {
         await s.settle()
     }
 
+    /// D63: undo takes back its own edit and leaves what the phone did since.
+    @Test func undoKeepsWhatCameSince() async {
+        typealias S = PlaylistStore
+        #expect(S.undoing(from: ["a", "b"], to: ["a", "b", "c"], in: ["a", "b"]) == ["a", "b", "c"])
+        #expect(S.undoing(from: ["a", "b", "c", "d"], to: ["a", "b", "c"], in: ["a", "b", "c", "d", "p"]) == ["a", "b", "c", "p"])   // added d; the phone added p
+        #expect(S.undoing(from: ["a", "c"], to: ["a", "b", "c"], in: ["p", "a", "c"]) == ["p", "a", "b", "c"])                       // removed b
+        #expect(S.undoing(from: ["c", "a", "b"], to: ["a", "b", "c"], in: ["c", "a", "b", "p"]) == ["a", "b", "p", "c"])             // moved c; p stays after b
+        #expect(S.undoing(from: ["a", "b", "c", "d"], to: ["a", "b", "c"], in: ["b", "c", "d"]) == ["b", "c"])                       // the phone removed a
+        #expect(S.undoing(from: ["a"], to: ["a", "a"], in: ["a", "p"]) == ["a", "a", "p"])                                          // a song twice
+
+        let (s, um) = store("undosince") { r in
+            if r.httpMethod == "PUT" { return Self.echo(r) }
+            if r.url!.path.hasSuffix("/api/playlists") { return (200, try! JSONEncoder().encode([Playlist(id: 1, name: "Gig", ids: ["a", "b", "c", "d", "phone"], version: 5)])) }
+            return (200, Data("[]".utf8))
+        }
+        um.beginUndoGrouping(); s.add(["d"], to: 1); um.endUndoGrouping()
+        await s.settle()
+        await s.refreshIfChanged()
+        #expect(s.playlist(1)?.ids.last == "phone")
+        um.undo()
+        #expect(s.playlist(1)?.ids == ["a", "b", "c", "phone"])
+        await s.settle()
+    }
+
+    /// D92: a library reload that was read before an edit doesn't take the edit back.
+    @Test func aReloadKeepsAFreshEdit() async {
+        let (s, _) = store("reload", Self.echo)
+        let before = LibraryPayload(tracks: [], playlists: [Playlist(id: 1, name: "Gig", ids: ["a", "b", "c"], version: 3, folder: nil),
+                                                            Playlist(id: 2, name: "New from the phone", ids: [], version: 1, folder: nil)], folders: [Folder(id: 9, name: "Sets")])
+        s.setTracks(1, ["a"])
+        s.apply(before)
+        #expect(s.playlist(1)?.ids == ["a"], "while it is being written")
+        await s.settle()
+        s.apply(before)
+        #expect(s.playlist(1)?.ids == ["a"], "just written")
+        #expect(s.playlist(2) != nil)
+        s.delete(1, announce: false)
+        s.apply(before)
+        #expect(s.playlist(1) == nil, "a deleted playlist came back")
+        await s.settle()
+    }
+
     @Test func renameRevertsOnServerError() async {
         let (s, _) = store("renamefail") { _ in (500, Data(#"{"detail":"disk full"}"#.utf8)) }
         s.rename(1, to: "Warmup")
@@ -225,5 +267,47 @@ func loadedLibrary() throws -> LibraryStore {
         await s.settle()
         #expect(s.folder(12) == nil)
         #expect(um.canUndo && !um.canRedo)
+    }
+}
+
+@Suite(.serialized) @MainActor struct ToastTests {
+    /// D18: a message with Undo that another one covers comes back; the button always undoes the latest change.
+    @Test func anInterruptedUndoComesBack() {
+        let t = ToastCenter()
+        t.show("Removed 3 songs", undo: {})
+        t.show("Copied")
+        #expect(t.current?.message == "Copied" && t.current?.actionTitle == nil)
+        t.dismiss()
+        #expect(t.current?.message == "Removed 3 songs" && t.current?.actionTitle != nil)
+        t.show("Deleted a playlist", undo: {})
+        t.dismiss()
+        #expect(t.current == nil, "an older Undo came back after a newer one: \(t.current?.message ?? "")")
+        t.show("one"); t.show("two"); t.dismiss()
+        #expect(t.current == nil, "a plain message doesn't come back")
+        t.show("Battery low", action: "Open", topic: "gig") {}
+        t.show("Battery fine", topic: "gig")
+        t.dismiss()
+        #expect(t.current == nil, "a newer message on the same topic replaces it")
+        t.error("Couldn't save"); t.show("Liked", undo: {}); t.dismiss()
+        #expect(t.current?.isError == true)
+    }
+}
+
+@Suite(.serialized) @MainActor struct PlayerMissingFileTests {
+    /// D123: a song whose file is gone says so, and the queue goes on; three in a row stop it. (Nothing here can sound.)
+    @Test func missingSongsAreSaidAndSkipped() async throws {
+        let json = #"{"tracks":[\#((0..<6).map { #"{"id":"m\#($0)","artist":"A","title":"Gone \#($0)","album":"","dur":10,"ext":"wav","bpm":120,"key":"1A","audition":0,"liked":false,"added":0,"no":null}"# }.joined(separator: ","))],"spaces":{},"clusters":{},"families":{},"spaceList":[],"defaultSpace":"","playlists":[],"folders":[],"liked":[],"rbPlaylists":[],"rekordbox":{}}"#
+        let toasts = ToastCenter()
+        let lib = LibraryStore(api: mockAPI("missing"), toasts: toasts)
+        lib.apply(try JSONDecoder().decode(LibraryPayload.self, from: Data(json.utf8)))
+        let p = PlayerStore(api: mockAPI("missing"), library: lib, toasts: toasts)
+        p.player.volume = 0
+        for i in 0..<6 { p.useFileForTesting("/nowhere/\(UUID().uuidString).wav", id: "m\(i)") }
+        p.play(ids: (0..<6).map { "m\($0)" })
+        for _ in 0..<300 where toasts.history.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(toasts.history.count == 3, "\(toasts.history)")
+        #expect(toasts.history.first?.contains("Gone 0") == true && toasts.history.last?.contains("Gone 2") == true)
+        #expect(!p.isLoading && !p.isPlaying && p.player.currentItem == nil)
     }
 }

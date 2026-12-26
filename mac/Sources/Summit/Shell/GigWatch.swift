@@ -116,7 +116,7 @@ enum GigWatchRules {
 
     private func say(_ t: String, button: Bool = true) {
         guard let app else { return }
-        if button { app.toasts.show(t, action: L("gw.show", en: "Show Check"), seconds: 12) { GigCheckPanel.shared.open(app) } } else { app.toasts.show(t) }
+        if button { app.toasts.show(t, action: L("gw.show", en: "Show Check"), seconds: 12, topic: "gig") { GigCheckPanel.shared.open(app) } } else { app.toasts.show(t, topic: "gig") }
     }
 
     static func onBattery() -> Bool {
