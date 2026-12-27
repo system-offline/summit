@@ -147,6 +147,14 @@ func makeLegacy(_ path: String) {
         let fid = await pls.createFolder(name: "Sub", parent: warm.folder, undoable: false)
         #expect(fid != nil)
 
+        // P33: Delete and Undo give a playlist and a folder the ids they had (exports remember playlists by them).
+        let again = try #require(nid)
+        pls.delete(again, announce: false); um.undo(); await pls.settle()
+        #expect(try JSONDecoder().decode([Playlist].self, from: core.backend!.ok("app.playlists")).first { $0.name == "New" }?.id == again)
+        let sub = try #require(fid)
+        pls.deleteFolder(sub, announce: false); um.undo(); await pls.settle()
+        #expect(pls.folders.contains { $0.id == sub && $0.name == "Sub" })
+
         // Likes, plays, Perform resolve + cues, track info.
         lib.setLiked("t0", true, undoable: false)
         try await Task.sleep(for: .milliseconds(200))

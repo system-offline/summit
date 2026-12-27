@@ -103,9 +103,12 @@ public extension APIClient {
         try await get("/api/playlists", query: lite ? ["lite": "true"] : [:])
     }
 
-    func createPlaylist(name: String, ids: [String], kind: String = "playlist", data: JSONValue? = nil, folder: Int? = nil) async throws -> Created {
-        try await post("/api/playlists", ["name": .string(name), "ids": JSONValue(ids), "kind": .string(kind),
-                                          "data": data ?? .null, "folder": JSONValue(folder ?? 0)])
+    func createPlaylist(name: String, ids: [String], kind: String = "playlist", data: JSONValue? = nil, folder: Int? = nil,
+                        was: Int? = nil) async throws -> Created {
+        var b: [String: JSONValue] = ["name": .string(name), "ids": JSONValue(ids), "kind": .string(kind),
+                                      "data": data ?? .null, "folder": JSONValue(folder ?? 0)]
+        if let was { b["was"] = JSONValue(was) }   // Undo of a delete: the id it had
+        return try await post("/api/playlists", .object(b))
     }
 
     /// Change a playlist. Only non-nil fields are sent. `folder`: 0 = top level. `base`: the version you edited;
@@ -126,8 +129,10 @@ public extension APIClient {
 
     func folders() async throws -> [Folder] { try await get("/api/folders") }
 
-    func createFolder(name: String, parent: Int? = nil) async throws -> Folder {
-        try await post("/api/folders", ["name": .string(name), "parent": JSONValue(parent ?? 0)])
+    func createFolder(name: String, parent: Int? = nil, was: Int? = nil) async throws -> Folder {
+        var b: [String: JSONValue] = ["name": .string(name), "parent": JSONValue(parent ?? 0)]
+        if let was { b["was"] = JSONValue(was) }
+        return try await post("/api/folders", .object(b))
     }
 
     /// Rename and/or move (parent 0 = top level).
