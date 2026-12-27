@@ -88,8 +88,8 @@ fun SummitRoot(app: AppState) {
                 composable(Tab.Search.route) { SearchScreen(searchUi, bottomPad) }
                 composable(Tab.Library.route) { LibraryScreen(libUi, bottomPad) }
                 composable(Tab.Playlists.route) { PlaylistsScreen(bottomPad) }
-                composable("album/{name}") { AlbumScreen(android.net.Uri.decode(it.arguments?.getString("name") ?: ""), bottomPad) }
-                composable("artist/{name}") { ArtistScreen(android.net.Uri.decode(it.arguments?.getString("name") ?: ""), bottomPad) }
+                composable("album/{name}") { AlbumScreen(it.arguments?.getString("name").orEmpty(), bottomPad) }
+                composable("artist/{name}") { ArtistScreen(it.arguments?.getString("name").orEmpty(), bottomPad) }
                 composable("playlist/{id}") { PlaylistScreen(it.arguments?.getString("id")?.toIntOrNull() ?: -1, bottomPad) }
                 composable("similar/{chain}") { e -> SimilarScreen(e.arguments?.getString("chain").orEmpty().split(','), bottomPad) }
                 composable("settings") { SettingsScreen(bottomPad) }
