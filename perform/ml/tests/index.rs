@@ -199,3 +199,19 @@ fn status_counts_only_library_tracks() {
     assert_eq!(c["embedded"], 118, "{c}");
     assert_eq!(c["unplaced"], 0, "{c}");
 }
+
+/// P97: a song that was missing or hidden and comes back (its embedding as it was) is found again.
+#[test]
+fn a_song_that_comes_back_is_seen() {
+    let (_d, db) = library();
+    let stamp = || db.read(|c| Ok(summit_ml::index::stamp(c)?)).unwrap();
+    let set = |s: &str| db.write(|c| Ok(c.execute(s, [])?)).unwrap();
+    set("UPDATE files SET status = 'missing' WHERE id = 8");
+    let ix = db.read(|c| Ok(Index::build(c)?)).unwrap();
+    assert!(!ix.uids.contains(&"u007".to_string()));
+    assert_eq!(ix.stamp, stamp());
+    set("UPDATE files SET status = 'ok' WHERE id = 8");
+    assert_ne!(ix.stamp, stamp(), "back");
+    set("UPDATE files SET status = 'missing' WHERE id = 9");
+    assert_ne!(ix.stamp, stamp(), "one back, another gone: as many as before");
+}

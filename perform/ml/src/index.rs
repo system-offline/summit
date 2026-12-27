@@ -98,8 +98,8 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 /// Everything the sound features need, loaded once and rebuilt when the embeddings change.
 #[derive(Default)]
 pub struct Index {
-    /// (count, max updated_at) of `embeddings` when built
-    pub stamp: (i64, i64),
+    /// [`stamp`] when built
+    pub stamp: Stamp,
     /// track ids that have a CLAP vector and are in the library (file ok, not hidden, 60 s–12 min), by id
     pub ids: Vec<i64>,
     pub uids: Vec<String>,
@@ -114,21 +114,27 @@ pub struct Index {
     pub build_ms: f64,
 }
 
-pub fn stamp(c: &Connection) -> rusqlite::Result<(i64, i64)> {
-    c.query_row("SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM embeddings", [], |r| Ok((r.get(0)?, r.get(1)?)))
+/// (count, max updated_at) of `embeddings`, and how many tracks the index takes and a sum that says which ones: a song
+/// that was missing or hidden comes back with its embedding as it was.
+pub type Stamp = (i64, i64, i64, i64);
+
+/// The tracks of the index: in the library, there, with a CLAP vector (?1, ?2: MIN / MAX_DURATION_MS).
+const INDEXED: &str = "FROM tracks t JOIN files f ON f.id = t.file_id
+             WHERE f.status = 'ok' AND t.hidden = 0
+               AND (t.duration_ms IS NULL OR t.duration_ms BETWEEN ?1 AND ?2)
+               AND EXISTS (SELECT 1 FROM embeddings e WHERE e.track_id = t.id AND e.kind = 'clap')";
+
+pub fn stamp(c: &Connection) -> rusqlite::Result<Stamp> {
+    let (n, at) = c.query_row("SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM embeddings", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    c.prepare_cached(&format!("SELECT COUNT(*), COALESCE(SUM((t.id * 2654435761) % 4294967291), 0) {INDEXED}"))?
+        .query_row(params![MIN_DURATION_MS, MAX_DURATION_MS], |r| Ok((n, at, r.get(0)?, r.get(1)?)))
 }
 
 impl Index {
     pub fn build(c: &Connection) -> rusqlite::Result<Index> {
         let t0 = std::time::Instant::now();
         let stamp = stamp(c)?;
-        let mut st = c.prepare(
-            "SELECT t.id, t.uid, COALESCE(t.artist, ''), COALESCE(t.title, '') FROM tracks t JOIN files f ON f.id = t.file_id
-             WHERE f.status = 'ok' AND t.hidden = 0
-               AND (t.duration_ms IS NULL OR t.duration_ms BETWEEN ?1 AND ?2)
-               AND EXISTS (SELECT 1 FROM embeddings e WHERE e.track_id = t.id AND e.kind = 'clap')
-             ORDER BY t.id",
-        )?;
+        let mut st = c.prepare(&format!("SELECT t.id, t.uid, COALESCE(t.artist, ''), COALESCE(t.title, '') {INDEXED} ORDER BY t.id"))?;
         let mut ix = Index { stamp, ..Default::default() };
         for r in st.query_map(params![MIN_DURATION_MS, MAX_DURATION_MS], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
