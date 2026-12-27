@@ -36,7 +36,11 @@ enum PerfS {
     }
     static var noSoundOutput: String { t("noSoundOutput", "No sound output") }
     static func engineFailed(_ e: String) -> String { t("engineFailed", "The audio engine didn't start: {e}. Check System Settings › Sound, then press Start audio.", ["e": e]) }
-    static func noOutput(_ e: String) -> String { t("noOutput", "No sound card: {e}. Decks play silently. Check System Settings › Sound, then Stop audio and Start audio.", ["e": e]) }
+    static func noOutput(_ e: String) -> String {
+        // [stall] The engine: "X is taking long to open" (output.rs, SLOW): it goes on trying by itself.
+        e.contains("taking long to open") ? t("outputSlow", "{e}. The decks run without sound until it answers. To go on now, pick another output at the top.", ["e": e])
+            : t("noOutput", "No sound card: {e}. Decks play silently. Check System Settings › Sound, then Stop audio and Start audio.", ["e": e])
+    }
     static var dismiss: String { t("dismiss", "Dismiss") }
     static var noController: String { t("noController", "No controller") }
     static var controllerButtonHelp: String { t("controllerButtonHelp", "Show or hide the controller panel (Hercules DJControl MIX: connection, pairing, what each button did)") }

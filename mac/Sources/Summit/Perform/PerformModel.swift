@@ -410,7 +410,8 @@ final class PerformModel {
 
     // MARK: engine lifecycle
 
-    /// Start the engine if it isn't running (first visit; Start audio; loading a track).
+    /// Start the engine if it isn't running (first visit; Start audio; loading a track). It doesn't wait for the sound
+    /// device: one that takes longer than a moment is opened while the decks run without sound, and `output.error` says so.
     func startAudio() {
         guard engine == nil else { return }
         if let p = pendingEngine {   // [warmups] a background start is under way: take its engine (one device open)
@@ -1025,7 +1026,8 @@ final class PerformModel {
         let o = st.output
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
-                             lastEvent: AudioOutputLogic.named(o.lastEvent, choice: AudioOutputModel.shared.choice), error: o.error, bufferNote: o.bufferNote,
+                             lastEvent: AudioOutputLogic.named(o.lastEvent, choice: AudioOutputModel.shared.choice),
+                             error: AudioOutputLogic.named(o.error, choice: AudioOutputModel.shared.choice), bufferNote: o.bufferNote,
                              load: ((frame?.load ?? 0) * 100).rounded() / 100, loadMax: ((frame?.loadMax ?? 0) * 100).rounded() / 100,   // [zerocopy] from the frame
                              uid: o.uid, fallback: AudioOutputLogic.named(o.fallback, choice: AudioOutputModel.shared.choice), masterPair: o.masterPair, phonesPair: o.phonesPair)   // [audioout]
         // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the

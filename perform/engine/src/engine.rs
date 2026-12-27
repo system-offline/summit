@@ -221,6 +221,8 @@ pub struct SampleSpec {
 pub struct Engine {
     pub(crate) inner: Arc<Inner>,
     threads: Vec<JoinHandle<()>>,
+    /// The output thread.
+    out: Option<JoinHandle<()>>,
     /// Controller thread started later (virtual XDJ-AZ).
     extra: Mutex<Vec<JoinHandle<()>>>,
     cfg: OutputConfig,
@@ -440,9 +442,15 @@ impl Engine {
             .name("perform-output".into())
             .spawn(move || output_thread(cfg, tx, out_shared))
             .map_err(|e| e.to_string())?;
-        let (handle, sr) = rx
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| "audio output did not start".to_string())??;
+        // (A device that doesn't answer doesn't hold this up: see `output::PATIENCE`.)
+        let (handle, sr) = match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(r) => r?,
+            Err(_) => {
+                output.stop.store(true, Ordering::SeqCst); // whatever it still opens never plays
+                output.wake_thread();
+                return Err("audio output did not start".into());
+            }
+        };
 
         let snap = handle.snap_shared.clone();
         let frame_pub = handle.frame_pub.clone();
@@ -481,7 +489,7 @@ impl Engine {
             .map_err(|e| e.to_string())?;
 
         #[allow(unused_mut)]
-        let mut threads = vec![hk, out_thread];
+        let mut threads = vec![hk];
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
             let scan_inner = inner.clone();
@@ -502,7 +510,7 @@ impl Engine {
                     .map_err(|e| e.to_string())?,
             );
         }
-        Ok(Engine { inner, threads, extra: Mutex::new(Vec::new()), cfg: config })
+        Ok(Engine { inner, threads, out: Some(out_thread), extra: Mutex::new(Vec::new()), cfg: config })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -1150,8 +1158,22 @@ impl Drop for Engine {
         for t in self.extra.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             let _ = t.join();
         }
+        // A driver that doesn't answer must not hold up whoever lets the engine go: the stream is silent already
+        // (`Seat::live`), and that thread ends when the driver does answer.
+        if let Some(t) = self.out.take() {
+            let t0 = Instant::now();
+            while !t.is_finished() && t0.elapsed() < CLOSE_PATIENCE {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
+        }
     }
 }
+
+/// How long letting an engine go waits for its device to close.
+const CLOSE_PATIENCE: Duration = Duration::from_millis(1500);
 
 /// [memory] How long whole tracks stay wired after the last play or load.
 const RESIDENT_SESSION: Duration = Duration::from_secs(600);

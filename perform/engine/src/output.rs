@@ -382,6 +382,168 @@ impl OutputShared {
 
 type SharedCore = Arc<CoreSlot>;
 
+/// A stream's right to play the core. A device can take seconds to open, or never answer: it is opened on a thread of its
+/// own, and what comes of it plays only once the output thread has let it in. One that comes too late (another output
+/// plays or was picked by then) stays silent and is closed: never two outputs at once.
+#[derive(Clone)]
+pub(crate) struct Seat {
+    core: SharedCore,
+    pub(crate) shared: Arc<OutputShared>,
+    st: Arc<SeatState>,
+}
+
+#[derive(Default)]
+struct SeatState {
+    live: AtomicBool,
+    gone: AtomicBool,
+    /// The stream before it is still being closed.
+    closing: AtomicBool,
+    /// It reported an error before it was let in.
+    died: Mutex<Option<String>>,
+    /// The device being opened: its key (`keyed`) and name, as soon as they are known.
+    device: Mutex<(Option<String>, Option<String>)>,
+}
+
+impl Seat {
+    fn new(core: SharedCore, shared: Arc<OutputShared>) -> Seat {
+        Seat { core, shared, st: Default::default() }
+    }
+    /// It may play now. (Audio thread: three atomic loads.)
+    #[inline]
+    pub(crate) fn live(&self) -> bool {
+        self.st.live.load(Ordering::Acquire) && !self.st.gone.load(Ordering::Acquire) && !self.shared.stop.load(Ordering::Relaxed)
+    }
+    /// The core, for this buffer: one atomic swap, never blocks.
+    #[inline]
+    pub(crate) fn take(&self) -> Option<CoreGuard<'_>> {
+        self.core.take()
+    }
+    pub(crate) fn gone(&self) -> bool {
+        self.st.gone.load(Ordering::SeqCst) || self.shared.stop.load(Ordering::SeqCst)
+    }
+    fn leave(&self) {
+        self.st.gone.store(true, Ordering::SeqCst);
+    }
+    /// Let in. The error it had already, if any.
+    fn enter(&self) -> Option<String> {
+        self.st.live.store(true, Ordering::SeqCst);
+        self.st.died.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+    /// Its stream reports an error: only the one that plays has the output opened again.
+    pub(crate) fn error(&self, why: &str) {
+        if self.gone() {
+            return;
+        }
+        *self.st.died.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+        if self.st.live.load(Ordering::SeqCst) {
+            if let Some(w) = self.st.died.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                self.shared.request_reopen(&w);
+            }
+        }
+    }
+}
+
+/// Runs `f` on a thread of its own and waits up to `d` for it. None: it hasn't answered (it is left to itself).
+fn within<R: Send + 'static>(d: Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new().name("perform-output-ask".into()).spawn(move || drop(tx.send(f()))).ok()?;
+    rx.recv_timeout(d).ok()
+}
+
+/// How long the output thread waits for a device to open before the decks go on without sound (and the screen says so),
+/// and after how long another output stands in for a picked one that hasn't answered.
+const PATIENCE: Duration = Duration::from_millis(400);
+const OPEN_STALL: Duration = Duration::from_secs(3);
+
+type Opened = Result<(Live, OutputInfo), OpenError>;
+
+/// A device being opened.
+struct Opening {
+    rx: mpsc::Receiver<Opened>,
+    seat: Seat,
+    since: Instant,
+    /// Not the picked device, what plays in its place.
+    stand_in: bool,
+    /// Whether the system default is still the device being opened: asked on a thread too, one question at a time.
+    look: Option<mpsc::Receiver<Option<String>>>,
+    looked: Instant,
+}
+
+impl Opening {
+    /// `old`: the stream before it, closed first (both on the same thread: closing can take as long).
+    fn start(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want: Option<u32>, stand_in: bool, old: Option<Arc<Stream>>) -> Opening {
+        core.take_blocking().set_bypass_fx(matches!(shared.route(), Route::External { .. }));
+        let seat = Seat::new(core.clone(), shared.clone());
+        seat.st.closing.store(old.is_some(), Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        let (s, waker) = (seat.clone(), shared.wake.get().cloned());
+        // (No thread to be had: the receiver sees a failed try.)
+        let _ = std::thread::Builder::new().name("perform-output-open".into()).spawn(move || {
+            drop(old);
+            s.st.closing.store(false, Ordering::SeqCst);
+            let _ = tx.send(open(&s, sr, want, stand_in)); // (nobody waits for it any more: closed here)
+            if let Some(w) = waker {
+                w.waker.notify();
+            }
+        });
+        Opening { rx, seat, since: Instant::now(), stand_in, look: None, looked: Instant::now() }
+    }
+    fn result(&self, wait: Duration) -> Option<Opened> {
+        match self.rx.recv_timeout(wait) {
+            Ok(r) => Some(r),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(_) => Some(Err(OpenError { why: "the output could not be opened".into(), picked: false })),
+        }
+    }
+    /// Nobody wants it any more: what it opens, now or in an hour, is closed again without a sound.
+    fn abandon(self) {
+        self.seat.leave();
+        if let Ok(Ok((live, _))) = self.rx.try_recv() {
+            let _ = std::thread::Builder::new().name("perform-output-close".into()).spawn(move || drop(live));
+        }
+    }
+    fn stalls(&self) -> bool {
+        self.since.elapsed() >= OPEN_STALL
+    }
+    fn closing(&self) -> bool {
+        self.seat.st.closing.load(Ordering::SeqCst)
+    }
+    /// The Mac's default output is another device by now than the one that doesn't answer.
+    fn default_moved(&mut self) -> bool {
+        if let Some(rx) = &self.look {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return false,
+                r => {
+                    self.look = None;
+                    let ours = self.seat.st.device.lock().unwrap_or_else(|e| e.into_inner()).0.clone();
+                    return matches!((r, ours), (Ok(Some(now)), Some(ours)) if now != ours);
+                }
+            }
+        }
+        if self.looked.elapsed() >= Duration::from_millis(500) {
+            self.looked = Instant::now();
+            let (tx, rx) = mpsc::channel();
+            let shared = self.seat.shared.clone();
+            if std::thread::Builder::new().name("perform-output-ask".into()).spawn(move || drop(tx.send(default_id(&shared)))).is_ok() {
+                self.look = Some(rx);
+            }
+        }
+        false
+    }
+    /// What the screen says meanwhile.
+    fn slow(&self) -> String {
+        let name = self.seat.st.device.lock().unwrap_or_else(|e| e.into_inner()).1.clone();
+        let name = name.or_else(|| match self.seat.shared.route() {
+            Route::External { device, .. } => Some(device),
+            Route::Default => self.seat.shared.pick().device.filter(|_| !self.stand_in),
+        });
+        format!("{} {SLOW}", name.unwrap_or_else(|| "The system output".into()))
+    }
+}
+
+/// The app looks for these words (`PerfS.noOutput`).
+const SLOW: &str = "is taking long to open";
+
 /// [perf] The core's single-owner slot: whoever renders takes it with one atomic swap and puts it
 /// back on drop. No mutex, no syscall, never blocks. Only one renderer exists at a time (the
 /// old stream is dropped before a new one opens; the silent clock runs only without a stream),
@@ -467,7 +629,10 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     // Engine rate: the default device's rate at start-up (the null rate otherwise). Fixed for the
     // engine's life: tracks are decoded at it.
     let sr = if follow {
-        engine_rate(probe_rate(&shared).unwrap_or(cfg.sample_rate.unwrap_or(48000)))
+        // (A driver that doesn't answer: the rate the picked device had last time, or the usual one.)
+        let asked = shared.clone();
+        let rate = within(PATIENCE, move || probe_rate(&asked)).unwrap_or_else(|| Some(shared.pick_rate.load(Ordering::SeqCst)).filter(|r| *r > 0));
+        engine_rate(rate.unwrap_or(cfg.sample_rate.unwrap_or(48000)))
     } else {
         cfg.sample_rate.unwrap_or(48000)
     };
@@ -519,6 +684,8 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     }
 
     let mut current: Option<Live> = None;
+    // The device being opened, and the picked one that hasn't answered while another is opened in its place.
+    let (mut opening, mut late): (Option<Opening>, Option<Opening>) = (None, None);
     let mut last_poll = Instant::now();
     let mut last_pick_poll = Instant::now();
     let mut last_try = Instant::now() - Duration::from_secs(10);
@@ -543,8 +710,11 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             idle = IdleGate::default();
             if let (Some(live), None) = (&current, &why) {
                 shared.health.stream_opened();
-                if let Err(e) = live.stream.play() {
-                    why = Some(format!("the audio device didn't start again: {e}"));
+                let s = live.stream.clone();
+                match within(OPEN_STALL, move || s.play()) {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => why = Some(format!("the audio device didn't start again: {e}")),
+                    None => why = Some("the audio device didn't start again: no answer".into()),
                 }
             }
         }
@@ -562,7 +732,8 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             trouble = Trouble::default();
             shared.buffer.forget_raise();
             if shared.route() == Route::Default && why.is_none() {
-                let to = find_device(&pick, &shared.devices()).cloned();
+                // (Nothing plays: no need to ask, and the device that doesn't answer could hold up the list.)
+                let to = if current.is_some() { find_device(&pick, &shared.devices()).cloned() } else { None };
                 match (&current, to) {
                     (Some(live), Some(d)) if live.uid.as_deref() != Some(d.uid.as_str()) => trouble.moving_to = Some(d),
                     _ => why = Some("output device changed".into()),
@@ -646,9 +817,16 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                 }
             }
         }
+        if why.is_none() && pick.device.is_none() && shared.route() == Route::Default && opening.as_mut().is_some_and(|o| o.default_moved()) {
+            why = Some("default output device changed".into());
+        }
+        let mut old_stream = None;
         if let Some(w) = &why {
             shared.health.mark_lost(w); // [rec] (default device changed / gone)
+            // Something newer is wanted: what is still being opened never plays.
+            opening.take().into_iter().chain(late.take()).for_each(Opening::abandon);
             if let Some(old) = current.take() {
+                old.seat.leave(); // it doesn't play from here on, however long closing it takes
                 // [sw-bugs] The picked device's stream died (or never played) right after it opened: that counts
                 // as a failed try, else a device that opens and stays silent was reopened for ever.
                 if !old.fallback && pick.device.is_some() && old.opened.elapsed() < SETTLED && old.uid.is_some() {
@@ -657,7 +835,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                         trouble.fail();
                     }
                 }
-                drop(old.stream); // stop the old callback before the new one starts
+                old_stream = Some(old.stream); // closed before the new one is opened
             }
             trouble.moving_to = None;
             // [sw-bugs] The new stream runs: not "stopped because nothing is loaded" (the idle clock starts again).
@@ -665,28 +843,70 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             idle = IdleGate::default();
         }
         let again = if pick.device.is_some() && trouble.failed > 0 { OPEN_RETRY } else { Duration::from_millis(500) };
-        if current.is_none() && (why.is_some() || last_try.elapsed() >= again) {
+        let mut got = None;
+        if current.is_none() && opening.is_none() && late.is_none() && (why.is_some() || last_try.elapsed() >= again) {
             last_try = Instant::now();
-            let mut r = open(&shared, &core, sr, want, trouble.refused);
-            if matches!(&r, Err(e) if e.picked) {
+            let o = Opening::start(&shared, &core, sr, want, trouble.refused, old_stream.take());
+            got = o.result(PATIENCE);
+            opening = Some(o);
+        } else if let Some(o) = &opening {
+            got = o.result(Duration::ZERO);
+            if got.is_none() && o.stalls() && o.closing() {
+                // The old stream doesn't close: it is silent, and the new one doesn't wait for it any longer.
+                let refused = o.stand_in;
+                opening.take().into_iter().for_each(Opening::abandon);
+                opening = Some(Opening::start(&shared, &core, sr, want, refused, None));
+            } else if got.is_none() && o.stalls() && !o.stand_in && late.is_none() && pick.device.is_some() && shared.route() == Route::Default {
+                // The picked device doesn't answer: another one plays now. If there is none, this one still may.
+                trouble.failed = OPEN_TRIES - 1;
                 trouble.fail();
-                if trouble.refused {
-                    r = open(&shared, &core, sr, want, true); // the last try failed: the default plays now
+                late = opening.take();
+                opening = Some(Opening::start(&shared, &core, sr, want, true, None));
+            }
+        }
+        if matches!(&got, Some(Err(e)) if e.picked) {
+            trouble.fail();
+            if trouble.refused {
+                // the last try failed: the default plays now
+                let o = Opening::start(&shared, &core, sr, want, true, None);
+                got = o.result(PATIENCE);
+                opening = Some(o);
+            }
+        }
+        if got.is_none() {
+            if let Some(r) = late.as_ref().and_then(|l| l.result(Duration::ZERO)) {
+                // It did open after all, and nothing plays in its place yet. (Or it failed: the stand-in goes on.)
+                match r {
+                    Ok(_) => {
+                        opening.take().into_iter().for_each(Opening::abandon);
+                        opening = late.take();
+                        trouble = Trouble::default();
+                        got = Some(r);
+                    }
+                    Err(_) => late = None,
                 }
             }
+        }
+        if let Some(r) = got {
+            let seat = opening.take().map(|o| o.seat);
             match r {
                 Ok((live, info)) => {
+                    late.take().into_iter().for_each(Opening::abandon);
                     let n = shared.opens.fetch_add(1, Ordering::SeqCst);
                     let mut i = shared.info.lock().unwrap_or_else(|e| e.into_inner());
                     let switches = if n == 0 { 0 } else { i.switches + 1 };
                     *i = OutputInfo { switches, last_event: why.clone().or(i.last_event.clone()), buffer_note: info.buffer_note.clone().or(shared.buffer.note()), ..info };
+                    drop(i);
                     shared.health.stream_opened(); // [rec]
+                    if let Some(e) = seat.and_then(|s| s.enter()) {
+                        shared.request_reopen(&e);
+                    }
                     current = Some(live);
                     clock.reset();
                 }
                 Err(OpenError { why: e, picked }) => {
                     // [sw-bugs] Nothing to stand in either: one more try of the picked device next time.
-                    if !picked && trouble.refused {
+                    if !picked && trouble.refused && late.is_none() {
                         trouble.refused = false;
                         trouble.failed = OPEN_TRIES - 1;
                     }
@@ -695,11 +915,19 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                     i.buffer_frames = None;
                     i.device_sample_rate = None;
                     i.resampling = false;
-                    i.error = Some(e);
+                    i.error = Some(late.as_ref().map_or(e, |l| l.slow()));
                     if why.is_some() {
                         i.last_event = why.clone();
                     }
                 }
+            }
+        } else if let Some(o) = late.as_ref().or(opening.as_ref()) {
+            // Still at it: the decks go on without sound, and the screen says what they wait for.
+            let slow = o.slow();
+            let mut i = shared.info.lock().unwrap_or_else(|e| e.into_inner());
+            if i.error.as_ref() != Some(&slow) {
+                let last_event = why.clone().or(i.last_event.clone());
+                *i = OutputInfo { switches: i.switches, last_event, error: Some(slow), ..Default::default() };
             }
         }
         {
@@ -725,7 +953,8 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             if plain && idle.due(&wake, after) && wake.suspend() {
                 if let Some(live) = &current {
                     // A paused stream sends no callbacks: the watchdog must not call that a stall.
-                    match live.stream.pause() {
+                    let s = live.stream.clone();
+                    match within(OPEN_STALL, move || s.pause()).unwrap_or(Err("no answer".into())) {
                         Ok(()) => shared.health.stream_paused(),
                         Err(_) => wake.resume(), // keeps running, as before
                     }
@@ -735,6 +964,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             wake.waker.wait(Duration::from_millis(100));
         }
     }
+    opening.into_iter().chain(late).for_each(Opening::abandon);
     drop(current);
 }
 
@@ -818,7 +1048,7 @@ struct Trouble {
     listed: bool,
     /// The user just picked this device: checked before the playing one is left.
     moving_to: Option<DeviceEntry>,
-    running: Option<(String, mpsc::Receiver<bool>)>,
+    running: Option<(String, mpsc::Receiver<bool>, Instant)>,
     next: Option<Instant>,
     wait: Duration,
 }
@@ -839,10 +1069,17 @@ impl Trouble {
     }
     /// Starts a check when one is due; its result once. Never waits: opening a sick device can take seconds.
     fn check(&mut self, shared: &Arc<OutputShared>, d: &DeviceEntry, sr: u32, frames: Option<u32>) -> Option<bool> {
-        if let Some((uid, rx)) = &self.running {
+        if let Some((uid, rx, since)) = &self.running {
             let ok = match rx.try_recv() {
                 Ok(ok) => ok,
-                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Empty) => {
+                    // No answer: it counts as one that won't open, until this check comes back after all.
+                    if self.moving_to.is_some() && since.elapsed() >= OPEN_STALL {
+                        self.failed = OPEN_TRIES;
+                        return Some(false);
+                    }
+                    return None;
+                }
                 Err(mpsc::TryRecvError::Disconnected) => false,
             };
             let same = *uid == d.uid;
@@ -882,7 +1119,7 @@ impl Trouble {
             }
         });
         if started.is_ok() {
-            self.running = Some((d.uid.clone(), rx));
+            self.running = Some((d.uid.clone(), rx, Instant::now()));
         }
         None
     }
@@ -894,7 +1131,7 @@ fn opens(shared: &OutputShared, uid: &str, sr: u32, want_frames: Option<u32>) ->
     let Some(dev) = Dev::by_uid(shared, uid) else { return false };
     let d = match dev {
         Dev::Fake(rig, d) => {
-            let ok = d.open == crate::output_fake::FakeOpen::Works;
+            let ok = rig.answer(&d.uid) == crate::output_fake::FakeOpen::Works;
             rig.note(crate::output_fake::FakeEvent::Probe(d.uid.clone(), ok));
             return ok;
         }
@@ -977,7 +1214,8 @@ impl Stream {
 }
 
 struct Live {
-    stream: Stream,
+    stream: Arc<Stream>,
+    seat: Seat,
     id: Option<String>,
     /// [audioout] CoreAudio UID of the device, and whether it stands in for a missing pick.
     uid: Option<String>,
@@ -997,6 +1235,7 @@ impl Dev {
     fn by_uid(shared: &OutputShared, uid: &str) -> Option<Dev> {
         use cpal::traits::{DeviceTrait, HostTrait};
         if let Some(r) = shared.rig.get() {
+            r.hang();
             return r.device(uid).map(|d| Dev::Fake(r.clone(), d));
         }
         cpal::default_host().output_devices().ok()?.find(|d| d.id().ok().is_some_and(|i| i.id() == uid)).map(Dev::Real)
@@ -1004,6 +1243,7 @@ impl Dev {
     fn system_default(shared: &OutputShared) -> Option<Dev> {
         use cpal::traits::HostTrait;
         if let Some(r) = shared.rig.get() {
+            r.hang();
             return r.default_device().map(|d| Dev::Fake(r.clone(), d));
         }
         cpal::default_host().default_output_device().map(Dev::Real)
@@ -1113,14 +1353,15 @@ fn stream_attempts(supported: &cpal::SupportedStreamConfig, sr: u32, want_frames
 }
 
 /// `refused`: the picked device won't open for now; the system default plays in its place.
-fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Option<u32>, refused: bool) -> Result<(Live, OutputInfo), OpenError> {
+/// On a thread of its own (`Opening`): any of these calls can hang in a driver.
+fn open(seat: &Seat, sr: u32, want_frames: Option<u32>, refused: bool) -> Result<(Live, OutputInfo), OpenError> {
     use cpal::traits::{DeviceTrait, HostTrait};
+    let shared = &seat.shared;
     let other = |why: String| OpenError { why, picked: false };
     if shared.test_no_device.load(Ordering::SeqCst) {
         return Err(other("no output device (test)".into()));
     }
     let route = shared.route();
-    core.take_blocking().set_bypass_fx(matches!(route, Route::External { .. }));
     // [audioout] The user's pick: that device (by UID or name) with its layout; when it is missing,
     // the system default with the plain headphone mix, and say so.
     let pick = shared.pick();
@@ -1182,14 +1423,16 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
     }
     let id = keyed(shared, &device);
     let uid = device.uid();
+    *seat.st.device.lock().unwrap_or_else(|e| e.into_inner()) = (id.clone(), name.clone());
+    let superseded = || other("another output was chosen meanwhile".into());
     let failed = |why: String| OpenError { why, picked };
-    let live = |stream: Stream| Live { stream, id: id.clone(), uid: uid.clone(), fallback: fallback.is_some(), follows, opened: Instant::now() };
+    let live = |stream: Stream| Live { stream: Arc::new(stream), seat: seat.clone(), id: id.clone(), uid: uid.clone(), fallback: fallback.is_some(), follows, opened: Instant::now() };
     let device = match device {
         Dev::Real(d) => d,
         Dev::Fake(rig, d) => {
             let (plan, channels, rate) = (plan_layout(layout, d.channels as usize), d.channels, d.rate);
             let frames = want_frames.unwrap_or(256);
-            let stream = crate::output_fake::FakeStream::open(rig, d, core.clone(), shared.clone(), plan, frames as usize).map_err(failed)?;
+            let stream = crate::output_fake::FakeStream::open(rig, d, seat.clone(), plan, frames as usize).map_err(failed)?;
             let info = OutputInfo {
                 device: name,
                 buffer_frames: Some(frames),
@@ -1210,6 +1453,9 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
     let fmt = supported.sample_format();
     let mut last_err = String::from("no attempt");
     for (dev_sr, mut bs, mut frames) in stream_attempts(&supported, sr, want_frames) {
+        if seat.gone() {
+            return Err(superseded());
+        }
         // [perf] High rates: never below the rate's minimum buffer.
         let mut note = None;
         if let (cpal::BufferSize::Fixed(f), cpal::SupportedBufferSize::Range { max, .. }) = (bs, supported.buffer_size()) {
@@ -1225,20 +1471,23 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
         let plan = plan_layout(layout, channels as usize);
         let split = pairs.is_none() && plan != (None, Some(0));
         let r = match (fmt, pairs.clone()) {
-            (cpal::SampleFormat::F32, None) if split => build_split::<f32>(&device, &config, core.clone(), sr, shared.clone(), plan),
-            (cpal::SampleFormat::I16, None) if split => build_split::<i16>(&device, &config, core.clone(), sr, shared.clone(), plan),
-            (cpal::SampleFormat::I32, None) if split => build_split::<i32>(&device, &config, core.clone(), sr, shared.clone(), plan),
-            (cpal::SampleFormat::F32, None) => build::<f32>(&device, &config, core.clone(), sr, shared.clone()),
-            (cpal::SampleFormat::I16, None) => build::<i16>(&device, &config, core.clone(), sr, shared.clone()),
-            (cpal::SampleFormat::I32, None) => build::<i32>(&device, &config, core.clone(), sr, shared.clone()),
-            (cpal::SampleFormat::F32, Some(p)) => build_ext::<f32>(&device, &config, core.clone(), sr, shared.clone(), p),
-            (cpal::SampleFormat::I16, Some(p)) => build_ext::<i16>(&device, &config, core.clone(), sr, shared.clone(), p),
-            (cpal::SampleFormat::I32, Some(p)) => build_ext::<i32>(&device, &config, core.clone(), sr, shared.clone(), p),
+            (cpal::SampleFormat::F32, None) if split => build_split::<f32>(&device, &config, seat.clone(), sr, plan),
+            (cpal::SampleFormat::I16, None) if split => build_split::<i16>(&device, &config, seat.clone(), sr, plan),
+            (cpal::SampleFormat::I32, None) if split => build_split::<i32>(&device, &config, seat.clone(), sr, plan),
+            (cpal::SampleFormat::F32, None) => build::<f32>(&device, &config, seat.clone(), sr),
+            (cpal::SampleFormat::I16, None) => build::<i16>(&device, &config, seat.clone(), sr),
+            (cpal::SampleFormat::I32, None) => build::<i32>(&device, &config, seat.clone(), sr),
+            (cpal::SampleFormat::F32, Some(p)) => build_ext::<f32>(&device, &config, seat.clone(), sr, p),
+            (cpal::SampleFormat::I16, Some(p)) => build_ext::<i16>(&device, &config, seat.clone(), sr, p),
+            (cpal::SampleFormat::I32, Some(p)) => build_ext::<i32>(&device, &config, seat.clone(), sr, p),
             (other, _) => return Err(failed(format!("unsupported sample format {other}"))),
         };
         match r {
             Ok(stream) => {
                 let stream = Stream::Real(stream);
+                if seat.gone() {
+                    return Err(superseded());
+                }
                 stream.play().map_err(failed)?;
                 let info = OutputInfo {
                     device: name,
@@ -1264,9 +1513,8 @@ fn open(shared: &Arc<OutputShared>, core: &SharedCore, sr: u32, want_frames: Opt
 fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    core: SharedCore,
+    seat: Seat,
     engine_sr: u32,
-    shared: Arc<OutputShared>,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
@@ -1279,19 +1527,24 @@ where
     } else {
         None
     };
-    let health = shared.health.clone(); // [rec]
-    let health_err = shared.health.clone();
+    let health = seat.shared.health.clone(); // [rec]
+    let health_err = seat.shared.health.clone();
+    let on_error = seat.clone();
     let mut clk = crate::health::CallbackClock::new(config.sample_rate);
     let mut dither = Dither::default();
     device
         .build_output_stream(
             *config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                if !seat.live() {
+                    data.fill(T::EQUILIBRIUM); // not let in yet, or not wanted any more
+                    return;
+                }
                 let frames = data.len() / ch.max(1);
                 clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
                 // try_lock: uncontended except for an instant during a device switch, and never
                 // blocks the audio thread. On contention we output one buffer of silence.
-                let mut guard = try_core(&core);
+                let mut guard = seat.take();
                 if let Some(c) = guard.as_deref_mut() {
                     c.set_device_latency(latency_of(info));
                 }
@@ -1354,7 +1607,7 @@ where
                         health_err.xruns.fetch_add(1, Ordering::Relaxed); // [rec]
                     }
                     K::RealtimeDenied | K::DeviceBusy => {}
-                    _ => shared.request_reopen(&format!("stream error: {e}")),
+                    _ => on_error.error(&format!("stream error: {e}")),
                 }
             },
             None,
@@ -1366,9 +1619,8 @@ where
 fn build_ext<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    core: SharedCore,
+    seat: Seat,
     engine_sr: u32,
-    shared: Arc<OutputShared>,
     pairs: Vec<usize>,
 ) -> Result<cpal::Stream, String>
 where
@@ -1392,17 +1644,22 @@ where
     } else {
         None
     };
-    let health = shared.health.clone(); // [rec]
-    let health_err = shared.health.clone();
+    let health = seat.shared.health.clone(); // [rec]
+    let health_err = seat.shared.health.clone();
+    let on_error = seat.clone();
     let mut clk = crate::health::CallbackClock::new(config.sample_rate);
     let mut dither = Dither::default();
     device
         .build_output_stream(
             *config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                if !seat.live() {
+                    data.fill(T::EQUILIBRIUM); // not let in yet, or not wanted any more
+                    return;
+                }
                 let frames = data.len() / ch.max(1);
                 clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
-                let mut guard = try_core(&core);
+                let mut guard = seat.take();
                 if let Some(c) = guard.as_deref_mut() {
                     c.set_device_latency(latency_of(info));
                 }
@@ -1471,7 +1728,7 @@ where
                         health_err.xruns.fetch_add(1, Ordering::Relaxed); // [rec]
                     }
                     K::RealtimeDenied | K::DeviceBusy => {}
-                    _ => shared.request_reopen(&format!("stream error: {e}")),
+                    _ => on_error.error(&format!("stream error: {e}")),
                 }
             },
             None,
@@ -1484,9 +1741,8 @@ where
 fn build_split<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    core: SharedCore,
+    seat: Seat,
     engine_sr: u32,
-    shared: Arc<OutputShared>,
     plan: (Option<usize>, Option<usize>),
 ) -> Result<cpal::Stream, String>
 where
@@ -1504,17 +1760,22 @@ where
     } else {
         None
     };
-    let health = shared.health.clone(); // [rec]
-    let health_err = shared.health.clone();
+    let health = seat.shared.health.clone(); // [rec]
+    let health_err = seat.shared.health.clone();
+    let on_error = seat.clone();
     let mut clk = crate::health::CallbackClock::new(config.sample_rate);
     let mut dither = Dither::default();
     device
         .build_output_stream(
             *config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                if !seat.live() {
+                    data.fill(T::EQUILIBRIUM); // not let in yet, or not wanted any more
+                    return;
+                }
                 let frames = data.len() / ch.max(1);
                 clk.begin(&health, Some(info.timestamp().playback.as_nanos()), frames); // [rec]
-                let mut guard = try_core(&core);
+                let mut guard = seat.take();
                 if let Some(c) = guard.as_deref_mut() {
                     c.set_device_latency(latency_of(info));
                 }
@@ -1570,7 +1831,7 @@ where
                         health_err.xruns.fetch_add(1, Ordering::Relaxed); // [rec]
                     }
                     K::RealtimeDenied | K::DeviceBusy => {}
-                    _ => shared.request_reopen(&format!("stream error: {e}")),
+                    _ => on_error.error(&format!("stream error: {e}")),
                 }
             },
             None,
@@ -1711,11 +1972,3 @@ impl Dither {
         }
     }
 }
-
-/// [crashproof] The audio thread's hold on the core: one atomic swap, never blocks. (A panic during a
-/// render unwinds through `catch_unwind` inside the guard's scope; the guard puts the core back.)
-#[inline]
-fn try_core(core: &SharedCore) -> Option<CoreGuard<'_>> {
-    core.take()
-}
-
