@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 8; // 8: loop_asked. 7: lean_db (the gain that leans on the limiter). [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
+pub const PE_ABI_VERSION: u32 = 10; // 10: loop_asked + per-channel levels & clip + master_clip + xf_assign, master_cue. 7: lean_db. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -166,11 +166,21 @@ pub struct PEDeckFrame {
     pub lean_db: f64,
     /// Beats asked for when the loop was cut short to fit before the end of the track (0 = it fits).
     pub loop_asked: f64,
+    /// [H4] Pre-fader, post-Trim/EQ/Filter/ColorFX stereo peak levels [l, r].
+    pub level: [f32; 2],
+    /// Crossfader assignment: 0 = A, 1 = THRU, 2 = B.
+    pub xf_assign: u8,
+    /// [H4] Pre-fader channel clip flag (peak >= 1.0 or true-peak > 0 dBTP).
+    pub clip: bool,
+    pub _pad_xf: [u8; 6],
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
 pub const PE_DECKS: usize = perform_engine::command::DECKS;
-/// [fx] Channel value of the master bus in FX commands and `pe_fx_json` (decks are 0..PE_DECKS-1).
+/// [fx] Channel values of crossfader sides, sampler, and master bus in FX commands and `pe_fx_json` (decks are 0..PE_DECKS-1).
+pub const PE_FX_CF_A: u8 = perform_engine::fx::CF_A;
+pub const PE_FX_CF_B: u8 = perform_engine::fx::CF_B;
+pub const PE_FX_SAMPLER: u8 = perform_engine::fx::SAMPLER;
 pub const PE_FX_MASTER: u8 = perform_engine::fx::MASTER;
 
 #[repr(C)]
@@ -196,6 +206,11 @@ pub struct PEFrame {
     pub host_time: f64,
     /// Increments on every audio buffer.
     pub seq: u64,
+    /// Pre-Master-Volume master bus routed into the headphone cue bus.
+    pub master_cue: bool,
+    /// [H4] Master clip flag (peak >= 1.0 or true-peak > 0 dBTP).
+    pub master_clip: bool,
+    pub _pad_mix: [u8; 6],
 }
 
 /// Command kinds for `pe_command` (the command table in DESIGN.md, in order).
@@ -224,6 +239,7 @@ pub mod kind {
     pub const LOOP: i32 = 22;
     pub const EJECT: i32 = 23;
     pub const TRIM: i32 = 24;
+    pub const MASTER_CUE: i32 = 25;
 }
 
 /// A typed command without JSON. Field use per kind is documented in the header.
@@ -562,13 +578,15 @@ pub fn to_command(c: &PECommand) -> Result<Command, String> {
                 0 => HotcueAction::Set,
                 1 => HotcueAction::Trigger,
                 2 => HotcueAction::Clear,
-                a => return Err(format!("hotcue action must be 0..2, got {a}")),
+                3 => HotcueAction::Release,
+                a => return Err(format!("hotcue action must be 0..3, got {a}")),
             },
             seconds: if v.is_nan() { None } else { Some(v) },
         },
         LOOP => Command::Loop { deck: d()?, beats: v },
         EJECT => Command::Eject { deck: d()? },
         TRIM => Command::Trim { deck: d()?, db: v, knob: false },
+        MASTER_CUE => Command::MasterCue { on },
         k => return Err(format!("unknown command kind {k}")),
     })
 }
@@ -651,6 +669,10 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             heard_rate: d.heard_rate,
             loop_asked: if d.loop_start.is_nan() { 0.0 } else { d.loop_asked },
             lean_db: d.lean_db,
+            level: s.channel_levels[i],
+            xf_assign: d.xf_assign,
+            clip: s.channel_clip[i],
+            _pad_xf: [0; 6],
         }
     };
     PEFrame {
@@ -668,6 +690,9 @@ pub fn to_frame(f: &Frame) -> PEFrame {
         time: s.time,
         host_time: if s.host_ticks == 0 { 0.0 } else { host_seconds(s.host_ticks) },
         seq: s.seq,
+        master_cue: s.master_cue,
+        master_clip: s.master_clip,
+        _pad_mix: [0; 6],
     }
 }
 

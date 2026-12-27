@@ -157,17 +157,26 @@ enum PerfS {
     static var moreHelp: String { t("moreHelp", "Show hot cues and loops") }
     static var lessHelp: String { t("lessHelp", "Hide hot cues and loops") }
     static var tempoTitle: String { t("tempo", "TEMPO") }
-    static func tempoHelp(_ range: Int) -> String { t("tempoHelp", "Tempo fader (±{r}%): down = faster, like a CDJ. Drag or scroll; double-click resets. Controller: the pitch fader", ["r": range]) }
+    static func tempoHelp(_ range: Int) -> String {
+        let r = range >= 100 ? "WIDE (±100%)" : "±\(range)%"
+        return t("tempoHelp2", "Tempo fader ({r}): down = faster, like a CDJ. Drag or scroll; double-click resets. Controller: the pitch fader", ["r": r])
+    }
     static var tempoResetTitle: String { t("tempoReset", "RST") }
     static var tempoResetHelp: String { t("tempoResetHelp", "Tempo reset: returns tempo to 0% (original BPM) and turns off sync. Drag the tempo fader back through 0% to pick up again.") }
     static var loopTitle: String { t("loopTitle", "LOOP") }
-    static func loopHelp(_ n: Int) -> String { t("loopHelp", "Loop {n} beats from the nearest beat (click again to leave it). Controller: pads in Loop mode", ["n": n]) }
+    static func loopHelp(_ n: Int) -> String { t("loopHelp", "Loop {n} beats (snapped to the beat when Quantize is on; click again to leave). Right-click for Active Loop. Controller: pads in Loop mode", ["n": n]) }
+    static var loopHalveTitle: String { t("loopHalve", "½×") }
+    static var loopDoubleTitle: String { t("loopDouble", "2×") }
+    static var loopHalveHelp: String { t("loopHalveHelp", "Halve the active loop length (½×). Controller: LOOP ½× / CUE/LOOP CALL ◄") }
+    static var loopDoubleHelp: String { t("loopDoubleHelp", "Double the active loop length (2×). Controller: LOOP 2× / CUE/LOOP CALL ►") }
+    static var activeLoopSet: String { t("activeLoopSet", "Set as Active Loop") }
+    static var activeLoopClear: String { t("activeLoopClear", "Clear Active Loop") }
     static var exitTitle: String { t("exit", "EXIT") }
     static func loopExitKey(_ beats: String) -> String { t("loopExitKey", "LOOP {n} · EXIT", ["n": beats]) }
-    static var loopExitHelp: String { t("loopExitHelp", "Leave the loop") }
+    static var loopExitHelp: String { t("loopExitHelp", "Leave the loop. Right-click to set or clear Active Loop. Controller: RELOOP/EXIT") }
     static var noLoop: String { t("noLoop", "No loop is playing") }
     static var loopNoBPM: String { t("loopNoBPM", "Loops are counted in beats: this track has no BPM") }
-    static func padSetHelp(_ n: String, _ at: String) -> String { t("padSet", "Hot cue {n} at {at}: jump there and play. Shift-click or right-click to clear. Controller: pad {n} in Hot Cue mode", ["n": n, "at": at]) }
+    static func padSetHelp(_ n: String, _ at: String) -> String { t("padSet", "Hot cue {n} at {at}: jump and play (or hold to gate-play while paused). Shift-click or right-click to clear. Controller: pad {n} in Hot Cue mode", ["n": n, "at": at]) }
     static func padEmptyHelp(_ n: String) -> String { t("padEmpty", "Hot cue {n}: click to save this spot. Controller: pad {n} in Hot Cue mode", ["n": n]) }
     static func clearPad(_ n: String) -> String { t("clearPad", "Clear hot cue {n}", ["n": n]) }
     static var clearPadHelp: String { t("clearPadHelp", "Clear this hot cue (Undo brings it back)") }
@@ -185,9 +194,9 @@ enum PerfS {
     static var filter: String { t("filter", "FILTER") }
     static func eqHelp(_ b: EQBand, _ d: Int) -> String {
         switch b {
-        case .high: return t("eqHi", "Deck {d} highs (hats, air): drag or scroll; double-click = flat; right-click: EQ or isolator", ["d": deck(d)])
-        case .mid: return t("eqMid", "Deck {d} mids (vocals, synths): drag or scroll; double-click = flat; right-click: EQ or isolator", ["d": deck(d)])
-        case .low: return t("eqLow", "Deck {d} lows (kick, bass): drag or scroll; double-click = flat; right-click: EQ or isolator. Controller: LOW knob", ["d": deck(d)])
+        case .high: return t("eqHi", "Deck {d} highs (hats, air): drag or scroll; double-click = flat; right-click: DJ EQ (cuts to −26 dB) or isolator (cuts to silence)", ["d": deck(d)])
+        case .mid: return t("eqMid", "Deck {d} mids (vocals, synths): drag or scroll; double-click = flat; right-click: DJ EQ (cuts to −26 dB) or isolator (cuts to silence)", ["d": deck(d)])
+        case .low: return t("eqLow", "Deck {d} lows (kick, bass): drag or scroll; double-click = flat; right-click: DJ EQ (cuts to −26 dB) or isolator (cuts to silence). Controller: LOW knob", ["d": deck(d)])
         }
     }
     nonisolated static func eqDB(_ v: Double) -> String { eqDB(v, isolator: true) }
@@ -200,10 +209,29 @@ enum PerfS {
     }
     static func filterHelp(_ d: Int) -> String { t("filterHelp", "Deck {d} filter: left = low-pass, right = high-pass, middle = off. Click its name for resonance, width and drive. Controller: FILTER knob", ["d": deck(d)]) }
     static var trim: String { t("trim", "Trim") }
-    static func trimHelp(_ d: Int) -> String { t("trimHelp", "Deck {d} gain: chosen automatically so every track is equally loud. Drag to change it for this track; double-click goes back to automatic. Controller: TRIM or GAIN knob", ["d": deck(d)]) }
+    static func trimHelp(_ d: Int) -> String { t("trimHelp", "Deck {d} gain (−∞ to +9 dB): chosen automatically so every track is equally loud. Drag to change it for this track; double-click goes back to automatic. Controller: TRIM or GAIN knob", ["d": deck(d)]) }
     /// The trim's help for a track whose automatic gain goes past what its peaks allow.
     static func trimHelp(_ d: Int, lean: Double) -> String {
         lean < 0.05 ? trimHelp(d) : trimHelp(d) + "\n" + t("trimLean", "This track is dynamic: {n} dB of its gain leans on the limiter, which takes its loudest peaks.", ["n": String(format: "%.1f", lean)])
+    }
+    /// Matches perform/engine/src/dsp.rs `trim_from_knob`: 0 → −60 dB (mute), 0.5 → 0 dB, 1 → +9 dB.
+    nonisolated static func trimFromKnob(_ v: Double) -> Double {
+        let x = min(max(v, 0), 1)
+        if x >= 0.5 { return (x - 0.5) * 18.0 }
+        if x >= 0.1 { return -36.0 * (0.5 - x) / 0.4 }
+        return -36.0 - 24.0 * (0.1 - x) / 0.1
+    }
+    /// Inverse of `trimFromKnob`: dB → knob 0...1.
+    nonisolated static func trimToKnob(_ db: Double) -> Double {
+        if !db.isFinite && db < 0 || db <= -60.0 { return 0.0 }
+        if db >= 0.0 { return min(max(0.5 + db / 18.0, 0.5), 1.0) }
+        if db >= -36.0 { return min(max(0.5 + (db / 36.0) * 0.4, 0.1), 0.5) }
+        return min(max(0.1 * (1.0 - (-36.0 - db) / 24.0), 0.0), 0.1)
+    }
+    /// The track's whole gain: the automatic part plus the knob's (or −∞ at bottom).
+    nonisolated static func trimReadout(autoDb: Double, knob: Double) -> String {
+        if knob <= 0.005 { return "−∞" }
+        return gainDB(autoDb + trimFromKnob(knob))
     }
     /// The track's whole gain: the automatic part plus the knob's.
     nonisolated static func gainDB(_ db: Double) -> String {
@@ -240,12 +268,14 @@ enum PerfS {
         if abs(v - 0.5) < 0.02 { return off }
         return v < 0.5 ? String(format: "LP %.0f%%", (0.5 - v) * 200) : String(format: "HP %.0f%%", (v - 0.5) * 200)
     }
-    static func volumeHelp(_ d: Int) -> String { t("volumeHelp", "Deck {d} volume: drag, scroll or click where you want it; double-click the cap brings it down to 80, never up. Controller: deck {d} volume fader", ["d": deck(d)]) }
-    static var masterMeterHelp: String { t("masterMeterHelp", "Master level (what the crowd would hear)") }
+    static func volumeHelp(_ d: Int) -> String { t("volumeHelp", "Deck {d} volume: drag or scroll; double-click resets to unity (100%); right-click for fader curve. Controller: deck {d} channel fader", ["d": deck(d)]) }
+    static func xfAssignHelp(_ d: Int) -> String { t("xfAssignHelp", "Crossfader assign for deck {d}: A = left side, T = thru (bypasses crossfader), B = right side. Controller: crossfader assign switch", ["d": deck(d)]) }
+    static func channelMeterHelp(_ d: Int) -> String { t("channelMeterHelp", "Deck {d} level (pre-fader, post-Trim/EQ/Filter/Color FX). Click CLIP LED to clear", ["d": deck(d)]) }
+    static var masterMeterHelp: String { t("masterMeterHelp", "Master level (what the crowd would hear). Click CLIP LED to clear") }
     static var cueMeterHelp: String { t("cueMeterHelp", "Cue level (what you hear in phones from cued decks)") }
     static var cueShort: String { t("cueShort2", "CUE") }
     static var mixShort: String { t("mixShort", "MIX") }
-    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = deck 1, right = deck 2, middle = both. Double-click the cap to center it (not from either end). Controller: crossfader") }
+    static var crossfaderHelp: String { t("crossfaderHelp", "Crossfader: left = side A, right = side B, middle = both. Double-click centers it; right-click for curve, reverse, or thru. Controller: crossfader") }
     static func crossfaderText(_ v: Double) -> String {
         let a = performDeckLetter(0), b = performDeckLetter(1)
         if abs(v - 0.5) < 0.02 { return "\(a) + \(b)" }
@@ -254,14 +284,16 @@ enum PerfS {
     static var master: String { t("master", "MASTER") }
     static var phones: String { t("phones", "PHONES") }
     static var cueMix: String { t("cueMix", "CUE MIX") }
-    static var masterHelp: String { t("masterHelp", "Master volume. Controller: MASTER") }
+    static var masterCue: String { t("masterCue", "M.CUE") }
+    static var masterCueHelp: String { t("masterCueHelp", "Master cue: route the pre-volume master bus into your headphone cue. Controller: MASTER CUE") }
+    static var masterHelp: String { t("masterHelp", "Master volume (speakers / recording; headphone master stays at full level). Controller: MASTER") }
     static var phonesHelp: String { t("phonesHelp", "Headphone volume. Controller: headphone volume knob") }
-    static var cueMixHelp: String { t("cueMixHelp", "Cue mix (Blend mode): left = only the cued decks, right = only the master") }
+    static var cueMixHelp: String { t("cueMixHelp", "Cue mix: balances cue and master in your headphones (works in both Blend and Split Mono). Controller: MIXING knob") }
     nonisolated static func cueMixText(_ v: Double) -> String { String(format: "%.0f/%.0f", (1 - v) * 100, v * 100) }
     static var phonesMode: String { t("phonesMode", "PHONES") }
     static var blend: String { t("blend", "Blend") }
     static var split: String { t("split", "Split") }
-    static var modeHelp: String { t("modeHelp", "Headphones: Blend mixes cue and master (by Cue mix); Split puts the cue in your left ear and the master in your right. Controller: SHIFT + headphone button") }
+    static var modeHelp: String { t("modeHelp", "Headphones: Blend mixes cue and master (constant-power); Split puts cue in your left ear and master in your right (balanced by Cue mix). Controller: SHIFT + headphone button") }
 
     // MARK: browser
     static var colTitle: String { t("colTitle", "Title") }

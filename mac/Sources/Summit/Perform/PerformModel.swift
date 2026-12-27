@@ -35,7 +35,7 @@ struct PerformDecks: RandomAccessCollection {
     @Observable final class Box {
         /// The deck without its knob values (those stay at their defaults here).
         var value = PerformDeckUI()
-        var volume = 0.8
+        var volume = 1.0
         var eqHigh = 0.5
         var eqMid = 0.5
         var eqLow = 0.5
@@ -147,7 +147,7 @@ struct PerformDeckUI: Equatable {
     var effectiveBPM: Double?
     var rate = 1.0
     var pitch = 0.0
-    var pitchRange = 8.0
+    var pitchRange = 6.0
     var cuePoint = 0.0
     var hotcues = PerformHotCues()
     var loopBeats: Double?
@@ -155,7 +155,8 @@ struct PerformDeckUI: Equatable {
     var loopAsked: Double?
     /// The loop running is the one the `beats` key starts: that key lights, and switches it off again.
     func isLooping(_ beats: Double) -> Bool { loopBeats != nil && (loopBeats == beats || loopAsked == beats) }
-    var volume = 0.8
+    var volume = 1.0
+    var xfAssign: CrossfaderSide = .a
     var eqHigh = 0.5, eqMid = 0.5, eqLow = 0.5
     /// The gain knob (0.5 = automatic gain alone) and the automatic part, dB.
     var trim = 0.5
@@ -184,6 +185,7 @@ struct PerformMixerUI: Equatable {
     var phones = 0.8
     var cueMix = 0.5
     var mode: HeadphoneMode = .blend
+    var masterCue = false
 }
 
 struct PerformOutputInfo: Equatable {
@@ -315,7 +317,7 @@ final class PerformModel {
     private(set) var shake = Array(repeating: 0, count: PerformModel.maxDecks)
     /// [fourdeck] Beat jump size per deck, in beats (the ◀ n ▶ control; cycles through `jumpSizes`).
     var jumpBeats = Array(repeating: 4.0, count: PerformModel.maxDecks)
-    static let jumpSizes: [Double] = [1, 2, 4, 8, 16, 32]
+    static let jumpSizes: [Double] = [1.0 / 16, 1.0 / 8, 1.0 / 4, 1.0 / 2, 1, 2, 4, 8, 16, 32, 64]
     @ObservationIgnored private var faderRefusedAt = Array(repeating: 0.0, count: PerformModel.maxDecks)
     /// Software tempo-fader soft-takeover (pickup) state per deck.
     @ObservationIgnored var pitchFaderPos = Array(repeating: 0.0, count: PerformModel.maxDecks)
@@ -476,6 +478,7 @@ final class PerformModel {
             }
             // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
             out.attach(engine: e)
+            sendDeckPrefs()
             audioOn = true
             SamplerModel.shared.engineStarted(e)   // [sampler]
             CtlModel.shared.engineStarted(e)   // Controllers agent: the user's saved controller map
@@ -747,6 +750,7 @@ final class PerformModel {
         for d in 0..<Self.maxDecks {
             let x = f.deck(d)
             if x.isPlaying { moving = true }
+            if max(x.level.left, x.level.right) > 0.0005 { moving = true }
             let p = x.position
             if !(abs(p - lastPositions[d]) <= 1e-4) && !(p.isNaN && lastPositions[d].isNaN) { moving = true }
             lastPositions[d] = p
@@ -858,11 +862,12 @@ final class PerformModel {
             }
             n.loopAsked = x.loopAsked
             n.volume = held("vol\(d)") ? old.volume : x.volume
+            n.xfAssign = held("xfa\(d)") ? old.xfAssign : x.xfAssign
             n.eqHigh = held("hi\(d)") ? old.eqHigh : x.eqHigh
             n.eqMid = held("mid\(d)") ? old.eqMid : x.eqMid
             n.eqLow = held("low\(d)") ? old.eqLow : x.eqLow
             n.filter = held("flt\(d)") ? old.filter : x.filter
-            n.trim = held("trim\(d)") ? old.trim : (min(max(x.trimDb / 24 + 0.5, 0), 1) * 1e6).rounded() / 1e6
+            n.trim = held("trim\(d)") ? old.trim : (PerfS.trimToKnob(x.trimDb) * 1e6).rounded() / 1e6
             n.autoGainDb = ((x.gainDb - x.trimDb) * 100).rounded() / 100
             let lean = (x.leanDb * 10).rounded() / 10
             if decks.knobs(d).peekLean() != lean { decks.knobs(d).leanDb = lean }
@@ -885,6 +890,7 @@ final class PerformModel {
         m.phones = held("phones") ? mixerNow.phones : f.headphoneVolume
         m.cueMix = held("cuemix") ? mixerNow.cueMix : f.cueMix
         m.mode = f.headphoneMode
+        m.masterCue = held("mcue") ? mixerNow.masterCue : f.masterCue
         if m != mixerNow { publishMixer(m); updateReference(); discreteChanged = true }
         updateOnAir()
     }
@@ -917,7 +923,21 @@ final class PerformModel {
         }
         if let p = doubled[d], new.status == .ready, new.loadGen != trackGen[d] { adoptDoubled(d, p, gen: new.loadGen) }
         if new.hotcues != old.hotcues || new.cuePoint != old.cuePoint { scheduleCueSave(d) }
-        if new.playing != old.playing || new.volume != old.volume || new.status != old.status { updateReference() }
+        if new.playing != old.playing || new.volume != old.volume || new.status != old.status || new.xfAssign != old.xfAssign { updateReference() }
+    }
+
+    /// Effective crossfader gain for deck `d`, honoring its `xfAssign` (A / THRU / B) plus reverse / disable.
+    private func crossfaderGain(for d: Int) -> Double {
+        let ao = AudioOutputModel.shared
+        let side = decks[d].xfAssign
+        if ao.crossfaderDisable || side == .thru { return 1.0 }
+        let raw = min(max(mixerNow.crossfader, 0), 1)
+        let x = ao.crossfaderReverse ? 1.0 - raw : raw
+        switch side {
+        case .thru: return 1.0
+        case .a: return x <= 0.5 ? 1.0 : max(cos((x - 0.5) * .pi), 0)
+        case .b: return x >= 0.5 ? 1.0 : max(cos((0.5 - x) * .pi), 0)
+        }
     }
 
     /// How much of deck `d` its fader and the crossfader let through, 0...1. With the XDJ-AZ mixing, its faders decide and
@@ -955,7 +975,8 @@ final class PerformModel {
         var bestGain = 0.0
         // Only decks on screen: "Green = fits deck D" beside A and B alone says nothing.
         for d in 0..<deckCount where decks[d].playing && decks[d].loaded {
-            let g = heardGain(d) * decks.knobs(d).peek(.volume)
+            let xf = crossfaderGain(for: d)
+            let g = decks.knobs(d).peek(.volume) * decks.knobs(d).peek(.volume) * xf
             if best == nil || g > bestGain { best = d; bestGain = g }
         }
         if best == nil, let l = lastLoaded, l < deckCount, decks[l].loaded { best = l }
@@ -978,7 +999,11 @@ final class PerformModel {
     @ObservationIgnored private var lastHeard = 0.0
     /// [swperf] The decks the room hears: playing with the fader up and the crossfader not fully away.
     func audibleDecks() -> [Int] {
-        (0..<Self.maxDecks).filter { decks[$0].playing && trackIDs[$0] != nil && heardGain($0) > 0.1 }
+        return (0..<Self.maxDecks).filter { d in
+            guard decks[d].playing, trackIDs[d] != nil else { return false }
+            let xf = crossfaderGain(for: d)
+            return decks.knobs(d).peek(.volume) * xf > 0.1
+        }
     }
 
     func slowTick() {
@@ -1123,7 +1148,7 @@ final class PerformModel {
                 if !ready.isPlaying, !engine.snapshot().deck(d).isPlaying {
                     // (Exactly where it was saved, whatever Quantize says; the deck goes there.)
                     if let cue = saved.cuePoint { try? engine.send(json: #"{"type":"set_cue","deck":\#(d),"seconds":\#(cue)}"#) }
-                    if let at = seekTo ?? (saved.cuePoint == nil ? 0 : nil) { engine.trySend(.seek(deck: d, seconds: at)) }
+                    if let at = seekTo ?? saved.cuePoint { engine.trySend(.seek(deck: d, seconds: at)) }
                     if play { engine.trySend(.play(deck: d)) }
                 }
                 self.savedCues[d] = saved
@@ -1569,8 +1594,17 @@ final class PerformModel {
 
     func cycleJump(_ d: Int) {
         guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
-        let i = Self.jumpSizes.firstIndex(of: jumpBeats[d]) ?? 2
+        let i = Self.jumpSizes.firstIndex { abs($0 - jumpBeats[d]) < 1e-6 } ?? 6
         jumpBeats[d] = Self.jumpSizes[(i + 1) % Self.jumpSizes.count]
+    }
+    func sendDeckPrefs() {
+        guard let engine else { return }
+        let f = PerformFocus.shared
+        try? engine.send(json: #"{"type":"hotcue_gate","on":\#(f.hotcueGate)}"#)
+        try? engine.send(json: #"{"type":"auto_cue","mode":"\#(f.autoCue.rawValue)"}"#)
+        for d in 0..<8 {
+            try? engine.send(json: #"{"type":"vinyl_times","deck":\#(d),"touch":\#(f.vinylBrake),"release":\#(f.vinylStart),"brake":\#(f.vinylBrake),"start":\#(f.vinylStart)}"#)
+        }
     }
     func setPFL(_ d: Int, _ on: Bool) { guard Self.isDeck(d) else { return }; send(.pfl(deck: d, on: on)) }
     func setKeylock(_ d: Int, _ on: Bool) { guard Self.isDeck(d) else { return }; send(.keylock(deck: d, on: on)) }
@@ -1601,6 +1635,21 @@ final class PerformModel {
         send(.loop(deck: d, beats: decks[d].isLooping(beats) ? 0 : beats))
     }
 
+    func halveLoop(_ d: Int) {
+        guard Self.isDeck(d), let b = decks[d].loopBeats, b > 0 else { return }
+        send(.loop(deck: d, beats: max(b / 2, 1.0 / 64.0)))
+    }
+
+    func doubleLoop(_ d: Int) {
+        guard Self.isDeck(d), let b = decks[d].loopBeats, b > 0 else { return }
+        send(.loop(deck: d, beats: min(b * 2, 64.0)))
+    }
+
+    func setActiveLoop(_ d: Int, on: Bool) {
+        guard Self.isDeck(d), let engine else { return }
+        try? engine.send(json: #"{"type":"active_loop","deck":\#(d),"on":\#(on)}"#)
+    }
+
     func hotcue(_ d: Int, _ i: Int) {
         guard Self.isDeck(d), Self.isPad(i) else { return }   // [crashproof] deck index from UI, controller or engine
         let wasEmpty = decks[d].hotcues[i] == nil && decks[d].loaded
@@ -1608,6 +1657,11 @@ final class PerformModel {
         if !wasEmpty { player?.pause() }
         // Setting a pad is undoable (⌘Z clears it again; redo sets it back where it was).
         if wasEmpty { registerHotcueUndo(d, i, restore: nil) }
+    }
+
+    func releaseHotcue(_ d: Int, _ i: Int) {
+        guard Self.isDeck(d), Self.isPad(i) else { return }
+        send(.hotcue(deck: d, index: i, action: .release))
     }
 
     func clearHotcue(_ d: Int, _ i: Int) {
@@ -1717,11 +1771,21 @@ final class PerformModel {
         let x = abs(v - 0.5) < 0.012 ? 0.5 : v
         decks[d].filter = x; hold("flt\(d)"); engine?.trySend(.filter(deck: d, value: x))
     }
-    /// The gain knob: ±12 dB on top of the automatic gain; the middle is automatic.
+    /// The gain knob: −∞ .. +9 dB on top of the automatic gain; the middle (0.5) is automatic (0 dB).
     func setTrim(_ d: Int, _ v: Double) {
         guard Self.isDeck(d) else { return }
         let x = abs(v - 0.5) < 0.012 ? 0.5 : v
-        decks[d].trim = x; hold("trim\(d)"); engine?.trySend(.trim(deck: d, db: (x - 0.5) * 24))
+        decks[d].trim = x; hold("trim\(d)"); engine?.trySend(.trim(deck: d, db: PerfS.trimFromKnob(x)))
+    }
+    func setCrossfaderAssign(_ d: Int, _ side: CrossfaderSide) {
+        guard Self.isDeck(d) else { return }
+        decks[d].xfAssign = side; hold("xfa\(d)")
+        try? engine?.send(json: #"{"type":"crossfader_assign","deck":\#(d),"side":"\#(side.jsonName)"}"#)
+        updateReference()
+    }
+    func setMasterCue(_ on: Bool) {
+        var m = mixerNow; m.masterCue = on; publishMixer(m); hold("mcue")
+        engine?.trySend(.masterCue(on))
     }
     func setCrossfader(_ v: Double) {
         let x = abs(v - 0.5) < 0.012 ? 0.5 : v

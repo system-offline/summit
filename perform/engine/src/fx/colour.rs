@@ -178,7 +178,11 @@ impl ColourFx {
     pub fn set_param(&mut self, k: ColourKind, v: f64) {
         self.param_by[k.index()] = v.clamp(0.0, 1.0);
         if k == self.kind {
-            self.param.set(v.clamp(0.0, 1.0) as f32);
+            let t = v.clamp(0.0, 1.0) as f32;
+            self.param.set(t);
+            if !self.warm && self.amt.value == 0.0 {
+                self.param.value = t;
+            }
         }
     }
 
@@ -224,6 +228,7 @@ impl ColourFx {
         }
         if self.warm || self.amt.value != self.amt.target {
             self.amt.value = self.amt.target;
+            self.param.value = self.param.target;
             (self.warm, self.tail) = (false, false);
             self.dj.settle();
         }

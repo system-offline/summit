@@ -32,8 +32,8 @@ fn track(sr: u32, secs: f64, f0: f64) -> Track {
     Track::from_samples(s, sr, Some(120.0))
 }
 
-/// A core where the headphone output equals the master bus exactly: cue mix = master only, phones
-/// at unity, blend. Deck A plays, deck B is cued (PFL) but faded out of the master.
+/// A core with deck A playing into the master bus and deck B cued (PFL) but faded out of the master.
+/// `record_offline` compares the recorded master tap against `Core::render_split`'s master output.
 fn core_master_out(sr: u32) -> (Core, crate::core::CoreHandle) {
     let (mut core, mut h) = Core::new(sr);
     core.set_measure(false);
@@ -106,9 +106,10 @@ fn record_offline(fmt: Format, cue: bool, dir: &Path) -> (Vec<f32>, RecordingInf
     while total < 3 * sr as usize {
         let n = sizes[i % sizes.len()];
         i += 1;
-        let mut buf = vec![0f32; 2 * n];
-        core.render(&mut buf);
-        reference.extend_from_slice(&buf);
+        let mut phones = vec![0f32; 2 * n];
+        let mut master = vec![0f32; 2 * n];
+        core.render_split(&mut phones, &mut master);
+        reference.extend_from_slice(&master);
         total += n;
         if i % 50 == 0 {
             std::thread::sleep(Duration::from_millis(3)); // let the writer run concurrently

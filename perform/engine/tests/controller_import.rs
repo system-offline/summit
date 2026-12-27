@@ -82,9 +82,10 @@ fn imports_a_rekordbox_csv() {
     let un: Vec<_> = r.map.unmapped.iter().map(|u| u.function.as_str()).collect();
     assert!(m.inputs.iter().any(|b| b.midi == "90 40" && b.action == "deck.slip_toggle"));
     assert!(m.inputs.iter().any(|b| b.midi == "97 30" && b.action == "sampler.pad" && b.deck == Some(0)));
-    assert!(un.contains(&"ChannelLevel"));
+    assert!(!un.contains(&"ChannelLevel"));
     assert!(!un.iter().any(|u| u.starts_with("Disabled")));
     // LEDs.
+    assert!(m.outputs.iter().any(|l| l.midi == "B0 02" && l.state == "deck.level" && l.deck == Some(0)));
     assert!(m.outputs.iter().any(|l| l.midi == "91 0B" && l.state == "deck.playing" && l.deck == Some(1)));
     assert!(m.outputs.iter().any(|l| l.midi == "9F 00" && l.state == "deck.loaded"));
     assert!(m.outputs.iter().any(|l| l.midi == "97 00" && l.state == "deck.hotcue"));

@@ -10,6 +10,12 @@ import SwiftUI
     static let shared = PerformFocus()
     static let controlsKey = "perform.focus.controls", mixKey = "perform.focus.mix", sidebarWasKey = "perform.focus.sidebarWas"
     static let lanesKey = "perform.focus.lanes"
+    static let hotcueGateKey = "perform.deck.hotcueGate", autoCueKey = "perform.deck.autoCue"
+    static let vinylBrakeKey = "perform.deck.vinylBrake", vinylStartKey = "perform.deck.vinylStart"
+
+    /// Auto-Cue on track load: skip leading silence automatically when no saved cue exists.
+    enum AutoCue: String, CaseIterable, Sendable { case firstAudio = "first_audio", firstBeat = "first_beat", off = "off" }
+    static let vinylSpeedSteps: [Double] = [0.0, 0.3, 0.7, 1.4]
 
     /// Which mixer view Perform shows. Only the user changes it: controllers coming and going don't.
     enum Hide: Int, CaseIterable, Sendable { case show = 1, hide = 2 }   // (0 was "when a controller is connected": as if never set)
@@ -40,6 +46,15 @@ import SwiftUI
     var hideOverride: Bool?
     var mixOverride: Bool? { didSet { if mixOverride != oldValue { ShellPrefs.focusChanged() } } }
 
+    /// Hot Cue Gate playback while paused (rekordbox Performance mode default: on).
+    var hotcueGate: Bool { didSet { if hotcueGate != oldValue { FastPrefs.store.set(hotcueGate, forKey: Self.hotcueGateKey); PerformModel.shared.sendDeckPrefs() } } }
+    /// Auto-Cue mode on track load (App default: First audio −60 dB).
+    var autoCue: AutoCue { didSet { if autoCue != oldValue { FastPrefs.store.set(autoCue.rawValue, forKey: Self.autoCueKey); PerformModel.shared.sendDeckPrefs() } } }
+    /// Vinyl platter brake / touch stop time in seconds (0 = instant CDJ).
+    var vinylBrake: Double { didSet { if vinylBrake != oldValue { FastPrefs.store.set(vinylBrake, forKey: Self.vinylBrakeKey); PerformModel.shared.sendDeckPrefs() } } }
+    /// Vinyl platter start / release ramp time in seconds (0 = instant CDJ).
+    var vinylStart: Double { didSet { if vinylStart != oldValue { FastPrefs.store.set(vinylStart, forKey: Self.vinylStartKey); PerformModel.shared.sendDeckPrefs() } } }
+
     /// Never touched: External Hardware (`EXT MIXER`) mode in the app (software mixer and tempo sliders folded away
     /// until switched to `INT MIXER` for Mac-only prep/testing). Bare test processes keep `.show` so existing mixer
     /// and fader suites find every control on screen.
@@ -49,6 +64,10 @@ import SwiftUI
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
         lanes = FastPrefs.read(Self.lanesKey) ?? Self.lanesUntouched
+        hotcueGate = FastPrefs.read(Self.hotcueGateKey) ?? true
+        autoCue = (FastPrefs.store.string(forKey: Self.autoCueKey)).flatMap(AutoCue.init(rawValue:)) ?? .firstAudio
+        vinylBrake = (FastPrefs.store.object(forKey: Self.vinylBrakeKey) as? Double) ?? 0.0
+        vinylStart = (FastPrefs.store.object(forKey: Self.vinylStartKey) as? Double) ?? 0.0
         // Release 38's live builds wrote the sidebar's own flag for Mix focus: put the user's back, once.
         if let was = FastPrefs.store.object(forKey: Self.sidebarWasKey) as? Bool {
             if mix, ShellPrefs.collapsed != was { ShellPrefs.collapsed = was }
@@ -60,6 +79,10 @@ import SwiftUI
         hide = Hide(rawValue: FastPrefs.read(Self.controlsKey) ?? Self.untouched.rawValue) ?? Self.untouched
         mix = FastPrefs.read(Self.mixKey) ?? false
         lanes = FastPrefs.read(Self.lanesKey) ?? Self.lanesUntouched
+        hotcueGate = FastPrefs.read(Self.hotcueGateKey) ?? true
+        autoCue = (FastPrefs.store.string(forKey: Self.autoCueKey)).flatMap(AutoCue.init(rawValue:)) ?? .firstAudio
+        vinylBrake = (FastPrefs.store.object(forKey: Self.vinylBrakeKey) as? Double) ?? 0.0
+        vinylStart = (FastPrefs.store.object(forKey: Self.vinylStartKey) as? Double) ?? 0.0
         hideOverride = nil; mixOverride = nil; lanesOverride = nil; browse = false; browseOverride = nil
     }
 
@@ -164,6 +187,22 @@ import SwiftUI
     static var highPass: String { L("perform.focus.hp", en: "FILTER HIGH-PASS") }
     static var phones: String { L("perform.focus.phones", en: "PHONES") }
     static var lineHelp: String { L("perform.focus.line.h", en: "What this deck is doing. Lit: on. The outlined ones your controller has no key for: click them here.") }
+    // deck transport settings (Settings › Perform screen)
+    static var hotcueGateTitle: String { L("perform.deck.hotcueGate", en: "Hot Cue Gate playback while paused") }
+    static var hotcueGateHelp: String { L("perform.deck.hotcueGate.h", en: "While paused, pressing a set Hot Cue plays only while held and returns on release; press Play while holding to latch continuous playback. Matches rekordbox Performance mode.") }
+    static var autoCueTitle: String { L("perform.deck.autoCue", en: "Auto-Cue on track load") }
+    static var autoCueHelp: String { L("perform.deck.autoCue.h", en: "Automatically cue newly loaded tracks that have no saved cue point, skipping leading silence.") }
+    static func autoCueOption(_ m: PerformFocus.AutoCue) -> String {
+        switch m {
+        case .firstAudio: return L("perform.deck.autoCue.audio", en: "First audio (−60 dB)")
+        case .firstBeat: return L("perform.deck.autoCue.beat", en: "First beat")
+        case .off: return L("perform.deck.autoCue.off", en: "Off")
+        }
+    }
+    static var vinylBrakeTitle: String { L("perform.deck.vinylBrake", en: "Vinyl brake speed") }
+    static var vinylStartTitle: String { L("perform.deck.vinylStart", en: "Vinyl start speed") }
+    static var vinylSpeedHelp: String { L("perform.deck.vinylSpeed.h", en: "Platter ramp time when pausing, starting, or releasing a scratch. Also controlled by the XDJ-AZ Vinyl Speed Adjust knob.") }
+    static func vinylSpeedOption(_ s: Double) -> String { s < 0.05 ? L("perform.deck.vinylSpeed.instant", en: "Instant") : String(format: "%.1fs", s) }
 }
 
 enum PerformFocusText {
@@ -325,6 +364,9 @@ struct PerformFocusSection: View {
             PerformFocusHideRow()
             PerformFocusMixRow()
             PerformSyncMatchesRow()
+            PerformHotcueGateRow()
+            PerformAutoCueRow()
+            PerformVinylSpeedRow()
         }
     }
 }
@@ -344,6 +386,59 @@ struct PerformSyncMatchesRow: View {
                 .uiAnchor("settings.perform.syncMatchesHelp")
         }
         .id("row.syncMatches")
+    }
+}
+
+struct PerformHotcueGateRow: View {
+    private var f: PerformFocus { PerformFocus.shared }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.s2) {
+            Toggle(FocusS.hotcueGateTitle, isOn: Binding(get: { f.hotcueGate }, set: { f.hotcueGate = $0 }))
+                .toggleStyle(.checkbox).font(Typo.body(12.5))
+                .uiAnchor("settings.perform.hotcueGate")
+            Text(FocusS.hotcueGateHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        .id("row.hotcueGate")
+    }
+}
+
+struct PerformAutoCueRow: View {
+    private var f: PerformFocus { PerformFocus.shared }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.s2) {
+            HStack(spacing: 12) {
+                Text(FocusS.autoCueTitle).font(Typo.body(12.5))
+                Segmented(selection: Binding(get: { f.autoCue }, set: { f.autoCue = $0 }),
+                          options: PerformFocus.AutoCue.allCases.map { ($0, FocusS.autoCueOption($0)) }, compact: true)
+                    .uiAnchor("settings.perform.autoCue")
+            }
+            Text(FocusS.autoCueHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        .id("row.autoCue")
+    }
+}
+
+struct PerformVinylSpeedRow: View {
+    private var f: PerformFocus { PerformFocus.shared }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.s2) {
+            HStack(spacing: 16) {
+                HStack(spacing: 8) {
+                    Text(FocusS.vinylBrakeTitle).font(Typo.body(12.5))
+                    Segmented(selection: Binding(get: { f.vinylBrake }, set: { f.vinylBrake = $0 }),
+                              options: PerformFocus.vinylSpeedSteps.map { ($0, FocusS.vinylSpeedOption($0)) }, compact: true)
+                        .uiAnchor("settings.perform.vinylBrake")
+                }
+                HStack(spacing: 8) {
+                    Text(FocusS.vinylStartTitle).font(Typo.body(12.5))
+                    Segmented(selection: Binding(get: { f.vinylStart }, set: { f.vinylStart = $0 }),
+                              options: PerformFocus.vinylSpeedSteps.map { ($0, FocusS.vinylSpeedOption($0)) }, compact: true)
+                        .uiAnchor("settings.perform.vinylStart")
+                }
+            }
+            Text(FocusS.vinylSpeedHelp).font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        .id("row.vinylSpeed")
     }
 }
 

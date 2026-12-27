@@ -257,6 +257,8 @@ pub struct DjFilter {
     /// WIDTH: what closes in on the low-pass from below, on the high-pass from above.
     skirt: [Svf; 2],
     wet: [Smooth; 2],
+    /// Smooth sub-bass fade to kill in the final ~4% of CCW low-pass travel.
+    lp_kill: Smooth,
     fc: [f32; 2],
     /// tan(π·fc/sr) at the start and end of the block: low-pass, high-pass.
     g: [[f32; 2]; 2],
@@ -302,6 +304,7 @@ impl DjFilter {
             hp: pair(20.0),
             skirt: [Svf::new(20.0, 0.71, sr), Svf::new(18000.0, 0.71, sr)],
             wet: [Smooth::new(0.0, sr, 10.0); 2],
+            lp_kill: Smooth::new(1.0, sr, 10.0),
             fc: [18000.0, 20.0],
             g: [[Svf::g_for(18000.0, sr); 2], [Svf::g_for(20.0, sr); 2]],
             rest: None,
@@ -342,12 +345,16 @@ impl DjFilter {
     pub fn settle(&mut self) {
         self.reset();
         self.wet.iter_mut().for_each(|w| w.value = w.target);
+        self.lp_kill.value = self.lp_kill.target;
     }
     pub fn set_knob(&mut self, v: f64) {
         self.knob = v.clamp(0.0, 1.0);
         let d = self.knob - 0.5;
         self.wet[0].set((d < -FILTER_DEAD) as u8 as f32);
         self.wet[1].set((d > FILTER_DEAD) as u8 as f32);
+        let a_lp = ((-d - FILTER_DEAD) / (0.5 - FILTER_DEAD)).clamp(0.0, 1.0) as f32;
+        let kill = if a_lp > 0.96 { 1.0 - crate::fx::kit::smoothstep((a_lp - 0.96) / 0.04) } else { 1.0 };
+        self.lp_kill.set(kill);
     }
     pub fn set_shape(&mut self, s: Shape) {
         self.shape = s;
@@ -385,6 +392,7 @@ impl DjFilter {
         // [uifix] Silence through filters at rest is silence: skip the work.
         if !sweeping
             && self.wet.iter().all(|w| w.settled())
+            && self.lp_kill.settled()
             && x.iter().all(|&v| v == 0.0)
             && self.lp.iter_mut().chain(&mut self.hp).chain(&mut self.skirt).all(|f| f.settle_quiet())
         {
@@ -406,7 +414,11 @@ impl DjFilter {
         // (A high resonance is turned down a little, so the sweep doesn't jump out.)
         let now = (1.0 / (voice.q[0] * (voice.q[1] / voice.q[0]).powf(r)), voice.level / (1.0 + 0.3 * (r - 0.4).max(0.0)));
         // Loudness through the sweep: what is left comes up as the rest goes, so it doesn't get thin and small.
-        let up = BODY_LP.0 * near((BODY_LP.1 / self.fc[0]).log2(), BODY_LP.2) + BODY_HP.0 * near((self.fc[1] / BODY_HP.1).log2(), BODY_HP.2);
+        // Taper makeup smoothly back to 0 dB near the sub-bass (<120 Hz) and top (>5 kHz) extremes so full sweeps clear cleanly.
+        let lp_taper = crate::fx::kit::smoothstep(((self.fc[0] / 35.0).log2() / (120.0f32 / 35.0).log2()).clamp(0.0, 1.0));
+        let hp_taper = crate::fx::kit::smoothstep(((crate::dsp::HP_MAX_HZ / self.fc[1]).log2() / (crate::dsp::HP_MAX_HZ / 5000.0).log2()).clamp(0.0, 1.0));
+        let up = BODY_LP.0 * near((BODY_LP.1 / self.fc[0]).log2(), BODY_LP.2) * lp_taper
+            + BODY_HP.0 * near((self.fc[1] / BODY_HP.1).log2(), BODY_HP.2) * hp_taper;
         let mut now = (now.0, now.1 * 10f32.powf(up * voice.body / 20.0));
         // Never louder than the dry sound, whatever the music is (a resonance on its bass, a make-up on its treble).
         if off {
@@ -482,10 +494,11 @@ impl DjFilter {
             let (low, band) = s2.tick(first);
             s2.band = band;
             let [wl, wh] = wet[f];
+            let lk = self.lp_kill.next();
             if wl != 0.0 || wh != 0.0 {
                 let high = s2.high(first, low, band);
                 let lvl = lvl0 + (lvl1 - lvl0) * t;
-                let left = low * V4::splat(wl) + high.hi_hi(high) * V4::splat(wh);
+                let left = low * V4::splat(wl * lk) + high.hi_hi(high) * V4::splat(wh);
                 let y = v * V4::splat(1.0 - wl - wh) + left * V4::splat(lvl);
                 fr.copy_from_slice(&y.low2());
                 // How loud what went in is, and what is left of it.

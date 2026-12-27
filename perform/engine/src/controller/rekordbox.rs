@@ -19,8 +19,31 @@ use super::map::{hex, msg_key, Binding, ControllerMap, Encoding, Layer, Led, Opt
 
 /// Where rekordbox 7 keeps its maps on this Mac.
 pub const DEFAULT_DIR: &str = "/Applications/rekordbox 7/rekordbox.app/Contents/Resources/MidiMappings";
-/// Pioneer DDJ jog resolution assumed until checked with the monitor (Mixxx uses 720 for DDJ-400).
+/// Pioneer compact/capacitive DDJ jog resolution assumed until calibrated (Mixxx uses 720 for DDJ-400/FLX4).
 pub const PIONEER_JOG_TICKS: f64 = 720.0;
+/// Estimated MIDI jog resolution for Pioneer full-size mechanical platters (DDJ-FLX10, DDJ-1000, DDJ-XZ,
+/// CDJ-3000, etc.). Exact FLX10 MIDI ticks/rev is unverified on hardware and easily calibrated via `measure_jog`.
+pub const PIONEER_MECHANICAL_JOG_TICKS: f64 = 2048.0;
+
+/// Per-model Pioneer jog ticks per revolution default (overridden by `UnitPrefs::jog_ticks` when calibrated).
+pub fn pioneer_jog_ticks_for(name: &str) -> f64 {
+    let u = name.to_uppercase();
+    if u.contains("XDJ-AZ") {
+        crate::xdjaz_map::JOG_TICKS_PER_REV
+    } else if u.contains("FLX10")
+        || u.contains("DDJ-1000")
+        || u.contains("DDJ-XZ")
+        || u.contains("XDJ-XZ")
+        || u.contains("DDJ-SZ")
+        || u.contains("DDJ-RZ")
+        || u.contains("DDJ-REV7")
+        || u.contains("CDJ-")
+    {
+        PIONEER_MECHANICAL_JOG_TICKS
+    } else {
+        PIONEER_JOG_TICKS
+    }
+}
 
 /// Pads in BEAT JUMP mode: pairs (REV, FWD) of 1, 2, 4, 8 beats (as the XDJ-AZ map).
 const PAD_JUMP_BEATS: [f64; 8] = [-1.0, 1.0, -2.0, 2.0, -4.0, 4.0, -8.0, 8.0];
@@ -277,8 +300,11 @@ fn fx_action_for(n: &str, comment: &str) -> Option<(&'static str, Value)> {
                         "CH2" => 1,
                         "CH3" => 2,
                         "CH4" => 3,
+                        "LEFT" | "CFA" | "CF.A" | "CrossFaderA" | "CROSSFADERA" => crate::fx::CF_A,
+                        "RIGHT" | "CFB" | "CF.B" | "CrossFaderB" | "CROSSFADERB" => crate::fx::CF_B,
+                        "SAMPLER" | "Sampler" => crate::fx::SAMPLER,
                         "MASTER" => crate::fx::MASTER,
-                        _ => return None, // MIC, SAMPLER: Summit has neither
+                        _ => return None, // MIC: Summit has no mic input
                     };
                     Some(("fx.channel", json!({"unit": unit, "channel": c})))
                 } else {
@@ -435,7 +461,8 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         "Shift" => Some("shift"),
         "LoopIn" => Some("deck.loop_in"),
         "LoopOut" => Some("deck.loop_out"),
-        "ReloopExit" | "ActiveLoop" => Some("deck.reloop"),
+        "ReloopExit" => Some("deck.reloop"),
+        "ActiveLoop" => Some("deck.active_loop_toggle"),
         "LoopHalf" => Some("deck.loop_halve"),
         "LoopDouble" => Some("deck.loop_double"),
         "JogTouch" => Some("deck.jog_touch"),
@@ -450,6 +477,12 @@ fn action_for(name: &str) -> Option<(&'static str, Value)> {
         "HeadphonesVolume" => Some("headphone_volume"),
         "MasterLevel" => Some("master_volume"),
         "HeadphoneCue" => Some("deck.pfl_toggle"),
+        "MasterCue" | "HeadphoneCueMaster" => Some("master_cue_toggle"),
+        "CrossfaderReverse" | "CrossFaderReverse" => Some("crossfader.reverse_toggle"),
+        "CrossfaderCurve.Sharp" | "CrossFaderCurve.Sharp" => return Some(("crossfader.curve", json!({"curve": "sharp"}))),
+        "CrossfaderCurve.Constant" | "CrossFaderCurve.Constant" => return Some(("crossfader.curve", json!({"curve": "constant"}))),
+        "CrossfaderCurve.Smooth" | "CrossFaderCurve.Smooth" => return Some(("crossfader.curve", json!({"curve": "smooth"}))),
+        "CrossfaderCurve.Thru" | "CrossFaderCurve.Thru" => Some("crossfader.disable_toggle"),
         "Load" => Some("app.load"),
         "Browse" => Some("app.browse"),
         "Forward" => Some("app.browse_press"),
@@ -527,9 +560,34 @@ fn encoding_for(kind: &str, action: &str) -> Option<Encoding> {
 }
 
 /// LED state for a rekordbox function's output.
-fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'static str, Value)> {
+fn led_for(name: &str, kind: &str, action: Option<&(&'static str, Value)>) -> Option<(&'static str, Value)> {
     if name == "LoadedIndicator" {
         return Some(("deck.loaded", Value::Null));
+    }
+    // [H4] Channel & Master hardware level meter LED ladders (DDJ-FLX10/DDJ-1000/DDJ-FLX4 `ChannelLevel` B0 02..B3 02,
+    // plus standard rekordbox Indicator / IndicatorHiRes meter names).
+    if matches!(kind, "Indicator" | "IndicatorHiRes") {
+        match name {
+            "ChannelLevel" | "ChannelLevelMeter" | "DeckLevelMeter" | "LevelMeter" => {
+                return Some(("deck.level", json!({"lo": 0, "hi": 127})));
+            }
+            "ChannelLevelL" | "ChannelLevelMeterL" | "DeckLevelMeterL" => {
+                return Some(("deck.level_l", json!({"lo": 0, "hi": 127})));
+            }
+            "ChannelLevelR" | "ChannelLevelMeterR" | "DeckLevelMeterR" => {
+                return Some(("deck.level_r", json!({"lo": 0, "hi": 127})));
+            }
+            "MasterLevel" | "MasterLevelMeter" | "MasterMeter" => {
+                return Some(("master.level", json!({"lo": 0, "hi": 127})));
+            }
+            "MasterLevelL" | "MasterLevelMeterL" | "MasterMeterL" => {
+                return Some(("master.level_l", json!({"lo": 0, "hi": 127})));
+            }
+            "MasterLevelR" | "MasterLevelMeterR" | "MasterMeterR" => {
+                return Some(("master.level_r", json!({"lo": 0, "hi": 127})));
+            }
+            _ => {}
+        }
     }
     // [ctlview] LoopState: the unit's own LOOP IN / OUT (or CALL) buttons send ½ and 2X only while this is lit. An
     // "Indicator" in rekordbox's files; not confirmed on a real unit. `only_on`: sent for a loop and cleared after it.
@@ -553,6 +611,9 @@ fn led_for(name: &str, action: Option<&(&'static str, Value)>) -> Option<(&'stat
         "deck.key_sync_toggle" => "deck.key_sync",
         "deck.quantize_toggle" => "deck.quantize",
         "deck.pfl_toggle" => "deck.pfl",
+        "master_cue_toggle" => "master_cue",
+        "crossfader.reverse_toggle" => "crossfader.reverse",
+        "crossfader.disable_toggle" => "crossfader.disable",
         "vinyl_toggle" => "vinyl",
         "deck.reloop" | "deck.loop_in" | "deck.loop_out" => "deck.loop_active",
         "deck.hotcue" => return Some(("deck.hotcue", p.clone())),
@@ -687,8 +748,13 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
         }
         // Outputs (LEDs).
         let outs = expand(output, out_cols);
+        for (cd, _, _) in &outs {
+            if let Some(d) = cd {
+                decks = decks.max(d + 1);
+            }
+        }
         if !outs.is_empty() {
-            match led_for(fname, act.as_ref()) {
+            match led_for(fname, kind, act.as_ref()) {
                 Some((state, params)) => {
                     for (cd, st, d1) in outs {
                         let key = msg_key(st, d1);
@@ -779,9 +845,10 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
     }
     let decks = decks.max(2);
     let routing: Vec<Option<u8>> = (0..decks).map(Some).collect();
+    let jog_ticks = pioneer_jog_ticks_for(&name);
     let mut notes = vec![
         format!("Imported from rekordbox's {file} (read-only). Check jogs and the tempo fader direction with the monitor."),
-        format!("Jog resolution assumed {PIONEER_JOG_TICKS} ticks per revolution."),
+        format!("Jog resolution default {jog_ticks} ticks per revolution (calibrate with Measure jog if needed)."),
     ];
     if decks > 2 {
         notes.push(format!("{decks}-deck controller: decks 3 and 4 work when Summit runs 4 decks (change the routing to fold them onto A/B)."));
@@ -803,7 +870,7 @@ pub fn import_csv(text: &str, file: &str) -> ImportResult {
         routing,
         hello: Vec::new(),
         goodbye: Vec::new(),
-        options: Options { jog_ticks_per_rev: PIONEER_JOG_TICKS, ..Options::default() },
+        options: Options { jog_ticks_per_rev: jog_ticks, ..Options::default() },
         inputs,
         outputs,
         fallbacks: Vec::new(),

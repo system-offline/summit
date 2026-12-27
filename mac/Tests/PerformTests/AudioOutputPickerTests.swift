@@ -123,6 +123,34 @@ import Testing
         #expect(PerfS.eqDB(0, isolator: false) == "−26 dB" && PerfS.eqDB(0, isolator: true) == "kill")
     }
 
+    /// [audit] Headroom pad, crossfader curve/lag/reverse/disable, channel fader curve, and TRIM −∞..+9 dB taper.
+    @Test func mixerCurveHeadroomAndTrimSettings() {
+        let prefs = Self.scratch()
+        let m = AudioOutputModel(prefs: prefs)
+        #expect(m.headroomDb == -6.0)
+        #expect(m.crossfaderCurve == "constant" && m.crossfaderCutLag == 0.02 && !m.crossfaderReverse && !m.crossfaderDisable)
+        #expect(m.faderCurve == "smooth")
+        m.headroomDb = -3.0
+        m.crossfaderCurve = "sharp"
+        m.crossfaderCutLag = 0.03
+        m.crossfaderReverse = true
+        m.crossfaderDisable = true
+        m.faderCurve = "fast"
+        let again = AudioOutputModel(prefs: prefs)
+        #expect(again.headroomDb == -3.0)
+        #expect(again.crossfaderCurve == "sharp" && again.crossfaderCutLag == 0.03 && again.crossfaderReverse && again.crossfaderDisable)
+        #expect(again.faderCurve == "fast")
+
+        #expect(PerfS.trimFromKnob(0.5) == 0.0)
+        #expect(PerfS.trimFromKnob(1.0) == 9.0)
+        #expect(PerfS.trimFromKnob(0.0) == -60.0)
+        #expect(PerfS.trimReadout(autoDb: 0.0, knob: 0.0) == "−∞")
+        #expect(PerfS.trimReadout(autoDb: 0.0, knob: 1.0) == "+9.0 dB")
+        for v in [0.0, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0] {
+            #expect(abs(PerfS.trimToKnob(PerfS.trimFromKnob(v)) - v) < 1e-6)
+        }
+    }
+
     /// The master line names the limiter while it works, in dB.
     @Test func masterLineShowsGainReduction() throws {
         let j = #"{"level":"info","items":[],"tp_10s":-1.2,"tp_60s":-1.2,"overs_60s":0,"lufs_m":-9,"lufs_s":-9.5,"limiter_events_60s":3,"gr_db":2.34,"gr_db_60s":3.1,"engine_rate":48000,"meters_on":true}"#

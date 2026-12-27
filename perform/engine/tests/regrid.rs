@@ -55,7 +55,7 @@ fn a_grid_edit_replaces_the_loaded_decks_grid_without_a_reload() {
     assert!(c.running && c.gen == a.gen);
     assert!((c.bpm - 127.5).abs() < 1e-9, "bpm {}", c.bpm);
 
-    // a beat loop now starts on the edited grid's beats (with quantize; without, where it is pressed)
+    // a beat loop now starts on the edited grid's beats (with Quantize on; without, where it is pressed)
     h.command(Command::Quantize { deck: 0, on: true }).unwrap();
     h.command(Command::Loop { deck: 0, beats: 4.0 }).unwrap();
     render(&mut core, secs(0.05));

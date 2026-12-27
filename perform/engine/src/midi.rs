@@ -293,7 +293,11 @@ impl Mapper {
                     let deck = ch - 6;
                     let ds = &snap.decks[deck as usize];
                     if !press {
-                        return (None, None);
+                        return if (0x00..=0x03).contains(&d1) {
+                            (Some(Command::Hotcue { deck, index: d1, action: HotcueAction::Release, seconds: None }), None)
+                        } else {
+                            (None, None)
+                        };
                     }
                     match d1 {
                         0x00..=0x03 => {

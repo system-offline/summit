@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 8 /* 8: loop_asked. 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
+#define PE_ABI_VERSION 10 /* 10: loop_asked + per-channel levels & clip + master_clip + xf_assign, master_cue. 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -70,7 +70,7 @@ typedef struct PEDeckFrame {
     double duration;         /* seconds */
     double rate;             /* playback rate, 1 = normal */
     double pitch;            /* fader −1..1 (may sit outside after sync) */
-    double pitch_range;      /* percent: 8, 16 or 50 */
+    double pitch_range;      /* percent: 6, 10, 16 or 100 (WIDE) */
     double bpm;              /* track BPM, 0 = unknown */
     double effective_bpm;    /* bpm × rate, 0 = unknown */
     double beat_offset;      /* seconds of the first beat */
@@ -90,12 +90,19 @@ typedef struct PEDeckFrame {
     double heard_rate;       /* how fast `position` moves now; behind `rate` by the output's latency */
     double lean_db;          /* the part of gain_db that leans on the master limiter (0 for most tracks) */
     double loop_asked;       /* beats asked for when the loop was cut short to fit before the track's end (0 = it fits) */
+    float level[2];          /* pre-fader, post-Trim/EQ/Filter/ColorFX stereo peak [l, r] */
+    uint8_t xf_assign;       /* crossfader assignment: 0 = A, 1 = THRU, 2 = B */
+    bool clip;               /* pre-fader channel clip (peak >= 1.0 or true-peak > 0 dBTP) */
+    uint8_t _pad_xf[6];
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
 #define PE_DECKS 8
-/* FX channel value of the master bus (fx_channel commands, pe_fx_json "channel"); decks are 0..PE_DECKS-1.
+/* FX channel values (fx_channel commands, pe_fx_json "channel"); decks are 0..PE_DECKS-1.
    JSON commands still read the legacy 4 as the master while the app shows at most 4 decks. */
+#define PE_FX_CF_A 252
+#define PE_FX_CF_B 253
+#define PE_FX_SAMPLER 254
 #define PE_FX_MASTER 255
 
 typedef struct PEFrame {
@@ -113,11 +120,14 @@ typedef struct PEFrame {
     double time;             /* engine clock: seconds of audio rendered */
     double host_time;        /* host time (CACurrentMediaTime base) when the audio thread published this */
     uint64_t seq;            /* +1 per audio buffer */
+    bool master_cue;         /* pre-Master-Volume master bus routed into the headphone cue bus */
+    bool master_clip;        /* master clip (peak >= 1.0 or true-peak > 0 dBTP) */
+    uint8_t _pad_mix[6];
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
-_Static_assert(sizeof(PEDeckFrame) == 288, "PEDeckFrame layout");
-_Static_assert(sizeof(PEFrame) == 2392, "PEFrame layout");
+_Static_assert(sizeof(PEDeckFrame) == 304, "PEDeckFrame layout");
+_Static_assert(sizeof(PEFrame) == 2528, "PEFrame layout");
 #endif
 
 /* ------------------------------------------------------------------ typed commands */
@@ -131,7 +141,7 @@ enum {
     PE_CMD_JOG = 6,              /* deck, value = delta ticks, arg = PE_JOG_* */
     PE_CMD_JOG_TOUCH = 7,        /* deck, arg = down */
     PE_CMD_PITCH = 8,            /* deck, value −1..1 */
-    PE_CMD_PITCH_RANGE = 9,      /* deck, value = percent (8, 16, 50) */
+    PE_CMD_PITCH_RANGE = 9,      /* deck, value = percent (6, 10, 16, 100) */
     PE_CMD_KEYLOCK = 10,         /* deck, arg = on */
     PE_CMD_SYNC = 11,            /* deck */
     PE_CMD_VOLUME = 12,          /* deck, value 0..1 */
@@ -147,11 +157,12 @@ enum {
     PE_CMD_LOOP = 22,            /* deck, value = beats (0 = exit) */
     PE_CMD_EJECT = 23,           /* deck */
     PE_CMD_TRIM = 24,            /* deck, value = dB on top of the automatic gain, for this track */
+    PE_CMD_MASTER_CUE = 25,      /* arg = on (0/1) */
 };
 
 enum { PE_JOG_SCRATCH = 0, PE_JOG_NUDGE = 1, PE_JOG_SEEK = 2 };
 enum { PE_EQ_LOW = 0, PE_EQ_MID = 1, PE_EQ_HIGH = 2 };
-enum { PE_HOTCUE_SET = 0, PE_HOTCUE_TRIGGER = 1, PE_HOTCUE_CLEAR = 2 };
+enum { PE_HOTCUE_SET = 0, PE_HOTCUE_TRIGGER = 1, PE_HOTCUE_CLEAR = 2, PE_HOTCUE_RELEASE = 3 };
 
 typedef struct PECommand {
     int32_t kind;   /* PE_CMD_* */

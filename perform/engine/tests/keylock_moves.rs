@@ -64,7 +64,7 @@ impl Rig {
         let set = perform_engine::grid::GridSet::from_json(&format!(r#"{{"static":{{"bpm":{bpm},"first_beat":0.0,"beats_per_bar":4}}}}"#), SR).unwrap();
         h.send(perform_engine::core::Msg::Grids { deck: 0, gen: 1, grids: std::sync::Arc::new(set) }).unwrap();
         h.command(Command::Keylock { deck: 0, on: keylock }).unwrap();
-        h.command(Command::Pitch { deck: 0, value: 0.375 }).unwrap(); // +3 %
+        h.command(Command::Pitch { deck: 0, value: 0.5 }).unwrap(); // +3 % (default ±6 % range)
         Rig { c, h, frames }
     }
     fn go(&mut self, secs_: f64) -> Vec<f32> {
@@ -106,6 +106,7 @@ fn roll(bpm: f64, beats: f64, keylock: bool, frames: usize) -> (f64, usize, f64)
     burst(&mut v, b + 0.6 * l, LO); // in the loop
     burst(&mut v, b + 1.6 * l, HI); // just past it
     let mut r = Rig::new(v, bpm, keylock, frames);
+    r.cmd(Command::Quantize { deck: 0, on: true });
     r.cmd(Command::Seek { deck: 0, seconds: b - 1.0 });
     r.cmd(Command::Play { deck: 0 });
     let p = r.until(b + 0.002);

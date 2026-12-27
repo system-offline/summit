@@ -142,7 +142,9 @@ fn loops_end_and_fit() {
             go(Command::Slip { deck: 0, on: slip }, 0.01);
             go(Command::Seek { deck: 0, seconds: 10.01 }, 0.01);
             go(Command::Play { deck: 0 }, 0.2);
+            go(Command::Quantize { deck: 0, on: true }, 0.0);
             assert_eq!(go(Command::Loop { deck: 0, beats: 4.0 }, 0.3).loop_beats, 4.0);
+            go(Command::Quantize { deck: 0, on: false }, 0.0);
             // A cue inside the loop: the loop stays.
             let s = go(cue(1, None), 0.1);
             assert!(s.loop_beats == 4.0 && (s.position - 10.62).abs() < 0.03, "{} {}", s.loop_beats, s.position);

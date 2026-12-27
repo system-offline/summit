@@ -373,8 +373,10 @@ fn one_turn_sets_the_jog() {
         delta
     };
     let before = turn(&mut rig);
+    let default_ticks = rig.r.map().options.jog_ticks_per_rev;
+    assert_eq!(default_ticks, 2048.0);
     rig.r.set_jog_ticks(1500.0);
-    assert!((turn(&mut rig) / before - 720.0 / 1500.0).abs() < 1e-9);
+    assert!((turn(&mut rig) / before - default_ticks / 1500.0).abs() < 1e-9);
 }
 
 /// The unit's own level knobs: followed, unless the user leaves them to the unit.

@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use crate::command::{HotcueAction, JogMode};
-use crate::dsp::{eq_gain_in, fader_gain, Isolator, Smooth};
+use crate::command::{AutoCueMode, HotcueAction, JogMode};
+use crate::dsp::{eq_gain_in, fader_gain, DjEq, Isolator, Smooth};
 use crate::interp::{self, SincTable};
 use crate::phases::Phases;
 use crate::state::DeckSnap;
@@ -92,6 +92,13 @@ const NO_CUE: f64 = f64::NAN;
 pub const STRETCH_BIAS_S: f64 = 0.009;
 /// Memory cues per deck.
 pub const MEMORY_CUES: usize = 32;
+
+/// Which loop boundary is currently being trimmed with the jog wheel (CDJ LOOP IN/OUT ADJUST).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopAdjust {
+    In,
+    Out,
+}
 
 #[cfg(feature = "keylock")]
 type Stretcher = signalsmith_stretch::Stretch;
@@ -184,14 +191,36 @@ pub struct Deck {
     // cues and loops (frames)
     pub cue_point: f64,
     pub hotcues: [f64; 8],
+    /// Hot Cue Gate playback while paused (rekordbox Performance mode).
+    pub hotcue_gate: bool,
+    hotcue_gate_idx: Option<usize>,
+    hotcue_gate_pos: f64,
+    /// Quantized hot cue jump scheduled for the next grid boundary: `(fire_at_frame, target_frame)`.
+    quant_hotcue: Option<(f64, f64)>,
+    /// Auto-Cue mode on track load (FirstAudio / FirstBeat / Off).
+    pub auto_cue: AutoCueMode,
+    auto_cue_applied: bool,
+    /// CDJ-mode paused jog frame-stutter audition (~13.3 ms = 1/75 s CD frame).
+    stutter_ttl: f64,
+    stutter_anchor: f64,
+    stutter_phase: f64,
+    stutter_old_pos: f64,
+    stutter_xf_left: usize,
+    stutter_xf_len: usize,
+    stutter_active: bool,
     pub loop_: Option<(f64, f64)>,
     pub loop_beats: f64,
     /// Manual loop: in point set by LOOP IN, waiting for LOOP OUT.
     loop_in_mark: Option<f64>,
+    /// Loop In / Out Adjust mode: jog wheel trims the selected loop boundary.
+    pub loop_adjust: Option<LoopAdjust>,
     /// Last loop (for RELOOP after exit).
     last_loop: Option<(f64, f64, f64)>,
     /// Beats asked for when the loop had to be made shorter to fit before the end of the track (0 = it fits).
     loop_asked: f64,
+    /// Active Loop: saved loop `(start, end, beats)` that auto-engages when playhead enters it.
+    pub active_loop: Option<(f64, f64, f64)>,
+    active_loop_armed: bool,
     pub quantize: bool,
     /// Memory cues (frames), sorted, `memory_n` used.
     pub memory: [f64; MEMORY_CUES],
@@ -220,19 +249,25 @@ pub struct Deck {
 
     // mixer-facing params (targets) and their smoothers
     pub volume: f64,
+    pub fader_curve: crate::command::FaderCurve,
     pub eq: [f64; 3],
     pub filter: f64,
     pub pfl: bool,
     pub vol_s: Smooth,
     pub pfl_s: Smooth,
     eq_s: [Smooth; 3],
-    /// The EQ knobs cut a band completely (isolator); off: down to −26 dB (EQ).
+    /// The EQ knobs cut a whole band completely (isolator); off: a DJ EQ (low shelf, mid bell, high shelf, down to
+    /// −26 dB).
     pub isolator: bool,
     /// 0 = EQ bypassed (all knobs flat: bit-exact input), 1 = EQ path. Crossfaded.
     eq_mix: Smooth,
     /// The same EQ and filter again, for a stem effect's tail that the fader no longer carries (`fx::stem_tail`).
     side: SideEq,
     iso: Isolator,
+    /// [r41] EQ mode's filters, and which of the two is heard: 1 = the isolator, 0 = the DJ EQ. Crossfaded over a
+    /// switch (both run for that long; otherwise only the one in use, the other at rest with its state cleared).
+    djeq: DjEq,
+    mode_mix: Smooth,
     dj: crate::djfilter::DjFilter,
 
     /// Seconds per 1× of the ramp in progress (start, brake or release); 0 = instant.
@@ -304,17 +339,8 @@ pub struct Deck {
     /// [fx] Stem lanes for stem FX: per FX unit, the stem part bits it takes from this deck
     /// (0 = none; set by the core every block), and the lane's frames for the current chunk.
     pub lane_mask: [u8; crate::fx::LANES],
+    prev_lane_mask: [u8; crate::fx::LANES],
     lane_buf: [Vec<f32>; crate::fx::LANES],
-    /// How much of the lanes' effects is let through (before the stretcher: 0, so that it starts there after it).
-    lane_g: f32,
-    /// What goes into the lanes before the stretcher when its head jumps: the old place (NaN = silence), going out over
-    /// so many frames, and how much is let in while the deck dips. (An echo kept the bare cut, and repeated it.)
-    lane_old: f64,
-    lane_left: usize,
-    lane_len: usize,
-    lane_in: f32,
-    /// The stretcher starts on the plain sound: frames until all of the lanes' effects is in what it gets.
-    lane_dry: usize,
     /// [fx] This deck's number (for the lane callback).
     pub index: usize,
     /// [perf] Engine output frame at the start of the block being rendered (set by the core),
@@ -361,6 +387,167 @@ pub struct Deck {
     prime_wait: bool,
 }
 
+/// [fx] Preallocated post-stretcher stem lane for one Beat FX unit (`FX_UNITS` total in `Core`).
+/// Separates a target stem cleanly through its own keylock stretcher (when keylock is on) and
+/// mirrors the deck's gain, EQ, and filter so Beat FX always run post-stretcher and post-fader.
+pub struct StemLane {
+    /// Output frames for the current block (interleaved stereo, `2 * MAX_BLOCK`).
+    pub buf: Vec<f32>,
+    /// True when a deck rendered separated stem audio into `buf` this block.
+    pub active: bool,
+    /// Deck index that filled `buf` this block.
+    pub deck: usize,
+    #[cfg(feature = "keylock")]
+    stretch: Option<Stretcher>,
+    peak: crate::peakshave::PeakShave,
+    synced_deck: Option<usize>,
+    synced_mask: u8,
+    synced_st_next: u64,
+    synced_shift: f64,
+    // Mirror of the deck's EQ (isolator or DJ EQ) and filter so the separated stem matches the rest of the channel.
+    iso: Isolator,
+    djeq: DjEq,
+    mode_mix: Smooth,
+    dj: crate::djfilter::DjFilter,
+    isolator: bool,
+    eq_s: [Smooth; 3],
+    eq_mix: Smooth,
+    fx_deck: Option<usize>,
+    tail: Vec<f32>,
+    tail_left: usize,
+    prev2: [f32; 2],
+    prev1: [f32; 2],
+}
+
+impl StemLane {
+    pub fn new(sample_rate: u32) -> StemLane {
+        let sr = sample_rate as f32;
+        let tail_len = 2 * (((SEAM_XFADE_MS * 0.001 * sample_rate as f64) as usize).max(1) + CTRL);
+        #[cfg(feature = "keylock")]
+        let stretch = {
+            #[cfg(target_os = "android")]
+            let mut s = Stretcher::preset_cheaper(2, sample_rate);
+            #[cfg(not(target_os = "android"))]
+            let mut s = Stretcher::preset_default(2, sample_rate);
+            let warm = vec![0f32; 2 * 16384];
+            s.seek(&warm[..], 1.0);
+            let mut o = vec![0f32; 2 * 256];
+            s.process(&warm[..2 * 256], &mut o[..]);
+            s.reset();
+            Some(s)
+        };
+        StemLane {
+            buf: vec![0.0; 2 * crate::core::MAX_BLOCK],
+            active: false,
+            deck: 0,
+            #[cfg(feature = "keylock")]
+            stretch,
+            peak: crate::peakshave::PeakShave::new(sample_rate),
+            synced_deck: None,
+            synced_mask: 0,
+            synced_st_next: PRIME_DUE,
+            synced_shift: 0.0,
+            iso: {
+                let mut iso = Isolator::new(sr);
+                iso.set_low(crate::dsp::ISO_LOW_HZ, sr);
+                iso
+            },
+            djeq: DjEq::new(sr),
+            mode_mix: Smooth::new(1.0, sr, 30.0),
+            dj: crate::djfilter::DjFilter::new(sr),
+            isolator: true,
+            eq_s: [Smooth::new(1.0, sr, 8.0); 3],
+            eq_mix: Smooth::new(0.0, sr, 10.0),
+            fx_deck: None,
+            tail: vec![0.0; tail_len],
+            tail_left: 0,
+            prev2: [0.0; 2],
+            prev1: [0.0; 2],
+        }
+    }
+
+    pub fn set_filter_shape(&mut self, s: crate::djfilter::Shape) {
+        self.dj.set_shape(s);
+    }
+
+    pub fn set_filter_character(&mut self, c: crate::djfilter::Character) {
+        self.dj.set_character(c);
+    }
+
+    /// Apply deck `d`'s EQ and filter to `self.buf[2*offset..2*(offset+m)]` (`m <= CTRL` frames) on this stem lane.
+    fn apply_deck_fx(&mut self, deck_idx: usize, offset: usize, m: usize, isolator: bool, eq: &[f64; 3], filter: f64) {
+        if self.fx_deck != Some(deck_idx) {
+            self.fx_deck = Some(deck_idx);
+            self.iso.reset();
+            self.djeq.reset();
+            self.dj.settle();
+            self.isolator = isolator;
+            let mm = if isolator { 1.0 } else { 0.0 };
+            self.mode_mix.value = mm;
+            self.mode_mix.target = mm;
+            for b in 0..3 {
+                let g = eq_gain_in(eq[b], isolator);
+                self.eq_s[b].value = g;
+                self.eq_s[b].target = g;
+            }
+            let flat = eq.iter().all(|&v| v == 0.5);
+            let mv = if flat { 0.0 } else { 1.0 };
+            self.eq_mix.value = mv;
+            self.eq_mix.target = mv;
+            self.dj.set_knob(filter);
+            self.dj.settle();
+        } else {
+            if self.isolator != isolator {
+                self.isolator = isolator;
+                self.mode_mix.set(if isolator { 1.0 } else { 0.0 });
+            }
+            for b in 0..3 {
+                self.eq_s[b].set(eq_gain_in(eq[b], isolator));
+            }
+            let flat = eq.iter().all(|&v| v == 0.5);
+            self.eq_mix.set(if flat { 0.0 } else { 1.0 });
+            self.dj.set_knob(filter);
+        }
+        let chunk = &mut self.buf[2 * offset..2 * (offset + m)];
+        let quiet = self.eq_s.iter().all(|s| s.settled())
+            && self.eq_mix.settled()
+            && self.mode_mix.settled()
+            && (self.eq_mix.value == 0.0 || chunk.iter().all(|&x| x == 0.0))
+            && self.iso.settle_quiet()
+            && self.djeq.settle_quiet();
+        if !quiet {
+            use crate::dsp::EQ_BLOCK;
+            let mut eq_arr = [[0f32; 4]; EQ_BLOCK];
+            let [gl, gm, gh] = &mut self.eq_s;
+            Smooth::fill4([gl, gm, gh, &mut self.eq_mix], &mut eq_arr[..m]);
+            if !self.mode_mix.settled() {
+                let mut other = [0f32; 2 * EQ_BLOCK];
+                let other = &mut other[..2 * m];
+                other.copy_from_slice(chunk);
+                crate::dsp::isolator_eq(&mut self.iso, chunk, &eq_arr);
+                crate::dsp::dj_eq(&mut self.djeq, other, &eq_arr);
+                for (fr, o) in chunk.chunks_exact_mut(2).zip(other.chunks_exact(2)) {
+                    let w = self.mode_mix.next();
+                    fr[0] = o[0] + (fr[0] - o[0]) * w;
+                    fr[1] = o[1] + (fr[1] - o[1]) * w;
+                }
+                if self.mode_mix.settled() {
+                    if self.mode_mix.value == 1.0 {
+                        self.djeq.reset();
+                    } else {
+                        self.iso.reset();
+                    }
+                }
+            } else if self.mode_mix.value == 1.0 {
+                crate::dsp::isolator_eq(&mut self.iso, chunk, &eq_arr);
+            } else {
+                crate::dsp::dj_eq(&mut self.djeq, chunk, &eq_arr);
+            }
+        }
+        self.dj.process(chunk);
+    }
+}
+
 /// [perf] `st_next` of a stretcher that must be primed before it plays.
 const PRIME_DUE: u64 = u64::MAX;
 /// Overlap assumed before a primed stretcher's first block, and how far into that block it starts:
@@ -401,16 +588,6 @@ fn looped_frame(mix: &[f32], frames: usize, set: Option<&crate::stems::StemSet>,
     }
     let (old, g) = (at(e + over), fade_in((over / xl) as f32));
     [old[0] + (y[0] - old[0]) * g, old[1] + (y[1] - old[1]) * g]
-}
-
-/// What a stem lane gets at an edge: `t`, coming up (`edge.0`) over what the old place `was`, times `edge.1`.
-#[inline]
-fn lane_edge(t: [f32; 2], co: &[f32; 4], was: &[[f32; 2]; 4], edge: (f32, f32)) -> [f32; 2] {
-    if edge == (1.0, 1.0) {
-        return t;
-    }
-    let o = crate::stems::combine(co, was);
-    std::array::from_fn(|c| (o[c] + (t[c] - o[c]) * edge.0) * edge.1)
 }
 
 /// [sound] How many times faster the track is read for a key shift of `semitones`.
@@ -504,7 +681,7 @@ impl Deck {
             grid_mode: GridMode::Static,
             sync_drive: false,
             rate: 1.0,
-            range: 0.08,
+            range: 0.06,
             keylock: false,
             synced: false,
             resync: false,
@@ -519,9 +696,25 @@ impl Deck {
             reverse: false,
             legacy_interp: false,
             ramp_t: 0.0,
+            hotcue_gate: false,
+            hotcue_gate_idx: None,
+            hotcue_gate_pos: 0.0,
+            quant_hotcue: None,
+            auto_cue: AutoCueMode::Off,
+            auto_cue_applied: false,
+            stutter_ttl: 0.0,
+            stutter_anchor: 0.0,
+            stutter_phase: 0.0,
+            stutter_old_pos: 0.0,
+            stutter_xf_left: 0,
+            stutter_xf_len: ((0.002 * sample_rate as f64) as usize).max(1),
+            stutter_active: false,
             loop_in_mark: None,
+            loop_adjust: None,
             last_loop: None,
             loop_asked: 0.0,
+            active_loop: None,
+            active_loop_armed: false,
             quantize: false,
             key: -1,
             key_shift: 0.0,
@@ -547,6 +740,7 @@ impl Deck {
             slip_paused: false,
             slip_borrowed: false,
             volume: 1.0,
+            fader_curve: crate::command::FaderCurve::Smooth,
             eq: [0.5; 3],
             filter: 0.5,
             pfl: false,
@@ -558,9 +752,11 @@ impl Deck {
             side: SideEq { iso: Isolator::new(sr), dj: crate::djfilter::DjFilter::new(sr), was: [1.0, 1.0, 1.0, 0.0] },
             iso: {
                 let mut iso = Isolator::new(sr);
-                iso.set_low(crate::dsp::ISO_LOW_HZ, sr); // (the mixer starts in isolator mode)
+                iso.set_low(crate::dsp::ISO_LOW_HZ, sr); // (the deck's isolator; EQ mode has its own filters)
                 iso
             },
+            djeq: DjEq::new(sr),
+            mode_mix: Smooth::new(1.0, sr, 30.0), // (the mixer starts in isolator mode)
             dj: crate::djfilter::DjFilter::new(sr),
             #[cfg(feature = "keylock")]
             stretch,
@@ -597,13 +793,8 @@ impl Deck {
             stretch_bias: if cfg!(target_os = "android") { 0.0 } else { STRETCH_BIAS_S * sample_rate as f64 },
             stems: crate::stems::DeckStems::new(sample_rate, (3.0 * in_lat) as usize + 128),
             lane_mask: [0; crate::fx::LANES],
+            prev_lane_mask: [0; crate::fx::LANES],
             lane_buf: std::array::from_fn(|_| vec![0f32; 2 * (CTRL * 2 * MAX_TEMPO as usize + 8)]),
-            lane_g: 1.0,
-            lane_old: f64::NAN,
-            lane_left: 0,
-            lane_len: 1,
-            lane_in: 1.0,
-            lane_dry: 0,
             index: 0,
             clock: 0,
             clock_now: 0,
@@ -659,123 +850,192 @@ impl Deck {
         self.grid().is_some_and(|g| g.confidence >= 0.4 && !g.unsure_at(self.audible()))
     }
 
-    /// [fx] Render with stem lanes: each active lane is separated from the deck's output,
-    /// handed to `fx` (the unit that owns it), and summed back, before EQ and filter.
-    pub fn render_fx<L: crate::fx::LaneFx>(&mut self, out: &mut [f32], n: usize, fx: &mut L) {
+    /// [fx] Render with separated stem lanes: each active lane is separated post-varispeed or
+    /// post-time-stretcher (its own stretcher in `stem_lanes`), receives the deck's fade, gain,
+    /// EQ and filter, and is handed back to `Core` for post-fader / post-crossfader Beat FX.
+    pub fn render_lanes(
+        &mut self,
+        out: &mut [f32],
+        n: usize,
+        mut stem_lanes: Option<&mut [StemLane; crate::fx::LANES]>,
+        colour_filter_override: Option<f64>,
+    ) {
         let mut i = 0;
         while i < n {
             let m = CTRL.min(n - i);
             let chunk = &mut out[2 * i..2 * (i + m)];
             self.clock_now = self.clock + i as u64;
             self.control(m);
-            let lanes = self.lanes_on();
-            if !lanes {
-                (self.lane_g, self.lane_in, self.lane_left, self.lane_dry) = (1.0, 1.0, 0, 0);
-            }
+            let lanes = self.lanes_on() && stem_lanes.is_some();
+            let cur_mask = if lanes { self.lane_mask } else { [0; crate::fx::LANES] };
             if self.running {
-                if self.using_stretch {
-                    self.render_stretch(chunk, m, lanes, fx);
+                if self.stutter_active && !self.playing && !self.preview && !self.scratch {
+                    self.render_stutter(chunk, m);
+                    if lanes {
+                        if let Some(sl) = stem_lanes.as_deref_mut() {
+                            for k in 0..crate::fx::LANES {
+                                if self.lane_mask[k] != 0 {
+                                    if (!sl[k].active || sl[k].deck != self.index) && i > 0 {
+                                        sl[k].buf[..2 * i].fill(0.0);
+                                    }
+                                    sl[k].buf[2 * i..2 * (i + m)].fill(0.0);
+                                    sl[k].tail_left = 0;
+                                    sl[k].prev2 = [0.0; 2];
+                                    sl[k].prev1 = [0.0; 2];
+                                    sl[k].active = true;
+                                    sl[k].deck = self.index;
+                                }
+                            }
+                        }
+                    }
+                    self.apply_fade(chunk, m, i, false, None);
+                } else if self.using_stretch {
+                    // If stem lanes changed (or a lane stretcher isn't synced to this deck/mask/clock),
+                    // re-prime stretchers together with a click-free 3 ms tail crossfade.
+                    let lane_unsynced = lanes
+                        && stem_lanes.as_ref().is_some_and(|sl| {
+                            (0..crate::fx::LANES).any(|k| {
+                                cur_mask[k] != 0
+                                    && (sl[k].synced_deck != Some(self.index)
+                                        || sl[k].synced_mask != cur_mask[k]
+                                        || sl[k].synced_st_next != self.clock_now)
+                            })
+                        });
+                    if self.prev_lane_mask != cur_mask || lane_unsynced {
+                        if self.st_next == self.clock_now {
+                            self.tail_due = true;
+                        }
+                        self.st_next = PRIME_DUE;
+                    }
+                    self.render_stretch(chunk, m, i, lanes, cur_mask, stem_lanes.as_deref_mut());
                     if self.prime_wait {
                         self.fade = 0.0; // (silent chunk: fade in from the first one with sound)
                     } else {
-                        self.apply_fade(chunk, m, false);
+                        self.apply_fade(chunk, m, i, lanes, stem_lanes.as_deref_mut());
                     }
                 } else {
                     self.render_vari(chunk, m, lanes);
+                    if lanes {
+                        if let Some(sl) = stem_lanes.as_deref_mut() {
+                            for k in 0..crate::fx::LANES {
+                                if self.lane_mask[k] != 0 {
+                                    if (!sl[k].active || sl[k].deck != self.index) && i > 0 {
+                                        sl[k].buf[..2 * i].fill(0.0);
+                                    }
+                                    sl[k].buf[2 * i..2 * (i + m)].copy_from_slice(&self.lane_buf[k][..2 * m]);
+                                    sl[k].tail_left = 0;
+                                    sl[k].active = true;
+                                    sl[k].deck = self.index;
+                                }
+                            }
+                        }
+                    }
                     if self.tail_left > 0 && !lanes {
                         self.mix_tail(chunk, m);
                     }
-                    self.apply_fade(chunk, m, lanes);
-                    if lanes {
-                        self.run_lanes(chunk, m, fx, false);
-                    }
+                    self.apply_fade(chunk, m, i, lanes, stem_lanes.as_deref_mut());
                 }
             } else {
                 chunk.fill(0.0);
                 self.stems.settle(); // silent: stem gains jump to their targets
                 if lanes {
-                    // Silent deck: the lanes' FX still ring out.
-                    for k in 0..crate::fx::LANES {
-                        self.lane_buf[k][..2 * m].fill(0.0);
+                    if let Some(sl) = stem_lanes.as_deref_mut() {
+                        for k in 0..crate::fx::LANES {
+                            if self.lane_mask[k] != 0 {
+                                if (!sl[k].active || sl[k].deck != self.index) && i > 0 {
+                                    sl[k].buf[..2 * i].fill(0.0);
+                                }
+                                sl[k].buf[2 * i..2 * (i + m)].fill(0.0);
+                                sl[k].tail_left = 0;
+                                sl[k].prev2 = [0.0; 2];
+                                sl[k].prev1 = [0.0; 2];
+                                sl[k].active = true;
+                                sl[k].deck = self.index;
+                            }
+                        }
                     }
-                    self.run_lanes(chunk, m, fx, false);
                 }
             }
-            // An effect whose stem is gone (the next track, eject) rings out here: through the same EQ, filter, build and
-            // fader as before. (It went straight to the master, a step wherever one of those was not home.)
-            for k in 0..crate::fx::LANES {
-                if !lanes || self.lane_mask[k] == 0 {
-                    fx.rest(self.index, k, chunk, m, self.gain_s.value);
+            // If stems detached mid-block (e.g. a new track finished fading in during a large block),
+            // zero the remainder of any lane already active on this deck so stale samples never leak.
+            if !lanes {
+                if let Some(sl) = stem_lanes.as_deref_mut() {
+                    for k in 0..crate::fx::LANES {
+                        if sl[k].active && sl[k].deck == self.index {
+                            sl[k].buf[2 * i..2 * (i + m)].fill(0.0);
+                            sl[k].tail_left = 0;
+                            sl[k].prev2 = [0.0; 2];
+                            sl[k].prev1 = [0.0; 2];
+                        }
+                    }
                 }
             }
-            // Automatic gain and trim.
+            // Automatic gain and trim (same per-sample ramp on both rest and active stem lanes).
             if self.gain_s.settled() {
                 let g = self.gain_s.value;
                 if g != 1.0 {
                     chunk.iter_mut().for_each(|x| *x *= g);
+                    if lanes {
+                        if let Some(sl) = stem_lanes.as_deref_mut() {
+                            for k in 0..crate::fx::LANES {
+                                if self.lane_mask[k] != 0 {
+                                    sl[k].buf[2 * i..2 * (i + m)].iter_mut().for_each(|x| *x *= g);
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
-                for f in chunk.chunks_exact_mut(2) {
+                let mut gains = [0f32; CTRL];
+                for f in 0..m {
                     let g = self.gain_s.next();
-                    f[0] *= g;
-                    f[1] *= g;
+                    gains[f] = g;
+                    chunk[2 * f] *= g;
+                    chunk[2 * f + 1] *= g;
+                }
+                if lanes {
+                    if let Some(sl) = stem_lanes.as_deref_mut() {
+                        for k in 0..crate::fx::LANES {
+                            if self.lane_mask[k] != 0 {
+                                let dst = &mut sl[k].buf[2 * i..2 * (i + m)];
+                                for f in 0..m {
+                                    dst[2 * f] *= gains[f];
+                                    dst[2 * f + 1] *= gains[f];
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if !self.bypass_fx {
                 self.fx(chunk, m);
+                if let Some(sl) = stem_lanes.as_deref_mut() {
+                    let flt = colour_filter_override.unwrap_or(self.filter);
+                    for k in 0..crate::fx::LANES {
+                        if (lanes && self.lane_mask[k] != 0) || (sl[k].active && sl[k].deck == self.index) {
+                            sl[k].apply_deck_fx(
+                                self.index,
+                                i,
+                                m,
+                                self.isolator,
+                                &self.eq,
+                                flt,
+                            );
+                        }
+                    }
+                }
+            }
+            if !self.prime_wait {
+                self.prev_lane_mask = cur_mask;
             }
             i += m;
             self.clock_end = self.clock_now + m as u64;
         }
     }
 
-    /// Process each active lane through its unit and add it into `dst` (`m` frames).
-    /// How much of the lanes the effects have, `f` frames into this chunk's input (the rest goes by them).
-    #[inline]
-    fn lane_wet(&self, f: usize) -> f32 {
-        if f < self.lane_dry { fade_in(1.0 - (self.lane_dry - f) as f32 / self.xf_len as f32) } else { 1.0 }
-    }
-
     /// The effect in lane `k` works on this deck's stems now.
     pub fn has_lane(&self, k: usize) -> bool {
         self.lane_mask[k] != 0 && self.lanes_on()
-    }
-
-    fn run_lanes<L: crate::fx::LaneFx>(&mut self, dst: &mut [f32], m: usize, fx: &mut L, src: bool) {
-        // What the effects send out goes down to nothing before the way into the stretcher or out of it changes, and
-        // comes up after it: a filter or an echo on a stem was cut there.
-        let to = if self.running && self.want_stretch() != self.using_stretch { 0.0 } else { 1.0 };
-        let step = self.fade_step * m as f32;
-        let g1 = self.lane_g + (to - self.lane_g).clamp(-step, step);
-        for k in 0..crate::fx::LANES {
-            if self.lane_mask[k] == 0 {
-                continue;
-            }
-            let b = &mut self.lane_buf[k][..2 * m];
-            fx.lane(self.index, k, b, m, src);
-            fx.level(k, self.gain_s.value, if src { 0.0 } else { g1 });
-            if src && self.lane_dry > 0 {
-                for (f, (d, x)) in dst[..2 * m].chunks_exact_mut(2).zip(b.chunks_exact(2)).enumerate() {
-                    let g = if f < self.lane_dry { fade_in(1.0 - (self.lane_dry - f) as f32 / self.xf_len as f32) } else { 1.0 };
-                    d[0] += x[0] * g;
-                    d[1] += x[1] * g;
-                }
-            } else if g1 == 1.0 && self.lane_g == 1.0 || src {
-                for (d, x) in dst[..2 * m].iter_mut().zip(b.iter()) {
-                    *d += *x;
-                }
-            } else {
-                for (f, (d, x)) in dst[..2 * m].chunks_exact_mut(2).zip(b.chunks_exact(2)).enumerate() {
-                    let g = self.lane_g + (g1 - self.lane_g) * (f + 1) as f32 / m as f32;
-                    d[0] += x[0] * g;
-                    d[1] += x[1] * g;
-                }
-            }
-        }
-        self.lane_g = if src { 0.0 } else { g1 };
-        if src {
-            self.lane_dry = self.lane_dry.saturating_sub(m);
-        }
     }
 
     /// Gain on the track, dB: automatic plus trim.
@@ -789,9 +1049,13 @@ impl Deck {
     /// `knob`: set by a controller's own knob, which stays where it is when the next track comes; a trim
     /// from the screen was for this track only.
     pub fn set_trim(&mut self, db: f64, knob: bool) {
-        self.trim_db = db;
+        self.trim_db = if !db.is_finite() && db.is_sign_negative() || db <= crate::dsp::TRIM_MUTE_DB {
+            crate::dsp::TRIM_MUTE_DB
+        } else {
+            db.clamp(crate::dsp::TRIM_MUTE_DB, 12.0)
+        };
         self.trim_knob = knob;
-        self.gain_s.set(10f64.powf(self.gain_db() / 20.0) as f32);
+        self.gain_s.set(crate::dsp::trim_gain(self.auto_db, self.trim_db));
     }
 
     pub fn loaded(&self) -> bool {
@@ -877,6 +1141,13 @@ impl Deck {
         if let Some(old) = self.grids.replace(g) {
             self.push_grid_garbage(old);
         }
+        // If FirstBeat Auto-Cue ran before the analyzed grid arrived, refine the cue point to beat 1.
+        if self.auto_cue == AutoCueMode::FirstBeat && self.auto_cue_applied && !self.playing && !self.running && self.loaded() {
+            let start = self.auto_cue_frame();
+            self.pos = start;
+            self.cue_point = start;
+            self.scratch_target = start;
+        }
     }
     pub fn push_grid_garbage(&mut self, g: Arc<GridSet>) {
         for slot in self.grid_garbage.iter_mut() {
@@ -923,6 +1194,7 @@ impl Deck {
         self.forget_jump();
         self.playing = false;
         self.preview = false;
+        self.quant_hotcue = None;
     }
     /// Another track is on its way (it is being decoded): from now on PLAY, CUE, a hot cue or a hand on the platter no
     /// longer start the one that is here. One that plays goes on.
@@ -949,6 +1221,7 @@ impl Deck {
     /// The deck is empty and nothing of it is heard any more: its EQ and filter forget the last track.
     pub fn settle(&mut self) {
         self.iso.reset();
+        self.djeq.reset();
         self.dj.settle();
     }
 
@@ -976,7 +1249,7 @@ impl Deck {
             if !self.trim_knob {
                 self.trim_db = 0.0;
             }
-            let g = 10f64.powf(self.gain_db() / 20.0) as f32;
+            let g = crate::dsp::trim_gain(self.auto_db, self.trim_db);
             (self.gain_s.value, self.gain_s.target) = (g, g);
             if let Some(old) = self.track.replace(t) {
                 self.push_garbage(old);
@@ -1032,7 +1305,7 @@ impl Deck {
                     // jogging a stopped deck costs nothing.
                     self.st_next = PRIME_DUE;
                 } else {
-                    self.prime_stretch();
+                    self.prime_stretch(None);
                 }
             }
         }
@@ -1045,11 +1318,31 @@ impl Deck {
         }
     }
 
+    fn auto_cue_frame(&self) -> f64 {
+        let end = self.frames();
+        match self.auto_cue {
+            AutoCueMode::Off => 0.0,
+            AutoCueMode::FirstAudio => self.track.as_ref().map(|t| t.first_audio_frame as f64).unwrap_or(0.0).clamp(0.0, end),
+            AutoCueMode::FirstBeat => self
+                .grid()
+                .map(|g| g.frame_at(0.0).clamp(0.0, end))
+                .unwrap_or_else(|| self.track.as_ref().map(|t| t.first_audio_frame as f64).unwrap_or(0.0).clamp(0.0, end)),
+        }
+    }
+
     fn reset_for_new_track(&mut self) {
-        self.pos = 0.0;
+        let start = self.auto_cue_frame();
+        self.pos = start;
+        self.scratch_target = start;
         self.hold = 0.0;
         self.playing = false;
         self.preview = false;
+        self.hotcue_gate_idx = None;
+        self.quant_hotcue = None;
+        self.auto_cue_applied = self.auto_cue != AutoCueMode::Off;
+        self.stutter_ttl = 0.0;
+        self.stutter_active = false;
+        self.stutter_xf_left = 0;
         self.scratch = false;
         self.bend = 0.0;
         self.vel = 0.0;
@@ -1058,13 +1351,16 @@ impl Deck {
         self.xf_left = 0;
         // XDJ-AZ: reverse does not carry over to the next track (manual p.69).
         self.reverse = false;
-        self.cue_point = 0.0;
+        self.cue_point = start;
         self.hotcues = [NO_CUE; 8];
         self.loop_ = None;
         self.loop_beats = 0.0;
         self.loop_in_mark = None;
+        self.loop_adjust = None;
         self.last_loop = None;
         self.loop_asked = 0.0;
+        self.active_loop = None;
+        self.active_loop_armed = false;
         self.memory = [NO_CUE; MEMORY_CUES];
         self.memory_n = 0;
         self.slip_pos = None;
@@ -1083,7 +1379,17 @@ impl Deck {
     fn want_stretch(&self) -> bool {
         #[cfg(feature = "keylock")]
         {
-            (self.keylock || self.key_shift != 0.0) && !self.scratch && !self.reverse && !self.ramping() && self.stretch.is_some()
+            let tempo = self.tempo();
+            let shifted = self.key_shift.abs() >= 1e-6;
+            // Transparent bypass at exact 0.00% pitch (|tempo - 1.0| < 1e-4) and no key shift,
+            // and bypass near 0.0 speed (WIDE -100%) where time-stretching is undefined.
+            let stretched = self.keylock && (tempo - 1.0).abs() >= 1e-4;
+            (stretched || shifted)
+                && tempo >= 0.05
+                && !self.scratch
+                && !self.reverse
+                && !self.ramping()
+                && self.stretch.is_some()
         }
         #[cfg(not(feature = "keylock"))]
         {
@@ -1094,6 +1400,10 @@ impl Deck {
     // --------------------------------------------------------------- commands
 
     pub fn play(&mut self) {
+        self.hotcue_gate_idx = None;
+        self.auto_cue_applied = false;
+        self.stutter_ttl = 0.0;
+        self.stutter_active = false;
         if self.may_start() {
             self.slip_paused = false;
             if self.pos >= self.frames() - 1.0 && !self.reverse {
@@ -1117,13 +1427,19 @@ impl Deck {
         }
         self.playing = false;
         self.preview = false;
+        self.hotcue_gate_idx = None;
+        self.quant_hotcue = None;
+        self.stutter_ttl = 0.0;
+        self.stutter_active = false;
     }
     pub fn toggle_play(&mut self) {
         if self.playing {
             self.pause()
         } else if self.preview {
-            // Play pressed while previewing from cue: latch play.
+            // Play pressed while previewing from CUE or a held Hot Cue (gate mode): latch continuous playback.
             self.slip_paused = false;
+            self.hotcue_gate_idx = None;
+            self.auto_cue_applied = false;
             self.playing = true;
         } else {
             self.play()
@@ -1142,7 +1458,12 @@ impl Deck {
         if !self.loaded() || down && !self.may_start() {
             return;
         }
+        self.auto_cue_applied = false;
+        self.stutter_ttl = 0.0;
+        self.stutter_active = false;
         if down {
+            self.hotcue_gate_idx = None;
+            self.quant_hotcue = None;
             // (A cue there could never be played from.)
             let last = self.frames() - 0.01 * self.sr;
             if self.playing || self.target_pos() >= last {
@@ -1164,7 +1485,7 @@ impl Deck {
                     self.go_to(self.cue_point);
                 }
             }
-        } else if self.preview {
+        } else if self.preview && self.hotcue_gate_idx.is_none() {
             self.preview = false;
             if !self.playing {
                 self.leave_loop_for(self.cue_point); // (one set or moved elsewhere meanwhile)
@@ -1187,6 +1508,10 @@ impl Deck {
 
     pub fn seek(&mut self, seconds: f64) {
         if self.loaded() {
+            self.auto_cue_applied = false;
+            self.quant_hotcue = None;
+            self.stutter_ttl = 0.0;
+            self.stutter_active = false;
             self.go_to(seconds * self.sr);
         }
     }
@@ -1282,22 +1607,67 @@ impl Deck {
         if !self.loaded() {
             return;
         }
+        self.auto_cue_applied = false;
         let per_tick = JOG_SECONDS_PER_REV / JOG_TICKS_PER_REV * self.sr;
+        // Loop In/Out Adjust: turning the jog wheel trims the selected loop boundary.
+        if let (Some(adj), Some((s, e))) = (self.loop_adjust, self.loop_) {
+            if matches!(mode, JogMode::Scratch | JogMode::Nudge) {
+                let shift = delta * per_tick;
+                let end_max = self.frames();
+                let (ns, ne) = match adj {
+                    LoopAdjust::In => ((s + shift).clamp(0.0, (e - MIN_LOOP_FRAMES).max(0.0)), e),
+                    LoopAdjust::Out => (s, (e + shift).clamp((s + MIN_LOOP_FRAMES).min(end_max), end_max)),
+                };
+                if ne - ns >= MIN_LOOP_FRAMES {
+                    let was = self.loop_;
+                    self.loop_ = Some((ns, ne));
+                    self.loop_beats = match self.grid() {
+                        Some(g) => g.beat_at(ne) - g.beat_at(ns),
+                        None => (ne - ns) / (0.5 * self.sr),
+                    };
+                    self.last_loop = Some((ns, ne, self.loop_beats));
+                    let p = self.target_pos();
+                    if p >= ne || p < ns {
+                        self.jump(wrap_into(p, ns, ne));
+                    }
+                    self.loop_changed(was);
+                }
+                return;
+            }
+        }
+        let paused_audition = |this: &mut Self, d: f64| {
+            let new_pos = (this.target_pos() + d * per_tick).clamp(0.0, this.frames());
+            let old_read = this.stutter_anchor + this.stutter_phase;
+            this.pos = new_pos;
+            this.scratch_target = new_pos;
+            this.pending_jump = None;
+            this.pending_shift = 0.0;
+            if this.stutter_active && this.running {
+                this.stutter_old_pos = old_read;
+                this.stutter_xf_left = this.stutter_xf_len;
+            } else {
+                this.stutter_phase = 0.0;
+                this.stutter_xf_left = 0;
+            }
+            this.stutter_anchor = new_pos;
+            this.stutter_ttl = 0.08 * this.sr;
+            this.stutter_active = true;
+        };
         match mode {
             JogMode::Scratch => {
                 if self.scratch {
                     self.scratch_target += delta * per_tick;
-                } else if self.running {
+                } else if self.playing || self.preview {
                     self.nudge(delta);
                 } else {
-                    self.turn_by_hand(delta * per_tick);
+                    paused_audition(self, delta);
                 }
             }
             JogMode::Nudge => {
-                if self.running && !self.scratch {
+                if (self.playing || self.preview) && !self.scratch {
                     self.nudge(delta);
-                } else if !self.running {
-                    self.turn_by_hand(delta * per_tick);
+                } else if !self.playing && !self.preview && !self.scratch {
+                    paused_audition(self, delta);
                 }
             }
             JogMode::Seek => {
@@ -1324,7 +1694,32 @@ impl Deck {
     }
 
     fn nudge(&mut self, delta: f64) {
-        self.bend = (self.bend + delta * 0.02).clamp(-0.5, 0.5);
+        // Realistic CDJ/FLX10 outer-ring pitch bend: gentle response, clamped to ±18%.
+        self.bend = (self.bend + delta * 0.007).clamp(-0.18, 0.18);
+    }
+
+    /// Fire a scheduled quantized hot cue if it falls due within this block (`n` frames),
+    /// returning true so `Core` can phase-align sync on the exact same block (one jump, no flam).
+    pub fn fire_due_quant_hotcue(&mut self, n: usize) -> bool {
+        let Some((fire_at, target)) = self.quant_hotcue else { return false };
+        if !self.playing || self.scratch || self.reverse || !self.quantize || self.pending_load.is_some() || self.pending_unload {
+            self.quant_hotcue = None;
+            return false;
+        }
+        if self.pos + 0.5 * n as f64 * self.tempo() >= fire_at {
+            self.quant_hotcue = None;
+            self.leave_loop_for(target);
+            self.jump(target);
+            return true;
+        }
+        false
+    }
+
+    pub fn set_quantize(&mut self, on: bool) {
+        self.quantize = on;
+        if !on {
+            self.quant_hotcue = None;
+        }
     }
 
     pub fn jog_touch(&mut self, down: bool) {
@@ -1332,10 +1727,13 @@ impl Deck {
             self.scratch = false;
             return;
         }
+        self.quant_hotcue = None;
         if down && !self.scratch {
             if !self.may_start() {
                 return;
             }
+            self.stutter_ttl = 0.0;
+            self.stutter_active = false;
             self.slip_begin();
             self.scratch = true;
             self.scratch_target = self.pos; // (a jump still to land takes it along)
@@ -1355,7 +1753,7 @@ impl Deck {
     }
 
     pub fn set_pitch(&mut self, value: f64) {
-        self.rate = 1.0 + value.clamp(-1.0, 1.0) * self.range;
+        self.rate = (1.0 + value.clamp(-1.0, 1.0) * self.range).clamp(0.0, MAX_TEMPO);
         self.synced = false;
     }
     pub fn set_range(&mut self, percent: f64) {
@@ -1364,17 +1762,18 @@ impl Deck {
         self.range = percent / 100.0;
         // (A synced deck's tempo is the master's, not its fader's: it stays, and so does SYNC.)
         if !self.synced {
-            self.rate = 1.0 + p * self.range;
+            self.rate = (1.0 + p * self.range).clamp(0.0, MAX_TEMPO);
         }
     }
     pub fn set_rate(&mut self, rate: f64) {
-        self.rate = rate.clamp(0.25, MAX_TEMPO / 1.5);
+        self.rate = rate.clamp(0.0, MAX_TEMPO / 1.5);
     }
     pub fn set_vinyl(&mut self, v: Vinyl) {
         self.vinyl = v;
     }
     /// Reverse playback (CDJ/XDJ REV): the platter turns backwards at the set tempo.
     pub fn set_reverse(&mut self, on: bool) {
+        self.quant_hotcue = None;
         if on && !self.reverse {
             self.slip_begin();
         }
@@ -1443,6 +1842,7 @@ impl Deck {
     /// where only the song under a slip action would get there: it stopped as soon as the action ended.
     pub fn beat_jump(&mut self, beats: f64) {
         if self.loaded() {
+            self.quant_hotcue = None;
             let p = self.target_pos();
             if let Some((s, e)) = self.loop_.filter(|&(s, e)| p >= s && p < e) {
                 let (ns, ne) = (self.beats_from(s, beats), self.beats_from(e, beats));
@@ -1477,11 +1877,19 @@ impl Deck {
         if !self.loaded() {
             return;
         }
+        if self.loop_.is_some() {
+            self.loop_adjust = if self.loop_adjust == Some(LoopAdjust::In) { None } else { Some(LoopAdjust::In) };
+            return;
+        }
         self.loop_in_mark = Some(self.quantized(self.target_pos()));
     }
 
     pub fn loop_out(&mut self) {
         if !self.loaded() {
+            return;
+        }
+        if self.loop_.is_some() {
+            self.loop_adjust = if self.loop_adjust == Some(LoopAdjust::Out) { None } else { Some(LoopAdjust::Out) };
             return;
         }
         let Some(s) = self.loop_in_mark else { return };
@@ -1492,6 +1900,7 @@ impl Deck {
         if e <= s + 0.01 * self.sr {
             return;
         }
+        self.quant_hotcue = None;
         self.loop_in_mark = None;
         self.start_loop(s, e);
     }
@@ -1538,6 +1947,7 @@ impl Deck {
         if !self.loaded() {
             return;
         }
+        self.quant_hotcue = None;
         if let Some((s, e)) = self.loop_ {
             self.last_loop = Some((s, e, self.loop_beats));
             self.end_loop();
@@ -1548,7 +1958,42 @@ impl Deck {
             self.loop_in_mark = None;
             self.loop_ = Some((s, e));
             self.loop_beats = beats;
+            self.loop_adjust = None;
             self.jump(s);
+        }
+    }
+
+    /// Active Loop: mark the current/last loop (or explicit start/end seconds) to auto-engage
+    /// whenever the playhead enters it.
+    pub fn set_active_loop(&mut self, on: bool, start_s: Option<f64>, end_s: Option<f64>) {
+        if !on {
+            self.active_loop = None;
+            self.active_loop_armed = false;
+            return;
+        }
+        if !self.loaded() {
+            return;
+        }
+        if let (Some(s), Some(e)) = (start_s, end_s) {
+            let end_max = self.frames();
+            let sf = (s * self.sr).clamp(0.0, end_max);
+            let ef = (e * self.sr).clamp(0.0, end_max);
+            if ef - sf >= MIN_LOOP_FRAMES {
+                let beats = match self.grid() {
+                    Some(g) => g.beat_at(ef) - g.beat_at(sf),
+                    None => (ef - sf) / (0.5 * self.sr),
+                };
+                self.active_loop = Some((sf, ef, beats));
+                let p = self.target_pos();
+                self.active_loop_armed = p < sf || p >= ef;
+            }
+        } else if let Some((s, e)) = self.loop_ {
+            self.active_loop = Some((s, e, self.loop_beats));
+            self.active_loop_armed = false;
+        } else if let Some((s, e, b)) = self.last_loop {
+            self.active_loop = Some((s, e, b));
+            let p = self.target_pos();
+            self.active_loop_armed = p < s || p >= e;
         }
     }
 
@@ -1702,6 +2147,8 @@ impl Deck {
         self.loop_beats = src.loop_beats;
         self.loop_asked = src.loop_asked;
         self.last_loop = src.last_loop;
+        self.active_loop = src.active_loop;
+        self.active_loop_armed = src.active_loop_armed;
         self.reverse = src.reverse;
         self.jump(src.target_pos());
         if src.playing {
@@ -1760,7 +2207,11 @@ impl Deck {
 
     pub fn set_volume(&mut self, v: f64) {
         self.volume = v.clamp(0.0, 1.0);
-        self.vol_s.set(fader_gain(self.volume));
+        self.vol_s.set(crate::dsp::channel_fader_gain(self.volume, self.fader_curve));
+    }
+    pub fn set_fader_curve(&mut self, curve: crate::command::FaderCurve) {
+        self.fader_curve = curve;
+        self.vol_s.set(crate::dsp::channel_fader_gain(self.volume, self.fader_curve));
     }
     pub fn set_eq(&mut self, band: usize, v: f64) {
         self.eq[band] = v.clamp(0.0, 1.0);
@@ -1769,9 +2220,7 @@ impl Deck {
         self.eq_mix.set(if flat { 0.0 } else { 1.0 });
     }
     pub fn set_isolator(&mut self, on: bool) {
-        let hz = if on { crate::dsp::ISO_LOW_HZ } else { crate::dsp::EQ_LOW_HZ };
-        self.iso.set_low(hz, self.sr as f32);
-        self.side.iso.set_low(hz, self.sr as f32);
+        self.mode_mix.set(if on { 1.0 } else { 0.0 });
         self.isolator = on;
         (0..3).for_each(|b| self.set_eq(b, self.eq[b]));
     }
@@ -1797,6 +2246,7 @@ impl Deck {
         if !self.loaded() || index >= 8 {
             return;
         }
+        self.auto_cue_applied = false;
         match action {
             HotcueAction::Set => {
                 let at = seconds.map(|s| s * self.sr).unwrap_or_else(|| self.quantized(self.target_pos()));
@@ -1807,15 +2257,75 @@ impl Deck {
                 let h = self.hotcues[index];
                 if h.is_nan() {
                     self.hotcues[index] = self.quantized(self.target_pos());
+                } else if !self.playing && self.hotcue_gate {
+                    // Hot Cue Gate while paused (rekordbox Performance mode): play only while held.
+                    self.stutter_ttl = 0.0;
+                    self.stutter_active = false;
+                    self.quant_hotcue = None;
+                    self.leave_loop_for(h);
+                    self.hotcue_gate_idx = Some(index);
+                    self.hotcue_gate_pos = h;
+                    self.preview = true;
+                    self.jump(h);
+                } else if self.playing && self.quantize && !self.scratch && !self.reverse {
+                    // Quantized Hot Cue trigger while playing: snap to 1/4-beat grid cleanly.
+                    // Slightly early (< 1/8 beat before next 1/4-beat grid tick): schedule jump at grid tick.
+                    // Slightly late (< 1/8 beat after last 1/4-beat grid tick): jump immediately preserving beat phase.
+                    self.quant_hotcue = None;
+                    if let Some(g) = self.grid() {
+                        let cur_p = self.target_pos();
+                        let cur_beat = g.beat_at(cur_p);
+                        const Q_STEP: f64 = 0.25;
+                        let nearest_q = (cur_beat / Q_STEP).round() * Q_STEP;
+                        let err_beats = cur_beat - nearest_q;
+                        if err_beats < -1e-4 {
+                            let fire_at = g.frame_at(nearest_q).clamp(0.0, self.frames());
+                            if fire_at > cur_p + 0.5 && self.loop_.is_none_or(|(_, le)| fire_at < le) {
+                                self.quant_hotcue = Some((fire_at, h));
+                                return;
+                            }
+                            self.leave_loop_for(h);
+                            self.jump(h);
+                        } else if err_beats > 1e-4 {
+                            let target = self.beats_from(h, err_beats).clamp(0.0, self.frames());
+                            self.leave_loop_for(target);
+                            self.jump(target);
+                        } else {
+                            self.leave_loop_for(h);
+                            self.jump(h);
+                        }
+                    } else {
+                        self.leave_loop_for(h);
+                        self.jump(h);
+                    }
+                    self.play();
                 } else {
                     self.loop_in_mark = None;
+                    self.quant_hotcue = None;
                     let to = self.on_the_beat(h);
                     self.leave_loop_for(h);
                     self.go_to(to);
                     self.play();
                 }
             }
-            HotcueAction::Clear => self.hotcues[index] = NO_CUE,
+            HotcueAction::Release => {
+                if self.hotcue_gate_idx == Some(index) {
+                    self.hotcue_gate_idx = None;
+                    if self.preview && !self.playing {
+                        self.preview = false;
+                        self.jump(self.hotcue_gate_pos);
+                    }
+                }
+            }
+            HotcueAction::Clear => {
+                self.hotcues[index] = NO_CUE;
+                if self.hotcue_gate_idx == Some(index) {
+                    self.hotcue_gate_idx = None;
+                    if self.preview && !self.playing {
+                        self.preview = false;
+                    }
+                }
+            }
         }
     }
 
@@ -1845,6 +2355,7 @@ impl Deck {
         if !self.loaded() {
             return;
         }
+        self.quant_hotcue = None;
         let was = self.loop_;
         self.loop_in_mark = None;
         if beats <= 0.0 {
@@ -1918,7 +2429,7 @@ impl Deck {
     /// Render `n` frames (interleaved stereo into `out`): transport + tempo + EQ + filter,
     /// before the channel fader.
     pub fn render(&mut self, out: &mut [f32], n: usize) {
-        self.render_fx(out, n, &mut crate::fx::NoLanes);
+        self.render_lanes(out, n, None, None);
     }
 
     /// Speed the motor is driving towards (× normal, signed).
@@ -1940,11 +2451,12 @@ impl Deck {
         !self.scratch && self.ramp_t > 0.0 && (self.goal() - self.vel).abs() > RAMP_SNAP
     }
 
-    /// Wants sound: playing, previewing, held/scratched, or still coasting down under the brake.
+    /// Wants sound: playing, previewing, held/scratched, coasting under the brake, or CDJ jog stutter.
     fn want_running(&self) -> bool {
-        let motor = self.playing || self.preview;
+        let motor = (self.playing || self.preview) && self.tempo() > 1e-4;
         let coasting = !motor && !self.scratch && self.ramp_t > 0.0 && self.vel != 0.0;
-        self.loaded() && (motor || self.scratch || coasting)
+        let stuttering = !self.playing && !self.preview && !self.scratch && self.stutter_ttl > 0.0;
+        self.loaded() && (motor || self.scratch || coasting || stuttering)
     }
 
     fn control(&mut self, m: usize) {
@@ -1953,6 +2465,39 @@ impl Deck {
             self.unload_at_rest = false;
             self.pending_unload = true;
             self.forget_jump();
+        }
+        // Active Loop auto-engage when the playhead enters the saved loop region.
+        if let Some((as_, ae, ab)) = self.active_loop {
+            let p = self.target_pos();
+            if self.loop_.is_none() {
+                if p < as_ || p >= ae {
+                    self.active_loop_armed = true;
+                } else if self.playing && self.active_loop_armed {
+                    self.active_loop_armed = false;
+                    self.slip_begin();
+                    self.loop_ = Some((as_, ae));
+                    self.loop_beats = ab;
+                    self.last_loop = Some((as_, ae, ab));
+                    self.loop_changed(None);
+                }
+            }
+        }
+        // Scheduled quantized Hot Cue trigger: fire cleanly on the 1/4-beat grid tick.
+        if let Some((fire_at, target)) = self.quant_hotcue {
+            if !self.playing || self.scratch || self.reverse || !self.quantize || self.pending_load.is_some() || self.pending_unload {
+                self.quant_hotcue = None;
+            } else if self.pos + 0.5 * m as f64 * self.tempo() >= fire_at {
+                self.quant_hotcue = None;
+                self.leave_loop_for(target);
+                self.jump(target);
+            }
+        }
+        // CDJ paused jog frame-stutter timer.
+        if self.playing || self.preview || self.scratch || self.pending_load.is_some() || self.pending_unload {
+            self.stutter_ttl = 0.0;
+            self.stutter_active = false;
+        } else if self.stutter_ttl > 0.0 {
+            self.stutter_ttl = (self.stutter_ttl - m as f64).max(0.0);
         }
         if self.hold > 0.0 {
             if self.hold >= 0.5 * m as f64 && self.want_running() && !self.scratch {
@@ -2051,6 +2596,7 @@ impl Deck {
                     self.running = false;
                     self.vel = 0.0;
                     self.xf_left = 0;
+                    self.stutter_active = false;
                 }
             }
         }
@@ -2085,7 +2631,7 @@ impl Deck {
             self.vari_tail();
         } else {
             self.primes_left = self.primes_left.saturating_sub(1);
-            self.take_tail();
+            self.take_tail(None, [0; crate::fx::LANES]);
         }
         self.apply_pending();
         self.tail_left = self.xf_len;
@@ -2150,8 +2696,9 @@ impl Deck {
                 self.scratch_target += 0.5 * (r0 + r1) * m as f64;
                 self.touch_residual = r1;
             }
-            let want_vel = ((self.scratch_target - self.pos) / (0.02 * self.sr)).clamp(-MAX_SCRATCH, MAX_SCRATCH);
-            self.scratch_vel += (want_vel - self.scratch_vel) * 0.35;
+            let want_vel = ((self.scratch_target - self.pos) / (0.007 * self.sr)).clamp(-MAX_SCRATCH, MAX_SCRATCH);
+            let k = 1.0 - (-dt / 0.0025).exp();
+            self.scratch_vel += (want_vel - self.scratch_vel) * k;
             self.vel = if self.running { self.scratch_vel } else { 0.0 };
             return;
         }
@@ -2213,7 +2760,14 @@ impl Deck {
         (self.rate * (1.0 + self.bend)).clamp(0.0, MAX_TEMPO)
     }
 
-    fn apply_fade(&mut self, chunk: &mut [f32], m: usize, lanes: bool) {
+    fn apply_fade(
+        &mut self,
+        chunk: &mut [f32],
+        m: usize,
+        offset: usize,
+        lanes: bool,
+        mut stem_lanes: Option<&mut [StemLane; crate::fx::LANES]>,
+    ) {
         if self.fade == 1.0 && self.fade_target == 1.0 {
             return;
         }
@@ -2230,21 +2784,24 @@ impl Deck {
             chunk[2 * f + 1] *= g;
         }
         if lanes {
-            // [fx] The lanes dip with the deck (same curve, replayed).
-            for k in 0..crate::fx::LANES {
-                if self.lane_mask[k] == 0 {
-                    continue;
-                }
-                let mut fv = f0;
-                for f in 0..m {
-                    if fv < self.fade_target {
-                        fv = (fv + self.fade_step).min(self.fade_target);
-                    } else if fv > self.fade_target {
-                        fv = (fv - self.fade_step).max(self.fade_target);
+            if let Some(sl) = stem_lanes.as_deref_mut() {
+                // [fx] The lanes dip with the deck (same curve, replayed).
+                for k in 0..crate::fx::LANES {
+                    if self.lane_mask[k] == 0 {
+                        continue;
                     }
-                    let g = 0.5 - 0.5 * (std::f32::consts::PI * fv).cos();
-                    self.lane_buf[k][2 * f] *= g;
-                    self.lane_buf[k][2 * f + 1] *= g;
+                    let dst = &mut sl[k].buf[2 * offset..2 * (offset + m)];
+                    let mut fv = f0;
+                    for f in 0..m {
+                        if fv < self.fade_target {
+                            fv = (fv + self.fade_step).min(self.fade_target);
+                        } else if fv > self.fade_target {
+                            fv = (fv - self.fade_step).max(self.fade_target);
+                        }
+                        let g = 0.5 - 0.5 * (std::f32::consts::PI * fv).cos();
+                        dst[2 * f] *= g;
+                        dst[2 * f + 1] *= g;
+                    }
                 }
             }
         }
@@ -2256,6 +2813,59 @@ impl Deck {
         }
         self.playing = false;
         self.preview = false;
+    }
+
+    /// CDJ-mode paused jog audition: loops a ~13.3 ms (1/75 s) CD frame around `stutter_anchor`
+    /// with overlap crossfading so the DJ can cue transients by ear with zero clicks and zero heap allocs.
+    fn render_stutter(&mut self, chunk: &mut [f32], m: usize) {
+        let Some(track) = self.track.as_ref() else {
+            chunk.fill(0.0);
+            return;
+        };
+        let s = &track.samples;
+        let frames = track.frames;
+        let frame_len = (self.sr / 75.0).round().max(64.0);
+        let xf = (0.002 * self.sr).min(frame_len * 0.25).max(1.0);
+        let stems = if self.stems.active() && !self.legacy_interp { self.stems.set.as_deref() } else { None };
+        let co = if stems.is_some() { self.stems.coefs() } else { [1.0, 0.0, 0.0, 0.0] };
+        let sample_at = |p: f64| -> [f32; 2] {
+            if p < 0.0 {
+                return [0.0, 0.0];
+            }
+            let i = p as usize;
+            if i >= frames {
+                return [0.0, 0.0];
+            }
+            match stems {
+                Some(st) => crate::stems::frame(s, st, &co, i),
+                None => [s[2 * i], s[2 * i + 1]],
+            }
+        };
+        let xf_len = self.stutter_xf_len.max(1) as f32;
+        for f in 0..m {
+            let ph = self.stutter_phase;
+            let a = sample_at(self.stutter_anchor + ph);
+            let mut y = if ph < xf {
+                let b = sample_at(self.stutter_anchor + frame_len + ph);
+                let g = fade_in((ph / xf) as f32);
+                [b[0] + (a[0] - b[0]) * g, b[1] + (a[1] - b[1]) * g]
+            } else {
+                a
+            };
+            if self.stutter_xf_left > 0 {
+                let old = sample_at(self.stutter_old_pos);
+                let g = fade_in(1.0 - self.stutter_xf_left as f32 / xf_len);
+                y = [old[0] + (y[0] - old[0]) * g, old[1] + (y[1] - old[1]) * g];
+                self.stutter_old_pos += 1.0;
+                self.stutter_xf_left -= 1;
+            }
+            chunk[2 * f] = y[0];
+            chunk[2 * f + 1] = y[1];
+            self.stutter_phase += 1.0;
+            if self.stutter_phase >= frame_len {
+                self.stutter_phase -= frame_len;
+            }
+        }
     }
 
     fn render_vari(&mut self, chunk: &mut [f32], m: usize, lanes: bool) {
@@ -2302,6 +2912,7 @@ impl Deck {
                     self.xf_left -= 1;
                 }
                 let mut y = crate::stems::combine(&co, &raw);
+                let mut taken = 0u8;
                 for k in 0..crate::fx::LANES {
                     let mask = self.lane_mask[k];
                     if mask == 0 {
@@ -2310,8 +2921,12 @@ impl Deck {
                     let t = crate::stems::combine(&crate::stems::target_coefs(mask, &g), &raw);
                     self.lane_buf[k][2 * f] = t[0];
                     self.lane_buf[k][2 * f + 1] = t[1];
-                    y[0] -= t[0];
-                    y[1] -= t[1];
+                    taken |= mask;
+                }
+                if taken != 0 {
+                    let t_all = crate::stems::combine(&crate::stems::target_coefs(taken, &g), &raw);
+                    y[0] -= t_all[0];
+                    y[1] -= t_all[1];
                 }
                 chunk[2 * f] = y[0];
                 chunk[2 * f + 1] = y[1];
@@ -2417,12 +3032,28 @@ impl Deck {
     }
 
     #[cfg(not(feature = "keylock"))]
-    fn prime_stretch(&mut self) {}
+    fn prime_stretch(&mut self, _stem_lanes: Option<&mut [StemLane; crate::fx::LANES]>) {}
     #[cfg(not(feature = "keylock"))]
-    fn render_stretch<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
+    fn render_stretch(
+        &mut self,
+        chunk: &mut [f32],
+        m: usize,
+        offset: usize,
+        lanes: bool,
+        _cur_mask: [u8; crate::fx::LANES],
+        mut stem_lanes: Option<&mut [StemLane; crate::fx::LANES]>,
+    ) {
         self.render_vari(chunk, m, lanes);
         if lanes {
-            self.run_lanes(chunk, m, fx, false);
+            if let Some(sl) = stem_lanes.as_deref_mut() {
+                for k in 0..crate::fx::LANES {
+                    if self.lane_mask[k] != 0 {
+                        sl[k].buf[2 * offset..2 * (offset + m)].copy_from_slice(&self.lane_buf[k][..2 * m]);
+                        sl[k].active = true;
+                        sl[k].deck = self.index;
+                    }
+                }
+            }
         }
     }
 
@@ -2556,15 +3187,111 @@ impl Deck {
         self.lat_n = (self.lat_n + 1).min(n);
     }
 
+    /// Prime one stretcher + peak stage at `pre_head` with stem coefficients `co`, returning `(rh, frac, used)`.
     #[cfg(feature = "keylock")]
-    fn prime_stretch(&mut self) {
+    #[allow(clippy::too_many_arguments)]
+    fn prime_one(
+        st: &mut Stretcher,
+        peak: &mut crate::peakshave::PeakShave,
+        key_rd: &mut Phases,
+        stems: &mut crate::stems::DeckStems,
+        in_buf: &mut [f32],
+        stagger_out: &mut [f32],
+        track: &Track,
+        use_stems: bool,
+        co: &[f32; 4],
+        tempo: f64,
+        step: f64,
+        own_shift: f64,
+        pre_head: f64,
+        h: usize,
+        start: usize,
+        prime: usize,
+        k: usize,
+        lp: Option<(f64, f64)>,
+        xl: f64,
+        ceiling: f32,
+    ) -> (f64, f64, usize) {
+        st.reset_weight(PRIME_WEIGHT);
+        st.set_transpose_factor_semitones(own_shift as f32, None);
+        peak.reset();
+        let set = if use_stems { stems.set.clone() } else { None };
+        if step != 1.0 {
+            let buf = stems.scratch(prime);
+            for (j, f) in buf.chunks_exact_mut(2).enumerate() {
+                let v = pre_head - (prime - j) as f64 * step;
+                let y = match lp {
+                    Some(lp) => looped_read(key_rd, &track.samples, track.frames, set.as_deref(), co, v, lp, xl * step, step),
+                    None => read_at(key_rd, &track.samples, track.frames, set.as_deref(), co, v, step),
+                };
+                f.copy_from_slice(&y);
+            }
+            st.seek(&*buf, tempo / step);
+        } else if h > start {
+            if let Some(lp) = lp {
+                let buf = stems.scratch(h - start);
+                for (f, i) in buf.chunks_exact_mut(2).zip(start..h) {
+                    let y = looped_frame(&track.samples, track.frames, set.as_deref(), co, i as f64, lp, xl);
+                    f.copy_from_slice(&y);
+                }
+                st.seek(&*buf, tempo);
+            } else if let Some(s) = set.as_deref() {
+                let buf = stems.scratch(h - start);
+                for (f, i) in buf.chunks_exact_mut(2).zip(start..h) {
+                    let y = if i < track.frames { crate::stems::frame(&track.samples, s, co, i) } else { [0.0, 0.0] };
+                    f.copy_from_slice(&y);
+                }
+                st.seek(&*buf, tempo);
+            } else {
+                st.seek(&track.samples[2 * start..2 * h], tempo);
+            }
+        }
+        let (mut done, mut used, mut frac, mut rh) = (0usize, 0usize, 0.0f64, pre_head);
+        while done < k {
+            let m = CTRL.min(k - done);
+            let inf = frac + m as f64 * tempo / step;
+            let in_n = (inf.floor() as usize).min(in_buf.len() / 2);
+            frac = inf - in_n as f64;
+            for f in 0..in_n {
+                let i = rh as usize + f;
+                let y = if step != 1.0 {
+                    let v = rh + f as f64 * step;
+                    match lp {
+                        Some(lp) => looped_read(key_rd, &track.samples, track.frames, set.as_deref(), co, v, lp, xl * step, step),
+                        None => read_at(key_rd, &track.samples, track.frames, set.as_deref(), co, v, step),
+                    }
+                } else if let Some(lp) = lp {
+                    looped_frame(&track.samples, track.frames, set.as_deref(), co, i as f64, lp, xl)
+                } else if i < track.frames {
+                    match set.as_deref() {
+                        Some(s) => crate::stems::frame(&track.samples, s, co, i),
+                        None => [track.samples[2 * i], track.samples[2 * i + 1]],
+                    }
+                } else {
+                    [0.0, 0.0]
+                };
+                in_buf[2 * f] = y[0];
+                in_buf[2 * f + 1] = y[1];
+            }
+            rh += in_n as f64 * step;
+            st.process(&in_buf[..2 * in_n], &mut stagger_out[..2 * m]);
+            peak.process(&mut stagger_out[..2 * m], ceiling);
+            done += m;
+            used += in_n;
+        }
+        (rh, frac, used)
+    }
+
+    #[cfg(feature = "keylock")]
+    fn prime_stretch(&mut self, mut stem_lanes: Option<&mut [StemLane; crate::fx::LANES]>) {
         let tempo = self.tempo().max(0.01);
         let lat = self.stretch_latency(tempo);
         let lead = self.prime_lead();
         let ceiling = self.peak_ceiling();
-        let (Some(st), Some(track)) = (self.stretch.as_mut(), self.track.as_ref()) else { return };
-        st.reset_weight(PRIME_WEIGHT);
-        self.peak.reset();
+        let Some(track) = self.track.clone() else { return };
+        if self.stretch.is_none() {
+            return;
+        }
         self.head_xf_left = 0;
         self.head_back = 0.0;
         self.lat_n = 0;
@@ -2576,91 +3303,97 @@ impl Deck {
         self.key_rd.tune(step);
         (self.pre_at, self.pre_n) = (0, 0);
         self.step_ring.fill(step as f32);
+        let own = if self.legacy_key_shift { self.key_shift } else { 0.0 };
+        self.applied_shift = own;
         let head = (self.pos + lat).round().max(0.0);
-        // [perf] Stagger: run the stretcher `k` output frames "before now" (on the audio just
-        // before the head, output discarded), so its interval bursts land in this deck's slot
-        // of the engine clock. The audible position and the latency history are unchanged in
-        // meaning: it is as if the deck had been playing k frames longer.
         let k = lead;
         self.st_next = self.clock_now;
         let fits = |k: usize| head - (k as f64 * tempo).round() >= 0.0 && (k as f64 * tempo).round() < head;
-        // (No room for the lead at the very start of a track: at least what fills the peak stage.)
         let k = if fits(k) { k } else if fits(self.peak.delay()) { self.peak.delay() } else { 0 };
         let pre_head = if k > 0 { head - (k as f64 * tempo).round() } else { head };
         self.read_head = pre_head;
         self.stretch_frac = 0.0;
-        // Playing inside a loop whose end lies within what the stretcher reads ahead: read it looped.
         let lp = self.loop_.filter(|&(_, e)| self.pos < e && head >= e);
         let xl = self.xf_len as f64;
         let h = if lp.is_some() { pre_head as usize } else { (pre_head as usize).min(track.frames) };
         let prime = (3.0 * self.in_lat) as usize + 64;
         let start = h.saturating_sub(prime);
-        if step != 1.0 {
-            // Key shift: what lies before the head, read `step` times faster.
-            let co = self.stems.coefs();
-            let set = if self.stems.active() { self.stems.set.clone() } else { None };
-            let buf = self.stems.scratch(prime);
-            for (j, f) in buf.chunks_exact_mut(2).enumerate() {
-                let v = pre_head - (prime - j) as f64 * step;
-                let y = match lp {
-                    Some(lp) => looped_read(&mut self.key_rd, &track.samples, track.frames, set.as_deref(), &co, v, lp, xl * step, step),
-                    None => read_at(&mut self.key_rd, &track.samples, track.frames, set.as_deref(), &co, v, step),
-                };
-                f.copy_from_slice(&y);
-            }
-            st.seek(&*buf, tempo / step);
-        } else if h > start {
-            if let Some(lp) = lp {
-                let co = self.stems.coefs();
-                let set = if self.stems.active() { self.stems.set.clone() } else { None };
-                let buf = self.stems.scratch(h - start);
-                for (f, i) in buf.chunks_exact_mut(2).zip(start..h) {
-                    let y = looped_frame(&track.samples, track.frames, set.as_deref(), &co, i as f64, lp, xl);
-                    f.copy_from_slice(&y);
+
+        let lanes = self.lanes_on() && stem_lanes.is_some();
+        let taken = if lanes { self.lane_mask.iter().fold(0u8, |a, &b| a | b) } else { 0 };
+        let full_co = self.stems.coefs();
+        let gains = self.stems.gains();
+        let rest_co = if taken != 0 {
+            let t = crate::stems::target_coefs(taken, &gains);
+            [full_co[0] - t[0], full_co[1] - t[1], full_co[2] - t[2], full_co[3] - t[3]]
+        } else {
+            full_co
+        };
+        let use_stems = self.stems.active() || taken != 0;
+        let mut st = self.stretch.take().unwrap();
+        let (rh, frac, used) = Self::prime_one(
+            &mut st,
+            &mut self.peak,
+            &mut self.key_rd,
+            &mut self.stems,
+            &mut self.in_buf,
+            &mut self.stagger_out,
+            &track,
+            use_stems,
+            &rest_co,
+            tempo,
+            step,
+            own,
+            pre_head,
+            h,
+            start,
+            prime,
+            k,
+            lp,
+            xl,
+            ceiling,
+        );
+        self.stretch = Some(st);
+        if lanes {
+            if let Some(sl) = stem_lanes.as_deref_mut() {
+                for u in 0..crate::fx::LANES {
+                    let mask = self.lane_mask[u];
+                    if mask == 0 {
+                        continue;
+                    }
+                    let lane_co = crate::stems::target_coefs(mask, &gains);
+                    if let Some(lst) = sl[u].stretch.as_mut() {
+                        Self::prime_one(
+                            lst,
+                            &mut sl[u].peak,
+                            &mut self.key_rd,
+                            &mut self.stems,
+                            &mut self.in_buf,
+                            &mut self.stagger_out,
+                            &track,
+                            true,
+                            &lane_co,
+                            tempo,
+                            step,
+                            own,
+                            pre_head,
+                            h,
+                            start,
+                            prime,
+                            k,
+                            lp,
+                            xl,
+                            f32::MAX,
+                        );
+                    }
+                    sl[u].synced_deck = Some(self.index);
+                    sl[u].synced_mask = mask;
+                    sl[u].synced_st_next = self.clock_now;
+                    sl[u].synced_shift = own;
                 }
-                st.seek(&*buf, tempo);
-            } else if self.stems.active() {
-                st.seek(self.stems.prime_buf(&track.samples, start, h), tempo);
-            } else {
-                st.seek(&track.samples[2 * start..2 * h], tempo);
             }
         }
         if k > 0 {
-            let co = self.stems.coefs();
-            let set = if self.stems.active() { self.stems.set.as_deref() } else { None };
-            let (mut done, mut used, mut frac, mut rh) = (0usize, 0usize, 0.0f64, pre_head);
-            while done < k {
-                let m = CTRL.min(k - done);
-                let inf = frac + m as f64 * tempo / step;
-                let in_n = (inf.floor() as usize).min(self.in_buf.len() / 2);
-                frac = inf - in_n as f64;
-                for f in 0..in_n {
-                    let i = rh as usize + f;
-                    let y = if step != 1.0 {
-                        let v = rh + f as f64 * step;
-                        match lp {
-                            Some(lp) => looped_read(&mut self.key_rd, &track.samples, track.frames, set, &co, v, lp, xl * step, step),
-                            None => read_at(&mut self.key_rd, &track.samples, track.frames, set, &co, v, step),
-                        }
-                    } else if let Some(lp) = lp {
-                        looped_frame(&track.samples, track.frames, set, &co, i as f64, lp, xl)
-                    } else if i < track.frames {
-                        match set {
-                            Some(s) => crate::stems::frame(&track.samples, s, &co, i),
-                            None => [track.samples[2 * i], track.samples[2 * i + 1]],
-                        }
-                    } else {
-                        [0.0, 0.0]
-                    };
-                    self.in_buf[2 * f] = y[0];
-                    self.in_buf[2 * f + 1] = y[1];
-                }
-                rh += in_n as f64 * step;
-                st.process(&self.in_buf[..2 * in_n], &mut self.stagger_out[..2 * m]);
-                self.peak.process(&mut self.stagger_out[..2 * m], ceiling);
-                done += m;
-                used += in_n;
-            }
             self.read_head = rh;
             self.stretch_frac = frac;
             self.lat_push(k, used);
@@ -2677,8 +3410,14 @@ impl Deck {
     }
 
     /// What the stretcher plays next from the old place, kept to fade out under the new one.
+    /// Also synthesizes a C1-continuous fade-out tail for any active post-stretcher stem lanes
+    /// (zero extra FFT bursts) so jumps or lane on/off transitions crossfade seamlessly.
     #[cfg(feature = "keylock")]
-    fn take_tail(&mut self) {
+    fn take_tail(
+        &mut self,
+        mut stem_lanes: Option<&mut [StemLane; crate::fx::LANES]>,
+        cur_mask: [u8; crate::fx::LANES],
+    ) {
         let n = self.xf_len;
         let (step, ratio) = (self.shift_cur, self.centre_step());
         let ceiling = self.peak_ceiling();
@@ -2723,6 +3462,45 @@ impl Deck {
         }
         std::mem::swap(&mut self.tail, &mut self.tail_new);
         self.tail_left = n;
+        if let Some(sl) = stem_lanes.as_deref_mut() {
+            for k in 0..crate::fx::LANES {
+                let old_mask = self.prev_lane_mask[k];
+                let new_mask = cur_mask[k];
+                if old_mask != 0 && sl[k].synced_deck == Some(self.index) {
+                    let mut v = sl[k].prev1;
+                    let mut d = [
+                        (sl[k].prev1[0] - sl[k].prev2[0]).clamp(-0.05, 0.05),
+                        (sl[k].prev1[1] - sl[k].prev2[1]).clamp(-0.05, 0.05),
+                    ];
+                    for f in 0..n {
+                        for c in 0..2 {
+                            d[c] *= 0.92;
+                            v[c] = (v[c] + d[c]).clamp(-1.5, 1.5);
+                            sl[k].tail[2 * f + c] = v[c];
+                        }
+                    }
+                    if new_mask == old_mask {
+                        sl[k].tail_left = n;
+                    } else {
+                        // This lane left this deck (or switched stem parts): fold its continuation into
+                        // the deck's rest tail so rest + lanes stays continuous across the re-prime.
+                        for j in 0..2 * n {
+                            self.tail[j] += sl[k].tail[j];
+                        }
+                        if new_mask != 0 {
+                            sl[k].tail[..2 * n].fill(0.0);
+                            sl[k].tail_left = n;
+                        } else {
+                            sl[k].tail_left = 0;
+                        }
+                    }
+                } else if new_mask != 0 {
+                    // Lane just turned on while `self.tail` holds the pre-split full signal: fade lane in from 0.
+                    sl[k].tail[..2 * n].fill(0.0);
+                    sl[k].tail_left = n;
+                }
+            }
+        }
     }
 
     /// [perf] Output frames a stretcher primed now runs ahead, so its bursts land in this deck's slot.
@@ -2739,10 +3517,18 @@ impl Deck {
         (if (k as f64) < PRIME_LEAD_S * self.sr { k + iv } else { k }) as usize
     }
 
-    /// [perf] FFT bursts priming now takes.
+    /// [perf] FFT bursts priming now takes (including any active post-stretcher stem lanes on this deck).
     fn prime_bursts(&self) -> u32 {
         #[cfg(feature = "keylock")]
-        return (self.prime_lead().div_ceil(self.stretch_iv.max(1) as usize) as u32).max(1);
+        {
+            let lanes = if self.lanes_on() {
+                self.lane_mask.iter().filter(|&&m| m != 0).count() as u32
+            } else {
+                0
+            };
+            let per = (self.prime_lead().div_ceil(self.stretch_iv.max(1) as usize) as u32).max(1);
+            per * (1 + lanes)
+        }
         #[cfg(not(feature = "keylock"))]
         0
     }
@@ -2752,18 +3538,30 @@ impl Deck {
         self.primes_left == self.primes_full || self.prime_bursts() + more <= self.primes_left
     }
 
-    /// [perf] No priming left in this callback: one silent chunk, time (and the lanes' FX) moving on,
+    /// [perf] No priming left in this callback: one silent chunk, time moving on,
     /// so the deck comes in a callback later at the position it would have reached.
     #[cfg(feature = "keylock")]
-    fn wait_for_prime<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
+    fn wait_for_prime(
+        &mut self,
+        chunk: &mut [f32],
+        m: usize,
+        offset: usize,
+        lanes: bool,
+        mut stem_lanes: Option<&mut [StemLane; crate::fx::LANES]>,
+    ) {
         self.prime_wait = true;
         self.st_next = PRIME_DUE;
         chunk.fill(0.0);
         if lanes {
-            for b in self.lane_buf.iter_mut() {
-                b[..2 * m].fill(0.0);
+            if let Some(sl) = stem_lanes.as_deref_mut() {
+                for k in 0..crate::fx::LANES {
+                    if self.lane_mask[k] != 0 {
+                        sl[k].buf[2 * offset..2 * (offset + m)].fill(0.0);
+                        sl[k].active = true;
+                        sl[k].deck = self.index;
+                    }
+                }
             }
-            self.run_lanes(chunk, m, fx, false);
         }
         let mut p = self.pos + m as f64 * self.tempo();
         if let Some((ls, le)) = self.loop_ {
@@ -2905,29 +3703,39 @@ impl Deck {
     }
 
     #[cfg(feature = "keylock")]
-    fn render_stretch<L: crate::fx::LaneFx>(&mut self, chunk: &mut [f32], m: usize, lanes: bool, fx: &mut L) {
+    fn render_stretch(
+        &mut self,
+        chunk: &mut [f32],
+        m: usize,
+        offset: usize,
+        lanes: bool,
+        cur_mask: [u8; crate::fx::LANES],
+        mut stem_lanes: Option<&mut [StemLane; crate::fx::LANES]>,
+    ) {
         // [perf] The stretcher skipped chunks since it was primed (primed on a chunk the deck
         // didn't play, or resumed from a pause): its bursts left this deck's slot. Prime again
         // here (same position, as a seek does) to put them back.
         self.prime_wait = false;
-        if self.stagger && self.st_next != self.clock_now {
+        let need_prime = (self.stagger && self.st_next != self.clock_now) || (!self.stagger && self.st_next == PRIME_DUE);
+        if need_prime {
             if !self.may_prime(self.tail_due as u32) {
-                self.wait_for_prime(chunk, m, lanes, fx);
+                self.wait_for_prime(chunk, m, offset, lanes, stem_lanes);
                 return;
             }
             self.primes_left = self.primes_left.saturating_sub(self.prime_bursts() + self.tail_due as u32);
-            self.lane_old = if self.tail_due { self.read_head } else { f64::NAN };
-            // (In frames of the stretcher's input: as long as the deck's own fade is, which may be on its way to a stop. An
-            // octave up it was cut half way.)
-            self.lane_len = ((self.xf_len as f64 * self.tempo() / self.shift_step) as usize).clamp(8, self.xf_len);
-            self.lane_left = self.lane_len;
-            self.lane_dry = self.xf_len;
             if std::mem::take(&mut self.tail_due) {
-                self.take_tail();
+                self.take_tail(stem_lanes.as_deref_mut(), cur_mask);
             } else if !std::mem::take(&mut self.tail_ready) {
                 self.tail_left = 0;
+                if let Some(sl) = stem_lanes.as_deref_mut() {
+                    for k in 0..crate::fx::LANES {
+                        if cur_mask[k] != 0 {
+                            sl[k].tail_left = 0;
+                        }
+                    }
+                }
             }
-            self.prime_stretch();
+            self.prime_stretch(stem_lanes.as_deref_mut());
         }
         self.st_next = self.clock_now + m as u64;
         let tempo = self.tempo();
@@ -2967,6 +3775,8 @@ impl Deck {
         let stems = if active { set.as_deref() } else { None };
         let lset = if lanes { set.as_deref() } else { None };
         // Gather input frames from the read head, following the loop and padding past the end.
+        // Under keylock, dry stem lanes are separated cleanly and stretched through their own
+        // stretchers in `stem_lanes` so Beat FX wet tails NEVER enter `signalsmith-stretch`.
         let mut h = self.read_head;
         for f in 0..in_n {
             if let Some((ls, le)) = self.loop_ {
@@ -2991,22 +3801,6 @@ impl Deck {
             } else {
                 None
             };
-            // The lanes' own edge where the head has jumped or the deck dips.
-            let (mut was, mut edge) = ([[0f32; 2]; 4], (1.0, self.lane_in));
-            let wet = self.lane_wet(f);
-            if lanes {
-                let to = if self.fade_target > 0.0 { 1.0 } else { 0.0 };
-                let by = (self.fade_step * (step / tempo.max(0.01)) as f32).max(self.fade_step);
-                self.lane_in += (to - self.lane_in).clamp(-by, by);
-                if self.lane_left > 0 {
-                    edge.0 = fade_in(1.0 - self.lane_left as f32 / self.lane_len as f32);
-                    self.lane_left -= 1;
-                    if let (true, Some(st)) = (self.lane_old >= 0.0 && self.lane_old < frames, &lset) {
-                        was = self.key_rd.read_stems_raw(&track.samples, st, track.frames, self.lane_old, step);
-                        self.lane_old += step;
-                    }
-                }
-            }
             let i = h as usize;
             if shifted {
                 // Between frames: the same sources through the band-limited reader (one kernel for all stems).
@@ -3022,18 +3816,21 @@ impl Deck {
                         }
                     }
                     let mut y = crate::stems::combine(&co, &raw);
+                    let mut taken = 0u8;
                     for k in 0..crate::fx::LANES {
                         let mask = self.lane_mask[k];
                         if mask == 0 {
                             continue;
                         }
-                        let co = crate::stems::target_coefs(mask, &g);
-                        let t = crate::stems::combine(&co, &raw);
-                        let l = lane_edge(t, &co, &was, edge);
-                        self.lane_buf[k][2 * f] = l[0];
-                        self.lane_buf[k][2 * f + 1] = l[1];
-                        y[0] -= t[0] * wet;
-                        y[1] -= t[1] * wet;
+                        let t = crate::stems::combine(&crate::stems::target_coefs(mask, &g), &raw);
+                        self.lane_buf[k][2 * f] = t[0];
+                        self.lane_buf[k][2 * f + 1] = t[1];
+                        taken |= mask;
+                    }
+                    if taken != 0 {
+                        let t_all = crate::stems::combine(&crate::stems::target_coefs(taken, &g), &raw);
+                        y[0] -= t_all[0];
+                        y[1] -= t_all[1];
                     }
                     self.in_buf[2 * f] = y[0];
                     self.in_buf[2 * f + 1] = y[1];
@@ -3069,15 +3866,12 @@ impl Deck {
                     self.in_buf[2 * f] = 0.0;
                     self.in_buf[2 * f + 1] = 0.0;
                     for k in 0..crate::fx::LANES {
-                        // (Beside the track after a jump: the old place still goes out.)
-                        let co = if edge.0 < 1.0 { crate::stems::target_coefs(self.lane_mask[k], &self.stems.gains()) } else { [0.0; 4] };
-                        let l = lane_edge([0.0; 2], &co, &was, edge);
-                        self.lane_buf[k][2 * f] = l[0];
-                        self.lane_buf[k][2 * f + 1] = l[1];
+                        self.lane_buf[k][2 * f] = 0.0;
+                        self.lane_buf[k][2 * f + 1] = 0.0;
                     }
                 }
             } else if let (true, Some(st)) = (h >= 0.0 && i < track.frames, &lset) {
-                // [fx] Stem lanes before the stretcher, in source frames.
+                // [fx] Separate dry stem lanes cleanly for post-stretcher Beat FX.
                 let co = self.stems.advance();
                 let g = self.stems.gains();
                 let mut raw = crate::stems::frame_raw(&track.samples, st, i);
@@ -3088,18 +3882,21 @@ impl Deck {
                     }
                 }
                 let mut y = crate::stems::combine(&co, &raw);
+                let mut taken = 0u8;
                 for k in 0..crate::fx::LANES {
                     let mask = self.lane_mask[k];
                     if mask == 0 {
                         continue;
                     }
-                    let co = crate::stems::target_coefs(mask, &g);
-                    let t = crate::stems::combine(&co, &raw);
-                    let l = lane_edge(t, &co, &was, edge);
-                    self.lane_buf[k][2 * f] = l[0];
-                    self.lane_buf[k][2 * f + 1] = l[1];
-                    y[0] -= t[0] * wet;
-                    y[1] -= t[1] * wet;
+                    let t = crate::stems::combine(&crate::stems::target_coefs(mask, &g), &raw);
+                    self.lane_buf[k][2 * f] = t[0];
+                    self.lane_buf[k][2 * f + 1] = t[1];
+                    taken |= mask;
+                }
+                if taken != 0 {
+                    let t_all = crate::stems::combine(&crate::stems::target_coefs(taken, &g), &raw);
+                    y[0] -= t_all[0];
+                    y[1] -= t_all[1];
                 }
                 self.in_buf[2 * f] = y[0];
                 self.in_buf[2 * f + 1] = y[1];
@@ -3121,21 +3918,13 @@ impl Deck {
                 self.in_buf[2 * f] = 0.0;
                 self.in_buf[2 * f + 1] = 0.0;
                 for k in 0..crate::fx::LANES {
-                    // (Beside the track after a jump: the old place still goes out.)
-                    let co = if edge.0 < 1.0 { crate::stems::target_coefs(self.lane_mask[k], &self.stems.gains()) } else { [0.0; 4] };
-                    let l = lane_edge([0.0; 2], &co, &was, edge);
-                    self.lane_buf[k][2 * f] = l[0];
-                    self.lane_buf[k][2 * f + 1] = l[1];
+                    self.lane_buf[k][2 * f] = 0.0;
+                    self.lane_buf[k][2 * f + 1] = 0.0;
                 }
             }
             h += step;
         }
         self.stems.set = set;
-        if lanes {
-            let mut tmp = std::mem::take(&mut self.in_buf);
-            self.run_lanes(&mut tmp, in_n, fx, true);
-            self.in_buf = tmp;
-        }
         if let Some((ls, le)) = self.loop_ {
             // The seam on the last frame of a chunk is crossfaded like any other.
             if h >= le && h < le + step {
@@ -3152,6 +3941,55 @@ impl Deck {
         }
         let ceiling = self.peak_ceiling();
         self.peak.process(&mut chunk[..2 * m], ceiling);
+        if lanes {
+            if let Some(sl) = stem_lanes.as_deref_mut() {
+                for k in 0..crate::fx::LANES {
+                    let mask = self.lane_mask[k];
+                    if mask == 0 {
+                        continue;
+                    }
+                    if (!sl[k].active || sl[k].deck != self.index) && offset > 0 {
+                        sl[k].buf[..2 * offset].fill(0.0);
+                    }
+                    let dst = &mut sl[k].buf[2 * offset..2 * (offset + m)];
+                    if let Some(lst) = sl[k].stretch.as_mut() {
+                        if sl[k].synced_shift != own {
+                            lst.set_transpose_factor_semitones(own as f32, None);
+                            sl[k].synced_shift = own;
+                        }
+                        lst.process(&self.lane_buf[k][..2 * in_n], &mut *dst);
+                    } else {
+                        dst.fill(0.0);
+                    }
+                    // Pure 1.5 ms delay alignment matching `self.peak`.
+                    sl[k].peak.process(dst, f32::MAX);
+                    if sl[k].tail_left > 0 {
+                        let xf_len = self.xf_len;
+                        for f in 0..m.min(sl[k].tail_left) {
+                            let g = fade_in(1.0 - sl[k].tail_left as f32 / xf_len as f32);
+                            let o = xf_len - sl[k].tail_left;
+                            for c in 0..2 {
+                                let old = sl[k].tail[2 * o + c];
+                                dst[2 * f + c] = old + (dst[2 * f + c] - old) * g;
+                            }
+                            sl[k].tail_left -= 1;
+                        }
+                    }
+                    if m >= 2 {
+                        sl[k].prev2 = [dst[2 * (m - 2)], dst[2 * (m - 2) + 1]];
+                        sl[k].prev1 = [dst[2 * (m - 1)], dst[2 * (m - 1) + 1]];
+                    } else if m == 1 {
+                        sl[k].prev2 = sl[k].prev1;
+                        sl[k].prev1 = [dst[0], dst[1]];
+                    }
+                    sl[k].synced_deck = Some(self.index);
+                    sl[k].synced_mask = mask;
+                    sl[k].synced_st_next = self.st_next;
+                    sl[k].active = true;
+                    sl[k].deck = self.index;
+                }
+            }
+        }
         self.stretch_ahead(m, tempo, lanes);
         self.mix_tail(chunk, m);
         self.lat_push(m, in_n);
@@ -3178,12 +4016,39 @@ impl Deck {
         let quiet = self.eq_s.iter().all(|s| s.settled())
             && self.eq_mix.settled()
             && chunk.iter().all(|&x| x == 0.0)
-            && self.iso.settle_quiet();
+            && self.mode_mix.settled()
+            && self.iso.settle_quiet()
+            && self.djeq.settle_quiet();
         if !quiet {
-            let mut eq = [[0f32; 4]; crate::dsp::EQ_BLOCK];
+            use crate::dsp::EQ_BLOCK;
+            let mut eq = [[0f32; 4]; EQ_BLOCK];
             let [gl, gm, gh] = &mut self.eq_s;
             Smooth::fill4([gl, gm, gh, &mut self.eq_mix], &mut eq[..m]);
-            crate::dsp::isolator_eq(&mut self.iso, chunk, &eq);
+            if !self.mode_mix.settled() {
+                // [r41] Between the two modes: both, crossfaded. The one coming in starts from rest at no weight
+                // (nothing to click); the one going out is cleared once it is no longer heard.
+                let mut other = [0f32; 2 * EQ_BLOCK];
+                let other = &mut other[..2 * m];
+                other.copy_from_slice(chunk);
+                crate::dsp::isolator_eq(&mut self.iso, chunk, &eq);
+                crate::dsp::dj_eq(&mut self.djeq, other, &eq);
+                for (fr, o) in chunk.chunks_exact_mut(2).zip(other.chunks_exact(2)) {
+                    let w = self.mode_mix.next();
+                    fr[0] = o[0] + (fr[0] - o[0]) * w;
+                    fr[1] = o[1] + (fr[1] - o[1]) * w;
+                }
+                if self.mode_mix.settled() {
+                    if self.mode_mix.value == 1.0 {
+                        self.djeq.reset();
+                    } else {
+                        self.iso.reset();
+                    }
+                }
+            } else if self.mode_mix.value == 1.0 {
+                crate::dsp::isolator_eq(&mut self.iso, chunk, &eq);
+            } else {
+                crate::dsp::dj_eq(&mut self.djeq, chunk, &eq);
+            }
         }
         self.dj.process(chunk);
     }
@@ -3290,6 +4155,12 @@ impl Deck {
             grid_confidence: g.map(|g| g.confidence).unwrap_or(0.0),
             grid_unsure: g.is_some_and(|g| g.unsure_at(here)),
             sync_error_ms: f64::NAN,
+            active_loop: self.active_loop.is_some(),
+            loop_adjust: match self.loop_adjust {
+                None => 0,
+                Some(LoopAdjust::In) => 1,
+                Some(LoopAdjust::Out) => 2,
+            },
         }
     }
 }

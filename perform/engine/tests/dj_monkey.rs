@@ -91,8 +91,26 @@ fn run(seed: u64) -> Vec<String> {
     let mut log: Vec<String> = Vec::new();
     let mut bad = Vec::new();
     let mut last: Option<perform_engine::state::DeckSnap> = None;
+    let mut quant_jump_left = 0.0f64;
     for step in 0..60 {
+        let prev_snap = h.snapshot().decks[0].clone();
         let cmd = command(&mut r, &mut touched, &mut slip, &mut rev);
+        match cmd {
+            // [H5] An early quantized hotcue trigger while playing defers its jump to the next 1/4-beat grid tick.
+            Command::Hotcue { action: HotcueAction::Trigger, .. } if prev_snap.quantize && prev_snap.playing && !touched && !rev => {
+                quant_jump_left = 0.20;
+            }
+            Command::Quantize { on: false, .. }
+            | Command::JogTouch { .. }
+            | Command::Reverse { .. }
+            | Command::Loop { .. }
+            | Command::LoopOut { .. }
+            | Command::Reloop { .. }
+            | Command::BeatJump { .. } => {
+                quant_jump_left = 0.0;
+            }
+            _ => {}
+        }
         h.command(cmd).unwrap();
         log.push(format!("{cmd:?}"));
         let blocks = (r.f().powi(2) * 0.6 * SR as f64 / frames as f64) as usize + 1;
@@ -113,20 +131,25 @@ fn run(seed: u64) -> Vec<String> {
             if s.speed.abs() > 1.6 && !(touched && t < 0.3) {
                 say(format!("runs at {:.2}x", s.speed));
             }
+            let dt = frames as f64 / SR as f64;
             if let Some(l) = last.as_ref().filter(|l| t > 0.03 && !touched && s.running && l.running && s.position > 0.001 && s.position < LEN - 0.001) {
-                let dt = frames as f64 / SR as f64;
                 let mut off = s.position - l.position - 0.5 * (s.speed + l.speed) * dt;
                 let ll = s.loop_end - s.loop_start;
                 if ll > 0.0 {
                     off -= ll * (off / ll).round();
                 }
                 if off.abs() > 0.0035 {
-                    jumps += 1;
-                    if jumps == 1 {
-                        say(format!("jumps by itself, {:+.1} ms", off * 1e3));
+                    if quant_jump_left > 0.0 {
+                        quant_jump_left = 0.0;
+                    } else {
+                        jumps += 1;
+                        if jumps == 1 {
+                            say(format!("jumps by itself, {:+.1} ms", off * 1e3));
+                        }
                     }
                 }
             }
+            quant_jump_left = (quant_jump_left - dt).max(0.0);
             last = Some(s);
         }
         if !h.snapshot().decks[0].playing && !touched {

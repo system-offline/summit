@@ -30,6 +30,12 @@ public struct FXUnitState: Decodable, Equatable, Sendable {
 
 /// FX channel values (`fx_channel`, `FXUnitState.channel`).
 public enum FXChannel {
+    /// Crossfader side A bus (`PE_FX_CF_A`).
+    public static let cfA = Int(PE_FX_CF_A)
+    /// Crossfader side B bus (`PE_FX_CF_B`).
+    public static let cfB = Int(PE_FX_CF_B)
+    /// Sampler bus (`PE_FX_SAMPLER`).
+    public static let sampler = Int(PE_FX_SAMPLER)
     /// The master bus (`PE_FX_MASTER`). Decks are 0..<EngineFrame.maxDecks.
     public static let master = Int(PE_FX_MASTER)
     public static func isDeck(_ c: Int) -> Bool { c >= 0 && c < EngineFrame.maxDecks }
@@ -65,7 +71,7 @@ public struct FXState: Decodable, Equatable, Sendable {
     public var beats: [Double]
     public static let empty = FXState(units: [.off, .off, .off],
                                       colour: FXColourState(kind: "filter", value: [0.5, 0.5, 0.5, 0.5], active: [false, false, false, false]),
-                                      beats: [0.0625, 0.125, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16])
+                                      beats: [0.03125, 0.0625, 0.125, 0.25, 0.5, 0.75, 1, 2, 4, 8, 16])
 }
 
 extension FXState {

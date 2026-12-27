@@ -1,7 +1,8 @@
 //! Small real-time DSP pieces: smoothing, state-variable filters, gain curves.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 
+use crate::command::{CrossfaderCurve, FaderCurve};
 use crate::simd::V4;
 
 /// One-pole parameter smoother (~10 ms), per sample. No zipper noise.
@@ -18,16 +19,22 @@ impl Smooth {
         Smooth { value: v, target: v, coef }
     }
     #[inline]
+    pub fn set_time(&mut self, sample_rate: f32, ms: f32) {
+        self.coef = 1.0 - (-1.0 / (ms * 0.001 * sample_rate)).exp();
+    }
+    #[inline]
     pub fn set(&mut self, t: f32) {
         self.target = t;
     }
     #[inline]
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> f32 {
-        self.value += (self.target - self.value) * self.coef;
-        // Snap once within −80 dB of the target (f32 steps would otherwise stall short of it).
-        if (self.target - self.value).abs() < 1e-4 {
+        let next = self.value + (self.target - self.value) * self.coef;
+        // Snap once within −120 dB of the target, or as soon as f32 rounding stalls the step.
+        if (next - self.value).abs() < f32::MIN_POSITIVE || (self.target - next).abs() < 1e-6 {
             self.value = self.target;
+        } else {
+            self.value = next;
         }
         self.value
     }
@@ -56,10 +63,12 @@ impl Smooth {
         }
         let t = V4::new([s[0].target, s[1].target, s[2].target, s[3].target]);
         let k = V4::new([s[0].coef, s[1].coef, s[2].coef, s[3].coef]);
-        let near = V4::splat(1e-4);
+        let near = V4::splat(1e-6);
+        let tiny = V4::splat(f32::MIN_POSITIVE);
         for o in out {
-            v = v + (t - v) * k;
-            v = V4::select_lt((t - v).abs(), near, t, v);
+            let next = v + (t - v) * k;
+            let snapped = V4::select_lt((next - v).abs(), tiny, t, next);
+            v = V4::select_lt((t - snapped).abs(), near, t, snapped);
             *o = v.array();
         }
         let v = v.array();
@@ -306,6 +315,119 @@ pub fn isolator_eq(iso: &mut Isolator, x: &mut [f32], eq: &[[f32; 4]; EQ_BLOCK])
     [(iso.x2_lo.ic1, iso.x2_lo.ic2), (iso.x2_hi.ic1, iso.x2_hi.ic2)] = s4.state();
 }
 
+/// [r41] The DJ channel EQ's corners, after the DJM club mixers' three-band EQ (their spec sheets quote the range,
+/// −26 dB to +6 dB, at 70 Hz, 1 kHz and 13 kHz on the DJM-800/900NXS and at 20 Hz, 1 kHz and 20 kHz on the
+/// 900NXS2: where the shelves have arrived, not their corners). A low shelf and a high shelf of 12 dB/octave
+/// (Butterworth) whose half-way points are 180 Hz and 5 kHz, and a wide bell at 1 kHz (Q 0.7). Measured at 48 kHz,
+/// all the way down: LOW −24.4 dB at 70 Hz, −3 dB at 380 Hz, nothing above 1 kHz; MID −26.0 dB at 1 kHz, −3 dB at
+/// 150 Hz and 6.2 kHz; HI −3 dB at 2.4 kHz, −25.4 dB at 13 kHz. All three down: 12.4 to 26.2 dB down everywhere,
+/// never silence.
+pub const DJ_EQ_LOW_HZ: f32 = 180.0;
+pub const DJ_EQ_MID_HZ: f32 = 1000.0;
+pub const DJ_EQ_HIGH_HZ: f32 = 5000.0;
+pub const DJ_EQ_SHELF_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+pub const DJ_EQ_MID_Q: f32 = 0.7;
+
+/// [r41] The mixer's EQ mode: low shelf → mid bell → high shelf, one TPT state-variable filter each (stable while
+/// its gain moves). A band at 0 dB is exactly the input (its mix-in terms are exactly zero), so all knobs flat is
+/// bit-exact without a bypass, and the filters stay warm for the moment a knob moves.
+#[derive(Clone, Copy, Debug)]
+pub struct DjEq {
+    /// tan(π·fc/sr) of the low shelf, the bell and the high shelf.
+    g0: [f32; 3],
+    /// Linear gain floor (`10^(EQ_FLOOR_DB / 20)`), hoisted out of the per-sample path.
+    floor: f32,
+    ic1: [[f32; 2]; 3],
+    ic2: [[f32; 2]; 3],
+}
+
+/// One band's filter for one gain: a1, a2, a3 (the SVF) and m0, m1, m2 (out = m0·in + m1·band + m2·low).
+type DjEqCoef = [f32; 6];
+
+impl DjEq {
+    pub fn new(sample_rate: f32) -> Self {
+        DjEq {
+            g0: [DJ_EQ_LOW_HZ, DJ_EQ_MID_HZ, DJ_EQ_HIGH_HZ].map(|hz| Svf::g_for(hz, sample_rate)),
+            floor: 10f32.powf(EQ_FLOOR_DB / 20.0),
+            ic1: [[0.0; 2]; 3],
+            ic2: [[0.0; 2]; 3],
+        }
+    }
+    pub fn reset(&mut self) {
+        self.ic1 = [[0.0; 2]; 3];
+        self.ic2 = [[0.0; 2]; 3];
+    }
+    /// At rest (see `Svf::settle_quiet`).
+    #[inline]
+    pub fn settle_quiet(&mut self) -> bool {
+        const TINY: f32 = 1e-15;
+        if self.ic1.iter().chain(self.ic2.iter()).flatten().all(|v| v.abs() < TINY) {
+            self.reset();
+            true
+        } else {
+            false
+        }
+    }
+    /// The three filters for the three knobs' gains (linear; held within the EQ's range).
+    #[inline(always)]
+    fn coefs(&self, gains: [f32; 3]) -> [DjEqCoef; 3] {
+        let svf = |g: f32, k: f32| {
+            let a1 = 1.0 / (1.0 + g * (g + k));
+            let a2 = g * a1;
+            [a1, a2, g * a2]
+        };
+        let ks = 1.0 / DJ_EQ_SHELF_Q;
+        std::array::from_fn(|b| {
+            let gain = gains[b].clamp(self.floor, 2.0);
+            let a = gain.sqrt();
+            let (g, k, m) = match b {
+                0 => (self.g0[0] / a.sqrt(), ks, [1.0, ks * (a - 1.0), gain - 1.0]),
+                1 => {
+                    let k = 1.0 / (DJ_EQ_MID_Q * a);
+                    (self.g0[1], k, [1.0, k * (gain - 1.0), 0.0])
+                }
+                _ => (self.g0[2] * a.sqrt(), ks, [gain, ks * (1.0 - a) * a, 1.0 - gain]),
+            };
+            let [a1, a2, a3] = svf(g, k);
+            [a1, a2, a3, m[0], m[1], m[2]]
+        })
+    }
+}
+
+/// [r41] The channel's DJ EQ on one block (interleaved stereo, at most `EQ_BLOCK` frames; `eq`: low, mid and high
+/// gain per frame, as for `isolator_eq`; the fourth lane is not needed, flat is exact). While a knob moves the
+/// filters follow its smoothed gain sample by sample (no zipper noise); at rest they are worked out once a block.
+pub fn dj_eq(q: &mut DjEq, x: &mut [f32], eq: &[[f32; 4]; EQ_BLOCK]) {
+    let m = x.len() / 2;
+    debug_assert!(m <= EQ_BLOCK);
+    if m == 0 {
+        return;
+    }
+    let gains = |f: usize| [eq[f][0], eq[f][1], eq[f][2]];
+    let still = gains(0) == gains(m - 1);
+    let mut c = q.coefs(gains(0));
+    let mut ic1 = q.ic1.map(V4::pair);
+    let mut ic2 = q.ic2.map(V4::pair);
+    for (f, fr) in x.chunks_exact_mut(2).enumerate().take(EQ_BLOCK) {
+        if !still {
+            c = q.coefs(gains(f));
+        }
+        let mut v = V4::pair([fr[0], fr[1]]);
+        for b in 0..3 {
+            let [a1, a2, a3, m0, m1, m2] = c[b].map(V4::splat);
+            let v3 = v - ic2[b];
+            let v1 = a1 * ic1[b] + a2 * v3;
+            let v2 = ic2[b] + a2 * ic1[b] + a3 * v3;
+            ic1[b] = (v1 + v1) - ic1[b];
+            ic2[b] = (v2 + v2) - ic2[b];
+            v = m0 * v + m1 * v1 + m2 * v2;
+        }
+        fr.copy_from_slice(&v.low2());
+    }
+    q.ic1 = ic1.map(|v| v.low2());
+    q.ic2 = ic2.map(|v| v.low2());
+}
+
 /// EQ knob (0 kill, 0.5 flat, 1 = +6 dB) → linear gain.
 pub fn eq_gain(v: f64) -> f32 {
     let v = v.clamp(0.0, 1.0) as f32;
@@ -318,6 +440,7 @@ pub fn eq_gain(v: f64) -> f32 {
 }
 
 /// [r37] How far an EQ knob cuts in EQ mode (XDJ-AZ, DJM: −26 dB), where the band still comes through a little.
+/// [r41] In EQ mode the gain is that of a shelf or a bell (`DjEq`), in isolator mode of a whole band.
 pub const EQ_FLOOR_DB: f32 = -26.0;
 
 /// The EQ knob's gain in either of the mixer's two modes: isolator (all the way down is silence) or EQ.
@@ -329,33 +452,158 @@ pub fn eq_gain_in(v: f64, isolator: bool) -> f32 {
     }
 }
 
-/// Fader / volume knob (0..1) → linear gain (audio taper, 1 = unity).
+/// Fader / volume knob (0..1) → linear gain (audio taper `v²`, 1 = unity).
 pub fn fader_gain(v: f64) -> f32 {
     let v = v.clamp(0.0, 1.0) as f32;
     v * v
 }
 
-/// Crossfader (0 = A, 1 = B) → (gain A, gain B). Full on both in the middle ("dipless"),
-/// a smooth cosine fade out over the far half of the travel.
-pub fn crossfader_gains(x: f64) -> (f32, f32) {
-    let x = x.clamp(0.0, 1.0) as f32;
-    let fade = |d: f32| if d >= 0.5 { 0.0 } else { (d * PI).cos().max(0.0) };
-    let a = if x <= 0.5 { 1.0 } else { fade(x - 0.5) };
-    let b = if x >= 0.5 { 1.0 } else { fade(0.5 - x) };
-    (a, b)
+/// Channel volume fader (0..1) → linear gain for the selected curve.
+#[inline]
+pub fn channel_fader_gain(v: f64, curve: FaderCurve) -> f32 {
+    let v = v.clamp(0.0, 1.0) as f32;
+    match curve {
+        FaderCurve::Fast => v.powf(0.7),
+        FaderCurve::Linear => v,
+        FaderCurve::Smooth => v * v,
+    }
 }
 
-/// Headphone mix of master and cue for one frame.
-/// blend: (1−m)·cue + m·master; split: left = mono cue, right = mono master.
+/// Crossfader (0 = A, 1 = B) → (gain A, gain B) using the default dipless cosine curve.
+pub fn crossfader_gains(x: f64) -> (f32, f32) {
+    crossfader_gains_with(x, CrossfaderCurve::Constant, 0.02, false, false)
+}
+
+/// Crossfader (0 = A, 1 = B) → (gain A, gain B) with selectable curve, cut lag, reverse (hamster), and disable (thru).
+#[inline]
+pub fn crossfader_gains_with(x: f64, curve: CrossfaderCurve, cut_lag: f64, reverse: bool, disable: bool) -> (f32, f32) {
+    if disable {
+        return (1.0, 1.0);
+    }
+    let mut t = x.clamp(0.0, 1.0) as f32;
+    if reverse {
+        t = 1.0 - t;
+    }
+    match curve {
+        CrossfaderCurve::Constant => {
+            let fade = |d: f32| if d >= 0.5 { 0.0 } else { (d * PI).cos().max(0.0) };
+            let a = if t <= 0.5 { 1.0 } else { fade(t - 0.5) };
+            let b = if t >= 0.5 { 1.0 } else { fade(0.5 - t) };
+            (a, b)
+        }
+        CrossfaderCurve::Smooth => {
+            let a = if t <= 0.0 {
+                1.0
+            } else if t >= 1.0 {
+                0.0
+            } else {
+                (t * FRAC_PI_2).cos().max(0.0)
+            };
+            let b = if t <= 0.0 {
+                0.0
+            } else if t >= 1.0 {
+                1.0
+            } else {
+                (t * FRAC_PI_2).sin().max(0.0)
+            };
+            (a, b)
+        }
+        CrossfaderCurve::Sharp => {
+            let lag = (cut_lag as f32).clamp(0.005, 0.15);
+            const RAMP: f32 = 0.03;
+            let open = |pos: f32| {
+                if pos <= lag {
+                    0.0
+                } else if pos >= lag + RAMP {
+                    1.0
+                } else {
+                    let u = (pos - lag) / RAMP;
+                    0.5 - 0.5 * (u * PI).cos()
+                }
+            };
+            (open(1.0 - t), open(t))
+        }
+    }
+}
+
+/// Constant-power cue/master gains `(g_cue, g_master)` for `cue_mix` in 0..1:
+/// `cos(m·π/2)` / `sin(m·π/2)` — 0 dB power dip for uncorrelated sources, −3.01 dB max single-bus dip at 0.5,
+/// exact (1, 0) at 0 and (0, 1) at 1.
+#[inline]
+pub fn cue_mix_gains(cue_mix: f32) -> (f32, f32) {
+    let m = cue_mix.clamp(0.0, 1.0);
+    if m <= 0.0 {
+        (1.0, 0.0)
+    } else if m >= 1.0 {
+        (0.0, 1.0)
+    } else {
+        let a = m * FRAC_PI_2;
+        (a.cos().max(0.0), a.sin().max(0.0))
+    }
+}
+
+/// Headphone mix of master and cue for one frame (constant-power law in both Blend and Split Mono).
+/// - Blend: `cos(m·π/2)·cue + sin(m·π/2)·master`
+/// - Split Mono: left = `cos(m·π/2)·mono(cue)`, right = `sin(m·π/2)·mono(master)`
 #[inline]
 pub fn headphone_mix(split: bool, cue_mix: f32, master: [f32; 2], cue: [f32; 2]) -> [f32; 2] {
+    let (gc, gm) = cue_mix_gains(cue_mix);
     if split {
-        let c = 0.5 * (cue[0] + cue[1]);
-        let m = 0.5 * (master[0] + master[1]);
+        let c = gc * 0.5 * (cue[0] + cue[1]);
+        let m = gm * 0.5 * (master[0] + master[1]);
         [c, m]
     } else {
-        let m = cue_mix.clamp(0.0, 1.0);
-        [(1.0 - m) * cue[0] + m * master[0], (1.0 - m) * cue[1] + m * master[1]]
+        [gc * cue[0] + gm * master[0], gc * cue[1] + gm * master[1]]
+    }
+}
+
+/// TRIM knob bounds matching DJM / DDJ-FLX10 silkscreen: `−∞` (<= −60 dB) to `+9 dB`, `0 dB` at 12 o'clock (0.5).
+pub const TRIM_MAX_DB: f64 = 9.0;
+pub const TRIM_MUTE_DB: f64 = -60.0;
+pub const TRIM_FADE_DB: f64 = -48.0;
+
+/// TRIM knob travel (0..1) → dB:
+/// - `0.5..=1.0`: linear `0..+9 dB`
+/// - `0.1..0.5`: linear `−36..0 dB`
+/// - `0.0..0.1`: steep taper `−60..−36 dB` (`−60 dB` mutes cleanly to 0 linear gain)
+#[inline]
+pub fn trim_from_knob(v: f64) -> f64 {
+    let v = v.clamp(0.0, 1.0);
+    if v >= 0.5 {
+        (v - 0.5) * 2.0 * TRIM_MAX_DB
+    } else if v >= 0.1 {
+        -36.0 * (0.5 - v) / 0.4
+    } else {
+        -36.0 - 24.0 * (0.1 - v) / 0.1
+    }
+}
+
+/// Inverse of [`trim_from_knob`]: trim dB → knob travel (0..1).
+#[inline]
+pub fn trim_to_knob(db: f64) -> f64 {
+    if !db.is_finite() && db.is_sign_negative() || db <= TRIM_MUTE_DB {
+        0.0
+    } else if db >= 0.0 {
+        (0.5 + db / (2.0 * TRIM_MAX_DB)).clamp(0.5, 1.0)
+    } else if db >= -36.0 {
+        (0.5 + (db / 36.0) * 0.4).clamp(0.1, 0.5)
+    } else {
+        (0.1 * (1.0 - (-36.0 - db) / 24.0)).clamp(0.0, 0.1)
+    }
+}
+
+/// Linear channel gain from automatic gain + trim dB, with a smooth fade to exact 0.0 between −48 and −60 dB.
+#[inline]
+pub fn trim_gain(auto_db: f64, trim_db: f64) -> f32 {
+    if trim_db <= TRIM_MUTE_DB || (!trim_db.is_finite() && trim_db.is_sign_negative()) {
+        return 0.0;
+    }
+    let lin = 10f64.powf((auto_db + trim_db) / 20.0) as f32;
+    if trim_db < TRIM_FADE_DB {
+        let fade = ((trim_db - TRIM_MUTE_DB) / (TRIM_FADE_DB - TRIM_MUTE_DB)).clamp(0.0, 1.0) as f32;
+        lin * fade
+    } else {
+        lin
     }
 }
 
@@ -372,12 +620,16 @@ pub fn soft_clip(x: f32) -> f32 {
     }
 }
 
+/// Lowest low-pass cutoff (Hz) and highest high-pass cutoff (Hz) of the DJ filter.
+pub const LP_MIN_HZ: f32 = 22.0;
+pub const HP_MAX_HZ: f32 = 15000.0;
+
 /// Knob travel from the centre (0..1) → cutoff. The high-pass takes its time through the bass and low mids.
 pub fn low_pass_hz(a: f32) -> f32 {
-    18000.0 * (60.0f32 / 18000.0).powf(a)
+    18000.0 * (LP_MIN_HZ / 18000.0).powf(a)
 }
 pub fn high_pass_hz(a: f32) -> f32 {
-    20.0 * (7000.0f32 / 20.0).powf(a.powf(1.3))
+    20.0 * (HP_MAX_HZ / 20.0).powf(a.powf(1.3))
 }
 /// Half the width of the filter knob's dead zone around the centre.
 pub const FILTER_DEAD: f64 = 0.02;

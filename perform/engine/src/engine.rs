@@ -1064,6 +1064,8 @@ impl Engine {
                 grid_confidence: if live { s.grid_confidence } else { 0.0 },
                 grid_unsure: live && s.grid_unsure,
                 sync_error_ms: if live { opt(s.sync_error_ms) } else { None },
+                active_loop: live && s.active_loop,
+                loop_adjust: if live { s.loop_adjust } else { 0 },
             }
         };
         let decks: Vec<DeckState> = (0..crate::command::DECKS).map(deck).collect();
@@ -1088,6 +1090,7 @@ impl Engine {
             headphone_volume: snap.headphone_volume,
             cue_mix: snap.cue_mix,
             headphone_mode: if snap.split { "split" } else { "blend" },
+            master_cue: snap.master_cue,
             levels: Levels { master: snap.master_level, cue: snap.cue_level },
             midi,
             output: OutputState {

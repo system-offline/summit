@@ -79,6 +79,9 @@ pub struct DeckSnap {
     /// [fidelity] The time-stretcher is in the path (keylock or key shift), and the tempo it runs at.
     pub stretching: bool,
     pub tempo: f64,
+    /// Saved active loop flag (auto-engages when playhead enters) and loop-adjust state (0 none, 1 in, 2 out).
+    pub active_loop: bool,
+    pub loop_adjust: u8,
 }
 
 impl DeckSnap {
@@ -98,9 +101,22 @@ pub struct Snapshot {
     pub headphone_volume: f64,
     pub cue_mix: f64,
     pub split: bool,
+    pub master_cue: bool,
+    pub headroom_db: f64,
+    pub xf_curve: crate::command::CrossfaderCurve,
+    pub xf_cut_lag: f64,
+    pub xf_reverse: bool,
+    pub xf_disable: bool,
+    pub fader_curve: crate::command::FaderCurve,
     /// Peak levels [l, r], master and cue buses.
     pub master_level: [f32; 2],
     pub cue_level: [f32; 2],
+    /// [H4] Pre-fader, post-Trim/EQ/Filter/ColorFX stereo peak levels [l, r] per channel.
+    pub channel_levels: [[f32; 2]; crate::command::DECKS],
+    /// [H4] Per-channel clip flags (peak >= 1.0 or true-peak > 0 dBTP, short hold so UI/MIDI never miss a transient).
+    pub channel_clip: [bool; crate::command::DECKS],
+    /// [H4] Master clip flag (peak >= 1.0 or true-peak > 0 dBTP, short hold).
+    pub master_clip: bool,
     pub seq: u64,
     /// Engine clock: frames rendered / sample rate.
     pub time: f64,
@@ -319,6 +335,8 @@ pub struct DeckState {
     pub grid_confidence: f32,
     pub grid_unsure: bool,
     pub sync_error_ms: Option<f64>,
+    pub active_loop: bool,
+    pub loop_adjust: u8,
 }
 
 #[derive(Serialize, Clone, Copy, Debug)]
@@ -393,6 +411,7 @@ pub struct State {
     pub headphone_volume: f64,
     pub cue_mix: f64,
     pub headphone_mode: &'static str,
+    pub master_cue: bool,
     pub levels: Levels,
     pub midi: MidiState,
     pub output: OutputState,

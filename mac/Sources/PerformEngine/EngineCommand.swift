@@ -3,8 +3,14 @@ import Foundation
 
 public enum JogMode: Int32, Sendable, Codable { case scratch = 0, nudge = 1, seek = 2 }
 public enum EQBand: Int32, Sendable, Codable, CaseIterable { case low = 0, mid = 1, high = 2 }
-public enum HotcueAction: Int32, Sendable, Codable { case set = 0, trigger = 1, clear = 2 }
+public enum HotcueAction: Int32, Sendable, Codable { case set = 0, trigger = 1, clear = 2, release = 3 }
 public enum HeadphoneMode: Int32, Sendable, Codable { case blend = 0, split = 1 }
+public enum CrossfaderSide: UInt8, Sendable, Codable, CaseIterable {
+    case a = 0, thru = 1, b = 2
+    public var jsonName: String {
+        switch self { case .a: return "a"; case .thru: return "thru"; case .b: return "b" }
+    }
+}
 
 /// Every engine command (the table in perform/DESIGN.md). Decks are 0 (A) and 1 (B). Knobs are
 /// 0...1 with 0.5 = centre / flat unless noted. Sent as a C struct (no JSON) by `Engine.send`.
@@ -20,7 +26,7 @@ public enum EngineCommand: Sendable, Equatable {
     case jogTouch(deck: Int, down: Bool)
     /// Pitch fader −1...1 (scaled by the range). The controller's top is −.
     case pitch(deck: Int, value: Double)
-    /// 8, 16 or 50 percent.
+    /// 6, 10, 16 or 100 (WIDE) percent.
     case pitchRange(deck: Int, percent: Double)
     case keylock(deck: Int, on: Bool)
     case sync(deck: Int)
@@ -37,6 +43,7 @@ public enum EngineCommand: Sendable, Equatable {
     /// 0 = cue only, 1 = master only.
     case cueMix(Double)
     case headphoneMode(HeadphoneMode)
+    case masterCue(Bool)
     /// `seconds` for `.set` restores a saved cue; nil = the play position.
     case hotcue(deck: Int, index: Int, action: HotcueAction, seconds: Double? = nil)
     /// Beats (1, 2, 4, 8, ...); 0 exits the loop.
@@ -71,6 +78,7 @@ public enum EngineCommand: Sendable, Equatable {
         case .headphoneVolume(let v): return c(k(PE_CMD_HEADPHONE_VOLUME), 0, v)
         case .cueMix(let v): return c(k(PE_CMD_CUE_MIX), 0, v)
         case .headphoneMode(let m): return c(k(PE_CMD_HEADPHONE_MODE), 0, arg: m.rawValue)
+        case .masterCue(let on): return c(k(PE_CMD_MASTER_CUE), 0, arg: on ? 1 : 0)
         case .hotcue(let d, let i, let a, let s):
             return c(k(PE_CMD_HOTCUE), d, arg: Int32(clamping: i), arg2: a.rawValue, s ?? .nan)
         case .loop(let d, let beats): return c(k(PE_CMD_LOOP), d, beats)
@@ -109,8 +117,9 @@ public enum EngineCommand: Sendable, Equatable {
         case .headphoneVolume(let v): set("headphone_volume"); o["value"] = v
         case .cueMix(let v): set("cue_mix"); o["value"] = v
         case .headphoneMode(let m): set("headphone_mode"); o["mode"] = m == .blend ? "blend" : "split"
+        case .masterCue(let on): set("master_cue"); o["on"] = on
         case .hotcue(let d, let i, let a, let s):
-            set("hotcue", d); o["index"] = i; o["action"] = ["set", "trigger", "clear"][Int(a.rawValue)]
+            set("hotcue", d); o["index"] = i; o["action"] = ["set", "trigger", "clear", "release"][Int(a.rawValue)]
             if let s { o["seconds"] = s }
         case .loop(let d, let beats): set("loop", d); o["beats"] = beats
         case .eject(let d): set("eject", d)
