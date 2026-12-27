@@ -8,12 +8,17 @@
 //! card is laid out (`Music/<card_name(rel)>`). The card is written only through `Card`, which refuses any path
 //! outside the card's root, and the music library or the drive it is on (`keepout`); the music library is only read.
 //!
+//! On the card, Summit replaces, renames, restamps and deletes only what it put there itself (`Record`,
+//! Summit/wifi_files.json, shared with the player's own Wi-Fi sync, CardSync.kt). Everything else on the drive is the
+//! user's: it stays, whatever its name, also in a wipe. `Card` checks this on every call, not its callers. A drive
+//! Summit has never synced is only written to after the user has seen which one it is (`Card::drive`), and never wiped.
+//!
 //! What can't be read on the Mac now (a missing song, an unplugged drive, the Music app) never leaves the card:
 //! missing songs stay (`Wanted::missing`), and a sync that doesn't know what was picked doesn't run (`SyncLib::hold`).
 //! A sync copies first and deletes last, unless only the deleting makes room. Config is MusicSync's `config.json`, shared with the
 //! standalone app as before.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -155,10 +160,28 @@ pub fn render(entries: &[&Rec], android_root: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------ the card
 
-/// The only way anything is written to or deleted from a card: every path must resolve inside its root.
+/// Summit/wifi_files.json: what Summit put on the card, as the player's Wi-Fi sync writes it too (CardSync.kt `Record`).
+/// Paths from the card's root. `kept`: the user's own files, also where one has the name of a synced song.
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Record {
+    version: u32,
+    files: BTreeSet<String>,
+    kept: BTreeSet<String>,
+    asked: BTreeSet<String>,
+}
+
+const RECORD: &str = "wifi_files.json";
+
+/// The only way anything is written to or deleted from a card: every path must resolve inside its root, and a file
+/// that is already there must be one that Summit put there.
 pub struct Card {
     pub root: PathBuf,
     target: Target,
+    /// Summit has synced this drive before.
+    pub known: bool,
+    /// The record as read, and what is Summit's on the card now (`key`s).
+    record: Mutex<(Record, HashSet<String>)>,
 }
 
 impl Card {
@@ -179,7 +202,123 @@ impl Card {
             return Err(format!("card is not writable: {} (an NTFS card mounts read-only on macOS; reformat as exFAT)", root.display()));
         }
         let target = Target::open(&root, protected)?;
-        Ok(Card { root, target })
+        let app = root.join(APP_DIR);
+        let read = |p: PathBuf| -> Result<Option<Vec<u8>>, String> {
+            match std::fs::read(&p) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(format!("Can't read {}: {e}. Nothing was changed.", p.display())),
+            }
+        };
+        let (rec, lib) = (read(app.join(RECORD))?, read(app.join("library.json"))?);
+        let known = rec.is_some() || lib.is_some();
+        let had_record = rec.is_some();
+        // A damaged record claims nothing: too little is Summit's then, never too much.
+        let record: Record = rec.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let kept: HashSet<String> = record.kept.iter().map(|f| key(f)).collect();
+        let mut ours: HashSet<String> = record.files.iter().map(|f| key(f)).collect();
+        // Cards synced before there was a record: their songs are listed in the app's library. Since then that list says
+        // so ("recorded") and proves nothing: it also names the user's own songs. With the record lost, all is theirs.
+        let lib: Value = lib.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let old = !had_record && !lib["card"]["recorded"].as_bool().unwrap_or(false);
+        let listed = lib["card"]["files"].as_object().filter(|_| old).into_iter().flatten().filter_map(|(_, v)| v.as_str());
+        ours.extend(listed.map(key).filter(|k| !kept.contains(k)));
+        Ok(Card { root, target, known, record: Mutex::new((record, ours)) })
+    }
+
+    /// Which drive this is, as shown to the user and handed back with what they agreed to: another one mounted under
+    /// the same name is not it.
+    pub fn drive(&self) -> String {
+        drive_id(&self.root)
+    }
+
+    fn rel(&self, p: &Path) -> Result<String, String> {
+        Ok(nfc(&p.strip_prefix(&self.root).map_err(|_| format!("REFUSING to touch a path outside the card: {}", p.display()))?.to_string_lossy()))
+    }
+
+    /// Did Summit put this file on the card? (Its own folder's files by name, the rest by the record.)
+    pub fn ours(&self, p: &Path) -> bool {
+        let Ok(rel) = self.rel(p) else { return false };
+        if let Some(f) = rel.strip_prefix("Summit/") {
+            let f = f.strip_suffix(".part").unwrap_or(f);
+            let id = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+            return f == "library.json" || f == RECORD || f.strip_prefix("art/").and_then(|a| a.strip_suffix(".jpg")).is_some_and(id);
+        }
+        self.record.lock().unwrap().1.contains(&key(&rel))
+    }
+
+    /// The path for replacing, renaming or deleting what is there: only a file of Summit's own.
+    fn own(&self, p: &Path) -> Result<PathBuf, String> {
+        let g = self.guard(p)?;
+        if std::fs::symlink_metadata(&g).is_ok() && !self.ours(&g) {
+            return Err(format!("{} was not put there by Summit, so it stays as it is", p.display()));
+        }
+        Ok(g)
+    }
+
+    /// Take note, on the card, of files Summit is about to put there. Not of one that is there and isn't Summit's.
+    fn claim(&self, files: &[PathBuf]) -> Result<(), String> {
+        {
+            let mut r = self.record.lock().unwrap();
+            for f in files {
+                let rel = self.rel(f)?;
+                if r.1.contains(&key(&rel)) || std::fs::symlink_metadata(f).is_err() {
+                    r.0.kept.retain(|k| key(k) != key(&rel));
+                    r.1.insert(key(&rel));
+                    r.0.files.insert(rel);
+                }
+            }
+        }
+        self.save_record()
+    }
+
+    /// Songs of the user's that a sync leaves alone though it knows them: never Summit's later either.
+    fn keep(&self, files: &[PathBuf]) -> Result<(), String> {
+        let mut r = self.record.lock().unwrap();
+        for f in files {
+            let rel = self.rel(f)?;
+            if !r.1.contains(&key(&rel)) {
+                r.0.kept.insert(rel);
+            }
+        }
+        Ok(())
+    }
+
+    fn disown(&self, p: &Path) {
+        if let Ok(k) = self.rel(p).map(|r| key(&r)) {
+            let mut r = self.record.lock().unwrap();
+            r.1.remove(&k);
+            r.0.files.retain(|f| key(f) != k);
+        }
+    }
+
+    /// Write the record: what is Summit's and still there, or about to be.
+    fn save_record(&self) -> Result<(), String> {
+        let rec = {
+            let mut r = self.record.lock().unwrap();
+            r.0.version = 1;
+            let have: HashSet<String> = r.0.files.iter().map(|f| key(f)).collect();
+            let old: Vec<String> = r.1.iter().filter(|k| !have.contains(*k)).cloned().collect();
+            r.0.files.extend(old); // (from library.json, on the first sync with a record)
+            r.0.clone()
+        };
+        self.write_text(&self.root.join(APP_DIR).join(RECORD), &serde_json::to_string(&rec).unwrap())
+    }
+
+    /// Forget files that are gone (deleted by the user, or never made it), so that one put there later is theirs.
+    fn settle_record(&self) -> Result<(), String> {
+        let gone: Vec<PathBuf> = {
+            let r = self.record.lock().unwrap();
+            r.1.iter().map(|k| self.root.join(k)).filter(|p| std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)).collect()
+        };
+        // (A card that tells capitals apart has them under their own spelling.)
+        let names: HashSet<String> = { self.record.lock().unwrap().0.files.iter().filter(|f| self.root.join(f).exists()).map(|f| key(f)).collect() };
+        for p in gone {
+            if !self.rel(&p).is_ok_and(|r| names.contains(&key(&r))) {
+                self.disown(&p);
+            }
+        }
+        self.save_record()
     }
 
     /// `path`, or an error if it isn't inside the card (resolving symlinks of what exists, refusing `..`).
@@ -208,12 +347,28 @@ impl Card {
         self.target.path(path)
     }
 
+    /// Delete a file of Summit's, and the folders under Music/ that this leaves empty.
     pub fn unlink(&self, p: &Path) -> Result<(), String> {
-        std::fs::remove_file(self.guard(p)?).map_err(|e| e.to_string())
-    }
-
-    pub fn rmdir(&self, p: &Path) -> Result<(), String> {
-        std::fs::remove_dir(self.guard(p)?).map_err(|e| e.to_string())
+        let g = self.own(p)?;
+        std::fs::remove_file(&g).map_err(|e| e.to_string())?;
+        self.disown(&g);
+        // The ._ file macOS made for it, and only that.
+        if let Some(n) = g.file_name() {
+            let side = g.with_file_name(format!("._{}", n.to_string_lossy()));
+            if is_apple_double(&side) {
+                let _ = self.guard(&side).map(std::fs::remove_file);
+            }
+        }
+        let music = self.root.join(MUSIC_DIR);
+        let mut d = g.parent();
+        while let Some(x) = d.filter(|x| x.starts_with(&music) && *x != music) {
+            if self.guard(x).map(std::fs::remove_dir).is_ok_and(|r| r.is_ok()) {
+                d = x.parent();
+            } else {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn mkdirs(&self, d: &Path) -> Result<(), String> {
@@ -221,15 +376,23 @@ impl Card {
     }
 
     /// Copy src (anywhere, read only) to dst on the card through a .part file, keeping the mtime. A plain byte
-    /// copy: no xattrs (they make exFAT grow ._ sidecar files).
+    /// copy: no xattrs (they make exFAT grow ._ sidecar files). A file that is there and isn't Summit's stays.
     pub fn copy_in(&self, src: &Path, dst: &Path) -> Result<(), String> {
-        self.guard(dst)?;
+        self.own(dst)?;
+        if !self.ours(dst) {
+            return Err(format!("{} has no record", dst.display()));
+        }
         self.mkdirs(dst.parent().ok_or("no parent")?)?;
         let tmp = PathBuf::from(format!("{}.part", dst.display()));
         self.guard(&tmp)?;
         let r = (|| -> std::io::Result<()> {
             let mut i = std::fs::File::open(src)?;
-            let mut o = std::fs::File::create(&tmp)?;
+            // (left by a copy of Summit's that was cut short: `dst` is Summit's)
+            match std::fs::remove_file(&tmp) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            let mut o = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             let mut buf = vec![0u8; 1 << 20];
             loop {
                 let n = i.read(&mut buf)?;
@@ -246,28 +409,46 @@ impl Card {
             std::fs::rename(&tmp, dst)
         })();
         if r.is_err() {
-            let _ = self.unlink(&tmp);
+            let _ = self.guard(&tmp).map(std::fs::remove_file);
         }
         r.map_err(|e| e.to_string())
     }
 
     pub fn rename(&self, src: &Path, dst: &Path) -> Result<(), String> {
-        self.guard(src)?;
+        self.own(src)?;
         self.guard(dst)?;
+        // Another file there stays; the same one under other capitals is just spelled anew.
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        if std::fs::symlink_metadata(dst).is_ok() && id(src) != id(dst) {
+            return Err(format!("{} is already there", dst.display()));
+        }
         self.mkdirs(dst.parent().ok_or("no parent")?)?;
-        std::fs::rename(src, dst).map_err(|e| e.to_string())
+        std::fs::rename(src, dst).map_err(|e| e.to_string())?;
+        self.disown(src);
+        let rel = self.rel(dst)?;
+        let mut r = self.record.lock().unwrap();
+        r.1.insert(key(&rel));
+        r.0.files.insert(rel);
+        Ok(())
     }
 
     pub fn restamp(&self, src: &Path, dst: &Path) -> Result<(), String> {
         let m = std::fs::metadata(src).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
-        let f = std::fs::OpenOptions::new().write(true).open(self.guard(dst)?).map_err(|e| e.to_string())?;
+        let f = std::fs::OpenOptions::new().write(true).open(self.own(dst)?).map_err(|e| e.to_string())?;
         f.set_modified(m).map_err(|e| e.to_string())
     }
 
     pub fn write_text(&self, p: &Path, text: &str) -> Result<(), String> {
-        self.guard(p)?;
+        self.own(p)?;
+        if !self.ours(p) {
+            return Err(format!("{} has no record", p.display()));
+        }
         self.mkdirs(p.parent().ok_or("no parent")?)?;
-        std::fs::write(p, text).map_err(|e| e.to_string())
+        // Whole or not at all: the record above all.
+        let tmp = PathBuf::from(format!("{}.part", p.display()));
+        self.guard(&tmp)?;
+        let r = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|_| f.sync_all())).and_then(|_| std::fs::rename(&tmp, p));
+        r.map_err(|e| e.to_string())
     }
 
     /// rel → path for every audio file under `dir` (skipping the CDJ export and volume bookkeeping).
@@ -287,30 +468,47 @@ impl Card {
         out
     }
 
-    /// Every ._* / .DS_Store on the card.
+    /// The ._ files macOS made beside Summit's own files (the player lists them as broken songs).
     pub fn sidecars(&self) -> Vec<PathBuf> {
-        walkdir::WalkDir::new(&self.root)
-            .into_iter()
-            .filter_entry(|e| !(e.file_type().is_dir() && SKIP_TOPLEVEL.contains(&e.file_name().to_string_lossy().as_ref())))
+        [MUSIC_DIR, PLAYLIST_DIR, APP_DIR]
+            .iter()
+            .flat_map(|d| walkdir::WalkDir::new(self.root.join(d)))
             .flatten()
-            .filter(|e| {
-                let n = e.file_name().to_string_lossy();
-                e.file_type().is_file() && (n.starts_with("._") || n == ".DS_Store")
-            })
+            .filter(|e| e.file_type().is_file())
+            .filter(|e| e.file_name().to_string_lossy().strip_prefix("._").is_some_and(|n| self.ours(&e.path().with_file_name(n))))
             .map(|e| e.path().to_path_buf())
+            .filter(|p| is_apple_double(p))
             .collect()
     }
 
-    /// Remove directories left empty, bottom-up.
-    pub fn prune_empty(&self, top: &Path) {
-        let dirs: Vec<PathBuf> =
-            walkdir::WalkDir::new(top).contents_first(true).into_iter().flatten().filter(|e| e.file_type().is_dir() && e.path() != top).map(|e| e.path().to_path_buf()).collect();
-        for d in dirs {
-            if std::fs::read_dir(&d).map(|mut r| r.next().is_none()).unwrap_or(false) {
-                let _ = self.rmdir(&d);
-            }
+    fn clear_sidecars(&self) {
+        for p in self.sidecars() {
+            let _ = self.guard(&p).map(std::fs::remove_file);
         }
     }
+}
+
+/// How the record's paths are compared: accents composed, without capitals (as the player does).
+fn key(rel: &str) -> String {
+    fold(&nfc(rel))
+}
+
+/// A ._ file as macOS writes them (AppleDouble), not a song that happens to be named so.
+fn is_apple_double(p: &Path) -> bool {
+    let mut b = [0u8; 4];
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+        && std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok()
+        && b == [0x00, 0x05, 0x16, 0x07]
+}
+
+fn drive_id(root: &Path) -> String {
+    let m = std::fs::metadata(root).ok();
+    let (dev, ino) = m.as_ref().map(|m| (m.dev(), m.ino())).unwrap_or_default();
+    format!("{}|{dev}|{ino}|{}", root.display(), free_and_capacity(root).1)
+}
+
+fn has_summit(root: &Path) -> bool {
+    ["library.json", RECORD].iter().any(|f| root.join(APP_DIR).join(f).is_file())
 }
 
 pub fn free_and_capacity(p: &Path) -> (f64, f64) {
@@ -870,6 +1068,8 @@ pub fn fiio_status(cfg: &Map<String, Value>, protected: &Protected) -> Value {
         let (free, cap) = free_and_capacity(&m);
         out["free"] = json!(free);
         out["capacity"] = json!(cap);
+        out["drive"] = json!(drive_id(&m));
+        out["known"] = json!(has_summit(&m));
         out["writable"] = json!(!std::fs::metadata(&m).map(|x| x.permissions().readonly()).unwrap_or(true));
     }
     out
@@ -966,6 +1166,8 @@ pub struct Plan {
     pub to_delete: Vec<String>,
     pub to_rename: Vec<(String, String)>,
     pub stale: Vec<String>,
+    /// The user's own files that have the name of a picked song or playlist: they stay (paths on the card).
+    pub yours: Vec<PathBuf>,
     pub pl_delete: Vec<String>,
     pub playlists: Vec<(String, Vec<String>)>,
     pub rels: HashSet<String>,
@@ -1000,12 +1202,21 @@ pub fn fiio_plan(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &S
     let want: BTreeMap<String, String> = w.want.iter().map(|(k, r)| (k.clone(), r.path.clone().unwrap())).collect();
     let have = c.audio(&music);
     let have_ci: HashMap<String, String> = have.keys().map(|r| (fold(r), r.clone())).collect();
-    let (mut to_add, mut to_touch, mut unchanged) = (vec![], vec![], 0usize);
+    let (mut to_add, mut to_touch, mut unchanged, mut yours) = (vec![], vec![], 0usize, vec![]);
     for (rel, src) in &want {
         let Some(dst) = have_ci.get(&fold(rel)).map(|r| &have[r]) else {
-            to_add.push(rel.clone());
+            // (also there where the scan doesn't look: a link, a folder)
+            if std::fs::symlink_metadata(music.join(rel)).is_ok() {
+                yours.push(music.join(rel));
+            } else {
+                to_add.push(rel.clone());
+            }
             continue;
         };
+        if !c.ours(dst) {
+            yours.push(dst.clone()); // the user's own file of that name
+            continue;
+        }
         let (s, d) = (std::fs::metadata(src), std::fs::metadata(dst));
         match (s, d) {
             (Ok(s), Ok(d)) if s.len() == d.len() => {
@@ -1021,7 +1232,9 @@ pub fn fiio_plan(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &S
     let orphan_ci: HashSet<String> = w.missing.iter().map(|r| fold(r)).collect();
     let want_ci: HashSet<String> = want.keys().map(|r| fold(r)).collect();
     let keep: HashSet<&String> = have.keys().filter(|r| orphan_ci.contains(&fold(r))).collect();
-    let mut to_delete: Vec<String> = have.keys().filter(|r| !want_ci.contains(&fold(r)) && !keep.contains(r)).cloned().collect();
+    let left_selection: Vec<String> = have.keys().filter(|r| !want_ci.contains(&fold(r)) && !keep.contains(r)).cloned().collect();
+    // Only what Summit put there goes.
+    let (mut to_delete, not_ours): (Vec<String>, Vec<String>) = left_selection.into_iter().partition(|r| c.ours(&have[r]));
     let mut add_ci: HashMap<String, String> = to_add.iter().map(|r| (fold(r), r.clone())).collect();
     let mut to_rename = vec![];
     for old in &to_delete {
@@ -1042,9 +1255,15 @@ pub fn fiio_plan(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &S
     let del_bytes: u64 = to_delete.iter().map(|r| size(&have[r])).sum();
     let junk = c.sidecars();
     let junk_bytes: u64 = junk.iter().map(|p| size(p)).sum();
-    let stale = list_playlist_files(&music);
-    let new_names: HashSet<String> = w.playlists.iter().map(|(n, _)| format!("{n}.m3u8")).collect();
-    let pl_delete: Vec<String> = list_playlist_files(&docs).into_iter().filter(|f| !new_names.contains(f)).collect();
+    let stale: Vec<String> = list_playlist_files(&music).into_iter().filter(|f| c.ours(&music.join(f))).collect();
+    let new_names: HashSet<String> = w.playlists.iter().map(|(n, _)| fold(&format!("{n}.m3u8"))).collect();
+    let pl_delete: Vec<String> = list_playlist_files(&docs).into_iter().filter(|f| !new_names.contains(&fold(f)) && c.ours(&docs.join(f))).collect();
+    for (n, _) in &w.playlists {
+        let f = docs.join(format!("{n}.m3u8"));
+        if std::fs::symlink_metadata(&f).is_ok() && !c.ours(&f) {
+            yours.push(f);
+        }
+    }
     let (free, block) = keepout::space(&c.root).map(|s| (s.free, s.block)).unwrap_or((0, 4096));
     let copies: Vec<(u64, u64)> = to_add.iter().map(|r| (size(Path::new(&want[r])), have_ci.get(&fold(r)).map(|h| size(&have[h])).unwrap_or(0))).collect();
     // playlists, the app's library and cover art
@@ -1060,13 +1279,27 @@ pub fn fiio_plan(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &S
         "rename": to_rename.len(), "kept_orphans": keep.len(), "tracks": want.len(), "playlists_write": w.playlists.len(),
         "playlists_delete": pl_delete.len() + stale.len(), "sidecars": junk.len(), "sidecar_bytes": junk_bytes,
         "free": free, "net": net, "fits": fits, "delete_first": fits && !now,
+        "drive": c.drive(), "drive_path": c.root, "drive_known": c.known, "capacity": free_and_capacity(&c.root).1,
+        "yours": yours.len() + not_ours.len(), "yours_sample": yours.iter().filter_map(|p| c.rel(p).ok()).chain(not_ours.iter().map(|r| format!("{MUSIC_DIR}/{r}"))).take(15).collect::<Vec<_>>(),
         "add_sample": to_add.iter().take(15).collect::<Vec<_>>(), "delete_sample": to_delete.iter().take(15).collect::<Vec<_>>(),
         "skipped_streaming": lib.counts.0, "skipped_missing": lib.counts.2, "skipped_outside": lib.counts.1,
     });
-    Ok(Plan { want, have, to_add, to_touch, to_delete, to_rename, stale, pl_delete, playlists: w.playlists, rels: w.rels, android_root, tight: fits && !now, summary })
+    Ok(Plan { want, have, to_add, to_touch, to_delete, to_rename, stale, yours, pl_delete, playlists: w.playlists, rels: w.rels, android_root, tight: fits && !now, summary })
 }
 
-pub fn fiio_apply(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
+/// Refuse a drive that isn't the one the user was shown.
+fn same_drive(c: &Card, agreed: Option<&str>) -> Result<(), String> {
+    match agreed {
+        Some(d) if d == c.drive() => Ok(()),
+        Some(_) => Err("The card was changed or put in again since you looked. Nothing was changed: look again.".into()),
+        None if c.known => Ok(()),
+        None => Err(format!("Summit has never synced {}. Preview the sync first, to see which drive it is. Nothing was changed.", c.root.display())),
+    }
+}
+
+/// `agreed`: the drive (`Card::drive`) the user saw in the preview.
+pub fn fiio_apply(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, agreed: Option<&str>, job: &SJob) -> Result<Value, String> {
+    same_drive(&card(inner, cfg)?, agreed)?;
     let p = fiio_plan(inner, lib, cfg, job)?;
     if p.summary["fits"] == json!(false) {
         return Err(format!(
@@ -1076,10 +1309,19 @@ pub fn fiio_apply(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &
         ));
     }
     let c = card(inner, cfg)?;
+    same_drive(&c, agreed)?;
     let music = c.root.join(MUSIC_DIR);
     let docs = c.root.join(PLAYLIST_DIR);
     let total = p.to_rename.len() + p.to_add.len() + p.to_delete.len() + p.playlists.len();
     let (mut n, mut errors, mut copied, mut copied_bytes) = (0usize, 0usize, 0usize, 0u64);
+
+    // The record before the files: whatever happens next, Summit knows which are its own.
+    c.keep(&p.yours)?;
+    let coming = p.to_add.iter().map(|r| music.join(r)).chain(p.playlists.iter().map(|(n, _)| docs.join(format!("{n}.m3u8"))));
+    c.claim(&coming.collect::<Vec<_>>())?;
+    for f in &p.yours {
+        job.note(format!("left alone, not put there by Summit: {}", c.rel(f)?));
+    }
 
     // The playlists and the Summit app's library, listing only songs that are on the card and not in `leaving`. Not
     // cancelled halfway: together they are what the player shows.
@@ -1089,7 +1331,10 @@ pub fn fiio_apply(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &
             *n += 1;
             job.tell(format!("Writing playlist {name}"), (*n).min(total), total);
             let entries: Vec<&Rec> = ids.iter().filter_map(|i| lib.known(i)).filter(|r| r.card.as_deref().is_some_and(on_card)).collect();
-            c.write_text(&docs.join(format!("{name}.m3u8")), &render(&entries, &p.android_root))?;
+            let f = docs.join(format!("{name}.m3u8"));
+            if c.ours(&f) {
+                c.write_text(&f, &render(&entries, &p.android_root))?;
+            }
         }
         let rels: HashSet<String> = p.rels.iter().filter(|r| on_card(&card_name(r))).cloned().collect();
         write_app_library(inner, &c, lib, &rels, &p.playlists, job)
@@ -1131,9 +1376,7 @@ pub fn fiio_apply(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &
         job.note("The new songs only fit once the ones that left are gone: those are deleted first.");
         let leaving: HashSet<String> = p.to_delete.iter().map(|r| fold(r)).collect();
         write_lists(&mut 0, &leaving)?;
-        for s in c.sidecars() {
-            let _ = c.unlink(&s);
-        }
+        c.clear_sidecars();
         deleted = remove(&mut n, &mut errors)?;
     }
     let mut card_failed = 0usize;
@@ -1184,41 +1427,61 @@ pub fn fiio_apply(inner: &Inner, lib: &SyncLib, cfg: &Map<String, Value>, job: &
     }
     write_app_art(inner, &c, lib, &p.rels, job)?;
     job.step("Cleaning up sidecar files…", None, None)?;
-    for s in c.sidecars() {
-        let _ = c.unlink(&s);
-    }
-    c.prune_empty(&music);
+    c.settle_record()?;
+    c.clear_sidecars();
     let (free, _) = free_and_capacity(&c.root);
     Ok(json!({"copied": copied, "copied_bytes": copied_bytes, "deleted": deleted, "held": held, "renamed": renamed,
-              "playlists": p.playlists.len(), "errors": errors, "app_tracks": app_tracks, "free": free}))
+              "yours": p.summary["yours"], "playlists": p.playlists.len(), "errors": errors, "app_tracks": app_tracks, "free": free}))
 }
 
-pub fn fiio_wipe(inner: &Inner, cfg: &Map<String, Value>, job: &SJob) -> Result<Value, String> {
+/// Delete what Summit put on the card, and nothing else. `agreed`: the drive the user saw when they said so.
+pub fn fiio_wipe(inner: &Inner, cfg: &Map<String, Value>, agreed: Option<&str>, job: &SJob) -> Result<Value, String> {
     let c = card(inner, cfg)?;
+    if !c.known {
+        return Err(format!("Summit has never put music on {}, so there is nothing of its own to delete. Nothing was changed.", c.root.display()));
+    }
+    if agreed.is_none() {
+        return Err("Which drive? Nothing was changed.".into());
+    }
+    same_drive(&c, agreed)?;
     let music = c.root.join(MUSIC_DIR);
     let docs = c.root.join(PLAYLIST_DIR);
     let mut items: Vec<PathBuf> = c.audio(&music).into_values().collect();
     for d in [&docs, &music] {
         items.extend(list_playlist_files(d).into_iter().map(|f| d.join(f)));
     }
-    let lib = c.root.join(APP_DIR).join("library.json");
-    if lib.exists() {
-        items.push(lib);
-    }
+    let all = items.len();
+    items.retain(|p| c.ours(p));
+    let left = all - items.len();
+    c.clear_sidecars();
     let total = items.len();
     let mut errors = 0;
-    for (i, p) in items.iter().enumerate() {
-        job.step(format!("Deleting {}", p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()), Some(i + 1), Some(total))?;
-        if let Err(e) = c.unlink(p) {
+    let mut run = || -> Result<(), String> {
+        for (i, p) in items.iter().enumerate() {
+            job.step(format!("Deleting {}", p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()), Some(i + 1), Some(total))?;
+            if let Err(e) = c.unlink(p) {
+                errors += 1;
+                job.note(format!("FAIL {}: {e}", p.display()));
+            }
+        }
+        Ok(())
+    };
+    let r = run();
+    // The record stays with the card: a song that couldn't go is still Summit's. The player's library last.
+    c.settle_record()?;
+    r?;
+    let lib = c.root.join(APP_DIR).join("library.json");
+    if lib.exists() {
+        if let Err(e) = c.unlink(&lib) {
             errors += 1;
-            job.note(format!("FAIL {}: {e}", p.display()));
+            job.note(format!("FAIL {}: {e}", lib.display()));
         }
     }
-    for s in c.sidecars() {
-        let _ = c.unlink(&s);
+    c.clear_sidecars();
+    if left > 0 {
+        job.note(format!("{left} songs and playlists that Summit didn't put there were left alone."));
     }
-    c.prune_empty(&music);
-    Ok(json!({"deleted": total - errors, "errors": errors, "free": free_and_capacity(&c.root).0}))
+    Ok(json!({"deleted": total.saturating_sub(errors), "errors": errors, "left": left, "free": free_and_capacity(&c.root).0}))
 }
 
 /// The rekordbox / Music app playlists as the phone app shows them: read-only, negative ids, filed in a folder.
@@ -1242,7 +1505,7 @@ pub fn app_payload(inner: &Inner, lib: &SyncLib, on_card: &HashSet<String>, play
     let mut payload = inner.db.read(|c| phone::library(c, &phone::Ids::load(c)?)).map_err(|e| e.to_string())?;
     let files: BTreeMap<&String, String> =
         lib.sid_by_rel.iter().filter(|(rel, _)| on_card.contains(*rel)).map(|(rel, sid)| (sid, format!("{MUSIC_DIR}/{}", card_name(rel)))).collect();
-    payload["card"] = json!({"version": 1, "synced": now_s() as i64, "files": files, "playlists": other_playlists(lib, playlists),
+    payload["card"] = json!({"version": 1, "recorded": true, "synced": now_s() as i64, "files": files, "playlists": other_playlists(lib, playlists),
                              "folders": [{"id": -2, "name": "iTunes"}]});
     Ok(payload)
 }
@@ -1251,9 +1514,7 @@ fn write_app_library(inner: &Inner, c: &Card, lib: &SyncLib, on_card: &HashSet<S
     let payload = app_payload(inner, lib, on_card, playlists)?;
     let n = payload["card"]["files"].as_object().map(|m| m.len()).unwrap_or(0);
     let app = c.root.join(APP_DIR);
-    let tmp = app.join("library.json.part");
-    c.write_text(&tmp, &serde_json::to_string(&payload).unwrap())?;
-    std::fs::rename(c.guard(&tmp)?, c.guard(&app.join("library.json"))?).map_err(|e| e.to_string())?;
+    c.write_text(&app.join("library.json"), &serde_json::to_string(&payload).unwrap())?;
     job.note(format!("Summit app: {n} tracks playable from the card"));
     Ok(n)
 }
@@ -1426,14 +1687,16 @@ fn action(inner: &Arc<Inner>, action: &str, dev: &str, body: &Value) -> Result<V
             let lib = build(inner, false)?;
             save_picks(inner, &lib, body);
             let inn = inner.clone();
-            s.start("sync", dev, &format!("Syncing {name}"), move |j| fiio_apply(&inn, &lib, &inn.sync.config(), j))?
+            let drive = body["drive"].as_str().map(str::to_string);
+            s.start("sync", dev, &format!("Syncing {name}"), move |j| fiio_apply(&inn, &lib, &inn.sync.config(), drive.as_deref(), j))?
         }
         "wipe" => {
             if body["confirm"].as_str() != Some("DELETE") {
                 return Err(ApiError::new(400, "confirmation missing"));
             }
             let inn = inner.clone();
-            s.start("wipe", dev, &format!("Deleting all music on {name}"), move |j| fiio_wipe(&inn, &inn.sync.config(), j))?
+            let drive = body["drive"].as_str().map(str::to_string);
+            s.start("wipe", dev, &format!("Deleting Summit's music on {name}"), move |j| fiio_wipe(&inn, &inn.sync.config(), drive.as_deref(), j))?
         }
         "eject" => {
             let m = mount_point(&s.config());
@@ -1630,6 +1893,11 @@ mod tests {
         f
     }
 
+    fn tree(d: &Path) -> BTreeMap<String, Vec<u8>> {
+        let files = walkdir::WalkDir::new(d).into_iter().flatten().filter(|e| e.file_type().is_file());
+        files.map(|e| (e.path().strip_prefix(d).unwrap().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect()
+    }
+
     fn job() -> SJob {
         SJob { id: "t".into(), kind: "sync".into(), device: "fiio".into(), title: String::new(), cancel: AtomicBool::new(false), st: Default::default() }
     }
@@ -1642,7 +1910,15 @@ mod tests {
         fn sync(&self) -> Result<Value, String> {
             let i = &self.server.inner;
             i.sync.index.lock().unwrap().1 = None;
-            fiio_apply(i, &build(i, false).unwrap(), &i.sync.config(), &job())
+            fiio_apply(i, &build(i, false).unwrap(), &i.sync.config(), Some(&drive_id(&self.card)), &job())
+        }
+        fn wipe(&self) -> Result<Value, String> {
+            let i = &self.server.inner;
+            fiio_wipe(i, &i.sync.config(), Some(&drive_id(&self.card)), &job())
+        }
+        /// Every file on the card, with what is in it.
+        fn all(&self) -> BTreeMap<String, Vec<u8>> {
+            tree(&self.card)
         }
         fn songs(&self) -> Vec<String> {
             let c = Card::open(&self.card, Protected::default()).unwrap();
@@ -1738,7 +2014,7 @@ mod tests {
         let a = f.card.join("Music/A");
         std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o555)).unwrap();
         let r = f.sync().unwrap();
-        let w = fiio_wipe(&f.server.inner, &f.server.inner.sync.config(), &job()).unwrap();
+        let w = f.wipe().unwrap();
         std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!((&r["deleted"], &r["errors"]), (&json!(0), &json!(2)), "{r}");
         assert_eq!(w["errors"], 3, "{w}");
@@ -1752,12 +2028,145 @@ mod tests {
         for mount in [f.music.clone(), f.music.join("A"), f.music.parent().unwrap().to_path_buf()] {
             i.sync.save_config(json!({"fiio_mount": mount}).as_object().unwrap()).unwrap();
             assert!(f.sync().unwrap_err().contains("music library"));
-            assert!(fiio_wipe(i, &i.sync.config(), &job()).unwrap_err().contains("music library"));
+            assert!(f.wipe().unwrap_err().contains("music library"));
         }
         for n in ["One", "Two", "Three"] {
             assert!(f.music.join(format!("A/{n}.wav")).exists());
         }
         assert!(crate::garmin::open_vol_for_test(&f.music, &protected(i).unwrap()).unwrap_err().contains("music library"));
+    }
+
+    /// Someone's own music on the drive that was picked as the card: songs, playlists, covers, junk files, a song with
+    /// the name of a synced one (another size, the same size, other capitals), empty folders.
+    fn own_music(f: &Fx) -> BTreeMap<String, Vec<u8>> {
+        let one = std::fs::read(f.music.join("A/One.wav")).unwrap();
+        let mut two = std::fs::read(f.music.join("A/Two.wav")).unwrap();
+        *two.last_mut().unwrap() ^= 0x55; // as long as the synced one, but not it
+        for (p, b) in [
+            ("Music/a/ONE.WAV", &one[..99]),
+            ("Music/A/Two.wav", &two[..]),
+            ("Music/Mine/only copy.flac", b"flac"),
+            ("Music/Mine/._only copy.flac", b"\0\x05\x16\x07 mine"),
+            ("Music/Mine/half.mp3.part", b"part"),
+            ("Music/Mine/list.m3u8", b"#EXTM3U"),
+            ("Music/Contents/x.mp3", b"x"),
+            ("Documents/Set.m3u8", b"my own Set"),
+            ("Documents/Old.m3u", b"old"),
+            ("Documents/thesis.pdf", b"pdf"),
+            ("Contents/Artist/Album/y.aiff", b"y"),
+            ("loose.wav", b"loose"),
+            ("Summit/art/holiday.jpg", b"jpg"),
+            ("Summit/notes.txt", b"txt"),
+        ] {
+            let p = f.card.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b).unwrap();
+        }
+        std::fs::create_dir_all(f.card.join("Music/Empty/Folder")).unwrap();
+        f.all()
+    }
+
+    fn untouched(f: &Fx, own: &BTreeMap<String, Vec<u8>>, when: &str) {
+        let now = f.all();
+        for (p, b) in own {
+            assert!(now.get(p) == Some(b), "{when}: {p} was changed or deleted");
+        }
+        assert!(f.card.join("Music/Empty/Folder").is_dir(), "{when}: an empty folder");
+    }
+
+    /// The rule: Summit deletes and replaces only what it put there. Whatever is picked, synced, taken out or wiped.
+    #[test]
+    fn music_summit_did_not_put_there_is_never_touched() {
+        let f = fx();
+        let own = own_music(&f);
+        let times = |p: &str| std::fs::metadata(f.card.join(p)).unwrap().modified().unwrap();
+        let two = times("Music/A/Two.wav");
+        let library = tree(&f.music);
+        for picks in [json!(["Set", "Run"]), json!(["Run"]), json!([]), json!(["Set"]), json!(["Set", "Run"])] {
+            f.picks(picks.clone());
+            let r = f.sync().unwrap();
+            assert_eq!(r["errors"], 0, "{picks}: {r}");
+            untouched(&f, &own, &format!("sync {picks}"));
+        }
+        assert!(f.card.join("Music/A/Three.wav").exists(), "Summit's own song went on beside them");
+        let r = f.wipe().unwrap();
+        assert_eq!(r["errors"], 0, "{r}");
+        untouched(&f, &own, "wipe");
+        assert!(!f.card.join("Music/A/Three.wav").exists());
+        assert_eq!(two, times("Music/A/Two.wav"), "its date too");
+        // Nothing of Summit's is left but its record.
+        let left: Vec<String> = f.all().into_keys().filter(|p| !own.contains_key(p)).collect();
+        assert_eq!(left, ["Summit/wifi_files.json"]);
+        // And again, with the record damaged or gone.
+        for damage in [Some("{ damaged"), None] {
+            f.sync().unwrap();
+            let rec = f.card.join("Summit/wifi_files.json");
+            match damage {
+                Some(t) => std::fs::write(&rec, t).unwrap(),
+                None => std::fs::remove_file(&rec).unwrap(),
+            }
+            f.picks(json!(["Set", "Run"]));
+            f.sync().unwrap();
+            untouched(&f, &own, "without a record");
+            f.wipe().unwrap();
+            untouched(&f, &own, "wipe without a record");
+        }
+        assert_eq!(library, tree(&f.music), "the library itself");
+    }
+
+    /// A drive Summit never synced: only after the user saw which one it is; never wiped.
+    #[test]
+    fn a_strange_drive_is_asked_about_first() {
+        let f = fx();
+        let own = own_music(&f);
+        std::fs::remove_dir_all(f.card.join("Summit")).unwrap();
+        let before = f.all();
+        let i = &f.server.inner;
+        let lib = build(i, false).unwrap();
+        for agreed in [None, Some("/Volumes/Untitled|1|2|3")] {
+            assert!(fiio_apply(i, &lib, &i.sync.config(), agreed, &job()).unwrap_err().contains("Nothing was changed"));
+        }
+        assert!(f.wipe().unwrap_err().contains("never put music"));
+        assert!(fiio_wipe(i, &i.sync.config(), None, &job()).is_err());
+        assert_eq!(before, f.all());
+        let p = fiio_plan(i, &lib, &i.sync.config(), &job()).unwrap().summary;
+        assert_eq!(p["drive_known"], false);
+        assert_eq!(p["delete"], 0);
+        assert!(p["yours"].as_u64().unwrap() >= 4, "{p}");
+        assert_eq!(before, f.all(), "a preview writes nothing");
+        fiio_apply(i, &lib, &i.sync.config(), p["drive"].as_str(), &job()).unwrap();
+        assert!(own.iter().filter(|(p, _)| !p.starts_with("Summit/")).all(|(p, b)| f.all().get(p) == Some(b)));
+        // Known now, but a wipe still says which drive.
+        assert!(fiio_wipe(i, &i.sync.config(), None, &job()).is_err());
+    }
+
+    /// A card synced before there was a record: its songs are the ones the player's library lists.
+    #[test]
+    fn a_card_from_before_the_record_still_syncs() {
+        let f = fx();
+        f.sync().unwrap();
+        std::fs::remove_file(f.card.join("Summit/wifi_files.json")).unwrap();
+        let lib = f.card.join("Summit/library.json");
+        std::fs::write(&lib, std::fs::read_to_string(&lib).unwrap().replace(r#""recorded":true,"#, "")).unwrap();
+        f.picks(json!(["Run"]));
+        assert_eq!(f.sync().unwrap()["deleted"], 2);
+        assert_eq!(f.songs(), ["A/Three.wav"]);
+    }
+
+    /// A song the user puts where one of Summit's was deleted by hand is theirs.
+    #[test]
+    fn a_file_put_in_place_of_a_deleted_one_is_the_users() {
+        let f = fx();
+        f.sync().unwrap();
+        std::fs::remove_file(f.card.join("Music/A/One.wav")).unwrap();
+        f.picks(json!(["Run"]));
+        f.sync().unwrap();
+        std::fs::create_dir_all(f.card.join("Music/A")).unwrap();
+        std::fs::write(f.card.join("Music/A/One.wav"), b"mine now").unwrap();
+        f.picks(json!(["Set"]));
+        f.sync().unwrap();
+        f.wipe().unwrap();
+        assert_eq!(std::fs::read(f.card.join("Music/A/One.wav")).unwrap(), b"mine now");
     }
 
     /// L37: a web page can reach the local port, but not the devices, and it can't change anything.
@@ -1776,9 +2185,10 @@ mod tests {
             let mut s = std::net::TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
             let body = r#"{"confirm": "DELETE", "id": "x", "liked": true}"#;
             write!(s, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-            let mut out = String::new();
-            s.read_to_string(&mut out).unwrap();
-            out.lines().next().unwrap_or("").to_string()
+            // (A refusal closes the connection with the body unread, which can come across as a reset after the answer.)
+            let mut out = vec![];
+            let _ = s.read_to_end(&mut out);
+            String::from_utf8_lossy(&out).lines().next().unwrap_or("").to_string()
         };
         assert!(post("/api/sync/wipe/fiio", "").contains("404"));
         assert!(post("/api/likes", "Origin: https://example.com\r\n").contains("403"));

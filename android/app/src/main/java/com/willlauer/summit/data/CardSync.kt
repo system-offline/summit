@@ -161,7 +161,10 @@ object CardSync {
 
         val oldRec = if (recFile.isFile) runCatching { json.decodeFromString(Record.serializer(), recFile.readText()) }.getOrNull() else null
         val oldLib = if (libFile.isFile) runCatching { json.parseToJsonElement(libFile.readText()).jsonObject }.getOrNull() else null
-        val listed = songs(oldLib)?.values?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty().map(::key).toSet()
+        // A library from the time of the record says so. If the record is lost then, the list proves nothing (it may also
+        // name the user's own songs): everything on the card counts as theirs.
+        val before = oldLib != null && ((oldLib["card"] as? JsonObject)?.get("recorded") as? JsonPrimitive)?.contentOrNull != "true"
+        val listed = songs(oldLib).takeIf { before }?.values?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty().map(::key).toSet()
         val ours = oldRec?.files.orEmpty().toMutableSet()
         if (answer?.remove == false) ours -= answer.files  // to keep: the user's from now on
         val oursKey = ours.map(::key).toMutableSet()
@@ -247,7 +250,7 @@ object CardSync {
             val f = File(docs, p.file)
             when {
                 f.parentFile?.canonicalPath != docs.canonicalPath -> false
-                !f.exists() || mine(f) || (oldRec == null && oldLib != null) || runCatching { f.readText() }.getOrNull() == p.text -> { claim(f); true }
+                !f.exists() || mine(f) || (oldRec == null && before) || runCatching { f.readText() }.getOrNull() == p.text -> { claim(f); true }
                 else -> { yours += p.file; false }
             }
         }
@@ -268,11 +271,11 @@ object CardSync {
         for ((k, f) in add.withIndex()) {
             progress("Copying lossless files: ${human(copiedBytes)} of ${human(total)}", k, add.size)
             val dst = File(music, f.card)
-            val before = if (dst.exists()) null else have[key(f.card)]
+            val other = if (dst.exists()) null else have[key(f.card)]
             try {
                 whole(dst) { part -> mac.song(f.card, part); if (part.length() != f.size) throw IOException("came in with the wrong size") }
                 // the old copy under other capitals, where the card tells them apart
-                if (before != null && before.exists() && !same(before, dst)) inside(music, before).delete()
+                if (other != null && placed(other) && other.exists() && !same(other, dst)) inside(music, other).delete()
                 copied++; copiedBytes += f.size
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 errors++; missing++; failed += f.card.substringAfterLast('/')

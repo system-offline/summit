@@ -73,6 +73,10 @@ public struct SyncDeviceStatus: Codable, Hashable, Sendable, Identifiable {
     public var warning: String?
     public var mount: String?
     public var writable: Bool?
+    /// Which drive this is, handed back with a sync or wipe: another one under the same name is refused.
+    public var drive: String?
+    /// Summit has synced this card before.
+    public var known: Bool?
 }
 public struct SyncDeviceList: Codable, Hashable, Sendable { public var devices: [SyncDeviceStatus] }
 
@@ -145,6 +149,13 @@ public struct SyncPlan: Codable, Hashable, Sendable {
     public var skipped_streaming: Int?
     public var skipped_missing: Int?
     public var skipped_outside: Int?
+    /// FiiO: the drive this preview is about, and whether Summit has synced it before.
+    public var drive: String?
+    public var drive_path: String?
+    public var drive_known: Bool?
+    /// Songs and playlists on it that Summit didn't put there: they stay.
+    public var yours: Int?
+    public var yours_sample: [String]?
 }
 
 /// A device job (`GET /api/sync/job` .job). One at a time on the server.

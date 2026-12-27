@@ -76,7 +76,7 @@ struct SyncBody: View {
         ZStack {
             Color.black.opacity(0.5)
             Group {
-                if s == "wipe" { WipeSheet(m: m, device: m.selected, open: .constant(true)) }
+                if s == "wipe", let d = m.device { WipeSheet(m: m, d: d, open: .constant(true)) }
                 else if let p = m.plan { PlanSheet(m: m, sheet: p) }
             }
             .overlay(Rectangle().strokeBorder(Tokens.line))
@@ -327,12 +327,12 @@ private struct OnDevicePanel: View {
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .disabled(!d.connected)
-                .help(d.connected ? SyncText.moreTip + " · " + L(d.id == "garmin" ? "sy.wipeGarmin" : "sy.wipeFiio") : SyncText.wipeDisabledTip)
+                .help(d.connected ? SyncText.moreTip + " · " + SyncText.wipe(d) : SyncText.wipeDisabledTip)
             }
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(isPresented: $wipeOpen) { WipeSheet(m: m, device: d.id, open: $wipeOpen) }
+        .sheet(isPresented: $wipeOpen) { WipeSheet(m: m, d: d, open: $wipeOpen) }
     }
 
     @ViewBuilder var content: some View {
@@ -643,11 +643,17 @@ private struct PlanSheet: View {
         let s = sheet.plan
         VStack(alignment: .leading, spacing: Tokens.s3) {
             Text(L("sy.planTitle", ["d": SyncText.deviceName(sheet.device)])).titleStyle(15)
+            if sheet.device == "fiio", s.drive_path != nil {
+                Text(SyncText.drive(s.drive_path, capacity: s.capacity, free: s.free)).font(Typo.mono(12)).foregroundStyle(Tokens.hi)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            if s.drive_known == false { SyncNote(text: SyncText.newDrive, kind: .warn) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows(s), id: \.0) { SyncKV(key: $0.0, value: $0.1) }
                     sample(L("sy.p.addList"), s.add_sample, s.add)
                     sample(L("sy.p.delList"), s.delete_sample, s.delete)
+                    sample(L("sync.p.yoursList", en: "Not from Summit, left alone"), s.yours_sample, s.yours)
                 }
             }
             .frame(maxHeight: 420)
@@ -690,6 +696,7 @@ private struct PlanSheet: View {
             r.append((L("sy.p.delete"), "\(n(s.delete)) · \(SyncFmt.bytes(s.delete_bytes))"))
             if let v = s.rename, v > 0 { r.append((L("sy.p.rename"), n(v))) }
             if let v = s.kept_orphans, v > 0 { r.append((L("sy.p.kept"), n(v))) }
+            if let v = s.yours, v > 0 { r.append((L("sync.p.yours", en: "Not from Summit (stays)"), n(v))) }
             r.append((L("sy.p.plWrite"), n(s.playlists_write)))
             if let v = s.playlists_delete, v > 0 { r.append((L("sy.p.plStale"), n(v))) }
             if let v = s.sidecars, v > 0 { r.append((L("sy.p.junk"), "\(n(v)) · \(SyncFmt.bytes(s.sidecar_bytes))")) }
@@ -719,26 +726,39 @@ private struct PlanSheet: View {
 /// Typed confirmation: erasing a device can't be undone.
 private struct WipeSheet: View {
     let m: SyncModel
-    let device: String
+    /// As it was when the window opened: a drive swapped meanwhile is refused.
+    @State private var d: SyncDeviceStatus
     @Binding var open: Bool
     @State private var typed = ""
     @FocusState private var focus: Bool
 
+    init(m: SyncModel, d: SyncDeviceStatus, open: Binding<Bool>) {
+        self.m = m; _d = State(initialValue: d); _open = open
+    }
+    /// Nothing on this drive is Summit's.
+    private var never: Bool { d.id == "fiio" && d.known != true }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.s3) {
-            Text(L("sy.purgeQ")).titleStyle(15)
-            Text(L(device == "garmin" ? "sy.wipeGarmin" : "sy.wipeFiio")).font(Typo.body(12.5)).foregroundStyle(Tokens.text)
+            Text(d.id == "garmin" && d.mode != "volume" ? L("sy.purgeQ") : L("sync.wipeQ", en: "Delete Summit's music?")).titleStyle(15)
+            if d.id == "fiio" || d.mode == "volume" {
+                Text(SyncText.drive(d.mount, capacity: d.capacity, free: d.free)).font(Typo.mono(12)).foregroundStyle(Tokens.hi)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            if never { SyncNote(text: SyncText.neverSynced, kind: .warn) } else {
+            Text(SyncText.wipe(d)).font(Typo.body(12.5)).foregroundStyle(Tokens.text)
                 .fixedSize(horizontal: false, vertical: true)
             Text(PickPanel.plain(L("sy.typeDelete"))).font(Typo.body(12.5)).foregroundStyle(Tokens.muted)
             TextField("DELETE", text: $typed)
                 .textFieldStyle(.plain).font(Typo.mono(13)).padding(6)
                 .overlay(RoundedRectangle(cornerRadius: Tokens.radius).strokeBorder(Tokens.danger.opacity(0.5)))
                 .focused($focus)
+            }
             HStack {
                 Spacer()
                 FlatButton(L("cancel"), kind: .ghost) { open = false }.keyboardShortcut(.cancelAction)
-                FlatButton(L("sy.purge"), kind: .danger) { open = false; m.wipe() }
-                    .disabled(typed != "DELETE")
+                if !never { FlatButton(d.id == "garmin" && d.mode != "volume" ? L("sy.purge") : L("sync.wipeGo", en: "Delete"), kind: .danger) { open = false; m.wipe(drive: d.drive) }
+                    .disabled(typed != "DELETE") }
             }
         }
         .padding(Tokens.s6)

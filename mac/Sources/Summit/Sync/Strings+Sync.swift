@@ -1,4 +1,5 @@
 import Foundation
+import SummitKit
 import SummitUI
 
 /// Sync strings the web table doesn't carry (dynamic keys the generator skipped, and native-only text).
@@ -44,6 +45,27 @@ enum SyncText {
     static var moreTip: String { L("sync.moreTip", en: "More for this device") }
     static var wipeDisabledTip: String {
         L("sync.wipeOff", en: "Connect the device to erase its music")
+    }
+
+    /// What a wipe will and won't delete, naming the drive.
+    static func wipe(_ d: SyncDeviceStatus) -> String {
+        if d.id == "garmin" {
+            guard d.mode == "volume" else { return L("sy.wipeGarmin") }
+            return L("sync.wipeGarminDrive", en: "Deletes the songs and playlists Summit put on {p}. Any other music on it stays. This cannot be undone.", ["p": d.mount ?? "—"])
+        }
+        return L("sync.wipeFiio", en: "Deletes the songs and playlists Summit put on this card. Any other music on it stays. This cannot be undone.")
+    }
+    /// "/Volumes/Untitled · 512 GB, 100 GB free"
+    static func drive(_ path: String?, capacity: Double?, free: Double?) -> String {
+        L("sync.drive", en: "{p} · {c}, {f} free", ["p": path ?? "—", "c": SyncFmt.bytes(capacity), "f": SyncFmt.bytes(free)])
+    }
+    static var neverSynced: String { L("sync.wipeNever", en: "Summit has never put music on this drive, so there is nothing here for it to delete.") }
+    static var newDrive: String {
+        L("sync.newDrive", en: "Summit has never synced this drive. Check that it is the JM21's card. Files already on it are not changed or deleted.")
+    }
+    static func left(_ n: Int?) -> String {
+        guard let n, n > 0 else { return "" }
+        return " " + L("sync.left", en: "{n} not from Summit left alone.", ["n": SyncFmt.num(n)])
     }
 
     static var scopeLibrary: String { L("sy.scope.library", en: "Whole library") }

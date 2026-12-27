@@ -78,6 +78,20 @@ class CardSyncTest {
         assertTrue(r.note, "left 2 of your own" in r.note)
     }
 
+    /** The Mac's list also names the user's own songs: without the record nothing on the card is Summit's to replace. */
+    @Test fun aLostRecordClaimsNothing() {
+        val songs = mapOf("A/one.mp3" to "11", "A/two.mp3" to "222"); val lists = mapOf("Gig.m3u8" to "A/two.mp3")
+        for (rec in listOf(null, "{ damaged")) {
+            put("Summit/library.json", library(songs.keys).replace("\"card\":{", "\"card\":{\"recorded\":true,"))
+            put("Music/A/one.mp3", "my own version"); put("Music/A/two.mp3", "222"); put("Documents/Gig.m3u8", "my own list"); put("Music/B/mine.mp3", "m")
+            File(root, "Summit/wifi_files.json").let { if (rec == null) it.delete() else it.writeText(rec) }
+            val was = card()
+            sync(Mac(songs, lists)); sync(Mac(emptyMap()))
+            assertTrue(card().containsAll(was))
+            assertEquals("my own version", File(root, "Music/A/one.mp3").readText()); assertEquals("my own list", File(root, "Documents/Gig.m3u8").readText())
+        }
+    }
+
     @Test fun losingTheWifiAnywhereLeavesACardThatPlays() {  // D127
         val old = (1..6).associate { "A/$it.mp3" to "o$it" }; val new = (4..9).associate { "A/$it.mp3" to "o$it" }
         for (at in 0..3) {

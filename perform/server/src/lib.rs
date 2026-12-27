@@ -322,6 +322,10 @@ impl Server {
             }
             "phone.music_playlists" => {
                 let lists = p.get("playlists").and_then(Value::as_array).cloned().unwrap_or_default();
+                // Where Apple Music keeps its files is the user's music too, watched or not.
+                if let Some(f) = p["media_folder"].as_str().filter(|f| !f.is_empty()) {
+                    summit_core::keepout::remember(&inner.db, &[f.into()]).map_err(|e| ApiError::new(500, e.to_string()))?;
+                }
                 // Not read this time: the playlists read before stay.
                 let n = if p["error"].is_null() {
                     let n = http::set_music_playlists(inner, &lists)?;

@@ -201,7 +201,8 @@ public final class NSRoutes: LocalRoutes, @unchecked Sendable {
     static func pushMusic(_ c: NSCaller) {
         let r = NSMusicLibrary.read()
         let lists: [[String: Any]] = r.playlists.map { ["parts": $0.parts, "paths": $0.paths] }
-        _ = try? c.raw("phone.music_playlists", ["playlists": lists, "error": r.error ?? NSNull(), "tracks": r.tracks] as [String: Any])
+        _ = try? c.raw("phone.music_playlists", ["playlists": lists, "error": r.error ?? NSNull(), "tracks": r.tracks,
+                                                      "media_folder": r.mediaFolder ?? NSNull()] as [String: Any])
     }
 
     private func obj(_ b: Data?) -> Any {
@@ -265,6 +266,8 @@ public enum NSMusicLibrary {
         public var playlists: [(parts: [String], paths: [String])]
         public var tracks: Int
         public var error: String?
+        /// Where the Music app keeps its files: never written to.
+        public var mediaFolder: String?
     }
 
     public static func read() -> Read {
@@ -289,6 +292,6 @@ public enum NSMusicLibrary {
             let paths = p.items.compactMap { $0.location }.filter(\.isFileURL).map(\.path)
             lists.append((parts(p), paths))
         }
-        return Read(playlists: lists, tracks: lib.allMediaItems.count, error: nil)
+        return Read(playlists: lists, tracks: lib.allMediaItems.count, error: nil, mediaFolder: lib.mediaFolderLocation?.path)
     }
 }

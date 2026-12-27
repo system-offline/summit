@@ -329,11 +329,16 @@ final class SyncModel {
     }
 
     func syncNow() {
+        var args = lastPlanArgs ?? planArgs()
+        if case .object(var o) = args, let d = plan?.plan.drive { o["drive"] = .string(d); args = .object(o) }
         plan = nil
-        start("sync", lastPlanArgs ?? planArgs())
+        start("sync", args)
     }
 
-    func wipe() { start("wipe", ["confirm": "DELETE"]) }
+    /// `drive`: the one the window named (nil for the watch).
+    func wipe(drive: String?) {
+        start("wipe", drive.map { ["confirm": "DELETE", "drive": .string($0)] } ?? ["confirm": "DELETE"])
+    }
 
     private func start(_ action: String, _ body: JSONValue) {
         let dev = selected
@@ -408,7 +413,9 @@ final class SyncModel {
     func resultText(_ j: SyncJob) -> String {
         guard let r = j.result else { return "" }
         let errs = (r["errors"]?.int ?? 0) > 0 ? L("sy.r.errors", ["n": r["errors"]!.int!]) : ""
-        if j.kind == "wipe" { return L("sy.r.wipe", ["n": SyncFmt.num(r["deleted"]?.int), "f": SyncFmt.bytes(r["free"]?.double)]) }
+        if j.kind == "wipe" {
+            return L("sy.r.wipe", ["n": SyncFmt.num(r["deleted"]?.int), "f": SyncFmt.bytes(r["free"]?.double)]) + SyncText.left(r["left"]?.int) + errs
+        }
         if j.device == "garmin" {
             return L("sy.r.garmin", ["n": SyncFmt.num(r["sent"]?.int), "b": SyncFmt.bytes(r["sent_bytes"]?.double), "d": r["deleted"]?.int ?? 0,
                                      "p": r["playlists"]?.int ?? 0, "f": SyncFmt.bytes(r["free"]?.double)]) + errs

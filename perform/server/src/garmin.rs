@@ -125,12 +125,18 @@ mod usb {
     }
 }
 
-/// Mount point of a mass-storage Garmin (a volume with GARMIN/ at its root; never the drive the music library is on).
+/// Does this drive's top folder look like a watch's? Every Garmin describes itself in GARMIN/GarminDevice.xml; a folder
+/// that is only named GARMIN (a backup of one) is not a watch.
+fn is_garmin(p: &Path) -> bool {
+    p.join("GARMIN/GarminDevice.xml").is_file()
+}
+
+/// Mount point of a mass-storage Garmin (never the drive the music library is on).
 fn garmin_volume(protected: &Protected) -> Option<PathBuf> {
     let rd = std::fs::read_dir("/Volumes").ok()?;
     for e in rd.flatten() {
         let p = e.path();
-        if p.join("GARMIN").is_dir() && crate::devsync::is_mount(&p) && protected.library_at(&p).is_none() {
+        if is_garmin(&p) && crate::devsync::is_mount(&p) && protected.library_at(&p).is_none() {
             return Some(p);
         }
     }
@@ -148,6 +154,7 @@ pub fn status(protected: &Protected) -> Value {
     if let Some(v) = vol {
         let (free, cap) = crate::devsync::free_and_capacity(&v);
         out["mode"] = json!("volume");
+        out["mount"] = json!(v);
         out["detail"] = json!(format!("USB drive at {}", v.display()));
         out["free"] = json!(free);
         out["capacity"] = json!(cap);
@@ -367,6 +374,10 @@ impl Fs {
             }
             Fs::Vol { music, .. } => {
                 let dst = Self::guard(music, &music.join(name))?;
+                // Names are always new ones: whatever has this one is not Summit's.
+                if std::fs::symlink_metadata(&dst).is_ok() {
+                    return Err(format!("{name} is already there"));
+                }
                 let part = dst.with_file_name(format!("{name}.part"));
                 // Bytes only: no extended attributes, so no "._" AppleDouble files on the watch's FAT volume.
                 let r = (|| -> std::io::Result<()> {
@@ -853,6 +864,9 @@ fn send(dir: &Path, fs: &mut Fs, p: &Plan, cfg: &Map<String, Value>, idx: &mut M
     // (song, its new file, its index entry before)
     let mut batch: Vec<(&Rec, String, Option<Value>)> = vec![];
     let (mut sent, mut sent_bytes) = (0usize, 0u64);
+    // Numbers in use on the watch, by whomever (Summit's own count may be lost).
+    let stem = |f: &str| f.rsplit_once('.').map_or(f, |x| x.0).to_lowercase();
+    let taken: HashSet<String> = fs.list_music()?.keys().map(|f| stem(f)).collect();
     let ext_out = if aac(cfg) { "m4a" } else { "mp3" };
     let verify = |fs: &Fs, batch: &mut Vec<(&Rec, String, Option<Value>)>, idx: &mut Map<String, Value>, errors: &mut usize, held: &mut bool| -> Result<(), String> {
         if batch.is_empty() {
@@ -889,7 +903,10 @@ fn send(dir: &Path, fs: &mut Fs, p: &Plan, cfg: &Map<String, Value>, idx: &mut M
             }
             let local = prepare(r, cfg).map_err(|e| (false, e))?;
             job.step(format!("Sending {l}"), Some(*n), Some(total)).map_err(|e| (false, e))?;
-            let next = idx["next"].as_u64().unwrap_or(1);
+            let mut next = idx["next"].as_u64().unwrap_or(1);
+            while taken.contains(&format!("a{next:04}")) {
+                next += 1;
+            }
             let e = if as_is(r, cfg) { ext(src_path(r)) } else { ext_out.to_string() };
             let fname = format!("A{next:04}.{e}");
             idx["next"] = json!(next + 1);
@@ -959,16 +976,28 @@ fn playlists(dir: &Path, fs: &mut Fs, lib: &SyncLib, names: &[String], cfg: &Map
         let base = ascii_safe(name);
         let local = tmpd.join("p.m3u8");
         std::fs::write(&local, &text).map_err(|e| e.to_string())?;
-        if let Some(f) = cur_file.as_ref().and_then(|f| files.get(f)) {
-            if let Err(e) = fs.delete(f) {
-                job.note(format!("FAIL removing old {}: {e}", f.name));
+        if let Some(f) = cur_file.as_ref().and_then(|f| files.get(f)).cloned() {
+            match fs.delete(&f) {
+                Ok(()) => {
+                    files.remove(&f.name);
+                }
+                Err(e) => {
+                    job.note(format!("FAIL removing old {}: {e}", f.name));
+                    // still Summit's to remove, once the new one has another name
+                    idx["old"].as_array_mut().unwrap().push(json!(f.name));
+                }
             }
         }
         // Same name first; if the watch silently drops it (a remembered name), a versioned one.
         let mut ver = idx["pl_versions"].get(name).and_then(Value::as_u64).unwrap_or(1);
         let mut kept = false;
         for _ in 0..2 {
-            let fname = if ver <= 1 { format!("{base}.m3u8") } else { format!("{base} v{ver}.m3u8") };
+            let name_for = |ver: u64| if ver <= 1 { format!("{base}.m3u8") } else { format!("{base} v{ver}.m3u8") };
+            // (a playlist of that name that isn't Summit's stays)
+            while files.keys().any(|f| f.to_lowercase() == name_for(ver).to_lowercase()) {
+                ver += 1;
+            }
+            let fname = name_for(ver);
             if let Err(e) = fs.send(&local, &fname) {
                 job.note(format!("FAIL playlist {fname}: {e}"));
             }
@@ -994,7 +1023,8 @@ fn playlists(dir: &Path, fs: &mut Fs, lib: &SyncLib, names: &[String], cfg: &Map
 }
 
 /// Delete every track and playlist under the watch's Music/ (subfolders too: Garmin Express files music as
-/// Artist/Album/). Keeps the index's counter and versions: names stay burned.
+/// Artist/Album/). On a watch that is a drive in the Finder, only what Summit put there: any drive with a GARMIN folder
+/// looks like one, and what else is on it may be the user's only copy. Keeps the index's counter and versions: names stay burned.
 fn wipe(dir: &Path, protected: &Protected, job: &SJob) -> Result<Value, String> {
     job.step("Opening the watch…", None, None)?;
     let _g = mtp::LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1004,7 +1034,17 @@ fn wipe(dir: &Path, protected: &Protected, job: &SJob) -> Result<Value, String> 
 fn wipe_fs(dir: &Path, fs: &mut Fs, job: &SJob) -> Result<Value, String> {
     let mut errors = 0usize;
     let (files, folders) = fs.walk_music(|n| job.step(format!("Reading the watch… {n} files"), None, None))?;
-    let targets: Vec<&Item> = files.iter().filter(|f| is_audio(&f.name) || is_playlist(&f.name)).collect();
+    let index = load_index(dir, fs.key());
+    let mut own: HashSet<String> = old_files(&index).into_iter().collect();
+    for k in ["tracks", "playlists"] {
+        own.extend(index[k].as_object().into_iter().flatten().filter_map(|(_, e)| e["file"].as_str().map(str::to_string)));
+    }
+    let drive = matches!(fs, Fs::Vol { .. });
+    let (targets, others): (Vec<&Item>, Vec<&Item>) = files.iter().filter(|f| is_audio(&f.name) || is_playlist(&f.name)).partition(|f| !drive || own.contains(&f.path));
+    let folders = if drive { vec![] } else { folders };
+    if !others.is_empty() {
+        job.note(format!("{} songs and playlists that Summit didn't put there were left alone.", others.len()));
+    }
     let total = targets.len() + folders.len();
     for (i, f) in targets.iter().enumerate() {
         job.step(format!("Deleting {}", f.path), Some(i + 1), Some(total))?;
@@ -1033,7 +1073,7 @@ fn wipe_fs(dir: &Path, fs: &mut Fs, job: &SJob) -> Result<Value, String> {
     idx["old"].as_array_mut().unwrap().retain(|f| f.as_str().is_some_and(|f| left.contains_key(f)));
     save_index(dir, &key, &idx)?;
     let (free, _) = fs.space()?;
-    Ok(json!({"deleted": targets.len() - errors, "errors": errors, "free": free}))
+    Ok(json!({"deleted": targets.len() - errors, "errors": errors, "left": others.len(), "free": free}))
 }
 
 // ------------------------------------------------------------------------------------------------ actions
@@ -1218,6 +1258,44 @@ mod tests {
         fn music(&self) -> PathBuf {
             self.d.path().join("WATCH/Music")
         }
+    }
+
+    /// With Summit's count lost, and the user's own files under the names it would use next.
+    #[test]
+    fn a_sync_never_writes_over_what_is_on_the_watch() {
+        let mut w = watch();
+        w.song("One", 1000);
+        let mine = [("A0001.mp3", "one"), ("a0002.wav", "two"), ("run.m3u8", "list")];
+        for (n, t) in mine {
+            std::fs::write(w.music().join(n), t).unwrap();
+        }
+        for songs in [&["One"][..], &[], &["One"]] {
+            w.sync(songs, 1 << 30).unwrap();
+        }
+        wipe_fs(w.d.path(), &mut w.fs, &w.job).unwrap();
+        for (n, t) in mine {
+            assert_eq!(std::fs::read_to_string(w.music().join(n)).unwrap(), t);
+        }
+        assert_eq!(w.files().len(), 3, "{:?}", w.files());
+        assert!(!is_garmin(w.d.path()), "a folder named GARMIN is not enough");
+    }
+
+    /// Any drive with a GARMIN folder passes for a watch: its own music stays.
+    #[test]
+    fn a_wipe_leaves_music_summit_did_not_send() {
+        let mut w = watch();
+        w.song("One", 1000);
+        w.sync(&["One"], 1 << 30).unwrap();
+        std::fs::create_dir_all(w.music().join("Mine/Empty")).unwrap();
+        std::fs::write(w.music().join("Mine/only copy.flac"), b"mine").unwrap();
+        std::fs::write(w.music().join("Mine/only copy.mp3"), b"mine").unwrap();
+        let r = wipe_fs(w.d.path(), &mut w.fs, &w.job).unwrap();
+        // (a .flac is no song to the watch code, so it isn't even counted)
+        assert_eq!((&r["deleted"], &r["left"]), (&json!(2), &json!(1)), "{r}");
+        assert_eq!(std::fs::read(w.music().join("Mine/only copy.flac")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(w.music().join("Mine/only copy.mp3")).unwrap(), b"mine");
+        assert!(w.music().join("Mine/Empty").is_dir());
+        assert!(!w.music().join("A0001.mp3").exists());
     }
 
     /// L39: a song missing on the Mac stays on the watch, and the preview says so.
