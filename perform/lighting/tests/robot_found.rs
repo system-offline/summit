@@ -209,3 +209,73 @@ fn generated_shows_stay_within_the_flash_limit_at_any_chase_speed() {
     }
     assert!(pulses > 0 && pixels > 0 && languages > 0, "{pulses} pulses, {pixels} pixel cues, {languages} of the pixel ideas");
 }
+
+/// L9: a generated build strobed its whole stage quicker and quicker, so the flash limit took over and the build ended
+/// in a plain beat pulse. Now its runs across the stage speed up, and no light is hit twice within the pace.
+#[test]
+fn a_generated_build_speeds_up_without_flashing_faster() {
+    use perform_lighting::build::{build_frame, BuildParams};
+    use perform_lighting::generate::GenParams;
+    let base = Look { color: [255.0, 255.0, 255.0, 0.0, 0.0, 0.0], intensity: 1.0 };
+    let mut bad: Vec<String> = vec![];
+    for style in 0..6u8 {
+        for bpm in [70.0, 84.0, 100.0, 126.0, 140.0, 160.0, 168.0, 174.0, 180.0] {
+            let pace = GenParams::preset("club").build_pace(bpm);
+            let bp = BuildParams { style, held_back: true, pace, strobe: 0.8, movement: 0.9, desaturate: 0.0, ..Default::default() };
+            let (beats, fps) = (32.0f64, 44.0f64);
+            let frames = (beats * 60.0 / bpm * fps) as usize;
+            let mut quickest = [f64::INFINITY; 2]; // first and last quarter: from one light's hit to the next light's
+            let mut last_any = f64::NEG_INFINITY;
+            let mut last_who = usize::MAX;
+            // on a rig of ten, the real limiter has nothing to hold back
+            for colors in [vec![], vec![RED, BLUE], vec![RED]] {
+                let ms = 60_000.0 / bpm;
+                let mut c = cue(0.0, beats * ms, RED);
+                c.effect = Some(Effect::Build(BuildParams { colors: colors.clone(), ..bp.clone() }));
+                let mut s = Show::new(ShowMeta { track_id: "x".into(), bpm, generator: "t".into(), ..Default::default() });
+                s.tracks = vec![GroupTrack { group: "all".into(), cues: vec![c] }];
+                let mut r = Renderer::new(test_venue(10));
+                r.decks[0] = Some(DeckShow { show: Arc::new(r.prepare(s)), gen: Some(1) });
+                let set = Settings { autoloop: None, flash_limit: 3, ..Default::default() };
+                let (mut held, mut lit) = (0, 0);
+                for f in 0..frames {
+                    let d = DeckInput { loaded: true, load_gen: 1, playing: true, position: f as f64 / fps, rate: 1.0, volume: 1.0, bpm, loop_start: f64::NAN, loop_end: f64::NAN, ..Default::default() };
+                    r.render(&MixInput { decks: pad2([d, DeckInput::default()]), crossfader: 0.5, published_at: 0.0 }, 100.0 + f as f64 / fps, &set);
+                    held += r.flash.status().limiting as usize;
+                    lit += r.looks.iter().any(|l| l.intensity > 0.1) as usize;
+                }
+                assert!(lit * 10 > frames * 8, "style {style}: dark for most of the build");
+                let share = held as f64 / frames as f64;
+                // (5: the halves of the stage answer each other, which counts as two flashes a run where runs are quickest)
+                if share >= if style == 5 { 0.15 } else { 0.05 } {
+                    bad.push(format!("style {style} at {bpm} in {} colours: {:.0} %", colors.len(), share * 100.0));
+                }
+            }
+            let mut was = [0.0f32; 10];
+            let mut armed = [true; 10];
+            for f in 0..frames {
+                let beat = f as f64 / fps * bpm / 60.0;
+                let p = (beat / beats) as f32;
+                for idx in 0..10 {
+                    let x = build_frame(&bp, p, beats - beat, beat, idx, 10, base).intensity;
+                    if x < 0.4 * (0.3 + 0.65 * p) {
+                        armed[idx] = true;
+                    }
+                    if armed[idx] && x > was[idx] && x > 0.8 * (0.3 + 0.65 * p) {
+                        armed[idx] = false;
+                        if idx != last_who && beat - last_any > 0.01 {
+                            let q = if p < 0.25 { 0 } else if p > 0.75 { 1 } else { usize::MAX };
+                            if q < 2 {
+                                quickest[q] = quickest[q].min(beat - last_any);
+                            }
+                        }
+                        (last_any, last_who) = (beat, idx);
+                    }
+                    was[idx] = x;
+                }
+            }
+            assert!(quickest[1] < 0.5 * quickest[0], "style {style} at {bpm}: runs from {:.2} to {:.2} beats a step", quickest[0], quickest[1]);
+        }
+    }
+    assert!(bad.is_empty(), "the flash limit held builds back: {bad:#?}");
+}

@@ -150,6 +150,11 @@ impl GenParams {
         [0.25f32, 0.5, 1.0].into_iter().find(|b| 1.025 * bpm / 60.0 / *b as f64 <= self.flash_limit as f64).unwrap_or(2.0)
     }
 
+    /// [flash] `hit_beats` for a build, with a little room: it swells, so its hits don't come at quite even times.
+    pub fn build_pace(&self, bpm: f64) -> f32 {
+        self.hit_beats(1.05 * bpm)
+    }
+
     pub fn preset(_style: &str) -> GenParams {
         GenParams {
             style: "club".into(),
@@ -1102,6 +1107,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         user: false,
                         style: ((p.seed as usize + si) % 3) as u8,
                         held_back: true,
+                        pace: p.build_pace(a.bpm),
                     };
                     let mut c = cue(st, build_end, palc[0], master);
                     c.effect = Some(Effect::Build(bp));
@@ -1111,7 +1117,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         ((build_end - st) / 4.0).round(),
                         if drama > 0.85 && sec.energy < 0.5 { "room dims, " } else { "swell, " },
                         if splan.is_some() { "held in the scheme's hue" } else { "wash to white" },
-                        if strobe > 0.0 { ", strobe ramping on the inner stage (the full rig waits for the drop)" } else { "" }
+                        if strobe > 0.0 && hit > 0.0 { ", its runs sharpening into flashes on the inner stage, each light within the flash limit (the full rig waits for the drop)" } else if strobe > 0.0 { ", strobe ramping on the inner stage (the full rig waits for the drop)" } else { "" }
                     ));
                 }
             } else if strobe >= 0.25 && sec.kind == SectionKind::Build && !crate::rows::off(p, crate::rows::Row::Builds) {
@@ -1119,7 +1125,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 let st = (drop_b - hold - 4.0 * bars).max(s_beat);
                 let pal = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]);
                 let mut c = cue(st, drop_b - hold, pal[0], master * 0.9); // [restraint] not white: that is the drop's
-                c.strobe = Some(Strobe { hz: 0.0, every_beats: if strobe > 0.75 { 0.25 } else { 0.5 }, duty: 0.3 });
+                c.strobe = Some(Strobe { hz: 0.0, every_beats: if strobe > 0.75 { 0.25f32 } else { 0.5 }.max(hit), duty: 0.3 });
                 c.intensity = master * 0.5;
                 c.intensity_to = Some(master);
                 ctx.accents.push(c);
@@ -1148,6 +1154,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     user: false,
                     style: ((p.seed as usize + si) % 3) as u8,
                     held_back: true,
+                    pace: p.build_pace(a.bpm),
                 };
                 let mut c = cue(st, e_beat, palc[0], master);
                 c.effect = Some(Effect::Build(bp));

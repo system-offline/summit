@@ -63,16 +63,16 @@ fn fnv(s: &str) -> u64 {
 /// Phase 2 club colour pool + Phase 4 Dog Blood 39-move pool + Phase 5 Peak/Lounge dual generation +
 /// smooth 44 Hz Peak chases without forced walk quantization. Re-pinned for restraint: mirrored drops, held pictures,
 /// builds that keep white and the full rig for the drop. Re-pinned for gliding moves. Re-pinned: pulses,
-/// fills and pixel patterns within the flash limit at every tempo and Chase speed.)
+/// fills and pixel patterns within the flash limit at every tempo and Chase speed. Re-pinned: builds that speed up within it.)
 /// Fingerprints of the High (Peak) show on the synthetic story track, taken with
 /// `cargo run -p perform_lighting --example energy_golden`:
 /// style, seed, Ideas manual, Ideas auto. If the generator is changed on purpose, re-pin them
 /// with that example; if this fails after touching `energy/`, the High show is no longer the
 /// show as it was.
 const GOLDEN: &[(&str, u64, u64, u64)] = &[
-    ("club", 1, 0x10bc12b08d64b2f4, 0x34f64b9a6859828e),
-    ("club", 7, 0x3955efc395c42c62, 0xe89ce6d26d83a8be),
-    ("club", 48213, 0xabb8637c9592f8ff, 0x33b7094e584f192f),
+    ("club", 1, 0x42a69475357d86fc, 0x7f4620b54a68ffec),
+    ("club", 7, 0x62fb1c756b4faf58, 0xa7ba54a51586aabc),
+    ("club", 48213, 0x94bcac1b4faaf551, 0x7d810489594cfc15),
 ];
 
 #[test]

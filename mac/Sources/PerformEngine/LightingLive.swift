@@ -201,6 +201,7 @@ extension Lighting {
         public var ramp: [Double]? = nil
         public var style: Int? = nil
         public var held_back: Bool? = nil
+        public var pace: Double? = nil
         public init() {}
     }
 

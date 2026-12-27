@@ -72,6 +72,10 @@ pub struct BuildParams {
     /// inner 60 % of the stage, and the chase runs by stage position (`place`). Generated builds only.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub held_back: bool,
+    /// [flash] Shortest time between two hits of the same light, in beats (`GenParams::hit_beats`; 0 = any): the runs
+    /// speed up, the lights don't flash faster than the flash limit lets through. Generated builds only.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pace: f32,
 }
 
 /// Fixtures across the stage a held-back build is drawn on.
@@ -97,7 +101,7 @@ fn is_zero_u8(x: &u8) -> bool {
 
 impl Default for BuildParams {
     fn default() -> Self {
-        BuildParams { intensity: one(), strobe: 0.6, movement: 0.6, tension: false, desaturate: 0.8, release: BuildRelease::Hit, fog: true, colors: vec![], hit_beats: 0.0, ramp: vec![], user: false, style: 0, held_back: false }
+        BuildParams { intensity: one(), strobe: 0.6, movement: 0.6, tension: false, desaturate: 0.8, release: BuildRelease::Hit, fog: true, colors: vec![], hit_beats: 0.0, ramp: vec![], user: false, style: 0, held_back: false, pace: 0.0 }
     }
 }
 
@@ -142,6 +146,70 @@ fn strobe_step(x: f32) -> f32 {
     }
 }
 
+/// Steps in one run of a build style over `n` fixtures.
+fn run_steps(style: u8, n: usize) -> usize {
+    match style % 6 {
+        0 | 1 => ((n + 1) / 2).max(1),
+        2 => 3,
+        _ => 4,
+    }
+}
+
+/// How bright fixture `idx` of `n` is on step `i` of a build style (0..1).
+fn lights(style: u8, i: i64, idx: usize, n: usize) -> f32 {
+    let half_n = ((n + 1) / 2).max(1);
+    let mirror_idx = idx.min(n - 1 - idx); // 0 = outer edge, half_n-1 = centre
+    match style % 6 {
+        // 0: outside-in compression toward centre
+        0 => (i.rem_euclid(half_n as i64) as usize == mirror_idx) as u8 as f32,
+        // 1: centre-out burst from middle to edges
+        1 => (i.rem_euclid(half_n as i64) as usize == half_n - 1 - mirror_idx) as u8 as f32,
+        2 => {
+            // 2: 3-step symmetric chevron sweep (outer / mid / inner)
+            let zone = (mirror_idx * 3 / half_n).min(2);
+            (zone == i.rem_euclid(3) as usize) as u8 as f32
+        }
+        3 => {
+            // 3: rising floor-to-bar tower stack (4 ascending tiers lock in and climb)
+            let tier = (idx * 4 / n).min(3);
+            let phase = i.rem_euclid(4) as usize;
+            if tier == phase {
+                1.0
+            } else if tier < phase {
+                0.55
+            } else {
+                0.0
+            }
+        }
+        4 => {
+            // 4: mirrored side-column climb (outer framing columns hammer in, then snap to inner core)
+            let phase = i.rem_euclid(4) as usize;
+            let outer_col = mirror_idx == 0;
+            let mid_col = mirror_idx == 1.min(half_n - 1);
+            let core = mirror_idx == half_n - 1;
+            match phase {
+                0 => if outer_col { 1.0 } else { 0.0 },
+                1 => if mid_col { 1.0 } else if outer_col { 0.6 } else { 0.0 },
+                2 => if mid_col || core { 1.0 } else { 0.0 },
+                _ => if core { 1.0 } else if outer_col { 0.35 } else { 0.0 },
+            }
+        }
+        _ => {
+            // 5: half-stage call-and-response march (stage-left marches 2 steps, stage-right answers 2 steps)
+            let phase = i.rem_euclid(4) as usize;
+            let is_right = idx * 2 >= n;
+            let right_turn = phase >= 2;
+            if is_right == right_turn {
+                let sub = phase % 2;
+                let outer_half = mirror_idx * 2 < half_n;
+                if (sub == 0) == outer_half { 1.0 } else { 0.45 }
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
 /// One fixture of a build. `base` is the look underneath (live) or the cue's own colour/intensity
 /// (show), `p` progress 0..1, `beats_left` until the drop, `beat` the (chase-scaled) grid beat,
 /// `idx`/`n` the fixture's place in its group, `moves` whether it has movement channels.
@@ -166,8 +234,13 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
     let is_lit = |c: &Color| c.r > 0 || c.g > 0 || c.b > 0 || c.w > 0 || c.a > 0 || c.uv > 0;
     let n_active = bp.colors.iter().filter(|c| is_lit(c)).count();
     let step = chase_step(p, bp.movement) as f64;
+    // [flash] a run takes 1, 2, 4 … times the pace: it starts on the beat, also where the build speeds up
+    let pace = bp.pace.max(0.0) as f64;
+    let steps = run_steps(bp.style, n);
+    let cycle = if pace > 0.0 { (steps as f64 * step / pace).max(1.0).log2().ceil().exp2() * pace } else { step };
     let mut color = if n_active > 0 {
-        let k = ((beat / step).floor() as i64).rem_euclid(n_active as i64) as usize;
+        // [flash] (every second run: a new colour on lights that still fade is a flash of its own)
+        let k = ((beat / if pace > 0.0 { 2.0 * cycle } else { cycle }).floor() as i64).rem_euclid(n_active as i64) as usize;
         bp.colors.iter().filter(|c| is_lit(c)).nth(k).unwrap().to_f()
     } else if base.color.iter().all(|c| *c < 1.0) {
         WHITE
@@ -179,67 +252,33 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
         color[c] += (WHITE[c] - color[c]) * wash;
     }
     // 6 distinct architectural accelerating build styles so Build 1 and Build 2 never repeat
-    let pos = beat / step;
     let half_n = ((n + 1) / 2).max(1);
-    let mirror_idx = idx.min(n - 1 - idx); // 0 = outer edge, half_n-1 = centre
-    let frac = (pos - pos.floor()) as f32;
-    let chase = match bp.style % 6 {
-        0 => {
-            // 0: outside-in compression toward centre
-            let lit = (pos.floor() as i64).rem_euclid(half_n as i64) as usize;
-            let behind = (lit + half_n - mirror_idx) % half_n;
-            if behind == 0 { 1.0 } else if behind == 1 { (1.0 - frac) * 0.45 } else { 0.0 }
-        }
-        1 => {
-            // 1: centre-out burst from middle to edges
-            let dist_from_center = half_n - 1 - mirror_idx;
-            let lit = (pos.floor() as i64).rem_euclid(half_n as i64) as usize;
-            let behind = (lit + half_n - dist_from_center) % half_n;
-            if behind == 0 { 1.0 } else if behind == 1 { (1.0 - frac) * 0.45 } else { 0.0 }
-        }
-        2 => {
-            // 2: 3-step symmetric chevron sweep (outer / mid / inner)
-            let zone = (mirror_idx * 3 / half_n).min(2);
-            let phase = (pos.floor() as i64).rem_euclid(3) as usize;
-            if zone == phase { 1.0 } else { 0.0 }
-        }
-        3 => {
-            // 3: rising floor-to-bar tower stack (4 ascending tiers lock in and climb)
-            let tier = (idx * 4 / n).min(3);
-            let phase = (pos.floor() as i64).rem_euclid(4) as usize;
-            if tier == phase {
-                1.0
-            } else if tier < phase {
-                0.55
-            } else {
-                0.0
+    let chase = if pace > 0.0 {
+        // [flash] one run across the stage every `cycle` beats, then it waits on its last step: the runs get quicker
+        // and quicker, but no light is hit twice in one. Each step fades into the next.
+        let pos = (beat.rem_euclid(cycle) / step).min(steps as f64 - 1e-6);
+        let (i, frac) = (pos.floor() as i64, (pos - pos.floor()) as f32);
+        let x = (frac / 0.6).min(1.0);
+        let x = x * x * (3.0 - 2.0 * x);
+        // (the side columns' glow on the last step would light them twice a run)
+        let on = |i: i64| {
+            let l = lights(bp.style, i.rem_euclid(steps as i64), idx, n);
+            if bp.style % 6 == 4 && l < 0.5 { 0.0 } else { l }
+        };
+        let before = on(i - 1);
+        before + (on(i) - before) * x
+    } else {
+        let pos = beat / step;
+        let (i, frac) = (pos.floor() as i64, (pos - pos.floor()) as f32);
+        match bp.style % 6 {
+            s @ (0 | 1) => {
+                // (with a tail)
+                let mirror_idx = idx.min(n - 1 - idx);
+                let at = if s == 0 { mirror_idx } else { half_n - 1 - mirror_idx };
+                let behind = (i.rem_euclid(half_n as i64) as usize + half_n - at) % half_n;
+                if behind == 0 { 1.0 } else if behind == 1 { (1.0 - frac) * 0.45 } else { 0.0 }
             }
-        }
-        4 => {
-            // 4: mirrored side-column climb (outer framing columns hammer in, then snap to inner core)
-            let phase = (pos.floor() as i64).rem_euclid(4) as usize;
-            let outer_col = mirror_idx == 0;
-            let mid_col = mirror_idx == 1.min(half_n - 1);
-            let core = mirror_idx == half_n - 1;
-            match phase {
-                0 => if outer_col { 1.0 } else { 0.0 },
-                1 => if mid_col { 1.0 } else if outer_col { 0.6 } else { 0.0 },
-                2 => if mid_col || core { 1.0 } else { 0.0 },
-                _ => if core { 1.0 } else if outer_col { 0.35 } else { 0.0 },
-            }
-        }
-        _ => {
-            // 5: half-stage call-and-response march (stage-left marches 2 steps, stage-right answers 2 steps)
-            let phase = (pos.floor() as i64).rem_euclid(4) as usize;
-            let is_right = idx * 2 >= n;
-            let right_turn = phase >= 2;
-            if is_right == right_turn {
-                let sub = phase % 2;
-                let outer_half = mirror_idx * 2 < half_n;
-                if (sub == 0) == outer_half { 1.0 } else { 0.45 }
-            } else {
-                0.0
-            }
+            s => lights(s, i, idx, n),
         }
     };
     let mut level = if bp.tension {
@@ -255,7 +294,11 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
     let s = bp.strobe.clamp(0.0, 1.0);
     if s > 0.0 {
         let start = 1.0 - 0.6 * s;
-        if p > start {
+        if p > start && pace > 0.0 {
+            // [flash] the run itself sharpens into flashes: what it isn't on goes dark, what it hits goes full
+            let depth = ((p - start) / (1.0 - start) * s / 0.8).min(1.0);
+            level += (chase - level) * depth;
+        } else if p > start {
             let x = (p - start) / (1.0 - start);
             let period = strobe_step(x) as f64;
             let on = (beat / period).rem_euclid(1.0) < 0.35;
