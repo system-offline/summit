@@ -4,6 +4,7 @@ import AppKit
 import Foundation
 import Observation
 import PerformEngine
+import SummitKit
 import SummitUI
 
 // MARK: - Wire types (snake_case → camelCase by SummitCore's decoder)
@@ -76,6 +77,10 @@ struct ExpReport: Decodable, Hashable {
     var written: [String]?
     var ms: Int?
     var verify: ExpVerify?
+    /// No longer wanted, but not as Summit left them (or never its own): still on the stick.
+    var leftAlone: [String]?
+    /// Where the databases of a library that was replaced are kept.
+    var replacedKept: String?
 }
 
 struct ExpPlan: Decodable {
@@ -172,10 +177,21 @@ final class ExpModel {
     var selected: Set<Int64> = []
     var volumes: [ExpVolume] = []
     /// The USB target: a mounted volume's path, or a folder the user dropped / picked.
-    var usbPath: String? { didSet { if usbPath != oldValue { replaceForeign = false } } }
-    var xmlPath: String?
+    var usbPath: String? { didSet { if usbPath != oldValue { replaceForeign = false; foreignFound = false } } }
+    var xmlPath: String? { didSet { replaceXML = false; lookForXML() } }
+    /// There is a file at `xmlPath`; it is only replaced when the user said so: in the save panel, or with "Replace it".
+    private(set) var xmlExists = false
+    var replaceXML = false
+    func lookForXML() { xmlExists = xmlPath.map { (try? FileManager.default.attributesOfItem(atPath: $0)) != nil } ?? false }
     /// "Replace it", for the stick chosen now: another stick, or this one pulled out, asks again.
     var replaceForeign = false
+    /// The export itself found a library that isn't Summit's (nothing was previewed before).
+    private(set) var foreignFound = false
+    var foreign: Bool { foreignFound || (plan?.foreign ?? selectedVolume?.foreignRekordbox ?? false) }
+    func failed(_ e: String) {
+        if e.hasPrefix("foreign_export") { foreignFound = true }
+        error = ExpText.error(e)
+    }
     var deviceLibrary = true
     var oneLibrary = true
 
@@ -193,7 +209,7 @@ final class ExpModel {
 
     var targetPath: String? { kind == .usb ? usbPath : xmlPath }
     var selectedVolume: ExpVolume? { volumes.first { $0.path == usbPath } }
-    var needsReplaceConfirm: Bool { kind == .usb && (plan?.foreign ?? selectedVolume?.foreignRekordbox ?? false) && !replaceForeign }
+    var needsReplaceConfirm: Bool { kind == .xml ? xmlExists && !replaceXML : foreign && !replaceForeign }
     var canRun: Bool { core != nil && targetPath != nil && !selected.isEmpty && !running && !needsReplaceConfirm && plan?.report.room != "no" }
 
     // MARK: calls
@@ -217,7 +233,7 @@ final class ExpModel {
     }
 
     private func params() -> [String: Any] {
-        var o: [String: Any] = ["verify": true, "device_library": deviceLibrary, "one_library": oneLibrary, "replace_foreign": replaceForeign]
+        var o: [String: Any] = ["verify": true, "device_library": deviceLibrary, "one_library": oneLibrary, "replace_foreign": replaceForeign, "replace_xml": replaceXML]
         let ref = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/rekordbox.xml").path
         if FileManager.default.fileExists(atPath: ref) { o["reference_xml"] = ref }  // a user export: measures each MP3's timing class
         return [
@@ -237,7 +253,8 @@ final class ExpModel {
             if selected.isEmpty, let last = targets.first {
                 kind = last.kind == "rekordbox_xml" ? .xml : .usb
                 if kind == .xml { xmlPath = last.location } else if volumes.contains(where: { $0.path == last.location && $0.usable }) { usbPath = last.location }
-                selected = whole(last.settings?.playlists ?? [])
+                let there = Set(playlists.map(\.id))   // one that was deleted since is no pick
+                selected = whole((last.settings?.playlists ?? []).filter(there.contains))
             }
             let p = try await Self.call(core, "export.progress", as: ExpProgressReply.self)
             if p.running { running = true; progress = p.progress; startPolling() }
@@ -285,7 +302,7 @@ final class ExpModel {
                 struct Started: Decodable { var runId: Int64 }
                 _ = try await Self.call(core, "export.start", p, as: Started.self)
                 startPolling()
-            } catch { self.error = "\(error)"; running = false }
+            } catch { failed("\(error)"); running = false; lookForXML() }
         }
     }
 
@@ -304,7 +321,9 @@ final class ExpModel {
                 self.progress = r.progress
                 if !r.running {
                     self.running = false
-                    if let e = r.progress?.error { self.error = e }
+                    if let e = r.progress?.error { self.failed(e) } else { self.foreignFound = false }
+                    self.lookForXML()
+                    if r.progress?.error == nil, self.kind == .xml, self.xmlExists { self.replaceXML = true }   // Summit's own now
                     await self.loadWhy()
                     await self.refreshVolumes()
                     break
@@ -315,6 +334,33 @@ final class ExpModel {
     }
 
     func stop() { poll?.cancel() }
+
+    /// The export screen on show, if any: it says itself how the export ended.
+    @ObservationIgnored static weak var shown: ExpModel?
+
+    /// The sheet closed during an export: say when it is done, or what went wrong. (Keeps the model until then.)
+    func watchWithoutSheet(_ toasts: ToastCenter?) {
+        guard let core, let toasts else { return }
+        let target = targetPath, onVolume = kind == .usb && selectedVolume != nil
+        Task {
+            while true {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let r = try? await Self.call(core, "export.progress", as: ExpProgressReply.self) else { return }
+                if r.running { continue }
+                running = false
+                if Self.shown == nil { Self.sayEnd(r.progress, target: target, onVolume: onVolume, toasts) }
+                return
+            }
+        }
+    }
+
+    static func sayEnd(_ p: ExpProgressState?, target: String?, onVolume: Bool, _ toasts: ToastCenter) {
+        let name = target.map { ($0 as NSString).lastPathComponent } ?? ""
+        if let e = p?.error { toasts.error(L("exp.bg.failed", en: "The export to {n} didn't finish: {e}", ["n": name, "e": ExpText.error(e)])) }
+        else if p?.report?.verify?.ok == false { toasts.error(L("exp.bg.bad", en: "The export to {n} is done, but reading it back found problems. Export again to repair it.", ["n": name])) }
+        else if onVolume { toasts.show(L("exp.bg.doneVolume", en: "The export is done and everything is on {n}. Eject it before you pull it out.", ["n": name]), seconds: 12) }
+        else { toasts.show(L("exp.bg.done", en: "The export to {n} is done.", ["n": name]), seconds: 12) }
+    }
 
     /// Snapshot fixture: target, playlists, then preview (or export, into a scratch target only).
     func applyShot(_ s: String) {
@@ -372,10 +418,14 @@ final class ExpModel {
         p.nameFieldStringValue = "Summit.xml"
         p.allowedContentTypes = [.xml]
         p.message = L("exp.pickXML", en: "Where to save the rekordbox XML (then import it in rekordbox › Preferences › Advanced)")
-        if p.runModal() == .OK, let u = p.url { xmlPath = u.path; plan = nil }
+        if p.runModal() == .OK, let u = p.url { chosen(xml: u.path) }
     }
 
-    /// Drag & drop: a folder → USB target, an .xml file → XML target.
+    /// From the save panel, which has asked already when there is a file with that name.
+    func chosen(xml path: String) { xmlPath = path; replaceXML = xmlExists; plan = nil }
+
+    /// Drag & drop: a folder → USB target, an .xml file → XML target (nobody asked: a file that is there isn't replaced
+    /// without "Replace it").
     func dropped(_ url: URL) {
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
@@ -414,8 +464,16 @@ enum ExpText {
         }
     }
 
+    /// The core's errors that name a question of this screen, in its words.
+    static func error(_ e: String) -> String {
+        if e.hasPrefix("xml_exists") { return L("exp.e.xmlThere", en: "There is already a file with this name. Tick “Replace it”, or save under another name.") }
+        if e.hasPrefix("foreign_export") { return L("exp.e.foreign", en: "This stick has a rekordbox library Summit didn't write, or one that was changed since. Tick “Replace it” to go on.") }
+        return e
+    }
+
     static func phase(_ p: String) -> String {
         switch p {
+        case "flushing": return L("exp.p.flushing", en: "Making sure everything is on the drive")
         case "reading": return L("exp.p.reading", en: "Reading the library")
         case "removing": return L("exp.p.removing", en: "Removing what left")
         case "tracks": return L("exp.p.tracks", en: "Copying tracks and writing analysis")

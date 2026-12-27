@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SummitUI
 
@@ -27,10 +28,27 @@ enum SVPS {
     static var remove: String { L("video.remove", en: "Remove") }
     static var removeHelp: String { L("video.remove.help", en: "Remove this job and its unfinished pieces") }
     static var retryHelp: String { L("video.retry.help", en: "Pick up where it stopped: damaged pieces are rendered again") }
+    nonisolated private static let diskFull = "[disk full]"
+    /// An error of the system as the worker's raw text; a full disk is marked (its text depends on the Mac's language).
+    nonisolated static func why(_ e: Error?) -> String? {
+        guard let e else { return nil }
+        var next: NSError? = e as NSError
+        while let n = next {
+            if (n.domain == AVFoundationErrorDomain && n.code == AVError.Code.diskFull.rawValue)
+                || (n.domain == NSCocoaErrorDomain && n.code == NSFileWriteOutOfSpaceError)
+                || (n.domain == NSPOSIXErrorDomain && (n.code == Int(ENOSPC) || n.code == Int(EDQUOT)))
+                || (n.domain == NSOSStatusErrorDomain && n.code == -34) { return "\(e.localizedDescription) \(diskFull)" }
+            next = n.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return e.localizedDescription
+    }
     /// The worker's error ("Mux: chunk 40 unreadable", "Encoder: …") as a sentence for people; the raw text stays
     /// in the tooltip.
     static func humanError(_ raw: String) -> String {
         let r = raw.lowercased()
+        if raw.contains(diskFull) || r.contains("no space left") {
+            return L("video.err.diskFull", en: "The disk is full. Make room, then Try again picks up where it left off.")
+        }
         if (r.hasPrefix("mux") && r.contains("chunk")) || r.contains("encoder: chunk") {
             return L("video.err.chunk", en: "Part of the video was damaged while saving. Try again renders that part again.")
         }

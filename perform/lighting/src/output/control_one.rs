@@ -297,6 +297,21 @@ impl ControlOne {
     pub fn status(&self) -> ControlOneStatus {
         self.shared.status.lock().unwrap().clone()
     }
+
+    /// Wait for the first try to connect: its error, or none once the unit is ours. (It goes on trying either way.)
+    pub fn first_try(&self, timeout: Duration) -> Result<(), String> {
+        let until = Instant::now() + timeout;
+        loop {
+            let st = self.status();
+            if st.state == LinkState::Connected {
+                return Ok(());
+            }
+            if st.last_error.is_some() || Instant::now() >= until {
+                return Err(st.message);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 impl Drop for ControlOne {

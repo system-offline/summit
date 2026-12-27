@@ -162,7 +162,7 @@ public final class PlaylistStore {
              undo: { s, back in s.rename(id, to: old.name, following: back) }, following: following)
     }
 
-    /// Delete a playlist. Undo re-creates it (same name, tracks, folder and place; a new id); redo deletes that again.
+    /// Delete a playlist. Undo re-creates it (same name, tracks, folder and place; its id too while that is free); redo deletes that again.
     public func delete(_ id: Int, announce: Bool = true) {
         let id = live(id)
         guard let p = playlist(id), let at = playlists.firstIndex(of: p) else { return }
@@ -189,7 +189,7 @@ public final class PlaylistStore {
             do {
                 // A mirror keeps following rekordbox (version 1 is what a new playlist has).
                 let r = try await api.createPlaylist(name: p.name, ids: smart ? [] : p.ids, kind: smart ? "smart" : "playlist",
-                                                     data: mirrored ? Self.following(p.data, version: 1) : p.data, folder: p.folder.map(self.liveFolder))
+                                                     data: mirrored ? Self.following(p.data, version: 1) : p.data, folder: p.folder.map(self.liveFolder), was: self.server(p.id))
                 self.serverID[p.id] = r.id
                 if r.id != p.id {
                     self.movedPlaylist[p.id] = r.id
@@ -385,9 +385,9 @@ public final class PlaylistStore {
     // MARK: folders
 
     @discardableResult
-    public func createFolder(name: String, parent: Int? = nil, undoable: Bool = true) async -> Int? {
+    public func createFolder(name: String, parent: Int? = nil, undoable: Bool = true, was: Int? = nil) async -> Int? {
         do {
-            let f = try await api.createFolder(name: name, parent: parent)
+            let f = try await api.createFolder(name: name, parent: parent, was: was)
             folders.append(f)
             writtenAt[-f.id - 1] = .now
             if undoable { registerUndo(Self.text(.newFolder)) { s in s.deleteFolder(f.id, announce: false) } }
@@ -443,7 +443,7 @@ public final class PlaylistStore {
         }
         let task = Task { @MainActor in
             await self.queues[-f.id - 1]?.value
-            guard let nf = await self.createFolder(name: f.name, parent: f.parent.map(self.liveFolder), undoable: false) else { return }
+            guard let nf = await self.createFolder(name: f.name, parent: f.parent.map(self.liveFolder), undoable: false, was: f.id) else { return }
             if nf != f.id { self.movedFolder[f.id] = nf }
             self.suppressUndo = true
             for p in kids { self.move(playlist: p, toFolder: nf) }

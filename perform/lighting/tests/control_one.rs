@@ -227,3 +227,17 @@ fn in_a_lighting_system_errors_surface_in_status() {
     drop(sys);
     assert_eq!(mock.0.lock().unwrap().open_links, 0);
 }
+
+/// P22: whether it can take over is known before the running output is let go.
+#[test]
+fn the_first_try_is_answered() {
+    let bus = Arc::new(Mutex::new(Bus::default()));
+    let c = ControlOne::with_connector(Box::new(Mock(bus.clone())));
+    let t0 = Instant::now();
+    assert!(!c.first_try(Duration::from_secs(5)).unwrap_err().is_empty());
+    assert!(t0.elapsed() < Duration::from_secs(2), "it doesn't wait for the time to run out");
+    drop(c);
+    bus.lock().unwrap().connects = vec![Ok(Model::ControlOne)];
+    let c = ControlOne::with_connector(Box::new(Mock(bus.clone())));
+    assert_eq!(c.first_try(Duration::from_secs(5)), Ok(()));
+}

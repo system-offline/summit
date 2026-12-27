@@ -31,6 +31,11 @@ enum LightOutputChoice: Equatable, Sendable {
         switch self { case .enttec, .controlOne: true; default: false }
     }
 
+    /// An output that isn't a Control One is running.
+    var isElsewhere: Bool {
+        switch self { case .artNet, .enttec: true; default: false }
+    }
+
     var engineOutput: Lighting.Output {
         switch self {
         case .none: .none
@@ -311,6 +316,9 @@ final class LightModel {
     private(set) var showsLoaded = false
     /// Bumped when any show file changes (timeline reloads).
     private(set) var showsRevision = 0
+    /// The same for one track's show: a batch that finishes other shows leaves the timeline on this one alone.
+    private var showRevisions: [String: Int] = [:]
+    func showRevision(_ id: String?) -> Int { id.flatMap { showRevisions[$0] } ?? 0 }
     private(set) var jobs: [String: LightJobUI] = [:]
     /// Bulk import progress (done, total), nil when not importing.
     private(set) var importProgress: (done: Int, total: Int, failed: Int)?
@@ -820,10 +828,14 @@ final class LightModel {
 
     // MARK: controls
 
-    func setOutput(_ o: LightOutputChoice) {
+    private func choose(_ o: LightOutputChoice) {
         output = o
         if case .artNet(let t) = o { UserDefaults.standard.set(t, forKey: "light.artnet") }
         else { UserDefaults.standard.removeObject(forKey: "light.artnet") }
+    }
+
+    func setOutput(_ o: LightOutputChoice) {
+        choose(o)
         if isOn { applyOutput(o, announce: true) }
     }
 
@@ -831,16 +843,43 @@ final class LightModel {
     /// never sends DMX / Art-Net or opens a Control One.
     static var outputLockedForTests = false
 
+    /// Counts the outputs asked for: one that opens in the background may be outdated when it is done.
+    @ObservationIgnored private var outputRun = 0
+
     private func applyOutput(_ o: LightOutputChoice, announce: Bool) {
+        outputRun += 1
         guard let e = engine else { return }
         if Self.outputLockedForTests, o != .none, !Self.isSimulated(o) { return }
         openError = nil
-        do {
-            try e.lighting.setOutput(o.engineOutput)
+        if case .controlOne = o, applied.isElsewhere {   // it is tried first, while the running output goes on (up to 1.5 s)
+            let run = outputRun, l = e.lighting
+            Task.detached(priority: .userInitiated) {
+                let r = Result { try l.setOutput(o.engineOutput) }
+                await MainActor.run {
+                    let m = LightModel.shared
+                    guard m.engine === e else { return }
+                    if run == m.outputRun { m.outputSet(o, r, announce: announce) }
+                    else if case .success = r { m.applied = o; m.applyOutput(m.output, announce: false) }   // another one was chosen since
+                }
+            }
+            return
+        }
+        outputSet(o, Result { try e.lighting.setOutput(o.engineOutput) }, announce: announce)
+    }
+
+    private func outputSet(_ o: LightOutputChoice, _ r: Result<Void, Error>, announce: Bool) {
+        guard let e = engine else { return }
+        switch r {
+        case .success:
             applied = o
             outputError = nil
             if announce { outputNoticeDismissed = false }
-        } catch {
+        case .failure(let error) where applied != o && applied != .none:
+            // The running output wasn't touched: the lights stay on it.
+            choose(applied)
+            app?.toasts.error(L("light.err.outputStays", en: "{new} didn't open: {e}. The lights stay on {old}.",
+                                ["new": LightNames.output(o), "e": Self.plainError(error.localizedDescription), "old": LightNames.output(applied)]))
+        case .failure(let error):
             // Reopening the output it already has: that one goes on trying by itself, and reports its own error.
             if applied != o {
                 try? e.lighting.setOutput(.none)
@@ -1201,6 +1240,7 @@ final class LightModel {
         let url = Self.showsDir.appendingPathComponent("\(id).json")
         if FileManager.default.fileExists(atPath: url.path) { shows[id] = Self.readState(url) } else { shows[id] = nil }
         showsRevision += 1
+        showRevisions[id, default: 0] += 1
         badgesChanged()
         rebind(id)
         liveLighting?.showsChanged()

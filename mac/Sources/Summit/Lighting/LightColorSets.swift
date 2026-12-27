@@ -122,6 +122,9 @@ final class LColorSets {
         sets = list.sets
         if let d = list.disk { disk = (d.bytes, d.files) }
         loaded = true
+        if let why = list.damaged {
+            LightModel.shared.app?.toasts.error(L("light.cs.damaged", en: "Your saved color sets couldn't be read, so the example is shown. The file is kept: a save moves it to colorsets.damaged.json. ({e})", ["e": why]))
+        }
         if let act = list.active, act.set == "live", let cols = act.colors, cols.count >= 2 {
             let main = poolColor(forRGB: cols[0]) ?? Lighting.PoolColor(id: "custom_main", name: "Main", rgb: cols[0])
             let sec = poolColor(forRGB: cols[1]) ?? Lighting.PoolColor(id: "custom_sec", name: "Secondary", rgb: cols[1], role_main: false)
@@ -311,7 +314,7 @@ final class LColorSets {
             targetIndex = Self.maxSlots - 1
         }
         all[0] = palette
-        save(all)
+        guard save(all) else { return }   // the pair plays on, unsaved
         livePair = nil
         lastLivePair = nil
         if let savedSet = sets.first, !savedSet.themes.isEmpty {
@@ -343,7 +346,7 @@ final class LColorSets {
         }
         all[0].themes.append(Lighting.ColorTheme(id: "", name: pair.name, colors: [pair.main, pair.secondary]))
         let idx = all[0].themes.count - 1
-        save(all)
+        guard save(all) else { return nil }
         return min(idx, max(0, (sets.first?.themes.count ?? 1) - 1))
     }
 
@@ -456,27 +459,40 @@ final class LColorSets {
 
     // MARK: editing (undoable)
 
-    func save(_ new: [Lighting.ColorSet], undoable: Bool = true) {
-        guard new != sets else { return }
-        if undoable { undoStack.append(sets); redoStack.removeAll(); if undoStack.count > 100 { undoStack.removeFirst() } }
-        write(new)
+    /// False: it couldn't be saved. The sets stay as they were, and the user was told.
+    @discardableResult
+    func save(_ new: [Lighting.ColorSet], undoable: Bool = true) -> Bool {
+        guard new != sets else { return true }
+        let old = sets
+        guard write(new) else { return false }
+        if undoable { undoStack.append(old); redoStack.removeAll(); if undoStack.count > 100 { undoStack.removeFirst() } }
+        return true
     }
 
-    private func write(_ new: [Lighting.ColorSet]) {
-        let saved = injected ? fillMissingIDs(new) : (withLighting { try $0.saveColorSets(new) } ?? fillMissingIDs(new))
-        sets = saved
+    private func write(_ new: [Lighting.ColorSet]) -> Bool {
+        if injected { sets = fillMissingIDs(new) } else {
+            switch withLighting({ l in Result { try l.saveColorSets(new) } }) {
+            case .success(let s): sets = s
+            case let r:
+                var why = L("light.cs.noEngine", en: "the lighting engine didn't start")
+                if case .failure(let e) = r { why = e.localizedDescription }
+                LightModel.shared.app?.toasts.error(L("light.cs.notSaved", en: "The color sets couldn't be saved: {e}", ["e": why]))
+                return false
+            }
+        }
         if !activeSet.isEmpty && activeSet != "live" {
             if currentSet == nil { choose(nil) }
             else if currentTheme == nil, let t = currentSet?.themes.first { pick(t.id) }
             else { send() }   // its colours may have changed
         }
-        guard !injected else { return }
+        guard !injected else { return true }
         if let d = withLighting({ $0.colorSets()?.disk }), let d { disk = (d.bytes, d.files) }
         fetchInks()
+        return true
     }
 
-    func undo() { guard let prev = undoStack.popLast() else { return }; redoStack.append(sets); write(prev) }
-    func redo() { guard let next = redoStack.popLast() else { return }; undoStack.append(sets); write(next) }
+    func undo() { guard let prev = undoStack.popLast() else { return }; let now = sets; if write(prev) { redoStack.append(now) } else { undoStack.append(prev) } }
+    func redo() { guard let next = redoStack.popLast() else { return }; let now = sets; if write(next) { undoStack.append(now) } else { redoStack.append(next) } }
 
     /// A track's variant in a theme (made now if it is not stored) and why.
     func variant(trackId: String, set: String, theme: String) -> Lighting.ColorVariant? {

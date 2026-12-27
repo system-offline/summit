@@ -291,6 +291,27 @@ extension UIQA {
         }
     }
 
+    /// P22: an output that doesn't open leaves the lights on the one that works.
+    @Test func anOutputThatDoesntOpenLeavesTheRunningOne() async throws {
+        try await with { r in
+            let fake = FakeEnttec(); fake.plug()
+            r.m.runSnapshotScript("on")
+            r.m.setOutput(.enttec(fake.link, universe: 0))
+            defer { r.m.setOutput(.none); fake.unplug() }
+            @MainActor func sends() async -> Bool {
+                let n = fake.bytes, t0 = Date()
+                while Date().timeIntervalSince(t0) < 3 { r.m.refresh(); r.host.pump(0.03); if fake.bytes > n + 2000 { return true }; try? await Task.sleep(for: .milliseconds(20)) }
+                return false
+            }
+            #expect(await sends())
+            r.m.setOutput(.enttec(NSTemporaryDirectory() + "summit-no-such-adapter", universe: 0))
+            #expect(r.m.output == .enttec(fake.link, universe: 0), "\(r.m.output)")
+            #expect(await sends(), "the working output went dark")
+            #expect(r.m.outputOK && r.m.outputNotice == nil)
+            #expect(r.app.toasts.current?.isError == true)
+        }
+    }
+
     @Test func everyRigCanGoBackToItsOriginal() async throws {
         try await with { r in
             guard let first = r.rig.doc?.fixtures.first else { print("LightingRigTests: no MAIN venue to copy; skipped"); return }

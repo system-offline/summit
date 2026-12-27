@@ -9,11 +9,14 @@
 //! A stick stays playable whatever stops the export: new files are copied first, then the databases change over, then
 //! old files go. Only when the new songs don't fit beside the old ones does the deleting come first, after databases
 //! that no longer list what is deleted. A song whose file is missing on the Mac stays on the stick. What an
-//! interrupted run left behind is in the manifest (`leftovers`) and is used or deleted by the next one.
+//! interrupted run left behind is in the manifest (`leftovers`) and is used or deleted by the next one. The songs are
+//! on the drive itself (`flush`) before the databases list them, and everything is before the export says it is done.
 //!
 //! Safety: the target is opened through `keepout::Target` (never the music library or the drive it is on), and every
-//! path written or deleted goes through it; only `Contents/` and `PIONEER/` are touched; a stick that already holds a
-//! rekordbox export Summit didn't write is refused unless `replace_foreign` is set; the source audio is only read.
+//! path written or deleted goes through it; only `Contents/` and `PIONEER/` are touched; no file Summit didn't write is
+//! replaced or deleted (`own.rs`); a stick whose rekordbox library Summit didn't write, or that rekordbox or a player
+//! changed since, is refused unless `replace_foreign` is set, and then a copy of that library's databases is kept in
+//! `PIONEER/SUMMIT/replaced`; the source audio is only read.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -28,7 +31,8 @@ use summit_core::keepout::{self, Protected, Target};
 use summit_core::Db;
 
 use crate::model::{self, Library, Track};
-use crate::{anlz, onelib, pdb};
+use crate::own::{self, Own, ANLZ_FILES};
+use crate::{anlz, flush, onelib, pdb};
 
 pub const MANIFEST: &str = "PIONEER/SUMMIT/manifest.json";
 /// Bump when the ANLZ writer changes, so every stick gets rewritten ANLZ files on its next export.
@@ -60,6 +64,18 @@ pub struct Manifest {
     /// stopped, deletes that failed. The next export uses them or deletes them.
     #[serde(default)]
     pub leftovers: Vec<ManifestTrack>,
+    /// Every file Summit put on the stick → marks of its content (`own.rs`).
+    #[serde(default)]
+    pub files: BTreeMap<String, Vec<String>>,
+    /// The databases Summit wrote → their marks.
+    #[serde(default)]
+    pub databases: BTreeMap<String, Vec<String>>,
+    /// The stick was first written without marks: until when (seconds), for the files that still have none.
+    #[serde(default)]
+    pub unmarked_before: Option<i64>,
+    /// The run that wrote this: its temporary files start with it.
+    #[serde(default)]
+    pub run: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -71,6 +87,8 @@ pub struct UsbOptions {
     pub one_library: bool,
     /// Replace a rekordbox export that Summit didn't write.
     pub replace_foreign: bool,
+    /// Replace the XML file that is there (the user agreed, in the save panel or on the sheet).
+    pub replace_xml: bool,
     /// Extra ms added to every MP3 position (after the per-file offset), for a hardware check.
     pub mp3_adjust_ms: f64,
     /// A rekordbox.xml whose grids measure each MP3's class (mp3.rs).
@@ -139,6 +157,10 @@ pub struct Report {
     pub playlists_doubled: Vec<String>,
     /// Databases of a player format that is off now, taken off the stick.
     pub databases_removed: Vec<String>,
+    /// No longer wanted, but not provably Summit's as they are now: left on the stick.
+    pub left_alone: Vec<String>,
+    /// Where the databases of the library that was replaced are kept.
+    pub replaced_kept: Option<String>,
     pub copied_bytes: u64,
     pub playlists: usize,
     pub playlists_added: Vec<String>,
@@ -183,7 +205,7 @@ pub fn sanitize(s: &str, max: usize) -> String {
     o
 }
 
-fn usb_path_for(t: &Track, taken: impl Fn(&str) -> bool) -> String {
+fn usb_path_for(t: &Track, mut taken: impl FnMut(&str) -> bool) -> String {
     let artist = sanitize(t.album_artist.as_deref().filter(|s| !s.is_empty()).or(t.artist.as_deref()).unwrap_or("Unknown Artist"), 80);
     let album = sanitize(t.album.as_deref().filter(|s| !s.is_empty()).unwrap_or("Unknown Album"), 80);
     let src = t.path.as_ref().unwrap();
@@ -193,67 +215,45 @@ fn usb_path_for(t: &Track, taken: impl Fn(&str) -> bool) -> String {
     loop {
         let name = if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") };
         let p = format!("/Contents/{artist}/{album}/{name}");
-        if !taken(&p.to_lowercase()) {
+        if !taken(&p) {
             return p;
         }
         n += 1;
     }
 }
 
-fn on_stick(root: &Path, usb: &str) -> PathBuf {
+pub(crate) fn on_stick(root: &Path, usb: &str) -> PathBuf {
     root.join(usb.trim_start_matches('/'))
 }
 
-fn copy_file(src: &Path, dst: &Path, cancel: &AtomicBool, prog: &Mutex<Progress>) -> std::io::Result<u64> {
-    if let Some(d) = dst.parent() {
-        fs::create_dir_all(d)?;
-    }
-    let tmp = part(dst);
-    let run = || -> std::io::Result<u64> {
-        let mut r = fs::File::open(src)?; // read-only
-        let mut w = fs::File::create(&tmp)?;
-        let mut buf = vec![0u8; 1 << 20];
-        let mut n = 0u64;
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(std::io::Error::other("cancelled"));
-            }
-            let k = r.read(&mut buf)?;
-            if k == 0 {
-                break;
-            }
-            w.write_all(&buf[..k])?;
-            n += k as u64;
-            prog.lock().unwrap().bytes_done += k as u64;
+fn copy_file(src: &Path, w: &mut fs::File, cancel: &AtomicBool, prog: &Mutex<Progress>) -> std::io::Result<u64> {
+    let mut r = fs::File::open(src)?; // read-only
+    let mut buf = vec![0u8; 1 << 20];
+    let mut n = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("cancelled"));
         }
-        w.sync_all()?;
-        drop(w);
-        fs::rename(&tmp, dst)?;
-        Ok(n)
-    };
-    let r = run();
-    if r.is_err() {
-        let _ = fs::remove_file(&tmp);
+        let k = r.read(&mut buf)?;
+        if k == 0 {
+            return Ok(n);
+        }
+        w.write_all(&buf[..k])?;
+        n += k as u64;
+        prog.lock().unwrap().bytes_done += k as u64;
     }
-    r
 }
 
-/// Where a file is written before it takes its place.
-fn part(dst: &Path) -> PathBuf {
-    dst.with_extension("summit-part")
-}
-
-fn thumbs(bytes: &[u8], small: &Path, medium: &Path) -> Result<(), String> {
+/// A cover as the players' two JPEGs: 80 and 240 pixels.
+fn thumbs(bytes: &[u8]) -> Result<[Vec<u8>; 2], String> {
     let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
-    if let Some(d) = small.parent() {
-        fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    for (p, s) in [(small, 80u32), (medium, 240u32)] {
+    let jpeg = |s: u32| -> Result<Vec<u8>, String> {
         let t = img.resize_to_fill(s, s, image::imageops::FilterType::Triangle).to_rgb8();
-        let mut f = fs::File::create(p).map_err(|e| e.to_string())?;
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 85).encode_image(&t).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+        let mut out = vec![];
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&t).map_err(|e| e.to_string())?;
+        Ok(out)
+    };
+    Ok([jpeg(80)?, jpeg(240)?])
 }
 
 fn remove_empty_dirs(dir: &Path, stop: &Path) {
@@ -279,14 +279,44 @@ pub fn unique_scratch(what: &str) -> PathBuf {
 }
 
 pub fn read_manifest(root: &Path) -> Option<Manifest> {
-    let s = fs::read_to_string(root.join(MANIFEST)).ok()?;
-    serde_json::from_str(&s).ok()
+    use std::os::unix::fs::MetadataExt;
+    let p = root.join(MANIFEST);
+    let mut m: Manifest = serde_json::from_str(&fs::read_to_string(&p).ok()?).ok()?;
+    if m.version < 2 {
+        // (FAT keeps times to 2 seconds)
+        m.unmarked_before = Some(fs::metadata(&p).ok()?.mtime() + 2);
+    }
+    Some(m)
 }
 
-/// Is there a rekordbox export here that Summit didn't write?
+/// Is there a rekordbox library here that isn't as Summit wrote it: never Summit's, or changed since by rekordbox or a
+/// player?
 pub fn foreign_export(root: &Path) -> bool {
-    let rb = root.join("PIONEER/rekordbox");
-    (rb.join("export.pdb").exists() || rb.join("exportLibrary.db").exists()) && !root.join(MANIFEST).exists()
+    !own::foreign_databases(root, read_manifest(root).as_ref()).is_empty()
+}
+
+/// Copies of the databases that are about to be replaced and aren't Summit's: `PIONEER/SUMMIT/replaced`, `replaced-2`, …
+fn keep_replaced(to: &Target, files: &[PathBuf]) -> Result<Option<String>, String> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let (rel, dir) = (1..)
+        .map(|n| if n == 1 { "PIONEER/SUMMIT/replaced".to_string() } else { format!("PIONEER/SUMMIT/replaced-{n}") })
+        .map(|d| (d.clone(), to.root().join(d)))
+        .find(|(_, d)| !own::there(d))
+        .unwrap();
+    let dir = to.path(&dir)?;
+    let copy = || -> std::io::Result<()> {
+        fs::create_dir_all(&dir)?;
+        for f in files {
+            let mut w = fs::OpenOptions::new().write(true).create_new(true).open(dir.join(f.file_name().unwrap()))?;
+            std::io::copy(&mut fs::File::open(f)?, &mut w)?;
+            flush::written(&w, &dir.join(f.file_name().unwrap()))?;
+        }
+        flush::folders(to.root(), [dir.join("x").as_path()])
+    };
+    copy().map_err(|e| format!("couldn't keep a copy of the library that is replaced, so nothing was changed: {e}"))?;
+    Ok(Some(rel))
 }
 
 /// Open the stick (or folder) for writing: never a system folder, the music library, or the drive it is on.
@@ -307,13 +337,14 @@ pub fn open_target(root: &Path, protected: &Protected) -> Result<Target, String>
     Target::open(root, protected.clone())
 }
 
-fn write_manifest(to: &Target, m: &Manifest) -> Result<(), String> {
-    let p = to.path(Path::new(MANIFEST))?;
-    let tmp = to.path(&part(&p))?;
-    let e = |e: std::io::Error| format!("manifest: {e}");
-    fs::create_dir_all(p.parent().unwrap()).map_err(e)?;
-    fs::write(&tmp, serde_json::to_vec_pretty(m).map_err(|e| e.to_string())?).map_err(e)?;
-    fs::rename(&tmp, &p).map_err(e)
+/// The drive didn't take what was written.
+fn not_on_drive(e: std::io::Error) -> String {
+    format!("the drive didn't confirm that everything is on it ({e}). Don't play from it yet: leave it plugged in and export again")
+}
+
+/// The larger picture beside a cover.
+fn medium_of(small: &str) -> String {
+    format!("{}_m.jpg", small.trim_end_matches(".jpg"))
 }
 
 /// Is this a path Summit gives its files (the manifest is on the stick, where anything may have changed it)?
@@ -321,46 +352,52 @@ fn ours(usb: &str) -> bool {
     ["/Contents/", "/PIONEER/USBANLZ/", "/PIONEER/Artwork/"].iter().any(|d| usb.starts_with(d))
 }
 
-/// Delete the files of `stale` that nothing in `keep` uses. Returns the entries whose files couldn't be deleted.
-fn clear(to: &Target, stale: &[ManifestTrack], keep: &Manifest, mut step: impl FnMut(usize)) -> Vec<ManifestTrack> {
-    let audio: HashSet<String> = keep.tracks.values().map(|m| m.usb_path.to_lowercase()).collect();
-    let anlz: HashSet<String> = keep.tracks.values().map(|m| m.anlz_dir.to_lowercase()).collect();
+/// Delete the files of `stale` that nothing in `keep` uses, as far as they are Summit's. Returns the entries whose files
+/// couldn't be deleted; what isn't Summit's goes on `alone`.
+fn clear(to: &Target, own: &mut Own, stale: &[ManifestTrack], keep: &Manifest, alone: &mut Vec<String>, mut step: impl FnMut(usize)) -> Vec<ManifestTrack> {
+    let audio: HashSet<String> = keep.tracks.values().map(|m| own::key(&m.usb_path)).collect();
+    let anlz: HashSet<String> = keep.tracks.values().map(|m| own::key(&m.anlz_dir)).collect();
     let mut failed = vec![];
-    let remove = |p: &Path| -> bool {
-        match to.path(p) {
-            Ok(p) => fs::remove_file(&p).is_ok() || !p.exists(),
-            Err(_) => false,
-        }
-    };
     for (k, m) in stale.iter().enumerate() {
         let mut ok = true;
-        if ours(&m.usb_path) && !audio.contains(&m.usb_path.to_lowercase()) {
-            let a = on_stick(to.root(), &m.usb_path);
-            ok &= remove(&a);
-            remove(&part(&a));
-            if let Some(d) = a.parent() {
+        // The analysis first: without marks, its age is told by the song's.
+        if ours(&m.anlz_dir) && !anlz.contains(&own::key(&m.anlz_dir)) {
+            let mut stays = false;
+            for f in ANLZ_FILES {
+                match own.delete(&format!("{}/{f}", m.anlz_dir)) {
+                    Ok(gone) => stays |= !gone,
+                    Err(_) => ok = false,
+                }
+            }
+            if stays {
+                alone.push(m.anlz_dir.clone());
+            }
+            remove_empty_dirs(&on_stick(to.root(), &m.anlz_dir), &to.root().join("PIONEER/USBANLZ"));
+        }
+        if ours(&m.usb_path) && !audio.contains(&own::key(&m.usb_path)) {
+            match own.delete(&m.usb_path) {
+                Ok(true) => {}
+                Ok(false) => alone.push(m.usb_path.clone()),
+                Err(_) => ok = false,
+            }
+            if let Some(d) = on_stick(to.root(), &m.usb_path).parent() {
                 remove_empty_dirs(d, &to.root().join("Contents"));
             }
-        }
-        if ours(&m.anlz_dir) && !anlz.contains(&m.anlz_dir.to_lowercase()) {
-            let d = on_stick(to.root(), &m.anlz_dir);
-            for f in ["ANLZ0000.DAT", "ANLZ0000.EXT", "ANLZ0000.2EX"] {
-                ok &= remove(&d.join(f));
-            }
-            remove_empty_dirs(&d, &to.root().join("PIONEER/USBANLZ"));
         }
         if !ok {
             failed.push(m.clone());
         }
         step(k + 1);
     }
+    alone.sort();
+    alone.dedup();
     failed
 }
 
 /// The players' databases for `plan`: built off the stick, copied beside the old ones, then swapped in. The database
 /// of a format that is off goes, or its players would go on showing the old library.
 #[allow(clippy::too_many_arguments)]
-fn write_databases(to: &Target, date: &str, name: &str, plan: &[Planned], nodes: &[model::Node], opts: &UsbOptions, report: &mut Report) -> Result<(), String> {
+fn write_databases(to: &Target, own: &mut Own, state: &mut Manifest, date: &str, name: &str, plan: &[Planned], nodes: &[model::Node], opts: &UsbOptions, report: &mut Report) -> Result<(), String> {
     let rbdir = to.path(Path::new("PIONEER/rekordbox"))?;
     fs::create_dir_all(&rbdir).map_err(|e| e.to_string())?;
     let scratch = unique_scratch("build");
@@ -380,21 +417,23 @@ fn write_databases(to: &Target, date: &str, name: &str, plan: &[Planned], nodes:
         let mut parts = vec![];
         for f in &on {
             let dst = to.path(&rbdir.join(f))?;
-            let tmp = to.path(&rbdir.join(format!("{f}.summit-part")))?;
-            let copied = fs::read(scratch.join(f)).and_then(|b| {
-                let mut w = fs::File::create(&tmp)?;
-                w.write_all(&b)?;
-                w.sync_all()
-            });
-            parts.push((tmp, dst));
-            if let Err(e) = copied {
-                for (t, _) in &parts {
-                    let _ = fs::remove_file(t);
+            let r = fs::read(scratch.join(f)).map_err(|e| e.to_string()).and_then(|b| own.draft(&format!("/PIONEER/rekordbox/{f}"), |w| w.write_all(&b)));
+            match r {
+                Ok(tmp) => parts.push((*f, tmp, dst)),
+                Err(e) => {
+                    for (_, t, _) in &parts {
+                        let _ = fs::remove_file(t);
+                    }
+                    return Err(format!("{f}: {e}"));
                 }
-                return Err(format!("{f}: {e}"));
             }
         }
-        for (tmp, dst) in &parts {
+        // The manifest knows both the old and the new ones while they change over.
+        for (f, tmp, _) in &parts {
+            state.databases.entry(f.to_string()).or_default().push(own::mark(tmp).map_err(|e| format!("{f}: {e}"))?);
+        }
+        own.write_manifest(state)?;
+        for (_, tmp, dst) in &parts {
             fs::rename(tmp, dst).map_err(|e| format!("{}: {e}", dst.display()))?;
         }
         report.written = on.iter().map(|f| format!("PIONEER/rekordbox/{f}")).collect();
@@ -409,7 +448,7 @@ fn write_databases(to: &Target, date: &str, name: &str, plan: &[Planned], nodes:
         for f in ["exportLibrary.db-wal", "exportLibrary.db-shm"] {
             let _ = fs::remove_file(to.path(&rbdir.join(f))?);
         }
-        Ok(())
+        flush::folders(to.root(), [rbdir.join("export.pdb").as_path()]).map_err(not_on_drive)
     })();
     let _ = fs::remove_dir_all(&scratch);
     r
@@ -428,9 +467,12 @@ pub fn export(
     let opts = opts.clone().normalized();
     let protected = Protected::load(db, &[]).map_err(|e| e.to_string())?;
     let to = open_target(root, &protected)?;
-    if foreign_export(root) && !opts.replace_foreign && !opts.dry_run {
-        return Err("foreign_export: this drive already has a rekordbox library Summit didn't write".into());
+    let old = read_manifest(root).unwrap_or_default();
+    let theirs = own::foreign_databases(root, Some(&old).filter(|m| m.version > 0));
+    if !theirs.is_empty() && !opts.replace_foreign && !opts.dry_run {
+        return Err("foreign_export: this drive has a rekordbox library Summit didn't write, or one that rekordbox or a player changed since".into());
     }
+    let mut own = Own::new(&to, &old, !theirs.is_empty())?;
     let set = |phase: &str, done: usize, total: usize| {
         let mut p = prog.lock().unwrap();
         p.phase = phase.into();
@@ -451,7 +493,6 @@ pub fn export(
     };
     model::prepare(&mut lib, &reference, opts.mp3_adjust_ms);
 
-    let old = read_manifest(root).unwrap_or_default();
     let mut report = Report { target: root.display().to_string(), dry_run: opts.dry_run, ..Default::default() };
     let date = crate::xml::date(summit_core::db::now_ms());
 
@@ -473,7 +514,8 @@ pub fn export(
     let mut taken: HashSet<String> = HashSet::new();
     // Paths the stick's databases list for other songs: not reused while those may still be there.
     let owner: HashMap<String, &str> = old.tracks.iter().map(|(u, m)| (m.usb_path.to_lowercase(), u.as_str())).collect();
-    let mut new_manifest = Manifest { version: 1, exported_at: summit_core::db::now_ms(), ..Default::default() };
+    let mut names = own::Names::default();
+    let mut new_manifest = Manifest { exported_at: summit_core::db::now_ms(), unmarked_before: old.unmarked_before, ..Default::default() };
     struct Work {
         idx: usize,
         copy: bool,
@@ -504,22 +546,40 @@ pub fn export(
                 && !taken.contains(&m.usb_path.to_lowercase())
                 && !owner.contains_key(&m.usb_path.to_lowercase())
                 && fs::metadata(on_stick(root, &m.usb_path)).is_ok_and(|x| x.len() == m.size)
+                && own.proved(&m.usb_path)
         });
-        let usb = match prev.or(left) {
-            Some(m) if !taken.contains(&m.usb_path.to_lowercase()) => m.usb_path.clone(),
-            _ => usb_path_for(t, |p| taken.contains(p) || owner.get(p).is_some_and(|u| *u != t.uid)),
+        let anlz_dir_for = |usb: &str| format!("/PIONEER/USBANLZ/{}", rbox_core::share::anlz_dir_usb(usb).trim_start_matches("/PIONEER/USBANLZ/"));
+        // A name nothing on the stick has, whoever wrote it, and whose analysis has a free place too.
+        let mut fresh = |taken: &HashSet<String>| {
+            usb_path_for(t, |p| {
+                let k = p.to_lowercase();
+                taken.contains(&k) || owner.contains_key(&k) || names.taken(root, p) || ANLZ_FILES.iter().any(|f| own::there(&on_stick(root, &format!("{}/{f}", anlz_dir_for(p)))))
+            })
         };
-        taken.insert(usb.to_lowercase());
-        let anlz_dir = format!("/PIONEER/USBANLZ/{}", rbox_core::share::anlz_dir_usb(&usb).trim_start_matches("/PIONEER/USBANLZ/"));
+        let mut usb = match prev.or(left) {
+            Some(m) if !taken.contains(&m.usb_path.to_lowercase()) => m.usb_path.clone(),
+            _ => fresh(&taken),
+        };
+        let mut anlz_dir = anlz_dir_for(&usb);
         let digest = format!("{ANLZ_FORMAT}:{}", db.read(|c| Ok(model::digest(c, t))).unwrap_or_default());
-        let there = fs::metadata(on_stick(root, &usb)).map(|m| m.len()).ok();
-        let copy = !keep && left.is_none() && !(same_src && there == Some(t.size as u64) && prev.map(|m| m.usb_path == usb).unwrap_or(false));
+        let mut there = fs::metadata(on_stick(root, &usb)).map(|m| m.len()).ok();
+        let mut copy = !keep && left.is_none() && !(same_src && there == Some(t.size as u64) && prev.map(|m| m.usb_path == usb).unwrap_or(false));
         let anlz_ok = on_stick(root, &format!("{anlz_dir}/ANLZ0000.DAT")).exists();
         let mut anlz = copy || prev.map(|m| m.digest != digest || m.anlz_dir != anlz_dir).unwrap_or(true) || !anlz_ok;
         if let (true, Some(m)) = (keep, prev) {
             // The stick has an older file than the library knew last: its own analysis fits it better.
             anlz = anlz && (same(m) || !anlz_ok);
         }
+        // What is in the way isn't Summit's: it stays, and the song goes beside it.
+        let blocked = copy && !own.may_write(&usb) || anlz && !ANLZ_FILES.iter().all(|f| own.may_write(&format!("{anlz_dir}/{f}")));
+        if blocked && keep {
+            anlz = false;
+        } else if blocked {
+            usb = fresh(&taken);
+            anlz_dir = anlz_dir_for(&usb);
+            (there, copy, anlz) = (None, true, true);
+        }
+        taken.insert(usb.to_lowercase());
         let what = if keep {
             "kept"
         } else if prev.is_none() {
@@ -549,7 +609,7 @@ pub fn export(
                 let mut n = old.artwork.len() + new_manifest.artwork.len() + 1;
                 loop {
                     let p = format!("{}/a{n}.jpg", rbox_core::share::artwork_dir_usb(n as u32));
-                    if !used.contains(&p) {
+                    if !used.contains(&p) && !names.taken(root, &p) && !names.taken(root, &medium_of(&p)) {
                         break p;
                     }
                     n += 1;
@@ -623,16 +683,20 @@ pub fn export(
         Some(free) => {
             report.free_bytes = free;
             let used: HashSet<String> = new_manifest.tracks.values().map(|m| m.usb_path.to_lowercase()).collect();
-            let mut seen = HashSet::new();
-            let freed: u64 = stale
-                .iter()
-                .filter(|m| ours(&m.usb_path) && !used.contains(&m.usb_path.to_lowercase()) && seen.insert(m.usb_path.to_lowercase()))
-                .filter_map(|m| fs::metadata(on_stick(root, &m.usb_path)).ok())
-                .map(|m| up(m.len()))
-                .sum();
+            let freed = || -> u64 {
+                let mut seen = HashSet::new();
+                stale
+                    .iter()
+                    .filter(|_| !own.hands_off)
+                    .filter(|m| ours(&m.usb_path) && !used.contains(&m.usb_path.to_lowercase()) && seen.insert(m.usb_path.to_lowercase()))
+                    .filter(|m| own.state(&m.usb_path) == own::Disk::Mine)
+                    .filter_map(|m| fs::metadata(on_stick(root, &m.usb_path)).ok())
+                    .map(|m| up(m.len()))
+                    .sum()
+            };
             if keepout::fits(free, block, copies.iter().copied(), if nothing_to_write { 0 } else { extra }) {
                 "yes"
-            } else if keepout::fits(free + freed, block, copies.iter().copied(), extra) {
+            } else if keepout::fits(free + freed(), block, copies.iter().copied(), extra) {
                 "after_removing"
             } else {
                 "no"
@@ -648,9 +712,14 @@ pub fn export(
         return Err(format!("not enough space on the drive: the export needs about {} MB and {} MB is free. Nothing was changed.", report.need_bytes.div_ceil(1_000_000), report.free_bytes / 1_000_000));
     }
 
+    if !old.run.is_empty() {
+        own.sweep(Some(&old.run));
+    }
+    report.replaced_kept = keep_replaced(&to, &theirs)?;
+
     // Say in the manifest what may be on the stick from here on, before writing anything (this also marks the drive as
     // Summit's): an export that is stopped, even by pulling the stick, can be resumed or cleaned up.
-    let mut state = Manifest { version: 1, exported_at: old.exported_at, artwork: old.artwork.clone(), ..old.clone() };
+    let mut state = old.clone();
     state.artwork.extend(new_manifest.artwork.clone());
     for w in &work {
         let uid = &lib.tracks[w.idx].uid;
@@ -665,7 +734,7 @@ pub fn export(
             }
         }
     }
-    write_manifest(&to, &state)?;
+    own.write_manifest(&mut state)?;
 
     let name = opts.device_name.clone().unwrap_or_else(|| root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or("SUMMIT".into()));
     let planned = |only: &dyn Fn(&Track) -> bool| -> Vec<Planned> {
@@ -683,21 +752,23 @@ pub fn export(
     // ---- the tight case: databases of the songs that stay, then delete what left, then copy
     if report.room == "after_removing" {
         let stays = |t: &Track| old.tracks.get(&t.uid).is_some_and(|m| m.usb_path == new_manifest.tracks[&t.uid].usb_path && on_stick(root, &m.usb_path).is_file());
-        write_databases(&to, &date, &name, &planned(&stays), &lib.nodes, &opts, &mut report)?;
+        write_databases(&to, &mut own, &mut state, &date, &name, &planned(&stays), &lib.nodes, &opts, &mut report)?;
         let uids: HashSet<&str> = lib.tracks.iter().filter(|t| new_manifest.tracks.contains_key(&t.uid) && stays(t)).map(|t| t.uid.as_str()).collect();
         state.tracks.retain(|u, _| uids.contains(u.as_str()));
         state.playlists = new_manifest.playlists.clone();
         let copies = std::mem::take(&mut state.leftovers);
         state.leftovers = copies.iter().chain(&stale).cloned().collect();
-        write_manifest(&to, &state)?;
+        own.write_manifest(&mut state)?;
         set("removing", 0, stale.len());
-        let failed = clear(&to, &stale, &new_manifest, |k| set("removing", k, stale.len()));
+        let failed = clear(&to, &mut own, &stale, &new_manifest, &mut report.left_alone, |k| set("removing", k, stale.len()));
         state.leftovers = copies.into_iter().chain(failed).collect();
-        write_manifest(&to, &state)?;
+        own.write_manifest(&mut state)?;
     }
 
     // ---- audio, ANLZ, artwork
     let total = work.len();
+    let mut written: Vec<PathBuf> = vec![];
+    let scratch = unique_scratch("anlz");
     let mut copy_all = || -> Result<(), String> {
         for (k, w) in work.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
@@ -713,31 +784,40 @@ pub fn export(
                 p.current = Some(t.display_title());
             }
             if w.copy {
-                let dst = to.path(&on_stick(to.root(), &m.usb_path))?;
-                to.path(&part(&dst))?;
-                let n = copy_file(t.path.as_ref().unwrap(), &dst, &cancel, &prog)
+                let mut n = 0;
+                let src = t.path.as_ref().unwrap();
+                let tmp = own
+                    .draft(&m.usb_path, |w| copy_file(src, w, &cancel, &prog).map(|k| n = k))
                     .map_err(|e| if cancel.load(Ordering::Relaxed) { "cancelled".to_string() } else { format!("{}: {e}", t.display_title()) })?;
+                written.extend(own.place(&[(tmp, m.usb_path.clone())])?);
                 report.copied_bytes += n;
             }
             if w.anlz {
-                let dir = to.path(&on_stick(to.root(), &m.anlz_dir))?;
-                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                for f in ["ANLZ0000.DAT", "ANLZ0000.EXT", "ANLZ0000.2EX"] {
-                    to.path(&dir.join(f))?;
-                }
                 let (wf, segs) = db
                     .read(|c| Ok((model::waveform_detail(c, t.id)?, model::segments(c, t.id)?)))
                     .map_err(|e| e.to_string())?;
                 let sr = t.sample_rate.unwrap_or(44100) as f64;
                 let samples = (t.duration_ms.unwrap_or(0) as f64 / 1000.0 * sr) as u32;
-                anlz::write(&dir, &m.usb_path, t, wf.as_ref(), &segs, samples).map_err(|e| format!("ANLZ {}: {e}", t.display_title()))?;
+                let e = |e: String| format!("ANLZ {}: {e}", t.display_title());
+                anlz::write(&scratch, &m.usb_path, t, wf.as_ref(), &segs, samples).map_err(|x| e(x.to_string()))?;
+                let mut drafts = vec![];
+                for f in ANLZ_FILES {
+                    let usb = format!("{}/{f}", m.anlz_dir);
+                    let b = fs::read(scratch.join(f)).map_err(|x| e(x.to_string()))?;
+                    drafts.push((own.draft(&usb, |w| w.write_all(&b)).map_err(e)?, usb));
+                }
+                written.extend(own.place(&drafts).map_err(e)?);
             }
             if let (Some(a), Some(aid)) = (m.artwork.as_ref().filter(|a| ours(a)), t.artwork_id) {
-                let small = to.path(&on_stick(to.root(), a))?;
-                let medium = to.path(&small.with_file_name(format!("{}_m.jpg", small.file_stem().unwrap_or_default().to_string_lossy())))?;
-                if !small.exists() || !medium.exists() {
-                    if let Ok(Some((bytes, _))) = summit_core::scan::artwork_bytes(db, aid) {
-                        let _ = thumbs(&bytes, &small, &medium);
+                let both = [a.clone(), medium_of(a)];
+                if both.iter().any(|f| !on_stick(root, f).exists()) && both.iter().all(|f| own.may_write(f)) {
+                    let pics = summit_core::scan::artwork_bytes(db, aid).ok().flatten().and_then(|(bytes, _)| thumbs(&bytes).ok());
+                    if let Some(pics) = pics {
+                        let mut drafts = vec![];
+                        for (f, b) in both.iter().zip(&pics) {
+                            drafts.push((own.draft(f, |w| w.write_all(b)).map_err(|e| format!("cover of {}: {e}", t.display_title()))?, f.clone()));
+                        }
+                        written.extend(own.place(&drafts)?);
                     }
                 }
             }
@@ -749,37 +829,60 @@ pub fn export(
         Ok(())
     };
     let copied = copy_all();
+    let _ = fs::remove_dir_all(&scratch);
+    let copied = copied.and_then(|()| {
+        // Before the databases list them.
+        if written.is_empty() {
+            return Ok(());
+        }
+        set("flushing", 0, 0);
+        flush::folders(to.root(), written.iter().map(PathBuf::as_path)).and_then(|()| flush::volume(to.root())).map_err(not_on_drive)
+    });
     // The databases on the stick are still the old ones, and so is every file they list: a stopped run changes nothing
     // for the player, and the next one goes on from here.
     if let Err(e) = copied {
-        let _ = write_manifest(&to, &state);
+        let _ = own.write_manifest(&mut state);
+        own.sweep(None);
         return Err(e);
     }
 
     // ---- databases, then delete what left
     set("database", 0, 2);
-    if let Err(e) = write_databases(&to, &date, &name, &planned(&|_| true), &lib.nodes, &opts, &mut report) {
-        let _ = write_manifest(&to, &state);
+    if let Err(e) = write_databases(&to, &mut own, &mut state, &date, &name, &planned(&|_| true), &lib.nodes, &opts, &mut report) {
+        let _ = own.write_manifest(&mut state);
+        own.sweep(None);
         return Err(e);
     }
     set("database", 2, 2);
+    own.settle();
+    new_manifest.databases = state.databases.iter().filter(|(f, _)| to.root().join("PIONEER/rekordbox").join(f).exists()).map(|(f, v)| (f.clone(), v[v.len() - 1..].to_vec())).collect();
     new_manifest.leftovers = stale.clone();
-    write_manifest(&to, &new_manifest)?;
+    own.write_manifest(&mut new_manifest)?;
     set("removing", 0, stale.len());
-    let failed = clear(&to, &stale, &new_manifest, |k| set("removing", k, stale.len()));
+    // (In a library that wasn't Summit's any more nothing goes; what is provably Summit's is still known next time.)
+    new_manifest.leftovers = if own.hands_off {
+        let used: HashSet<String> = new_manifest.tracks.values().map(|m| own::key(&m.usb_path)).collect();
+        let left: Vec<ManifestTrack> = stale.iter().filter(|m| !used.contains(&own::key(&m.usb_path)) && own::there(&on_stick(root, &m.usb_path))).cloned().collect();
+        report.left_alone = left.iter().map(|m| m.usb_path.clone()).collect();
+        left
+    } else {
+        clear(&to, &mut own, &stale, &new_manifest, &mut report.left_alone, |k| set("removing", k, stale.len()))
+    };
     for (key, p) in &old.artwork {
         if !new_manifest.artwork.contains_key(key) && ours(p) {
-            let f = on_stick(to.root(), p);
-            for f in [f.with_file_name(format!("{}_m.jpg", f.file_stem().unwrap_or_default().to_string_lossy())), f] {
-                if let Ok(f) = to.path(&f) {
-                    let _ = fs::remove_file(f);
-                }
+            for f in [medium_of(p), p.clone()] {
+                let _ = own.delete(&f);
             }
         }
     }
-    new_manifest.leftovers = failed;
-    write_manifest(&to, &new_manifest)?;
+    own.write_manifest(&mut new_manifest)?;
+    own.sweep(None);
     report.written.push(MANIFEST.into());
+    // Only now is it done: what is still in the Mac's memory would be lost with a stick that is pulled out.
+    set("flushing", 0, 0);
+    flush::folders(to.root(), [to.root().join("Contents/x"), to.root().join("PIONEER/USBANLZ/x")].iter().map(PathBuf::as_path))
+        .and_then(|()| flush::volume(to.root()))
+        .map_err(not_on_drive)?;
 
     if opts.verify {
         set("verifying", 0, 1);
@@ -794,14 +897,11 @@ mod tests {
     use super::*;
     #[test]
     fn artwork_thumbnails_are_80_and_240_jpegs() {
-        let d = tempfile::tempdir().unwrap();
         let img = image::RgbImage::from_fn(500, 300, |x, y| image::Rgb([x as u8, y as u8, 128]));
         let mut png = std::io::Cursor::new(vec![]);
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let (s, m) = (d.path().join("PIONEER/Artwork/00001/a1.jpg"), d.path().join("PIONEER/Artwork/00001/a1_m.jpg"));
-        thumbs(png.get_ref(), &s, &m).unwrap();
-        for (p, n) in [(s, 80), (m, 240)] {
-            let i = image::open(&p).unwrap();
+        for (b, n) in thumbs(png.get_ref()).unwrap().iter().zip([80, 240]) {
+            let i = image::load_from_memory(b).unwrap();
             assert_eq!((i.width(), i.height()), (n, n));
         }
     }

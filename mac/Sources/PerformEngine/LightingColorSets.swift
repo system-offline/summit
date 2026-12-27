@@ -64,6 +64,8 @@ extension Lighting {
         public var sets: [ColorSet]
         public var active: Active?
         public var disk: Disk?
+        /// Why `colorsets.json` can't be read (nil = it can): the sets are the example's, and the next save keeps the file aside.
+        public var damaged: String?
     }
 
     public typealias ColorSetActive = ColorSetList.Active

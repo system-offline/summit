@@ -34,12 +34,37 @@ pub fn sets_path() -> PathBuf {
     crate::data_dir().join("colorsets.json")
 }
 
-/// The user's sets (the example set when there is no file yet).
-pub fn load_sets() -> Vec<ColorSet> {
-    match std::fs::read_to_string(sets_path()) {
-        Ok(s) => serde_json::from_str::<SetsFile>(&s).map(|f| f.sets).unwrap_or_else(|_| vec![super::example()]),
-        Err(_) => vec![super::example()],
+/// The sets in the file; None = there is no file yet. Err: it is there and can't be read.
+fn read_sets() -> Result<Option<Vec<ColorSet>>, String> {
+    match std::fs::read(sets_path()) {
+        Ok(b) => serde_json::from_slice::<SetsFile>(&b).map(|f| Some(f.sets)).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
+}
+
+/// The user's sets (the example set when there is no file yet, or it is damaged: [`sets_damage`]).
+pub fn load_sets() -> Vec<ColorSet> {
+    read_sets().ok().flatten().unwrap_or_else(|| vec![super::example()])
+}
+
+/// Why the sets file can't be read (None = nothing is wrong). It stays where it is until the next save, which moves it
+/// aside instead of writing over it.
+pub fn sets_damage() -> Option<String> {
+    read_sets().err()
+}
+
+/// Move a file that can't be read out of the way of a new one: `colorsets.damaged.json`, `colorsets.damaged-2.json`, …
+fn keep_damaged() -> Result<(), String> {
+    if sets_damage().is_none() {
+        return Ok(());
+    }
+    let p = sets_path();
+    let aside = (1..)
+        .map(|n| p.with_file_name(if n == 1 { "colorsets.damaged.json".into() } else { format!("colorsets.damaged-{n}.json") }))
+        .find(|a| !a.exists())
+        .unwrap();
+    std::fs::rename(&p, &aside).map_err(|e| format!("the damaged file couldn't be moved aside, so nothing was saved: {e}"))
 }
 
 /// Save the sets (ids filled in where missing, limits applied).
@@ -76,6 +101,7 @@ pub fn save_sets(sets: &[ColorSet]) -> Result<Vec<ColorSet>, String> {
         }
     }
     let f = SetsFile { version: 1, sets: out.clone() };
+    keep_damaged()?;
     crate::write_atomic(&sets_path(), serde_json::to_string_pretty(&f).map_err(|e| e.to_string())?.as_bytes())?;
     Ok(out)
 }

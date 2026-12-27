@@ -41,6 +41,20 @@ impl OutputSpec {
             OutputSpec::ControlOne { serial } => Some(Box::new(control_one::ControlOne::open_usb(serial.clone())?)),
         })
     }
+
+    /// Open this output while `current` (its name) drives the lights: an output that can't take over right now is an
+    /// error, so the caller leaves the running one alone. A Control One is otherwise opened in the background. (Another
+    /// Control One can't be tried first: the running one may hold the same unit.)
+    pub fn open_beside(&self, current: &str) -> Result<Option<Box<dyn DmxOutput>>, String> {
+        match self {
+            OutputSpec::ControlOne { serial } if !current.is_empty() && !current.starts_with("SoundSwitch") => {
+                let c = control_one::ControlOne::open_usb(serial.clone())?;
+                c.first_try(std::time::Duration::from_millis(1500))?;
+                Ok(Some(Box::new(c)))
+            }
+            _ => self.open(),
+        }
+    }
 }
 
 /// Serial ports that look like DMX interfaces (FTDI / CDC): /dev/cu.usbserial*, /dev/cu.usbmodem*.

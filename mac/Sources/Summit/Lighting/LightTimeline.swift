@@ -192,7 +192,7 @@ struct LightTimeline: View {
                 .frame(maxHeight: .infinity)
             }
         }
-        .task(id: "\(m.selectedID ?? "")#\(m.showsRevision)") { await load() }
+        .task(id: "\(m.selectedID ?? "")#\(m.showRevision(m.selectedID))") { await load() }
         .overlay(alignment: .topTrailing) { if let id = m.selectedID { LightSyncWhySnapshot(id: id) } }   // [dropsync]
         .overlay(alignment: .topTrailing) {
             // Snapshots can't capture popovers: the build inspector is drawn above the timeline instead.
@@ -226,7 +226,11 @@ struct LightTimeline: View {
     /// [lightfit] UI QA: the section and moment a layout test "clicks" (a section's why line + the At line).
     static var testPick: (section: Int, at: Double)?
 
+    /// Tests: how often a show was read, which clears what was picked in it.
+    static var loads = 0
+
     private func load() async {
+        Self.loads += 1
         picked = LightModel.isSnapshot ? ProcessInfo.processInfo.environment["SUMMIT_LIGHT_SECTION"].flatMap(Int.init) : Self.testPick?.section   // [ideas] snapshot QA
         guard let id = m.selectedID else { doc = nil; return }
         let d: LightShowDoc? = await Task.detached(priority: .userInitiated) {
@@ -426,7 +430,7 @@ struct LightTimeline: View {
                 let picked = builds.first { $0.start == m.pickedBuild }
                 let deck = self.deck
                 let syncKey = LightTimelineLanes.Content(
-                    key: "\(id)#\(gen)#\(m.showsRevision)#\(specs.count)",
+                    key: "\(id)#\(gen)#\(m.showRevision(id))#\(specs.count)",
                     report: sync.reports[id], wave: sync.waves[id], ref: sync.refs[id], pickedBuild: m.pickedBuild)
                 ZStack(alignment: .topLeading) {
                     // [aklight] AppKit: lane image drawn once per content change; hover line, draft, picked outline,

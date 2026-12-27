@@ -787,7 +787,7 @@ impl Sink {
     fn create(path: &Path, fmt: Format, sr: u32) -> io::Result<Sink> {
         Ok(match fmt {
             Format::Flac16 | Format::Flac24 => {
-                let f = File::create(path)?;
+                let f = File::create_new(path)?;
                 let cw = CountingWriter { w: BufWriter::with_capacity(1 << 20, f), n: 0 };
                 Sink::Flac { w: flac::FlacWriter::new(cw, sr, fmt.bits())?, path: path.to_path_buf(), ibuf: Vec::new(), bits: fmt.bits(), dither: Default::default() }
             }
@@ -885,15 +885,16 @@ struct WavWriter {
     done_bytes: u64,
     base: PathBuf,
     parts: Vec<PathBuf>,
+    part_bytes: u64,
     bytes_buf: Vec<u8>,
     dither: crate::output::Dither,
 }
 
 impl WavWriter {
     fn create(path: &Path, fmt: Format, sr: u32) -> io::Result<WavWriter> {
-        let mut f = BufWriter::with_capacity(1 << 20, File::create(path)?);
+        let mut f = BufWriter::with_capacity(1 << 20, File::create_new(path)?);
         f.write_all(&wav_header(fmt, sr, 0))?;
-        Ok(WavWriter { f, fmt, sr, data: 0, done_bytes: 0, base: path.to_path_buf(), parts: vec![path.to_path_buf()], bytes_buf: Vec::new(), dither: Default::default() })
+        Ok(WavWriter { f, fmt, sr, data: 0, done_bytes: 0, base: path.to_path_buf(), parts: vec![path.to_path_buf()], part_bytes: WAV_PART_BYTES, bytes_buf: Vec::new(), dither: Default::default() })
     }
 
     fn write(&mut self, quad: &[f32], off: usize) -> io::Result<()> {
@@ -901,7 +902,7 @@ impl WavWriter {
         tests::full_disk(&self.base, self.data)?;
         let bps = (self.fmt.bits() / 8) as u64;
         let frames = (quad.len() / TAP_CH) as u64;
-        if self.data + frames * 2 * bps > WAV_PART_BYTES {
+        if self.data + frames * 2 * bps > self.part_bytes {
             self.roll()?;
         }
         let b = &mut self.bytes_buf;
@@ -924,10 +925,17 @@ impl WavWriter {
     fn roll(&mut self) -> io::Result<()> {
         self.checkpoint()?;
         self.done_bytes += self.data + 44;
-        let n = self.parts.len() + 1;
         let stem = self.base.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let next = self.base.with_file_name(format!("{stem} (part {n}).wav"));
-        let mut f = BufWriter::with_capacity(1 << 20, File::create(&next)?);
+        // (A name that is taken by now is left out.)
+        let mut n = self.parts.len() + 1;
+        let (next, f) = loop {
+            let p = self.base.with_file_name(format!("{stem} (part {n}).wav"));
+            match File::create_new(&p) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+                f => break (p, f?),
+            }
+        };
+        let mut f = BufWriter::with_capacity(1 << 20, f);
         f.write_all(&wav_header(self.fmt, self.sr, 0))?;
         self.f = f;
         self.data = 0;
@@ -1125,8 +1133,22 @@ fn write_sidecar(audio: &Path, info: &RecordingInfo) -> io::Result<()> {
 fn write_exports(audio: &Path, info: &RecordingInfo) -> io::Result<()> {
     let stem = audio.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let file = audio.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    fs::write(audio.with_file_name(format!("{stem}.cue")), tracklist::to_cue(&info.tracks, &file, &stem, "Summit"))?;
-    fs::write(audio.with_file_name(format!("{stem}.txt")), tracklist::to_text(&info.tracks))
+    write_beside(audio, &stem, "cue", &tracklist::to_cue(&info.tracks, &file, &stem, "Summit"))?;
+    write_beside(audio, &stem, "txt", &tracklist::to_text(&info.tracks))
+}
+
+/// `<stem>.<ext>` next to the recording, or `<stem> 2.<ext>`, … when that is another file.
+fn write_beside(audio: &Path, stem: &str, ext: &str, text: &str) -> io::Result<()> {
+    let mut n = 1;
+    loop {
+        let p = audio.with_file_name(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} {n}.{ext}") });
+        match File::create_new(&p) {
+            Ok(mut f) => return f.write_all(text.as_bytes()),
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) if fs::read(&p).is_ok_and(|b| b == text.as_bytes()) => return Ok(()),
+            Err(_) => n += 1,
+        }
+    }
 }
 
 /// Read a recording's sidecar.
@@ -1275,10 +1297,18 @@ fn sanitize(s: &str) -> String {
     }
 }
 
+/// A name none of whose files is there yet: the recording, its cue bus and later parts, tracklist and texts.
 fn unique(dir: &Path, name: &str, ext: &str) -> String {
+    let there: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).collect();
+    let taken = |cand: &str| {
+        let c = cand.to_lowercase();
+        let own = [format!("{c}.{ext}"), format!("{c} (cue).{ext}"), format!("{c}.tracklist.json"), format!("{c}.tracklist.json.tmp"), format!("{c}.cue"), format!("{c}.txt")];
+        there.iter().any(|f| own.contains(f) || [format!("{c} (part "), format!("{c} (cue) (part ")].iter().any(|p| f.starts_with(p)))
+            || fs::symlink_metadata(dir.join(format!("{cand}.{ext}"))).is_ok()
+    };
     let mut n = 1;
     let mut cand = name.to_string();
-    while dir.join(format!("{cand}.{ext}")).exists() || dir.join(format!("{cand}.tracklist.json")).exists() {
+    while taken(&cand) {
         n += 1;
         cand = format!("{name} {n}");
     }

@@ -47,6 +47,109 @@ extension UIQA {
         #expect(m.selected == [2, 3, 4])
     }
 
+    /// A dropped XML that exists is replaced only after "Replace it"; the save panel has asked already.
+    @Test func aDroppedFileIsntReplacedUnasked() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-xml-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let f = dir.appendingPathComponent("mine.xml"), new = dir.appendingPathComponent("new.xml")
+        try Data("mine".utf8).write(to: f)
+        let m = ExpModel(core: nil)
+        m.dropped(f)
+        #expect(m.kind == .xml && m.xmlExists && m.needsReplaceConfirm)
+        m.replaceXML = true
+        #expect(!m.needsReplaceConfirm)
+        m.dropped(f)
+        #expect(m.needsReplaceConfirm, "dropped again: asked again")
+        m.chosen(xml: f.path)
+        #expect(!m.needsReplaceConfirm, "the save panel asked")
+        m.chosen(xml: new.path)
+        #expect(!m.needsReplaceConfirm && !m.replaceXML, "a new name replaces nothing, also when a file comes there later")
+        m.usbPath = "/scratch/A"; m.kind = .usb
+        #expect(!m.needsReplaceConfirm)
+        m.failed("foreign_export: x")
+        #expect(m.foreign && m.needsReplaceConfirm, "the box the message names is there")
+        m.usbPath = "/scratch/B"
+        #expect(!m.foreign)
+        #expect(!ExpText.error("xml_exists: x").contains("xml_exists") && !ExpText.error("foreign_export: x").contains("foreign_export"))
+    }
+
+    /// P32: an export that ends without its sheet says so; "eject" only for a drive, and only when it is all there.
+    @Test func theEndOfAnExportIsSaid() throws {
+        let d = JSONDecoder(); d.keyDecodingStrategy = .convertFromSnakeCase
+        func said(_ error: String?, verify: Bool = true, volume: Bool = true) throws -> ToastCenter.Toast? {
+            let e = error.map { "\"\($0)\"" } ?? "null"
+            let p = try d.decode(ExpProgressState.self, from: Data(#"{"phase":"done","done":1,"total":1,"bytes_done":0,"bytes_total":0,"finished":true,"error":\#(e),"report":{"verify":{"ok":\#(verify),"checks":[],"tracks":{}}}}"#.utf8))
+            let t = ToastCenter()
+            ExpModel.sayEnd(p, target: "/scratch/STICK", onVolume: volume, t)
+            return t.current
+        }
+        #expect(try said(nil)?.message.contains("Eject") == true)
+        #expect(try said(nil, volume: false)?.message.contains("ject") == false)
+        #expect(try said(nil, verify: false)?.isError == true)
+        #expect(try said("the drive didn't confirm")?.isError == true)
+    }
+
+    // MARK: Search and Map
+
+    /// Answers searches when the test says so.
+    private final class SlowSearch: LocalRoutes, @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: [String: CheckedContinuation<Data?, Error>] = [:]
+        func respond(_ method: String, _ path: String, query: [String: String], body: Data?) async throws -> Data? {
+            guard path.hasSuffix("/api/search"), let q = query["q"] else { return nil }
+            return try await withCheckedThrowingContinuation { c in lock.withLock { waiting[q] = c } }
+        }
+        func asked(_ q: String) -> Bool { lock.withLock { waiting[q] != nil } }
+        func answer(_ q: String, _ r: Result<String, Error>) { lock.withLock { waiting.removeValue(forKey: q) }?.resume(with: r.map { Data($0.utf8) }) }
+    }
+
+    /// P53: the answer of an earlier search never replaces a later one's, and one that was cleared doesn't come back.
+    @Test func onlyTheNewestMapSearchCounts() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let api = APIClient(), slow = SlowSearch()
+            api.install(local: slow)
+            let app = AppModel(api: api, route: Route(.library), snapshot: true)
+            app.library.apply(try UIQALibrary.payload(count: 10))
+            let m = MapModel(app: app)
+            m.sync()
+            @MainActor func soon(_ ok: @MainActor () -> Bool) async { for _ in 0..<200 where !ok() { try? await Task.sleep(for: .milliseconds(5)) } }
+            m.runSearch("old", push: false); m.runSearch("new", push: false)
+            await soon { slow.asked("old") && slow.asked("new") }
+            slow.answer("new", .success(#"[{"i":2,"score":1}]"#))
+            await soon { m.selection == [2] }
+            slow.answer("old", .success(#"[{"i":5,"score":1}]"#))
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(m.selection == [2] && m.selName == "new" && !m.searching)
+            m.runSearch("gone", push: false)
+            await soon { slow.asked("gone") }
+            m.runSearch("", push: false)
+            #expect(!m.searching)
+            slow.answer("gone", .failure(SummitError.conflict))
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(m.selection.isEmpty && app.toasts.current?.isError != true, "\(m.selection) \(app.toasts.current?.message ?? "")")
+        }
+    }
+
+    /// P102: Return acts on the selected row, whatever was clicked before.
+    @Test func returnPlaysTheSelectedRow() throws {
+        final class Table: SoundRowsTableView { override var clickedRow: Int { 1 } }
+        final class Owner: SoundRowsTable { var played: [Int] = []; override func play(row r: Int) { played.append(r) } }
+        let owner = Owner(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        let app = AppModel(route: Route(.library), snapshot: true)
+        app.library.apply(try UIQALibrary.payload(count: 6))
+        owner.set(indices: Array(0..<6), scores: [:], space: "combined", label: "", library: app.library)
+        let t = Table(frame: .zero)
+        t.addTableColumn(NSTableColumn(identifier: .init("row")))
+        t.dataSource = owner; t.delegate = owner; t.owner = owner
+        t.reloadData()
+        t.selectRowIndexes([4], byExtendingSelection: false)
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        t.keyDown(with: key)
+        #expect(owner.played == [4])
+    }
+
     // MARK: tables
 
     static func table(sort: TrackSort?, reorder: ((IndexSet, Int) -> Void)?, drop: (([String], Int) -> Void)?) throws -> (NSTableView, TrackTable.Coordinator) {

@@ -371,3 +371,65 @@ fn smart_counts_and_doubled_songs_are_reported() {
     assert_eq!(r.playlists_doubled, vec!["Warmup".to_string()]);
     assert_ok(&r);
 }
+
+/// P32: "done" means on the drive. Every file is flushed after it was written, the songs before the databases list
+/// them, the whole drive last; and a drive that doesn't take one of them fails the export.
+#[test]
+fn done_means_everything_is_on_the_drive() {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use summit_export::flush;
+    let fx = setup();
+    let log: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let l = log.clone();
+    flush::watch(Some(Box::new(move |p| { l.borrow_mut().push(p.to_path_buf()); Ok(()) })));
+    assert_ok(&run(&fx, &[fx.a], opts()).unwrap());
+    flush::watch(None);
+    let log = log.take();
+    let stick = summit_core::keepout::resolve(&fx.stick);
+    let at = |p: &Path| log.iter().rposition(|x| x == p);
+    let swap = log.iter().position(|p| p.ends_with("PIONEER/rekordbox/export.pdb")).expect("the databases are flushed");
+    let (mut dirs, mut files) = (vec![stick.clone()], 0);
+    while let Some(d) = dirs.pop() {
+        assert!(at(&d).is_some(), "the folder {} is never flushed", d.display());
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() { dirs.push(p); continue }
+            files += 1;
+            let n = at(&p).unwrap_or_else(|| panic!("{} is never flushed", p.display()));
+            assert!(p.starts_with(stick.join("PIONEER/rekordbox")) || p.ends_with("manifest.json") || n < swap, "{} is flushed after the databases that list it", p.display());
+        }
+    }
+    assert!(files >= 2 + 6 + 3 + 1, "{files} files");
+    assert_eq!(log.last(), Some(&stick), "the whole drive last");
+    assert!(log[..swap].contains(&stick), "and before the databases change over");
+
+    // A drive that fails: on one song's analysis, at the first flush of the whole drive, and at the last one.
+    let dbs = databases(&fx);
+    let fail = |what: &'static str, nth: usize| {
+        let (stick, mut n) = (stick.clone(), 0);
+        flush::watch(Some(Box::new(move |p| {
+            if (what.is_empty() && p == stick) || (!what.is_empty() && p.ends_with(what)) { n += 1 }
+            if n == nth { n += 1; Err(std::io::Error::from_raw_os_error(5)) } else { Ok(()) }
+        })));
+        let r = run(&fx, &[fx.b], opts());
+        flush::watch(None);
+        r
+    };
+    let e = fail("ANLZ0000.EXT", 1).unwrap_err();
+    assert!(e.contains("ANLZ"), "{e}");
+    assert_eq!(databases(&fx), dbs, "the databases don't list songs that may not be there");
+    assert_eq!(usb::read_manifest(&fx.stick).unwrap().tracks.len(), 2);
+    // (the root is flushed as a folder too, with each manifest)
+    let mut failed = 0;
+    for nth in 1..40 {
+        match fail("", nth) {
+            Err(e) => { failed += 1; assert!(e.contains("Input/output error"), "{e}") }
+            Ok(r) => { assert_ok(&r); break }
+        }
+    }
+    assert!(failed >= 4, "{failed}");
+    assert_ok(&run(&fx, &[fx.b], opts()).unwrap());
+    assert_stick_matches(&fx);
+}

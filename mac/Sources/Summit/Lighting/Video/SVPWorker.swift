@@ -150,7 +150,7 @@ enum SVPWorker {
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         writer.add(input)
-        guard writer.startWriting() else { throw SVPError.failed("Encoder: \(writer.error?.localizedDescription ?? "can't start")") }
+        guard writer.startWriting() else { throw SVPError.failed("Encoder: \(SVPS.why(writer.error) ?? "can't start")") }
         writer.startSession(atSourceTime: .zero)
         let scale = Int32(s.fps) * 100
         var n = 0
@@ -178,14 +178,14 @@ enum SVPWorker {
         }
         if let e = renderer.lastError { abandon(); throw SVPError.failed("Renderer: \(e)") }
         if writer.status == .failed || n != range.count {
-            let m = writer.error?.localizedDescription ?? "\(n) of \(range.count) frames"
+            let m = SVPS.why(writer.error) ?? "\(n) of \(range.count) frames"
             abandon(); throw SVPError.failed("Encoder: \(m)")
         }
         input.markAsFinished()
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
         sem.wait()
-        guard writer.status == .completed else { abandon(); throw SVPError.failed("Encoder: \(writer.error?.localizedDescription ?? "didn't finish")") }
+        guard writer.status == .completed else { abandon(); throw SVPError.failed("Encoder: \(SVPS.why(writer.error) ?? "didn't finish")") }
         // [fixlight] On disk before it counts: flush the data (a rename alone can leave a 0-byte file after a crash or
         // power loss while job.json already says done), then check the chunk really holds its frames.
         flushToDisk(part)
@@ -308,9 +308,9 @@ enum SVPWorker {
             audioReader = reader; audioOut = out; aIn = a
         }
 
-        guard writer.startWriting() else { throw SVPError.failed("Mux: \(writer.error?.localizedDescription ?? "can't start")") }
+        guard writer.startWriting() else { throw SVPError.failed("Mux: \(SVPS.why(writer.error) ?? "can't start")") }
         writer.startSession(atSourceTime: .zero)
-        if let audioReader, !audioReader.startReading() { throw SVPError.failed("Audio: \(audioReader.error?.localizedDescription ?? "can't read")") }
+        if let audioReader, !audioReader.startReading() { throw SVPError.failed("Audio: \(SVPS.why(audioReader.error) ?? "can't read")") }
 
         let group = DispatchGroup()
         var failure: String?
@@ -328,7 +328,7 @@ enum SVPWorker {
             let o = AVAssetReaderTrackOutput(track: t, outputSettings: nil)
             o.alwaysCopiesSampleData = false
             rd.add(o)
-            guard rd.startReading() else { fail("chunk \(ci): \(rd.error?.localizedDescription ?? "?")"); return false }
+            guard rd.startReading() else { fail("chunk \(ci): \(SVPS.why(rd.error) ?? "?")"); return false }
             reader = rd; out = o
             return true
         }
@@ -344,10 +344,10 @@ enum SVPWorker {
                         let offset = CMTime(value: CMTimeValue(r.frames(ofChunk: ci).lowerBound) * 100, timescale: CMTimeScale(fps * 100))
                         if let moved = retimed(sb, by: offset), !vIn.append(moved) {
                             // A failed append fails the writer: no more callbacks will come, so end this stream now.
-                            fail("video append: \(writer.error?.localizedDescription ?? "?")"); videoDone = true; group.leave(); return
+                            fail("video append: \(SVPS.why(writer.error) ?? "?")"); videoDone = true; group.leave(); return
                         }
                     } else {
-                        if reader?.status == .failed { fail("chunk \(ci): \(reader?.error?.localizedDescription ?? "?")") }
+                        if reader?.status == .failed { fail("chunk \(ci): \(SVPS.why(reader?.error) ?? "?")") }
                         ci += 1
                         if !openChunk() { videoDone = true; vIn.markAsFinished(); group.leave(); return }
                     }
@@ -361,9 +361,9 @@ enum SVPWorker {
             aIn.requestMediaDataWhenReady(on: aq) {
                 while aIn.isReadyForMoreMediaData && !audioDone {
                     if let sb = audioOut.copyNextSampleBuffer() {
-                        if !aIn.append(sb) { fail("audio append: \(writer.error?.localizedDescription ?? "?")"); audioDone = true; group.leave(); return }
+                        if !aIn.append(sb) { fail("audio append: \(SVPS.why(writer.error) ?? "?")"); audioDone = true; group.leave(); return }
                     } else {
-                        if audioReader?.status == .failed { fail("audio: \(audioReader?.error?.localizedDescription ?? "?")") }
+                        if audioReader?.status == .failed { fail("audio: \(SVPS.why(audioReader?.error) ?? "?")") }
                         audioDone = true; aIn.markAsFinished(); group.leave(); return
                     }
                 }
@@ -374,7 +374,7 @@ enum SVPWorker {
         while group.wait(timeout: .now() + 0.5) == .timedOut {
             failLock.lock(); let failed = failure != nil; failLock.unlock()
             if failed { break }
-            if writer.status == .failed { fail("writer: \(writer.error?.localizedDescription ?? "?")"); break }
+            if writer.status == .failed { fail("writer: \(SVPS.why(writer.error) ?? "?")"); break }
             if control.stop == .cancel { fail("cancelled"); break }
         }
         failLock.lock(); let failedNow = failure; failLock.unlock()
@@ -385,7 +385,7 @@ enum SVPWorker {
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
         sem.wait()
-        guard writer.status == .completed else { throw SVPError.failed("Mux: \(writer.error?.localizedDescription ?? "didn't finish")") }
+        guard writer.status == .completed else { throw SVPError.failed("Mux: \(SVPS.why(writer.error) ?? "didn't finish")") }
     }
 
     /// Cancelled while finishing is a cancel, not a failed job.

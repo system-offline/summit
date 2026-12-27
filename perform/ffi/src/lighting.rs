@@ -621,7 +621,9 @@ pub unsafe extern "C" fn pe_light_job_cancel(h: *const PEEngine, job: u64) -> i3
 /// venue universe it carries), 3 SoundSwitch Control One / Micro DMX over USB (target = serial number
 /// or NULL for the first unit; venue universes 0/1 → DMX 1/2; connects and reconnects on its own
 /// thread, errors such as "quit SoundSwitch" show in pe_light_status_json "output_error"). The old
-/// output gets a blackout frame and is closed (the USB interface released).
+/// output gets a blackout frame and is closed (the USB interface released). An output that doesn't open is
+/// an error and changes nothing: the old one goes on (over a running output of another kind a Control One
+/// is waited for, at most 1.5 s, so call that off the main thread).
 #[no_mangle]
 pub unsafe extern "C" fn pe_light_set_output(h: *const PEEngine, kind: i32, target: *const c_char, universe: i32) -> i32 {
     let Some(p) = state(h) else { return PE_ERR_NULL };
@@ -648,7 +650,12 @@ pub unsafe extern "C" fn pe_light_set_output(h: *const PEEngine, kind: i32, targ
         if quick(p).is_none() {
             return with_system(p, |_| PE_OK); // "lighting is off"
         }
-        match spec.open() {
+        let mut current = String::new();
+        with_system(p, |s| {
+            s.with_status(|st| current.clone_from(&st.output));
+            PE_OK
+        });
+        match spec.open_beside(&current) {
             Ok(out) => with_system(p, |s| {
                 s.set_output_boxed(out);
                 PE_OK

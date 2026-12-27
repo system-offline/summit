@@ -45,6 +45,17 @@ extension LightingFixTests {
         #expect(CtlMonitorView.actionName(nil, actions) == nil)
     }
 
+    /// P87: a full disk is said as such, in any language of the Mac.
+    @Test func aFullDiskIsSaid() {
+        let full: [NSError] = [NSError(domain: "AVFoundationErrorDomain", code: -11807), NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError),
+                               NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))])]
+        for e in full {
+            #expect(SVPS.humanError("Encoder: \(SVPS.why(e) ?? "")").contains("disk is full"), "\(e)")
+        }
+        #expect(!SVPS.humanError("Encoder: \(SVPS.why(NSError(domain: "AVFoundationErrorDomain", code: -11800)) ?? "")").contains("disk"))
+        #expect(SVPS.why(nil) == nil)
+    }
+
     /// QA 10: a failed show video says what happened in words; the raw text never reaches the row.
     @Test func videoErrorsAreSentences() {
         for raw in ["Mux: chunk 40 unreadable", "Encoder: chunk 3 came out empty twice", "Audio: can't read", "Renderer: x", "weird"] {

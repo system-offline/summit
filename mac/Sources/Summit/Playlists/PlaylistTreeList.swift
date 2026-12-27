@@ -115,8 +115,8 @@ final class PLTreeTable: NSTableView {
     weak var coordinator: PLTreeCoordinator?
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
     override func keyDown(with e: NSEvent) {
-        if e.keyCode == 36 || e.keyCode == 76, let c = coordinator, clickedOrSelected >= 0 {   // Return: rename
-            c.rename(row: clickedOrSelected); return
+        if e.keyCode == 36 || e.keyCode == 76, let c = coordinator, selectedRow >= 0 {   // Return: rename
+            c.rename(row: selectedRow); return
         }
         super.keyDown(with: e)
     }

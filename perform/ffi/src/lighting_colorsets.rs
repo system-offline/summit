@@ -137,6 +137,7 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
             let (bytes, files) = store::disk_use();
             Ok(json!({
                 "sets": store::load_sets(),
+                "damaged": store::sets_damage(),
                 "active": l.theme.as_ref().map(|a| json!({
                     "set": a.set.id,
                     "theme": a.theme.id,

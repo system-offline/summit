@@ -433,3 +433,45 @@ fn an_input_that_goes_away_ends_the_recording_and_says_so() {
         assert!((st.last.unwrap().seconds - 0.4).abs() < 0.01);
     }
 }
+
+/// Every file a recording makes stays off the files that are there: other takes, notes, and names in other capitals.
+#[test]
+fn a_recording_never_writes_over_a_file() {
+    let taken = ["take Wav24 (cue).wav", "Take WAV24 2.txt", "take Wav24 3.cue", "take Wav24 4 (part 2).wav", "take Wav24 5.WAV"];
+    let dir = scratch("theirs");
+    for f in taken {
+        fs::write(dir.join(f), b"theirs").unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("take Wav24 6.wav")).unwrap();
+    let (_, info) = record_offline(Format::Wav24, true, &dir);
+    for f in taken {
+        assert_eq!(fs::read(dir.join(f)).unwrap(), b"theirs", "{f}");
+    }
+    assert!(!dir.join("elsewhere").exists(), "not through a link either");
+    assert!(info.path.ends_with("take Wav24 7.wav"), "{}", info.path);
+    assert!(info.cue_path.as_ref().is_some_and(|c| Path::new(c).exists()));
+}
+
+/// The same for names that are taken while it records.
+#[test]
+fn names_taken_during_a_recording_are_left_alone() {
+    let dir = scratch("meanwhile");
+    let path = dir.join("set.wav");
+    let mut w = WavWriter::create(&path, Format::Wav16, 48000).unwrap();
+    w.part_bytes = 1000;
+    for f in ["set (part 2).wav", "set.cue", "set.txt"] {
+        fs::write(dir.join(f), b"theirs").unwrap();
+    }
+    w.write(&[0.1; 4 * 200], 0).unwrap();
+    w.write(&[0.2; 4 * 200], 0).unwrap();
+    assert_eq!(w.parts, [path.clone(), dir.join("set (part 3).wav")]);
+    w.finish().unwrap();
+    let info = RecordingInfo { path: path.to_string_lossy().into_owned(), ..Default::default() };
+    write_exports(&path, &info).unwrap();
+    write_exports(&path, &info).unwrap();
+    for f in ["set (part 2).wav", "set.cue", "set.txt"] {
+        assert_eq!(fs::read(dir.join(f)).unwrap(), b"theirs", "{f}");
+    }
+    assert!(dir.join("set 2.cue").exists() && dir.join("set 2.txt").exists() && !dir.join("set 3.txt").exists());
+    assert!(WavWriter::create(&path, Format::Wav16, 48000).is_err(), "nor the recording itself");
+}

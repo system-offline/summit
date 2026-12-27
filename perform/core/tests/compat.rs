@@ -426,3 +426,31 @@ fn a_deck_loaded_before_a_reanalysis_keeps_no_old_auto_cues() {
 fn compat_put(c: &Connection, p: Value) -> summit_core::Result<Value> {
     summit_core::compat::put_perform_cues(c, "t0", &p)
 }
+
+/// P33: what remembers a playlist by its id (an export target) still means it after Delete and Undo.
+#[test]
+fn an_undone_delete_keeps_what_the_exports_remember() {
+    let (_d, core) = setup();
+    let ids = |core: &Core| -> Vec<i64> {
+        let s: String = core.db.read(|c| Ok(c.query_row("SELECT json_extract(settings, '$.playlists') FROM export_targets", [], |r| r.get(0))?)).unwrap();
+        serde_json::from_str(&s).unwrap()
+    };
+    let new = |name: &str, was: Option<i64>| call(&core, "app.playlist.create", json!({"name": name, "ids": ["t5"], "was": was}))["id"].as_i64().unwrap();
+    let other = new("Other", None);
+    let id = new("Set", None);
+    core.db
+        .write(|c| Ok(c.execute("INSERT INTO export_targets (kind, name, settings) VALUES ('device_usb', 'S', ?)", [json!({"playlists": [other, id]}).to_string()])?))
+        .unwrap();
+    call(&core, "app.playlist.delete", json!({"id": id}));
+    assert_eq!(new("Set", Some(id)), id, "the id is still free");
+    assert_eq!(ids(&core), [other, id]);
+    call(&core, "app.playlist.delete", json!({"id": id}));
+    let taken = new("New one", Some(id));
+    let back = new("Set", Some(id));
+    assert_eq!(taken, id);
+    assert_ne!(back, id);
+    assert_eq!(ids(&core), [other, back], "the export follows it");
+    let f = call(&core, "app.folder.create", json!({"name": "F"}))["id"].as_i64().unwrap();
+    call(&core, "app.folder.delete", json!({"id": f}));
+    assert_eq!(call(&core, "app.folder.create", json!({"name": "F", "was": f}))["id"], f);
+}
