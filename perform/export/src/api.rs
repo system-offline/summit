@@ -14,7 +14,7 @@
 //!
 //! `target`: `{"kind": "device_usb", "location": "/Volumes/NAME"}` or `{"kind": "rekordbox_xml", "location":
 //! "/path/file.xml"}`. `options`: `usb::UsbOptions` (device_library, one_library, replace_foreign, mp3_adjust_ms,
-//! reference_xml, device_name, verify).
+//! reference_xml, device_name, verify, replace_xml: without it a file that is there is never replaced).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,7 +97,23 @@ pub fn check_xml_path(p: &Path, protected: &Protected) -> Result<(), String> {
     if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err("that file is a link: pick the real one".into());
     }
+    if is_music_library(p)? {
+        return Err("that file is a Music / iTunes library: Summit never writes over it. Pick another name.".into());
+    }
     protected.check_file(p)
+}
+
+/// Is there a file, and is it a property list (the form of iTunes Library.xml)? A rekordbox XML never is one.
+fn is_music_library(p: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    let mut head = vec![];
+    match std::fs::File::open(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        f => f.and_then(|f| f.take(64 << 10).read_to_end(&mut head)).map_err(|e| format!("can't tell what the file there is: {e}"))?,
+    };
+    head.retain(|b| *b != 0); // UTF-16
+    let head = String::from_utf8_lossy(&head).to_lowercase();
+    Ok(head.contains("<plist") || head.contains("propertylist") || head.contains("bplist0"))
 }
 
 pub fn call_json(db: &Arc<Db>, method: &str, params: &str) -> String {
@@ -271,12 +287,17 @@ fn remember_target(c: &Connection, kind: &str, loc: &Path, uuid: Option<&str>, s
     })
 }
 
+const XML_THERE: &str = "xml_exists: there is a file with this name already, and nobody said to replace it";
+
 fn start(db: &Arc<Db>, p: &Value) -> Result<Value, String> {
     let (kind, loc) = target(p)?;
     let sel = selection(p);
     let opts = UsbOptions { dry_run: false, ..options(p)? };
     if kind == "rekordbox_xml" {
         check_xml_path(&loc, &protected(db)?)?;
+        if crate::own::there(&loc) && !opts.replace_xml {
+            return Err(XML_THERE.into());
+        }
     } else {
         usb::open_target(&loc, &protected(db)?)?;
     }
@@ -365,9 +386,26 @@ fn xml_export(db: &Db, sel: &Selection, loc: &Path, opts: &UsbOptions, prog: &Mu
     model::prepare(&mut lib, &reference(opts)?, opts.mp3_adjust_ms);
     prog.lock().unwrap().phase = "writing".into();
     let text = crate::xml::write(&lib);
-    let tmp = loc.with_extension("xml.summit-part");
-    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, loc).map_err(|e| e.to_string())?;
+    let mut id = [0u8; 8];
+    getrandom::getrandom(&mut id).map_err(|e| e.to_string())?;
+    let tmp = loc.with_file_name(format!(".summit-{:016x}.part", u64::from_ne_bytes(id)));
+    let write = || -> Result<(), String> {
+        use std::io::Write;
+        let e = |e: std::io::Error| e.to_string();
+        let mut w = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(e)?;
+        w.write_all(text.as_bytes()).and_then(|()| crate::flush::written(&w, loc)).map_err(e)?;
+        // What is there may have changed while the library was read.
+        if opts.replace_xml && crate::own::there(loc) {
+            check_xml_path(loc, &protected(db)?)?;
+            std::fs::rename(&tmp, loc).map_err(e)
+        } else {
+            crate::own::rename_new(&tmp, loc).map_err(|x| if x.kind() == std::io::ErrorKind::AlreadyExists { XML_THERE.into() } else { e(x) })
+        }
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     let mut r = usb::Report { target: loc.display().to_string(), ..Default::default() };
     for t in &lib.tracks {
         let issues = model::issues(t);
