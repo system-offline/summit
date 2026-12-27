@@ -519,6 +519,10 @@ def flags(m):
                 f.append("%s: weak impact - level only %.2fx the %s" % (L, s["drop_vs_prev_level"], s.get("prev_kind")))
             if (s.get("hue_jump_deg") or 0) >= 90:
                 f.append("%s: hue jump at drop %s -> %s" % (L, *s["hue_at_drop"]))
+            if s["hues"] == 0:
+                f.append("%s: colourless drop (0 hues - whites only?)" % L)
+            if s["look_changes_per_beat"] < 0.5 and s["end"] - s["start"] > 8:
+                f.append("%s: low motion/frozen drop - %.2f look changes per beat" % (L, s["look_changes_per_beat"]))
         if s["dim_white_share"] > 0.15 and s["end"] - s["start"] > 8:
             f.append("%s: dim white held on %.0f%% of fixture-time (grey wash)" % (L, 100 * s["dim_white_share"]))
         if s["look_changes_per_beat"] > 6:

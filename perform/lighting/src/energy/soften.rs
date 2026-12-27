@@ -208,6 +208,9 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                     }
                     let calm = lounge_shape(fx.shape);
                     if calm != fx.shape {
+                        if fx.shape.centred() && !calm.centred() {
+                            fx.mirror = true;
+                        }
                         fx.shape = calm;
                         fx.steps.clear();
                         fx.duty = fx.duty.max(0.65);

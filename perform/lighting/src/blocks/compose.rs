@@ -34,7 +34,7 @@ pub struct EarnedColour {
 }
 impl Default for EarnedColour {
     fn default() -> Self {
-        EarnedColour { on: false, earn: "biggest_drop".into(), warm_k: 2700.0, cool_k: 6500.0, signature: None }
+        EarnedColour { on: false, earn: "first_drop".into(), warm_k: 2700.0, cool_k: 6500.0, signature: None }
     }
 }
 
@@ -1011,7 +1011,9 @@ fn earned_colour(pass: &mut Pass, show: &mut Show, tr: &mut Tracks, secs: &[Sec]
     if !ec.on {
         return;
     }
-    let drops: Vec<usize> = (0..secs.len()).filter(|&i| secs[i].seg.kind == SectionKind::Drop).collect();
+    let drops: Vec<usize> = (0..secs.len())
+        .filter(|&i| secs[i].seg.kind == SectionKind::Drop || (secs[i].seg.kind == SectionKind::Chorus && secs[i].seg.energy >= 0.90))
+        .collect();
     let end = secs.last().map(|s| s.e).unwrap_or(0.0);
     let earn: Option<(f64, String)> = match ec.earn.as_str() {
         "never" => None,

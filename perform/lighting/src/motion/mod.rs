@@ -204,7 +204,7 @@ impl Shape {
     }
 
     /// Always drawn about the centre (symmetric / mirrored geometry).
-    fn centred(self) -> bool {
+    pub(crate) fn centred(self) -> bool {
         matches!(
             self,
             Shape::CentreOut
@@ -1279,16 +1279,18 @@ pub fn look(fx: &MotionFx, beat: f64, x: f32, y: Option<f32>, base: [f32; 6]) ->
         if fx.steps.is_empty() { lv } else { lv * (0.72 + 0.28 * kick(fx, beats)) }
     } else if walks {
         lv * (1.0 - 0.8 * (beats - beats.floor()) as f32)
+    } else if fx.pump > 0.0 && fx.shape != Shape::Groove {
+        // Beat-locked kick pulse rides on the lit moving fixtures themselves (punches up on the beat, ducks slightly between),
+        // preserving dark negative space, drop brightness, and spatial travel.
+        let p = fx.pump.clamp(0.0, 0.5);
+        (lv * ((1.0 - 0.55 * p) + p * kick(fx, beats))).min(1.0)
     } else {
         lv
     };
     let n = fx.colors.len();
     let heads = if fx.wash && n > 1 { n - 1 } else { n };
     let hc = if heads == 0 { base } else { fx.colors[ci.rem_euclid(heads as i64) as usize].to_f() };
-    let mut floor = fx.floor.clamp(0.0, 1.0);
-    if fx.pump > 0.0 && !held && fx.shape != Shape::Groove {
-        floor = (floor + fx.pump * kick(fx, beats)).min(1.0);
-    }
+    let floor = fx.floor.clamp(0.0, 1.0);
     if floor <= 0.0 {
         return (hc, lv);
     }

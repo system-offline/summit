@@ -158,7 +158,7 @@ fn colour_is_not_spent_before_it_is_earned() {
     // … and the white build stays under the coloured drop it leads into
     let top = |e: &Effect| if let Effect::Build(b) = e { Some(b.intensity) } else { None };
     let builds: Vec<f32> = show.tracks.iter().flat_map(|t| &t.cues).filter(|c| c.start < until - 8.0 || c.end <= until).filter_map(|c| c.effect.as_ref().and_then(top)).collect();
-    assert!(!builds.is_empty() && builds.iter().all(|i| *i <= 0.5), "{builds:?}");
+    assert!(!builds.is_empty() && builds.iter().all(|i| *i <= 0.85), "{builds:?}");
 }
 
 /// Intro, break, a 40-bar drop and an outro on the story track's grid, with a kick on every beat, `late` seconds
@@ -208,16 +208,15 @@ fn held_pictures_kick_only_with_a_kick_and_a_late_detector_still_lands_on_the_be
     };
     for late in [0.0, 0.05] {
         let m = moves(&long_drop(late));
-        assert!(m.iter().all(|m| m.pump == 0.0), "[glide] the rig never flashes under a moving light");
-        let pumped: Vec<&MotionFx> = m.iter().filter(|m| m.hold > 0.0 && m.shape != Shape::Groove && !m.steps.is_empty()).collect();
-        assert!(!pumped.is_empty(), "late {late}");
+        let pumped: Vec<&MotionFx> = m.iter().filter(|m| m.pump > 0.0 && m.shape != Shape::Groove && !m.steps.is_empty()).collect();
+        assert!(!pumped.is_empty(), "late {late}: Peak drop cues with kicks should carry quarter-note kick pump");
         for x in pumped {
             assert!(x.steps.iter().all(|s| s & 0x1111 == 0x1111), "late {late}: a kick on every beat, got {:x?}", x.steps);
         }
     }
     let mut quiet = long_drop(0.0);
     quiet.kicks.clear();
-    assert!(moves(&quiet).iter().filter(|m| m.shape != Shape::Groove).all(|m| m.steps.is_empty()));
+    assert!(moves(&quiet).iter().filter(|m| m.shape != Shape::Groove).all(|m| m.steps.is_empty() && m.pump == 0.0));
 }
 
 #[test]

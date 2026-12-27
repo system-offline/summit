@@ -730,9 +730,11 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 why.push(vars[si].label.clone());
             }
         }
+        let sec_low = ctx.low(sec.start_beat, sec.end_beat);
+        let is_drop_eq = sec.kind == SectionKind::Drop || (sec.kind == SectionKind::Chorus && sec.energy >= 0.90 && sec_low >= 0.85);
         // [looks] a long peak breathes once: its quietest inner phrase (the middle one when they are alike)
         // pulls back to the bars and a thin line of wedges, and the next phrase hits again
-        let breath = (matches!(sec.kind, SectionKind::Drop | SectionKind::Chorus) && motif.is_some() && enp.hits && chunks.len() >= 5 && crate::motif::song_climax(a) != Some(si)).then(|| {
+        let breath = (matches!(sec.kind, SectionKind::Drop | SectionKind::Chorus) && !(sec.kind == SectionKind::Chorus && is_drop_eq && sec.energy >= 0.95) && motif.is_some() && enp.hits && chunks.len() >= 5 && crate::motif::song_climax(a) != Some(si)).then(|| {
             let mid = (chunks.len() - 1) as f32 / 2.0;
             (2..chunks.len() - 1).min_by(|&x, &y| {
                 let f = |i: usize| ctx.energy(chunks[i].0, chunks[i].1) + 0.02 * (i as f32 - mid).abs();
@@ -770,14 +772,14 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 use crate::motif::VarKind;
                 let v = &vars[si];
                 let last = ci + 1 == chunks.len();
-                if sec.kind == SectionKind::Intro && sec.energy < 0.6 && p.dark_intro && !last {
+                if sec.kind == SectionKind::Intro && sec.energy < 0.40 && sec_low <= 0.45 && p.dark_intro && !last {
                     if ci == 0 {
                         why.push("dark intro (the motif comes in on the last intro phrase)".into());
                     }
                     continue;
                 }
                 // a one-phrase intro: dark for its first half (on a bar line)
-                let cs = if sec.kind == SectionKind::Intro && sec.energy < 0.6 && p.dark_intro && chunks.len() == 1 && ce - cb >= 16 {
+                let cs = if sec.kind == SectionKind::Intro && sec.energy < 0.40 && sec_low <= 0.45 && p.dark_intro && chunks.len() == 1 && ce - cb >= 16 {
                     why.push("dark first half of the intro".into());
                     ctx.sb(cb + ((ce - cb) / 8) * 4)
                 } else {
@@ -1042,7 +1044,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         if matches!(sec.kind, SectionKind::Drop | SectionKind::Chorus) && !silent && motif.is_some() && strobe > 0.0 && enp.hits {
             let pal = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]);
             let first = !show.sections.iter().any(|s| matches!(s.kind, SectionKind::Drop | SectionKind::Chorus));
-            let flash = if sec.kind == SectionKind::Drop { if strobe > 0.75 { 2.0 } else { 1.0 } } else { 0.0 };
+            let flash = if is_drop_eq { if strobe > 0.75 { 2.0 } else { 1.0 } } else { 0.0 };
             // (a chorus that holds back for the last one hits a little lower; the climax rings for two bars)
             let (hold, top) = motif.as_ref().map(|m| (m.1[si].intensity.0, m.1[si].level >= 3)).unwrap_or((1.0, false));
             let slam = |at: f64, skip: f64, len: f64| {
@@ -1071,7 +1073,15 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
         if into_drop {
             let drop_b = ctx.sb(next.unwrap().start_beat);
             let hold = if p.blackout_before_drop && enp.hits {
-                if p.build_drama >= 0.5 { 2.0 } else { 1.0 }
+                let raw: f64 = if p.build_drama >= 0.5 { 2.0 } else { 1.0 };
+                let sec_len = e_beat - s_beat;
+                if sec.kind == SectionKind::Build && sec_len <= 4.0 {
+                    0.0
+                } else if sec.kind == SectionKind::Build && sec_len <= 8.0 {
+                    raw.min(1.0)
+                } else {
+                    raw
+                }
             } else {
                 0.0
             };
@@ -1089,8 +1099,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 let st = (build_end - max_beats).max(s_beat);
                 if build_end > st {
                     let palc = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]); // [schemes]
+                    let held_back = p.restraint > 0.3 || p.build_drama < 0.5;
                     let bp = crate::build::BuildParams {
-                        intensity: master.min(1.0),
+                        intensity: if held_back { master.min(1.0) } else { (master * 0.70).min(1.0) },
                         strobe: strobe * (0.5 + 0.5 * drama),
                         movement: p.movement.clamp(0.0, 1.0),
                         tension: drama > 0.85 && sec.energy < 0.5,
@@ -1106,7 +1117,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                         ramp: crate::moments::ramp(a, &bd, st, build_end),
                         user: false,
                         style: ((p.seed as usize + si) % 3) as u8,
-                        held_back: true,
+                        held_back,
                         pace: p.build_pace(a.bpm),
                     };
                     let mut c = cue(st, build_end, palc[0], master);
@@ -1153,7 +1164,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     ramp: crate::moments::ramp(a, &bd, st, e_beat),
                     user: false,
                     style: ((p.seed as usize + si) % 3) as u8,
-                    held_back: true,
+                    held_back: p.restraint > 0.3 || p.build_drama < 0.5,
                     pace: p.build_pace(a.bpm),
                 };
                 let mut c = cue(st, e_beat, palc[0], master);
@@ -1163,10 +1174,10 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
             }
         }
         let after_build = si > 0 && a.sections[si - 1].kind == SectionKind::Build;
-        if (matches!(sec.kind, SectionKind::Drop) || (sec.kind == SectionKind::Chorus && after_build && sec.energy >= 0.70)) && !silent && strobe > 0.0 {
+        if (is_drop_eq || (sec.kind == SectionKind::Chorus && after_build && sec.energy >= 0.70)) && !silent && strobe > 0.0 {
             let len = if strobe > 0.75 { 2.0 } else { 1.0 };
             let mut c = cue(s_beat, s_beat + len, WHITE, master);
-            c.strobe = Some(Strobe { hz: 0.0, every_beats: if strobe > 0.75 { 0.25 } else { 0.5 }, duty: 0.4 });
+            c.strobe = Some(Strobe { hz: 0.0, every_beats: (if strobe > 0.75 { 0.25f32 } else { 0.5 }).max(hit), duty: 0.4 });
             ctx.accents.push(c);
             why.push("white strobe hit on the drop".into());
         }
@@ -1316,15 +1327,14 @@ fn keep_whites(show: &mut Show) {
                 c.color = WHITE;
                 if c.intensity_to.is_some_and(|x| x > c.intensity) {
                     // a swell into the drop, not a hit
-                    c.intensity *= 0.5;
-                    c.intensity_to = c.intensity_to.map(|x| x * 0.5);
+                    c.intensity *= 0.85;
+                    c.intensity_to = c.intensity_to.map(|x| x * 0.85);
                 }
             }
             Some(Effect::Build(bp)) => {
                 c.color = WHITE;
                 bp.colors = vec![WHITE];
-                // (white is twice the light of a hue: a build must not outshine the drop it leads into)
-                bp.intensity *= 0.5;
+                bp.intensity *= 0.85;
             }
             _ => {}
         }

@@ -226,21 +226,26 @@ fn fit_in(id: &str, a: &Analysis, p: &GenParams, secs: &[Sec]) -> Option<Fit> {
         return None;
     }
     let traits = (a.traits.len() == n).then_some(&a.traits);
-    let drops: Vec<usize> = (0..n).filter(|&i| secs[i].kind == SectionKind::Drop).collect();
+    let drops: Vec<usize> = (0..n)
+        .filter(|&i| secs[i].kind == SectionKind::Drop || (secs[i].kind == SectionKind::Chorus && secs[i].energy >= 0.90 && !secs[i].kick_absent))
+        .collect();
     let dur = a.duration.max(secs[n - 1].end).max(1.0);
     match id {
         "earned_colour" => {
-            let di = *drops.iter().max_by(|&&x, &&y| secs[x].energy.total_cmp(&secs[y].energy))?;
+            if p.scheme.contains("stark_white") || p.scheme.contains("white") {
+                return None;
+            }
+            let di = *drops.first()?;
             let frac = (secs[di].start / dur) as f32;
             if frac < 0.2 {
-                return None; // the biggest drop opens the track: nothing to earn
+                return None; // the first drop opens the track: nothing to earn
             }
             let at = secs[di].start;
             fits(
-                0.45 + 0.35 * (frac / 0.5).min(1.0) + if drops.len() >= 2 { 0.1 } else { 0.0 },
+                0.30 + 0.25 * (frac / 0.5).min(1.0),
                 at,
-                format!("whites until the biggest drop at {} ({:.0} % energy), colour arrives there", clock(at), secs[di].energy * 100.0),
-                format!("{} の最大のドロップ（エネルギー {:.0} %）まで白だけ、色はそこで現れる", clock(at), secs[di].energy * 100.0),
+                format!("whites until the first drop at {} ({:.0} % energy), colour arrives there", clock(at), secs[di].energy * 100.0),
+                format!("{} の最初のドロップ（エネルギー {:.0} %）まで白だけ、色はそこで現れる", clock(at), secs[di].energy * 100.0),
             )
         }
         "slow_sheet" => {

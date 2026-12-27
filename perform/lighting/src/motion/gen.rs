@@ -390,6 +390,7 @@ pub struct Director {
     /// Beats of one groove cycle (a bar; two for half-time and very fast tracks).
     base: f32,
     chase_speed: f32,
+    restraint: f32,
     shape: crate::motif::Shape,
     /// The motif's own look alternates two colours across neighbours.
     alternating: bool,
@@ -714,6 +715,7 @@ impl Director {
             share: (0.3 + 0.7 * mv + if alternating { 0.15 } else { 0.0 }).clamp(0.0, if alternating { 0.95 } else { 0.85 }) * en.motion_share,
             base: (if half || a.bpm > 150.0 { 8.0 } else { 4.0 }) * en.period,
             chase_speed: p.chase_speed.clamp(0.25, 4.0),
+            restraint: p.restraint.clamp(0.0, 1.0),
             shape: m.shape,
             alternating,
             on,
@@ -731,6 +733,7 @@ impl Director {
             share: 1.0,
             base: 4.0,
             chase_speed: 1.0,
+            restraint: 0.0,
             shape,
             alternating: false,
             on: Move::ALL.to_vec(),
@@ -1551,8 +1554,6 @@ impl Director {
                     None => vec![main],
                 };
             } else if peak && x.has_kick && !self.low.is_empty() && mv != Move::UpperWall {
-                // [glide] the kick plays on a held picture only: the whole rig flashing under a moving light reads
-                // as stutter, not as movement
                 wfx.steps = self.rhythm(a0, a1).0;
                 if wfx.steps.iter().all(|m| *m == 0) {
                     wfx.steps.clear();
@@ -1563,20 +1564,16 @@ impl Director {
                 wfx.wash = true;
             }
         }
-        // [restraint] every other phrase of a drop opens on one held picture, and moves from its middle
-        let hold = (((a1 - a0) / 8.0).floor() * 4.0) as f32;
-        let holds = peak && x.ci % 2 == 0 && hold >= 4.0 && !matches!(mv, Move::Groove | Move::ColourSweep);
-        // [flash] Under the flash limit, keep musical periods inside 3 flashes/s without freezing
-        // continuous sweeps via `walk`. Drop kick `pump` whenever a fast or multi-pass move would
-        // double-flash between beats; single-pass 1-bar+ moves stay under 3/s with a beat-locked kick.
+        // Peak drops open immediately into motion (ci == 0 never freezes); mid-drop holds are capped at 1 bar
+        // and only fire when restraint > 0 (or in Lounge where hits are off).
+        let hold = (((a1 - a0) / 8.0).floor() * 4.0).min(4.0) as f32;
+        let holds = peak && x.ci > 0 && x.ci % 2 == 0 && hold >= 4.0 && (self.restraint > 0.0 || !self.en.hits) && !matches!(mv, Move::Groove | Move::ColourSweep);
+        // [flash] Under the flash limit, reserve the 4-beat floor for whole-rig simultaneous flash shapes;
+        // continuous travelling sweeps don't flash >= 25% of the rig simultaneously, so Peak drops can run at 2 beats.
         if self.once && mv != Move::Roll && mv != Move::Groove {
-            let multi_pass = matches!(
+            let whole_rig_flash = matches!(
                 mv,
-                Move::PingPong
-                    | Move::Mirror
-                    | Move::Diamond
-                    | Move::Bounce
-                    | Move::Shutter
+                Move::Shutter
                     | Move::DoubleTap
                     | Move::StutterGate
                     | Move::BackbeatSnap
@@ -1585,16 +1582,26 @@ impl Director {
                     | Move::MatrixGrid
                     | Move::CornerStab
                     | Move::SplitWall
+                    | Move::ConvergeFlash
             );
-            // [restraint] one pass a bar in a drop, unless Chase speed asks for more
-            let min_p = if multi_pass || (peak && self.chase_speed <= 1.0) { 4.0 } else { 2.0 };
+            let min_p = if whole_rig_flash { 4.0 } else { 2.0 };
             if wfx.period < min_p {
                 wfx.period = min_p;
                 bfx.period = min_p;
             }
         }
         if !holds && mv != Move::Groove {
-            wfx.steps.clear();
+            if peak && self.en.hits && !wfx.steps.is_empty() {
+                // Quarter-note kick pump on Peak flowing drop cues (<= 3 Hz at 145-150 BPM).
+                wfx.steps.iter_mut().for_each(|m| *m &= 0x1111);
+                if wfx.steps.iter().any(|m| *m != 0) {
+                    wfx.pump = 0.35;
+                } else {
+                    wfx.steps.clear();
+                }
+            } else {
+                wfx.steps.clear();
+            }
         }
         // [glide] moves flow from light to light: a fifth of a pass, so each fade meets the next one, and long enough
         // to take several DMX frames

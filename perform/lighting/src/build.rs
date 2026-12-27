@@ -224,7 +224,7 @@ pub fn build_frame(bp: &BuildParams, p: f32, beats_left: f64, beat: f64, idx: us
             _ => {}
         }
     }
-    // [restraint] the outer fifth on each side stays dark
+    // [restraint] the outer fifth on each side stays dark when held_back is set (restraint > 0.3 or build_drama < 0.5)
     let out = if bp.held_back { n / 5 } else { 0 };
     if idx < out || idx + out >= n {
         return Look { color: base.color, intensity: 0.0 };

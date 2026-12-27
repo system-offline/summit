@@ -311,6 +311,7 @@ fn generated_builds_keep_white_and_the_full_rig_for_the_drop() {
     let a = perform_lighting::analysis::analyse_pcm_v3(&pcm, sr, bpm, off);
     let mut p = GenParams::preset("club");
     p.scheme = "blood_red".into();
+    p.restraint = 0.5;
     let mut show = generate_with(&a, &p);
     for t in &mut show.tracks {
         t.cues.retain(|c| matches!(&c.effect, Some(Effect::Build(_))));

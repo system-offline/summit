@@ -495,15 +495,14 @@ final class VizRenderer: @unchecked Sendable {
         let shot = Self.shot(pose, aspect: aspect)
         let vp = shot.viewProjection(aspect: aspect)
         let hazeDensity: Float = haze * 0.06
-        // [rig] The room's cool night light is only there while it is dark: beside deep red it turned the truss pink.
-        let night = 1 / (1 + simd_reduce_max(bounce) * 0.25)
+        // Constant, low neutral ambient so the truss never pops brighter in blackouts or tints red shows pink.
         var u = Uniforms(
             viewProj: vp, invViewProj: vp.inverse,
             eye: SIMD4(shot.eye, Float(st.truncatingRemainder(dividingBy: 10000))),
             params: SIMD4(pose.plan, hazeDensity, Float(nl), 1.0),
             viewport: SIMD4(Float(size.x), Float(size.y), Float(vol.width), Float(vol.height)),
             params2: SIMD4(0.035, Float(fi % 64), 0, 0),
-            ambient: SIMD4(SIMD3(0.03, 0.034, 0.05) * night + bounce * 0.0004, 1 / (1 + simd_reduce_max(bounce) * 0.12)),
+            ambient: SIMD4(SIMD3(0.006, 0.006, 0.007) + bounce * 0.0004, 1 / (1 + simd_reduce_max(bounce) * 0.12)),
             camRight: SIMD4(shot.right, 0), camUp: SIMD4(shot.up, 0))
         memcpy(fb.uniforms.contents(), &u, MemoryLayout<Uniforms>.stride)
         lock.lock(); lastViewProj = vp; lastPoseValue = pose; lock.unlock()
