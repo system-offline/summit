@@ -147,7 +147,7 @@ impl Queue {
                 "UPDATE analysis_state SET status = 'queued' WHERE status = 'running'",
                 [],
             )?;
-            Ok(())
+            nothing_found(c, None)
         });
         Queue {
             db,
@@ -207,11 +207,11 @@ impl Queue {
                 "INSERT INTO analysis_state (track_id, kind, version, status, priority, queued_at) VALUES (?1, ?2, 0, 'queued', ?3, ?4)
                  ON CONFLICT (track_id, kind) DO UPDATE SET status = 'queued', priority = MAX(priority, excluded.priority), queued_at = excluded.queued_at,
                    error = NULL
-                 WHERE ?5 OR (status <> 'running' AND (status = 'failed' OR version < ?6))",
+                 WHERE ?5 OR (status <> 'running' AND ((status = 'failed' AND COALESCE(error, '') NOT IN (?7, ?8)) OR version < ?6))",
             )?;
             for id in &ids {
                 for (k, v) in &chosen {
-                    n += st.execute(params![id, k, priority, now, force, v])?;
+                    n += st.execute(params![id, k, priority, now, force, v, NO_BEAT, NO_KEY])?;
                 }
             }
             Ok(n)
@@ -300,13 +300,15 @@ impl Queue {
     /// Remove queued work (running jobs finish).
     pub fn clear(&self) -> Result<usize> {
         self.db.write(|c| {
-            Ok(c.execute(
+            let n = c.execute(
                 "DELETE FROM analysis_state WHERE status = 'queued' AND version = 0",
                 [],
             )? + c.execute(
                 "UPDATE analysis_state SET status = 'done' WHERE status = 'queued'",
                 [],
-            )?)
+            )?;
+            nothing_found(c, None)?;
+            Ok(n)
         })
     }
 
@@ -355,7 +357,7 @@ impl Queue {
         let cancel = AtomicBool::new(false);
         match claim_where(&self.db, &analyzers, Some(track))? {
             Some((t, k)) => {
-                process(&self.db, &analyzers, &t, &k, &cancel)?;
+                process(&self.db, &analyzers, &t, &k, &cancel).inspect_err(|e| drop(give_up(&self.db, t.id, &not_saved(e))))?;
                 Ok(true)
             }
             None => Ok(false),
@@ -368,7 +370,7 @@ impl Queue {
         let cancel = AtomicBool::new(false);
         let mut n = 0;
         while let Some((t, kinds)) = claim(&self.db, &analyzers)? {
-            process(&self.db, &analyzers, &t, &kinds, &cancel)?;
+            process(&self.db, &analyzers, &t, &kinds, &cancel).inspect_err(|e| drop(give_up(&self.db, t.id, &not_saved(e))))?;
             n += 1;
         }
         Ok(n)
@@ -384,20 +386,25 @@ fn worker(
     current: Arc<Mutex<Vec<String>>>,
     paused: Arc<AtomicBool>,
 ) {
+    // Songs whose result the database didn't take, and couldn't be told so either (a full disk, a locked file).
+    let mut unsaved: Vec<(i64, String)> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
+        unsaved.retain(|(t, e)| give_up(&db, *t, e).is_err());
         // [crashproof] held while a deck plays: claim nothing, sleep until resumed (or 1 s, to see `stop`)
         let next = if paused.load(Ordering::SeqCst) { Ok(None) } else { claim(&db, &analyzers) };
         match next {
             Ok(Some((t, kinds))) => {
                 current.lock().unwrap_or_else(|e| e.into_inner()).push(t.uid.clone());
                 // A song that crashes the analysis fails; the worker goes on with the next one.
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&db, &analyzers, &t, &kinds, &cancel))).is_err() {
-                    let _ = db.write(|c| {
-                        Ok(c.execute(
-                            "UPDATE analysis_state SET status = 'failed', error = 'the analysis crashed on this file', finished_at = ?2 WHERE track_id = ?1 AND status = 'running'",
-                            params![t.id, now_ms()],
-                        )?)
-                    });
+                let why = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&db, &analyzers, &t, &kinds, &cancel))) {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(not_saved(&e)),
+                    Err(_) => Some("the analysis crashed on this file".to_string()),
+                };
+                if let Some(why) = why {
+                    if give_up(&db, t.id, &why).is_err() {
+                        unsaved.push((t.id, why));
+                    }
                 }
                 current.lock().unwrap_or_else(|e| e.into_inner()).retain(|u| u != &t.uid);
             }
@@ -415,6 +422,49 @@ fn worker(
             }
         }
     }
+}
+
+fn not_saved(e: &crate::Error) -> String {
+    format!("the result couldn't be saved: {e}")
+}
+
+/// What still says 'running' for a track nobody works on any more has failed.
+fn give_up(db: &Db, track: i64, why: &str) -> Result<()> {
+    db.write(|c| {
+        c.execute(
+            "UPDATE analysis_state SET status = 'failed', error = ?3, finished_at = ?2 WHERE track_id = ?1 AND status = 'running'",
+            params![track, now_ms(), why],
+        )?;
+        Ok(())
+    })
+}
+
+const NO_BEAT: &str = "no steady beat found: set the beat grid by hand if the song has one";
+const NO_KEY: &str = "no key found: set it by hand if the song has one";
+
+/// The analysis ran and found no beat / no key: that is a failure to show, unless the track has one from elsewhere
+/// (set by hand, imported). It isn't tried again by itself: the same version finds the same. `track`: only that one.
+pub(crate) fn nothing_found(c: &rusqlite::Connection, track: Option<i64>) -> Result<()> {
+    for (kind, table, why) in [
+        ("beatgrid", "beatgrids", NO_BEAT),
+        ("key", "track_keys", NO_KEY),
+    ] {
+        c.execute(
+            &format!(
+                "UPDATE analysis_state SET status = 'failed', error = ?1 WHERE kind = ?2 AND status = 'done' AND (?3 IS NULL OR track_id = ?3)
+                   AND NOT EXISTS (SELECT 1 FROM {table} x WHERE x.track_id = analysis_state.track_id)"
+            ),
+            params![why, kind, track],
+        )?;
+        c.execute(
+            &format!(
+                "UPDATE analysis_state SET status = 'done', error = NULL WHERE kind = ?2 AND status = 'failed' AND error = ?1 AND (?3 IS NULL OR track_id = ?3)
+                   AND EXISTS (SELECT 1 FROM {table} x WHERE x.track_id = analysis_state.track_id)"
+            ),
+            params![why, kind, track],
+        )?;
+    }
+    Ok(())
 }
 
 /// Claim the highest-priority queued track and all its queued kinds that have an analyzer.
@@ -498,6 +548,7 @@ fn process(
         None
     };
     let cx = Context { track: t, cancel, db };
+    let mut unsaved = None;
     for a in chosen {
         if cancel.load(Ordering::SeqCst) {
             // [crashproof] paused / stopping: the kinds not run yet go back to the queue
@@ -525,7 +576,7 @@ fn process(
         let ms = t0.elapsed().as_millis() as i64;
         let kind = a.kind().to_string();
         let version = a.version();
-        db.write(|c| {
+        let saved = db.write(|c| {
             match &res {
                 Ok(out) => {
                     store(c, t.id, version, out)?;
@@ -534,6 +585,7 @@ fn process(
                          WHERE track_id = ?1 AND kind = ?2",
                         params![t.id, kind, version, now_ms(), ms, input_hash],
                     )?;
+                    nothing_found(c, Some(t.id))?;
                 }
                 // [crashproof] cancelled (paused for playback, Live mode, quit): back in the queue, not a failure
                 Err(_) if cancel.load(Ordering::SeqCst) => {
@@ -550,9 +602,13 @@ fn process(
                 }
             }
             Ok(())
-        })?;
+        });
+        // The other kinds may still be saved.
+        if let Err(e) = saved {
+            unsaved.get_or_insert(e);
+        }
     }
-    Ok(())
+    unsaved.map_or(Ok(()), Err)
 }
 
 /// Store an analyzer's output (within a write transaction).

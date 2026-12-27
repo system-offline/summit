@@ -493,7 +493,7 @@ fn pause_holds_workers_and_requeues_the_running_track() {
     core.analysis.stop();
     let st = core.analysis.status().unwrap();
     assert!(!st.paused);
-    assert_eq!(st.counts["beatgrid"].get("done"), Some(&1));
+    assert_eq!(st.counts["beatgrid"].get("failed"), Some(&1), "it ran to the end (and found no beat)");
 }
 
 /// [crashproof] The app's API: analysis.pause {on, reason} shows in analysis.status.
@@ -681,4 +681,73 @@ fn a_crash_does_not_kill_the_worker() {
     assert_eq!(failed(), 3);
     assert!(core.analysis.running());
     core.analysis.stop();
+}
+
+fn states(core: &Core) -> Vec<(String, String, Option<String>)> {
+    core.db
+        .read(|c| {
+            let mut st = c.prepare("SELECT kind, status, error FROM analysis_state ORDER BY kind")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+            Ok(v)
+        })
+        .unwrap()
+}
+
+/// P90: a result the database doesn't take has failed and says so; it isn't "running" until the next launch.
+#[test]
+fn a_result_that_cant_be_saved_has_failed() {
+    let (_d, core, _) = setup();
+    core.analysis.register(Arc::new(FakeGrid { version: 1, bpm: 128.0, runs: Default::default() }));
+    core.analysis.register(Arc::new(Silent("structure")));
+    core.db.write(|c| Ok(c.execute_batch("CREATE TRIGGER full BEFORE INSERT ON beatgrids BEGIN SELECT RAISE(ABORT, 'no room'); END")?)).unwrap();
+    core.analysis.enqueue(&[], &["beatgrid".into(), "structure".into()], 0, false).unwrap();
+    core.analysis.start(1);
+    let t0 = std::time::Instant::now();
+    while states(&core).iter().any(|s| s.1 == "queued" || s.1 == "running") && t0.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    core.analysis.stop();
+    let s = states(&core);
+    assert_eq!(s[0].1, "failed", "{s:?}");
+    assert!(s[0].2.as_ref().unwrap().contains("couldn't be saved"), "{s:?}");
+    assert_eq!(s[1].1, "done", "the other kind is still saved: {s:?}");
+}
+
+/// Runs well and finds nothing.
+struct Silent(&'static str);
+impl Analyzer for Silent {
+    fn kind(&self) -> &str {
+        self.0
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn wants_pcm(&self) -> bool {
+        false
+    }
+    fn run(&self, _: Input<'_>, _: &Context<'_>) -> Result<Output, String> {
+        Ok(Output::Nothing)
+    }
+}
+
+/// P95: no beat and no key found is a failure to show, until the song has one from elsewhere.
+#[test]
+fn a_song_without_a_beat_or_key_says_so() {
+    let (_d, core, t) = setup();
+    core.analysis.register(Arc::new(Silent("beatgrid")));
+    core.analysis.register(Arc::new(Silent("key")));
+    core.analysis.enqueue(&[], &["beatgrid".into(), "key".into()], 0, false).unwrap();
+    core.analysis.run_until_empty().unwrap();
+    let s = states(&core);
+    assert!(s.iter().all(|s| s.1 == "failed"), "{s:?}");
+    assert!(s[0].2.as_ref().unwrap().contains("beat") && s[1].2.as_ref().unwrap().contains("key"), "{s:?}");
+    assert_eq!(core.analysis.enqueue_outdated().unwrap(), 0, "the same analysis isn't run on it again and again");
+    assert_eq!(core.analysis.enqueue(&[t], &["key".into()], 0, true).unwrap(), 1, "unless it is asked for");
+    core.analysis.run_until_empty().unwrap();
+    let g = Beatgrid { id: 0, source: String::new(), imported_from: None, analyzer_version: None, is_active: false, bpm: 128.0, first_beat_ms: 0.0, beats_per_bar: 4, markers: vec![], confidence: None, static_grid: None };
+    core.db.write(|c| library::put_grid(c, t, "user", &g)).unwrap();
+    let k = KeyResult { source: String::new(), key: "5A".into(), confidence: None, alternatives: None, analyzer_version: None, is_active: false };
+    core.db.write(|c| library::put_key(c, t, "user", &k)).unwrap();
+    let s = states(&core);
+    assert!(s.iter().all(|s| s.1 == "done" && s.2.is_none()), "{s:?}");
 }

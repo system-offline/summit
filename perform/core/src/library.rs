@@ -673,6 +673,7 @@ pub fn put_grid(c: &Connection, track: i64, source: &str, g: &Beatgrid) -> Resul
     } else if active_src.as_deref() == Some(source) {
         sync_bpm(c, track)?; // the active row itself changed
     }
+    crate::jobs::nothing_found(c, Some(track))?;
     Ok((id, activate || active_src.as_deref() == Some(source)))
 }
 
@@ -824,6 +825,7 @@ pub fn put_key(c: &Connection, track: i64, source: &str, k: &KeyResult) -> Resul
             c.execute("UPDATE tracks SET key_locked = 1 WHERE id = ?", [track])?;
         }
     }
+    crate::jobs::nothing_found(c, Some(track))?;
     Ok(activate)
 }
 
@@ -1210,6 +1212,25 @@ pub fn create_playlist(
     parent: Option<i64>,
     smart: Option<&Value>,
 ) -> Result<i64> {
+    create_playlist_as(c, None, name, kind, parent, smart)
+}
+
+/// [`create_playlist`] with the id a deleted one had (`was`: Undo brings it back), so what remembers playlists by id
+/// still means it. A new playlist may have taken that id since: then this one gets another, and the exports that
+/// remembered the old id follow it.
+pub fn create_playlist_as(
+    c: &Connection,
+    was: Option<i64>,
+    name: &str,
+    kind: &str,
+    parent: Option<i64>,
+    smart: Option<&Value>,
+) -> Result<i64> {
+    let was = was.filter(|&id| id > 0);
+    let free = match was {
+        Some(id) => !c.query_row("SELECT EXISTS (SELECT 1 FROM playlists WHERE id = ?)", [id], |r| r.get::<_, bool>(0))?,
+        None => false,
+    };
     let now = now_ms();
     if kind == "smart" {
         // [library] Refuse rules that don't compile, at the write.
@@ -1221,10 +1242,19 @@ pub fn create_playlist(
         |r| r.get(0),
     )?;
     c.execute(
-        "INSERT INTO playlists (uid, parent_id, kind, name, position, smart, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-        params![new_uid(), parent, kind, name, pos, smart.map(|s| s.to_string()), now, now],
+        "INSERT INTO playlists (id, uid, parent_id, kind, name, position, smart, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        params![was.filter(|_| free), new_uid(), parent, kind, name, pos, smart.map(|s| s.to_string()), now, now],
     )?;
-    Ok(c.last_insert_rowid())
+    let id = c.last_insert_rowid();
+    if let Some(was) = was.filter(|_| !free) {
+        c.execute(
+            "UPDATE export_targets SET settings = json_set(settings, '$.playlists',
+               (SELECT json_group_array(CASE value WHEN ?1 THEN ?2 ELSE value END) FROM json_each(settings, '$.playlists')))
+             WHERE json_valid(settings) AND EXISTS (SELECT 1 FROM json_each(settings, '$.playlists') WHERE value = ?1)",
+            params![was, id],
+        )?;
+    }
+    Ok(id)
 }
 
 /// Update name / parent / position. `expect_version` (optimistic concurrency): fails if someone else changed it.

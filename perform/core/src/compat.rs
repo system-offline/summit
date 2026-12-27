@@ -326,19 +326,21 @@ fn set_origin_field(c: &Connection, id: i64, key: &str, v: &Value) -> Result<()>
     Ok(())
 }
 
-/// `POST /api/playlists` {name, ids, kind, data, folder} → {id, version}.
+/// `POST /api/playlists` {name, ids, kind, data, folder, was?} → {id, version}. `was`: the id it had before it was
+/// deleted (Undo).
 pub fn create_playlist(c: &Connection, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("New Playlist").trim().to_string();
     let parent = folder_id(c, p.get("folder"))?;
     let kind = p.get("kind").and_then(Value::as_str).unwrap_or("playlist");
+    let was = p.get("was").and_then(Value::as_i64);
     if kind == "smart" {
         // [library] {kind: "smart", data: {rules}}
         let rules = p.get("data").and_then(|d| d.get("rules")).cloned().unwrap_or(json!({"v": 1, "root": {"op": "and", "rules": []}}));
-        let id = crate::library::create_playlist(c, &name, "smart", parent, Some(&rules))?;
+        let id = crate::library::create_playlist_as(c, was, &name, "smart", parent, Some(&rules))?;
         c.execute("UPDATE playlists SET version = 1 WHERE id = ?", [id])?;
         return Ok(json!({"id": id, "version": 1}));
     }
-    let id = crate::library::create_playlist(c, &name, "playlist", parent, None)?;
+    let id = crate::library::create_playlist_as(c, was, &name, "playlist", parent, None)?;
     if kind != "playlist" {
         set_origin_field(c, id, "kind", &json!(kind))?;
     }
@@ -419,11 +421,11 @@ pub fn delete_playlist(c: &Connection, id: i64) -> Result<Value> {
     }
 }
 
-/// `POST /api/folders` {name, parent} → {id, name, parent}.
+/// `POST /api/folders` {name, parent, was?} → {id, name, parent}.
 pub fn create_folder(c: &Connection, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("New Folder").trim().to_string();
     let parent = folder_id(c, p.get("parent"))?;
-    let id = crate::library::create_playlist(c, &name, "folder", parent, None)?;
+    let id = crate::library::create_playlist_as(c, p.get("was").and_then(Value::as_i64), &name, "folder", parent, None)?;
     Ok(json!({"id": id, "name": name, "parent": parent}))
 }
 
