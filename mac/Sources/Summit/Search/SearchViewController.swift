@@ -1082,7 +1082,7 @@ extension ShellScreens {
 /// AppKit version of TrackRowList: region dot, title · artist, optional region name and match bar, BPM, heart, ＋ on
 /// hover / selection. Native NSTableView selection (click, ⌘, ⇧, arrows), double-click / Return plays the list from that
 /// row, drag adds the selection, right-click opens the track menu (built at open). Rows draw themselves (one view each).
-@MainActor final class SoundRowsTable: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+@MainActor class SoundRowsTable: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     weak var vc: SearchViewController?
     var showRegion = false
     private let table = SoundRowsTableView()
@@ -1178,8 +1178,9 @@ extension ShellScreens {
         return vc.menu(ids)
     }
 
-    @objc func activate() {
-        let r = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
+    /// A double-click: the row under the pointer. (`clickedRow` still names the last click when a key is pressed later.)
+    @objc func activate() { play(row: table.clickedRow >= 0 ? table.clickedRow : table.selectedRow) }
+    func play(row r: Int) {
         guard tracks.indices.contains(r) else { return }
         vc?.play(tracks[r], in: tracks, label: label)
     }
@@ -1217,10 +1218,10 @@ extension ShellScreens {
     func isSelected(_ r: Int) -> Bool { table.selectedRowIndexes.contains(r) }
 }
 
-@MainActor final class SoundRowsTableView: NSTableView {
+@MainActor class SoundRowsTableView: NSTableView {
     weak var owner: SoundRowsTable?
     override func keyDown(with e: NSEvent) {
-        if e.keyCode == 36 || e.keyCode == 76 { owner?.activate(); return }   // Return plays from the selected row
+        if e.keyCode == 36 || e.keyCode == 76 { owner?.play(row: selectedRow); return }   // Return plays from the selected row
         super.keyDown(with: e)
     }
 }

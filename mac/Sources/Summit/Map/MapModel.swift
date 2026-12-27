@@ -534,25 +534,31 @@ final class MapModel {
         playlists.remove(trackIDs: ids, from: p.id)
     }
 
+    @ObservationIgnored private var searchRun = 0
     /// Search (the top bar's field while the Map is open, or a "search:<q>" route) and highlight the results.
     /// `push: false` (from a route) doesn't add a Back step: the route already is one.
+    /// Only the newest search counts: the answer of an older one may come later.
     func runSearch(_ q: String, push: Bool = true) {
         let q = q.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { if selKind == .search { clearSelection(push: push) }; return }
+        searchRun += 1
+        let run = searchRun
+        guard !q.isEmpty else { searching = false; if selKind == .search { clearSelection(push: push) }; return }
         searching = true
         Task {
-            defer { searching = false }
+            defer { if run == searchRun { searching = false } }
             do {
                 let rev = library.revision
                 var hits = try await library.search(q, mode: app.searchMode, limit: app.searchCount)
                 if library.revision != rev {   // the rows moved while it searched: its row numbers are the old ones
                     hits = try await library.search(q, mode: app.searchMode, limit: app.searchCount)
                 }
+                guard run == searchRun else { return }
                 let idx = hits.map(\.i).filter { $0 < library.tracks.count }
                 if push { select(idx, kind: .search, name: q) } else { setSel(idx, .search, q, nil) }
                 if hits.isEmpty { toasts.show(MapStr.noResults) }
                 if panelCollapsed { panelCollapsed = false }
             } catch {
+                guard run == searchRun else { return }
                 toasts.error(error, prefix: MapStr.couldntSearch)
             }
         }

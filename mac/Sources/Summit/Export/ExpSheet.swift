@@ -68,13 +68,18 @@ struct ExpSheet: View {
         .frame(minWidth: 860, idealWidth: 980, minHeight: 560, idealHeight: 680)
         .background(Tokens.bg)
         .task {
+            ExpModel.shown = m
             await m.load()
             if let shot = Self.shot { m.applyShot(shot) }
         }
         .onDisappear {
             m.stop()
+            if ExpModel.shown === m { ExpModel.shown = nil }
             // [swshell] The export goes on without the sheet (reopening shows it again): say so.
-            if m.running { LiveMode.shared.toasts?.show(L("exp.goesOn", en: "The export goes on in the background. Open Export again to see how far it is; keep the stick plugged in.")) }
+            if m.running {
+                LiveMode.shared.toasts?.show(L("exp.goesOn", en: "The export goes on in the background. Open Export again to see how far it is; keep the stick plugged in."))
+                m.watchWithoutSheet(LiveMode.shared.toasts)
+            }
         }
     }
 
@@ -194,7 +199,7 @@ struct ExpSheet: View {
                 if (m.selectedVolume?.foreignRekordbox ?? false) || (m.plan?.foreign ?? false) {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(Tokens.danger)
-                        Text(L("exp.foreign", en: "This stick already has a rekordbox library Summit didn't make. Exporting replaces its database (its music files stay)."))
+                        Text(L("exp.foreign", en: "The rekordbox library on this stick isn't as Summit left it: rekordbox or a player wrote it. Exporting replaces its databases (a copy is kept on the stick); no music file of it is touched."))
                             .font(Typo.small).foregroundStyle(Tokens.text).fixedSize(horizontal: false, vertical: true)
                         Toggle(L("exp.replace", en: "Replace it"), isOn: $m.replaceForeign).toggleStyle(.checkbox).font(Typo.small)
                     }
@@ -211,10 +216,10 @@ struct ExpSheet: View {
                 Image(systemName: "externaldrive").foregroundStyle(Tokens.muted)
                 Text(v.name)
                 Text(!v.usable ? L("exp.holdsLibrary", en: "your music library is on it: Summit never writes there")
+                     : v.foreignRekordbox ? (v.summitStick ? L("exp.changedStick", en: "changed by rekordbox or a player since Summit wrote it") : L("exp.rbStick", en: "has a rekordbox library"))
                      : v.summitStick ? L("exp.summitStick", en: "Summit stick: updates only what changed")
-                     : v.foreignRekordbox ? L("exp.rbStick", en: "has a rekordbox library")
                      : L("exp.newStick", en: "new"))
-                    .font(Typo.small).foregroundStyle(v.foreignRekordbox && !v.summitStick ? Tokens.danger : Tokens.muted)
+                    .font(Typo.small).foregroundStyle(v.foreignRekordbox ? Tokens.danger : Tokens.muted)
                 Spacer()
             }
             .font(Typo.body(12)).frame(height: Tokens.rowHeight).contentShape(Rectangle())
@@ -224,6 +229,19 @@ struct ExpSheet: View {
     }
 
     var xmlTarget: some View {
+        VStack(alignment: .leading, spacing: Tokens.s2) {
+            xmlRow
+            if m.xmlExists && !m.running {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(m.replaceXML ? Tokens.muted : Tokens.danger)
+                    Text(L("exp.xmlThere", en: "There is already a file with this name.")).font(Typo.small).foregroundStyle(Tokens.text)
+                    Toggle(L("exp.replace", en: "Replace it"), isOn: $m.replaceXML).toggleStyle(.checkbox).font(Typo.small)
+                }
+            }
+        }
+    }
+
+    var xmlRow: some View {
         HStack(spacing: Tokens.s2) {
             Image(systemName: "doc.text").foregroundStyle(Tokens.muted)
             if let p = m.xmlPath {
@@ -350,6 +368,18 @@ struct ExpSheet: View {
                      ? L("exp.noRoom", en: "Not enough space: this needs {n} and {f} is free.", ["n": ExpText.bytes(need), "f": ExpText.bytes(free)])
                      : L("exp.roomAfter", en: "Tight on space: what was taken out is removed before the new songs are copied."))
                     .font(Typo.small).foregroundStyle(r.room == "no" ? Tokens.danger : Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if !dry, let l = r.leftAlone, !l.isEmpty {
+                Text(L("exp.leftAlone", en: "{n} files or analyses on the stick stay: they aren't as Summit left them, so it doesn't delete them.", ["n": l.count]))
+                    .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true).help(l.joined(separator: "\n"))
+            }
+            if !dry, let k = r.replacedKept {
+                Text(L("exp.replacedKept", en: "The databases that were replaced are kept on the stick in {p}.", ["p": k]))
+                    .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if !dry, r.verify?.ok != false, m.volumes.contains(where: { $0.path == r.target }) {
+                Text(L("exp.canEject", en: "Everything is on the stick. Eject it before you pull it out."))
+                    .font(Typo.small).foregroundStyle(Tokens.green)
             }
             if let d = r.playlistsDoubled, !d.isEmpty {
                 Text(L("exp.doubled", en: "Players list a song once per playlist; these have one more than once: {l}", ["l": d.joined(separator: ", ")]))
