@@ -739,7 +739,8 @@ impl Runner {
             let pressed = self.down.remove(&key);
             let exact = self.held.iter().position(|h| h.0 == key);
             if let Some(h) = exact.or_else(|| if pressed || kind == 0xB0 || !self.live { None } else { self.same_button(key) }) {
-                let (_, i, c) = self.held.remove(h);
+                let (k, i, c) = self.held.remove(h);
+                self.down.remove(&k);
                 self.released(&c);
                 let b = self.map.inputs.get(i).filter(|b| key_of(&b.midi) == Ok(key));
                 return (Some(c), b.and_then(|b| b.note.clone()), b.map(|_| i));
@@ -747,8 +748,10 @@ impl Runner {
         } else if kind == 0x90 {
             self.down.insert(key);
             // The pad's last release never came (its mode changed under the finger): that press ends here.
-            if let Some(h) = self.same_pad(key).filter(|&h| self.held[h].0 != key) {
-                let (_, _, c) = self.held.remove(h);
+            // The same for a button of a deck the unit has switched away from (DECK 1/3, 2/4).
+            if let Some(h) = self.same_pad(key).or_else(|| self.under_layer(key)).filter(|&h| self.held[h].0 != key) {
+                let (k, _, c) = self.held.remove(h);
+                self.down.remove(&k);
                 self.released(&c);
                 self.before.push(c);
             }
@@ -788,31 +791,48 @@ impl Runner {
     }
 
     /// The held press of the same pad as `key`: Pioneer units send another message for a pad with SHIFT and in every pad
-    /// mode, the pad's own place in it stays.
+    /// mode, the pad's own place in it stays. And with DECK 1/3 or 2/4 pressed meanwhile, the other deck's channels.
     fn same_pad(&self, key: u16) -> Option<usize> {
         let pad = |k: u16, mask: u16| ((0x97..=0x9E).contains(&(k >> 8)) && k & 0xFF < 0x80).then(|| ((k >> 8) - 0x97) / 2 * 16 + (k & mask));
+        const LAYER: u16 = 2 * 16;
         if self.held.is_empty() || pad(key, 0).is_none() || !self.map.inputs.iter().any(|b| b.action == "app.pad_mode") {
             return None;
         }
-        [0x0F, 0x07].iter().find_map(|&m| self.held.iter().position(|h| pad(h.0, m) == pad(key, m)))
+        [(0x0F, 0), (0x07, 0), (0x0F, LAYER), (0x07, LAYER)].iter().find_map(|&(m, l)| self.held.iter().position(|h| pad(h.0, m) == pad(key, m).map(|p| p ^ l)))
     }
 
-    /// `key` came up without having gone down: SHIFT moved while the button was held, so its press came as another
-    /// message. The held press it belongs to.
+    /// A press of `key` while the same button is held on the deck it shares its place with (1 and 3, 2 and 4): there is
+    /// one such button on the unit, so that press is over and its release never came. Only for a Pioneer unit's own map:
+    /// on another controller the two may be two buttons.
+    fn under_layer(&self, key: u16) -> Option<usize> {
+        if self.held.is_empty() || !self.live || !self.map.id.starts_with("rekordbox-") {
+            return None;
+        }
+        let downs = self.index.get(&key)?;
+        self.held.iter().position(|h| {
+            let was = self.map.inputs.get(h.1).filter(|b| key_of(&b.midi) == Ok(h.0));
+            h.0 & 0xFF == key & 0xFF && was.is_some_and(|w| downs.iter().map(|&i| &self.map.inputs[i]).any(|b| b.action == w.action && layered(b.deck, w.deck)))
+        })
+    }
+
+    /// `key` came up without having gone down: SHIFT moved, or the unit went to its other deck (1/3, 2/4), while the button
+    /// was held, so its press came as another message. The held press it belongs to.
     fn same_button(&self, key: u16) -> Option<usize> {
         if self.held.is_empty() {
             return None;
         }
         self.same_pad(key).or_else(|| {
-            let twins = |a: &Binding, b: &Binding| {
+            let twins = |a: &Binding, b: &Binding, layer: bool| {
                 let both = |x: &str, y: &str| (a.action == x && b.action == y) || (a.action == y && b.action == x);
-                a.deck == b.deck
+                (if layer { layered(a.deck, b.deck) } else { a.deck == b.deck })
                     && ((a.action == b.action && a.params == b.params) || both("deck.cue", "deck.start") || both("deck.slip_reverse", "deck.reverse_toggle"))
             };
             let ups = self.index.get(&key)?;
-            self.held.iter().position(|h| {
-                let down = self.map.inputs.get(h.1).filter(|b| key_of(&b.midi) == Ok(h.0));
-                down.is_some_and(|d| ups.iter().any(|&u| twins(d, &self.map.inputs[u])))
+            [false, true].into_iter().find_map(|layer| {
+                self.held.iter().position(|h| {
+                    let down = self.map.inputs.get(h.1).filter(|b| key_of(&b.midi) == Ok(h.0));
+                    down.is_some_and(|d| ups.iter().any(|&u| twins(d, &self.map.inputs[u], layer)))
+                })
             })
         })
     }
@@ -1664,6 +1684,11 @@ pub(crate) fn widen(deck: u8, ds: &crate::state::DeckSnap, ranges: &[f64]) -> Op
         v.push(Command::SyncMode { deck, on: true }); // (the tempo master's SYNC stays lit; a new range takes it off)
     }
     Some(v)
+}
+
+/// Two of the unit's decks that share one set of controls: 1 and 3, 2 and 4.
+fn layered(a: Option<u8>, b: Option<u8>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| a ^ 2 == b)
 }
 
 /// What lets go of a press that holds something.

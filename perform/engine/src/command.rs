@@ -296,6 +296,50 @@ impl Command {
         }
     }
 
+    /// A press that is only meant for the moment it is made: seconds later, after the sound has stood still, it would
+    /// start, stop or move something nobody asks for any more. Not releases, and nothing that says how a control stands
+    /// or a setting is to be. `screen`: only what comes from a hand there (the app itself sends plays, seeks and loops).
+    /// (Runs on the audio thread.)
+    pub fn goes_stale(&self, screen: bool) -> bool {
+        use crate::stems::StemAction;
+        use Command::*;
+        match *self {
+            TogglePlay { .. } | Cue { down: true, .. } | Jog { .. } | BeatJump { .. } | LoopIn { .. } | LoopOut { .. } | Reloop { .. } | CallCue { .. }
+            | Hotcue { action: HotcueAction::Trigger, .. } | FxPad { down: true, .. } | SamplerPad { down: true, .. } => true,
+            Play { .. } | Seek { .. } | Sync { .. } | Eject { .. } | Reverse { on: true, .. } | SlipReverse { on: true, .. } | FxFreeze { on: true, .. }
+            | BuildHold { .. } | FxBeatStep { .. } | FxKindStep { .. } | FxChannelStep { .. } | FxBandToggle { .. }
+            | Hotcue { action: HotcueAction::Set, seconds: None, .. } | MemoryCue { seconds: None, .. }
+            | Stem { action: StemAction::Toggle, .. } | StemPart { action: StemAction::Toggle, .. } => !screen,
+            Loop { beats, .. } => !screen && beats != 0.0,
+            _ => false,
+        }
+    }
+
+    /// Both say where the same fader or knob stands: only the newer one counts.
+    pub fn same_level(&self, o: &Command) -> bool {
+        use Command::*;
+        match (*self, *o) {
+            (Volume { deck: a, .. }, Volume { deck: b, .. })
+            | (Pitch { deck: a, .. }, Pitch { deck: b, .. })
+            | (Filter { deck: a, .. }, Filter { deck: b, .. })
+            | (Trim { deck: a, .. }, Trim { deck: b, .. })
+            | (Colour { deck: a, .. }, Colour { deck: b, .. })
+            | (Build { deck: a, .. }, Build { deck: b, .. })
+            | (FxDepth { unit: a, .. }, FxDepth { unit: b, .. })
+            | (FxParam { unit: a, .. }, FxParam { unit: b, .. })
+            | (FilterKnob { knob: a, .. }, FilterKnob { knob: b, .. })
+            | (SamplerLevel { slot: a, .. }, SamplerLevel { slot: b, .. }) => a == b,
+            (Eq { deck: a, band: x, .. }, Eq { deck: b, band: y, .. }) => a == b && x == y,
+            (ColourParam { kind: a, .. }, ColourParam { kind: b, .. }) => a == b,
+            (Crossfader { .. }, Crossfader { .. })
+            | (MasterVolume { .. }, MasterVolume { .. })
+            | (HeadphoneVolume { .. }, HeadphoneVolume { .. })
+            | (CueMix { .. }, CueMix { .. })
+            | (SamplerVolume { .. }, SamplerVolume { .. }) => true,
+            _ => false,
+        }
+    }
+
     pub fn from_json(s: &str) -> Result<Command, String> {
         let mut c: Command = serde_json::from_str(s).map_err(|e| format!("bad command: {e}"))?;
         // [perf] JSON clients (the app, Android, saved scripts) may send the legacy master 4.

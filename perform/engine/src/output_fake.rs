@@ -6,15 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::output::{write_frame, CoreSlot, DeviceEntry, OutputShared};
+use crate::output::{write_frame, DeviceEntry, Seat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FakeOpen {
     Works,
     /// Listed, but opening it fails.
     Refuses,
-    /// Opens, but never asks for audio.
+    /// Opens, but never asks for audio. (Set while it plays: it stops asking.)
     Silent,
+    /// Opening it doesn't come back, until it is set to something else.
+    Stalls,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +52,7 @@ struct State {
     devices: Vec<FakeDevice>,
     default: Option<String>,
     list_fails: bool,
+    hung: bool,
     resume_fails: bool,
     log: Vec<FakeEvent>,
     /// Loudest sample played, per device.
@@ -117,6 +120,25 @@ impl FakeRig {
     pub fn set_resume_fails(&self, on: bool) {
         self.st().resume_fails = on;
     }
+    /// The whole sound system doesn't answer, for as long as this is on.
+    pub fn set_hung(&self, on: bool) {
+        self.st().hung = on;
+    }
+    pub(crate) fn hang(&self) {
+        while self.st().hung {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    /// What opening `uid` comes to, once it answers.
+    pub(crate) fn answer(&self, uid: &str) -> FakeOpen {
+        loop {
+            match self.device(uid).map(|d| d.open) {
+                Some(FakeOpen::Stalls) => std::thread::sleep(Duration::from_millis(2)),
+                Some(o) => return o,
+                None => return FakeOpen::Refuses,
+            }
+        }
+    }
     pub fn log(&self) -> Vec<FakeEvent> {
         self.st().log.clone()
     }
@@ -169,12 +191,15 @@ impl FakeStream {
     pub fn open(
         rig: Arc<FakeRig>,
         dev: FakeDevice,
-        core: Arc<CoreSlot>,
-        shared: Arc<OutputShared>,
+        seat: Seat,
         plan: (Option<usize>, Option<usize>),
         frames: usize,
     ) -> Result<FakeStream, String> {
-        if dev.open == FakeOpen::Refuses {
+        let open = rig.answer(&dev.uid);
+        if seat.gone() {
+            return Err("another output was chosen meanwhile".into());
+        }
+        if open == FakeOpen::Refuses {
             rig.note(FakeEvent::Refused(dev.uid.clone()));
             return Err("the device refused to open (fake)".into());
         }
@@ -187,30 +212,32 @@ impl FakeStream {
                 let ch = d.channels.max(1) as usize;
                 let (mut ph, mut ms, mut out) = (vec![0f32; 2 * frames], vec![0f32; 2 * frames], vec![0f32; ch * frames]);
                 let mut clk = crate::health::CallbackClock::new(d.rate);
+                let health = seat.shared.health.clone();
                 while !s.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_secs_f64(frames as f64 / d.rate as f64));
+                    let mut open = open;
                     match r.device(&d.uid) {
                         None => {
-                            shared.request_reopen("stream error: device not available (fake)");
+                            seat.error("stream error: device not available (fake)");
                             return;
                         }
                         Some(now) if now.rate != d.rate => {
-                            shared.request_reopen("stream error: the device's sample rate changed (fake)");
+                            seat.error("stream error: the device's sample rate changed (fake)");
                             return;
                         }
-                        _ => {}
+                        Some(now) => open = now.open,
                     }
-                    if p.load(Ordering::SeqCst) || d.open == FakeOpen::Silent {
+                    if p.load(Ordering::SeqCst) || open == FakeOpen::Silent || !seat.live() {
                         continue;
                     }
-                    clk.begin(&shared.health, None, frames);
-                    match core.take() {
+                    clk.begin(&health, None, frames);
+                    match seat.take() {
                         Some(mut c) => {
                             let l = r.device(&d.uid).map(|d| d.latency).unwrap_or_default();
                             c.set_device_latency((!l.is_zero()).then_some(l.as_secs_f64()));
                             c.render_split(&mut ph, &mut ms)
                         }
-                        None => clk.starved(&shared.health),
+                        None => clk.starved(&health),
                     }
                     let mut peak = 0f32;
                     for f in 0..frames {
@@ -218,7 +245,7 @@ impl FakeStream {
                         write_frame(o, plan, [ph[2 * f], ph[2 * f + 1]], [ms[2 * f], ms[2 * f + 1]]);
                         peak = o.iter().fold(peak, |a, x| a.max(x.abs()));
                     }
-                    clk.end(&shared.health);
+                    clk.end(&health);
                     let mut st = r.st();
                     let e = st.peak.entry(d.uid.clone()).or_insert(0.0);
                     *e = e.max(peak);

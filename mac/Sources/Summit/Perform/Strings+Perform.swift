@@ -36,7 +36,11 @@ enum PerfS {
     }
     static var noSoundOutput: String { t("noSoundOutput", "No sound output") }
     static func engineFailed(_ e: String) -> String { t("engineFailed", "The audio engine didn't start: {e}. Check System Settings › Sound, then press Start audio.", ["e": e]) }
-    static func noOutput(_ e: String) -> String { t("noOutput", "No sound card: {e}. Decks play silently. Check System Settings › Sound, then Stop audio and Start audio.", ["e": e]) }
+    static func noOutput(_ e: String) -> String {
+        // [stall] The engine: "X is taking long to open" (output.rs, SLOW): it goes on trying by itself.
+        e.contains("taking long to open") ? t("outputSlow", "{e}. The decks run without sound until it answers. To go on now, pick another output at the top.", ["e": e])
+            : t("noOutput", "No sound card: {e}. Decks play silently. Check System Settings › Sound, then Stop audio and Start audio.", ["e": e])
+    }
     static var dismiss: String { t("dismiss", "Dismiss") }
     static var noController: String { t("noController", "No controller") }
     static var controllerButtonHelp: String { t("controllerButtonHelp", "Show or hide the controller panel (Hercules DJControl MIX: connection, pairing, what each button did)") }
@@ -403,6 +407,7 @@ enum PerfS {
     static var masterBadgeHelp: String { t("masterBadgeHelp", "This deck is the tempo master: synced decks follow its tempo fader") }
     static var jumpTitle: String { t("jumpTitle", "JUMP") }
     static func jumpBackHelp(_ n: String) -> String { t("jumpBackHelp", "Beat jump back {n} beats (stays on the beat). Controller: ◀◀ / pads in Beat Jump mode", ["n": n]) }
+    static func jumpPastEnd(_ d: Int) -> String { t("jumpPastEnd", "Deck {d}: jump ignored, it would go past the end of the track", ["d": deck(d)]) }
     static func jumpFwdHelp(_ n: String) -> String { t("jumpFwdHelp", "Beat jump forward {n} beats (stays on the beat). Controller: ▶▶ / pads in Beat Jump mode", ["n": n]) }
     static var jumpSizeHelp: String { t("jumpSizeHelp", "Beat jump size in beats: click to change, right-click to pick") }
     static func jumpBeats(_ n: String) -> String { t("jumpBeats", "{n} beats", ["n": n]) }

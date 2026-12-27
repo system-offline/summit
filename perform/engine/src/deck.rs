@@ -1439,6 +1439,8 @@ impl Deck {
 
     /// Jump by `beats` (±) of this deck's grid; 120 BPM without one. In a loop, the loop moves by that much and
     /// goes on from the same place in it (CDJ, XDJ-AZ: Loop Move); past either end of the track it stays.
+    /// A jump that would land at or past the end is ignored, playing or paused: it stopped the deck, dead air. The same
+    /// where only the song under a slip action would get there: it stopped as soon as the action ended.
     pub fn beat_jump(&mut self, beats: f64) {
         if self.loaded() {
             let p = self.target_pos();
@@ -1456,6 +1458,10 @@ impl Deck {
                 return;
             }
             let to = self.beats_from(p, beats);
+            let end = self.frames() - 0.01 * self.sr; // (nothing to hear from there on, as for a cue)
+            if to > p && (to >= end || self.slip_pos.is_some_and(|s| s + (to - p) >= end)) {
+                return;
+            }
             self.leave_loop_for(to);
             self.move_song(to - p);
         }

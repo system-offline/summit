@@ -107,6 +107,42 @@ extension UIQA {
         }
     }
 
+    /// P3: a beat jump past the end (key and pad) is ignored: the deck plays on, and the screen says why nothing happened.
+    @Test func aBeatJumpPastTheEndIsIgnoredAndSaysSo() async throws {
+        try await Self.withLibrary { h, app, m, _ in
+            await Self.load(h, m, "t0", 0)
+            let e = try #require(m.engine)
+            m.togglePlay(0)
+            await Self.wait(h) { m.decks[0].playing }
+            for jump in [{ m.beatJump(0, 1) }, { m.padJump(0, 8) }] {
+                m.jumpBeats[0] = 512
+                e.trySend(.seek(deck: 0, seconds: e.snapshot().deck(0).duration - 3))
+                await Self.wait(h, 0.4) { false }
+                app.toasts.dismiss()
+                let shakes = m.shake[0], at = e.snapshot().deck(0).position
+                jump()
+                await Self.wait(h, 0.4) { false }
+                let now = e.snapshot().deck(0)
+                #expect(now.isPlaying && now.position - at < 1, "from \(at) to \(now.position)")
+                #expect(m.shake[0] == shakes + 1 && app.toasts.current?.message == PerfS.jumpPastEnd(0))
+            }
+            // One that fits says nothing.
+            e.trySend(.seek(deck: 0, seconds: 1)); await Self.wait(h, 0.3) { false }
+            app.toasts.dismiss()
+            m.padJump(0, 1)
+            await Self.wait(h, 0.3) { false }
+            #expect(app.toasts.current == nil)
+        }
+    }
+
+    /// P29: an output whose driver doesn't answer: the bar says which one, and what to do (not "no sound card").
+    @Test func aSlowOutputIsNamed() {
+        let c = AudioOutputChoice(uid: "usb:1", name: "DDJ-FLX10")
+        let said = PerfS.noOutput(AudioOutputLogic.named("usb:1 is taking long to open", choice: c) ?? "")
+        #expect(said.hasPrefix("DDJ-FLX10 is taking long to open. The decks run without sound") && said.contains("pick another output"))
+        #expect(PerfS.noOutput("no default output device").hasPrefix("No sound card: no default output device."))
+    }
+
     /// D11: the message says "Hot cue A cleared": its Undo brings A back, not whatever was done last.
     @Test func undoOnAClearedPadRestoresThatPad() async throws {
         try await Self.withLibrary { h, app, m, _ in

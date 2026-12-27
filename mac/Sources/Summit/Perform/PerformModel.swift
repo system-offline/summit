@@ -410,7 +410,8 @@ final class PerformModel {
 
     // MARK: engine lifecycle
 
-    /// Start the engine if it isn't running (first visit; Start audio; loading a track).
+    /// Start the engine if it isn't running (first visit; Start audio; loading a track). It doesn't wait for the sound
+    /// device: one that takes longer than a moment is opened while the decks run without sound, and `output.error` says so.
     func startAudio() {
         guard engine == nil else { return }
         if let p = pendingEngine {   // [warmups] a background start is under way: take its engine (one device open)
@@ -1025,7 +1026,8 @@ final class PerformModel {
         let o = st.output
         let out = PerformOutputInfo(device: o.device, sampleRate: st.sampleRate, bufferFrames: o.bufferFrames,
                              deviceSampleRate: o.deviceSampleRate, resampling: o.resampling, switches: o.switches,
-                             lastEvent: AudioOutputLogic.named(o.lastEvent, choice: AudioOutputModel.shared.choice), error: o.error, bufferNote: o.bufferNote,
+                             lastEvent: AudioOutputLogic.named(o.lastEvent, choice: AudioOutputModel.shared.choice),
+                             error: AudioOutputLogic.named(o.error, choice: AudioOutputModel.shared.choice), bufferNote: o.bufferNote,
                              load: ((frame?.load ?? 0) * 100).rounded() / 100, loadMax: ((frame?.loadMax ?? 0) * 100).rounded() / 100,   // [zerocopy] from the frame
                              uid: o.uid, fallback: AudioOutputLogic.named(o.fallback, choice: AudioOutputModel.shared.choice), masterPair: o.masterPair, phonesPair: o.phonesPair)   // [audioout]
         // [uifix] Publish only a real change: the load jitters around a rounding step 4× a second, which re-rendered the
@@ -1551,9 +1553,18 @@ final class PerformModel {
     func beatJump(_ d: Int, _ direction: Double) {
         guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let engine else { refuse(d, PerfS.audioOffHint); return }
-        let beats = direction * jumpBeats[d]
+        let beats = direction * jumpBeats[d], past = jumpsPastEnd(engine.snapshot().deck(d), beats)
         do { try engine.send(json: #"{"type":"beat_jump","deck":\#(d),"beats":\#(beats)}"#) }
-        catch { toasts?.error(PerfS.commandRefused) }
+        catch { toasts?.error(PerfS.commandRefused); return }
+        if past { refuse(d, PerfS.jumpPastEnd(d)) }
+    }
+
+    /// The engine ignores a beat jump (or a loop moved) past the end of the track: this one is such a jump.
+    func jumpsPastEnd(_ f: DeckFrame, _ beats: Double) -> Bool {
+        guard f.isLoaded, beats > 0, f.duration > 0 else { return false }
+        let by = beats * (f.beatLength ?? 0.5), at = f.position(at: Engine.hostTime())
+        if let l = f.loop, at >= l.start, at < l.end { return l.end + by > f.duration }
+        return max(at, f.slipPosition ?? 0) + by >= f.duration - 0.01
     }
 
     func cycleJump(_ d: Int) {
