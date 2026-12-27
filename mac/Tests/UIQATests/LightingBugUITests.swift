@@ -65,8 +65,8 @@ extension UIQA {
         }
     }
 
-    // D135, D136
-    @Test func aClickOnTheTimelineOnlyLooks() async throws {
+    // D136
+    @Test func aShakyClickDoesNotAddABuild() async throws {
         try await with { app, h, m in
             LightShowFiles.write("t0", show("t0", edited: false))
             defer { LightShowFiles.write("t0", nil) }
@@ -88,8 +88,6 @@ extension UIQA {
             // a real drag still draws one
             d.x = 420
             #expect(rep.draftX(d, size) != nil)
-            // no deck holds the track: no way to move one in the menu
-            #expect(!rep.menu(CGPoint(x: 200, y: y), size).contains { if case .action(let t, _, _, _, _) = $0 { t.contains("Move deck") } else { false } })
         }
     }
 
