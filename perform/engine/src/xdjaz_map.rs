@@ -287,17 +287,22 @@ impl AzMapper {
     pub fn map(&mut self, msg: &[u8], snap: &Snapshot) -> (Vec<Command>, Option<String>) {
         let (kind, ch, d1) = (msg[0] & 0xF0, msg[0] & 0x0F, msg.get(1).copied().unwrap_or(0));
         let pad = (d1 / 0x13) as usize + if ch >= 9 { 4 } else { 0 };
+        let press = kind == 0x90 && msg.get(2).is_some_and(|v| *v > 0);
+        if matches!(kind, 0x80 | 0x90) && ch < 4 && matches!(d1, 0x01 | 0x20 | 0x48 | 0x3F) {
+            return self.map_held(msg, press, snap);
+        }
         if !matches!(kind, 0x80 | 0x90) || !(5..=12).contains(&ch) || pad >= 8 {
             return self.map_message(msg, snap);
         }
-        // A pad: its press ends when it comes up, whichever message that is by then (SHIFT, another pad mode).
-        let press = kind == 0x90 && msg.get(2).is_some_and(|v| *v > 0);
-        let up = self.pad_down[((ch - 5) % 4) as usize][pad].take();
+        // A pad: its press ends when it comes up, whichever message that is by then (SHIFT, another pad mode, the unit's
+        // other deck: 1/3, 2/4).
+        let deck = ((ch - 5) % 4) as usize;
+        let up = self.pad_down[deck][pad].take().or_else(|| self.pad_down[deck ^ 2][pad].take());
         match (up, press) {
             (Some(c), false) => (vec![c], Some("pad: let go".into())),
             (up, _) => {
                 let (mut v, note) = self.map_message(msg, snap);
-                self.pad_down[((ch - 5) % 4) as usize][pad] = v.iter().find_map(|c| match *c {
+                self.pad_down[deck][pad] = v.iter().find_map(|c| match *c {
                     Command::FxPad { unit, deck, kind, beats, part, down: true } => Some(Command::FxPad { unit, deck, kind, beats, part, down: false }),
                     Command::BuildHold { deck, .. } => Some(Command::BuildRelease { deck }),
                     Command::SamplerPad { slot, down: true, deck } => Some(Command::SamplerPad { slot, down: false, deck }),
@@ -307,6 +312,28 @@ impl AzMapper {
                 (v, note)
             }
         }
+    }
+
+    /// CUE, the platter and SHIFT of decks 1/3 and 2/4 are one control on the unit. Its other deck chosen while one is
+    /// held: the release is the held one's, and a new press ends the one whose release never came.
+    fn map_held(&mut self, msg: &[u8], press: bool, snap: &Snapshot) -> (Vec<Command>, Option<String>) {
+        let (deck, d1) = (msg[0] & 0x0F, msg[1]);
+        let other = deck ^ 2;
+        let holds = |m: &Self, d: u8| match d1 {
+            0x01 => m.held.contains(&Command::Cue { deck: d, down: false }),
+            0x3F => m.shift[d as usize],
+            _ => m.touch[d as usize],
+        };
+        if !holds(self, other) || (!press && holds(self, deck)) {
+            return self.map_message(msg, snap);
+        }
+        let (mut v, note) = self.map_message(&[0x90 | other, d1, 0], snap);
+        if !press {
+            return (v, note);
+        }
+        let (down, note) = self.map_message(msg, snap);
+        v.extend(down);
+        (v, note)
     }
 
     fn map_message(&mut self, msg: &[u8], snap: &Snapshot) -> (Vec<Command>, Option<String>) {
