@@ -70,9 +70,9 @@ fn fnv(s: &str) -> u64 {
 /// with that example; if this fails after touching `energy/`, the High show is no longer the
 /// show as it was.
 const GOLDEN: &[(&str, u64, u64, u64)] = &[
-    ("club", 1, 0x2d2004865c2c26eb, 0x2905a7db44ad375a),
-    ("club", 7, 0x1aa065ef3b66e87b, 0x49b494646e37e68e),
-    ("club", 48213, 0x9c2d1f0dbe3d0751, 0x5d7697c09d005d34),
+    ("club", 1, 0x372e1e205fb8a720, 0xac21239dd928d484),
+    ("club", 7, 0x42d097ad603fa531, 0x4598c7ebf8b99fde),
+    ("club", 48213, 0x7a70f32bcfa924a5, 0xa51466172e33b764),
 ];
 
 #[test]

@@ -352,13 +352,22 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                     Some(c)
                 }
                 Var::Groove if p.movement >= 0.55 && kicks >= 2.0 && e - s >= 32.0 => {
-                    let fam = if inward { Family::SideColumns } else { Family::Chevron3 };
+                    let dir_roll = h(seed, 30 + si as u64);
+                    let fam = if dir_roll < 0.25 {
+                        Family::Chase
+                    } else if dir_roll < 0.50 {
+                        Family::Bounce
+                    } else if inward {
+                        Family::SideColumns
+                    } else {
+                        Family::Chevron3
+                    };
                     let mut f = SweepFx::preset(fam);
                     f.step_beats = if p.movement >= 0.75 { 2.0 } else { 4.0 };
-                    f.tail = 0.0;
+                    f.tail = if matches!(fam, Family::Chase | Family::Bounce) { 0.5 } else { 0.0 };
                     f.floor = 0.0;
                     f.colors = if answer.is_empty() { vec![] } else { answer.clone() };
-                    whys.push(format!("mirror sweeps: calm {} every {} beats", fam.name().0.to_lowercase(), f.step_beats));
+                    whys.push(format!("groove sweep: {} every {} beats", fam.name().0.to_lowercase(), f.step_beats));
                     Some(super::sweep_cue(s, e, c0, level, f))
                 }
                 _ => None,

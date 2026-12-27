@@ -366,3 +366,47 @@ fn peak_chases_under_flash_limit_never_walk_continuous_sweeps() {
     assert!(seen_sweeps > 0, "expected continuous sweeps across 20 club seeds");
     assert!(seen_pairs > 0, "expected PairLadder/PairDrop in drops across 20 club seeds");
 }
+
+#[test]
+fn grooves_emit_unmirrored_directional_lr_sweeps() {
+    use perform_lighting::motion::Shape;
+    use perform_lighting::SectionKind;
+
+    let mut total_groove = 0usize;
+    let mut directional_lr = 0usize;
+    for seed in 1..=20u64 {
+        let s = gen(|p| p.seed = seed);
+        for sec in s.sections.iter().filter(|sec| matches!(sec.kind, SectionKind::Verse | SectionKind::Chorus)) {
+            for tr in s.tracks.iter().filter(|t| t.group == "wedges") {
+                for c in tr.cues.iter().filter(|c| c.start >= sec.start - 1e-6 && c.end <= sec.end + 1e-6) {
+                    if let Some(Effect::Motion(fx)) = &c.effect {
+                        total_groove += 1;
+                        if !fx.mirror
+                            && matches!(
+                                fx.shape,
+                                Shape::PingPong
+                                    | Shape::Comet
+                                    | Shape::Wave
+                                    | Shape::Fill
+                                    | Shape::ScanBeam
+                                    | Shape::DiagonalSlash
+                                    | Shape::TriadStep
+                                    | Shape::CrossX
+                                    | Shape::ColourSweep
+                            )
+                        {
+                            directional_lr += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(total_groove > 0, "expected motion cues in verses/choruses");
+    let share = directional_lr as f32 / total_groove as f32;
+    assert!(
+        share >= 0.25,
+        "expected >= 25% unmirrored directional L↔R sweeps in verses/choruses across 20 seeds, got {directional_lr}/{total_groove} ({:.1}%)",
+        100.0 * share
+    );
+}

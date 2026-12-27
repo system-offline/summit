@@ -413,6 +413,26 @@ pub struct Director {
     /// and Drop 3 differs from Drop 2.
     drop_history: std::cell::Cell<[(usize, Option<Move>); 6]>,
     drop_count: std::cell::Cell<usize>,
+    /// Track character from `motif::Profile` used to weight and shape directional L↔R sweeps.
+    smooth: bool,
+    gritty: bool,
+    bpm: f32,
+}
+
+/// True for moves that produce genuine horizontal L↔R / R↔L stage traversal when unmirrored.
+fn is_directional(mv: Move) -> bool {
+    matches!(
+        mv,
+        Move::PingPong
+            | Move::Comet
+            | Move::Wave
+            | Move::Fill
+            | Move::ScanBeam
+            | Move::DiagonalSlash
+            | Move::TriadStep
+            | Move::CrossX
+            | Move::ColourSweep
+    )
 }
 
 fn h01(seed: u64, a: u64, b: u64) -> f32 {
@@ -503,40 +523,61 @@ impl Director {
         use crate::motif::Shape as S;
         let half = prof.pulse == Pulse::HalfTime;
         let driving = prof.pulse == Pulse::Driving;
-        // Curated Dog Blood / Justice architectural pools drawn from the 39-move pool, seeded by track.
+        let smooth_track = prof.smooth() || matches!(prof.pulse, Pulse::HalfTime | Pulse::Swung);
+        let gritty_track = prof.gritty() || driving;
+        let slow_bpm = a.bpm < 115.0;
+        let w_smooth = if smooth_track || slow_bpm { 1.35 } else { 0.85 };
+        let w_sharp = if gritty_track && !slow_bpm { 1.35 } else if slow_bpm { 0.45 } else { 0.85 };
+        // Curated groove/travel pools: every motif shape includes ~35-45% true directional L↔R sweeps
+        // weighted toward smooth rolling waves on smooth/slow tracks and sharp cuts on gritty/driving tracks.
         let travel: Vec<(Move, f32)> = match m.shape {
             S::Linear => vec![
-                (Move::PingPong, 1.0 + 0.3 * half as u8 as f32),
-                (Move::Comet, 0.7 + 0.4 * driving as u8 as f32),
-                (Move::DiagonalSlash, 1.0),
-                (Move::ScanBeam, 0.9),
-                (Move::TriadStep, 0.85),
-                (Move::SideColumns, 0.8),
-                (Move::LowFloor, 0.75),
-                (Move::MatrixGrid, 0.8),
-                (Move::CrossX, 0.7),
+                (Move::PingPong, 1.0 * w_smooth + 0.3 * half as u8 as f32),
+                (Move::Comet, 0.85 + 0.4 * driving as u8 as f32),
+                (Move::Wave, 0.9 * w_smooth),
+                (Move::Fill, 0.7 * w_smooth),
+                (Move::DiagonalSlash, 0.95 * w_sharp),
+                (Move::ScanBeam, 0.9 * w_sharp),
+                (Move::TriadStep, 0.8 * w_sharp),
+                (Move::SideColumns, 0.7),
+                (Move::LowFloor, 0.65),
+                (Move::MatrixGrid, 0.7),
+                (Move::CrossX, 0.65 * w_sharp),
             ],
             S::CentreOut => vec![
-                (Move::CentreOut, 1.0),
-                (Move::PairLadder, 1.0),
-                (Move::Chevron3, 0.95),
-                (Move::Mirror, 0.8),
-                (Move::MatrixGrid, 0.9),
-                (Move::LowFloor, 0.8),
-                (Move::SideColumns, 0.85),
-                (Move::VerticalJets, 0.8),
-                (Move::ExpandCut, 0.75),
-            ],
-            S::EdgesIn => vec![
-                (Move::OutsideIn, 1.0),
-                (Move::PairDrop, 1.0),
-                (Move::Mirror, 0.9),
-                (Move::SideColumns, 0.95),
-                (Move::Chevron3, 0.9),
-                (Move::ConvergeFlash, 0.8),
+                (Move::CentreOut, 0.95),
+                (Move::PairLadder, 0.9),
+                (Move::Chevron3, 0.85),
+                (Move::Mirror, 0.65),
                 (Move::MatrixGrid, 0.8),
                 (Move::LowFloor, 0.75),
-                (Move::PingPong, 0.4),
+                (Move::SideColumns, 0.75),
+                (Move::VerticalJets, 0.7),
+                (Move::ExpandCut, 0.65),
+                (Move::PingPong, 0.95 * w_smooth),
+                (Move::Comet, 0.85),
+                (Move::Wave, 0.8 * w_smooth),
+                (Move::Fill, 0.6 * w_smooth),
+                (Move::ScanBeam, 0.75 * w_sharp),
+                (Move::DiagonalSlash, 0.75 * w_sharp),
+                (Move::TriadStep, 0.6 * w_sharp),
+            ],
+            S::EdgesIn => vec![
+                (Move::OutsideIn, 0.95),
+                (Move::PairDrop, 0.9),
+                (Move::Mirror, 0.75),
+                (Move::SideColumns, 0.85),
+                (Move::Chevron3, 0.8),
+                (Move::ConvergeFlash, 0.7),
+                (Move::MatrixGrid, 0.7),
+                (Move::LowFloor, 0.65),
+                (Move::PingPong, 0.95 * w_smooth),
+                (Move::Comet, 0.85),
+                (Move::Wave, 0.8 * w_smooth),
+                (Move::Fill, 0.6 * w_smooth),
+                (Move::ScanBeam, 0.75 * w_sharp),
+                (Move::DiagonalSlash, 0.75 * w_sharp),
+                (Move::TriadStep, 0.6 * w_sharp),
             ],
         };
         // High-impact drop opening pools (always bright & energetic on phrase 0, never ultra-dark)
@@ -645,7 +686,18 @@ impl Director {
         // with the sweeps (and bounce) switched off, the waves carry the grooves and drops
         let soft = [(Move::Wave, 1.0), (Move::Fill, 0.8)];
         let groove = pick(&travel, &on, &[], seed, 1).or_else(|| pick(&any, &on, &[], seed, 1)).or_else(|| pick(&soft, &on, &[], seed, 1));
-        let groove_2 = pick(&travel, &on, &[groove], seed, 11).or_else(|| pick(&calm_pool, &on, &[groove], seed, 11)).or(groove);
+        // Contrast groove_2 against groove: if groove is centered, prefer a directional L↔R sweep for groove_2.
+        let groove_2 = {
+            let contrast_pool: Vec<(Move, f32)> = if groove.is_some_and(|g| !is_directional(g)) {
+                travel.iter().copied().filter(|(mv, _)| is_directional(*mv)).collect()
+            } else {
+                travel.iter().copied().filter(|(mv, _)| groove.is_none_or(|g| mv.picture() != g.picture())).collect()
+            };
+            pick(&contrast_pool, &on, &[groove], seed, 11)
+                .or_else(|| pick(&travel, &on, &[groove], seed, 11))
+                .or_else(|| pick(&calm_pool, &on, &[groove], seed, 11))
+                .or(groove)
+        };
         let drop = pick(&big, &on, &[groove], seed, 2).or_else(|| pick(&any, &on, &[groove], seed, 2)).or_else(|| pick(&soft, &on, &[groove], seed, 2));
         // Drop 2 MUST differ from Drop 1 (preferring a different visual picture as well)
         let drop_2 = {
@@ -722,6 +774,9 @@ impl Director {
             why,
             drop_history: std::cell::Cell::new([(usize::MAX, None); 6]),
             drop_count: std::cell::Cell::new(0),
+            smooth: smooth_track,
+            gritty: gritty_track,
+            bpm: a.bpm as f32,
         })
     }
 
@@ -746,6 +801,9 @@ impl Director {
             once: false,
             drop_history: std::cell::Cell::new([(usize::MAX, None); 6]),
             drop_count: std::cell::Cell::new(0),
+            smooth: false,
+            gritty: false,
+            bpm: 128.0,
         }
     }
 
@@ -1020,8 +1078,11 @@ impl Director {
             ],
             _ => &[
                 Move::PingPong,
+                Move::Comet,
                 Move::Fill,
                 Move::Wave,
+                Move::DiagonalSlash,
+                Move::TriadStep,
                 Move::Mirror,
                 Move::Answer,
                 Move::LowFloor,
@@ -1114,9 +1175,11 @@ impl Director {
         let v = x.var;
         let [main, k, acc] = x.pal;
         let peak = matches!(v.kind, VarKind::Statement | VarKind::Escalated) && !self.en.calm_peaks; // [energy]
+        let is_drop = x.kind == SectionKind::Drop;
         let calm = matches!(v.kind, VarKind::Sparse | VarKind::Afterimage | VarKind::Resolve) || (v.kind == VarKind::Groove && !x.has_kick && x.energy < 0.45);
         let slow = matches!(v.kind, VarKind::Afterimage | VarKind::Resolve);
         let centred = self.shape != S::Linear;
+        let sym_lock = is_drop && centred;
         let inward = self.shape == S::EdgesIn;
         let p0 = self.base * if fast { 0.5 } else { 1.0 };
         // Non-drop / verse moves breathe at >= 2x base so verses never feel frantic (8-13 changes/beat)
@@ -1195,7 +1258,7 @@ impl Director {
             Move::Wave => {
                 f = MotionFx::preset(Shape::Wave);
                 f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
-                f.mirror = centred;
+                f.mirror = sym_lock;
                 f.reverse = rev ^ inward;
                 (mode, lagk) = (BarMode::Graph, 0.0);
                 text = format!("wave: brightness rolls across the wedges, a crest {}; the bars draw it as rising and falling levels", every(f.period));
@@ -1203,21 +1266,21 @@ impl Director {
             Move::Fill => {
                 f = MotionFx::preset(Shape::Fill);
                 f.period = self.quant(if peak { p0 } else { verse_p * 2.0 }, if peak { 4.0 } else { 8.0 });
-                f.mirror = centred;
+                f.mirror = sym_lock;
                 f.reverse = rev ^ inward;
                 f.snap = peak;
-                (mode, lagk) = (BarMode::Along, 0.0);
-                text = format!("fill & drain: the wedges fill {} and drain again over {}; the bars fill bottom to top with them", if centred { "from the centre" } else { "across the stage" }, beats(f.period));
+                (mode, lagk) = if f.mirror { (BarMode::Along, 0.0) } else { (BarMode::Across, 0.08) };
+                text = format!("fill & drain: the wedges fill {} and drain again over {}; the bars fill bottom to top with them", if f.mirror { "from the centre" } else { "across the stage" }, beats(f.period));
             }
             Move::Answer => {
-                f = MotionFx::preset(if !centred { Shape::Comet } else if inward { Shape::OutsideIn } else { Shape::CentreOut });
+                f = MotionFx::preset(if !sym_lock { Shape::Comet } else if inward { Shape::OutsideIn } else { Shape::CentreOut });
                 f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
-                f.duty = if peak { if centred { 0.7 } else { 1.0 } } else { 0.5 };
+                f.duty = if peak { if sym_lock { 0.7 } else { 1.0 } } else { 0.5 };
                 f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.25 * f.period).clamp(0.25, 0.8) };
                 f.snap = peak;
-                f.reverse = rev && !centred;
+                f.reverse = rev && !sym_lock;
                 f.slot = Slot::First;
-                (mode, lagk) = if centred { (BarMode::Along, 0.06) } else { (BarMode::Across, 0.125) };
+                (mode, lagk) = if sym_lock { (BarMode::Along, 0.06) } else { (BarMode::Across, 0.125) };
                 text = format!("call & response: the wedges sweep for {}, the bars answer for {}", beats(f.period), beats(f.period));
             }
             Move::Roll => {
@@ -1257,7 +1320,7 @@ impl Director {
                 f = MotionFx::preset(Shape::ColourSweep);
                 f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
                 f.duty = 0.75;
-                f.mirror = centred;
+                f.mirror = sym_lock;
                 f.reverse = inward;
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.25);
@@ -1488,13 +1551,31 @@ impl Director {
             }
         }
         f.origin = a0;
-        // [restraint] drops are mirrored; one light crossing the whole stage is an accent, kept for the last phrase
-        // of a long one
+        // [restraint] drops stay bilaterally symmetric (sym >= 0.9); grooves, verses, and non-drop choruses
+        // are free to sweep directionally L↔R. Lounge (`calm_peaks`) mirrors drop substitutions too so
+        // Lounge drop travel never exceeds Peak drop travel (`tests/energy.rs`).
         let one_way = x.n >= 3 && x.ci + 1 == x.n;
         let mut text = text;
-        if peak && !one_way && !f.mirror && !f.shape.centred() {
+        let mirror_drop = is_drop && (peak || self.en.calm_peaks);
+        if mirror_drop && !one_way && !f.mirror && !f.shape.centred() {
             f.mirror = true;
             text.push_str("; mirrored, both halves of the stage together");
+        }
+        // Track-character shaping for directional L↔R sweeps: smooth/half-time/swung tracks
+        // flow as eased waves with longer tails, while gritty/driving tracks cut sharply side-to-side.
+        if is_directional(mv) && !f.mirror && !mirror_drop {
+            if self.smooth && !self.gritty {
+                f.snap = false;
+                f.tail = (0.35 * f.period).clamp(0.25, 1.5);
+                if self.bpm < 115.0 && matches!(mv, Move::Comet | Move::ScanBeam) {
+                    f.duty = f.duty.max(0.75);
+                }
+            } else if self.gritty && !self.smooth {
+                f.snap = true;
+                f.tail = (0.12 * f.period).clamp(0.0, 0.25);
+            } else if self.bpm < 115.0 && matches!(mv, Move::Comet | Move::ScanBeam) {
+                f.duty = f.duty.max(0.7);
+            }
         }
         // width follows the variation (sparse statements stay near the centre, builds open up)
         let lerp = |q: (f32, f32), t: f32| q.0 + (q.1 - q.0) * t.clamp(0.0, 1.0);
@@ -1604,8 +1685,8 @@ impl Director {
             }
         }
         // [glide] moves flow from light to light: a fifth of a pass, so each fade meets the next one, and long enough
-        // to take several DMX frames
-        if wfx.snap {
+        // to take several DMX frames (gritty/driving directional sweeps stay razor-sharp without glide blur)
+        if wfx.snap && !(self.gritty && !self.smooth && is_directional(mv) && !wfx.mirror) {
             let g = (0.2 * wfx.period).clamp(0.7, 1.6).min(0.35 * wfx.period);
             (wfx.glide, bfx.glide) = (g, g);
         }
@@ -1616,7 +1697,7 @@ impl Director {
         bfx.lag = lagk * bfx.period.min(8.0);
         if mv == Move::Answer || mv == Move::BackbeatSnap {
             bfx.slot = Slot::Second;
-            if mv == Move::Answer && !centred {
+            if mv == Move::Answer && !sym_lock {
                 bfx.reverse = !wfx.reverse;
             }
         }
@@ -1650,7 +1731,7 @@ impl Director {
         f.duty = 1.0;
         f.tail = 0.3;
         f.reverse = self.shape == S::Linear;
-        f.mirror = true; // [restraint]
+        f.mirror = self.shape != S::Linear;
         f.origin = a0;
         f.colors = vec![c];
         Some(f)

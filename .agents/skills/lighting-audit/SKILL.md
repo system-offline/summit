@@ -67,7 +67,7 @@ Metric definitions: lit means the max channel is 40 or more (0-255, colour × in
 - **Drop impact.** The pre-drop dark gap or riser lands as a crisp full hit on beat 1. `drop/prev` should be at least 1.5. Penalize a late hit, a soft fade-in or a drop that is no brighter than the build.
 - **Darkness / negative space.** Use the black between hits. Drops should still have at least 30% dark fixture-time. Verses and breaks should be mostly dark, with few fixtures lit.
 - **Colour discipline (1 + 1).** At most 2 hues per section and at most 3 for the song, plus white used for hits only. The hue must not jump at the drop unless the jump is the intended contrast.
-- **Symmetry / edge reach.** Patterns mirror around the centre (`sym` ≥ 0.9 in drops). Sweeps reach W1 and W10. The outer wedges are not lit all the time.
+- **Symmetry / edge reach.** Drops and architectural impacts mirror around the centre (`sym` ≥ 0.9 in drops). Grooves, verses, and non-drop choruses should contrast symmetric moves with track-appropriate directional L↔R sweeps (smooth rolling waves on smooth/half-time tracks, crisp side-to-side cuts on gritty/driving tracks) rather than locking the entire song into in/out symmetry. Sweeps reach W1 and W10; outer wedges are not lit all the time.
 - **Busyness.** Clean shapes that read on the beat. Penalize more than about 6 changes per beat, many unrelated looks in one section, or a wash.
 
 ## Failure-mode checklist
