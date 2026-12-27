@@ -127,7 +127,8 @@ final class SVPQueue {
             }
             let spec = SVPJobSpec(trackID: trackID, title: t.title, artist: t.artist, showPath: show, audioPath: file,
                                   style: style, length: length, quality: quality, titles: titles, strings: strings)
-            self.add(spec)
+            let id = self.add(spec).id
+            guard self.jobs.contains(where: { $0.id == id }) else { return }
             app.toasts.show(SVPS.queued(t.title), action: SVPS.open) { [weak self] in self?.open() }
         }
     }
@@ -137,8 +138,10 @@ final class SVPQueue {
     func add(_ spec: SVPJobSpec) -> SVPJobRecord {
         load()
         let r = SVPJobRecord(id: Self.newID(), spec: spec, created: Date())
-        try? SVPStorage.ensure()
-        try? SVPStorage.save(r)
+        do { try SVPStorage.ensure(); try SVPStorage.save(r) } catch {
+            app?.toasts.error(SVPS.failed(r.spec.title, SVPS.humanError(SVPS.why(error) ?? "")))
+            return r
+        }
         jobs.append(r)
         progress[r.id] = Progress()
         schedule()
@@ -241,7 +244,7 @@ final class SVPQueue {
             } catch SVPError.stopped(let s) {
                 DispatchQueue.main.async { MainActor.assumeIsolated { SVPQueue.shared.stopped(id, r, s) } }
             } catch {
-                r.apply(.fail("\(error)"))
+                r.apply(.fail(error is SVPError ? "\(error)" : SVPS.why(error) ?? ""))
                 try? SVPStorage.save(r)
                 post(r, nil)
             }

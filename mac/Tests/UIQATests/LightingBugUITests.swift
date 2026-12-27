@@ -93,6 +93,53 @@ extension UIQA {
         }
     }
 
+    /// P62: a batch that finishes another track's show leaves the timeline, and the moment picked in it, alone.
+    @Test func anotherTracksShowLeavesTheTimelineAlone() async throws {
+        try await with { app, h, m in
+            for i in ["t0", "t1"] { LightShowFiles.write(i, show(i, edited: false)); m.updateShow(i) }
+            defer { for i in ["t0", "t1"] { LightShowFiles.write(i, nil); m.updateShow(i) } }
+            @MainActor func settle() async { for _ in 0..<30 { h.pump(0.03); try? await Task.sleep(for: .milliseconds(15)) } }
+            m.selectedID = "t0"
+            await settle()
+            let n = LightTimeline.loads
+            m.updateShow("t1")
+            await settle()
+            #expect(LightTimeline.loads == n, "read again, which clears the picked moment")
+            m.updateShow("t0")
+            await settle()
+            #expect(LightTimeline.loads == n + 1, "its own show is read again")
+        }
+    }
+
+    /// P86: color sets that couldn't be saved don't look saved, and a damaged file is said.
+    @Test func colorSetsThatCantBeSavedSaySo() async throws {
+        try await with { app, h, m in
+            let cs = LColorSets.shared, file = LightModel.dataDir.appendingPathComponent("colorsets.json")
+            let fm = FileManager.default, was = try? Data(contentsOf: file)
+            let aside = LightModel.dataDir.appendingPathComponent("colorsets.damaged.json")
+            defer {
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: LightModel.dataDir.path)
+                try? fm.removeItem(at: file); try? fm.removeItem(at: aside)
+                try? was?.write(to: file); cs.load()
+            }
+            try? fm.removeItem(at: file)
+            cs.load()
+            let before = cs.sets
+            var new = before; new[0].name = "Changed"
+            try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: LightModel.dataDir.path)
+            #expect(!cs.save(new))
+            #expect(cs.sets == before && app.toasts.current?.isError == true, "\(app.toasts.current?.message ?? "nothing said")")
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: LightModel.dataDir.path)
+            #expect(cs.save(new) && cs.sets[0].name == "Changed")
+            try Data("{ damaged".utf8).write(to: file)
+            app.toasts.dismiss()
+            cs.load()
+            #expect(app.toasts.current?.message.contains("colorsets.damaged.json") == true)
+            #expect(cs.save(new))
+            #expect(try Data(contentsOf: aside) == Data("{ damaged".utf8))
+        }
+    }
+
     // D139, D143 (the shared part), D141
     @Test func handEditedShowsAreNeverReplacedSilently() async throws {
         try await with { app, h, m in
