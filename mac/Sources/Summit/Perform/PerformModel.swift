@@ -1551,9 +1551,18 @@ final class PerformModel {
     func beatJump(_ d: Int, _ direction: Double) {
         guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let engine else { refuse(d, PerfS.audioOffHint); return }
-        let beats = direction * jumpBeats[d]
+        let beats = direction * jumpBeats[d], past = jumpsPastEnd(engine.snapshot().deck(d), beats)
         do { try engine.send(json: #"{"type":"beat_jump","deck":\#(d),"beats":\#(beats)}"#) }
-        catch { toasts?.error(PerfS.commandRefused) }
+        catch { toasts?.error(PerfS.commandRefused); return }
+        if past { refuse(d, PerfS.jumpPastEnd(d)) }
+    }
+
+    /// The engine ignores a beat jump (or a loop moved) past the end of the track: this one is such a jump.
+    func jumpsPastEnd(_ f: DeckFrame, _ beats: Double) -> Bool {
+        guard f.isLoaded, beats > 0, f.duration > 0 else { return false }
+        let by = beats * (f.beatLength ?? 0.5), at = f.position(at: Engine.hostTime())
+        if let l = f.loop, at >= l.start, at < l.end { return l.end + by > f.duration }
+        return max(at, f.slipPosition ?? 0) + by >= f.duration - 0.01
     }
 
     func cycleJump(_ d: Int) {

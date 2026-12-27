@@ -45,6 +45,10 @@ fn has_loop(k: &DeckSnap) -> bool {
 fn beat(k: &DeckSnap) -> f64 {
     if k.bpm > 0.0 { 60.0 / k.bpm } else { 0.5 }
 }
+/// How far a jump of `beats` would take the deck, or the song under its slip action, past the end (it is ignored then).
+fn past_end(k: &DeckSnap, beats: f64) -> f64 {
+    if beats > 0.0 { k.position.max(k.slip_position) + beats * beat(k) - k.duration } else { f64::NEG_INFINITY }
+}
 fn same(a: f64, b: f64) -> bool {
     a.is_nan() && b.is_nan() || (a - b).abs() < 0.001
 }
@@ -286,6 +290,8 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
             // (Not one that just ran out backwards, at the very start.)
             Some(Cue { down: false, .. }) if !hand && a.playing && !b.playing && !(b.reverse && at_an_end(b)) => place("CUE let go goes back to the cue point", a.cue_point),
             Some(Cue { down: false, .. }) if a.playing && !b.playing => {}
+            Some(BeatJump { beats, .. }) if !hand && !has_loop(a) && !b.has_dynamic && past_end(a, beats) > 0.05 => place("a beat jump past the end is ignored", on),
+            Some(BeatJump { beats, .. }) if past_end(a, beats) > -0.05 => {}
             Some(BeatJump { beats, .. }) if !hand && !has_loop(a) && !b.has_dynamic => place("a beat jump goes that many beats", (a.position + beats * beat(a)).clamp(0.0, a.duration) + moved[d]),
             Some(BeatJump { .. } | CallCue { .. }) => {}
             _ if hand || mem[d].shadow == Shadow::Unknown => {}
@@ -313,7 +319,7 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
         }
         // A beat jump moves the song with the deck.
         if let (Shadow::At { pos, .. }, Some(BeatJump { beats, .. })) = (&mut mem[d].shadow, c) {
-            if has_loop(a) {
+            if has_loop(a) || past_end(a, beats) > -0.05 {
                 mem[d].shadow = Shadow::Unknown;
             } else {
                 *pos = (*pos + beats * beat(a)).clamp(0.0, a.duration);

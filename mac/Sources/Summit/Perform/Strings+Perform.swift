@@ -403,6 +403,7 @@ enum PerfS {
     static var masterBadgeHelp: String { t("masterBadgeHelp", "This deck is the tempo master: synced decks follow its tempo fader") }
     static var jumpTitle: String { t("jumpTitle", "JUMP") }
     static func jumpBackHelp(_ n: String) -> String { t("jumpBackHelp", "Beat jump back {n} beats (stays on the beat). Controller: ◀◀ / pads in Beat Jump mode", ["n": n]) }
+    static func jumpPastEnd(_ d: Int) -> String { t("jumpPastEnd", "Deck {d}: jump ignored, it would go past the end of the track", ["d": deck(d)]) }
     static func jumpFwdHelp(_ n: String) -> String { t("jumpFwdHelp", "Beat jump forward {n} beats (stays on the beat). Controller: ▶▶ / pads in Beat Jump mode", ["n": n]) }
     static var jumpSizeHelp: String { t("jumpSizeHelp", "Beat jump size in beats: click to change, right-click to pick") }
     static func jumpBeats(_ n: String) -> String { t("jumpBeats", "{n} beats", ["n": n]) }

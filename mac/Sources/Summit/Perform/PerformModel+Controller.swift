@@ -142,7 +142,11 @@ extension PerformModel {
     func callCue(_ d: Int, _ direction: Int) { sendJSON(#"{"type":"call_cue","deck":\#(d),"direction":\#(direction)}"#) }
 
     // [ctlview] What the unit's pads do.
-    func padJump(_ d: Int, _ beats: Double) { sendJSON(#"{"type":"beat_jump","deck":\#(d),"beats":\#(beats)}"#) }
+    func padJump(_ d: Int, _ beats: Double) {
+        let past = engine.map { jumpsPastEnd($0.snapshot().deck(d), beats) } ?? false
+        sendJSON(#"{"type":"beat_jump","deck":\#(d),"beats":\#(beats)}"#)
+        if past { refuse(d, PerfS.jumpPastEnd(d)) }
+    }
     func padKey(_ d: Int, _ semitones: Double) { sendJSON(#"{"type":"key_shift","deck":\#(d),"semitones":\#(semitones)}"#); wake() }
     func padFX(_ d: Int, _ kind: String, _ beats: Double, part: Int, down: Bool) {
         sendJSON(#"{"type":"fx_pad","unit":2,"deck":\#(d),"kind":"\#(kind)","beats":\#(beats),"part":\#(part),"down":\#(down)}"#)

@@ -431,3 +431,60 @@ fn beat_jump_moves_the_loop() {
         }
     }
 }
+
+/// P3: a beat jump that would land at or past the end is ignored, playing, paused, in a loop or under slip: it stopped the
+/// deck. Back past the start still goes to the start.
+#[test]
+fn a_beat_jump_past_the_end_is_ignored() {
+    let at = |from: f64, setup: &[Command], play: bool, beats: f64| {
+        let (mut core, mut h) = core();
+        unity_mixer(&mut h);
+        load(&mut h, 0, clicks(120.0, 0.0, 40.0), Some(120.0));
+        render(&mut core, 256);
+        h.command(Command::Keylock { deck: 0, on: false }).unwrap();
+        h.command(Command::Seek { deck: 0, seconds: from }).unwrap();
+        if play {
+            h.command(Command::Play { deck: 0 }).unwrap();
+        }
+        render(&mut core, 4800);
+        for c in setup {
+            h.command(*c).unwrap();
+        }
+        render(&mut core, 4800);
+        let a = snap(&mut h).decks[0];
+        h.command(Command::BeatJump { deck: 0, beats }).unwrap();
+        render(&mut core, 4800);
+        (a, snap(&mut h).decks[0], core, h)
+    };
+    // Playing: far past the end, and just past it.
+    for beats in [128.0, 21.0] {
+        let (a, b, mut core, mut h) = at(30.0, &[], true, beats);
+        assert!(b.playing && (b.position - a.position - 0.1).abs() < 0.005, "{beats}: from {} to {}", a.position, b.position);
+        assert!(rms(&render(&mut core, secs(1.0))) > 1e-4, "it is heard on");
+        assert!(snap(&mut h).decks[0].playing);
+    }
+    // Exactly the end, paused: it stands where it stood. One beat less is a jump as ever.
+    let (a, b, ..) = at(30.0, &[], false, 20.0);
+    assert_eq!((a.position, b.playing), (b.position, false));
+    let (a, b, ..) = at(30.0, &[], false, 19.0);
+    assert!((b.position - a.position - 9.5).abs() < 0.01, "{}", b.position);
+    // A loop that would go past the end stays, and holds the deck.
+    let (a, b, ..) = at(30.0, &[Command::Loop { deck: 0, beats: 4.0 }], true, 32.0);
+    assert!(b.playing && !b.loop_start.is_nan() && a.loop_start == b.loop_start && b.position < b.loop_end, "{} {}", b.loop_start, b.position);
+    // Under a slip action that went back: the deck itself would still fit, the song underneath would not.
+    let (_, b, mut core, mut h) = at(38.5, &[Command::Slip { deck: 0, on: true }, Command::Reverse { deck: 0, on: true }], true, 0.0);
+    assert!(b.playing);
+    render(&mut core, secs(0.6));
+    let s = snap(&mut h).decks[0];
+    let (deck, song) = (s.position, s.slip_position);
+    assert!(song > deck + 1.0, "deck {deck}, song {song}");
+    h.command(Command::BeatJump { deck: 0, beats: 2.0 }).unwrap();
+    render(&mut core, 480);
+    assert!(snap(&mut h).decks[0].position < deck, "ignored: it goes on backwards");
+    h.command(Command::Reverse { deck: 0, on: false }).unwrap();
+    render(&mut core, 480);
+    assert!(snap(&mut h).decks[0].playing, "the song goes on");
+    // Back past the start: the start, as before.
+    let (_, b, ..) = at(2.0, &[], true, -64.0);
+    assert!(b.playing && (b.position - 0.1).abs() < 0.01, "{}", b.position);
+}
