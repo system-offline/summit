@@ -29,6 +29,8 @@ pub enum Msg {
     /// input-to-audio latency is a constant one buffer instead of "whenever the next buffer
     /// starts" (0..1 buffer of jitter).
     At(Command, f64),
+    /// A command from the app, stamped with the host time it was sent: applied at once, like `Cmd`.
+    Sent(Command, f64),
     Load { deck: u8, track: Arc<Track>, gen: u64 },
     /// A file is being decoded for this deck (its `Load` follows): what is on it can't be started any more.
     Loading { deck: u8 },
@@ -45,6 +47,21 @@ pub enum Msg {
     Grids { deck: u8, gen: u64, grids: Arc<GridSet> },
     /// [sampler] A sound for a slot (None empties it). The sender keeps a reference (`sampler::keep`).
     Sample { slot: u8, audio: Option<Arc<crate::sampler::SampleAudio>>, mode: crate::sampler::SampleMode, level: f64 },
+}
+
+/// A press that has waited longer than this (seconds) is not carried out any more (`Command::goes_stale`): the sound stood
+/// still meanwhile, and all of them would come at once.
+pub const STALE_AFTER: f64 = 0.3;
+/// The same for the first buffer of a device that had been stopped because nothing was loaded.
+const STALE_AFTER_SLEEP: f64 = 1.5;
+
+impl Msg {
+    fn command(&self) -> Option<&Command> {
+        match self {
+            Msg::Cmd(c) | Msg::At(c, _) | Msg::Sent(c, _) => Some(c),
+            _ => None,
+        }
+    }
 }
 
 /// Things the audio thread is done with, freed by `CoreHandle::collect_garbage`.
@@ -270,6 +287,8 @@ impl crate::fx::LaneFx for LaneHook<'_> {
 /// Non-real-time side of a core: send messages, read snapshots, collect old tracks.
 pub struct CoreHandle {
     pub tx: Producer<Msg>,
+    /// What found the queue full (the audio stands still), in order: it follows as soon as there is room (`flush`).
+    late: std::collections::VecDeque<Msg>,
     pub garbage: Consumer<Garbage>,
     pub snap: triple_buffer::Output<Snapshot>,
     /// [perf] The same snapshot through a seqlock: any thread reads it without a lock.
@@ -284,9 +303,43 @@ pub struct CoreHandle {
 
 impl CoreHandle {
     pub fn send(&mut self, m: Msg) -> Result<(), String> {
-        let r = self.tx.push(m).map_err(|_| "command queue full".to_string());
+        self.flush();
+        let r = if !self.late.is_empty() {
+            self.keep(m)
+        } else if let Err(rtrb::PushError::Full(m)) = self.tx.push(m) {
+            self.keep(m)
+        } else {
+            Ok(())
+        };
         self.wake.poke();
         r
+    }
+    /// No room: the audio has stood still for a while. A press is refused; everything else waits its turn, of a fader or
+    /// knob only where it stands last.
+    fn keep(&mut self, m: Msg) -> Result<(), String> {
+        if let Some(c) = m.command() {
+            if c.goes_stale(!matches!(m, Msg::At(..))) {
+                return Err("command queue full".into());
+            }
+            self.late.retain(|l| !l.command().is_some_and(|l| l.same_level(c)));
+        }
+        self.late.push_back(m);
+        Ok(())
+    }
+    /// Send on what had to wait for room. True: all of it has gone.
+    pub fn flush(&mut self) -> bool {
+        while let Some(m) = self.late.pop_front() {
+            if let Err(rtrb::PushError::Full(m)) = self.tx.push(m) {
+                self.late.push_front(m);
+                return false;
+            }
+        }
+        true
+    }
+    /// A command from the app (`Msg::Sent`).
+    pub fn command_now(&mut self, c: Command) -> Result<(), String> {
+        c.validate()?;
+        self.send(Msg::Sent(c, crate::state::host_seconds(crate::state::host_ticks())))
     }
     pub fn command(&mut self, c: Command) -> Result<(), String> {
         c.validate()?;
@@ -417,7 +470,7 @@ impl Core {
         core.publish(0);
         let rec = core.rec.shared();
         let wake = core.wake.clone();
-        (core, CoreHandle { wake, tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, frame_pub, rec })
+        (core, CoreHandle { wake, late: Default::default(), tx, garbage: grx, snap: snap_out, snap_shared: snap_seq, frame_pub, rec })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -1250,6 +1303,9 @@ impl Core {
             }
         }
         let now = self.host_now.take().unwrap_or_else(|| crate::state::host_seconds(crate::state::host_ticks()));
+        // (The device was stopped, nothing was loaded: what woke it counts, a device takes its time to start.)
+        let limit = if self.wake.take_slept() { STALE_AFTER_SLEEP } else { STALE_AFTER };
+        let stale = |c: &Command, t: f64, screen: bool| now - t > limit && c.goes_stale(screen);
         // Events held over from the last render first (they happened after its start).
         let held = self.n_carry;
         self.n_carry = 0;
@@ -1264,7 +1320,7 @@ impl Core {
             // empties the queue every few ms, and nothing is ever freed here.
             match self.rx.peek() {
                 Err(_) => break,
-                Ok(Msg::Cmd(_) | Msg::At(..) | Msg::Sample { .. }) => {}
+                Ok(Msg::Cmd(_) | Msg::At(..) | Msg::Sent(..) | Msg::Sample { .. }) => {}
                 Ok(_) => {
                     if !self.take_garbage() || self.garbage.is_full() {
                         break;
@@ -1274,6 +1330,9 @@ impl Core {
             let Ok(m) = self.rx.pop() else { break };
             match m {
                 Msg::Cmd(c) => self.timed(c, f64::NAN, now, total),
+                Msg::At(c, t) if stale(&c, t, false) => {}
+                Msg::Sent(c, t) if stale(&c, t, true) => {}
+                Msg::Sent(c, _) => self.timed(c, f64::NAN, now, total),
                 Msg::At(c, t) => self.timed(c, t, now, total),
                 Msg::Load { deck, track, gen } => {
                     if (deck as usize) < DECKS {

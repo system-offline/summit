@@ -37,6 +37,8 @@ pub struct OutputWake {
     pub waker: Waker,
     suspended: AtomicBool,
     poked: AtomicBool,
+    /// The device has just been started again: the next buffer is the first.
+    slept: AtomicBool,
     /// Written by the audio thread after each buffer: nothing loaded, nothing sounding, nothing recording.
     pub empty: AtomicBool,
 }
@@ -70,6 +72,13 @@ impl OutputWake {
         true
     }
     pub(crate) fn resume(&self) {
-        self.suspended.store(false, Ordering::SeqCst);
+        if self.suspended.swap(false, Ordering::SeqCst) {
+            self.slept.store(true, Ordering::SeqCst);
+        }
+    }
+    /// Whether the device has started again since the last call. (Audio thread.)
+    #[inline]
+    pub(crate) fn take_slept(&self) -> bool {
+        self.slept.load(Ordering::Relaxed) && self.slept.swap(false, Ordering::SeqCst)
     }
 }

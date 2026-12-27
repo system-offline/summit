@@ -343,9 +343,9 @@ impl Inner {
                 Command::SamplerLevel { value, .. } => m.level = Some(value),
                 _ => {}
             }
-            return self.core.lock().unwrap_or_else(|e| e.into_inner()).command(c);
+            return self.core.lock().unwrap_or_else(|e| e.into_inner()).command_now(c);
         }
-        let r = self.core.lock().unwrap_or_else(|e| e.into_inner()).command(c);
+        let r = self.core.lock().unwrap_or_else(|e| e.into_inner()).command_now(c);
         if let Command::Eject { deck } = c {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             let m = &mut meta[deck as usize];
@@ -1232,7 +1232,10 @@ fn housekeeping(inner: Arc<Inner>) {
     while !inner.stop.load(Ordering::SeqCst) {
         // [perf] Take the finished tracks under the lock, free them (possibly hundreds of MB)
         // after it: frame reads lock the core handle too and must never wait on a free.
-        let g = inner.core.lock().unwrap_or_else(|e| e.into_inner()).take_garbage();
+        let (g, sent) = {
+            let mut core = inner.core.lock().unwrap_or_else(|e| e.into_inner());
+            (core.take_garbage(), core.flush())
+        };
         drop(g);
         crate::stems::sweep_keep(); // stems: free sets no deck holds any more
         crate::sampler::sweep_keep();
@@ -1268,7 +1271,7 @@ fn housekeeping(inner: Arc<Inner>) {
             }
         }
         // [perf] 15 ms while a controller's LEDs follow the decks, else only garbage and hot-plugs.
-        inner.hk_wake.wait(Duration::from_millis(if leds { 15 } else { 100 }));
+        inner.hk_wake.wait(Duration::from_millis(if !sent { 5 } else if leds { 15 } else { 100 }));
     }
 }
 
