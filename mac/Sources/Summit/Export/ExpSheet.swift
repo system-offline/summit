@@ -196,7 +196,7 @@ struct ExpSheet: View {
                     Toggle(L("exp.onelib", en: "XDJ-AZ / OPUS-QUAD (OneLibrary)"), isOn: Binding(get: { m.oneLibrary }, set: { m.oneLibrary = $0; m.plan = nil }))
                 }
                 .toggleStyle(.checkbox).font(Typo.small)
-                if (m.selectedVolume?.foreignRekordbox ?? false) || (m.plan?.foreign ?? false) {
+                if m.foreign {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(Tokens.danger)
                         Text(L("exp.foreign", en: "The rekordbox library on this stick isn't as Summit left it: rekordbox or a player wrote it. Exporting replaces its databases (a copy is kept on the stick); no music file of it is touched."))
@@ -370,7 +370,7 @@ struct ExpSheet: View {
                     .font(Typo.small).foregroundStyle(r.room == "no" ? Tokens.danger : Tokens.muted).fixedSize(horizontal: false, vertical: true)
             }
             if !dry, let l = r.leftAlone, !l.isEmpty {
-                Text(L("exp.leftAlone", en: "{n} files or analyses on the stick stay: they aren't as Summit left them, so it doesn't delete them.", ["n": l.count]))
+                Text(L("exp.leftAlone", en: "Still on the stick: {n} that Summit didn't write, or that changed since. It doesn't delete those.", ["n": l.count]))
                     .font(Typo.small).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true).help(l.joined(separator: "\n"))
             }
             if !dry, let k = r.replacedKept {

@@ -65,6 +65,12 @@ extension UIQA {
         #expect(!m.needsReplaceConfirm, "the save panel asked")
         m.chosen(xml: new.path)
         #expect(!m.needsReplaceConfirm && !m.replaceXML, "a new name replaces nothing, also when a file comes there later")
+        m.usbPath = "/scratch/A"; m.kind = .usb
+        #expect(!m.needsReplaceConfirm)
+        m.failed("foreign_export: x")
+        #expect(m.foreign && m.needsReplaceConfirm, "the box the message names is there")
+        m.usbPath = "/scratch/B"
+        #expect(!m.foreign)
         #expect(!ExpText.error("xml_exists: x").contains("xml_exists") && !ExpText.error("foreign_export: x").contains("foreign_export"))
     }
 

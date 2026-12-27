@@ -177,7 +177,7 @@ final class ExpModel {
     var selected: Set<Int64> = []
     var volumes: [ExpVolume] = []
     /// The USB target: a mounted volume's path, or a folder the user dropped / picked.
-    var usbPath: String? { didSet { if usbPath != oldValue { replaceForeign = false } } }
+    var usbPath: String? { didSet { if usbPath != oldValue { replaceForeign = false; foreignFound = false } } }
     var xmlPath: String? { didSet { replaceXML = false; lookForXML() } }
     /// There is a file at `xmlPath`; it is only replaced when the user said so: in the save panel, or with "Replace it".
     private(set) var xmlExists = false
@@ -185,6 +185,13 @@ final class ExpModel {
     func lookForXML() { xmlExists = xmlPath.map { (try? FileManager.default.attributesOfItem(atPath: $0)) != nil } ?? false }
     /// "Replace it", for the stick chosen now: another stick, or this one pulled out, asks again.
     var replaceForeign = false
+    /// The export itself found a library that isn't Summit's (nothing was previewed before).
+    private(set) var foreignFound = false
+    var foreign: Bool { foreignFound || (plan?.foreign ?? selectedVolume?.foreignRekordbox ?? false) }
+    func failed(_ e: String) {
+        if e.hasPrefix("foreign_export") { foreignFound = true }
+        error = ExpText.error(e)
+    }
     var deviceLibrary = true
     var oneLibrary = true
 
@@ -202,7 +209,7 @@ final class ExpModel {
 
     var targetPath: String? { kind == .usb ? usbPath : xmlPath }
     var selectedVolume: ExpVolume? { volumes.first { $0.path == usbPath } }
-    var needsReplaceConfirm: Bool { kind == .xml ? xmlExists && !replaceXML : (plan?.foreign ?? selectedVolume?.foreignRekordbox ?? false) && !replaceForeign }
+    var needsReplaceConfirm: Bool { kind == .xml ? xmlExists && !replaceXML : foreign && !replaceForeign }
     var canRun: Bool { core != nil && targetPath != nil && !selected.isEmpty && !running && !needsReplaceConfirm && plan?.report.room != "no" }
 
     // MARK: calls
@@ -295,7 +302,7 @@ final class ExpModel {
                 struct Started: Decodable { var runId: Int64 }
                 _ = try await Self.call(core, "export.start", p, as: Started.self)
                 startPolling()
-            } catch { self.error = ExpText.error("\(error)"); running = false; lookForXML() }
+            } catch { failed("\(error)"); running = false; lookForXML() }
         }
     }
 
@@ -314,7 +321,7 @@ final class ExpModel {
                 self.progress = r.progress
                 if !r.running {
                     self.running = false
-                    if let e = r.progress?.error { self.error = ExpText.error(e) }
+                    if let e = r.progress?.error { self.failed(e) } else { self.foreignFound = false }
                     self.lookForXML()
                     if r.progress?.error == nil, self.kind == .xml, self.xmlExists { self.replaceXML = true }   // Summit's own now
                     await self.loadWhy()
