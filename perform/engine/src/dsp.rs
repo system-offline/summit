@@ -224,6 +224,36 @@ impl Isolator {
         let high = self.x2_hi.tick(ch, s2.high).high;
         (low, mid, high)
     }
+    /// Split interleaved stereo buffer `x` into phase-aligned `(low, mid, high)` buffers.
+    pub fn split_aligned<'a>(
+        &mut self,
+        x: &[f32],
+        low: &'a mut [f32],
+        mid: &'a mut [f32],
+        high: &'a mut [f32],
+    ) -> crate::dsp_safety::AlignedBands<'a> {
+        let len = x.len().min(low.len()).min(mid.len()).min(high.len()) & !1;
+        for f in 0..(len / 2) {
+            for c in 0..2 {
+                let (l, m, h) = self.split(c, x[2 * f + c]);
+                low[2 * f + c] = l;
+                mid[2 * f + c] = m;
+                high[2 * f + c] = h;
+            }
+        }
+        crate::dsp_safety::AlignedBands {
+            low: &low[..len],
+            mid: &mid[..len],
+            high: &high[..len],
+        }
+    }
+    /// Split one channel sample into `(wet, bypass)` using the same all-pass sum on both paths
+    /// so `wet + bypass` has zero comb notch for any `split` in `[0, 1]`.
+    #[inline]
+    pub fn split_frame_aligned(&mut self, ch: usize, x: f32, g: [f32; 3], split: f32) -> (f32, f32) {
+        let (l, m, h) = self.split(ch, x);
+        crate::dsp_safety::AlignedBands::split_wet_bypass(l, m, h, g, split)
+    }
 }
 
 /// [perf] Four SVF channels in one step: two stereo filters side by side.
@@ -607,9 +637,12 @@ pub fn trim_gain(auto_db: f64, trim_db: f64) -> f32 {
     }
 }
 
-/// Soft clip: transparent below 0.9, smooth knee to ±1.
+/// Soft clip: transparent below 0.9, smooth knee to ±1. Non-finite inputs return 0.0.
 #[inline]
 pub fn soft_clip(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
     let a = x.abs();
     if a <= 0.9 {
         x

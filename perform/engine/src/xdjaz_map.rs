@@ -19,9 +19,13 @@ use std::collections::VecDeque;
 
 use serde::Serialize;
 
-use crate::command::{AutoCueMode, Command, HotcueAction, JogMode, MemoryAction, XfSide};
+use crate::command::{Command, HotcueAction, JogMode, MemoryAction, XfSide};
 use crate::controller::runner::{widen, LoopPads};
 use crate::controller::takeover::{self, Move, Takeover};
+use crate::domain::{self, ControlId, MasterEligibility};
+use crate::xdjaz_hold::HoldLedger;
+use crate::xdjaz_spec::PhysSlot;
+use crate::xdjaz_surface::{self, RefusalFlash, SurfaceState};
 
 /// The XDJ-AZ's decks (hardware: 4), whatever the engine's deck count.
 pub const DECKS: usize = 4;
@@ -52,8 +56,6 @@ pub const PAD_KEY_SHIFT: [f64; 8] = [1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0]
 const TEMPO_PICKUP: f64 = 0.05;
 /// How near a channel fader or crossfader comes to the value in use to take over.
 const FADER_PICKUP: f64 = 0.05;
-/// Pad LED value when lit.
-pub const PAD_ON: u8 = 0x7F;
 /// Needle search works only while the deck is paused (CDJ needle lock). Tunable.
 pub const NEEDLE_WHILE_PLAYING: bool = false;
 /// Stems pads (TRACK SEPARATION mode, SHIFT + BEAT LOOP): pad 1 VOCAL, 2 INST, 3 DRUMS (rekordbox's
@@ -114,15 +116,21 @@ pub struct AzMapper {
     /// Jog mode: VINYL on = top plate scratches; off = the top bends like the side.
     pub vinyl: [bool; DECKS],
     touch: [bool; DECKS],
+    shift_touch: [bool; DECKS],
     pub pad_mode: [PadMode; DECKS],
+    pub prev_pad_mode: [PadMode; DECKS],
     pad_fx_bank: [u8; DECKS],
     pad_fx_page: [u8; DECKS],
     jump_shift: [i8; DECKS],
-    auto_cue: AutoCueMode,
+    pub tempo_reset: [bool; DECKS],
+    /// Currently selected layer per physical side: `[left (0 or 2), right (1 or 3)]`.
+    pub active_layer: [u8; 2],
+    /// When true (external hardware mixer active), mixer CCs bypass soft takeover.
+    pub external_mixer: bool,
     loaded_at: Option<(u8, f64)>,
     epoch: Option<std::time::Instant>,
-    /// What lets go of each pad held down, whatever SHIFT and the pad mode are by then.
-    pad_down: [[Option<Command>; 8]; DECKS],
+    /// Physical pad index that currently owns `PhysSlot::BuildHold(deck)`.
+    build_pad: [Option<u8>; DECKS],
     tempo_msb: [Option<u8>; DECKS],
     needle_msb: [Option<u8>; DECKS],
     /// The tempo faders' soft takeover, and those the app shows as waiting.
@@ -143,8 +151,10 @@ pub struct AzMapper {
     pub doubles: Vec<(u8, u8)>,
     leds_sent: std::collections::HashMap<(u8, u8), u8>,
     ring_sent: [Option<u8>; 2 * DECKS],
-    /// [units] What lets go of the buttons held right now.
-    held: Vec<Command>,
+    /// Release ledger keyed by physical slot (`JogTouch` separated from `ShiftJogTouch`).
+    holds: HoldLedger,
+    /// Active 450 ms refusal double-blinks for LED projection.
+    refusal: RefusalFlash,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -167,11 +177,13 @@ pub fn rel_twos(v: u8) -> i32 {
 
 impl AzMapper {
     pub fn new() -> AzMapper {
-        AzMapper { vinyl: [true; DECKS], ..Default::default() }
+        AzMapper { vinyl: [true; DECKS], active_layer: [0, 1], ..Default::default() }
     }
 
     pub fn reset_connection(&mut self) {
-        self.pad_down = Default::default();
+        self.holds.clear();
+        self.refusal.clear();
+        self.build_pad = [None; DECKS];
         self.takeover = [None; DECKS];
         self.vol_takeover = [None; DECKS];
         self.xf_takeover = None;
@@ -179,6 +191,9 @@ impl AzMapper {
         self.jump_shift = [0; DECKS];
         self.pad_fx_bank = [0; DECKS];
         self.pad_fx_page = [0; DECKS];
+        self.prev_pad_mode = [PadMode::default(); DECKS];
+        self.tempo_reset = [false; DECKS];
+        self.active_layer = [0, 1];
         takeover::tell_none(&mut self.events, &mut self.told);
         self.loops = Default::default();
         self.running = None;
@@ -187,8 +202,102 @@ impl AzMapper {
         self.ring_sent = [None; 2 * DECKS];
         self.shift = [false; DECKS];
         self.touch = [false; DECKS];
+        self.shift_touch = [false; DECKS];
         self.tempo_msb = [None; DECKS];
         self.needle_msb = [None; DECKS];
+    }
+
+    /// Enable/disable external-mixer mode (bypasses soft takeover on mixer CCs `B4 0B` and `B4 11..=14`).
+    pub fn set_external_mixer(&mut self, on: bool) {
+        self.external_mixer = on;
+        if on {
+            takeover::tell_none(&mut self.events, &mut self.told);
+        }
+    }
+
+    /// Update active deck layers (`left`: `0` or `2`, `right`: `1` or `3`), releasing holds on any
+    /// deck that just went inactive and arming shared-side tempo fader takeover on the newly active deck.
+    pub fn set_active_layers(&mut self, left: u8, right: u8) -> Vec<Command> {
+        let mut released = Vec::new();
+        for (side, new_deck) in [(0usize, left & 2), (1usize, (right & 2) | 1)] {
+            let old = self.active_layer[side];
+            if old != new_deck {
+                self.active_layer[side] = new_deck;
+                released.extend(self.release_deck_holds(old));
+                self.takeover[new_deck as usize].get_or_insert_default().needs_pickup = true;
+            }
+        }
+        released
+    }
+
+    fn current_now(&self) -> f64 {
+        if self.now > 0.0 {
+            self.now
+        } else {
+            self.epoch.map(|e| e.elapsed().as_secs_f64()).unwrap_or(0.0)
+        }
+    }
+
+    fn host_now(&mut self) -> f64 {
+        if self.now > 0.0 {
+            self.now
+        } else {
+            self.epoch.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64()
+        }
+    }
+
+    fn release_deck_pad_holds(&mut self, deck: u8) -> Vec<Command> {
+        let released = self.holds.release_matching(|slot| match *slot {
+            PhysSlot::Hotcue { deck: d, .. }
+            | PhysSlot::FxPad { deck: d, .. }
+            | PhysSlot::BuildHold(d)
+            | PhysSlot::SamplerPad { deck: d, .. } => d == deck,
+            _ => false,
+        });
+        self.build_pad[deck as usize] = None;
+        released
+    }
+
+    fn release_deck_holds(&mut self, deck: u8) -> Vec<Command> {
+        let mut released = self.release_deck_pad_holds(deck);
+        released.extend(self.holds.release_matching(|slot| match *slot {
+            PhysSlot::JogTouch(d) | PhysSlot::ShiftJogTouch(d) | PhysSlot::Cue(d) | PhysSlot::Shift(d) => d == deck,
+            _ => false,
+        }));
+        self.touch[deck as usize] = false;
+        self.shift_touch[deck as usize] = false;
+        self.shift[deck as usize] = false;
+        released
+    }
+
+    fn take_pad_hold(&mut self, deck: u8, pad: u8) -> Option<Command> {
+        if let Some(c) = self.holds.release(PhysSlot::Hotcue { deck, index: pad }) {
+            return Some(c);
+        }
+        if let Some(c) = self.holds.release(PhysSlot::FxPad { deck, slot: pad }) {
+            return Some(c);
+        }
+        if let Some(c) = self.holds.release(PhysSlot::SamplerPad { deck, slot: pad }) {
+            return Some(c);
+        }
+        if self.build_pad[deck as usize] == Some(pad) {
+            self.build_pad[deck as usize] = None;
+            return self.holds.release(PhysSlot::BuildHold(deck));
+        }
+        None
+    }
+
+    fn surface_state(&self) -> SurfaceState<'_> {
+        SurfaceState {
+            vinyl: &self.vinyl,
+            tempo_reset: &self.tempo_reset,
+            pad_mode: &self.pad_mode,
+            prev_pad_mode: &self.prev_pad_mode,
+            pad_fx_bank: &self.pad_fx_bank,
+            pad_fx_page: &self.pad_fx_page,
+            stem_solo: &self.stem_solo,
+            refusal: &self.refusal,
+        }
     }
 
     /// Something else set a value one of the unit's own faders sets (`Runner::takeover_keys`): it waits until it passes it.
@@ -211,6 +320,15 @@ impl AzMapper {
     /// The tempo fader stands at `value`: the same rule as every other controller's.
     fn tempo(&mut self, deck: u8, value: f64, snap: &Snapshot) -> (Vec<Command>, Option<String>) {
         let i = deck as usize;
+        if self.tempo_reset[i] {
+            return (Vec::new(), Some("tempo reset locked at 0%".into()));
+        }
+        // Shared physical tempo fader across layers 1<->3 and 2<->4 requires pickup after switch.
+        let side = (deck & 1) as usize;
+        if self.active_layer[side] != deck {
+            self.active_layer[side] = deck;
+            self.takeover[i].get_or_insert_default().needs_pickup = true;
+        }
         let ds = &snap.decks[i];
         let thr = takeover::pitch_window(TEMPO_PICKUP, ds.pitch_range);
         let heard = ds.playing || ds.running || ds.synced;
@@ -231,6 +349,10 @@ impl AzMapper {
     fn volume(&mut self, deck: u8, value: f64, snap: &Snapshot) -> (Vec<Command>, Option<String>) {
         let i = deck as usize;
         let ds = &snap.decks[i];
+        if self.external_mixer {
+            takeover::tell(&mut self.events, &mut self.told, &format!("deck.volume/{deck}"), deck, None, ds.volume);
+            return (vec![Command::Volume { deck, value }], None);
+        }
         let heard = ds.playing || ds.running;
         let t = self.vol_takeover[i].get_or_insert(Takeover::new(heard && (ds.volume - value).abs() > FADER_PICKUP));
         let m = Move { hw: value, engine: ds.volume, thr: FADER_PICKUP, now: self.now, seen: takeover::seen_at(snap), free: false, ignored: false, live: true };
@@ -244,6 +366,10 @@ impl AzMapper {
     }
 
     fn crossfader(&mut self, value: f64, snap: &Snapshot) -> (Vec<Command>, Option<String>) {
+        if self.external_mixer {
+            takeover::tell(&mut self.events, &mut self.told, "crossfader", 0, None, snap.crossfader);
+            return (vec![Command::Crossfader { value }], None);
+        }
         let heard = snap.decks.iter().take(DECKS).any(|d| d.playing || d.running);
         let t = self.xf_takeover.get_or_insert(Takeover::new(heard && (snap.crossfader - value).abs() > FADER_PICKUP));
         let m = Move { hw: value, engine: snap.crossfader, thr: FADER_PICKUP, now: self.now, seen: takeover::seen_at(snap), free: false, ignored: false, live: true };
@@ -256,9 +382,15 @@ impl AzMapper {
         }
     }
 
-    fn emit_pad_mode(&mut self, deck: u8, mode: PadMode) {
+    fn emit_pad_mode(&mut self, deck: u8, mode: PadMode) -> Vec<Command> {
         let i = deck as usize;
-        self.pad_mode[i] = mode;
+        let released = if self.pad_mode[i] != mode {
+            self.prev_pad_mode[i] = self.pad_mode[i];
+            self.pad_mode[i] = mode;
+            self.release_deck_pad_holds(deck)
+        } else {
+            Vec::new()
+        };
         let name = match mode {
             PadMode::HotCue => "hot_cue",
             PadMode::BeatLoop => "beat_loop",
@@ -268,9 +400,10 @@ impl AzMapper {
             PadMode::Stems => "stems",
             PadMode::KeyShift => "key_shift",
             PadMode::Sampler => "sampler",
-            PadMode::Keyboard => return,
+            PadMode::Keyboard => return released,
         };
         self.events.push(CtlEvent::PadMode { deck, mode: name.into() });
+        released
     }
 
     fn instant_double(&mut self, deck: u8, snap: &Snapshot, reason: &str) -> (Vec<Command>, Option<String>) {
@@ -340,7 +473,6 @@ impl AzMapper {
             if self.partial.len() == need {
                 let msg = std::mem::take(&mut self.partial);
                 let (cmds, note) = self.map(&msg, snap);
-                cmds.iter().for_each(|c| self.hold(c));
                 // Jog ticks are many per second: log only the first of a run.
                 let jog = msg[0] & 0xF0 == 0xB0 && matches!(msg[1], 0x21 | 0x22);
                 let repeat = jog && self.log.back().is_some_and(|e| e.bytes.get(..5) == Some(&hex(&msg)[..5]));
@@ -353,30 +485,14 @@ impl AzMapper {
         out
     }
 
-    /// [units] Keep the release of a press until the button comes up.
-    fn hold(&mut self, c: &Command) {
-        let up = match *c {
-            Command::Cue { deck, .. } => Command::Cue { deck, down: false },
-            Command::JogTouch { deck, .. } => Command::JogTouch { deck, down: false },
-            Command::Hotcue { deck, index, action: HotcueAction::Trigger | HotcueAction::Release, .. } => {
-                Command::Hotcue { deck, index, action: HotcueAction::Release, seconds: None }
-            }
-            Command::FxPad { unit, deck, kind, beats, part, .. } => Command::FxPad { unit, deck, kind, beats, part, down: false },
-            Command::BuildHold { deck, .. } | Command::BuildRelease { deck } => Command::BuildRelease { deck },
-            _ => return,
-        };
-        self.held.retain(|h| *h != up);
-        if *c != up {
-            self.held.push(up);
-        }
-    }
-
     /// [units] The unit went away: commands that let go of everything it held.
     pub fn let_go(&mut self) -> Vec<Command> {
         self.touch = [false; DECKS];
+        self.shift_touch = [false; DECKS];
         self.shift = [false; DECKS];
-        let mut up = std::mem::take(&mut self.held);
-        up.extend(self.pad_down.iter_mut().flatten().filter_map(|p| p.take()));
+        self.build_pad = [None; DECKS];
+        self.refusal.clear();
+        let up = self.holds.release_all();
         takeover::tell_none(&mut self.events, &mut self.told);
         up
     }
@@ -405,33 +521,59 @@ impl AzMapper {
         }
         // A pad: its press ends when it comes up, whichever message that is by then (SHIFT, another pad mode, the unit's
         // other deck: 1/3, 2/4).
-        let deck = ((ch - 5) % 4) as usize;
-        let up = self.pad_down[deck][pad].take().or_else(|| self.pad_down[deck ^ 2][pad].take());
+        let deck = (ch - 5) % 4;
+        let pad_u8 = pad as u8;
+        let up = self.take_pad_hold(deck, pad_u8).or_else(|| self.take_pad_hold(deck ^ 2, pad_u8));
         match (up, press) {
             (Some(c), false) => (vec![c], Some("pad: let go".into())),
             (up, _) => {
                 let (mut v, note) = self.map_message(msg, snap);
-                self.pad_down[deck][pad] = v.iter().find_map(|c| match *c {
-                    Command::FxPad { unit, deck, kind, beats, part, down: true } => Some(Command::FxPad { unit, deck, kind, beats, part, down: false }),
-                    Command::BuildHold { deck, .. } => Some(Command::BuildRelease { deck }),
-                    Command::SamplerPad { slot, down: true, deck } => Some(Command::SamplerPad { slot, down: false, deck }),
-                    _ => None,
-                });
-                v.splice(0..0, up); // (a release that never came)
+                let mut prior = Vec::new();
+                for c in &v {
+                    let prev = match *c {
+                        Command::Hotcue { deck, index, action: HotcueAction::Trigger, .. } => {
+                            self.holds.press(
+                                PhysSlot::Hotcue { deck, index },
+                                Command::Hotcue { deck, index, action: HotcueAction::Release, seconds: None },
+                            )
+                        }
+                        Command::FxPad { unit, deck, kind, beats, part, down: true } => {
+                            self.holds.press(
+                                PhysSlot::FxPad { deck, slot: pad_u8 },
+                                Command::FxPad { unit, deck, kind, beats, part, down: false },
+                            )
+                        }
+                        Command::BuildHold { deck, .. } => {
+                            self.build_pad[deck as usize] = Some(pad_u8);
+                            self.holds.press(PhysSlot::BuildHold(deck), Command::BuildRelease { deck })
+                        }
+                        Command::SamplerPad { slot, down: true, deck } => {
+                            self.holds.press(
+                                PhysSlot::SamplerPad { deck, slot: pad_u8 },
+                                Command::SamplerPad { slot, down: false, deck },
+                            )
+                        }
+                        _ => None,
+                    };
+                    prior.extend(prev);
+                }
+                v.splice(0..0, up.into_iter().chain(prior));
                 (v, note)
             }
         }
     }
 
-    /// CUE, the platter and SHIFT of decks 1/3 and 2/4 are one control on the unit. Its other deck chosen while one is
-    /// held: the release is the held one's, and a new press ends the one whose release never came.
+    /// CUE, the platter (`0x20` vs `0x48` kept separate), and SHIFT of decks 1/3 and 2/4 are one physical control per side.
+    /// Its other deck chosen while one is held: the release is the held one's, and a new press ends the one whose release never came.
     fn map_held(&mut self, msg: &[u8], press: bool, snap: &Snapshot) -> (Vec<Command>, Option<String>) {
         let (deck, d1) = (msg[0] & 0x0F, msg[1]);
         let other = deck ^ 2;
         let holds = |m: &Self, d: u8| match d1 {
-            0x01 => m.held.contains(&Command::Cue { deck: d, down: false }),
+            0x01 => m.holds.is_held(PhysSlot::Cue(d)),
             0x3F => m.shift[d as usize],
-            _ => m.touch[d as usize],
+            0x20 => m.touch[d as usize] || m.holds.is_held(PhysSlot::JogTouch(d)),
+            0x48 => m.shift_touch[d as usize] || m.holds.is_held(PhysSlot::ShiftJogTouch(d)),
+            _ => false,
         };
         if !holds(self, other) || (!press && holds(self, deck)) {
             return self.map_message(msg, snap);
@@ -467,31 +609,99 @@ impl AzMapper {
                         self.shift[i] = press;
                         (Vec::new(), Some(format!("shift {}", if press { "held" } else { "released" })))
                     }
-                    0x20 | 0x48 => {
+                    0x20 => {
                         self.touch[i] = press;
-                        // Letting go always counts, whatever VINYL says by then: else the deck stays held, silent.
-                        if self.vinyl[i] || !press {
-                            one(Command::JogTouch { deck, down: press })
+                        if press {
+                            // Letting go always counts, whatever VINYL says by then: else the deck stays held, silent.
+                            if self.vinyl[i] {
+                                let prev = self.holds.press(PhysSlot::JogTouch(deck), Command::JogTouch { deck, down: false });
+                                let mut out = prev.into_iter().collect::<Vec<_>>();
+                                out.push(Command::JogTouch { deck, down: true });
+                                (out, None)
+                            } else {
+                                none("jog touch: vinyl mode off (top plate bends)")
+                            }
                         } else {
-                            none("jog touch: vinyl mode off (top plate bends)")
+                            let rel = self.holds.release(PhysSlot::JogTouch(deck)).unwrap_or(Command::JogTouch { deck, down: false });
+                            one(rel)
                         }
                     }
-                    0x01 => one(Command::Cue { deck, down: press }),
+                    0x48 => {
+                        // Separate SHIFT + JogTouch slot: never emits JogTouch { down: true } while playing (needle lock).
+                        self.shift_touch[i] = press;
+                        if press {
+                            if ds.playing && !NEEDLE_WHILE_PLAYING {
+                                none("shift + jog touch: pause first (needle lock)")
+                            } else {
+                                none("shift + jog touch: search ready")
+                            }
+                        } else {
+                            let rel = self.holds.release(PhysSlot::ShiftJogTouch(deck));
+                            (rel.into_iter().collect(), None)
+                        }
+                    }
+                    0x01 => {
+                        if press {
+                            let prev = self.holds.press(PhysSlot::Cue(deck), Command::Cue { deck, down: false });
+                            let mut out = prev.into_iter().collect::<Vec<_>>();
+                            out.push(Command::Cue { deck, down: true });
+                            (out, None)
+                        } else {
+                            let rel = self.holds.release(PhysSlot::Cue(deck)).unwrap_or(Command::Cue { deck, down: false });
+                            one(rel)
+                        }
+                    }
                     _ if !press => (Vec::new(), None),
                     0x00 => one(Command::TogglePlay { deck }),
                     0x1F => {
+                        if ds.synced {
+                            self.note_other(&format!("deck.pitch/{deck}"));
+                            return one(Command::SyncMode { deck, on: false });
+                        }
+                        if !ds.loaded || !(ds.bpm > 0.0) {
+                            let now_s = self.host_now();
+                            self.refusal.trigger_control(deck, ControlId::Sync, now_s);
+                            let why = if !ds.loaded { "deck empty" } else { "no BPM / beat grid" };
+                            return none(&format!("sync refused: {why}"));
+                        }
+                        self.tempo_reset[i] = false;
                         self.note_other(&format!("deck.pitch/{deck}"));
-                        one(Command::SyncMode { deck, on: !ds.synced })
+                        one(Command::SyncMode { deck, on: true })
                     }
-                    0x47 => self.instant_double(deck, snap, "sync held"),
-                    0x1E => one(Command::Master { deck }),
+                    0x47 => {
+                        self.tempo_reset[i] = false;
+                        self.instant_double(deck, snap, "sync held")
+                    }
+                    0x1E => {
+                        let elig = domain::master_eligibility(snap, i);
+                        if !matches!(elig, MasterEligibility::Allowed) {
+                            let now_s = self.host_now();
+                            self.refusal.trigger_control(deck, ControlId::Master, now_s);
+                            let note = match elig {
+                                MasterEligibility::NoTrack => "master refused: deck empty".to_string(),
+                                MasterEligibility::NoBpm => "master refused: no BPM / beat grid".to_string(),
+                                MasterEligibility::AnotherDeckPlaying { leader } => {
+                                    format!("master refused: deck {} is playing", leader + 1)
+                                }
+                                MasterEligibility::Allowed => unreachable!(),
+                            };
+                            return (Vec::new(), Some(note));
+                        }
+                        one(Command::Master { deck })
+                    }
                     0x14 => one(Command::KeySync { deck, on: !ds.key_sync }),
                     0x11 => one(Command::Keylock { deck, on: !ds.keylock }),
                     0x13 => {
-                        // As on every controller: SYNC off, then the track's own tempo; the fader waits until it passes 0 %.
+                        // Pioneer XDJ-AZ TEMPO RESET: toggle-to-0% lock.
+                        self.tempo_reset[i] = !self.tempo_reset[i];
                         self.note_other(&format!("deck.pitch/{deck}"));
-                        let pitch = Command::Pitch { deck, value: 0.0 };
-                        (if ds.synced { vec![Command::SyncMode { deck, on: false }, pitch] } else { vec![pitch] }, None)
+                        if self.tempo_reset[i] {
+                            let pitch = Command::Pitch { deck, value: 0.0 };
+                            let cmds = if ds.synced { vec![Command::SyncMode { deck, on: false }, pitch] } else { vec![pitch] };
+                            (cmds, Some("tempo reset: on (locked to 0%)".into()))
+                        } else {
+                            (Vec::new(), Some("tempo reset: off (fader waits to take over)".into()))
+                        }
                     }
                     0x10 => {
                         // The next wider one (a deck starts at 8 %, which the unit doesn't have), then from the start.
@@ -501,7 +711,12 @@ impl AzMapper {
                     0x12 => {
                         self.vinyl[i] = !self.vinyl[i];
                         // Turned off under the hand: the platter lets the deck go, it bends from now on.
-                        let go = if !self.vinyl[i] && self.touch[i] { vec![Command::JogTouch { deck, down: false }] } else { Vec::new() };
+                        let go = if !self.vinyl[i] && self.touch[i] {
+                            let rel = self.holds.release(PhysSlot::JogTouch(deck)).unwrap_or(Command::JogTouch { deck, down: false });
+                            vec![rel]
+                        } else {
+                            Vec::new()
+                        };
                         (go, Some(format!("vinyl (jog) mode {}", if self.vinyl[i] { "on" } else { "off" })))
                     }
                     0x1A => one(Command::Quantize { deck, on: !ds.quantize }),
@@ -557,11 +772,7 @@ impl AzMapper {
                         self.events.push(CtlEvent::NextTrack { deck });
                         none("track search forward: next track (app)")
                     }
-                    0x34 => {
-                        self.auto_cue = if self.auto_cue == AutoCueMode::Off { AutoCueMode::FirstAudio } else { AutoCueMode::Off };
-                        let note = if self.auto_cue == AutoCueMode::FirstAudio { "auto cue: first audio" } else { "auto cue: off" };
-                        (vec![Command::AutoCue { mode: self.auto_cue }], Some(note.into()))
-                    }
+                    0x34 => (vec![Command::CycleAutoCue], Some("auto cue: cycle".into())),
                     0x51 => {
                         let now = if self.now > 0.0 {
                             self.now
@@ -593,8 +804,8 @@ impl AzMapper {
                             0x28 => PadMode::KeyShift,
                             _ => PadMode::Sampler,
                         };
-                        self.emit_pad_mode(deck, mode);
-                        (Vec::new(), Some(format!("pad mode {:?}", self.pad_mode[i])))
+                        let released = self.emit_pad_mode(deck, mode);
+                        (released, Some(format!("pad mode {:?}", self.pad_mode[i])))
                     }
                     0x33 | 0x61 if ch == 0 => {
                         self.events.push(CtlEvent::BrowsePress);
@@ -611,7 +822,13 @@ impl AzMapper {
                     0x30 if ch == 0 => none("tag track (not supported in Summit)"),
                     0x62 if ch == 0 => none("related tracks (not supported in Summit)"),
                     0x31 | 0x5D if ch == 0 => none("track filter (not supported in Summit)"),
-                    0x15 => none("deck select state"),
+                    0x15 => {
+                        let released = self.set_active_layers(
+                            if deck % 2 == 0 { deck } else { self.active_layer[0] },
+                            if deck % 2 == 1 { deck } else { self.active_layer[1] },
+                        );
+                        (released, Some(format!("deck select: deck {}", deck + 1)))
+                    }
                     _ => none("unmapped deck button"),
                 }
             }
@@ -630,13 +847,13 @@ impl AzMapper {
                     return match pad {
                         4 => {
                             self.pad_fx_bank[i] = 0;
-                            self.emit_pad_mode(deck, PadMode::PadFx);
-                            none("pad FX1 bank")
+                            let released = self.emit_pad_mode(deck, PadMode::PadFx);
+                            (released, Some("pad FX1 bank".into()))
                         }
                         5 => {
                             self.pad_fx_bank[i] = 1;
-                            self.emit_pad_mode(deck, PadMode::PadFx);
-                            none("pad FX2 bank")
+                            let released = self.emit_pad_mode(deck, PadMode::PadFx);
+                            (released, Some("pad FX2 bank".into()))
                         }
                         6 => {
                             self.pad_fx_page[i] = 0;
@@ -651,23 +868,27 @@ impl AzMapper {
                 if (0x04..=0x07).contains(&off) && pad < 8 {
                     // [fx] PAD FX1 / FX2 (slots 1–8, 9–16): the effect plays while the pad is held.
                     let bank_idx = if off <= 0x05 { 0 } else { 1 };
-                    if press {
+                    let mut out = if press {
                         let page = off % 2;
                         let mode_changed = self.pad_mode[i] != PadMode::PadFx || self.pad_fx_bank[i] != bank_idx;
                         self.pad_fx_bank[i] = bank_idx;
                         self.pad_fx_page[i] = page;
                         if mode_changed {
-                            self.emit_pad_mode(deck, PadMode::PadFx);
+                            self.emit_pad_mode(deck, PadMode::PadFx)
+                        } else {
+                            Vec::new()
                         }
-                    }
+                    } else {
+                        Vec::new()
+                    };
                     let bank = if bank_idx == 0 { &crate::controller::rekordbox::PAD_FX1 } else { &crate::controller::rekordbox::PAD_FX2 };
                     let slot = pad + if off % 2 == 1 { 8 } else { 0 };
                     let (name, beats) = bank[slot];
                     let Ok(kind) = serde_json::from_value::<crate::fx::FxKind>(serde_json::Value::String(name.into())) else {
-                        return none("pad FX: unknown effect");
+                        return (out, Some("pad FX: unknown effect".to_string()));
                     };
-                    let c = Command::FxPad { unit: crate::fx::PAD_UNIT as u8, deck, kind, beats, part: 0, down: press };
-                    return (vec![c], Some(format!("pad FX {name} {beats} beat{}", if press { "" } else { " off" })));
+                    out.push(Command::FxPad { unit: crate::fx::PAD_UNIT as u8, deck, kind, beats, part: 0, down: press });
+                    return (out, Some(format!("pad FX {name} {beats} beat{}", if press { "" } else { " off" })));
                 }
                 if (0x11..=0x12).contains(&off) && pad < 8 {
                     // [sampler] SHIFT + pad stops it.
@@ -882,100 +1103,26 @@ impl AzMapper {
 
     /// Button LEDs as they should be now: (status, note, value). `blink` toggles ~2 Hz.
     pub fn leds(&self, snap: &Snapshot, blink: bool) -> Vec<(u8, u8, u8)> {
-        let on = |b: bool| if b { 0x7F } else { 0 };
-        let mut v = Vec::with_capacity(64);
-        for d in 0..DECKS as u8 {
-            let i = d as usize;
-            let s = &snap.decks[i];
-            let st = 0x90 + d;
-            let at_cue = s.loaded && (s.position - s.cue_point).abs() < 0.02;
-            // CDJ: PLAY lit while playing, blinks when paused; CUE lit at the cue point or while
-            // playing from it, blinks when paused elsewhere.
-            v.push((st, 0x00, on(s.loaded && (s.playing || blink))));
-            v.push((st, 0x01, on(s.loaded && (at_cue || s.playing || blink))));
-            v.push((st, 0x1F, on(s.synced)));
-            v.push((st, 0x1E, on(s.master)));
-            v.push((st, 0x14, on(s.key_sync)));
-            v.push((st, 0x11, on(s.keylock)));
-            v.push((st, 0x12, on(self.vinyl[i])));
-            v.push((st, 0x13, on(s.loaded && s.pitch.abs() > 1e-6)));
-            v.push((st, 0x1A, on(s.quantize)));
-            v.push((st, 0x2C, on(s.slip)));
-            let looping = !s.loop_start.is_nan();
-            let in_led = if s.loop_in_marked || s.loop_adjust == 1 { blink } else { looping };
-            let out_led = if s.loop_adjust == 2 { blink } else { looping };
-            v.push((st, 0x06, on(in_led)));
-            v.push((st, 0x07, on(out_led)));
-            v.push((st, 0x08, on(looping)));
-            for (note, m) in [
-                (0x22, PadMode::HotCue),
-                (0x23, PadMode::BeatLoop),
-                (0x24, PadMode::PadFx),
-                (0x25, PadMode::BeatJump),
-                (0x26, PadMode::Keyboard),
-                (0x27, PadMode::Stems),
-                (0x28, PadMode::KeyShift),
-                (0x29, PadMode::Sampler),
-            ] {
-                v.push((st, note, on(self.pad_mode[i] == m)));
-            }
-            v.push((0x9D, d, on(s.loaded)));
-            v.push((st, 0x51, on(s.loaded)));
-            v.push((0x99 + d, 0x08, on(self.pad_mode[i] == PadMode::PadFx && self.pad_fx_bank[i] == 0)));
-            v.push((0x99 + d, 0x1B, on(self.pad_mode[i] == PadMode::PadFx && self.pad_fx_bank[i] == 1)));
-            for pad in 0..8usize {
-                let pch = if pad < 4 { 0x95 + d } else { 0x99 + d };
-                let base = (pad % 4) as u8 * 0x13;
-                let lit = match self.pad_mode[i] {
-                    PadMode::HotCue => !s.hotcues[pad].is_nan(),
-                    PadMode::BeatLoop => s.loop_is(PAD_LOOP_BEATS[pad]),
-                    PadMode::PadFx => {
-                        let bank = self.pad_fx_bank[i];
-                        let page = self.pad_fx_page[i];
-                        let table = if bank == 0 { &crate::controller::rekordbox::PAD_FX1 } else { &crate::controller::rekordbox::PAD_FX2 };
-                        let (name, beats) = table[pad + 8 * page as usize];
-                        let fx = &snap.fx[crate::fx::PAD_UNIT];
-                        fx.on
-                            && fx.channel == d
-                            && serde_json::from_value::<crate::fx::FxKind>(serde_json::Value::String(name.into())).is_ok_and(|k| k == fx.kind)
-                            && (fx.beats - beats).abs() < 1e-9
-                    }
-                    PadMode::BeatJump => s.loaded,
-                    PadMode::KeyShift => (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6,
-                    PadMode::Stems => s.stems.ready
-                        && match PAD_STEMS[pad] {
-                            Some(st) => s.stems.on[st as usize],
-                            None => (pad == PAD_STEMS_MODE && self.stem_solo[i]) || pad == PAD_STEMS_RESET,
-                        },
-                    PadMode::Sampler => crate::sampler::pad_light(snap, crate::sampler::pad_slot(snap.sampler.bank, d, pad as u8)),
-                    _ => false,
-                };
-                let off = match self.pad_mode[i] {
-                    PadMode::HotCue => 0x00,
-                    PadMode::BeatLoop => 0x02,
-                    PadMode::PadFx => match (self.pad_fx_bank[i], self.pad_fx_page[i]) {
-                        (0, 0) => 0x04,
-                        (0, 1) => 0x05,
-                        (1, 0) => 0x06,
-                        _ => 0x07,
-                    },
-                    PadMode::BeatJump => 0x09,
-                    PadMode::KeyShift => 0x0F,
-                    PadMode::Stems => 0x0D,
-                    PadMode::Sampler => 0x11,
-                    _ => continue,
-                };
-                v.push((pch, base + off, if lit { PAD_ON } else { 0 }));
-            }
-        }
-        v
+        self.leds_at(snap, blink, self.current_now())
+    }
+
+    /// Button LEDs evaluated at explicit host time `now_s` (drives [`RefusalFlash`] deterministically).
+    pub fn leds_at(&self, snap: &Snapshot, blink: bool, now_s: f64) -> Vec<(u8, u8, u8)> {
+        xdjaz_surface::project(snap, &self.surface_state(), blink, now_s)
     }
 
     /// Changed LED bytes (all when `force`).
     pub fn led_updates(&mut self, snap: &Snapshot, blink: bool, force: bool) -> Vec<u8> {
+        let now_s = self.host_now();
+        self.led_updates_at(snap, blink, force, now_s)
+    }
+
+    /// Changed LED bytes evaluated at explicit host time `now_s` (all when `force`).
+    pub fn led_updates_at(&mut self, snap: &Snapshot, blink: bool, force: bool, now_s: f64) -> Vec<u8> {
         self.loops.look(snap);
+        self.refusal.prune(now_s);
         let mut out = Vec::new();
-        for (st, note, val) in self.leds(snap, blink) {
+        for (st, note, val) in self.leds_at(snap, blink, now_s) {
             if force || self.leds_sent.get(&(st, note)) != Some(&val) {
                 out.extend_from_slice(&[st, note, val]);
                 self.leds_sent.insert((st, note), val);
@@ -1036,6 +1183,8 @@ pub struct AzState {
     pub shift: [bool; DECKS],
     pub vinyl: [bool; DECKS],
     pub pad_mode: [PadMode; DECKS],
+    /// Currently selected layer per physical side: `[left (0 or 2), right (1 or 3)]`.
+    pub active_layer: [u8; 2],
     /// Deck-state (0x21) send rate and p99 timing deviation, ms (target 125 Hz, as rekordbox).
     pub state_hz: f64,
     pub state_jitter_ms: f64,
@@ -1103,6 +1252,8 @@ pub struct AzShared {
     pub enabled: std::sync::atomic::AtomicBool,
     /// Switch audio to the AZ automatically while it is live.
     pub auto_audio: std::sync::atomic::AtomicBool,
+    /// Hide BPM values on the XDJ-AZ hardware display (`0x21`, `DataId::BpmText`, and browser).
+    pub practice_mode: std::sync::atomic::AtomicBool,
     pub mapper: std::sync::Mutex<AzMapper>,
     pub status: std::sync::Mutex<AzState>,
     /// Latest browser state pushed from the app: (generation, payload).
@@ -1114,6 +1265,7 @@ impl AzShared {
         AzShared {
             enabled: std::sync::atomic::AtomicBool::new(enabled),
             auto_audio: std::sync::atomic::AtomicBool::new(true),
+            practice_mode: std::sync::atomic::AtomicBool::new(false),
             mapper: std::sync::Mutex::new(AzMapper::new()),
             status: std::sync::Mutex::new(AzState { enabled, ..Default::default() }),
             browser: std::sync::Mutex::new((0, None)),
@@ -1127,6 +1279,7 @@ impl AzShared {
         s.shift = m.shift;
         s.vinyl = m.vinyl;
         s.pad_mode = m.pad_mode;
+        s.active_layer = m.active_layer;
         s.recent = m.log.iter().cloned().collect();
         s
     }
@@ -1177,6 +1330,7 @@ mod tests {
             d.loop_start = f64::NAN;
             d.loop_end = f64::NAN;
             d.pitch_range = 8.0;
+            d.bpm = 128.0;
             d.loaded = true;
         }
         s
@@ -1245,15 +1399,17 @@ mod tests {
         assert_eq!(cmds(&mut m, &s, &[0x99, 0x0D, 0x7F]), stem(0, 0, StemAction::Reset));
         assert!(cmds(&mut m, &s, &[0x95, 0x46, 0x7F]).is_empty());
         assert_eq!(cmds(&mut m, &s, &[0x95, 0x0D, 0x7F]), stem(0, 0, StemAction::Solo));
-        // LEDs: dark until stems are ready, then follow the stems
+        // LEDs: dark until stems are ready, then active colour vs STEM_MUTED_DIM (0x40)
         m.pad_mode[0] = PadMode::Stems;
-        let lit = |m: &AzMapper, s: &Snapshot| m.leds(s, false).iter().any(|&(st, n, v)| st == 0x95 && n == 0x0D && v > 0);
-        assert!(!lit(&m, &s));
+        let vel = |m: &AzMapper, s: &Snapshot| {
+            m.leds(s, false).iter().find(|&&(st, n, _)| st == 0x95 && n == 0x0D).map(|&(_, _, v)| v)
+        };
+        assert_eq!(vel(&m, &s), Some(0x00));
         let mut s2 = snap();
         s2.decks[0].stems.ready = true;
-        assert!(lit(&m, &s2));
+        assert_eq!(vel(&m, &s2), Some(crate::xdjaz_spec::STEM_ACTIVE_COLORS[0]));
         s2.decks[0].stems.on[0] = false;
-        assert!(!lit(&m, &s2));
+        assert_eq!(vel(&m, &s2), Some(crate::xdjaz_spec::STEM_MUTED_DIM));
     }
 
     #[test]
@@ -1311,7 +1467,7 @@ mod tests {
     }
 
     #[test]
-    fn tempo_reset_takes_sync_off_first() {
+    fn tempo_reset_toggles_lock_and_takes_sync_off_first() {
         let mut s = snap();
         s.decks[0].synced = true;
         s.decks[0].pitch = 0.4;
@@ -1320,6 +1476,14 @@ mod tests {
             cmds(&mut m, &s, &[0x90, 0x13, 0x7F]),
             vec![Command::SyncMode { deck: 0, on: false }, Command::Pitch { deck: 0, value: 0.0 }]
         );
+        assert!(m.tempo_reset[0]);
+        assert!(m.leds(&s, false).contains(&(0x90, 0x13, 0x7F)));
+        // While locked, tempo fader moves are ignored.
+        assert!(cmds(&mut m, &s, &[0xB0, 0x00, 0x7F, 0xB0, 0x20, 0x7F]).is_empty());
+        // Pressing again unlocks and extinguishes 0x13.
+        assert!(cmds(&mut m, &s, &[0x90, 0x13, 0x7F]).is_empty());
+        assert!(!m.tempo_reset[0]);
+        assert!(m.leds(&s, false).contains(&(0x90, 0x13, 0x00)));
     }
 
     #[test]
@@ -1409,7 +1573,7 @@ mod tests {
         assert!(on_phase.contains(&(0x90, 0x07, 0x00)));
         assert!(on_phase.contains(&(0x90, 0x08, 0x00)));
         assert!(!off_phase.iter().any(|&(st, n, _)| st == 0x90 && n == 0x45));
-        // loop_adjust == 1: 0x06 blinks, 0x07/0x08 stay lit while looping.
+        // loop_adjust == 1: 0x06 blinks, 0x07 stays lit, and 0x08 blinks while looping.
         let mut s_adj1 = snap();
         s_adj1.decks[0].loop_start = 4.0;
         s_adj1.decks[0].loop_end = 6.0;
@@ -1418,15 +1582,17 @@ mod tests {
         assert!(m.leds(&s_adj1, false).contains(&(0x90, 0x06, 0x00)));
         assert!(m.leds(&s_adj1, true).contains(&(0x90, 0x06, 0x7F)));
         assert!(m.leds(&s_adj1, false).contains(&(0x90, 0x07, 0x7F)));
-        assert!(m.leds(&s_adj1, false).contains(&(0x90, 0x08, 0x7F)));
-        // loop_adjust == 2: 0x07 blinks, 0x06/0x08 stay lit while looping.
+        assert!(m.leds(&s_adj1, false).contains(&(0x90, 0x08, 0x00)));
+        assert!(m.leds(&s_adj1, true).contains(&(0x90, 0x08, 0x7F)));
+        // loop_adjust == 2: 0x07 blinks, 0x06 stays lit, and 0x08 blinks while looping.
         let mut s_adj2 = s_adj1;
         s_adj2.decks[0].loop_adjust = 2;
         assert!(m.leds(&s_adj2, false).contains(&(0x90, 0x06, 0x7F)));
         assert!(m.leds(&s_adj2, false).contains(&(0x90, 0x07, 0x00)));
         assert!(m.leds(&s_adj2, true).contains(&(0x90, 0x07, 0x7F)));
-        assert!(m.leds(&s_adj2, false).contains(&(0x90, 0x08, 0x7F)));
-        // Halving a 4-beat loop keeps 0x06 lit (no conflicting 0x45 off write).
+        assert!(m.leds(&s_adj2, false).contains(&(0x90, 0x08, 0x00)));
+        assert!(m.leds(&s_adj2, true).contains(&(0x90, 0x08, 0x7F)));
+        // Halving a 4-beat loop keeps 0x06 lit (no conflicting 0x45 off write) and blinks 0x08.
         let mut s_half = snap();
         s_half.decks[0].loop_start = 4.0;
         s_half.decks[0].loop_end = 5.0;
@@ -1434,8 +1600,13 @@ mod tests {
         let leds = m.leds(&s_half, false);
         assert!(leds.contains(&(0x90, 0x06, 0x7F)));
         assert!(leds.contains(&(0x90, 0x07, 0x7F)));
-        assert!(leds.contains(&(0x90, 0x08, 0x7F)));
+        assert!(leds.contains(&(0x90, 0x08, 0x00)));
+        assert!(m.leds(&s_half, true).contains(&(0x90, 0x08, 0x7F)));
         assert!(!leds.iter().any(|&(st, n, _)| st == 0x90 && n == 0x45));
+        // Stored last loop while not looping lights 0x08 solid.
+        let mut s_reloop = snap();
+        s_reloop.decks[0].has_last_loop = true;
+        assert!(m.leds(&s_reloop, false).contains(&(0x90, 0x08, 0x7F)));
     }
 
     #[test]
@@ -1584,8 +1755,8 @@ mod tests {
         assert!(leds.contains(&(0x90, 0x1F, 0x7F)));
         assert!(leds.contains(&(0x91, 0x1E, 0x7F)));
         assert!(leds.contains(&(0x90, 0x1E, 0x00)));
-        assert!(leds.contains(&(0x95, 0x00, PAD_ON)));
-        assert!(leds.contains(&(0x91, 0x00, 0x00))); // deck 2 paused, blink phase off
+        assert!(leds.contains(&(0x95, 0x00, crate::xdjaz_spec::HOT_CUE_COLORS[0])));
+        assert!(leds.contains(&(0x91, 0x00, crate::xdjaz_spec::UNLOADED_STANDBY))); // deck 2 paused, blink off = dim standby
         assert!(m.leds(&s, true).contains(&(0x91, 0x00, 0x7F)));
         let first = m.led_updates(&s, false, false);
         assert!(!first.is_empty());
@@ -1593,5 +1764,66 @@ mod tests {
         let r = m.ring_updates(&s, false);
         assert_eq!(&r[..3], &[0xBD, 0x00, 37]);
         assert!(m.ring_updates(&s, false).is_empty());
+    }
+
+    #[test]
+    fn hold_ledger_releases_hotcue_on_mode_or_layer_switch_and_separates_shift_touch() {
+        let mut s = snap();
+        s.decks[0].hotcues[0] = 2.0;
+        let mut m = AzMapper::new();
+        // Hotcue press followed by pad mode switch releases the gate cleanly.
+        assert_eq!(
+            cmds(&mut m, &s, &[0x95, 0x00, 0x7F]),
+            vec![Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Trigger, seconds: None }]
+        );
+        assert_eq!(
+            cmds(&mut m, &s, &[0x90, 0x23, 0x7F]),
+            vec![Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Release, seconds: None }]
+        );
+        // Hotcue press followed by NoteOff on paired layer (deck 3 = ch 7) releases deck 1's hotcue.
+        assert_eq!(
+            cmds(&mut m, &s, &[0x95, 0x00, 0x7F]),
+            vec![Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Trigger, seconds: None }]
+        );
+        assert_eq!(
+            cmds(&mut m, &s, &[0x97, 0x00, 0x00]),
+            vec![Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Release, seconds: None }]
+        );
+        // ShiftJogTouch (0x48) never emits JogTouch { down: true } when playing.
+        s.decks[0].playing = true;
+        assert!(cmds(&mut m, &s, &[0x90, 0x48, 0x7F]).is_empty());
+        assert!(m.log.back().unwrap().note.as_deref().unwrap().contains("needle lock"));
+        // Normal JogTouch (0x20) on deck 3 is untouched by ShiftJogTouch release on deck 1.
+        assert_eq!(cmds(&mut m, &s, &[0x92, 0x20, 0x7F]), vec![Command::JogTouch { deck: 2, down: true }]);
+        assert!(cmds(&mut m, &s, &[0x90, 0x48, 0x00]).is_empty());
+        assert_eq!(cmds(&mut m, &s, &[0x92, 0x20, 0x00]), vec![Command::JogTouch { deck: 2, down: false }]);
+    }
+
+    #[test]
+    fn sync_and_master_refuse_with_flash_when_no_bpm() {
+        let mut s = snap();
+        s.decks[0].bpm = 0.0;
+        let mut m = AzMapper::new();
+        assert!(m.feed_at(&[0x90, 0x1F, 0x7F], &s, 1.0).is_empty());
+        assert!(m.leds_at(&s, false, 1.02).contains(&(0x90, 0x1F, 0x7F)));
+        assert!(m.leds_at(&s, false, 1.12).contains(&(0x90, 0x1F, 0x00)));
+        assert!(m.leds_at(&s, false, 1.22).contains(&(0x90, 0x1F, 0x7F)));
+        assert!(m.leds_at(&s, false, 1.50).contains(&(0x90, 0x1F, 0x00)));
+        assert!(m.feed_at(&[0x90, 0x1E, 0x7F], &s, 2.0).is_empty());
+        assert!(m.leds_at(&s, false, 2.02).contains(&(0x90, 0x1E, 0x7F)));
+        assert!(m.leds_at(&s, false, 2.12).contains(&(0x90, 0x1E, 0x00)));
+    }
+
+    #[test]
+    fn autocue_cycles_and_external_mixer_bypasses_takeover() {
+        let mut s = snap();
+        s.decks[0].playing = true;
+        s.decks[0].volume = 0.9;
+        s.crossfader = 0.9;
+        let mut m = AzMapper::new();
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x34, 0x7F]), vec![Command::CycleAutoCue]);
+        m.set_external_mixer(true);
+        assert_eq!(cmds(&mut m, &s, &[0xB4, 0x11, 0x00]), vec![Command::Volume { deck: 0, value: 0.0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0xB4, 0x0B, 0x00]), vec![Command::Crossfader { value: 0.0 }]);
     }
 }

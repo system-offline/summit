@@ -23,8 +23,11 @@ use crate::stems::StemSet;
 pub const ZEROS: usize = 24;
 /// Zero crossings of the fast sinc table used above `FAST_SPEED` (keeps max taps ~416 at 16×).
 pub const ZEROS_FAST: usize = 12;
-/// Speed threshold above which `kernel` switches to the fast Kaiser-sinc table.
+/// Speed threshold above which `kernel` switches to the fast Kaiser-sinc table (midpoint of crossfade band).
 pub const FAST_SPEED: f64 = 4.0;
+/// Smooth crossfade band between full (`ZEROS=24`) and fast (`ZEROS_FAST=12`) Kaiser-sinc tables.
+pub const FAST_LO: f64 = 3.5;
+pub const FAST_HI: f64 = 4.5;
 /// Table points per zero crossing.
 const OVERSAMPLE: usize = 512;
 /// Cutoff at ≤1× as a fraction of Nyquist (half-amplitude point). Passband is flat to 18 kHz at 44.1 kHz, 20 at
@@ -337,31 +340,83 @@ pub fn read_with(
 #[inline]
 pub fn kernel(table: &SincTable, frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> Option<(usize, usize, usize, f32)> {
     let a = speed.abs().clamp(1.0, MAX_SPEED);
-    let (k, zeros) = if a > FAST_SPEED { (&table.k_fast[..], ZEROS_FAST) } else { (&table.k[..], ZEROS) };
     let fc = CUTOFF / a; // cutoff, fraction of source Nyquist
-    let half = zeros as f64 / fc; // kernel half-width in source frames
-    let base = pos.floor();
-    let frac = pos - base;
-    let base = base as i64;
-    // Taps i with |pos − i| < half.
-    let lo_off = -((half - frac).floor() as i64); // relative to base, ≤ 0
-    let hi_off = (half + frac).ceil() as i64 - 1; // ≥ 0
-    let mut lo = base + lo_off;
-    let mut hi = base + hi_off;
-    let n_all = (hi - lo + 1) as usize;
-    debug_assert!(n_all <= w.len());
-    // Weights over the full window (normalised over it, so DC gain is exactly 1 at every phase).
-    let fcf = fc as f32;
-    let sum = weights_in(k, zeros, pos, lo, fcf, &mut w[..n_all]);
-    let norm = if sum.abs() > 1e-6 { 1.0 / sum } else { 0.0 };
-    // Clip the window to the track (outside reads as zero).
-    let skip = if lo < 0 { (-lo) as usize } else { 0 };
-    lo = lo.max(0);
-    hi = hi.min(frames as i64 - 1);
-    if hi < lo {
-        return None;
+    if a <= FAST_LO {
+        let half = ZEROS as f64 / fc;
+        let base = pos.floor();
+        let frac = pos - base;
+        let base = base as i64;
+        let lo_off = -((half - frac).floor() as i64);
+        let hi_off = (half + frac).ceil() as i64 - 1;
+        let mut lo = base + lo_off;
+        let mut hi = base + hi_off;
+        let n_all = (hi - lo + 1) as usize;
+        debug_assert!(n_all <= w.len());
+        let sum = weights_in(&table.k, ZEROS, pos, lo, fc as f32, &mut w[..n_all]);
+        let norm = if sum.abs() > 1e-6 { 1.0 / sum } else { 0.0 };
+        let skip = if lo < 0 { (-lo) as usize } else { 0 };
+        lo = lo.max(0);
+        hi = hi.min(frames as i64 - 1);
+        if hi < lo {
+            return None;
+        }
+        Some((lo as usize, skip, (hi - lo + 1) as usize, norm))
+    } else if a >= FAST_HI {
+        let half = ZEROS_FAST as f64 / fc;
+        let base = pos.floor();
+        let frac = pos - base;
+        let base = base as i64;
+        let lo_off = -((half - frac).floor() as i64);
+        let hi_off = (half + frac).ceil() as i64 - 1;
+        let mut lo = base + lo_off;
+        let mut hi = base + hi_off;
+        let n_all = (hi - lo + 1) as usize;
+        debug_assert!(n_all <= w.len());
+        let sum = weights_in(&table.k_fast, ZEROS_FAST, pos, lo, fc as f32, &mut w[..n_all]);
+        let norm = if sum.abs() > 1e-6 { 1.0 / sum } else { 0.0 };
+        let skip = if lo < 0 { (-lo) as usize } else { 0 };
+        lo = lo.max(0);
+        hi = hi.min(frames as i64 - 1);
+        if hi < lo {
+            return None;
+        }
+        Some((lo as usize, skip, (hi - lo + 1) as usize, norm))
+    } else {
+        // Continuous smoothstep crossfade across FAST_LO..FAST_HI between normalized ZEROS and ZEROS_FAST kernels.
+        let t = ((a - FAST_LO) / (FAST_HI - FAST_LO)).clamp(0.0, 1.0);
+        let mix = (t * t * (3.0 - 2.0 * t)) as f32;
+        let half = ZEROS as f64 / fc;
+        let base = pos.floor();
+        let frac = pos - base;
+        let base = base as i64;
+        let lo_off = -((half - frac).floor() as i64);
+        let hi_off = (half + frac).ceil() as i64 - 1;
+        let mut lo = base + lo_off;
+        let mut hi = base + hi_off;
+        let n_all = (hi - lo + 1) as usize;
+        debug_assert!(n_all <= w.len());
+        let mut w_fast = [0f32; 256];
+        debug_assert!(n_all <= w_fast.len());
+        let fcf = fc as f32;
+        let sum_slow = weights_in(&table.k, ZEROS, pos, lo, fcf, &mut w[..n_all]);
+        let sum_fast = weights_in(&table.k_fast, ZEROS_FAST, pos, lo, fcf, &mut w_fast[..n_all]);
+        let inv_s = if sum_slow.abs() > 1e-6 { 1.0 / sum_slow } else { 0.0 };
+        let inv_f = if sum_fast.abs() > 1e-6 { 1.0 / sum_fast } else { 0.0 };
+        let mut sum = 0f32;
+        for j in 0..n_all {
+            let blended = w[j] * inv_s * (1.0 - mix) + w_fast[j] * inv_f * mix;
+            w[j] = blended;
+            sum += blended;
+        }
+        let norm = if sum.abs() > 1e-6 { 1.0 / sum } else { 0.0 };
+        let skip = if lo < 0 { (-lo) as usize } else { 0 };
+        lo = lo.max(0);
+        hi = hi.min(frames as i64 - 1);
+        if hi < lo {
+            return None;
+        }
+        Some((lo as usize, skip, (hi - lo + 1) as usize, norm))
     }
-    Some((lo as usize, skip, (hi - lo + 1) as usize, norm))
 }
 
 #[cfg(test)]

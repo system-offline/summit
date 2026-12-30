@@ -73,6 +73,7 @@ struct TrackRow: View {
     let menu: () -> [TrackMenuItem]
     @Environment(LibraryStore.self) private var library
     @State private var hover = false
+    @State private var practiceMode = PracticeMode.shared.enabled
 
     var body: some View {
         HStack(spacing: Tokens.s2) {
@@ -105,7 +106,7 @@ struct TrackRow: View {
                 .frame(width: 56, height: 3)
                 .tip(L("match") + " \(Int((score * 100).rounded()))%")
             }
-            Text(track.bpm.map(String.init) ?? "").font(Typo.mono(11)).foregroundStyle(Tokens.muted).frame(width: 30, alignment: .trailing)
+            Text(practiceMode ? PracticeMode.placeholder : (track.bpm.map(String.init) ?? "")).font(Typo.mono(11)).foregroundStyle(Tokens.muted).frame(width: 30, alignment: .trailing)
             Button { library.toggleLike(track.id) } label: {
                 Image(systemName: track.liked ? "heart.fill" : "heart").font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(track.liked ? Tokens.sign : Tokens.faint.opacity(hover ? 1 : 0.5))
@@ -127,6 +128,9 @@ struct TrackRow: View {
         .simultaneousGesture(TapGesture().onEnded { onClick() })
         .onDrag { TrackDrag.provider(ids: dragIDs()) }
         .contextMenu { LazyMenuItems(build: menu) }
+        .onReceive(NotificationCenter.default.publisher(for: PracticeMode.changedNotification)) { _ in
+            practiceMode = PracticeMode.shared.enabled
+        }
         .help(Strings.libRowHint)
     }
 }

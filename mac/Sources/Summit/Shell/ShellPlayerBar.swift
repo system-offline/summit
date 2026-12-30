@@ -225,6 +225,8 @@ import SummitUI
     private let title = NSTextField(labelWithString: "")
     private let artist = NSTextField(labelWithString: "")
     private let facts = NSTextField(labelWithString: "")
+    private var currentTrack: Track?
+    private let practiceNotes = NoteObservers()
     private(set) var natural: CGFloat = 0
     private(set) var height: CGFloat = 34
     override var isFlipped: Bool { true }
@@ -237,14 +239,21 @@ import SummitUI
         facts.textColor = NSTokens.faint
         for l in [title, artist, facts] { l.lineBreakMode = .byTruncatingTail; l.cell?.truncatesLastVisibleLine = true; addSubview(l) }
         menu = SummitMenu.lazy { [weak self] in self?.menuItems() ?? [] }
+        practiceNotes.on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.set(track: self.currentTrack)
+            }
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
     func set(track t: Track?) {
+        currentTrack = t
         title.stringValue = t?.title ?? L("np.none", en: "Nothing playing")
         title.textColor = t == nil ? NSTokens.faint : NSTokens.hi
         artist.stringValue = t?.artist ?? L("player.dblClickToPlay", en: "Double-click a track to play it")
         if let t {
-            facts.stringValue = [t.bpm.map { "\($0) BPM" }, t.key, t.ext.isEmpty ? nil : t.ext.uppercased()].compactMap { $0 }.joined(separator: " · ")
+            facts.stringValue = [PracticeMode.shared.enabled ? nil : t.bpm.map { "\($0) BPM" }, t.key, t.ext.isEmpty ? nil : t.ext.uppercased()].compactMap { $0 }.joined(separator: " · ")
         }
         facts.isHidden = t == nil
         toolTip = t.map { _ in L("np.goTo", en: "Double-click: show on the map · right-click: more") }

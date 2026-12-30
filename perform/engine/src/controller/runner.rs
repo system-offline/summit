@@ -23,8 +23,6 @@ use crate::xdjaz_map::CtlEvent;
 pub const MONITOR_LEN: usize = 200;
 /// Engine jog ticks per revolution (deck.rs: 248 ticks = 1.8 s).
 const ENGINE_TICKS_PER_REV: f64 = 248.0;
-/// Standard Pioneer tempo ranges (±6%, ±10%, ±16%, WIDE ±100%).
-const PITCH_RANGES: [f64; 4] = [6.0, 10.0, 16.0, 100.0];
 /// Most Summit decks a map can address: A to F (the engine's snapshot may have fewer).
 pub const MAX_DECKS: usize = 6;
 /// Most steps one message of an endless knob makes.
@@ -1168,8 +1166,13 @@ impl Runner {
             "deck.key_sync_toggle" => cmd(Command::KeySync { deck: d, on: !ds.key_sync }),
             "deck.pitch_range_cycle" => {
                 let own: Vec<f64> = b.params.get("ranges").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-                let ranges: &[f64] = if own.is_empty() { &PITCH_RANGES } else { &own };
-                let next = ranges.iter().copied().find(|&r| r > ds.pitch_range + 1e-9).unwrap_or(ranges[0]);
+                let next = if own.is_empty() {
+                    crate::domain::TempoRange::from_percent_nearest(ds.pitch_range)
+                        .next_in(crate::domain::TempoRange::AZ_CYCLE)
+                        .percent()
+                } else {
+                    own.iter().copied().find(|&r| r > ds.pitch_range + 1e-9).unwrap_or(own[0])
+                };
                 cmd(Command::PitchRange { deck: d, percent: next })
             }
             "deck.key_shift" => {
@@ -1612,7 +1615,10 @@ impl Runner {
     /// The tempo ranges this controller offers for `deck`.
     fn pitch_ranges(&self, deck: u8) -> Vec<f64> {
         let own = self.map.inputs.iter().filter(|b| b.action == "deck.pitch_range_cycle" && b.deck.and_then(|d| self.map.route(d)) == Some(deck));
-        let mut v: Vec<f64> = own.filter_map(|b| serde_json::from_value(b.params.get("ranges")?.clone()).ok()).next().unwrap_or(PITCH_RANGES.to_vec());
+        let mut v: Vec<f64> = own
+            .filter_map(|b| serde_json::from_value(b.params.get("ranges")?.clone()).ok())
+            .next()
+            .unwrap_or_else(|| crate::domain::TempoRange::AZ_CYCLE.iter().map(|r| r.percent()).collect());
         v.push(100.0);
         v
     }
@@ -1658,7 +1664,7 @@ impl Runner {
                 },
                 "shift" => self.shift,
                 "deck.playing" => s.playing,
-                "deck.at_cue" => s.loaded && (s.position - s.cue_point).abs() < 0.02 && !s.playing,
+                "deck.at_cue" => crate::domain::is_at_cue(s.loaded, s.position, s.cue_point) && !s.playing,
                 "deck.synced" => s.synced,
                 "deck.pfl" => s.pfl,
                 "deck.keylock" => s.keylock,

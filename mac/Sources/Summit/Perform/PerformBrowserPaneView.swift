@@ -290,13 +290,9 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     var showsTitle = true { didSet { if showsTitle != oldValue { title.isHidden = !showsTitle; layoutHeader(); needsLayout = true } } }
     var sidebarWidth: CGFloat = 200 { didSet { if sidebarWidth != oldValue { needsLayout = true } } }
     var playOnActivate = false
-    /// [aklower] In PKScreenView's lower slot the pane is the whole browser area: it follows the screen's width, the
-    /// "perform.side" pref and the Controller panel itself (`ui` set), the panel being `makePanel()` (made when shown).
+    /// [aklower] In PKScreenView's lower slot the pane is the whole browser area: it follows the screen's width and
+    /// the "perform.side" pref (`ui` set).
     var ui: PerformScreenUI? { didSet { if ui !== oldValue { scheduleRefresh() } } }
-    var makePanel: (() -> NSView)?
-    private var panel: NSView?
-    private let panelLine = RailHairline()
-    private var panelWidth: CGFloat = 0
 
     static weak var current: PerformBrowserPaneView?
     /// Tests: refreshes applied, and header re-layouts (a tempo sweep must cause none).
@@ -425,11 +421,43 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             name: Notification.Name("summit.perform.focusBrowserSearch"),
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCuesSaved(_:)),
+            name: .summitDeckCuesSaved,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePracticeModeChanged),
+            name: PracticeMode.changedNotification,
+            object: nil
+        )
     }
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func handlePracticeModeChanged() {
+        azArtTask?.cancel()
+        azArtTask = nil
+        azBrowserKey = nil
+        headerShown = nil
+        if let tv = tableScroll?.documentView as? NSTableView {
+            tv.reloadData()
+        }
+        scheduleRefresh()
+    }
+
+    @objc private func handleCuesSaved(_ note: Notification) {
+        let uid = note.userInfo?["uid"] as? String
+        if uid == nil || uid == azCueNoteCache?.id {
+            azCueNoteCache = nil
+            azBrowserKey = nil
+            scheduleRefresh()
+        }
+    }
 
     @objc private func handleFocusBrowserSearch() {
         guard let w = window, !isHiddenOrVeiled else { return }
@@ -667,15 +695,11 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         refreshes += 1
         if let ui {   // the browser area's own choices (PerformLowerArea's)
             let narrow = ui.width < 1000
-            let panelOpen = ui.panelOpen(model)
             let side = PKPrefs.shared.side
-            sidebarShown = side && !(narrow && panelOpen)
+            sidebarShown = side
             sidebarWidth = narrow ? 170 : 200
-            let pw: CGFloat = panelOpen ? (narrow ? 230 : 270) : 0
-            if panelOpen, panel == nil, let p = makePanel?() { panel = p; addSubview(p); addSubview(panelLine) }
-            panel?.isHidden = !panelOpen; panelLine.isHidden = !panelOpen
-            if pw != panelWidth { panelWidth = pw; needsLayout = true }
         }
+        let practiceMode = PracticeMode.shared.enabled
         let match = self.match
         let shift = PerformShiftStore.shared
         // Rows.
@@ -714,7 +738,11 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             hs.legend = PerfNextS.legend(d); hs.legendHelp = PerfNextS.help
         } else if let m = model.matchReference {
             hs.legend = PerfS.greenFits(m.deck)
-            hs.legendHelp = PerfS.greenFits(m.deck) + " " + PerfS.refDetail(m.bpm, m.key) + ". " + PerfS.matchRowHelp
+            if practiceMode {
+                hs.legendHelp = PerfS.greenFits(m.deck) + (m.key.map { " (key \($0) or a neighbor)." } ?? ".")
+            } else {
+                hs.legendHelp = PerfS.greenFits(m.deck) + " " + PerfS.refDetail(m.bpm, m.key) + ". " + PerfS.matchRowHelp
+            }
         }
         hs.matchesLit = state.onlyMatches; hs.matchesReason = match == nil ? PerfS.matchesNoDeck : nil
         hs.nextLit = state.onlyNext; hs.nextReason = model.reference == nil ? PerfNextS.noDeck : nil
@@ -744,7 +772,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let showEmpty = rows.isEmpty && !state.isComputing
         let emptyKey = showEmpty ? "\(app.coreFailed)|\(state.appliedQuery)|\(state.tagFilter.isActive)|\(state.onlyPairs)|\(state.onlyShift)|\(state.onlyMatches)|\(state.onlyNext ? nextEmptyKey : "")|\(editable != nil)|\(state.source.key)" : ""
         if emptyKey != lastEmptyKey { lastEmptyKey = emptyKey; setEmpty(showEmpty ? emptyView(editable: editable) : nil) }
-        if !isHiddenOrVeiled, model.az?.live == true {
+        _ = TagsUI.shared.store?.revision
+        if model.az?.live == true {
             pushXdjAzBrowser(rows: rows)
         }
     }
@@ -938,12 +967,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             sideLine.frame = CGRect(x: sidebarWidth, y: 0, width: px, height: b.height)
             x = sidebarWidth + px
         }
-        let right = panelWidth > 0 ? panelWidth + px : 0
-        if let p = panel, panelWidth > 0 {
-            panelLine.frame = CGRect(x: b.width - right, y: 0, width: px, height: b.height)
-            p.frame = CGRect(x: b.width - panelWidth, y: 0, width: panelWidth, height: b.height)
-        }
-        let w = b.width - x - right
+        let w = b.width - x
         let oldW = header.frame.width
         header.frame = CGRect(x: x, y: 0, width: w, height: headerHeight)
         if oldW != w { layoutHeader(); header.frame.size.height = headerHeight }
@@ -1166,9 +1190,8 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let state = self.state, model = self.model
         guard let library, let playlists else { return }
         model.onAzLiveChanged = { [weak self] in
-            guard let self, !self.isHiddenOrVeiled else { return }
+            guard let self else { return }
             self.azBrowserKey = nil
-            self.azArtTrackID = nil
             if let rows = self.rowsShown {
                 self.pushXdjAzBrowser(rows: rows)
             } else {
@@ -1203,9 +1226,52 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     /// The row the controller's knob picked last (a song that is in the list twice has two).
     private var controllerRow: (row: Int, id: String)?
     private var azBrowserKey: String?
+    private var azCueNoteCache: (id: String, album: String, summary: String)?
     private var azArtTrackID: String?
     private var azArtData: Data?
     private var azArtTask: Task<Void, Never>?
+
+    /// Format cue labels/notes/count and track comment for the XDJ-AZ `0x3a` album slot;
+    /// falls back to `fallbackAlbum` only when no cue notes or comment exist.
+    private static func formatCueNote(coreTrack: CoreTrack?, fallbackAlbum: String) -> String {
+        guard let ct = coreTrack else { return fallbackAlbum }
+        var parts: [String] = []
+        let hot = ct.cues.filter { $0.kind == "hot" }.sorted { ($0.slot ?? 99) < ($1.slot ?? 99) }
+        let namedHot = hot.compactMap { c -> String? in
+            guard let name = c.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+            let letter = c.slot.map { performPadLetter($0) } ?? "?"
+            return "\(letter):\(name)"
+        }
+        if !namedHot.isEmpty {
+            parts.append(namedHot.joined(separator: " "))
+        } else if !hot.isEmpty {
+            parts.append(hot.count == 1 ? "1 cue" : "\(hot.count) cues")
+        }
+        let mem = ct.cues.filter { $0.kind == "memory" }
+        let namedMem = mem.compactMap { c -> String? in
+            guard let name = c.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+            return name
+        }
+        if !namedMem.isEmpty {
+            parts.append(namedMem.joined(separator: " · "))
+        } else if !mem.isEmpty && parts.isEmpty {
+            parts.append(mem.count == 1 ? "1 mem" : "\(mem.count) mem")
+        }
+        if let comment = ct.comment?.trimmingCharacters(in: .whitespacesAndNewlines), !comment.isEmpty {
+            parts.append(comment)
+        }
+        return parts.isEmpty ? fallbackAlbum : parts.joined(separator: " · ")
+    }
+
+    private func cueNoteSummary(for track: Track) -> String {
+        if let c = azCueNoteCache, c.id == track.id, c.album == track.album {
+            return c.summary
+        }
+        let ct = try? app?.core.core?.track(uid: track.id)
+        let summary = Self.formatCueNote(coreTrack: ct, fallbackAlbum: track.album)
+        azCueNoteCache = (id: track.id, album: track.album, summary: summary)
+        return summary
+    }
 
     /// Push up to 11 rows centered around the selected track, plus detailed metadata and thumbnail
     /// artwork, to the XDJ-AZ 10.1" Software Control screen.
@@ -1216,6 +1282,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             let key = "\(title)|empty"
             guard key != azBrowserKey else { return }
             azBrowserKey = key
+            azCueNoteCache = nil
             azArtTask?.cancel()
             azArtTrackID = nil
             azArtData = nil
@@ -1235,46 +1302,57 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let end = min(rows.count, start + winSize)
         let slice = rows[start..<end]
         let selTrack = rows[selIdx]
-        let windowKey = "\(title)|\(selIdx)|\(slice.map(\.id).joined(separator: ","))"
+
+        let practiceMode = PracticeMode.shared.enabled
+        let tagNames = TagsUI.shared.store?.display(selTrack.id).map(\.name) ?? []
+        let genre = tagNames.isEmpty ? (model.genres[selTrack.id] ?? "") : tagNames.joined(separator: ", ")
+        let album = cueNoteSummary(for: selTrack)
+        let bpmKey = practiceMode ? "" : (selTrack.bpm.map(String.init) ?? "")
+        let keyText = selTrack.key ?? ""
+        let windowKey = "\(title)|\(selIdx)|\(slice.map(\.id).joined(separator: ","))|\(genre)|\(album)|\(bpmKey)|\(keyText)|\(practiceMode ? 1 : 0)"
         guard windowKey != azBrowserKey else { return }
         azBrowserKey = windowKey
 
         let azRows = slice.enumerated().map { offset, t in
             XdjAzBrowserRow(
                 text: t.title,
-                bpm: t.bpm.map(Float.init),
+                bpm: practiceMode ? nil : t.bpm.map(Float.init),
                 key: Engine.keyCode(t.key),
                 selected: (start + offset) == selIdx,
                 folder: false
             )
         }
-        let genre = model.genres[selTrack.id] ?? ""
         let detail = XdjAzBrowserDetail(
             title: selTrack.title,
             artist: selTrack.artist,
-            album: selTrack.album,
+            album: album,
             genre: genre,
             durationS: selTrack.dur,
-            bpm: selTrack.bpm.map(Float.init),
-            keyText: selTrack.key ?? "",
+            bpm: practiceMode ? nil : selTrack.bpm.map(Float.init),
+            keyText: keyText,
             rating: selTrack.liked ? 5 : 0,
             colorId: 0
         )
-        let cachedArt = (azArtTrackID == selTrack.id) ? azArtData : nil
-        engine.setXdjAzBrowser(title: title, rows: azRows, detail: detail, artwork: cachedArt)
+        // Keep the prior thumbnail while fetching the new track's art (avoid blank flash).
+        engine.setXdjAzBrowser(title: title, rows: azRows, detail: detail, artwork: azArtData, preencoded: true)
 
         if azArtTrackID != selTrack.id {
             azArtTask?.cancel()
             azArtTrackID = selTrack.id
-            azArtData = nil
             let wantID = selTrack.id
             let api = app?.api
             azArtTask = Task { [weak self, weak engine, api] in
-                let art = try? await api?.data("/art/\(wantID)", query: ["s": "160"], timeout: 2)
-                guard !Task.isCancelled, let self, let engine, self.azArtTrackID == wantID, self.model.az?.live == true else { return }
-                self.azArtData = art
-                if art != nil {
-                    engine.setXdjAzBrowser(title: title, rows: azRows, detail: detail, artwork: art)
+                let raw = try? await api?.data("/art/\(wantID)", query: ["s": "160"], timeout: 2)
+                let jpeg: Data? = raw.flatMap { data in
+                    if let j160 = Engine.jogArtwork(data, side: 160), j160.count <= Int(UInt16.max) { return j160 }
+                    if let j120 = Engine.jogArtwork(data, side: 120), j120.count <= Int(UInt16.max) { return j120 }
+                    return nil
+                }
+                guard !Task.isCancelled, let self, let engine, self.azArtTrackID == wantID, self.azBrowserKey == windowKey, self.model.az?.live == true else { return }
+                let hadArt = self.azArtData != nil
+                self.azArtData = jpeg
+                if jpeg != nil || hadArt {
+                    engine.setXdjAzBrowser(title: title, rows: azRows, detail: detail, artwork: jpeg, preencoded: true)
                 }
             }
         }

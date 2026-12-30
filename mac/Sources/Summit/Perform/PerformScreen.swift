@@ -17,9 +17,6 @@ struct PerformScreen: View {
     @State private var model = PerformModel.shared
     @State private var browser = PerformBrowserState()
     @State private var ui = PerformScreenUI()
-    private var panelChoice: Int { get { PKPrefs.shared.panel } nonmutating set { PKPrefs.shared.panel = newValue } }   // [aklower] FastPrefs
-
-    private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
@@ -33,11 +30,6 @@ struct PerformScreen: View {
             // Space never starts the player here (AppDelegate), but a menu's Play or a media key could: the decks win.
             .onChange(of: player.isPlaying) { _, playing in if playing && model.audioOn { model.pausePlayer() } }   // [playfix]
             .onChange(of: library.revision) { _, _ in model.genres = model.genres }
-            // [fixperf] A controller appearing opens the panel (back to following the controller).
-            .onChange(of: controllerPresent) { was, now in
-                panelChoice = PerformControllerPanelPref.choiceAfterPresenceChange(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto,
-                                                                                    was: was, now: now).rawValue
-            }
     }
 
     private func appear() {
@@ -72,7 +64,6 @@ struct PerformScreen: View {
         let flags = Set(((router.route.param ?? "") + "," + (ProcessInfo.processInfo.environment["SUMMIT_PERFORM_DEMO"] ?? ""))
             .split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) })
         let snap = PerformSnapshotFlags(flags)   // [fixperf] in memory only
-        if let c = snap.controllerPanel { ui.panelOverride = c }
         if let f = snap.fxOpen { ui.fxOverride = f }
         if flags.contains("drag") { model.demoDrag = true }
         // [mixfocus] snapshots, in memory only: controls folded / shown, Mix focus
@@ -152,8 +143,7 @@ struct PerformScreen: View {
 
 /// [akdecks] Perform's view state shared by the AppKit screen and its SwiftUI islands.
 @MainActor @Observable final class PerformScreenUI {
-    /// [fixperf] Snapshot params (`ctl`, `noctl`, `fxopen`, `fxclosed`) override in memory only: never written to defaults.
-    var panelOverride: Bool?
+    /// [fixperf] Snapshot params (`fxopen`, `fxclosed`) override in memory only: never written to defaults.
     var fxOverride: Bool?
     var zoomTarget = Array(repeating: false, count: PerformModel.maxDecks)
     /// The screen's size (set by the AppKit layout; islands that depend on width read it).
@@ -162,12 +152,6 @@ struct PerformScreen: View {
     /// Shown or hidden. Not observed: an island that read it would re-render on every switch (see PKScreenState).
     @ObservationIgnored var active = true
     @ObservationIgnored weak var screen: PKScreenView?
-
-    func panelOpen(_ model: PerformModel) -> Bool {
-        let present = model.midi.connected || model.az?.live == true
-        let raw = PKPrefs.shared.panel
-        return panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: raw) ?? .auto, present: present)
-    }
 }
 
 /// Hosts the AppKit screen.
@@ -222,74 +206,36 @@ struct PerformFXSlot: View {
     }
 }
 
-/// [akdecks] Seam for agent aklower: the browser area (playlists sidebar · track browser · controller panel).
+/// [akdecks] Seam for agent aklower: the browser area (playlists sidebar · track browser).
 struct PerformLowerArea: View {
     let model: PerformModel
     let browser: PerformBrowserState
     let ui: PerformScreenUI
-    private var panelChoice: Int { get { PKPrefs.shared.panel } nonmutating set { PKPrefs.shared.panel = newValue } }   // [aklower] FastPrefs
     private var sideOpen: Bool { get { PKPrefs.shared.side } nonmutating set { PKPrefs.shared.side = newValue } }   // [aklower] FastPrefs
-
-    private var controllerPresent: Bool { model.midi.connected || model.az?.live == true }
-    private var panelOpen: Bool {
-        ui.panelOverride ?? PerformControllerPanelPref.isOpen(PerformControllerPanelPref.Choice(rawValue: panelChoice) ?? .auto, present: controllerPresent)
-    }
-    private func setPanel(_ open: Bool) {
-        withAnimation(Tokens.smooth) {
-            if ui.panelOverride != nil { ui.panelOverride = open } else { panelChoice = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
-        }
-    }
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         let narrow = ui.width < 1000
         HStack(spacing: 0) {
-            if sideOpen && !(narrow && panelOpen) {
+            if sideOpen {
                 PerformSidebar(state: browser, model: model)
                     .frame(width: narrow ? 170 : 200)
                 Hairline(.vertical)
             }
             PerformBrowserPane(model: model, state: browser)
                 .frame(maxWidth: .infinity)
-            if panelOpen {
-                Hairline(.vertical)
-                PerformControllerPanel(model: model) { setPanel(false) }
-                    .frame(width: narrow ? 230 : 270)
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Tokens.bg)
     }
 }
 
-/// [fixperf] Whether the Controller panel shows. `auto` (never touched): open while a controller is connected. The
-/// user's open / close is remembered; a controller appearing goes back to `auto` (so it opens).
-enum PerformControllerPanelPref {
-    static let key = "perform.ctlPanel"   // replaces "perform.ctl" (default open; snapshots wrote it)
-    enum Choice: Int { case auto = 0, open = 1, closed = 2 }
-
-    static func isOpen(_ c: Choice, present: Bool) -> Bool {
-        switch c {
-        case .auto: return present
-        case .open: return true
-        case .closed: return false
-        }
-    }
-
-    static func choiceAfterPresenceChange(_ c: Choice, was: Bool, now: Bool) -> Choice {
-        now && !was ? .auto : c
-    }
-}
-
 /// [fixperf] Perform's snapshot params that set view state. They live in memory for the snapshot only: a snapshot never
-/// writes the user's defaults (the old `ctl` / `fxopen` wrote them and leaked into later snapshots and launches).
+/// writes the user's defaults (the old `fxopen` wrote them and leaked into later snapshots and launches).
 struct PerformSnapshotFlags: Equatable {
-    var controllerPanel: Bool?
     var fxOpen: Bool?
 
     init(_ flags: Set<String>) {
-        if flags.contains("ctl") { controllerPanel = true }
-        if flags.contains("noctl") { controllerPanel = false }
         if flags.contains("fxopen") { fxOpen = true }
         if flags.contains("fxclosed") { fxOpen = false }
     }

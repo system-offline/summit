@@ -358,41 +358,20 @@ import SwiftUI
     }
 
     static var sideOpen: Bool { PKPrefs.shared.side }   // [aklower] FastPrefs (observable)
-    private var panelChoice: PerformControllerPanelPref.Choice {
-        PerformControllerPanelPref.Choice(rawValue: PKPrefs.shared.panel) ?? .auto
-    }
-    private var panelOpen: Bool {
-        ui.panelOverride ?? PerformControllerPanelPref.isOpen(panelChoice, present: model.midi.connected || model.az?.live == true)
-    }
-    private func setPanel(_ open: Bool) {
-        withAnimation(Tokens.smooth) {
-            if ui.panelOverride != nil { ui.panelOverride = open }
-            else { PKPrefs.shared.panel = (open ? PerformControllerPanelPref.Choice.open : .closed).rawValue }
-        }
-    }
-    private var controllerTitle: String {
-        let live = model.az?.live == true, connected = model.midi.connected
-        return live ? PerfS.azTitle : connected ? (model.midi.port ?? "DJControl") : PerfS.noController
-    }
-    private var controllerLive: Bool {
-        model.az?.live == true || model.midi.connected
-    }
     @objc nonisolated private func defaultsChanged() {   // [int] posted on the writer's thread
         if Thread.isMainThread { MainActor.assumeIsolated { self.refreshDefaults() } }
         else { DispatchQueue.main.async { MainActor.assumeIsolated { self.refreshDefaults() } } }
     }
-    private var lastDefaults: (Bool, PerformControllerPanelPref.Choice)?
+    private var lastDefaults: Bool?
     private func refreshDefaults() {
-        let d = (Self.sideOpen, panelChoice)
-        if let l = lastDefaults, l == d { return }
+        let d = Self.sideOpen
+        if lastDefaults == d { return }
         lastDefaults = d
         refresh()
     }
 
     private func refresh() {
-        let n = ui.width < 1000
         let audioOn = model.audioOn
-        let open = panelOpen
         // Track shell chrome (sidebar collapsed & macOS traffic lights) inside PKObservation.
         let collapsed = shellState?.collapsed ?? false
         let lights = shellState?.trafficLights ?? false
@@ -415,13 +394,13 @@ import SwiftUI
         // playlists (always labeled)
         let side = Self.sideOpen
         sideFlat.active = side
-        let ss = !n || !open
+        let ss = true
         samplerStop.title = SamplerS.stopClosed
         let ring = SamplerModel.shared.sounding && !CtlPads.shared.strip
         if ring != showStop { showStop = ring; needsLayout = true }
         // Subtle active highlight on View ⌄ when any workspace mode tucked inside it is active.
         let pf = PerformFocus.shared
-        viewKey.active = open || CtlPads.shared.strip || pf.mixOn || pf.browseOn
+        viewKey.active = CtlPads.shared.strip || pf.mixOn || pf.browseOn
         // The page hint teaches an empty screen when there is generous room between Left and Right groups.
         let teach = !(0..<model.deckCount).contains { model.decks[$0].loaded || model.loadingIDs[$0] != nil }
         if teach != showHint { showHint = teach; needsLayout = true }
@@ -453,10 +432,6 @@ import SwiftUI
         if let p = viewPopover, p.isShown { p.close(); return }
         if PKPopover.justClosed(viewKey) { return }
         let pop = PKHeaderViewSettingsPopover(
-            controllerTitle: controllerTitle,
-            controllerLive: controllerLive,
-            controllerOpen: { [weak self] in self?.panelOpen ?? false },
-            toggleController: { [weak self] in self?.setPanel(!(self?.panelOpen ?? false)) },
             openRecordings: { [weak self] in
                 guard let self else { return }
                 self.viewPopover?.close()
@@ -602,10 +577,6 @@ import SwiftUI
 /// View & Workspace popover anchored under `View ⌄`:
 /// `Scrolling Waveforms`, `Internal Mixer`, plus `Controller`, `Sampler`, `Focus`, `Browse`, `Recordings`, and `Pre-Gig Check`.
 private struct PKHeaderViewSettingsPopover: View {
-    let controllerTitle: String
-    let controllerLive: Bool
-    let controllerOpen: () -> Bool
-    let toggleController: () -> Void
     let openRecordings: () -> Void
     let openGigCheck: () -> Void
 
@@ -619,7 +590,6 @@ private struct PKHeaderViewSettingsPopover: View {
                 .labelStyle(10, color: Tokens.muted, tracking: 1.4)
                 .padding(.horizontal, Tokens.s3)
                 .padding(.vertical, Tokens.s2)
-            toggleRow(controllerTitle, ledOn: controllerLive, isOn: Binding(get: controllerOpen, set: { _ in toggleController() }))
             toggleRow(SamplerS.title, isOn: Binding(get: { CtlPads.shared.strip }, set: { _ in CtlPads.shared.toggleStrip() }))
             toggleRow(FocusS.mix, isOn: Binding(get: { PerformFocus.shared.mixOn }, set: { _ in PerformFocus.shared.toggleMix() }))
             toggleRow(FocusS.browse, isOn: Binding(get: { PerformFocus.shared.browseOn }, set: { _ in PerformFocus.shared.toggleBrowse() }))

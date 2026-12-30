@@ -64,7 +64,9 @@ pub(crate) fn releases(snap: &crate::state::Snapshot) -> Vec<crate::command::Com
 
 fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     let snap = inner.snapshot();
+    let external_mixer = matches!(*inner.output.route.lock().unwrap_or_else(|e| e.into_inner()), Route::External { .. });
     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+    m.set_external_mixer(external_mixer);
     let cmds = m.feed_at(bytes, &snap, t);
     let doubles = std::mem::take(&mut m.doubles);
     // [units] Sent under the mapper's lock, like the other units': a press can't overtake `let_go`.
@@ -76,6 +78,37 @@ fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     for (deck, from) in doubles {
         let _ = inner.instant_double(deck, from);
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShownDeck {
+    gen: u64,
+    meta_hash: u64,
+    art_hash: u64,
+    grids_ptr: usize,
+    grid_mode: u8,
+}
+
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn info_hashes(info: Option<&TrackInfo>) -> (u64, u64) {
+    const OFFSET: u64 = 0xcbf29ce484222325;
+    let Some(i) = info else { return (OFFSET, OFFSET) };
+    let mut mh = OFFSET;
+    mh = fnv1a_update(mh, i.title.as_bytes());
+    mh = fnv1a_update(mh, &[0]);
+    mh = fnv1a_update(mh, i.artist.as_bytes());
+    mh = fnv1a_update(mh, &[0]);
+    mh = fnv1a_update(mh, i.album.as_bytes());
+    mh = fnv1a_update(mh, &[0, i.key as u8]);
+    let ah = fnv1a_update(OFFSET, &i.artwork_jpeg);
+    (mh, ah)
 }
 
 /// Where the AZ thread finds its unit.
@@ -91,14 +124,15 @@ struct Session {
     midi_in: Option<midir::MidiInputConnection<()>>,
     /// When it was last opened (tried again while it doesn't open).
     midi_try: Instant,
-    /// What each deck shows: (load gen, info pointer) it was built from.
-    shown: [Option<(u64, usize, usize)>; NDECK],
+    /// What each deck currently shows on the unit (supports incremental art/grid updates).
+    shown: [Option<ShownDeck>; NDECK],
     /// Generation of the browser snapshot last sent to the unit.
     shown_browser: u64,
     /// Delayed relight after session start (unit finishes booting controls shortly after live).
     relight_at: Option<Instant>,
     heads: [Head; NDECK],
     was_live: bool,
+    practice_mode: bool,
 }
 
 fn port_present(src: &Source) -> bool {
@@ -127,6 +161,7 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
                 relight_at: None,
                 heads: [Head::default(); NDECK],
                 was_live: false,
+                practice_mode: false,
             })
         }
     }
@@ -144,6 +179,7 @@ fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
         relight_at: None,
         heads: [Head::default(); NDECK],
         was_live: false,
+        practice_mode: false,
     })
 }
 
@@ -198,7 +234,8 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 last_try = Instant::now();
                 if port_present(&src) {
                     match open(&src, &inlet) {
-                        Ok(s) => {
+                        Ok(mut s) => {
+                            s.practice_mode = inner.az.practice_mode.load(Ordering::SeqCst);
                             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
                             sess = Some(s);
                             set_status(&inner, |st| {
@@ -230,10 +267,23 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         }
         let s = sess.as_mut().unwrap();
 
-        // Session: keep-alive, HID input (liveness), reconnect after a replug. Wait in the run loop
-        // until the next deck-state send is due.
+        // Session: keep-alive, HID input (liveness + active deck layers), reconnect after a replug.
+        // Wait in the run loop until the next deck-state send is due.
         let wait = next_state.saturating_duration_since(Instant::now()).min(Duration::from_millis(8));
-        let _ = s.az.pump(wait.max(Duration::from_micros(200)));
+        let reports = s.az.pump(wait.max(Duration::from_micros(200)));
+        for r in reports {
+            if let Some(inp) = protocol::parse_input(&r) {
+                let left = if inp.left_is_deck3 { 2 } else { 0 };
+                let right = if inp.right_is_deck4 { 3 } else { 1 };
+                let released = inner
+                    .az
+                    .mapper
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_active_layers(left, right);
+                inner.controller_commands(released);
+            }
+        }
         let live = s.az.is_live();
         if live && !s.was_live {
             // (Re)started session: request control state dump, redraw screens and LEDs, and schedule a relight.
@@ -279,26 +329,64 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         }
 
         if live {
-            // Screens: (re)load decks whose track or info changed.
+            let practice = inner.az.practice_mode.load(Ordering::SeqCst);
+            if practice != s.practice_mode {
+                s.practice_mode = practice;
+                let snap = inner.snapshot();
+                for d in 0..NDECK {
+                    if s.shown[d].is_some() {
+                        let ds = &snap.decks[d];
+                        let orig = if ds.local_bpm > 0.0 { ds.local_bpm } else { ds.bpm };
+                        let _ = s.az.update_bpm_text(d as u8 + 1, if practice { 0.0 } else { orig.max(0.0) as f32 });
+                    }
+                }
+                s.shown_browser = 0;
+            }
+            // Screens: (re)load decks whose track/metadata changed, or incrementally update only
+            // artwork (`0x33`) / beat grid (`0x2f`) without wiping live `0x21` state.
             let grid_snap = inner.snapshot();
             for d in 0..NDECK {
                 let (gen, status, track, info) = inner.deck_display(d);
-                // [sync] The screen's beat grid is the deck's selected grid: reload on a new
-                // grid set or a Static/Dynamic switch.
                 let grids = inner.deck_grids(d);
                 let mode = grid_snap.decks[d].grid_mode;
-                let key = (
-                    gen,
-                    info.as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0),
-                    grids.as_ref().map(|g| Arc::as_ptr(g) as usize).unwrap_or(0) ^ mode as usize,
-                );
-                let want = if status == "ready" { Some(key) } else { None };
+                let (meta_hash, art_hash) = info_hashes(info.as_deref());
+                let grids_ptr = grids.as_ref().map(|g| Arc::as_ptr(g) as usize).unwrap_or(0);
+                let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode });
                 if s.shown[d] != want {
-                    let ok = match (&track, want) {
-                        (Some(t), Some(_)) => {
+                    let ok = match (&track, s.shown[d], want) {
+                        (Some(t), Some(prev), Some(next)) if prev.gen == next.gen && prev.meta_hash == next.meta_hash => {
+                            let mut all_ok = true;
+                            if prev.art_hash != next.art_hash {
+                                let jpeg = info
+                                    .as_deref()
+                                    .map(|i| i.artwork_jpeg.as_slice())
+                                    .filter(|b| b.len() <= 0x4afde)
+                                    .unwrap_or(&[]);
+                                all_ok &= s.az.update_artwork(d as u8 + 1, jpeg).is_ok();
+                            }
+                            if prev.grids_ptr != next.grids_ptr || prev.grid_mode != next.grid_mode {
+                                let m = if mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
+                                let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
+                                let total_ms = (t.duration() * 1000.0).round() as u32;
+                                let beats = match g {
+                                    Some(g) => grid_beats(g, total_ms),
+                                    None if t.bpm.unwrap_or(0.0) > 0.0 => {
+                                        protocol::even_grid(t.bpm.unwrap_or(0.0) as f32, (t.beat_offset * 1000.0) as f32, total_ms)
+                                    }
+                                    None => Vec::new(),
+                                };
+                                all_ok &= s.az.update_grid(d as u8 + 1, &beats).is_ok();
+                            }
+                            all_ok
+                        }
+                        (Some(t), _, Some(_)) => {
                             let m = if mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
                             let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
-                            s.az.load(d as u8 + 1, &az_track_grid(t, info.as_deref(), g)).is_ok()
+                            let mut az_t = az_track_grid(t, info.as_deref(), g);
+                            if practice {
+                                az_t.bpm = 0.0;
+                            }
+                            s.az.load(d as u8 + 1, &az_t).is_ok()
                         }
                         _ => !s.az.is_loaded(d as u8 + 1) || s.az.unload(d as u8 + 1).is_ok(),
                     };
@@ -326,7 +414,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                         .map(|r| BrowseLine {
                             icon: if r.folder { BrowseIcon::Folder } else { BrowseIcon::Track },
                             selected: r.selected,
-                            bpm: r.bpm,
+                            bpm: if practice { None } else { r.bpm },
                             key: shifted_key(r.key, 0.0),
                             text: r.text,
                         })
@@ -335,7 +423,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                         title: d.title,
                         artist: d.artist,
                         duration_s: d.duration_s,
-                        bpm: d.bpm,
+                        bpm: if practice { None } else { d.bpm },
                         key_text: d.key_text,
                         genre: d.genre,
                         rating: d.rating,
@@ -352,11 +440,12 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             if s.relight_at.is_some_and(|t| now >= t) {
                 s.relight_at = None;
                 let snap = inner.snapshot();
+                let now_s = crate::state::host_seconds(crate::state::host_ticks());
                 let blink = (t0.elapsed().as_millis() / 300) % 2 == 0;
                 let (led_out, ring_out) = {
                     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
                     m.clear_led_cache();
-                    (m.led_updates(&snap, blink, true), m.ring_updates(&snap, true))
+                    (m.led_updates_at(&snap, blink, true, now_s), m.ring_updates(&snap, true))
                 };
                 if (!led_out.is_empty() && s.az.send_midi(&led_out).is_err())
                     || (!ring_out.is_empty() && s.az.send_midi(&ring_out).is_err())
@@ -399,17 +488,22 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     st.key_sync = ds.key_sync;
                     st.slip = ds.slip;
                     if let Some(pos) = pos {
-                        st.play_status = if ds.playing {
-                            PlayStatus::Playing
-                        } else if (ds.position - ds.cue_point).abs() < 0.02 {
-                            PlayStatus::Cued
-                        } else {
-                            PlayStatus::Paused
+                        let rules = crate::domain::eval_deck(&snap, d);
+                        st.play_status = match rules.transport {
+                            crate::domain::TransportState::Empty | crate::domain::TransportState::Loading => PlayStatus::Unloaded,
+                            crate::domain::TransportState::Playing | crate::domain::TransportState::Previewing => PlayStatus::Playing,
+                            crate::domain::TransportState::PausedAtCue => PlayStatus::Cued,
+                            crate::domain::TransportState::PausedElsewhere => PlayStatus::Paused,
                         };
                         st.current_ms = (pos * 1000.0).round() as i64;
-                        let orig = if ds.local_bpm > 0.0 { ds.local_bpm } else { ds.bpm };
-                        st.original_bpm = orig.max(0.0) as f32;
-                        st.bpm = (orig.max(0.0) * ds.rate) as f32;
+                        if practice {
+                            st.original_bpm = 0.0;
+                            st.bpm = 0.0;
+                        } else {
+                            let orig = if ds.local_bpm > 0.0 { ds.local_bpm } else { ds.bpm };
+                            st.original_bpm = orig.max(0.0) as f32;
+                            st.bpm = (orig.max(0.0) * ds.rate) as f32;
+                        }
                         st.key = shifted_key(ds.key, ds.key_shift);
                         st.key_shift = ds.key_shift.round().clamp(-12.0, 12.0) as i8;
                         st.cue_ms = ds.cue_point.is_finite().then(|| (ds.cue_point.max(0.0) * 1000.0).round() as u32);
@@ -426,8 +520,12 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             if now - last_led >= LED_EVERY {
                 last_led = now;
                 let snap = inner.snapshot();
+                let now_s = crate::state::host_seconds(crate::state::host_ticks());
                 let blink = (t0.elapsed().as_millis() / 300) % 2 == 0;
-                let out = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).led_updates(&snap, blink, false);
+                let out = {
+                    let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+                    m.led_updates_at(&snap, blink, false, now_s)
+                };
                 if !out.is_empty() && s.az.send_midi(&out).is_err() {
                     inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
                 }

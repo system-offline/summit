@@ -157,13 +157,8 @@ pub fn interval_stats(times: &[Instant], target_ms: f64) -> (usize, f64, f64, f6
 }
 
 fn deck_time(p: &[u8], deck: u8) -> Option<i64> {
-    let o = 80 * (deck as usize - 1);
-    if p[o + 11] & 0xB4 == 0 {
-        return None;
-    }
-    let b = &p[o + 13..o + 17];
-    let ms = (b[0] & 0x7f) as i64 * 60_000 + b[1] as i64 * 1000 + u16::from_le_bytes([b[2], b[3]]) as i64;
-    Some(if b[0] & 0x80 != 0 { -ms } else { ms })
+    let d = protocol::decode_control_deck(p, deck)?;
+    d.loaded.then_some(d.current_ms)
 }
 
 /// Smoothness of a playing deck's shown time: p99 and max |Δshown − Δsent × speed| in ms over
@@ -222,74 +217,44 @@ impl SimLog {
         deck_time(self.last_control()?, deck)
     }
 
-    /// Displayed BPM of a deck from the latest 0x21 ([int, tenths << 4]).
+    /// Displayed BPM of a deck from the latest 0x21.
     pub fn deck_bpm(&self, deck: u8) -> Option<f32> {
-        let p = self.last_control()?;
-        let o = 80 * (deck as usize - 1);
-        if p[o + 11] & 0xB4 == 0 {
-            return None;
-        }
-        Some(p[o + 24] as f32 + (p[o + 25] >> 4) as f32 / 10.0)
+        let d = protocol::decode_control_deck(self.last_control()?, deck)?;
+        d.loaded.then_some(d.bpm)
     }
 
     /// Tempo range code (1=6%, 2=10%, 3=16%, 4=WIDE) from the latest 0x21.
     pub fn deck_tempo_range(&self, deck: u8) -> Option<u8> {
-        let p = self.last_control()?;
-        let o = 80 * (deck as usize - 1);
-        Some((p[o + 6] >> 4) & 0x07)
+        Some(protocol::decode_control_deck(self.last_control()?, deck)?.tempo_range as u8)
     }
 
     /// Tempo percentage from the latest 0x21 (signed hundredths of a percent).
     pub fn deck_tempo_pct(&self, deck: u8) -> Option<f32> {
-        let p = self.last_control()?;
-        let o = 80 * (deck as usize - 1);
-        Some(i16::from_le_bytes([p[o + 26], p[o + 27]]) as f32 / 100.0)
+        Some(protocol::decode_control_deck(self.last_control()?, deck)?.tempo_pct)
     }
 
     /// Master tempo (key lock) flag from the latest 0x21.
     pub fn deck_master_tempo(&self, deck: u8) -> Option<bool> {
-        let p = self.last_control()?;
-        let o = 80 * (deck as usize - 1);
-        Some(p[o + 6] & 0x04 != 0)
+        Some(protocol::decode_control_deck(self.last_control()?, deck)?.master_tempo)
     }
 
     /// Play status from the latest 0x21 (0 unloaded, 1 playing, 2 paused, 3 cued).
     pub fn deck_play_status(&self, deck: u8) -> Option<u8> {
-        let p = self.last_control()?;
-        let o = 80 * (deck as usize - 1);
-        if p[o + 11] & 0xB4 == 0 {
-            return Some(0);
-        }
-        if p[o + 4] & 0x04 != 0 {
-            Some(3)
-        } else if p[o + 4] & 0x02 != 0 {
-            Some(2)
-        } else {
-            Some(1)
-        }
+        Some(protocol::decode_control_deck(self.last_control()?, deck)?.play_status as u8)
     }
 
     /// Control flags from the latest 0x21: `(master, sync_mode, quantize, key_sync, slip)`.
     pub fn deck_flags(&self, deck: u8) -> Option<(bool, u8, bool, bool, bool)> {
-        let p = self.last_control()?;
-        let o = 80 * (deck as usize - 1);
-        let master = p[o + 7] & 0x80 != 0;
-        let sync_mode = (p[o + 7] >> 4) & 0x03;
-        let quantize = p[o + 8] & 0x08 != 0;
-        let key_sync = p[o + 8] & 0x04 != 0;
-        let slip = p[o + 4] & 0x01 != 0;
-        Some((master, sync_mode, quantize, key_sync, slip))
+        let d = protocol::decode_control_deck(self.last_control()?, deck)?;
+        Some((d.master, d.sync_mode as u8, d.quantize, d.key_sync, d.slip))
     }
 
     /// Loop overlay state from the latest 0x21: `(active, beat_code, in_ms, out_ms)`.
     pub fn deck_loop(&self, deck: u8) -> Option<(bool, u8, u32, u32)> {
-        let p = self.last_control()?;
-        let o = 80 * (deck as usize - 1);
-        let active = p[o + 11] & 0x08 != 0;
-        let beat_code = p[o + 12] & 0x7f;
-        let in_ms = u32::from_le_bytes([p[o + 28], p[o + 29], p[o + 30] & 0x7f, 0]);
-        let out_ms = u32::from_le_bytes([p[o + 31], p[o + 32], p[o + 33], 0]);
-        Some((active, beat_code, in_ms, out_ms))
+        let report = self.last_control()?;
+        let d = protocol::decode_control_deck(report, deck)?;
+        let beat_code = protocol::decode_control_loop_code(report, deck)?;
+        Some((d.loop_active, beat_code, d.loop_in_ms.unwrap_or(0), d.loop_out_ms.unwrap_or(0)))
     }
 
     /// Reassemble every fragmented item; checks fragment headers (1-based, contiguous, same

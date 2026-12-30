@@ -99,7 +99,7 @@ units.
 | **0x33** | deck | **Large album art (jog screen)**: 3-byte LE length (bits 6–7 of the 3rd byte = art type when 0/1) + JPEG, max 0x4AFDE bytes. rekordbox sends the track's own artwork JPEG unchanged, with no resize (JUCE JPEG, quality 0.85 when re-encoding). |
 | **0x37** | deck | **3-band overview**: `0x80` + 1200 × 3 bytes. |
 | **0x38** | deck | **3-band detailed waveform**: u32 LE column count + N × 3 bytes. |
-| 0x3a | unit | Detailed browsing info (`DetailedBrowsingInformationBuilder`, `setEnabledAlbum(true)`, `setEnabledColorName(false)`). Decoded and implemented in `protocol::detailed_browse`: 9 records (`id 0..=8`: title, artist, `MM:SS` duration, `bpm*100`, key text, genre, rating `0..=5`, color ID `0..=8`, album), each `[id, 0, 0, 0]` + UTF-16LE (<=254 bytes) + NUL. |
+| 0x3a | unit | Detailed browsing info (`DetailedBrowsingInformationBuilder`, `setEnabledAlbum(true)`, `setEnabledColorName(false)`). Implemented in `protocol::detailed_browse` with 9 records (`id 0..=8`: title, artist, `MM:SS` duration, `bpm*100`, key text, genre, rating `0..=5`, color ID `0..=8`, album), each `[id, 0, 0, 0]` + UTF-16LE (<=254 bytes) + NUL. Summit tags occupy the `genre` slot, and cue notes or comments occupy the `album` slot. |
 
 Deck block fields, from `setFieldMapForXDJAZ` as (field, byte, bit, width) and the setters:
 
@@ -361,6 +361,55 @@ Python module turns it off.
   `0D`, `0E` with SHIFT): pad 1 VOCAL, 2 INST, 3 DRUMS, 4 MUTE/SOLO switch, 5 all back, 6 BASS; SHIFT + pad solos;
   LEDs dark until the deck's stems are ready (`PAD_STEMS`). Tests: `engine/tests/xdjaz_virtual.rs`,
   `engine/tests/deck_features.rs`, `xdjaz_map` unit tests.
+
+## Unified architecture and LED specification (2026-12-29)
+
+Summit now routes XDJ-AZ state, display encoding, DSP safety, and LED output through single-source modules.
+
+- `domain.rs` owns `AT_CUE_TOL_S = 0.010` (10 ms), `is_at_cue`, `eval_deck`, `master_eligibility`, `pack_deck_rules`, `TransportState`, `MasterEligibility`, and `TempoRange`.
+- `GainBank`, `dsp_safety.rs`, and `output_sink.rs` centralize gain smoothing, finite-output guards, and sink formatting.
+- `control_codec.rs` owns encoding and decoding of `0x21` deck blocks through `decode_control_deck`. `sim.rs` no longer uses raw `p[o +` byte indexing.
+- `xdjaz_spec.rs` owns Pioneer XDJ-AZ RGB, mode, and standby velocities taken from rekordbox 7 `MidiMapXDJAZ`.
+- `xdjaz_hold.rs` tracks held controls across `SHIFT`, pad mode switches, and deck layer switches (`DECK 3`).
+- `xdjaz_surface.rs` defines `PhysicalLed` and checks address uniqueness through `PhysicalLed::assert_unique_addresses()`.
+- FFI ABI v11 exposes `DeckSnap.{at_cue, rules_bits, master_blocker, has_last_loop}`, `Snapshot.auto_cue`, and `Command::CycleAutoCue`.
+
+### RGB, mode, and standby velocity table (rekordbox 7 `MidiMapXDJAZ`)
+
+| Constant | Value | Surface usage |
+|---|---|---|
+| `MODE_PRIMARY_ON` | `0x3B` | Active primary mode buttons `0x22..=0x25` |
+| `MODE_PRIMARY_DIM` | `0x01` | Inactive primary mode buttons `0x22..=0x25` |
+| `MODE_SHIFT_ON` | `0x1E` | Active shifted mode buttons `0x26..=0x29` |
+| `MODE_SHIFT_OFF` | `0x00` | Inactive shifted mode buttons `0x26..=0x29` |
+| `LOAD_DEFAULT` | `0x7F` | `LOAD` (`0x51`) cold-boot default |
+| `UNLOADED_STANDBY` | `0x01` | Empty deck `PLAY` (`0x00`) and `CUE` (`0x01`) dim standby |
+| `HOT_CUE_COLORS` | `[0x15, 0x24, 0x05, 0x34, 0x0D, 0x1E, 0x2E, 0x30]` | Set Hot Cue pads 1 to 8 |
+| `BEAT_LOOP_ON` | `0x24` | Active Beat Loop pad |
+| `BEAT_LOOP_DIM` | `0x64` | Inactive Beat Loop pad |
+| `BEAT_JUMP_COLORS` | `[0x6A, 0x6A, 0x65, 0x65, 0x65, 0x65, 0x6A, 0x6A]` | Beat Jump pads 1 to 8 |
+| `PAD_FX_ON` | `0x34` | Active Pad FX pad |
+| `PAD_FX_DIM` | `0x74` | Inactive Pad FX pad |
+| `STEM_MUTED_DIM` | `0x40` | Muted stem pad when stems are ready |
+
+Mode switches clear previous pad offsets to `0x00` so stale colors never linger on the hardware surface.
+
+### Surface behavior contracts
+
+- `AT_CUE_TOL_S` is `0.010` (10 ms). At `cue + 0.005` s, `is_at_cue`, `DeckSnap.at_cue`, `PLAY`/`CUE` LEDs, and `0x21` `PlayStatus::Cued` agree on true. At `cue + 0.015` s, all four agree on false so no surface implies cue preview when pressing `CUE` sets a new cue.
+- `MASTER` (`0x1E`) is allowed on a playing gridded deck or a sole stopped gridded deck. It refuses with `RefusalFlash` (double-blink over 450 ms) when stopped beside another playing gridded deck (`MasterEligibility::AnotherDeckPlaying`) or when gridless (`MasterEligibility::NoBpm`).
+- Gridless `SYNC` (`0x1F`) refuses with `RefusalFlash`. It leaves `synced` false and keeps the hardware tempo fader emitting `Command::Pitch`.
+- `SHIFT + JogTouch` (`0x48`) on a playing deck does not enter scratch mode and does not stop playback.
+- A held Hot Cue Gate pad still emits `HotcueAction::Release` after switching to BeatLoop (`0x23`) or switching to `DECK 3`.
+- `SLIP + PAUSE` stops cleanly without advancing `slip_pos` while paused.
+- In `0x3a` right-hand browser detail panes, Summit tags fill the `genre` slot and cue notes or comments fill the `album` slot.
+- The `INFO` button has a hardware limitation. In Software Control mode, XDJ-AZ firmware renders a fixed split-pane layout.
+
+### Executable fitness checks
+
+- `perform/engine/tests/surface_matrix.rs` checks LED address uniqueness, cold-boot standby, all five deck states, RGB mode and pad colors, `MASTER` refusal double-blink, 10 ms `at_cue` parity, gridless `SYNC`, `SHIFT + JogTouch`, held Hot Cue Gate releases, `SLIP + PAUSE`, and `Command::CycleAutoCue`.
+- `perform/engine/tests/dsp_gates.rs` checks `GainBank`, `dsp_safety.rs`, and `output_sink.rs` DSP invariants.
+- `scripts/contract-check.sh` bans inline cue tolerances (`position - .*cuePoint` and `cue_point.*0\.02`), raw `p[o +` indexing in `perform/xdjaz/src/sim.rs`, and hardcoded `PAD_ON.*0x7F` in `perform/engine/src/xdjaz*.rs`.
 
 ## Sources
 

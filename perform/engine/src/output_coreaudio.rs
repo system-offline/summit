@@ -9,10 +9,13 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::mem::size_of;
 use std::ptr;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
+use crate::dsp_safety::FiniteF32;
 use crate::health::{CallbackClock, Health};
 use crate::output::{plan_layout, DeviceEntry, MultiResampler, OutputLayout, OutputResampler, Seat};
+use crate::output_sink::{sanitize_slice, write_interleaved_multi, write_non_interleaved, BufDesc};
 
 // ---------------------------------------------------------------------------
 // CoreAudio / CoreFoundation C FFI
@@ -232,8 +235,12 @@ fn addr(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
     }
 }
 
-fn get_prop<T: Copy + Default>(id: AudioObjectID, selector: u32, scope: u32) -> Option<T> {
-    let a = addr(selector, scope);
+fn get_prop_elem<T: Copy + Default>(id: AudioObjectID, selector: u32, scope: u32, elem: u32) -> Option<T> {
+    let a = AudioObjectPropertyAddress {
+        m_selector: selector,
+        m_scope: scope,
+        m_element: elem,
+    };
     let mut val = T::default();
     let mut size = size_of::<T>() as u32;
     let status = unsafe {
@@ -247,6 +254,40 @@ fn get_prop<T: Copy + Default>(id: AudioObjectID, selector: u32, scope: u32) -> 
         )
     };
     (status == 0 && size as usize >= size_of::<T>()).then_some(val)
+}
+
+fn get_prop<T: Copy + Default>(id: AudioObjectID, selector: u32, scope: u32) -> Option<T> {
+    get_prop_elem(id, selector, scope, K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN)
+}
+
+fn output_buffer_channels(device_id: u32) -> Vec<usize> {
+    let a = addr(K_AUDIO_DEVICE_PROPERTY_STREAM_CONFIGURATION, K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT);
+    let mut size: u32 = 0;
+    let status = unsafe { AudioObjectGetPropertyDataSize(device_id, &a, 0, ptr::null(), &mut size) };
+    if status != 0 || (size as usize) < size_of::<u32>() {
+        return Vec::new();
+    }
+    let words = (size as usize).div_ceil(size_of::<u64>());
+    let mut storage = vec![0u64; words];
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device_id,
+            &a,
+            0,
+            ptr::null(),
+            &mut size,
+            storage.as_mut_ptr().cast::<c_void>(),
+        )
+    };
+    if status != 0 || (size as usize) < size_of::<u32>() {
+        return Vec::new();
+    }
+    let abl = storage.as_ptr().cast::<AudioBufferList>();
+    unsafe {
+        let n = (*abl).m_number_buffers as usize;
+        let ptr = (*abl).m_buffers.as_ptr();
+        (0..n).map(|i| (*ptr.add(i)).m_number_channels as usize).collect()
+    }
 }
 
 fn set_prop<T: Copy>(id: AudioObjectID, selector: u32, scope: u32, val: &T) -> OSStatus {
@@ -564,6 +605,8 @@ struct HalContext {
     clk: CallbackClock,
     mode: HalMode,
     interleaved: bool,
+    safe_buf: Vec<FiniteF32>,
+    nan_faults: AtomicU64,
 }
 
 struct ListenerContext {
@@ -746,6 +789,27 @@ fn host_time_secs(ts: *const AudioTimeStamp) -> Option<f64> {
     (s.is_finite() && s > 0.0).then_some(s)
 }
 
+/// Convert an `AudioBuffer` slice into stack-allocated `BufDesc` views (zero heap allocation).
+fn with_buf_descs(bufs: &mut [AudioBuffer], f: impl FnOnce(&mut [BufDesc<'_>])) {
+    const MAX_DESCS: usize = 32;
+    let mut storage: [std::mem::MaybeUninit<BufDesc<'_>>; MAX_DESCS] =
+        unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+    let count = bufs.len().min(MAX_DESCS);
+    for (i, b) in bufs.iter_mut().take(count).enumerate() {
+        let channels = b.m_number_channels as usize;
+        let data = match unsafe { buf_as_f32_mut(b) } {
+            Some(d) => d,
+            None => &mut [],
+        };
+        storage[i].write(BufDesc::new(channels, data));
+    }
+    let descs = unsafe { std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<BufDesc<'_>>(), count) };
+    f(descs);
+    for d in storage.iter_mut().take(count) {
+        unsafe { d.assume_init_drop() };
+    }
+}
+
 extern "C" fn io_proc(
     _in_device: AudioDeviceID,
     in_now: *const AudioTimeStamp,
@@ -837,52 +901,16 @@ fn io_proc_inner(
                         },
                         None => out.fill(0.0),
                     }
-                    if interleaved {
-                        if let Some(dst) = unsafe { buf_as_f32_mut(&mut bufs[0]) } {
-                            if b0_ch == 1 {
-                                for f in 0..n {
-                                    let idx = done + f;
-                                    if idx < dst.len() {
-                                        dst[idx] = (0.5 * (out[2 * f] + out[2 * f + 1])).clamp(-1.0, 1.0);
-                                    }
-                                }
-                            } else {
-                                for f in 0..n {
-                                    let base = (done + f) * b0_ch;
-                                    if base + 1 < dst.len() {
-                                        dst[base] = out[2 * f].clamp(-1.0, 1.0);
-                                        dst[base + 1] = out[2 * f + 1].clamp(-1.0, 1.0);
-                                    }
-                                }
-                            }
+                    let safe = &mut ctx.safe_buf[..2 * n];
+                    sanitize_slice(out, safe, &ctx.nan_faults);
+                    let map: [Option<usize>; 2] = [Some(0), Some(1)];
+                    with_buf_descs(bufs, |descs| {
+                        if interleaved {
+                            write_interleaved_multi(descs, safe, 2, n, done, &map);
+                        } else {
+                            write_non_interleaved(descs, safe, 2, n, done, &map);
                         }
-                    } else if bufs.len() == 1 {
-                        if let Some(dst) = unsafe { buf_as_f32_mut(&mut bufs[0]) } {
-                            for f in 0..n {
-                                let idx = done + f;
-                                if idx < dst.len() {
-                                    dst[idx] = (0.5 * (out[2 * f] + out[2 * f + 1])).clamp(-1.0, 1.0);
-                                }
-                            }
-                        }
-                    } else {
-                        if let Some(dst_l) = unsafe { buf_as_f32_mut(&mut bufs[0]) } {
-                            for f in 0..n {
-                                let idx = done + f;
-                                if idx < dst_l.len() {
-                                    dst_l[idx] = out[2 * f].clamp(-1.0, 1.0);
-                                }
-                            }
-                        }
-                        if let Some(dst_r) = unsafe { buf_as_f32_mut(&mut bufs[1]) } {
-                            for f in 0..n {
-                                let idx = done + f;
-                                if idx < dst_r.len() {
-                                    dst_r[idx] = out[2 * f + 1].clamp(-1.0, 1.0);
-                                }
-                            }
-                        }
-                    }
+                    });
                     done += n;
                 }
             }
@@ -911,77 +939,34 @@ fn io_proc_inner(
                         Some(r) => r.fill(q, render),
                         None => render(q),
                     }
-                    if interleaved {
-                        if let Some(dst) = unsafe { buf_as_f32_mut(&mut bufs[0]) } {
-                            for f in 0..n {
-                                let base = (done + f) * b0_ch;
-                                if b0_ch == 1 {
-                                    let (l, r) = if plan.1.is_some() {
-                                        (q[4 * f], q[4 * f + 1])
-                                    } else {
-                                        (q[4 * f + 2], q[4 * f + 3])
-                                    };
-                                    if base < dst.len() {
-                                        dst[base] = (0.5 * (l + r)).clamp(-1.0, 1.0);
-                                    }
-                                } else {
-                                    if let Some(m) = plan.0 {
-                                        if m + 1 < b0_ch && base + m + 1 < dst.len() {
-                                            dst[base + m] = q[4 * f + 2].clamp(-1.0, 1.0);
-                                            dst[base + m + 1] = q[4 * f + 3].clamp(-1.0, 1.0);
-                                        }
-                                    }
-                                    if let Some(p) = plan.1 {
-                                        if p + 1 < b0_ch && base + p + 1 < dst.len() {
-                                            dst[base + p] = q[4 * f].clamp(-1.0, 1.0);
-                                            dst[base + p + 1] = q[4 * f + 1].clamp(-1.0, 1.0);
-                                        }
-                                    }
-                                }
+                    let safe = &mut ctx.safe_buf[..4 * n];
+                    sanitize_slice(q, safe, &ctx.nan_faults);
+                    let map: [Option<usize>; 4] = [
+                        plan.1,
+                        plan.1.map(|p| p + 1),
+                        plan.0,
+                        plan.0.map(|m| m + 1),
+                    ];
+                    with_buf_descs(bufs, |descs| {
+                        let total_ch = crate::output_sink::total_channels(descs);
+                        if total_ch == 1 {
+                            // Mono fold uses phones if present, else master.
+                            let mono_map: [Option<usize>; 4] = if plan.1.is_some() {
+                                [Some(0), Some(1), None, None]
+                            } else {
+                                [None, None, Some(0), Some(1)]
+                            };
+                            if interleaved {
+                                write_interleaved_multi(descs, safe, 4, n, done, &mono_map);
+                            } else {
+                                write_non_interleaved(descs, safe, 4, n, done, &mono_map);
                             }
+                        } else if interleaved {
+                            write_interleaved_multi(descs, safe, 4, n, done, &map);
+                        } else {
+                            write_non_interleaved(descs, safe, 4, n, done, &map);
                         }
-                    } else {
-                        if let Some(m) = plan.0 {
-                            if m + 1 < bufs.len() {
-                                if let Some(dst_l) = unsafe { buf_as_f32_mut(&mut bufs[m]) } {
-                                    for f in 0..n {
-                                        let idx = done + f;
-                                        if idx < dst_l.len() {
-                                            dst_l[idx] = q[4 * f + 2].clamp(-1.0, 1.0);
-                                        }
-                                    }
-                                }
-                                if let Some(dst_r) = unsafe { buf_as_f32_mut(&mut bufs[m + 1]) } {
-                                    for f in 0..n {
-                                        let idx = done + f;
-                                        if idx < dst_r.len() {
-                                            dst_r[idx] = q[4 * f + 3].clamp(-1.0, 1.0);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(p) = plan.1 {
-                            if p + 1 < bufs.len() {
-                                if let Some(dst_l) = unsafe { buf_as_f32_mut(&mut bufs[p]) } {
-                                    for f in 0..n {
-                                        let idx = done + f;
-                                        if idx < dst_l.len() {
-                                            dst_l[idx] = q[4 * f].clamp(-1.0, 1.0);
-                                        }
-                                    }
-                                }
-                                if let Some(dst_r) = unsafe { buf_as_f32_mut(&mut bufs[p + 1]) } {
-                                    for f in 0..n {
-                                        let idx = done + f;
-                                        if idx < dst_r.len() {
-                                            dst_r[idx] = q[4 * f + 1].clamp(-1.0, 1.0);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    });
                     done += n;
                 }
             }
@@ -1022,40 +1007,20 @@ fn io_proc_inner(
                         Some(r) => r.fill(q, render_stems),
                         None => render_stems(q),
                     }
-                    if interleaved {
-                        if let Some(dst) = unsafe { buf_as_f32_mut(&mut bufs[0]) } {
-                            for f in 0..n {
-                                let base = (done + f) * b0_ch;
-                                for (d, &p) in pairs.iter().take(nd).enumerate() {
-                                    if p + 1 < b0_ch && base + p + 1 < dst.len() {
-                                        dst[base + p] = q[w * f + 2 * d].clamp(-1.0, 1.0);
-                                        dst[base + p + 1] = q[w * f + 2 * d + 1].clamp(-1.0, 1.0);
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        for (d, &p) in pairs.iter().take(nd).enumerate() {
-                            if p + 1 < bufs.len() {
-                                if let Some(dst_l) = unsafe { buf_as_f32_mut(&mut bufs[p]) } {
-                                    for f in 0..n {
-                                        let idx = done + f;
-                                        if idx < dst_l.len() {
-                                            dst_l[idx] = q[w * f + 2 * d].clamp(-1.0, 1.0);
-                                        }
-                                    }
-                                }
-                                if let Some(dst_r) = unsafe { buf_as_f32_mut(&mut bufs[p + 1]) } {
-                                    for f in 0..n {
-                                        let idx = done + f;
-                                        if idx < dst_r.len() {
-                                            dst_r[idx] = q[w * f + 2 * d + 1].clamp(-1.0, 1.0);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    let safe = &mut ctx.safe_buf[..w * n];
+                    sanitize_slice(q, safe, &ctx.nan_faults);
+                    let mut map: [Option<usize>; 2 * crate::command::DECKS] = [None; 2 * crate::command::DECKS];
+                    for (d, &p) in pairs.iter().take(nd).enumerate() {
+                        map[2 * d] = Some(p);
+                        map[2 * d + 1] = Some(p + 1);
                     }
+                    with_buf_descs(bufs, |descs| {
+                        if interleaved {
+                            write_interleaved_multi(descs, safe, w, n, done, &map[..w]);
+                        } else {
+                            write_non_interleaved(descs, safe, w, n, done, &map[..w]);
+                        }
+                    });
                     done += n;
                 }
             }
@@ -1102,6 +1067,30 @@ pub fn open_hal_stream(
     }
 
     let interleaved = (asbd.m_format_flags & K_AUDIO_FORMAT_FLAG_IS_NON_INTERLEAVED) == 0;
+    let mut elem = 1u32;
+    for buf_ch in output_buffer_channels(device_id) {
+        if let Some(el_asbd) = get_prop_elem::<AudioStreamBasicDescription>(
+            device_id,
+            K_AUDIO_DEVICE_PROPERTY_STREAM_FORMAT,
+            K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
+            elem,
+        ) {
+            let el_interleaved = (el_asbd.m_format_flags & K_AUDIO_FORMAT_FLAG_IS_NON_INTERLEAVED) == 0;
+            if el_asbd.m_format_id != K_AUDIO_FORMAT_LINEAR_PCM
+                || (el_asbd.m_format_flags & K_AUDIO_FORMAT_FLAG_IS_FLOAT) == 0
+                || el_asbd.m_bits_per_channel != 32
+                || el_asbd.m_frames_per_packet != 1
+                || el_interleaved != interleaved
+                || (el_asbd.m_sample_rate - asbd.m_sample_rate).abs() > 0.5
+            {
+                return Err(format!(
+                    "heterogeneous output stream format on element {elem} (id={:#x}, flags={:#x}, bits={}, sr={})",
+                    el_asbd.m_format_id, el_asbd.m_format_flags, el_asbd.m_bits_per_channel, el_asbd.m_sample_rate
+                ));
+            }
+        }
+        elem = elem.saturating_add(buf_ch.max(1) as u32);
+    }
     let ch = output_channels(device_id)
         .filter(|&c| c > 0)
         .unwrap_or(asbd.m_channels_per_frame.min(u16::MAX as u32) as u16);
@@ -1178,12 +1167,19 @@ pub fn open_hal_stream(
     let uid = device_uid(device_id).unwrap_or_else(|| format!("coreaudio-{device_id}"));
     let name = device_name(device_id).unwrap_or_else(|| uid.clone());
 
+    let safe_cap = match &mode {
+        HalMode::Stereo { .. } => 2 * MAXF,
+        HalMode::Split { .. } => 4 * MAXF,
+        HalMode::External { pairs, .. } => 2 * pairs.len().min(crate::command::DECKS) * MAXF,
+    };
     let ctx = Box::into_raw(Box::new(HalContext {
         seat: seat.clone(),
         health,
         clk: CallbackClock::new(dev_rate),
         mode,
         interleaved,
+        safe_buf: vec![FiniteF32::default(); safe_cap],
+        nan_faults: AtomicU64::new(0),
     }));
     let listener_ctx = Box::into_raw(Box::new(ListenerContext {
         seat,

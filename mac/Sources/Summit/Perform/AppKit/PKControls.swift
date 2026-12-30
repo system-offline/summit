@@ -900,6 +900,7 @@ final class PKMenuItem: NSMenuItem {
     private var activeNudge: Int = 0 // -1 holding left, +1 holding right, 0 idle
     private var fineNudge = false
     private var tracking: NSTrackingArea?
+    private let practiceNotes = NoteObservers()
 
     init(d: Int) {
         self.d = d
@@ -957,6 +958,12 @@ final class PKMenuItem: NSMenuItem {
         layer?.addSublayer(bpmLayer)
         layer?.addSublayer(pitchLayer)
         updateScale()
+        practiceNotes.on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let m = self.model else { return }
+                self.render(m)
+            }
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
@@ -1021,7 +1028,7 @@ final class PKMenuItem: NSMenuItem {
 
     private func updateHover(_ p: CGPoint?) {
         let loaded = model?.decks[d].loaded ?? false
-        let nextCenter = p.map { isInCenterBPM($0) } ?? false
+        let nextCenter = !PracticeMode.shared.enabled && (p.map { isInCenterBPM($0) } ?? false)
         let nextSide = (p == nil || nextCenter) ? 0 : sideFor(p!)
         if nextCenter != hoverCenter || nextSide != hoverSide {
             hoverCenter = nextCenter
@@ -1053,7 +1060,7 @@ final class PKMenuItem: NSMenuItem {
         guard m.decks[d].loaded else { return }
         let p = convert(e.locationInWindow, from: nil)
         if isInCenterBPM(p) {
-            if m.decks[d].bpm != nil { onEditBPM?() }
+            if !PracticeMode.shared.enabled, m.decks[d].bpm != nil { onEditBPM?() }
             return
         }
         activeNudge = sideFor(p)
@@ -1210,8 +1217,9 @@ final class PKMenuItem: NSMenuItem {
             tickPivot.transform = CATransform3DIdentity
         }
 
-        let bpmText: String = loaded ? (knobs.peekBPM().map { String(format: "%.2f", $0) } ?? "00.00") : "00.00"
-        let bpmColor: NSColor = loaded ? (synced ? PKColor.green : PKColor.hi) : PKColor.hex(0x52525B)
+        let practice = PracticeMode.shared.enabled
+        let bpmText: String = practice ? PracticeMode.wheelPlaceholder : (loaded ? (knobs.peekBPM().map { String(format: "%.2f", $0) } ?? "00.00") : "00.00")
+        let bpmColor: NSColor = practice ? NSTokens.muted : (loaded ? (synced ? PKColor.green : PKColor.hi) : PKColor.hex(0x52525B))
         if bpmText != lastBpmText || bpmColor.cgColor != lastBpmColor {
             lastBpmText = bpmText
             lastBpmColor = bpmColor.cgColor
@@ -1259,15 +1267,18 @@ struct PKTempoEditPopover: View {
     /// What the box said when it was last filled in.
     @State private var shown: String
     @State private var invalid = false
+    @State private var practiceMode = PracticeMode.shared.enabled
     @FocusState private var focused: Bool
 
     init(d: Int, model: PerformModel, close: @escaping () -> Void) {
         self.d = d
         self.model = model
         self.close = close
+        let practice = PracticeMode.shared.enabled
         let current = model.decks.knobs(d).peekBPM() ?? model.decks[d].bpm ?? 120.0
-        _text = State(initialValue: String(format: "%.2f", current))
-        _shown = State(initialValue: String(format: "%.2f", current))
+        let initial = practice ? PracticeMode.placeholder : String(format: "%.2f", current)
+        _text = State(initialValue: initial)
+        _shown = State(initialValue: initial)
     }
 
     private var origBPM: Double? { model.decks[d].bpm }
@@ -1278,6 +1289,12 @@ struct PKTempoEditPopover: View {
     }
 
     private func syncTextFromModel() {
+        if PracticeMode.shared.enabled {
+            text = PracticeMode.placeholder
+            shown = text
+            invalid = false
+            return
+        }
         let current = model.decks.knobs(d).peekBPM() ?? origBPM ?? 120.0
         text = String(format: "%.2f", current)
         shown = text
@@ -1285,6 +1302,7 @@ struct PKTempoEditPopover: View {
     }
 
     private func submit() {
+        guard !PracticeMode.shared.enabled else { return }
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
         guard let parsed = Double(cleaned), parsed.isFinite, parsed >= 20, parsed <= 300 else {
             invalid = true
@@ -1296,13 +1314,18 @@ struct PKTempoEditPopover: View {
     }
 
     private func nudge(_ delta: Double) {
+        guard !PracticeMode.shared.enabled else { return }
         model.nudgeBPM(d, delta: delta)
         syncTextFromModel()
     }
 
     private func reset() {
         model.resetTempo(d)
-        if let orig = origBPM {
+        if PracticeMode.shared.enabled {
+            text = PracticeMode.placeholder
+            shown = text
+            invalid = false
+        } else if let orig = origBPM {
             text = String(format: "%.2f", orig)
             shown = text
             invalid = false
@@ -1320,7 +1343,7 @@ struct PKTempoEditPopover: View {
                     .foregroundStyle(Tokens.muted)
                 Spacer()
                 if let orig = origBPM {
-                    Text(String(format: "ORIG %.2f", orig))
+                    Text(practiceMode ? "ORIG \(PracticeMode.placeholder)" : String(format: "ORIG %.2f", orig))
                         .font(Typo.mono(9.5))
                         .foregroundStyle(Tokens.faint)
                 }
@@ -1330,7 +1353,8 @@ struct PKTempoEditPopover: View {
                 TextField("120.00", text: $text)
                     .textFieldStyle(.plain)
                     .font(.system(size: 18, weight: .semibold, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(Tokens.hi)
+                    .foregroundStyle(practiceMode ? Tokens.muted : Tokens.hi)
+                    .disabled(practiceMode)
                     .focused($focused)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -1347,6 +1371,7 @@ struct PKTempoEditPopover: View {
                     .padding(.horizontal, 10)
                     .frame(height: 32)
                     .background(Tokens.sign)
+                    .disabled(practiceMode)
             }
 
             HStack(spacing: 0) {
@@ -1357,6 +1382,8 @@ struct PKTempoEditPopover: View {
             }
             .background(Color(nsColor: PKColor.hex(0x14171F)))
             .overlay(Rectangle().stroke(PerformDeckInk.railBorder, lineWidth: 1))
+            .disabled(practiceMode)
+            .opacity(practiceMode ? 0.5 : 1)
 
             HStack(spacing: 8) {
                 Text(pitchPctText)
@@ -1376,7 +1403,11 @@ struct PKTempoEditPopover: View {
         }
         .padding(10)
         .background(Tokens.bg)
-        .onAppear { focused = true }
+        .onAppear { focused = !practiceMode }
+        .onReceive(NotificationCenter.default.publisher(for: PracticeMode.changedNotification)) { _ in
+            practiceMode = PracticeMode.shared.enabled
+            syncTextFromModel()
+        }
         .onExitCommand { close() }
     }
 

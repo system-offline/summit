@@ -69,6 +69,9 @@ pub(crate) fn pitch_window(thr: f64, range: f64) -> f64 {
 
 /// A synced deck that follows another one: its tempo slider does nothing.
 pub(crate) fn follows(snap: &Snapshot, deck: usize) -> bool {
+    if deck >= snap.decks.len() || !(snap.decks[deck].bpm > 0.0) {
+        return false;
+    }
     let other = |i: usize| i != deck && snap.decks[i].loaded && snap.decks[i].bpm > 0.0;
     snap.decks[deck].synced && if snap.master >= 0 { snap.master as usize != deck } else { (0..snap.decks.len()).any(other) }
 }

@@ -30,8 +30,12 @@ import SummitUI
     static func text(_ i: SetCheck.Item, _ t: [Track]) -> String {
         switch i.note {
         case .tempo(let p):
+            let pct = L("setcheck.percent", en: ", {p} %", ["p": String(format: "%+.0f", p).replacingOccurrences(of: "-", with: "−")])
+            if PracticeMode.shared.enabled {
+                return "\(PracticeMode.placeholder) → \(PracticeMode.placeholder) BPM" + pct
+            }
             let a = t[i.row - 1].bpm, b = t[i.row].bpm
-            return "\(a ?? 0) → \(b ?? 0) BPM\(counts(b, after: a, ": "))" + L("setcheck.percent", en: ", {p} %", ["p": String(format: "%+.0f", p).replacingOccurrences(of: "-", with: "−")])
+            return "\(a ?? 0) → \(b ?? 0) BPM\(counts(b, after: a, ": "))" + pct
         case .artist(let n, 1): return L("setcheck.artist1", en: "{x} twice in a row", ["x": n])
         case .run(let n, let k): return L("setcheck.artistRun", en: "{x} {n} times in a row", ["x": n, "n": k])
         case .artist(let n, let k): return L("setcheck.artistN", en: "{x} again after {n} songs", ["x": n, "n": k - 1 == 1 ? "1" : String(k - 1)]).replacingOccurrences(of: "after 1 songs", with: "after 1 song")
@@ -87,6 +91,7 @@ import SummitUI
     private var choices: [NSView] { [tempoToggle, limits, artistToggle] }
     static let choiceH: CGFloat = 32
     private var task: Task<Void, Never>?
+    private let practiceNotes = NoteObservers()
     /// Opened straight on one step (the track menu): there is no list to go back to.
     private let single: Bool
 
@@ -117,6 +122,16 @@ import SummitUI
             self?.showList()
         }
         uiAnchor("pl.setCheck")
+        practiceNotes.on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let row = self.bridging {
+                    if self.tracks.indices.contains(row) { self.showFound(self.tracks[row]) }
+                } else {
+                    self.showList()
+                }
+            }
+        }
         if let row { showBridge(row) } else { showList() }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -197,15 +212,18 @@ import SummitUI
 
     private func showFound(_ next: Track) {
         guard let row = bridging else { return }
+        let practice = PracticeMode.shared.enabled
         let a = tracks[row - 1]
         let to = SetCheck.counted(next.bpm, after: a.bpm).map(SetCheckS.number) ?? "–"
         note.stringValue = found.isEmpty ? SetCheckS.none
-            : "\(a.bpm ?? 0) → \(to) BPM" + SetCheckS.counts(next.bpm, after: a.bpm, ", ") + " · " + SetCheckS.bridgeTip
+            : (practice ? "\(PracticeMode.placeholder) → \(PracticeMode.placeholder) BPM"
+                        : "\(a.bpm ?? 0) → \(to) BPM" + SetCheckS.counts(next.bpm, after: a.bpm, ", ")) + " · " + SetCheckS.bridgeTip
         fill(found.map { f in
             // Tempos as they count between the two songs; the song's own tempo when that differs.
             let t = f.track
-            let own = t.bpm.map { Double($0) == f.bpm ? "" : " · " + L("setcheck.counts", en: "{b} counts as {c}", ["b": $0, "c": SetCheckS.number(f.bpm)]) } ?? ""
-            let r = PLSetCheckRow(number: nil, title: t.title, detail: t.artist + own, value: SetCheckS.number(f.bpm) + "  " + (t.key ?? ""))
+            let own = practice ? "" : (t.bpm.map { Double($0) == f.bpm ? "" : " · " + L("setcheck.counts", en: "{b} counts as {c}", ["b": $0, "c": SetCheckS.number(f.bpm)]) } ?? "")
+            let bpmText = practice ? PracticeMode.placeholder : SetCheckS.number(f.bpm)
+            let r = PLSetCheckRow(number: nil, title: t.title, detail: t.artist + own, value: bpmText + "  " + (t.key ?? ""))
             let play = PLButton(icon: "play.fill", size: 10)
             play.toolTip = SetCheckS.play; play.setAccessibilityLabel(SetCheckS.play + ": " + t.title)
             play.handler = { [weak self] in self?.app.player.play(id: t.id) }

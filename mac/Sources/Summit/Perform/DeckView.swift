@@ -19,6 +19,16 @@ struct PerformShake: GeometryEffect {
     }
 }
 
+/// Shared reason string for a disabled MASTER button, driven strictly by Core's `MasterEligibility`.
+@MainActor func performMasterReason(_ eligibility: MasterEligibility) -> String? {
+    switch eligibility {
+    case .allowed: return nil
+    case .noTrack: return PerfS.loadFirst
+    case .noBpm: return PerfS.syncNoBPM
+    case .anotherDeckPlaying(let leader): return PerfS.masterStands(leader)
+    }
+}
+
 /// [akdecks] The feature row (slip · Q · master · grid · memory cues) in SwiftUI, for the 4-deck ⋯ popover; the deck
 /// panels draw it in AppKit (PKDeckView).
 struct PerformFeatureRow: View {
@@ -39,7 +49,7 @@ struct PerformFeatureRow: View {
             PerformDeckButton(title: PerfS.quantizeTitle, lit: deck.quantize, role: .toggle, color: Tokens.tube, reason: model.audioOn ? nil : PerfS.audioOffHint,
                               help: PerfS.quantizeHelp, height: 22, onRefuse: refuse) { model.setQuantize(d, !deck.quantize) }
             PerformDeckButton(title: short ? "" : PerfS.masterTitle, icon: short ? "crown" : nil, lit: deck.master, role: .toggle, color: Tokens.green,
-                              reason: emptyReason ?? (deck.bpm == nil ? PerfS.syncNoBPM : nil),
+                              reason: emptyReason ?? performMasterReason(deck.masterEligibility),
                               help: PerfS.masterDeckHelp, height: 22, onRefuse: refuse) { model.makeMaster(d) }
             }
             PerformGridToggle(model: model, d: d, height: 22, short: short, onRefuse: refuse)   // [sync] Static / Dynamic grid

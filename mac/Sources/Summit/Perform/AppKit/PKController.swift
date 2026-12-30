@@ -16,7 +16,6 @@ import SummitUI
     private var obs: PKObservation?
     private var lastPlaying = false
     private var lastRevision: Int?
-    private var lastPresent: Bool?
 
     init(app: AppModel, router: Router) {
         self.app = app
@@ -60,8 +59,7 @@ import SummitUI
         ui.active = false
     }
 
-    /// The SwiftUI shell's `.onChange` hooks: the decks win over the player; genres follow the library; a controller
-    /// appearing opens the panel (back to following the controller).
+    /// The SwiftUI shell's `.onChange` hooks: the decks win over the player; genres follow the library.
     private func react() {
         let playing = app.player.isPlaying
         if playing && !lastPlaying { model.pausePlayer() }
@@ -69,13 +67,5 @@ import SummitUI
         let rev = app.library.revision
         if let r = lastRevision, r != rev { model.genres = model.genres }
         lastRevision = rev
-        let present = model.midi.connected || model.az?.live == true
-        if let was = lastPresent, was != present {
-            let raw = PKPrefs.shared.panel
-            let next = PerformControllerPanelPref.choiceAfterPresenceChange(PerformControllerPanelPref.Choice(rawValue: raw) ?? .auto,
-                                                                            was: was, now: present)
-            PKPrefs.shared.panel = next.rawValue   // [aklower] FastPrefs
-        }
-        lastPresent = present
     }
 }

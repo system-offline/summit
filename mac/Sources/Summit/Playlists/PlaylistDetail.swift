@@ -30,6 +30,7 @@ struct PlaylistDetail: View {
     @State private var sort: TrackSort?
     @State private var emptyTargeted = false
     @State private var smart = SmartEditorModel.shared   // [library]
+    @State private var practiceMode = PracticeMode.shared.enabled
 
     /// [library] While its rules are being edited, a smart playlist shows what the draft matches.
     var editingSmart: Bool { smart.isEditing(shown.summit?.id) }
@@ -87,6 +88,14 @@ struct PlaylistDetail: View {
             }
         }
         .onExitCommand { selection = [] }
+        .onReceive(NotificationCenter.default.publisher(for: PracticeMode.changedNotification)) { _ in
+            practiceMode = PracticeMode.shared.enabled
+        }
+    }
+
+    static func maskBPM(in text: String) -> String {
+        text.replacingOccurrences(of: #"BPM\s+(?:[≥≤]\s*)?\d+(?:\.\d+)?(?:–\d+(?:\.\d+)?)?"#,
+                                    with: "BPM \(PracticeMode.placeholder)", options: .regularExpression)
     }
 
     // MARK: header
@@ -114,7 +123,7 @@ struct PlaylistDetail: View {
                 HStack(spacing: Tokens.s3) {
                     Text(PLS.nTracks(st.count))
                     if st.seconds > 0 { Text(PlaylistLogic.duration(st.seconds)) }
-                    if let b = st.bpm { Text(b.lowerBound == b.upperBound ? "\(b.lowerBound) BPM" : "\(b.lowerBound)–\(b.upperBound) BPM") }
+                    if let b = st.bpm { Text(practiceMode ? "\(PracticeMode.placeholder) BPM" : (b.lowerBound == b.upperBound ? "\(b.lowerBound) BPM" : "\(b.lowerBound)–\(b.upperBound) BPM")) }
                 }
                 .font(Typo.mono(11)).foregroundStyle(Tokens.muted)
                 actions(tracks).padding(.top, 2)
@@ -230,7 +239,8 @@ struct PlaylistDetail: View {
             }
             if offMap > 0 { out.append(L("plOffMap", ["n": offMap.formatted()])) }
             if let p = shown.summit, p.isSmart {   // [library] the rules as a sentence, and what smart means
-                out.insert(p.smartRules.sentence(title: { library.track(id: $0)?.title }), at: 0)
+                let sentence = p.smartRules.sentence(title: { library.track(id: $0)?.title })
+                out.insert(practiceMode ? Self.maskBPM(in: sentence) : sentence, at: 0)
                 out.append(SmartS.hint)
             }
             return out

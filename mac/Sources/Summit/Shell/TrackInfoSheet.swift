@@ -10,6 +10,7 @@ struct TrackInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var info: TrackInfo?
     @State private var error: String?
+    @State private var practiceMode = PracticeMode.shared.enabled
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
@@ -30,7 +31,7 @@ struct TrackInfoSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Tokens.s2) {
                     if let t {
-                        row("BPM", t.bpm.map(String.init) ?? "—")
+                        row("BPM", practiceMode ? PracticeMode.placeholder : (t.bpm.map(String.init) ?? "—"))
                         row(L("ti.key", en: "Key"), t.key ?? "—")
                         row(L("ti.time", en: "Time"), t.durationText)
                         row(L("ti.added", en: "Added"), t.added > 0 ? Date(timeIntervalSince1970: Double(t.added)).formatted(date: .abbreviated, time: .omitted) : "—")
@@ -55,6 +56,9 @@ struct TrackInfoSheet: View {
         .background(Tokens.menuBg)
         .task(id: index) {
             do { info = try await model.api.trackInfo(index: index) } catch { self.error = error.summitMessage }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PracticeMode.changedNotification)) { _ in
+            practiceMode = PracticeMode.shared.enabled
         }
     }
 

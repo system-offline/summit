@@ -197,12 +197,12 @@ final class PerformShiftStore {
 
     /// "Match tempo, keylock off": keylock off, then sync (the engine picks ½ / 2× the same way). Undo restores both.
     /// The rate that puts deck `d` on the reference deck `rd`'s heard tempo (½ / 1 / 2× whichever is closest, as the
-    /// match was scored), and the narrowest pitch range (8 / 16 / 50 %) that reaches it.
+    /// match was scored), and the narrowest pitch range (6 / 10 / 16 / 100 %) that reaches it.
     static func target(_ d: Int, _ rd: Int, _ model: PerformModel) -> (rate: Double, range: Double)? {
         guard let mine = model.decks[d].bpm, mine > 0, let theirs = model.decks[rd].bpm, theirs > 0 else { return nil }
         let heard = theirs * (model.decks.knobs(rd).settledRate > 0 ? model.decks.knobs(rd).settledRate : 1)
         let rate = [1.0, 2.0, 0.5].map { heard / (mine * $0) }.min { abs(log($0)) < abs(log($1)) } ?? 1
-        let range = [model.decks[d].pitchRange, 8, 16, 50].first { abs(rate - 1) * 100 <= $0 * 0.999 } ?? 50
+        let range = ([model.decks[d].pitchRange] + [6.0, 10.0, 16.0, 100.0]).first { abs(rate - 1) * 100 <= $0 * 0.999 } ?? 100.0
         return (rate, range)
     }
 
@@ -309,8 +309,16 @@ enum PerfShiftS {
                 ["p": pct, "k": h.effectiveKey, "c": cents, "f": fits, "r": relation(h.relation)])
             : t("tipDown", "Slow down {p} without keylock → key becomes {k}, {c}; {f} ({r}).",
                 ["p": pct, "k": h.effectiveKey, "c": cents, "f": fits, "r": relation(h.relation)])
-        if h.timeMult == 2 { s += " " + t("double", "Counted at double time ({b} BPM → {x}).", ["b": fmt(h.bpm), "x": fmt(h.bpm * 2)]) }
-        if h.timeMult == 0.5 { s += " " + t("half", "Counted at half time ({b} BPM → {x}).", ["b": fmt(h.bpm), "x": fmt(h.bpm / 2)]) }
+        if h.timeMult == 2 {
+            let b = PracticeMode.shared.enabled ? PracticeMode.placeholder : fmt(h.bpm)
+            let x = PracticeMode.shared.enabled ? PracticeMode.placeholder : fmt(h.bpm * 2)
+            s += " " + t("double", "Counted at double time ({b} BPM → {x}).", ["b": b, "x": x])
+        }
+        if h.timeMult == 0.5 {
+            let b = PracticeMode.shared.enabled ? PracticeMode.placeholder : fmt(h.bpm)
+            let x = PracticeMode.shared.enabled ? PracticeMode.placeholder : fmt(h.bpm / 2)
+            s += " " + t("half", "Counted at half time ({b} BPM → {x}).", ["b": b, "x": x])
+        }
         return s
     }
     private static func fmt(_ b: Double) -> String { b.rounded() == b ? String(Int(b)) : String(format: "%.1f", b) }
@@ -392,38 +400,44 @@ struct PerformShiftBar: View {
     @Bindable var store = PerformShiftStore.shared
     @Environment(AppModel.self) private var app
     @State private var width: CGFloat = 1000
+    @State private var practiceMode = PracticeMode.shared.enabled
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
         let offers = offered ? store.offers(model) : []
         let pinned = !pin ? nil : store.pinned.flatMap { app.library.track(id: $0) }
-        if pinned != nil || !offers.isEmpty {
-            VStack(spacing: 0) {
-                if let t = pinned {
-                    row {
-                        Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(PerformShiftColor.color)
-                        Text(PerfShiftS.pinned(t.title)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.middle)
-                        if let k = t.key { Text("\(t.bpm.map(String.init) ?? "—") BPM · \(k)").foregroundStyle(Tokens.muted).lineLimit(1) }
-                        Spacer(minLength: 0)
-                        FlatButton(PerfShiftS.unpin, icon: "xmark", kind: .ghost, compact: true) { store.pinned = nil }
-                    }
-                }
-                ForEach(offers, id: \.deck) { o in
-                    row {
-                        Circle().fill(PerformShiftColor.color).frame(width: 6, height: 6)
-                        Text(PerfShiftS.offer(o.deck, o.hit)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail)
-                            .help(store.ref.map { PerfShiftS.tooltip(o.hit, $0) } ?? "")
-                        Spacer(minLength: 0)
-                        FlatButton(width < 640 ? "" : PerfShiftS.match, icon: "metronome", compact: true) {
-                            store.apply(o.deck, model, toasts: app.toasts)
+        Group {
+            if pinned != nil || !offers.isEmpty {
+                VStack(spacing: 0) {
+                    if let t = pinned {
+                        row {
+                            Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(PerformShiftColor.color)
+                            Text(PerfShiftS.pinned(t.title)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.middle)
+                            if let k = t.key { Text("\(practiceMode ? PracticeMode.placeholder : (t.bpm.map(String.init) ?? "—")) BPM · \(k)").foregroundStyle(Tokens.muted).lineLimit(1) }
+                            Spacer(minLength: 0)
+                            FlatButton(PerfShiftS.unpin, icon: "xmark", kind: .ghost, compact: true) { store.pinned = nil }
                         }
-                        .help(PerfShiftS.match)
-                        IconButton("xmark", size: 9, help: PerfShiftS.dismiss) {
-                            if let id = model.trackIDs[o.deck] { store.dismissedOffers.insert("\(o.deck):\(id)") }
+                    }
+                    ForEach(offers, id: \.deck) { o in
+                        row {
+                            Circle().fill(PerformShiftColor.color).frame(width: 6, height: 6)
+                            Text(PerfShiftS.offer(o.deck, o.hit)).foregroundStyle(Tokens.text).lineLimit(1).truncationMode(.tail)
+                                .help(store.ref.map { PerfShiftS.tooltip(o.hit, $0) } ?? "")
+                            Spacer(minLength: 0)
+                            FlatButton(width < 640 ? "" : PerfShiftS.match, icon: "metronome", compact: true) {
+                                store.apply(o.deck, model, toasts: app.toasts)
+                            }
+                            .help(PerfShiftS.match)
+                            IconButton("xmark", size: 9, help: PerfShiftS.dismiss) {
+                                if let id = model.trackIDs[o.deck] { store.dismissedOffers.insert("\(o.deck):\(id)") }
+                            }
                         }
                     }
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PracticeMode.changedNotification)) { _ in
+            practiceMode = PracticeMode.shared.enabled
         }
     }
 

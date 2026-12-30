@@ -155,7 +155,11 @@ impl Booth {
     /// With a map of your own (None: the XDJ-AZ's built-in one).
     pub fn with_map(model: Model, map: Option<ControllerMap>, sr: u32) -> Booth {
         let brain = match map {
-            None => Brain::Az(Box::new(AzMapper::new())),
+            None => {
+                let mut az = AzMapper::new();
+                az.set_external_mixer(model == Model::Az);
+                Brain::Az(Box::new(az))
+            }
             Some(m) => Brain::Map(Box::new(Runner::with_map(m))),
         };
         let (mut core, h) = Core::new(sr);

@@ -223,6 +223,12 @@ struct PerformBrowserTable: NSViewRepresentable {
             notes.on(TrackTagChips.changed, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reloadTags() }   // [tagui]
             }
+            notes.on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.reconfigureRows()
+                    self?.table?.reloadData()
+                }
+            }
         }
 
         /// [tagui] Tags changed: redraw the visible rows' Tags cells.
@@ -393,7 +399,8 @@ struct PerformBrowserTable: NSViewRepresentable {
             if played { marks.insert(contentsOf: Self.playedMark, at: 0) }
             add(.title, title, played ? NSTokens.muted : NSTokens.text, badge: badge, trailing: marks, tip: ([title] + [PerformPlayed.shared.tip(t.id), nextWhy(t)].compactMap { $0 }).joined(separator: "\n"))   // a cut-off title shows in full on hover
             if !artistMerged { add(.artist, t.artist, NSTokens.muted) }
-            add(.bpm, t.bpm.map(String.init) ?? "—", bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted)
+            let practice = PracticeMode.shared.enabled
+            add(.bpm, practice ? PracticeMode.placeholder : (t.bpm.map(String.init) ?? "—"), !practice && bpmOK(t) ? NSColor(Tokens.green) : NSTokens.muted)
             add(.key, t.key ?? "—", keyOK(t) ? NSColor(Tokens.green) : shiftHit(t) != nil ? PerformShiftColor.ns : NSTokens.muted, tip: shiftTip(t))
             if !p.shiftColumn {
                 add(.genre, p.genres[t.id] ?? "", NSTokens.muted)   // [swperf] muted: faint was under 4.5:1 on tinted rows
@@ -440,7 +447,7 @@ struct PerformBrowserTable: NSViewRepresentable {
         }
 
         private func configure(_ v: PerformBrowserRowView, _ row: Int) {
-            v.match = row < rows.count && bpmOK(rows[row]) && keyOK(rows[row])
+            v.match = !PracticeMode.shared.enabled && row < rows.count && bpmOK(rows[row]) && keyOK(rows[row])
             // [shift-match] Lilac when it fits once shifted (and isn't already a plain match); the tooltip says why.
             v.shift = !v.match && row < rows.count && shiftHit(rows[row]) != nil
             v.rowTip = row < rows.count ? shiftTip(rows[row]) : nil

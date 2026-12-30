@@ -816,6 +816,11 @@ impl Engine {
         self.inner.az.auto_audio.store(on, Ordering::SeqCst);
     }
 
+    /// Hide BPM values on the XDJ-AZ hardware display (`0x21`, `DataId::BpmText`, and browser).
+    pub fn set_xdjaz_practice_mode(&self, on: bool) {
+        self.inner.az.practice_mode.store(on, Ordering::SeqCst);
+    }
+
     /// Update the browser list, detail panel, and artwork shown on the XDJ-AZ 10.1" display.
     pub fn set_xdjaz_browser(&self, browser: crate::xdjaz_map::AzBrowser) {
         let mut slot = self.inner.az.browser.lock().unwrap_or_else(|e| e.into_inner());

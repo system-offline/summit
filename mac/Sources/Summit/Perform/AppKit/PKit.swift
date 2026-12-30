@@ -604,7 +604,6 @@ extension PKScreenState {
 @MainActor @Observable final class PKPrefs {
     static let shared = PKPrefs()
     static let moreKey = "perform.more", fxOpenKey = "perform.fx.open", sideKey = "perform.side", samplerKey = "perform.sampler"
-    static var panelKey: String { PerformControllerPanelPref.key }
 
     var more: Bool { didSet { if more != oldValue { FastPrefs.store.set(more, forKey: Self.moreKey) } } }
     var fxOpen: Bool { didSet { if fxOpen != oldValue { FastPrefs.store.set(fxOpen, forKey: Self.fxOpenKey) } } }
@@ -612,11 +611,9 @@ extension PKScreenState {
     var sampler: Bool { didSet { if sampler != oldValue { FastPrefs.store.set(sampler, forKey: Self.samplerKey) } } }
     /// [aklower] The playlists list shown (Perform's lower area).
     var side: Bool { didSet { if side != oldValue { FastPrefs.store.set(side, forKey: Self.sideKey) } } }
-    /// [aklower] The Controller panel's choice (`PerformControllerPanelPref.Choice` raw value).
-    var panel: Int { didSet { if panel != oldValue { FastPrefs.store.set(panel, forKey: Self.panelKey) } } }
     @ObservationIgnored private var seen: [String: NSObject?] = [:]
 
-    private static var keys: [String] { [moreKey, fxOpenKey, sideKey, samplerKey, panelKey] }
+    private static var keys: [String] { [moreKey, fxOpenKey, sideKey, samplerKey] }
 
     private init() {
         func read(_ k: String) -> Bool { (FastPrefs.store.object(forKey: k) as? Bool) ?? (UserDefaults.standard.object(forKey: k) as? Bool) ?? true }
@@ -624,8 +621,6 @@ extension PKScreenState {
         fxOpen = read(Self.fxOpenKey)
         side = read(Self.sideKey)
         sampler = (FastPrefs.store.object(forKey: Self.samplerKey) as? Bool) ?? (UserDefaults.standard.object(forKey: Self.samplerKey) as? Bool) ?? false
-        panel = (FastPrefs.store.object(forKey: Self.panelKey) as? Int) ?? (UserDefaults.standard.object(forKey: Self.panelKey) as? Int)
-            ?? PerformControllerPanelPref.Choice.auto.rawValue
         for k in Self.keys { seen[k] = UserDefaults.standard.object(forKey: k) as? NSObject }
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: nil) { _ in
             if Thread.isMainThread { MainActor.assumeIsolated { PKPrefs.shared.adoptStandard() } }
@@ -644,7 +639,7 @@ extension PKScreenState {
             case Self.fxOpenKey: let b = (o as? Bool) ?? true; if fxOpen != b { fxOpen = b }
             case Self.samplerKey: let b = (o as? Bool) ?? false; if sampler != b { sampler = b }
             case Self.sideKey: let b = (o as? Bool) ?? true; if side != b { side = b }
-            default: let v = (o as? Int) ?? PerformControllerPanelPref.Choice.auto.rawValue; if panel != v { panel = v }
+            default: break
             }
         }
     }

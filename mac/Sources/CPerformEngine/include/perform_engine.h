@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define PE_ABI_VERSION 10 /* 10: loop_asked + per-channel levels & clip + master_clip + xf_assign, master_cue. 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
+#define PE_ABI_VERSION 11 /* 11: PEDeckFrame.rules_bits + master_blocker, PEFrame.auto_cue, pe_surface_profile_json. 10: loop_asked + per-channel levels & clip + master_clip + xf_assign, master_cue. 7: lean_db. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db. 6: two slots in the shared regions */
 
 #define PE_OK 0
 #define PE_ERR_NULL (-1)   /* null handle */
@@ -93,7 +93,9 @@ typedef struct PEDeckFrame {
     float level[2];          /* pre-fader, post-Trim/EQ/Filter/ColorFX stereo peak [l, r] */
     uint8_t xf_assign;       /* crossfader assignment: 0 = A, 1 = THRU, 2 = B */
     bool clip;               /* pre-fader channel clip (peak >= 1.0 or true-peak > 0 dBTP) */
-    uint8_t _pad_xf[6];
+    uint8_t rules_bits;      /* bits 0..=2 = TransportState, bits 3..=4 = MasterEligibility */
+    int8_t master_blocker;   /* leader deck index blocking MASTER eligibility, or -1 */
+    uint8_t _pad_xf[4];
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
@@ -122,7 +124,8 @@ typedef struct PEFrame {
     uint64_t seq;            /* +1 per audio buffer */
     bool master_cue;         /* pre-Master-Volume master bus routed into the headphone cue bus */
     bool master_clip;        /* master clip (peak >= 1.0 or true-peak > 0 dBTP) */
-    uint8_t _pad_mix[6];
+    uint8_t auto_cue;        /* 0 = Off, 1 = FirstAudio, 2 = FirstBeat */
+    uint8_t _pad_mix[5];
 } PEFrame;
 
 #if defined(__STDC_VERSION__) || defined(__cplusplus)
@@ -633,6 +636,11 @@ bool pe_controller_events_pending(const PEEngine *h);
 /* on: look for the unit and hold it (default on with MIDI autoconnect); off releases it.
  * auto_audio: switch audio to the AZ's channels while it is live. */
 int32_t pe_xdjaz_enable(const PEEngine *h, bool on, bool auto_audio);
+/* Hide BPM values on the XDJ-AZ hardware display (0x21, DataId::BpmText, and browser). */
+void pe_xdjaz_set_practice_mode(const PEEngine *h, bool on);
+/* Surface profile JSON for a hardware control surface (e.g. "xdjaz"). Free with pe_string_free.
+ * Returns NULL for unknown or null names. */
+char *pe_surface_profile_json(const char *name);
 /* Controller-check data: {"enabled","connected","live","sessions","error","audio","shift",
  * "vinyl","pad_mode","recent":[{"bytes","command","note"}]}. Also in pe_state_json as "xdjaz". */
 char *pe_xdjaz_state_json(const PEEngine *h);

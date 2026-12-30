@@ -17,8 +17,8 @@ pub struct Broken {
 pub enum Shadow {
     #[default]
     None,
-    /// Seconds; goes on while the deck plays (`always`: also while SLIP's own pause holds it).
-    At { pos: f64, always: bool },
+    /// Seconds; goes on while the deck plays (PAUSE settles slip).
+    At { pos: f64 },
     /// Something asked for another place meanwhile: no promise about where it comes back.
     Unknown,
 }
@@ -34,6 +34,8 @@ pub struct Memory {
     borrowed: bool,
     /// Something goes on underneath, but from where can't be told from outside.
     murky: bool,
+    /// XDJ-AZ Slip + Hot Cue holds a shadow while the pad is down until Release.
+    hotcue_slip: bool,
 }
 
 /// Close enough: fades, control blocks and the few ms a jump takes.
@@ -70,8 +72,8 @@ impl Memory {
     /// The music that would have gone on, `s` seconds later.
     pub fn pass(&mut self, k: &DeckSnap, s: f64) {
         let borrowed = self.borrowed;
-        if let Shadow::At { pos, always } = &mut self.shadow {
-            if k.playing || *always {
+        if let Shadow::At { pos } = &mut self.shadow {
+            if k.playing {
                 *pos += k.rate * s;
                 if !(borrowed && has_loop(k)) {
                     *pos = pos.min(k.duration);
@@ -103,6 +105,7 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
         };
         if own && matches!(act, Some(Act::Load(..))) {
             mem[d].shadow = Shadow::None;
+            mem[d].hotcue_slip = false;
             if b.playing {
                 say("a new track waits for PLAY", format!("it plays at {:.3}", b.position));
             }
@@ -181,8 +184,11 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
                 say("a hot cue only changes under its own pad", format!("{i}: {:.3} became {:.3}", a.hotcues[i], b.hotcues[i]));
             }
         }
-        // (Backwards, a loop just ahead comes along; one far off is over. A slip that ends elsewhere leaves its loop.)
-        let loops = matches!(c, Some(Reverse { .. } | SlipReverse { .. })) || matches!(c, Some(Loop { .. } | LoopOut { .. } | Reloop { .. } | BeatJump { .. } | Seek { .. } | Hotcue { .. } | Cue { .. } | CallCue { .. }));
+        // (Backwards, a loop just ahead comes along; one far off is over. A slip that ends elsewhere leaves its loop.
+        // Turning the jog while loop_adjust is active intentionally moves the marked in/out edge.)
+        let loops = matches!(c, Some(Reverse { .. } | SlipReverse { .. }))
+            || matches!(c, Some(Loop { .. } | LoopOut { .. } | Reloop { .. } | BeatJump { .. } | Seek { .. } | Hotcue { .. } | Cue { .. } | CallCue { .. }))
+            || (matches!(c, Some(Jog { .. })) && a.loop_adjust != 0);
         if (has_loop(a) || has_loop(b)) && !(same(a.loop_start, b.loop_start) && same(a.loop_end, b.loop_end)) && !loops {
             say("a loop only changes when told", format!("{:.3}..{:.3} became {:.3}..{:.3}", a.loop_start, a.loop_end, b.loop_start, b.loop_end));
         }
@@ -222,25 +228,28 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
             Some(_) if !b.playing || starts => mem[d].preview = false,
             _ => {}
         }
-        if mem[d].slip && song && !was_slipping && (slipping(b) || matches!(c, Some(Pause { .. })) && a.playing) {
+        if mem[d].slip && song && !was_slipping && slipping(b) && !matches!(c, Some(Pause { .. } | TogglePlay { .. })) {
             // (Something held the deck already when SLIP was switched on: no promise.)
-            mem[d].shadow = if slipping(a) { Shadow::Unknown } else { Shadow::At { pos: a.position, always: false } };
+            mem[d].shadow = if slipping(a) { Shadow::Unknown } else { Shadow::At { pos: a.position } };
         }
-        // (Paused with a hand on the platter or backwards, and no place known: PLAY goes on from one we can't tell.)
-        if mem[d].slip && a.playing && !was_slipping && slipping(a) && matches!(c, Some(Pause { .. })) {
-            mem[d].murky = true;
+        // XDJ-AZ Slip + Hot Cue holds a shadow while the pad is down until Release arrives.
+        if mem[d].slip && song && !mem[d].borrowed && matches!(c, Some(Hotcue { index, action: HotcueAction::Trigger, .. }) if !a.hotcues[index as usize].is_nan()) {
+            mem[d].hotcue_slip = true;
+            mem[d].shadow = Shadow::Unknown;
         }
-        // SLIP's pause: the music goes on underneath until PLAY.
-        if let Shadow::At { always, .. } = &mut mem[d].shadow {
-            match c {
-                Some(Pause { .. }) if a.slip && a.playing => *always = true,
-                Some(Play { .. }) => *always = false,
-                _ => {}
-            }
+        if matches!(c, Some(Slip { on: false, .. } | Cue { .. } | Seek { .. } | CallCue { .. } | Hotcue { action: HotcueAction::Release | HotcueAction::Clear, .. })) {
+            mem[d].hotcue_slip = false;
+        }
+        // Matching XDJ-AZ: PAUSE stops normally and settles slip (no shadow advancing while paused).
+        if matches!(c, Some(Pause { .. })) || (a.playing && matches!(c, Some(TogglePlay { .. }))) {
+            mem[d].shadow = Shadow::None;
+            mem[d].borrowed = false;
+            mem[d].murky = false;
+            mem[d].hotcue_slip = false;
         }
         // SLIP REVERSE with SLIP off has a shadow of its own, unless a loop holds the deck.
         if matches!(c, Some(SlipReverse { on: true, .. })) && !mem[d].slip && !was_slipping && !a.reverse && !hand && song {
-            mem[d].shadow = Shadow::At { pos: a.position, always: false };
+            mem[d].shadow = Shadow::At { pos: a.position };
             mem[d].borrowed = true;
         }
         // (Backwards already when SLIP REVERSE came: no promise either.)
@@ -248,16 +257,11 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
             mem[d].shadow = Shadow::Unknown;
         }
         mem[d].pass(b, took);
-        let paused = matches!(mem[d].shadow, Shadow::At { always: true, .. }) && !b.playing;
         // (Under SLIP REVERSE alone a loop is part of the song: the place counts within it, as long as it is the same.)
         if mem[d].borrowed && !(same(a.loop_start, b.loop_start) && same(a.loop_end, b.loop_end)) {
             mem[d].shadow = Shadow::Unknown;
         }
-        // (Stopped by hand under SLIP REVERSE alone: stopped where it is.)
-        if mem[d].borrowed && a.playing && matches!(c, Some(Pause { .. } | TogglePlay { .. })) {
-            (mem[d].shadow, mem[d].borrowed) = (Shadow::None, false);
-        }
-        let over = mem[d].shadow != Shadow::None && !paused && if mem[d].borrowed { !b.reverse && !b.scratch } else { !slipping(b) };
+        let over = mem[d].shadow != Shadow::None && !mem[d].hotcue_slip && if mem[d].borrowed { !b.reverse && !b.scratch } else { !slipping(b) };
         match c {
             Some(Slip { on: false, .. }) => {
                 mem[d].shadow = Shadow::None;
@@ -299,7 +303,7 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
             // (SLIP REVERSE kept up through a pause or a jump: the same.)
             Some(SlipReverse { on: false, .. } | Reverse { on: false, .. }) if mem[d].murky => {}
             _ if over => match mem[d].shadow {
-                Shadow::At { pos, .. } => place("SLIP comes back to where the music would be", pos),
+                Shadow::At { pos } => place("SLIP comes back to where the music would be", pos),
                 _ => {}
             },
             // Into a loop: a deck past its end comes back in (`off` counts whole rounds only while it lasts).
@@ -318,7 +322,7 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
             _ => place("a deck goes on from where it is", on),
         }
         // A beat jump moves the song with the deck.
-        if let (Shadow::At { pos, .. }, Some(BeatJump { beats, .. })) = (&mut mem[d].shadow, c) {
+        if let (Shadow::At { pos }, Some(BeatJump { beats, .. })) = (&mut mem[d].shadow, c) {
             if has_loop(a) || past_end(a, beats) > -0.05 {
                 mem[d].shadow = Shadow::Unknown;
             } else {
@@ -330,7 +334,7 @@ pub fn check(act: Option<Act>, was: &Snapshot, now: &Snapshot, moved: &[f64], me
         if !empty && mem[d].shadow != Shadow::None && matches!(c, Some(Seek { .. } | Hotcue { action: HotcueAction::Trigger, .. } | Cue { down: true, .. } | CallCue { .. } | Jog { mode: JogMode::Seek, .. })) {
             mem[d].shadow = Shadow::Unknown;
         }
-        if over || mem[d].shadow == Shadow::Unknown && !slipping(b) {
+        if over || mem[d].shadow == Shadow::Unknown && !slipping(b) && !mem[d].hotcue_slip {
             mem[d].shadow = Shadow::None;
         }
         mem[d].borrowed &= mem[d].shadow != Shadow::None;

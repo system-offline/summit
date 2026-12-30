@@ -248,6 +248,7 @@ import SwiftUI
     private let vol: LightFaderView
     private let dropBG = CALayer()
     private var obs: PKObservation?
+    private let practiceNotes = NoteObservers()
     private var bpmSample = "—"
     private var targeted = false { didSet { if targeted != oldValue { dropBG.isHidden = !targeted } } }
     static var refreshes = 0
@@ -263,6 +264,9 @@ import SwiftUI
         build()
         refresh()
         obs = PKObservation { [weak self] in self?.refresh() }
+        practiceNotes.on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -278,7 +282,8 @@ import SwiftUI
         titleHit.owner = self
         bpm.model = m
         bpm.provider = { m in
-            (m.decks.knobs(d).peekBPM().map { String(format: "%.1f", $0) } ?? "—", m.decks[d].synced ? NSColor(Tokens.green) : NSTokens.hi)
+            if PracticeMode.shared.enabled { return (PracticeMode.placeholder, NSTokens.muted) }
+            return (m.decks.knobs(d).peekBPM().map { String(format: "%.1f", $0) } ?? "—", m.decks[d].synced ? NSColor(Tokens.green) : NSTokens.hi)
         }
         overview.model = m
         overview.toolTip = L("light.deck.wave", en: "Click to jump there")
@@ -330,7 +335,7 @@ import SwiftUI
         title.set(titleText, color: ready ? PKColor.hi : PKColor.muted)
         title.setAccessibilityValue(titleText)
         artist.set(track?.artist ?? L("light.deck.drop", en: "Drag a track here or double-click one"))
-        let sample = deck.bpm == nil ? "—" : "000.0"
+        let sample = (deck.bpm == nil || PracticeMode.shared.enabled) ? "—" : "000.0"
         if sample != bpmSample { bpmSample = sample; needsLayout = true }
         bpm.render(m)
         strip.trackID = id

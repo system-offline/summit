@@ -60,16 +60,17 @@ fn slip_loop_and_pause() {
     let p = pos(&mut h, 0);
     assert!((p - (t0 + 2.01)).abs() < 0.03, "after the loop: {p} vs {}", t0 + 2.01);
 
-    // Slip pause: the shadow keeps going; PLAY resumes from it.
+    // Slip pause (XDJ-AZ rule): PAUSE stops normally and settles slip; PLAY resumes in place.
     let t1 = pos(&mut h, 0);
     h.command(Command::Pause { deck: 0 }).unwrap();
     render(&mut core, secs(1.0));
     let s = snap(&mut h).decks[0];
-    assert!(!s.playing && (s.slip_position - (t1 + 1.0)).abs() < 0.03, "paused, shadow {}", s.slip_position);
+    assert!(!s.playing && s.slip_position.is_nan(), "paused with slip settled, shadow {}", s.slip_position);
+    assert!((s.position - t1).abs() < 0.03, "stayed at pause position: {} vs {t1}", s.position);
     h.command(Command::Play { deck: 0 }).unwrap();
     render(&mut core, secs(0.01));
     let p = pos(&mut h, 0);
-    assert!((p - (t1 + 1.01)).abs() < 0.03, "resumed at the shadow: {p}");
+    assert!((p - (t1 + 0.01)).abs() < 0.03, "resumed in place: {p} vs {}", t1 + 0.01);
 
     // Slip off: scratch no longer jumps back.
     h.command(Command::Slip { deck: 0, on: false }).unwrap();

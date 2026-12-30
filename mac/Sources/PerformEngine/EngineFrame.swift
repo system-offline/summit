@@ -5,6 +5,46 @@ public enum DeckStatus: Int32, Sendable, Codable {
     case empty = 0, loading = 1, ready = 2, error = 3
 }
 
+public enum TransportState: UInt8, Sendable {
+    case empty = 0
+    case loading = 1
+    case playing = 2
+    case previewing = 3
+    case pausedAtCue = 4
+    case pausedElsewhere = 5
+}
+
+public enum MasterEligibility: Equatable, Sendable {
+    case allowed
+    case noTrack
+    case noBpm
+    case anotherDeckPlaying(leader: Int)
+}
+
+public enum EngineSurface: String, Sendable {
+    case xdjaz
+
+    private struct Profile: Decodable {
+        let tempoRangesPct: [Double]
+        enum CodingKeys: String, CodingKey {
+            case tempoRangesPct = "tempo_ranges_pct"
+        }
+    }
+
+    public var tempoRangesPct: [Double] {
+        guard let p = pe_surface_profile_json(rawValue) else {
+            return [6.0, 10.0, 16.0, 100.0]
+        }
+        defer { pe_string_free(p) }
+        guard let data = String(cString: p).data(using: .utf8),
+              let profile = try? JSONDecoder().decode(Profile.self, from: data),
+              !profile.tempoRangesPct.isEmpty else {
+            return [6.0, 10.0, 16.0, 100.0]
+        }
+        return profile.tempoRangesPct
+    }
+}
+
 /// The per-display-frame engine state (fast path). A plain value wrapping the C struct: copying
 /// and reading it never allocates. Positions are what the audio thread published at `hostTime`;
 /// use `DeckFrame.position(at:)` with the display link's `targetTimestamp` for smooth motion.
@@ -39,6 +79,8 @@ public struct EngineFrame: Sendable {
     public var cueLevel: (left: Float, right: Float) { (raw.cue_level.0, raw.cue_level.1) }
     /// Master clip flag (peak >= 1.0 or true-peak > 0 dBTP).
     public var masterClip: Bool { raw.master_clip }
+    /// Auto-Cue mode: 0 = Off, 1 = FirstAudio, 2 = FirstBeat.
+    public var autoCue: UInt8 { raw.auto_cue }
     /// Audio callback CPU / buffer time (smoothed) and the recent worst.
     public var load: Float { raw.load }
     public var loadMax: Float { raw.load_max }
@@ -118,6 +160,22 @@ public struct DeckFrame: Sendable {
     public var level: (left: Float, right: Float) { (raw.level.0, raw.level.1) }
     /// Pre-fader channel clip flag (peak >= 1.0 or true-peak > 0 dBTP).
     public var clip: Bool { raw.clip }
+    /// Authoritative deck transport state decoded from `rules_bits` bits 0...2.
+    public var transport: TransportState { TransportState(rawValue: raw.rules_bits & 0x07) ?? .empty }
+    /// True when the engine reports the deck paused at its cue point.
+    public var atCue: Bool { transport == .pausedAtCue }
+    /// Authoritative MASTER eligibility decoded from `rules_bits` bits 3...4 and `master_blocker`.
+    public var masterEligibility: MasterEligibility {
+        switch (raw.rules_bits >> 3) & 0x03 {
+        case 0: return .allowed
+        case 1: return .noTrack
+        case 2: return .noBpm
+        case 3:
+            let leader = Int(raw.master_blocker)
+            return .anotherDeckPlaying(leader: leader >= 0 ? leader : 0)
+        default: return .noTrack
+        }
+    }
     /// How fast `position` moves right now: `rate`, one output latency ago.
     public var heardRate: Double { raw.heard_rate }
     /// Last decode + analysis time in ms.

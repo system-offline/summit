@@ -214,13 +214,16 @@ private struct XdjAzBrowserPayload: Encodable {
 extension Engine {
     /// Push the active Perform browser window, selected-track metadata, and thumbnail artwork to
     /// the XDJ-AZ 10.1" display (`0x2a`, `0x3a`, `0x2b`).
-    public func setXdjAzBrowser(title: String, rows: [XdjAzBrowserRow], detail: XdjAzBrowserDetail?, artwork: Data?) {
+    /// Pass `preencoded: true` when `artwork` was already produced by `Engine.jogArtwork(..., side: 160)`.
+    public func setXdjAzBrowser(title: String, rows: [XdjAzBrowserRow], detail: XdjAzBrowserDetail?, artwork: Data?, preencoded: Bool = false) {
         let payload = XdjAzBrowserPayload(title: title, rows: rows, detail: detail)
         guard let jsonData = try? JSONEncoder().encode(payload),
               let json = String(data: jsonData, encoding: .utf8) else { return }
         var jpeg = Data()
         if let artwork {
-            if let j160 = Engine.jogArtwork(artwork, side: 160), j160.count <= Int(UInt16.max) {
+            if preencoded, artwork.count <= Int(UInt16.max) {
+                jpeg = artwork
+            } else if let j160 = Engine.jogArtwork(artwork, side: 160), j160.count <= Int(UInt16.max) {
                 jpeg = j160
             } else if let j120 = Engine.jogArtwork(artwork, side: 120), j120.count <= Int(UInt16.max) {
                 jpeg = j120
@@ -231,10 +234,20 @@ extension Engine {
         }
     }
 
+    /// Tempo ranges (%) exposed by the specified control surface profile.
+    public static func tempoRanges(for surface: EngineSurface) -> [Double] {
+        surface.tempoRangesPct
+    }
+
     /// Look for the XDJ-AZ and hold it (on by default), or release it. `autoAudio`: each deck
     /// plays on its own AZ channel while the unit is live (the AZ's mixer does the mixing).
     public func setXdjAz(enabled: Bool, autoAudio: Bool = true) {
         _ = pe_xdjaz_enable(h, enabled, autoAudio)
+    }
+
+    /// Hide BPM values on the XDJ-AZ hardware display (`0x21`, `DataId::BpmText`, and browser).
+    public func setXdjAzPracticeMode(_ on: Bool) {
+        pe_xdjaz_set_practice_mode(h, on)
     }
 
     public func xdjAzState() -> XdjAzState? {

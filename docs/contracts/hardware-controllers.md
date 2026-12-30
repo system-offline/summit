@@ -1,6 +1,7 @@
 # Hardware Controllers
 
 ## Scope
+- `perform/engine/src/domain.rs`
 - `perform/engine/src/controller/takeover.rs`
 - `perform/engine/src/controller/map.rs`
 - `perform/engine/src/controller/runner.rs`
@@ -8,6 +9,10 @@
 - `perform/engine/src/midi_io.rs`
 - `perform/engine/src/xdjaz.rs`
 - `perform/engine/src/xdjaz_map.rs`
+- `perform/engine/src/xdjaz_spec.rs`
+- `perform/engine/src/xdjaz_hold.rs`
+- `perform/engine/src/xdjaz_surface.rs`
+- `perform/xdjaz/src/control_codec.rs`
 - `perform/xdjaz/src/midi_macos.rs`
 - `perform/xdjaz/src/protocol.rs`
 - `perform/xdjaz/src/lib.rs`
@@ -18,42 +23,53 @@
 - `mac/Sources/Summit/Controllers/AppKit/CKViewController.swift`
 
 ## Inputs
-- Raw MIDI/HID byte streams stamped with host arrival time (`unit_midi_in(u, bytes, t)`), mapped via `ControllerMap` (`summit.controller-map/1` JSON format) and `Runner::feed_at`.
-- Lock-free engine `Snapshot` values read for soft takeover, LED feedback, and deck sync state.
+- Raw MIDI and HID byte streams stamped with host arrival time (`unit_midi_in(u, bytes, t)`), mapped via `ControllerMap` (`summit.controller-map/1` JSON format) and `Runner::feed_at`.
+- Lock-free engine `Snapshot` values (FFI ABI v11) carrying `DeckSnap.{at_cue, rules_bits, master_blocker, has_last_loop}` and `Snapshot.auto_cue` for soft takeover, LED feedback, and deck sync state.
 - Discrete controller UI requests (`LOAD`, `TRACK SEARCH`, instant double) and Pro DJ Link status packets.
 
 ## Outputs
-- Timestamped `Command` batches sent via `Inner::controller_commands_at` -> `CoreHandle::command_at` (`Msg::At(cmd, host_s)`).
-- Outbound MIDI LED updates driven by engine state, plus `CtlEvent::Pickup` notifications telling the app which hardware controls are waiting for pickup.
-- XDJ-AZ HID display reports (`0x21` deck state, `0x22`..`0x33` deck metadata/waveforms/artwork, `0x2a` Browse, `0x3a` DetailedBrowse, `0x2b` AlbumArt) and paced MIDI LED/jog-ring bursts.
+- Timestamped `Command` batches sent via `Inner::controller_commands_at` to `CoreHandle::command_at` (`Msg::At(cmd, host_s)`), including `Command::CycleAutoCue`.
+- Outbound MIDI LED updates driven by `xdjaz_spec.rs` constants and `xdjaz_surface.rs` address uniqueness checks, plus `CtlEvent::Pickup` notifications for controls waiting on pickup.
+- XDJ-AZ HID display reports (`0x21` deck state via `control_codec.rs`, `0x22` to `0x33` deck metadata/waveforms/artwork, `0x2a` Browse, `0x3a` DetailedBrowse, `0x2b` AlbumArt) and paced MIDI LED and jog-ring bursts.
 - Controllers configuration screen state (`CtlModel`), Pro DJ Link UI (`CtlLinkView`), and instant double actions.
 
 ## Threading
-- MIDI/HID input runs on dedicated input callbacks/threads; each `Unit` locks only its own `Runner` long enough to translate bytes and push `Msg::At` commands (preventing presses from overtaking `unit_gone` releases).
+- MIDI and HID input run on dedicated input callbacks and threads. Each `Unit` locks only its own `Runner` while translating bytes and pushing `Msg::At` commands, preventing presses from overtaking `unit_gone` releases.
 - A dedicated `perform-coremidi` daemon thread initialized via `midi_io::ensure_coremidi_runloop()` pumps `CFRunLoopRun()` before any worker calls CoreMIDI so hot-plugged USB MIDI devices deliver `kMIDIMsgSetupChanged` reliably.
-- Audio thread reads `Msg::At` from `rtrb` with no locks and no allocation.
+- The audio thread reads `Msg::At` from `rtrb` with no locks and no allocation.
 - `CtlModel` polls engine JSON and CoreMIDI port scans on a background queue while visible, applying only diffs on `@MainActor`.
 
 ## Latency Class
-- `musical (<10 ms)` for live MIDI/HID performance input, soft takeover, and timestamped command delivery.
+- `musical (<10 ms)` for live MIDI and HID performance input, soft takeover, and timestamped command delivery.
 
 ## Invariants
-- Every live controller message enters the engine as `Msg::At(cmd, host_s)` and is placed at `Core::event_offset` within its audio block (`MAX_SPLITS = 8`, `EV_CAP = 64`), maintaining a constant one-buffer input-to-audio delay (ADR-0009).
+- Every live controller message enters the engine as `Msg::At(cmd, host_s)` and is placed at `Core::event_offset` within its audio block (`MAX_SPLITS = 8`, `EV_CAP = 64`), keeping a constant one-buffer input-to-audio delay (ADR-0009).
 - Soft takeover waits `Takeover::SETTLED = 0.25` s after a control's own send before treating a diverging engine snapshot as an external override requiring pickup (ADR-0009).
 - Tempo-slider pickup tolerance scales via `pitch_window(thr, range)` against `PITCH_RANGE = 8.0` % so wide pitch ranges retain the same physical tempo step (ADR-0009).
 - `CtlEvent::Pickup` coalesces to the newest state per `(control, deck)` so fast fader sweeps never flood the event queue.
-- `PerformModel.onFrame` polls discrete controller UI events every 3rd display frame (`eventPoll % 3 == 0`, ~50 ms at 60 Hz) (ADR-0009).
-- `ControllersModel.timer` polls off the main thread at `0.1` s only while the Controllers screen is visible, and `CKViewController.buildHeader` defers tab pane swap by `0.009` s via `ShellRunLoop.after` so the button responds immediately (ADR-0009).
-- `midi_io::ensure_coremidi_runloop()` runs once before any CoreMIDI / `midir` call across Perform and Lighting (ADR-0009).
-- `perform_xdjaz::midi_macos::MidiOut::send` keeps SysEx intact in one `MIDIPacket` and splits non-SysEx LED/jog-ring streams into individual `MIDIPacket` entries sent in batches of up to 8 messages with a `2` ms inter-batch pause (matching `XDJ-AZ.midi.csv` `MidiOutInterval = 2` ms) so Pioneer USB-MIDI does not drop bursts (ADR-0009).
-- On XDJ-AZ session start/restart, `xdjaz.rs` sends `DUMP_SYSEX`, pushes initial LEDs/rings immediately, schedules a `1` s delayed relight, and clears the LED cache on `send_midi` failure so dropped LEDs retry (ADR-0009).
-- XDJ-AZ `0x2a`/`0x3a`/`0x2b` browser payloads follow rekordbox's wire layout (title + up to 11 rows with BPM and Camelot browse key code `1..=24`, 9 detail fields `0..=8`, thumbnail JPEG `<= 65535` bytes) and resend automatically on session reconnect.
-- XDJ-AZ buttons `0x43` and `0x44` are dual-function `4-BEAT/1/2X` and `8-BEAT/2X` controls that start a 4-beat or 8-beat loop when idle and halve or double the active loop (including manual loops derived from loop span and BPM) via `resize_loop`, clamped to `[MIN_LOOP_BEATS, 64.0]`. `0x0B` and `0x0C` reuse `resize_loop` while looping and otherwise call memory cues.
+- `PerformModel.onFrame` polls discrete controller UI events every 3rd display frame (`eventPoll % 3 == 0`, about 50 ms at 60 Hz) (ADR-0009).
+- `ControllersModel.timer` polls off the main thread at `0.1` s only while the Controllers screen is visible. `CKViewController.buildHeader` defers tab pane swap by `0.009` s via `ShellRunLoop.after` so the button responds immediately (ADR-0009).
+- `midi_io::ensure_coremidi_runloop()` runs once before any CoreMIDI or `midir` call across Perform and Lighting (ADR-0009).
+- `perform_xdjaz::midi_macos::MidiOut::send` keeps SysEx intact in one `MIDIPacket`. It splits non-SysEx LED and jog-ring streams into individual `MIDIPacket` entries sent in batches of up to 8 messages with a `2` ms inter-batch pause matching `XDJ-AZ.midi.csv` (`MidiOutInterval = 2` ms) so Pioneer USB-MIDI does not drop bursts (ADR-0009).
+- On XDJ-AZ session start or restart, `xdjaz.rs` sends `DUMP_SYSEX`, pushes initial LEDs and rings immediately, schedules a `1` s delayed relight, and clears the LED cache on `send_midi` failure so dropped LEDs retry (ADR-0009).
+- `domain.rs` is the sole authority for `AT_CUE_TOL_S = 0.010` (10 ms), `is_at_cue`, `eval_deck`, `master_eligibility`, `pack_deck_rules`, and `TempoRange`. `DeckSnap.at_cue`, hardware LEDs, `0x21` `PlayStatus::Cued`, and the Mac UI agree at `cue + 0.005` s (true) and `cue + 0.015` s (false) without silent cue overwrites.
+- `control_codec.rs` owns encoding and decoding of `0x21` deck blocks through `decode_control_deck`. `perform/xdjaz/src/sim.rs` never uses raw `p[o +` indexing.
+- `xdjaz_surface.rs` enforces unique physical LED addresses via `PhysicalLed::assert_unique_addresses()`.
+- `xdjaz_spec.rs` owns Pioneer XDJ-AZ RGB, mode, and standby LED velocities from rekordbox 7 `MidiMapXDJAZ`. Active primary modes `0x22..=0x25` emit `MODE_PRIMARY_ON` (`0x3B`) and inactive emit `MODE_PRIMARY_DIM` (`0x01`). Active shifted modes `0x26..=0x29` emit `MODE_SHIFT_ON` (`0x1E`) and inactive emit `MODE_SHIFT_OFF` (`0x00`). Cold-boot empty deck `PLAY` (`0x00`) and `CUE` (`0x01`) emit `UNLOADED_STANDBY` (`0x01`), `LOAD` (`0x51`) defaults to `LOAD_DEFAULT` (`0x7F`), Hot Cue pads emit `HOT_CUE_COLORS` (`[0x15, 0x24, 0x05, 0x34, 0x0D, 0x1E, 0x2E, 0x30]`), BeatLoop emits `BEAT_LOOP_ON` (`0x24`) and `BEAT_LOOP_DIM` (`0x64`), BeatJump emits `BEAT_JUMP_COLORS` (`[0x6A, 0x6A, 0x65, 0x65, 0x65, 0x65, 0x6A, 0x6A]`), PadFx emits `PAD_FX_ON` (`0x34`) and `PAD_FX_DIM` (`0x74`), and muted stems emit `STEM_MUTED_DIM` (`0x40`). Mode switches clear old pad offsets to `0x00`.
+- `xdjaz_hold.rs` tracks held controls across `SHIFT`, pad mode, and deck layer switches (`DECK 3`). A held Hot Cue Gate pad still emits `HotcueAction::Release` after switching mode or layer.
+- `MASTER` (`0x1E`) refuses with `RefusalFlash` (double-blink over 450 ms) when stopped while another gridded deck plays (`MasterEligibility::AnotherDeckPlaying`) or when gridless (`MasterEligibility::NoBpm`).
+- Gridless `SYNC` (`0x1F`) refuses with `RefusalFlash`, never sets `synced` true, and keeps the hardware tempo fader emitting `Command::Pitch`.
+- `SHIFT + JogTouch` (`0x48`) on a playing deck never enters scratch mode or stops playback.
+- `SLIP + PAUSE` stops playback cleanly without advancing `slip_pos` while paused.
+- XDJ-AZ `0x2a`, `0x3a`, and `0x2b` browser payloads follow rekordbox's wire layout and resend on reconnect. In `0x3a` right-hand detail panes, Summit tags occupy the `genre` slot and cue notes or comments occupy the `album` slot. The `INFO` button is firmware-bound to a fixed split-pane layout in Software Control mode.
+- XDJ-AZ buttons `0x43` and `0x44` start a 4-beat or 8-beat loop when idle and halve or double the active loop via `resize_loop`, clamped to `[MIN_LOOP_BEATS, 64.0]`. `0x0B` and `0x0C` reuse `resize_loop` while looping and otherwise call memory cues.
 - XDJ-AZ loop LEDs drive `0x06` (`IN`) from `loop_in_marked || loop_adjust == 1` (blinking) or active looping, `0x07` (`OUT`) from `loop_adjust == 2` (blinking) or active looping, and `0x08` (`RELOOP`) from active looping. The conflicting `0x45` LED write is omitted so halving a 4-beat loop leaves `IN` lit.
-- XDJ-AZ `CC 0x1E` (Vinyl Speed Adjust) emits `VinylMethod::TouchRelease` so the hardware knob adjusts both touch stop and release/backspin recovery times.
-- XDJ-AZ `0x21` deck-state reports keep tempo range, deck status, and loop display fields in parity with the engine snapshot.
+- XDJ-AZ `CC 0x1E` (Vinyl Speed Adjust) emits `VinylMethod::TouchRelease` so the knob adjusts both touch stop and release recovery times.
+- Practice Mode (`pe_xdjaz_set_practice_mode`, toggled from `Summit -> Practice Mode (Hide BPM)` at `Cmd+Shift+P`) hides all BPM readouts across Summit views and clears BPM fields on the XDJ-AZ (`0x21`, `DataId::BpmText`, and `0x2a`/`0x3a` browse panes) without altering beat grids.
+- The right-hand Perform Controller side panel is removed. XDJ-AZ, audio output, and display telemetry live in the hidden `Controls -> Perform Telemetry...` modal (`Opt+Cmd+D`).
+- `scripts/contract-check.sh` bans inline cue tolerances (`position - .*cuePoint`, `cue_point.*0\.02`), raw `p[o +` byte indexing in `perform/xdjaz/src/sim.rs`, and hardcoded `PAD_ON.*0x7F` in `perform/engine/src/xdjaz*.rs`.
 
 ## Fitness Test
 - `cargo test --offline -p perform_xdjaz`
-- `cargo test --offline -p perform_engine --test controller_hands --test controller_parity --test controller_timing --test xdjaz_virtual --test xdjaz_csv_audit`
+- `cargo test --offline -p perform_engine --test surface_matrix --test controller_hands --test controller_parity --test controller_timing --test xdjaz_virtual --test xdjaz_csv_audit`
 - `scripts/contract-check.sh`

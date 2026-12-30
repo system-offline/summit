@@ -427,12 +427,10 @@ impl FxUnit {
         };
         let part = self.bands != ALL_BANDS && (self.audible() || self.kind.captures());
         self.split.target = part as u8 as f32;
-        if self.split.v == 0.0 {
-            if !part {
-                self.heard.v = if self.audible() { 1.0 } else { 0.0 };
-                return self.run(buf, n, clock);
-            }
+        if self.split.v == 0.0 && !part && !self.audible() {
+            self.heard.v = 0.0;
             self.iso.reset();
+            return self.run(buf, n, clock);
         }
         let mut done = 0;
         while done < n {
@@ -444,13 +442,13 @@ impl FxUnit {
             if live {
                 self.dry[..2 * m].copy_from_slice(x);
             }
-            for (fr, by) in x.chunks_exact_mut(2).zip(self.beside.chunks_exact_mut(2)) {
+            for (fr, by_dst) in x.chunks_exact_mut(2).zip(self.beside.chunks_exact_mut(2)) {
                 let s = self.split.next();
                 let g = [self.band_s[0].next(), self.band_s[1].next(), self.band_s[2].next()];
                 for c in 0..2 {
-                    let (l, mid, h) = self.iso.split(c, fr[c]);
-                    by[c] = s * (l * (1.0 - g[0]) + mid * (1.0 - g[1]) + h * (1.0 - g[2]));
-                    fr[c] = fr[c] * (1.0 - s) + s * (l * g[0] + mid * g[1] + h * g[2]);
+                    let (wet, by) = self.iso.split_frame_aligned(c, fr[c], g, s);
+                    by_dst[c] = by;
+                    fr[c] = wet;
                 }
             }
             self.run(x, m, Clock { beat: clock.beat + done as f64 * clock.bpf, ..clock });

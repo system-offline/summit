@@ -93,6 +93,19 @@ else
   fail "missing $PK_CONTROLS"
 fi
 
+# Static bans enforcing domain/codec/spec single sources of truth.
+if grep -rnE 'position - .*cuePoint|cue_point.*0\.02' "$ROOT/mac/Sources/Summit/Perform" "$ROOT/perform/engine/src"/xdjaz*.rs 2>/dev/null; then
+  fail "banned inline cue tolerance (use domain::is_at_cue / AT_CUE_TOL_S)"
+fi
+
+if grep -rnE 'p\[o \+' "$ROOT/perform/xdjaz/src/sim.rs" 2>/dev/null; then
+  fail "banned raw byte indexing 'p[o +' in perform/xdjaz/src/sim.rs (use control_codec)"
+fi
+
+if grep -rnE 'PAD_ON.*0x7F' "$ROOT/perform/engine/src"/xdjaz*.rs 2>/dev/null; then
+  fail "banned hardcoded 'PAD_ON = 0x7F' in perform/engine/src/xdjaz*.rs (use xdjaz_spec RGB constants)"
+fi
+
 if [ "$ERRORS" -gt 0 ]; then
   echo "contract-check: failed with $ERRORS error(s)" >&2
   exit 1

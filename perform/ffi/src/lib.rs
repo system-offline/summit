@@ -17,7 +17,7 @@ use std::ptr;
 use perform_engine::state::{host_seconds, host_ticks, Frame};
 use perform_engine::{Command, Engine, EqBand, HeadphoneMode, HotcueAction, JogMode, OutputConfig};
 
-pub const PE_ABI_VERSION: u32 = 10; // 10: loop_asked + per-channel levels & clip + master_clip + xf_assign, master_cue. 7: lean_db. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
+pub const PE_ABI_VERSION: u32 = 11; // 11: PEDeckFrame.rules_bits + master_blocker, PEFrame.auto_cue, pe_surface_profile_json. 10: loop_asked + per-channel levels & clip + master_clip + xf_assign, master_cue. 7: lean_db. [perf] 2: PE_DECKS 8, PE_FX_MASTER 255. [zerocopy] 3: pe_shared (PEShared region). 4: PESharedData.ctl_gen. 5: heard_rate, gain_db, trim_db (sw-audio). 6: two slots in the shared regions
 
 pub const PE_OK: i32 = 0;
 pub const PE_ERR_NULL: i32 = -1;
@@ -172,7 +172,12 @@ pub struct PEDeckFrame {
     pub xf_assign: u8,
     /// [H4] Pre-fader channel clip flag (peak >= 1.0 or true-peak > 0 dBTP).
     pub clip: bool,
-    pub _pad_xf: [u8; 6],
+    /// Bits 0..=2 = TransportState (0 empty, 1 loading, 2 playing, 3 previewing, 4 pausedAtCue, 5 pausedElsewhere);
+    /// bits 3..=4 = MasterEligibility (0 allowed, 1 noTrack, 2 noBpm, 3 anotherDeckPlaying).
+    pub rules_bits: u8,
+    /// Leader deck index blocking MASTER eligibility, or -1 when none.
+    pub master_blocker: i8,
+    pub _pad_xf: [u8; 4],
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
@@ -210,7 +215,9 @@ pub struct PEFrame {
     pub master_cue: bool,
     /// [H4] Master clip flag (peak >= 1.0 or true-peak > 0 dBTP).
     pub master_clip: bool,
-    pub _pad_mix: [u8; 6],
+    /// Auto-Cue mode: 0 = Off, 1 = FirstAudio, 2 = FirstBeat.
+    pub auto_cue: u8,
+    pub _pad_mix: [u8; 5],
 }
 
 /// Command kinds for `pe_command` (the command table in DESIGN.md, in order).
@@ -672,7 +679,9 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             level: s.channel_levels[i],
             xf_assign: d.xf_assign,
             clip: s.channel_clip[i],
-            _pad_xf: [0; 6],
+            rules_bits: d.rules_bits,
+            master_blocker: d.master_blocker,
+            _pad_xf: [0; 4],
         }
     };
     PEFrame {
@@ -692,7 +701,12 @@ pub fn to_frame(f: &Frame) -> PEFrame {
         seq: s.seq,
         master_cue: s.master_cue,
         master_clip: s.master_clip,
-        _pad_mix: [0; 6],
+        auto_cue: match s.auto_cue {
+            perform_engine::command::AutoCueMode::Off => 0,
+            perform_engine::command::AutoCueMode::FirstAudio => 1,
+            perform_engine::command::AutoCueMode::FirstBeat => 2,
+        },
+        _pad_mix: [0; 5],
     }
 }
 
@@ -1003,6 +1017,31 @@ pub unsafe extern "C" fn pe_xdjaz_enable(h: *const PEEngine, on: bool, auto_audi
         e.set_xdjaz_auto_audio(auto_audio);
         e.set_xdjaz_enabled(on);
         PE_OK
+    })
+}
+
+/// Hide BPM values on the XDJ-AZ hardware display (`0x21`, `DataId::BpmText`, and browser).
+#[no_mangle]
+pub unsafe extern "C" fn pe_xdjaz_set_practice_mode(h: *const PEEngine, on: bool) {
+    let Some(e) = engine(h) else { return };
+    let _ = guard(|| {
+        e.set_xdjaz_practice_mode(on);
+        PE_OK
+    });
+}
+
+/// JSON profile for a hardware control surface (e.g. `"xdjaz"`). Free with `pe_string_free`.
+/// Returns NULL for null, invalid UTF-8, or unknown surface names.
+#[no_mangle]
+pub unsafe extern "C" fn pe_surface_profile_json(name: *const c_char) -> *mut c_char {
+    guard_ptr(|| {
+        let Ok(name) = cstr(name, "surface") else {
+            return ptr::null_mut();
+        };
+        match name {
+            "xdjaz" => into_c_string(r#"{"tempo_ranges_pct":[6,10,16,100]}"#.to_string()),
+            _ => ptr::null_mut(),
+        }
     })
 }
 

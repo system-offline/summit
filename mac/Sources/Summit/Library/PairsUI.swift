@@ -220,6 +220,7 @@ struct PairSheet: View {
     @State private var editing: Int?
     @State private var editText = ""
     @State private var searchFocus = SearchFocus()   // [aksearch] NativeSearchField
+    @State private var practiceMode = PracticeMode.shared.enabled
 
     private var pairs: PairStore { app.pairs }
     private var track: Track? { library.track(id: uid) }
@@ -249,6 +250,9 @@ struct PairSheet: View {
         .onAppear {
             partner = initialPartner
             if initialPartner == nil { searchFocus.focus() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PracticeMode.changedNotification)) { _ in
+            practiceMode = PracticeMode.shared.enabled
         }
     }
 
@@ -283,7 +287,7 @@ struct PairSheet: View {
             HStack(spacing: Tokens.s2) {
                 Art(id: p, size: 22)
                 Text("\(thisFirst ? "→" : "←") \(t.title) — \(t.artist)").font(Typo.body(12.5, .medium)).foregroundStyle(Tokens.text).lineLimit(1)
-                Text([t.bpm.map { "\($0) BPM" }, t.key].compactMap { $0 }.joined(separator: " · ")).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+                Text([practiceMode ? PracticeMode.placeholder : t.bpm.map { "\($0) BPM" }, t.key].compactMap { $0 }.joined(separator: " · ")).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
                 Spacer()
                 IconButton("xmark", size: 10, help: PairS.search) { partner = nil; searchFocus.focus() }
             }
@@ -296,7 +300,7 @@ struct PairSheet: View {
                         Text("\(t.title) — \(t.artist)").font(Typo.body(12)).foregroundStyle(Tokens.text).lineLimit(1)
                         Spacer()
                         if pairs.between(uid, t.id) != nil { Image(systemName: "link").font(.system(size: 10)).foregroundStyle(Tokens.cyan) }
-                        Text([t.bpm.map { "\($0)" }, t.key].compactMap { $0 }.joined(separator: " · ")).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+                        Text([practiceMode ? PracticeMode.placeholder : t.bpm.map { "\($0)" }, t.key].compactMap { $0 }.joined(separator: " · ")).font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
                     }
                     .contentShape(Rectangle())
                 }

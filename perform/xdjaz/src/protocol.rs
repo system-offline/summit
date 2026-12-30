@@ -102,15 +102,30 @@ pub fn time_bytes(ms: i64) -> [u8; 4] {
     [min, ((ms / 1000) % 60) as u8, milli as u8, (milli >> 8) as u8]
 }
 
+/// Decode a 4-byte `time_bytes` field back to signed milliseconds.
+pub fn decode_time_ms(b: [u8; 4]) -> i64 {
+    let ms = (b[0] & 0x7f) as i64 * 60_000 + b[1] as i64 * 1000 + u16::from_le_bytes([b[2], b[3]]) as i64;
+    if b[0] & 0x80 != 0 { -ms } else { ms }
+}
+
 /// BPM as the 0x21 packet encodes it: ([int_lo, (tenths << 4) | int_hi], hundredths).
+/// Supports 0.00..=999.99 using the 4-bit `int_hi` nibble.
 pub fn bpm_parts(bpm: f32) -> ([u8; 2], u8) {
-    let t = (bpm * 100.0).round().clamp(0.0, 25599.0) as u32;
+    let t = (bpm * 100.0).round().clamp(0.0, 99999.0) as u32;
     let int_bpm = t / 100;
     let tenths = (t / 10) % 10;
     let hundredths = t % 10;
     let int_lo = (int_bpm & 0xff) as u8;
     let int_hi = ((int_bpm >> 8) & 0x0f) as u8;
     ([int_lo, ((tenths as u8) << 4) | int_hi], hundredths as u8)
+}
+
+/// Decode BPM from `([int_lo, (tenths << 4) | int_hi], hundredths)`.
+pub fn decode_bpm(bytes: [u8; 2], hundredths: u8) -> f32 {
+    let int_bpm = (bytes[0] as u32) | (((bytes[1] & 0x0f) as u32) << 8);
+    let tenths = (bytes[1] >> 4) as u32;
+    let hund = (hundredths & 0x0f) as u32;
+    int_bpm as f32 + tenths as f32 / 10.0 + hund as f32 / 100.0
 }
 
 /// BPM as the 0x21 packet encodes it: [integer BPM, tenths << 4] (132.0 -> 84 00).
@@ -129,44 +144,60 @@ pub fn u24_le(ms: u32) -> [u8; 3] {
     [v as u8, (v >> 8) as u8, (v >> 16) as u8]
 }
 
+/// Decode a 24-bit little-endian integer.
+pub fn decode_u24_le(b: [u8; 3]) -> u32 {
+    u32::from_le_bytes([b[0], b[1], b[2], 0])
+}
+
+const BEAT_LOOP_TABLE: &[(f32, u8)] = &[
+    (1.0 / 128.0, 0x03),
+    (1.0 / 64.0, 0x04),
+    (1.0 / 32.0, 0x05),
+    (1.0 / 16.0, 0x06),
+    (1.0 / 8.0, 0x07),
+    (1.0 / 4.0, 0x08),
+    (1.0 / 3.0, 0x09),
+    (1.0 / 2.0, 0x0a),
+    (3.0 / 4.0, 0x0b),
+    (1.0, 0x0c),
+    (2.0, 0x0d),
+    (4.0, 0x0e),
+    (8.0, 0x0f),
+    (16.0, 0x10),
+    (32.0, 0x11),
+    (64.0, 0x12),
+    (128.0, 0x13),
+    (256.0, 0x14),
+    (512.0, 0x15),
+    (3.0 / 2.0, 0x17),
+    (3.0, 0x18),
+    (5.0, 0x19),
+    (6.0, 0x1a),
+    (7.0, 0x1b),
+    (9.0, 0x1c),
+];
+
 /// rekordbox `BeatLoopSetting` code for byte 12 (bits 0..=6) of a 0x21 deck block.
 pub fn beat_loop_code(active: bool, beats: f32) -> u8 {
     if !active {
         return 0x00;
     }
-    const TABLE: &[(f32, u8)] = &[
-        (1.0 / 128.0, 0x03),
-        (1.0 / 64.0, 0x04),
-        (1.0 / 32.0, 0x05),
-        (1.0 / 16.0, 0x06),
-        (1.0 / 8.0, 0x07),
-        (1.0 / 4.0, 0x08),
-        (1.0 / 3.0, 0x09),
-        (1.0 / 2.0, 0x0a),
-        (3.0 / 4.0, 0x0b),
-        (1.0, 0x0c),
-        (2.0, 0x0d),
-        (4.0, 0x0e),
-        (8.0, 0x0f),
-        (16.0, 0x10),
-        (32.0, 0x11),
-        (64.0, 0x12),
-        (128.0, 0x13),
-        (256.0, 0x14),
-        (512.0, 0x15),
-        (3.0 / 2.0, 0x17),
-        (3.0, 0x18),
-        (5.0, 0x19),
-        (6.0, 0x1a),
-        (7.0, 0x1b),
-        (9.0, 0x1c),
-    ];
-    for &(target, code) in TABLE {
+    for &(target, code) in BEAT_LOOP_TABLE {
         if (beats - target).abs() <= target * 0.01 + 1e-4 {
             return code;
         }
     }
     0x01
+}
+
+/// Inverse of [`beat_loop_code`]: returns `0.0` for inactive or manual (`0x01`) loops.
+pub fn beat_loop_beats(code: u8) -> f32 {
+    for &(beats, target) in BEAT_LOOP_TABLE {
+        if target == code {
+            return beats;
+        }
+    }
+    0.0
 }
 
 /// Tempo fader range reported in byte 6 (bits 4..=6) of a 0x21 deck block.
@@ -192,6 +223,16 @@ impl TempoRange {
             Self::Wide
         }
     }
+
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Pct6,
+            2 => Self::Pct10,
+            3 => Self::Pct16,
+            4 => Self::Wide,
+            _ => Self::Pct6,
+        }
+    }
 }
 
 /// Deck play status encoded in byte 4 (bits 1..=2) of a 0x21 deck block.
@@ -215,6 +256,16 @@ pub enum SyncMode {
     Blink = 2,
 }
 
+impl SyncMode {
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::On,
+            2 => Self::Blink,
+            _ => Self::Off,
+        }
+    }
+}
+
 /// Musical key: semitone of the tonic (C = 0 .. B = 11) and minor/major.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
@@ -226,6 +277,14 @@ impl Key {
     /// Key byte in the 0x21 packet. Observed: F minor (4A) = 0x12; hypothesis 1 + tonic + 12*minor.
     pub fn code(self) -> u8 {
         1 + self.tonic % 12 + if self.minor { 12 } else { 0 }
+    }
+    /// Inverse of [`Key::code`].
+    pub fn from_code(code: u8) -> Option<Self> {
+        if !(1..=24).contains(&code) {
+            return None;
+        }
+        let idx = code - 1;
+        Some(Self { tonic: idx % 12, minor: idx >= 12 })
     }
     /// Key byte in the 0x2a browser list (`BrowsingInformation2WithBpmAndKeyBuilder`):
     /// 1..=24 from Camelot wheel (`2 * num - minor`), verified against rekordbox's arm64 tables.
@@ -497,60 +556,16 @@ pub const CONTROL_TEMPLATE: [u8; 324] = [
     0x00, 0x00, 0x00, 0x00,
 ];
 
+pub use crate::control_codec::{decode_control_deck, decode_control_loop_code};
+
 /// Whole-unit 0x21 packet. Deck k's field "byte b" lives at packet offset 80*(k-1) + b.
 pub fn control(decks: &[DeckState; 4]) -> [u8; REPORT_LEN] {
     let mut p = [0u8; REPORT_LEN];
     p[..CONTROL_TEMPLATE.len()].copy_from_slice(&CONTROL_TEMPLATE);
     for (k, d) in decks.iter().enumerate() {
         let o = 80 * k;
-        p[o + 4] = if d.slip { 0x01 } else { 0x00 };
-        p[o + 6] = ((d.tempo_range as u8 & 0x07) << 4) | if d.master_tempo { 0x04 } else { 0x00 };
-        p[o + 7] = (if d.master { 0x80 } else { 0x00 }) | (((d.sync_mode as u8) & 0x03) << 4);
-        p[o + 8] = (if d.quantize { 0x08 } else { 0x00 }) | (if d.key_sync { 0x04 } else { 0x00 }) | 0x01;
-        p[o + 26..o + 28].copy_from_slice(&tempo_bytes(d.tempo_pct));
-        if !d.loaded {
-            p[o + 11] = 0;
-            p[o + 12] = 0x80;
-            p[o + 28..o + 34].copy_from_slice(&[0, 0, 0x80, 0, 0, 0]);
-            p[o + 63] = 0x0d;
-            continue;
-        }
-        let status = if d.play_status == PlayStatus::Unloaded { PlayStatus::Cued } else { d.play_status };
-        p[o + 4] = (if status == PlayStatus::Cued { 0x04 } else { 0x00 })
-            | (if status == PlayStatus::Paused { 0x02 } else { 0x00 })
-            | (if d.slip { 0x01 } else { 0x00 });
-        p[o + 9] = 0xb2;
-        p[o + 10] = if d.slip_active { 0x04 } else { 0x00 };
-        p[o + 11] = 0xb4 | if d.loop_active { 0x08 } else { 0x00 };
-        p[o + 12] = (if d.loop_active { 0x00 } else { 0x80 }) | (beat_loop_code(d.loop_active, d.loop_beats) & 0x7f);
-        p[o + 13..o + 17].copy_from_slice(&time_bytes(d.current_ms));
-        p[o + 17..o + 21].copy_from_slice(&time_bytes(d.total_ms as i64));
-        let (eff_b, eff_h) = bpm_parts(d.bpm);
-        let (orig_b, orig_h) = bpm_parts(if d.original_bpm > 0.0 { d.original_bpm } else { d.bpm });
-        p[o + 24..o + 26].copy_from_slice(&eff_b);
-        p[o + 42..o + 44].copy_from_slice(&eff_b);
-        p[o + 48..o + 50].copy_from_slice(&orig_b);
-        p[o + 50] = (eff_h << 4) | eff_h;
-        p[o + 51] = orig_h << 4;
-        if d.loop_active {
-            let mut li = u24_le(d.loop_in_ms.unwrap_or(0));
-            li[2] &= 0x7f;
-            p[o + 28..o + 31].copy_from_slice(&li);
-            p[o + 31..o + 34].copy_from_slice(&u24_le(d.loop_out_ms.unwrap_or(0)));
-        } else {
-            p[o + 28..o + 31].copy_from_slice(&[0, 0, 0x80]);
-            p[o + 31..o + 34].copy_from_slice(&[0, 0, 0]);
-        }
-        if let Some(ms) = d.cue_ms {
-            p[o + 34..o + 37].copy_from_slice(&u24_le(ms));
-        }
-        if let Some(ms) = d.slip_ms {
-            p[o + 37..o + 41].copy_from_slice(&time_bytes(ms as i64));
-        }
-        p[o + 44..o + 48].copy_from_slice(&[0xff; 4]);
-        p[o + 59] = 0x01;
-        p[o + 62] = d.key.map(|k| k.code()).unwrap_or(0);
-        p[o + 63] = (13i16 + d.key_shift.clamp(-12, 12) as i16) as u8;
+        let blk: &mut [u8; crate::control_codec::DECK_BLOCK_LEN] = (&mut p[o..o + 80]).try_into().unwrap();
+        crate::control_codec::encode_deck(blk, d);
     }
     p
 }
@@ -660,7 +675,8 @@ mod tests {
         assert_eq!(tempo_bytes(3.20), 320i16.to_le_bytes());
         assert_eq!(tempo_bytes(-6.05), (-605i16).to_le_bytes());
         assert_eq!(bpm_parts(132.57), ([0x84, 0x50], 7));
-        assert_eq!(bpm_parts(256.0), ([0xff, 0x90], 9));
+        assert_eq!(bpm_parts(256.0), ([0x00, 0x01], 0));
+        assert_eq!(bpm_parts(999.99), ([0xe7, 0x93], 9));
 
         // Unloaded deck 1 clears stale template bits (tempo range/MT/tempo pct).
         let u = control(&[DeckState::default(), DeckState::default(), DeckState::default(), DeckState::default()]);

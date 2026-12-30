@@ -83,6 +83,11 @@ pub struct DeckSnap {
     pub active_loop: bool,
     pub loop_adjust: u8,
     pub loop_in_marked: bool,
+    /// Single-authority domain rules state (crate::domain).
+    pub at_cue: bool,
+    pub rules_bits: u8,
+    pub master_blocker: i8,
+    pub has_last_loop: bool,
 }
 
 impl DeckSnap {
@@ -138,6 +143,8 @@ pub struct Snapshot {
     pub knobs: KnobSnap,
     /// [sampler] Additive.
     pub sampler: crate::sampler::SamplerSnap,
+    /// Current Auto-Cue mode across decks.
+    pub auto_cue: crate::command::AutoCueMode,
 }
 
 /// [units] Settings a hardware knob or light shows and the effects' own snapshots don't have.

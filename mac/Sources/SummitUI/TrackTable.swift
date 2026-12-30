@@ -366,6 +366,7 @@ public struct TrackTable: NSViewRepresentable {
         var sortGeneration = 0
         /// [aklib] Driven by a `TrackTableController` (no SwiftUI view update follows a binding write).
         var appKitHosted = false
+        private let practiceNotes = NoteObservers()
 
         init(_ p: TrackTable) {
             parent = p
@@ -373,6 +374,15 @@ public struct TrackTable: NSViewRepresentable {
             // Lighting: a show was added / removed → redraw the visible titles' badges.
             NotificationCenter.default.addObserver(self, selector: #selector(badgesChanged), name: TrackBadges.changed, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(tagsChanged), name: TrackTagChips.changed, object: nil)   // [tagui]
+            practiceNotes.on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.practiceModeChanged() }
+            }
+        }
+
+        func practiceModeChanged() {
+            guard let table else { return }
+            cellsToken += 1
+            table.reloadData()
         }
 
         /// [tagui] Tags changed: redraw the visible rows' Tags cells (and re-sort when sorted by them).
@@ -557,6 +567,7 @@ public struct TrackTable: NSViewRepresentable {
             guard let table, rows.indices.contains(row) else { return [] }
             let t = rows[row]
             let playing = t.id == parent.playingID
+            let practice = PracticeMode.shared.enabled
             var out: [FastRowView.Cell] = []
             for col in table.tableColumns {
                 guard let c = TrackColumn(rawValue: col.identifier.rawValue), c != .tags else { continue }
@@ -570,7 +581,7 @@ public struct TrackTable: NSViewRepresentable {
                 case .title: s = t.title
                 case .artist: s = t.artist
                 case .album: s = TrackColumn.isUnknownAlbum(t.album) ? "–" : t.album
-                case .bpm: s = t.bpm.map(String.init) ?? ""
+                case .bpm: s = practice ? PracticeMode.placeholder : (t.bpm.map(String.init) ?? "")
                 case .key: s = t.key ?? ""
                 case .time: s = t.durationText
                 case .added: s = t.added > 0 ? TextCell.date.string(from: Date(timeIntervalSince1970: Double(t.added))) : ""
@@ -579,9 +590,10 @@ public struct TrackTable: NSViewRepresentable {
                 }
                 let num = c.numeric || c == .key || c == .format
                 let faintDash = c == .album && s == "–"
+                let bpmColor: NSColor = practice ? NSTokens.muted : NSTokens.cyan
                 let color: NSColor = playing
-                    ? (c == .title ? NSTokens.hi : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : NSTokens.tube)
-                    : (c == .title ? NSTokens.hi : c == .artist ? NSTokens.text : c == .key ? NSTokens.amethystText : c == .bpm ? NSTokens.cyan : faintDash ? NSTokens.faint : NSTokens.muted)
+                    ? (c == .title ? NSTokens.hi : c == .key ? NSTokens.amethystText : c == .bpm ? bpmColor : NSTokens.tube)
+                    : (c == .title ? NSTokens.hi : c == .artist ? NSTokens.text : c == .key ? NSTokens.amethystText : c == .bpm ? bpmColor : faintDash ? NSTokens.faint : NSTokens.muted)
                 if c == .title {
                     var marks: [NSImage] = []
                     if TrackBadges.hasLights(t.id) { marks += Self.badgeMark("lights") { TrackBadges.lightsSuffix() } }

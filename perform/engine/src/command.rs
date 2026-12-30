@@ -217,6 +217,8 @@ pub enum Command {
     HotcueGate { on: bool },
     /// Auto-Cue on track load: skip leading silence to first audio (−60 dB), first beat, or off.
     AutoCue { mode: AutoCueMode },
+    /// Cycle Auto-Cue mode: Off -> FirstAudio -> FirstBeat -> Off.
+    CycleAutoCue,
     /// Active Loop: mark the current/last loop (or explicit start/end seconds) to auto-engage
     /// whenever the playhead enters it; `on: false` clears the active loop flag.
     ActiveLoop {

@@ -6,9 +6,12 @@ pub mod command;
 pub mod controller;
 pub mod controller_sim;
 pub mod core;
+mod core_gains;
 pub mod deck;
 pub mod djfilter;
+pub mod domain;
 pub mod dsp;
+pub mod dsp_safety;
 pub mod engine;
 pub mod fx; // [fx] beat FX, stem FX, colour FX
 pub mod fidelity; // [fidelity] the fidelity ledger (what costs quality now)
@@ -28,6 +31,7 @@ mod output_coreaudio;
 pub mod peakshave; // [sound] takes back the peaks key lock grows (not in the deck yet)
 pub mod punch; // [sound] key lock for drums (offline form)
 pub mod output_fake; // [sw-bugs] fake output devices for tests
+pub mod output_sink;
 pub mod sampler; // [sampler]
 pub mod script;
 pub mod seqlock; // [perf] lock-free state publication for UI reads
@@ -39,7 +43,10 @@ pub mod state;
 pub mod stems;
 pub mod track;
 pub mod wake;
+pub mod xdjaz_hold;
 pub mod xdjaz_map;
+pub mod xdjaz_spec;
+pub mod xdjaz_surface;
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub mod xdjaz;
 

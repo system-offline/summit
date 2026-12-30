@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::command::{AutoCueMode, HotcueAction, JogMode};
-use crate::dsp::{eq_gain_in, fader_gain, DjEq, Isolator, Smooth};
+use crate::dsp::{eq_gain_in, DjEq, Isolator, Smooth};
 use crate::interp::{self, SincTable};
 use crate::phases::Phases;
 use crate::state::DeckSnap;
@@ -261,8 +261,8 @@ pub struct Deck {
     pub slip_pos: Option<f64>,
     /// The loop running is a slip action.
     slip_loop: bool,
-    /// Paused in slip mode: the shadow keeps going; PLAY resumes from it.
-    slip_paused: bool,
+    /// Hot cue held while playing in slip mode (snaps back on release).
+    slip_hotcue: Option<usize>,
     /// [ctlview] Slip was turned on by SLIP REVERSE alone: off again once it has returned.
     slip_borrowed: bool,
     /// Track key (0..11 major on C..B, 12..23 minor, −1 unknown) and the key shift in semitones.
@@ -279,8 +279,6 @@ pub struct Deck {
     pub eq: [f64; 3],
     pub filter: f64,
     pub pfl: bool,
-    pub vol_s: Smooth,
-    pub pfl_s: Smooth,
     eq_s: [Smooth; 3],
     /// The EQ knobs cut a whole band completely (isolator); off: a DJ EQ (low shelf, mid bell, high shelf, down to
     /// −26 dB).
@@ -303,6 +301,7 @@ pub struct Deck {
     #[cfg(feature = "keylock")]
     stretch: Option<Stretcher>,
     using_stretch: bool,
+    stretch_hyst: crate::dsp_safety::StretchHysteresis,
     read_head: f64,
     stretch_frac: f64,
     in_buf: Vec<f32>,
@@ -772,15 +771,13 @@ impl Deck {
             slip: false,
             slip_pos: None,
             slip_loop: false,
-            slip_paused: false,
+            slip_hotcue: None,
             slip_borrowed: false,
             volume: 1.0,
             fader_curve: crate::command::FaderCurve::Smooth,
             eq: [0.5; 3],
             filter: 0.5,
             pfl: false,
-            vol_s: Smooth::new(fader_gain(1.0), sr, 8.0),
-            pfl_s: Smooth::new(0.0, sr, 8.0),
             eq_s: [Smooth::new(1.0, sr, 8.0); 3],
             isolator: true,
             eq_mix: Smooth::new(0.0, sr, 10.0),
@@ -796,6 +793,7 @@ impl Deck {
             #[cfg(feature = "keylock")]
             stretch,
             using_stretch: false,
+            stretch_hyst: crate::dsp_safety::StretchHysteresis::default(),
             read_head: 0.0,
             stretch_frac: 0.0,
             in_buf: vec![0f32; 2 * (CTRL * 2 * MAX_TEMPO as usize + 8)], // (a key shift of −12 reads twice the frames)
@@ -1334,7 +1332,10 @@ impl Deck {
         }
         // A hand on the platter comes along: left at the old place, it dragged the deck back there at 8x.
         self.scratch_target += self.pos - was;
-        let want_stretch = self.want_stretch();
+        let want_stretch = {
+            let hyst = self.stretch_hyst.update(self.keylock, self.key_shift.abs() >= 1e-6, self.tempo());
+            self.want_stretch_with(hyst)
+        };
         if want_stretch != self.using_stretch {
             self.using_stretch = want_stretch;
             self.pending_resync = true;
@@ -1413,7 +1414,8 @@ impl Deck {
         self.memory_n = 0;
         self.slip_pos = None;
         self.slip_loop = false;
-        self.slip_paused = false;
+        self.slip_hotcue = None;
+        self.stretch_hyst.reset();
         if self.slip_borrowed {
             (self.slip, self.slip_borrowed) = (false, false); // (SLIP REVERSE held through the load: SLIP itself was off)
         }
@@ -1424,22 +1426,30 @@ impl Deck {
         // (The EQ and filter ring out by themselves: wiped here, a closed filter's bass stopped dead, a click.)
     }
 
-    fn want_stretch(&self) -> bool {
+    fn want_stretch_with(&self, hyst_active: bool) -> bool {
         #[cfg(feature = "keylock")]
         {
-            let tempo = self.tempo();
-            let shifted = self.key_shift.abs() >= 1e-6;
-            // Transparent bypass at exact 0.00% pitch (|tempo - 1.0| < 1e-4) and no key shift,
-            // and bypass near 0.0 speed (WIDE -100%) where time-stretching is undefined.
-            let stretched = self.keylock && (tempo - 1.0).abs() >= 1e-4;
-            (stretched || shifted)
-                && tempo >= 0.05
+            hyst_active
                 && !self.scratch
                 && !self.backspin
                 && self.stretch_holdoff_s <= 0.0
                 && !self.reverse
                 && !self.ramping()
                 && self.stretch.is_some()
+        }
+        #[cfg(not(feature = "keylock"))]
+        {
+            let _ = hyst_active;
+            false
+        }
+    }
+
+    fn want_stretch(&self) -> bool {
+        #[cfg(feature = "keylock")]
+        {
+            let tempo = self.tempo();
+            let shifted = self.key_shift.abs() >= 1e-6;
+            self.want_stretch_with(self.stretch_hyst.want(self.keylock, shifted, tempo))
         }
         #[cfg(not(feature = "keylock"))]
         {
@@ -1455,7 +1465,6 @@ impl Deck {
         self.stutter_ttl = 0.0;
         self.stutter_active = false;
         if self.may_start() {
-            self.slip_paused = false;
             if self.pos >= self.frames() - 1.0 && !self.reverse {
                 return;
             }
@@ -1466,18 +1475,16 @@ impl Deck {
         }
     }
     pub fn pause(&mut self) {
-        if self.slip_borrowed {
-            self.settle_slip(); // (SLIP REVERSE alone: stopped by hand is stopped here; PLAY went on from somewhere else)
-        } else if self.slip && self.playing && self.loaded() {
-            self.slip_begin();
-            self.slip_paused = true;
-        }
+        // Matching XDJ-AZ: PAUSE stops normally and settles slip (no shadow advancing while paused).
+        self.settle_slip();
+        self.slip_loop = false;
         if (self.playing || self.preview) && !self.scratch {
             self.ramp_t = self.vinyl.brake;
         }
         self.playing = false;
         self.preview = false;
         self.backspin = false;
+        self.loop_adjust = None;
         self.clear_jog_observer();
         self.hotcue_gate_idx = None;
         self.quant_hotcue = None;
@@ -1489,7 +1496,6 @@ impl Deck {
             self.pause()
         } else if self.preview {
             // Play pressed while previewing from CUE or a held Hot Cue (gate mode): latch continuous playback.
-            self.slip_paused = false;
             self.hotcue_gate_idx = None;
             self.auto_cue_applied = false;
             self.playing = true;
@@ -1498,9 +1504,9 @@ impl Deck {
         }
     }
 
-    /// At the cue point, within 10 ms.
+    /// At the cue point, within `domain::AT_CUE_TOL_S` (10 ms).
     pub fn at_cue(&self) -> bool {
-        (self.target_pos() - self.cue_point).abs() <= 0.01 * self.sr
+        crate::domain::is_at_cue(self.loaded(), self.target_pos() / self.sr, self.cue_point / self.sr)
     }
 
     /// CDJ cue. Playing, or run out at the end of the track: back to cue and stop. Stopped at cue: preview while held.
@@ -1515,6 +1521,7 @@ impl Deck {
         self.stutter_active = false;
         if down {
             self.backspin = false;
+            self.loop_adjust = None;
             self.clear_jog_observer();
             self.hotcue_gate_idx = None;
             self.quant_hotcue = None;
@@ -1563,6 +1570,7 @@ impl Deck {
     pub fn seek(&mut self, seconds: f64) {
         if self.loaded() {
             self.auto_cue_applied = false;
+            self.loop_adjust = None;
             self.quant_hotcue = None;
             self.stutter_ttl = 0.0;
             self.stutter_active = false;
@@ -1586,7 +1594,7 @@ impl Deck {
     /// Where the deck is now is where the song is: nothing to slip back to.
     fn settle_slip(&mut self) {
         self.slip_pos = None;
-        self.slip_paused = false;
+        self.slip_hotcue = None;
     }
 
     /// The deck is sent to `to`: a loop that doesn't hold that place is over (RELOOP brings it back). It used to
@@ -1691,7 +1699,7 @@ impl Deck {
             }
         }
         let paused_audition = |this: &mut Self, d: f64| {
-            let new_pos = (this.target_pos() + d * per_tick).clamp(0.0, this.frames());
+            let new_pos = this.turn_by_hand_target(d * per_tick);
             let old_read = this.stutter_anchor + this.stutter_phase;
             this.pos = new_pos;
             this.scratch_target = new_pos;
@@ -1742,6 +1750,7 @@ impl Deck {
                 }
             }
             JogMode::Seek => {
+                self.loop_adjust = None;
                 let p = self.target_pos();
                 let to = if self.bpm().is_some() { self.beats_from(p, delta) } else { p + delta * 0.5 * self.sr };
                 self.move_song(to - p);
@@ -1751,7 +1760,7 @@ impl Deck {
 
     /// The platter of a stopped deck turned from the side: in a loop it stays in it, as under a hand on top. (It left the
     /// loop, and PLAY went on from out there with the loop still lit.)
-    fn turn_by_hand(&mut self, frames: f64) {
+    fn turn_by_hand_target(&mut self, frames: f64) -> f64 {
         let p = self.target_pos();
         let to = match self.loop_ {
             Some((s, e)) if p >= s && p < e => wrap_into(p + frames, s, e),
@@ -1761,7 +1770,7 @@ impl Deck {
             }
             _ => p + frames,
         };
-        self.jump(to);
+        to.clamp(0.0, self.frames())
     }
 
     fn nudge(&mut self, delta: f64) {
@@ -1899,11 +1908,12 @@ impl Deck {
         }
         let idle_frames = self.clock_now.saturating_sub(self.last_burst_frame) as f64;
         if in_scratch && idle_frames > BURST_GRACE_S * self.sr {
+            // Smooth exponential decay without a hard per_tick/idle_frames velocity cliff.
             let k = 1.0 - (-dt / VEL_TAU_DECAY_S).exp();
             self.est_vel += (0.0 - self.est_vel) * k;
-            let per_tick = JOG_SECONDS_PER_REV / JOG_TICKS_PER_REV * self.sr;
-            let cap = (per_tick / idle_frames).clamp(0.0, MAX_SCRATCH);
-            self.est_vel = self.est_vel.clamp(-cap, cap);
+            if self.est_vel.abs() < 1e-5 {
+                self.est_vel = 0.0;
+            }
             return;
         }
         if let Some(v_meas) = self.measure_burst_vel() {
@@ -1918,7 +1928,11 @@ impl Deck {
         self.backspin = false;
         self.stretch_holdoff_s = STRETCH_HOLDOFF_S;
         self.clear_jog_observer();
-        if self.playing || self.preview {
+        if self.slip_pos.is_some() && (self.playing || self.preview) {
+            self.vel = self.goal();
+            self.vel_prev = self.vel;
+            self.ramp_t = 0.0;
+        } else if self.playing || self.preview {
             if at_start {
                 self.vel = self.vel.max(0.0);
                 self.vel_prev = self.vel_prev.max(0.0);
@@ -2265,7 +2279,7 @@ impl Deck {
     }
 
     fn slip_active(&self) -> bool {
-        self.scratch || self.backspin || self.slip_loop || self.reverse || (self.slip_paused && !self.playing)
+        self.scratch || self.backspin || self.slip_loop || self.reverse || self.slip_hotcue.is_some()
     }
 
     /// Per control block: advance the shadow; when no slip action is left, continue from it.
@@ -2279,7 +2293,7 @@ impl Deck {
             self.slip_pos = Some(p);
         } else {
             self.slip_pos = None;
-            self.slip_paused = false;
+            self.slip_hotcue = None;
             self.leave_loop_for(p); // (a loop called up elsewhere meanwhile: it stayed lit, and caught the deck later)
             self.jump(p);
             if self.slip_borrowed {
@@ -2446,11 +2460,9 @@ impl Deck {
 
     pub fn set_volume(&mut self, v: f64) {
         self.volume = v.clamp(0.0, 1.0);
-        self.vol_s.set(crate::dsp::channel_fader_gain(self.volume, self.fader_curve));
     }
     pub fn set_fader_curve(&mut self, curve: crate::command::FaderCurve) {
         self.fader_curve = curve;
-        self.vol_s.set(crate::dsp::channel_fader_gain(self.volume, self.fader_curve));
     }
     pub fn set_eq(&mut self, band: usize, v: f64) {
         self.eq[band] = v.clamp(0.0, 1.0);
@@ -2478,7 +2490,6 @@ impl Deck {
     }
     pub fn set_pfl(&mut self, on: bool) {
         self.pfl = on;
-        self.pfl_s.set(if on { 1.0 } else { 0.0 });
     }
 
     pub fn hotcue(&mut self, index: usize, action: HotcueAction, seconds: Option<f64>) {
@@ -2543,11 +2554,21 @@ impl Deck {
                     self.quant_hotcue = None;
                     let to = self.on_the_beat(h);
                     self.leave_loop_for(h);
-                    self.go_to(to);
-                    self.play();
+                    if self.slip && self.playing && !self.slip_borrowed {
+                        // Slip + Hot Cue: preserve shadow playhead while held, snap back on release.
+                        self.slip_begin();
+                        self.slip_hotcue = Some(index);
+                        self.jump(to);
+                    } else {
+                        self.go_to(to);
+                        self.play();
+                    }
                 }
             }
             HotcueAction::Release => {
+                if self.slip_hotcue == Some(index) {
+                    self.slip_hotcue = None;
+                }
                 if self.hotcue_gate_idx == Some(index) {
                     self.hotcue_gate_idx = None;
                     if self.preview && !self.playing {
@@ -2558,6 +2579,9 @@ impl Deck {
             }
             HotcueAction::Clear => {
                 self.hotcues[index] = NO_CUE;
+                if self.slip_hotcue == Some(index) {
+                    self.slip_hotcue = None;
+                }
                 if self.hotcue_gate_idx == Some(index) {
                     self.hotcue_gate_idx = None;
                     if self.preview && !self.playing {
@@ -3307,9 +3331,34 @@ impl Deck {
                 self.pos = 0.0;
                 self.scratch_target = 0.0;
                 if self.backspin {
+                    // Short cosine fade-out (up to 32 frames) across chunk and active stem lanes.
+                    let ramp = (f + 1).min(32);
+                    let start = (f + 1) - ramp;
+                    for r in 0..ramp {
+                        let u = (r + 1) as f32 / ramp as f32;
+                        let g = 0.5 + 0.5 * (std::f32::consts::PI * u).cos();
+                        let idx = start + r;
+                        chunk[2 * idx] *= g;
+                        chunk[2 * idx + 1] *= g;
+                        if lanes {
+                            for k in 0..crate::fx::LANES {
+                                if self.lane_mask[k] != 0 {
+                                    self.lane_buf[k][2 * idx] *= g;
+                                    self.lane_buf[k][2 * idx + 1] *= g;
+                                }
+                            }
+                        }
+                    }
                     self.exit_backspin(true);
                     if f + 1 < m {
                         chunk[2 * (f + 1)..2 * m].fill(0.0);
+                        if lanes {
+                            for k in 0..crate::fx::LANES {
+                                if self.lane_mask[k] != 0 {
+                                    self.lane_buf[k][2 * (f + 1)..2 * m].fill(0.0);
+                                }
+                            }
+                        }
                     }
                     break;
                 }
@@ -4462,6 +4511,10 @@ impl Deck {
                 Some(LoopAdjust::In) => 1,
                 Some(LoopAdjust::Out) => 2,
             },
+            at_cue: self.at_cue(),
+            rules_bits: 0,
+            master_blocker: -1,
+            has_last_loop: self.last_loop.is_some(),
         }
     }
 }

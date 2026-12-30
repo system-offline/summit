@@ -5,29 +5,15 @@ import Testing
 /// [fixperf] Perform's header and panel state rules (QA perform-downloads #3, #7, #8).
 @MainActor
 @Suite struct PerformScreenPrefsTests {
-    /// #3: the Controller panel is closed until a controller is connected, opens when one appears, and the user's own
-    /// open / close is kept.
-    @Test func controllerPanelFollowsTheControllerUntilTheUserChooses() {
-        typealias P = PerformControllerPanelPref
-        #expect(P.isOpen(.auto, present: false) == false, "closed by default with nothing connected")
-        #expect(P.isOpen(.auto, present: true) == true)
-        #expect(P.isOpen(.closed, present: true) == false, "the user's close is kept")
-        #expect(P.isOpen(.open, present: false) == true, "the user's open is kept")
-        #expect(P.choiceAfterPresenceChange(.closed, was: false, now: true) == .auto, "a controller appearing opens it")
-        #expect(P.choiceAfterPresenceChange(.closed, was: true, now: true) == .closed)
-        #expect(P.choiceAfterPresenceChange(.open, was: true, now: false) == .open)
-        #expect(P.key != "perform.ctl", "the old key defaulted to open and was written by snapshots")
-    }
-
     /// #7: snapshot params set state in memory and never write defaults.
     @Test func snapshotParamsDontWriteDefaults() {
         let d = UserDefaults.standard
-        let keys = ["perform.ctl", PerformControllerPanelPref.key, "perform.fx.open"]
+        let keys = ["perform.fx.open"]
         let before = keys.map { d.object(forKey: $0) as? NSObject }
-        let a = PerformSnapshotFlags(["ctl", "fxopen"])
-        let b = PerformSnapshotFlags(["noctl", "fxclosed"])
-        #expect(a.controllerPanel == true && a.fxOpen == true)
-        #expect(b.controllerPanel == false && b.fxOpen == false)
+        let a = PerformSnapshotFlags(["fxopen"])
+        let b = PerformSnapshotFlags(["fxclosed"])
+        #expect(a.fxOpen == true)
+        #expect(b.fxOpen == false)
         #expect(PerformSnapshotFlags([]) == PerformSnapshotFlags(["demo", "paused"]), "unrelated params set nothing")
         #expect(keys.map { d.object(forKey: $0) as? NSObject } == before)
     }

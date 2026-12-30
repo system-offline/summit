@@ -8,6 +8,7 @@
 //! Usage: `XdjAz::open()`, then `load(deck, &track)` once per track and `set_state(..)` / `pump(..)`
 //! continuously (pump keeps the session alive, reads input and reconnects after an unplug).
 
+mod control_codec;
 pub mod protocol;
 pub mod sim;
 
@@ -17,8 +18,8 @@ mod hid_macos;
 mod midi_macos;
 
 pub use protocol::{
-    BrowseDetail, BrowseIcon, BrowseLine, DataId, DeckState, Input, Key, OverviewCol, PlayStatus, SyncMode,
-    TempoRange, REPORT_LEN,
+    decode_control_deck, parse_input, BrowseDetail, BrowseIcon, BrowseLine, DataId, DeckState, Input, Key,
+    OverviewCol, PlayStatus, SyncMode, TempoRange, REPORT_LEN,
 };
 use std::time::{Duration, Instant};
 
@@ -267,7 +268,8 @@ impl XdjAz {
         self.send(&protocol::text(deck, DataId::Title, &t.title))?;
         self.send(&protocol::text(deck, DataId::Artist, &t.artist))?;
         self.send(&protocol::text(deck, DataId::Album, &t.album))?;
-        self.send(&protocol::text(deck, DataId::BpmText, &format!("{}", (t.bpm * 100.0).round() as u32)))?;
+        let bpm_text = if t.bpm <= 0.0 { String::new() } else { format!("{}", (t.bpm * 100.0).round() as u32) };
+        self.send(&protocol::text(deck, DataId::BpmText, &bpm_text))?;
         self.send(&protocol::text(deck, DataId::KeyText, &t.key.map(|k| k.camelot()).unwrap_or_default()))?;
         self.send(&protocol::hot_cues_empty(deck, t.total_ms))?;
         self.send(&protocol::cues_empty(deck, t.total_ms))?;
@@ -279,6 +281,40 @@ impl XdjAz {
         self.send_all(&protocol::grid(deck, &t.grid))?;
         self.send_all(&protocol::detail(deck, &t.detail))?;
         self.send(&ctl)
+    }
+
+    /// Incrementally update a loaded deck's jog-screen artwork (`0x33`) without wiping live
+    /// `0x21` playhead, transport, or loop state.
+    pub fn update_artwork(&mut self, deck: u8, jpeg: &[u8]) -> Result<(), Error> {
+        assert!((1..=4).contains(&deck));
+        let k = deck as usize - 1;
+        let Some(t) = self.tracks[k].as_mut() else { return Ok(()) };
+        t.art_jpeg = jpeg.to_vec();
+        if jpeg.is_empty() {
+            return Ok(());
+        }
+        self.send_all(&protocol::large_art(deck, jpeg))
+    }
+
+    /// Incrementally update a loaded deck's beat grid (`0x2f`) without wiping live `0x21`
+    /// playhead, transport, or loop state.
+    pub fn update_grid(&mut self, deck: u8, beats: &[(u8, u32)]) -> Result<(), Error> {
+        assert!((1..=4).contains(&deck));
+        let k = deck as usize - 1;
+        let Some(t) = self.tracks[k].as_mut() else { return Ok(()) };
+        t.grid = beats.to_vec();
+        self.send_all(&protocol::grid(deck, beats))
+    }
+
+    /// Incrementally update a loaded deck's BPM text (`0x25`) without wiping waveform, artwork,
+    /// or playhead state. Sends `""` when `bpm <= 0.0` (practice mode).
+    pub fn update_bpm_text(&mut self, deck: u8, bpm: f32) -> Result<(), Error> {
+        assert!((1..=4).contains(&deck));
+        let k = deck as usize - 1;
+        let Some(t) = self.tracks[k].as_mut() else { return Ok(()) };
+        t.bpm = bpm.max(0.0);
+        let txt = if bpm <= 0.0 { String::new() } else { format!("{}", (bpm * 100.0).round() as u32) };
+        self.send(&protocol::text(deck, DataId::BpmText, &txt))
     }
 
     /// Unload a deck.
@@ -380,5 +416,43 @@ impl XdjAz {
 impl Drop for XdjAz {
     fn drop(&mut self) {
         let _ = self.set_app_name("");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn practice_mode_bpm_text_is_empty_when_zero_and_updates_incrementally() {
+        let sim = sim::SimHandle::default();
+        let opener_sim = sim.clone();
+        let mut az = XdjAz::with_opener(Box::new(move || {
+            opener_sim.open().map(|t| Box::new(t) as Box<dyn Transport>)
+        }))
+        .unwrap();
+
+        let track = Track { title: "Test".into(), bpm: 0.0, total_ms: 60_000, ..Default::default() };
+        az.load(1, &track).unwrap();
+        assert_eq!(sim.lock().text(1, DataId::BpmText).as_deref(), Some(""));
+        assert_eq!(sim.lock().deck_bpm(1), Some(0.0));
+
+        let before = sim.lock().hid_out.len();
+        az.update_bpm_text(1, 128.5).unwrap();
+        {
+            let l = sim.lock();
+            assert_eq!(l.hid_out.len(), before + 1, "update_bpm_text sends only one packet");
+            assert_eq!(l.hid_out[before].1[1], DataId::BpmText as u8);
+            assert_eq!(l.text(1, DataId::BpmText).as_deref(), Some("12850"));
+        }
+
+        let before2 = sim.lock().hid_out.len();
+        az.update_bpm_text(1, 0.0).unwrap();
+        {
+            let l = sim.lock();
+            assert_eq!(l.hid_out.len(), before2 + 1, "update_bpm_text sends only one packet");
+            assert_eq!(l.hid_out[before2].1[1], DataId::BpmText as u8);
+            assert_eq!(l.text(1, DataId::BpmText).as_deref(), Some(""));
+        }
     }
 }

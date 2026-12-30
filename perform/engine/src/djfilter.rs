@@ -216,10 +216,15 @@ struct Twice {
 }
 
 impl Twice {
+    /// Blend dry and driven signals inside the 2× oversampled domain (between `up` and `down`
+    /// all-pass half-band filters) so both share identical phase and delay with zero comb notch.
     #[inline]
-    fn tick(&mut self, soft: &mut Soft, c: usize, x: f32, g: f32) -> f32 {
+    fn tick(&mut self, soft: &mut Soft, c: usize, x: f32, g: f32, lvl: f32, mix: f32) -> f32 {
         let (a, b) = (self.up[0].tick(Branch::A, x), self.up[1].tick(Branch::B, x));
-        let (a, b) = (soft.plain(c, a * g), soft.plain(c, b * g));
+        let sa = soft.plain(c, a * g) * lvl;
+        let sb = soft.plain(c, b * g) * lvl;
+        let a = a + (sa - a) * mix;
+        let b = b + (sb - b) * mix;
         let y = 0.5 * (self.down[0].tick(Branch::A, a) + self.held);
         self.held = self.down[1].tick(Branch::B, b);
         y
@@ -449,7 +454,7 @@ impl DjFilter {
                 let lvl = lvl0 + (lvl1 - lvl0) * t;
                 self.drive_ms += (0.5 * (fr[0] * fr[0] + fr[1] * fr[1]) - self.drive_ms) * follow;
                 for c in 0..2 {
-                    fr[c] += (self.twice[c].tick(&mut self.dist, c, fr[c], g) * lvl - fr[c]) * mix;
+                    fr[c] = self.twice[c].tick(&mut self.dist, c, fr[c], g, lvl, mix);
                 }
             }
             self.drive_lvl = Some(Soft::makeup_at(1.0 + DRIVE * end(drive.0 + drive.1), at(self.drive_ms)));

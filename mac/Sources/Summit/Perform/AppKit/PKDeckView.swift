@@ -134,6 +134,7 @@ import SwiftUI
     private var targeted = false { didSet { if targeted != oldValue { updateTarget() } } }
 
     private var obs: PKObservation?
+    private let practiceNotes = NoteObservers()
     private var syncHelpBeat: Bool?
     private var lastShake = 0
     private weak var overflowPopover: NSPopover?
@@ -210,6 +211,7 @@ import SwiftUI
         subtitle.truncates = true
         bpm.toolTip = PerfS.bpmHelp
         bpm.provider = { m in
+            if PracticeMode.shared.enabled { return (PracticeMode.placeholder, NSTokens.muted) }
             let b = m.decks.knobs(d)
             return (b.peekBPM().map { String(format: "%.1f", $0) } ?? "—", m.decks[d].synced ? PKColor.green : NSTokens.hi)
         }
@@ -468,6 +470,14 @@ import SwiftUI
         dropBar.shadowRadius = 6; dropBar.shadowOpacity = 1; dropBar.shadowOffset = .zero
         dropBar.isHidden = true
         registerForDraggedTypes([TrackDrag.pasteboardType])
+        practiceNotes.on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refresh()
+                self.bpm.render(self.model)
+                self.jogRing.render(self.model)
+            }
+        }
         uiAnchor("perf.deck.\(d)")
     }
 
@@ -583,20 +593,21 @@ import SwiftUI
         onAirBar.isHidden = !deck.loaded
         onAirBar.backgroundColor = (onAir ? PKColor.deck(d) : PKColor.deck(d).withAlphaComponent(0.22)).cgColor
         CATransaction.commit()
-        bpmLiveSample = deck.bpm == nil ? "—" : "000.0"
+        let practice = PracticeMode.shared.enabled
+        bpmLiveSample = (deck.bpm == nil || practice) ? "—" : "000.0"
         if n.masterShown {
             bpmSub.set(PerfS.masterTitle, color: PKColor.green, font: PKFont.label(slim ? 9 : 8.5))
             bpmSub.setKern(1)
             bpmSub.toolTip = PerfS.masterBadgeHelp
         } else {
-            bpmSub.set(deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM, color: slim ? PKColor.muted : PKColor.faint, font: PKFont.mono(9.5))
+            bpmSub.set(practice ? PracticeMode.placeholder : (deck.bpm.map { PerfS.orig(String(format: "%.1f", $0)) } ?? PerfS.noBPM), color: slim ? PKColor.muted : PKColor.faint, font: PKFont.mono(9.5))
             bpmSub.setKern(0)
             bpmSub.toolTip = nil
         }
         let k = m.key(of: d)
         key.set(k.key ?? "—")
         var metaParts: [String] = []
-        if let origBPM = deck.bpm { metaParts.append(String(format: "%.2f", origBPM)) }
+        if let origBPM = deck.bpm { metaParts.append(practice ? PracticeMode.placeholder : String(format: "%.2f", origBPM)) }
         if let ks = k.key, !ks.isEmpty { metaParts.append(ks) }
         headerMeta.set(metaParts.joined(separator: "  "), color: deck.loaded ? PKColor.hi.withAlphaComponent(0.82) : PKColor.faint, font: PKFont.mono(11))
         if let sh = k.shifted {
@@ -647,9 +658,7 @@ import SwiftUI
         }()
         syncKey.reason = syncReason
         var sf = syncKey.face; sf.lit = deck.synced; sf.badge = deck.synced && deck.master ? "crown.fill" : nil; sf.height = h; syncKey.face = sf
-        // (Beside one that plays, a deck that stands can't lead: the engine takes no MASTER there, so the key says so.)
-        let leads = deck.playing || deck.master ? nil : (0..<PerformModel.maxDecks).first { $0 != d && m.decks[$0].playing && m.decks[$0].bpm != nil }
-        let masterReason = reason ?? (deck.bpm == nil ? PerfS.syncNoBPM : leads.map(PerfS.masterStands))
+        let masterReason = reason ?? performMasterReason(deck.masterEligibility)
         for (key, short, kh) in [(tMaster, false, h), (fMaster, false, h)] {
             key.reason = masterReason
             var f = key.face; f.lit = deck.master; f.height = kh
@@ -1336,6 +1345,7 @@ import SwiftUI
     func toggleTempoEdit(from anchor: NSView) {
         if let p = tempoPopover, p.isShown { p.close(); return }
         if PKPopover.justClosed(anchor) { return }
+        guard !PracticeMode.shared.enabled else { return }
         guard model.audioOn else { model.refuse(d, PerfS.audioOffHint); return }
         guard model.decks[d].loaded, model.decks[d].bpm != nil else { return }
         if let m = model.syncLeader(of: d) {
@@ -1440,6 +1450,7 @@ import SwiftUI
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {}
     override func mouseUp(with e: NSEvent) {
+        guard !PracticeMode.shared.enabled else { return }
         guard bounds.contains(convert(e.locationInWindow, from: nil)) else { return }
         owner?.toggleTempoEdit(from: self)
     }

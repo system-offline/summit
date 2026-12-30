@@ -539,11 +539,18 @@ enum PerformFXS {
     static var colourPick: String { t("colourPick", "Color FX type (one for all channels); pick the lit one again to turn color FX off") }
     static func colourKnob(_ d: String) -> String { t("colourKnob", "Color FX on channel {d}: center is off (double-click to center)", ["d": d]) }
     static func clock(_ s: FXUnitState) -> String {
-        s.tempo > 0 ? t("clockTapped", "{b} BPM, tapped", ["b": String(format: "%.1f", s.tempo)]) : clock(s.bpm, s.time_ms, s.locked)
+        if PracticeMode.shared.enabled {
+            return s.tempo > 0 ? t("clockTapped", "{b} BPM, tapped", ["b": PracticeMode.placeholder]) : clock(s.bpm, s.time_ms, s.locked)
+        }
+        return s.tempo > 0 ? t("clockTapped", "{b} BPM, tapped", ["b": String(format: "%.1f", s.tempo)]) : clock(s.bpm, s.time_ms, s.locked)
     }
     static func clock(_ bpm: Double, _ ms: Double, _ locked: Bool) -> String {
         // [swperf] The engine times a unit only while it runs: an unlit one read "free 0 ms (no beat grid)" over a gridded track.
         if !locked && ms <= 0 { return t("clockOff", "off (takes the beat when you turn it on)") }
+        if PracticeMode.shared.enabled {
+            return locked ? t("clock", "{b} BPM · {ms} ms", ["b": PracticeMode.placeholder, "ms": Int(ms.rounded())])
+                   : t("clockFree", "free {ms} ms (no beat grid)", ["ms": Int(ms.rounded())])
+        }
         return locked ? t("clock", "{b} BPM · {ms} ms", ["b": String(format: "%.1f", bpm), "ms": Int(ms.rounded())])
                : t("clockFree", "free {ms} ms (no beat grid)", ["ms": Int(ms.rounded())])
     }

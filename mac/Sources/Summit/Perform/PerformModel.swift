@@ -141,6 +141,8 @@ struct PerformDeckUI: Equatable {
     var pfl = false
     var keylock = false
     var atCue = false
+    var transport: TransportState = .empty
+    var masterEligibility: MasterEligibility = .noTrack
     var duration = 0.0
     var bpm: Double?
     /// Rounded to 0.01 (what the tempo box shows and takes) so it doesn't re-render every frame.
@@ -300,7 +302,7 @@ final class PerformModel {
             updateReference()
         }
     }
-    /// [xdjaz] XDJ-AZ status and its controller-check log (refreshed while the controller panel shows).
+    /// [xdjaz] XDJ-AZ status and its controller-check log (refreshed while telemetry shows).
     private(set) var az: XdjAzState?
     private(set) var output = PerformOutputInfo()
     private(set) var midi = PerformMidiInfo()
@@ -326,7 +328,26 @@ final class PerformModel {
     var genres: [String: String] = [:]
     /// Snapshot "mid-drag" rendering.
     var demoDrag = false
-    var controllerPanelVisible = false
+    var telemetryVisible = false
+    @ObservationIgnored nonisolated(unsafe) private var practiceObserver: NSObjectProtocol?
+
+    init() {
+        practiceObserver = NotificationCenter.default.addObserver(
+            forName: PracticeMode.changedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.engine?.setXdjAzPracticeMode(PracticeMode.shared.enabled)
+            }
+        }
+    }
+
+    deinit {
+        if let practiceObserver {
+            NotificationCenter.default.removeObserver(practiceObserver)
+        }
+    }
 
     // Per frame (not observed).
     @ObservationIgnored private(set) var engine: Engine?
@@ -368,7 +389,11 @@ final class PerformModel {
     func loadToken(_ d: Int) -> Int { loadTokens[d] }
     @ObservationIgnored private var midiLogSeq = 0
     @ObservationIgnored private var lastMidiKey = ""
-    @ObservationIgnored private var lastPortsCheck = 0.0
+    @ObservationIgnored private var sentHotcueGate: Bool?
+    @ObservationIgnored private var sentAutoCue: PerformFocus.AutoCue?
+    @ObservationIgnored private var sentVinylBrake: Double?
+    @ObservationIgnored private var sentVinylStart: Double?
+    @ObservationIgnored private var lastEngineAutoCue: PerformFocus.AutoCue?
 
     // Stats.
     @ObservationIgnored private var statFrames = 0
@@ -482,6 +507,8 @@ final class PerformModel {
             }
             // [sw-bugs] Not just `engine`: the output picked while this engine was being made (in the background) reaches it.
             out.attach(engine: e)
+            e.setXdjAzPracticeMode(PracticeMode.shared.enabled)
+            sentHotcueGate = nil; sentAutoCue = nil; sentVinylBrake = nil; sentVinylStart = nil; lastEngineAutoCue = nil
             sendDeckPrefs()
             audioOn = true
             SamplerModel.shared.engineStarted(e)   // [sampler]
@@ -804,10 +831,10 @@ final class PerformModel {
             let p = PerformPerfStats(fps: Double(statFrames) / (now - statStart), avgMs: statSum / Double(max(statFrames, 1)),
                               maxMs: statMax, hitches: hitchCount, frames: totalFrames, refreshHz: lastInterval > 0 ? 1 / lastInterval : 0)
             lastPerf = p
-            // [uifix] Only the controller panel shows it (no 1 Hz re-render otherwise), and at the idle rate it is
+            // [uifix] Only telemetry shows it (no 1 Hz re-render otherwise), and at the idle rate it is
             // shown once ("idle") rather than every second: each update re-lays out the window.
             let idleNow = driver?.idle == true
-            if controllerPanelVisible, !idleNow || abs(perf.refreshHz - p.refreshHz) > 0.5 { perf = p }
+            if telemetryVisible, !idleNow || abs(perf.refreshHz - p.refreshHz) > 0.5 { perf = p }
             if perfLog {
                 FileHandle.standardError.write(String(format: "perf: %.1f fps (display %.0f Hz) frame cb avg %.3f ms max %.3f ms, hitches %d / %d frames, audio load %.1f%%\n",
                                                       p.fps, p.refreshHz, p.avgMs, p.maxMs, p.hitches, p.frames, Double(output.load) * 100).data(using: .utf8)!)
@@ -858,7 +885,9 @@ final class PerformModel {
                 pitchFaderPos[d] = n.pitch
             }
             n.cuePoint = x.cuePoint
-            n.atCue = !x.isPlaying && abs(x.position - x.cuePoint) < 0.02 && x.status == .ready
+            n.transport = x.transport
+            n.atCue = x.atCue
+            n.masterEligibility = x.masterEligibility
             for i in 0..<8 { n.hotcues[i] = x.hotcue(i) }
             n.loopBeats = x.loop.map { l in
                 if l.beats > 0 { return l.beats }
@@ -897,6 +926,20 @@ final class PerformModel {
         m.mode = f.headphoneMode
         m.masterCue = held("mcue") ? mixerNow.masterCue : f.masterCue
         if m != mixerNow { publishMixer(m); updateReference(); discreteChanged = true }
+        if !held("autoCue") {
+            let engineAutoCue: PerformFocus.AutoCue = switch f.autoCue {
+            case 1: .firstAudio
+            case 2: .firstBeat
+            default: .off
+            }
+            if engineAutoCue != lastEngineAutoCue {
+                lastEngineAutoCue = engineAutoCue
+                if PerformFocus.shared.autoCue != engineAutoCue {
+                    sentAutoCue = engineAutoCue
+                    PerformFocus.shared.autoCue = engineAutoCue
+                }
+            }
+        }
         updateOnAir()
     }
 
@@ -1022,6 +1065,7 @@ final class PerformModel {
     func audibleDecks() -> [Int] {
         return (0..<Self.maxDecks).filter { d in
             guard decks[d].playing, trackIDs[d] != nil else { return false }
+            if mixesOutside { return true }
             let xf = crossfaderGain(for: d)
             return decks.knobs(d).peek(.volume) * xf > 0.1
         }
@@ -1038,20 +1082,17 @@ final class PerformModel {
         if now - lastFrameAt > 0.3 { renderSinksIfIdle(); if !Self.isSnapshot { pollControllerEvents() } }
         guard !slowBusy else { return }   // the status read below is still under way
         slowBusy = true
-        let wantPorts = controllerPanelVisible && !midi.connected && CACurrentMediaTime() - lastPortsCheck > 3
-        if wantPorts { lastPortsCheck = CACurrentMediaTime() }
         let wantAz = true   // [xdjaz] status for the header button ([zerocopy] decoded only when it changed)
-        let recent = controllerPanelVisible
+        let recent = telemetryVisible
         let gens = (0..<Self.maxDecks).map { loadingIDs[$0] == nil && doubled[$0] == nil ? trackGen[$0] : nil }   // whose memory cues this read can hold
         Task.detached(priority: .utility) { [engine] in
             let st = engine.status(recent: recent)   // [zerocopy] slim status, decoded only on a change
-            let ports = wantPorts ? engine.midiPorts() : nil
             let az = wantAz ? engine.xdjAzState() : nil
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
                 guard self.engine === engine else { self.slowBusy = false; return }
-                self.applySlow(st, ports: ports, gens: gens)
+                self.applySlow(st, gens: gens)
                 if let az, self.az != az {
                     let becameLive = az.live && self.az?.live != true
                     self.az = az
@@ -1074,7 +1115,7 @@ final class PerformModel {
         sync(f)
     }
 
-    private func applySlow(_ st: EngineStatus?, ports: [String]?, gens: [UInt64?]) {
+    private func applySlow(_ st: EngineStatus?, gens: [UInt64?]) {
         slowBusy = false
         guard let st, engine != nil else { return }
         let o = st.output
@@ -1098,8 +1139,7 @@ final class PerformModel {
         m.port = st.midi.port
         m.shift = st.midi.shift
         m.vinyl = st.midi.vinyl
-        if let ports { m.ports = ports }
-        if controllerPanelVisible {
+        if telemetryVisible {
             let rec = st.midi.recent
             let key = "\(rec.count)|\(rec.last?.bytes ?? "")|\(rec.last?.command ?? "")|\(rec.first?.bytes ?? "")"
             if key != lastMidiKey {
@@ -1542,7 +1582,7 @@ final class PerformModel {
         let pct = (bpm / orig - 1.0) * 100.0
         var range = decks[d].pitchRange
         if abs(pct) > range {
-            let candidates: [Double] = [6.0, 8.0, 10.0, 16.0, 50.0, 100.0]
+            let candidates: [Double] = [6.0, 10.0, 16.0, 100.0]
             range = candidates.first(where: { $0 >= abs(pct) }) ?? 100.0
             setPitchRange(d, range)
             decks[d].pitchRange = range
@@ -1629,10 +1669,22 @@ final class PerformModel {
     func sendDeckPrefs() {
         guard let engine else { return }
         let f = PerformFocus.shared
-        try? engine.send(json: #"{"type":"hotcue_gate","on":\#(f.hotcueGate)}"#)
-        try? engine.send(json: #"{"type":"auto_cue","mode":"\#(f.autoCue.rawValue)"}"#)
-        for d in 0..<8 {
-            try? engine.send(json: #"{"type":"vinyl_times","deck":\#(d),"touch":\#(f.vinylBrake),"release":\#(f.vinylStart),"brake":\#(f.vinylBrake),"start":\#(f.vinylStart)}"#)
+        if sentHotcueGate != f.hotcueGate {
+            sentHotcueGate = f.hotcueGate
+            try? engine.send(json: #"{"type":"hotcue_gate","on":\#(f.hotcueGate)}"#)
+        }
+        if sentAutoCue != f.autoCue {
+            sentAutoCue = f.autoCue
+            lastEngineAutoCue = f.autoCue
+            hold("autoCue")
+            try? engine.send(json: #"{"type":"auto_cue","mode":"\#(f.autoCue.rawValue)"}"#)
+        }
+        if sentVinylBrake != f.vinylBrake || sentVinylStart != f.vinylStart {
+            sentVinylBrake = f.vinylBrake
+            sentVinylStart = f.vinylStart
+            for d in 0..<8 {
+                try? engine.send(json: #"{"type":"vinyl_times","deck":\#(d),"touch":\#(f.vinylBrake),"release":\#(f.vinylStart),"brake":\#(f.vinylBrake),"start":\#(f.vinylStart)}"#)
+            }
         }
     }
     func setPFL(_ d: Int, _ on: Bool) { guard Self.isDeck(d) else { return }; send(.pfl(deck: d, on: on)) }
@@ -1836,7 +1888,6 @@ final class PerformModel {
         guard let engine else { refuse(nil, PerfS.audioOffHint); return false }
         let ok = engine.connectMIDI(name)
         if !ok { toasts?.error(PerfS.midiConnectFailed(name ?? "DJControl")) }
-        lastPortsCheck = 0
         return ok
     }
 

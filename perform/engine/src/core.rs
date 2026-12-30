@@ -6,9 +6,10 @@ use std::time::Instant;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::command::{Command, CrossfaderCurve, FaderCurve, XfSide, DECKS};
+use crate::command::{AutoCueMode, Command, CrossfaderCurve, FaderCurve, XfSide, DECKS};
+use crate::core_gains::GainBank;
 use crate::deck::Deck;
-use crate::dsp::{crossfader_gains_with, fader_gain, headphone_mix, soft_clip, Smooth};
+use crate::dsp::{fader_gain, headphone_mix, soft_clip};
 use crate::state::Snapshot;
 use crate::track::Track;
 use crate::grid::GridSet;
@@ -124,10 +125,8 @@ fn boxed_array<T, const N: usize>(mut f: impl FnMut(usize) -> T) -> Box<[T; N]> 
 pub struct Core {
     sr: u32,
     pub decks: Box<[Deck; DECKS]>,
-    /// Crossfader side per channel.
-    xf_assign: [XfSide; DECKS],
-    /// How much of each side (A, THRU, B) a channel is on: moving the switch fades over (it was a step in level).
-    xf_on: [[Smooth; 3]; DECKS],
+    /// Single-authority smoother and gain scratch bank (advances once per block via `GainBank::advance`).
+    gains: GainBank,
     crossfader: f64,
     xf_curve: CrossfaderCurve,
     xf_cut_lag: f64,
@@ -140,13 +139,7 @@ pub struct Core {
     cue_mix: f64,
     split: bool,
     master_cue: bool,
-    xf_s: [Smooth; 2],
-    master_s: Smooth,
-    headroom_s: Smooth,
-    hp_s: Smooth,
-    cue_mix_s: Smooth,
-    split_s: Smooth,
-    master_cue_s: Smooth,
+    auto_cue: AutoCueMode,
     levels: [[f32; 2]; 2],
     /// [H4] Pre-fader, post-Trim/EQ/Filter/ColorFX stereo channel levels (fast attack, ~300 ms decay).
     channel_levels: [[f32; 2]; DECKS],
@@ -218,11 +211,8 @@ pub struct Core {
     rings: [bool; DECKS],
     colour_kind: crate::fx::ColourKind,
     filter_shape: crate::djfilter::Shape,
-    gbuf: Vec<f32>,
     /// The decks rendered in the last block.
     was_live: [bool; DECKS],
-    pbuf: Vec<f32>,
-    mpar: Vec<f32>,
     mixbus: Vec<f32>,
     cfa_bus: Vec<f32>,
     cfb_bus: Vec<f32>,
@@ -350,13 +340,11 @@ impl Core {
         let snap_seq = Arc::new(crate::seqlock::SeqLock::new(Snapshot::default()));
         let frame_pub = Arc::new(crate::frame_pub::FramePub::default());
         let sr = sample_rate as f32;
-        let (xa, xb) = crossfader_gains_with(0.5, CrossfaderCurve::Constant, 0.02, false, false);
         let _ = crate::state::host_seconds(0); // [perf] timebase cached off the audio thread
         let mut core = Core {
             sr: sample_rate,
             decks: boxed_array(|_| Deck::new(sample_rate)),
-            xf_assign: std::array::from_fn(|d| if d % 2 == 0 { XfSide::A } else { XfSide::B }),
-            xf_on: std::array::from_fn(|d| std::array::from_fn(|s| Smooth::new((s == if d % 2 == 0 { 0 } else { 2 }) as u8 as f32, sr, 4.0))),
+            gains: GainBank::new(sample_rate),
             crossfader: 0.5,
             xf_curve: CrossfaderCurve::Constant,
             xf_cut_lag: 0.02,
@@ -369,13 +357,7 @@ impl Core {
             cue_mix: 0.5,
             split: false,
             master_cue: false,
-            xf_s: [Smooth::new(xa, sr, 8.0), Smooth::new(xb, sr, 8.0)],
-            master_s: Smooth::new(fader_gain(0.8), sr, 8.0),
-            headroom_s: Smooth::new(1.0, sr, 8.0),
-            hp_s: Smooth::new(fader_gain(0.8), sr, 8.0),
-            cue_mix_s: Smooth::new(0.5, sr, 8.0),
-            split_s: Smooth::new(0.0, sr, 10.0),
-            master_cue_s: Smooth::new(0.0, sr, 8.0),
+            auto_cue: AutoCueMode::Off,
             levels: [[0.0; 2]; 2],
             channel_levels: [[0.0; 2]; DECKS],
             channel_clip_hold: [0; DECKS],
@@ -417,10 +399,7 @@ impl Core {
             rings: [false; DECKS],
             colour_kind: crate::fx::ColourKind::Filter,
             echo_onto: [None; crate::fx::FX_UNITS],
-            gbuf: vec![0.0; DECKS * MAX_BLOCK],
             was_live: [false; DECKS],
-            pbuf: vec![0.0; DECKS * MAX_BLOCK],
-            mpar: vec![0.0; 6 * MAX_BLOCK],
             mixbus: vec![0.0; 2 * MAX_BLOCK],
             cfa_bus: vec![0.0; 2 * MAX_BLOCK],
             cfb_bus: vec![0.0; 2 * MAX_BLOCK],
@@ -516,11 +495,43 @@ impl Core {
         self.measure = on;
     }
 
+    /// Single-authority master eligibility check matching `domain::master_eligibility`.
+    pub fn evaluate_master(&self, deck: usize) -> crate::domain::MasterEligibility {
+        if deck >= DECKS || !self.decks[deck].loaded() {
+            return crate::domain::MasterEligibility::NoTrack;
+        }
+        if self.decks[deck].bpm().is_none() {
+            return crate::domain::MasterEligibility::NoBpm;
+        }
+        let is_playing = |i: usize| {
+            self.decks[i].loaded()
+                && self.decks[i].bpm().is_some()
+                && (self.decks[i].playing || self.decks[i].preview)
+        };
+        if is_playing(deck) {
+            return crate::domain::MasterEligibility::Allowed;
+        }
+        if let Some(m) = self.master {
+            if m != deck && is_playing(m) {
+                return crate::domain::MasterEligibility::AnotherDeckPlaying { leader: m as u8 };
+            }
+        }
+        if let Some(j) = (0..DECKS).find(|&j| j != deck && is_playing(j)) {
+            return crate::domain::MasterEligibility::AnotherDeckPlaying { leader: j as u8 };
+        }
+        crate::domain::MasterEligibility::Allowed
+    }
+
     fn handle(&mut self, c: Command) {
+        let _ = self.handle_with_outcome(c);
+    }
+
+    pub fn handle_with_outcome(&mut self, c: Command) -> crate::domain::CommandOutcome {
         use Command::*;
         if !c.is_valid() {
-            return;
+            return crate::domain::CommandOutcome::Applied;
         }
+        let mut outcome = crate::domain::CommandOutcome::Applied;
         match c {
             Play { deck } => self.decks[deck as usize].play(),
             Pause { deck } => self.decks[deck as usize].pause(),
@@ -538,7 +549,7 @@ impl Core {
                 // Without a beat grid SYNC can't move it: its fader works, and SYNC waits for the next track.
                 let grid = self.decks[d].bpm().is_some();
                 if self.decks[d].synced && grid && self.leader(d).is_some() {
-                    return;
+                    return crate::domain::CommandOutcome::Applied;
                 }
                 let keep = (self.master == Some(d) || !grid) && self.decks[d].synced;
                 self.decks[d].set_pitch(value);
@@ -560,7 +571,11 @@ impl Core {
                     self.sync(d);
                 }
             }
-            Volume { deck, value } => self.decks[deck as usize].set_volume(value),
+            Volume { deck, value } => {
+                let d = deck as usize;
+                self.decks[d].set_volume(value);
+                self.gains.set_volume(d, self.decks[d].volume, self.fader_curve);
+            }
             Eq { deck, band, value } => self.decks[deck as usize].set_eq(band.index(), value),
             Filter { deck, value } => {
                 let d = deck as usize;
@@ -571,12 +586,14 @@ impl Core {
                     self.colour_out[d].set_value(0.5);
                 }
             }
-            Pfl { deck, on } => self.decks[deck as usize].set_pfl(on),
+            Pfl { deck, on } => {
+                let d = deck as usize;
+                self.decks[d].set_pfl(on);
+                self.gains.set_pfl(d, on);
+            }
             Crossfader { value } => {
                 self.crossfader = value.clamp(0.0, 1.0);
-                let (a, b) = crossfader_gains_with(self.crossfader, self.xf_curve, self.xf_cut_lag, self.xf_reverse, self.xf_disable);
-                self.xf_s[0].set(a);
-                self.xf_s[1].set(b);
+                self.gains.set_crossfader(self.crossfader, self.xf_curve, self.xf_cut_lag, self.xf_reverse, self.xf_disable);
             }
             CrossfaderCurve { curve, cut_lag, reverse, disable } => {
                 self.xf_curve = curve;
@@ -585,25 +602,23 @@ impl Core {
                 self.xf_disable = disable;
                 let ms = if curve == crate::command::CrossfaderCurve::Sharp { 2.5 } else { 8.0 };
                 let sr = self.sr as f32;
-                self.xf_s[0].set_time(sr, ms);
-                self.xf_s[1].set_time(sr, ms);
-                let (a, b) = crossfader_gains_with(self.crossfader, self.xf_curve, self.xf_cut_lag, self.xf_reverse, self.xf_disable);
-                self.xf_s[0].set(a);
-                self.xf_s[1].set(b);
+                self.gains.set_xf_time(sr, ms);
+                self.gains.set_crossfader(self.crossfader, self.xf_curve, self.xf_cut_lag, self.xf_reverse, self.xf_disable);
             }
             FaderCurve { curve } => {
                 self.fader_curve = curve;
-                for d in self.decks.iter_mut() {
-                    d.set_fader_curve(curve);
+                for d in 0..DECKS {
+                    self.decks[d].set_fader_curve(curve);
+                    self.gains.set_volume(d, self.decks[d].volume, curve);
                 }
             }
             Headroom { db } => {
                 self.headroom_db = db.clamp(-18.0, 0.0);
-                self.headroom_s.set(10f32.powf(self.headroom_db as f32 / 20.0));
+                self.gains.headroom_s.set(10f32.powf(self.headroom_db as f32 / 20.0));
             }
             MasterCue { on } => {
                 self.master_cue = on;
-                self.master_cue_s.set(if on { 1.0 } else { 0.0 });
+                self.gains.master_cue_s.set(if on { 1.0 } else { 0.0 });
             }
             Trim { deck, db, knob } => self.decks[deck as usize].set_trim(db, knob),
             FilterShape { resonance, width, drive } => self.set_filter_shape(crate::djfilter::Shape { resonance, width, drive }),
@@ -650,19 +665,19 @@ impl Core {
             }
             MasterVolume { value } => {
                 self.master_volume = value.clamp(0.0, 1.0);
-                self.master_s.set(fader_gain(self.master_volume));
+                self.gains.master_s.set(fader_gain(self.master_volume));
             }
             HeadphoneVolume { value } => {
                 self.headphone_volume = value.clamp(0.0, 1.0);
-                self.hp_s.set(fader_gain(self.headphone_volume));
+                self.gains.hp_s.set(fader_gain(self.headphone_volume));
             }
             CueMix { value } => {
                 self.cue_mix = value.clamp(0.0, 1.0);
-                self.cue_mix_s.set(self.cue_mix as f32);
+                self.gains.cue_mix_s.set(self.cue_mix as f32);
             }
             HeadphoneMode { mode } => {
                 self.split = mode == crate::command::HeadphoneMode::Split;
-                self.split_s.set(if self.split { 1.0 } else { 0.0 });
+                self.gains.split_s.set(if self.split { 1.0 } else { 0.0 });
             }
             Hotcue { deck, index, action, seconds } => {
                 self.decks[deck as usize].hotcue(index as usize, action, seconds);
@@ -687,8 +702,20 @@ impl Core {
             SyncMode { deck, on } => {
                 let d = deck as usize;
                 if on {
-                    self.sync(d);
-                    self.decks[d].synced = true;
+                    if self.decks[d].bpm().is_some() {
+                        self.sync(d);
+                        self.decks[d].synced = true;
+                    } else {
+                        outcome = crate::domain::CommandOutcome::Refused {
+                            deck,
+                            control: crate::domain::ControlId::Sync,
+                            reason: if self.decks[d].loaded() {
+                                crate::domain::RefusalReason::NoBpm
+                            } else {
+                                crate::domain::RefusalReason::DeckEmpty
+                            },
+                        };
+                    }
                 } else {
                     self.decks[d].synced = false;
                     self.decks[d].sync_drive = false;
@@ -697,19 +724,39 @@ impl Core {
             }
             Master { deck } => {
                 let d = deck as usize;
-                // (Beside one that plays, a deck that stands can't lead: it would be handed back in the same moment, the
-                // playing one thrown to this one's tempo on the way.)
-                let leads = |i: usize| self.decks[i].bpm().is_some() && (self.decks[i].playing || self.decks[i].preview);
-                if self.decks[d].bpm().is_some() && (leads(d) || !(0..DECKS).any(leads)) {
-                    let old = self.master.replace(d);
-                    // The old master follows the new one if it was synced (CDJ hand-over). The new
-                    // master must be set first: sync() follows the leader, and the old master had none.
-                    if let Some(old) = old.filter(|&o| o != d && self.decks[o].synced) {
-                        if self.heard(old) && self.decks[old].playing && self.decks[d].playing {
-                            self.relead(old, d); // (heard: it keeps its place)
-                        } else {
-                            self.sync(old);
+                match self.evaluate_master(d) {
+                    crate::domain::MasterEligibility::Allowed => {
+                        let old = self.master.replace(d);
+                        // The old master follows the new one if it was synced (CDJ hand-over). The new
+                        // master must be set first: sync() follows the leader, and the old master had none.
+                        if let Some(old) = old.filter(|&o| o != d && self.decks[o].synced) {
+                            if self.heard(old) && self.decks[old].playing && self.decks[d].playing {
+                                self.relead(old, d); // (heard: it keeps its place)
+                            } else {
+                                self.sync(old);
+                            }
                         }
+                    }
+                    crate::domain::MasterEligibility::NoTrack => {
+                        outcome = crate::domain::CommandOutcome::Refused {
+                            deck,
+                            control: crate::domain::ControlId::Master,
+                            reason: crate::domain::RefusalReason::DeckEmpty,
+                        };
+                    }
+                    crate::domain::MasterEligibility::NoBpm => {
+                        outcome = crate::domain::CommandOutcome::Refused {
+                            deck,
+                            control: crate::domain::ControlId::Master,
+                            reason: crate::domain::RefusalReason::NoBpm,
+                        };
+                    }
+                    crate::domain::MasterEligibility::AnotherDeckPlaying { .. } => {
+                        outcome = crate::domain::CommandOutcome::Refused {
+                            deck,
+                            control: crate::domain::ControlId::Master,
+                            reason: crate::domain::RefusalReason::OtherDeckPlaying,
+                        };
                     }
                 }
             }
@@ -733,16 +780,26 @@ impl Core {
             Reloop { deck } => self.decks[deck as usize].reloop(),
             Quantize { deck, on } => self.decks[deck as usize].set_quantize(on),
             HotcueGate { on } => self.decks.iter_mut().for_each(|d| d.hotcue_gate = on),
-            AutoCue { mode } => self.decks.iter_mut().for_each(|d| d.auto_cue = mode),
+            AutoCue { mode } => {
+                self.auto_cue = mode;
+                self.decks.iter_mut().for_each(|d| d.auto_cue = mode);
+            }
+            CycleAutoCue => {
+                let mode = match self.auto_cue {
+                    AutoCueMode::Off => AutoCueMode::FirstAudio,
+                    AutoCueMode::FirstAudio => AutoCueMode::FirstBeat,
+                    AutoCueMode::FirstBeat => AutoCueMode::Off,
+                };
+                self.auto_cue = mode;
+                self.decks.iter_mut().for_each(|d| d.auto_cue = mode);
+            }
             ActiveLoop { deck, on, start, end } => self.decks[deck as usize].set_active_loop(on, start, end),
             Stem { deck, stem, action, level } => self.decks[deck as usize].stems.command(stem as usize, action, level),
             Slip { deck, on } => self.decks[deck as usize].set_slip(on),
             MemoryCue { deck, action, seconds } => self.decks[deck as usize].memory_cue(action, seconds),
             CallCue { deck, direction } => self.decks[deck as usize].call_cue(direction),
             CrossfaderAssign { deck, side } => {
-                self.xf_assign[deck as usize] = side;
-                let to = [XfSide::A, XfSide::Thru, XfSide::B].map(|s| (s == side) as u8 as f32);
-                self.xf_on[deck as usize].iter_mut().zip(to).for_each(|(s, to)| s.set(to));
+                self.gains.set_xf_assign(deck as usize, side);
             }
             FxSelect { unit, kind } => self.fx[unit as usize].set_kind(kind),
             FxBeats { unit, beats } => self.fx[unit as usize].set_beats(beats),
@@ -860,6 +917,7 @@ impl Core {
                 self.regridded(d);
             }
         }
+        outcome
     }
 
     /// The colour filters of the tails that go past the fader stand where the channels' own do.
@@ -910,7 +968,7 @@ impl Core {
 
     /// Deck `d` comes out of the master now (channel fader and crossfader up): it must not jump by itself.
     pub fn heard(&self, d: usize) -> bool {
-        self.gbuf[d * MAX_BLOCK] > 0.01 && self.decks[d].is_running()
+        self.gains.last_ch_gain(d) > 0.01 && self.decks[d].is_running()
     }
 
     /// Auto master (CDJ): keep the current master while it is loaded and playing (or nothing else plays); otherwise
@@ -1536,29 +1594,34 @@ impl Core {
     /// the mix. Once the deck has left (fader or crossfader down, stopped or ejected) while exactly one other deck is
     /// playing in the mix, and both have a beat grid to go by, what is left of the echo is a tail over that other track:
     /// its repeats go to that track's beat. Back to its own as soon as its deck is heard again or the tail is over.
-    fn echo_follow(&mut self, clocks: &[crate::fx::Clock; DECKS]) {
-        let mb = MAX_BLOCK;
-        let heard = |core: &Core, d: usize, over: f32| core.decks[d].playing && core.gbuf[d * mb] > over;
+    fn echo_follow_with(
+        decks: &[Deck; DECKS],
+        fx: &mut [crate::fx::FxUnit; crate::fx::FX_UNITS],
+        echo_onto: &mut [Option<usize>; crate::fx::FX_UNITS],
+        clocks: &[crate::fx::Clock; DECKS],
+        gains: &crate::core_gains::BlockGains<'_>,
+    ) {
+        let heard = |d: usize, over: f32| decks[d].playing && gains.ch(d)[0] > over;
         for u in 0..crate::fx::FX_UNITS {
-            let unit = &self.fx[u];
+            let unit = &fx[u];
             let a = unit.channel as usize;
             let mut onto = None;
             if a < DECKS && !unit.needs_stems && unit.audible() && unit.quantize {
-                let was = self.echo_onto[u];
+                let was = echo_onto[u];
                 // (Leaving: 20 dB down. Once gone over, it stays until the deck is back above 12 dB down.)
-                let gone = !heard(self, a, if was.is_some() { 0.25 } else { 0.1 });
-                let own_grid = clocks[a].locked || !self.decks[a].loaded();
+                let gone = !heard(a, if was.is_some() { 0.25 } else { 0.1 });
+                let own_grid = clocks[a].locked || !decks[a].loaded();
                 if gone && own_grid {
                     let over = |b: usize| if was == Some(b) { 0.25 } else { 0.5 };
-                    let mut others = (0..DECKS).filter(|&b| b != a && clocks[b].locked && heard(self, b, over(b)));
+                    let mut others = (0..DECKS).filter(|&b| b != a && clocks[b].locked && heard(b, over(b)));
                     onto = match (others.next(), others.next()) {
                         (Some(b), None) => Some(b),
                         _ => None,
                     };
                 }
             }
-            self.echo_onto[u] = onto;
-            self.fx[u].follow_bpf = onto.map_or(0.0, |b| clocks[b].bpf);
+            echo_onto[u] = onto;
+            fx[u].follow_bpf = onto.map_or(0.0, |b| clocks[b].bpf);
         }
     }
 
@@ -1587,10 +1650,16 @@ impl Core {
     }
 
     /// [fx] Clock for crossfader side A or B: a playing deck on that side with a grid, else fallback.
-    fn side_clock(&self, side: XfSide, clocks: &[crate::fx::Clock; DECKS], fallback: crate::fx::Clock) -> crate::fx::Clock {
+    fn side_clock_with(
+        decks: &[Deck; DECKS],
+        xf_assign: &[XfSide; DECKS],
+        side: XfSide,
+        clocks: &[crate::fx::Clock; DECKS],
+        fallback: crate::fx::Clock,
+    ) -> crate::fx::Clock {
         let pick = (0..DECKS)
-            .find(|&i| self.xf_assign[i] == side && clocks[i].locked && (self.decks[i].playing || self.decks[i].preview))
-            .or_else(|| (0..DECKS).find(|&i| self.xf_assign[i] == side && clocks[i].locked));
+            .find(|&i| xf_assign[i] == side && clocks[i].locked && (decks[i].playing || decks[i].preview))
+            .or_else(|| (0..DECKS).find(|&i| xf_assign[i] == side && clocks[i].locked));
         pick.map(|i| clocks[i]).unwrap_or(fallback)
     }
 
@@ -1698,9 +1767,9 @@ impl Core {
                 for (d, s) in st.iter_mut().enumerate().take(DECKS) {
                     let s = &mut s[2 * done..2 * (done + n)];
                     s.copy_from_slice(&self.buf[d][..2 * n]);
-                    // An external mixer has no limiter behind it: a track turned up past full scale is
-                    // rounded off, not chopped (untouched below 0.9, which is all the automatic gain reaches).
-                    if self.decks[d].bypass_fx && self.decks[d].gain_db() > 0.0 {
+                    // An external mixer has no limiter behind it: any signal exceeding full scale
+                    // is rounded off, not chopped (regardless of channel gain_db).
+                    if self.decks[d].bypass_fx && crate::simd::peak(s) > 1.0 {
                         s.iter_mut().for_each(|x| *x = soft_clip(*x));
                     }
                 }
@@ -1797,41 +1866,17 @@ impl Core {
                 self.decks[d].lane_mask[u] = if stem_target && d == ch && want && !unit.needs_stems { part } else { 0 };
             }
         }
-        // Per-frame gains: before the decks, whose stem effects go by them.
-        let mb = MAX_BLOCK;
-        // [perf] A control at rest is one value for the whole block; only moving ones run per frame.
-        {
-            let (xa, xb) = self.tmp.split_at_mut(mb);
-            self.xf_s[0].fill(&mut xa[..n]);
-            self.xf_s[1].fill(&mut xb[..n]);
-            for d in 0..DECKS {
-                let g = &mut self.gbuf[d * mb..d * mb + n];
-                self.decks[d].vol_s.fill(g);
-                self.decks[d].pfl_s.fill(&mut self.pbuf[d * mb..d * mb + n]);
-                if self.xf_on[d].iter().any(|s| !s.settled()) {
-                    for ((g, a), b) in g.iter_mut().zip(&xa[..n]).zip(&xb[..n]) {
-                        let [wa, wt, wb] = &mut self.xf_on[d];
-                        *g *= wa.next() * a + wt.next() + wb.next() * b;
-                    }
-                    continue;
-                }
-                let x: &[f32] = match self.xf_assign[d] {
-                    XfSide::A => &xa[..n],
-                    XfSide::Thru => continue,
-                    XfSide::B => &xb[..n],
-                };
-                for (g, x) in g.iter_mut().zip(x) {
-                    *g *= x;
-                }
-            }
-        }
-        let bypass = self.decks[0].bypass_fx;
-        for (tail, u) in self.tails.iter_mut().zip(&self.fx) {
-            let d = (u.channel as usize).min(DECKS - 1);
-            tail.begin(!bypass && u.part != 0 && (u.channel as usize) < DECKS && u.kind.has_tail() && u.audible(), &self.gbuf[d * mb..d * mb + n]);
-        }
+        // Per-frame gains: advance ALL smoothers EXACTLY ONCE per block before the decks render.
+        // `gains` holds an immutable borrow of `self.gains` for the rest of `render_block`,
+        // so the borrow checker rejects any second call to `self.gains.advance`.
         let beat = self.sampler_beat(); // [sampler] before the decks move on
+        let has_delay = self.output_delay() > 0;
+        let gains = self.gains.advance(n);
         let bypass = self.decks[0].bypass_fx;
+        for (tail, u) in self.tails.iter_mut().zip(self.fx.iter()) {
+            let d = (u.channel as usize).min(DECKS - 1);
+            tail.begin(!bypass && u.part != 0 && (u.channel as usize) < DECKS && u.kind.has_tail() && u.audible(), gains.ch(d));
+        }
         // Decks 3+ cost nothing while empty and silent (except when Noise Color FX is active on them [L3]).
         let mut live = [false; DECKS];
         for d in 0..DECKS {
@@ -1890,7 +1935,7 @@ impl Core {
                     self.decks[d].settle();
                 }
             }
-            if live[d] {
+            if live[d] && !bypass {
                 let has_lane = self.stem_lanes.iter().any(|l| l.active && l.deck == d);
                 let src = if has_lane {
                     self.tmp[..2 * n].copy_from_slice(&self.buf[d][..2 * n]);
@@ -1933,49 +1978,16 @@ impl Core {
                         self.fx[u].process(&mut self.buf[d][..2 * n], n, out_c[d]);
                     }
                 }
-            }
-        }
-        let mb = MAX_BLOCK;
-        // [perf] A control at rest is one value for the whole block; only moving ones run per frame.
-        {
-            let (xa, xb) = self.tmp.split_at_mut(mb);
-            self.xf_s[0].fill(&mut xa[..n]);
-            self.xf_s[1].fill(&mut xb[..n]);
-            for d in 0..DECKS {
-                let g = &mut self.gbuf[d * mb..d * mb + n];
-                self.decks[d].vol_s.fill(g);
-                self.decks[d].pfl_s.fill(&mut self.pbuf[d * mb..d * mb + n]);
-                if self.xf_on[d].iter().any(|s| !s.settled()) {
-                    for ((g, a), b) in g.iter_mut().zip(&xa[..n]).zip(&xb[..n]) {
-                        let [wa, wt, wb] = &mut self.xf_on[d];
-                        *g *= wa.next() * a + wt.next() + wb.next() * b;
-                    }
-                    continue;
-                }
-                let x: &[f32] = match self.xf_assign[d] {
-                    XfSide::A => &xa[..n],
-                    XfSide::Thru => continue,
-                    XfSide::B => &xb[..n],
-                };
-                for (g, x) in g.iter_mut().zip(x) {
-                    *g *= x;
+                // External mixer: meter channel peaks and true-peak AFTER channel/stem Beat FX.
+                if live[d] {
+                    let src = &self.buf[d][..2 * n];
+                    ch_peaks[d] = crate::simd::peak_stereo(src);
+                    let tp_over = self.meters.feed(d, src);
+                    ch_over[d] = ch_peaks[d][0] >= 1.0 || ch_peaks[d][1] >= 1.0 || tp_over;
                 }
             }
         }
-        for (k, s) in [
-            &mut self.master_s,
-            &mut self.hp_s,
-            &mut self.cue_mix_s,
-            &mut self.split_s,
-            &mut self.headroom_s,
-            &mut self.master_cue_s,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            s.fill(&mut self.mpar[k * mb..k * mb + n]);
-        }
-        self.echo_follow(&out_c);
+        Self::echo_follow_with(&self.decks, &mut self.fx, &mut self.echo_onto, &out_c, &gains);
         // [M6] Crossfader A / B Beat FX buses (only filled when a unit targets them).
         let has_cfa = !bypass && (0..FX_UNITS).any(|u| self.fx[u].channel == CF_A && self.fx[u].wants_process());
         let has_cfb = !bypass && (0..FX_UNITS).any(|u| self.fx[u].channel == CF_B && self.fx[u].wants_process());
@@ -1992,7 +2004,7 @@ impl Core {
         for d in 0..DECKS {
             let has_fx = !bypass && (0..FX_UNITS).any(|u| on_channel(&self.fx[u], d));
             let has_stem_fx = !bypass && (0..FX_UNITS).any(|u| on_stem(&self.fx[u], d));
-            let dst_kind: u8 = match self.xf_assign[d] {
+            let dst_kind: u8 = match gains.xf_assign[d] {
                 XfSide::A if has_cfa => 0,
                 XfSide::B if has_cfb => 1,
                 _ => 2,
@@ -2017,7 +2029,7 @@ impl Core {
                     }
                     for u in 0..FX_UNITS {
                         if on_channel(&self.fx[u], d) {
-                            self.channel_fx(u, d, n, out_c[d]);
+                            Self::channel_fx_on(&mut self.fx[u], &mut self.tmp[..2 * n], &mut self.aside[..2 * n], gains.ch(d), n, out_c[d]);
                         }
                     }
                     let dst_bus = match dst_kind {
@@ -2047,8 +2059,8 @@ impl Core {
             }
             if has_fx || post[d] {
                 if post[d] {
-                    let (src, g) = (&self.buf[d][..2 * n], &self.gbuf[d * mb..d * mb + n]);
-                    let dry = &self.dry[2 * d * mb..][..2 * n];
+                    let (src, g) = (&self.buf[d][..2 * n], gains.ch(d));
+                    let dry = &self.dry[2 * d * MAX_BLOCK..][..2 * n];
                     crate::simd::gain_into(&mut self.tmp[..2 * n], dry, g);
                     self.colour_out[d].process(&mut self.tmp[..2 * n], n, out_c[d]);
                     if !self.colour[d].rings() {
@@ -2059,12 +2071,12 @@ impl Core {
                         }
                     }
                 } else {
-                    let (src, g) = (&self.buf[d][..2 * n], &self.gbuf[d * mb..d * mb + n]);
+                    let (src, g) = (&self.buf[d][..2 * n], gains.ch(d));
                     crate::simd::gain_into(&mut self.tmp[..2 * n], src, g);
                 }
                 for u in 0..FX_UNITS {
                     if on_channel(&self.fx[u], d) {
-                        self.channel_fx(u, d, n, out_c[d]);
+                        Self::channel_fx_on(&mut self.fx[u], &mut self.tmp[..2 * n], &mut self.aside[..2 * n], gains.ch(d), n, out_c[d]);
                     }
                 }
                 let dst_bus = match dst_kind {
@@ -2074,7 +2086,7 @@ impl Core {
                 };
                 crate::simd::add(dst_bus, &self.tmp[..2 * n]);
             } else {
-                let (src, g) = (&self.buf[d][..2 * n], &self.gbuf[d * mb..d * mb + n]);
+                let (src, g) = (&self.buf[d][..2 * n], gains.ch(d));
                 let dst_bus = match dst_kind {
                     0 => &mut self.cfa_bus[..2 * n],
                     1 => &mut self.cfb_bus[..2 * n],
@@ -2082,7 +2094,7 @@ impl Core {
                 };
                 crate::simd::gain_add(dst_bus, src, g);
             }
-            let g = &self.gbuf[d * mb..d * mb + n];
+            let g = gains.ch(d);
             let dst_bus = match dst_kind {
                 0 => &mut self.cfa_bus[..2 * n],
                 1 => &mut self.cfb_bus[..2 * n],
@@ -2106,7 +2118,7 @@ impl Core {
                     }
                 }
             }
-            let (src, q) = (&self.buf[d][..2 * n], &self.pbuf[d * mb..d * mb + n]);
+            let (src, q) = (&self.buf[d][..2 * n], gains.pfl(d));
             if q.iter().all(|&q| q == 0.0) {
                 continue; // not in the headphones
             }
@@ -2119,7 +2131,7 @@ impl Core {
         }
         // [M6] Process CF.A and CF.B Beat FX buses and sum into mixbus.
         if has_cfa {
-            let cfa_c = self.side_clock(XfSide::A, &out_c, master_c);
+            let cfa_c = Self::side_clock_with(&self.decks, gains.xf_assign, XfSide::A, &out_c, master_c);
             for u in 0..FX_UNITS {
                 if self.fx[u].channel == CF_A && self.fx[u].wants_process() {
                     self.fx[u].process(&mut self.cfa_bus[..2 * n], n, cfa_c);
@@ -2128,7 +2140,7 @@ impl Core {
             crate::simd::add(&mut self.mixbus[..2 * n], &self.cfa_bus[..2 * n]);
         }
         if has_cfb {
-            let cfb_c = self.side_clock(XfSide::B, &out_c, master_c);
+            let cfb_c = Self::side_clock_with(&self.decks, gains.xf_assign, XfSide::B, &out_c, master_c);
             for u in 0..FX_UNITS {
                 if self.fx[u].channel == CF_B && self.fx[u].wants_process() {
                     self.fx[u].process(&mut self.cfb_bus[..2 * n], n, cfb_c);
@@ -2136,7 +2148,18 @@ impl Core {
             }
             crate::simd::add(&mut self.mixbus[..2 * n], &self.cfb_bus[..2 * n]);
         }
-        self.stem_tails(n, bypass);
+        Self::stem_tails_with(
+            &mut self.decks,
+            &mut self.tails,
+            &self.fx,
+            &mut self.side,
+            &mut self.side_dj,
+            &mut self.side_left,
+            &mut self.mixbus,
+            self.sr,
+            n,
+            bypass,
+        );
         // [sampler] Into the master before its effects and its limiter; with an external mixer also into the channels.
         let was = self.sampler.on_channel;
         for d in 0..DECKS {
@@ -2190,28 +2213,27 @@ impl Core {
             }
         }
         // [M3] Explicit software headroom pad: pre-Master-Volume, post-Master-FX.
-        if !self.headroom_s.settled() || self.headroom_s.value != 1.0 {
-            let hr = &self.mpar[4 * mb..4 * mb + n];
+        if gains.headroom_active {
+            let hr = gains.headroom();
             for (s, &g) in self.mixbus[..2 * n].chunks_exact_mut(2).zip(hr) {
                 s[0] *= g;
                 s[1] *= g;
             }
         }
         // [H2] MASTER CUE: route pre-Master-Volume master bus into the cue bus (click-free 8 ms ramp).
-        if !self.master_cue_s.settled() || self.master_cue_s.value > 0.0 {
-            let mc = &self.mpar[5 * mb..5 * mb + n];
+        if gains.master_cue_active {
+            let mc = gains.master_cue();
             crate::simd::gain_add(&mut self.cuebus[..2 * n], &self.mixbus[..2 * n], mc);
         }
         // Physical master bus = mixbus * master_s (Headroom + Master Volume).
-        crate::simd::gain_into(&mut self.mbuf[..2 * n], &self.mixbus[..2 * n], &self.mpar[..n]);
+        crate::simd::gain_into(&mut self.mbuf[..2 * n], &self.mixbus[..2 * n], gains.master());
         // [H1] Headphone master tap is PRE-Master-Volume (`self.mixbus`), phase-aligned with `self.cuebus`.
         // Build the headphone mix into `tmp` (`pre`), then run `lim[0]` on Master (`mbuf`) and `lim[1]` on
         // Headphones (`pre`) so both outputs share the exact same look-ahead delay and stay under −1 dBTP.
-        let has_delay = self.output_delay() > 0;
         {
-            let (hg, rest) = self.mpar[mb..].split_at(mb);
-            let (cm, sp_rest) = rest.split_at(mb);
-            let sp = &sp_rest[..n];
+            let hg = gains.hp();
+            let cm = gains.cue_mix();
+            let sp = gains.split();
             let pre = &mut self.tmp[..2 * n];
             for (f, ((p, m), c)) in pre
                 .chunks_exact_mut(2)
@@ -2281,17 +2303,16 @@ impl Core {
     }
 
     /// [fx] Unit `u` on the whole channel `d`, after its fader (in `tmp`).
-    fn channel_fx(&mut self, u: usize, d: usize, n: usize, clock: crate::fx::Clock) {
-        let g = &self.gbuf[d * MAX_BLOCK..][..n];
+    fn channel_fx_on(unit: &mut crate::fx::FxUnit, tmp: &mut [f32], aside: &mut [f32], g: &[f32], n: usize, clock: crate::fx::Clock) {
         // The fader decides what goes into an effect; these two bring a sound of their own, and follow it themselves.
-        let own = matches!(self.fx[u].kind, crate::fx::FxKind::Noise | crate::fx::FxKind::Mobius) && g.iter().any(|&g| g != 1.0);
+        let own = matches!(unit.kind, crate::fx::FxKind::Noise | crate::fx::FxKind::Mobius) && g.iter().any(|&g| g != 1.0);
         if own {
-            self.aside[..2 * n].copy_from_slice(&self.tmp[..2 * n]);
+            aside[..2 * n].copy_from_slice(&tmp[..2 * n]);
         }
-        self.fx[u].process(&mut self.tmp[..2 * n], n, clock);
-        self.fx[u].in_lane = false;
+        unit.process(&mut tmp[..2 * n], n, clock);
+        unit.in_lane = false;
         if own {
-            for ((y, x), g) in self.tmp[..2 * n].chunks_exact_mut(2).zip(self.aside.chunks_exact(2)).zip(g) {
+            for ((y, x), g) in tmp[..2 * n].chunks_exact_mut(2).zip(aside[..2 * n].chunks_exact(2)).zip(g) {
                 y[0] = x[0] + (y[0] - x[0]) * g;
                 y[1] = x[1] + (y[1] - x[1]) * g;
             }
@@ -2300,34 +2321,46 @@ impl Core {
 
     /// [fx] What the faders took from the tails of stem effects (`fx::stem_tail`), through each channel's EQ and filters,
     /// into the master.
-    fn stem_tails(&mut self, n: usize, bypass: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn stem_tails_with(
+        decks: &mut [Deck; DECKS],
+        tails: &mut [crate::fx::StemTail; crate::fx::FX_UNITS],
+        fx: &[crate::fx::FxUnit; crate::fx::FX_UNITS],
+        side: &mut [f32],
+        side_dj: &mut [crate::djfilter::DjFilter; DECKS],
+        side_left: &mut [usize; DECKS],
+        mixbus: &mut [f32],
+        sr: u32,
+        n: usize,
+        bypass: bool,
+    ) {
         for d in 0..DECKS {
             let here = |t: &crate::fx::StemTail, u: &crate::fx::FxUnit| t.on && u.channel as usize == d;
-            let losing = self.tails.iter().zip(&self.fx).any(|(t, u)| here(t, u) && t.losing);
+            let losing = tails.iter().zip(fx.iter()).any(|(t, u)| here(t, u) && t.losing);
             if losing {
-                self.side_left[d] = self.sr as usize / 5; // (the filters ring a little longer)
-            } else if self.side_left[d] == 0 && !self.tails.iter().zip(&self.fx).any(|(t, u)| here(t, u)) {
+                side_left[d] = sr as usize / 5; // (the filters ring a little longer)
+            } else if side_left[d] == 0 && !tails.iter().zip(fx.iter()).any(|(t, u)| here(t, u)) {
                 continue;
             }
-            self.side[..2 * n].fill(0.0);
-            let (wait, speed) = self.decks[d].lane_lead();
-            for (t, u) in self.tails.iter_mut().zip(&self.fx) {
+            side[..2 * n].fill(0.0);
+            let (wait, speed) = decks[d].lane_lead();
+            for (t, u) in tails.iter_mut().zip(fx.iter()) {
                 if t.on && u.channel as usize == d {
-                    t.finish(&mut self.side[..2 * n], n, wait, speed);
+                    t.finish(&mut side[..2 * n], n, wait, speed);
                 }
             }
-            if self.side_left[d] == 0 {
+            if side_left[d] == 0 {
                 continue;
             }
-            self.decks[d].side_eq(&mut self.side[..2 * n]);
-            for x in self.side[..2 * n].chunks_mut(2 * crate::dsp::EQ_BLOCK) {
-                self.side_dj[d].process(x);
+            decks[d].side_eq(&mut side[..2 * n]);
+            for x in side[..2 * n].chunks_mut(2 * crate::dsp::EQ_BLOCK) {
+                side_dj[d].process(x);
             }
-            crate::simd::add(&mut self.mixbus[..2 * n], &self.side[..2 * n]);
-            self.side_left[d] = if bypass { 0 } else { self.side_left[d].saturating_sub(n) };
-            if self.side_left[d] == 0 {
-                self.decks[d].side_settle();
-                self.side_dj[d].settle();
+            crate::simd::add(&mut mixbus[..2 * n], &side[..2 * n]);
+            side_left[d] = if bypass { 0 } else { side_left[d].saturating_sub(n) };
+            if side_left[d] == 0 {
+                decks[d].side_settle();
+                side_dj[d].settle();
             }
         }
     }
@@ -2336,7 +2369,7 @@ impl Core {
         let mut s = self.decks[d].snap();
         s.master = self.master == Some(d);
         s.key_sync = self.key_sync[d];
-        s.xf_assign = self.xf_assign[d] as u8;
+        s.xf_assign = self.gains.xf_assign[d] as u8;
         s.sync_error_ms = if s.synced { self.lock[d].err * 1000.0 } else { f64::NAN };
         s.fx_path = self.fx_path(d); // [fx]
         s
@@ -2349,8 +2382,8 @@ impl Core {
             let s = unit.snap();
             let here = s.channel as usize == d
                 || s.channel == crate::fx::MASTER
-                || (s.channel == crate::fx::CF_A && self.xf_assign[d] == XfSide::A)
-                || (s.channel == crate::fx::CF_B && self.xf_assign[d] == XfSide::B);
+                || (s.channel == crate::fx::CF_A && self.gains.xf_assign[d] == XfSide::A)
+                || (s.channel == crate::fx::CF_B && self.gains.xf_assign[d] == XfSide::B);
             if here && s.active && !s.needs_stems {
                 p.units[u] = Some((s.kind, s.part, s.channel == crate::fx::MASTER));
             }
@@ -2387,7 +2420,7 @@ impl Core {
         // (The snapshot's positions are the end of this buffer; the device plays its start in `latency`.)
         let lag = self.latency.map(|s| s * self.sr as f64 + rendered as f64);
         self.heard.update(self.frames_total, rendered, lag, self.output_delay(), &mut decks);
-        let snap = Snapshot {
+        let mut snap = Snapshot {
             decks,
             master: self.master.map(|m| m as i8).unwrap_or(-1),
             crossfader: self.crossfader,
@@ -2426,7 +2459,22 @@ impl Core {
             meters: self.meters.snap(),
             knobs: self.knob_snap(),
             sampler: self.sampler.snap(),
+            auto_cue: self.auto_cue,
         };
+        for d in 0..DECKS {
+            if self.decks[d].loaded() && !self.decks[d].playing && self.decks[d].preview {
+                snap.decks[d].rules_bits = crate::domain::TransportState::Previewing as u8;
+            }
+        }
+        for d in 0..DECKS {
+            let mut r = crate::domain::eval_deck(&snap, d);
+            if self.decks[d].loaded() && !self.decks[d].playing && self.decks[d].preview {
+                r.transport = crate::domain::TransportState::Previewing;
+            }
+            let (bits, blocker) = crate::domain::pack_deck_rules(r);
+            snap.decks[d].rules_bits = bits;
+            snap.decks[d].master_blocker = blocker;
+        }
         self.snap_seq.write(snap);
         self.snap_in.write(snap);
         // [zerocopy] the resolved frame into the UI's shared region: one seqlock attempt for the load

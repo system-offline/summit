@@ -5,13 +5,14 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use perform_engine::command::{AutoCueMode, XfSide};
+use perform_engine::command::XfSide;
 use perform_engine::controller::map::ControllerMap;
 use perform_engine::controller::rekordbox;
 use perform_engine::controller_sim::{LedState, MidiPort, Script, VirtualAzPort};
 use perform_engine::fx::FxKind;
 use perform_engine::state::Snapshot;
-use perform_engine::xdjaz_map::{rel_twos, AzMapper, CtlEvent, PadMode, PAD_ON};
+use perform_engine::xdjaz_map::{rel_twos, AzMapper, CtlEvent, PadMode};
+use perform_engine::xdjaz_spec::{LOAD_DEFAULT, PAD_FX_ON};
 use perform_engine::{Command, Engine, OutputConfig, Track};
 
 const SR: u32 = 44_100;
@@ -164,10 +165,9 @@ fn browser_zoom_autocue_load_double_and_mixer_faders() {
         assert!(m.events.is_empty(), "unsupported browser buttons ch {ch}");
     }
 
-    // AutoCue toggle on decks 1..4.
+    // AutoCue cycle on decks 1..4.
     for d in 0..4u8 {
-        assert_eq!(m.feed(&[0x90 | d, 0x34, 0x7F], &s), vec![Command::AutoCue { mode: AutoCueMode::FirstAudio }]);
-        assert_eq!(m.feed(&[0x90 | d, 0x34, 0x7F], &s), vec![Command::AutoCue { mode: AutoCueMode::Off }]);
+        assert_eq!(m.feed(&[0x90 | d, 0x34, 0x7F], &s), vec![Command::CycleAutoCue]);
     }
 
     // Load single click vs double-click instant double (deterministic timestamps).
@@ -183,10 +183,10 @@ fn browser_zoom_autocue_load_double_and_mixer_faders() {
     m.feed_at(&[0x90, 0x51, 0x7F], &s, 1.9);
     assert_eq!(m.events, vec![CtlEvent::InstantDouble { deck: 0, from: 1 }]);
     assert_eq!(m.doubles, vec![(0, 1)]);
-    // Load LED mirrors LoadedIndicator.
-    assert!(m.leds(&s, false).contains(&(0x90, 0x51, 0x7F)));
+    // Load LED always emits LOAD_DEFAULT (0x7F).
+    assert!(m.leds(&s, false).contains(&(0x90, 0x51, LOAD_DEFAULT)));
     s.decks[0].loaded = false;
-    assert!(m.leds(&s, false).contains(&(0x90, 0x51, 0x00)));
+    assert!(m.leds(&s, false).contains(&(0x90, 0x51, LOAD_DEFAULT)));
     s.decks[0].loaded = true;
 
     // Crossfader and channel faders when paused (immediate control).
@@ -257,7 +257,7 @@ fn pad_modes_fx_banks_pages_leds_and_parameter_shift() {
     let leds = m.leds(&s, false);
     assert!(leds.contains(&(0x99, 0x1B, 0x7F)), "PAD FX2 bank LED lit");
     assert!(leds.contains(&(0x99, 0x08, 0x00)), "PAD FX1 bank LED off");
-    assert!(leds.contains(&(0x95, 0x07, PAD_ON)), "PAD FX2 page 2 pad 1 lit");
+    assert!(leds.contains(&(0x95, 0x07, PAD_FX_ON)), "PAD FX2 page 2 pad 1 lit");
 
     // Switch back to PAD FX1 page 1 and verify pad 1 (echo 0.25) lights.
     let _ = m.feed(&[0x99, 0x08, 0x7F, 0x99, 0x2E, 0x7F], &s);
@@ -266,7 +266,7 @@ fn pad_modes_fx_banks_pages_leds_and_parameter_shift() {
     fx.beats = 0.25;
     let leds = m.leds(&s, false);
     assert!(leds.contains(&(0x99, 0x08, 0x7F)), "PAD FX1 bank LED lit");
-    assert!(leds.contains(&(0x95, 0x04, PAD_ON)), "PAD FX1 page 1 pad 1 lit");
+    assert!(leds.contains(&(0x95, 0x04, PAD_FX_ON)), "PAD FX1 page 1 pad 1 lit");
 
     // Beat Jump Parameter1Left (0x99 0x30) / Parameter1Right (0x99 0x43) halve/double jump pads.
     assert_eq!(m.feed(&[0x95, 0x09, 0x7F], &s), vec![Command::BeatJump { deck: 0, beats: -1.0 }]);

@@ -190,6 +190,7 @@ import SwiftUI
         }
     }
     private var defaultsToken: NSObjectProtocol?
+    private let practiceNotes = NoteObservers()
     private(set) var active = false
     /// [r31] Changed on another screen (Library's tag panel): follows at idle, not in the frame that opened that panel.
     private var prefsStale = false
@@ -358,6 +359,13 @@ import SwiftUI
             // A store saving off the main thread posts there: hop (aklower's FX strip trapped on that).
             if Thread.isMainThread { MainActor.assumeIsolated { self?.prefsChanged() } }
             else { ShellRunLoop.next { self?.prefsChanged() } }
+        }
+        practiceNotes.on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.active { self.detailView?.practiceModeChanged() }
+                else { self.dirty = true }
+            }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -882,6 +890,12 @@ import SwiftUI
 
     func playingChanged() { if mode == .playlist { updateTable() } }
 
+    func practiceModeChanged() {
+        configureHeader()
+        configureRest()
+        needsLayout = true
+    }
+
     var prefsDiffer: Bool { TagPanelPrefs.state.open != tagOpen || TagPanelPrefs.state.width != tagWidth || BrowseModel.shared.showTags != showTags }
     func defaultsChanged() {
         let open = TagPanelPrefs.state.open
@@ -934,7 +948,7 @@ import SwiftUI
         let st = PlaylistLogic.stats(tracks)
         var parts = [PLS.nTracks(st.count)]
         if st.seconds > 0 { parts.append(PlaylistLogic.duration(st.seconds)) }
-        if let b = st.bpm { parts.append(b.lowerBound == b.upperBound ? "\(b.lowerBound) BPM" : "\(b.lowerBound)–\(b.upperBound) BPM") }
+        if let b = st.bpm { parts.append(PracticeMode.shared.enabled ? "\(PracticeMode.placeholder) BPM" : (b.lowerBound == b.upperBound ? "\(b.lowerBound) BPM" : "\(b.lowerBound)–\(b.upperBound) BPM")) }
         for (i, l) in stats.enumerated() {
             l.isHidden = i >= parts.count
             if i < parts.count { l.stringValue = parts[i] }
@@ -1177,7 +1191,8 @@ import SwiftUI
         }
         if offMap > 0 { out.append(L("plOffMap", ["n": offMap.formatted()])) }
         if let p = shown.summit, p.isSmart {   // [library] the rules as a sentence, and what smart means
-            out.insert(p.smartRules.sentence(title: { [library] in library.track(id: $0)?.title }), at: 0)
+            let sentence = p.smartRules.sentence(title: { [library] in library.track(id: $0)?.title })
+            out.insert(PracticeMode.shared.enabled ? PlaylistDetail.maskBPM(in: sentence) : sentence, at: 0)
             out.append(SmartS.hint)
         }
         return out

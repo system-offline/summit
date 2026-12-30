@@ -30,6 +30,7 @@ enum MainMenu {
             std("About Summit", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
             .separator(),
             item("Settings…", ",") { MixGuard.openSettings(model) },
+            PracticeModeMenuItem(),
             .separator(),
             std("Hide Summit", #selector(NSApplication.hide(_:)), "h"),
             std("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
@@ -96,6 +97,7 @@ enum MainMenu {
             item("Volume Down", String(UnicodeScalar(NSDownArrowFunctionKey)!)) { p.volume = max(0, p.volume - 0.1) },
             .separator(),
             item(GigCheckPanel.menu, "g", [.command, .shift]) { GigCheckPanel.shared.open(model) },   // [swshell]
+            item(PerformTelemetryPanel.menu, "d", [.command, .option]) { PerformTelemetryPanel.shared.open(model) },
             item(TonightPanel.menu, "") { TonightPanel.shared.open(model) },
             item(Beat1S.menu) { Beat1Window.shared.open(core: GridEditorWindows.shared.core) },   // [onebar]
             .separator(),
@@ -149,5 +151,38 @@ private extension NSMenuItem {
         a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
         attributedTitle = a
         return self
+    }
+}
+
+@MainActor private final class PracticeModeMenuItem: NSMenuItem {
+    private nonisolated(unsafe) var observer: NSObjectProtocol?
+
+    init() {
+        super.init(title: "Practice Mode (Hide BPM)", action: #selector(toggle), keyEquivalent: "p")
+        keyEquivalentModifierMask = [.command, .shift]
+        target = self
+        state = PracticeMode.shared.enabled ? .on : .off
+        observer = NotificationCenter.default.addObserver(
+            forName: PracticeMode.changedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.state = PracticeMode.shared.enabled ? .on : .off
+            }
+        }
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    @objc private func toggle() {
+        MainActor.assumeIsolated {
+            PracticeMode.shared.toggle()
+            state = PracticeMode.shared.enabled ? .on : .off
+        }
     }
 }

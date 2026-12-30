@@ -1,6 +1,7 @@
 //! Slip, and every way it meets the other transport controls. The rule: what is done to a playing deck with slip on
-//! (hand, reverse, a loop, a pause) leaves the song going on underneath; a place the DJ asks for (CUE, a hot cue, search)
-//! moves the song itself; on a stopped deck nothing goes on, so what is done there stays.
+//! (hand, reverse, a loop) leaves the song going on underneath; PAUSE stops normally and settles slip (XDJ-AZ rule);
+//! a place the DJ asks for (CUE, a hot cue, search) moves the song itself; on a stopped deck nothing goes on, so what
+//! is done there stays.
 mod common;
 use common::*;
 use perform_engine::command::{HotcueAction, JogMode};
@@ -150,8 +151,17 @@ fn a_place_asked_for_in_a_slip_action_counts_after_it() {
                 let before = pos(&mut h);
                 go(&mut c, &mut h, 0.5, off[a]);
                 let what = format!("slip {slipping}, action {a}, {jump:?}");
-                // SLIP REVERSE slips whatever SLIP is; a loop that doesn't hold the place is over at once.
-                let want = if slipping || a == 3 || a == 2 { 40.9 } else { before + 0.5 };
+                let want = if slipping && matches!(jump, Hotcue { .. }) {
+                    // XDJ-AZ Slip + Hot Cue holds the slip shadow until Hot Cue is released.
+                    let s = snap(&mut h).decks[0];
+                    assert!(!s.slip_position.is_nan(), "{what}: slip shadow should stay live while hot cue is held");
+                    go(&mut c, &mut h, 0.2, &[hot(HotcueAction::Release, None)]);
+                    22.8
+                } else if slipping || a == 3 || a == 2 {
+                    40.9
+                } else {
+                    before + 0.5
+                };
                 near(pos(&mut h), want, &what);
             }
             // CUE: back to the cue point (20 s) and stopped there, whatever ends afterwards.
@@ -170,18 +180,19 @@ fn a_place_asked_for_in_a_slip_action_counts_after_it() {
 }
 
 #[test]
-fn a_slip_pause_goes_on_from_where_the_song_would_be() {
+fn a_pause_under_slip_stops_and_settles_slip() {
     let (mut c, mut h) = one(5.0);
     go(&mut c, &mut h, 1.0, &[slip(true), Play { deck: 0 }]);
     go(&mut c, &mut h, 2.0, &[Pause { deck: 0 }]);
+    assert!(snap(&mut h).decks[0].slip_position.is_nan(), "slip settled on pause");
     go(&mut c, &mut h, 0.5, &[Play { deck: 0 }]);
-    near(pos(&mut h), 8.5, "PLAY after a slip pause");
+    near(pos(&mut h), 6.5, "PLAY after a pause under slip");
     // CUE set while paused: the deck is at the new cue, and plays from it.
     go(&mut c, &mut h, 1.0, &[Pause { deck: 0 }]);
     go(&mut c, &mut h, 0.1, &CUE);
     let cue = snap(&mut h).decks[0].cue_point;
     go(&mut c, &mut h, 0.5, &[Play { deck: 0 }]);
-    near(pos(&mut h), cue + 0.5, "PLAY after a cue set in a slip pause");
+    near(pos(&mut h), cue + 0.5, "PLAY after a cue set in a pause under slip");
 }
 
 #[test]

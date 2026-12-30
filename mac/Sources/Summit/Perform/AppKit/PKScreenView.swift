@@ -173,18 +173,6 @@ import SwiftUI
             pane.launchLabel = "perform pane"
             pane.ui = ui
             pane.app = state.app; pane.library = state.app?.library; pane.playlists = state.app?.playlists
-            pane.makePanel = { [weak state, weak ui, model] in
-                guard let state else { return NSView() }
-                let i = state.island(PerformControllerPanel(model: model) {
-                    guard let ui else { return }
-                    withAnimation(Tokens.smooth) {
-                        if ui.panelOverride != nil { ui.panelOverride = false }
-                        else { PKPrefs.shared.panel = PerformControllerPanelPref.Choice.closed.rawValue }
-                    }
-                })
-                i.sizingOptions = []
-                return i
-            }
             lower = pane
         }
         addSubview(lower, positioned: .below, relativeTo: zoomButtons)
