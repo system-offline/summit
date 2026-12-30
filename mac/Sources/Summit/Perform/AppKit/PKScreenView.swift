@@ -485,7 +485,7 @@ import SwiftUI
         let dense = six && W >= Self.denseWidth && !slim   // [r36] six on a full screen: the times stand beside the transport keys
         // No lanes: the whole-track waveform is twice as tall, and the row grows by that (plus a little air).
         let taller: CGFloat = lanesOn ? 0 : PKDeckView.overviewHeight(four: four, compact: compact, tall: false) + (four ? 4 : 8)
-        let rhBase: CGFloat = six && W >= Self.denseWidth ? 146 : four ? (tight ? 170 : 184) : compact ? 178 : 290
+        let rhBase: CGFloat = six && W >= Self.denseWidth ? 146 : four ? (tight ? 182 : 192) : compact ? 178 : 268
         let rhFull = rhBase + taller
         let rhSlimBase: CGFloat = six ? min(rhBase, 160) : four ? (tight ? 180 : 186) : compact ? 188 : 210
         let rh: CGFloat = slim ? (rhSlimBase + taller) : rhFull
