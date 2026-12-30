@@ -2,6 +2,32 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DIFF_REF=""
+CHECK_STAGED=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root)
+      [ $# -ge 2 ] || { echo "contract-check: --root requires a directory" >&2; exit 2; }
+      ROOT="$2"
+      shift 2
+      ;;
+    --diff)
+      [ $# -ge 2 ] || { echo "contract-check: --diff requires a git ref" >&2; exit 2; }
+      DIFF_REF="$2"
+      shift 2
+      ;;
+    --staged)
+      CHECK_STAGED=1
+      shift
+      ;;
+    *)
+      echo "usage: contract-check.sh [--root <dir>] [--diff <git-ref> | --staged]" >&2
+      exit 2
+      ;;
+  esac
+done
+
 CONTRACTS_DIR="$ROOT/docs/contracts"
 ADR_DIR="$ROOT/docs/adr"
 ERRORS=0
@@ -9,6 +35,14 @@ ERRORS=0
 fail() {
   echo "contract-check: $1" >&2
   ERRORS=$((ERRORS + 1))
+}
+
+strip_code_comments() {
+  # Strip full-line and trailing // comments (including /// and //!) while preserving line numbers.
+  awk '{
+    sub(/\/\/.*$/, "")
+    print
+  }' "$1"
 }
 
 [ -d "$CONTRACTS_DIR" ] || { fail "missing $CONTRACTS_DIR"; exit 1; }
@@ -25,6 +59,7 @@ REQUIRED_HEADINGS=(
 )
 
 for md in "$CONTRACTS_DIR"/*.md; do
+  [ -e "$md" ] || continue
   base="$(basename "$md")"
   if [ "$base" = "README.md" ] || [ "$base" = "ROLLOUT_QUEUE.md" ]; then
     continue
@@ -93,18 +128,39 @@ else
   fail "missing $PK_CONTROLS"
 fi
 
-# Static bans enforcing domain/codec/spec single sources of truth.
-if grep -rnE 'position - .*cuePoint|cue_point.*0\.02' "$ROOT/mac/Sources/Summit/Perform" "$ROOT/perform/engine/src"/xdjaz*.rs 2>/dev/null; then
-  fail "banned inline cue tolerance (use domain::is_at_cue / AT_CUE_TOL_S)"
-fi
+# Static bans enforcing domain/codec/spec single sources of truth (comments stripped so docs never false-positive).
+check_ban() {
+  local pattern="$1"
+  local msg="$2"
+  shift 2
+  local f
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    local hits
+    hits="$(strip_code_comments "$f" | grep -nE "$pattern" || true)"
+    if [ -n "$hits" ]; then
+      printf '%s\n' "$hits" | sed "s|^|$f:|" >&2
+      fail "$msg"
+    fi
+  done
+}
 
-if grep -rnE 'p\[o \+' "$ROOT/perform/xdjaz/src/sim.rs" 2>/dev/null; then
-  fail "banned raw byte indexing 'p[o +' in perform/xdjaz/src/sim.rs (use control_codec)"
-fi
+shopt -s nullglob
+PERFORM_SWIFT=("$ROOT/mac/Sources/Summit/Perform"/*.swift "$ROOT/mac/Sources/Summit/Perform"/*/*.swift "$ROOT/mac/Sources/Summit/Perform"/*/*/*.swift)
+XDJAZ_RS=("$ROOT/perform/engine/src"/xdjaz*.rs)
+shopt -u nullglob
 
-if grep -rnE 'PAD_ON.*0x7F' "$ROOT/perform/engine/src"/xdjaz*.rs 2>/dev/null; then
-  fail "banned hardcoded 'PAD_ON = 0x7F' in perform/engine/src/xdjaz*.rs (use xdjaz_spec RGB constants)"
-fi
+check_ban 'position - .*cuePoint|cue_point.*0\.02' \
+  "banned inline cue tolerance (use domain::is_at_cue / AT_CUE_TOL_S)" \
+  "${PERFORM_SWIFT[@]}" "${XDJAZ_RS[@]}"
+
+check_ban 'p\[o \+' \
+  "banned raw byte indexing 'p[o +' in perform/xdjaz/src/sim.rs (use control_codec)" \
+  "$ROOT/perform/xdjaz/src/sim.rs"
+
+check_ban 'PAD_ON.*0x7F' \
+  "banned hardcoded 'PAD_ON = 0x7F' in perform/engine/src/xdjaz*.rs (use xdjaz_spec RGB constants)" \
+  "${XDJAZ_RS[@]}"
 
 # Verify Swift PerformColors.pads and Rust xdjaz_spec::SUMMIT_HOT_CUE_RGB match.
 WAVE_RENDERER="$ROOT/mac/Sources/Summit/Perform/WaveRenderer.swift"
@@ -119,6 +175,52 @@ if [ -f "$WAVE_RENDERER" ] && [ -f "$XDJAZ_SPEC" ]; then
   fi
 else
   fail "missing $WAVE_RENDERER or $XDJAZ_SPEC for hot cue palette sync check"
+fi
+
+# Optional code-to-contract coupling check (--diff <ref> or --staged).
+if [ -n "$DIFF_REF" ] || [ "$CHECK_STAGED" -eq 1 ]; then
+  SKIP_CONTRACT=0
+  if [ -n "$DIFF_REF" ]; then
+    if ! CHANGED="$(git -C "$ROOT" diff --name-only "$DIFF_REF")"; then
+      fail "invalid --diff ref: $DIFF_REF"
+      CHANGED=""
+    fi
+    if git -C "$ROOT" log --format=%B "${DIFF_REF}..HEAD" 2>/dev/null | grep -Fq '[no-contract-change]'; then
+      SKIP_CONTRACT=1
+    fi
+  else
+    CHANGED="$(git -C "$ROOT" diff --cached --name-only || true)"
+  fi
+
+  if [ "$SKIP_CONTRACT" -eq 0 ] && [ -n "$CHANGED" ]; then
+    for md in "$CONTRACTS_DIR"/*.md; do
+      [ -e "$md" ] || continue
+      base="$(basename "$md")"
+      if [ "$base" = "README.md" ] || [ "$base" = "ROLLOUT_QUEUE.md" ]; then
+        continue
+      fi
+      doc_rel="docs/contracts/$base"
+      if printf '%s\n' "$CHANGED" | grep -Fxq "$doc_rel"; then
+        continue
+      fi
+      scope_files="$(awk '
+        /^## Scope$/ { in_sec=1; next }
+        /^## / { in_sec=0 }
+        in_sec && /^- `/ {
+          line=$0
+          sub(/^- `/, "", line)
+          sub(/`.*$/, "", line)
+          print line
+        }
+      ' "$md")"
+      while IFS= read -r rel; do
+        [ -z "$rel" ] && continue
+        if printf '%s\n' "$CHANGED" | grep -Fxq "$rel"; then
+          fail "scoped file $rel changed without updating $doc_rel (add [no-contract-change] to commit message to override)"
+        fi
+      done <<< "$scope_files"
+    done
+  fi
 fi
 
 if [ "$ERRORS" -gt 0 ]; then

@@ -71,6 +71,11 @@ fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
     m.set_external_mixer(external_mixer);
     let cmds = m.feed_at(bytes, &snap, t);
+    let is_jog_cc = bytes.len() >= 2 && matches!(bytes[0] & 0xF0, 0xB0) && (bytes[0] & 0x0F) < 4 && matches!(bytes[1], 0x21 | 0x22 | 0x26);
+    if !is_jog_cc || !cmds.is_empty() {
+        let hex = bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+        inner.output.health.record_diag("xdjaz-midi", format!("{hex} -> {} cmd", cmds.len()));
+    }
     let doubles = std::mem::take(&mut m.doubles);
     // [units] Sent under the mapper's lock, like the other units': a press can't overtake `let_go`.
     let keys: Vec<String> = cmds.iter().flat_map(crate::controller::Runner::takeover_keys).collect();
@@ -342,6 +347,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         }
         let live = s.az.is_live();
         if live && !s.was_live {
+            inner.output.health.record_diag("xdjaz", format!("session live (sessions={})", s.az.sessions));
             // (Re)started session: request control state dump, redraw screens and LEDs, and schedule a relight.
             s.shown = [None; NDECK];
             s.shown_browser = 0;
@@ -361,6 +367,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             let _ = s.az.send_midi(&protocol::DUMP_SYSEX);
         }
         if !live && s.was_live {
+            inner.output.health.record_diag("xdjaz", "session lost");
             s.ring_queue.clear();
             s.led_queue.clear();
             let_go(&inner);

@@ -18,12 +18,12 @@
 # so agents' runs and the release train used to change each other's remembered sidebar / panel widths mid-test.
 # The test helper is started through a uniquely named symlink: the domain is the process name. Removed afterwards.
 cd "$(dirname "$0")/.." || exit 1
-scratch=(); sel=(); skips=(); extra=(); conf=()
+scratch=(); scratch_dir=".build"; sel=(); skips=(); extra=(); conf=()
 [ "${SUMMIT_UIQA_OPT:-}" = 1 ] && conf=(-c release -Xswiftc -enable-testing)
 while [ $# -gt 0 ]; do
   case "$1" in
-    --scratch-path) scratch=(--scratch-path "$2"); shift 2 ;;
-    --scratch-path=*) scratch=(--scratch-path "${1#*=}"); shift ;;
+    --scratch-path) scratch=(--scratch-path "$2"); scratch_dir="$2"; shift 2 ;;
+    --scratch-path=*) scratch=(--scratch-path "${1#*=}"); scratch_dir="${1#*=}"; shift ;;
     --filter) sel+=("$1" "$2"); shift 2 ;;
     --skip) skips+=("$1" "$2"); shift 2 ;;   # applies to every shard (the release train skips known-flaky tests)
     --optimized) conf=(-c release -Xswiftc -enable-testing); shift ;;
@@ -33,12 +33,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-blog=$(mktemp "${TMPDIR:-/tmp}/summit-uiqa-build.XXXXXX")
+mkdir -p "$scratch_dir"
+blog="$scratch_dir/uiqa-build.log"
+echo "uiqa: build log at $blog"
 if ! swift build --build-tests "${conf[@]}" "${scratch[@]}" > "$blog" 2>&1; then
-  grep -E "error:" "$blog" | head -40; rm -f "$blog"
-  echo "uiqa: build failed" >&2; exit 1
+  grep -E "error:" "$blog" | head -40
+  echo "uiqa: build failed (see $blog)" >&2; exit 1
 fi
-rm -f "$blog"
 bin="$(swift build --show-bin-path "${conf[@]}" "${scratch[@]}")/SummitPackageTests.xctest/Contents/MacOS/SummitPackageTests"
 helper="$(dirname "$(xcrun --find swift)")/../libexec/swift/pm/swiftpm-testing-helper"
 [ -x "$bin" ] && [ -x "$helper" ] || { echo "uiqa: no test bundle ($bin) or testing helper ($helper)" >&2; exit 1; }

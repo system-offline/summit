@@ -41,7 +41,7 @@ A subagent knows **only** what its prompt/brief says (plus `AGENTS.md`). Every b
    - Work ONLY inside `~/summit-wt/<name>`.
    - Wrap EVERY `cargo`, `swift`, `build-engine.sh`, and `uiqa.sh` command in `~/summit-wt/.bin/heavy <command>`.
    - Use `--scratch-path .build-<name>` for Swift builds/tests.
-   - Run **targeted tests only** (`cargo test --profile fasttest -p <crate>`, `swift test --filter ...`, `scripts/uiqa.sh --filter ...`). Never run the full workspace or full UIQA suite.
+   - Run **targeted tests only** from `<worktree>/perform` or with `--manifest-path <worktree>/perform/Cargo.toml` (`cargo test --manifest-path <worktree>/perform/Cargo.toml --profile fasttest -p <crate>`, `swift test --filter ...`, `scripts/uiqa.sh --filter ...`). Pass `--optimized` (`SUMMIT_UIQA_OPT=1`) for latency-sensitive UIQA gates, and ensure AppKit targets expose `.uiAnchor(...)` identifiers. Never run the full workspace or full UIQA suite.
    - **Do NOT run `.bin/live` or `.bin/train`** (coordinator only).
 6. **Visual verification (for any UI change):**
    - Capture screenshots with `mac/scripts/snap.sh` (or test env shot vars) at 1512×982 and 1512×945, **inspect them with `read_file`**, and copy any user-facing screenshots to `~/Documents/Summit <Topic>/` (note: writing to `~/Documents/` or `git push` may require `BypassSandbox: true`).

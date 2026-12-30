@@ -37,6 +37,9 @@ pub struct HealthEvent {
     pub device: Option<String>,
 }
 
+/// Maximum lines retained in the in-memory diagnostic ring buffer (`Health::diag`).
+pub const DIAG_CAP: usize = 256;
+
 /// Shared counters. All updates from the audio thread are relaxed atomics.
 #[derive(Default)]
 pub struct Health {
@@ -73,6 +76,9 @@ pub struct Health {
     event_seq: AtomicU64,
     /// Dropouts already reported as events (the watchdog turns new ones into events).
     reported_dropouts: AtomicU64,
+    /// Always-on bounded controller MIDI and lifecycle diagnostic ring buffer (never written from RT thread).
+    diag: Mutex<VecDeque<String>>,
+    diag_seq: AtomicU64,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -106,6 +112,22 @@ impl Health {
             q.push_back(e);
             self.event_seq.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// Record a non-real-time diagnostic event (controller MIDI, session lifecycle) into the bounded ring buffer.
+    pub fn record_diag(&self, tag: &str, msg: impl Into<String>) {
+        if let Ok(mut q) = self.diag.lock() {
+            if q.len() >= DIAG_CAP {
+                q.pop_front();
+            }
+            q.push_back(format!("{tag}: {}", msg.into()));
+            self.diag_seq.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Snapshot of currently buffered diagnostic lines, oldest first.
+    pub fn recent_diag(&self) -> Vec<String> {
+        self.diag.lock().map(|q| q.iter().cloned().collect()).unwrap_or_default()
     }
 
     /// The stream went away (error, device removed, watchdog). Not real-time.
@@ -217,13 +239,48 @@ impl Health {
     }
 }
 
+/// Minimal per-deck snapshot used to log transport transitions and paused-jog stutter deltas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeckDiagSnap {
+    pub loaded: bool,
+    pub playing: bool,
+    pub at_cue: bool,
+    pub scratch: bool,
+    pub stutter_count: u64,
+}
+
 /// The rest of a log line: what was going on.
+#[derive(Default)]
 pub struct LogContext {
     pub decks_playing: usize,
     pub buffer_frames: Option<u32>,
     pub rate: Option<u32>,
     pub engine_rate: u32,
     pub device: Option<String>,
+    pub decks: [DeckDiagSnap; crate::command::DECKS],
+}
+
+/// Derive the sibling diagnostic log path (`Summit.log` -> `Summit-diag.log`).
+fn diag_log_path(path: &std::path::Path) -> std::path::PathBuf {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Summit");
+    let ext = path.extension().and_then(|s| s.to_str());
+    let name = match ext {
+        Some(ext) => format!("{stem}-diag.{ext}"),
+        None => format!("{stem}-diag"),
+    };
+    path.with_file_name(name)
+}
+
+fn append_rotated(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_MAX) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".old");
+        let _ = std::fs::rename(path, old);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(text.as_bytes());
+    }
 }
 
 /// At most one line of counters per this long (what happens in between is added up in the next line).
@@ -231,10 +288,12 @@ const LOG_EVERY: Duration = Duration::from_secs(2);
 /// Past this size the file is moved to `<name>.old` and a new one begun.
 const LOG_MAX: u64 = 4 << 20;
 
-/// Writes what went wrong with the sound to a local text file, one plain line per event. Called by the engine's
-/// housekeeping thread, never by the audio thread. A file that can't be written is no error: the counters remain.
+/// Writes what went wrong with the sound to `path`, and always-on controller MIDI, deck transport, and stutter
+/// diagnostics to the sibling `<stem>-diag.<ext>` file so audio-fault logs stay quiet during healthy playback.
+/// Called by the engine's housekeeping thread, never by the audio thread.
 pub struct HealthLog {
     path: std::path::PathBuf,
+    diag_path: std::path::PathBuf,
     seen: [u64; 5],
     seq: Option<u64>,
     pending: [u64; 5],
@@ -242,11 +301,26 @@ pub struct HealthLog {
     worst_gap_us: u64,
     hal_queries: u64,
     last: Option<Instant>,
+    diag_seq: Option<u64>,
+    last_decks: [Option<DeckDiagSnap>; crate::command::DECKS],
 }
 
 impl HealthLog {
     pub fn new(path: std::path::PathBuf) -> HealthLog {
-        HealthLog { path, seen: [0; 5], seq: None, pending: [0; 5], worst: 0, worst_gap_us: 0, hal_queries: 0, last: None }
+        let diag_path = diag_log_path(&path);
+        HealthLog {
+            path,
+            diag_path,
+            seen: [0; 5],
+            seq: None,
+            pending: [0; 5],
+            worst: 0,
+            worst_gap_us: 0,
+            hal_queries: 0,
+            last: None,
+            diag_seq: None,
+            last_decks: [None; crate::command::DECKS],
+        }
     }
 
     pub fn poll(&mut self, h: &Health, ctx: impl FnOnce() -> LogContext) {
@@ -296,32 +370,65 @@ impl HealthLog {
             lines.push(line);
             self.last = Some(Instant::now());
         }
-        if lines.is_empty() {
+
+        let mut diag_lines = Vec::new();
+        {
+            let q = h.diag.lock().unwrap_or_else(|e| e.into_inner());
+            let dseq = h.diag_seq.load(Ordering::SeqCst);
+            let prev_dseq = self.diag_seq.replace(dseq).unwrap_or(0);
+            let dnew = dseq.wrapping_sub(prev_dseq);
+            if dnew > 0 {
+                if dnew > DIAG_CAP as u64 {
+                    diag_lines.push(format!("dropped {} diagnostic line(s) (ring cap {DIAG_CAP})", dnew - DIAG_CAP as u64));
+                }
+                let take = (dnew as usize).min(q.len());
+                diag_lines.extend(q.iter().skip(q.len() - take).cloned());
+            }
+        }
+
+        let c = ctx();
+        for (d, snap) in c.decks.iter().copied().enumerate() {
+            let prev = self.last_decks[d].replace(snap);
+            if let Some(p) = prev {
+                if p != snap {
+                    let ds = snap.stutter_count.wrapping_sub(p.stutter_count);
+                    diag_lines.push(format!(
+                        "deck {} loaded={} playing={} at_cue={} scratch={} stutter=+{ds}",
+                        d + 1,
+                        snap.loaded,
+                        snap.playing,
+                        snap.at_cue,
+                        snap.scratch
+                    ));
+                }
+            }
+        }
+        if lines.is_empty() && diag_lines.is_empty() {
             return;
         }
-        let c = ctx();
-        let or = |v: Option<u32>| v.map_or("?".into(), |v| v.to_string());
-        let mut text = String::new();
-        for l in lines {
-            text += &format!(
-                "{} audio: {l}, {} deck{} playing, {} frames at {} Hz (engine {} Hz), {}\n",
-                local_time(),
-                c.decks_playing,
-                if c.decks_playing == 1 { "" } else { "s" },
-                or(c.buffer_frames),
-                or(c.rate),
-                c.engine_rate,
-                c.device.as_deref().unwrap_or("no device")
-            );
+        let ts = local_time();
+        if !lines.is_empty() {
+            let or = |v: Option<u32>| v.map_or("?".into(), |v| v.to_string());
+            let mut text = String::new();
+            for l in lines {
+                text += &format!(
+                    "{ts} audio: {l}, {} deck{} playing, {} frames at {} Hz (engine {} Hz), {}\n",
+                    c.decks_playing,
+                    if c.decks_playing == 1 { "" } else { "s" },
+                    or(c.buffer_frames),
+                    or(c.rate),
+                    c.engine_rate,
+                    c.device.as_deref().unwrap_or("no device")
+                );
+            }
+            append_rotated(&self.path, &text);
         }
-        use std::io::Write;
-        if std::fs::metadata(&self.path).is_ok_and(|m| m.len() > LOG_MAX) {
-            let mut old = self.path.clone().into_os_string();
-            old.push(".old");
-            let _ = std::fs::rename(&self.path, old);
-        }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
-            let _ = f.write_all(text.as_bytes());
+        if !diag_lines.is_empty() {
+            let mut text = String::new();
+            for l in diag_lines {
+                text += &format!("{ts} diag: {l}\n");
+            }
+            append_rotated(&self.diag_path, &text);
         }
     }
 }
@@ -497,5 +604,37 @@ mod tests {
         assert!(!h.stalled(Duration::from_millis(30)));
         std::thread::sleep(Duration::from_millis(40));
         assert!(h.stalled(Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn diag_ring_is_bounded_and_persists_to_sibling_log() {
+        let h = Health::default();
+        for i in 0..(DIAG_CAP + 10) {
+            h.record_diag("xdjaz-midi", format!("evt {i}"));
+        }
+        let recent = h.recent_diag();
+        assert_eq!(recent.len(), DIAG_CAP);
+        assert_eq!(recent[0], "xdjaz-midi: evt 10");
+        assert_eq!(recent[DIAG_CAP - 1], format!("xdjaz-midi: evt {}", DIAG_CAP + 9));
+
+        let path = std::env::temp_dir().join(format!("summit-health-diag-{}.log", std::process::id()));
+        let diag_path = diag_log_path(&path);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&diag_path);
+
+        let mut log = HealthLog::new(path.clone());
+        let mut ctx = LogContext::default();
+        log.poll(&h, || LogContext { decks: ctx.decks, ..Default::default() });
+        ctx.decks[1] = DeckDiagSnap { loaded: true, playing: false, at_cue: true, scratch: false, stutter_count: 3 };
+        log.poll(&h, || LogContext { decks: ctx.decks, ..Default::default() });
+
+        assert!(!path.exists(), "healthy diag writes must not pollute audio fault log");
+        let body = std::fs::read_to_string(&diag_path).expect("sibling diag log written");
+        assert!(body.contains("dropped 10 diagnostic line(s)"), "{body}");
+        assert!(body.contains("diag: xdjaz-midi: evt 10"), "{body}");
+        assert!(body.contains("diag: deck 2 loaded=true playing=false at_cue=true scratch=false stutter=+3"), "{body}");
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&diag_path);
     }
 }

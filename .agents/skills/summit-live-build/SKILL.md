@@ -17,8 +17,11 @@ The user wants an always-current live build in `~/Documents/Summit Live/` as soo
 3. **Never hold back an urgent fix** for unfinished work beside it.
 4. **Never overwrite `/Applications/Summit.app`** or a running copy. `.bin/live` puts each build in its own timestamped folder under `~/Documents/Summit Live/Builds/`, verifies code signing, updates the `~/Documents/Summit Live/Summit.app` symlink, prepends to `What's new.txt`, and prunes older builds (keeping the 3 newest plus any currently running).
 5. **Memory reminder:** Old live builds left running accumulate memory on this 24 GB Mac — remind the user to quit older copies if they have several open.
+6. **Live-audio exception:** When live audio or a connected DJ deck is active, skip `pkill` auto-relaunch and remind the user to quit older copies manually. Before investigating any subsequent live bug report, run `pgrep -fl "Summit.app/Contents/MacOS/Summit"` (with `BypassSandbox: true`) to confirm which build version is actually running.
 
 ## Steps
+
+Run `.bin/live`, `~/Documents/Summit Live/` reads, and `pgrep`/`pkill`/`open`/`osascript` with `BypassSandbox: true` (sandboxed `pgrep` fails with `sysmond service not found` and sandboxed reads of `~/Documents/Summit Live/` fail with `Operation not permitted`).
 
 1. Confirm the target worktree has **no uncommitted tracked changes** (`.bin/live` aborts if dirty):
    ```sh

@@ -88,6 +88,8 @@ pub struct DeckSnap {
     pub rules_bits: u8,
     pub master_blocker: i8,
     pub has_last_loop: bool,
+    /// Monotonic count of paused-jog CDJ stutter activations (diagnostics only, not in FFI).
+    pub stutter_count: u64,
 }
 
 impl DeckSnap {

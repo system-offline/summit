@@ -1259,12 +1259,25 @@ fn housekeeping(inner: Arc<Inner>) {
         if let Some(log) = inner.health_log.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             log.poll(&inner.output.health, || {
                 let i = inner.output.info.lock().unwrap_or_else(|e| e.into_inner());
+                let snap = inner.snapshot();
+                let mut decks = [crate::health::DeckDiagSnap::default(); crate::command::DECKS];
+                for (d, ds) in decks.iter_mut().enumerate() {
+                    let s = &snap.decks[d];
+                    *ds = crate::health::DeckDiagSnap {
+                        loaded: s.loaded,
+                        playing: s.playing,
+                        at_cue: s.at_cue,
+                        scratch: s.scratch,
+                        stutter_count: s.stutter_count,
+                    };
+                }
                 crate::health::LogContext {
-                    decks_playing: inner.snapshot().decks.iter().filter(|d| d.playing).count(),
+                    decks_playing: snap.decks.iter().filter(|d| d.playing).count(),
                     buffer_frames: i.buffer_frames,
                     rate: i.device_sample_rate,
                     engine_rate: inner.sr,
                     device: i.device.clone(),
+                    decks,
                 }
             });
         }

@@ -234,6 +234,7 @@ pub struct Deck {
     stutter_xf_left: usize,
     stutter_xf_len: usize,
     stutter_active: bool,
+    stutter_count: u64,
     pub loop_: Option<(f64, f64)>,
     pub loop_beats: f64,
     /// Manual loop: in point set by LOOP IN, waiting for LOOP OUT.
@@ -743,6 +744,7 @@ impl Deck {
             stutter_xf_left: 0,
             stutter_xf_len: ((0.002 * sample_rate as f64) as usize).max(1),
             stutter_active: false,
+            stutter_count: 0,
             loop_in_mark: None,
             loop_adjust: None,
             last_loop: None,
@@ -1715,6 +1717,7 @@ impl Deck {
             this.stutter_anchor = new_pos;
             this.stutter_ttl = 0.08 * this.sr;
             this.stutter_active = true;
+            this.stutter_count = this.stutter_count.wrapping_add(1);
             this.vel = 0.0;
             this.vel_prev = 0.0;
             this.ramp_t = 0.0;
@@ -4548,6 +4551,7 @@ impl Deck {
             rules_bits: 0,
             master_blocker: -1,
             has_last_loop: self.last_loop.is_some(),
+            stutter_count: self.stutter_count,
         }
     }
 }
