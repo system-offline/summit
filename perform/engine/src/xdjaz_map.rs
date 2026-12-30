@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 
 use serde::Serialize;
 
-use crate::command::{Command, HotcueAction, JogMode, MemoryAction};
+use crate::command::{AutoCueMode, Command, HotcueAction, JogMode, MemoryAction, XfSide};
 use crate::controller::runner::{widen, LoopPads};
 use crate::controller::takeover::{self, Move, Takeover};
 
@@ -50,6 +50,8 @@ pub const PAD_LOOP_BEATS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0]
 pub const PAD_KEY_SHIFT: [f64; 8] = [1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0];
 /// How near the tempo fader comes to the tempo in use to take over (as `controller::map::Options::pitch_takeover`).
 const TEMPO_PICKUP: f64 = 0.05;
+/// How near a channel fader or crossfader comes to the value in use to take over.
+const FADER_PICKUP: f64 = 0.05;
 /// Pad LED value when lit.
 pub const PAD_ON: u8 = 0x7F;
 /// Needle search works only while the deck is paused (CDJ needle lock). Tunable.
@@ -113,12 +115,20 @@ pub struct AzMapper {
     pub vinyl: [bool; DECKS],
     touch: [bool; DECKS],
     pub pad_mode: [PadMode; DECKS],
+    pad_fx_bank: [u8; DECKS],
+    pad_fx_page: [u8; DECKS],
+    jump_shift: [i8; DECKS],
+    auto_cue: AutoCueMode,
+    loaded_at: Option<(u8, f64)>,
+    epoch: Option<std::time::Instant>,
     /// What lets go of each pad held down, whatever SHIFT and the pad mode are by then.
     pad_down: [[Option<Command>; 8]; DECKS],
     tempo_msb: [Option<u8>; DECKS],
     needle_msb: [Option<u8>; DECKS],
     /// The tempo faders' soft takeover, and those the app shows as waiting.
     takeover: [Option<Takeover>; DECKS],
+    vol_takeover: [Option<Takeover>; DECKS],
+    xf_takeover: Option<Takeover>,
     told: Vec<String>,
     loops: LoopPads,
     /// Host time of the message being mapped (seconds, 0 = unknown).
@@ -146,6 +156,15 @@ pub fn rel40(v: u8) -> f64 {
     v as f64 - 64.0
 }
 
+/// Relative rotary encoder value in 7-bit two's complement (0x01 = +1, 0x7F = −1).
+pub fn rel_twos(v: u8) -> i32 {
+    if v < 0x40 {
+        v as i32
+    } else {
+        v as i32 - 128
+    }
+}
+
 impl AzMapper {
     pub fn new() -> AzMapper {
         AzMapper { vinyl: [true; DECKS], ..Default::default() }
@@ -154,6 +173,12 @@ impl AzMapper {
     pub fn reset_connection(&mut self) {
         self.pad_down = Default::default();
         self.takeover = [None; DECKS];
+        self.vol_takeover = [None; DECKS];
+        self.xf_takeover = None;
+        self.loaded_at = None;
+        self.jump_shift = [0; DECKS];
+        self.pad_fx_bank = [0; DECKS];
+        self.pad_fx_page = [0; DECKS];
         takeover::tell_none(&mut self.events, &mut self.told);
         self.loops = Default::default();
         self.running = None;
@@ -170,6 +195,10 @@ impl AzMapper {
     pub fn note_other(&mut self, key: &str) {
         if let Some(t) = key.strip_prefix("deck.pitch/").and_then(|d| self.takeover.get_mut(d.parse::<usize>().ok()?)) {
             t.get_or_insert_default().needs_pickup = true;
+        } else if let Some(t) = key.strip_prefix("deck.volume/").and_then(|d| self.vol_takeover.get_mut(d.parse::<usize>().ok()?)) {
+            t.get_or_insert_default().needs_pickup = true;
+        } else if key == "crossfader" {
+            self.xf_takeover.get_or_insert_default().needs_pickup = true;
         }
     }
 
@@ -197,6 +226,69 @@ impl AzMapper {
             return (cmds, Some("the tempo range is widened to hold the tempo".into()));
         }
         (Vec::new(), Some(format!("soft takeover: waiting (control {value:.3}, engine {:.3})", ds.pitch)))
+    }
+
+    fn volume(&mut self, deck: u8, value: f64, snap: &Snapshot) -> (Vec<Command>, Option<String>) {
+        let i = deck as usize;
+        let ds = &snap.decks[i];
+        let heard = ds.playing || ds.running;
+        let t = self.vol_takeover[i].get_or_insert(Takeover::new(heard && (ds.volume - value).abs() > FADER_PICKUP));
+        let m = Move { hw: value, engine: ds.volume, thr: FADER_PICKUP, now: self.now, seen: takeover::seen_at(snap), free: false, ignored: false, live: true };
+        let ok = t.takes(&m);
+        takeover::tell(&mut self.events, &mut self.told, &format!("deck.volume/{deck}"), deck, (!ok).then_some(value), ds.volume);
+        if ok {
+            (vec![Command::Volume { deck, value }], None)
+        } else {
+            (Vec::new(), Some(format!("soft takeover: waiting (control {value:.3}, engine {:.3})", ds.volume)))
+        }
+    }
+
+    fn crossfader(&mut self, value: f64, snap: &Snapshot) -> (Vec<Command>, Option<String>) {
+        let heard = snap.decks.iter().take(DECKS).any(|d| d.playing || d.running);
+        let t = self.xf_takeover.get_or_insert(Takeover::new(heard && (snap.crossfader - value).abs() > FADER_PICKUP));
+        let m = Move { hw: value, engine: snap.crossfader, thr: FADER_PICKUP, now: self.now, seen: takeover::seen_at(snap), free: false, ignored: false, live: true };
+        let ok = t.takes(&m);
+        takeover::tell(&mut self.events, &mut self.told, "crossfader", 0, (!ok).then_some(value), snap.crossfader);
+        if ok {
+            (vec![Command::Crossfader { value }], None)
+        } else {
+            (Vec::new(), Some(format!("soft takeover: waiting (control {value:.3}, engine {:.3})", snap.crossfader)))
+        }
+    }
+
+    fn emit_pad_mode(&mut self, deck: u8, mode: PadMode) {
+        let i = deck as usize;
+        self.pad_mode[i] = mode;
+        let name = match mode {
+            PadMode::HotCue => "hot_cue",
+            PadMode::BeatLoop => "beat_loop",
+            PadMode::PadFx if self.pad_fx_bank[i] == 0 => "pad_fx1",
+            PadMode::PadFx => "pad_fx2",
+            PadMode::BeatJump => "beat_jump",
+            PadMode::Stems => "stems",
+            PadMode::KeyShift => "key_shift",
+            PadMode::Sampler => "sampler",
+            PadMode::Keyboard => return,
+        };
+        self.events.push(CtlEvent::PadMode { deck, mode: name.into() });
+    }
+
+    fn instant_double(&mut self, deck: u8, snap: &Snapshot, reason: &str) -> (Vec<Command>, Option<String>) {
+        let ds = &snap.decks[deck as usize];
+        // From the master deck, else the paired deck (1↔2, 3↔4).
+        let from = match snap.master {
+            m if m >= 0 && m as u8 != deck && snap.decks[m as usize].loaded => m as u8,
+            _ => deck ^ 1,
+        };
+        if !snap.decks[from as usize].loaded {
+            return (Vec::new(), Some(format!("{reason}: instant double, but the other deck is empty")));
+        }
+        if ds.playing {
+            return (Vec::new(), Some(format!("{reason}: instant double refused, this deck is playing")));
+        }
+        self.events.push(CtlEvent::InstantDouble { deck, from });
+        self.doubles.push((deck, from));
+        (Vec::new(), Some(format!("{reason}: instant double from deck {}", from + 1)))
     }
 
     /// A pad or button for a loop of `beats`: the one that started the loop ends it, however long it is by now.
@@ -379,22 +471,7 @@ impl AzMapper {
                         self.note_other(&format!("deck.pitch/{deck}"));
                         one(Command::SyncMode { deck, on: !ds.synced })
                     }
-                    0x47 => {
-                        // From the master deck, else the paired deck (1↔2, 3↔4).
-                        let from = match snap.master {
-                            m if m >= 0 && m as u8 != deck && snap.decks[m as usize].loaded => m as u8,
-                            _ => deck ^ 1,
-                        };
-                        if !snap.decks[from as usize].loaded {
-                            return none("sync held: instant double, but the other deck is empty");
-                        }
-                        if ds.playing {
-                            return none("sync held: instant double refused, this deck is playing");
-                        }
-                        self.events.push(CtlEvent::InstantDouble { deck, from });
-                        self.doubles.push((deck, from));
-                        (Vec::new(), Some(format!("sync held: instant double from deck {}", from + 1)))
-                    }
+                    0x47 => self.instant_double(deck, snap, "sync held"),
                     0x1E => one(Command::Master { deck }),
                     0x14 => one(Command::KeySync { deck, on: !ds.key_sync }),
                     0x11 => one(Command::Keylock { deck, on: !ds.keylock }),
@@ -454,12 +531,33 @@ impl AzMapper {
                         self.events.push(CtlEvent::NextTrack { deck });
                         none("track search forward: next track (app)")
                     }
+                    0x34 => {
+                        self.auto_cue = if self.auto_cue == AutoCueMode::Off { AutoCueMode::FirstAudio } else { AutoCueMode::Off };
+                        let note = if self.auto_cue == AutoCueMode::FirstAudio { "auto cue: first audio" } else { "auto cue: off" };
+                        (vec![Command::AutoCue { mode: self.auto_cue }], Some(note.into()))
+                    }
                     0x51 => {
+                        let now = if self.now > 0.0 {
+                            self.now
+                        } else {
+                            self.epoch.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64()
+                        };
+                        let twice = self.loaded_at.replace((deck, now)).is_some_and(|(p, t)| p == deck && (now - t) >= 0.0 && (now - t) < 0.5);
+                        if twice && !ds.playing {
+                            let from = match snap.master {
+                                m if m >= 0 && m as u8 != deck && snap.decks[m as usize].loaded => m as u8,
+                                _ => deck ^ 1,
+                            };
+                            if snap.decks[from as usize].loaded {
+                                self.loaded_at = None;
+                                return self.instant_double(deck, snap, "load double-click");
+                            }
+                        }
                         self.events.push(CtlEvent::Load { deck });
                         none("load (app)")
                     }
                     0x22..=0x29 => {
-                        self.pad_mode[i] = match d1 {
+                        let mode = match d1 {
                             0x22 => PadMode::HotCue,
                             0x23 => PadMode::BeatLoop,
                             0x24 => PadMode::PadFx,
@@ -469,14 +567,31 @@ impl AzMapper {
                             0x28 => PadMode::KeyShift,
                             _ => PadMode::Sampler,
                         };
+                        self.emit_pad_mode(deck, mode);
                         (Vec::new(), Some(format!("pad mode {:?}", self.pad_mode[i])))
                     }
+                    0x33 | 0x61 if ch == 0 => {
+                        self.events.push(CtlEvent::BrowsePress);
+                        none("browse press (app)")
+                    }
+                    0x32 if ch == 0 => {
+                        self.events.push(CtlEvent::Back);
+                        none("back (app)")
+                    }
+                    0x5F if ch == 0 => {
+                        self.events.push(CtlEvent::BrowsePress);
+                        none("area (back + shift): toggle browser view (app)")
+                    }
+                    0x30 if ch == 0 => none("tag track (not supported in Summit)"),
+                    0x62 if ch == 0 => none("related tracks (not supported in Summit)"),
+                    0x31 | 0x5D if ch == 0 => none("track filter (not supported in Summit)"),
                     0x15 => none("deck select state"),
                     _ => none("unmapped deck button"),
                 }
             }
             (0x80 | 0x90, 5..=12) => {
                 let deck = (ch - 5) % 4;
+                let i = deck as usize;
                 let pad = (d1 / 0x13) as usize + if ch >= 9 { 4 } else { 0 };
                 let off = d1 % 0x13;
                 // [build] Held in PAD FX, SHIFT + pads 1 to 4 (no function in rekordbox's file) build up over 16 beats, Lift,
@@ -485,9 +600,41 @@ impl AzMapper {
                     let kind = crate::fx::BuildKind::ALL[pad];
                     return (vec![Command::BuildSelect { kind }, Command::BuildHold { deck, beats: 16.0 }], Some(format!("build: {}", kind.name())));
                 }
+                if off == 0x08 && pad >= 4 && press {
+                    return match pad {
+                        4 => {
+                            self.pad_fx_bank[i] = 0;
+                            self.emit_pad_mode(deck, PadMode::PadFx);
+                            none("pad FX1 bank")
+                        }
+                        5 => {
+                            self.pad_fx_bank[i] = 1;
+                            self.emit_pad_mode(deck, PadMode::PadFx);
+                            none("pad FX2 bank")
+                        }
+                        6 => {
+                            self.pad_fx_page[i] = 0;
+                            none("pad FX page 1 (slots 1-8)")
+                        }
+                        _ => {
+                            self.pad_fx_page[i] = 1;
+                            none("pad FX page 2 (slots 9-16)")
+                        }
+                    };
+                }
                 if (0x04..=0x07).contains(&off) && pad < 8 {
                     // [fx] PAD FX1 / FX2 (slots 1–8, 9–16): the effect plays while the pad is held.
-                    let bank = if off <= 0x05 { &crate::controller::rekordbox::PAD_FX1 } else { &crate::controller::rekordbox::PAD_FX2 };
+                    let bank_idx = if off <= 0x05 { 0 } else { 1 };
+                    if press {
+                        let page = off % 2;
+                        let mode_changed = self.pad_mode[i] != PadMode::PadFx || self.pad_fx_bank[i] != bank_idx;
+                        self.pad_fx_bank[i] = bank_idx;
+                        self.pad_fx_page[i] = page;
+                        if mode_changed {
+                            self.emit_pad_mode(deck, PadMode::PadFx);
+                        }
+                    }
+                    let bank = if bank_idx == 0 { &crate::controller::rekordbox::PAD_FX1 } else { &crate::controller::rekordbox::PAD_FX2 };
                     let slot = pad + if off % 2 == 1 { 8 } else { 0 };
                     let (name, beats) = bank[slot];
                     let Ok(kind) = serde_json::from_value::<crate::fx::FxKind>(serde_json::Value::String(name.into())) else {
@@ -526,12 +673,36 @@ impl AzMapper {
                         Some("shift + pad: delete hot cue".into()),
                     ),
                     0x02 | 0x03 => one(self.loop_pad(deck, PAD_LOOP_BEATS[pad], snap)),
-                    0x09 => one(Command::BeatJump { deck, beats: PAD_JUMP_BEATS[pad] }),
+                    0x09 => {
+                        let scale = 2.0_f64.powi(self.jump_shift[i] as i32);
+                        one(Command::BeatJump { deck, beats: PAD_JUMP_BEATS[pad] * scale })
+                    }
+                    0x0A => match pad {
+                        6 => {
+                            self.jump_shift[i] = (self.jump_shift[i] - 1).max(-4);
+                            let lo = 2.0_f64.powi(self.jump_shift[i] as i32);
+                            none(&format!("beat jump page: {}..{} beats", lo, 8.0 * lo))
+                        }
+                        7 => {
+                            self.jump_shift[i] = (self.jump_shift[i] + 1).min(3);
+                            let lo = 2.0_f64.powi(self.jump_shift[i] as i32);
+                            none(&format!("beat jump page: {}..{} beats", lo, 8.0 * lo))
+                        }
+                        _ => {
+                            let scale = 2.0_f64.powi(self.jump_shift[i] as i32);
+                            one(Command::BeatJump { deck, beats: PAD_JUMP_BEATS[pad] * scale })
+                        }
+                    },
                     0x0F => {
                         let s = PAD_KEY_SHIFT[pad];
                         let s = if (ds.key_shift - s).abs() < 1e-6 { 0.0 } else { s };
                         one(Command::KeyShift { deck, semitones: s })
                     }
+                    0x10 => match pad {
+                        6 => one(Command::KeyShift { deck, semitones: (ds.key_shift - 1.0).clamp(-12.0, 12.0) }),
+                        7 => one(Command::KeyShift { deck, semitones: (ds.key_shift + 1.0).clamp(-12.0, 12.0) }),
+                        _ => (vec![Command::KeyShift { deck, semitones: 0.0 }], Some("key shift reset".into())),
+                    },
                     0x08 => none("pad FX: shift + pad (unmapped)"),
                     0x0B | 0x0C => none("keyboard: not in the engine yet"),
                     0x0D | 0x0E if pad == PAD_STEMS_MODE => {
@@ -568,6 +739,13 @@ impl AzMapper {
                         self.events.push(CtlEvent::Back);
                         none("back (app)")
                     }
+                    0x5F => {
+                        self.events.push(CtlEvent::BrowsePress);
+                        none("area (back + shift): toggle browser view (app)")
+                    }
+                    0x30 => none("tag track (not supported in Summit)"),
+                    0x62 => none("related tracks (not supported in Summit)"),
+                    0x31 | 0x5D => none("track filter (not supported in Summit)"),
                     _ => none("unmapped browser/mixer button"),
                 }
             }
@@ -622,15 +800,54 @@ impl AzMapper {
                         let v = (((msb as u16) << 7) | d2 as u16) as f64 / 16383.0;
                         (vec![Command::Seek { deck, seconds: v * ds.duration }], Some(format!("needle search {:.0}%", v * 100.0)))
                     }
+                    0x4F if ch == 0 => {
+                        if d2 == 0 || d2 == 0x40 {
+                            return none("browse: no movement");
+                        }
+                        let delta = rel_twos(d2);
+                        self.events.push(CtlEvent::Browse { delta });
+                        none(&format!("browse {delta:+} (app)"))
+                    }
+                    0x60 if ch == 0 => {
+                        if d2 == 0 || d2 == 0x40 {
+                            return none("zoom: no movement");
+                        }
+                        let delta = rel_twos(d2);
+                        self.events.push(CtlEvent::Zoom { delta });
+                        none(&format!("zoom {delta:+} (app)"))
+                    }
                     _ => none("unmapped deck CC"),
                 }
             }
             (0xB0, 4) => match d1 {
                 0x4F => {
-                    self.events.push(CtlEvent::Browse { delta: rel40(d2) as i32 });
-                    none("browse (app)")
+                    if d2 == 0 || d2 == 0x40 {
+                        return none("browse: no movement");
+                    }
+                    let delta = rel_twos(d2);
+                    self.events.push(CtlEvent::Browse { delta });
+                    none(&format!("browse {delta:+} (app)"))
                 }
-                0x11..=0x14 | 0x0B | 0x41..=0x44 => none("hardware mixer (the AZ mixes; state only)"),
+                0x60 => {
+                    if d2 == 0 || d2 == 0x40 {
+                        return none("zoom: no movement");
+                    }
+                    let delta = rel_twos(d2);
+                    self.events.push(CtlEvent::Zoom { delta });
+                    none(&format!("zoom {delta:+} (app)"))
+                }
+                0x0B => self.crossfader(d2 as f64 / 127.0, snap),
+                0x11..=0x14 => self.volume(d1 - 0x11, d2 as f64 / 127.0, snap),
+                0x41..=0x44 => {
+                    let side = if d2 < 0x20 {
+                        XfSide::A
+                    } else if d2 >= 0x60 {
+                        XfSide::B
+                    } else {
+                        XfSide::Thru
+                    };
+                    one(Command::CrossfaderAssign { deck: d1 - 0x41, side })
+                }
                 _ => none("unmapped mixer CC"),
             },
             _ => none("unmapped message"),
@@ -676,12 +893,26 @@ impl AzMapper {
                 v.push((st, note, on(self.pad_mode[i] == m)));
             }
             v.push((0x9D, d, on(s.loaded)));
+            v.push((st, 0x51, on(s.loaded)));
+            v.push((0x99 + d, 0x08, on(self.pad_mode[i] == PadMode::PadFx && self.pad_fx_bank[i] == 0)));
+            v.push((0x99 + d, 0x1B, on(self.pad_mode[i] == PadMode::PadFx && self.pad_fx_bank[i] == 1)));
             for pad in 0..8usize {
                 let pch = if pad < 4 { 0x95 + d } else { 0x99 + d };
                 let base = (pad % 4) as u8 * 0x13;
                 let lit = match self.pad_mode[i] {
                     PadMode::HotCue => !s.hotcues[pad].is_nan(),
                     PadMode::BeatLoop => s.loop_is(PAD_LOOP_BEATS[pad]),
+                    PadMode::PadFx => {
+                        let bank = self.pad_fx_bank[i];
+                        let page = self.pad_fx_page[i];
+                        let table = if bank == 0 { &crate::controller::rekordbox::PAD_FX1 } else { &crate::controller::rekordbox::PAD_FX2 };
+                        let (name, beats) = table[pad + 8 * page as usize];
+                        let fx = &snap.fx[crate::fx::PAD_UNIT];
+                        fx.on
+                            && fx.channel == d
+                            && serde_json::from_value::<crate::fx::FxKind>(serde_json::Value::String(name.into())).is_ok_and(|k| k == fx.kind)
+                            && (fx.beats - beats).abs() < 1e-9
+                    }
                     PadMode::BeatJump => s.loaded,
                     PadMode::KeyShift => (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6,
                     PadMode::Stems => s.stems.ready
@@ -695,6 +926,12 @@ impl AzMapper {
                 let off = match self.pad_mode[i] {
                     PadMode::HotCue => 0x00,
                     PadMode::BeatLoop => 0x02,
+                    PadMode::PadFx => match (self.pad_fx_bank[i], self.pad_fx_page[i]) {
+                        (0, 0) => 0x04,
+                        (0, 1) => 0x05,
+                        (1, 0) => 0x06,
+                        _ => 0x07,
+                    },
                     PadMode::BeatJump => 0x09,
                     PadMode::KeyShift => 0x0F,
                     PadMode::Stems => 0x0D,

@@ -59,3 +59,24 @@ firmware or settings messages. On the real controller, check:
   1–4 in PAD FX, note offset 08):** only tried with made-up messages. FLX10: does SHIFT + a SOUND COLOR FX button send 96 08–0B
   while Summit drives it, and does the light on 96 00–03 follow? FLX4: does the SMART CFX light follow 96 00? AZ: rekordbox's
   file leaves SHIFT + pads 1–4 without a function; check that the unit sends them, and what it sends when SHIFT comes up first.
+
+## XDJ-AZ MIDI audit (offline against rekordbox CSVs)
+
+Both bundled CSVs (`XDJ-AZ.midi.csv` and `XDJ-AZ MIDI.midi.csv`) are identical except line 1 (`@file`). Wired in
+`perform/engine/src/xdjaz_map.rs` and verified offline in `perform/engine/tests/xdjaz_csv_audit.rs`:
+
+- Browser encoder (`B0 4F`), waveform zoom (`B0 60`), Browse Press (`90 33`/`90 61`), Back (`90 32`), Area (`90 5F`),
+  and unsupported Tag/Related/TrackFilter buttons (`90 30`/`90 62`/`90 31`/`90 5D`) on channel 0 (with channel 4 fallbacks)
+  using two's complement rotary decoding (`0x01 = +1`, `0x7F = -1`).
+- `AutoCue` toggle (`9n 34`), `Load` double-click instant double (`9n 51` within 0.5 s) plus `9n 51` LOAD LED.
+- `CtlEvent::PadMode` emitted on pad mode buttons (`9n 22..29`), PAD FX1/FX2 bank and page switches (`99+d 08/1B/2E/41`),
+  and active PAD FX pad + bank LEDs.
+- Beat Jump and Key Shift `Parameter1Left` / `Parameter1Right` shift pads (`99+d 30/43` and `99+d 36/49`).
+- Mixer CCs (`B4 0B` crossfader, `B4 11..14` channel faders with soft takeover, `B4 41..44` crossfader assign A/Thru/B).
+
+Check on the real XDJ-AZ:
+- Do browser encoder/buttons arrive on channel 0 or channel 4 in HID session mode, and does rotary polarity match `0x01`/`0x7F`?
+- Does `9n 51` illuminate the LOAD button alongside `9D 0n`, and does `9n 34` send on AutoCue press?
+- Do PAD FX bank/page shift notes (`08/1B/2E/41`), active PAD FX pad LEDs (`04..07`), and `Parameter1` shift pads (`30/43/36/49`) match the unit?
+- Do `B4 0B` / `B4 11..14` / `B4 41..44` arrive continuously in session mode without disturbing external-mixer audio?
+- Verify deck 3/4 button and pad routing on channels 2/3, 7/8, 11/12.
