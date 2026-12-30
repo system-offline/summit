@@ -622,26 +622,34 @@ import SwiftUI
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    /// [r35] A set pad sounds as it goes down; setting and clearing one still wait for the button to come up.
-    private var fired = false
+    private enum DownAction { case none, gate, created }
+    private var downAction: DownAction = .none
     override func mouseDown(with e: NSEvent) {
-        if e.timestamp > 0 && ProcessInfo.processInfo.systemUptime - e.timestamp > 0.15 { return }
+        if e.timestamp > 0 && ProcessInfo.processInfo.systemUptime - e.timestamp > 0.15 { return } // ADR-0003
         pressed = true
-        fired = at != nil && reason == nil && e.modifierFlags.isDisjoint(with: [.shift, .option, .control])
-        if fired { press([]) }
+        if reason == nil && e.modifierFlags.isDisjoint(with: [.shift, .option, .control]) {
+            downAction = at != nil ? .gate : .created // ADR-0006
+            press([])
+        } else {
+            downAction = .none
+        }
     }
     override func mouseUp(with e: NSEvent) {
         let wasPressed = pressed
+        let act = downAction
         pressed = false
-        if fired {
-            fired = false
+        downAction = .none
+        switch act {
+        case .gate:
             model?.releaseHotcue(d, i)
+        case .created:
             return
+        case .none:
+            guard wasPressed else { return }
+            let p = convert(e.locationInWindow, from: nil)
+            guard bounds.contains(p) else { return }
+            press(e.modifierFlags)
         }
-        guard wasPressed else { return }
-        let p = convert(e.locationInWindow, from: nil)
-        guard bounds.contains(p) else { return }
-        press(e.modifierFlags)
     }
     private func press(_ mods: NSEvent.ModifierFlags) {
         guard let m = model else { return }

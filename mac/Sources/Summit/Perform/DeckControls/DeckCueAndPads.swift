@@ -53,7 +53,7 @@ struct PerformHotCuePad: View {
     var compact = false
     @State private var hover = false
     @State private var down = false
-    @State private var triggered = false
+    @State private var downAction = 0 // 0 none, 1 gate, 2 created (ADR-0006)
 
     var body: some View {
         let _ = BodyProbe.hit(#fileID, #line)
@@ -84,19 +84,20 @@ struct PerformHotCuePad: View {
                 down = true
                 if let reason { model.refuse(d, reason); return }
                 let mods = NSEvent.modifierFlags
-                if at != nil && mods.isDisjoint(with: [.shift, .option, .control]) {
-                    triggered = true
+                if mods.isDisjoint(with: [.shift, .option, .control]) {
+                    downAction = at != nil ? 1 : 2
                     model.hotcue(d, i)
                 }
             }
             .onEnded { _ in
-                let wasTriggered = triggered
+                let act = downAction
                 down = false
-                triggered = false
-                if wasTriggered {
+                downAction = 0
+                if act == 1 {
                     model.releaseHotcue(d, i)
                     return
                 }
+                if act == 2 { return }
                 guard reason == nil else { return }
                 let mods = NSEvent.modifierFlags
                 if at != nil && (mods.contains(.shift) || mods.contains(.option)) { model.clearHotcue(d, i) } else { model.hotcue(d, i) }

@@ -58,6 +58,20 @@ extension UIQA {
             h.pump(0.02)
             print("[contract] fxOnKey(0) mouseDown: changed=\(fxChangedOnDown) elapsed=\(String(format: "%.2f", fxDownMs)) ms")
             #expect(fxChangedOnDown, "Beat FX ON key must fire on mouseDown, not mouseUp")
+
+            let pad = try #require(PerformSetTests.find(deck0, PKPad.self).first { $0.at == nil })
+            let padPoint = hand.middle(pad)
+            let t2 = CACurrentMediaTime()
+            hand.w.sendEvent(hand.event(.leftMouseDown, padPoint))
+            h.pump(0.02)
+            let padDownMs = (CACurrentMediaTime() - t2) * 1000
+            let padCreatedOnDown = m.decks[0].hotcues[pad.i] != nil
+            hand.w.sendEvent(hand.event(.leftMouseUp, padPoint))
+            h.pump(0.02)
+            m.clearHotcue(0, pad.i)
+            h.pump(0.02)
+            print("[contract] empty PKPad(\(pad.i)) mouseDown: created=\(padCreatedOnDown) elapsed=\(String(format: "%.2f", padDownMs)) ms")
+            #expect(padCreatedOnDown, "empty hot cue pad must create on mouseDown, not mouseUp")
         }
     }
 

@@ -24,6 +24,7 @@
 
 ## Invariants
 - `PKKey.onPress` defaults to `true` (`mouseDown` firing, ADR-0002). Any `mouseUp` opt-out requires an explicit reason.
+- Unmodified `PKPad` presses trigger existing Hot Cues and create empty Hot Cues on `mouseDown` (undoable via `⌘Z`, ADR-0006); modifier-clear (`⇧`/`⌥`) stays on `mouseUp`.
 - Stale queued `mouseDown` events older than `0.15` s are dropped at `PKKey` and `PKPad` so clicks never accumulate and replay; `mouseUp` always releases held controls (ADR-0003).
 - `PKDeckStatusTag` width and `onAirBar` height (`3` pt) remain constant across `CUED` / `ON AIR` / `PLAYING` transitions.
 - `PKDeckView.refresh()` gates `needsLayout = true` behind `LayoutKey` so visual-only state flips (`playing`, `onAir`, `atCue`, `pfl`, `synced`, `slip`, `quantize`, `keylock`) trigger `0` whole-deck relayouts.
