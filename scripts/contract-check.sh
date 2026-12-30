@@ -106,6 +106,21 @@ if grep -rnE 'PAD_ON.*0x7F' "$ROOT/perform/engine/src"/xdjaz*.rs 2>/dev/null; th
   fail "banned hardcoded 'PAD_ON = 0x7F' in perform/engine/src/xdjaz*.rs (use xdjaz_spec RGB constants)"
 fi
 
+# Verify Swift PerformColors.pads and Rust xdjaz_spec::SUMMIT_HOT_CUE_RGB match.
+WAVE_RENDERER="$ROOT/mac/Sources/Summit/Perform/WaveRenderer.swift"
+XDJAZ_SPEC="$ROOT/perform/engine/src/xdjaz_spec.rs"
+if [ -f "$WAVE_RENDERER" ] && [ -f "$XDJAZ_SPEC" ]; then
+  SWIFT_PADS="$(awk '/enum PerformColors/,/^}/' "$WAVE_RENDERER" | awk '/static let pads:/,/]/' | grep -oE '0x[0-9A-Fa-f]{6}' | tr 'a-f' 'A-F' | paste -sd, - || true)"
+  RUST_PADS="$(awk '/pub const SUMMIT_HOT_CUE_RGB/,/];/' "$XDJAZ_SPEC" | grep -oE '0x[0-9A-Fa-f]{6}' | tr 'a-f' 'A-F' | paste -sd, - || true)"
+  SWIFT_COUNT="$(awk -F, 'END { print (NF && $1 != "" ? NF : 0) }' <<< "$SWIFT_PADS")"
+  RUST_COUNT="$(awk -F, 'END { print (NF && $1 != "" ? NF : 0) }' <<< "$RUST_PADS")"
+  if [ "${SWIFT_COUNT:-0}" -ne 8 ] || [ "${RUST_COUNT:-0}" -ne 8 ] || [ "$SWIFT_PADS" != "$RUST_PADS" ]; then
+    fail "hot cue palette drift between WaveRenderer.swift ($SWIFT_PADS) and xdjaz_spec.rs ($RUST_PADS)"
+  fi
+else
+  fail "missing $WAVE_RENDERER or $XDJAZ_SPEC for hot cue palette sync check"
+fi
+
 if [ "$ERRORS" -gt 0 ]; then
   echo "contract-check: failed with $ERRORS error(s)" >&2
   exit 1

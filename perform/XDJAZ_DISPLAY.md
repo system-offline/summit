@@ -384,15 +384,17 @@ Summit now routes XDJ-AZ state, display encoding, DSP safety, and LED output thr
 | `MODE_SHIFT_OFF` | `0x00` | Inactive shifted mode buttons `0x26..=0x29` |
 | `LOAD_DEFAULT` | `0x7F` | `LOAD` (`0x51`) cold-boot default |
 | `UNLOADED_STANDBY` | `0x01` | Empty deck `PLAY` (`0x00`) and `CUE` (`0x01`) dim standby |
-| `HOT_CUE_COLORS` | `[0x15, 0x24, 0x05, 0x34, 0x0D, 0x1E, 0x2E, 0x30]` | Set Hot Cue pads 1 to 8 |
+| `HOT_CUE_COLORS` | `[0x2E, 0x07, 0x1B, 0x3B, 0x13, 0x25, 0x0A, 0x20]` | Set Hot Cue pads 1 to 8 (matching `PerformColors.pads` Pink, Sky Blue, Lime, Purple, Green, Orange, Cyan, Yellow) |
 | `BEAT_LOOP_ON` | `0x24` | Active Beat Loop pad |
 | `BEAT_LOOP_DIM` | `0x64` | Inactive Beat Loop pad |
-| `BEAT_JUMP_COLORS` | `[0x6A, 0x6A, 0x65, 0x65, 0x65, 0x65, 0x6A, 0x6A]` | Beat Jump pads 1 to 8 |
+| `BEAT_JUMP_COLORS` | `[0x25, 0x25, 0x2A, 0x2A, 0x2A, 0x2A, 0x25, 0x25]` | Beat Jump pads 1 to 8 (`BeatJumpView::PADCOLOR_FULL`) |
 | `PAD_FX_ON` | `0x34` | Active Pad FX pad |
 | `PAD_FX_DIM` | `0x74` | Inactive Pad FX pad |
 | `STEM_MUTED_DIM` | `0x40` | Muted stem pad when stems are ready |
+| `SAMPLER_PLAYING` / `SAMPLER_LOADED` | `0x38` | Playing or loaded Sampler pad (`SamplerControlPanel::PADCOLOR_FIXED_FULL`) |
+| `SAMPLER_EMPTY_DIM` | `0x78` | Empty Sampler pad dim standby (`0x38 + 0x40`) |
 
-Mode switches clear previous pad offsets to `0x00` so stale colors never linger on the hardware surface.
+All pad mode registers are populated simultaneously (never zeroed on mode switches) so hardware always displays each mode's colors cleanly across mode changes.
 
 ### Surface behavior contracts
 
