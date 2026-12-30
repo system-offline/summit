@@ -67,7 +67,16 @@ impl BufferChoice {
     }
 }
 
-/// Watches the dropout counter (`Health::dropouts`: gaps in the device's own timestamps) of one stream.
+/// Safe hardware buffer floor for USB multi-channel / external-mixer devices and high-latency drivers.
+pub fn usb_safe_floor(safety_plus_lat: u32, is_usb_multich: bool, is_external: bool) -> Option<u32> {
+    if !(is_external || is_usb_multich || safety_plus_lat >= 100) {
+        return None;
+    }
+    let doubled = safety_plus_lat.saturating_mul(2).min(1 << 30);
+    Some(doubled.next_power_of_two().max(512))
+}
+
+/// Watches the dropout + xrun counter (`Health::dropouts + Health::xruns`) of one stream.
 #[derive(Default)]
 pub struct StepUp {
     seen: u64,
@@ -75,12 +84,11 @@ pub struct StepUp {
 }
 
 impl StepUp {
-    /// One look at the counter; true when the stream needs a larger buffer.
-    pub fn look(&mut self, now: Instant, opened: Instant, dropouts: u64) -> bool {
-        let new = dropouts > self.seen;
-        self.seen = dropouts; // (goes back to 0 when the user resets the counters)
+    /// One look at `events` (`dropouts + xruns`); true when the stream needs a larger buffer.
+    pub fn look(&mut self, now: Instant, opened: Instant, events: u64) -> bool {
+        let new = events > self.seen;
+        self.seen = events; // (goes back to 0 when the user resets the counters)
         if now.saturating_duration_since(opened) < SETTLE {
-            self.hits.clear();
             return false;
         }
         if new {
@@ -134,5 +142,31 @@ mod tests {
         assert_eq!((b.frames(Some(128)), b.note()), (Some(64), None));
         assert!(b.pick(0, Some(256)));
         assert_eq!(b.frames(Some(256)), Some(DEFAULT_FRAMES));
+    }
+
+    #[test]
+    fn step_up_counts_xruns_and_survives_watchdog_reopen() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut s = StepUp::default();
+        // Two hits after settle before a watchdog reopen.
+        assert!(!s.look(at(3_000), t0, 1));
+        assert!(!s.look(at(4_000), t0, 2));
+        // Watchdog reopens the stream at 5 s: during the 2 s settle window, new events are ignored
+        // without clearing the two prior hits.
+        let reopen = at(5_000);
+        assert!(!s.look(at(5_500), reopen, 3));
+        assert!(!s.look(at(6_500), reopen, 4));
+        // First event after settle triggers the step-up using the preserved hits.
+        assert!(s.look(at(7_500), reopen, 5));
+    }
+
+    #[test]
+    fn usb_safe_floor_cases() {
+        assert_eq!(usb_safe_floor(69 + 68, true, false), Some(512));
+        assert_eq!(usb_safe_floor(14 + 12, false, false), None);
+        assert_eq!(usb_safe_floor(14 + 12, false, true), Some(512));
+        assert_eq!(usb_safe_floor(200, false, false), Some(512));
+        assert_eq!(usb_safe_floor(300, false, false), Some(1024));
     }
 }

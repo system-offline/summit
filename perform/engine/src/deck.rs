@@ -21,7 +21,22 @@ pub const JOG_TICKS_PER_REV: f64 = 248.0;
 pub const JOG_SECONDS_PER_REV: f64 = 1.8;
 const MAX_TEMPO: f64 = 4.0;
 /// Fastest platter speed a scratch or backspin can reach (× normal).
-pub const MAX_SCRATCH: f64 = 8.0;
+pub const MAX_SCRATCH: f64 = 16.0;
+/// Burst-aware jog velocity observer and free-spin backspin constants.
+const BURST_COALESCE_S: f64 = 0.0015;
+const BURST_WINDOW_S: f64 = 0.022;
+const BURST_GRACE_S: f64 = 0.012;
+const VEL_TAU_STEADY_S: f64 = 0.018;
+const VEL_TAU_REV_S: f64 = 0.007;
+const VEL_TAU_DECAY_S: f64 = 0.012;
+const SCRATCH_VEL_TAU_S: f64 = 0.006;
+const POS_CORR_TAU_S: f64 = 0.050;
+const BACKSPIN_RELEASE_THRESH: f64 = -0.8;
+const BACKSPIN_TICK_GRACE_S: f64 = 0.025;
+const BACKSPIN_DECEL_TAU_S: f64 = 0.28;
+const BACKSPIN_EXIT_VEL: f64 = -0.15;
+const STRETCH_HOLDOFF_S: f64 = 0.015;
+const POST_RELEASE_NUDGE_GUARD_S: f64 = 0.035;
 /// Crossfade at loop seams and at jumps while playing (varispeed path), instead of a hard splice.
 /// Inferred, not measured on the XDJ-AZ: tune against captures (perform/FIDELITY.md).
 pub const SEAM_XFADE_MS: f64 = 3.0;
@@ -166,6 +181,17 @@ pub struct Deck {
     pub scratch: bool,
     scratch_target: f64,
     scratch_vel: f64,
+    /// Burst-aware jog velocity observer (fixed-size ring buffer, zero heap allocation).
+    jog_bursts: [(u64, f64); 16],
+    jog_burst_head: usize,
+    jog_burst_len: usize,
+    est_vel: f64,
+    last_burst_frame: u64,
+    has_burst: bool,
+    /// Free-spin backspin state (platter coasts backward smoothly after touch release).
+    backspin: bool,
+    post_release_nudge_guard_s: f64,
+    stretch_holdoff_s: f64,
     /// Platter speed actually played (× normal, signed): what the varispeed reads at.
     pub vel: f64,
     /// `vel` at the start of the current control block (per-sample interpolation inside it).
@@ -689,6 +715,15 @@ impl Deck {
             scratch: false,
             scratch_target: 0.0,
             scratch_vel: 0.0,
+            jog_bursts: [(0, 0.0); 16],
+            jog_burst_head: 0,
+            jog_burst_len: 0,
+            est_vel: 0.0,
+            last_burst_frame: 0,
+            has_burst: false,
+            backspin: false,
+            post_release_nudge_guard_s: 0.0,
+            stretch_holdoff_s: 0.0,
             vel: 0.0,
             vel_prev: 0.0,
             touch_residual: 0.0,
@@ -869,7 +904,7 @@ impl Deck {
             let lanes = self.lanes_on() && stem_lanes.is_some();
             let cur_mask = if lanes { self.lane_mask } else { [0; crate::fx::LANES] };
             if self.running {
-                if self.stutter_active && !self.playing && !self.preview && !self.scratch {
+                if self.stutter_active && !self.playing && !self.preview && !self.scratch && !self.backspin {
                     self.render_stutter(chunk, m);
                     if lanes {
                         if let Some(sl) = stem_lanes.as_deref_mut() {
@@ -1129,6 +1164,10 @@ impl Deck {
     pub fn in_ramp(&self) -> bool {
         self.ramping()
     }
+    /// Free-spin backspin is active (sync and keylock stay disengaged).
+    pub fn in_backspin(&self) -> bool {
+        self.backspin
+    }
     /// [sync] Switch grids. Loops already set keep their frames.
     pub fn set_grid_mode(&mut self, m: GridMode) {
         self.grid_mode = m;
@@ -1194,6 +1233,8 @@ impl Deck {
         self.forget_jump();
         self.playing = false;
         self.preview = false;
+        self.backspin = false;
+        self.clear_jog_observer();
         self.quant_hotcue = None;
     }
     /// Another track is on its way (it is being decoded): from now on PLAY, CUE, a hot cue or a hand on the platter no
@@ -1212,6 +1253,8 @@ impl Deck {
     pub fn let_go(&mut self) {
         self.preview = false;
         self.jog_touch(false);
+        self.backspin = false;
+        self.clear_jog_observer();
         self.ramp_t = 0.0;
     }
     /// A track that turned out not to be needed, to be freed off the audio thread.
@@ -1344,6 +1387,11 @@ impl Deck {
         self.stutter_active = false;
         self.stutter_xf_left = 0;
         self.scratch = false;
+        self.scratch_vel = 0.0;
+        self.backspin = false;
+        self.post_release_nudge_guard_s = 0.0;
+        self.stretch_holdoff_s = 0.0;
+        self.clear_jog_observer();
         self.bend = 0.0;
         self.vel = 0.0;
         self.vel_prev = 0.0;
@@ -1387,6 +1435,8 @@ impl Deck {
             (stretched || shifted)
                 && tempo >= 0.05
                 && !self.scratch
+                && !self.backspin
+                && self.stretch_holdoff_s <= 0.0
                 && !self.reverse
                 && !self.ramping()
                 && self.stretch.is_some()
@@ -1427,6 +1477,8 @@ impl Deck {
         }
         self.playing = false;
         self.preview = false;
+        self.backspin = false;
+        self.clear_jog_observer();
         self.hotcue_gate_idx = None;
         self.quant_hotcue = None;
         self.stutter_ttl = 0.0;
@@ -1462,6 +1514,8 @@ impl Deck {
         self.stutter_ttl = 0.0;
         self.stutter_active = false;
         if down {
+            self.backspin = false;
+            self.clear_jog_observer();
             self.hotcue_gate_idx = None;
             self.quant_hotcue = None;
             // (A cue there could never be played from.)
@@ -1556,6 +1610,7 @@ impl Deck {
         self.loop_ = None;
         self.loop_beats = 0.0;
         self.loop_asked = 0.0;
+        self.loop_adjust = None;
         self.slip_loop = false;
     }
 
@@ -1655,8 +1710,16 @@ impl Deck {
         };
         match mode {
             JogMode::Scratch => {
-                if self.scratch {
-                    self.scratch_target += delta * per_tick;
+                if self.backspin {
+                    if delta > 0.0 {
+                        self.exit_backspin(false);
+                    } else if delta < 0.0 {
+                        self.record_jog_burst(delta * per_tick);
+                    }
+                } else if self.scratch {
+                    let dpos = delta * per_tick;
+                    self.scratch_target += dpos;
+                    self.record_jog_burst(dpos);
                 } else if self.playing || self.preview {
                     self.nudge(delta);
                 } else {
@@ -1664,7 +1727,15 @@ impl Deck {
                 }
             }
             JogMode::Nudge => {
-                if (self.playing || self.preview) && !self.scratch {
+                if self.backspin {
+                    if delta > 0.0 {
+                        self.exit_backspin(false);
+                    } else if delta < 0.0 {
+                        self.record_jog_burst(delta * per_tick);
+                    }
+                } else if !self.scratch && self.post_release_nudge_guard_s > 0.0 {
+                    // Ignore stray residual tick right after releasing a scratch.
+                } else if (self.playing || self.preview) && !self.scratch {
                     self.nudge(delta);
                 } else if !self.playing && !self.preview && !self.scratch {
                     paused_audition(self, delta);
@@ -1722,9 +1793,152 @@ impl Deck {
         }
     }
 
+    fn clear_jog_observer(&mut self) {
+        self.jog_bursts = [(0, 0.0); 16];
+        self.jog_burst_head = 0;
+        self.jog_burst_len = 0;
+        self.est_vel = 0.0;
+        self.last_burst_frame = 0;
+        self.has_burst = false;
+    }
+
+    fn record_jog_burst(&mut self, dpos: f64) {
+        if dpos == 0.0 {
+            return;
+        }
+        let clock = self.clock_now;
+        let coalesce = (BURST_COALESCE_S * self.sr) as u64;
+        if self.has_burst && self.jog_burst_len > 0 {
+            let last = (self.jog_burst_head + 15) & 15;
+            if clock.saturating_sub(self.jog_bursts[last].0) <= coalesce {
+                self.jog_bursts[last].1 += dpos;
+                return;
+            }
+        }
+        self.jog_bursts[self.jog_burst_head] = (clock, dpos);
+        self.jog_burst_head = (self.jog_burst_head + 1) & 15;
+        if self.jog_burst_len < 16 {
+            self.jog_burst_len += 1;
+        }
+        self.last_burst_frame = clock;
+        self.has_burst = true;
+    }
+
+    fn measure_burst_vel(&self) -> Option<f64> {
+        if !self.has_burst || self.jog_burst_len == 0 {
+            return None;
+        }
+        let last_idx = (self.jog_burst_head + 15) & 15;
+        let (t_new, d_new) = self.jog_bursts[last_idx];
+        let window = BURST_WINDOW_S * self.sr;
+        let max_gap = BACKSPIN_TICK_GRACE_S * self.sr;
+        let mut sum_later = 0.0;
+        let mut oldest_t = t_new;
+        let mut count = 1usize;
+        let mut prev_t: Option<u64> = None;
+
+        for k in 1..self.jog_burst_len {
+            let idx = (self.jog_burst_head + 16 - 1 - k) & 15;
+            let (t_i, d_i) = self.jog_bursts[idx];
+            if k == 1 {
+                prev_t = Some(t_i);
+            }
+            if t_new.saturating_sub(t_i) as f64 > window {
+                break;
+            }
+            if d_i * d_new < 0.0 {
+                break;
+            }
+            let newer_idx = (idx + 1) & 15;
+            sum_later += self.jog_bursts[newer_idx].1;
+            oldest_t = t_i;
+            count += 1;
+        }
+
+        let v = if count >= 2 && t_new > oldest_t {
+            sum_later / (t_new - oldest_t) as f64
+        } else if let Some(tp) = prev_t.filter(|&tp| t_new > tp && (t_new - tp) as f64 <= max_gap) {
+            d_new / (t_new - tp) as f64
+        } else {
+            d_new / (0.0075 * self.sr)
+        };
+        Some(v.clamp(-MAX_SCRATCH, MAX_SCRATCH))
+    }
+
+    fn recent_backspin_vel(&self) -> f64 {
+        let mut min_v = self.vel.min(self.est_vel);
+        let idle = self.clock_now.saturating_sub(self.last_burst_frame) as f64;
+        if self.has_burst && idle <= 0.020 * self.sr {
+            if let Some(v_meas) = self.measure_burst_vel() {
+                min_v = min_v.min(v_meas);
+            }
+            if self.jog_burst_len >= 2 {
+                let last_idx = (self.jog_burst_head + 15) & 15;
+                let prev_idx = (self.jog_burst_head + 14) & 15;
+                let (t_new, d_new) = self.jog_bursts[last_idx];
+                let (t_prev, _) = self.jog_bursts[prev_idx];
+                let dt = t_new.saturating_sub(t_prev) as f64;
+                if dt > 0.0 && dt <= BACKSPIN_TICK_GRACE_S * self.sr {
+                    min_v = min_v.min((d_new / dt).clamp(-MAX_SCRATCH, MAX_SCRATCH));
+                }
+            }
+        }
+        min_v
+    }
+
+    fn update_est_vel(&mut self, dt: f64, in_scratch: bool) {
+        if !self.has_burst {
+            if in_scratch {
+                if self.touch_residual != 0.0 {
+                    self.est_vel = self.touch_residual;
+                } else {
+                    self.est_vel = 0.0;
+                }
+            }
+            return;
+        }
+        let idle_frames = self.clock_now.saturating_sub(self.last_burst_frame) as f64;
+        if in_scratch && idle_frames > BURST_GRACE_S * self.sr {
+            let k = 1.0 - (-dt / VEL_TAU_DECAY_S).exp();
+            self.est_vel += (0.0 - self.est_vel) * k;
+            let per_tick = JOG_SECONDS_PER_REV / JOG_TICKS_PER_REV * self.sr;
+            let cap = (per_tick / idle_frames).clamp(0.0, MAX_SCRATCH);
+            self.est_vel = self.est_vel.clamp(-cap, cap);
+            return;
+        }
+        if let Some(v_meas) = self.measure_burst_vel() {
+            let tau = if v_meas * self.est_vel < 0.0 { VEL_TAU_REV_S } else { VEL_TAU_STEADY_S };
+            let k = 1.0 - (-dt / tau).exp();
+            self.est_vel += (v_meas - self.est_vel) * k;
+            self.est_vel = self.est_vel.clamp(-MAX_SCRATCH, MAX_SCRATCH);
+        }
+    }
+
+    fn exit_backspin(&mut self, at_start: bool) {
+        self.backspin = false;
+        self.stretch_holdoff_s = STRETCH_HOLDOFF_S;
+        self.clear_jog_observer();
+        if self.playing || self.preview {
+            if at_start {
+                self.vel = self.vel.max(0.0);
+                self.vel_prev = self.vel_prev.max(0.0);
+            }
+            self.ramp_t = self.vinyl.release.max(0.08);
+        } else if at_start {
+            self.ramp_t = 0.0;
+            self.vel = 0.0;
+            self.vel_prev = 0.0;
+            self.running = false;
+        } else {
+            self.ramp_t = self.vinyl.brake.max(0.04);
+        }
+    }
+
     pub fn jog_touch(&mut self, down: bool) {
         if !self.loaded() {
             self.scratch = false;
+            self.backspin = false;
+            self.clear_jog_observer();
             return;
         }
         self.quant_hotcue = None;
@@ -1735,20 +1949,44 @@ impl Deck {
             self.stutter_ttl = 0.0;
             self.stutter_active = false;
             self.slip_begin();
-            self.scratch = true;
-            self.scratch_target = self.pos; // (a jump still to land takes it along)
-            // The platter keeps turning under the hand for `vinyl.touch` (0 = stops dead).
-            self.touch_residual = if self.running && self.vinyl.touch > 0.0 { self.vel } else { 0.0 };
-            self.scratch_vel = if self.running { self.vel } else { 0.0 };
+            if self.backspin {
+                // Seamless hand catch: preserve vel, est_vel, and burst ring.
+                self.backspin = false;
+                self.scratch = true;
+                self.scratch_target = self.pos;
+                self.touch_residual = 0.0;
+                self.scratch_vel = self.vel;
+            } else {
+                self.scratch = true;
+                self.scratch_target = self.pos; // (a jump still to land takes it along)
+                // The platter keeps turning under the hand for `vinyl.touch` (0 = stops dead).
+                self.touch_residual = if self.running && self.vinyl.touch > 0.0 { self.vel } else { 0.0 };
+                self.scratch_vel = if self.running { self.vel } else { 0.0 };
+                self.clear_jog_observer();
+                self.est_vel = self.scratch_vel;
+            }
         } else if !down && self.scratch {
-            self.scratch = false;
-            // Let go: the motor pulls the platter from wherever the hand left it (a backspin
-            // released at −3× comes back up through 0) at the release rate.
-            self.vel = if self.running { self.scratch_vel } else { 0.0 };
-            self.vel_prev = self.vel;
-            self.scratch_vel = 0.0;
-            self.touch_residual = 0.0;
-            self.ramp_t = if self.playing || self.preview { self.vinyl.release } else { self.vinyl.brake };
+            let release_vel = self.vel.min(self.recent_backspin_vel());
+            if release_vel < BACKSPIN_RELEASE_THRESH {
+                // Release during a fast backward spin: free-spin backspin preserving velocity & ring.
+                self.scratch = false;
+                self.backspin = true;
+                self.running = true;
+                self.touch_residual = 0.0;
+                self.bend = 0.0;
+                self.scratch_vel = self.vel;
+            } else {
+                self.scratch = false;
+                // Let go: the motor pulls the platter from wherever the hand left it.
+                self.vel = if self.running { self.scratch_vel } else { 0.0 };
+                self.vel_prev = self.vel;
+                self.scratch_vel = 0.0;
+                self.touch_residual = 0.0;
+                self.ramp_t = if self.playing || self.preview { self.vinyl.release } else { self.vinyl.brake };
+                self.stretch_holdoff_s = STRETCH_HOLDOFF_S;
+                self.post_release_nudge_guard_s = POST_RELEASE_NUDGE_GUARD_S;
+                self.clear_jog_observer();
+            }
         }
     }
 
@@ -1908,6 +2146,7 @@ impl Deck {
     fn start_loop(&mut self, s: f64, e: f64) {
         self.slip_begin_loop();
         self.loop_asked = 0.0;
+        self.loop_adjust = None;
         let was = self.loop_.replace((s, e));
         self.loop_beats = match self.grid() {
             Some(g) => g.beat_at(e) - g.beat_at(s),
@@ -1915,7 +2154,7 @@ impl Deck {
         };
         self.last_loop = Some((s, e, self.loop_beats));
         let p = self.target_pos();
-        if p >= e || p < s {
+        if p >= e {
             self.jump(wrap_into(p, s, e));
         }
         self.loop_changed(was);
@@ -2026,7 +2265,7 @@ impl Deck {
     }
 
     fn slip_active(&self) -> bool {
-        self.scratch || self.slip_loop || self.reverse || (self.slip_paused && !self.playing)
+        self.scratch || self.backspin || self.slip_loop || self.reverse || (self.slip_paused && !self.playing)
     }
 
     /// Per control block: advance the shadow; when no slip action is left, continue from it.
@@ -2355,6 +2594,7 @@ impl Deck {
         if !self.loaded() {
             return;
         }
+        self.loop_adjust = None;
         self.quant_hotcue = None;
         let was = self.loop_;
         self.loop_in_mark = None;
@@ -2373,11 +2613,11 @@ impl Deck {
         while beats > 1.0 / 32.0 && self.beats_from(from, beats) > self.frames() {
             beats /= 2.0;
         }
+        if self.loop_.is_some() && (self.loop_beats - beats).abs() < 1e-9 {
+            return;
+        }
         self.loop_asked = if beats < asked { asked } else { 0.0 };
         if let Some((s, _)) = self.loop_ {
-            if (self.loop_beats - beats).abs() < 1e-9 {
-                return;
-            }
             self.loop_ = Some((s, self.beats_from(s, beats)));
         } else {
             self.slip_begin_loop();
@@ -2451,15 +2691,22 @@ impl Deck {
         !self.scratch && self.ramp_t > 0.0 && (self.goal() - self.vel).abs() > RAMP_SNAP
     }
 
-    /// Wants sound: playing, previewing, held/scratched, coasting under the brake, or CDJ jog stutter.
+    /// Wants sound: playing, previewing, held/scratched, backspinning, coasting under the brake, or CDJ jog stutter.
     fn want_running(&self) -> bool {
         let motor = (self.playing || self.preview) && self.tempo() > 1e-4;
-        let coasting = !motor && !self.scratch && self.ramp_t > 0.0 && self.vel != 0.0;
-        let stuttering = !self.playing && !self.preview && !self.scratch && self.stutter_ttl > 0.0;
-        self.loaded() && (motor || self.scratch || coasting || stuttering)
+        let coasting = !motor && !self.scratch && !self.backspin && self.ramp_t > 0.0 && self.vel != 0.0;
+        let stuttering = !self.playing && !self.preview && !self.scratch && !self.backspin && self.stutter_ttl > 0.0;
+        self.loaded() && (motor || self.scratch || self.backspin || coasting || stuttering)
     }
 
     fn control(&mut self, m: usize) {
+        let dt = m as f64 / self.sr;
+        if self.post_release_nudge_guard_s > 0.0 {
+            self.post_release_nudge_guard_s = (self.post_release_nudge_guard_s - dt).max(0.0);
+        }
+        if self.stretch_holdoff_s > 0.0 {
+            self.stretch_holdoff_s = (self.stretch_holdoff_s - dt).max(0.0);
+        }
         self.slip_control(m);
         if self.unload_at_rest && !self.want_running() {
             self.unload_at_rest = false;
@@ -2493,7 +2740,7 @@ impl Deck {
             }
         }
         // CDJ paused jog frame-stutter timer.
-        if self.playing || self.preview || self.scratch || self.pending_load.is_some() || self.pending_unload {
+        if self.playing || self.preview || self.scratch || self.backspin || self.pending_load.is_some() || self.pending_unload {
             self.stutter_ttl = 0.0;
             self.stutter_active = false;
         } else if self.stutter_ttl > 0.0 {
@@ -2686,9 +2933,6 @@ impl Deck {
         self.vel_prev = self.vel;
         let dt = m as f64 / self.sr;
         if self.scratch {
-            // Hand on the platter: the motor's leftover push dies away over `vinyl.touch`, the
-            // hand's ticks move the target, and the platter follows the target (critically
-            // damped-ish servo, ~20 ms), so coarse jog ticks don't zipper.
             if self.touch_residual != 0.0 {
                 let r0 = self.touch_residual;
                 let dec = dt / self.vinyl.touch.max(1e-6);
@@ -2696,10 +2940,59 @@ impl Deck {
                 self.scratch_target += 0.5 * (r0 + r1) * m as f64;
                 self.touch_residual = r1;
             }
-            let want_vel = ((self.scratch_target - self.pos) / (0.007 * self.sr)).clamp(-MAX_SCRATCH, MAX_SCRATCH);
-            let k = 1.0 - (-dt / 0.0025).exp();
+            self.update_est_vel(dt, true);
+            let idle_frames = if self.has_burst {
+                self.clock_now.saturating_sub(self.last_burst_frame) as f64
+            } else {
+                f64::INFINITY
+            };
+            let pred_off = self.est_vel * idle_frames.min(BURST_GRACE_S * self.sr);
+            // Keep enough headroom that a fast 1-rev whip (1.8 s) never drops real platter travel;
+            // only clamp extreme runaway windup above MAX_SCRATCH.
+            let max_lag = 2.0 * self.sr;
+            let err = (self.scratch_target + pred_off) - self.pos;
+            if err > max_lag {
+                self.scratch_target -= err - max_lag;
+            } else if err < -max_lag {
+                self.scratch_target += -max_lag - err;
+            }
+            let pred = self.scratch_target + pred_off;
+            let pos_corr = (pred - self.pos) / (POS_CORR_TAU_S * self.sr);
+            let want_vel = (self.est_vel + pos_corr).clamp(-MAX_SCRATCH, MAX_SCRATCH);
+            let k = 1.0 - (-dt / SCRATCH_VEL_TAU_S).exp();
             self.scratch_vel += (want_vel - self.scratch_vel) * k;
             self.vel = if self.running { self.scratch_vel } else { 0.0 };
+            return;
+        }
+        if self.backspin {
+            if self.pos <= 0.0 {
+                self.pos = 0.0;
+                self.exit_backspin(true);
+                return;
+            }
+            let idle_frames = if self.has_burst {
+                self.clock_now.saturating_sub(self.last_burst_frame) as f64
+            } else {
+                f64::INFINITY
+            };
+            if idle_frames <= BACKSPIN_TICK_GRACE_S * self.sr {
+                self.update_est_vel(dt, false);
+                let want_vel = self.est_vel.clamp(-MAX_SCRATCH, 0.0);
+                let k = 1.0 - (-dt / SCRATCH_VEL_TAU_S).exp();
+                self.vel += (want_vel - self.vel) * k;
+            } else {
+                if self.vinyl.release > 0.0 {
+                    let step = dt / self.vinyl.release;
+                    self.vel = (self.vel + step).min(0.0);
+                } else {
+                    let k = 1.0 - (-dt / BACKSPIN_DECEL_TAU_S).exp();
+                    self.vel += (0.0 - self.vel) * k;
+                }
+                self.est_vel = self.vel;
+            }
+            if self.vel > BACKSPIN_EXIT_VEL {
+                self.exit_backspin(false);
+            }
             return;
         }
         if !self.running {
@@ -3013,6 +3306,13 @@ impl Deck {
             } else if self.pos < 0.0 {
                 self.pos = 0.0;
                 self.scratch_target = 0.0;
+                if self.backspin {
+                    self.exit_backspin(true);
+                    if f + 1 < m {
+                        chunk[2 * (f + 1)..2 * m].fill(0.0);
+                    }
+                    break;
+                }
                 if self.reverse && !self.scratch {
                     ended = true;
                 }
@@ -4119,6 +4419,7 @@ impl Deck {
             loop_end: self.loop_.map(|l| l.1 / sr).unwrap_or(f64::NAN),
             loop_beats: self.loop_beats,
             loop_asked: self.loop_asked,
+            loop_in_marked: self.loop_in_mark.is_some(),
             bpm,
             beat_offset: match g {
                 Some(g) => (g.frame_at(0.0) / sr).rem_euclid(60.0 / g.bpm),

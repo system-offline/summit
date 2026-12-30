@@ -48,6 +48,10 @@
 - `perform_xdjaz::midi_macos::MidiOut::send` keeps SysEx intact in one `MIDIPacket` and splits non-SysEx LED/jog-ring streams into individual `MIDIPacket` entries sent in batches of up to 8 messages with a `2` ms inter-batch pause (matching `XDJ-AZ.midi.csv` `MidiOutInterval = 2` ms) so Pioneer USB-MIDI does not drop bursts (ADR-0009).
 - On XDJ-AZ session start/restart, `xdjaz.rs` sends `DUMP_SYSEX`, pushes initial LEDs/rings immediately, schedules a `1` s delayed relight, and clears the LED cache on `send_midi` failure so dropped LEDs retry (ADR-0009).
 - XDJ-AZ `0x2a`/`0x3a`/`0x2b` browser payloads follow rekordbox's wire layout (title + up to 11 rows with BPM and Camelot browse key code `1..=24`, 9 detail fields `0..=8`, thumbnail JPEG `<= 65535` bytes) and resend automatically on session reconnect.
+- XDJ-AZ buttons `0x43` and `0x44` are dual-function `4-BEAT/1/2X` and `8-BEAT/2X` controls that start a 4-beat or 8-beat loop when idle and halve or double the active loop (including manual loops derived from loop span and BPM) via `resize_loop`, clamped to `[MIN_LOOP_BEATS, 64.0]`. `0x0B` and `0x0C` reuse `resize_loop` while looping and otherwise call memory cues.
+- XDJ-AZ loop LEDs drive `0x06` (`IN`) from `loop_in_marked || loop_adjust == 1` (blinking) or active looping, `0x07` (`OUT`) from `loop_adjust == 2` (blinking) or active looping, and `0x08` (`RELOOP`) from active looping. The conflicting `0x45` LED write is omitted so halving a 4-beat loop leaves `IN` lit.
+- XDJ-AZ `CC 0x1E` (Vinyl Speed Adjust) emits `VinylMethod::TouchRelease` so the hardware knob adjusts both touch stop and release/backspin recovery times.
+- XDJ-AZ `0x21` deck-state reports keep tempo range, deck status, and loop display fields in parity with the engine snapshot.
 
 ## Fitness Test
 - `cargo test --offline -p perform_xdjaz`

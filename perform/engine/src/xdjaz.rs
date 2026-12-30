@@ -11,7 +11,10 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use perform_xdjaz::sim::SimHandle;
-use perform_xdjaz::{protocol, BrowseDetail, BrowseIcon, BrowseLine, BrowserView, Key, OverviewCol, Track as AzTrack, Transport, XdjAz};
+use perform_xdjaz::{
+    protocol, BrowseDetail, BrowseIcon, BrowseLine, BrowserView, Key, OverviewCol, PlayStatus, SyncMode, TempoRange,
+    Track as AzTrack, Transport, XdjAz,
+};
 
 use crate::engine::Inner;
 use crate::output::Route;
@@ -379,19 +382,44 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 .clamp(0.0, 0.05);
                 for d in 0..NDECK {
                     let ds = &snap.decks[d];
-                    if s.shown[d].is_none() {
-                        continue;
+                    let pos = if s.shown[d].is_some() {
+                        let pos = if ds.running { (ds.heard + ds.heard_rate * age).clamp(0.0, ds.duration) } else { ds.heard };
+                        let moving = if ds.running { ds.heard_rate } else { 0.0 };
+                        Some(s.heads[d].follow(pos, moving, now).clamp(0.0, ds.duration.max(0.0)))
+                    } else {
+                        None
+                    };
+                    let st = s.az.deck_state_mut(d as u8 + 1);
+                    st.tempo_range = TempoRange::from_percent(ds.pitch_range);
+                    st.tempo_pct = ((ds.rate - 1.0) * 100.0) as f32;
+                    st.master_tempo = ds.keylock;
+                    st.master = ds.master;
+                    st.sync_mode = if ds.synced { SyncMode::On } else { SyncMode::Off };
+                    st.quantize = ds.quantize;
+                    st.key_sync = ds.key_sync;
+                    st.slip = ds.slip;
+                    if let Some(pos) = pos {
+                        st.play_status = if ds.playing {
+                            PlayStatus::Playing
+                        } else if (ds.position - ds.cue_point).abs() < 0.02 {
+                            PlayStatus::Cued
+                        } else {
+                            PlayStatus::Paused
+                        };
+                        st.current_ms = (pos * 1000.0).round() as i64;
+                        let orig = if ds.local_bpm > 0.0 { ds.local_bpm } else { ds.bpm };
+                        st.original_bpm = orig.max(0.0) as f32;
+                        st.bpm = (orig.max(0.0) * ds.rate) as f32;
+                        st.key = shifted_key(ds.key, ds.key_shift);
+                        st.key_shift = ds.key_shift.round().clamp(-12.0, 12.0) as i8;
+                        st.cue_ms = ds.cue_point.is_finite().then(|| (ds.cue_point.max(0.0) * 1000.0).round() as u32);
+                        st.slip_active = ds.slip && ds.slip_position.is_finite();
+                        st.slip_ms = ds.slip_position.is_finite().then(|| (ds.slip_position.max(0.0) * 1000.0).round() as u32);
+                        st.loop_active = ds.loop_start.is_finite() && ds.loop_end.is_finite();
+                        st.loop_in_ms = ds.loop_start.is_finite().then(|| (ds.loop_start.max(0.0) * 1000.0).round() as u32);
+                        st.loop_out_ms = ds.loop_end.is_finite().then(|| (ds.loop_end.max(0.0) * 1000.0).round() as u32);
+                        st.loop_beats = ds.loop_beats as f32;
                     }
-                    let pos = if ds.running { (ds.heard + ds.heard_rate * age).clamp(0.0, ds.duration) } else { ds.heard };
-                    let moving = if ds.running { ds.heard_rate } else { 0.0 };
-                    let pos = s.heads[d].follow(pos, moving, now).clamp(0.0, ds.duration.max(0.0));
-                    s.az.set_position(d as u8 + 1, (pos * 1000.0).round() as i64);
-                    if ds.bpm > 0.0 {
-                        // [sync] The tempo playing now (dynamic grids: the local tempo).
-                        let b = if ds.local_bpm > 0.0 { ds.local_bpm } else { ds.bpm };
-                        s.az.set_bpm(d as u8 + 1, (b * ds.rate) as f32);
-                    }
-                    s.az.set_key(d as u8 + 1, shifted_key(ds.key, ds.key_shift));
                 }
                 let _ = s.az.send_state();
             }

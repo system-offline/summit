@@ -102,10 +102,117 @@ pub fn time_bytes(ms: i64) -> [u8; 4] {
     [min, ((ms / 1000) % 60) as u8, milli as u8, (milli >> 8) as u8]
 }
 
+/// BPM as the 0x21 packet encodes it: ([int_lo, (tenths << 4) | int_hi], hundredths).
+pub fn bpm_parts(bpm: f32) -> ([u8; 2], u8) {
+    let t = (bpm * 100.0).round().clamp(0.0, 25599.0) as u32;
+    let int_bpm = t / 100;
+    let tenths = (t / 10) % 10;
+    let hundredths = t % 10;
+    let int_lo = (int_bpm & 0xff) as u8;
+    let int_hi = ((int_bpm >> 8) & 0x0f) as u8;
+    ([int_lo, ((tenths as u8) << 4) | int_hi], hundredths as u8)
+}
+
 /// BPM as the 0x21 packet encodes it: [integer BPM, tenths << 4] (132.0 -> 84 00).
 pub fn bpm_bytes(bpm: f32) -> [u8; 2] {
-    let t = (bpm * 10.0).round().clamp(0.0, 2559.0) as u32;
-    [(t / 10) as u8, ((t % 10) << 4) as u8 | ((t / 2560) as u8)]
+    bpm_parts(bpm).0
+}
+
+/// Tempo offset as the 0x21 packet encodes it: signed hundredths of a percent, i16 LE.
+pub fn tempo_bytes(pct: f32) -> [u8; 2] {
+    ((pct * 100.0).round().clamp(-10000.0, 10000.0) as i16).to_le_bytes()
+}
+
+/// Encode a millisecond timestamp as 24-bit little-endian (clamped to 0x00ff_ffff).
+pub fn u24_le(ms: u32) -> [u8; 3] {
+    let v = ms.min(0x00ff_ffff);
+    [v as u8, (v >> 8) as u8, (v >> 16) as u8]
+}
+
+/// rekordbox `BeatLoopSetting` code for byte 12 (bits 0..=6) of a 0x21 deck block.
+pub fn beat_loop_code(active: bool, beats: f32) -> u8 {
+    if !active {
+        return 0x00;
+    }
+    const TABLE: &[(f32, u8)] = &[
+        (1.0 / 128.0, 0x03),
+        (1.0 / 64.0, 0x04),
+        (1.0 / 32.0, 0x05),
+        (1.0 / 16.0, 0x06),
+        (1.0 / 8.0, 0x07),
+        (1.0 / 4.0, 0x08),
+        (1.0 / 3.0, 0x09),
+        (1.0 / 2.0, 0x0a),
+        (3.0 / 4.0, 0x0b),
+        (1.0, 0x0c),
+        (2.0, 0x0d),
+        (4.0, 0x0e),
+        (8.0, 0x0f),
+        (16.0, 0x10),
+        (32.0, 0x11),
+        (64.0, 0x12),
+        (128.0, 0x13),
+        (256.0, 0x14),
+        (512.0, 0x15),
+        (3.0 / 2.0, 0x17),
+        (3.0, 0x18),
+        (5.0, 0x19),
+        (6.0, 0x1a),
+        (7.0, 0x1b),
+        (9.0, 0x1c),
+    ];
+    for &(target, code) in TABLE {
+        if (beats - target).abs() <= target * 0.01 + 1e-4 {
+            return code;
+        }
+    }
+    0x01
+}
+
+/// Tempo fader range reported in byte 6 (bits 4..=6) of a 0x21 deck block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TempoRange {
+    #[default]
+    Pct6 = 1,
+    Pct10 = 2,
+    Pct16 = 3,
+    Wide = 4,
+}
+
+impl TempoRange {
+    pub fn from_percent(pct: f64) -> Self {
+        if pct <= 8.5 {
+            Self::Pct6
+        } else if pct <= 12.0 {
+            Self::Pct10
+        } else if pct <= 25.0 {
+            Self::Pct16
+        } else {
+            Self::Wide
+        }
+    }
+}
+
+/// Deck play status encoded in byte 4 (bits 1..=2) of a 0x21 deck block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PlayStatus {
+    #[default]
+    Unloaded = 0,
+    Playing = 1,
+    Paused = 2,
+    Cued = 3,
+}
+
+/// Beat sync mode encoded in byte 7 (bits 4..=5) of a 0x21 deck block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SyncMode {
+    #[default]
+    Off = 0,
+    On = 1,
+    Blink = 2,
 }
 
 /// Musical key: semitone of the tonic (C = 0 .. B = 11) and minor/major.
@@ -341,10 +448,28 @@ pub fn hot_cues_empty(deck: u8, total_ms: u32) -> [u8; REPORT_LEN] {
 #[derive(Clone, Debug, Default)]
 pub struct DeckState {
     pub loaded: bool,
+    pub play_status: PlayStatus,
+    pub tempo_range: TempoRange,
+    pub tempo_pct: f32,
     pub current_ms: i64,
     pub total_ms: u32,
     pub bpm: f32,
+    pub original_bpm: f32,
+    pub master_tempo: bool,
+    pub master: bool,
+    pub sync_mode: SyncMode,
+    pub quantize: bool,
+    pub key_sync: bool,
     pub key: Option<Key>,
+    pub key_shift: i8,
+    pub slip: bool,
+    pub slip_active: bool,
+    pub slip_ms: Option<u32>,
+    pub cue_ms: Option<u32>,
+    pub loop_active: bool,
+    pub loop_in_ms: Option<u32>,
+    pub loop_out_ms: Option<u32>,
+    pub loop_beats: f32,
 }
 
 /// Idle 0x21 packet as the unit expects it with no track loaded (protocol constant from the log).
@@ -377,27 +502,55 @@ pub fn control(decks: &[DeckState; 4]) -> [u8; REPORT_LEN] {
     let mut p = [0u8; REPORT_LEN];
     p[..CONTROL_TEMPLATE.len()].copy_from_slice(&CONTROL_TEMPLATE);
     for (k, d) in decks.iter().enumerate() {
+        let o = 80 * k;
+        p[o + 4] = if d.slip { 0x01 } else { 0x00 };
+        p[o + 6] = ((d.tempo_range as u8 & 0x07) << 4) | if d.master_tempo { 0x04 } else { 0x00 };
+        p[o + 7] = (if d.master { 0x80 } else { 0x00 }) | (((d.sync_mode as u8) & 0x03) << 4);
+        p[o + 8] = (if d.quantize { 0x08 } else { 0x00 }) | (if d.key_sync { 0x04 } else { 0x00 }) | 0x01;
+        p[o + 26..o + 28].copy_from_slice(&tempo_bytes(d.tempo_pct));
         if !d.loaded {
+            p[o + 11] = 0;
+            p[o + 12] = 0x80;
+            p[o + 28..o + 34].copy_from_slice(&[0, 0, 0x80, 0, 0, 0]);
+            p[o + 63] = 0x0d;
             continue;
         }
-        let o = 80 * k;
-        p[o + 4] |= 0x04; // track loaded
+        let status = if d.play_status == PlayStatus::Unloaded { PlayStatus::Cued } else { d.play_status };
+        p[o + 4] = (if status == PlayStatus::Cued { 0x04 } else { 0x00 })
+            | (if status == PlayStatus::Paused { 0x02 } else { 0x00 })
+            | (if d.slip { 0x01 } else { 0x00 });
         p[o + 9] = 0xb2;
-        p[o + 11] = 0xb4;
-        p[o + 12] = 0x80;
+        p[o + 10] = if d.slip_active { 0x04 } else { 0x00 };
+        p[o + 11] = 0xb4 | if d.loop_active { 0x08 } else { 0x00 };
+        p[o + 12] = (if d.loop_active { 0x00 } else { 0x80 }) | (beat_loop_code(d.loop_active, d.loop_beats) & 0x7f);
         p[o + 13..o + 17].copy_from_slice(&time_bytes(d.current_ms));
         p[o + 17..o + 21].copy_from_slice(&time_bytes(d.total_ms as i64));
-        let bpm = bpm_bytes(d.bpm);
-        p[o + 24..o + 26].copy_from_slice(&bpm);
-        p[o + 42..o + 44].copy_from_slice(&bpm);
-        p[o + 44..o + 48].copy_from_slice(&[0xff; 4]);
-        p[o + 48..o + 50].copy_from_slice(&bpm);
-        p[o + 50] = 0x21;
-        p[o + 59] = 0x01;
-        if let Some(k) = d.key {
-            p[o + 62] = k.code();
+        let (eff_b, eff_h) = bpm_parts(d.bpm);
+        let (orig_b, orig_h) = bpm_parts(if d.original_bpm > 0.0 { d.original_bpm } else { d.bpm });
+        p[o + 24..o + 26].copy_from_slice(&eff_b);
+        p[o + 42..o + 44].copy_from_slice(&eff_b);
+        p[o + 48..o + 50].copy_from_slice(&orig_b);
+        p[o + 50] = (eff_h << 4) | eff_h;
+        p[o + 51] = orig_h << 4;
+        if d.loop_active {
+            let mut li = u24_le(d.loop_in_ms.unwrap_or(0));
+            li[2] &= 0x7f;
+            p[o + 28..o + 31].copy_from_slice(&li);
+            p[o + 31..o + 34].copy_from_slice(&u24_le(d.loop_out_ms.unwrap_or(0)));
+        } else {
+            p[o + 28..o + 31].copy_from_slice(&[0, 0, 0x80]);
+            p[o + 31..o + 34].copy_from_slice(&[0, 0, 0]);
         }
-        p[o + 63] = 0x0d;
+        if let Some(ms) = d.cue_ms {
+            p[o + 34..o + 37].copy_from_slice(&u24_le(ms));
+        }
+        if let Some(ms) = d.slip_ms {
+            p[o + 37..o + 41].copy_from_slice(&time_bytes(ms as i64));
+        }
+        p[o + 44..o + 48].copy_from_slice(&[0xff; 4]);
+        p[o + 59] = 0x01;
+        p[o + 62] = d.key.map(|k| k.code()).unwrap_or(0);
+        p[o + 63] = (13i16 + d.key_shift.clamp(-12, 12) as i16) as u8;
     }
     p
 }
@@ -478,14 +631,137 @@ mod tests {
 
     #[test]
     fn control_loaded_deck1() {
-        let d = DeckState { loaded: true, current_ms: 0, total_ms: 236_400, bpm: 132.0, key: Some(Key { tonic: 5, minor: true }) };
+        let d = DeckState {
+            loaded: true,
+            current_ms: 0,
+            total_ms: 236_400,
+            bpm: 132.0,
+            key: Some(Key { tonic: 5, minor: true }),
+            ..Default::default()
+        };
         let p = control(&[d, DeckState::default(), DeckState::default(), DeckState::default()]);
         assert_eq!(&p[..2], &[0x00, 0x21]);
         assert_eq!(p[4], 0x04);
+        assert_eq!(p[11], 0xb4);
+        assert_eq!(p[12], 0x80);
         assert_eq!(&p[17..21], &[0x03, 0x38, 0x90, 0x01]);
         assert_eq!(&p[48..50], &[0x84, 0x00]);
         assert_eq!(p[62], 0x12);
+        assert_eq!(p[63], 0x0d);
         assert_eq!(&p[84..90], &CONTROL_TEMPLATE[84..90]);
+    }
+
+    #[test]
+    fn control_deck_controls_and_bpm_parts() {
+        assert_eq!(TempoRange::from_percent(6.0), TempoRange::Pct6);
+        assert_eq!(TempoRange::from_percent(10.0), TempoRange::Pct10);
+        assert_eq!(TempoRange::from_percent(16.0), TempoRange::Pct16);
+        assert_eq!(TempoRange::from_percent(100.0), TempoRange::Wide);
+        assert_eq!(tempo_bytes(3.20), 320i16.to_le_bytes());
+        assert_eq!(tempo_bytes(-6.05), (-605i16).to_le_bytes());
+        assert_eq!(bpm_parts(132.57), ([0x84, 0x50], 7));
+        assert_eq!(bpm_parts(256.0), ([0xff, 0x90], 9));
+
+        // Unloaded deck 1 clears stale template bits (tempo range/MT/tempo pct).
+        let u = control(&[DeckState::default(), DeckState::default(), DeckState::default(), DeckState::default()]);
+        assert_eq!(u[6], 0x10);
+        assert_eq!(u[11], 0x00);
+        assert_eq!(u[12], 0x80);
+        assert_eq!(&u[26..28], &[0, 0]);
+        assert_eq!(&u[28..34], &[0, 0, 0x80, 0, 0, 0]);
+        assert_eq!(u[63], 0x0d);
+
+        let d = DeckState {
+            loaded: true,
+            play_status: PlayStatus::Playing,
+            tempo_range: TempoRange::Pct16,
+            tempo_pct: -2.50,
+            current_ms: 15_000,
+            total_ms: 200_000,
+            bpm: 124.83,
+            original_bpm: 128.04,
+            master_tempo: true,
+            master: true,
+            sync_mode: SyncMode::Blink,
+            quantize: true,
+            key_sync: true,
+            key: Some(Key { tonic: 9, minor: true }),
+            key_shift: -3,
+            slip: true,
+            slip_active: true,
+            slip_ms: Some(16_000),
+            cue_ms: Some(1_250),
+            loop_active: false,
+            ..Default::default()
+        };
+        let p = control(&[d, DeckState::default(), DeckState::default(), DeckState::default()]);
+        assert_eq!(p[4], 0x01); // Playing + slip
+        assert_eq!(p[6], (3 << 4) | 0x04); // Pct16 + MasterTempo
+        assert_eq!(p[7], 0x80 | (2 << 4)); // Master + SyncMode::Blink
+        assert_eq!(p[8], 0x08 | 0x04 | 0x01); // Quantize + KeySync + 0x01
+        assert_eq!(p[10], 0x04); // Slip active
+        assert_eq!(p[11], 0xb4); // Loop inactive
+        assert_eq!(p[12], 0x80);
+        assert_eq!(i16::from_le_bytes([p[26], p[27]]), -250);
+        assert_eq!(&p[24..26], &[124, 0x80]);
+        assert_eq!(&p[42..44], &[124, 0x80]);
+        assert_eq!(&p[48..50], &[128, 0x00]);
+        assert_eq!(p[50], 0x33);
+        assert_eq!(p[51], 0x40);
+        assert_eq!(&p[28..34], &[0, 0, 0x80, 0, 0, 0]);
+        assert_eq!(&p[34..37], &u24_le(1_250));
+        assert_eq!(&p[37..41], &time_bytes(16_000));
+        assert_eq!(p[63], 10); // 13 - 3
+
+        let paused = DeckState {
+            loaded: true,
+            play_status: PlayStatus::Paused,
+            slip: false,
+            ..Default::default()
+        };
+        let pp = control(&[paused, DeckState::default(), DeckState::default(), DeckState::default()]);
+        assert_eq!(pp[4], 0x02);
+    }
+
+    #[test]
+    fn control_loop_overlay() {
+        assert_eq!(beat_loop_code(false, 4.0), 0x00);
+        assert_eq!(beat_loop_code(true, 1.0 / 128.0), 0x03);
+        assert_eq!(beat_loop_code(true, 1.0 / 3.0), 0x09);
+        assert_eq!(beat_loop_code(true, 3.0 / 4.0), 0x0b);
+        assert_eq!(beat_loop_code(true, 4.0), 0x0e);
+        assert_eq!(beat_loop_code(true, 1.5), 0x17);
+        assert_eq!(beat_loop_code(true, 9.0), 0x1c);
+        assert_eq!(beat_loop_code(true, 512.0), 0x15);
+        assert_eq!(beat_loop_code(true, 0.0), 0x01); // manual loop
+
+        let beat_loop = DeckState {
+            loaded: true,
+            loop_active: true,
+            loop_in_ms: Some(10_000),
+            loop_out_ms: Some(12_000),
+            loop_beats: 4.0,
+            ..Default::default()
+        };
+        let p = control(&[beat_loop, DeckState::default(), DeckState::default(), DeckState::default()]);
+        assert_eq!(p[11], 0xbc);
+        assert_eq!(p[12], 0x0e); // active bit cleared + 4-beat code
+        assert_eq!(u32::from_le_bytes([p[28], p[29], p[30], 0]), 10_000);
+        assert_eq!(u32::from_le_bytes([p[31], p[32], p[33], 0]), 12_000);
+
+        let manual = DeckState {
+            loaded: true,
+            loop_active: true,
+            loop_in_ms: Some(5_000),
+            loop_out_ms: Some(6_789),
+            loop_beats: 0.0,
+            ..Default::default()
+        };
+        let mp = control(&[manual, DeckState::default(), DeckState::default(), DeckState::default()]);
+        assert_eq!(mp[11], 0xbc);
+        assert_eq!(mp[12], 0x01);
+        assert_eq!(u32::from_le_bytes([mp[28], mp[29], mp[30], 0]), 5_000);
+        assert_eq!(u32::from_le_bytes([mp[31], mp[32], mp[33], 0]), 6_789);
     }
 
     #[test]

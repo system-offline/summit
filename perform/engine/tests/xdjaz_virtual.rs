@@ -317,3 +317,142 @@ fn external_mixer_stems_are_strictly_isolated() {
     let diff: f32 = s0.iter().zip(&s1).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
     assert!(diff > 0.2, "deck 0 and deck 1 stems must stay distinct");
 }
+
+#[test]
+fn virtual_az_tempo_range_flags_and_loops() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (e, mut az) = engine();
+    std::thread::sleep(Duration::from_millis(200));
+
+    // Initial deck 1 range is Summit's 8%, mapped to Pct6 (1).
+    assert_eq!(az.sim.lock().deck_tempo_range(1), Some(1));
+    assert_eq!(az.sim.lock().deck_play_status(1), Some(3), "loaded deck starts cued");
+
+    // TEMPO RANGE (0x10) cycles 8% (1) -> 10% (2) -> 16% (3) -> WIDE (4) -> 6% (1).
+    for want in [2u8, 3, 4, 1] {
+        Script::new()
+            .at(0.0, &[0x90, 0x10, 0x7F])
+            .at(0.0, &[0x90, 0x10, 0x00])
+            .play(&mut az, true, |_| {});
+        let end = Instant::now() + Duration::from_secs(2);
+        while az.sim.lock().deck_tempo_range(1) != Some(want) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(az.sim.lock().deck_tempo_range(1), Some(want), "0x21 tempo range after press");
+    }
+
+    // Tempo fader (+3.0% on ±6% range => ~0.5 => v14 = 12287 = 0x5F << 7 | 0x7F).
+    Script::new()
+        .at(0.0, &[0xB0, 0x00, 0x60])
+        .at(0.0, &[0xB0, 0x20, 0x00])
+        .play(&mut az, true, |_| {});
+    let end = Instant::now() + Duration::from_secs(2);
+    while az.sim.lock().deck_tempo_pct(1).unwrap_or(0.0).abs() < 2.0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pct = az.sim.lock().deck_tempo_pct(1).expect("tempo pct");
+    assert!((pct - 3.0).abs() < 0.25, "expected ~+3.0%, got {pct}");
+
+    // Flags: MASTER TEMPO (0x11), QUANTIZE (0x1A), SLIP (0x2C), MASTER (0x1E), SYNC (0x1F), PLAY (0x00).
+    let mt_before = e.state().decks[0].keylock;
+    let q_before = e.state().decks[0].quantize;
+    Script::new()
+        .at(0.0, &[0x90, 0x11, 0x7F])
+        .at(0.0, &[0x90, 0x1A, 0x7F])
+        .at(0.0, &[0x90, 0x2C, 0x7F])
+        .at(0.0, &[0x90, 0x1E, 0x7F])
+        .at(0.0, &[0x90, 0x1F, 0x7F])
+        .at(0.0, &[0x90, 0x00, 0x7F])
+        .play(&mut az, true, |_| {});
+    wait(&e, "deck 1 flags and playing", |s| {
+        s.decks[0].keylock != mt_before
+            && s.decks[0].quantize != q_before
+            && s.decks[0].slip
+            && s.master == Some(0)
+            && s.decks[0].synced
+            && s.decks[0].playing
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    {
+        let l = az.sim.lock();
+        assert_eq!(l.deck_play_status(1), Some(1), "playing status in 0x21");
+        assert_eq!(l.deck_master_tempo(1), Some(!mt_before), "master tempo in 0x21");
+        assert_eq!(l.deck_flags(1), Some((true, 1, !q_before, false, true)), "flags in 0x21");
+    }
+
+    // Manual loop: LOOP IN sets mark & blinks 0x06, LOOP OUT activates loop in 0x21.
+    let _ = az.take_output();
+    Script::new()
+        .at(0.0, &[0x90, 0x06, 0x7F])
+        .at(0.0, &[0x90, 0x06, 0x00])
+        .play(&mut az, true, |_| {});
+    let mut saw_in_on = false;
+    let mut saw_in_off = false;
+    let blink_end = Instant::now() + Duration::from_millis(1200);
+    let mut leds = LedState::default();
+    while Instant::now() < blink_end && !(saw_in_on && saw_in_off) {
+        leds.apply(&az.take_output());
+        if leds.lit(0x90, 0x06) {
+            saw_in_on = true;
+        } else {
+            saw_in_off = true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(saw_in_on, "0x06 LED should light while loop in is marked");
+    assert!(saw_in_off, "0x06 LED should blink while loop in is marked");
+
+    // Complete loop with LOOP OUT after 0.6s.
+    std::thread::sleep(Duration::from_millis(200));
+    Script::new()
+        .at(0.0, &[0x90, 0x07, 0x7F])
+        .at(0.0, &[0x90, 0x07, 0x00])
+        .play(&mut az, true, |_| {});
+    wait(&e, "manual loop active", |s| s.decks[0].loop_.is_some());
+    std::thread::sleep(Duration::from_millis(80));
+    let (active, _code, in_ms, out_ms) = az.sim.lock().deck_loop(1).expect("0x21 loop state");
+    assert!(active && out_ms > in_ms, "active={active} in={in_ms} out={out_ms}");
+
+    // Exit manual loop, start 4-beat loop via 0x43, halve via 0x43 (1/2X) keeping 0x06 lit, double via 0x44 (2X), exit via 0x08.
+    Script::new()
+        .at(0.0, &[0x90, 0x08, 0x7F])
+        .at(0.0, &[0x90, 0x08, 0x00])
+        .play(&mut az, true, |_| {});
+    wait(&e, "loop exited", |s| s.decks[0].loop_.is_none());
+
+    Script::new()
+        .at(0.0, &[0x90, 0x43, 0x7F])
+        .at(0.0, &[0x90, 0x43, 0x00])
+        .play(&mut az, true, |_| {});
+    wait(&e, "4-beat loop active", |s| s.decks[0].loop_.is_some_and(|l| (l.beats - 4.0).abs() < 1e-6));
+    std::thread::sleep(Duration::from_millis(80));
+    leds.apply(&az.take_output());
+    assert!(leds.lit(0x90, 0x06), "0x06 lit on 4-beat loop");
+    assert_eq!(az.sim.lock().deck_loop(1).map(|l| (l.0, l.1)), Some((true, 0x0e)), "4-beat code 0x0e in 0x21");
+
+    Script::new()
+        .at(0.0, &[0x90, 0x43, 0x7F])
+        .at(0.0, &[0x90, 0x43, 0x00])
+        .play(&mut az, true, |_| {});
+    wait(&e, "halved to 2-beat loop", |s| s.decks[0].loop_.is_some_and(|l| (l.beats - 2.0).abs() < 1e-6));
+    std::thread::sleep(Duration::from_millis(80));
+    leds.apply(&az.take_output());
+    assert!(leds.lit(0x90, 0x06), "0x06 MUST stay lit after halving 4-beat loop");
+    assert_eq!(az.sim.lock().deck_loop(1).map(|l| (l.0, l.1)), Some((true, 0x0d)), "2-beat code 0x0d in 0x21");
+
+    Script::new()
+        .at(0.0, &[0x90, 0x44, 0x7F])
+        .at(0.0, &[0x90, 0x44, 0x00])
+        .play(&mut az, true, |_| {});
+    wait(&e, "doubled to 4-beat loop", |s| s.decks[0].loop_.is_some_and(|l| (l.beats - 4.0).abs() < 1e-6));
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(az.sim.lock().deck_loop(1).map(|l| (l.0, l.1)), Some((true, 0x0e)), "4-beat code 0x0e after 2X");
+
+    Script::new()
+        .at(0.0, &[0x90, 0x08, 0x7F])
+        .at(0.0, &[0x90, 0x08, 0x00])
+        .play(&mut az, true, |_| {});
+    wait(&e, "loop exited via 0x08", |s| s.decks[0].loop_.is_none());
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(az.sim.lock().deck_loop(1).map(|l| (l.0, l.1)), Some((false, 0x00)), "loop cleared in 0x21");
+}

@@ -300,6 +300,18 @@ impl AzMapper {
         Command::Loop { deck, beats: if ends { 0.0 } else { beats } }
     }
 
+    fn resize_loop(deck: u8, ds: &crate::state::DeckSnap, factor: f64) -> Command {
+        let cur = if ds.loop_beats > 0.0 {
+            ds.loop_beats
+        } else if ds.loop_start.is_finite() && ds.loop_end.is_finite() {
+            let bpm = if ds.bpm > 0.0 { ds.bpm } else { 120.0 };
+            (ds.loop_end - ds.loop_start) * (bpm / 60.0)
+        } else {
+            4.0
+        };
+        Command::Loop { deck, beats: (cur * factor).clamp(crate::command::MIN_LOOP_BEATS, 64.0) }
+    }
+
     /// Feed raw MIDI bytes (SysEx and realtime skipped). Returns the commands.
     pub fn feed(&mut self, bytes: &[u8], snap: &Snapshot) -> Vec<Command> {
         self.loops.look(snap);
@@ -497,15 +509,15 @@ impl AzMapper {
                     0x0A => one(Command::MemoryCue { deck, action: MemoryAction::Set, seconds: None }),
                     0x0D => one(Command::MemoryCue { deck, action: MemoryAction::Delete, seconds: None }),
                     0x0B => {
-                        if !ds.loop_start.is_nan() && ds.loop_beats > 0.0 {
-                            one(Command::Loop { deck, beats: (ds.loop_beats * 2.0).min(64.0) })
+                        if !ds.loop_start.is_nan() {
+                            one(Self::resize_loop(deck, ds, 2.0))
                         } else {
                             one(Command::CallCue { deck, direction: 1 })
                         }
                     }
                     0x0C => {
-                        if !ds.loop_start.is_nan() && ds.loop_beats > 0.0 {
-                            one(Command::Loop { deck, beats: (ds.loop_beats / 2.0).max(1.0 / 64.0) })
+                        if !ds.loop_start.is_nan() {
+                            one(Self::resize_loop(deck, ds, 0.5))
                         } else {
                             one(Command::CallCue { deck, direction: -1 })
                         }
@@ -518,8 +530,22 @@ impl AzMapper {
                     }
                     0x07 => one(Command::LoopOut { deck }),
                     0x08 => one(Command::Reloop { deck }),
-                    0x43 => one(self.loop_pad(deck, 4.0, snap)),
-                    0x44 => one(self.loop_pad(deck, 8.0, snap)),
+                    0x43 => {
+                        if !ds.loop_start.is_nan() {
+                            one(Self::resize_loop(deck, ds, 0.5))
+                        } else {
+                            self.loops.start(deck, 4.0, self.now);
+                            one(Command::Loop { deck, beats: 4.0 })
+                        }
+                    }
+                    0x44 => {
+                        if !ds.loop_start.is_nan() {
+                            one(Self::resize_loop(deck, ds, 2.0))
+                        } else {
+                            self.loops.start(deck, 8.0, self.now);
+                            one(Command::Loop { deck, beats: 8.0 })
+                        }
+                    }
                     0x16 => one(Command::BeatJump { deck, beats: BEAT_JUMP_BEATS }),
                     0x18 => one(Command::BeatJump { deck, beats: -BEAT_JUMP_BEATS }),
                     0x17 => one(Command::BeatJump { deck, beats: 4.0 * BEAT_JUMP_BEATS }),
@@ -778,10 +804,10 @@ impl AzMapper {
                     0x1E => {
                         // XDJ-AZ Vinyl Speed Adjust knob: 0..2 = off (instant CDJ), 3..127 = time 1..5 (0.2..1.6 s).
                         if d2 <= 2 {
-                            one(Command::VinylSpeed { deck, on: false, method: crate::command::VinylMethod::Touch, time: 1.0 })
+                            one(Command::VinylSpeed { deck, on: false, method: crate::command::VinylMethod::TouchRelease, time: 1.0 })
                         } else {
                             let time = 1.0 + ((d2 as f64 - 2.0) / 125.0) * 4.0;
-                            one(Command::VinylSpeed { deck, on: true, method: crate::command::VinylMethod::Touch, time })
+                            one(Command::VinylSpeed { deck, on: true, method: crate::command::VinylMethod::TouchRelease, time })
                         }
                     }
                     0x1C => {
@@ -876,10 +902,11 @@ impl AzMapper {
             v.push((st, 0x1A, on(s.quantize)));
             v.push((st, 0x2C, on(s.slip)));
             let looping = !s.loop_start.is_nan();
-            v.push((st, 0x06, on(looping)));
-            v.push((st, 0x07, on(looping)));
+            let in_led = if s.loop_in_marked || s.loop_adjust == 1 { blink } else { looping };
+            let out_led = if s.loop_adjust == 2 { blink } else { looping };
+            v.push((st, 0x06, on(in_led)));
+            v.push((st, 0x07, on(out_led)));
             v.push((st, 0x08, on(looping)));
-            v.push((st, 0x45, on(s.loop_is(4.0))));
             for (note, m) in [
                 (0x22, PadMode::HotCue),
                 (0x23, PadMode::BeatLoop),
@@ -1299,7 +1326,7 @@ mod tests {
     fn a_loop_pad_ends_its_loop_after_it_was_halved() {
         let mut s = snap();
         let mut m = AzMapper::new();
-        for (press, up) in [([0x90, 0x43, 0x7F], [0x90, 0x43, 0]), ([0x95, 0x02 + 0x13, 0x7F], [0x95, 0x02 + 0x13, 0])] {
+        for (press, up) in [([0x95, 0x02, 0x7F], [0x95, 0x02, 0]), ([0x95, 0x02 + 0x13, 0x7F], [0x95, 0x02 + 0x13, 0])] {
             s.decks[0].loop_start = f64::NAN;
             s.decks[0].loop_beats = 0.0;
             m.led_updates(&s, false, false);
@@ -1312,6 +1339,103 @@ mod tests {
             assert_eq!(cmds(&mut m, &s, &press), vec![Command::Loop { deck: 0, beats: 0.0 }]);
             cmds(&mut m, &s, &up);
         }
+    }
+
+    #[test]
+    fn loop_buttons_start_and_resize_loops() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        // Idle: 0x43 starts 4-beat loop, 0x44 starts 8-beat loop.
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x43, 0x7F]), vec![Command::Loop { deck: 0, beats: 4.0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x44, 0x7F]), vec![Command::Loop { deck: 0, beats: 8.0 }]);
+        // Looping with beat count: 0x43 halves, 0x44 doubles.
+        let mut s_loop = s;
+        s_loop.decks[0].loop_start = 10.0;
+        s_loop.decks[0].loop_end = 12.0;
+        s_loop.decks[0].loop_beats = 4.0;
+        assert_eq!(cmds(&mut m, &s_loop, &[0x90, 0x43, 0x7F]), vec![Command::Loop { deck: 0, beats: 2.0 }]);
+        assert_eq!(cmds(&mut m, &s_loop, &[0x90, 0x44, 0x7F]), vec![Command::Loop { deck: 0, beats: 8.0 }]);
+        s_loop.decks[0].loop_beats = 8.0;
+        assert_eq!(cmds(&mut m, &s_loop, &[0x90, 0x44, 0x7F]), vec![Command::Loop { deck: 0, beats: 16.0 }]);
+        // Manual loop (loop_beats == 0): derive beats from (loop_end - loop_start) * bpm / 60.
+        let mut s_manual = s;
+        s_manual.decks[0].loop_start = 10.0;
+        s_manual.decks[0].loop_end = 12.0;
+        s_manual.decks[0].loop_beats = 0.0;
+        s_manual.decks[0].bpm = 120.0; // 2 s = 4 beats
+        assert_eq!(cmds(&mut m, &s_manual, &[0x90, 0x43, 0x7F]), vec![Command::Loop { deck: 0, beats: 2.0 }]);
+        assert_eq!(cmds(&mut m, &s_manual, &[0x90, 0x44, 0x7F]), vec![Command::Loop { deck: 0, beats: 8.0 }]);
+        // Manual loop with non-finite loop_end falls back to 4 beats.
+        let mut s_fallback = s_manual;
+        s_fallback.decks[0].loop_end = f64::NAN;
+        assert_eq!(cmds(&mut m, &s_fallback, &[0x90, 0x43, 0x7F]), vec![Command::Loop { deck: 0, beats: 2.0 }]);
+        assert_eq!(cmds(&mut m, &s_fallback, &[0x90, 0x44, 0x7F]), vec![Command::Loop { deck: 0, beats: 8.0 }]);
+    }
+
+    #[test]
+    fn call_loop_resize_clamps_to_valid_range() {
+        let mut s = snap();
+        s.decks[0].loop_start = 4.0;
+        s.decks[0].loop_end = 6.0;
+        let mut m = AzMapper::new();
+        // Very small loop_beats clamps at MIN_LOOP_BEATS.
+        s.decks[0].loop_beats = crate::command::MIN_LOOP_BEATS;
+        assert_eq!(
+            cmds(&mut m, &s, &[0x90, 0x0C, 0x7F]),
+            vec![Command::Loop { deck: 0, beats: crate::command::MIN_LOOP_BEATS }]
+        );
+        // Very large loop_beats clamps at 64.0.
+        s.decks[0].loop_beats = 64.0;
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x0B, 0x7F]), vec![Command::Loop { deck: 0, beats: 64.0 }]);
+        s.decks[0].loop_beats = 48.0;
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x0B, 0x7F]), vec![Command::Loop { deck: 0, beats: 64.0 }]);
+        // Manual loop (loop_beats == 0) still resizes via CallNext/CallPrev instead of CallCue.
+        s.decks[0].loop_beats = 0.0;
+        s.decks[0].bpm = 120.0;
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x0C, 0x7F]), vec![Command::Loop { deck: 0, beats: 2.0 }]);
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x0B, 0x7F]), vec![Command::Loop { deck: 0, beats: 8.0 }]);
+    }
+
+    #[test]
+    fn loop_leds_follow_in_marked_and_adjust_without_0x45_conflict() {
+        let m = AzMapper::new();
+        // In point marked while not looping: 0x06 blinks, 0x07/0x08 off, no 0x45 emitted.
+        let mut s = snap();
+        s.decks[0].loop_in_marked = true;
+        let off_phase = m.leds(&s, false);
+        let on_phase = m.leds(&s, true);
+        assert!(off_phase.contains(&(0x90, 0x06, 0x00)));
+        assert!(on_phase.contains(&(0x90, 0x06, 0x7F)));
+        assert!(on_phase.contains(&(0x90, 0x07, 0x00)));
+        assert!(on_phase.contains(&(0x90, 0x08, 0x00)));
+        assert!(!off_phase.iter().any(|&(st, n, _)| st == 0x90 && n == 0x45));
+        // loop_adjust == 1: 0x06 blinks, 0x07/0x08 stay lit while looping.
+        let mut s_adj1 = snap();
+        s_adj1.decks[0].loop_start = 4.0;
+        s_adj1.decks[0].loop_end = 6.0;
+        s_adj1.decks[0].loop_beats = 2.0;
+        s_adj1.decks[0].loop_adjust = 1;
+        assert!(m.leds(&s_adj1, false).contains(&(0x90, 0x06, 0x00)));
+        assert!(m.leds(&s_adj1, true).contains(&(0x90, 0x06, 0x7F)));
+        assert!(m.leds(&s_adj1, false).contains(&(0x90, 0x07, 0x7F)));
+        assert!(m.leds(&s_adj1, false).contains(&(0x90, 0x08, 0x7F)));
+        // loop_adjust == 2: 0x07 blinks, 0x06/0x08 stay lit while looping.
+        let mut s_adj2 = s_adj1;
+        s_adj2.decks[0].loop_adjust = 2;
+        assert!(m.leds(&s_adj2, false).contains(&(0x90, 0x06, 0x7F)));
+        assert!(m.leds(&s_adj2, false).contains(&(0x90, 0x07, 0x00)));
+        assert!(m.leds(&s_adj2, true).contains(&(0x90, 0x07, 0x7F)));
+        assert!(m.leds(&s_adj2, false).contains(&(0x90, 0x08, 0x7F)));
+        // Halving a 4-beat loop keeps 0x06 lit (no conflicting 0x45 off write).
+        let mut s_half = snap();
+        s_half.decks[0].loop_start = 4.0;
+        s_half.decks[0].loop_end = 5.0;
+        s_half.decks[0].loop_beats = 2.0;
+        let leds = m.leds(&s_half, false);
+        assert!(leds.contains(&(0x90, 0x06, 0x7F)));
+        assert!(leds.contains(&(0x90, 0x07, 0x7F)));
+        assert!(leds.contains(&(0x90, 0x08, 0x7F)));
+        assert!(!leds.iter().any(|&(st, n, _)| st == 0x90 && n == 0x45));
     }
 
     #[test]
@@ -1402,11 +1526,11 @@ mod tests {
         // Vinyl Speed Adjust knob CC 0x1E
         assert_eq!(
             cmds(&mut m, &s, &[0xB0, 0x1E, 0x00]),
-            vec![Command::VinylSpeed { deck: 0, on: false, method: crate::command::VinylMethod::Touch, time: 1.0 }]
+            vec![Command::VinylSpeed { deck: 0, on: false, method: crate::command::VinylMethod::TouchRelease, time: 1.0 }]
         );
         assert_eq!(
             cmds(&mut m, &s, &[0xB0, 0x1E, 0x7F]),
-            vec![Command::VinylSpeed { deck: 0, on: true, method: crate::command::VinylMethod::Touch, time: 5.0 }]
+            vec![Command::VinylSpeed { deck: 0, on: true, method: crate::command::VinylMethod::TouchRelease, time: 5.0 }]
         );
     }
 

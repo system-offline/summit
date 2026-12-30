@@ -156,7 +156,7 @@ final class AudioOutputModel {
     @ObservationIgnored private let prefs: UserDefaults
     @ObservationIgnored private var listening = false
     @ObservationIgnored private(set) var lastSeenFallback: String?
-    private static let queue = DispatchQueue(label: "summit.audio-output-devices", qos: .utility)
+    private static let queue = DispatchQueue(label: "summit.audio-output-devices", qos: .userInitiated)
     private static let watcher = CoreAudioDeviceWatcher(queue: queue)
 
     /// `prefs`: tests pass a scratch suite. The app's own suite (not .standard: no @AppStorage churn).
@@ -355,6 +355,7 @@ private final class CoreAudioDeviceWatcher: @unchecked Sendable {
     private var deviceBlock: AudioObjectPropertyListenerBlock?
     private var watchedDevices: [AudioDeviceID: [AudioObjectPropertyAddress]] = [:]
     private var followUps: [DispatchWorkItem] = []
+    private var pendingRefresh: DispatchWorkItem?
 
     init(queue: DispatchQueue) {
         self.queue = queue
@@ -362,7 +363,7 @@ private final class CoreAudioDeviceWatcher: @unchecked Sendable {
 
     func start() {
         let onDeviceChange: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.publishRefresh(initial: false)
+            self?.scheduleDebouncedRefresh()
         }
         deviceBlock = onDeviceChange
 
@@ -439,7 +440,20 @@ private final class CoreAudioDeviceWatcher: @unchecked Sendable {
         }
     }
 
+    private func scheduleDebouncedRefresh() {
+        pendingRefresh?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingRefresh = nil
+            self.publishRefresh(initial: false)
+        }
+        pendingRefresh = item
+        queue.asyncAfter(deadline: .now() + 0.15, execute: item) // ADR-0008
+    }
+
     private func publishRefresh(initial: Bool) {
+        pendingRefresh?.cancel()
+        pendingRefresh = nil
         let list = OutputDevices.list()
         Task { @MainActor in AudioOutputModel.shared.devicesChanged(list, initial: initial) }
     }

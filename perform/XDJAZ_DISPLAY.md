@@ -236,7 +236,7 @@ logged bytes.
 
 | ID | Payload (deck = 1..4 in byte 0 high nibble) |
 |---|---|
-| 0x21 | Deck block for deck k at packet offset 80(k−1). Loaded: `[4] \|= 0x04`, `[9]=0xb2`, `[11]=0xb4`, `[12]=0x80`; `[13..17]` current time; `[17..21]` total time; `[24..26]`, `[42..44]` and `[48..50]` BPM `[int, tenths<<4]` (132.0 → `84 00`; bytes 24/42 were `87 90` in steady state, meaning unknown); `[44..48]=ff×4`; `[50]=0x21`; `[59]=0x01`; `[62]` key (F minor/4A = 0x12; hypothesis 1 + tonic + 12·minor); `[63]=0x0d`. Unloaded decks keep the idle block. |
+| 0x21 | Deck block for deck k at packet offset 80(k−1). Detailed field layout below. Unloaded decks clear loop/loaded bits while still reporting deck-level controls (tempo range, tempo %, master tempo, master, sync, quantize, key sync, slip). |
 | 0x22 / 0x23 / 0x24 | Title / artist / album, UTF-16LE |
 | 0x25 | BPM×100 as text ("13200") |
 | 0x27 | Key as text, Camelot ("4A") |
@@ -249,6 +249,48 @@ logged bytes.
 | 0x41–0x48 | KUVO metadata (ISRC, genre, composer, lyricist, label, info, comment); not needed for the display |
 
 rekordbox resends 0x21 at about 5–50 Hz while a deck is loaded (4689 packets in about 90 s).
+
+### `0x21` deck block layout (static disassembly, awaiting live hardware confirmation)
+
+Each deck occupies an 80-byte block starting at packet offset `80 * (deck - 1)` (deck 1 through 4). Deck-level controls are written on every packet for both loaded and unloaded decks so stale bits from `CONTROL_TEMPLATE` on deck 1 are cleared.
+
+| Offset | Bits / width | Field |
+|---|---|---|
+| 4 | bit 2 (`0x04`) | Cued (loaded only, cleared when playing or paused) |
+| 4 | bit 1 (`0x02`) | Paused (loaded only, cleared when playing or cued) |
+| 4 | bit 0 (`0x01`) | Slip mode armed |
+| 6 | bits 6..4 | Tempo range (`1` = ±6%, `2` = ±10%, `3` = ±16%, `4` = WIDE) |
+| 6 | bit 2 (`0x04`) | Master tempo (key lock) |
+| 7 | bit 7 (`0x80`) | Tempo master |
+| 7 | bits 5..4 | Sync mode (`0` = off, `1` = on, `2` = blink) |
+| 8 | bit 3 (`0x08`) | Quantize |
+| 8 | bit 2 (`0x04`) | Key sync |
+| 8 | bit 0 (`0x01`) | Always set (`0x01`) |
+| 9 | u8 | `0xb2` when loaded |
+| 10 | bit 2 (`0x04`) | Slip currently active |
+| 11 | u8 | `0x00` unloaded, `0xb4` loaded, bit 3 (`0x08`) set when loop is active |
+| 12 | bit 7 (`0x80`) | Inverted loop-active bit (`1` = inactive, `0` = active) |
+| 12 | bits 6..0 | `BeatLoopSetting` code (`0x00` inactive, `0x01` manual or unmatched active loop) |
+| 13..17 | 4 bytes | Current time (`[min \| neg<<7, sec, ms u16 LE]`) |
+| 17..21 | 4 bytes | Total time, same encoding |
+| 24..26 | 2 bytes | Effective BPM (`[int_lo, (tenths << 4) \| int_hi]`) |
+| 26..28 | i16 LE | Tempo offset in signed hundredths of a percent (`+320` = `+3.20%`) |
+| 28..31 | u24 LE | Loop In in ms (bit 7 of byte 30 is inverted loop-active, `0x80` when inactive) |
+| 31..34 | u24 LE | Loop Out in ms (`0` when inactive) |
+| 34..37 | u24 LE | Cue time in ms |
+| 37..41 | 4 bytes | Slip playhead time, same encoding as current time |
+| 42..44 | 2 bytes | Effective BPM (copy) |
+| 44..48 | 4 bytes | `0xff` x 4 when loaded |
+| 48..50 | 2 bytes | Original BPM (`[int_lo, (tenths << 4) \| int_hi]`) |
+| 50 | u8 | Effective BPM hundredths in both nibbles (`(eff_h << 4) \| eff_h`) |
+| 51 | u8 | Original BPM hundredths in upper nibble (`orig_h << 4`) |
+| 59 | u8 | `0x01` when loaded |
+| 62 | u8 | Key code (`0` unknown, F minor / 4A = `0x12`, `1 + tonic + 12 * minor`) |
+| 63 | u8 | Key shift (`13 + semitones`, clamped to `-12..=12`, neutral `0x0d`) |
+
+`BeatLoopSetting` codes in byte 12 (bits 6..0) when a loop is active use `0x03` (1/128), `0x04` (1/64), `0x05` (1/32), `0x06` (1/16), `0x07` (1/8), `0x08` (1/4), `0x09` (1/3), `0x0a` (1/2), `0x0b` (3/4), `0x0c` (1), `0x0d` (2), `0x0e` (4), `0x0f` (8), `0x10` (16), `0x11` (32), `0x12` (64), `0x13` (128), `0x14` (256), `0x15` (512), `0x17` (3/2), `0x18` (3), `0x19` (5), `0x1a` (6), `0x1b` (7), and `0x1c` (9). Unmatched or manual active loops use `0x01`.
+
+Loaded detection checks `byte 11 & 0xb4 != 0` rather than `byte 4 & 0x04 != 0`, because byte 4 bit 2 now indicates Cued and clears while playing or paused.
 
 ### Input
 

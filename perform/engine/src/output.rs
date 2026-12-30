@@ -214,6 +214,13 @@ pub fn pick_poll(pick: &OutputPick, list: &[DeviceEntry], live_uid: Option<&str>
 
 /// [audioout] Output devices, read-only (CoreAudio enumeration; nothing is opened).
 pub fn list_devices() -> Vec<DeviceEntry> {
+    #[cfg(target_os = "macos")]
+    {
+        let list = crate::output_coreaudio::list_devices_macos();
+        if !list.is_empty() {
+            return list;
+        }
+    }
     use cpal::traits::{DeviceTrait, HostTrait};
     let host = cpal::default_host();
     let def = host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.id().to_string());
@@ -336,6 +343,7 @@ impl OutputShared {
         if let Some(r) = self.rig.get() {
             return r.list();
         }
+        self.health.hal_queries.fetch_add(1, Ordering::Relaxed);
         list_devices()
     }
     fn route(&self) -> Route {
@@ -693,9 +701,10 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     let mut step_up = crate::buffer::StepUp::default(); // [r35]
     while !shared.stop.load(Ordering::SeqCst) {
         let mut why: Option<String> = None;
-        // [r35] Real dropouts keep coming: the next buffer size (crate::buffer).
+        // [r35] Real dropouts + xruns keep coming: the next buffer size (crate::buffer).
         if let Some(live) = &current {
-            if step_up.look(Instant::now(), live.opened, shared.health.dropouts.load(Ordering::Relaxed)) {
+            let events = shared.health.dropouts.load(Ordering::Relaxed) + shared.health.xruns.load(Ordering::Relaxed);
+            if step_up.look(Instant::now(), live.opened, events) {
                 let (now, rate) = shared.info.lock().map(|i| (i.buffer_frames, i.device_sample_rate)).unwrap_or_default();
                 why = now.or(cfg.buffer_frames).and_then(|f| shared.buffer.raise(f, rate.unwrap_or(sr)));
             }
@@ -730,6 +739,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         // The system default, another layout on the same device, or a device that isn't there: reopen now.
         if shared.repick.swap(false, Ordering::SeqCst) {
             trouble = Trouble::default();
+            step_up = crate::buffer::StepUp::default();
             shared.buffer.forget_raise();
             if shared.route() == Route::Default && why.is_none() {
                 // (Nothing plays: no need to ask, and the device that doesn't answer could hold up the list.)
@@ -1191,6 +1201,8 @@ impl IdleGate {
 }
 
 enum Stream {
+    #[cfg(target_os = "macos")]
+    Hal(crate::output_coreaudio::HalStream),
     Real(cpal::Stream),
     Fake(crate::output_fake::FakeStream),
 }
@@ -1198,12 +1210,16 @@ enum Stream {
 impl Stream {
     fn play(&self) -> Result<(), String> {
         match self {
+            #[cfg(target_os = "macos")]
+            Stream::Hal(s) => s.play(),
             Stream::Real(s) => cpal::traits::StreamTrait::play(s).map_err(|e| e.to_string()),
             Stream::Fake(s) => s.play(),
         }
     }
     fn pause(&self) -> Result<(), String> {
         match self {
+            #[cfg(target_os = "macos")]
+            Stream::Hal(s) => s.pause(),
             Stream::Real(s) => cpal::traits::StreamTrait::pause(s).map_err(|e| e.to_string()),
             Stream::Fake(s) => {
                 s.pause();
@@ -1279,17 +1295,29 @@ struct OpenError {
 
 fn device_key(d: &cpal::Device) -> Option<String> {
     use cpal::traits::DeviceTrait;
-    match (d.id(), d.description()) {
-        (Ok(id), _) => Some(format!("{id:?}")),
-        (_, Ok(desc)) => Some(desc.name().to_string()),
-        _ => None,
+    if let Ok(id) = d.id() {
+        return Some(id.id().to_string());
     }
+    d.description().ok().map(|desc| desc.name().to_string())
 }
 
 fn default_id(shared: &OutputShared) -> Option<String> {
     if shared.test_no_device.load(Ordering::SeqCst) {
         return None;
     }
+    if let Some(fake) = *shared.test_default.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Some(fake.to_string());
+    }
+    if let Some(r) = shared.rig.get() {
+        r.hang();
+        return r.default_device().map(|d| d.uid);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        shared.health.hal_queries.fetch_add(1, Ordering::Relaxed);
+        return crate::output_coreaudio::default_uid_macos();
+    }
+    #[cfg(not(target_os = "macos"))]
     keyed(shared, &Dev::system_default(shared)?)
 }
 
@@ -1357,6 +1385,50 @@ fn stream_attempts(supported: &cpal::SupportedStreamConfig, sr: u32, want_frames
     }
 }
 
+#[cfg(target_os = "macos")]
+fn compute_hal_buffer(
+    geom: crate::output_coreaudio::DeviceGeometry,
+    dev_ch: u16,
+    engine_sr: u32,
+    want_frames: Option<u32>,
+    is_external: bool,
+) -> (Option<u32>, Option<String>) {
+    let forced = std::env::var("SUMMIT_FORCE_BUFFER_FRAMES")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&v| v > 0);
+    let mut want = forced.or(want_frames);
+    let mut note = None;
+    let rate = geom.sample_rate.max(engine_sr);
+    if forced.is_none() {
+        let is_usb_multich = geom.is_usb() && dev_ch >= 4;
+        if let Some(floor) = crate::buffer::usb_safe_floor(geom.safety_plus_latency(), is_usb_multich, is_external) {
+            let base = want.unwrap_or(crate::buffer::DEFAULT_FRAMES);
+            if base < floor {
+                let clamped = if geom.max_buffer_frames > 0 { floor.min(geom.max_buffer_frames) } else { floor };
+                if clamped > base {
+                    want = Some(clamped);
+                    note = Some(format!(
+                        "Audio buffer raised to {clamped} frames ({:.1} ms) for USB hardware safety margin",
+                        clamped as f64 * 1000.0 / rate.max(1) as f64
+                    ));
+                }
+            }
+        }
+        if let Some(f) = want {
+            let mut min = min_buffer_frames(rate);
+            if geom.max_buffer_frames > 0 {
+                min = min.min(geom.max_buffer_frames);
+            }
+            if f < min {
+                note = buffer_hint(rate, f);
+                want = Some(min);
+            }
+        }
+    }
+    (want, note)
+}
+
 /// `refused`: the picked device won't open for now; the system default plays in its place.
 /// On a thread of its own (`Opening`): any of these calls can hang in a driver.
 fn open(seat: &Seat, sr: u32, want_frames: Option<u32>, refused: bool) -> Result<(Live, OutputInfo), OpenError> {
@@ -1367,6 +1439,62 @@ fn open(seat: &Seat, sr: u32, want_frames: Option<u32>, refused: bool) -> Result
         return Err(other("no output device (test)".into()));
     }
     let route = shared.route();
+    #[cfg(target_os = "macos")]
+    if let Route::External { device: want, pairs } = &route {
+        if shared.rig.get().is_none() {
+            if let Some(dev_id) = crate::output_coreaudio::find_device_id(Some(want)) {
+                let geom = crate::output_coreaudio::device_geometry(dev_id);
+                let dev_ch = crate::output_coreaudio::output_channels(dev_id).unwrap_or(0);
+                let (hal_want, hal_note) = compute_hal_buffer(geom, dev_ch, sr, want_frames, true);
+                let dev_uid = crate::output_coreaudio::device_uid(dev_id);
+                let dev_name = crate::output_coreaudio::device_name(dev_id);
+                let dev_id_key = (*shared.test_default.lock().unwrap_or_else(|e| e.into_inner()))
+                    .map(str::to_string)
+                    .or_else(|| dev_uid.clone());
+                *seat.st.device.lock().unwrap_or_else(|e| e.into_inner()) = (dev_id_key.clone(), dev_name.clone());
+                if seat.gone() {
+                    return Err(other("another output was chosen meanwhile".into()));
+                }
+                match crate::output_coreaudio::open_hal_stream(
+                    dev_id,
+                    seat.clone(),
+                    sr,
+                    hal_want,
+                    OutputLayout::Stereo,
+                    Some(pairs.clone()),
+                ) {
+                    Ok((hal_stream, hal_info)) => {
+                        let stream = Stream::Hal(hal_stream);
+                        if seat.gone() {
+                            return Err(other("another output was chosen meanwhile".into()));
+                        }
+                        stream.play().map_err(|why| OpenError { why, picked: false })?;
+                        let live = Live {
+                            stream: Arc::new(stream),
+                            seat: seat.clone(),
+                            id: dev_id_key,
+                            uid: dev_uid.or(Some(hal_info.uid)),
+                            fallback: false,
+                            follows: true,
+                            opened: Instant::now(),
+                        };
+                        let info = OutputInfo {
+                            device: dev_name.or(Some(hal_info.device_name)),
+                            buffer_frames: Some(hal_info.buffer_frames),
+                            device_sample_rate: Some(hal_info.device_sample_rate),
+                            resampling: hal_info.device_sample_rate != sr,
+                            buffer_note: hal_note,
+                            uid: live.uid.clone(),
+                            channels: Some(hal_info.channels),
+                            ..Default::default()
+                        };
+                        return Ok((live, info));
+                    }
+                    Err(e) => eprintln!("output: CoreAudio HAL external open failed ({e}), falling back to cpal"),
+                }
+            }
+        }
+    }
     // [audioout] The user's pick: that device (by UID or name) with its layout; when it is missing,
     // the system default with the plain headphone mix, and say so.
     let pick = shared.pick();
@@ -1453,6 +1581,59 @@ fn open(seat: &Seat, sr: u32, want_frames: Option<u32>, refused: bool) -> Result
             return Ok((live(Stream::Fake(stream)), info));
         }
     };
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut want_frames = want_frames;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut pre_note: Option<String> = None;
+    #[cfg(target_os = "macos")]
+    {
+        let dev_id = uid
+            .as_deref()
+            .and_then(|u| crate::output_coreaudio::find_device_id(Some(u)))
+            .or_else(|| if follows { crate::output_coreaudio::find_device_id(None) } else { None });
+        if let Some(dev_id) = dev_id {
+            let geom = crate::output_coreaudio::device_geometry(dev_id);
+            let dev_ch = crate::output_coreaudio::output_channels(dev_id).unwrap_or(0);
+            let (hal_want, hal_note) = compute_hal_buffer(geom, dev_ch, sr, want_frames, pairs.is_some());
+            want_frames = hal_want;
+            pre_note = hal_note.clone();
+            if seat.gone() {
+                return Err(superseded());
+            }
+            match crate::output_coreaudio::open_hal_stream(
+                dev_id,
+                seat.clone(),
+                sr,
+                hal_want,
+                layout,
+                pairs.clone(),
+            ) {
+                Ok((hal_stream, hal_info)) => {
+                    let stream = Stream::Hal(hal_stream);
+                    if seat.gone() {
+                        return Err(superseded());
+                    }
+                    stream.play().map_err(failed)?;
+                    let plan = plan_layout(layout, hal_info.channels as usize);
+                    let info = OutputInfo {
+                        device: name.or(Some(hal_info.device_name)),
+                        buffer_frames: Some(hal_info.buffer_frames),
+                        device_sample_rate: Some(hal_info.device_sample_rate),
+                        resampling: hal_info.device_sample_rate != sr,
+                        buffer_note: hal_note,
+                        uid: uid.clone().or(Some(hal_info.uid)),
+                        fallback: fallback.clone(),
+                        master_pair: if pairs.is_none() { plan.0 } else { None },
+                        phones_pair: if pairs.is_none() { plan.1 } else { None },
+                        channels: Some(hal_info.channels),
+                        ..Default::default()
+                    };
+                    return Ok((live(stream), info));
+                }
+                Err(e) => eprintln!("output: CoreAudio HAL open failed ({e}), falling back to cpal"),
+            }
+        }
+    }
     let supported = device.default_output_config().map_err(|e| failed(e.to_string()))?;
     let channels = supported.channels();
     let fmt = supported.sample_format();
@@ -1462,7 +1643,7 @@ fn open(seat: &Seat, sr: u32, want_frames: Option<u32>, refused: bool) -> Result
             return Err(superseded());
         }
         // [perf] High rates: never below the rate's minimum buffer.
-        let mut note = None;
+        let mut note = pre_note.clone();
         if let (cpal::BufferSize::Fixed(f), cpal::SupportedBufferSize::Range { max, .. }) = (bs, supported.buffer_size()) {
             let rate = dev_sr.max(sr);
             let min = min_buffer_frames(rate).min(*max);
@@ -1572,7 +1753,10 @@ where
                                 // callback time (cpal's StreamInstant is host time on CoreAudio).
                                 #[cfg(target_vendor = "apple")]
                                 if done == 0 {
-                                    c.set_host_time(info.timestamp().callback.as_nanos() as f64 * 1e-9);
+                                    let host_s = info.timestamp().callback.as_nanos() as f64 * 1e-9;
+                                    if host_s.is_finite() && host_s > 0.0 {
+                                        c.set_host_time(host_s);
+                                    }
                                 }
                                 c.render(out)
                             }
@@ -1683,7 +1867,10 @@ where
                     #[cfg(target_vendor = "apple")]
                     if rs.is_none() && done == 0 {
                         if let Some(c) = guard.as_deref_mut() {
-                            c.set_host_time(info.timestamp().callback.as_nanos() as f64 * 1e-9);
+                            let host_s = info.timestamp().callback.as_nanos() as f64 * 1e-9;
+                            if host_s.is_finite() && host_s > 0.0 {
+                                c.set_host_time(host_s);
+                            }
                         }
                     }
                     let mut render4 = |b: &mut [f32]| {
@@ -1806,7 +1993,10 @@ where
                                 Some(c) => {
                                     #[cfg(target_vendor = "apple")]
                                     if !resampling && done == 0 {
-                                        c.set_host_time(info.timestamp().callback.as_nanos() as f64 * 1e-9);
+                                        let host_s = info.timestamp().callback.as_nanos() as f64 * 1e-9;
+                                        if host_s.is_finite() && host_s > 0.0 {
+                                            c.set_host_time(host_s);
+                                        }
                                     }
                                     c.render_split(&mut ph[..2 * m], &mut ms[..2 * m]);
                                     interleave_quad(b, &ph[..2 * m], &ms[..2 * m]);

@@ -23,6 +23,8 @@ pub mod interp;
 pub mod phases; // [perf] the key shift's reader
 pub mod midi;
 pub mod output;
+#[cfg(target_os = "macos")]
+mod output_coreaudio;
 pub mod peakshave; // [sound] takes back the peaks key lock grows (not in the deck yet)
 pub mod punch; // [sound] key lock for drums (offline form)
 pub mod output_fake; // [sw-bugs] fake output devices for tests

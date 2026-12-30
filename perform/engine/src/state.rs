@@ -82,6 +82,7 @@ pub struct DeckSnap {
     /// Saved active loop flag (auto-engages when playhead enters) and loop-adjust state (0 none, 1 in, 2 out).
     pub active_loop: bool,
     pub loop_adjust: u8,
+    pub loop_in_marked: bool,
 }
 
 impl DeckSnap {

@@ -347,6 +347,8 @@ final class PerformModel {
     @ObservationIgnored private var driver: FrameDriver?
     @ObservationIgnored private var slowTimer: Timer?
     @ObservationIgnored private var slowBusy = false
+    /// Automatic `.latencyCritical` playback activity held while any deck is playing.
+    @ObservationIgnored private var playbackActivity: NSObjectProtocol?
     /// [swcpu] Perform is the screen on show (`PKScreenView.setActive`).
     @ObservationIgnored var screenShown = false
     @ObservationIgnored private var holds: [String: Double] = [:]
@@ -630,6 +632,7 @@ final class PerformModel {
         for d in loadTokens.indices { loadTokens[d] += 1 }   // [sw-bugs] a load still under way must not fill a deck of the stopped audio
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
+        updatePlaybackActivity(anyPlaying: false)
         renderSinks()
         if !restore.isEmpty {
             toasts?.show(wasRecording ? PerfS.audioStoppedRec : PerfS.audioStopped, undo: { [weak self] in
@@ -897,6 +900,18 @@ final class PerformModel {
         updateOnAir()
     }
 
+    private func updatePlaybackActivity(anyPlaying: Bool) {
+        if anyPlaying, playbackActivity == nil {
+            playbackActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .latencyCritical],
+                reason: "Summit audio playback"
+            )
+        } else if !anyPlaying, let token = playbackActivity {
+            ProcessInfo.processInfo.endActivity(token)
+            playbackActivity = nil
+        }
+    }
+
     private func deckChanged(_ d: Int, old: PerformDeckUI, new: PerformDeckUI) {
         // A new track is live: fetch its waveform (zero-copy).
         if new.status == .ready, waveGen[d] != new.loadGen || waveforms[d] == nil {
@@ -911,7 +926,11 @@ final class PerformModel {
             player?.pause(); GridEditorAudition.deckStarted(); RecModel.shared.deckStarted()
             if d >= deckCount, Self.countShowing(d) > deckCount { deckCount = Self.countShowing(d) }   // started from the controller: never without its keys on screen
         }
-        if new.playing != old.playing { PerformBackgroundHold.shared.playbackChanged(anyPlaying: decks.contains { $0.playing }) }   // [crashproof] no analysis mid-mix
+        if new.playing != old.playing {
+            let anyPlaying = decks.contains { $0.playing }
+            updatePlaybackActivity(anyPlaying: anyPlaying)
+            PerformBackgroundHold.shared.playbackChanged(anyPlaying: anyPlaying) // [crashproof] no analysis mid-mix
+        }
         if new.status == .empty && old.status != .empty && loadingIDs[d] == nil {
             // Ejected (UI or controller): forget the track so no stale cue saves.
             trackIDs[d] = nil

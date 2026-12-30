@@ -1062,7 +1062,7 @@ impl Core {
         }
         // (Just let go, the platter is still on its way to its speed: that isn't the tempo. The other deck went along with it.)
         let loose = (vm / lead.rate.max(1e-3) - 1.0).abs() > 0.25 && lead.bend() == 0.0;
-        if me.in_ramp() || lead.in_ramp() || lead.scratch || me.reverse || lead.reverse || loose {
+        if me.in_ramp() || lead.in_ramp() || lead.scratch || me.in_backspin() || lead.in_backspin() || me.reverse || lead.reverse || loose {
             if stays {
                 let r = m * lead.rate * lf / lm;
                 self.decks[d].set_rate(r);
@@ -1338,7 +1338,9 @@ impl Core {
 
     /// [perf] The device's host time (seconds) for the buffer about to be rendered.
     pub fn set_host_time(&mut self, host_s: f64) {
-        self.host_now = Some(host_s);
+        if host_s.is_finite() && host_s > 0.0 {
+            self.host_now = Some(host_s);
+        }
     }
 
     fn drain(&mut self, total: usize) {
@@ -1347,16 +1349,26 @@ impl Core {
                 self.land_double(d);
             }
         }
-        let now = self.host_now.take().unwrap_or_else(|| crate::state::host_seconds(crate::state::host_ticks()));
+        let wall = crate::state::host_seconds(crate::state::host_ticks());
+        let now = self.host_now.take().filter(|&h| h.is_finite() && h > 0.0).unwrap_or(wall);
+        // Guard against mismatched device clock epochs while preserving synthetic test clocks:
+        // only fall back to `wall` when `now` disagrees with `t` by ≥ 1 s AND `wall` agrees with `t`.
+        let ev_now = |t: f64| {
+            if !t.is_nan() && (now - t).abs() >= 1.0 && (wall - t).abs() < 1.0 {
+                wall
+            } else {
+                now
+            }
+        };
         // (The device was stopped, nothing was loaded: what woke it counts, a device takes its time to start.)
         let limit = if self.wake.take_slept() { STALE_AFTER_SLEEP } else { STALE_AFTER };
-        let stale = |c: &Command, t: f64, screen: bool| now - t > limit && c.goes_stale(screen);
+        let stale = |c: &Command, t: f64, screen: bool| ev_now(t) - t > limit && c.goes_stale(screen);
         // Events held over from the last render first (they happened after its start).
         let held = self.n_carry;
         self.n_carry = 0;
         for i in 0..held {
             if let Some((t, c)) = self.carry[i].take() {
-                self.timed(c, t, now, total);
+                self.timed(c, t, ev_now(t), total);
             }
         }
         loop {
@@ -1378,7 +1390,7 @@ impl Core {
                 Msg::At(c, t) if stale(&c, t, false) => {}
                 Msg::Sent(c, t) if stale(&c, t, true) => {}
                 Msg::Sent(c, _) => self.timed(c, f64::NAN, now, total),
-                Msg::At(c, t) => self.timed(c, t, now, total),
+                Msg::At(c, t) => self.timed(c, t, ev_now(t), total),
                 Msg::Load { deck, track, gen } => {
                     if (deck as usize) < DECKS {
                         self.drop_double(deck as usize);
@@ -1658,10 +1670,20 @@ impl Core {
         let total = out.len() / 2;
         self.primes_full = primes_per_callback(total, self.sr);
         self.primes_left = self.primes_full;
+        self.block_clock = self.frames_total;
+        for d in 0..DECKS {
+            self.decks[d].clock = self.block_clock;
+            self.decks[d].clock_sync();
+        }
         self.drain(total);
         let mut done = 0;
         let mut k = 0;
         while done < total {
+            self.block_clock = self.frames_total + done as u64;
+            for d in 0..DECKS {
+                self.decks[d].clock = self.block_clock;
+                self.decks[d].clock_sync();
+            }
             // [perf] Timed controller events due at this frame, then render up to the next one.
             while k < self.n_ev && self.ev[k].is_some_and(|e| e.0 as usize <= done) {
                 if let Some((_, c)) = self.ev[k].take() {
@@ -1671,7 +1693,6 @@ impl Core {
             }
             let next = if k < self.n_ev { self.ev[k].map(|e| e.0 as usize).unwrap_or(total) } else { total };
             let n = MAX_BLOCK.min(next.min(total) - done);
-            self.block_clock = self.frames_total + done as u64;
             self.render_block(&mut out[2 * done..2 * (done + n)], n);
             if let Some(st) = stems.as_mut() {
                 for (d, s) in st.iter_mut().enumerate().take(DECKS) {

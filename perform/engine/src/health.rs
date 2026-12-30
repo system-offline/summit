@@ -56,6 +56,10 @@ pub struct Health {
     pub worst_load_milli: AtomicU64,
     /// The same since the log last looked (`HealthLog`).
     recent_load_milli: AtomicU64,
+    /// Worst inter-callback wall-clock gap (`t0 - prev_t1`) in microseconds since the last log window.
+    pub max_gap_us: AtomicU64,
+    /// Number of live CoreAudio HAL device/default queries performed since the last log window.
+    pub hal_queries: AtomicU64,
     /// Device lost / reopen requested and not yet back: the host ticks of the loss (0 = fine).
     lost_at: AtomicU64,
     lost_flag: AtomicBool,
@@ -206,7 +210,7 @@ impl Health {
 
     /// Zero the counters (the "reset" in the app's health view, and measurements).
     pub fn reset_counters(&self) {
-        for a in [&self.dropouts, &self.starved, &self.overruns, &self.xruns, &self.worst_load_milli] {
+        for a in [&self.dropouts, &self.starved, &self.overruns, &self.xruns, &self.worst_load_milli, &self.max_gap_us, &self.hal_queries] {
             a.store(0, Ordering::SeqCst);
         }
         self.reported_dropouts.store(0, Ordering::SeqCst);
@@ -235,12 +239,14 @@ pub struct HealthLog {
     seq: Option<u64>,
     pending: [u64; 5],
     worst: u64,
+    worst_gap_us: u64,
+    hal_queries: u64,
     last: Option<Instant>,
 }
 
 impl HealthLog {
     pub fn new(path: std::path::PathBuf) -> HealthLog {
-        HealthLog { path, seen: [0; 5], seq: None, pending: [0; 5], worst: 0, last: None }
+        HealthLog { path, seen: [0; 5], seq: None, pending: [0; 5], worst: 0, worst_gap_us: 0, hal_queries: 0, last: None }
     }
 
     pub fn poll(&mut self, h: &Health, ctx: impl FnOnce() -> LogContext) {
@@ -252,6 +258,10 @@ impl HealthLog {
             ("silent buffer (engine error)", "silent buffers (engine error)"),
         ];
         let load = h.recent_load_milli.swap(0, Ordering::Relaxed);
+        let gap_us = h.max_gap_us.swap(0, Ordering::Relaxed);
+        let hal_q = h.hal_queries.swap(0, Ordering::Relaxed);
+        self.worst_gap_us = self.worst_gap_us.max(gap_us);
+        self.hal_queries = self.hal_queries.saturating_add(hal_q);
         for (k, c) in [&h.dropouts, &h.starved, &h.overruns, &h.xruns, &h.render_panics].into_iter().enumerate() {
             let v = c.load(Ordering::Relaxed);
             // (Smaller than before: the counters were reset.)
@@ -274,7 +284,16 @@ impl HealthLog {
         if counted && self.last.is_none_or(|t| t.elapsed() >= LOG_EVERY) {
             let n = std::mem::take(&mut self.pending);
             let what: Vec<String> = (0..5).filter(|&k| n[k] > 0).map(|k| format!("{} {}", n[k], if n[k] == 1 { WHAT[k].0 } else { WHAT[k].1 })).collect();
-            lines.push(format!("{}, worst load {:.0} %", what.join(", "), std::mem::take(&mut self.worst) as f64 / 10.0));
+            let mut line = format!("{}, worst load {:.0} %", what.join(", "), std::mem::take(&mut self.worst) as f64 / 10.0);
+            let worst_gap = std::mem::take(&mut self.worst_gap_us);
+            if worst_gap > 0 {
+                line += &format!(", worst gap {:.1} ms", worst_gap as f64 / 1000.0);
+            }
+            let hq = std::mem::take(&mut self.hal_queries);
+            if hq > 0 {
+                line += &format!(", hal_queries {hq}");
+            }
+            lines.push(line);
             self.last = Some(Instant::now());
         }
         if lines.is_empty() {
@@ -342,23 +361,29 @@ pub struct CallbackClock {
     rate: f64,
     next_playback_ns: Option<u128>,
     t0: Option<Instant>,
+    prev_end: Option<Instant>,
     frames: usize,
 }
 
 impl CallbackClock {
     pub fn new(device_rate: u32) -> Self {
-        CallbackClock { rate: device_rate.max(1) as f64, next_playback_ns: None, t0: None, frames: 0 }
+        CallbackClock { rate: device_rate.max(1) as f64, next_playback_ns: None, t0: None, prev_end: None, frames: 0 }
     }
 
     /// Start of a callback: `playback_ns` = the device's playback timestamp for this buffer.
     #[inline]
     pub fn begin(&mut self, h: &Health, playback_ns: Option<u128>, frames: usize) {
-        self.t0 = Some(Instant::now());
+        let now = Instant::now();
         self.frames = frames;
         if h.resumed.load(Ordering::Relaxed) {
             h.resumed.store(false, Ordering::Relaxed);
             self.next_playback_ns = None;
+            self.prev_end = None;
+        } else if let Some(prev) = self.prev_end {
+            let gap_us = now.saturating_duration_since(prev).as_micros().min(u64::MAX as u128) as u64;
+            h.max_gap_us.fetch_max(gap_us, Ordering::Relaxed);
         }
+        self.t0 = Some(now);
         let dur_ns = (frames as f64 / self.rate * 1e9) as u128;
         if let (Some(expect), Some(at)) = (self.next_playback_ns, playback_ns) {
             // Late by more than half a buffer (and at least 1 ms): the device played a gap.
@@ -383,9 +408,11 @@ impl CallbackClock {
     #[inline]
     pub fn end(&mut self, h: &Health) {
         if let Some(t0) = self.t0.take() {
+            let end = Instant::now();
+            self.prev_end = Some(end);
             let budget = self.frames as f64 / self.rate;
             if budget > 0.0 {
-                let load = t0.elapsed().as_secs_f64() / budget;
+                let load = end.saturating_duration_since(t0).as_secs_f64() / budget;
                 if load > 1.0 {
                     h.overruns.fetch_add(1, Ordering::Relaxed);
                 }

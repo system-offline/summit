@@ -21,21 +21,29 @@ use crate::stems::StemSet;
 
 /// Zero crossings of the sinc on each side of the centre (kernel length at 1× ≈ 2·ZEROS/CUTOFF).
 pub const ZEROS: usize = 24;
+/// Zero crossings of the fast sinc table used above `FAST_SPEED` (keeps max taps ~416 at 16×).
+pub const ZEROS_FAST: usize = 12;
+/// Speed threshold above which `kernel` switches to the fast Kaiser-sinc table.
+pub const FAST_SPEED: f64 = 4.0;
 /// Table points per zero crossing.
 const OVERSAMPLE: usize = 512;
 /// Cutoff at ≤1× as a fraction of Nyquist (half-amplitude point). Passband is flat to 18 kHz at 44.1 kHz, 20 at
 /// 48 kHz; the transition band ends just above Nyquist, so what does alias folds into the top 1 kHz.
 pub const CUTOFF: f64 = 0.93;
-/// Kaiser β: ~80 dB stop-band.
+/// Kaiser β: ~80 dB stop-band (|speed| ≤ `FAST_SPEED`).
 const BETA: f64 = 7.9;
+/// Kaiser β for fast table: >65 dB stop-band (`FAST_SPEED` < |speed| ≤ `MAX_SPEED`).
+const BETA_FAST: f64 = 6.5;
 /// Largest speed the kernel is sized for (taps grow with speed above 1×).
-pub const MAX_SPEED: f64 = 8.0;
-/// Most taps one output frame can need (both sides, at `MAX_SPEED`).
-pub const MAX_TAPS: usize = 2 * ((ZEROS as f64 * MAX_SPEED / CUTOFF) as usize + 2);
+pub const MAX_SPEED: f64 = 16.0;
+/// Most taps one output frame can need (both sides, across both speed regimes).
+pub const MAX_TAPS: usize = 2 * ((ZEROS_FAST as f64 * MAX_SPEED / CUTOFF) as usize + 2);
 
 pub struct SincTable {
-    /// K(u) for u = k / OVERSAMPLE, u in [0, ZEROS], plus one guard point.
+    /// K(u) for u = k / OVERSAMPLE, u in [0, ZEROS], plus two guard points (|speed| ≤ FAST_SPEED).
     k: Vec<f32>,
+    /// K_fast(u) for u = k / OVERSAMPLE, u in [0, ZEROS_FAST], plus two guard points (|speed| > FAST_SPEED).
+    k_fast: Vec<f32>,
 }
 
 fn bessel_i0(x: f64) -> f64 {
@@ -52,19 +60,40 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
+fn build_table(zeros: usize, beta: f64) -> Vec<f32> {
+    let n = zeros * OVERSAMPLE;
+    let i0b = bessel_i0(beta);
+    let mut k = Vec::with_capacity(n + 2);
+    for i in 0..=n + 1 {
+        let u = i as f64 / OVERSAMPLE as f64;
+        let s = if u == 0.0 { 1.0 } else { (std::f64::consts::PI * u).sin() / (std::f64::consts::PI * u) };
+        let r = u / zeros as f64;
+        let w = if r >= 1.0 { 0.0 } else { bessel_i0(beta * (1.0 - r * r).sqrt()) / i0b };
+        k.push((s * w) as f32);
+    }
+    k
+}
+
+#[inline]
+fn at_in(k: &[f32], zeros: usize, u: f32) -> f32 {
+    let x = u * OVERSAMPLE as f32;
+    let i = x as usize;
+    if i >= zeros * OVERSAMPLE {
+        return 0.0;
+    }
+    let t = x - i as f32;
+    // SAFETY of the index: i < zeros·OVERSAMPLE and the table has two more points.
+    let a = k[i];
+    let b = k[i + 1];
+    a + (b - a) * t
+}
+
 impl SincTable {
     fn build() -> SincTable {
-        let n = ZEROS * OVERSAMPLE;
-        let i0b = bessel_i0(BETA);
-        let mut k = Vec::with_capacity(n + 2);
-        for i in 0..=n + 1 {
-            let u = i as f64 / OVERSAMPLE as f64;
-            let s = if u == 0.0 { 1.0 } else { (std::f64::consts::PI * u).sin() / (std::f64::consts::PI * u) };
-            let r = u / ZEROS as f64;
-            let w = if r >= 1.0 { 0.0 } else { bessel_i0(BETA * (1.0 - r * r).sqrt()) / i0b };
-            k.push((s * w) as f32);
+        SincTable {
+            k: build_table(ZEROS, BETA),
+            k_fast: build_table(ZEROS_FAST, BETA_FAST),
         }
-        SincTable { k }
     }
 
     /// Shared table (built on first use; call `SincTable::get()` off the audio thread first).
@@ -76,16 +105,7 @@ impl SincTable {
     /// Kernel value at |u| zero-crossing units (0 outside the window).
     #[inline]
     fn at(&self, u: f32) -> f32 {
-        let x = u * OVERSAMPLE as f32;
-        let i = x as usize;
-        if i >= ZEROS * OVERSAMPLE {
-            return 0.0;
-        }
-        let t = x - i as f32;
-        // SAFETY of the index: i < ZEROS·OVERSAMPLE and the table has two more points.
-        let a = self.k[i];
-        let b = self.k[i + 1];
-        a + (b - a) * t
+        at_in(&self.k, ZEROS, u)
     }
 }
 
@@ -145,18 +165,23 @@ pub fn dot_stereo(src: &[f32], w: &[f32]) -> [f32; 2] {
 /// Kernel values for the taps from `lo` up of a read at `pos`; returns their sum.
 #[inline]
 pub(crate) fn weights(table: &SincTable, pos: f64, lo: i64, fcf: f32, w: &mut [f32]) -> f32 {
+    weights_in(&table.k, ZEROS, pos, lo, fcf, w)
+}
+
+#[inline]
+fn weights_in(table_k: &[f32], zeros: usize, pos: f64, lo: i64, fcf: f32, w: &mut [f32]) -> f32 {
     let mut sum = 0f32;
     let mut done = 0;
-    // [perf] Four taps at a time, the same arithmetic as `SincTable::at`: positions and table steps in
+    // [perf] Four taps at a time, the same arithmetic as `at_in`: positions and table steps in
     // NEON, the table's (value, next value) pairs loaded one by one.
     #[cfg(target_arch = "aarch64")]
-    // SAFETY: NEON is baseline; the index is held to the table's last pair (both zero, as `at` gives
+    // SAFETY: NEON is baseline; the index is held to the table's last pair (both zero, as `at_in` gives
     // past the window), and `w` is walked in whole fours.
     unsafe {
         use std::arch::aarch64::*;
-        const LAST: usize = ZEROS * OVERSAMPLE;
-        assert!(table.k.len() >= LAST + 2);
-        let k = table.k.as_ptr();
+        let last = zeros * OVERSAMPLE;
+        assert!(table_k.len() >= last + 2);
+        let k = table_k.as_ptr();
         let p = vdupq_n_f64(pos);
         let first = lo as f64;
         let mut i01 = vaddq_f64(vdupq_n_f64(first), vld1q_f64([0.0, 1.0].as_ptr()));
@@ -168,7 +193,7 @@ pub(crate) fn weights(table: &SincTable, pos: f64, lo: i64, fcf: f32, w: &mut [f
             i01 = vaddq_f64(i01, four);
             i23 = vaddq_f64(i23, four);
             let x = vmulq_f32(vabsq_f32(vmulq_f32(d, fcf)), over);
-            let i = vminq_u32(vcvtq_u32_f32(x), vdupq_n_u32(LAST as u32));
+            let i = vminq_u32(vcvtq_u32_f32(x), vdupq_n_u32(last as u32));
             let t = vsubq_f32(x, vcvtq_f32_u32(i));
             let (lo2, hi2) = (vgetq_lane_u64::<0>(vreinterpretq_u64_u32(i)), vgetq_lane_u64::<1>(vreinterpretq_u64_u32(i)));
             let at = |i: u64| vld1_f32(k.add(i as usize));
@@ -186,7 +211,7 @@ pub(crate) fn weights(table: &SincTable, pos: f64, lo: i64, fcf: f32, w: &mut [f
     }
     for (j, wj) in w.iter_mut().enumerate().skip(done) {
         let d = (pos - (lo + j as i64) as f64) as f32;
-        let v = table.at((d * fcf).abs());
+        let v = at_in(table_k, zeros, (d * fcf).abs());
         *wj = v;
         sum += v;
     }
@@ -312,8 +337,9 @@ pub fn read_with(
 #[inline]
 pub fn kernel(table: &SincTable, frames: usize, pos: f64, speed: f64, w: &mut [f32]) -> Option<(usize, usize, usize, f32)> {
     let a = speed.abs().clamp(1.0, MAX_SPEED);
+    let (k, zeros) = if a > FAST_SPEED { (&table.k_fast[..], ZEROS_FAST) } else { (&table.k[..], ZEROS) };
     let fc = CUTOFF / a; // cutoff, fraction of source Nyquist
-    let half = ZEROS as f64 / fc; // kernel half-width in source frames
+    let half = zeros as f64 / fc; // kernel half-width in source frames
     let base = pos.floor();
     let frac = pos - base;
     let base = base as i64;
@@ -326,7 +352,7 @@ pub fn kernel(table: &SincTable, frames: usize, pos: f64, speed: f64, w: &mut [f
     debug_assert!(n_all <= w.len());
     // Weights over the full window (normalised over it, so DC gain is exactly 1 at every phase).
     let fcf = fc as f32;
-    let sum = weights(table, pos, lo, fcf, &mut w[..n_all]);
+    let sum = weights_in(k, zeros, pos, lo, fcf, &mut w[..n_all]);
     let norm = if sum.abs() > 1e-6 { 1.0 / sum } else { 0.0 };
     // Clip the window to the track (outside reads as zero).
     let skip = if lo < 0 { (-lo) as usize } else { 0 };
@@ -438,7 +464,8 @@ mod tests {
         let t = SincTable::get();
         let s = tone(100.0, 48000.0, 8000);
         let mut w = vec![0f32; MAX_TAPS];
-        for sp in [-MAX_SPEED, -2.7, -1.0, 0.0, 0.5, 3.3, MAX_SPEED, 9.0] {
+        assert!(MAX_TAPS <= 416, "MAX_TAPS {MAX_TAPS}");
+        for sp in [-MAX_SPEED, -4.01, -4.0, -2.7, -1.0, 0.0, 0.5, 3.3, 4.0, 4.01, MAX_SPEED, 20.0] {
             for k in 0..50 {
                 let _ = read(&t, &s, 8000, 4000.0 + k as f64 * 0.731, sp, &mut w);
             }
@@ -446,5 +473,33 @@ mod tests {
         // Edges read silence outside the track.
         let y = read(&t, &s, 8000, -500.0, 1.0, &mut w);
         assert_eq!(y, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn reverse_16x_anti_aliases_with_bounded_taps() {
+        let t = SincTable::get();
+        let mut w = vec![0f32; MAX_TAPS];
+        assert_eq!(MAX_TAPS, 416);
+        // Verify tap count stays bounded across the fast-table boundary and at ±16×.
+        for sp in [-16.0, -10.0, -4.01, -4.0, 4.0, 4.01, 16.0] {
+            let (_lo, _skip, n, _norm) = kernel(&t, 40000, 20000.37, sp, &mut w).unwrap();
+            assert!(n <= MAX_TAPS, "speed {sp}: {n} taps > {MAX_TAPS}");
+        }
+        // 10 kHz tone played backwards at -16× would alias unless attenuated >65 dB.
+        let high = tone(10000.0, 48000.0, 40000);
+        let mut peak = 0f32;
+        for k in 0..1000 {
+            let y = read(&t, &high, 40000, 30000.0 - 16.0 * k as f64 + 0.3, -16.0, &mut w)[0];
+            peak = peak.max(y.abs());
+        }
+        assert!(peak < 2e-3, "10 kHz at -16× leaked {peak}");
+        // 513 Hz tone played backwards at -16× (maps to ~8.2 kHz; non-divisor of 48 kHz so peak hits 1.0).
+        let low = tone(513.0, 48000.0, 40000);
+        let mut low_peak = 0f32;
+        for k in 0..1000 {
+            let y = read(&t, &low, 40000, 30000.0 - 16.0 * k as f64 + 0.3, -16.0, &mut w)[0];
+            low_peak = low_peak.max(y.abs());
+        }
+        assert!(low_peak > 0.99, "513 Hz at -16× dropped to {low_peak}");
     }
 }

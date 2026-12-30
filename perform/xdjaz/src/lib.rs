@@ -16,7 +16,10 @@ mod hid_macos;
 #[cfg(target_os = "macos")]
 mod midi_macos;
 
-pub use protocol::{BrowseDetail, BrowseIcon, BrowseLine, DataId, DeckState, Input, Key, OverviewCol, REPORT_LEN};
+pub use protocol::{
+    BrowseDetail, BrowseIcon, BrowseLine, DataId, DeckState, Input, Key, OverviewCol, PlayStatus, SyncMode,
+    TempoRange, REPORT_LEN,
+};
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
@@ -238,7 +241,21 @@ impl XdjAz {
     pub fn load(&mut self, deck: u8, t: &Track) -> Result<(), Error> {
         assert!((1..=4).contains(&deck));
         let k = deck as usize - 1;
-        self.state[k] = DeckState { loaded: true, current_ms: 0, total_ms: t.total_ms, bpm: t.bpm, key: t.key };
+        let prev = &self.state[k];
+        self.state[k] = DeckState {
+            loaded: true,
+            play_status: PlayStatus::Cued,
+            current_ms: 0,
+            total_ms: t.total_ms,
+            bpm: t.bpm,
+            original_bpm: t.bpm,
+            key: t.key,
+            tempo_range: prev.tempo_range,
+            master_tempo: prev.master_tempo,
+            quantize: prev.quantize,
+            slip: prev.slip,
+            ..Default::default()
+        };
         self.tracks[k] = Some(t.clone());
         self.send_track(deck)
     }
@@ -271,6 +288,12 @@ impl XdjAz {
         self.state[k] = DeckState::default();
         let ctl = protocol::control(&self.state);
         self.send(&ctl)
+    }
+
+    /// Mutable access to a deck's 0x21 state (deck 1..=4).
+    pub fn deck_state_mut(&mut self, deck: u8) -> &mut DeckState {
+        assert!((1..=4).contains(&deck));
+        &mut self.state[deck as usize - 1]
     }
 
     /// Update the playhead of a loaded deck (ms from track start).
