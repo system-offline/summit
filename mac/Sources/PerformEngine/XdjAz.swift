@@ -154,6 +154,82 @@ extension Engine {
             }
         }
     }
+}
+
+public struct XdjAzBrowserRow: Encodable, Equatable, Sendable {
+    public let text: String
+    public let bpm: Float?
+    /// Engine key code (0..11 major, 12..23 minor, -1 unknown).
+    public let key: Int
+    public let selected: Bool
+    public let folder: Bool
+
+    public init(text: String, bpm: Float? = nil, key: Int = -1, selected: Bool = false, folder: Bool = false) {
+        self.text = text
+        self.bpm = bpm
+        self.key = key
+        self.selected = selected
+        self.folder = folder
+    }
+}
+
+public struct XdjAzBrowserDetail: Encodable, Equatable, Sendable {
+    public let title: String
+    public let artist: String
+    public let album: String
+    public let genre: String
+    public let durationS: Int
+    public let bpm: Float?
+    public let keyText: String
+    public let rating: Int
+    public let colorId: Int
+
+    enum CodingKeys: String, CodingKey {
+        case title, artist, album, genre, bpm, rating
+        case durationS = "duration_s"
+        case keyText = "key_text"
+        case colorId = "color_id"
+    }
+
+    public init(title: String, artist: String = "", album: String = "", genre: String = "",
+                durationS: Int = 0, bpm: Float? = nil, keyText: String = "", rating: Int = 0, colorId: Int = 0) {
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.genre = genre
+        self.durationS = max(0, min(durationS, 65535))
+        self.bpm = bpm
+        self.keyText = keyText
+        self.rating = max(0, min(rating, 5))
+        self.colorId = max(0, min(colorId, 8))
+    }
+}
+
+private struct XdjAzBrowserPayload: Encodable {
+    let title: String
+    let rows: [XdjAzBrowserRow]
+    let detail: XdjAzBrowserDetail?
+}
+
+extension Engine {
+    /// Push the active Perform browser window, selected-track metadata, and thumbnail artwork to
+    /// the XDJ-AZ 10.1" display (`0x2a`, `0x3a`, `0x2b`).
+    public func setXdjAzBrowser(title: String, rows: [XdjAzBrowserRow], detail: XdjAzBrowserDetail?, artwork: Data?) {
+        let payload = XdjAzBrowserPayload(title: title, rows: rows, detail: detail)
+        guard let jsonData = try? JSONEncoder().encode(payload),
+              let json = String(data: jsonData, encoding: .utf8) else { return }
+        var jpeg = Data()
+        if let artwork {
+            if let j160 = Engine.jogArtwork(artwork, side: 160), j160.count <= Int(UInt16.max) {
+                jpeg = j160
+            } else if let j120 = Engine.jogArtwork(artwork, side: 120), j120.count <= Int(UInt16.max) {
+                jpeg = j120
+            }
+        }
+        jpeg.withUnsafeBytes { b in
+            _ = pe_xdjaz_set_browser(h, json, b.bindMemory(to: UInt8.self).baseAddress, b.count)
+        }
+    }
 
     /// Look for the XDJ-AZ and hold it (on by default), or release it. `autoAudio`: each deck
     /// plays on its own AZ channel while the unit is live (the AZ's mixer does the mixing).

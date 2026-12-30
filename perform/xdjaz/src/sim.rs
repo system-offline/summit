@@ -275,6 +275,21 @@ impl SimLog {
         Some(String::from_utf16_lossy(&u))
     }
 
+    /// Reassembled deck-0 browser list payload (`0x2a`).
+    pub fn browse_payload(&self) -> Option<Vec<u8>> {
+        self.items().ok()?.get(&(0, DataId::Browse as u8)).map(|i| i.payload.clone())
+    }
+
+    /// Reassembled deck-0 detailed browser payload (`0x3a`).
+    pub fn detailed_browse_payload(&self) -> Option<Vec<u8>> {
+        self.items().ok()?.get(&(0, DataId::DetailedBrowse as u8)).map(|i| i.payload.clone())
+    }
+
+    /// Reassembled deck-0 browser album art payload (`0x2b`).
+    pub fn album_art_payload(&self) -> Option<Vec<u8>> {
+        self.items().ok()?.get(&(0, DataId::AlbumArt as u8)).map(|i| i.payload.clone())
+    }
+
     /// Everything a loaded deck needs, in rekordbox's set: missing item ids, if any.
     pub fn missing_deck_items(&self, deck: u8, with_art: bool) -> Vec<u8> {
         let items = self.items().unwrap_or_default();

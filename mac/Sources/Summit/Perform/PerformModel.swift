@@ -340,6 +340,8 @@ final class PerformModel {
     @ObservationIgnored private var smoothers = Array(repeating: PlayheadSmoother(), count: PerformModel.maxDecks)
     /// [xdjaz] The browser's rows / selection for LOAD, TRACK SEARCH and browse (set by the browser pane).
     @ObservationIgnored var browserHook: PerformBrowserHook?
+    /// [xdjaz] Called when the XDJ-AZ transitions into live Software Control mode so the active browser pushes immediately.
+    @ObservationIgnored var onAzLiveChanged: (() -> Void)?
     @ObservationIgnored private var eventPoll = 0
     @ObservationIgnored private var sinks: [PerformWeakSink] = []
     @ObservationIgnored private var driver: FrameDriver?
@@ -1031,7 +1033,15 @@ final class PerformModel {
                 // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
                 guard self.engine === engine else { self.slowBusy = false; return }
                 self.applySlow(st, ports: ports, gens: gens)
-                if let az, self.az != az { self.az = az; if az.live { CtlPads.shared.follow(az: az.padMode) } }
+                if let az, self.az != az {
+                    let becameLive = az.live && self.az?.live != true
+                    self.az = az
+                    if az.live { CtlPads.shared.follow(az: az.padMode) }
+                    if becameLive {
+                        if self.deckCount < 4 { self.deckCount = 4 }
+                        self.onAzLiveChanged?()
+                    }
+                }
             }
         }
     }

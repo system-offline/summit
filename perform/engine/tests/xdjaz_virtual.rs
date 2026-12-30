@@ -223,3 +223,97 @@ fn virtual_az_slip_memory_needle_double_and_decks_3_4() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(az.sim.lock().text(2, DataId::Title).as_deref(), Some("Track 1"), "deck 2 screen shows the double");
 }
+
+#[test]
+fn virtual_az_sends_dump_sysex_and_browser_display() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (e, az) = engine();
+    {
+        let l = az.sim.lock();
+        let sent_dump = l.midi_out.iter().any(|(_, b)| b.as_slice() == perform_engine::perform_xdjaz::protocol::DUMP_SYSEX);
+        assert!(sent_dump, "DUMP_SYSEX should be sent when session starts");
+    }
+    let jpeg = vec![0xFF, 0xD8, 0x01, 0x02, 0x03];
+    e.set_xdjaz_browser(perform_engine::xdjaz_map::AzBrowser {
+        title: "Warmup".into(),
+        rows: vec![
+            perform_engine::xdjaz_map::AzBrowserRow {
+                text: "First Track".into(),
+                bpm: Some(128.0),
+                key: 9 + 12,
+                selected: true,
+                folder: false,
+            },
+            perform_engine::xdjaz_map::AzBrowserRow {
+                text: "Crate".into(),
+                bpm: None,
+                key: -1,
+                selected: false,
+                folder: true,
+            },
+        ],
+        detail: Some(perform_engine::xdjaz_map::AzBrowserDetail {
+            title: "First Track".into(),
+            artist: "DJ Test".into(),
+            album: "EP".into(),
+            genre: "House".into(),
+            duration_s: 245,
+            bpm: Some(128.0),
+            key_text: "8A".into(),
+            rating: 5,
+            color_id: 1,
+        }),
+        art_jpeg: jpeg.clone(),
+    });
+    std::thread::sleep(Duration::from_millis(250));
+    let l = az.sim.lock();
+    let browse = l.browse_payload().expect("0x2a Browse payload received");
+    assert_eq!(browse[0], 0x00); // title row
+    let detail = l.detailed_browse_payload().expect("0x3a DetailedBrowse payload received");
+    assert_eq!(detail[0], 0x00); // field 0 title
+    let art = l.album_art_payload().expect("0x2b AlbumArt payload received");
+    assert_eq!(&art[..2], &(jpeg.len() as u16).to_le_bytes());
+    assert_eq!(&art[2..2 + jpeg.len()], jpeg.as_slice());
+}
+
+#[test]
+fn external_mixer_stems_are_strictly_isolated() {
+    use perform_engine::Command;
+    let n = SR as usize / 2; // 0.5 s
+    let sine = |freq: f32| -> Vec<f32> {
+        let mut v = vec![0f32; 2 * n];
+        for i in 0..n {
+            let s = (2.0 * std::f32::consts::PI * freq * i as f32 / SR as f32).sin() * 0.5;
+            v[2 * i] = s;
+            v[2 * i + 1] = s;
+        }
+        v
+    };
+    let (mut core, mut h) = perform_engine::core::Core::new(SR);
+    core.set_bypass_fx(true);
+    let t0 = std::sync::Arc::new(Track::from_samples(sine(220.0), SR, None));
+    let t1 = std::sync::Arc::new(Track::from_samples(sine(880.0), SR, None));
+    h.send(perform_engine::core::Msg::Load { deck: 0, track: t0, gen: 1 }).unwrap();
+    h.send(perform_engine::core::Msg::Load { deck: 1, track: t1, gen: 2 }).unwrap();
+    h.command(Command::Play { deck: 0 }).unwrap();
+    let mut mix = vec![0f32; 2 * 512];
+    let mut s0 = vec![0f32; 2 * 512];
+    let mut s1 = vec![0f32; 2 * 512];
+    for _ in 0..4 {
+        let mut slices = [&mut s0[..], &mut s1[..]];
+        core.render_with_stems(&mut mix, Some(&mut slices));
+    }
+    let peak = |b: &[f32]| b.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
+    assert!(peak(&s0) > 0.1, "deck 0 stem should carry deck 0 audio");
+    assert_eq!(peak(&s1), 0.0, "deck 1 stem must stay silent when only deck 0 plays");
+
+    // Now start deck 1 and confirm both stems have signal and differ cleanly.
+    h.command(Command::Play { deck: 1 }).unwrap();
+    for _ in 0..4 {
+        let mut slices = [&mut s0[..], &mut s1[..]];
+        core.render_with_stems(&mut mix, Some(&mut slices));
+    }
+    assert!(peak(&s0) > 0.1 && peak(&s1) > 0.1);
+    let diff: f32 = s0.iter().zip(&s1).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(diff > 0.2, "deck 0 and deck 1 stems must stay distinct");
+}

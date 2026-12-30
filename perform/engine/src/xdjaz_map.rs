@@ -1016,6 +1016,61 @@ pub struct AzState {
     pub recent: Vec<MidiLogEntry>,
 }
 
+/// Browser row sent to the XDJ-AZ 10.1" display (`0x2a`).
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct AzBrowserRow {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub bpm: Option<f32>,
+    #[serde(default = "unknown_key")]
+    pub key: i8,
+    #[serde(default)]
+    pub selected: bool,
+    #[serde(default)]
+    pub folder: bool,
+}
+
+fn unknown_key() -> i8 {
+    -1
+}
+
+/// Detailed metadata panel sent to the XDJ-AZ 10.1" display (`0x3a`).
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct AzBrowserDetail {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub genre: String,
+    #[serde(default)]
+    pub duration_s: u16,
+    #[serde(default)]
+    pub bpm: Option<f32>,
+    #[serde(default)]
+    pub key_text: String,
+    #[serde(default)]
+    pub rating: u8,
+    #[serde(default)]
+    pub color_id: u8,
+}
+
+/// Browser snapshot forwarded from the app to the XDJ-AZ thread (`0x2a`/`0x3a`/`0x2b`).
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct AzBrowser {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub rows: Vec<AzBrowserRow>,
+    #[serde(default)]
+    pub detail: Option<AzBrowserDetail>,
+    #[serde(skip)]
+    pub art_jpeg: Vec<u8>,
+}
+
 /// Shared between the engine and its XDJ-AZ thread.
 pub struct AzShared {
     pub enabled: std::sync::atomic::AtomicBool,
@@ -1023,6 +1078,8 @@ pub struct AzShared {
     pub auto_audio: std::sync::atomic::AtomicBool,
     pub mapper: std::sync::Mutex<AzMapper>,
     pub status: std::sync::Mutex<AzState>,
+    /// Latest browser state pushed from the app: (generation, payload).
+    pub browser: std::sync::Mutex<(u64, Option<AzBrowser>)>,
 }
 
 impl AzShared {
@@ -1032,6 +1089,7 @@ impl AzShared {
             auto_audio: std::sync::atomic::AtomicBool::new(true),
             mapper: std::sync::Mutex::new(AzMapper::new()),
             status: std::sync::Mutex::new(AzState { enabled, ..Default::default() }),
+            browser: std::sync::Mutex::new((0, None)),
         }
     }
 
@@ -1060,6 +1118,13 @@ impl AzShared {
 }
 
 impl AzMapper {
+    /// Forget which LED and jog-ring values were sent so the next update resends them all
+    /// (without disturbing shift, vinyl, or pad-mode state).
+    pub fn clear_led_cache(&mut self) {
+        self.leds_sent.clear();
+        self.ring_sent = [None; 2 * DECKS];
+    }
+
     /// Every LED and ring value this mapper has lit, set to off (on disconnect).
     pub fn all_off(&mut self) -> Vec<u8> {
         let mut out = Vec::new();

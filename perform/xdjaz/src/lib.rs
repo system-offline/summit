@@ -16,7 +16,7 @@ mod hid_macos;
 #[cfg(target_os = "macos")]
 mod midi_macos;
 
-pub use protocol::{DataId, DeckState, Input, Key, OverviewCol, REPORT_LEN};
+pub use protocol::{BrowseDetail, BrowseIcon, BrowseLine, DataId, DeckState, Input, Key, OverviewCol, REPORT_LEN};
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
@@ -101,6 +101,22 @@ const REFUSING: Duration = Duration::from_millis(300);
 
 type Opener = Box<dyn FnMut() -> Result<Box<dyn Transport>, Error>>;
 
+/// Browser list, detail metadata, and thumbnail artwork shown on the XDJ-AZ 10.1" display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrowserView {
+    pub title: String,
+    pub lines: Vec<BrowseLine>,
+    pub detail: Option<BrowseDetail>,
+    /// Thumbnail JPEG (`<= 65535` bytes).
+    pub art_jpeg: Vec<u8>,
+}
+
+impl Default for BrowserView {
+    fn default() -> Self {
+        Self { title: "SUMMIT".into(), lines: Vec::new(), detail: None, art_jpeg: Vec::new() }
+    }
+}
+
 /// An XDJ-AZ display session.
 pub struct XdjAz {
     link: Option<Box<dyn Transport>>,
@@ -108,6 +124,7 @@ pub struct XdjAz {
     tracks: [Option<Track>; 4],
     state: [DeckState; 4],
     app_name: String,
+    browser: BrowserView,
     last_keepalive: Option<Instant>,
     last_input: Option<Instant>,
     last_reconnect: Instant,
@@ -137,6 +154,7 @@ impl XdjAz {
             tracks: Default::default(),
             state: Default::default(),
             app_name: "SUMMIT".into(),
+            browser: BrowserView::default(),
             last_keepalive: None,
             last_input: None,
             last_reconnect: Instant::now(),
@@ -200,6 +218,20 @@ impl XdjAz {
     pub fn set_app_name(&mut self, name: &str) -> Result<(), Error> {
         self.app_name = name.to_string();
         self.send(&protocol::text(0, DataId::AppName, name))
+    }
+
+    /// Update and send the 10.1" Software Control browser (`0x2a`, `0x3a`, `0x2b`).
+    pub fn set_browser(&mut self, view: &BrowserView) -> Result<(), Error> {
+        self.browser = view.clone();
+        self.send_browser()
+    }
+
+    fn send_browser(&mut self) -> Result<(), Error> {
+        let title = if self.browser.title.is_empty() { "SUMMIT" } else { self.browser.title.as_str() };
+        self.send_all(&protocol::browse(title, &self.browser.lines))?;
+        let detail = self.browser.detail.clone().unwrap_or_default();
+        self.send_all(&protocol::detailed_browse(&detail))?;
+        self.send_all(&protocol::album_art(&self.browser.art_jpeg))
     }
 
     /// Load a track's display data onto deck 1..=4 (same order rekordbox uses).
@@ -301,6 +333,7 @@ impl XdjAz {
                         self.last_input = Some(Instant::now());
                         let name = self.app_name.clone();
                         let _ = self.set_app_name(&name);
+                        let _ = self.send_browser();
                         for d in 1..=4 {
                             let _ = self.send_track(d);
                         }

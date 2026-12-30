@@ -636,6 +636,9 @@ int32_t pe_xdjaz_enable(const PEEngine *h, bool on, bool auto_audio);
 /* Controller-check data: {"enabled","connected","live","sessions","error","audio","shift",
  * "vinyl","pad_mode","recent":[{"bytes","command","note"}]}. Also in pe_state_json as "xdjaz". */
 char *pe_xdjaz_state_json(const PEEngine *h);
+/* Push browser list, detail metadata, and optional thumbnail JPEG (<= 65535 bytes) to the XDJ-AZ
+ * 10.1" display. json: {"title","rows":[{"text","bpm","key","selected","folder"}],"detail":{...}}. */
+int32_t pe_xdjaz_set_browser(const PEEngine *h, const char *json, const uint8_t *art_jpeg, size_t art_len);
 /* device NULL = default output (headphone mix); else external-mixer mode on the first output
  * whose name contains device: deck 1 on channels pair0/pair0+1, deck 2 on pair1/pair1+1. */
 /* deck d on channels pairs[d], pairs[d]+1 (0-based) for d < n (n <= 4); device NULL = default output. */

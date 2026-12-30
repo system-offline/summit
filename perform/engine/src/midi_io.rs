@@ -39,10 +39,82 @@ pub struct MidiIo {
 /// This many refused lights in a row: the connection is dead, whatever the port list says.
 const DEAD_AFTER: u32 = 4;
 
+/// Ensures CoreMIDI binds its process-wide notification port to a thread that pumps a CFRunLoop.
+/// On macOS, the first thread to call CoreMIDI receives all MIDIServer setup-change notifications
+/// on its run loop; without one, hot-plugged USB MIDI devices never appear in `list_ports()`.
+#[cfg(target_os = "macos")]
+pub fn ensure_coremidi_runloop() {
+    use std::ffi::{c_char, c_void, CString};
+    use std::sync::atomic::Ordering;
+    use std::sync::{mpsc, Once};
+
+    static COREMIDI_INIT: Once = Once::new();
+
+    #[link(name = "CoreMIDI", kind = "framework")]
+    extern "C" {
+        fn MIDIClientCreate(
+            name: *const c_void,
+            notify_proc: extern "C" fn(*const c_void, *mut c_void),
+            notify_ref: *mut c_void,
+            out_client: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringCreateWithCString(alloc: *const c_void, s: *const c_char, enc: u32) -> *const c_void;
+        fn CFRelease(r: *const c_void);
+        fn CFRunLoopRun();
+    }
+
+    const UTF8: u32 = 0x0800_0100;
+
+    extern "C" fn notify_proc(_msg: *const c_void, _ref: *mut c_void) {
+        MIDI_SETUP_GEN.fetch_add(1, Ordering::Release);
+    }
+
+    COREMIDI_INIT.call_once(|| {
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        let spawned = std::thread::Builder::new().name("perform-coremidi".into()).spawn(move || {
+            unsafe {
+                let cname = CString::new("Summit CoreMIDI Monitor").unwrap();
+                let cf_name = CFStringCreateWithCString(std::ptr::null(), cname.as_ptr(), UTF8);
+                let mut client: u32 = 0;
+                let _ = MIDIClientCreate(cf_name, notify_proc, std::ptr::null_mut(), &mut client);
+                if !cf_name.is_null() {
+                    CFRelease(cf_name);
+                }
+                let _ = tx.send(());
+                CFRunLoopRun();
+            }
+        });
+        if spawned.is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ensure_coremidi_runloop() {}
+
+#[cfg(target_os = "macos")]
+static MIDI_SETUP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic generation incremented when CoreMIDI delivers a setup-change notification.
+#[cfg(target_os = "macos")]
+pub fn setup_gen() -> u64 {
+    MIDI_SETUP_GEN.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn setup_gen() -> u64 {
+    0
+}
+
 /// The MIDI sources there are now: their identity and name. Cheap (no client is made), so it can be asked ten times a
 /// second: a cable that is back within the second leaves the list of names as it was, but not this one.
 #[cfg(target_os = "macos")]
 pub fn sources() -> Vec<(u32, String)> {
+    ensure_coremidi_runloop();
     use std::ffi::{c_char, c_void, CStr};
     #[link(name = "CoreMIDI", kind = "framework")]
     extern "C" {
@@ -96,6 +168,7 @@ impl Closing {
 }
 
 pub fn list_ports() -> Vec<String> {
+    ensure_coremidi_runloop();
     let Ok(mi) = MidiInput::new(CLIENT) else { return Vec::new() };
     mi.ports().iter().filter_map(|p| mi.port_name(p).ok()).collect()
 }
@@ -140,6 +213,7 @@ impl MidiIo {
     }
 
     pub fn try_connect(&mut self, inner: Weak<Inner>, unit: &Arc<Unit>) -> Result<(), String> {
+        ensure_coremidi_runloop();
         if self.input.is_some() {
             // Reconnect (maybe to a different port).
             let old = (self.input.take(), self.output.take());

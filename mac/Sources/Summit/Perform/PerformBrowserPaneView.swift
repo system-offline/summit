@@ -1,4 +1,5 @@
 import AppKit
+import PerformEngine
 import SummitKit
 import SummitUI
 import SwiftUI
@@ -743,6 +744,9 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let showEmpty = rows.isEmpty && !state.isComputing
         let emptyKey = showEmpty ? "\(app.coreFailed)|\(state.appliedQuery)|\(state.tagFilter.isActive)|\(state.onlyPairs)|\(state.onlyShift)|\(state.onlyMatches)|\(state.onlyNext ? nextEmptyKey : "")|\(editable != nil)|\(state.source.key)" : ""
         if emptyKey != lastEmptyKey { lastEmptyKey = emptyKey; setEmpty(showEmpty ? emptyView(editable: editable) : nil) }
+        if !isHiddenOrVeiled, model.az?.live == true {
+            pushXdjAzBrowser(rows: rows)
+        }
     }
     private var lastEmptyKey: String?
 
@@ -1161,6 +1165,16 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         PerformBrowserState.current = state
         let state = self.state, model = self.model
         guard let library, let playlists else { return }
+        model.onAzLiveChanged = { [weak self] in
+            guard let self, !self.isHiddenOrVeiled else { return }
+            self.azBrowserKey = nil
+            self.azArtTrackID = nil
+            if let rows = self.rowsShown {
+                self.pushXdjAzBrowser(rows: rows)
+            } else {
+                self.refresh()
+            }
+        }
         model.browserHook = PerformBrowserHook(
             rows: { [state, library, playlists, model] in
                 let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
@@ -1188,6 +1202,83 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     }
     /// The row the controller's knob picked last (a song that is in the list twice has two).
     private var controllerRow: (row: Int, id: String)?
+    private var azBrowserKey: String?
+    private var azArtTrackID: String?
+    private var azArtData: Data?
+    private var azArtTask: Task<Void, Never>?
+
+    /// Push up to 11 rows centered around the selected track, plus detailed metadata and thumbnail
+    /// artwork, to the XDJ-AZ 10.1" Software Control screen.
+    private func pushXdjAzBrowser(rows: [Track]) {
+        guard let engine = model.engine, model.az?.live == true else { return }
+        let title = sourceName.isEmpty ? "SUMMIT" : sourceName
+        guard !rows.isEmpty else {
+            let key = "\(title)|empty"
+            guard key != azBrowserKey else { return }
+            azBrowserKey = key
+            azArtTask?.cancel()
+            azArtTrackID = nil
+            azArtData = nil
+            engine.setXdjAzBrowser(title: title, rows: [], detail: nil, artwork: nil)
+            return
+        }
+        let selIdx: Int
+        if let (row, id) = controllerRow, rows.indices.contains(row), rows[row].id == id, state.selection.contains(id) {
+            selIdx = row
+        } else if let idx = rows.firstIndex(where: { state.selection.contains($0.id) }) {
+            selIdx = idx
+        } else {
+            selIdx = 0
+        }
+        let winSize = 11
+        let start = max(0, min(selIdx - winSize / 2, max(0, rows.count - winSize)))
+        let end = min(rows.count, start + winSize)
+        let slice = rows[start..<end]
+        let selTrack = rows[selIdx]
+        let windowKey = "\(title)|\(selIdx)|\(slice.map(\.id).joined(separator: ","))"
+        guard windowKey != azBrowserKey else { return }
+        azBrowserKey = windowKey
+
+        let azRows = slice.enumerated().map { offset, t in
+            XdjAzBrowserRow(
+                text: t.title,
+                bpm: t.bpm.map(Float.init),
+                key: Engine.keyCode(t.key),
+                selected: (start + offset) == selIdx,
+                folder: false
+            )
+        }
+        let genre = model.genres[selTrack.id] ?? ""
+        let detail = XdjAzBrowserDetail(
+            title: selTrack.title,
+            artist: selTrack.artist,
+            album: selTrack.album,
+            genre: genre,
+            durationS: selTrack.dur,
+            bpm: selTrack.bpm.map(Float.init),
+            keyText: selTrack.key ?? "",
+            rating: selTrack.liked ? 5 : 0,
+            colorId: 0
+        )
+        let cachedArt = (azArtTrackID == selTrack.id) ? azArtData : nil
+        engine.setXdjAzBrowser(title: title, rows: azRows, detail: detail, artwork: cachedArt)
+
+        if azArtTrackID != selTrack.id {
+            azArtTask?.cancel()
+            azArtTrackID = selTrack.id
+            azArtData = nil
+            let wantID = selTrack.id
+            let api = app?.api
+            azArtTask = Task { [weak self, weak engine, api] in
+                let art = try? await api?.data("/art/\(wantID)", query: ["s": "160"], timeout: 2)
+                guard !Task.isCancelled, let self, let engine, self.azArtTrackID == wantID, self.model.az?.live == true else { return }
+                self.azArtData = art
+                if art != nil {
+                    engine.setXdjAzBrowser(title: title, rows: azRows, detail: detail, artwork: art)
+                }
+            }
+        }
+    }
     private func hookRows() -> [String] { model.browserHook?.rows() ?? [] }
 
     /// [swperf] Keeps a row picked from the controller on screen, with two rows of the list ahead of it.

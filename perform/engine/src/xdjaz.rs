@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use perform_xdjaz::sim::SimHandle;
-use perform_xdjaz::{protocol, Key, OverviewCol, Track as AzTrack, Transport, XdjAz};
+use perform_xdjaz::{protocol, BrowseDetail, BrowseIcon, BrowseLine, BrowserView, Key, OverviewCol, Track as AzTrack, Transport, XdjAz};
 
 use crate::engine::Inner;
 use crate::output::Route;
@@ -90,13 +90,20 @@ struct Session {
     midi_try: Instant,
     /// What each deck shows: (load gen, info pointer) it was built from.
     shown: [Option<(u64, usize, usize)>; NDECK],
+    /// Generation of the browser snapshot last sent to the unit.
+    shown_browser: u64,
+    /// Delayed relight after session start (unit finishes booting controls shortly after live).
+    relight_at: Option<Instant>,
     heads: [Head; NDECK],
     was_live: bool,
 }
 
 fn port_present(src: &Source) -> bool {
     match src {
-        Source::Hardware => crate::midi_io::list_ports().iter().any(|p| p.contains(PORT_MATCH)),
+        Source::Hardware => {
+            crate::midi_io::ensure_coremidi_runloop();
+            crate::midi_io::list_ports().iter().any(|p| p.contains(PORT_MATCH))
+        }
         Source::Virtual { sim, .. } => !sim.lock().unplugged,
     }
 }
@@ -108,7 +115,16 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
             let sim = sim.clone();
             let az = XdjAz::with_opener(Box::new(move || sim.open().map(|t| Box::new(t) as Box<dyn Transport>)))
                 .map_err(|e| e.to_string())?;
-            Ok(Session { az, midi_in: None, midi_try: Instant::now(), shown: [None; NDECK], heads: [Head::default(); NDECK], was_live: false })
+            Ok(Session {
+                az,
+                midi_in: None,
+                midi_try: Instant::now(),
+                shown: [None; NDECK],
+                shown_browser: 0,
+                relight_at: None,
+                heads: [Head::default(); NDECK],
+                was_live: false,
+            })
         }
     }
 }
@@ -116,11 +132,21 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
 fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
     let conn = open_midi_in(inlet)?;
     let az = XdjAz::open().map_err(|e| e.to_string())?;
-    Ok(Session { az, midi_in: Some(conn), midi_try: Instant::now(), shown: [None; NDECK], heads: [Head::default(); NDECK], was_live: false })
+    Ok(Session {
+        az,
+        midi_in: Some(conn),
+        midi_try: Instant::now(),
+        shown: [None; NDECK],
+        shown_browser: 0,
+        relight_at: None,
+        heads: [Head::default(); NDECK],
+        was_live: false,
+    })
 }
 
 /// The unit's buttons and faders.
 fn open_midi_in(inlet: &MidiInlet) -> Result<midir::MidiInputConnection<()>, String> {
+    crate::midi_io::ensure_coremidi_runloop();
     let inlet = inlet.clone();
     let mut mi = midir::MidiInput::new("Summit XDJ-AZ").map_err(|e| e.to_string())?;
     mi.ignore(midir::Ignore::None);
@@ -207,14 +233,23 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         let _ = s.az.pump(wait.max(Duration::from_micros(200)));
         let live = s.az.is_live();
         if live && !s.was_live {
-            // (Re)started session: redraw everything.
+            // (Re)started session: request control state dump, redraw screens and LEDs, and schedule a relight.
             s.shown = [None; NDECK];
+            s.shown_browser = 0;
+            s.relight_at = Some(Instant::now() + Duration::from_secs(1));
+            last_led = Instant::now() - LED_EVERY;
+            last_ring = Instant::now() - RING_EVERY;
             if hardware && s.az.sessions > 1 {
                 // It was away: the old MIDI connection may be to a unit that no longer exists. A new one, as at the start.
                 s.midi_in = None;
                 s.midi_try = Instant::now() - RETRY_EVERY;
             }
-            inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
+            {
+                let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+                m.reset_connection();
+                m.clear_led_cache();
+            }
+            let _ = s.az.send_midi(&protocol::DUMP_SYSEX);
         }
         if !live && s.was_live {
             let_go(&inner);
@@ -269,7 +304,65 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     }
                 }
             }
+            // Browser list / detail / thumbnail on the 10.1" Software Control screen.
+            let pending_browser = {
+                let slot = inner.az.browser.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.0 != s.shown_browser {
+                    slot.1.clone().map(|b| (slot.0, b))
+                } else {
+                    None
+                }
+            };
+            if let Some((gen, b)) = pending_browser {
+                let view = BrowserView {
+                    title: b.title,
+                    lines: b
+                        .rows
+                        .into_iter()
+                        .take(protocol::BROWSE_MAX_LINES)
+                        .map(|r| BrowseLine {
+                            icon: if r.folder { BrowseIcon::Folder } else { BrowseIcon::Track },
+                            selected: r.selected,
+                            bpm: r.bpm,
+                            key: shifted_key(r.key, 0.0),
+                            text: r.text,
+                        })
+                        .collect(),
+                    detail: b.detail.map(|d| BrowseDetail {
+                        title: d.title,
+                        artist: d.artist,
+                        duration_s: d.duration_s,
+                        bpm: d.bpm,
+                        key_text: d.key_text,
+                        genre: d.genre,
+                        rating: d.rating,
+                        color_id: d.color_id,
+                        album: d.album,
+                    }),
+                    art_jpeg: b.art_jpeg,
+                };
+                if s.az.set_browser(&view).is_ok() {
+                    s.shown_browser = gen;
+                }
+            }
             let now = Instant::now();
+            if s.relight_at.is_some_and(|t| now >= t) {
+                s.relight_at = None;
+                let snap = inner.snapshot();
+                let blink = (t0.elapsed().as_millis() / 300) % 2 == 0;
+                let (led_out, ring_out) = {
+                    let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
+                    m.clear_led_cache();
+                    (m.led_updates(&snap, blink, true), m.ring_updates(&snap, true))
+                };
+                if (!led_out.is_empty() && s.az.send_midi(&led_out).is_err())
+                    || (!ring_out.is_empty() && s.az.send_midi(&ring_out).is_err())
+                {
+                    inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
+                }
+                last_led = now;
+                last_ring = now;
+            }
             if now >= next_state {
                 // Fixed cadence: the next send is due one period after this one was due, so jitter
                 // doesn't accumulate; after a stall (track upload) restart from now.
@@ -307,13 +400,17 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 let snap = inner.snapshot();
                 let blink = (t0.elapsed().as_millis() / 300) % 2 == 0;
                 let out = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).led_updates(&snap, blink, false);
-                let _ = s.az.send_midi(&out);
+                if !out.is_empty() && s.az.send_midi(&out).is_err() {
+                    inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
+                }
             }
             if now - last_ring >= RING_EVERY {
                 last_ring = now;
                 let snap = inner.snapshot();
                 let out = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).ring_updates(&snap, false);
-                let _ = s.az.send_midi(&out);
+                if !out.is_empty() && s.az.send_midi(&out).is_err() {
+                    inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
+                }
             }
         }
         let sessions = s.az.sessions;

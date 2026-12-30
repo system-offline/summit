@@ -58,6 +58,8 @@ fn install(l: &mut LightState) {
 }
 
 fn find_port() -> Option<(midir::MidiInput, midir::MidiInputPort, String)> {
+    #[cfg(target_os = "macos")]
+    perform_engine::ensure_coremidi_runloop();
     let mi = midir::MidiInput::new("Summit Lighting").ok()?;
     let ports = mi.ports();
     let hit = ports.iter().find_map(|p| {
@@ -145,6 +147,8 @@ pub fn check(l: &mut LightState, ports: &[String]) -> bool {
 
 /// The MIDI inputs plugged in now (None = CoreMIDI didn't answer).
 pub fn input_ports() -> Option<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    perform_engine::ensure_coremidi_runloop();
     let mi = midir::MidiInput::new("Summit Lighting").ok()?;
     Some(mi.ports().iter().filter_map(|p| mi.port_name(p).ok()).collect())
 }

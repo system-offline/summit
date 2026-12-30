@@ -1680,6 +1680,12 @@ where
                     let n = (frames - done).min(MAXF);
                     let w = 2 * nd;
                     let q = &mut quad[..w * n];
+                    #[cfg(target_vendor = "apple")]
+                    if rs.is_none() && done == 0 {
+                        if let Some(c) = guard.as_deref_mut() {
+                            c.set_host_time(info.timestamp().callback.as_nanos() as f64 * 1e-9);
+                        }
+                    }
                     let mut render4 = |b: &mut [f32]| {
                         let m = b.len() / w;
                         match guard.as_deref_mut() {

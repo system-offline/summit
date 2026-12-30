@@ -51,5 +51,7 @@ pub use output::{known_controller, list_devices, DeviceEntry, OutputLayout, Outp
 pub use xdjaz_map::{AzState, CtlEvent, TrackInfo};
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub use perform_xdjaz;
+#[cfg(all(feature = "midi", not(target_os = "android")))]
+pub use midi_io::{ensure_coremidi_runloop, setup_gen};
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub use xdjaz::MidiInlet;

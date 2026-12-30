@@ -45,6 +45,39 @@ unsafe fn cfstr(s: &str) -> CFStringRef {
     CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8)
 }
 
+/// Split a raw MIDI byte buffer into individual messages (SysEx kept whole; 2-byte Program/Channel
+/// Pressure and 3-byte channel voice messages separated). Stops cleanly on truncated trailing bytes.
+pub(crate) fn split_midi_messages(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let st = bytes[i];
+        if st == 0xF0 {
+            if let Some(rel_end) = bytes[i + 1..].iter().position(|&b| b == 0xF7) {
+                let end = i + 1 + rel_end + 1;
+                out.push(&bytes[i..end]);
+                i = end;
+            } else {
+                out.push(&bytes[i..]);
+                break;
+            }
+        } else if st >= 0xF8 {
+            out.push(&bytes[i..i + 1]);
+            i += 1;
+        } else if st >= 0x80 && st < 0xF0 {
+            let len = if matches!(st & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
+            if i + len > bytes.len() {
+                break;
+            }
+            out.push(&bytes[i..i + len]);
+            i += len;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 impl MidiOut {
     pub fn open(name_contains: &str) -> Result<Self, Error> {
         unsafe {
@@ -79,6 +112,46 @@ impl MidiOut {
     }
 
     pub fn send(&self, bytes: &[u8]) -> Result<(), Error> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        // Keep SysEx intact in a single MIDIPacket (keep-alive, state dump).
+        if bytes[0] == 0xF0 {
+            return self.send_single(bytes);
+        }
+        let msgs = split_midi_messages(bytes);
+        if msgs.is_empty() {
+            return Ok(());
+        }
+        // Pioneer USB-MIDI drops oversized single-packet LED bursts; send each message as its own
+        // MIDIPacket in small batches paced at XDJ-AZ.midi.csv's MidiOutInterval (2 ms).
+        const BATCH: usize = 8;
+        let chunks: Vec<&[&[u8]]> = msgs.chunks(BATCH).collect();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let total_bytes: usize = chunk.iter().map(|m| m.len()).sum();
+            let mut buf = vec![0u8; total_bytes + chunk.len() * 16 + 64];
+            unsafe {
+                let pl = buf.as_mut_ptr() as *mut MIDIPacketList;
+                let mut cur = MIDIPacketListInit(pl);
+                for m in *chunk {
+                    cur = MIDIPacketListAdd(pl, buf.len(), cur, 0, m.len(), m.as_ptr());
+                    if cur.is_null() {
+                        return Err(Error::Io(-1));
+                    }
+                }
+                let r = MIDISend(self.port, self.dest, pl);
+                if r != 0 {
+                    return Err(Error::Io(r));
+                }
+            }
+            if idx + 1 < chunks.len() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        Ok(())
+    }
+
+    fn send_single(&self, bytes: &[u8]) -> Result<(), Error> {
         let mut buf = vec![0u8; bytes.len() + 64];
         unsafe {
             let pl = buf.as_mut_ptr() as *mut MIDIPacketList;
@@ -97,5 +170,34 @@ impl MidiOut {
 impl Drop for MidiOut {
     fn drop(&mut self) {
         unsafe { MIDIClientDispose(self.client) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_midi_messages;
+
+    #[test]
+    fn split_midi_handles_sysex_and_channel_messages() {
+        let sysex = [0xF0, 0x00, 0x40, 0x05, 0xF7];
+        assert_eq!(split_midi_messages(&sysex), vec![&sysex[..]]);
+
+        let notes = [0x90, 0x00, 0x7F, 0x91, 0x01, 0x00, 0xBD, 0x00, 37];
+        assert_eq!(
+            split_midi_messages(&notes),
+            vec![&[0x90, 0x00, 0x7F][..], &[0x91, 0x01, 0x00][..], &[0xBD, 0x00, 37][..]]
+        );
+
+        let two_byte = [0xC0, 0x05, 0xD1, 0x40, 0x90, 0x02, 0x7F];
+        assert_eq!(
+            split_midi_messages(&two_byte),
+            vec![&[0xC0, 0x05][..], &[0xD1, 0x40][..], &[0x90, 0x02, 0x7F][..]]
+        );
+    }
+
+    #[test]
+    fn split_midi_drops_truncated_tail() {
+        let buf = [0x90, 0x00, 0x7F, 0x91, 0x01];
+        assert_eq!(split_midi_messages(&buf), vec![&[0x90, 0x00, 0x7F][..]]);
     }
 }

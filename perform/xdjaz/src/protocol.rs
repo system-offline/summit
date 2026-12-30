@@ -120,6 +120,14 @@ impl Key {
     pub fn code(self) -> u8 {
         1 + self.tonic % 12 + if self.minor { 12 } else { 0 }
     }
+    /// Key byte in the 0x2a browser list (`BrowsingInformation2WithBpmAndKeyBuilder`):
+    /// 1..=24 from Camelot wheel (`2 * num - minor`), verified against rekordbox's arm64 tables.
+    pub fn browse_code(self) -> u8 {
+        const MINOR: [u8; 12] = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
+        const MAJOR: [u8; 12] = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
+        let t = (self.tonic % 12) as usize;
+        if self.minor { 2 * MINOR[t] - 1 } else { 2 * MAJOR[t] }
+    }
     /// Camelot notation ("4A"), what rekordbox sends as key text.
     pub fn camelot(self) -> String {
         // Camelot number for each tonic: minor keys (A) and major keys (B).
@@ -128,6 +136,121 @@ impl Key {
         let t = (self.tonic % 12) as usize;
         if self.minor { format!("{}A", MINOR[t]) } else { format!("{}B", MAJOR[t]) }
     }
+}
+
+/// Maximum rows shown beneath the title bar in the XDJ-AZ 0x2a browser list.
+pub const BROWSE_MAX_LINES: usize = 11;
+
+/// Icon IDs used in 0x2a browser rows (`BrowsingInformation2WithBpmAndKeyBuilder`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BrowseIcon {
+    #[default]
+    None = 0x00,
+    Folder = 0x01,
+    Track = 0x04,
+}
+
+/// One row of the XDJ-AZ 10.1" browser list (`0x2a`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrowseLine {
+    pub icon: BrowseIcon,
+    pub selected: bool,
+    pub bpm: Option<f32>,
+    pub key: Option<Key>,
+    pub text: String,
+}
+
+/// Metadata panel beneath the browser list on the XDJ-AZ (`0x3a`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrowseDetail {
+    pub title: String,
+    pub artist: String,
+    pub duration_s: u16,
+    pub bpm: Option<f32>,
+    pub key_text: String,
+    pub genre: String,
+    pub rating: u8,
+    pub color_id: u8,
+    pub album: String,
+}
+
+fn push_utf16le_nul(dst: &mut Vec<u8>, s: &str, max_bytes: usize) {
+    let mut written = 0usize;
+    let limit = max_bytes & !1;
+    for unit in s.encode_utf16() {
+        if written + 2 > limit {
+            break;
+        }
+        dst.extend_from_slice(&unit.to_le_bytes());
+        written += 2;
+    }
+    dst.extend_from_slice(&[0x00, 0x00]);
+}
+
+/// 0x2a browser list: title bar (index 0) plus up to 11 rows (indices 1..=11).
+pub fn browse(title: &str, lines: &[BrowseLine]) -> Vec<[u8; REPORT_LEN]> {
+    let mut payload = Vec::with_capacity(256);
+    // Row 0: title bar.
+    payload.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    push_utf16le_nul(&mut payload, title, 254);
+
+    for (i, line) in lines.iter().take(BROWSE_MAX_LINES).enumerate() {
+        let line_idx = (i + 1) as u8;
+        let icon_byte = (if line.selected { 0x80 } else { 0x00 }) | (line.icon as u8 & 0x7f);
+        let bpm = match line.bpm.filter(|b| b.is_finite() && *b > 0.0) {
+            Some(b) => {
+                let v = (b * 100.0).round() as u32 + 5;
+                let int_bpm = v / 100;
+                [((v / 10) % 10) as u8, (int_bpm & 0xFF) as u8, (int_bpm >> 8) as u8]
+            }
+            None => [0, 0, 0],
+        };
+        let key_code = line.key.map(|k| k.browse_code()).unwrap_or(0);
+        payload.extend_from_slice(&[line_idx, icon_byte, 0x00, bpm[0], bpm[1], bpm[2], key_code, 0x00]);
+        push_utf16le_nul(&mut payload, &line.text, 254);
+    }
+    fragments(0, DataId::Browse, &payload)
+}
+
+/// 0x3a detailed browser metadata (9 field records 0..=8; color name omitted on XDJ-AZ).
+pub fn detailed_browse(d: &BrowseDetail) -> Vec<[u8; REPORT_LEN]> {
+    let duration = if d.duration_s > 0 { format!("{:02}:{:02}", d.duration_s / 60, d.duration_s % 60) } else { String::new() };
+    let bpm = match d.bpm.filter(|b| b.is_finite() && *b > 0.0) {
+        Some(b) => format!("{}", (b * 100.0).round() as u32),
+        None => String::new(),
+    };
+    let rating = format!("{}", d.rating.min(5));
+    let color = format!("{}", d.color_id.min(8));
+    let fields = [
+        d.title.as_str(),
+        d.artist.as_str(),
+        duration.as_str(),
+        bpm.as_str(),
+        d.key_text.as_str(),
+        d.genre.as_str(),
+        rating.as_str(),
+        color.as_str(),
+        d.album.as_str(),
+    ];
+    let mut payload = Vec::with_capacity(256);
+    for (id, value) in fields.into_iter().enumerate() {
+        payload.extend_from_slice(&[id as u8, 0x00, 0x00, 0x00]);
+        push_utf16le_nul(&mut payload, value, 254);
+    }
+    fragments(0, DataId::DetailedBrowse, &payload)
+}
+
+/// 0x2b browser thumbnail JPEG: u16 LE length followed by JPEG bytes (`<= 65535`).
+/// Oversized or empty art sends `[0x00, 0x00]` to clear the thumbnail safely.
+pub fn album_art(jpeg: &[u8]) -> Vec<[u8; REPORT_LEN]> {
+    if jpeg.is_empty() || jpeg.len() > u16::MAX as usize {
+        return fragments(0, DataId::AlbumArt, &[0x00, 0x00]);
+    }
+    let mut payload = Vec::with_capacity(2 + jpeg.len());
+    payload.extend_from_slice(&(jpeg.len() as u16).to_le_bytes());
+    payload.extend_from_slice(jpeg);
+    fragments(0, DataId::AlbumArt, &payload)
 }
 
 /// One column of the whole-track waveform (600 per track): a front and a back layer, each with an
@@ -369,5 +492,87 @@ mod tests {
     fn cues_layout() {
         let c = cues_empty(1, 236_400);
         assert_eq!(&c[6..18], &[0x03, 0x38, 0x90, 0x01, 0x0a, 0x00, 0x00, 0x9e, 0x2f, 0x27, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn key_browse_code_matches_rekordbox_tables() {
+        // Minor: C(5A)=9, C#(12A)=23, D(7A)=13, D#(2A)=3, E(9A)=17, F(4A)=7, F#(11A)=21, G(6A)=11, G#(1A)=1, A(8A)=15, A#(3A)=5, B(10A)=19
+        let want_min = [9u8, 23, 13, 3, 17, 7, 21, 11, 1, 15, 5, 19];
+        let want_maj = [16u8, 6, 20, 10, 24, 14, 4, 18, 8, 22, 12, 2];
+        for t in 0..12u8 {
+            assert_eq!(Key { tonic: t, minor: true }.browse_code(), want_min[t as usize]);
+            assert_eq!(Key { tonic: t, minor: false }.browse_code(), want_maj[t as usize]);
+        }
+    }
+
+    #[test]
+    fn browse_detailed_and_album_art_layouts() {
+        let lines = vec![
+            BrowseLine {
+                icon: BrowseIcon::Track,
+                selected: true,
+                bpm: Some(128.4),
+                key: Some(Key { tonic: 9, minor: true }), // 8A -> 15
+                text: "Hi".into(),
+            },
+            BrowseLine {
+                icon: BrowseIcon::Folder,
+                selected: false,
+                bpm: None,
+                key: None,
+                text: "A".into(),
+            },
+        ];
+        let reps = browse("S", &lines);
+        assert_eq!(reps[0][0], 0x00);
+        assert_eq!(reps[0][1], DataId::Browse as u8);
+        let p = &reps[0][6..];
+        // Title "S": 8 header + "S" UTF-16LE + NUL
+        assert_eq!(&p[..12], &[0, 0, 0, 0, 0, 0, 0, 0, b'S', 0, 0, 0]);
+        // Row 1: idx=1, selected|track=0x84, flags=0, bpm=128.4 -> [4, 128, 0], key=15, pad=0, "Hi"
+        assert_eq!(
+            &p[12..26],
+            &[1, 0x84, 0, 4, 128, 0, 15, 0, b'H', 0, b'i', 0, 0, 0]
+        );
+        // Row 2: idx=2, folder=0x01, bpm=[0,0,0], key=0, "A"
+        assert_eq!(&p[26..38], &[2, 0x01, 0, 0, 0, 0, 0, 0, b'A', 0, 0, 0]);
+
+        // Detailed browse: field IDs 0..=8
+        let detail = BrowseDetail {
+            title: "T".into(),
+            artist: "R".into(),
+            duration_s: 236, // 03:56
+            bpm: Some(128.0),
+            key_text: "8A".into(),
+            genre: "G".into(),
+            rating: 5,
+            color_id: 3,
+            album: "L".into(),
+        };
+        let dreps = detailed_browse(&detail);
+        assert_eq!(dreps[0][1], DataId::DetailedBrowse as u8);
+        let dp = &dreps[0][6..];
+        assert_eq!(&dp[..8], &[0, 0, 0, 0, b'T', 0, 0, 0]);
+        assert_eq!(&dp[8..16], &[1, 0, 0, 0, b'R', 0, 0, 0]);
+        assert_eq!(&dp[16..32], &[2, 0, 0, 0, b'0', 0, b'3', 0, b':', 0, b'5', 0, b'6', 0, 0, 0]);
+        assert_eq!(&dp[32..48], &[3, 0, 0, 0, b'1', 0, b'2', 0, b'8', 0, b'0', 0, b'0', 0, 0, 0]);
+
+        // UTF-16LE truncation caps at 254 bytes + NUL
+        let long = "x".repeat(300);
+        let long_reps = browse(&long, &[]);
+        // 8 header + 254 bytes + 2 NUL = 264 bytes
+        assert_eq!(long_reps[0][6 + 262], 0);
+        assert_eq!(long_reps[0][6 + 263], 0);
+
+        // Album art empty / valid / oversized
+        let empty = album_art(&[]);
+        assert_eq!(empty[0][1], DataId::AlbumArt as u8);
+        assert_eq!(&empty[0][6..8], &[0x00, 0x00]);
+        let jpg = [0xff, 0xd8, 0x01, 0x02];
+        let art = album_art(&jpg);
+        assert_eq!(&art[0][6..12], &[4, 0, 0xff, 0xd8, 0x01, 0x02]);
+        let too_big = vec![0u8; 70_000];
+        let big = album_art(&too_big);
+        assert_eq!(&big[0][6..8], &[0x00, 0x00]);
     }
 }

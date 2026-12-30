@@ -492,6 +492,7 @@ impl Engine {
         let mut threads = vec![hk];
         #[cfg(all(feature = "midi", not(target_os = "android")))]
         {
+            crate::midi_io::ensure_coremidi_runloop();
             let scan_inner = inner.clone();
             threads.push(
                 std::thread::Builder::new().name("perform-ports".into()).spawn(move || port_scan(scan_inner)).map_err(|e| e.to_string())?,
@@ -813,6 +814,13 @@ impl Engine {
     /// Switch audio to the AZ automatically while it is the controller (default on).
     pub fn set_xdjaz_auto_audio(&self, on: bool) {
         self.inner.az.auto_audio.store(on, Ordering::SeqCst);
+    }
+
+    /// Update the browser list, detail panel, and artwork shown on the XDJ-AZ 10.1" display.
+    pub fn set_xdjaz_browser(&self, browser: crate::xdjaz_map::AzBrowser) {
+        let mut slot = self.inner.az.browser.lock().unwrap_or_else(|e| e.into_inner());
+        slot.0 = slot.0.wrapping_add(1).max(1);
+        slot.1 = Some(browser);
     }
 
     /// Drive a virtual XDJ-AZ (tests, development without the unit) with the same thread the

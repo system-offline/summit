@@ -1014,6 +1014,37 @@ pub unsafe extern "C" fn pe_xdjaz_state_json(h: *const PEEngine) -> *mut c_char 
     guard_ptr(|| into_c_string(serde_json::to_string(&e.xdjaz_state()).unwrap_or_default()))
 }
 
+/// Push browser list, detail metadata, and optional thumbnail JPEG (`<= 65535` bytes) to the
+/// XDJ-AZ 10.1" Software Control display.
+#[no_mangle]
+pub unsafe extern "C" fn pe_xdjaz_set_browser(
+    h: *const PEEngine,
+    json: *const c_char,
+    art_jpeg: *const u8,
+    art_len: usize,
+) -> i32 {
+    let Some(e) = engine(h) else { return PE_ERR_NULL };
+    if json.is_null() {
+        set_error("browser json is null");
+        return PE_ERR_ARG;
+    }
+    let raw = opt_string(json);
+    guard(|| {
+        let mut b: perform_engine::xdjaz_map::AzBrowser = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(err) => {
+                set_error(format!("invalid browser json: {err}"));
+                return PE_ERR_ARG;
+            }
+        };
+        if !art_jpeg.is_null() && art_len > 0 && art_len <= u16::MAX as usize {
+            b.art_jpeg = std::slice::from_raw_parts(art_jpeg, art_len).to_vec();
+        }
+        e.set_xdjaz_browser(b);
+        PE_OK
+    })
+}
+
 /// Output route: device NULL = system default (headphone mix); otherwise external-mixer mode on
 /// the first output device whose name contains `device`, deck d on channels pairs[d], pairs[d]+1
 /// (0-based) for d < n (n ≤ 4; decks whose pair doesn't fit the device are left out).
