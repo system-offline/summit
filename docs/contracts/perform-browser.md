@@ -17,6 +17,7 @@
 - Filtered, sorted track rows rendered in `PerformBrowserTable` / `FastRowView` with legibility tuning via `BrowserRowLegibilityDelegate.enhanceVisibleRows(in:)`.
 - Drag-to-deck loads, double-click / Return loads (`model.loadToFreeDeck`), playlist reorder / drop / delete mutations via `PlaylistStore`.
 - Anchored `FramedPopover` instances for tag/BPM filtering and row actions.
+- XDJ-AZ 10.1" Software Control browser updates (`PerformBrowserPaneView.pushXdjAzBrowser`), sending a centered 11-row window, selected-track metadata (`0x3a`), and asynchronously fetched 160 px thumbnail JPEG (`0x2b`) whenever `model.az?.live == true`.
 
 ## Threading
 - Main thread owns `PerformBrowserState`, `PerformBrowserPaneView`, `DecksFollow`, and AppKit table updates (`@MainActor`).
@@ -36,6 +37,7 @@
 - `canReorder` is disabled while computing, sorted, filtered by query, or narrowed by `onlyMatches`, `onlyShift`, or `onlyNext`.
 - Filtering uses the shared `TrackFilter` + `TagStore.filter` contract (`ADR-0011`), and popovers obey `FramedPopover` latency rules (`ADR-0005`).
 - `BrowserTable` auto-scroll runs at `1/120` s only during active drag operations.
+- `pushXdjAzBrowser` deduplicates by window/selection key (`azBrowserKey`) and cancels in-flight artwork fetches when selection changes so fast scrolling never stalls the main thread or sends stale thumbnails.
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ResponsivenessTests`

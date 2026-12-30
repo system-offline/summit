@@ -32,8 +32,10 @@
 - When `supported.sample_rate() != sr` (such as Bluetooth headphones at 44.1 or 24 kHz), `stream_attempts` tries `(supported.sample_rate(), cpal::BufferSize::Default, None)` first before forcing the engine rate or a fixed buffer (ADR-0008).
 - `CoreAudioDeviceWatcher.scheduleFollowUps` schedules `0.5` s and `1.5` s `queue.asyncAfter` refreshes (canceling prior pending items) after device-list changes so Bluetooth handshakes (0→2 channels, late names) settle cleanly (ADR-0008).
 - `AudioOutputModel.headroomDb` defaults to `-6.0` dB and propagates to both Perform's engine and Library `PlayerStore` (ADR-0001).
+- External-mixer mode (`Route::External`, used automatically when XDJ-AZ is live with `AZ_PAIRS = [0, 2, 4, 6]`) sets `Core::set_bypass_fx(true)` and routes each deck's isolated pre-fader stem to its own stereo output pair via `build_ext`, stamping sub-buffer host time via `Core::set_host_time` on Apple platforms just like `build` and `build_split`.
 
 ## Fitness Test
 - `cargo test --offline -p perform_engine --test output --test output_devices --test output_pick --test output_rate --test output_convert --test output_stalls`
+- `cargo test --offline -p perform_engine --test xdjaz_virtual external_mixer_stems_are_strictly_isolated`
 - `swift test --filter AudioOutputPickerTests` (in `mac/`)
 - `scripts/contract-check.sh`

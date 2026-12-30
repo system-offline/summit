@@ -5,6 +5,12 @@
 - `perform/engine/src/controller/map.rs`
 - `perform/engine/src/controller/runner.rs`
 - `perform/engine/src/controller/units.rs`
+- `perform/engine/src/midi_io.rs`
+- `perform/engine/src/xdjaz.rs`
+- `perform/engine/src/xdjaz_map.rs`
+- `perform/xdjaz/src/midi_macos.rs`
+- `perform/xdjaz/src/protocol.rs`
+- `perform/xdjaz/src/lib.rs`
 - `mac/Sources/Summit/Controllers/ControllersModel.swift`
 - `mac/Sources/Summit/Controllers/ControllersLink.swift`
 - `mac/Sources/Summit/Controllers/ControllersScreen.swift`
@@ -19,10 +25,12 @@
 ## Outputs
 - Timestamped `Command` batches sent via `Inner::controller_commands_at` -> `CoreHandle::command_at` (`Msg::At(cmd, host_s)`).
 - Outbound MIDI LED updates driven by engine state, plus `CtlEvent::Pickup` notifications telling the app which hardware controls are waiting for pickup.
+- XDJ-AZ HID display reports (`0x21` deck state, `0x22`..`0x33` deck metadata/waveforms/artwork, `0x2a` Browse, `0x3a` DetailedBrowse, `0x2b` AlbumArt) and paced MIDI LED/jog-ring bursts.
 - Controllers configuration screen state (`CtlModel`), Pro DJ Link UI (`CtlLinkView`), and instant double actions.
 
 ## Threading
 - MIDI/HID input runs on dedicated input callbacks/threads; each `Unit` locks only its own `Runner` long enough to translate bytes and push `Msg::At` commands (preventing presses from overtaking `unit_gone` releases).
+- A dedicated `perform-coremidi` daemon thread initialized via `midi_io::ensure_coremidi_runloop()` pumps `CFRunLoopRun()` before any worker calls CoreMIDI so hot-plugged USB MIDI devices deliver `kMIDIMsgSetupChanged` reliably.
 - Audio thread reads `Msg::At` from `rtrb` with no locks and no allocation.
 - `CtlModel` polls engine JSON and CoreMIDI port scans on a background queue while visible, applying only diffs on `@MainActor`.
 
@@ -36,7 +44,12 @@
 - `CtlEvent::Pickup` coalesces to the newest state per `(control, deck)` so fast fader sweeps never flood the event queue.
 - `PerformModel.onFrame` polls discrete controller UI events every 3rd display frame (`eventPoll % 3 == 0`, ~50 ms at 60 Hz) (ADR-0009).
 - `ControllersModel.timer` polls off the main thread at `0.1` s only while the Controllers screen is visible, and `CKViewController.buildHeader` defers tab pane swap by `0.009` s via `ShellRunLoop.after` so the button responds immediately (ADR-0009).
+- `midi_io::ensure_coremidi_runloop()` runs once before any CoreMIDI / `midir` call across Perform and Lighting (ADR-0009).
+- `perform_xdjaz::midi_macos::MidiOut::send` keeps SysEx intact in one `MIDIPacket` and splits non-SysEx LED/jog-ring streams into individual `MIDIPacket` entries sent in batches of up to 8 messages with a `2` ms inter-batch pause (matching `XDJ-AZ.midi.csv` `MidiOutInterval = 2` ms) so Pioneer USB-MIDI does not drop bursts (ADR-0009).
+- On XDJ-AZ session start/restart, `xdjaz.rs` sends `DUMP_SYSEX`, pushes initial LEDs/rings immediately, schedules a `1` s delayed relight, and clears the LED cache on `send_midi` failure so dropped LEDs retry (ADR-0009).
+- XDJ-AZ `0x2a`/`0x3a`/`0x2b` browser payloads follow rekordbox's wire layout (title + up to 11 rows with BPM and Camelot browse key code `1..=24`, 9 detail fields `0..=8`, thumbnail JPEG `<= 65535` bytes) and resend automatically on session reconnect.
 
 ## Fitness Test
-- `cargo test --offline -p perform_engine --test controller_hands --test controller_parity --test controller_timing`
+- `cargo test --offline -p perform_xdjaz`
+- `cargo test --offline -p perform_engine --test controller_hands --test controller_parity --test controller_timing --test xdjaz_virtual --test xdjaz_csv_audit`
 - `scripts/contract-check.sh`

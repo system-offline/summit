@@ -89,8 +89,8 @@ units.
 |---|---|---|
 | 0x21 | unit | Control/state. Bytes 2–3 are not a fragment header: byte 2 = bitmap of decks (d1 0x08, d2 0x04, d3 0x02, d4 0x01), echoing input byte 0x12. Then four 80-byte deck blocks at offsets 4, 84, 164, 244. In deck *k*, field byte *b* is at `80(k−1)+b`. |
 | 0x22–0x26 | deck / unit | Song-information text, UTF-16LE, ≤256 bytes, 1 fragment. Deck 0 + 0x26 is the application name; rekordbox sends `"rekordbox"`. |
-| 0x2a | unit | Browser rows (`BrowsingInformation2WithBpmAndKeyBuilder`, 11 lines). Not decoded yet. |
-| 0x2b | unit/deck | Album art: u16 LE length + JPEG (max 0x100004). |
+| 0x2a | unit | Browser rows (`BrowsingInformation2WithBpmAndKeyBuilder`, title row 0 + up to 11 rows 1..=11). Decoded and implemented in `protocol::browse`: 8-byte header (`[line_idx, selected\|icon, 0, bpm_tenths, bpm_lo, bpm_hi, browse_key_1_24, 0]`) + UTF-16LE text (<=254 bytes) + NUL. |
+| 0x2b | unit | Browser thumbnail art (`AlbumArt2Builder`): u16 LE length + JPEG (<= 65535 bytes; `[0, 0]` clears). Implemented in `protocol::album_art`. |
 | 0x2c | deck | Whole waveform (`Waveform2Builder`, 4200-byte buffer). Not decoded yet. |
 | 0x2d / 0x30 | deck | Cue points / hot cues. Not decoded yet. |
 | 0x2e | deck | Detailed waveform, u16 samples. Not decoded yet. |
@@ -99,7 +99,7 @@ units.
 | **0x33** | deck | **Large album art (jog screen)**: 3-byte LE length (bits 6–7 of the 3rd byte = art type when 0/1) + JPEG, max 0x4AFDE bytes. rekordbox sends the track's own artwork JPEG unchanged, with no resize (JUCE JPEG, quality 0.85 when re-encoding). |
 | **0x37** | deck | **3-band overview**: `0x80` + 1200 × 3 bytes. |
 | **0x38** | deck | **3-band detailed waveform**: u32 LE column count + N × 3 bytes. |
-| 0x3a | unit | Detailed browsing info. |
+| 0x3a | unit | Detailed browsing info (`DetailedBrowsingInformationBuilder`, `setEnabledAlbum(true)`, `setEnabledColorName(false)`). Decoded and implemented in `protocol::detailed_browse`: 9 records (`id 0..=8`: title, artist, `MM:SS` duration, `bpm*100`, key text, genre, rating `0..=5`, color ID `0..=8`, album), each `[id, 0, 0, 0]` + UTF-16LE (<=254 bytes) + NUL. |
 
 Deck block fields, from `setFieldMapForXDJAZ` as (field, byte, bit, width) and the setters:
 
@@ -264,7 +264,13 @@ unconfirmed.
   240×240 JPEG, 600 overview columns, 150/s detail and the grid.
 - `set_position` + `send_state` drive the playhead.
 - `pump()` keeps the session alive, collects input and reconnects after an unplug. On reconnect it resends the app
-  name and all loaded decks.
+  name, the 10.1" browser view (`0x2a`/`0x3a`/`0x2b`), and all loaded decks.
+- `midi_macos::MidiOut::send` keeps SysEx intact and splits non-SysEx LED/jog-ring streams into individual
+  `MIDIPacket` entries sent in batches of up to 8 with a 2 ms inter-batch pause (matching `XDJ-AZ.midi.csv`
+  `MidiOutInterval = 2` ms). On live start, `xdjaz.rs` sends `DUMP_SYSEX`, pushes initial LEDs/rings, schedules
+  a 1 s delayed relight, and clears the LED cache on `send_midi` failure so dropped updates retry.
+- `perform-coremidi` (`midi_io::ensure_coremidi_runloop`) pumps a `CFRunLoop` before any worker calls CoreMIDI so
+  hot-plugged USB MIDI devices (such as XDJ-AZ) are detected without restarting Summit.
 - Measured: about 830–880 reports/s; 2 decks (about 160 reports) in 0.23 s.
 - Demo: `cargo run --release -p perform_xdjaz --example xdjaz_demo -- deck1.jpg deck2.jpg 200`.
 
@@ -287,9 +293,8 @@ Python module turns it off.
   (`HidMapXDJAZSub::createUnit`, `#0x25f8` into `JogProcessor`/`JogValue`); the HID counter is u16 at jog block
   +0x13, sign from block+2 bit 0x20. The MIDI CCs carry exactly ⅓ of the HID counts (logged side by side), so
   **3240 MIDI ticks per revolution** = one 1.8 s platter turn (`JOG_TICKS_PER_REV`, `SIDE_BEND_SCALE` are tunable).
-- **Not sent in session mode** (nothing on MIDI or HID): the browse encoder, its push, BACK, and deck 3/4 transport
-  after DECK 3. rekordbox fills the unit's browser with 0x2a/0x3a/0x2b data; the encoder probably only reports while
-  that browser is populated (untested).
+- **Not sent in session mode (before browser population)** (nothing on MIDI or HID): the browse encoder, its push, BACK, and deck 3/4 transport
+  after DECK 3. Summit now populates `0x2a`/`0x3a`/`0x2b` from Perform's active browser list (`PerformBrowserPaneView.pushXdjAzBrowser`), which unlocks browser rendering on the 10.1" screen (hardware encoder reporting with populated browser still to be verified live).
 - **Feedback**: button LEDs on the input note (0x7F on); PLAY/CUE blink when paused; SYNC, MASTER, KEY SYNC, MASTER
   TEMPO, VINYL, QUANTIZE, loop, pad-mode and pad LEDs from the engine state; `9D 0n` loaded; jog ring `BD 0n`
   (playhead) and `BD 04+n` (cue) at 1 + 72 × (t / 1.8 s mod 1), every 12 ms when changed.
