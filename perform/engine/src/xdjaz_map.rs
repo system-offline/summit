@@ -117,6 +117,8 @@ pub struct AzMapper {
     pub vinyl: [bool; DECKS],
     touch: [bool; DECKS],
     shift_touch: [bool; DECKS],
+    paused_jog_acc: [f64; DECKS],
+    paused_jog_at: [f64; DECKS],
     pub pad_mode: [PadMode; DECKS],
     pub prev_pad_mode: [PadMode; DECKS],
     pad_fx_bank: [u8; DECKS],
@@ -203,6 +205,8 @@ impl AzMapper {
         self.shift = [false; DECKS];
         self.touch = [false; DECKS];
         self.shift_touch = [false; DECKS];
+        self.paused_jog_acc = [0.0; DECKS];
+        self.paused_jog_at = [0.0; DECKS];
         self.tempo_msb = [None; DECKS];
         self.needle_msb = [None; DECKS];
     }
@@ -490,6 +494,8 @@ impl AzMapper {
         self.touch = [false; DECKS];
         self.shift_touch = [false; DECKS];
         self.shift = [false; DECKS];
+        self.paused_jog_acc = [0.0; DECKS];
+        self.paused_jog_at = [0.0; DECKS];
         self.build_pad = [None; DECKS];
         self.refusal.clear();
         let up = self.holds.release_all();
@@ -611,6 +617,8 @@ impl AzMapper {
                     }
                     0x20 => {
                         self.touch[i] = press;
+                        self.paused_jog_acc[i] = 0.0;
+                        self.paused_jog_at[i] = 0.0;
                         if press {
                             // Letting go always counts, whatever VINYL says by then: else the deck stays held, silent.
                             if self.vinyl[i] {
@@ -641,6 +649,8 @@ impl AzMapper {
                         }
                     }
                     0x01 => {
+                        self.paused_jog_acc[i] = 0.0;
+                        self.paused_jog_at[i] = 0.0;
                         if press {
                             let prev = self.holds.press(PhysSlot::Cue(deck), Command::Cue { deck, down: false });
                             let mut out = prev.into_iter().collect::<Vec<_>>();
@@ -652,7 +662,11 @@ impl AzMapper {
                         }
                     }
                     _ if !press => (Vec::new(), None),
-                    0x00 => one(Command::TogglePlay { deck }),
+                    0x00 => {
+                        self.paused_jog_acc[i] = 0.0;
+                        self.paused_jog_at[i] = 0.0;
+                        one(Command::TogglePlay { deck })
+                    }
                     0x1F => {
                         if ds.synced {
                             self.note_other(&format!("deck.pitch/{deck}"));
@@ -710,6 +724,8 @@ impl AzMapper {
                     }
                     0x12 => {
                         self.vinyl[i] = !self.vinyl[i];
+                        self.paused_jog_acc[i] = 0.0;
+                        self.paused_jog_at[i] = 0.0;
                         // Turned off under the hand: the platter lets the deck go, it bends from now on.
                         let go = if !self.vinyl[i] && self.touch[i] {
                             let rel = self.holds.release(PhysSlot::JogTouch(deck)).unwrap_or(Command::JogTouch { deck, down: false });
@@ -1001,11 +1017,36 @@ impl AzMapper {
                 let i = deck as usize;
                 let scale = ENGINE_TICKS_PER_REV / JOG_TICKS_PER_REV;
                 match d1 {
-                    0x22 => {
-                        let mode = if self.vinyl[i] && self.touch[i] { JogMode::Scratch } else { JogMode::Nudge };
-                        one(Command::Jog { deck, delta: rel40(d2) * scale, mode })
+                    0x22 | 0x21 | 0x26 => {
+                        let raw = rel40(d2);
+                        if raw == 0.0 {
+                            return none("jog: zero delta");
+                        }
+                        if d1 == 0x22 && self.vinyl[i] && self.touch[i] {
+                            self.paused_jog_acc[i] = 0.0;
+                            self.paused_jog_at[i] = 0.0;
+                            return one(Command::Jog { deck, delta: raw * scale, mode: JogMode::Scratch });
+                        }
+                        let step = if d1 == 0x22 { raw * scale } else { raw * scale * SIDE_BEND_SCALE };
+                        if !snap.decks[i].playing && !self.touch[i] {
+                            let now_s = self.host_now();
+                            if now_s - self.paused_jog_at[i] > 0.12
+                                || (self.paused_jog_acc[i] != 0.0 && raw.signum() != self.paused_jog_acc[i].signum())
+                            {
+                                self.paused_jog_acc[i] = 0.0;
+                            }
+                            self.paused_jog_at[i] = now_s;
+                            self.paused_jog_acc[i] += raw;
+                            if self.paused_jog_acc[i].abs() < 4.0 {
+                                return none("jog: paused anti-vibration deadband");
+                            }
+                            let mode = if self.vinyl[i] { JogMode::SilentScrub } else { JogMode::Nudge };
+                            return one(Command::Jog { deck, delta: step, mode });
+                        }
+                        self.paused_jog_acc[i] = 0.0;
+                        self.paused_jog_at[i] = 0.0;
+                        one(Command::Jog { deck, delta: step, mode: JogMode::Nudge })
                     }
-                    0x21 | 0x26 => one(Command::Jog { deck, delta: rel40(d2) * scale * SIDE_BEND_SCALE, mode: JogMode::Nudge }),
                     // By how far it turns, as on every controller, and never on a deck that plays (as the needle search).
                     0x29 if snap.decks[i].playing && !NEEDLE_WHILE_PLAYING => none("shift + jog: pause first to search"),
                     0x29 => (vec![Command::Jog { deck, delta: rel40(d2) * scale, mode: JogMode::Seek }], Some("shift + jog: search".into())),
@@ -1654,7 +1695,8 @@ mod tests {
 
     #[test]
     fn jog_touch_scratch_and_side_bend() {
-        let s = snap();
+        let mut s = snap();
+        s.decks[0].playing = true;
         let mut m = AzMapper::new();
         let k = ENGINE_TICKS_PER_REV / JOG_TICKS_PER_REV;
         assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x41]), vec![Command::Jog { deck: 0, delta: k, mode: JogMode::Nudge }]);
@@ -1673,6 +1715,39 @@ mod tests {
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x12, 0x7F]), vec![Command::JogTouch { deck: 0, down: false }]);
         // one revolution of the AZ = one revolution of the engine's platter (1.8 s)
         assert!((3240.0 * k - 248.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn paused_jog_deadband_and_silent_scrub() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        let k = ENGINE_TICKS_PER_REV / JOG_TICKS_PER_REV;
+        // Zero-delta tick (d2 == 0x40) never emits a command.
+        assert!(m.feed_at(&[0xB1, 0x22, 0x40], &s, 1.00).is_empty());
+        // Single ±1 tick speaker vibration bursts stay suppressed below 4 accumulated ticks.
+        assert!(m.feed_at(&[0xB1, 0x22, 0x41], &s, 1.01).is_empty());
+        assert!(m.feed_at(&[0xB1, 0x22, 0x3F], &s, 1.03).is_empty());
+        assert!(m.feed_at(&[0xB1, 0x22, 0x41], &s, 1.05).is_empty());
+        assert!(m.feed_at(&[0xB1, 0x22, 0x41], &s, 1.07).is_empty());
+        assert!(m.feed_at(&[0xB1, 0x22, 0x41], &s, 1.09).is_empty());
+        // 4th same-direction tick within 120 ms breaks deadband and emits SilentScrub in Vinyl mode.
+        assert_eq!(
+            m.feed_at(&[0xB1, 0x22, 0x41], &s, 1.11),
+            vec![Command::Jog { deck: 1, delta: k, mode: JogMode::SilentScrub }]
+        );
+        // After > 120 ms idle, the deadband re-arms.
+        assert!(m.feed_at(&[0xB1, 0x22, 0x41], &s, 1.30).is_empty());
+        // CUE press resets accumulator immediately.
+        assert_eq!(m.feed_at(&[0xB1, 0x22, 0x42], &s, 1.31), Vec::new());
+        let _ = m.feed_at(&[0x91, 0x01, 0x7F], &s, 1.32);
+        let _ = m.feed_at(&[0x91, 0x01, 0x00], &s, 1.33);
+        assert!(m.feed_at(&[0xB1, 0x22, 0x42], &s, 1.34).is_empty());
+        // CDJ mode (Vinyl OFF) emits Nudge once deadband is broken.
+        assert!(m.feed_at(&[0x91, 0x12, 0x7F], &s, 1.40).is_empty());
+        assert_eq!(
+            m.feed_at(&[0xB1, 0x22, 0x44], &s, 1.41),
+            vec![Command::Jog { deck: 1, delta: 4.0 * k, mode: JogMode::Nudge }]
+        );
     }
 
     #[test]

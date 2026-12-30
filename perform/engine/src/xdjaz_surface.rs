@@ -11,8 +11,8 @@ use crate::state::Snapshot;
 use crate::xdjaz_map::{PadMode, DECKS, PAD_KEY_SHIFT, PAD_LOOP_BEATS, PAD_STEMS, PAD_STEMS_MODE, PAD_STEMS_RESET};
 use crate::xdjaz_spec::{
     BEAT_JUMP_COLORS, BEAT_LOOP_DIM, BEAT_LOOP_ON, HOT_CUE_COLORS, KEY_SHIFT_DIM, KEY_SHIFT_ON, LOAD_DEFAULT,
-    MODE_PRIMARY_DIM, MODE_PRIMARY_ON, MODE_SHIFT_OFF, MODE_SHIFT_ON, PAD_FX_DIM, PAD_FX_ON, SAMPLER_LOADED,
-    SAMPLER_PLAYING, STEM_ACTIVE_COLORS, STEM_MUTED_DIM, UNLOADED_STANDBY,
+    MODE_PRIMARY_DIM, MODE_PRIMARY_ON, MODE_SHIFT_OFF, MODE_SHIFT_ON, PAD_FX_DIM, PAD_FX_ON, SAMPLER_EMPTY_DIM,
+    SAMPLER_LOADED, SAMPLER_PLAYING, STEM_ACTIVE_COLORS, STEM_MUTED_DIM, UNLOADED_STANDBY,
 };
 
 /// Total duration of a refusal double-blink in seconds (450 ms).
@@ -49,6 +49,7 @@ pub enum PhysicalLed {
     PadFxBank2(u8),
     HotCuePad { deck: u8, pad: u8 },
     BeatLoopPad { deck: u8, pad: u8 },
+    BeatLoopShiftPad { deck: u8, pad: u8 },
     PadFxPad { deck: u8, page_off: u8, pad: u8 },
     BeatJumpPad { deck: u8, pad: u8 },
     StemsPad { deck: u8, pad: u8 },
@@ -94,6 +95,7 @@ impl PhysicalLed {
             PhysicalLed::PadFxBank2(d) => (0x99 + d, 0x1B),
             PhysicalLed::HotCuePad { deck, pad } => pad_addr(deck, pad, 0x00),
             PhysicalLed::BeatLoopPad { deck, pad } => pad_addr(deck, pad, 0x02),
+            PhysicalLed::BeatLoopShiftPad { deck, pad } => pad_addr(deck, pad, 0x03),
             PhysicalLed::PadFxPad { deck, page_off, pad } => pad_addr(deck, pad, page_off),
             PhysicalLed::BeatJumpPad { deck, pad } => pad_addr(deck, pad, 0x09),
             PhysicalLed::StemsPad { deck, pad } => pad_addr(deck, pad, 0x0D),
@@ -124,7 +126,7 @@ impl PhysicalLed {
 
     /// Enumerate every XDJ-AZ physical LED driven across all 4 decks.
     pub fn all() -> Vec<PhysicalLed> {
-        let mut out = Vec::with_capacity(DECKS * 105);
+        let mut out = Vec::with_capacity(DECKS * 113);
         for d in 0..DECKS as u8 {
             out.extend_from_slice(&[
                 PhysicalLed::Play(d),
@@ -156,6 +158,7 @@ impl PhysicalLed {
             for pad in 0..8u8 {
                 out.push(PhysicalLed::HotCuePad { deck: d, pad });
                 out.push(PhysicalLed::BeatLoopPad { deck: d, pad });
+                out.push(PhysicalLed::BeatLoopShiftPad { deck: d, pad });
                 for page_off in 0x04u8..=0x07 {
                     out.push(PhysicalLed::PadFxPad { deck: d, page_off, pad });
                 }
@@ -265,20 +268,136 @@ fn pad_mode_offset(mode: PadMode, bank: u8, page: u8) -> Option<u8> {
     }
 }
 
-const ALL_PAD_OFFSETS: [u8; 10] = [0x00, 0x02, 0x04, 0x05, 0x06, 0x07, 0x09, 0x0D, 0x0F, 0x11];
+const ALL_PAD_OFFSETS: [u8; 11] = [0x00, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x09, 0x0D, 0x0F, 0x11];
+
+fn pad_mode_velocity(snap: &Snapshot, state: &SurfaceState<'_>, deck: u8, pad: usize, off: u8) -> u8 {
+    let i = deck as usize;
+    let p = pad as u8;
+    let s = &snap.decks[i];
+    match off {
+        0x00 => {
+            if !s.hotcues[pad].is_nan() {
+                HOT_CUE_COLORS[pad]
+            } else {
+                0x00
+            }
+        }
+        0x02 | 0x03 => {
+            if s.loop_is(PAD_LOOP_BEATS[pad]) {
+                BEAT_LOOP_ON
+            } else if s.loaded {
+                BEAT_LOOP_DIM
+            } else {
+                0x00
+            }
+        }
+        0x04..=0x07 => {
+            let bank = if off <= 0x05 { 0 } else { 1 };
+            let page = off % 2;
+            let table = if bank == 0 {
+                &crate::controller::rekordbox::PAD_FX1
+            } else {
+                &crate::controller::rekordbox::PAD_FX2
+            };
+            let (name, beats) = table[pad + 8 * page as usize];
+            let fx = &snap.fx[crate::fx::PAD_UNIT];
+            let active = fx.on
+                && fx.channel == deck
+                && serde_json::from_value::<crate::fx::FxKind>(serde_json::Value::String(name.into()))
+                    .is_ok_and(|k| k == fx.kind)
+                && (fx.beats - beats).abs() < 1e-9;
+            if active {
+                PAD_FX_ON
+            } else {
+                PAD_FX_DIM
+            }
+        }
+        0x09 => {
+            if s.loaded {
+                BEAT_JUMP_COLORS[pad]
+            } else {
+                0x00
+            }
+        }
+        0x0D => {
+            if !s.stems.ready {
+                0x00
+            } else {
+                match PAD_STEMS[pad] {
+                    Some(st) => {
+                        if s.stems.on[st as usize] {
+                            STEM_ACTIVE_COLORS[st as usize]
+                        } else {
+                            STEM_MUTED_DIM
+                        }
+                    }
+                    None if pad == PAD_STEMS_MODE => {
+                        if state.stem_solo[i] {
+                            0x34
+                        } else {
+                            STEM_MUTED_DIM
+                        }
+                    }
+                    None if pad == PAD_STEMS_RESET => STEM_ACTIVE_COLORS[0],
+                    None => 0x00,
+                }
+            }
+        }
+        0x0F => {
+            if (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6 {
+                KEY_SHIFT_ON
+            } else if s.loaded {
+                KEY_SHIFT_DIM
+            } else {
+                0x00
+            }
+        }
+        0x11 => {
+            let slot = crate::sampler::pad_slot(snap.sampler.bank, deck, p);
+            let bit = 1u64 << (slot as u32 % 64);
+            if snap.sampler.waiting & bit != 0 {
+                if (snap.time * 12.0) as u64 % 2 == 0 {
+                    SAMPLER_PLAYING
+                } else {
+                    SAMPLER_EMPTY_DIM
+                }
+            } else if snap.sampler.playing & bit != 0 {
+                if (snap.time * 4.0) as u64 % 2 == 0 {
+                    SAMPLER_PLAYING
+                } else {
+                    SAMPLER_EMPTY_DIM
+                }
+            } else if snap.sampler.loaded & bit != 0 {
+                SAMPLER_LOADED
+            } else {
+                SAMPLER_EMPTY_DIM
+            }
+        }
+        _ => 0x00,
+    }
+}
 
 /// Pure projection from engine snapshot + controller surface state to `(status, data1, velocity)` MIDI LED messages.
+///
+/// Output order prioritizes visible hardware feedback:
+/// 1. Deck 1 & 2 buttons and active mode pads
+/// 2. Deck 3 & 4 buttons
+/// 3. Remaining pad mode registers (every pad mode populated simultaneously so hardware always
+///    shows the right colors across mode switches without stale clears).
 pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f64) -> Vec<(u8, u8, u8)> {
-    let mut out = Vec::with_capacity(DECKS * 105);
-    let push = |out: &mut Vec<(u8, u8, u8)>, led: PhysicalLed, vel: u8| {
+    let mut out = Vec::with_capacity(DECKS * 113);
+    let mut buttons_34 = Vec::with_capacity(50);
+    let mut remaining_pads = Vec::with_capacity(DECKS * 88);
+    let push = |dst: &mut Vec<(u8, u8, u8)>, led: PhysicalLed, vel: u8| {
         let (st, n) = led.address();
-        out.push((st, n, vel));
+        dst.push((st, n, vel));
     };
     let on = |b: bool| if b { 0x7F } else { 0x00 };
 
     for d in 0..DECKS as u8 {
         let i = d as usize;
         let s = &snap.decks[i];
+        let btn = if d < 2 { &mut out } else { &mut buttons_34 };
 
         // Transport: never pitch-dark when unloaded (`UNLOADED_STANDBY = 0x01`).
         let play_vel = if !s.loaded {
@@ -295,8 +414,8 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
         } else {
             UNLOADED_STANDBY
         };
-        push(&mut out, PhysicalLed::Play(d), play_vel);
-        push(&mut out, PhysicalLed::Cue(d), cue_vel);
+        push(btn, PhysicalLed::Play(d), play_vel);
+        push(btn, PhysicalLed::Cue(d), cue_vel);
 
         // MASTER and SYNC: honor active 450 ms refusal double-blink override.
         let master_vel = state
@@ -307,18 +426,18 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
             .refusal
             .sample(PhysicalLed::Sync(d), now_s)
             .unwrap_or_else(|| on(s.synced));
-        push(&mut out, PhysicalLed::Master(d), master_vel);
-        push(&mut out, PhysicalLed::Sync(d), sync_vel);
+        push(btn, PhysicalLed::Master(d), master_vel);
+        push(btn, PhysicalLed::Sync(d), sync_vel);
 
-        push(&mut out, PhysicalLed::KeySync(d), on(s.key_sync));
+        push(btn, PhysicalLed::KeySync(d), on(s.key_sync));
         // AlwaysLive indicators reflect session/deck state even when unloaded.
-        push(&mut out, PhysicalLed::MasterTempo(d), on(s.keylock));
-        push(&mut out, PhysicalLed::Vinyl(d), on(state.vinyl[i]));
-        push(&mut out, PhysicalLed::Quantize(d), on(s.quantize));
-        push(&mut out, PhysicalLed::Slip(d), on(s.slip));
+        push(btn, PhysicalLed::MasterTempo(d), on(s.keylock));
+        push(btn, PhysicalLed::Vinyl(d), on(state.vinyl[i]));
+        push(btn, PhysicalLed::Quantize(d), on(s.quantize));
+        push(btn, PhysicalLed::Slip(d), on(s.slip));
 
         // TEMPO RESET lights iff the toggle-to-0% lock is engaged.
-        push(&mut out, PhysicalLed::TempoReset(d), on(state.tempo_reset[i]));
+        push(btn, PhysicalLed::TempoReset(d), on(state.tempo_reset[i]));
 
         // Loop controls (no 0x45 write — zero collision with 0x06).
         let looping = !s.loop_start.is_nan();
@@ -331,9 +450,9 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
         } else {
             0x00
         };
-        push(&mut out, PhysicalLed::LoopIn(d), on(in_led));
-        push(&mut out, PhysicalLed::LoopOut(d), on(out_led));
-        push(&mut out, PhysicalLed::ReloopExit(d), reloop_vel);
+        push(btn, PhysicalLed::LoopIn(d), on(in_led));
+        push(btn, PhysicalLed::LoopOut(d), on(out_led));
+        push(btn, PhysicalLed::ReloopExit(d), reloop_vel);
 
         // Primary pad mode buttons (`0x22..=0x25`): 0x3B active, 0x01 dim inactive.
         for (led, mode) in [
@@ -343,7 +462,7 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
             (PhysicalLed::PadModeBeatJump(d), PadMode::BeatJump),
         ] {
             push(
-                &mut out,
+                btn,
                 led,
                 if state.pad_mode[i] == mode { MODE_PRIMARY_ON } else { MODE_PRIMARY_DIM },
             );
@@ -357,142 +476,44 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
             (PhysicalLed::PadModeSampler(d), PadMode::Sampler),
         ] {
             push(
-                &mut out,
+                btn,
                 led,
                 if state.pad_mode[i] == mode { MODE_SHIFT_ON } else { MODE_SHIFT_OFF },
             );
         }
 
-        push(&mut out, PhysicalLed::LoadedIndicator(d), on(s.loaded));
-        push(&mut out, PhysicalLed::Load(d), LOAD_DEFAULT);
+        push(btn, PhysicalLed::LoadedIndicator(d), on(s.loaded));
+        push(btn, PhysicalLed::Load(d), LOAD_DEFAULT);
 
         push(
-            &mut out,
+            btn,
             PhysicalLed::PadFxBank1(d),
             on(state.pad_mode[i] == PadMode::PadFx && state.pad_fx_bank[i] == 0),
         );
         push(
-            &mut out,
+            btn,
             PhysicalLed::PadFxBank2(d),
             on(state.pad_mode[i] == PadMode::PadFx && state.pad_fx_bank[i] == 1),
         );
 
         let active_off = pad_mode_offset(state.pad_mode[i], state.pad_fx_bank[i], state.pad_fx_page[i]);
+        let is_active_off = |off: u8| Some(off) == active_off || (state.pad_mode[i] == PadMode::BeatLoop && off == 0x03);
         for pad in 0..8usize {
             let p = pad as u8;
-            // Clear every inactive mode's pad offset to 0x00 so stale LEDs never linger after mode switches.
             for &off in &ALL_PAD_OFFSETS {
-                if Some(off) != active_off {
-                    let (pch, note) = pad_addr(d, p, off);
-                    out.push((pch, note, 0x00));
+                let vel = pad_mode_velocity(snap, state, d, pad, off);
+                let (pch, note) = pad_addr(d, p, off);
+                if d < 2 && is_active_off(off) {
+                    out.push((pch, note, vel));
+                } else {
+                    remaining_pads.push((pch, note, vel));
                 }
             }
-            let Some(off) = active_off else { continue };
-            let vel = match state.pad_mode[i] {
-                PadMode::HotCue => {
-                    if !s.hotcues[pad].is_nan() {
-                        HOT_CUE_COLORS[pad]
-                    } else {
-                        0x00
-                    }
-                }
-                PadMode::BeatLoop => {
-                    if s.loop_is(PAD_LOOP_BEATS[pad]) {
-                        BEAT_LOOP_ON
-                    } else if s.loaded {
-                        BEAT_LOOP_DIM
-                    } else {
-                        0x00
-                    }
-                }
-                PadMode::PadFx => {
-                    let bank = state.pad_fx_bank[i];
-                    let page = state.pad_fx_page[i];
-                    let table = if bank == 0 {
-                        &crate::controller::rekordbox::PAD_FX1
-                    } else {
-                        &crate::controller::rekordbox::PAD_FX2
-                    };
-                    let (name, beats) = table[pad + 8 * page as usize];
-                    let fx = &snap.fx[crate::fx::PAD_UNIT];
-                    let active = fx.on
-                        && fx.channel == d
-                        && serde_json::from_value::<crate::fx::FxKind>(serde_json::Value::String(name.into()))
-                            .is_ok_and(|k| k == fx.kind)
-                        && (fx.beats - beats).abs() < 1e-9;
-                    if active {
-                        PAD_FX_ON
-                    } else {
-                        PAD_FX_DIM
-                    }
-                }
-                PadMode::BeatJump => {
-                    if s.loaded {
-                        BEAT_JUMP_COLORS[pad]
-                    } else {
-                        0x00
-                    }
-                }
-                PadMode::KeyShift => {
-                    if (s.key_shift - PAD_KEY_SHIFT[pad]).abs() < 1e-6 {
-                        KEY_SHIFT_ON
-                    } else if s.loaded {
-                        KEY_SHIFT_DIM
-                    } else {
-                        0x00
-                    }
-                }
-                PadMode::Stems => {
-                    if !s.stems.ready {
-                        0x00
-                    } else {
-                        match PAD_STEMS[pad] {
-                            Some(st) => {
-                                if s.stems.on[st as usize] {
-                                    STEM_ACTIVE_COLORS[st as usize]
-                                } else {
-                                    STEM_MUTED_DIM
-                                }
-                            }
-                            None if pad == PAD_STEMS_MODE => {
-                                if state.stem_solo[i] {
-                                    0x34
-                                } else {
-                                    STEM_MUTED_DIM
-                                }
-                            }
-                            None if pad == PAD_STEMS_RESET => STEM_ACTIVE_COLORS[0],
-                            None => 0x00,
-                        }
-                    }
-                }
-                PadMode::Sampler => {
-                    let slot = crate::sampler::pad_slot(snap.sampler.bank, d, p);
-                    let bit = 1u64 << (slot as u32 % 64);
-                    if snap.sampler.waiting & bit != 0 {
-                        if (snap.time * 12.0) as u64 % 2 == 0 {
-                            SAMPLER_PLAYING
-                        } else {
-                            SAMPLER_LOADED
-                        }
-                    } else if snap.sampler.playing & bit != 0 {
-                        if (snap.time * 4.0) as u64 % 2 == 0 {
-                            SAMPLER_PLAYING
-                        } else {
-                            SAMPLER_LOADED
-                        }
-                    } else if snap.sampler.loaded & bit != 0 {
-                        SAMPLER_LOADED
-                    } else {
-                        0x00
-                    }
-                }
-                PadMode::Keyboard => 0x00,
-            };
-            let (pch, note) = pad_addr(d, p, off);
-            out.push((pch, note, vel));
         }
     }
+
+    out.extend(buttons_34);
+    out.extend(remaining_pads);
 
     // Touch prev_pad_mode so callers can inspect mode transitions via SurfaceState.
     let _ = state.prev_pad_mode;

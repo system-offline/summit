@@ -123,9 +123,9 @@ impl MidiOut {
         if msgs.is_empty() {
             return Ok(());
         }
-        // Pioneer USB-MIDI drops oversized single-packet LED bursts; send each message as its own
-        // MIDIPacket in small batches paced at XDJ-AZ.midi.csv's MidiOutInterval (2 ms).
-        const BATCH: usize = 8;
+        // Pioneer USB-MIDI overflows its RX FIFO on multi-message LED bursts; send one message per
+        // MIDIPacket paced at XDJ-AZ.midi.csv's MidiOutInterval (2 ms).
+        const BATCH: usize = 1;
         let chunks: Vec<&[&[u8]]> = msgs.chunks(BATCH).collect();
         for (idx, chunk) in chunks.iter().enumerate() {
             let total_bytes: usize = chunk.iter().map(|m| m.len()).sum();

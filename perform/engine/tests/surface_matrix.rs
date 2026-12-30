@@ -17,8 +17,8 @@ use perform_engine::state::{DeckSnap, Snapshot};
 use perform_engine::xdjaz_map::{AzMapper, PadMode, PAD_LOOP_BEATS};
 use perform_engine::xdjaz_spec::{
     BEAT_JUMP_COLORS, BEAT_LOOP_DIM, BEAT_LOOP_ON, HOT_CUE_COLORS, LOAD_DEFAULT, MODE_PRIMARY_DIM,
-    MODE_PRIMARY_ON, MODE_SHIFT_OFF, MODE_SHIFT_ON, PAD_FX_DIM, PAD_FX_ON, STEM_MUTED_DIM,
-    UNLOADED_STANDBY,
+    MODE_PRIMARY_ON, MODE_SHIFT_OFF, MODE_SHIFT_ON, PAD_FX_DIM, PAD_FX_ON, SAMPLER_EMPTY_DIM,
+    SAMPLER_LOADED, STEM_MUTED_DIM, UNLOADED_STANDBY,
 };
 use perform_engine::xdjaz_surface::PhysicalLed;
 use perform_engine::Track;
@@ -269,24 +269,69 @@ fn pad_colors_mode_buttons_and_mode_switch_clearing() {
         assert!((0x01..=0x3B).contains(&color), "pad {pad} color {color:#x} out of RGB range");
     }
 
-    // Prime LED cache so switching mode must emit explicit 0x00 clears for old HotCue pads.
+    // All pad modes are populated simultaneously even while HotCue is active.
+    for pad in 0..8 {
+        let (st_bl, n_bl) = pad_addr(0, pad, 0x02);
+        let (st_bl_sh, n_bl_sh) = pad_addr(0, pad, 0x03);
+        let want_bl = if pad == 4 { BEAT_LOOP_ON } else { BEAT_LOOP_DIM };
+        assert_eq!(led_val(&hc_leds, st_bl, n_bl), Some(want_bl));
+        assert_eq!(led_val(&hc_leds, st_bl_sh, n_bl_sh), Some(want_bl));
+
+        let (st_bj, n_bj) = pad_addr(0, pad, 0x09);
+        assert_eq!(led_val(&hc_leds, st_bj, n_bj), Some(BEAT_JUMP_COLORS[pad]));
+        assert!((0x01..=0x3B).contains(&BEAT_JUMP_COLORS[pad]), "BeatJump uses bright PADCOLOR_FULL");
+
+        let (st_sm, n_sm) = pad_addr(0, pad, 0x11);
+        assert_eq!(led_val(&hc_leds, st_sm, n_sm), Some(SAMPLER_EMPTY_DIM));
+    }
+
+    // Output order: Deck 1 & 2 buttons + active pads precede Deck 3 & 4 buttons,
+    // which precede remaining inactive pad registers.
+    let first_deck3_btn = hc_leds
+        .iter()
+        .position(|&(st, n, _)| st == 0x92 && n == 0x00)
+        .expect("deck 3 PLAY present");
+    let first_deck1_inactive_pad = hc_leds
+        .iter()
+        .position(|&(st, n, _)| (st, n) == pad_addr(0, 0, 0x02))
+        .expect("deck 1 inactive BeatLoop pad present");
+    let deck1_active_pad = hc_leds
+        .iter()
+        .position(|&(st, n, _)| (st, n) == pad_addr(0, 0, 0x00))
+        .expect("deck 1 active HotCue pad present");
+    assert!(deck1_active_pad < first_deck3_btn);
+    assert!(first_deck3_btn < first_deck1_inactive_pad);
+
+    // Loaded sampler slot lights bright SAMPLER_LOADED (0x38).
+    let mut s_samp = s;
+    let slot0 = perform_engine::sampler::pad_slot(s_samp.sampler.bank, 0, 0);
+    s_samp.sampler.loaded |= 1u64 << (slot0 as u32 % 64);
+    let samp_leds = m.leds(&s_samp, false);
+    let (st_s0, n_s0) = pad_addr(0, 0, 0x11);
+    let (st_s1, n_s1) = pad_addr(0, 1, 0x11);
+    assert_eq!(led_val(&samp_leds, st_s0, n_s0), Some(SAMPLER_LOADED));
+    assert_eq!(led_val(&samp_leds, st_s1, n_s1), Some(SAMPLER_EMPTY_DIM));
+
+    // Prime LED cache so switching mode updates mode buttons without wiping inactive pad tables.
     let _ = m.led_updates(&s, false, true);
 
-    // Switch to BeatLoop (0x23): old HotCue pad offsets clear to 0x00.
+    // Switch to BeatLoop (0x23): HotCue pad tables remain populated in hardware registers.
     let _ = m.feed(&[0x90, 0x23, 0x7F], &s);
     assert_eq!(m.pad_mode[0], PadMode::BeatLoop);
     let delta = parse_led_bytes(&m.led_updates(&s, false, false));
     for pad in 0..8 {
         let (st, n) = pad_addr(0, pad, 0x00);
-        assert_eq!(led_val(&delta, st, n), Some(0x00), "old HotCue pad {pad} must clear on mode switch");
+        assert_eq!(led_val(&delta, st, n), None, "HotCue pad {pad} stays populated across mode switch");
     }
     let bl_leds = m.leds(&s, false);
     assert_eq!(led_val(&bl_leds, 0x90, 0x22), Some(MODE_PRIMARY_DIM));
     assert_eq!(led_val(&bl_leds, 0x90, 0x23), Some(MODE_PRIMARY_ON));
     for pad in 0..8 {
         let (st, n) = pad_addr(0, pad, 0x02);
+        let (st_sh, n_sh) = pad_addr(0, pad, 0x03);
         let want = if pad == 4 { BEAT_LOOP_ON } else { BEAT_LOOP_DIM };
         assert_eq!(led_val(&bl_leds, st, n), Some(want));
+        assert_eq!(led_val(&bl_leds, st_sh, n_sh), Some(want));
     }
 
     // Switch to BeatJump (0x25).

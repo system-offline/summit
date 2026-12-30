@@ -6,6 +6,7 @@
 //! The device is released (session ended, HID and MIDI closed, LEDs off) when the engine is
 //! dropped or `set_xdjaz_enabled(false)` is called.
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -33,6 +34,8 @@ const RING_EVERY: Duration = Duration::from_millis(12); // rekordbox JogIndicato
 /// Deck-state (0x21) period: rekordbox sends it every 8 ms (125 Hz, p10–p90 7.9–8.1 ms in the
 /// logged session) and the unit scrolls its waveforms from these positions, so it must be steady.
 pub const STATE_EVERY: Duration = Duration::from_millis(8);
+/// XDJ-AZ.midi.csv `MidiOutInterval`: minimum spacing between outbound non-SysEx MIDI messages.
+const MIDI_OUT_INTERVAL: Duration = Duration::from_millis(2);
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 
 /// Where the unit's MIDI goes in (hardware: midir callback; virtual: the test's script).
@@ -130,9 +133,52 @@ struct Session {
     shown_browser: u64,
     /// Delayed relight after session start (unit finishes booting controls shortly after live).
     relight_at: Option<Instant>,
+    /// Coalesced outbound MIDI jog-ring queue (highest priority, drained at `MIDI_OUT_INTERVAL`).
+    ring_queue: VecDeque<[u8; 3]>,
+    /// Coalesced outbound MIDI LED queue drained at `MIDI_OUT_INTERVAL` so 125 Hz `0x21` never stalls.
+    led_queue: VecDeque<[u8; 3]>,
+    /// Earliest host instant the next paced non-SysEx MIDI message may be sent.
+    next_midi_tx: Instant,
     heads: [Head; NDECK],
     was_live: bool,
     practice_mode: bool,
+}
+
+fn enqueue_coalesced(queue: &mut VecDeque<[u8; 3]>, bytes: &[u8]) {
+    for chunk in bytes.chunks_exact(3) {
+        let msg = [chunk[0], chunk[1], chunk[2]];
+        if let Some(existing) = queue.iter_mut().find(|m| m[0] == msg[0] && m[1] == msg[1]) {
+            *existing = msg;
+        } else {
+            queue.push_back(msg);
+        }
+    }
+}
+
+fn is_button_led(st: u8) -> bool {
+    (0x90..=0x93).contains(&st) || st == 0x9D
+}
+
+/// Coalesce LED updates while keeping deck button LEDs ahead of performance pad registers
+/// so refusal double-blinks and transport feedback never wait behind a full pad sweep.
+fn enqueue_leds(queue: &mut VecDeque<[u8; 3]>, bytes: &[u8]) {
+    for chunk in bytes.chunks_exact(3) {
+        let msg = [chunk[0], chunk[1], chunk[2]];
+        if let Some(existing) = queue.iter_mut().find(|m| m[0] == msg[0] && m[1] == msg[1]) {
+            *existing = msg;
+        } else if is_button_led(msg[0]) {
+            let pos = queue.iter().position(|m| !is_button_led(m[0])).unwrap_or(queue.len());
+            queue.insert(pos, msg);
+        } else {
+            queue.push_back(msg);
+        }
+    }
+}
+
+fn clear_midi_queues(s: &mut Session, inner: &Inner) {
+    s.ring_queue.clear();
+    s.led_queue.clear();
+    inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
 }
 
 fn port_present(src: &Source) -> bool {
@@ -159,6 +205,9 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
                 shown: [None; NDECK],
                 shown_browser: 0,
                 relight_at: None,
+                ring_queue: VecDeque::new(),
+                led_queue: VecDeque::new(),
+                next_midi_tx: Instant::now(),
                 heads: [Head::default(); NDECK],
                 was_live: false,
                 practice_mode: false,
@@ -177,6 +226,9 @@ fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
         shown: [None; NDECK],
         shown_browser: 0,
         relight_at: None,
+        ring_queue: VecDeque::new(),
+        led_queue: VecDeque::new(),
+        next_midi_tx: Instant::now(),
         heads: [Head::default(); NDECK],
         was_live: false,
         practice_mode: false,
@@ -268,8 +320,12 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         let s = sess.as_mut().unwrap();
 
         // Session: keep-alive, HID input (liveness + active deck layers), reconnect after a replug.
-        // Wait in the run loop until the next deck-state send is due.
-        let wait = next_state.saturating_duration_since(Instant::now()).min(Duration::from_millis(8));
+        // Wait until the next deck-state send or paced MIDI message is due.
+        let now_wait = Instant::now();
+        let mut wait = next_state.saturating_duration_since(now_wait).min(Duration::from_millis(8));
+        if hardware && (!s.ring_queue.is_empty() || !s.led_queue.is_empty()) {
+            wait = wait.min(s.next_midi_tx.saturating_duration_since(now_wait));
+        }
         let reports = s.az.pump(wait.max(Duration::from_micros(200)));
         for r in reports {
             if let Some(inp) = protocol::parse_input(&r) {
@@ -305,6 +361,8 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             let _ = s.az.send_midi(&protocol::DUMP_SYSEX);
         }
         if !live && s.was_live {
+            s.ring_queue.clear();
+            s.led_queue.clear();
             let_go(&inner);
             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
@@ -447,11 +505,8 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     m.clear_led_cache();
                     (m.led_updates_at(&snap, blink, true, now_s), m.ring_updates(&snap, true))
                 };
-                if (!led_out.is_empty() && s.az.send_midi(&led_out).is_err())
-                    || (!ring_out.is_empty() && s.az.send_midi(&ring_out).is_err())
-                {
-                    inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
-                }
+                enqueue_leds(&mut s.led_queue, &led_out);
+                enqueue_coalesced(&mut s.ring_queue, &ring_out);
                 last_led = now;
                 last_ring = now;
             }
@@ -526,16 +581,42 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
                     m.led_updates_at(&snap, blink, false, now_s)
                 };
-                if !out.is_empty() && s.az.send_midi(&out).is_err() {
-                    inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
+                if !out.is_empty() {
+                    enqueue_leds(&mut s.led_queue, &out);
                 }
             }
             if now - last_ring >= RING_EVERY {
                 last_ring = now;
                 let snap = inner.snapshot();
                 let out = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).ring_updates(&snap, false);
-                if !out.is_empty() && s.az.send_midi(&out).is_err() {
-                    inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
+                if !out.is_empty() {
+                    enqueue_coalesced(&mut s.ring_queue, &out);
+                }
+            }
+            // Non-blocking outbound MIDI pacing: send one single 3-byte message per `MIDI_OUT_INTERVAL`
+            // (2 ms) on hardware so neither `ring_out` nor `led_out` calls `thread::sleep` on the
+            // 125 Hz `0x21` thread. On `Source::Virtual`, drain both queues immediately.
+            if !s.ring_queue.is_empty() || !s.led_queue.is_empty() {
+                if hardware {
+                    if now >= s.next_midi_tx {
+                        if let Some(msg) = s.ring_queue.pop_front().or_else(|| s.led_queue.pop_front()) {
+                            s.next_midi_tx = now + MIDI_OUT_INTERVAL;
+                            if s.az.send_midi(&msg).is_err() {
+                                clear_midi_queues(s, &inner);
+                            }
+                        }
+                    }
+                } else {
+                    let mut batch = Vec::with_capacity((s.ring_queue.len() + s.led_queue.len()) * 3);
+                    while let Some(msg) = s.ring_queue.pop_front() {
+                        batch.extend_from_slice(&msg);
+                    }
+                    while let Some(msg) = s.led_queue.pop_front() {
+                        batch.extend_from_slice(&msg);
+                    }
+                    if !batch.is_empty() && s.az.send_midi(&batch).is_err() {
+                        clear_midi_queues(s, &inner);
+                    }
                 }
             }
         }

@@ -8,6 +8,8 @@ pub enum JogMode {
     Scratch,
     Nudge,
     Seek,
+    /// Vinyl-mode paused platter rotation: moves playhead silently without CDJ 75 Hz stutter.
+    SilentScrub,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

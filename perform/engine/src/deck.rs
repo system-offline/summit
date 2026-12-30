@@ -1667,14 +1667,14 @@ impl Deck {
     }
 
     pub fn jog(&mut self, delta: f64, mode: JogMode) {
-        if !self.loaded() {
+        if !self.loaded() || !delta.is_finite() || delta == 0.0 {
             return;
         }
         self.auto_cue_applied = false;
         let per_tick = JOG_SECONDS_PER_REV / JOG_TICKS_PER_REV * self.sr;
         // Loop In/Out Adjust: turning the jog wheel trims the selected loop boundary.
         if let (Some(adj), Some((s, e))) = (self.loop_adjust, self.loop_) {
-            if matches!(mode, JogMode::Scratch | JogMode::Nudge) {
+            if matches!(mode, JogMode::Scratch | JogMode::Nudge | JogMode::SilentScrub) {
                 let shift = delta * per_tick;
                 let end_max = self.frames();
                 let (ns, ne) = match adj {
@@ -1715,6 +1715,9 @@ impl Deck {
             this.stutter_anchor = new_pos;
             this.stutter_ttl = 0.08 * this.sr;
             this.stutter_active = true;
+            this.vel = 0.0;
+            this.vel_prev = 0.0;
+            this.ramp_t = 0.0;
         };
         match mode {
             JogMode::Scratch => {
@@ -1732,6 +1735,36 @@ impl Deck {
                     self.nudge(delta);
                 } else {
                     paused_audition(self, delta);
+                }
+            }
+            JogMode::SilentScrub => {
+                if self.backspin {
+                    if delta > 0.0 {
+                        self.exit_backspin(false);
+                    } else if delta < 0.0 {
+                        self.record_jog_burst(delta * per_tick);
+                    }
+                } else if self.scratch {
+                    let dpos = delta * per_tick;
+                    self.scratch_target += dpos;
+                    self.record_jog_burst(dpos);
+                } else if !self.scratch && self.post_release_nudge_guard_s > 0.0 {
+                    // Ignore stray residual ticks right after releasing a scratch.
+                } else if self.playing || self.preview {
+                    self.nudge(delta);
+                } else {
+                    let new_pos = self.turn_by_hand_target(delta * per_tick);
+                    self.pos = new_pos;
+                    self.scratch_target = new_pos;
+                    self.pending_jump = None;
+                    self.pending_shift = 0.0;
+                    self.stutter_phase = 0.0;
+                    self.stutter_xf_left = 0;
+                    self.stutter_ttl = 0.0;
+                    self.stutter_active = false;
+                    self.vel = 0.0;
+                    self.vel_prev = 0.0;
+                    self.ramp_t = 0.0;
                 }
             }
             JogMode::Nudge => {

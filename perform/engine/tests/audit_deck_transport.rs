@@ -161,6 +161,29 @@ fn h8_jog_resolution_nudge_scratch_and_cdj_stutter() {
     // Position stayed at the jogged point (5.0 + 4 * 1.8 / 248 ≈ 5.029 s).
     let expected_pos = 5.0 + 4.0 * 1.8 / 248.0;
     assert!((snap(&mut h).decks[0].position - expected_pos).abs() < 0.002);
+
+    // Zero-delta paused Nudge ticks produce silence and keep at_cue intact.
+    h.command(Command::SetCue { deck: 0, seconds: 5.0 }).unwrap();
+    h.command(Command::Seek { deck: 0, seconds: 5.0 }).unwrap();
+    render(&mut core, 256);
+    assert!(snap(&mut h).decks[0].at_cue);
+    h.command(Command::Jog { deck: 0, delta: 0.0, mode: JogMode::Nudge }).unwrap();
+    let silent_zero = left(&render(&mut core, secs(0.05)));
+    assert_eq!(rms(&silent_zero), 0.0, "zero-delta paused jog must stay silent");
+    assert!(snap(&mut h).decks[0].at_cue, "zero-delta paused jog must stay at cue");
+
+    // Small intentional CDJ-mode paused Nudge ticks (e.g. XDJ-AZ 1..=6 MIDI ticks = 0.0765..0.46 engine ticks) still audition.
+    h.command(Command::Jog { deck: 0, delta: 0.306, mode: JogMode::Nudge }).unwrap();
+    let cdj_small = left(&render(&mut core, secs(0.05)));
+    assert!(rms(&cdj_small) > 0.15, "small intentional CDJ paused nudge must still audition: rms={}", rms(&cdj_small));
+
+    // Vinyl-mode paused SilentScrub moves the playhead silently with zero 75 Hz stutter buzz.
+    h.command(Command::Seek { deck: 0, seconds: 5.0 }).unwrap();
+    render(&mut core, secs(0.12));
+    h.command(Command::Jog { deck: 0, delta: 4.0, mode: JogMode::SilentScrub }).unwrap();
+    let silent_scrub = left(&render(&mut core, secs(0.05)));
+    assert_eq!(rms(&silent_scrub), 0.0, "SilentScrub must not emit 75 Hz stutter buzz");
+    assert!((snap(&mut h).decks[0].position - expected_pos).abs() < 0.002);
 }
 
 // ------------------------------------------------------------------ M7
