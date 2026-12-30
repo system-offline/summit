@@ -178,6 +178,7 @@ import SwiftUI
     private var rulesObservation: ShellObservation?
     private var rulesTask: Task<Void, Never>?
     private func rulesInputsChanged() {
+        if active, detailView?.tagFilter.isActive == true { detailView?.applyTagFilter() }
         guard active, detailView?.isSmart == true else { return }
         rulesTask?.cancel()
         rulesTask = Task { @MainActor [weak self] in
@@ -607,6 +608,12 @@ import SwiftUI
     private var noPlaylists = false
     var selection = Set<String>() { didSet { if selection != oldValue { tagHost?.set(ids: Array(selection)) } } }   // the tag panel's leaf reads it
     var sort: TrackSort?
+    private let filterBox = PLTagFilterBox()
+    var tagFilter: TrackFilter {
+        get { filterBox.filter }
+        set { setTagFilter(newValue) }
+    }
+    private var rawTracks: [Track] = []
     var tracks: [Track] = []
     private var offMap = 0
     private var lastKey: String?
@@ -623,10 +630,14 @@ import SwiftUI
     let lock = NSImageView()
     let stats = [PLText.mono(), PLText.mono(), PLText.mono()]
     var actionButtons: [PLButton] = []
+    let tagFilterButton = PLButton(title: TagFilterS.button, icon: "line.3.horizontal.decrease", kind: .outline)
+    private let filterPopover = FramedPopover()
     let tagButton = PLButton(icon: "tag.square", size: 12)
     let moreButton = PLButton(icon: "ellipsis", size: 13)
-    // Hints
+    // Hints & active tag filter chips
     let hints = PLHintsView()
+    private var chipsHost: NSHostingView<AnyView>?
+    private let chipsLine = ShellLine(color: NSTokens.lineSoft)
     // Table
     let line1 = ShellLine()
     var tableBox: TrackTableController?
@@ -683,7 +694,7 @@ import SwiftUI
         wantsLayer = true
         layer?.backgroundColor = NSTokens.bg.cgColor
         addSubview(header)
-        for v in [cover, kicker, title, renameField, pencil, lock, tagButton, moreButton] as [NSView] { header.addSubview(v) }
+        for v in [cover, kicker, title, renameField, pencil, lock, tagFilterButton, tagButton, moreButton] as [NSView] { header.addSubview(v) }
         for s in stats { header.addSubview(s) }
         renameField.isHidden = true
         renameField.delegate = self
@@ -695,6 +706,10 @@ import SwiftUI
             .withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
         lock.contentTintColor = NSTokens.faint
         lock.toolTip = PLS.readOnly
+        tagFilterButton.toolTip = TagFilterS.help
+        tagFilterButton.setAccessibilityLabel(TagFilterS.button)
+        tagFilterButton.handler = { [weak self] in self?.openTagFilter() }
+        tagFilterButton.uiAnchor("pl.tagFilter")
         tagButton.toolTip = TagPanelS.toggleHelp + "  (⌥⌘T)"
         tagButton.setAccessibilityLabel(TagPanelS.toggleHelp)
         tagButton.handler = { TagPanelPrefs.toggle() }
@@ -704,6 +719,8 @@ import SwiftUI
         moreButton.handler = { [weak self] in self?.showMore() }
         addSubview(hints)
         addSubview(line1)
+        chipsLine.isHidden = true
+        addSubview(chipsLine)
         addSubview(selectionBar)
         addSubview(footerLine)
         addSubview(footer)
@@ -756,6 +773,7 @@ import SwiftUI
             lastKey = s?.key
             selection = []; sort = nil
             setCheckPopover?.close()
+            filterPopover.close()
             if smart.playlistID != nil && !smart.isEditing(s?.summit?.id) { smart.close() }   // [library]
             if let s, s.summit?.isSmart == true { refreshSmart(s) }
         }
@@ -765,20 +783,71 @@ import SwiftUI
         if ids != lastIDs || lastTracksRef.map({ !$0.isIdentical(to: all) }) ?? true {
             lastIDs = ids
             lastTracksRef = all
-            tracks = library.tracks(ids: ids)
+            rawTracks = library.tracks(ids: ids)
         }
-        offMap = ids.count - tracks.count
+        tracks = tagFilter.isActive ? app.tags.filter(rawTracks, tagFilter) : rawTracks
+        offMap = ids.count - rawTracks.count
         let m: Mode
         if let s {
-            if isSmart && tracks.isEmpty { m = .smartEmpty }
-            else if s.ids.isEmpty || tracks.isEmpty && offMap == 0 { m = .emptyDrop }
+            if isSmart && rawTracks.isEmpty { m = .smartEmpty }
+            else if s.ids.isEmpty || rawTracks.isEmpty && offMap == 0 { m = .emptyDrop }
             else { m = .playlist }
         } else { m = noPlaylists ? .noPlaylists : .pick }
         mode = m
         let t0 = CFAbsoluteTimeGetCurrent()
         configureHeader()
+        updateChips()
         if PlaylistsRootView.trace { print("[pl]   header \(PlaylistsRootView.ms(t0)) ms (\(tracks.count) tracks)") }
         needsLayout = true
+    }
+
+    func setTagFilter(_ f: TrackFilter) {
+        guard f != filterBox.filter else { return }
+        filterBox.filter = f
+        applyTagFilter()
+    }
+
+    func applyTagFilter() {
+        tracks = tagFilter.isActive ? app.tags.filter(rawTracks, tagFilter) : rawTracks
+        let keep = Set(tracks.map(\.id))
+        if !selection.isSubset(of: keep) { selection.formIntersection(keep) }
+        configureHeader()
+        updateChips()
+        configureBody()
+        needsLayout = true
+    }
+
+    private func openTagFilter() {
+        if filterPopover.isShown { filterPopover.close(); return }
+        if filterPopover.justClosed { return }
+        let box = filterBox
+        let binding = Binding<TrackFilter>(
+            get: { box.filter },
+            set: { [weak self] in self?.setTagFilter($0) }
+        )
+        filterPopover.show(AnyView(TrackFilterPopover(filter: binding).modifier(env)), from: tagFilterButton)
+    }
+
+    private func updateChips() {
+        let on = shown != nil && tagFilter.isActive
+        chipsLine.isHidden = !on
+        if on {
+            if let h = chipsHost {
+                h.isHidden = false
+            } else {
+                let box = filterBox
+                let binding = Binding<TrackFilter>(
+                    get: { box.filter },
+                    set: { [weak self] in self?.setTagFilter($0) }
+                )
+                let h = NSHostingView(rootView: AnyView(TrackFilterChips(filter: binding).modifier(env)))
+                h.sizingOptions = []
+                addSubview(h)
+                chipsHost = h
+            }
+        } else {
+            chipsHost?.isHidden = true
+        }
     }
 
     private func refreshSmart(_ s: ShownPlaylist) {
@@ -849,6 +918,11 @@ import SwiftUI
     private func configureHeader() {
         header.isHidden = shown == nil
         tagButton.active = tagOpen
+        let filterCount = tagFilter.count
+        tagFilterButton.title = filterCount > 0 ? "\(TagFilterS.button) \(filterCount)" : TagFilterS.button
+        tagFilterButton.active = filterCount > 0
+        tagFilterButton.invalidateIntrinsicContentSize()
+        tagFilterButton.needsDisplay = true
         guard let shown else { return }
         cover.set(ids: shown.ids, art: app.art)
         PLText.set(kicker, kickerText, uppercase: true)
@@ -877,13 +951,16 @@ import SwiftUI
         guard let shown else { return }
         var specs: [(String, String, FlatKind, Bool, String?, Bool, String?, () -> Void)] = []   // title, icon, kind, active, tip, enabled, anchor, run
         let ids = tracks.map(\.id)
-        specs.append((PLS.play, "play.fill", .primary, false, nil, !shown.ids.isEmpty, nil, { [weak self] in
+        let playIDs = tagFilter.isActive ? ids : shown.ids
+        specs.append((PLS.play, "play.fill", .primary, false, nil, !playIDs.isEmpty, nil, { [weak self] in
             guard let self, let s = self.shown else { return }
-            self.player.play(ids: s.ids, startAt: 0, label: s.name)
+            let list = self.tagFilter.isActive ? self.tracks.map(\.id) : s.ids
+            self.player.play(ids: list, startAt: 0, label: s.name)
         }))
-        specs.append((PLS.shuffle, "shuffle", .ghost, false, nil, shown.ids.count >= 2, nil, { [weak self] in
+        specs.append((PLS.shuffle, "shuffle", .ghost, false, nil, playIDs.count >= 2, nil, { [weak self] in
             guard let self, let s = self.shown else { return }
-            self.player.play(ids: s.ids.shuffled(), startAt: 0, label: PLS.shuffled(s.name))
+            let list = self.tagFilter.isActive ? self.tracks.map(\.id) : s.ids
+            self.player.play(ids: list.shuffled(), startAt: 0, label: PLS.shuffled(s.name))
         }))
         specs.append((PLS.mixInPerform, "headphones", .ghost, false, PLS.mixInPerformTip, !shown.ids.isEmpty, "pl.mixInPerform", { [weak self] in
             guard let self, let s = self.shown else { return }
@@ -891,11 +968,14 @@ import SwiftUI
         }))
         specs.append((PLS.showOnMap, "circle.hexagongrid", .ghost, false, nil, !ids.isEmpty, nil, { [weak self] in
             guard let self, let s = self.shown else { return }
-            self.router.go(.map, s.summit.map { "playlist:\($0.id)" } ?? "ids:" + self.tracks.map(\.id).joined(separator: ","))
+            let param = self.tagFilter.isActive ? "ids:" + self.tracks.map(\.id).joined(separator: ",")
+                : (s.summit.map { "playlist:\($0.id)" } ?? "ids:" + self.tracks.map(\.id).joined(separator: ","))
+            self.router.go(.map, param)
         }))
-        specs.append((PLS.addAll, "text.badge.plus", .ghost, false, PLS.addAll, !shown.ids.isEmpty, nil, { [weak self] in
+        specs.append((PLS.addAll, "text.badge.plus", .ghost, false, PLS.addAll, !playIDs.isEmpty, nil, { [weak self] in
             guard let self, let s = self.shown else { return }
-            guard case let .submenu(_, _, items) = PlaylistMenus.addTo(s.ids, model: self.app, exclude: s.summit?.id) else { return }
+            let list = self.tagFilter.isActive ? self.tracks.map(\.id) : s.ids
+            guard case let .submenu(_, _, items) = PlaylistMenus.addTo(list, model: self.app, exclude: s.summit?.id) else { return }
             if let b = self.actionButtons.first(where: { $0.title == PLS.addAll }) { SummitMenu.popUp(items, in: b) } else { SummitMenu.popUpAtMouse(items) }
         }))
         if let p = shown.summit {
@@ -1062,7 +1142,10 @@ import SwiftUI
         line1.isHidden = shown == nil
         configureSelectionBar()
         footer.isHidden = !isList; footerLine.isHidden = !isList
-        if let s = shown { footer.stringValue = s.editable ? PLS.footerHint : PLS.footerHintRO }
+        if let s = shown {
+            let hint = s.editable ? PLS.footerHint : PLS.footerHintRO
+            footer.stringValue = tagFilter.isActive ? "\(tracks.count.formatted()) / \(rawTracks.count.formatted()) · \(hint)" : hint
+        }
         // Empty states
         switch mode {
         case .smartEmpty:
@@ -1131,6 +1214,7 @@ import SwiftUI
     func makeTable() -> TrackTableSpec {
         let pid = shown?.summit?.id
         let editable = shown?.editable == true
+        let canReorder = editable && !tagFilter.isActive
         let library = self.library
         let visible: (String) -> Bool = { library.index(of: $0) != nil }
         let cols: [TrackColumn] = [.index, .liked, .title, .artist, .bpm, .key, .time]   // no Tags column in playlists (user: adds no information)
@@ -1164,11 +1248,11 @@ import SwiftUI
                 }
                 return self.app.trackMenu(ids, extra: extra)
             },
-            onReorder: editable ? { [weak self] from, to in
+            onReorder: canReorder ? { [weak self] from, to in
                 guard let self, let pid, let p = self.store.playlist(pid) else { return }
                 self.store.setTracks(pid, PlaylistLogic.reorder(p.ids, visible: visible, positions: from, to: to), action: "Reorder Playlist")
             } : nil,
-            onDropIDs: editable ? { [weak self] ids, row in
+            onDropIDs: canReorder ? { [weak self] ids, row in
                 guard let self, let pid, let p = self.store.playlist(pid) else { return }
                 if let new = PlaylistLogic.insert(ids, into: p.ids, visible: visible, at: row) {
                     let n = new.count - p.ids.count
@@ -1229,6 +1313,12 @@ import SwiftUI
             }
             if smartHost?.isHidden ?? true { line1.frame = NSRect(x: 0, y: y, width: w, height: line) }
             y += line
+            if let ch = chipsHost, !ch.isHidden {
+                ch.frame = NSRect(x: 0, y: y, width: w, height: 30)
+                y += 30
+                chipsLine.frame = NSRect(x: 0, y: y, width: w, height: line)
+                y += line
+            }
         }
         // Build drawer at the bottom (compact cards in short windows)
         if shown != nil && !filling { configureBuild() }
@@ -1272,8 +1362,10 @@ import SwiftUI
             right = moreButton.frame.minX - s4
         }
         tagButton.frame = NSRect(x: right - tb.width, y: s3, width: tb.width, height: tb.height)
+        let fb = tagFilterButton.intrinsicContentSize
+        tagFilterButton.frame = NSRect(x: tagButton.frame.minX - s2 - fb.width, y: s3 + ((tb.height - fb.height) / 2).rounded(), width: fb.width, height: fb.height)
         let x0 = cover.frame.maxX + s4
-        let colW = max(0, tagButton.frame.minX - Tokens.s6 - x0)
+        let colW = max(0, tagFilterButton.frame.minX - Tokens.s6 - x0)
         var y = s3
         let kh = FastLabel.lineHeight(kicker.font!)
         kicker.frame = NSRect(x: x0 - 2, y: y, width: min(colW, PLText.fit(kicker).width), height: kh)
@@ -1322,6 +1414,10 @@ import SwiftUI
 }
 
 // MARK: - pieces
+
+@MainActor @Observable final class PLTagFilterBox {
+    var filter = TrackFilter()
+}
 
 final class PLFlippedView: NSView {
     override var isFlipped: Bool { true }

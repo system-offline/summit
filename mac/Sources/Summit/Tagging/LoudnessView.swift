@@ -14,6 +14,7 @@ struct LoudnessView: View {
     @Environment(AppModel.self) private var app
     @State private var openQuiet = true
     @State private var openLoud = true
+    @State private var tagFilter = TrackFilter()
 
     var body: some View {
         content.onChange(of: m.loud?.quiet.first?.id) { _, first in
@@ -131,16 +132,32 @@ struct LoudnessView: View {
 
     // MARK: right: outliers
 
+    private func filtered(_ rows: [LoudRow]) -> [LoudRow] {
+        guard tagFilter.isActive else { return rows }
+        let keep = Set(app.tags.filter(library.tracks(ids: rows.map(\.id)), tagFilter).map(\.id))
+        return rows.filter { keep.contains($0.id) }
+    }
+
     private func lists(_ l: Loudness) -> some View {
         VStack(alignment: .leading, spacing: Tokens.s2) {
             if l.median == nil {
                 EmptyState(L("part.loud"), symbol: "waveform", message: TG.loudEmpty)
             } else {
-                Disclosure(title: L("ld.quiet", ["n": l.nQuiet.grouped, "d": String(format: "%g", l.outlierDb)]), open: $openQuiet) {
-                    outliers(l.quiet, n: l.nQuiet, which: "quiet")
+                let quietRows = filtered(l.quiet)
+                let loudRows = filtered(l.loud)
+                HStack(spacing: Tokens.s2) {
+                    TrackFilterButton(filter: $tagFilter)
+                    Spacer()
                 }
-                Disclosure(title: L("ld.loud", ["n": l.nLoud.grouped, "d": String(format: "%g", l.outlierDb)]), open: $openLoud) {
-                    outliers(l.loud, n: l.nLoud, which: "loud")
+                if tagFilter.isActive {
+                    TrackFilterChips(filter: $tagFilter)
+                    Hairline(color: Tokens.lineSoft)
+                }
+                Disclosure(title: L("ld.quiet", ["n": (tagFilter.isActive ? quietRows.count : l.nQuiet).grouped, "d": String(format: "%g", l.outlierDb)]), open: $openQuiet) {
+                    outliers(quietRows, n: tagFilter.isActive ? quietRows.count : l.nQuiet, which: "quiet")
+                }
+                Disclosure(title: L("ld.loud", ["n": (tagFilter.isActive ? loudRows.count : l.nLoud).grouped, "d": String(format: "%g", l.outlierDb)]), open: $openLoud) {
+                    outliers(loudRows, n: tagFilter.isActive ? loudRows.count : l.nLoud, which: "loud")
                 }
             }
         }

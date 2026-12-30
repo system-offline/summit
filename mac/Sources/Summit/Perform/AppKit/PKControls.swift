@@ -352,6 +352,7 @@ import SwiftUI
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {
+        if e.timestamp > 0 && ProcessInfo.processInfo.systemUptime - e.timestamp > 0.15 { return }
         pressed = true
         if let hold {
             if let reason { onRefuse(reason) } else { hold(true) }
@@ -368,13 +369,14 @@ import SwiftUI
     }
     override func mouseUp(with e: NSEvent) {
         let inside = bounds.contains(convert(e.locationInWindow, from: nil))
+        let wasPressed = pressed
         pressed = false
         if let hold {
             if heldDown { hold(false) }
             heldDown = false
             return
         }
-        if inside, !onPress { click() }
+        if wasPressed, inside, !onPress { click() }
     }
     func click() { if let reason { onRefuse(reason) } else { action() } }
     override func accessibilityPerformPress() -> Bool {
@@ -623,17 +625,20 @@ import SwiftUI
     /// [r35] A set pad sounds as it goes down; setting and clearing one still wait for the button to come up.
     private var fired = false
     override func mouseDown(with e: NSEvent) {
+        if e.timestamp > 0 && ProcessInfo.processInfo.systemUptime - e.timestamp > 0.15 { return }
         pressed = true
         fired = at != nil && reason == nil && e.modifierFlags.isDisjoint(with: [.shift, .option, .control])
         if fired { press([]) }
     }
     override func mouseUp(with e: NSEvent) {
+        let wasPressed = pressed
         pressed = false
         if fired {
             fired = false
             model?.releaseHotcue(d, i)
             return
         }
+        guard wasPressed else { return }
         let p = convert(e.locationInWindow, from: nil)
         guard bounds.contains(p) else { return }
         press(e.modifierFlags)

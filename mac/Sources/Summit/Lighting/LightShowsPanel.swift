@@ -15,6 +15,7 @@ struct LightShowsPanel: View {
     @Environment(LibraryStore.self) private var library
     @AppStorage("light.filter") private var filter = LightShowFilter.withLights
     @Bindable private var list = LightShowsListState.shared
+    @State private var tagFilter = TrackFilter()
     private var query: String { list.query }
     private var m: LightModel { LightModel.shared }
 
@@ -32,7 +33,7 @@ struct LightShowsPanel: View {
     /// [aklight] What the table shows changed: give it the rows (and say whether the list is empty / sorting).
     private var feedKey: Int {
         var h = Hasher()
-        h.combine(filter); h.combine(query); h.combine(rowsVersion)
+        h.combine(filter); h.combine(query); h.combine(tagFilter); h.combine(app.tags.revision); h.combine(rowsVersion)
         h.combine(library.tracks.count); h.combine(LightShowsSort.shared.ready?.count ?? -1)
         return h.finalize()
     }
@@ -60,8 +61,15 @@ struct LightShowsPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             Segmented(selection: $filter, options: LightShowFilter.allCases.map { ($0, $0.title(counts)) }, compact: true)
                 .padding(.horizontal, Tokens.s3).padding(.top, Tokens.s2)
-            FlatSearchField(L("light.search", en: "Filter tracks"), text: $list.query)
-                .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
+            HStack(spacing: Tokens.s2) {
+                FlatSearchField(L("light.search", en: "Filter tracks"), text: $list.query)
+                TrackFilterButton(filter: $tagFilter, compact: true)
+            }
+            .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
+            if tagFilter.isActive {
+                Hairline(color: Tokens.lineSoft)
+                TrackFilterChips(filter: $tagFilter)
+            }
             Hairline()
         }
     }
@@ -83,11 +91,7 @@ struct LightShowsPanel: View {
             listenBar   // [songform2] a batch's listening pass: what it is doing, how long is left, a way out
             importBar
             LightSyncBatchBar()   // [dropsync] shows with a drop off the music, Realign shows
-            Segmented(selection: $filter, options: LightShowFilter.allCases.map { ($0, $0.title(counts)) }, compact: true)
-                .padding(.horizontal, Tokens.s3).padding(.top, Tokens.s2)
-            FlatSearchField(L("light.search", en: "Filter tracks"), text: $list.query)
-                .padding(.horizontal, Tokens.s3).padding(.vertical, Tokens.s2)
-            Hairline()
+            filters
             if sorting {
                 Color.clear.frame(maxHeight: .infinity)   // [aklight] the title sort is landing (big libraries, once)
             } else if rows.isEmpty {
@@ -133,6 +137,9 @@ struct LightShowsPanel: View {
         if !query.isEmpty {
             let hits = Set(library.filter(query))
             base = base.filter { hits.contains($0.index) }
+        }
+        if tagFilter.isActive {
+            base = app.tags.filter(base, tagFilter)
         }
         return base
     }

@@ -128,7 +128,7 @@ final class AudioOutputModel {
     var syncBeat: Bool { didSet { if syncBeat != oldValue { prefs.set(syncBeat, forKey: "syncBeat"); sendLevels() } } }
     /// What an engine took last for it (tests).
     @ObservationIgnored private(set) var syncBeatInEngine: Bool?
-    /// [M3] Explicit software master bus headroom pad (dB): 0, −3, −6 (default), −9, −12.
+    /// [M3] Explicit software master bus headroom pad (dB): 0 (default), −3, −6, −9, −12.
     static let headroomOptions: [Double] = [0, -3, -6, -9, -12]
     var headroomDb: Double { didSet { if headroomDb != oldValue { prefs.set(headroomDb, forKey: "headroomDb"); sendLevels() } } }
     /// [H3] Crossfader response curve ("sharp", "constant", "smooth"), cut lag (0.01..0.05), reverse, disable (thru).
@@ -157,6 +157,7 @@ final class AudioOutputModel {
     @ObservationIgnored private var listening = false
     @ObservationIgnored private(set) var lastSeenFallback: String?
     private static let queue = DispatchQueue(label: "summit.audio-output-devices", qos: .utility)
+    private static let watcher = CoreAudioDeviceWatcher(queue: queue)
 
     /// `prefs`: tests pass a scratch suite. The app's own suite (not .standard: no @AppStorage churn).
     init(prefs: UserDefaults? = nil) {
@@ -172,7 +173,7 @@ final class AudioOutputModel {
         filterCharacter = p.string(forKey: "filterCharacter").flatMap { Self.filterCharacters.contains($0) ? $0 : nil } ?? "classic"
         eqIsolator = p.object(forKey: "eqIsolator") as? Bool ?? false
         syncBeat = p.object(forKey: "syncBeat") as? Bool ?? false
-        headroomDb = (p.object(forKey: "headroomDb") as? Double).flatMap { Self.headroomOptions.contains($0) ? $0 : nil } ?? -6.0
+        headroomDb = (p.object(forKey: "headroomDb") as? Double).flatMap { Self.headroomOptions.contains($0) ? $0 : nil } ?? 0.0
         crossfaderCurve = p.string(forKey: "crossfaderCurve").flatMap { Self.crossfaderCurves.contains($0) ? $0 : nil } ?? "constant"
         crossfaderCutLag = (p.object(forKey: "crossfaderCutLag") as? Double).flatMap { (0.005...0.15).contains($0) ? $0 : nil } ?? 0.02
         crossfaderReverse = p.object(forKey: "crossfaderReverse") as? Bool ?? false
@@ -288,14 +289,7 @@ final class AudioOutputModel {
         // [warmups] Registered on the device queue, not main (the first CoreAudio call loads the HAL: 17 ms on main in
         // Perform's first show), then the first list: same serial queue, so no change between the two is missed.
         Self.queue.async {
-            var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
-                                                  mElement: kAudioObjectPropertyElementMain)
-            let block: AudioObjectPropertyListenerBlock = { _, _ in
-                Task { @MainActor in AudioOutputModel.shared.refresh(initial: false) }
-            }
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, Self.queue, block)
-            addr.mSelector = kAudioHardwarePropertyDefaultOutputDevice
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, Self.queue, block)
+            Self.watcher.start()
         }
         refresh(initial: true)
     }
@@ -321,6 +315,126 @@ final class AudioOutputModel {
         toasts?.show(AudioOutS.switched(target.name, AudioOutputLogic.status(device: target.name, masterPair: choice.pairs?.master,
                                                                              phonesPair: choice.pairs?.phones, fallback: nil) ?? target.name),
                      undo: { [weak self] in self?.set(before) })
+    }
+}
+
+/// Watches CoreAudio system and per-device properties on a dedicated serial queue so Bluetooth
+/// handshakes (0→2 channels, late names) and wired jack changes refresh the device list.
+private final class CoreAudioDeviceWatcher: @unchecked Sendable {
+    private static let deviceProperties: [AudioObjectPropertyAddress] = [
+        AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        ),
+        AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDataSource,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        ),
+        AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyJackIsConnected,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        ),
+        AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        ),
+    ]
+
+    private let queue: DispatchQueue
+    private var deviceBlock: AudioObjectPropertyListenerBlock?
+    private var watchedDevices: [AudioDeviceID: [AudioObjectPropertyAddress]] = [:]
+    private var followUps: [DispatchWorkItem] = []
+
+    init(queue: DispatchQueue) {
+        self.queue = queue
+    }
+
+    func start() {
+        let onDeviceChange: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.publishRefresh(initial: false)
+        }
+        deviceBlock = onDeviceChange
+
+        let onDevicesChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            self.syncDeviceListeners()
+            self.publishRefresh(initial: false)
+            self.scheduleFollowUps()
+        }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, onDevicesChanged)
+
+        let onDefaultChanged: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.publishRefresh(initial: false)
+        }
+        addr.mSelector = kAudioHardwarePropertyDefaultOutputDevice
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, onDefaultChanged)
+
+        syncDeviceListeners()
+    }
+
+    private func currentDeviceIDs() -> Set<AudioDeviceID> {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr,
+              size > 0 else { return [] }
+        let count = Int(size) / MemoryLayout<AudioDeviceID>.stride
+        var ids = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else {
+            return []
+        }
+        return Set(ids)
+    }
+
+    private func syncDeviceListeners() {
+        guard let block = deviceBlock else { return }
+        let current = currentDeviceIDs()
+        for (id, addrs) in watchedDevices where !current.contains(id) {
+            for var addr in addrs {
+                AudioObjectRemovePropertyListenerBlock(id, &addr, queue, block)
+            }
+            watchedDevices.removeValue(forKey: id)
+        }
+        for id in current where watchedDevices[id] == nil {
+            var added: [AudioObjectPropertyAddress] = []
+            for var addr in Self.deviceProperties {
+                if AudioObjectAddPropertyListenerBlock(id, &addr, queue, block) == noErr {
+                    added.append(addr)
+                }
+            }
+            watchedDevices[id] = added
+        }
+    }
+
+    private func scheduleFollowUps() {
+        for item in followUps { item.cancel() }
+        followUps.removeAll()
+        for delay in [0.5, 1.5] {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.syncDeviceListeners()
+                self.publishRefresh(initial: false)
+            }
+            followUps.append(item)
+            queue.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
+
+    private func publishRefresh(initial: Bool) {
+        let list = OutputDevices.list()
+        Task { @MainActor in AudioOutputModel.shared.devicesChanged(list, initial: initial) }
     }
 }
 

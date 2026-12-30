@@ -655,6 +655,12 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     private var offersKey = ""
     private let decksFollow = DecksFollow()
 
+    private static func sameRows(_ a: [Track], _ b: [Track]?) -> Bool {
+        guard let b, a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        return a.withUnsafeBufferPointer { ap in b.withUnsafeBufferPointer { bp in ap.baseAddress == bp.baseAddress } }
+    }
+
     private func apply() {
         guard let library, let playlists, let app else { return }
         refreshes += 1
@@ -678,8 +684,11 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let canReorder = editable != nil && !state.isComputing && state.sort.column == nil && state.sort.ascending && state.appliedQuery.isEmpty
             && !state.onlyMatches && !state.onlyShift && !state.onlyNext
         coordinator.update(tableConfig(rows: rows, match: match, editable: editable, canReorder: canReorder), force: false)
-        if let tv = tableScroll?.documentView as? NSTableView {
-            BrowserRowLegibilityDelegate.enhanceVisibleRows(in: tv)
+        if !Self.sameRows(rows, rowsShown) {
+            rowsShown = rows
+            if let tv = tableScroll?.documentView as? NSTableView {
+                BrowserRowLegibilityDelegate.enhanceVisibleRows(in: tv)
+            }
         }
         // Shift matches: recompute when the reference, the options or the library change.
         let shiftRef = shift.reference(model, library)

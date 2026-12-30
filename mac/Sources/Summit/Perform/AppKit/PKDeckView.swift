@@ -770,9 +770,35 @@ import SwiftUI
         targetedDemo = m.demoDrag && d == 0
 
         s = n
-        needsLayout = true
+        let lk = LayoutKey(
+            loaded: n.loaded, hasID: n.hasID, masterShown: n.masterShown, lightShown: n.lightShown,
+            emptyHint: n.emptyHint, more: n.more, hideSlip: n.hideSlip, hideQ: n.hideQ,
+            hideLock: n.hideLock, hideGrid: n.hideGrid, dynamic: n.dynamic, gridCheck: n.gridCheck,
+            padMode: n.padMode, hasLoop: n.loopBeats != nil, hasMemory: n.memory > 0,
+            pitchRange: n.pitchRange, title: title.stringValue, subtitle: subtitle.stringValue,
+            bpmLiveSample: bpmLiveSample, bpmSub: bpmSub.stringValue, key: key.stringValue,
+            keySub: keySub.stringValue, headerMeta: headerMeta.stringValue, status: status.stringValue,
+            memCount: memCount.stringValue, badgeW: onAirBadge.idealWidth, pairW: pair.idealWidth,
+            syncW: syncKey.idealWidth, slimLoopW: slim && n.loopBeats != nil ? slimLoopKey.idealWidth : 0
+        )
+        if lk != lastLayoutKey {
+            lastLayoutKey = lk
+            needsLayout = true
+        }
     }
 
+    private struct LayoutKey: Equatable {
+        var loaded, hasID, masterShown, lightShown, emptyHint, more: Bool
+        var hideSlip, hideQ, hideLock, hideGrid: Bool
+        var dynamic: Bool
+        var gridCheck: String?
+        var padMode: PadMode?
+        var hasLoop, hasMemory: Bool
+        var pitchRange: Double
+        var title, subtitle, bpmLiveSample, bpmSub, key, keySub, headerMeta, status, memCount: String
+        var badgeW, pairW, syncW, slimLoopW: CGFloat
+    }
+    private var lastLayoutKey: LayoutKey?
     private var bpmLiveSample = "—"
     private var targetedDemo = false { didSet { if targetedDemo != oldValue { updateTarget() } } }
 
@@ -793,7 +819,7 @@ import SwiftUI
             let padTop: CGFloat = four ? 3 : 6
             let padBot: CGFloat = four ? 4 : 6
             let cw = max(W - 2 * padX, 0)
-            let onAirH: CGFloat = s.playing ? 3 : 2
+            let onAirH: CGFloat = 3
             var y = onAirH + padTop
 
             // 1. Deck Header (34 pt)
@@ -921,7 +947,7 @@ import SwiftUI
             y += 25
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        onAirBar.frame = CGRect(x: 0, y: 0, width: W, height: s.playing ? 3 : 2)
+        onAirBar.frame = CGRect(x: 0, y: 0, width: W, height: 3)
         dropBar.frame = CGRect(x: 0, y: 0, width: W, height: 2)
         CATransaction.commit()
     }
@@ -1597,6 +1623,7 @@ struct PKOverflowContent: View {
     private var filled = false
     private var color: NSColor = PKColor.cyan
     private static let font = PKFont.label(8.5)
+    private static let baseWidth = PKFont.width("PLAYING", font, kern: 0.8) + 10
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1604,7 +1631,10 @@ struct PKOverflowContent: View {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    var idealWidth: CGFloat { text.isEmpty ? 0 : PKFont.width(text, Self.font, kern: 0.8) + 10 }
+    var idealWidth: CGFloat {
+        guard !text.isEmpty else { return 0 }
+        return max(Self.baseWidth, PKFont.width(text, Self.font, kern: 0.8) + 10)
+    }
 
     func set(loaded: Bool, playing: Bool, onAir: Bool, looping: Bool, color: NSColor) {
         let nextText = !loaded ? "" : playing ? (onAir ? "ON AIR" : "PLAYING") + (looping ? " LOOP" : "") : "CUED"
@@ -1616,13 +1646,15 @@ struct PKOverflowContent: View {
 
     override func draw(_ r: NSRect) {
         guard !text.isEmpty else { return }
+        let tw = PKFont.width(text, Self.font, kern: 0.8)
+        let x = ((bounds.width - tw) / 2).rounded(.toNearestOrEven)
         if filled {
             color.setFill(); bounds.fill()
-            PKDraw.text(text, Self.font, color: PKColor.ink, kern: 0.8, x: 5, midY: bounds.midY)
+            PKDraw.text(text, Self.font, color: PKColor.ink, kern: 0.8, x: x, midY: bounds.midY)
         } else {
             PKColor.railBorder.setStroke()
             let p = NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)); p.lineWidth = 1; p.stroke()
-            PKDraw.text(text, Self.font, color: PKColor.muted, kern: 0.8, x: 5, midY: bounds.midY)
+            PKDraw.text(text, Self.font, color: PKColor.muted, kern: 0.8, x: x, midY: bounds.midY)
         }
     }
 }

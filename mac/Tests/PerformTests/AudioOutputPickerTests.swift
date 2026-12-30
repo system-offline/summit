@@ -127,7 +127,7 @@ import Testing
     @Test func mixerCurveHeadroomAndTrimSettings() {
         let prefs = Self.scratch()
         let m = AudioOutputModel(prefs: prefs)
-        #expect(m.headroomDb == -6.0)
+        #expect(m.headroomDb == 0.0)
         #expect(m.crossfaderCurve == "constant" && m.crossfaderCutLag == 0.02 && !m.crossfaderReverse && !m.crossfaderDisable)
         #expect(m.faderCurve == "smooth")
         m.headroomDb = -3.0
@@ -258,6 +258,10 @@ import Testing
         // Unplugged pick: still listed (disabled), so you can see what you chose.
         m.devicesChanged([Self.mac])
         #expect(AudioOutputMenu.make(m).items.contains { $0.title == "DDJ-FLX10 (not connected)" && !$0.isEnabled })
+        m.playerSetting = Self.flx.uid
+        #expect(AudioOutputMenu.make(m, player: true).items.contains { $0.title == "\(Self.flx.uid) (not connected)" && !$0.isEnabled && $0.state == .on })
+        m.playerSetting = AudioOutputModel.playerFollowsPerform
+        #expect(!AudioOutputMenu.make(m, player: true).items.contains { $0.title.contains("(not connected)") })
     }
 
     @Test func statusLineSaysWhatsLive() {

@@ -12,6 +12,7 @@ struct DiscoverScreen: View {
     @State private var selNear = Set<String>()
     @State private var anchor: String?
     @State private var showWhy = false
+    @State private var tagFilter = TrackFilter()
 
     private var browse: BrowseModel { BrowseModel.shared }
     private var space: String { _ = storedSpace; return browse.space(library) }
@@ -21,6 +22,10 @@ struct DiscoverScreen: View {
         VStack(spacing: 0) {
             header
             Hairline()
+            if tagFilter.isActive {
+                TrackFilterChips(filter: $tagFilter)
+                Hairline(color: Tokens.lineSoft)
+            }
             content
         }
         .task(id: space) {
@@ -32,6 +37,7 @@ struct DiscoverScreen: View {
         HStack(spacing: Tokens.s3) {
             Text(basisText).font(Typo.body(12.5)).foregroundStyle(Tokens.muted).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            TrackFilterButton(filter: $tagFilter)
             Button { showWhy.toggle() } label: {
                 Label(Strings.discWhy, systemImage: "questionmark.circle").font(Typo.small)
             }
@@ -105,11 +111,13 @@ struct DiscoverScreen: View {
     }
 
     private func column(_ title: String, sub: String, _ list: [Int], selection: Binding<Set<String>>) -> some View {
-        let ids = library.tracks(indices: list).map(\.id)
+        let filteredTracks = tagFilter.isActive ? model.tags.filter(library.tracks(indices: list), tagFilter) : library.tracks(indices: list)
+        let shown = tagFilter.isActive ? filteredTracks.map(\.index) : list
+        let ids = filteredTracks.map(\.id)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Tokens.s2) {
                 Text(title).labelStyle(11, color: Tokens.amethystText, tracking: 2).lineLimit(1)
-                Text("\(list.count)").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
+                Text("\(shown.count)").font(Typo.mono(10.5)).foregroundStyle(Tokens.faint)
                 Spacer()
                 FlatButton(L("playAllShort"), icon: "play.fill", kind: .primary, compact: true) { actions.play(ids, label: title) }
                     .disabled(ids.isEmpty).tip(Strings.libPlayTip)
@@ -120,12 +128,12 @@ struct DiscoverScreen: View {
             Text(sub).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(2)
                 .padding(.horizontal, Tokens.s4).padding(.top, 2).padding(.bottom, Tokens.s2)
             Hairline(color: Tokens.lineSoft)
-            if list.isEmpty {
+            if shown.isEmpty {
                 Text(L("noMatches")).font(Typo.small).foregroundStyle(Tokens.muted).padding(Tokens.s4)
                 Spacer(minLength: 0)
             } else {
                 ScrollView {
-                    TrackRowList(indices: list, showRegion: true, space: space, label: title, selection: selection, anchor: $anchor)
+                    TrackRowList(indices: shown, showRegion: true, space: space, label: title, selection: selection, anchor: $anchor)
                 }
             }
         }

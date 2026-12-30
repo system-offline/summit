@@ -565,7 +565,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
 
     /// [swperf] Holding a playing deck's zoomed lane holds the music (`PerformWaveGrab`): from the first drag, or after
     /// `holdDelay` without moving (a quick click still jumps).
-    static let holdDelay = 0.15
+    static let holdDelay = 0.06
     private(set) lazy var grab = PerformWaveGrab { [weak self] in self?.dragEnded() }
     private var holdTimer: Timer?
     private var grabX: CGFloat = 0
@@ -596,7 +596,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         model?.wake()   // [uifix] full frame rate while you touch it
         guard let m = model, let x0 = downX else { return }
         let p = convert(e.locationInWindow, from: nil)
-        if !dragging && abs(p.x - x0) < 4 { return }
+        if !dragging && abs(p.x - x0) < 1.5 { return }
         switch kind {
         case .zoom:
             // Grab the waveform: drag right pulls the music back.

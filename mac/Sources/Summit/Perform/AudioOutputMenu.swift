@@ -61,6 +61,13 @@ enum AudioOutputMenu {
         for d in m.devices {
             menu.addItem(item(d.name, on: m.playerSetting == d.uid) { m.playerSetting = d.uid })
         }
+        if !m.playerSetting.isEmpty,
+           m.playerSetting != AudioOutputModel.playerFollowsPerform,
+           !m.devices.contains(where: { $0.uid == m.playerSetting }) {
+            let i = item(AudioOutS.notConnected(m.playerSetting), on: true) {}
+            i.isEnabled = false
+            menu.addItem(i)
+        }
     }
 
     /// Pop the menu up under the pointer (the button that was just clicked).

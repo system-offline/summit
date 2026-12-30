@@ -346,20 +346,37 @@ private struct MapTrackList: View {
     let queueLabel: String
     let autosave: String
     var editable = false
+    @Environment(AppModel.self) private var app
     @Environment(PlayerStore.self) private var player
     @Environment(LibraryStore.self) private var library
+    @State private var tagFilter = TrackFilter()
 
     var body: some View {
-        TrackTable(tracks: tracks, columns: [.liked, .title, .artist, .bpm, .key],
-                   selection: $m.panelRows, playingID: player.currentID, autosaveName: autosave,
-                   onActivate: { t, list in
-                       let ids = list.map(\.id)
-                       player.play(ids: ids, startAt: ids.firstIndex(of: t.id) ?? 0, label: queueLabel)
-                   },
-                   onToggleLike: { library.toggleLike($0.id) },
-                   onDelete: editable ? { m.removeFromPlaylist($0) } : nil,
-                   menu: { ids in menu(ids) },
-                   onReorder: editable ? { from, to in m.reorderPlaylist(from, to) } : nil)
+        let displayed = tagFilter.isActive ? app.tags.filter(tracks, tagFilter) : tracks
+        VStack(spacing: 0) {
+            HStack(spacing: Tokens.s2) {
+                TrackFilterButton(filter: $tagFilter, compact: true)
+                if tagFilter.isActive {
+                    Text("\(displayed.count) / \(tracks.count)").font(Typo.mono(10)).foregroundStyle(Tokens.faint)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, Tokens.s4).padding(.vertical, Tokens.s1)
+            if tagFilter.isActive {
+                TrackFilterChips(filter: $tagFilter)
+                Hairline(color: Tokens.lineSoft)
+            }
+            TrackTable(tracks: displayed, columns: [.liked, .title, .artist, .bpm, .key],
+                       selection: $m.panelRows, playingID: player.currentID, autosaveName: autosave,
+                       onActivate: { t, list in
+                           let ids = list.map(\.id)
+                           player.play(ids: ids, startAt: ids.firstIndex(of: t.id) ?? 0, label: queueLabel)
+                       },
+                       onToggleLike: { library.toggleLike($0.id) },
+                       onDelete: editable ? { m.removeFromPlaylist($0) } : nil,
+                       menu: { ids in menu(ids) },
+                       onReorder: editable && !tagFilter.isActive ? { from, to in m.reorderPlaylist(from, to) } : nil)
+        }
     }
 
     private func menu(_ ids: [String]) -> [TrackMenuItem] {

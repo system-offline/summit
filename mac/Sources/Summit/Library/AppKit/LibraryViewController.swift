@@ -508,7 +508,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
 
     var isEmpty: Bool {
         switch tab {
-        case .artists: return browse.artist.flatMap { browse.artist(named: $0, in: library) } == nil
+        case .artists: return browse.artist.flatMap { browse.artist(named: $0, in: library) }.map { browse.tracks(of: $0, library).isEmpty } ?? true
         case .songs, .liked: return currentPane?.tracks.isEmpty ?? LibraryQueue.indices(tab, library).isEmpty
         }
     }
@@ -517,7 +517,7 @@ final class LibraryViewController: NSViewController, ShellScreenController {
     func currentIDs() -> [String] {
         switch tab {
         case .artists:
-            return browse.artist.flatMap { browse.artist(named: $0, in: library) }.map { library.tracks(indices: $0.tracks).map(\.id) } ?? []
+            return browse.artist.flatMap { browse.artist(named: $0, in: library) }.map { browse.tracks(of: $0, library).map(\.id) } ?? []
         case .songs, .liked:
             if let t = currentPane?.displayed, !t.displayedTracks.isEmpty { return t.displayedTracks.map(\.id) }
             return browse.list(tab, library).tracks.map(\.id)

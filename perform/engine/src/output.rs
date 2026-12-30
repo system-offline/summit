@@ -1332,8 +1332,9 @@ fn probe_rate(shared: &OutputShared) -> Option<u32> {
     }
 }
 
-/// What to ask a device for, in order: the engine's rate first (no conversion on our side), then the device's own;
-/// each with the wanted buffer, then the device's default buffer.
+/// What to ask a device for, in order. When the device runs at another rate (e.g. Bluetooth headphones
+/// at 44.1/24 kHz while the engine is at 48 kHz), try its native rate and default buffer first so we
+/// do not force a rate change or small fixed buffer on it.
 fn stream_attempts(supported: &cpal::SupportedStreamConfig, sr: u32, want_frames: Option<u32>) -> Vec<(u32, cpal::BufferSize, Option<u32>)> {
     let mut buffer = cpal::BufferSize::Default;
     let mut buffer_frames = None;
@@ -1344,12 +1345,16 @@ fn stream_attempts(supported: &cpal::SupportedStreamConfig, sr: u32, want_frames
             buffer_frames = Some(f);
         }
     }
-    let mut attempts = vec![(sr, buffer, buffer_frames), (sr, cpal::BufferSize::Default, None)];
     if supported.sample_rate() != sr {
-        attempts.push((supported.sample_rate(), buffer, buffer_frames));
-        attempts.push((supported.sample_rate(), cpal::BufferSize::Default, None));
+        vec![
+            (supported.sample_rate(), cpal::BufferSize::Default, None),
+            (supported.sample_rate(), buffer, buffer_frames),
+            (sr, buffer, buffer_frames),
+            (sr, cpal::BufferSize::Default, None),
+        ]
+    } else {
+        vec![(sr, buffer, buffer_frames), (sr, cpal::BufferSize::Default, None)]
     }
-    attempts
 }
 
 /// `refused`: the picked device won't open for now; the system default plays in its place.

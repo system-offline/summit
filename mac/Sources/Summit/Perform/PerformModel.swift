@@ -181,8 +181,8 @@ struct PerformDeckUI: Equatable {
 
 struct PerformMixerUI: Equatable {
     var crossfader = 0.5
-    var master = 0.8
-    var phones = 0.8
+    var master = 1.0
+    var phones = 1.0
     var cueMix = 0.5
     var mode: HeadphoneMode = .blend
     var masterCue = false

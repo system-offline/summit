@@ -211,13 +211,20 @@ struct TreePlaylistPane: View {
     @State private var tree = TreeModel.shared
     @State private var selection = Set<String>()
     @State private var targeted = false
+    @State private var tagFilter = TrackFilter()
 
     var body: some View {
         let p = tree.state.plId.flatMap { store.playlist($0) }
-        let tracks = p.map { library.tracks(ids: $0.ids) } ?? []
+        let rawTracks = p.map { library.tracks(ids: $0.ids) } ?? []
+        let tracks = tagFilter.isActive ? model.tags.filter(rawTracks, tagFilter) : rawTracks
+        let playIDs = tagFilter.isActive ? tracks.map(\.id) : (p?.ids ?? [])
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Tokens.s2) {
-                Text(L("treePlaylist")).labelStyle(10, color: Tokens.muted, tracking: 1.6)
+                HStack {
+                    Text(L("treePlaylist")).labelStyle(10, color: Tokens.muted, tracking: 1.6)
+                    Spacer()
+                    TrackFilterButton(filter: $tagFilter, compact: true)
+                }
                 picker(p)
                 if let p {
                     let st = PlaylistLogic.stats(tracks)
@@ -228,21 +235,25 @@ struct TreePlaylistPane: View {
                         Spacer()
                         ViewThatFits(in: .horizontal) {
                             FlatButton(PLS.play, icon: "play.fill", kind: .primary, compact: true) {
-                                player.play(ids: p.ids, startAt: 0, label: p.name)
+                                player.play(ids: playIDs, startAt: 0, label: p.name)
                             }.fixedSize()
-                            IconButton("play.fill", size: 11, help: L("playAll")) { player.play(ids: p.ids, startAt: 0, label: p.name) }
+                            IconButton("play.fill", size: 11, help: L("playAll")) { player.play(ids: playIDs, startAt: 0, label: p.name) }
                         }
-                        .disabled(p.ids.isEmpty).tip(L("playAll"))
+                        .disabled(playIDs.isEmpty).tip(L("playAll"))
                     }
                     .font(Typo.mono(10.5)).foregroundStyle(Tokens.muted)
                 }
             }
             .padding(Tokens.s3)
             Hairline()
+            if tagFilter.isActive {
+                TrackFilterChips(filter: $tagFilter)
+                Hairline(color: Tokens.lineSoft)
+            }
             Group {
                 if p == nil {
                     note(L("treeNoPl"))
-                } else if tracks.isEmpty {
+                } else if rawTracks.isEmpty {
                     note(L("treePlEmpty"))
                 } else if let p {
                     table(p, tracks)
@@ -251,7 +262,7 @@ struct TreePlaylistPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(targeted ? Tokens.sign.opacity(0.08) : .clear)
             .overlay(Rectangle().strokeBorder(targeted ? Tokens.sign : .clear, lineWidth: 1))
-            .onDrop(of: [TrackDrag.utType], delegate: PLDrop(targeted: $targeted, accepts: { $0.hasTracks && (p == nil || tracks.isEmpty) },
+            .onDrop(of: [TrackDrag.utType], delegate: PLDrop(targeted: $targeted, accepts: { $0.hasTracks && (p == nil || rawTracks.isEmpty) },
                                                             perform: { info in info.trackIDs { ids in add(ids) } }))
         }
         .background(Tokens.panel)
@@ -317,11 +328,11 @@ struct TreePlaylistPane: View {
             menu: { ids in model.trackMenu(ids, extra: [
                 .action(PLS.removeFromPlaylist, symbol: "minus.circle") { store.remove(trackIDs: Set(ids), from: p.id) },
             ]) },
-            onReorder: { from, to in
+            onReorder: tagFilter.isActive ? nil : { from, to in
                 guard let cur = store.playlist(p.id) else { return }
                 store.setTracks(p.id, PlaylistLogic.reorder(cur.ids, visible: visible, positions: from, to: to), action: "Reorder Playlist")
             },
-            onDropIDs: { ids, row in
+            onDropIDs: tagFilter.isActive ? nil : { ids, row in
                 guard let cur = store.playlist(p.id) else { return }
                 if ids.count == 1 {
                     store.setTracks(p.id, PlaylistLogic.place(ids[0], in: cur.ids, visible: visible, at: row), action: "Add to Playlist")

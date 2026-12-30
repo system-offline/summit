@@ -76,6 +76,12 @@ extension ShellScreens {
     private var simTask: Task<Void, Never>?
     private var lastSubmitToken = 0
     private var lastFocusToken = 0
+    let filterBox = SearchTagFilterBox()
+    var tagFilter: TrackFilter {
+        get { filterBox.filter }
+        set { setTagFilter(newValue) }
+    }
+    private let filterPopover = FramedPopover()
 
     init(app: AppModel, router: Router) {
         self.app = app
@@ -130,6 +136,7 @@ extension ShellScreens {
             ShellObservation(read: { [app] in _ = app.library.revision; _ = BrowseModel.shared.showTags },
                              apply: { [weak self] in self?.libraryChanged() }),
             ShellObservation(read: { [app] in _ = app.player.currentID }, apply: { [weak self] in self?.playingChanged() }),
+            ShellObservation(read: { [app] in _ = app.tags.revision }, apply: { [weak self] in if self?.tagFilter.isActive == true { self?.render() } }),
             ShellObservation(read: { _ = BrowseModel.shared.similarN; _ = UserDefaults.standard.string(forKey: "summit.space") },
                              apply: { [weak self] in self?.similarInputsChanged() }),
         ]
@@ -395,10 +402,39 @@ extension ShellScreens {
 
     // MARK: render (plain property sets; layout only when the arrangement changed)
 
+    func setTagFilter(_ f: TrackFilter) {
+        guard f != filterBox.filter else { return }
+        filterBox.filter = f
+        render()
+    }
+
+    func openTagFilter(from v: NSView) {
+        if filterPopover.isShown { filterPopover.close(); return }
+        if filterPopover.justClosed { return }
+        let box = filterBox
+        let binding = Binding<TrackFilter>(
+            get: { box.filter },
+            set: { [weak self] in self?.setTagFilter($0) }
+        )
+        filterPopover.show(AnyView(TrackFilterPopover(filter: binding).modifier(ShellEnvironment(model: app, router: router))), from: v)
+    }
+
+    private func filteredIndices(_ indices: [Int]) -> [Int] {
+        guard tagFilter.isActive else { return indices }
+        return app.tags.filter(library.tracks(indices: indices), tagFilter).map(\.index)
+    }
+
+    private func filteredHits(_ hits: [SearchHit]) -> [SearchHit] {
+        guard tagFilter.isActive else { return hits }
+        let keep = Set(app.tags.filter(library.tracks(indices: hits.map(\.i)), tagFilter).map(\.index))
+        return hits.filter { keep.contains($0.i) }
+    }
+
     private func everything() -> [String] {
         let songs = wantNames && !query.isEmpty ? names.songs : []
         let have = Set(songs)
-        return library.tracks(indices: songs + vibeNow.map(\.i).filter { !have.contains($0) }).map(\.id)
+        let tracks = library.tracks(indices: songs + vibeNow.map(\.i).filter { !have.contains($0) })
+        return (tagFilter.isActive ? app.tags.filter(tracks, tagFilter) : tracks).map(\.id)
     }
 
     func render() {
@@ -406,13 +442,15 @@ extension ShellScreens {
         let space = browse.space(library)
         if let i = seedIndex, let seed = library.track(at: i) {
             loadSimilar(i, space: space)
-            root.showSimilar(seed: seed, sim: sim, busy: simBusy, waiting: simWaiting, space: space, vc: self)
+            root.showSimilar(seed: seed, sim: filteredIndices(sim), busy: simBusy, waiting: simWaiting, space: space, vc: self)
             return
         }
-        let shownNames: BrowseModel.NameHits = !query.isEmpty && wantNames && namesFor == query ? names
+        var shownNames: BrowseModel.NameHits = !query.isEmpty && wantNames && namesFor == query ? names
             : (!query.isEmpty && wantNames ? names : ([], []))   // the last answer stays up until the new one lands
+        if tagFilter.isActive { shownNames.songs = filteredIndices(shownNames.songs) }
+        let shownVibe = filteredHits(vibe)
         root.showQuery(query: query, names: shownNames, all: everything(), wantVibe: wantVibe,
-                       vibe: vibe, vibeQuery: vibe.isEmpty ? query : vibeShown, vibeBusy: vibeBusy, vibeEmptyText: vibeFor == query ? Strings.searchVibeEmpty : "—",
+                       vibe: shownVibe, vibeQuery: shownVibe.isEmpty ? query : vibeShown, vibeBusy: vibeBusy, vibeEmptyText: vibeFor == query ? Strings.searchVibeEmpty : "—",
                        space: space, vc: self)
     }
 
@@ -433,10 +471,10 @@ extension ShellScreens {
             + TagsUI.shared.menuItems(ids, surface: "search.artist")
     }
     func similarPlayAll(_ seed: Track) {
-        actions.play([seed.id] + library.tracks(indices: sim).map(\.id), label: L("similarTo", ["x": seed.title]))
+        actions.play([seed.id] + library.tracks(indices: filteredIndices(sim)).map(\.id), label: L("similarTo", ["x": seed.title]))
     }
     func similarSave(_ seed: Track) {
-        let list = [seed.id] + library.tracks(indices: sim).map(\.id)
+        let list = [seed.id] + library.tracks(indices: filteredIndices(sim)).map(\.id)
         Task { await actions.saveAsPlaylist(list, suggested: L("similarTo", ["x": seed.title])) }
     }
     func similarMap(_ seed: Track) { actions.showOnMap(seed.id) }
@@ -445,12 +483,19 @@ extension ShellScreens {
 
 // MARK: - views
 
+@MainActor @Observable final class SearchTagFilterBox {
+    var filter = TrackFilter()
+}
+
 @MainActor final class SearchRootView: LKView {
     /// [r33] Hidden (veiled): no clicks. AppKit offers one the shown screen didn't take to the views behind it, one by one.
     override func hitTest(_ point: NSPoint) -> NSView? { NSView.isVeiled(self) ? nil : super.hitTest(point) }
     let field = FlatSearchBox(prompt: L("searchPh"))
     private let header = LKView()
     private let headHair = LKHairline()
+    private let tagFilterBtn = LKButton(TagFilterS.button, icon: "line.3.horizontal.decrease", compact: true)
+    private var chipsHost: NSHostingView<AnyView>?
+    private let chipsHair = LKHairline(NSTokens.lineSoft)
     private let playAll = LKButton(L("playAllShort"), icon: "play.fill", kind: .primary)
     private let save = LKButton(L("savePlaylist"), icon: "text.badge.plus", kind: .outline)
     private let map = LKButton(L("showOnMap"), icon: "circle.hexagongrid", kind: .ghost)
@@ -513,10 +558,15 @@ extension ShellScreens {
         field.onEscape = { [weak vc] in vc?.escape() }
         field.toolTip = Strings.searchEnterHint + "  ↩"
         field.uiAnchor("search.field")
+        tagFilterBtn.chevron = true
+        tagFilterBtn.tip(TagFilterS.help)
+        tagFilterBtn.uiAnchor("search.tagFilter")
+        tagFilterBtn.action = { [weak vc, weak tagFilterBtn] in if let vc, let tagFilterBtn { vc.openTagFilter(from: tagFilterBtn) } }
         playAll.action = { [weak vc] in vc?.playAll() }; playAll.tip(Strings.libPlayTip)
         save.action = { [weak vc] in vc?.saveAll() }; save.tip(Strings.libSaveTip)
         map.action = { [weak vc] in vc?.showOnMap() }; map.tip(Strings.searchShowOnMapTip)
-        [field, playAll, save, map].forEach(header.addSubview)
+        [field, tagFilterBtn, playAll, save, map].forEach(header.addSubview)
+        chipsHair.isHidden = true
 
         empty.set(L("nav.search"), symbol: "magnifyingglass", message: L("searchEmpty"), actionTitle: nil, action: nil)
         tryLabel.set(LKText.label(Strings.searchTry, 10, NSTokens.muted, tracking: 1.6))
@@ -554,7 +604,7 @@ extension ShellScreens {
         simWaitBody.isSelectable = false
         simWaitHead.uiAnchor("search.simWaiting")
 
-        for v: NSView in [header, headHair, empty, tryLabel, artists, artistsHair, songsHead, songsHair, noNames, vibeHead, vibeHair,
+        for v: NSView in [header, headHair, chipsHair, empty, tryLabel, artists, artistsHair, songsHead, songsHair, noNames, vibeHead, vibeHair,
                           vibeList, vibeEmpty, split, busy, simTitle, seedCard, seedHair, simRowLabel, simN, simHint, simRowHair,
                           simList, simBusyLine, simWaitHead, simWaitBody] + examples {
             addSubview(v)
@@ -585,9 +635,36 @@ extension ShellScreens {
         needsLayout = true
     }
 
+    private func updateTagFilter(_ vc: SearchViewController) {
+        let n = vc.tagFilter.count
+        tagFilterBtn.active = n > 0
+        tagFilterBtn.trailing = n > 0 ? LKText.mono("\(n)", 10, NSTokens.tube) : nil
+        tagFilterBtn.needsDisplay = true
+        let active = vc.tagFilter.isActive
+        chipsHair.isHidden = !active
+        if active {
+            if let h = chipsHost {
+                h.isHidden = false
+            } else {
+                let box = vc.filterBox
+                let binding = Binding<TrackFilter>(
+                    get: { box.filter },
+                    set: { [weak vc] in vc?.setTagFilter($0) }
+                )
+                let h = NSHostingView(rootView: AnyView(TrackFilterChips(filter: binding).modifier(ShellEnvironment(model: vc.app, router: vc.router))))
+                h.sizingOptions = []
+                addSubview(h)
+                chipsHost = h
+            }
+        } else {
+            chipsHost?.isHidden = true
+        }
+    }
+
     func showQuery(query: String, names: BrowseModel.NameHits, all: [String], wantVibe: Bool, vibe: [SearchHit], vibeQuery: String, vibeBusy: Bool,
                    vibeEmptyText: String, space: String, vc: SearchViewController) {
         mode = .query
+        updateTagFilter(vc)
         let lib = vc.app.library
         hasQuery = !query.isEmpty
         hasActions = !all.isEmpty
@@ -617,6 +694,7 @@ extension ShellScreens {
 
     func showSimilar(seed: Track, sim: [Int], busy b: Bool, waiting: Bool, space: String, vc: SearchViewController) {
         mode = .similar
+        updateTagFilter(vc)
         let lib = vc.app.library
         let regions = BrowseModel.shared.regions(lib, space: space)
         let c = lib.spaces[space].flatMap { $0.c.indices.contains(seed.index) ? $0.c[seed.index] : nil }
@@ -673,7 +751,7 @@ extension ShellScreens {
         let px = 1 / max(1, window?.backingScaleFactor ?? 2)
         header.frame = NSRect(x: 0, y: 0, width: w, height: 52)
         headHair.frame = NSRect(x: 0, y: 52, width: w, height: px)
-        // header: field (≤ 560) left, actions right
+        // header: field (≤ 560) left, tag filter + actions right
         var x = w - Tokens.s4
         for b in [map, save, playAll] where !b.isHidden {
             let bw = b.width
@@ -681,10 +759,20 @@ extension ShellScreens {
             b.frame = NSRect(x: x, y: 12, width: bw, height: 28)
             x -= Tokens.s3
         }
-        let fieldMax = (hasActions ? x - Tokens.s2 + Tokens.s3 : w - Tokens.s4) - Tokens.s4
+        let tfw = tagFilterBtn.width
+        x -= tfw
+        tagFilterBtn.frame = NSRect(x: x, y: 15, width: tfw, height: 22)
+        x -= Tokens.s3
+        let fieldMax = x - Tokens.s4
         field.frame = NSRect(x: Tokens.s4, y: 12, width: max(120, min(560, fieldMax)), height: 28)
-        simTitle.place(in: NSRect(x: Tokens.s4, y: 0, width: 300, height: 52), font: RailText.label(11))
-        let top: CGFloat = 52 + px
+        simTitle.place(in: NSRect(x: Tokens.s4, y: 0, width: max(100, x - Tokens.s4), height: 52), font: RailText.label(11))
+        var top: CGFloat = 52 + px
+        if let ch = chipsHost, !ch.isHidden {
+            ch.frame = NSRect(x: 0, y: top, width: w, height: 30)
+            top += 30
+            chipsHair.frame = NSRect(x: 0, y: top, width: w, height: px)
+            top += px
+        }
 
         if mode == .similar { layoutSimilar(top: top, w: w, h: h, px: px); return }
 
