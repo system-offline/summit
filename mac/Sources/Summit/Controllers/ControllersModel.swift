@@ -77,7 +77,7 @@ final class CtlModel {
         if timer == nil {
             // [akdecks] The 10 Hz poll reads off the main thread (three engine JSON calls and a CoreMIDI port scan per
             // tick were ~14 ms frames on an idle Controllers screen); only the changes are applied on main.
-            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in // ADR-0009
                 MainActor.assumeIsolated { CtlModel.shared.pollInBackground() }
             }
         }

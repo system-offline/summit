@@ -1,0 +1,40 @@
+# Lighting & DMX
+
+## Scope
+- `mac/Sources/Summit/Lighting/LightControlBarView.swift`
+- `mac/Sources/Summit/Lighting/LightStageView.swift`
+- `mac/Sources/Summit/Lighting/LightScreenView.swift`
+- `mac/Sources/Summit/Lighting/LightPanelView.swift`
+- `mac/Sources/Summit/Lighting/LightTimelineLanes.swift`
+- `mac/Sources/Summit/Lighting/LightDeckRowView.swift`
+
+## Inputs
+- Mouse/accessibility events on live pads (`LPadButton`: House, Freeze), `LBuildButton`, `LFlatButton` (Blackout), `LEnergyBox`, and Lighting mini-deck `PKKey` transport controls.
+- `LightModel` discrete state observed via `PKObservation` scopes (blackout, build, energy level, active panel tab, error state, deck count).
+- Live lighting snapshots from `LightModel.shared.liveLighting?.liveStatus()` (polled at 2 Hz by `LPadsBox` while active) and `LColorSets.shared.refreshStatus()` (polled every `0.9` s while active).
+- Perform `FrameDriver` ticks driving `LightDeckRowView` meters/strips, `LMixBox` master percentage, and `LBuildButton` countdown while building.
+
+## Outputs
+- Lighting override commands (`pressHouse`, `pressFreezeFrame`, `release`, `setBlackout`, `tapBuild`, `holdBuild`, `dropBuild`, `LightEnergy.shared.set`).
+- AppKit control bar, mini-deck row, stage container (`VizStageView` / `offCard` / `Videos`), side panel (`Tracks`, `Shows`, `Pixels`, `Rig`), and cached `ImageRenderer` timeline lane bitmaps.
+- Live status polls suspended immediately when lighting turns off or `setScreenActive(false)` runs.
+
+## Threading
+- Main thread only (`@MainActor`).
+- Font glyph rasterization (`atLaunch()`) runs off the main thread on `.utility` QoS before first draw.
+- No blocking DMX I/O on the main thread; live frame and status reads pull precomputed snapshots.
+
+## Latency Class
+- `musical (<10 ms)` for live pads (`LPadButton` House / Freeze) and mini-deck `PKKey` transport controls.
+- `ui (<100 ms)` for lighting editor, control-bar toggles, stage swaps, side panel tabs, and timeline lane resizing.
+
+## Invariants
+- `LPadButton` fires `action()` on `mouseDown` with the `0.15` s stale-click guard (`ADR-0003`, `ADR-0010`); `wasPressed` prevents double-firing on `mouseUp`, while `acceptsFirstMouse(for:)` and `accessibilityPerformPress()` remain enabled.
+- `LBuildButton` stays one overloaded button with its `0.35` s tap-vs-hold `Timer.scheduledTimer` threshold (`ADR-0006`).
+- Every timer and deferral in scope carries an inline `// ADR-0006` or `// ADR-0010` citation: `0.9` s color-set poll, `0.5` s pad status poll, `0.012` to `0.057` s transition/prebuild deferrals, and `0.12` s resize settle debounces.
+- `LPadsBox` and `LColourSetBox` invalidate their repeating timers whenever lighting is off or the screen is inactive.
+- Note: `LFlatButton` (used by Blackout in `LPadsBox`) currently fires on `mouseUp` and is tracked separately from `LPadButton`.
+
+## Fitness Test
+- `mac/Tests/PerformTests/LightingFixTests.swift`
+- `scripts/contract-check.sh`

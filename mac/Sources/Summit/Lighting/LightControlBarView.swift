@@ -195,6 +195,8 @@ extension PKLabel {
     var action: () -> Void = {}
     var contextMenu: (() -> NSMenu?)?
     private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
+    private var pressed = false
+    private var wasPressed = false
     static var font: NSFont { PKFont.label(10) }   // [aklight3] not frozen at first use: a fallback taken before the fonts were registered stayed (UI QA widths 19 pt wide)
     static let gap: CGFloat = 5
 
@@ -227,8 +229,17 @@ extension PKLabel {
         if !f.iconOnly || f.on { PKDraw.text(f.text.uppercased(), LMenu.monoDigits(Self.font), color: fg, kern: 1, x: x, midY: b.midY) }
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with e: NSEvent) {}
-    override func mouseUp(with e: NSEvent) { if bounds.contains(convert(e.locationInWindow, from: nil)) { action() } }
+    override func mouseDown(with e: NSEvent) {
+        if e.timestamp > 0 && ProcessInfo.processInfo.systemUptime - e.timestamp > 0.15 { return } // ADR-0003
+        pressed = true
+        wasPressed = true
+        action() // ADR-0010
+    }
+    override func mouseUp(with e: NSEvent) {
+        guard wasPressed else { return }
+        wasPressed = false
+        pressed = false
+    }
     override func accessibilityPerformPress() -> Bool { action(); return true }
     override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
     override func updateTrackingAreas() { super.updateTrackingAreas(); PKHover.track(self) }
@@ -559,7 +570,7 @@ extension PKLabel {
             // [r33] Switched on: the button answers in this frame, the engine and the stage start in the next.
             guard RowStage.live, Self.levels[k] != .off, !LightModel.shared.isOn else { LightEnergy.shared.set(Self.levels[k]); return }
             SummitVeilActing(0.1)
-            ShellRunLoop.after(0.012) { if self?.seg.selected == k { LightEnergy.shared.set(Self.levels[k]) } }
+            ShellRunLoop.after(0.012) { if self?.seg.selected == k { LightEnergy.shared.set(Self.levels[k]) } } // ADR-0010
         }
         toolTip = L("light.energy.help",
                     en: "Global lighting energy for the whole mix. Off: nothing runs (no thread, no output). Lounge: early-night / cocktail-hour show (same colors and structure; gentler levels, smoother motion, no strobe hits). Peak: full late-night club show. Switching between Lounge and Peak crossfades over two beats.")
@@ -682,7 +693,7 @@ extension PKLabel {
         timer?.invalidate(); timer = nil
         guard isOn, active, !LightModel.isSnapshot else { return }
         LColorSets.shared.refreshStatus()
-        let t = Timer(timeInterval: 0.9, repeats: true) { _ in MainActor.assumeIsolated { LColorSets.shared.refreshStatus() } }
+        let t = Timer(timeInterval: 0.9, repeats: true) { _ in MainActor.assumeIsolated { LColorSets.shared.refreshStatus() } } // ADR-0010
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -1233,7 +1244,7 @@ extension LPopUp {
         timer?.invalidate(); timer = nil
         guard isOn, active, !LightModel.isSnapshot else { return }
         tick()
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } } // ADR-0010
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -1408,7 +1419,7 @@ extension LPopUp {
     override func mouseDown(with e: NSEvent) {
         guard available, !down else { return }
         down = true
-        heldTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+        heldTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in // ADR-0006
             MainActor.assumeIsolated {
                 guard let self, self.down, !LightModel.shared.building else { return }
                 LightModel.shared.holdBuild()

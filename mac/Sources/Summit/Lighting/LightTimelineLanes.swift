@@ -108,7 +108,7 @@ final class LightLanesView: NSView {
                 // size has settled, not on every step of the drag
                 resizeGen &+= 1
                 let g = resizeGen
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in // ADR-0010
                     guard let self, self.resizeGen == g else { return }
                     self.renderImage(); self.refreshOverlays()
                 }

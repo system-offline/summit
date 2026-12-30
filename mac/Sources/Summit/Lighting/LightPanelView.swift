@@ -113,7 +113,7 @@ import SwiftUI
         guard RowStage.live, window != nil else { return host(v()) }
         let h = host(Color.clear)
         SummitVeilActing(0.1)
-        ShellRunLoop.after(0.012) { [weak self, weak h] in
+        ShellRunLoop.after(0.012) { [weak self, weak h] in // ADR-0010
             guard let self, let h else { return }
             h.rootView = self.wrap(AnyView(v()))
         }
@@ -228,7 +228,7 @@ import SwiftUI
             h.away(true)
             // A hidden page saves its updates up for the next click, which then paid for all of them (35 ms): each part
             // is laid out as it comes in.
-            for k in 1...12 { ShellRunLoop.after(0.014 * Double(k)) { [weak h] in if let h, NSView.isVeiled(h) { h.layoutSubtreeIfNeeded() } } }
+            for k in 1...12 { ShellRunLoop.after(0.014 * Double(k)) { [weak h] in if let h, NSView.isVeiled(h) { h.layoutSubtreeIfNeeded() } } } // ADR-0010
         }
         if !loadedAhead {   // their data first: parts without data are empty, and the page then fills in one go
             loadedAhead = true
@@ -258,7 +258,7 @@ import SwiftUI
         if new, RowStage.live, window != nil, shownSide != nil, building != s {
             building = s
             SummitVeilActing(0.1)
-            ShellRunLoop.after(0.012) { [weak self] in self?.sideChanged() }
+            ShellRunLoop.after(0.012) { [weak self] in self?.sideChanged() } // ADR-0010
             return
         }
         building = nil
@@ -270,9 +270,9 @@ import SwiftUI
             if RowStage.live {   // [r33] its table and foot in the next frames
                 SummitVeilActing(0.3)
                 showsStage = LightPanelStage(last: 3)
-                ShellRunLoop.after(0.057) { [weak self] in
+                ShellRunLoop.after(0.057) { [weak self] in // ADR-0010
                     self?.addShowsList()
-                    ShellRunLoop.after(0.012) { [weak self] in self?.addShowsFoot() }
+                    ShellRunLoop.after(0.012) { [weak self] in self?.addShowsFoot() } // ADR-0010
                 }
             } else { addShowsList(); addShowsFoot() }
         } else if s == "pixels", pixels == nil {
@@ -328,7 +328,7 @@ import SwiftUI
             if !live || applied == nil { apply(W) } else {
                 settle += 1
                 let n = settle
-                ShellRunLoop.after(0.12) { [weak self] in
+                ShellRunLoop.after(0.12) { [weak self] in // ADR-0010
                     guard let self, self.settle == n, self.applied != self.bounds.width else { return }
                     self.apply(self.bounds.width); self.needsLayout = true
                 }

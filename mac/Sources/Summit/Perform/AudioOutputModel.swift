@@ -435,7 +435,7 @@ private final class CoreAudioDeviceWatcher: @unchecked Sendable {
                 self.publishRefresh(initial: false)
             }
             followUps.append(item)
-            queue.asyncAfter(deadline: .now() + delay, execute: item)
+            queue.asyncAfter(deadline: .now() + delay, execute: item) // ADR-0008
         }
     }
 

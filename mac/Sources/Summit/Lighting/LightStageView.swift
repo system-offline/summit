@@ -130,7 +130,7 @@ import SwiftUI
         // [r33] Lighting switched on or off: the bar's buttons answer first, the stage (a new canvas) a frame later.
         if RowStage.live, window != nil, let was = onShown, was != m.isOn {
             onShown = m.isOn
-            ShellRunLoop.after(0.012) { [weak self] in self?.update() }
+            ShellRunLoop.after(0.012) { [weak self] in self?.update() } // ADR-0010
             return
         }
         onShown = m.isOn
@@ -200,7 +200,7 @@ import SwiftUI
             if self.dim.isHidden != (hide || self.offCard == nil) { self.dim.isHidden = hide || self.offCard == nil }
             if let c = self.offCard, c.isHidden != hide { c.isHidden = hide }
         }
-        if RowStage.live, window != nil, offCard.map({ $0.isHidden != m.isOn }) == true { ShellRunLoop.after(0.012) { notice() } } else { notice() }
+        if RowStage.live, window != nil, offCard.map({ $0.isHidden != m.isOn }) == true { ShellRunLoop.after(0.012) { notice() } } else { notice() } // ADR-0010
         if popped {
             if poppedOut == nil {
                 let h = KeptHostingView(rootView: wrap(AnyView(ShellPoppedOut(kind: .visualizer))))

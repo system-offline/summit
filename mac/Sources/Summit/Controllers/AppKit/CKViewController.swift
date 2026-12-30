@@ -323,7 +323,7 @@ extension ShellScreens {
             guard RowStage.live else { self.tab = k; self.needsLayout = true; return }
             // [r35] The button answers in this frame, the panes change places in the next (both at once: up to 15 ms).
             SummitVeilActing(0.1)
-            ShellRunLoop.after(0.009) { [weak self] in self?.syncTab() }
+            ShellRunLoop.after(0.009) { [weak self] in self?.syncTab() } // ADR-0009
         }
         t.uiAnchor("ctl.tabs")
         tabs = t

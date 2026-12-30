@@ -208,7 +208,7 @@ import SwiftUI
         // [r34] The SwiftUI regions (the timeline) catch up a few frames after the switch, not in its frame.
         if on, RowStage.live, window != nil {
             SummitVeilActing(0.1)
-            ShellRunLoop.after(0.03) { [weak self] in if let self, self.screenActive { self.state.active = true } }
+            ShellRunLoop.after(0.03) { [weak self] in if let self, self.screenActive { self.state.active = true } } // ADR-0010
         } else { state.active = on }
         mark("state")
         behaviour?.setActive(on)
@@ -492,7 +492,7 @@ import SwiftUI
             if videos == nil, RowStage.live, !videosNext {   // [r33] the stage goes in this frame, Videos comes in the next
                 videosNext = true
                 SummitVeilActing(0.3)
-                ShellRunLoop.after(0.012) { [weak self] in self?.key = nil; self?.relayout() }
+                ShellRunLoop.after(0.012) { [weak self] in self?.key = nil; self?.relayout() } // ADR-0010
             } else if videos == nil {
                 let h = KeptHostingView(rootView: wrap(SVPVideosView(stage: LightPanelStage(last: 2))))
                 prepare(h)
@@ -535,7 +535,7 @@ import SwiftUI
             if livePanel == nil || colApplied == nil { colApplied = colW } else {
                 colSettle += 1
                 let n = colSettle
-                ShellRunLoop.after(0.12) { [weak self] in
+                ShellRunLoop.after(0.12) { [weak self] in // ADR-0010
                     guard let self, self.colSettle == n else { return }
                     self.colApplied = nil; self.key = nil; self.relayout()
                 }
