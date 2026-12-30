@@ -1,0 +1,33 @@
+# Perform Decks & Transport
+
+## Scope
+- `mac/Sources/Summit/Perform/AppKit/PKControls.swift`
+- `mac/Sources/Summit/Perform/AppKit/PKDeckView.swift`
+- `mac/Sources/Summit/Perform/AppKit/PKDeckParts.swift`
+- `mac/Sources/Summit/Perform/PerformModel.swift`
+
+## Inputs
+- Mouse/keyboard `NSEvent`s on deck transport keys (`CUE`, `PLAY`, `SYNC`, `SLIP`, `Q`, `MASTER`, `PFL`, `KEY LOCK`, loops, beat jumps, memory cues, hot cue pads, stem pads).
+- Lock-free `EngineFrame` snapshots from `FrameDriver` (8 Hz idle, 60 to 120 Hz while moving).
+- Discrete deck metadata (`Track`, `TagStore`, `LightModel`).
+
+## Outputs
+- `EngineCommand` messages pushed via `Engine.trySend` into `rtrb`.
+- AppKit / `CALayer` deck visuals (`PKDeckView`, `PKDeckStatusTag`, `onAirBar`, `PKKey`, `PKPad`).
+
+## Threading
+- Main thread only (`@MainActor`).
+- No blocking FFI calls, no synchronous GPU waits, no `UserDefaults.standard` writes on the frame path.
+
+## Latency Class
+- `musical (<10 ms)` for all transport, cue, loop, beat-jump, hot-cue, and stem-pad interactions.
+
+## Invariants
+- `PKKey.onPress` defaults to `true` (`mouseDown` firing, ADR-0002). Any `mouseUp` opt-out requires an explicit reason.
+- Stale queued `mouseDown` events older than `0.15` s are dropped at `PKKey` and `PKPad` so clicks never accumulate and replay; `mouseUp` always releases held controls (ADR-0003).
+- `PKDeckStatusTag` width and `onAirBar` height (`3` pt) remain constant across `CUED` / `ON AIR` / `PLAYING` transitions.
+- `PKDeckView.refresh()` gates `needsLayout = true` behind `LayoutKey` so visual-only state flips (`playing`, `onAir`, `atCue`, `pfl`, `synced`, `slip`, `quantize`, `keylock`) trigger `0` whole-deck relayouts.
+
+## Fitness Test
+- `mac/scripts/uiqa.sh --optimized --filter ContractLatencyTests`
+- `scripts/contract-check.sh`

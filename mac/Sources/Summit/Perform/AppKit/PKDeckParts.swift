@@ -209,6 +209,7 @@ import SwiftUI
         all.action = { [weak self] in guard let self else { return }; PerformStemsModel.shared.reset(self.d) }
         rail.set(pads)
         button.face = PKKey.Face(height: 22)
+        button.onPress = false // background job trigger (Prepare Stems): drag-off cancelable
         progress.style = .bar
         progress.isIndeterminate = false
         progress.controlSize = .small

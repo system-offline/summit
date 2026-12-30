@@ -270,7 +270,6 @@ import SwiftUI
         playKey.help = PerfS.playHelp
         playKey.onRefuse = refuse
         playKey.action = { m.togglePlay(d) }
-        playKey.onPress = true
         playKey.uiAnchor("perf.play.\(d)")
         syncKey.face = PKKey.Face(title: PerfS.syncTitle, role: .toggle, color: PKColor.green)
         syncKey.help = PerfS.syncHelp
@@ -804,10 +803,13 @@ import SwiftUI
 
     // MARK: layout
 
+    /// Total calls to `layout()` (used by ContractLatencyTests to verify zero relayout on visual-only flips).
+    private(set) var layoutCount = 0
     /// [r38] The layout stops after this many of its parts (Prewarm: the first one with new sizes is 11 ms in all).
     var layoutParts = 4
     override func layout() {
         super.layout()
+        layoutCount += 1
         let W = bounds.width, H = bounds.height
         let compact = self.compact, four = self.four
         let padH: CGFloat = compact ? Tokens.s2 : Tokens.s3

@@ -229,14 +229,27 @@ final class RailKey: RailBox {
 
     // MARK: input
 
+    /// Musical controls fire on mouseDown (ADR-0002); UI toggles keep mouseUp drag-off cancel.
+    var onPress = false
+    private var wasPressed = false
+
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with e: NSEvent) { pressed = true }
-    override func mouseDragged(with e: NSEvent) { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) }
+    override func mouseDown(with e: NSEvent) {
+        if onPress, e.timestamp > 0, ProcessInfo.processInfo.systemUptime - e.timestamp > 0.15 { return } // ADR-0003
+        pressed = true
+        wasPressed = true
+        if onPress { fire() }
+    }
+    override func mouseDragged(with e: NSEvent) {
+        if !onPress { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) }
+    }
     override func mouseUp(with e: NSEvent) {
         let inside = bounds.contains(convert(e.locationInWindow, from: nil))
+        let down = wasPressed
+        wasPressed = false
         pressed = false
-        if inside { fire() }
+        if down, inside, !onPress { fire() }
     }
     private func fire() { if face.enabled { action() } else { onRefuse() } }
     override func accessibilityPerformPress() -> Bool { fire(); return true }

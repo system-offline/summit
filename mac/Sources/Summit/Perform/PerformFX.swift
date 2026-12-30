@@ -26,7 +26,7 @@ final class PerformFXModel {
         users += 1
         guard timer == nil else { return }
         poll()
-        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } } // ADR-0004
         t.tolerance = 0.02   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -120,7 +120,7 @@ final class PerformFXModel {
     /// What was just sent is on screen at once; the engine's word counts again when it has had time to run it.
     private func settle() {
         quietUntil = CACurrentMediaTime() + 0.05
-        let t = Timer(timeInterval: 0.06, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        let t = Timer(timeInterval: 0.06, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } } // ADR-0004
         RunLoop.main.add(t, forMode: .common)
     }
 

@@ -23,7 +23,7 @@ enum PerformWaveZoom {
             // [swcpu] Every scroll step wrote `UserDefaults.standard`, which re-evaluates every @AppStorage view in the
             // app: FastPrefs, once the zooming pauses.
             save?.invalidate()
-            save = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { _ in
+            save = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { _ in // ADR-0004
                 MainActor.assumeIsolated { if !PerformModel.isSnapshot { FastPrefs.store.set(seconds, forKey: "perform.zoom") } }
             }
         }
@@ -581,7 +581,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         guard kind == .zoom else { return }
         NSCursor.closedHand.push(); handCursor = true
         guard let m = model, m.decks[deck].playing else { return }
-        let t = Timer(timeInterval: Self.holdDelay, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hold(at: p.x) } }
+        let t = Timer(timeInterval: Self.holdDelay, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hold(at: p.x) } } // ADR-0003
         RunLoop.main.add(t, forMode: .common)
         holdTimer = t
     }

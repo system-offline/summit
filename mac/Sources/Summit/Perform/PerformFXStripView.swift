@@ -106,6 +106,7 @@ final class PerformFXStripView: RailBox {
         clock.setCount(3)
         for (k, h) in zip(clock.keys, [PerformFXS.quantizeHelp, PerformFXS.tapHelp, PerformFXS.autoHelp]) { k.help = h }
         clock.keys[0].action = { PerformFXModel.shared.quantize.toggle() }
+        clock.keys[1].onPress = true
         clock.keys[1].action = { PerformFXModel.shared.tap() }
         clock.keys[2].action = { PerformFXModel.shared.autoTempo() }
         addSubview(clock)
@@ -133,6 +134,7 @@ final class PerformFXStripView: RailBox {
         jobs.uiAnchor("fx.knobs")
         addSubview(jobs)
         drop.help = PerformFXS.dropHelp
+        drop.onPress = true
         drop.action = { fx.letGo() }
         drop.uiAnchor("fx.drop")
         addSubview(drop)
@@ -553,15 +555,17 @@ final class PerformFXStripView: RailBox {
             beat.setCount(4)
             beat.keys[0].face = RailKey.Face(icon: "chevron.left", width: 20, height: 24)
             beat.keys[0].help = PerformFXS.beatDownHelp
+            beat.keys[0].onPress = true
             beat.keys[0].action = { [weak self] in self?.step(-1) }
             beat.keys[1].action = { [weak self] in if CtlView.shared.now == nil || (self?.s.ms ?? 0) > 0 { self?.toggleMs() } }
             beat.keys[2].face = RailKey.Face(icon: "chevron.right", width: 20, height: 24)
             beat.keys[2].help = PerformFXS.beatUpHelp
+            beat.keys[2].onPress = true
             beat.keys[2].action = { [weak self] in self?.step(1) }
             beat.keys[3].help = PerformFXS.msHelp
             beat.keys[3].action = { [weak self] in self?.toggleMs() }
             bands.setCount(3)
-            for (k, bit) in zip(bands.keys, [1, 2, 4]) { k.help = PerformFXS.bandsHelp; k.action = { PerformFXModel.shared.toggleBand(u, bit) } }
+            for (k, bit) in zip(bands.keys, [1, 2, 4]) { k.help = PerformFXS.bandsHelp; k.onPress = true; k.action = { PerformFXModel.shared.toggleBand(u, bit) } }
             param.beside = true
             patterns.title = RailText.attr(PerformFXS.steps, RailText.label(9), NSTokens.muted, tracking: 0.6)
             patterns.help = PerformFXS.patternsHelp
@@ -578,6 +582,7 @@ final class PerformFXStripView: RailBox {
             knob.toolTip = PerformFXS.depthHelp
             knob.setAccessibilityLabel(PerformFXS.depthHelp)
             on.help = PerformFXS.onHelp(u)
+            on.onPress = true
             on.action = { fx.toggle(u) }
             busMenu.help = PerformFXS.masterHelp
             busMenu.build = { [weak self] m in self?.buildBusMenu(m) }
@@ -955,4 +960,6 @@ struct PerformFXStripHost: NSViewRepresentable {
 extension PerformFXStripView {
     /// Tests: what a click on the FX1 / FX2 key does.
     func clickTab(_ u: Int) { PerformFXTab.set(u); refresh() }
+    /// Tests: Beat FX unit's ON key.
+    func fxOnKey(_ u: Int) -> RailKey? { units.indices.contains(u) ? units[u].on : nil }
 }

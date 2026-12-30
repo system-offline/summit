@@ -593,7 +593,7 @@ extension PKScreenState {
         }
     }
     /// A click on its own button: the popover closes on the press, so the release must not open it again.
-    static func justClosed(_ v: NSView) -> Bool { closedAt.object(forKey: v).map { CACurrentMediaTime() - $0.doubleValue < 0.4 } ?? false }
+    static func justClosed(_ v: NSView) -> Bool { closedAt.object(forKey: v).map { CACurrentMediaTime() - $0.doubleValue < 0.12 } ?? false }
 }
 
 // MARK: - prefs

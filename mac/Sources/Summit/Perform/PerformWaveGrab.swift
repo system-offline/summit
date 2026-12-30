@@ -38,7 +38,7 @@ import PerformEngine
             MainActor.assumeIsolated { self?.lose() }
             return nil
         }
-        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in // ADR-0003
             MainActor.assumeIsolated { if !Self.buttonDown() { self?.lose() } }
         }
         RunLoop.main.add(t, forMode: .common)
@@ -71,6 +71,6 @@ import PerformEngine
     /// A refused release (command queue full) is sent again until it lands: a deck never stays held.
     private static func release(_ d: Int, _ e: Engine?, tries: Int) {
         guard let e, !e.trySend(.jogTouch(deck: d, down: false)), tries > 0 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(25)) { release(d, e, tries: tries - 1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(25)) { release(d, e, tries: tries - 1) } // ADR-0003
     }
 }

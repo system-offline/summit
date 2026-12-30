@@ -988,7 +988,7 @@ final class PerformModel {
 
     private func startSlowTimer() {
         slowTimer?.invalidate()
-        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in // ADR-0004
             MainActor.assumeIsolated { self?.slowTick() }
         }
         t.tolerance = 0.05   // [swcpu] wake with the other pollers
@@ -1382,7 +1382,7 @@ final class PerformModel {
         guard savedCues[d] != nil, trackIDs[d] != nil, decks[d].loaded else { return }
         cueSaveTask[d]?.cancel()
         cueSaveTask[d] = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .milliseconds(400)) // ADR-0004
             guard !Task.isCancelled else { return }
             self?.saveCuesNow(d)
         }

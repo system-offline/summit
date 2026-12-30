@@ -362,7 +362,7 @@ import SwiftUI
         }
     }
     /// [r35] Acts as the mouse goes down, as a deck's button does (a click takes ~80 ms to come back up).
-    var onPress = false
+    var onPress = true // ADR-0002
     private var heldDown = false
     override func mouseDragged(with e: NSEvent) {
         if hold == nil { pressed = bounds.contains(convert(e.locationInWindow, from: nil)) }
