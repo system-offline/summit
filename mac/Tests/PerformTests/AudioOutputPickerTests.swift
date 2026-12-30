@@ -127,7 +127,7 @@ import Testing
     @Test func mixerCurveHeadroomAndTrimSettings() {
         let prefs = Self.scratch()
         let m = AudioOutputModel(prefs: prefs)
-        #expect(m.headroomDb == 0.0)
+        #expect(m.headroomDb == -6.0)
         #expect(m.crossfaderCurve == "constant" && m.crossfaderCutLag == 0.02 && !m.crossfaderReverse && !m.crossfaderDisable)
         #expect(m.faderCurve == "smooth")
         m.headroomDb = -3.0

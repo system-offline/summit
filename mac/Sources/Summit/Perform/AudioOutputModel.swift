@@ -128,7 +128,7 @@ final class AudioOutputModel {
     var syncBeat: Bool { didSet { if syncBeat != oldValue { prefs.set(syncBeat, forKey: "syncBeat"); sendLevels() } } }
     /// What an engine took last for it (tests).
     @ObservationIgnored private(set) var syncBeatInEngine: Bool?
-    /// [M3] Explicit software master bus headroom pad (dB): 0 (default), −3, −6, −9, −12.
+    /// [M3] Explicit software master bus headroom pad (dB): 0, −3, −6 (default), −9, −12.
     static let headroomOptions: [Double] = [0, -3, -6, -9, -12]
     var headroomDb: Double { didSet { if headroomDb != oldValue { prefs.set(headroomDb, forKey: "headroomDb"); sendLevels() } } }
     /// [H3] Crossfader response curve ("sharp", "constant", "smooth"), cut lag (0.01..0.05), reverse, disable (thru).
@@ -173,7 +173,7 @@ final class AudioOutputModel {
         filterCharacter = p.string(forKey: "filterCharacter").flatMap { Self.filterCharacters.contains($0) ? $0 : nil } ?? "classic"
         eqIsolator = p.object(forKey: "eqIsolator") as? Bool ?? false
         syncBeat = p.object(forKey: "syncBeat") as? Bool ?? false
-        headroomDb = (p.object(forKey: "headroomDb") as? Double).flatMap { Self.headroomOptions.contains($0) ? $0 : nil } ?? 0.0
+        headroomDb = (p.object(forKey: "headroomDb") as? Double).flatMap { Self.headroomOptions.contains($0) ? $0 : nil } ?? -6.0
         crossfaderCurve = p.string(forKey: "crossfaderCurve").flatMap { Self.crossfaderCurves.contains($0) ? $0 : nil } ?? "constant"
         crossfaderCutLag = (p.object(forKey: "crossfaderCutLag") as? Double).flatMap { (0.005...0.15).contains($0) ? $0 : nil } ?? 0.02
         crossfaderReverse = p.object(forKey: "crossfaderReverse") as? Bool ?? false
@@ -248,10 +248,17 @@ final class AudioOutputModel {
         try? engine?.send(json: #"{"type":"headroom","db":\#(headroomDb)}"#)
         try? engine?.send(json: #"{"type":"crossfader_curve","curve":"\#(crossfaderCurve)","cut_lag":\#(crossfaderCutLag),"reverse":\#(crossfaderReverse),"disable":\#(crossfaderDisable)}"#)
         try? engine?.send(json: #"{"type":"fader_curve","curve":"\#(faderCurve)"}"#)
+        syncPlayerLevels()
+    }
+
+    private func syncPlayerLevels() {
+        player?.headroomDb = headroomDb
+        player?.autoGain = autoGain
     }
 
     private func applyPlayer() {
         player?.setOutputDevice(uid: AudioOutputLogic.playerUID(setting: playerSetting, choice: choice, devices: devices))
+        syncPlayerLevels()
     }
 
     /// [audit] The picked device is live: its rate is kept with the pick, for a start without it (the engine then

@@ -33,9 +33,31 @@ public final class PlayerStore {
     public var volume: Double = PlayerStore.prefs.object(forKey: "player.volume") as? Double
         ?? UserDefaults.standard.object(forKey: "player.volume") as? Double ?? 0.8 {
         didSet {
-            player.volume = Float(volume)
+            applyVolume()
             PlayerStore.prefs.set(volume, forKey: "player.volume")
         }
+    }
+    /// Matches Perform's headroom pad and -11 LUFS auto-gain so Library and Perform play at the same level.
+    @ObservationIgnored public var headroomDb: Double = -6.0 { didSet { if headroomDb != oldValue { applyVolume() } } }
+    @ObservationIgnored public var autoGain: Bool = true { didSet { if autoGain != oldValue { applyVolume() } } }
+    @ObservationIgnored private var trackGainDb: Double = 0.0
+    @ObservationIgnored private var lufsCache: [String: Double] = [:]
+
+    private func applyVolume() {
+        let clamped = min(max(volume, 0), 1)
+        let taper = clamped * clamped
+        let db = headroomDb + (autoGain ? trackGainDb : 0.0)
+        let gain = taper * pow(10.0, db / 20.0)
+        player.volume = Float(min(max(gain, 0.0), 1.0))
+    }
+
+    private static func autoGainDb(lufs: Double?, truePeakDb: Double?) -> Double {
+        guard let lufs, lufs.isFinite else { return 0.0 }
+        var db = min(max(-11.0 - lufs, -12.0), 6.0)
+        if let peak = truePeakDb, peak.isFinite, peak + db > -1.0 {
+            db = min(db, -1.0 - peak)
+        }
+        return db
     }
     /// [akshell] The volume is written on every fader step: the FastPrefs suite, not `UserDefaults.standard` (a
     /// standard write re-evaluates every @AppStorage view in the app). The old standard value is read once.
@@ -79,7 +101,7 @@ public final class PlayerStore {
         self.api = api
         self.library = library
         self.toasts = toasts
-        player.volume = Float(volume)
+        applyVolume()
         // [int] UI QA (hidden test windows) never makes a sound: the normal player is muted for the whole process.
         if ProcessInfo.processInfo.environment["SUMMIT_UIQA"] != nil { player.isMuted = true }
         player.automaticallyWaitsToMinimizeStalling = false
@@ -235,7 +257,17 @@ public final class PlayerStore {
         clock.time = 0
         clock.duration = Double(library.track(id: id)?.dur ?? 0)
         heard = (id, 0, 0, false)
+        trackGainDb = lufsCache[id] ?? 0.0
+        applyVolume()
         Task {
+            if lufsCache[id] == nil, let info = try? await api.performTrack(id) {
+                let db = Self.autoGainDb(lufs: info.lufs, truePeakDb: info.truePeakDb)
+                lufsCache[id] = db
+                if token == self.loadToken {
+                    self.trackGainDb = db
+                    self.applyVolume()
+                }
+            }
             let url = await resolve(id)
             guard token == self.loadToken else { return }
             self.source = url.isFileURL ? url.path : url.absoluteString

@@ -121,7 +121,11 @@ final class AppModel {
 
     /// Open the library database, load the library, start the background polling.
     func start() async {
-        if !snapshot { AudioOutputModel.shared.startListening() }
+        if !snapshot {
+            AudioOutputModel.shared.player = player
+            AudioOutputModel.shared.apply()
+            AudioOutputModel.shared.startListening()
+        }
         core.onRecovered = { [weak self] in await self?.coreStarted() }
         await startCore()
         await coreStarted()
