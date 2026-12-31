@@ -5,7 +5,7 @@
 mod common;
 use common::*;
 use perform_engine::controller::rekordbox;
-use perform_engine::{AutoCueMode, Command, HotcueAction, JogMode};
+use perform_engine::{AutoCueMode, Command, HotcueAction, JogMode, VinylMethod};
 
 fn rms(x: &[f32]) -> f32 {
     (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
@@ -381,4 +381,114 @@ fn hotcue_and_cue_release_with_trailing_jog_vibration_never_buzzes() {
     assert_eq!(scratch_snap.stutter_count, 0, "paused scratch release triggered stutter_count={}", scratch_snap.stutter_count);
     assert!(rms(scratch_tail) < 1e-5, "paused scratch release buzzed: rms={}", rms(scratch_tail));
     assert!((scratch_snap.position - 4.0).abs() < 1e-4, "paused scratch release drifted playhead: {}", scratch_snap.position);
+}
+
+#[test]
+fn cue_release_does_not_coast_past_cue_after_backspin_or_vinyl_brake() {
+    // Case 1: Vinyl Speed Adjust OFF (default), after a short backspin (exit_backspin sets ramp_t = 0.08).
+    let (mut core1, mut h1) = core();
+    unity_mixer(&mut h1);
+    load(&mut h1, 0, sine(440.0, 20.0, 0.5), Some(120.0));
+    h1.command(Command::SetCue { deck: 0, seconds: 2.0 }).unwrap();
+    render(&mut core1, 256);
+
+    h1.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut core1, secs(0.5));
+    // Trigger a backspin so exit_backspin sets ramp_t = 0.08 even when Vinyl Speed Adjust is OFF.
+    h1.command(Command::JogTouch { deck: 0, down: true }).unwrap();
+    for _ in 0..8 {
+        h1.command(Command::Jog { deck: 0, delta: -40.0, mode: JogMode::Scratch }).unwrap();
+        render(&mut core1, 64);
+    }
+    h1.command(Command::JogTouch { deck: 0, down: false }).unwrap();
+    render(&mut core1, secs(0.35));
+
+    // Press CUE to return to cue and stop.
+    h1.command(Command::Cue { deck: 0, down: true }).unwrap();
+    h1.command(Command::Cue { deck: 0, down: false }).unwrap();
+    render(&mut core1, secs(0.3));
+    let s = snap(&mut h1).decks[0];
+    assert!(!s.playing && s.at_cue, "returned to cue after backspin: playing={} at_cue={} pos={}", s.playing, s.at_cue, s.position);
+
+    // 5 consecutive CUE press/release cycles must all start preview and return cleanly to cue.
+    for cycle in 0..5 {
+        h1.command(Command::Cue { deck: 0, down: true }).unwrap();
+        render(&mut core1, secs(0.08));
+        let down = snap(&mut h1).decks[0];
+        assert!(down.playing, "case 1 cycle {cycle}: CUE press failed to start preview (pos={} cue={} at_cue={})", down.position, down.cue_point, down.at_cue);
+        h1.command(Command::Cue { deck: 0, down: false }).unwrap();
+        render(&mut core1, secs(0.15));
+        let up = snap(&mut h1).decks[0];
+        assert!(!up.playing && up.at_cue && (up.position - 2.0).abs() < 0.005, "case 1 cycle {cycle}: CUE release coasted past cue (playing={} at_cue={} pos={})", up.playing, up.at_cue, up.position);
+    }
+
+    // Case 2: Vinyl Speed Adjust ON (TouchRelease, time = 2.0).
+    let (mut core2, mut h2) = core();
+    unity_mixer(&mut h2);
+    load(&mut h2, 0, sine(440.0, 20.0, 0.5), Some(120.0));
+    h2.command(Command::VinylSpeed { deck: 0, on: true, method: VinylMethod::TouchRelease, time: 2.0 }).unwrap();
+    h2.command(Command::SetCue { deck: 0, seconds: 2.0 }).unwrap();
+    render(&mut core2, 256);
+
+    h2.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut core2, secs(0.5));
+    // Pressing CUE while playing with vinyl brake ON must stop at cue without coasting.
+    h2.command(Command::Cue { deck: 0, down: true }).unwrap();
+    h2.command(Command::Cue { deck: 0, down: false }).unwrap();
+    render(&mut core2, secs(0.4));
+    let s = snap(&mut h2).decks[0];
+    assert!(!s.playing && s.at_cue && (s.position - 2.0).abs() < 0.005, "case 2 stop from play coasted past cue (playing={} at_cue={} pos={})", s.playing, s.at_cue, s.position);
+
+    for cycle in 0..3 {
+        h2.command(Command::Cue { deck: 0, down: true }).unwrap();
+        render(&mut core2, secs(0.08));
+        let down = snap(&mut h2).decks[0];
+        assert!(down.playing, "case 2 cycle {cycle}: CUE press failed to start preview (pos={} cue={} at_cue={})", down.position, down.cue_point, down.at_cue);
+        h2.command(Command::Cue { deck: 0, down: false }).unwrap();
+        render(&mut core2, secs(0.4));
+        let up = snap(&mut h2).decks[0];
+        assert!(!up.playing && up.at_cue && (up.position - 2.0).abs() < 0.005, "case 2 cycle {cycle}: CUE release coasted past cue (playing={} at_cue={} pos={})", up.playing, up.at_cue, up.position);
+    }
+
+    // Case 3: Rapid CUE re-press within the 4 ms fade-out window.
+    h2.command(Command::Cue { deck: 0, down: true }).unwrap();
+    render(&mut core2, secs(0.05));
+    h2.command(Command::Cue { deck: 0, down: false }).unwrap();
+    render(&mut core2, secs(0.001));
+    h2.command(Command::Cue { deck: 0, down: true }).unwrap();
+    render(&mut core2, secs(0.05));
+    let rapid = snap(&mut h2).decks[0];
+    assert!(rapid.playing, "case 3 rapid re-press inside 4ms fade failed to start preview (pos={} at_cue={})", rapid.position, rapid.at_cue);
+}
+
+#[test]
+fn hotcue_gate_release_does_not_coast_after_backspin() {
+    let (mut core, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(440.0, 20.0, 0.5), Some(120.0));
+    h.command(Command::HotcueGate { on: true }).unwrap();
+    h.command(Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Set, seconds: Some(3.0) }).unwrap();
+    render(&mut core, 256);
+
+    h.command(Command::Play { deck: 0 }).unwrap();
+    render(&mut core, secs(0.3));
+    h.command(Command::JogTouch { deck: 0, down: true }).unwrap();
+    for _ in 0..8 {
+        h.command(Command::Jog { deck: 0, delta: -40.0, mode: JogMode::Scratch }).unwrap();
+        render(&mut core, 64);
+    }
+    h.command(Command::JogTouch { deck: 0, down: false }).unwrap();
+    render(&mut core, secs(0.35));
+    // Stop via CUE (not Pause) so exit_backspin's ramp_t = 0.08 remains active.
+    h.command(Command::Cue { deck: 0, down: true }).unwrap();
+    h.command(Command::Cue { deck: 0, down: false }).unwrap();
+    render(&mut core, secs(0.15));
+
+    h.command(Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Trigger, seconds: None }).unwrap();
+    render(&mut core, secs(0.06));
+    assert!(snap(&mut h).decks[0].playing, "hot cue gate started preview");
+    h.command(Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Release, seconds: None }).unwrap();
+    render(&mut core, secs(0.15));
+    let s = snap(&mut h).decks[0];
+    assert!(!s.playing && (s.position - 3.0).abs() < 0.005, "hot cue gate release coasted past cue (playing={} pos={})", s.playing, s.position);
 }

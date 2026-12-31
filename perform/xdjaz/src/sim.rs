@@ -438,4 +438,41 @@ mod tests {
         }
         assert!(!az.is_live());
     }
+
+    #[test]
+    fn loading_track_without_art_and_clearing_art_sends_empty_large_art() {
+        let (h, mut az) = virt();
+        az.pump(Duration::from_millis(300));
+        assert!(az.is_live());
+
+        let with_art = Track {
+            title: "With Art".into(),
+            total_ms: 60_000,
+            art_jpeg: vec![0xff, 0xd8, 1, 2, 3],
+            overview: vec![Default::default(); 600],
+            ..Default::default()
+        };
+        az.load(1, &with_art).unwrap();
+        assert_eq!(&h.lock().items().unwrap()[&(1, DataId::LargeArt as u8)].payload[..8], &[5, 0, 0, 0xff, 0xd8, 1, 2, 3]);
+
+        let no_art = Track {
+            title: "No Art".into(),
+            total_ms: 60_000,
+            art_jpeg: Vec::new(),
+            overview: vec![Default::default(); 600],
+            ..Default::default()
+        };
+        az.load(1, &no_art).unwrap();
+        assert_eq!(&h.lock().items().unwrap()[&(1, DataId::LargeArt as u8)].payload[..3], &[0, 0, 0]);
+
+        az.update_artwork(1, &[0xff, 0xd8, 9, 9]).unwrap();
+        assert_eq!(&h.lock().items().unwrap()[&(1, DataId::LargeArt as u8)].payload[..7], &[4, 0, 0, 0xff, 0xd8, 9, 9]);
+
+        az.update_artwork(1, &[]).unwrap();
+        assert_eq!(&h.lock().items().unwrap()[&(1, DataId::LargeArt as u8)].payload[..3], &[0, 0, 0]);
+
+        az.update_artwork(1, &[0xff, 0xd8, 7, 7]).unwrap();
+        az.unload(1).unwrap();
+        assert_eq!(&h.lock().items().unwrap()[&(1, DataId::LargeArt as u8)].payload[..3], &[0, 0, 0]);
+    }
 }

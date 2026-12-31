@@ -555,3 +555,119 @@ fn virtual_az_practice_mode_hides_and_restores_waveforms_and_bpm() {
         assert_eq!(u16::from_le_bytes(gr[..2].try_into().unwrap()), 0);
     }
 }
+
+#[test]
+fn virtual_az_clears_deck_artwork_when_next_track_has_no_art() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    let t1 = Track::from_samples(clicks(128.0, 10.0), SR, Some(128.0));
+    e.load_track(0, t1, "t1").unwrap();
+    e.set_track_info(
+        0,
+        TrackInfo { title: "Track 1".into(), artist: "Artist".into(), artwork_jpeg: vec![0xff, 0xd8, 1, 2, 3, 4], ..Default::default() },
+    )
+    .unwrap();
+    let az = VirtualAzPort::attach(&e).unwrap();
+    assert!(az.wait_live(&e, Duration::from_secs(2)), "virtual session");
+
+    let wait_art = |prefix: &[u8], label: &str| {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            let l = az.sim.lock();
+            if let Ok(items) = l.items() {
+                if let Some(item) = items.get(&(1, DataId::LargeArt as u8)) {
+                    if item.payload.starts_with(prefix) {
+                        return;
+                    }
+                }
+            }
+            drop(l);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("timed out waiting for {label}");
+    };
+
+    wait_art(&[6, 0, 0, 0xff, 0xd8, 1, 2, 3, 4], "track 1 art");
+
+    let t2 = Track::from_samples(clicks(124.0, 10.0), SR, Some(124.0));
+    e.load_track(0, t2, "t2").unwrap();
+    e.set_track_info(0, TrackInfo { title: "Track 2".into(), artist: "Artist".into(), artwork_jpeg: Vec::new(), ..Default::default() })
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        if az.sim.lock().text(1, DataId::Title).as_deref() == Some("Track 2") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(az.sim.lock().text(1, DataId::Title).as_deref(), Some("Track 2"));
+    wait_art(&[0, 0, 0], "cleared art on track 2 load");
+
+    e.set_track_info(
+        0,
+        TrackInfo { title: "Track 2".into(), artist: "Artist".into(), artwork_jpeg: vec![0xff, 0xd8, 9, 8], ..Default::default() },
+    )
+    .unwrap();
+    wait_art(&[4, 0, 0, 0xff, 0xd8, 9, 8], "incremental track 2 art");
+
+    e.set_track_info(0, TrackInfo { title: "Track 2".into(), artist: "Artist".into(), artwork_jpeg: Vec::new(), ..Default::default() })
+        .unwrap();
+    wait_art(&[0, 0, 0], "cleared art on incremental empty update");
+}
+
+#[test]
+fn virtual_az_sends_and_updates_hot_cues_on_waveform_display() {
+    use perform_engine::{Command, HotcueAction};
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    let t1 = Track::from_samples(clicks(128.0, 10.0), SR, Some(128.0));
+    e.load_track(0, t1, "t1").unwrap();
+    e.set_track_info(0, TrackInfo { title: "Track 1".into(), artist: "Artist".into(), ..Default::default() }).unwrap();
+    let az = VirtualAzPort::attach(&e).unwrap();
+    assert!(az.wait_live(&e, Duration::from_secs(2)), "virtual session");
+
+    e.command(Command::Seek { deck: 0, seconds: 1.5 }).unwrap();
+    wait(&e, "seek to 1.5s", |s| (s.decks[0].position - 1.5).abs() < 0.02);
+    std::thread::sleep(Duration::from_millis(40));
+
+    let hc_colors = perform_engine::xdjaz_spec::HOT_CUE_COLORS;
+    let wait_hc = |check: &dyn Fn(&[u8]) -> bool, label: &str| {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            let l = az.sim.lock();
+            if let Ok(items) = l.items() {
+                if let Some(item) = items.get(&(1, DataId::HotCues as u8)) {
+                    if item.payload.len() >= 52 && check(&item.payload) {
+                        return;
+                    }
+                }
+            }
+            drop(l);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("timed out waiting for {label}");
+    };
+
+    e.command(Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Set, seconds: Some(2.5) }).unwrap();
+    e.command(Command::Hotcue { deck: 0, index: 3, action: HotcueAction::Set, seconds: Some(6.125) }).unwrap();
+
+    let want_0 = [1, hc_colors[0], 0, 2, 0xf4, 0x01];
+    let want_3 = [1, hc_colors[3], 0, 6, 0x7d, 0x00];
+    wait_hc(
+        &|p| p[4..10] == want_0 && p[10..16] == [0; 6] && p[22..28] == want_3,
+        "hot cues A and D on 0x30",
+    );
+    let pos_ms = az.sim.lock().deck_time_ms(1).expect("deck 1 playhead");
+    assert!((pos_ms - 1500).abs() < 40, "0x30 update preserved playhead: {pos_ms}");
+
+    e.command(Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Clear, seconds: None }).unwrap();
+    wait_hc(
+        &|p| p[4..10] == [0; 6] && p[22..28] == want_3,
+        "hot cue A cleared on 0x30",
+    );
+
+    let t2 = Track::from_samples(clicks(120.0, 10.0), SR, Some(120.0));
+    e.load_track(0, t2, "t2").unwrap();
+    e.set_track_info(0, TrackInfo { title: "Track 2".into(), artist: "Artist".into(), ..Default::default() }).unwrap();
+    wait_hc(&|p| p[4..52].iter().all(|&b| b == 0), "all hot cues cleared on new track load");
+}
