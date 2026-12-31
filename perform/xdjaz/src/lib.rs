@@ -317,6 +317,29 @@ impl XdjAz {
         self.send(&protocol::text(deck, DataId::BpmText, &txt))
     }
 
+    /// Incrementally update a loaded deck's beat grid (`0x2f`) and moving detail waveform (`0x2e`)
+    /// without wiping the full-track overview (`0x2c`) or live `0x21` playhead, transport, or loop
+    /// state. Pass empty slices to blank the moving waveform and grid (practice mode).
+    pub fn update_detail_and_grid(
+        &mut self,
+        deck: u8,
+        detail: &[u16],
+        grid: &[(u8, u32)],
+    ) -> Result<(), Error> {
+        assert!((1..=4).contains(&deck));
+        let k = deck as usize - 1;
+        if self.tracks[k].is_none() {
+            return Ok(());
+        }
+        self.send_all(&protocol::grid(deck, grid))?;
+        self.send_all(&protocol::detail(deck, detail))?;
+        if let Some(t) = self.tracks[k].as_mut() {
+            t.detail = detail.to_vec();
+            t.grid = grid.to_vec();
+        }
+        Ok(())
+    }
+
     /// Unload a deck.
     pub fn unload(&mut self, deck: u8) -> Result<(), Error> {
         let k = deck as usize - 1;
@@ -453,6 +476,75 @@ mod tests {
             assert_eq!(l.hid_out.len(), before2 + 1, "update_bpm_text sends only one packet");
             assert_eq!(l.hid_out[before2].1[1], DataId::BpmText as u8);
             assert_eq!(l.text(1, DataId::BpmText).as_deref(), Some(""));
+        }
+    }
+
+    #[test]
+    fn practice_mode_detail_and_grid_blank_while_overview_stays_intact() {
+        let sim = sim::SimHandle::default();
+        let opener_sim = sim.clone();
+        let mut az = XdjAz::with_opener(Box::new(move || {
+            opener_sim.open().map(|t| Box::new(t) as Box<dyn Transport>)
+        }))
+        .unwrap();
+
+        let track = Track {
+            title: "Wave".into(),
+            bpm: 128.0,
+            total_ms: 10_000,
+            overview: vec![OverviewCol { color1: 0x07E0, color2: 0xFFFF, h1: 40, h2: 20, kind: 0 }; protocol::OVERVIEW_COLS],
+            detail: vec![protocol::detail_entry(7, 5, 2, 20); 1500],
+            grid: protocol::even_grid(128.0, 0.0, 10_000),
+            ..Default::default()
+        };
+        az.load(1, &track).unwrap();
+        az.set_position(1, 4_321);
+        az.send_state().unwrap();
+
+        {
+            let l = sim.lock();
+            let items = l.items().unwrap();
+            let ov = &items[&(1, DataId::Overview as u8)].payload;
+            assert_eq!(ov[0], 0x80);
+            assert!(ov[1..1 + protocol::OVERVIEW_COLS * 7].iter().any(|&b| b != 0));
+            let dt = &items[&(1, DataId::Detail as u8)].payload;
+            assert_eq!(u32::from_le_bytes(dt[..4].try_into().unwrap()), 1500);
+            let gr = &items[&(1, DataId::Grid as u8)].payload;
+            assert!(u16::from_le_bytes(gr[..2].try_into().unwrap()) > 0);
+            assert_eq!(l.deck_time_ms(1), Some(4_321));
+        }
+
+        let before = sim.lock().hid_out.len();
+        az.update_detail_and_grid(1, &[], &[]).unwrap();
+        {
+            let l = sim.lock();
+            let sent = &l.hid_out[before..];
+            assert!(
+                sent.iter().all(|(_, r)| r[1] == DataId::Grid as u8 || r[1] == DataId::Detail as u8),
+                "update_detail_and_grid must send only 0x2f and 0x2e"
+            );
+            let items = l.items().unwrap();
+            let ov = &items[&(1, DataId::Overview as u8)].payload;
+            assert_eq!(ov[0], 0x80);
+            assert!(ov[1..1 + protocol::OVERVIEW_COLS * 7].iter().any(|&b| b != 0), "overview stays intact");
+            let dt = &items[&(1, DataId::Detail as u8)].payload;
+            assert_eq!(u32::from_le_bytes(dt[..4].try_into().unwrap()), 0, "detail blanked");
+            let gr = &items[&(1, DataId::Grid as u8)].payload;
+            assert_eq!(u16::from_le_bytes(gr[..2].try_into().unwrap()), 0, "grid blanked");
+            assert_eq!(l.deck_time_ms(1), Some(4_321), "0x21 playhead unchanged");
+        }
+
+        az.update_detail_and_grid(1, &track.detail, &track.grid).unwrap();
+        {
+            let l = sim.lock();
+            let items = l.items().unwrap();
+            let ov = &items[&(1, DataId::Overview as u8)].payload;
+            assert!(ov[1..1 + protocol::OVERVIEW_COLS * 7].iter().any(|&b| b != 0), "overview stays intact");
+            let dt = &items[&(1, DataId::Detail as u8)].payload;
+            assert_eq!(u32::from_le_bytes(dt[..4].try_into().unwrap()), 1500, "detail restored");
+            let gr = &items[&(1, DataId::Grid as u8)].payload;
+            assert_eq!(u16::from_le_bytes(gr[..2].try_into().unwrap()) as usize, track.grid.len(), "grid restored");
+            assert_eq!(l.deck_time_ms(1), Some(4_321), "0x21 playhead unchanged");
         }
     }
 }

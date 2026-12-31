@@ -158,7 +158,7 @@ private extension NSMenuItem {
     private nonisolated(unsafe) var observer: NSObjectProtocol?
 
     init() {
-        super.init(title: "Practice Mode (Hide BPM)", action: #selector(toggle), keyEquivalent: "p")
+        super.init(title: "Practice Mode (Hide BPM & Scrolling Waveforms)", action: #selector(toggle), keyEquivalent: "p")
         keyEquivalentModifierMask = [.command, .shift]
         target = self
         state = PracticeMode.shared.enabled ? .on : .off

@@ -95,6 +95,7 @@ struct ShownDeck {
     art_hash: u64,
     grids_ptr: usize,
     grid_mode: u8,
+    practice: bool,
 }
 
 fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
@@ -397,18 +398,11 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             let practice = inner.az.practice_mode.load(Ordering::SeqCst);
             if practice != s.practice_mode {
                 s.practice_mode = practice;
-                let snap = inner.snapshot();
-                for d in 0..NDECK {
-                    if s.shown[d].is_some() {
-                        let ds = &snap.decks[d];
-                        let orig = if ds.local_bpm > 0.0 { ds.local_bpm } else { ds.bpm };
-                        let _ = s.az.update_bpm_text(d as u8 + 1, if practice { 0.0 } else { orig.max(0.0) as f32 });
-                    }
-                }
                 s.shown_browser = 0;
             }
             // Screens: (re)load decks whose track/metadata changed, or incrementally update only
-            // artwork (`0x33`) / beat grid (`0x2f`) without wiping live `0x21` state.
+            // artwork (`0x33`), beat grid (`0x2f`), and detail waveform (`0x2e`) without wiping
+            // live `0x21` state or the full-track overview (`0x2c`).
             let grid_snap = inner.snapshot();
             for d in 0..NDECK {
                 let (gen, status, track, info) = inner.deck_display(d);
@@ -416,7 +410,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 let mode = grid_snap.decks[d].grid_mode;
                 let (meta_hash, art_hash) = info_hashes(info.as_deref());
                 let grids_ptr = grids.as_ref().map(|g| Arc::as_ptr(g) as usize).unwrap_or(0);
-                let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode });
+                let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode, practice });
                 if s.shown[d] != want {
                     let ok = match (&track, s.shown[d], want) {
                         (Some(t), Some(prev), Some(next)) if prev.gen == next.gen && prev.meta_hash == next.meta_hash => {
@@ -429,18 +423,34 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                                     .unwrap_or(&[]);
                                 all_ok &= s.az.update_artwork(d as u8 + 1, jpeg).is_ok();
                             }
-                            if prev.grids_ptr != next.grids_ptr || prev.grid_mode != next.grid_mode {
-                                let m = if mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
-                                let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
-                                let total_ms = (t.duration() * 1000.0).round() as u32;
-                                let beats = match g {
-                                    Some(g) => grid_beats(g, total_ms),
-                                    None if t.bpm.unwrap_or(0.0) > 0.0 => {
-                                        protocol::even_grid(t.bpm.unwrap_or(0.0) as f32, (t.beat_offset * 1000.0) as f32, total_ms)
-                                    }
-                                    None => Vec::new(),
-                                };
-                                all_ok &= s.az.update_grid(d as u8 + 1, &beats).is_ok();
+                            if prev.practice != next.practice {
+                                let ds = &grid_snap.decks[d];
+                                let orig = if ds.local_bpm > 0.0 { ds.local_bpm } else { ds.bpm };
+                                all_ok &= s.az.update_bpm_text(d as u8 + 1, if practice { 0.0 } else { orig.max(0.0) as f32 }).is_ok();
+                                if practice {
+                                    all_ok &= s.az.update_detail_and_grid(d as u8 + 1, &[], &[]).is_ok();
+                                } else {
+                                    let m = if mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
+                                    let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
+                                    let az_t = az_track_grid(t, info.as_deref(), g);
+                                    all_ok &= s.az.update_detail_and_grid(d as u8 + 1, &az_t.detail, &az_t.grid).is_ok();
+                                }
+                            } else if prev.grids_ptr != next.grids_ptr || prev.grid_mode != next.grid_mode {
+                                if practice {
+                                    all_ok &= s.az.update_grid(d as u8 + 1, &[]).is_ok();
+                                } else {
+                                    let m = if mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
+                                    let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
+                                    let total_ms = (t.duration() * 1000.0).round() as u32;
+                                    let beats = match g {
+                                        Some(g) => grid_beats(g, total_ms),
+                                        None if t.bpm.unwrap_or(0.0) > 0.0 => {
+                                            protocol::even_grid(t.bpm.unwrap_or(0.0) as f32, (t.beat_offset * 1000.0) as f32, total_ms)
+                                        }
+                                        None => Vec::new(),
+                                    };
+                                    all_ok &= s.az.update_grid(d as u8 + 1, &beats).is_ok();
+                                }
                             }
                             all_ok
                         }
@@ -450,6 +460,8 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                             let mut az_t = az_track_grid(t, info.as_deref(), g);
                             if practice {
                                 az_t.bpm = 0.0;
+                                az_t.detail.clear();
+                                az_t.grid.clear();
                             }
                             s.az.load(d as u8 + 1, &az_t).is_ok()
                         }

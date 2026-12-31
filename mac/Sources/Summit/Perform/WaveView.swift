@@ -195,19 +195,23 @@ final class PerformWaveView: NSView, PerformFrameSink {
     func input(_ m: PerformModel) -> WaveInput {
         let f = m.frame?.deck(deck)
         let ui = m.decks[deck], span = PerformWaveZoom.seconds(atRate: m.laneRate(deck))
+        let hide = kind == .zoom && PracticeMode.shared.enabled
         var inp = WaveInput(kind: kind, deck: deck, d: ui, ph: m.playhead[deck], zoom: span,
                          beatOffset: f?.beatOffset ?? 0, loop: f?.loop.map { ($0.start, $0.end) },
-                         gen: m.waveGen[deck], wave: m.waveforms[deck], hover: hover, hoverX: hoverX, scale: scale)
+                         gen: m.waveGen[deck], wave: hide ? nil : m.waveforms[deck], hover: hover, hoverX: hoverX, scale: scale)
         inp.offscreen = offscreen
+        inp.hideWaveform = hide
         inp.colours = PerformWaveLook.colours
         if kind == .zoom { inp.bright = brightTarget(m) }   // [waveread] the lanes view fades towards it
-        inp.vocals = VocalRegionStore.shared.bands(uid: m.trackIDs[deck])   // [vocals] nil while toggled off
-        // [sync] Dynamic grids: the real beats (and grey lines where the grid is unsure).
-        if kind == .zoom, ui.gridDynamic, let e = m.engineForGrid {
-            e.gridBeats(deck: deck, from: m.playhead[deck] - span, to: m.playhead[deck] + span, into: &beatBuf)
-            inp.beats = beatBuf
+        if !hide {
+            inp.vocals = VocalRegionStore.shared.bands(uid: m.trackIDs[deck])   // [vocals] nil while toggled off
+            // [sync] Dynamic grids: the real beats (and grey lines where the grid is unsure).
+            if kind == .zoom, ui.gridDynamic, let e = m.engineForGrid {
+                e.gridBeats(deck: deck, from: m.playhead[deck] - span, to: m.playhead[deck] + span, into: &beatBuf)
+                inp.beats = beatBuf
+            }
+            if kind == .zoom { inp.accents = PerformAccentStore.shared.ticks(uid: m.trackIDs[deck]) }   // [accents] nil unless toggled on
         }
-        if kind == .zoom { inp.accents = PerformAccentStore.shared.ticks(uid: m.trackIDs[deck]) }   // [accents] nil unless toggled on
         return inp
     }
 
@@ -226,6 +230,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         var vocals, tables, accents: Int
         var hasWave: Bool
         var look = 0
+        var practiceMode = false
     }
 
     func laneState(_ m: PerformModel) -> LaneState {
@@ -236,7 +241,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         let d = m.decks[deck]
         return LaneState(d: d, zoom: PerformWaveZoom.seconds(atRate: m.laneRate(deck)), beatOffset: f?.beatOffset ?? 0, loopStart: l?.start ?? -1, loopEnd: l?.end ?? -1,
                          waveGen: m.waveGen[deck], vocals: Int(vr.gen), tables: PerformWaveRenderer.tablesReady, accents: Int(PerformAccentStore.shared.gen),
-                         hasWave: m.waveforms[deck] != nil, look: PerformWaveLook.gen)
+                         hasWave: m.waveforms[deck] != nil, look: PerformWaveLook.gen, practiceMode: PracticeMode.shared.enabled)
     }
 
     /// All lanes in one pass: everything under the waveforms, each lane's waveform, everything over them. Two pipeline
@@ -296,7 +301,7 @@ final class PerformWaveView: NSView, PerformFrameSink {
         var piped = false
         for l in lanes {
             let inp = l.input
-            guard let bins = r.binsBuffer(deck: inp.deck, gen: inp.gen, waveform: inp.wave, now: inp.offscreen) else { continue }
+            guard !(inp.kind == .zoom && inp.hideWaveform), let bins = r.binsBuffer(deck: inp.deck, gen: inp.gen, waveform: inp.wave, now: inp.offscreen) else { continue }
             if !piped { enc.setRenderPipelineState(r.wavePipeline); piped = true }
             let (secPerPx, tStart) = timing(inp, width: W)
             let colDur = max(1, (secPerPx * bins.bps).rounded(.up)) / bins.bps
@@ -358,6 +363,15 @@ final class PerformWaveView: NSView, PerformFrameSink {
         let accent = SIMD4<Float>(hex: PerformColors.deck[max(deck, 0) % PerformColors.deck.count])
         let pad: Float = kind == .zoom ? 0 : 2 * s
         let laneTop = pad, laneH = H - 2 * pad
+
+        // Practice Mode: blank the scrolling lane entirely (center axis only, no moving cues/grid/waveform/playhead).
+        if kind == .zoom, inp.hideWaveform {
+            let axis = laneTop + laneH / 2
+            add(0, axis - 0.5 * s, W, axis + 0.5 * s, SIMD4(1, 1, 1, 0.06))
+            swap(&rects, &under)
+            if lane.y != 0 { shift(&under, lane.y) }
+            return
+        }
 
         // Loop region (under the waveform).
         if let l = inp.loop, d.loaded {
@@ -680,6 +694,8 @@ struct WaveInput: @unchecked Sendable {
     var scale: CGFloat
     /// [perfwave] Snapshot rendering (drawn once, synchronously): zoom levels are built on the spot.
     var offscreen = false
+    /// Practice Mode hides moving zoomed lanes (waveform bars, beat grid, vocals, accents, loop, cues, playhead).
+    var hideWaveform = false
     /// [vocals] Vocal regions of the deck's track (nil = toggled off / not loaded yet).
     var vocals: [VRBand]? = nil
     /// [swcpu] An overview's still pictures: all in the unplayed or the played colours, without playhead, slip shadow and

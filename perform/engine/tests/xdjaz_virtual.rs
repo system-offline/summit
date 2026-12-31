@@ -456,3 +456,102 @@ fn virtual_az_tempo_range_flags_and_loops() {
     std::thread::sleep(Duration::from_millis(80));
     assert_eq!(az.sim.lock().deck_loop(1).map(|l| (l.0, l.1)), Some((false, 0x00)), "loop cleared in 0x21");
 }
+
+#[test]
+fn virtual_az_practice_mode_hides_and_restores_waveforms_and_bpm() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    let mut t1 = Track::from_samples(clicks(128.0, 10.0), SR, Some(128.0));
+    t1.waveform = (0..1500).flat_map(|_| [200u8, 140, 80]).collect();
+    e.load_track(0, t1, "t1").unwrap();
+    e.set_track_info(0, TrackInfo { title: "Track 1".into(), artist: "Artist".into(), key: 9 + 12, ..Default::default() })
+        .unwrap();
+    let az = VirtualAzPort::attach(&e).unwrap();
+    assert!(az.wait_live(&e, Duration::from_secs(2)), "virtual session");
+
+    let wait_detail = |deck: u8, want_count: u32, label: &str| {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            let l = az.sim.lock();
+            if let Ok(items) = l.items() {
+                if let Some(item) = items.get(&(deck, DataId::Detail as u8)) {
+                    if item.payload.len() >= 4 && u32::from_le_bytes(item.payload[..4].try_into().unwrap()) == want_count {
+                        return;
+                    }
+                }
+            }
+            drop(l);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("timed out waiting for {label}");
+    };
+
+    wait_detail(1, 1500, "initial deck 1 detail waveform");
+    {
+        let l = az.sim.lock();
+        assert!((l.deck_bpm(1).unwrap_or(0.0) - 128.0).abs() < 0.01);
+        assert_eq!(l.text(1, DataId::BpmText).as_deref(), Some("12800"));
+        let items = l.items().unwrap();
+        let ov = &items[&(1, DataId::Overview as u8)].payload;
+        assert_eq!(ov[0], 0x80);
+        assert!(ov[1..1 + perform_engine::perform_xdjaz::protocol::OVERVIEW_COLS * 7].iter().any(|&b| b != 0));
+        let gr = &items[&(1, DataId::Grid as u8)].payload;
+        assert!(u16::from_le_bytes(gr[..2].try_into().unwrap()) > 0);
+    }
+
+    let playhead_before = az.sim.lock().deck_time_ms(1).expect("deck 1 playhead");
+    e.set_xdjaz_practice_mode(true);
+    wait_detail(1, 0, "practice mode blank detail on deck 1");
+    std::thread::sleep(Duration::from_millis(40));
+    {
+        let l = az.sim.lock();
+        assert_eq!(l.deck_time_ms(1), Some(playhead_before), "0x21 playhead unchanged when enabling practice mode");
+        assert_eq!(l.deck_bpm(1), Some(0.0));
+        assert_eq!(l.text(1, DataId::BpmText).as_deref(), Some(""));
+        let items = l.items().unwrap();
+        let ov = &items[&(1, DataId::Overview as u8)].payload;
+        assert_eq!(ov[0], 0x80);
+        assert!(ov[1..1 + perform_engine::perform_xdjaz::protocol::OVERVIEW_COLS * 7].iter().any(|&b| b != 0), "overview stays visible in practice mode");
+        let dt = &items[&(1, DataId::Detail as u8)].payload;
+        assert_eq!(u32::from_le_bytes(dt[..4].try_into().unwrap()), 0);
+        let gr = &items[&(1, DataId::Grid as u8)].payload;
+        assert_eq!(u16::from_le_bytes(gr[..2].try_into().unwrap()), 0);
+    }
+
+    e.set_xdjaz_practice_mode(false);
+    wait_detail(1, 1500, "restored deck 1 detail waveform");
+    std::thread::sleep(Duration::from_millis(40));
+    {
+        let l = az.sim.lock();
+        assert_eq!(l.deck_time_ms(1), Some(playhead_before), "0x21 playhead unchanged when disabling practice mode");
+        assert!((l.deck_bpm(1).unwrap_or(0.0) - 128.0).abs() < 0.01);
+        assert_eq!(l.text(1, DataId::BpmText).as_deref(), Some("12800"));
+        let items = l.items().unwrap();
+        let ov = &items[&(1, DataId::Overview as u8)].payload;
+        assert!(ov[1..1 + perform_engine::perform_xdjaz::protocol::OVERVIEW_COLS * 7].iter().any(|&b| b != 0));
+        let gr = &items[&(1, DataId::Grid as u8)].payload;
+        assert!(u16::from_le_bytes(gr[..2].try_into().unwrap()) > 0);
+    }
+
+    // Loading a new track onto deck 2 while practice mode is active blanks immediately.
+    e.set_xdjaz_practice_mode(true);
+    wait_detail(1, 0, "practice mode re-enabled on deck 1");
+    let mut t2 = Track::from_samples(clicks(124.0, 10.0), SR, Some(124.0));
+    t2.waveform = (0..1500).flat_map(|_| [180u8, 120, 60]).collect();
+    e.load_track(1, t2, "t2").unwrap();
+    e.set_track_info(1, TrackInfo { title: "Track 2".into(), artist: "Artist".into(), key: 9 + 12, ..Default::default() })
+        .unwrap();
+    wait_detail(2, 0, "deck 2 loaded blank in practice mode");
+    std::thread::sleep(Duration::from_millis(40));
+    {
+        let l = az.sim.lock();
+        assert_eq!(l.deck_bpm(2), Some(0.0));
+        assert_eq!(l.text(2, DataId::BpmText).as_deref(), Some(""));
+        let items = l.items().unwrap();
+        let ov = &items[&(2, DataId::Overview as u8)].payload;
+        assert_eq!(ov[0], 0x80);
+        assert!(ov[1..1 + perform_engine::perform_xdjaz::protocol::OVERVIEW_COLS * 7].iter().any(|&b| b != 0), "deck 2 overview stays visible in practice mode");
+        let gr = &items[&(2, DataId::Grid as u8)].payload;
+        assert_eq!(u16::from_le_bytes(gr[..2].try_into().unwrap()), 0);
+    }
+}

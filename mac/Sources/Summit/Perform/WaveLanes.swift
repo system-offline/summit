@@ -68,6 +68,9 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
             }
         }
         layerContentsRedrawPolicy = .never
+        NoteObservers.of(self).on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.redraw() }
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 

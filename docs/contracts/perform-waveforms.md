@@ -26,6 +26,7 @@
 - Dragging a playing zoomed waveform grabs immediately past `1.5` pt of movement or after `0.06` s hold without moving (ADR-0003).
 - `PerformWaveGrab` guarantees `.jogTouch(down: false)` on mouse-up, `Esc`, window resign, or button-release watchdog so a deck never stays held.
 - No overview still renders occur during steady playback when cues, loops, and zoom do not change.
+- Practice Mode (`PracticeMode.shared.enabled`) hides `.zoom` scrolling lanes (waveform columns, beat grid, bar numbers, vocal bands, accent ticks, loop regions, track edges, dim overlay, cues, hot cues, slip shadow, and playhead) while keeping cached GPU mipmaps intact and keeping `.overview` full-track waveforms visible and working normally; toggling posts `PracticeMode.changedNotification` to redraw zoomed lanes immediately even when paused.
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ContractLatencyTests`

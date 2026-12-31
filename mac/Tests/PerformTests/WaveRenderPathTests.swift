@@ -135,6 +135,53 @@ import Testing
         } when: { busy }
     }
 
+    @Test func practiceModeHidesZoomedWaveformOnlyAndKeepsOverview() throws {
+        let r = try #require(PerformWaveRenderer.shared)
+        let w = 240, h = 64
+        let loudBins = Data(repeating: 220, count: 150 * 20 * 3)
+        let wave = Waveform(binsPerSecond: 150, bytes: loudBins)
+        var d = PerformDeckUI()
+        d.status = .ready
+        d.duration = 20.0
+        d.bpm = 128.0
+        d.cuePoint = 10.0
+        d.hotcues[0] = 10.5
+
+        func nonClearCount(_ data: Data, hex: UInt32, skipY: ClosedRange<Int>) -> Int {
+            let b0 = UInt8(hex & 0xFF), g0 = UInt8((hex >> 8) & 0xFF), r0 = UInt8((hex >> 16) & 0xFF)
+            var count = 0
+            data.withUnsafeBytes { raw in
+                let p = raw.bindMemory(to: UInt8.self)
+                for y in 0..<h where !skipY.contains(y) {
+                    for x in 0..<w {
+                        let o = (y * w + x) * 4
+                        if p[o] != b0 || p[o + 1] != g0 || p[o + 2] != r0 { count += 1 }
+                    }
+                }
+            }
+            return count
+        }
+
+        // Zoomed lane: normal shows waveform/grid/cues/playhead; Practice Mode hides everything except the center axis.
+        var zoomInp = WaveInput(kind: .zoom, deck: 0, d: d, ph: 10.0, zoom: 8.0, beatOffset: 0.0,
+                                loop: (8.0, 12.0), gen: 999_001, wave: wave, hover: false, hoverX: nil, scale: 1)
+        zoomInp.offscreen = true
+        zoomInp.colours = .blended
+        let zoomNormal = try #require(PerformWaveView.pixels(r, [WaveLane(input: zoomInp, y: 0, height: Float(h))], width: w, height: h))
+        zoomInp.hideWaveform = true
+        let zoomHidden = try #require(PerformWaveView.pixels(r, [WaveLane(input: zoomInp, y: 0, height: Float(h))], width: w, height: h))
+        #expect(nonClearCount(zoomNormal, hex: PerformColors.lane, skipY: 30...34) > 100, "zoom normal expected waveform/grid pixels")
+        #expect(nonClearCount(zoomHidden, hex: PerformColors.lane, skipY: 30...34) == 0, "zoom Practice Mode expected blank lane")
+
+        // Overview lane: stays visible and normal in Practice Mode (hideWaveform is false for .overview).
+        var ovInp = WaveInput(kind: .overview, deck: 0, d: d, ph: 10.0, zoom: 8.0, beatOffset: 0.0,
+                              loop: nil, gen: 999_001, wave: wave, hover: false, hoverX: nil, scale: 1)
+        ovInp.offscreen = true
+        ovInp.colours = .blended
+        let ovNormal = try #require(PerformWaveView.pixels(r, [WaveLane(input: ovInp, y: 0, height: Float(h))], width: w, height: h))
+        #expect(nonClearCount(ovNormal, hex: PerformColors.bg, skipY: (h - 4)...(h - 1)) > 100, "overview stays visible in Practice Mode")
+    }
+
     static func wav() -> String {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("perfwave-\(getpid()).wav")
         if FileManager.default.fileExists(atPath: url.path) { return url.path }

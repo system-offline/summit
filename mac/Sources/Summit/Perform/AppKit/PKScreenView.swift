@@ -787,6 +787,9 @@ import SwiftUI
         messageBack.actions = border.actions
         messageBack.isHidden = true
         registerForDraggedTypes([TrackDrag.pasteboardType])
+        NoteObservers.of(self).on(PracticeMode.changedNotification, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -809,6 +812,7 @@ import SwiftUI
             else if let e = m.deckErrors[d], deck.status == .error { msgKind = 2; message.set(PerfS.wouldntPlay(e), color: PKColor.danger, font: PKFont.body(12)) }
             else if m.loadingIDs[d] != nil || deck.status == .loading { msgKind = 3; message.set(PerfS.loading, color: PKColor.muted, font: PKFont.body(12)) }
             else if deck.status == .empty { msgKind = 2; message.set(PerfS.emptyDeckHint, color: PKColor.muted, font: PKFont.body(12)) }
+            else if PracticeMode.shared.enabled { msgKind = 2; message.set("Scrolling waveforms hidden (Practice Mode)", color: PKColor.faint, font: PKFont.body(11)) }
             else { msgKind = 0 }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
