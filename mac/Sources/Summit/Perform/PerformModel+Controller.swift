@@ -10,6 +10,11 @@ import SummitKit
 /// What the browser pane exposes to the controller: its rows in order and the selection.
 @MainActor
 struct PerformBrowserHook {
+    /// Stable identity of the browser surface (so multiple windows/tabs can register simultaneously).
+    var id: ObjectIdentifier = ObjectIdentifier(PerformBrowserHook.defaultID)
+    private static let defaultID = NSObject()
+    /// True while this browser surface is actually visible on screen (not hidden or veiled).
+    var isVisible: () -> Bool = { true }
     /// Visible rows, in order (track ids).
     var rows: () -> [String]
     /// Selected ids.
@@ -22,6 +27,8 @@ struct PerformBrowserHook {
     var selectRow: (Int) -> Void
     /// BACK in the list: clears the search. False: there was nothing to clear.
     var back: () -> Bool
+    /// Called when the XDJ-AZ transitions live while this hook is active.
+    var onAzLive: () -> Void = {}
 }
 
 extension PerformModel {
@@ -56,6 +63,41 @@ extension PerformModel {
         }
     }
 
+    // MARK: browser hooks (multi-window / multi-tab safe)
+
+    func registerBrowserHook(_ hook: PerformBrowserHook, claim: Bool) {
+        browserHooks.removeAll { $0.id == hook.id }
+        if claim || browserHooks.isEmpty {
+            browserHooks.insert(hook, at: 0)
+        } else if let firstVisible = browserHooks.firstIndex(where: { $0.isVisible() }) {
+            browserHooks.insert(hook, at: firstVisible + 1)
+        } else {
+            browserHooks.insert(hook, at: 0)
+        }
+    }
+
+    func unregisterBrowserHook(id: ObjectIdentifier) {
+        browserHooks.removeAll { $0.id == id }
+    }
+
+    func activeBrowserHook() -> PerformBrowserHook? {
+        browserHooks.first { $0.isVisible() } ?? browserHooks.first
+    }
+
+    func isControllerBrowser(_ id: ObjectIdentifier) -> Bool {
+        activeBrowserHook()?.id == id
+    }
+
+    func hasVisibleBrowserSelection(excluding id: ObjectIdentifier? = nil) -> Bool {
+        for hook in browserHooks where hook.id != id && hook.isVisible() {
+            let sel = hook.selection()
+            if !sel.isEmpty && hook.rows().contains(where: sel.contains) {
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: controller requests
 
     func pollControllerEvents() {
@@ -88,10 +130,12 @@ extension PerformModel {
         case .instantDouble(let d, let from):
             adoptDouble(d, from: from)
         case .browse(let delta):
-            guard let hook = browserHook else { return }
+            guard let hook = activeBrowserHook() else { return }
             let rows = hook.rows()
             guard !rows.isEmpty else { return }
-            let i = hook.row() ?? browserSelectionFirst().flatMap { rows.firstIndex(of: $0) } ?? (delta > 0 ? -1 : rows.count)
+            let sel = hook.selection()
+            let ownSelected = sel.isEmpty ? nil : rows.firstIndex { sel.contains($0) }
+            let i = hook.row() ?? ownSelected ?? (delta > 0 ? -1 : rows.count)
             hook.selectRow(min(max(i + delta, 0), rows.count - 1))
         case .pickup(let control, let deck, let hardware):
             CtlPickups.shared.set(control, deck, hardware)
@@ -109,11 +153,21 @@ extension PerformModel {
         }
     }
 
-    private func browserSelectionFirst() -> String? {
-        guard let hook = browserHook else { return nil }
-        let sel = hook.selection()
-        guard !sel.isEmpty else { return nil }
-        return hook.rows().first { sel.contains($0) }   // (one that a search hides isn't loaded: the user can't see it)
+    private func selectedBrowserHook() -> (hook: PerformBrowserHook, id: String)? {
+        let visible = browserHooks.filter { $0.isVisible() }
+        let ordered = visible.isEmpty ? browserHooks : visible
+        for hook in ordered {
+            let sel = hook.selection()
+            guard !sel.isEmpty else { continue }
+            if let hit = hook.rows().first(where: { sel.contains($0) }) {   // (one that a search hides isn't loaded: the user can't see it)
+                return (hook, hit)
+            }
+        }
+        return nil
+    }
+
+    func browserSelectionFirst() -> String? {
+        selectedBrowserHook()?.id
     }
 
     // MARK: instant doubles

@@ -520,20 +520,39 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     // MARK: lifecycle
 
     private var started = false
+    private weak var observedWindow: NSWindow?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else { return }
+        if let old = observedWindow {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: old)
+            observedWindow = nil
+        }
+        guard let w = window else {
+            model.unregisterBrowserHook(id: ObjectIdentifier(self))
+            return
+        }
+        observedWindow = w
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowDidBecomeKey),
+            name: NSWindow.didBecomeKeyNotification,
+            object: w
+        )
         // [warmups] Put in hidden (a sliced / ahead build): the first refresh in a run-loop turn of its own.
         if Prewarm.enabled, isHiddenOrVeiled { scheduleRefresh() } else { refresh() }
         // [sw-bugs] A pane built ahead (hidden) must not take the controller's LOAD / browse from the list on screen:
         // Lighting's, built at idle after launch, did. The shown one takes it (`takeController`).
         // Until any list has been shown, Perform's (also when Lighting's was built first).
-        if !isHiddenOrVeiled { takeController() } else if !Self.controllerListShown, recordsLaunch || model.browserHook == nil { installHook() }
+        if !isHiddenOrVeiled { takeController() } else if !Self.controllerListShown, recordsLaunch || model.browserHooks.isEmpty { installHook(claim: model.browserHooks.isEmpty) }
         prewarmSearch()
         if !started, let library {
             started = true
             Task { await PerformShiftStore.shared.runDemo(model, library) }
         }
+    }
+
+    @objc private func handleWindowDidBecomeKey() {
+        takeController(force: false)
     }
 
     /// The first focus of the search field builds the window's field editor, TextKit's caches for the font and the
@@ -773,7 +792,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let emptyKey = showEmpty ? "\(app.coreFailed)|\(state.appliedQuery)|\(state.tagFilter.isActive)|\(state.onlyPairs)|\(state.onlyShift)|\(state.onlyMatches)|\(state.onlyNext ? nextEmptyKey : "")|\(editable != nil)|\(state.source.key)" : ""
         if emptyKey != lastEmptyKey { lastEmptyKey = emptyKey; setEmpty(showEmpty ? emptyView(editable: editable) : nil) }
         _ = TagsUI.shared.store?.revision
-        if model.az?.live == true {
+        if model.az?.live == true && model.isControllerBrowser(ObjectIdentifier(self)) {
             pushXdjAzBrowser(rows: rows)
         }
     }
@@ -786,7 +805,10 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let playingMask = (0..<PerformModel.maxDecks).reduce(0) { acc, d in acc | (model.decks[d].playing ? (1 << d) : 0) }
         return PerformBrowserTable(
             rows: rows, selectionRows: state.selectionRows, showIndex: state.isPlaylist || state.onlyShift || state.onlyNext, reorderable: canReorder, acceptsDrops: editable != nil,
-            selection: Binding(get: { state.selection }, set: { state.selection = $0 }),
+            selection: Binding(get: { state.selection }, set: { [weak self] sel in
+                state.selection = sel
+                if !sel.isEmpty { self?.takeController(force: true) }
+            }),
             sort: Binding(get: { state.sort }, set: { state.sort = $0 }),
             match: match, onDeck: model.trackIDs, genres: model.genres,
             onActivate: { [playOnActivate] in model.loadToFreeDeck($0.id, play: playOnActivate) },
@@ -1177,41 +1199,60 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
                                    referenceBPM: model.matchReference?.bpm), from: tags)
     }
 
+    private func ownRows() -> [String] {
+        guard let library, let playlists else { return [] }
+        let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
+        return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
+    }
+
+    private func hasVisibleSelection() -> Bool {
+        let sel = state.selection
+        guard !sel.isEmpty else { return false }
+        return ownRows().contains(where: sel.contains)
+    }
+
     /// [sw-bugs] The controller's LOAD, browse and TRACK SEARCH act on this list (its screen or tab was just shown).
-    func takeController() {
+    func takeController(force: Bool = false) {
         guard window != nil, !isHiddenOrVeiled else { return }
         Self.controllerListShown = true
-        installHook()
+        let id = ObjectIdentifier(self)
+        let shouldClaim = force || hasVisibleSelection() || !model.hasVisibleBrowserSelection(excluding: id)
+        installHook(claim: shouldClaim)
+        if shouldClaim, model.az?.live == true {
+            azBrowserKey = nil
+            if let rows = rowsShown {
+                pushXdjAzBrowser(rows: rows)
+            }
+        }
     }
     private static var controllerListShown = false
 
-    private func installHook() {
-        PerformBrowserState.current = state
-        let state = self.state, model = self.model
-        guard let library, let playlists else { return }
-        model.onAzLiveChanged = { [weak self] in
-            guard let self else { return }
-            self.azBrowserKey = nil
-            if let rows = self.rowsShown {
-                self.pushXdjAzBrowser(rows: rows)
-            } else {
-                self.refresh()
-            }
+    private func installHook(claim: Bool = true) {
+        if recordsLaunch || PerformBrowserState.current == nil {
+            PerformBrowserState.current = state
         }
-        model.browserHook = PerformBrowserHook(
-            rows: { [state, library, playlists, model] in
-                let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
-                return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
+        guard library != nil, playlists != nil else { return }
+        let state = self.state
+        let hook = PerformBrowserHook(
+            id: ObjectIdentifier(self),
+            isVisible: { [weak self] in
+                guard let self else { return false }
+                return self.window != nil && !self.isHiddenOrVeiled
             },
+            rows: { [weak self] in self?.ownRows() ?? [] },
             selection: { [state] in state.selection },
             select: { [weak self, state] id in self?.controllerRow = nil; state.selection = [id]; self?.reveal(id) },
             row: { [weak self, state] in
-                guard let self, let (row, id) = self.controllerRow, state.selection == [id], self.hookRows().indices.contains(row), self.hookRows()[row] == id else { return nil }
+                guard let self, let (row, id) = self.controllerRow, state.selection == [id] else { return nil }
+                let rows = self.ownRows()
+                guard rows.indices.contains(row), rows[row] == id else { return nil }
                 return row
             },
             selectRow: { [weak self, state] row in
-                guard let self, self.hookRows().indices.contains(row) else { return }
-                let id = self.hookRows()[row]
+                guard let self else { return }
+                let rows = self.ownRows()
+                guard rows.indices.contains(row) else { return }
+                let id = rows[row]
                 self.controllerRow = (row, id)
                 state.selection = [id]
                 self.reveal(id, row: row)
@@ -1221,7 +1262,17 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
                 state.setQuery("")
                 self?.search.text = ""
                 return true
+            },
+            onAzLive: { [weak self] in
+                guard let self else { return }
+                self.azBrowserKey = nil
+                if let rows = self.rowsShown {
+                    self.pushXdjAzBrowser(rows: rows)
+                } else {
+                    self.refresh()
+                }
             })
+        model.registerBrowserHook(hook, claim: claim)
     }
     /// The row the controller's knob picked last (a song that is in the list twice has two).
     private var controllerRow: (row: Int, id: String)?

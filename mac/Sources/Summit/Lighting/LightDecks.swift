@@ -62,7 +62,9 @@ struct LightDisplayLinkHost: NSViewRepresentable {
         }
         @MainActor private func claimIfFree() {
             let m = PerformModel.shared
-            guard window != nil, active, m.engine != nil, !m.isDriving || m.drivingView == nil else { return }
+            guard window != nil, active, m.engine != nil,
+                  window?.occlusionState.contains(.visible) == true || FrameDriver.useTimer else { return }
+            guard !m.isDrivingVisibly || m.drivingView == nil else { return }
             m.attachDisplay(self)
             attached = true
         }

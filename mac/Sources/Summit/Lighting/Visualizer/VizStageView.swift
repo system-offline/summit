@@ -42,6 +42,7 @@ final class VizStageView: NSView {
     private var labelLayers: [CATextLayer] = []
     private var lastLabelPose: VizCameraPose?
     private var labelTimer: Timer?
+    private var releaseTimer: Timer?
     /// [uifix] Frames per second at most (nil = the display's rate). The Lighting screen's demo preview runs slowly
     /// while lighting is off: it still moves, at a fraction of the cost.
     var frameRateCap: Float? {
@@ -84,6 +85,7 @@ final class VizStageView: NSView {
 
     deinit {
         link?.invalidate()
+        releaseTimer?.invalidate()
         if let o = occlusionObserver { NotificationCenter.default.removeObserver(o) }
     }
 
@@ -128,7 +130,14 @@ final class VizStageView: NSView {
     override func viewDidHide() { super.viewDidHide(); updateRunning() }
     override func viewDidUnhide() { super.viewDidUnhide(); updateRunning() }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); updateSize() }
-    override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); updateSize() }
+    override func setFrameSize(_ s: NSSize) {
+        let old = bounds.size
+        super.setFrameSize(s)
+        updateSize()
+        if (old.width <= 1 || old.height <= 1) != (bounds.width <= 1 || bounds.height <= 1) {
+            updateRunning()
+        }
+    }
 
     private var isVisibleOnScreen: Bool {
         guard let w = window, !isHiddenOrVeiled, bounds.width > 1, bounds.height > 1 else { return false }
@@ -161,6 +170,8 @@ final class VizStageView: NSView {
         guard !offscreen else { return }
         let run = source != nil && isVisibleOnScreen
         if run {
+            releaseTimer?.invalidate()
+            releaseTimer = nil
             guard let r = ensureRenderer(), let l = metalLayer else { return }
             l.device = r.device
             if link == nil {
@@ -180,12 +191,26 @@ final class VizStageView: NSView {
             link?.isPaused = true
             renderer?.stats.pause()
             stopLabels()
-            if let r = renderer { VizRenderThread.shared.perform { r.releaseTargets() } }
+            // Debounce GPU target release so transient occlusion blips do not flash black or thrash allocations.
+            if releaseTimer == nil, renderer != nil {
+                let t = Timer(timeInterval: 1.5, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.releaseTimer = nil
+                        guard !self.isVisibleOnScreen, let r = self.renderer else { return }
+                        VizRenderThread.shared.perform { r.releaseTargets() }
+                    }
+                }
+                RunLoop.main.add(t, forMode: .common)
+                releaseTimer = t
+            }
         }
     }
 
     /// Everything off: display link gone, renderer (pipelines, scene, textures) released.
     private func teardown() {
+        releaseTimer?.invalidate()
+        releaseTimer = nil
         link?.invalidate()
         link = nil
         driver = nil

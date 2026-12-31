@@ -28,7 +28,7 @@
 - Stale queued `mouseDown` events older than `0.15` s are dropped at `PKKey` and `PKPad` so clicks never accumulate and replay; `mouseUp` always releases held controls (ADR-0003).
 - `PKDeckStatusTag` width and `onAirBar` height (`3` pt) remain constant across `CUED` / `ON AIR` / `PLAYING` transitions.
 - `PKDeckView.refresh()` gates `needsLayout = true` behind `LayoutKey` so visual-only state flips (`playing`, `onAir`, `atCue`, `pfl`, `synced`, `slip`, `quantize`, `keylock`) trigger `0` whole-deck relayouts.
-- `PerformModel.load` passes `ready.loadGen` to `sendTrackInfo` so track metadata and incremental artwork updates match the newly loaded deck generation (see `hardware-controllers.md`).
+- `PerformModel.load` passes `ready.loadGen` to `sendTrackInfo` so track metadata and incremental artwork updates match the newly loaded deck generation (see `hardware-controllers.md`), and `PerformModel.isDrivingVisibly` lets detached Lighting share the frame driver when Perform's window is occluded (see `lighting-dmx.md`). `PerformModel.browserHooks` keeps browser panes registered in MRU order for controller `LOAD` (see `perform-browser.md`).
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ContractLatencyTests`

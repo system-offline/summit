@@ -33,6 +33,8 @@
 - `LBuildButton` stays one overloaded button with its `0.35` s tap-vs-hold `Timer.scheduledTimer` threshold (`ADR-0006`).
 - Every timer and deferral in scope carries an inline `// ADR-0006` or `// ADR-0010` citation: `0.9` s color-set poll, `0.5` s pad status poll, `0.012` to `0.057` s transition/prebuild deferrals, and `0.12` s resize settle debounces.
 - `LPadsBox` and `LColourSetBox` invalidate their repeating timers whenever lighting is off or the screen is inactive.
+- `ShellWindows` never parks a window's `contentView` to a blank placeholder on `NSWindow.didChangeOcclusionStateNotification` (parking happens only on miniaturize or main-window close; `didDeminiaturize`, `didBecomeMain`, `didExpose`, `didBecomeKey`, and visible occlusion notifications outside `testMode` always unpark). `VizStageView` updates running state whenever width or height crosses `1` pt and debounces GPU `releaseTargets()` by `1.5` s on pause so transient occlusion flips never flash black.
+- `LightDisplayLinkHost` gates on `PerformModel.isDrivingVisibly` (not just `isDriving`) and `window?.occlusionState.contains(.visible) == true || FrameDriver.useTimer` so a separated Lighting window keeps driving deck updates when the main Perform window is occluded, and `PerformDisplayLinkHost` re-claims on visible occlusion changes.
 - Note: `LFlatButton` (used by Blackout in `LPadsBox`) currently fires on `mouseUp` and is tracked separately from `LPadButton`.
 
 ## Fitness Test

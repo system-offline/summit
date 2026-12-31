@@ -37,7 +37,8 @@
 - `canReorder` is disabled while computing, sorted, filtered by query, or narrowed by `onlyMatches`, `onlyShift`, or `onlyNext`.
 - Filtering uses the shared `TrackFilter` + `TagStore.filter` contract (`ADR-0011`), and popovers obey `FramedPopover` latency rules (`ADR-0005`).
 - `BrowserTable` auto-scroll runs at `1/120` s only during active drag operations.
-- `pushXdjAzBrowser` deduplicates by window/selection key (`azBrowserKey`) and cancels in-flight artwork fetches when selection changes so fast scrolling never stalls the main thread or sends stale thumbnails.
+- `pushXdjAzBrowser` deduplicates by window/selection key (`azBrowserKey`), cancels in-flight artwork fetches when selection changes, and pushes only from the active controller browser (`model.isControllerBrowser(ObjectIdentifier(self))`). Each `PerformBrowserHook` carries its own `onAzLive` callback so secondary panes registering with `claim: false` never clobber the active pane's reconnect push.
+- `PerformModel` keeps registered `PerformBrowserHook` entries in MRU order (`browserHooks`) with visibility checks (`isVisible`). Controller `LOAD` prefers the most recently active visible browser whose selection appears in its visible `rows()` (so an empty or filtered-out pane never blocks a valid selection elsewhere). `BROWSE` operates strictly on the active hook's own rows/selection, `hook.row`/`selectRow` index their own pane's rows, `LightShowsTableController` guards `scroll.window != nil && !scroll.isHiddenOrVeiled`, and `PerformBrowserPaneView` only writes `PerformBrowserState.current` when `recordsLaunch || current == nil` so `registerAsCurrent: false` preserves Perform's state for `mixInPerform`.
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ResponsivenessTests`

@@ -359,10 +359,19 @@ final class PerformModel {
     @ObservationIgnored private(set) var waveforms: [Waveform?] = Array(repeating: nil, count: PerformModel.maxDecks)
     @ObservationIgnored private(set) var waveGen: [UInt64] = Array(repeating: 0, count: PerformModel.maxDecks)
     @ObservationIgnored private var smoothers = Array(repeating: PlayheadSmoother(), count: PerformModel.maxDecks)
-    /// [xdjaz] The browser's rows / selection for LOAD, TRACK SEARCH and browse (set by the browser pane).
-    @ObservationIgnored var browserHook: PerformBrowserHook?
-    /// [xdjaz] Called when the XDJ-AZ transitions into live Software Control mode so the active browser pushes immediately.
-    @ObservationIgnored var onAzLiveChanged: (() -> Void)?
+    /// [xdjaz] Registered browser panes in MRU order (Perform + Lighting windows/tabs can coexist).
+    @ObservationIgnored var browserHooks: [PerformBrowserHook] = []
+    /// Active browser hook for LOAD, TRACK SEARCH, and browse (compat wrapper over `browserHooks`).
+    var browserHook: PerformBrowserHook? {
+        get { activeBrowserHook() }
+        set {
+            if let h = newValue {
+                registerBrowserHook(h, claim: true)
+            } else {
+                browserHooks.removeAll()
+            }
+        }
+    }
     @ObservationIgnored private var eventPoll = 0
     @ObservationIgnored private var sinks: [PerformWeakSink] = []
     @ObservationIgnored private var driver: FrameDriver?
@@ -700,6 +709,7 @@ final class PerformModel {
     }
 
     var isDriving: Bool { driver?.isRunning == true }
+    var isDrivingVisibly: Bool { driver?.isRunning == true && driver?.hidden == false }
 
     func addSink(_ s: PerformFrameSink) {
         sinks.removeAll { $0.value == nil || $0.value === s }
@@ -1099,7 +1109,7 @@ final class PerformModel {
                     if az.live { CtlPads.shared.follow(az: az.padMode) }
                     if becameLive {
                         if self.deckCount < 4 { self.deckCount = 4 }
-                        self.onAzLiveChanged?()
+                        self.activeBrowserHook()?.onAzLive()
                     }
                 }
             }

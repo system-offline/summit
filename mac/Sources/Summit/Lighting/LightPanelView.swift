@@ -199,7 +199,7 @@ import SwiftUI
     private func makePane() {
         guard browserPane == nil, madePane == nil else { return }
         // [aklower] Perform's AppKit browser pane (no playlists list here: the menu above picks the list)
-        let pane = PerformBrowserPaneView(model: PerformModel.shared, state: browserState)
+        let pane = PerformBrowserPaneView(model: PerformModel.shared, state: browserState, registerAsCurrent: false)
         pane.launchLabel = "lighting panel pane"
         pane.sidebarShown = false
         pane.showsTitle = false   // as before (showTitle: false): the playlist menu above names the list
@@ -296,11 +296,25 @@ import SwiftUI
         if let st = pixelStage, st.shown != isPixels { st.shown = isPixels }
         rig?.away(!isRig)
         for v in [browserHeader, browserLine, browserPane] as [NSView?] { v?.isHidden = !isTracks }
-        browserPane?.takeController()   // [sw-bugs] nothing while the tab or the screen is hidden
+        if isTracks {
+            shows.releaseController()
+            browserPane?.takeController()   // [sw-bugs] nothing while the tab or the screen is hidden
+        } else if isShows {
+            shows.takeController()
+        } else {
+            shows.releaseController()
+        }
         needsLayout = true
     }
-    /// [sw-bugs] Lighting was shown: the controller browses its track list (when that tab is up).
-    func screenShown() { browserPane?.takeController() }
+    /// [sw-bugs] Lighting was shown: the controller browses the active list tab.
+    func screenShown() {
+        let current = shownSide ?? side
+        if current == "shows" {
+            shows.takeController()
+        } else if isTracks(current) {
+            browserPane?.takeController()
+        }
+    }
 
     override func layout() {
         super.layout()

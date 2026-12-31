@@ -420,7 +420,10 @@ struct PerformBrowserPane: View {
     @Environment(LibraryStore.self) private var library
     @Environment(PlaylistStore.self) private var playlists
     @Environment(AppModel.self) private var app
+    @Environment(\.screenActive) private var screenActive
     @FocusState private var searchFocus: Bool
+    @State private var hookToken = HookToken()
+    private final class HookToken { var active = true }
 
     private var match: PerformMatchRef? {
         model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
@@ -477,7 +480,29 @@ struct PerformBrowserPane: View {
             Hairline()
             footer(rows.count, editable: editable, canReorder: canReorder)
         }
-        .onAppear(perform: installHook)   // [xdjaz]
+        .onAppear {
+            hookToken.active = screenActive
+            let id = ObjectIdentifier(hookToken)
+            let hasValidSel = !state.selection.isEmpty && ownRows().contains(where: state.selection.contains)
+            installHook(claim: hookToken.active && (hasValidSel || !model.hasVisibleBrowserSelection(excluding: id)))
+        }   // [xdjaz]
+        .onChange(of: screenActive) { _, on in
+            hookToken.active = on
+            if on {
+                let id = ObjectIdentifier(hookToken)
+                let hasValidSel = !state.selection.isEmpty && ownRows().contains(where: state.selection.contains)
+                installHook(claim: hasValidSel || !model.hasVisibleBrowserSelection(excluding: id))
+            }
+        }
+        .onChange(of: state.selection) { _, sel in
+            if hookToken.active && !sel.isEmpty && ownRows().contains(where: sel.contains) {
+                installHook(claim: true)
+            }
+        }
+        .onDisappear {
+            hookToken.active = false
+            model.unregisterBrowserHook(id: ObjectIdentifier(hookToken))
+        }
         // [shift-match] Recompute shift matches when the reference, the options or the library change.
         .task(id: shiftRef.map { shift.query(for: $0, revision: library.revision) }) {
             try? await Task.sleep(for: .milliseconds(60))
@@ -646,10 +671,20 @@ struct PerformBrowserPane: View {
         .frame(height: 26)
     }
 
+    private func ownRows() -> [String] {
+        let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
+        return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
+    }
+
     /// [xdjaz] Lets the controller's LOAD / TRACK SEARCH / browse use this list.
-    private func installHook() {
-        PerformBrowserState.current = state   // [perf100k] tests reach the browser on screen
-        model.browserHook = PerformBrowserHook(
+    private func installHook(claim: Bool = true) {
+        if claim && PerformBrowserState.current == nil {
+            PerformBrowserState.current = state   // [perf100k] tests reach the browser on screen
+        }
+        let hookToken = self.hookToken
+        let hook = PerformBrowserHook(
+            id: ObjectIdentifier(hookToken),
+            isVisible: { [hookToken] in hookToken.active },
             rows: { [state, library, playlists, model] in
                 let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
                 return state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
@@ -657,14 +692,17 @@ struct PerformBrowserPane: View {
             selection: { [state] in state.selection },
             select: { [state] id in state.selection = [id] },
             row: { nil },
-            selectRow: { [state, model] row in
-                if let r = model.browserHook?.rows(), r.indices.contains(row) { state.selection = [r[row]] }
+            selectRow: { [state, library, playlists, model] row in
+                let m = model.matchReference.map { PerformMatchRef(bpm: $0.bpm.map { ($0 * 2).rounded() / 2 }, key: $0.key) }
+                let rows = state.rowIDs(state.rows(library, playlists, genres: model.genres, match: m))
+                if rows.indices.contains(row) { state.selection = [rows[row]] }
             },
             back: { [state] in
                 guard !state.query.isEmpty else { return false }
                 state.setQuery("")
                 return true
             })
+        model.registerBrowserHook(hook, claim: claim)
     }
 
     private func orderedSelection() -> [String] {

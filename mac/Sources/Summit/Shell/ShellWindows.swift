@@ -9,7 +9,8 @@ import SwiftUI
 // window only has its own Router, pinned to its screen. A screen is shown in one window at a time (screens keep their
 // state in shared models): navigating to a detached screen brings its window forward instead. Open windows, their
 // frames and displays (and full screen) are restored at launch. Hidden content costs nothing: a closed window drops
-// its content, a miniaturised or fully hidden one parks it (its Metal views and display links stop).
+// its content, and a miniaturised window (or closed main window) parks it. Occlusion changes never swap `contentView`
+// because VizStageView, FrameDriver, and PerformWaveClock pause themselves while occluded.
 
 /// What a detached window shows.
 enum ShellWindowKind: Hashable, Codable {
@@ -88,11 +89,10 @@ final class ShellWindows {
     private(set) var entries: [ShellWindowEntry] = []
     /// The Summit window the user last worked in (nil = the main window): toasts and sheets show there.
     private(set) var activeID: UUID?
-    /// Content parked while its window is closed, miniaturised or hidden (window number → host view).
+    /// Content parked while its window is miniaturised (or the main window is closed): window -> host view.
     @ObservationIgnored private var parked: [ObjectIdentifier: (host: NSView, placeholder: NSView)] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var watching: [ObjectIdentifier: [NSObjectProtocol]] = [:]
-    @ObservationIgnored private var hiddenTimers: [ObjectIdentifier: Timer] = [:]
     @ObservationIgnored private var terminating = false
     @ObservationIgnored private var restoring = false
     let store: UserDefaults?
@@ -341,6 +341,7 @@ final class ShellWindows {
         let nc = NotificationCenter.default
         let id = ObjectIdentifier(w)
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                     NSWindow.didBecomeMainNotification, NSWindow.didExposeNotification,
                      NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification] {
             watching[id, default: []].append(nc.addObserver(forName: name, object: w, queue: .main) { [weak self, weak w] n in
                 MainActor.assumeIsolated {
@@ -354,31 +355,20 @@ final class ShellWindows {
     private func unwatch(_ w: NSWindow) {
         parked[ObjectIdentifier(w)] = nil
         watching.removeValue(forKey: ObjectIdentifier(w))?.forEach(NotificationCenter.default.removeObserver)
-        hiddenTimers.removeValue(forKey: ObjectIdentifier(w))?.invalidate()
     }
 
     private func windowStateChanged(_ w: NSWindow, _ name: Notification.Name) {
         switch name {
         case NSWindow.didMiniaturizeNotification: park(w)
-        case NSWindow.didDeminiaturizeNotification: unpark(w)
+        case NSWindow.didDeminiaturizeNotification, NSWindow.didBecomeMainNotification, NSWindow.didExposeNotification:
+            unpark(w)
         case NSWindow.willCloseNotification: if w === main { park(w) }
         case NSWindow.didChangeOcclusionStateNotification:
-            guard !testMode else { return }   // test windows are invisible by design
-            let id = ObjectIdentifier(w)
-            hiddenTimers.removeValue(forKey: id)?.invalidate()
+            // Never swap contentView for a blank placeholder on occlusion notifications: macOS can emit
+            // transient/stale occlusion flips on multi-window or multi-display setups, and VizStageView /
+            // FrameDriver / PerformWaveClock already pause themselves while occluded.
+            guard !testMode else { return }
             if w.occlusionState.contains(.visible) { unpark(w) }
-            else {
-                // Fully hidden (behind other windows, another Space, app hidden): park after a moment.
-                let t = Timer(timeInterval: 1.5, repeats: false) { [weak self, weak w] _ in
-                    MainActor.assumeIsolated {
-                        guard let self, let w else { return }
-                        self.hiddenTimers[ObjectIdentifier(w)] = nil
-                        if !w.occlusionState.contains(.visible) { self.park(w) }
-                    }
-                }
-                RunLoop.main.add(t, forMode: .common)
-                hiddenTimers[id] = t
-            }
         default: break
         }
     }
@@ -398,7 +388,6 @@ final class ShellWindows {
 
     func unpark(_ w: NSWindow) {
         let id = ObjectIdentifier(w)
-        hiddenTimers.removeValue(forKey: id)?.invalidate()
         guard let p = parked.removeValue(forKey: id), w.contentView === p.placeholder else { return }
         p.host.frame = p.placeholder.frame
         w.contentView = p.host

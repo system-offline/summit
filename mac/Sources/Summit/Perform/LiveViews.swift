@@ -384,9 +384,31 @@ struct PerformDisplayLinkHost: NSViewRepresentable {
     final class HostView: NSView {
         weak var model: PerformModel?
         var active = true
+        private weak var observedWindow: NSWindow?
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if let old = observedWindow {
+                NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: old)
+                observedWindow = nil
+            }
+            if let w = window {
+                observedWindow = w
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(occlusionChanged),
+                    name: NSWindow.didChangeOcclusionStateNotification,
+                    object: w
+                )
+            }
             MainActor.assumeIsolated { follow() }
+        }
+        @objc private func occlusionChanged() {
+            guard let w = window, active, w.occlusionState.contains(.visible),
+                  model?.isDrivingVisibly == false else { return }
+            follow()
         }
         /// Drive frames while in a window and active; let go (only if we are the driver) otherwise.
         func follow() {

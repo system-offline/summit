@@ -45,6 +45,54 @@ struct LightShowsTable: NSViewRepresentable {
         var lastVersion = -1
         var centered = false
         private var m: LightModel { LightModel.shared }
+        private var hookRegistered = false
+
+        deinit {
+            let id = ObjectIdentifier(self)
+            Task { @MainActor in PerformModel.shared.unregisterBrowserHook(id: id) }
+        }
+
+        func takeController(force: Bool = false) {
+            guard scroll.window != nil, !scroll.isHiddenOrVeiled else { return }
+            let model = PerformModel.shared
+            let id = ObjectIdentifier(self)
+            let hasSel = LightModel.shared.selectedID.map(ids.contains) == true
+            let claim = force || hasSel || !model.hasVisibleBrowserSelection(excluding: id)
+            let hook = PerformBrowserHook(
+                id: id,
+                isVisible: { [weak self] in
+                    guard let self else { return false }
+                    return self.scroll.window != nil && !self.scroll.isHiddenOrVeiled
+                },
+                rows: { [weak self] in self?.ids ?? [] },
+                selection: { LightModel.shared.selectedID.map { [$0] } ?? [] },
+                select: { [weak self] tid in
+                    guard let self else { return }
+                    LightModel.shared.selectedID = tid
+                    if let r = self.ids.firstIndex(of: tid) { self.center(r) }
+                    self.refreshVisible()
+                },
+                row: { [weak self] in
+                    guard let self, let sid = LightModel.shared.selectedID else { return nil }
+                    return self.ids.firstIndex(of: sid)
+                },
+                selectRow: { [weak self] r in
+                    guard let self, self.ids.indices.contains(r) else { return }
+                    LightModel.shared.selectedID = self.ids[r]
+                    self.center(r)
+                    self.refreshVisible()
+                },
+                back: { false }
+            )
+            hookRegistered = true
+            model.registerBrowserHook(hook, claim: claim)
+        }
+
+        func releaseController() {
+            guard hookRegistered else { return }
+            hookRegistered = false
+            PerformModel.shared.unregisterBrowserHook(id: ObjectIdentifier(self))
+        }
 
         override init() {
             super.init()
@@ -150,6 +198,7 @@ struct LightShowsTable: NSViewRepresentable {
             let t = table
             guard rows.indices.contains(t.clickedRow) else { return }
             m.selectedID = rows[t.clickedRow].id
+            takeController(force: true)
         }
 
         @objc func doubleClick() {
