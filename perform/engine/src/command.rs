@@ -10,6 +10,9 @@ pub enum JogMode {
     Seek,
     /// Vinyl-mode paused platter rotation: moves playhead silently without CDJ 75 Hz stutter.
     SilentScrub,
+    /// Playing/previewing outer-ring pitch bend only. No-op if the deck is paused when processed
+    /// on the audio thread (prevents stale-snapshot ticks after Hot Cue/Cue release from buzzing).
+    PitchBend,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -531,7 +531,13 @@ impl AzMapper {
         let pad_u8 = pad as u8;
         let up = self.take_pad_hold(deck, pad_u8).or_else(|| self.take_pad_hold(deck ^ 2, pad_u8));
         match (up, press) {
-            (Some(c), false) => (vec![c], Some("pad: let go".into())),
+            (Some(c), false) => {
+                if let Command::Hotcue { deck: d, .. } = c {
+                    self.paused_jog_acc[d as usize] = 0.0;
+                    self.paused_jog_at[d as usize] = 0.0;
+                }
+                (vec![c], Some("pad: let go".into()))
+            }
             (up, _) => {
                 let (mut v, note) = self.map_message(msg, snap);
                 let mut prior = Vec::new();
@@ -916,6 +922,8 @@ impl AzMapper {
                     };
                 }
                 if off == 0x00 && pad < 8 && !press {
+                    self.paused_jog_acc[i] = 0.0;
+                    self.paused_jog_at[i] = 0.0;
                     return one(Command::Hotcue { deck, index: pad as u8, action: HotcueAction::Release, seconds: None });
                 }
                 if !press {
@@ -927,6 +935,8 @@ impl AzMapper {
                 let ds = &snap.decks[deck as usize];
                 match off {
                     0x00 => {
+                        self.paused_jog_acc[i] = 0.0;
+                        self.paused_jog_at[i] = 0.0;
                         let set = !ds.hotcues[pad].is_nan();
                         let action = if set { HotcueAction::Trigger } else { HotcueAction::Set };
                         one(Command::Hotcue { deck, index: pad as u8, action, seconds: None })
@@ -1045,7 +1055,7 @@ impl AzMapper {
                         }
                         self.paused_jog_acc[i] = 0.0;
                         self.paused_jog_at[i] = 0.0;
-                        one(Command::Jog { deck, delta: step, mode: JogMode::Nudge })
+                        one(Command::Jog { deck, delta: step, mode: JogMode::PitchBend })
                     }
                     // By how far it turns, as on every controller, and never on a deck that plays (as the needle search).
                     0x29 if snap.decks[i].playing && !NEEDLE_WHILE_PLAYING => none("shift + jog: pause first to search"),
@@ -1699,15 +1709,15 @@ mod tests {
         s.decks[0].playing = true;
         let mut m = AzMapper::new();
         let k = ENGINE_TICKS_PER_REV / JOG_TICKS_PER_REV;
-        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x41]), vec![Command::Jog { deck: 0, delta: k, mode: JogMode::Nudge }]);
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x41]), vec![Command::Jog { deck: 0, delta: k, mode: JogMode::PitchBend }]);
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x20, 0x7F]), vec![Command::JogTouch { deck: 0, down: true }]);
         assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x3F]), vec![Command::Jog { deck: 0, delta: -k, mode: JogMode::Scratch }]);
-        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x21, 0x42]), vec![Command::Jog { deck: 0, delta: 2.0 * k, mode: JogMode::Nudge }]);
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x21, 0x42]), vec![Command::Jog { deck: 0, delta: 2.0 * k, mode: JogMode::PitchBend }]);
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x20, 0x00]), vec![Command::JogTouch { deck: 0, down: false }]);
         // VINYL off: top plate bends, touch ignored
         assert!(cmds(&mut m, &s, &[0x90, 0x12, 0x7F]).is_empty());
         assert!(cmds(&mut m, &s, &[0x90, 0x20, 0x7F]).is_empty());
-        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x41]), vec![Command::Jog { deck: 0, delta: k, mode: JogMode::Nudge }]);
+        assert_eq!(cmds(&mut m, &s, &[0xB0, 0x22, 0x41]), vec![Command::Jog { deck: 0, delta: k, mode: JogMode::PitchBend }]);
         // VINYL pressed with the hand on the platter: the deck is let go at once, and again when the hand leaves
         assert_eq!(cmds(&mut m, &s, &[0x90, 0x20, 0x00]), vec![Command::JogTouch { deck: 0, down: false }]);
         assert!(cmds(&mut m, &s, &[0x90, 0x12, 0x7F]).is_empty(), "on again");

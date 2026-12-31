@@ -36,6 +36,7 @@
 - Master true-peak limiter holds `CEILING_DB = -1.0` dBTP (`MARGIN_DB = 0.2` dB detector margin); auto-gain targets `TARGET_LUFS = -11.0` LUFS (`BOOST_OVER_DB = 4.0` dB max dynamic peak overage when limiter is on), paired with Perform's `-6.0` dB default headroom pad (ADR-0001).
 - `Heard` ring entries are spaced by at least `STEP_S = 0.0025` s covering `MAX_LATENCY_S = 3.0` s with `GLIDE = 0.1`; audio and sync never read `heard` (ADR-0007).
 - `DeckSnap.stutter_count` is a monotonic per-deck counter incremented in `Deck::paused_audition` without locks or allocations (not reset on track reload) so diagnostic deltas never underflow.
+- `JogMode::PitchBend` only bends playing or previewing decks (or trims active loop boundaries / exits backspin) and is a strict no-op when paused so stale-snapshot jog ticks after Hot Cue/Cue release or Pause never trigger `paused_audition`. `JogMode::Scratch` never falls through to `paused_audition` when paused and untouched.
 
 ## Fitness Test
 - `cargo test --offline -p perform_engine --test audit_mixer --test audit_deck_transport --test audit_fx --test keylock_stagger --test scratch_clicks`

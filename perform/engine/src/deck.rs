@@ -1676,7 +1676,7 @@ impl Deck {
         let per_tick = JOG_SECONDS_PER_REV / JOG_TICKS_PER_REV * self.sr;
         // Loop In/Out Adjust: turning the jog wheel trims the selected loop boundary.
         if let (Some(adj), Some((s, e))) = (self.loop_adjust, self.loop_) {
-            if matches!(mode, JogMode::Scratch | JogMode::Nudge | JogMode::SilentScrub) {
+            if matches!(mode, JogMode::Scratch | JogMode::Nudge | JogMode::SilentScrub | JogMode::PitchBend) {
                 let shift = delta * per_tick;
                 let end_max = self.frames();
                 let (ns, ne) = match adj {
@@ -1736,8 +1736,6 @@ impl Deck {
                     self.record_jog_burst(dpos);
                 } else if self.playing || self.preview {
                     self.nudge(delta);
-                } else {
-                    paused_audition(self, delta);
                 }
             }
             JogMode::SilentScrub => {
@@ -1783,6 +1781,19 @@ impl Deck {
                     self.nudge(delta);
                 } else if !self.playing && !self.preview && !self.scratch {
                     paused_audition(self, delta);
+                }
+            }
+            JogMode::PitchBend => {
+                if self.backspin {
+                    if delta > 0.0 {
+                        self.exit_backspin(false);
+                    } else if delta < 0.0 {
+                        self.record_jog_burst(delta * per_tick);
+                    }
+                } else if !self.scratch && self.post_release_nudge_guard_s > 0.0 {
+                    // Ignore stray residual tick right after releasing a scratch.
+                } else if (self.playing || self.preview) && !self.scratch {
+                    self.nudge(delta);
                 }
             }
             JogMode::Seek => {
