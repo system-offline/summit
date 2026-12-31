@@ -41,7 +41,7 @@ SUMMIT_PERFORM_OUTPUT=null SUMMIT_PERFORM_VOLUME=0 ~/summit-wt/.bin/heavy cargo 
 - `perform/xdjaz/src/protocol.rs` (`large_art`, `hot_cues`)
 - `perform/engine/tests/formal_interleavings.rs` (mirrored contract only for `perform/engine/src/xdjaz.rs` `gen` guard and `PerformModel.sendTrackInfo` `clearArtworkFirst` rules)
 
-**Last confirmed sync commit:** `pending-commit`
+**Last confirmed sync commit:** `5e4fa676`
 
 ## Triage and Maintenance
 
