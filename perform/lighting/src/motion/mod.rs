@@ -434,26 +434,27 @@ impl MotionFx {
         let mut f = MotionFx::new(shape, 4.0);
         match shape {
             Shape::PingPong => {
-                f.width = 0.14;
+                f.width = 0.26;
                 f.tail = 0.75;
             }
             Shape::Bounce => {
-                f.width = 0.12;
-                f.tail = 0.3;
+                f.width = 0.24;
+                f.tail = 0.35;
             }
             Shape::Comet => {
                 f.period = 2.0;
+                f.width = 0.26;
                 f.tail = 1.0;
             }
             Shape::CentreOut => {
-                f.duty = 0.75;
+                f.duty = 0.90;
                 f.tail = 0.75;
-                f.width = 0.16;
+                f.width = 0.26;
             }
             Shape::OutsideIn => {
-                f.duty = 0.75;
+                f.duty = 0.90;
                 f.tail = 0.5;
-                f.width = 0.16;
+                f.width = 0.26;
             }
             Shape::Wave => {
                 f.period = 4.0;
@@ -915,7 +916,15 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             }
             let zone = ((s * 2.999).floor() as usize).min(2);
             let step = (((ph / d) * 3.0).floor() as usize).min(2);
-            (if zone == step { 1.0 } else { 0.0 }, cyc)
+            let prev = (step + 2) % 3;
+            let lv = if zone == step {
+                1.0
+            } else if zone == prev && fx.tail > 0.0 {
+                0.55
+            } else {
+                0.0
+            };
+            (lv, cyc)
         }
         Shape::Quartet => {
             if !plays(cyc) || ph >= d {
@@ -923,7 +932,15 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             }
             let zone = ((s * 3.999).floor() as usize).min(3);
             let step = (((ph / d) * 4.0).floor() as usize).min(3);
-            (if zone == step { 1.0 } else { 0.0 }, cyc)
+            let prev = (step + 3) % 4;
+            let lv = if zone == step {
+                1.0
+            } else if zone == prev && fx.tail > 0.0 {
+                0.55
+            } else {
+                0.0
+            };
+            (lv, cyc)
         }
         Shape::PairLadder => {
             if !plays(cyc) || ph >= d {
@@ -1089,7 +1106,15 @@ fn field(fx: &MotionFx, tb: f64, s: f32) -> (f32, i64) {
             }
             let zone = ((s * 2.999).floor() as usize).min(2);
             let step = (((ph / d) * 3.0).floor() as usize).min(2);
-            (if zone == step { 1.0 } else { 0.0 }, cyc)
+            let prev = (step + 2) % 3;
+            let lv = if zone == step {
+                1.0
+            } else if zone == prev && fx.tail > 0.0 {
+                0.55
+            } else {
+                0.0
+            };
+            (lv, cyc)
         }
         Shape::PulseBurst => {
             if !plays(cyc) || ph >= d {

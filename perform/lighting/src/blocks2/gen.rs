@@ -741,6 +741,11 @@ fn ganzfeld(cx: &mut Ctx, show: &mut Show) {
         };
         replace(show, cx.primary, a0, a1, vec![mk(start, end)]);
         replace(show, cx.secondary, a0, a1, vec![mk(start, end)]);
+        for ti in 0..show.tracks.len() {
+            if show.tracks[ti].group == "all" {
+                replace(show, Some(ti), a0, a1, vec![]);
+            }
+        }
         carry = Some(end);
         let de = delta_e(start, end);
         let text = format!(

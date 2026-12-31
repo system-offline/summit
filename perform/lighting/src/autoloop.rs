@@ -44,7 +44,7 @@ pub fn autoloop(name: &str) -> Show {
             for (i, p) in pal.iter().enumerate() {
                 let t = i as f64 * 8.0;
                 w.push(cue(t, t + 8.0, p[0], Some(Effect::Alternate { colors: p.to_vec(), every_beats: 1.0 })));
-                b.push(cue(t, t + 8.0, p[1], Some(Effect::Pulse { every_beats: 1.0, decay: 0.7, min: 0.15, spread: 0.0 })));
+                b.push(cue(t, t + 8.0, p[1], Some(Effect::Pulse { every_beats: 1.0, decay: 0.7, min: 0.35, spread: 0.0 })));
             }
             s.tracks.push(GroupTrack { group: "wedges".into(), cues: w });
             s.tracks.push(GroupTrack { group: "bars".into(), cues: b });
@@ -54,11 +54,11 @@ pub fn autoloop(name: &str) -> Show {
             // slow rainbow wash, 16 bars per cycle, gentle breathing on bars
             let mut s = base("smooth", 64.0);
             let mut c = cue(0.0, 64.0, BLUE, Some(Effect::Rainbow { cycle_beats: 64.0, spread: 0.05 }));
-            c.intensity = 0.8;
+            c.intensity = 0.95;
             s.tracks.push(GroupTrack { group: "all".into(), cues: vec![c] });
             s.tracks.push(GroupTrack {
                 group: "bars".into(),
-                cues: vec![cue(0.0, 64.0, PURPLE, Some(Effect::Pulse { every_beats: 4.0, decay: 1.0, min: 0.3, spread: 0.1 }))],
+                cues: vec![cue(0.0, 64.0, PURPLE, Some(Effect::Pulse { every_beats: 4.0, decay: 1.0, min: 0.45, spread: 0.1 }))],
             });
             s
         }
@@ -68,7 +68,7 @@ pub fn autoloop(name: &str) -> Show {
             let mut w = vec![];
             for (i, c) in pal.iter().enumerate() {
                 let t = i as f64 * 4.0;
-                w.push(cue(t, t + 4.0, *c, Some(Effect::Sparkle { every_beats: 0.5, density: 0.4 })));
+                w.push(cue(t, t + 4.0, *c, Some(Effect::Sparkle { every_beats: 0.5, density: 0.65 })));
             }
             s.tracks.push(GroupTrack { group: "all".into(), cues: w });
             s
@@ -82,7 +82,7 @@ pub fn autoloop(name: &str) -> Show {
             for (i, p) in pal.iter().enumerate() {
                 let t = i as f64 * 8.0;
                 w.push(cue(t, t + 8.0, p[0], Some(Effect::Chase { colors: p.to_vec(), step_beats: 1.0, spread: 1.0, direction: Direction::Forward, fade: 0.3 })));
-                b.push(cue(t, t + 8.0, p[1], Some(Effect::Run { step_beats: 0.5, direction: Direction::PingPong, tail: 1.5, floor: 0.1 })));
+                b.push(cue(t, t + 8.0, p[1], Some(Effect::Run { step_beats: 0.5, direction: Direction::PingPong, tail: 1.5, floor: 0.28 })));
             }
             s.tracks.push(GroupTrack { group: "wedges".into(), cues: w });
             s.tracks.push(GroupTrack { group: "bars".into(), cues: b });

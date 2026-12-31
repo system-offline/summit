@@ -203,8 +203,13 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                         fx.delay *= en.period;
                         fx.spread *= en.spread;
                         if fx.shape != crate::motion::Shape::ColourSweep && !is_bars {
-                            fx.floor = (fx.floor + en.floor).min(0.6);
+                            fx.floor = (fx.floor + en.floor).min(0.20);
                         }
+                    }
+                    if is_bars {
+                        fx.floor = 0.0;
+                    } else {
+                        fx.floor = fx.floor.min(0.20);
                     }
                     let calm = lounge_shape(fx.shape);
                     if calm != fx.shape {
@@ -247,6 +252,7 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                     }
                     fx.speed_beats = fx.speed_beats.max(2.0);
                     fx.density *= 0.5;
+                    fx.floor = fx.floor.min(0.08);
                 }
                 Some(Effect::Sweep(fx)) => {
                     if derive {
@@ -255,6 +261,7 @@ pub fn apply(show: &mut Show, en: &Energy, derive: bool) {
                         fx.every_beats *= en.period;
                     }
                     fx.step_beats = fx.step_beats.max(2.0);
+                    fx.floor = fx.floor.min(0.18);
                 }
                 // masks over a dark look show their own colour at their own level (white, full):
                 // with the narrower moves of a Low show that would be the brightest thing in it

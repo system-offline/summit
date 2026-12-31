@@ -13,6 +13,7 @@
 //!   fingerprint) and resolves the Low of a show in hand; [`live`] is the renderer's side (the
 //!   global level, the crossfade between the variants); [`measure`] is the test's ruler.
 
+pub mod boost;
 pub mod live;
 pub mod measure;
 pub mod soften;

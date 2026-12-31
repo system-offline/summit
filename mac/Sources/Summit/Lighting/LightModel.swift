@@ -51,16 +51,16 @@ enum LightOutputChoice: Equatable, Sendable {
 struct LightGenParams: Codable, Equatable, Sendable {
     var style = "club"
     var seed: UInt64 = 1
-    var intensity: Double = 0.85
+    var intensity: Double = 1.0
     var palette = "auto"
-    var colour_variety: Double = 0.5
-    var strobe: Double = 0.5
-    var movement: Double = 0.6
+    var colour_variety: Double = 0.65
+    var strobe: Double = 0.75
+    var movement: Double = 0.8
     var chase_speed: Double = 1
     var blackout_before_drop = true
-    var dark_intro = true
+    var dark_intro = false
     /// Builds into drops: 0 = simple chase + end strobe … 1 = 16-bar builds (generate.rs `build_drama`).
-    var build_drama: Double = 0.6
+    var build_drama: Double = 0.8
     /// [pixels] pixel-bar patterns (generate.rs `GenParams.pixels`): negative = the style's default.
     var pixels = LightPixelStyle()
     /// [spatial] the Pixel effects switch (LightSpatial.swift), remembered across styles.

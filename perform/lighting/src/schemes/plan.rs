@@ -479,19 +479,18 @@ impl SchemePlan {
         if self.reference {
             let d = Color::BLACK;
             if s.id.starts_with("pair:") {
-                // Curated 1 main + 1 secondary club pair: main owns the room (~75-85% of lit
-                // fixtures) while secondary surfaces cleanly on bars, drop accents, alternate
-                // phrases and pixel bars without ever introducing a 3rd hue.
+                // Curated 1 main + 1 secondary club pair: keep main dominant (>=60%) with secondary
+                // visibly surfacing on contrast/answer slots and zero black dead-slots.
                 return match ch.kind {
                     SectionKind::Drop | SectionKind::Chorus => {
-                        if odd { [b.target, d, c.target] } else { [b.target, c.target, c.target] }
+                        if odd { [b.target, c.target, c.target] } else { [b.target, b.target, c.target] }
                     }
                     SectionKind::Verse | SectionKind::Other | SectionKind::Bridge => {
-                        if odd { [b.target, c.target, b.target] } else { [b.target, d, c.target] }
+                        if odd { [b.target, c.target, b.target] } else { [b.target, b.target, c.target] }
                     }
-                    SectionKind::Build => [b.target, d, c.target],
+                    SectionKind::Build => [b.target, c.target, b.target],
                     _ => {
-                        if odd { [b.target, d, c.target] } else { [b.target, d, b.target] }
+                        if odd { [b.target, c.target, b.target] } else { [b.target, b.target, b.target] }
                     }
                 };
             }

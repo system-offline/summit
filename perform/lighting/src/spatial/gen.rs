@@ -297,16 +297,17 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
         let mut whys: Vec<String> = vec![];
         // ---- wedges
         if sp.pair_sweeps {
-            let level = wl.map(|x| x.1).unwrap_or(0.8).max(0.35);
+            let level = wl.map(|x| x.1).unwrap_or(0.8).max(0.55);
             let stepped = if inward { Family::PairsIn } else { Family::PairsOut };
             let cue = match var {
                 Var::Build => {
                     let mut f = SweepFx::preset(stepped);
                     f.step_beats = if e - s >= 16.0 { 1.0 } else { 0.5 };
                     f.accel = if e - s >= 32.0 { 2 } else { 1 };
-                    f.tail = 1.5;
+                    f.tail = 2.0;
+                    f.floor = 0.26;
                     f.colors = answer.clone();
-                    let mut c = super::sweep_cue(s, e, c0, level.max(0.55) * 0.8, f);
+                    let mut c = super::sweep_cue(s, e, c0, level.max(0.62) * 0.85, f);
                     c.intensity_to = Some(level.max(0.85).min(1.0));
                     whys.push(format!("mirror sweeps: pairs {} on the beat, {}", if inward { "outside → in" } else { "inside → out" }, if e - s >= 32.0 { "twice as fast for the last half, four times for the last quarter" } else { "twice as fast for the last half" }));
                     Some(c)
@@ -318,7 +319,6 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                             Family::Chevron3,
                             Family::FramePulse,
                             if inward { Family::PairsOut } else { Family::PairsIn },
-                            Family::SideColumns,
                             Family::Sides,
                             Family::OddEven,
                         ];
@@ -328,47 +328,46 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                     };
                     let mut f = SweepFx::preset(fam);
                     f.step_beats = if esc { 0.5 } else { 1.0 };
-                    f.tail = if matches!(fam, Family::Sides | Family::OddEven | Family::FramePulse) { 0.0 } else if esc { 0.25 } else { 0.5 };
-                    f.floor = 0.0;
+                    f.tail = if matches!(fam, Family::Sides | Family::OddEven | Family::FramePulse) { 0.5 } else { 1.5 };
+                    f.floor = 0.44;
                     f.colors = answer.clone();
                     whys.push(if esc {
                         format!("mirror sweeps, escalated: stepped {} on 8ths", fam.name().0.to_lowercase())
                     } else {
                         format!("mirror sweeps: stepped {} on the beat", fam.name().0.to_lowercase())
                     });
-                    Some(super::sweep_cue(s, e, c0, level.max(0.8), f))
+                    Some(super::sweep_cue(s, e, c0, level.max(0.90), f))
                 }
                 Var::Statement if e - s >= 16.0 => {
                     let mut f = SweepFx::preset(stepped);
                     f.sweep_beats = 4.0;
-                    f.every_beats = 8.0;
+                    f.every_beats = 0.0;
                     f.tail = 2.5;
+                    f.floor = 0.30;
                     f.colors = answer.clone();
-                    let mut c = super::sweep_cue(s, e, c0, (level * 0.8).max(0.35), f);
+                    let mut c = super::sweep_cue(s, e, c0, level.max(0.72), f);
                     if last {
                         c.intensity_to = Some(0.0);
                     }
-                    whys.push(format!("mirror sweeps: one sparse sweep {} over a bar, every two bars", if inward { "outside → in" } else { "inside → out" }));
+                    whys.push(format!("mirror sweeps: continuous sweep {} over a bar", if inward { "outside → in" } else { "inside → out" }));
                     Some(c)
                 }
                 Var::Groove if p.movement >= 0.55 && kicks >= 2.0 && e - s >= 32.0 => {
                     let dir_roll = h(seed, 30 + si as u64);
-                    let fam = if dir_roll < 0.25 {
+                    let fam = if dir_roll < 0.30 {
                         Family::Chase
-                    } else if dir_roll < 0.50 {
+                    } else if dir_roll < 0.60 {
                         Family::Bounce
-                    } else if inward {
-                        Family::SideColumns
                     } else {
                         Family::Chevron3
                     };
                     let mut f = SweepFx::preset(fam);
-                    f.step_beats = if p.movement >= 0.75 { 2.0 } else { 4.0 };
-                    f.tail = if matches!(fam, Family::Chase | Family::Bounce) { 0.5 } else { 0.0 };
-                    f.floor = 0.0;
+                    f.step_beats = if p.movement >= 0.75 { 1.0 } else { 2.0 };
+                    f.tail = if matches!(fam, Family::Chase | Family::Bounce) { 1.5 } else { 1.0 };
+                    f.floor = 0.36;
                     f.colors = if answer.is_empty() { vec![] } else { answer.clone() };
                     whys.push(format!("groove sweep: {} every {} beats", fam.name().0.to_lowercase(), f.step_beats));
-                    Some(super::sweep_cue(s, e, c0, level, f))
+                    Some(super::sweep_cue(s, e, c0, level.max(0.82), f))
                 }
                 _ => None,
             };
@@ -397,14 +396,14 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
                 }
             }
             fx.colors = pal;
-            fx.floor = 0.0;
+            fx.floor = 0.22;
             fx.seed = (seed as u32).wrapping_mul(97).wrapping_add(si as u32);
             let level = match var {
                 Var::Drop | Var::Escalated => 1.0,
                 Var::Build => 0.9,
-                Var::Groove => 0.75,
-                Var::Statement => 0.55,
-            } * (0.6 + 0.4 * sec.energy)
+                Var::Groove => 0.85,
+                Var::Statement => 0.72,
+            } * (0.72 + 0.28 * sec.energy)
                 * master;
             let text = format!("pixel bars ({}): {why}", idea_name(lang));
             for &(s, e) in &spans {

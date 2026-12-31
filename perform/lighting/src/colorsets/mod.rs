@@ -326,15 +326,20 @@ impl Mapping {
             for c in &tr.cues {
                 let len = (c.end - c.start).max(0.0);
                 let lvl = c.intensity.max(c.intensity_to.unwrap_or(0.0)) as f64;
-                let mut add = |col: Color| {
-                    if let Some(f) = family(col).filter(|f| *f < 12) {
-                        w[f as usize] += len * lvl;
-                    }
-                };
-                add(c.color);
-                if let Some(e) = &c.effect {
+                if let Some(f) = family(c.color).filter(|f| *f < 12) {
+                    w[f as usize] += len * lvl;
+                } else if let Some(e) = &c.effect {
                     if let Ok(v) = serde_json::to_value(e) {
-                        each_color(&v, &mut |x| add(x));
+                        let mut eff_cols = Vec::new();
+                        each_color(&v, &mut |x| eff_cols.push(x));
+                        if !eff_cols.is_empty() {
+                            let share = len * lvl / eff_cols.len() as f64;
+                            for col in eff_cols {
+                                if let Some(f) = family(col).filter(|f| *f < 12) {
+                                    w[f as usize] += share;
+                                }
+                            }
+                        }
                     }
                 }
             }

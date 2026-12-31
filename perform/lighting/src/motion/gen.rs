@@ -537,47 +537,39 @@ impl Director {
                 (Move::Wave, 0.9 * w_smooth),
                 (Move::Fill, 0.7 * w_smooth),
                 (Move::DiagonalSlash, 0.95 * w_sharp),
-                (Move::ScanBeam, 0.9 * w_sharp),
                 (Move::TriadStep, 0.8 * w_sharp),
-                (Move::SideColumns, 0.7),
-                (Move::LowFloor, 0.65),
-                (Move::MatrixGrid, 0.7),
                 (Move::CrossX, 0.65 * w_sharp),
+                (Move::Chevron3, 0.65),
+                (Move::ColourSweep, 0.6),
             ],
             S::CentreOut => vec![
                 (Move::CentreOut, 0.95),
                 (Move::PairLadder, 0.9),
                 (Move::Chevron3, 0.85),
                 (Move::Mirror, 0.65),
-                (Move::MatrixGrid, 0.8),
-                (Move::LowFloor, 0.75),
-                (Move::SideColumns, 0.75),
                 (Move::VerticalJets, 0.7),
                 (Move::ExpandCut, 0.65),
                 (Move::PingPong, 0.95 * w_smooth),
                 (Move::Comet, 0.85),
                 (Move::Wave, 0.8 * w_smooth),
                 (Move::Fill, 0.6 * w_smooth),
-                (Move::ScanBeam, 0.75 * w_sharp),
                 (Move::DiagonalSlash, 0.75 * w_sharp),
                 (Move::TriadStep, 0.6 * w_sharp),
+                (Move::CrossX, 0.6 * w_sharp),
             ],
             S::EdgesIn => vec![
                 (Move::OutsideIn, 0.95),
                 (Move::PairDrop, 0.9),
                 (Move::Mirror, 0.75),
-                (Move::SideColumns, 0.85),
                 (Move::Chevron3, 0.8),
                 (Move::ConvergeFlash, 0.7),
-                (Move::MatrixGrid, 0.7),
-                (Move::LowFloor, 0.65),
                 (Move::PingPong, 0.95 * w_smooth),
                 (Move::Comet, 0.85),
                 (Move::Wave, 0.8 * w_smooth),
                 (Move::Fill, 0.6 * w_smooth),
-                (Move::ScanBeam, 0.75 * w_sharp),
                 (Move::DiagonalSlash, 0.75 * w_sharp),
                 (Move::TriadStep, 0.6 * w_sharp),
+                (Move::CrossX, 0.6 * w_sharp),
             ],
         };
         // High-impact drop opening pools (always bright & energetic on phrase 0, never ultra-dark)
@@ -593,7 +585,8 @@ impl Director {
                 (Move::CentreOut, 0.7),
                 (Move::PairLadder, 0.85),
                 (Move::Diamond, 0.85),
-                (Move::ScanBeam, 0.7),
+                (Move::Chevron3, 0.8),
+                (Move::ExpandCut, 0.8),
             ],
             S::CentreOut => vec![
                 (Move::CentreOut, 1.0),
@@ -604,8 +597,8 @@ impl Director {
                 (Move::ExpandCut, 0.95),
                 (Move::Quartet, 0.9),
                 (Move::CrossX, 0.85),
-                (Move::MatrixGrid, 0.85),
                 (Move::Mirror, 0.7),
+                (Move::Fill, 0.65),
             ],
             S::EdgesIn => vec![
                 (Move::OutsideIn, 1.0),
@@ -617,14 +610,13 @@ impl Director {
                 (Move::Quartet, 0.9),
                 (Move::VerticalJets, 0.9),
                 (Move::Diamond, 0.85),
-                (Move::MatrixGrid, 0.8),
+                (Move::CrossX, 0.75),
             ],
         };
-        // Drop 2 & Drop 3 escalation pools: crisp Dog Blood geometric & industrial patterns
+        // Drop 2 & Drop 3 escalation pools: crisp full-stage kinetic & geometric patterns
         let drop_esc: Vec<(Move, f32)> = vec![
             (Move::DiagonalSlash, 1.1),
             (Move::VerticalJets, 1.1),
-            (Move::MatrixGrid, 1.05),
             (Move::CrossX, 1.05),
             (Move::Diamond, 1.0),
             (Move::Quartet, 1.0),
@@ -634,28 +626,25 @@ impl Director {
             (Move::ConvergeFlash, 0.95),
             (Move::ExpandCut, 0.95),
             (Move::TriadStep, 0.9),
-            (Move::Shutter, 0.75),
-            (Move::StutterGate, 0.7),
-            (Move::DoubleTap, 0.65),
-            (Move::ScanBeam, 0.7),
             (Move::CentreOut, 0.8),
             (Move::OutsideIn, 0.8),
             (Move::Mirror, 0.75),
-            (Move::PingPong, 0.65),
-            (Move::Comet, 0.65),
+            (Move::PingPong, 0.75),
+            (Move::Comet, 0.75),
+            (Move::Fill, 0.65),
         ];
-        // Spacious, clean calm/intro/break/outro pool (>= 50% dark stage)
+        // Bright full-stage intro/break/outro pool (no dark-stage monoliths in high-energy sets)
         let calm_pool: [(Move, f32); 10] = [
-            (Move::LowFloor, 1.0),
-            (Move::SideColumns, 0.95),
-            (Move::Wave, 0.9),
-            (Move::Fill, 0.75),
-            (Move::ScanBeam, 0.85),
-            (Move::PulseBurst, 0.8),
-            (Move::BoothCore, 0.7),
-            (Move::UpperWall, 0.65),
-            (Move::PingPong, 0.5),
-            (Move::Mirror, 0.45),
+            (Move::Wave, 1.0),
+            (Move::Fill, 0.95),
+            (Move::PingPong, 0.9),
+            (Move::Mirror, 0.85),
+            (Move::CentreOut, 0.8),
+            (Move::OutsideIn, 0.8),
+            (Move::Chevron3, 0.7),
+            (Move::Quartet, 0.65),
+            (Move::Diamond, 0.65),
+            (Move::ColourSweep, 0.8),
         ];
         let any: Vec<(Move, f32)> = [
             Move::PingPong,
@@ -725,14 +714,10 @@ impl Director {
         rest.extend(drop_esc.iter().map(|(m, w)| (*m, 0.7 * w)));
         rest.push((Move::FramePulse, 0.5));
         rest.push((Move::BackbeatSnap, 0.5));
-        rest.push((Move::HalfTimeHammer, 0.45));
-        rest.push((Move::PulseBurst, 0.55));
-        rest.push((Move::UpperWall, 0.4));
-        rest.push((Move::LowFloor, 0.45));
+        rest.push((Move::ColourSweep, 0.5));
         if !alternating {
             rest.push((Move::SplitWall, 0.08));
             rest.push((Move::OddEvenColumns, 0.06));
-            rest.push((Move::CornerStab, 0.08));
         }
         // the bounce is an accent, not a staple: only as the occasional answer
         rest.push((Move::Bounce, 0.15));
@@ -1006,12 +991,13 @@ impl Director {
                 // Syncopated bass lock only answers on phrase 1 of Drop 1 or phrase 2 of Drop 3 —
                 // never hijacking phrase 0 of both Drop 1 and Drop 2 into identical Groove moves!
                 let groove_slot = groove.is_some()
-                    && ((slot == 0 && x.ci % 4 == 1) || (slot >= 2 && x.ci % 4 == 2));
+                    && ((slot == 0 && x.ci % 4 == 1 && (self.alternating || x.n != 2)) || (slot >= 2 && x.ci % 4 == 2));
                 if groove_slot {
                     Some((Move::Groove, fast, false, false))
                 } else {
                     match x.ci % 4 {
                         0 => primary.map(|m| (m, fast, false, false)),
+                        1 if !self.alternating && x.n == 2 => None,
                         1 => primary.map(|m| (m, fast, true, false)),
                         2 => {
                             if home(0.75) {
@@ -1073,7 +1059,6 @@ impl Director {
                 Move::Chevron3,
                 Move::PairLadder,
                 Move::PairDrop,
-                Move::MatrixGrid,
                 Move::Quartet,
             ],
             _ => &[
@@ -1085,12 +1070,10 @@ impl Director {
                 Move::TriadStep,
                 Move::Mirror,
                 Move::Answer,
-                Move::LowFloor,
-                Move::SideColumns,
-                Move::ScanBeam,
                 Move::Chevron3,
-                Move::MatrixGrid,
-                Move::PulseBurst,
+                Move::Diamond,
+                Move::Quartet,
+                Move::ColourSweep,
             ],
         };
         let key = x.var.repeats.unwrap_or(x.si) as u64;
@@ -1137,20 +1120,27 @@ impl Director {
             }
             let ramps = matches!(v.kind, VarKind::Develop | VarKind::Resolve);
             let wl_base = lerp(v.intensity, if ramps { f0 } else { fm });
-            // Dog Blood framing: LowFloor silences all 5 bars (0%), UpperWall silences floor wedges (0%)
-            let wl = if mv == Move::UpperWall { 0.0 } else { wl_base };
-            let mut w = Cue { start: a0, end: a1, color: x.pal[0], intensity: wl, effect: Some(Effect::Motion(wfx)), ..Default::default() };
-            // Peak drops keep the 5 vertical bars crisp and bright (never a muddy 16% wash); LowFloor keeps bars 100% dark
-            let bl = if mv == Move::LowFloor {
+            // At Peak, keep both wedges and bars lit (never silence half the rig).
+            let wl = if mv == Move::UpperWall && self.en.low {
                 0.0
+            } else if mv == Move::UpperWall {
+                (0.55 * wl_base).max(0.45)
+            } else {
+                wl_base
+            };
+            let mut w = Cue { start: a0, end: a1, color: x.pal[0], intensity: wl, effect: Some(Effect::Motion(wfx)), ..Default::default() };
+            let bl = if mv == Move::LowFloor && self.en.low {
+                0.0
+            } else if mv == Move::LowFloor {
+                (0.55 * wl_base).max(0.45)
             } else if mv == Move::UpperWall {
                 wl_base.max(0.85)
             } else if matches!(v.kind, VarKind::Statement | VarKind::Escalated) {
-                v.bars.max(0.85 * wl_base)
+                v.bars.max(0.90 * wl_base)
             } else if v.bars > 0.0 {
-                v.bars.max(0.45 * wl_base)
+                v.bars.max(0.65 * wl_base)
             } else {
-                0.0
+                0.55 * wl_base
             };
             let bc = bfx.colors.first().copied().unwrap_or(x.pal[0]);
             let mut b = Cue { start: a0, end: a1, color: bc, intensity: bl, effect: Some(Effect::Motion(bfx)), ..Default::default() };
@@ -1182,8 +1172,16 @@ impl Director {
         let sym_lock = is_drop && centred;
         let inward = self.shape == S::EdgesIn;
         let p0 = self.base * if fast { 0.5 } else { 1.0 };
-        // Non-drop / verse moves breathe at >= 2x base so verses never feel frantic (8-13 changes/beat)
-        let verse_p = self.base * if slow { 4.0 } else { 2.0 };
+        // Lounge keeps slow 8-16 beat cycles; Peak runs briskly at 1-bar cycles in verses.
+        let verse_p = if self.en.low {
+            self.base * if slow { 4.0 } else { 2.0 }
+        } else if slow {
+            self.base * 1.5
+        } else {
+            self.base
+        };
+        let min_verse = if self.en.low { 8.0 } else { 4.0 };
+        let high_duty = if self.en.low { 0.55 } else { 0.90 };
         let mut f;
         let (mode, lagk): (BarMode, f32);
         let text: String;
@@ -1205,12 +1203,12 @@ impl Director {
         match mv {
             Move::PingPong | Move::Mirror => {
                 f = MotionFx::preset(Shape::PingPong);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.mirror = mv == Move::Mirror;
                 f.reverse = rev ^ (mv == Move::Mirror && self.shape != S::CentreOut);
-                f.tail = if peak { (0.08 * f.period).clamp(0.0, 0.25) } else { (0.14 * f.period).clamp(0.25, 1.0) };
+                f.tail = if self.en.low { (0.14 * f.period).clamp(0.25, 1.0) } else { (0.45 * f.period).clamp(0.5, 2.0) };
                 f.snap = peak;
-                f.width = if calm { 0.16 } else { 0.14 };
+                f.width = if self.en.low { 0.16 } else { 0.34 };
                 (mode, lagk) = (BarMode::Across, 0.125);
                 text = if mv == Move::Mirror {
                     format!("pincer sweep: two lights between the edges and the centre, there and back in {}; the bars light as they pass, bottom to top", beats(f.period))
@@ -1220,10 +1218,11 @@ impl Director {
             }
             Move::Comet => {
                 f = MotionFx::preset(Shape::Comet);
-                f.period = self.quant(if peak { p0 / 4.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 4.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 1.0 } else { 0.5 };
-                f.tail = if peak { (0.12 * f.period).clamp(0.0, 0.25) } else { (0.3 * f.period).clamp(0.25, 1.0) };
+                f.duty = if peak || !self.en.low { 1.0 } else { 0.5 };
+                f.tail = if self.en.low { (0.3 * f.period).clamp(0.25, 1.0) } else { (0.48 * f.period).clamp(0.5, 2.0) };
+                f.width = if self.en.low { 0.12 } else { 0.34 };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.125);
                 text = format!("comet: a light with a fading tail crosses {} {}, wedges and bars together", if rev { "right to left" } else { "left to right" }, every(f.period));
@@ -1231,10 +1230,11 @@ impl Director {
             Move::CentreOut | Move::OutsideIn => {
                 let out = (mv == Move::CentreOut) != rev;
                 f = MotionFx::preset(if out { Shape::CentreOut } else { Shape::OutsideIn });
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
-                f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.2 * f.period).clamp(0.2, 0.8) };
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
+                f.tail = if self.en.low { (0.2 * f.period).clamp(0.2, 0.8) } else { (0.45 * f.period).clamp(0.5, 1.6) };
+                f.width = if self.en.low { 0.16 } else { 0.34 };
                 f.snap = peak;
-                f.duty = if peak { 0.75 } else { 0.5 };
+                f.duty = if peak || !self.en.low { 1.0 } else { 0.5 };
                 (mode, lagk) = (BarMode::Along, 0.06);
                 text = if out {
                     format!("centre out: two lights burst from the centre wedges to the edges {}; the bars open from their middle, the centre bar first", every(f.period))
@@ -1244,10 +1244,11 @@ impl Director {
             }
             Move::Bounce => {
                 f = MotionFx::preset(Shape::Bounce);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.mirror = true;
                 f.reverse = rev ^ inward;
-                f.tail = if peak { 0.15 } else { 0.25 };
+                f.tail = if peak { 0.25 } else { 0.35 };
+                f.width = if self.en.low { 0.12 } else { 0.24 };
                 (mode, lagk) = (BarMode::Along, 0.0);
                 text = format!(
                     "bounce: {} along the wedges, landing on the beat and rebounding lower ({} per round); the bars show the height",
@@ -1257,7 +1258,7 @@ impl Director {
             }
             Move::Wave => {
                 f = MotionFx::preset(Shape::Wave);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.mirror = sym_lock;
                 f.reverse = rev ^ inward;
                 (mode, lagk) = (BarMode::Graph, 0.0);
@@ -1265,7 +1266,7 @@ impl Director {
             }
             Move::Fill => {
                 f = MotionFx::preset(Shape::Fill);
-                f.period = self.quant(if peak { p0 } else { verse_p * 2.0 }, if peak { 4.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p * if self.en.low { 2.0 } else { 1.0 } }, if peak { 4.0 } else { min_verse });
                 f.mirror = sym_lock;
                 f.reverse = rev ^ inward;
                 f.snap = peak;
@@ -1274,9 +1275,10 @@ impl Director {
             }
             Move::Answer => {
                 f = MotionFx::preset(if !sym_lock { Shape::Comet } else if inward { Shape::OutsideIn } else { Shape::CentreOut });
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
-                f.duty = if peak { if sym_lock { 0.7 } else { 1.0 } } else { 0.5 };
-                f.tail = if peak { (0.1 * f.period).clamp(0.0, 0.25) } else { (0.25 * f.period).clamp(0.25, 0.8) };
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
+                f.duty = if peak || !self.en.low { 0.95 } else { 0.5 };
+                f.tail = if self.en.low { (0.25 * f.period).clamp(0.25, 0.8) } else { (0.35 * f.period).clamp(0.4, 1.2) };
+                f.width = if self.en.low { 0.14 } else { 0.26 };
                 f.snap = peak;
                 f.reverse = rev && !sym_lock;
                 f.slot = Slot::First;
@@ -1318,8 +1320,8 @@ impl Director {
             }
             Move::ColourSweep => {
                 f = MotionFx::preset(Shape::ColourSweep);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
-                f.duty = 0.75;
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
+                f.duty = if self.en.low { 0.75 } else { 0.90 };
                 f.mirror = sym_lock;
                 f.reverse = inward;
                 f.snap = peak;
@@ -1328,39 +1330,39 @@ impl Director {
             }
             Move::BoothCore => {
                 f = MotionFx::preset(Shape::BoothCore);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
-                f.duty = if peak { 0.75 } else { 0.5 };
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
+                f.duty = if peak { 0.90 } else { high_duty };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Along, 0.0);
                 text = format!("booth core: only the centre 2 wedges and centre bar breathe {} (80% stage pitch black)", every(f.period));
             }
             Move::SideColumns => {
                 f = MotionFx::preset(Shape::SideColumns);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
-                f.duty = if peak { 0.85 } else { 0.55 };
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { min_verse });
+                f.duty = if peak { 0.90 } else { high_duty };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Along, 0.08);
                 text = format!("side columns: outer mirrored columns frame a pitch-black centre {}", every(f.period));
             }
             Move::LowFloor => {
                 f = MotionFx::preset(Shape::LowFloor);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
-                f.duty = if peak { 0.85 } else { 0.6 };
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
+                f.duty = if peak { 0.90 } else { high_duty };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.0);
                 text = format!("low floor: wide rhythmic wash across the 10 wedges {} while all 5 bars stay pitch black", every(f.period));
             }
             Move::UpperWall => {
                 f = MotionFx::preset(Shape::UpperWall);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
-                f.duty = if peak { 0.8 } else { 0.55 };
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { min_verse });
+                f.duty = if peak { 0.90 } else { high_duty };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Along, 0.06);
                 text = format!("upper bar wall: crisp geometric bar columns {} while the floor wedges stay pitch black", every(f.period));
             }
             Move::SplitWall => {
                 f = MotionFx::preset(Shape::SplitWall);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.reverse = rev;
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.0);
@@ -1368,131 +1370,136 @@ impl Director {
             }
             Move::FramePulse => {
                 f = MotionFx::preset(Shape::FramePulse);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.06);
                 text = format!("frame pulse: outer framing columns alternate cleanly with the inner core {}", every(f.period));
             }
             Move::Diamond => {
                 f = MotionFx::preset(Shape::Diamond);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.snap = peak;
-                f.tail = if peak { 0.12 } else { 0.2 };
+                f.width = if self.en.low { 0.18 } else { 0.28 };
+                f.tail = if self.en.low { 0.2 } else { 0.35 };
                 (mode, lagk) = (BarMode::Along, 0.06);
                 text = format!("diamond burst: centre expands to mid, contracts, then blasts out to the edges {}", every(f.period));
             }
             Move::Chevron3 => {
                 f = MotionFx::preset(Shape::Chevron3);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.85 } else { 0.45 };
+                f.duty = if peak { 0.90 } else { high_duty };
+                f.tail = if self.en.low { 0.0 } else { 0.35 };
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.08);
                 text = format!("3-zone chevron: three mirrored architectural zones step cleanly {}", every(f.period));
             }
             Move::Quartet => {
                 f = MotionFx::preset(Shape::Quartet);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.85 } else { 0.45 };
+                f.duty = if peak { 0.90 } else { high_duty };
+                f.tail = if self.en.low { 0.0 } else { 0.35 };
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.08);
                 text = format!("quartet blocks: four symmetric fixture blocks march across the rig {}", every(f.period));
             }
             Move::PairLadder => {
                 f = MotionFx::preset(Shape::PairLadder);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.85 } else { 0.45 };
-                f.tail = if peak { 0.25 } else { 0.0 };
+                f.duty = if peak { 0.90 } else { high_duty };
+                f.tail = if self.en.low { 0.0 } else { 0.35 };
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.08);
                 text = format!("pair ladder: five exact mirrored pairs climb 1-2-3-4-5 {}", every(f.period));
             }
             Move::PairDrop => {
                 f = MotionFx::preset(Shape::PairDrop);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.85 } else { 0.45 };
-                f.tail = if peak { 0.25 } else { 0.0 };
+                f.duty = if peak { 0.90 } else { high_duty };
+                f.tail = if self.en.low { 0.0 } else { 0.35 };
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.08);
                 text = format!("pair drop: five exact mirrored pairs collapse 5-4-3-2-1 {}", every(f.period));
             }
             Move::CrossX => {
                 f = MotionFx::preset(Shape::CrossX);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.85 } else { 0.55 };
-                f.tail = if peak { 0.12 } else { 0.25 };
+                f.duty = if peak { 0.90 } else { high_duty };
+                f.width = if self.en.low { 0.16 } else { 0.28 };
+                f.tail = if self.en.low { 0.25 } else { 0.38 };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.1);
                 text = format!("cross-X sweep: wedges cross one way while bars cross the other {}", every(f.period));
             }
             Move::Shutter => {
                 f = MotionFx::preset(Shape::Shutter);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.05);
                 text = format!("architectural shutter: crisp rhythmic gate with deep blackout gaps {}", every(f.period));
             }
             Move::DiagonalSlash => {
                 f = MotionFx::preset(Shape::DiagonalSlash);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.75 } else { 0.5 };
+                f.duty = if peak { 0.90 } else { high_duty };
+                f.width = if self.en.low { 0.22 } else { 0.28 };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Along, 0.0);
                 text = format!("diagonal slash: razor stage-right to left cone sweep, mirrored on the answer bar {}", every(f.period));
             }
             Move::VerticalJets => {
                 f = MotionFx::preset(Shape::VerticalJets);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.75 } else { 0.45 };
+                f.duty = if peak { 0.90 } else { high_duty };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Along, 0.0);
                 text = format!("vertical jets: all 5 bars shoot bottom-to-top in unison with front wedge punch {}", every(f.period));
             }
             Move::MatrixGrid => {
                 f = MotionFx::preset(Shape::MatrixGrid);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
-                f.duty = if peak { 0.85 } else { 0.55 };
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { min_verse });
+                f.duty = if peak { 0.90 } else { high_duty };
                 f.snap = true;
                 (mode, lagk) = (BarMode::Along, 0.0);
                 text = format!("matrix point grid: crisp stepped dot grid across the 5 vertical bars {}", every(f.period));
             }
             Move::DoubleTap => {
                 f = MotionFx::preset(Shape::DoubleTap);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.05);
                 text = format!("double tap stab: syncopated double-hit stab then pitch black {}", every(f.period));
             }
             Move::StutterGate => {
                 f = MotionFx::preset(Shape::StutterGate);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.06);
                 text = format!("stutter gate: rhythmic 3-hit industrial gate on beats 1, 2.5 and 4 {}", every(f.period));
             }
             Move::HalfTimeHammer => {
                 f = MotionFx::preset(Shape::HalfTimeHammer);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
                 f.snap = true;
                 (mode, lagk) = (BarMode::Along, 0.06);
                 text = format!("half-time hammer: two beats of pitch black into a massive architectural smash {}", every(f.period));
             }
             Move::OddEvenColumns => {
                 f = MotionFx::preset(Shape::OddEvenColumns);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.0);
                 text = format!("odd-even columns: hard-cut alternating columns across wedges and bars {}", every(f.period));
             }
             Move::CornerStab => {
                 f = MotionFx::preset(Shape::CornerStab);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
                 f.reverse = rev;
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.0);
@@ -1500,35 +1507,36 @@ impl Director {
             }
             Move::TriadStep => {
                 f = MotionFx::preset(Shape::TriadStep);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 1.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.85 } else { 0.45 };
+                f.duty = if peak { 0.90 } else { high_duty };
+                f.tail = if self.en.low { 0.0 } else { 0.35 };
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.08);
                 text = format!("triad march: three architectural blocks marching cleanly across the stage {}", every(f.period));
             }
             Move::ScanBeam => {
                 f = MotionFx::preset(Shape::ScanBeam);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.reverse = rev;
-                f.duty = if peak { 0.85 } else { 0.55 };
-                f.width = 0.08;
-                f.tail = if peak { 0.1 } else { 0.2 };
+                f.duty = if peak { 0.90 } else { high_duty };
+                f.width = if self.en.low { 0.08 } else { 0.24 };
+                f.tail = if self.en.low { 0.2 } else { 0.35 };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.08);
                 text = format!("razor scan beam: narrow zero-floor beam sweeping across the stage {}", every(f.period));
             }
             Move::PulseBurst => {
                 f = MotionFx::preset(Shape::PulseBurst);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
-                f.duty = if peak { 0.30 } else { 0.24 };
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
+                f.duty = if peak { 0.65 } else { high_duty };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Along, 0.05);
                 text = format!("pulse burst: short bright expanding burst into long blackout decay {}", every(f.period));
             }
             Move::BackbeatSnap => {
                 f = MotionFx::preset(Shape::BackbeatSnap);
-                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 / 2.0 } else { verse_p }, if peak { 2.0 } else { min_verse });
                 f.slot = Slot::First;
                 f.snap = true;
                 (mode, lagk) = (BarMode::Across, 0.05);
@@ -1536,15 +1544,15 @@ impl Director {
             }
             Move::ConvergeFlash => {
                 f = MotionFx::preset(Shape::ConvergeFlash);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.08);
                 text = format!("converge flash: outside-in pinch ending in a full-rig snap flash {}", every(f.period));
             }
             Move::ExpandCut => {
                 f = MotionFx::preset(Shape::ExpandCut);
-                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { 8.0 });
-                f.duty = if peak { 0.68 } else { 0.52 };
+                f.period = self.quant(if peak { p0 } else { verse_p }, if peak { 4.0 } else { min_verse });
+                f.duty = if peak { 0.85 } else { high_duty };
                 f.snap = peak;
                 (mode, lagk) = (BarMode::Across, 0.08);
                 text = format!("expand cut: centre-out architectural open ending in a hard blackout cut {}", every(f.period));
@@ -1606,16 +1614,21 @@ impl Director {
                 (true, _) if main != bar => vec![bar, main],
                 _ => vec![bar],
             };
-            let floor = if matches!(mv, Move::Wave | Move::Fill) && !peak {
-                0.04
-            } else if calm && !matches!(mv, Move::BoothCore | Move::SideColumns | Move::LowFloor | Move::UpperWall | Move::ScanBeam | Move::PulseBurst) {
-                0.06
+            if self.en.low {
+                let floor = if matches!(mv, Move::Wave | Move::Fill) && !peak {
+                    0.04
+                } else if calm && !matches!(mv, Move::BoothCore | Move::SideColumns | Move::LowFloor | Move::UpperWall | Move::ScanBeam | Move::PulseBurst) {
+                    0.06
+                } else {
+                    0.0
+                };
+                wfx.floor = (floor + self.en.floor).min(0.20);
+                bfx.floor = 0.0;
             } else {
-                0.0
-            };
-            wfx.floor = floor + self.en.floor; // [energy] +0 at High
-            // Bars NEVER receive a muddy dim grey-white wash: cleanly lit patterns or 0% OFF
-            bfx.floor = 0.0;
+                // Rich saturated colour floor so the rig stays luminous between wide sweeping heads
+                wfx.floor = if peak { 0.46 } else if calm { 0.32 } else { 0.38 };
+                bfx.floor = if peak { 0.34 } else if calm { 0.22 } else { 0.28 };
+            }
             if mv == Move::Groove {
                 (wfx.steps, bfx.steps) = self.rhythm(a0, a1);
                 if peak {
@@ -1623,8 +1636,13 @@ impl Director {
                     // between them reads as flutter. The bars still answer in the gaps
                     wfx.steps.iter_mut().for_each(|m| *m &= 0x1111);
                 }
-                wfx.floor = self.en.floor;
-                bfx.floor = 0.0;
+                if self.en.low {
+                    wfx.floor = self.en.floor.min(0.20);
+                    bfx.floor = 0.0;
+                } else {
+                    wfx.floor = 0.42;
+                    bfx.floor = 0.30;
+                }
                 bfx.slot = Slot::Second;
                 if self.once {
                     (wfx.walk, bfx.walk) = (true, true);
@@ -1690,8 +1708,10 @@ impl Director {
             let g = (0.2 * wfx.period).clamp(0.7, 1.6).min(0.35 * wfx.period);
             (wfx.glide, bfx.glide) = (g, g);
         }
-        // Guarantee bars never get a dim grey floor wash under any branch
-        bfx.floor = 0.0;
+        // In Lounge, keep bars strictly without a floor wash; Peak keeps saturated colour floor.
+        if self.en.low {
+            bfx.floor = 0.0;
+        }
         let (mode, lagk) = if self.whole_bars && mode != BarMode::Across { (BarMode::Across, 0.0) } else { (mode, lagk) };
         bfx.bars = mode;
         bfx.lag = lagk * bfx.period.min(8.0);

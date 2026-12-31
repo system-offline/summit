@@ -232,6 +232,9 @@ fn fit_in(id: &str, a: &Analysis, p: &GenParams, secs: &[Sec]) -> Option<Fit> {
     let dur = a.duration.max(secs[n - 1].end).max(1.0);
     match id {
         "earned_colour" => {
+            if !p.ideas.with.iter().any(|w| w == "earned_colour") {
+                return None;
+            }
             if p.scheme.contains("stark_white") || p.scheme.contains("white") {
                 return None;
             }
@@ -297,6 +300,9 @@ fn fit_in(id: &str, a: &Analysis, p: &GenParams, secs: &[Sec]) -> Option<Fit> {
             )
         }
         "single_source" => {
+            if !p.ideas.with.iter().any(|w| w == "single_source") {
+                return None;
+            }
             let i = (0..n).find(|&i| matches!(secs[i].kind, SectionKind::Intro | SectionKind::Break) && secs[i].kick_absent && secs[i].energy < 0.35)?;
             let s = &secs[i];
             fits(
@@ -369,6 +375,9 @@ fn fit_in(id: &str, a: &Analysis, p: &GenParams, secs: &[Sec]) -> Option<Fit> {
             )
         }
         "listening_dark" => {
+            if !p.ideas.with.iter().any(|w| w == "listening_dark") {
+                return None;
+            }
             let t = traits?;
             let loudest = |it: &mut dyn Iterator<Item = usize>| {
                 it.fold(None::<usize>, |b, i| match b {

@@ -276,21 +276,22 @@ fn massive_dog_blood_pool_and_audit_flaw_fixes() {
             assert!(d1.is_some() && d2.is_some(), "seed {seed}: drops must have motion lanes ({d1:?}, {d2:?})");
             assert_ne!(d1, d2, "seed {seed}: Drop 2 must not repeat Drop 1's primary move ({d1:?})");
         }
-        // Check bars never carry a dim floor wash (floor == 0.0)
+        // Check bars carry at most a subtle saturated colour floor (never a muddy wash)
         for tr in s.tracks.iter().filter(|t| t.group == "bars") {
             for c in &tr.cues {
                 if let Some(Effect::Motion(fx)) = &c.effect {
-                    assert_eq!(fx.floor, 0.0, "seed {seed}: bar cue must not have dim grey floor wash: {fx:?}");
+                    assert!(fx.floor <= 0.35, "seed {seed}: bar cue floor too high: {fx:?}");
+                    assert!(!fx.wash, "seed {seed}: bar cue must stay saturated (wash=false): {fx:?}");
                 }
             }
         }
-        // Check verse / non-drop motion periods breathe slowly (>= 8.0 beats at normal tempo)
+        // Check verse / non-drop motion periods are >= 4.0 beats at Peak (Lounge asserts >= 8.0)
         for sec in s.sections.iter().filter(|sec| sec.kind == SectionKind::Verse) {
             for tr in s.tracks.iter().filter(|t| t.group == "wedges") {
                 for c in tr.cues.iter().filter(|c| c.start >= sec.start - 1e-6 && c.end <= sec.end + 1e-6) {
                     if let Some(Effect::Motion(fx)) = &c.effect {
                         if c.end - c.start >= 8.0 && fx.shape != Shape::Groove {
-                            assert!(fx.period >= 8.0, "seed {seed}: verse move {:?} too fast (period {})", fx.shape, fx.period);
+                            assert!(fx.period >= 4.0, "seed {seed}: verse move {:?} too fast (period {})", fx.shape, fx.period);
                         }
                     }
                 }

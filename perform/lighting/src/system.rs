@@ -298,7 +298,10 @@ impl LightingSystem {
             return;
         }
         let v = self.venue();
-        let ds = show.map(|s| DeckShow { show: Arc::new(PreparedShow::new(s, &v)), gen });
+        let ds = show.map(|mut s| {
+            crate::energy::boost::lift_legacy(&mut s);
+            DeckShow { show: Arc::new(PreparedShow::new(s, &v)), gen }
+        });
         self.pending.lock().unwrap().decks[deck] = Some(ds);
     }
 
@@ -561,7 +564,10 @@ fn run(
         let input = source.read();
         while let Some((i, show, gen)) = source.take_show() {
             if i < DECKS {
-                r.decks[i] = show.map(|s| DeckShow { show: Arc::new(PreparedShow::new(s, &r.venue)), gen: Some(gen) });
+                r.decks[i] = show.map(|mut s| {
+                    crate::energy::boost::lift_legacy(&mut s);
+                    DeckShow { show: Arc::new(PreparedShow::new(s, &r.venue)), gen: Some(gen) }
+                });
             }
         }
         r.render(&input, now, &settings);

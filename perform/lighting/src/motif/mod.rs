@@ -753,48 +753,48 @@ fn var(kind: VarKind) -> Variation {
             v.intensity = (0.0, 0.0);
         }
         VarKind::Sparse => {
-            v.speed = (0.5, 0.5);
-            v.width = (0.4, 0.55);
-            v.intensity = (0.3, 0.4);
-            v.bars = 0.0;
+            v.speed = (1.0, 1.0);
+            v.width = (0.8, 0.95);
+            v.intensity = (0.72, 0.82);
+            v.bars = 0.60;
         }
         VarKind::Groove => {
-            v.speed = (0.5, 0.5);
-            v.width = (0.6, 0.7);
-            v.intensity = (0.55, 0.55);
-            v.bars = 0.25;
+            v.speed = (1.0, 1.0);
+            v.width = (0.9, 1.0);
+            v.intensity = (0.88, 0.90);
+            v.bars = 0.80;
         }
         VarKind::Develop => {
-            v.speed = (0.5, 2.0);
-            v.width = (0.3, 1.0);
-            v.intensity = (0.35, 0.95);
-            v.bars = 0.35;
+            v.speed = (1.0, 2.0);
+            v.width = (0.75, 1.0);
+            v.intensity = (0.72, 0.95);
+            v.bars = 0.78;
         }
         VarKind::Statement => {
             v.speed = (1.0, 1.0);
             v.width = (1.0, 1.0);
             v.intensity = (1.0, 1.0);
             v.answer = true;
-            v.bars = 0.6;
+            v.bars = 0.95;
         }
         VarKind::Escalated => {
             v.speed = (2.0, 2.0);
             v.width = (1.0, 1.0);
             v.intensity = (1.0, 1.0);
             v.answer = true;
-            v.bars = 0.7;
+            v.bars = 1.0;
         }
         VarKind::Afterimage => {
-            v.speed = (0.5, 0.5);
-            v.width = (0.6, 0.5);
-            v.intensity = (0.4, 0.3);
-            v.bars = 0.35;
+            v.speed = (1.0, 1.0);
+            v.width = (0.85, 0.85);
+            v.intensity = (0.72, 0.68);
+            v.bars = 0.68;
         }
         VarKind::Resolve => {
-            v.speed = (0.5, 0.5);
-            v.width = (1.0, 0.3);
-            v.intensity = (0.5, 0.35);
-            v.bars = 0.0;
+            v.speed = (1.0, 1.0);
+            v.width = (1.0, 0.75);
+            v.intensity = (0.80, 0.68);
+            v.bars = 0.62;
         }
     }
     v

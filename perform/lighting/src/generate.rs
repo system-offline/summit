@@ -24,7 +24,7 @@ use crate::analysis::Analysis;
 use crate::show::*;
 
 pub const GENERATOR: &str = "summit-autoscript";
-pub const GENERATOR_VERSION: &str = "1.0";
+pub const GENERATOR_VERSION: &str = "2.0";
 
 /// Style presets the UI offers: only the club rig (10 wedges + 5 pixel bars). The old styles
 /// ("chill", "party", "big_room", "restraint") still parse and map to club.
@@ -160,16 +160,16 @@ impl GenParams {
             style: "club".into(),
             flash_limit: 3,
             seed: 1,
-            intensity: 0.85,
+            intensity: 1.0,
             palette: "auto".into(),
             custom_colors: vec![],
-            colour_variety: 0.5,
-            strobe: 0.5,
-            movement: 0.6,
+            colour_variety: 0.65,
+            strobe: 0.75,
+            movement: 0.80,
             chase_speed: 1.0,
             blackout_before_drop: true,
-            dark_intro: true,
-            build_drama: 0.6,
+            dark_intro: false,
+            build_drama: 0.80,
             primary_group: "wedges".into(),
             secondary_group: "bars".into(),
             restraint: 0.0,
@@ -498,9 +498,11 @@ impl<'a> Ctx<'a> {
         }
         let fc = if pal[2] == Color::BLACK { pal[0] } else { pal[2] }; // [schemes] never a black fill
         let mut w = cue(fs, e, fc, level);
-        w.effect = Some(Effect::Run { step_beats: self.speed(0.25), direction: Direction::Forward, tail: 2.0, floor: 0.0 });
+        w.effect = Some(Effect::Run { step_beats: self.speed(0.25), direction: Direction::Forward, tail: 2.0, floor: 0.25 });
         self.wedges.push(w);
-        self.bars.push(cue(fs, e, fc, 0.0));
+        let mut b = cue(fs, e, fc, (level * 0.65).clamp(0.0, 1.0));
+        b.effect = Some(Effect::Pulse { every_beats: 1.0, decay: 0.5, min: 0.3, spread: 0.0 });
+        self.bars.push(b);
         true
     }
 }
@@ -766,7 +768,7 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 pal
             };
             let pal = splan.as_ref().map(|sp| sp.palette(si, ci)).unwrap_or(pal); // [schemes]
-            let follow = |lvl: f32| (lvl * (0.20 + 0.80 * en)).clamp(0.0, 1.0) * master;
+            let follow = |lvl: f32| (lvl * (0.68 + 0.32 * en)).clamp(0.0, 1.0) * master;
             // [motif] the section's variation of the track's motif (instead of a pool pick)
             if let Some((mt, vars, _)) = &motif {
                 use crate::motif::VarKind;
@@ -848,14 +850,15 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     if !is_moved {
                         ctx.wedges.push(w);
                     }
-                    // inside the full statement the bars sit out every other phrase (density);
-                    // quiet phrases silence the bars completely so primary carries the room
-                    let bl = if matches!(v.kind, VarKind::Sparse | VarKind::Afterimage) || (v.kind == VarKind::Groove && en < 0.45) {
-                        0.0
+                    // keep bars contributing saturated presence across sections; odd drop phrases dip only slightly
+                    let bl = if matches!(v.kind, VarKind::Sparse | VarKind::Afterimage) {
+                        bl.max(0.35)
+                    } else if v.kind == VarKind::Groove && en < 0.45 {
+                        bl.max(0.45)
                     } else if matches!(v.kind, VarKind::Statement | VarKind::Escalated) && odd && v.level < 3 {
-                        bl * 0.3
+                        (bl * 0.75).max(0.45)
                     } else {
-                        bl
+                        bl.max(0.45)
                     };
                     let bc = bf.colors.first().copied().unwrap_or(pal[0]);
                     let mut b = cue(a0, a1, bc, follow(bl));
@@ -882,14 +885,17 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                     }
                     let quant = |b: f32| ctx.speed(b).max(slowest);
                     let fx = crate::motif::fill(mt, pal, &quant).within(hit); // [flash]
-                    let mut w = cue(fs, cend, fx.colors[0], follow(if v.kind == VarKind::Groove { 0.8 } else { 1.0 }));
+                    let fill_color = fx.colors[0];
+                    let mut w = cue(fs, cend, fill_color, follow(if v.kind == VarKind::Groove { 0.8 } else { 1.0 }));
                     // [motion] a moving phrase ends on quick passes of the same kind of motion
                     w.effect = Some(match director.as_ref().filter(|_| is_moved).and_then(|d| d.fill(pal, fs)) {
                         Some(m) => Effect::Motion(m),
                         None => crate::motif::effect(mt, fx, false),
                     });
                     ctx.wedges.push(w);
-                    ctx.bars.push(cue(fs, cend, pal[0], 0.0));
+                    let mut fb = cue(fs, cend, fill_color, follow(0.65));
+                    fb.effect = Some(Effect::Pulse { every_beats: 1.0, decay: 0.5, min: 0.3, spread: 0.0 });
+                    ctx.bars.push(fb);
                     if !looks_used.contains(&"fill: the motif doubled on the last bar of each phrase") {
                         looks_used.push("fill: the motif doubled on the last bar of each phrase");
                     }
@@ -1099,9 +1105,9 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
                 let st = (build_end - max_beats).max(s_beat);
                 if build_end > st {
                     let palc = splan.as_ref().map(|sp| sp.palette(si, 0)).unwrap_or(family[pal_idx]); // [schemes]
-                    let held_back = p.restraint > 0.3 || p.build_drama < 0.5;
+                    let held_back = p.restraint > 0.3;
                     let bp = crate::build::BuildParams {
-                        intensity: if held_back { master.min(1.0) } else { (master * 0.70).min(1.0) },
+                        intensity: if held_back { master.min(0.85) } else { (master * 0.72).min(0.85) },
                         strobe: strobe * (0.5 + 0.5 * drama),
                         movement: p.movement.clamp(0.0, 1.0),
                         tension: drama > 0.85 && sec.energy < 0.5,
@@ -1211,11 +1217,12 @@ pub fn generate_with(analysis: &Analysis, params: &GenParams) -> Show {
     // impacts (not on a drop downbeat): short white hit that decays over a beat
     if strobe >= 0.6 {
         let drop_starts: Vec<f64> = show.sections.iter().filter(|s| s.kind == SectionKind::Drop).map(|s| s.start).collect();
-        let intro_spans: Vec<(f64, f64)> = if p.dark_intro {
-            show.sections.iter().filter(|s| s.kind == SectionKind::Intro).map(|s| (s.start, s.end)).collect()
-        } else {
-            vec![]
-        };
+        let intro_spans: Vec<(f64, f64)> = show
+            .sections
+            .iter()
+            .filter(|s| s.kind == SectionKind::Intro && (p.dark_intro || s.energy < 0.40))
+            .map(|s| (s.start, s.end))
+            .collect();
         let mut n = 0;
         for &t in &a.impacts {
             let b = (a.beat_at(t) - a.downbeat_phase as f64).round();

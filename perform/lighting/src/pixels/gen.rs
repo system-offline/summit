@@ -30,7 +30,7 @@ impl PixelStyle {
     /// (amount, variety) after the style defaults.
     pub fn resolved(&self, style: &str) -> (f32, f32) {
         let _ = style;
-        let (a, v) = (0.30, 0.5);
+        let (a, v) = (0.65, 0.65);
         (if self.amount < 0.0 { a } else { self.amount.clamp(0.0, 1.0) }, if self.variety < 0.0 { v } else { self.variety.clamp(0.0, 1.0) })
     }
 }
@@ -280,10 +280,12 @@ pub fn apply(a: &Analysis, p: &GenParams, show: &mut Show) {
             // [motif] one direction per track (not per phrase)
             let r = |k: u64| if mvar.is_some() { h3(seed, 7, k) } else { r(k) };
             let mut fx = PixelFx::preset(pattern);
-            fx.floor = 0.0;
+            fx.floor = 0.15;
             fx.seed = (seed as u32).wrapping_mul(31).wrapping_add(count as u32);
             fx.speed_beats = speed(fx.speed_beats);
-            if matches!(sec.kind, SectionKind::Verse | SectionKind::Bridge | SectionKind::Break | SectionKind::Intro | SectionKind::Outro) {
+            if matches!(sec.kind, SectionKind::Verse | SectionKind::Bridge) {
+                fx.speed_beats = fx.speed_beats.max(1.0);
+            } else if matches!(sec.kind, SectionKind::Break | SectionKind::Intro | SectionKind::Outro) {
                 fx.speed_beats = (fx.speed_beats * 2.0).max(2.0);
             }
             match pattern {
