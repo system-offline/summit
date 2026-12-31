@@ -322,3 +322,63 @@ fn l4_keylock_bypass_at_exact_zero_pitch_is_bit_exact_and_click_free() {
     assert!(!snap(&mut h_kl).decks[0].stretching, "stretcher disengaged back at 0.00%");
     assert!(max_delta(&trans_out) <= bound, "disengaging stretcher clicked: max_delta={} > {bound}", max_delta(&trans_out));
 }
+
+#[test]
+fn hotcue_and_cue_release_with_trailing_jog_vibration_never_buzzes() {
+    let (mut core, mut h) = core();
+    unity_mixer(&mut h);
+    load(&mut h, 0, sine(440.0, 20.0, 0.5), Some(120.0));
+    h.command(Command::HotcueGate { on: true }).unwrap();
+    h.command(Command::Hotcue { deck: 0, index: 0, action: HotcueAction::Set, seconds: Some(4.0) }).unwrap();
+    h.command(Command::SetCue { deck: 0, seconds: 4.0 }).unwrap();
+    render(&mut core, 256);
+
+    let mut m = perform_engine::xdjaz_map::AzMapper::new();
+
+    for c in m.feed_at(&[0x95, 0x00, 0x7F], &snap(&mut h), 1.00) {
+        h.command(c).unwrap();
+    }
+    let _ = render(&mut core, secs(0.1));
+    let stale_hc = snap(&mut h);
+    assert!(stale_hc.decks[0].playing, "hot cue gate preview reports playing");
+    for msg in [[0x95, 0x00, 0x00], [0xB0, 0x21, 0x3F], [0xB0, 0x21, 0x41]] {
+        for c in m.feed_at(&msg, &stale_hc, 1.10) {
+            h.command(c).unwrap();
+        }
+    }
+    let hc_out = left(&render(&mut core, secs(0.05)));
+    let hc_tail = &hc_out[secs(0.01)..];
+    let hc_snap = snap(&mut h).decks[0];
+    assert_eq!(hc_snap.stutter_count, 0, "hot cue release vibration triggered stutter_count={}", hc_snap.stutter_count);
+    assert!(rms(hc_tail) < 1e-5, "hot cue release vibration buzzed: rms={}", rms(hc_tail));
+    assert!((hc_snap.position - 4.0).abs() < 1e-4, "hot cue release drifted playhead: {}", hc_snap.position);
+
+    for c in m.feed_at(&[0x90, 0x01, 0x7F], &snap(&mut h), 2.00) {
+        h.command(c).unwrap();
+    }
+    let _ = render(&mut core, secs(0.1));
+    let stale_cue = snap(&mut h);
+    assert!(stale_cue.decks[0].playing, "cue preview reports playing");
+    for msg in [[0x90, 0x01, 0x00], [0xB0, 0x21, 0x41]] {
+        for c in m.feed_at(&msg, &stale_cue, 2.10) {
+            h.command(c).unwrap();
+        }
+    }
+    let cue_out = left(&render(&mut core, secs(0.05)));
+    let cue_tail = &cue_out[secs(0.01)..];
+    let cue_snap = snap(&mut h).decks[0];
+    assert_eq!(cue_snap.stutter_count, 0, "cue release vibration triggered stutter_count={}", cue_snap.stutter_count);
+    assert!(rms(cue_tail) < 1e-5, "cue release vibration buzzed: rms={}", rms(cue_tail));
+    assert!(cue_snap.at_cue, "cue release drifted off cue: {}", cue_snap.position);
+
+    h.command(Command::JogTouch { deck: 0, down: true }).unwrap();
+    render(&mut core, 64);
+    h.command(Command::JogTouch { deck: 0, down: false }).unwrap();
+    h.command(Command::Jog { deck: 0, delta: 0.5, mode: JogMode::Scratch }).unwrap();
+    let scratch_out = left(&render(&mut core, secs(0.05)));
+    let scratch_tail = &scratch_out[secs(0.01)..];
+    let scratch_snap = snap(&mut h).decks[0];
+    assert_eq!(scratch_snap.stutter_count, 0, "paused scratch release triggered stutter_count={}", scratch_snap.stutter_count);
+    assert!(rms(scratch_tail) < 1e-5, "paused scratch release buzzed: rms={}", rms(scratch_tail));
+    assert!((scratch_snap.position - 4.0).abs() < 1e-4, "paused scratch release drifted playhead: {}", scratch_snap.position);
+}
