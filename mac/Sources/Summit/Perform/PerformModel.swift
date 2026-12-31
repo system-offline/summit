@@ -1196,7 +1196,7 @@ final class PerformModel {
                 self.gridCheck[d] = info.gridCheck   // [onebar]
                 RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
                 guard self.loadTokens[d] == token else { self.holdDouble(d); return }
-                self.sendTrackInfo(d, id: id, key: info.key)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
+                self.sendTrackInfo(d, id: id, key: info.key, gen: ready.loadGen)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
                 self.lastLoaded = d
                 self.loadingIDs[d] = nil
                 PerformStemsModel.shared.deckLoaded(d, path: info.path, gen: ready.loadGen)   // Stems: attach when ready

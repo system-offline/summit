@@ -47,6 +47,7 @@ fn track(title: &str, artist: &str, bpm: f32, key: Key, secs: u32, bumps: f32, t
         overview,
         detail,
         grid: protocol::even_grid(bpm, 0.0, total_ms),
+        ..Default::default()
     }
 }
 

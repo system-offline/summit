@@ -18,7 +18,7 @@ mod hid_macos;
 mod midi_macos;
 
 pub use protocol::{
-    decode_control_deck, parse_input, BrowseDetail, BrowseIcon, BrowseLine, DataId, DeckState, Input, Key,
+    decode_control_deck, parse_input, BrowseDetail, BrowseIcon, BrowseLine, DataId, DeckState, HotCue, Input, Key,
     OverviewCol, PlayStatus, SyncMode, TempoRange, REPORT_LEN,
 };
 use std::time::{Duration, Instant};
@@ -58,6 +58,8 @@ pub struct Track {
     pub detail: Vec<u16>,
     /// (beat in bar 1..4, ms).
     pub grid: Vec<(u8, u32)>,
+    /// Hot cues A..H (`0x30`) for the full-track overview waveform.
+    pub hot_cues: [HotCue; 8],
 }
 
 /// How the driver reaches the unit: HID reports out and in, MIDI out (keep-alive, LEDs).
@@ -271,12 +273,10 @@ impl XdjAz {
         let bpm_text = if t.bpm <= 0.0 { String::new() } else { format!("{}", (t.bpm * 100.0).round() as u32) };
         self.send(&protocol::text(deck, DataId::BpmText, &bpm_text))?;
         self.send(&protocol::text(deck, DataId::KeyText, &t.key.map(|k| k.camelot()).unwrap_or_default()))?;
-        self.send(&protocol::hot_cues_empty(deck, t.total_ms))?;
+        self.send(&protocol::hot_cues(deck, t.total_ms, &t.hot_cues))?;
         self.send(&protocol::cues_empty(deck, t.total_ms))?;
         self.send(&ctl)?;
-        if !t.art_jpeg.is_empty() {
-            self.send_all(&protocol::large_art(deck, &t.art_jpeg))?;
-        }
+        self.send_all(&protocol::large_art(deck, &t.art_jpeg))?;
         self.send_all(&protocol::overview(deck, &t.overview))?;
         self.send_all(&protocol::grid(deck, &t.grid))?;
         self.send_all(&protocol::detail(deck, &t.detail))?;
@@ -290,10 +290,18 @@ impl XdjAz {
         let k = deck as usize - 1;
         let Some(t) = self.tracks[k].as_mut() else { return Ok(()) };
         t.art_jpeg = jpeg.to_vec();
-        if jpeg.is_empty() {
-            return Ok(());
-        }
         self.send_all(&protocol::large_art(deck, jpeg))
+    }
+
+    /// Incrementally update a loaded deck's hot cues (`0x30`) without wiping live `0x21`
+    /// playhead, transport, or loop state.
+    pub fn update_hot_cues(&mut self, deck: u8, hot_cues: &[HotCue; 8]) -> Result<(), Error> {
+        assert!((1..=4).contains(&deck));
+        let k = deck as usize - 1;
+        let Some(t) = self.tracks[k].as_mut() else { return Ok(()) };
+        t.hot_cues = *hot_cues;
+        let total_ms = t.total_ms;
+        self.send(&protocol::hot_cues(deck, total_ms, hot_cues))
     }
 
     /// Incrementally update a loaded deck's beat grid (`0x2f`) without wiping live `0x21`
@@ -340,13 +348,19 @@ impl XdjAz {
         Ok(())
     }
 
-    /// Unload a deck.
+    /// Unload a deck. Mutates internal state only after HID writes succeed so transient
+    /// errors remain retryable on the next poll.
     pub fn unload(&mut self, deck: u8) -> Result<(), Error> {
+        assert!((1..=4).contains(&deck));
         let k = deck as usize - 1;
+        let mut next_state = self.state.clone();
+        next_state[k] = DeckState::default();
+        self.send_all(&protocol::large_art(deck, &[]))?;
+        let ctl = protocol::control(&next_state);
+        self.send(&ctl)?;
         self.tracks[k] = None;
         self.state[k] = DeckState::default();
-        let ctl = protocol::control(&self.state);
-        self.send(&ctl)
+        Ok(())
     }
 
     /// Mutable access to a deck's 0x21 state (deck 1..=4).

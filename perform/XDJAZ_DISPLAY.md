@@ -240,7 +240,7 @@ logged bytes.
 | 0x22 / 0x23 / 0x24 | Title / artist / album, UTF-16LE |
 | 0x25 | BPM×100 as text ("13200") |
 | 0x27 | Key as text, Camelot ("4A") |
-| 0x30 | Hot cues: total time (4 bytes) with no hot cues; entry format with hot cues not captured |
+| 0x30 | Hot cues: total time (4 bytes) + 8 × 6-byte slots `[kind, color, min, sec, ms_lo, ms_hi]` (`kind`: 0 empty, 1 cue, 2 loop, 3 active loop; `color`: Pioneer pad color `0x00..=0x40`; static disassembly of rekordbox 7 `HotCuePointBuilder::setData`, pending live hardware confirmation) |
 | 0x2d | Memory cues: total time (4) + u16 count (10) + 10 × `00 9e 2f 27 01 00` (empty slot) |
 | 0x33 | Artwork: 3-byte LE length + 240×240 JPEG (19 fragments for 19 KB) |
 | 0x2c | Overview: `0x80` + 600 × [colour1 u16 LE RGB565, colour2 u16 LE, height1 (0–63), height2 (0–63), type (0–7)] (`Waveform2Builder::setData`) |

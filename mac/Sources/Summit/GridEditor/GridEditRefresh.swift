@@ -77,7 +77,7 @@ extension PerformModel {
                 Self.sendGrids(engine, d, gen: gen, info.grids)
                 self.gridCheck[d] = info.gridCheck   // [onebar]
                 self.poorStaticFit[d] = info.poorStaticGridFit
-                if keyChanged { self.sendTrackInfo(d, id: uid, key: info.key) }
+                if keyChanged { self.sendTrackInfo(d, id: uid, key: info.key, clearArtworkFirst: false) }
                 // [onebar] the show rides the user's grid only (or one it already follows, so an undo reaches it too)
                 if GridEditRefresh.gridsAreUsers(info.grids) || LightModel.shared.gridFollow[d]?.following == true {
                     LightModel.shared.followDeckGrid(d, trackID: uid)

@@ -29,15 +29,30 @@ extension PerformModel {
 
     /// Title, artist, album, key and 240 px artwork of the track just loaded on `d` (the AZ's
     /// jog screens and 10.1" display; the key also drives key sync).
-    func sendTrackInfo(_ d: Int, id: String, key: String?) {
+    func sendTrackInfo(_ d: Int, id: String, key: String?, gen: UInt64? = nil, clearArtworkFirst: Bool = true) {
         guard let engine, PerformModel.isDeck(d) else { return }
         let t = library?.track(id: id)
         let title = t?.title ?? "", artist = t?.artist ?? "", album = t?.album ?? ""
-        let gen = engine.snapshot().deck(d).loadGen
+        let expectedGen = gen ?? engine.snapshot().deck(d).loadGen
+        let token = loadToken(d)
+        if clearArtworkFirst {
+            engine.setTrackInfo(deck: d, title: title, artist: artist, album: album, key: key, artwork: nil)
+        }
         Task { [weak self, api] in
-            let art = try? await api?.data("/art/\(id)", query: ["s": "240"], timeout: 2)
-            guard let self, let engine = self.engine, engine.snapshot().deck(d).loadGen == gen else { return }
-            engine.setTrackInfo(deck: d, title: title, artist: artist, album: album, key: key, artwork: art)
+            var art: Data?
+            var notFound = false
+            if let api {
+                do { art = try await api.data("/art/\(id)", query: ["s": "240"], timeout: 2) }
+                catch SummitError.http(404, _) { notFound = true }
+                catch { }
+            }
+            guard let self, let engine = self.engine,
+                  self.loadToken(d) == token,
+                  self.trackIDs[d] == id,
+                  engine.snapshot().deck(d).loadGen == expectedGen else { return }
+            if art != nil || (!clearArtworkFirst && notFound) {
+                engine.setTrackInfo(deck: d, title: title, artist: artist, album: album, key: key, artwork: art)
+            }
         }
     }
 

@@ -1522,6 +1522,7 @@ impl Deck {
         self.stutter_ttl = 0.0;
         self.stutter_active = false;
         if down {
+            self.ramp_t = 0.0;
             self.backspin = false;
             self.loop_adjust = None;
             self.clear_jog_observer();
@@ -1549,6 +1550,7 @@ impl Deck {
                 }
             }
         } else if self.preview && self.hotcue_gate_idx.is_none() {
+            self.ramp_t = 0.0;
             self.preview = false;
             if !self.playing {
                 self.leave_loop_for(self.cue_point); // (one set or moved elsewhere meanwhile)
@@ -2556,6 +2558,7 @@ impl Deck {
                     self.hotcues[index] = self.quantized(self.target_pos());
                 } else if !self.playing && self.hotcue_gate {
                     // Hot Cue Gate while paused (rekordbox Performance mode): play only while held.
+                    self.ramp_t = 0.0;
                     self.stutter_ttl = 0.0;
                     self.stutter_active = false;
                     self.quant_hotcue = None;
@@ -2619,6 +2622,7 @@ impl Deck {
                 if self.hotcue_gate_idx == Some(index) {
                     self.hotcue_gate_idx = None;
                     if self.preview && !self.playing {
+                        self.ramp_t = 0.0;
                         self.preview = false;
                         self.jump(self.hotcue_gate_pos);
                     }
@@ -2632,6 +2636,7 @@ impl Deck {
                 if self.hotcue_gate_idx == Some(index) {
                     self.hotcue_gate_idx = None;
                     if self.preview && !self.playing {
+                        self.ramp_t = 0.0;
                         self.preview = false;
                     }
                 }
@@ -3080,6 +3085,7 @@ impl Deck {
         if self.sync_drive && (self.playing || self.preview) && (goal - self.vel).abs() <= RAMP_SNAP {
             // [sync] The sync loop sets a smooth rate every block: play it as commanded (the
             // varispeed interpolates across the control block), no extra glide lag.
+            self.ramp_t = 0.0;
             self.vel = goal;
             return;
         }
@@ -3099,6 +3105,7 @@ impl Deck {
                 self.vel += d * k;
                 if (goal - self.vel).abs() < 1e-7 {
                     self.vel = goal;
+                    self.ramp_t = 0.0;
                 }
             }
         } else {
@@ -3108,6 +3115,7 @@ impl Deck {
         }
         if goal == 0.0 && (self.vel.abs() < 1e-4) {
             self.vel = 0.0;
+            self.ramp_t = 0.0;
         }
     }
 

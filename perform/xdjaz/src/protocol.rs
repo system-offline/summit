@@ -498,9 +498,46 @@ pub fn cues_empty(deck: u8, total_ms: u32) -> [u8; REPORT_LEN] {
     fragments(deck, DataId::Cues, &p).remove(0)
 }
 
-/// Hot cues (currently: none; track length only).
+/// One Hot Cue slot (A..H) in the `0x30` (`DataId::HotCues`) packet, derived from static
+/// disassembly of rekordbox 7 `HotCuePointBuilder::setData` (`kind`: 0 empty, 1 cue, 2 loop,
+/// 3 active loop; `color`: Pioneer pad color index `0x00..=0x40`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HotCue {
+    pub kind: u8,
+    pub color: u8,
+    pub pos_ms: u32,
+}
+
+impl HotCue {
+    pub const fn empty() -> Self {
+        Self { kind: 0, color: 0, pos_ms: 0 }
+    }
+    pub const fn point(pos_ms: u32, color: u8) -> Self {
+        Self { kind: 1, color, pos_ms }
+    }
+}
+
+/// Hot cues (`0x30`): 4-byte total track time followed by 8 fixed 6-byte slots
+/// `[kind, color, min, sec, ms_lo, ms_hi]`. Empty slots are all zeros.
+pub fn hot_cues(deck: u8, total_ms: u32, slots: &[HotCue; 8]) -> [u8; REPORT_LEN] {
+    let mut p = Vec::with_capacity(4 + 8 * 6);
+    p.extend_from_slice(&time_bytes(total_ms as i64));
+    for slot in slots {
+        if slot.kind == 0 {
+            p.extend_from_slice(&[0; 6]);
+        } else {
+            let kind = slot.kind.min(3);
+            let color = if slot.color <= 0x40 { slot.color } else { 0 };
+            let t = time_bytes(slot.pos_ms as i64);
+            p.extend_from_slice(&[kind, color, t[0], t[1], t[2], t[3]]);
+        }
+    }
+    fragments(deck, DataId::HotCues, &p).remove(0)
+}
+
+/// Hot cues (none; track length plus 8 zeroed slots).
 pub fn hot_cues_empty(deck: u8, total_ms: u32) -> [u8; REPORT_LEN] {
-    fragments(deck, DataId::HotCues, &time_bytes(total_ms as i64)).remove(0)
+    hot_cues(deck, total_ms, &[HotCue::empty(); 8])
 }
 
 /// Per-deck state for the 0x21 packet.
@@ -784,6 +821,24 @@ mod tests {
     fn cues_layout() {
         let c = cues_empty(1, 236_400);
         assert_eq!(&c[6..18], &[0x03, 0x38, 0x90, 0x01, 0x0a, 0x00, 0x00, 0x9e, 0x2f, 0x27, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn hot_cues_layout() {
+        let mut slots = [HotCue::empty(); 8];
+        slots[0] = HotCue::point(2_500, 0x2E);
+        slots[3] = HotCue { kind: 5, color: 0x7F, pos_ms: 65_123 }; // clamps kind->3, color->0
+        let p = hot_cues(2, 236_400, &slots);
+        assert_eq!(&p[..6], &[0x20, DataId::HotCues as u8, 1, 0, 1, 0]);
+        assert_eq!(&p[6..10], &[0x03, 0x38, 0x90, 0x01]);
+        assert_eq!(&p[10..16], &[1, 0x2E, 0, 2, 0xf4, 0x01]);
+        assert_eq!(&p[16..28], &[0; 12]);
+        assert_eq!(&p[28..34], &[3, 0, 1, 5, 123, 0]);
+        assert_eq!(&p[34..58], &[0; 24]);
+
+        let empty = hot_cues_empty(1, 236_400);
+        assert_eq!(&empty[6..10], &[0x03, 0x38, 0x90, 0x01]);
+        assert_eq!(&empty[10..58], &[0; 48]);
     }
 
     #[test]

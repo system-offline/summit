@@ -475,4 +475,42 @@ mod tests {
         az.unload(1).unwrap();
         assert_eq!(&h.lock().items().unwrap()[&(1, DataId::LargeArt as u8)].payload[..3], &[0, 0, 0]);
     }
+
+    #[test]
+    fn update_hot_cues_persists_across_reconnect() {
+        let (h, mut az) = virt();
+        az.pump(Duration::from_millis(300));
+        assert!(az.is_live());
+
+        let t = Track {
+            title: "Hot Cues".into(),
+            total_ms: 60_000,
+            overview: vec![Default::default(); 600],
+            ..Default::default()
+        };
+        az.load(1, &t).unwrap();
+        let mut slots = [crate::HotCue::empty(); 8];
+        slots[0] = crate::HotCue::point(2_500, 0x2E);
+        slots[4] = crate::HotCue::point(12_345, 0x13);
+        az.update_hot_cues(1, &slots).unwrap();
+
+        {
+            let l = h.lock();
+            let p = &l.items().unwrap()[&(1, DataId::HotCues as u8)].payload;
+            assert_eq!(&p[4..10], &[1, 0x2E, 0, 2, 0xf4, 0x01]);
+            assert_eq!(&p[28..34], &[1, 0x13, 0, 12, 0x59, 0x01]);
+        }
+
+        h.set_unplugged(true);
+        az.pump(Duration::from_millis(3500));
+        assert!(!az.is_live());
+        h.lock().hid_out.clear();
+        h.set_unplugged(false);
+        az.pump(Duration::from_millis(1600));
+        assert!(az.is_live());
+        let l = h.lock();
+        let p = &l.items().unwrap()[&(1, DataId::HotCues as u8)].payload;
+        assert_eq!(&p[4..10], &[1, 0x2E, 0, 2, 0xf4, 0x01]);
+        assert_eq!(&p[28..34], &[1, 0x13, 0, 12, 0x59, 0x01]);
+    }
 }

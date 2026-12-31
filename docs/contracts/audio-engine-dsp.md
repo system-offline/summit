@@ -37,6 +37,7 @@
 - `Heard` ring entries are spaced by at least `STEP_S = 0.0025` s covering `MAX_LATENCY_S = 3.0` s with `GLIDE = 0.1`; audio and sync never read `heard` (ADR-0007).
 - `DeckSnap.stutter_count` is a monotonic per-deck counter incremented in `Deck::paused_audition` without locks or allocations (not reset on track reload) so diagnostic deltas never underflow.
 - `JogMode::PitchBend` only bends playing or previewing decks (or trims active loop boundaries / exits backspin) and is a strict no-op when paused so stale-snapshot jog ticks after Hot Cue/Cue release or Pause never trigger `paused_audition`. `JogMode::Scratch` never falls through to `paused_audition` when paused and untouched.
+- `Deck::cue(true)` and `Deck::cue(false)`, `Deck::hotcue` Hot Cue Gate trigger, release, and clear, and settled ramps in `Deck::update_speed` (`sync_drive` within `RAMP_SNAP`, glide arrival `< 1e-7`, and `goal == 0.0` stop) clear `ramp_t = 0.0` so CDJ CUE and Hot Cue Gate stops never coast past the cue point under stale backspin or vinyl brake ramps.
 
 ## Fitness Test
 - `cargo test --offline -p perform_engine --test audit_mixer --test audit_deck_transport --test audit_fx --test keylock_stagger --test scratch_clicks`

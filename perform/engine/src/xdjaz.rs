@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use perform_xdjaz::sim::SimHandle;
 use perform_xdjaz::{
-    protocol, BrowseDetail, BrowseIcon, BrowseLine, BrowserView, Key, OverviewCol, PlayStatus, SyncMode, TempoRange,
-    Track as AzTrack, Transport, XdjAz,
+    protocol, BrowseDetail, BrowseIcon, BrowseLine, BrowserView, HotCue, Key, OverviewCol, PlayStatus, SyncMode,
+    TempoRange, Track as AzTrack, Transport, XdjAz,
 };
 
 use crate::engine::Inner;
@@ -96,6 +96,19 @@ struct ShownDeck {
     grids_ptr: usize,
     grid_mode: u8,
     practice: bool,
+    hot_cues: [HotCue; 8],
+}
+
+fn deck_hot_cues(hotcues: &[f64; 8], total_ms: u32) -> [HotCue; 8] {
+    std::array::from_fn(|i| {
+        let s = hotcues[i];
+        if s.is_finite() && s >= 0.0 {
+            let ms = ((s * 1000.0).round() as u32).min(total_ms);
+            HotCue::point(ms, crate::xdjaz_spec::HOT_CUE_COLORS[i])
+        } else {
+            HotCue::empty()
+        }
+    })
 }
 
 fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
@@ -410,7 +423,13 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 let mode = grid_snap.decks[d].grid_mode;
                 let (meta_hash, art_hash) = info_hashes(info.as_deref());
                 let grids_ptr = grids.as_ref().map(|g| Arc::as_ptr(g) as usize).unwrap_or(0);
-                let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode, practice });
+                let total_ms = track.as_ref().map(|t| (t.duration() * 1000.0).round() as u32).unwrap_or(0);
+                let hot_cues = if grid_snap.decks[d].gen == gen {
+                    deck_hot_cues(&grid_snap.decks[d].hotcues, total_ms)
+                } else {
+                    [HotCue::empty(); 8]
+                };
+                let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode, practice, hot_cues });
                 if s.shown[d] != want {
                     let ok = match (&track, s.shown[d], want) {
                         (Some(t), Some(prev), Some(next)) if prev.gen == next.gen && prev.meta_hash == next.meta_hash => {
@@ -422,6 +441,9 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                                     .filter(|b| b.len() <= 0x4afde)
                                     .unwrap_or(&[]);
                                 all_ok &= s.az.update_artwork(d as u8 + 1, jpeg).is_ok();
+                            }
+                            if prev.hot_cues != next.hot_cues {
+                                all_ok &= s.az.update_hot_cues(d as u8 + 1, &next.hot_cues).is_ok();
                             }
                             if prev.practice != next.practice {
                                 let ds = &grid_snap.decks[d];
@@ -454,10 +476,11 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                             }
                             all_ok
                         }
-                        (Some(t), _, Some(_)) => {
+                        (Some(t), _, Some(next)) => {
                             let m = if mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
                             let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
                             let mut az_t = az_track_grid(t, info.as_deref(), g);
+                            az_t.hot_cues = next.hot_cues;
                             if practice {
                                 az_t.bpm = 0.0;
                                 az_t.detail.clear();
@@ -844,6 +867,7 @@ pub(crate) fn az_track_grid(t: &Track, info: Option<&TrackInfo>, g: Option<&crat
         overview,
         detail,
         grid,
+        hot_cues: [HotCue::empty(); 8],
     }
 }
 
