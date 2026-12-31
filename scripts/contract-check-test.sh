@@ -148,4 +148,21 @@ git -C "$F5" add docs/contracts/hardware-controllers.md
 git -C "$F5" commit -q -m "update contract doc"
 expect_pass "diff with contract doc update passes" --root "$F5" --diff HEAD~2
 
-echo "contract-check-test: ok (5/5)"
+# Case 6: [no-contract-change] on an earlier commit must NOT bypass coupling checks on a later commit.
+F6="$TMP/f6"
+make_fixture "$F6"
+git -C "$F6" init -q
+git -C "$F6" config user.email "test@example.com"
+git -C "$F6" config user.name "Test"
+git -C "$F6" add .
+git -C "$F6" commit -q -m "initial"
+
+echo '// repro only' >> "$F6/perform/engine/src/xdjaz_spec.rs"
+git -C "$F6" add perform/engine/src/xdjaz_spec.rs
+git -C "$F6" commit -q -m "test: repro [no-contract-change]"
+echo '// prod change' >> "$F6/perform/engine/src/xdjaz_spec.rs"
+git -C "$F6" add perform/engine/src/xdjaz_spec.rs
+git -C "$F6" commit -q -m "fix: prod change without contract doc"
+expect_fail "earlier [no-contract-change] does not skip later commit" "without updating docs/contracts/hardware-controllers.md" --root "$F6" --diff HEAD~2
+
+echo "contract-check-test: ok (6/6)"

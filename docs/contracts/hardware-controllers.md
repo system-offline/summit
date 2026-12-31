@@ -74,5 +74,5 @@
 
 ## Fitness Test
 - `cargo test --offline -p perform_xdjaz`
-- `cargo test --offline -p perform_engine --test surface_matrix --test controller_hands --test controller_parity --test controller_timing --test xdjaz_virtual --test xdjaz_csv_audit`
+- `cargo test --offline -p perform_engine --test formal_interleavings --test surface_matrix --test controller_hands --test controller_parity --test controller_timing --test xdjaz_virtual --test xdjaz_csv_audit`
 - `scripts/contract-check.sh`

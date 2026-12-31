@@ -19,10 +19,10 @@ Compare the running bundle path against `~/Documents/Summit Live/Summit.app` bef
 
 ## 2. Inspect `~/Library/Logs/Summit.log` and `~/Library/Logs/Summit-diag.log`
 
-Summit writes audio health events (`dropouts`, `overruns`, `xruns`, `worst gap`, `hal_queries`) to `~/Library/Logs/Summit.log` and bounded always-on diagnostic ring buffer lines (`diag:` entries for XDJ-AZ session transitions, notable MIDI events, deck transport transitions, and `stutter_count` deltas) to the sibling file `~/Library/Logs/Summit-diag.log`. Each rotates to `.old` past 4 MiB.
+Summit writes audio health events (`dropouts`, `overruns`, `xruns`, `worst gap`, `hal_queries`) to `~/Library/Logs/Summit.log` and bounded always-on diagnostic ring buffer lines (`diag:` entries for XDJ-AZ session transitions, notable MIDI events, deck transport transitions, and `stutter_count` deltas) to the sibling file `~/Library/Logs/Summit-diag.log`. High-rate XDJ-AZ MIDI traffic rotates each file to `.old` past 4 MiB mid-session, so always inspect both `.old` and active logs and anchor citations on `YYYY-MM-DD HH:MM:SS` timestamps rather than mutable line numbers.
 
 ```sh
-tail -n 200 "$HOME/Library/Logs/Summit.log" "$HOME/Library/Logs/Summit-diag.log"
+tail -n 200 "$HOME/Library/Logs/Summit.log" "$HOME/Library/Logs/Summit-diag.log.old" "$HOME/Library/Logs/Summit-diag.log" 2>/dev/null || true
 ```
 
 ## 3. Check persisted preferences and Dock target
@@ -52,12 +52,12 @@ Look for `0xE00002EE` (`kIOReturnIsoTooOld`) and overloaded HAL cycles alongside
 ## 6. Pioneer XDJ-AZ and rekordbox 7 references
 
 - MIDI map CSV (CSV-verified addresses and `MidiOutInterval`): `/Applications/rekordbox 7/rekordbox.app/Contents/Resources/MidiMappings/XDJ-AZ.midi.csv`.
-- For bounded arm64 disassembly of `/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox`, use `xcrun llvm-objdump` (Apple `/usr/bin/objdump` ignores address bounds and dumps millions of lines).
+- For targeted arm64 disassembly of the fat Mach-O `/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox`, resolve symbol addresses with `nm -arch arm64` and disassemble with `xcrun lldb --batch -a arm64` (never `xcrun llvm-objdump --disassemble-symbols` or Apple `/usr/bin/objdump`, which dump millions of lines across the whole slice). Always pass `-arch arm64` to `otool -tv` (bare `otool -tv` defaults to `x86_64`).
 
 ```sh
 nm -arch arm64 -C "/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox" | grep -i MidiMapXDJAZ
 otool -arch arm64 -l "/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox" | head -n 60
-xcrun llvm-objdump -d --arch=arm64 --start-address=0x100000000 --stop-address=0x100000200 "/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox"
+xcrun lldb --batch -a arm64 -f "/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox" -o "disassemble -a 0x1011206cc"
 ```
 
 Always label conclusions derived from binary disassembly as static disassembly until confirmed live on hardware.

@@ -506,7 +506,7 @@ impl Core {
         let is_playing = |i: usize| {
             self.decks[i].loaded()
                 && self.decks[i].bpm().is_some()
-                && (self.decks[i].playing || self.decks[i].preview)
+                && self.decks[i].is_motor_active()
         };
         if is_playing(deck) {
             return crate::domain::MasterEligibility::Allowed;
@@ -730,7 +730,7 @@ impl Core {
                         // The old master follows the new one if it was synced (CDJ hand-over). The new
                         // master must be set first: sync() follows the leader, and the old master had none.
                         if let Some(old) = old.filter(|&o| o != d && self.decks[o].synced) {
-                            if self.heard(old) && self.decks[old].playing && self.decks[d].playing {
+                            if self.heard(old) && self.decks[old].is_playing() && self.decks[d].is_playing() {
                                 self.relead(old, d); // (heard: it keeps its place)
                             } else {
                                 self.sync(old);
@@ -960,7 +960,7 @@ impl Core {
             Some(_) => None,
             None => {
                 let ok = |i: usize| i != d && self.decks[i].loaded() && self.decks[i].bpm().is_some();
-                let playing = |i: usize| ok(i) && (self.decks[i].playing || self.decks[i].preview);
+                let playing = |i: usize| ok(i) && self.decks[i].is_motor_active();
                 (0..DECKS).find(|&i| playing(i)).or_else(|| ok(d ^ 1).then_some(d ^ 1)).or_else(|| (0..DECKS).find(|&i| ok(i)))
             }
         }
@@ -977,7 +977,7 @@ impl Core {
     /// synced ones went to its tempo and jumped up to half a beat onto its grid.)
     fn update_master(&mut self) {
         let ok = |c: &Core, i: usize| c.decks[i].loaded() && c.decks[i].bpm().is_some();
-        let playing = |c: &Core, i: usize| ok(c, i) && (c.decks[i].playing || c.decks[i].preview);
+        let playing = |c: &Core, i: usize| ok(c, i) && c.decks[i].is_motor_active();
         let old = self.master;
         if let Some(m) = self.master {
             if !ok(self, m) {
@@ -1096,15 +1096,15 @@ impl Core {
         }
         // The master is what stopped, was held or started again: this deck, if it is heard, keeps its place and bends back.
         // Its own start and its own scratch jump into phase.
-        let stays = self.heard(d) && self.decks[d].playing && !self.decks[d].scratch && !self.decks[d].in_ramp() && !self.decks[d].reverse;
+        let stays = self.heard(d) && self.decks[d].is_playing() && !self.decks[d].is_scratching() && !self.decks[d].in_ramp() && !self.decks[d].reverse;
         let (pm, pf) = (self.decks[o].audible(), self.decks[d].audible());
         let (lm, lf) = (gm.period_at(pm), gf.period_at(pf));
         let vm = self.decks[o].speed_ahead(n);
         let lead = &self.decks[o];
         let me = &self.decks[d];
-        let lead_moving = lead.is_running() && (lead.playing || lead.preview) && vm > 1e-3;
+        let lead_moving = lead.is_running() && lead.is_motor_active() && vm > 1e-3;
         // (CUE held is a listen from the cue point, the same at every press: in phase only once PLAY makes it a start.)
-        let me_moving = me.playing && !me.scratch;
+        let me_moving = me.is_playing() && !me.is_scratching();
         if !lead_moving || !me_moving {
             // Tempo only (the master's set tempo at its local grid tempo), phase on the restart.
             let r = m * lead.rate * lf / lm;
@@ -1120,7 +1120,7 @@ impl Core {
         }
         // (Just let go, the platter is still on its way to its speed: that isn't the tempo. The other deck went along with it.)
         let loose = (vm / lead.rate.max(1e-3) - 1.0).abs() > 0.25 && lead.bend() == 0.0;
-        if me.in_ramp() || lead.in_ramp() || lead.scratch || me.in_backspin() || lead.in_backspin() || me.reverse || lead.reverse || loose {
+        if me.in_ramp() || lead.in_ramp() || lead.is_scratching() || me.in_backspin() || lead.in_backspin() || me.reverse || lead.reverse || loose {
             if stays {
                 let r = m * lead.rate * lf / lm;
                 self.decks[d].set_rate(r);
@@ -1278,11 +1278,11 @@ impl Core {
             return;
         }
         self.decks[d].resync = false;
-        if self.decks[o].is_running() || self.decks[o].playing {
+        if self.decks[o].is_running() || self.decks[o].is_playing() {
             // Lock now (aligns the phase this block if this deck plays too).
             self.drive_sync(d, o, 1);
             // (Not off its cue point: the next press of CUE would set the cue there. PLAY comes in on the beat by itself.)
-            if self.sync_phase && !self.decks[d].playing && !self.decks[d].at_cue() {
+            if self.sync_phase && !self.decks[d].is_playing() && !self.decks[d].at_cue() {
                 self.align_paused(d, o);
             }
         }
@@ -1506,7 +1506,7 @@ impl Core {
                 Msg::Double { deck, from, track, gen } => {
                     let (d, f) = (deck as usize, from as usize);
                     let same = self.decks[f].track.as_ref().is_some_and(|t| Arc::ptr_eq(t, &track));
-                    if d < DECKS && f < DECKS && d != f && same && !self.decks[d].playing {
+                    if d < DECKS && f < DECKS && d != f && same && !self.decks[d].is_playing() {
                         self.drop_double(d);
                         self.doubles[d] = Some((f, track, gen));
                         if self.decks[d].is_running() {
@@ -1601,7 +1601,7 @@ impl Core {
         clocks: &[crate::fx::Clock; DECKS],
         gains: &crate::core_gains::BlockGains<'_>,
     ) {
-        let heard = |d: usize, over: f32| decks[d].playing && gains.ch(d)[0] > over;
+        let heard = |d: usize, over: f32| decks[d].is_playing() && gains.ch(d)[0] > over;
         for u in 0..crate::fx::FX_UNITS {
             let unit = &fx[u];
             let a = unit.channel as usize;
@@ -1629,7 +1629,7 @@ impl Core {
     /// going on at the last master's tempo. (On a stopped master's beat TRANS, PUMP and the like stood still, under a
     /// track without a grid even shut.)
     fn master_clock(&self, clocks: &[crate::fx::Clock; DECKS]) -> crate::fx::Clock {
-        let plays = |i: &usize| clocks[*i].locked && (self.decks[*i].playing || self.decks[*i].preview);
+        let plays = |i: &usize| clocks[*i].locked && self.decks[*i].is_motor_active();
         match self.master.filter(plays).or_else(|| (0..DECKS).find(plays)) {
             Some(m) => clocks[m],
             None => match self.master {
@@ -1642,10 +1642,10 @@ impl Core {
     /// [sampler] The tempo master's beat now (the audible one: what a loop has to sit on).
     fn sampler_beat(&self) -> Option<crate::sampler::BeatNow> {
         let ok = |i: usize| self.decks[i].loaded() && self.decks[i].bpm().is_some();
-        let d = self.master.filter(|&m| ok(m)).or_else(|| (0..DECKS).find(|&i| ok(i) && self.decks[i].playing)).or_else(|| (0..DECKS).find(|&i| ok(i)))?;
+        let d = self.master.filter(|&m| ok(m)).or_else(|| (0..DECKS).find(|&i| ok(i) && self.decks[i].is_playing())).or_else(|| (0..DECKS).find(|&i| ok(i)))?;
         let k = &self.decks[d];
         let (beat, bpf, tempo) = k.fx_clock()?;
-        let steady = (k.playing || k.preview) && k.is_running() && !k.scratch && !k.in_ramp() && !k.reverse;
+        let steady = k.is_motor_active() && k.is_running() && !k.is_scratching() && !k.in_ramp() && !k.reverse;
         Some(crate::sampler::BeatNow { beat, bpf: bpf * tempo.max(0.25), steady, quantize: k.quantize })
     }
 
@@ -1658,7 +1658,7 @@ impl Core {
         fallback: crate::fx::Clock,
     ) -> crate::fx::Clock {
         let pick = (0..DECKS)
-            .find(|&i| xf_assign[i] == side && clocks[i].locked && (decks[i].playing || decks[i].preview))
+            .find(|&i| xf_assign[i] == side && clocks[i].locked && decks[i].is_motor_active())
             .or_else(|| (0..DECKS).find(|&i| xf_assign[i] == side && clocks[i].locked));
         pick.map(|i| clocks[i]).unwrap_or(fallback)
     }
@@ -2462,13 +2462,13 @@ impl Core {
             auto_cue: self.auto_cue,
         };
         for d in 0..DECKS {
-            if self.decks[d].loaded() && !self.decks[d].playing && self.decks[d].preview {
+            if self.decks[d].loaded() && self.decks[d].is_previewing() {
                 snap.decks[d].rules_bits = crate::domain::TransportState::Previewing as u8;
             }
         }
         for d in 0..DECKS {
             let mut r = crate::domain::eval_deck(&snap, d);
-            if self.decks[d].loaded() && !self.decks[d].playing && self.decks[d].preview {
+            if self.decks[d].loaded() && self.decks[d].is_previewing() {
                 r.transport = crate::domain::TransportState::Previewing;
             }
             let (bits, blocker) = crate::domain::pack_deck_rules(r);

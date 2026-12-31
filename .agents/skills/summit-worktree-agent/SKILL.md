@@ -13,6 +13,12 @@ Agents never edit `~/summit` (`main`) directly. Bigger work (more than 1–2 fil
 
 ## 1. Create a Worktree (from `origin/main`)
 
+Before creating a worktree, check for uncommitted skill or rule edits in `~/summit` so branching from `origin/main` does not silently drop verification gates (`~/summit-wt/.bin/new-wt` enforces this check automatically):
+
+```sh
+git -C "$HOME/summit" status --short .agents/ AGENTS.md
+```
+
 Before spawning a write subagent, prepare its worktree and clone-copy the build caches (fast APFS CoW clones from `~/summit`):
 
 ```sh
@@ -50,7 +56,7 @@ A subagent knows **only** what its prompt/brief says (plus `AGENTS.md`). Every b
    - Merge `origin/main` into `agent/<name>` and resolve any conflicts.
    - Commit with a descriptive message ending `Co-Authored-By: Antigravity <noreply@google.com>`.
    - Push `agent/<name>` to `origin`.
-   - Tag ready only if built and targeted tests passed: `git tag -f ready/<name>` (do **not** tag unfinished WIP branches).
+   - Tag ready only if built and targeted tests passed: `ready/<name>` is strictly a tag (never create a `ready/<name>` branch). Run `git tag -f ready/<name>` and push explicitly with `git push --force origin refs/tags/ready/<name>` (do **not** tag unfinished WIP branches).
 9. **Required report format:**
    - What shipped (files & commit SHA)
    - Measured numbers (before/after, CPU/memory/latency if applicable)
@@ -65,5 +71,5 @@ Never relay subagent claims unchecked:
 1. Inspect the diff shape: `git -C "$WT" log -n 3 --stat` and `git -C "$WT" show --stat HEAD`.
 2. Verify any UI change by reading at least one screenshot yourself with `read_file`.
 3. Check for `CHANGELOG.md` heading collisions if multiple branches are targeting the same release number.
-4. Confirm `git tag -l 'ready/*'` matches only branches ready for the train.
+4. Confirm `git tag -l 'ready/*'` matches only branches ready for the train and that no local `refs/heads/ready/*` branch collides with a tag (`git show-ref ready/<name>`).
 5. Update `HANDOFF.md` Part 1 if the item stays in flight; summarize outcome-first to the user (what changed, what was verified & how, what was not verified).

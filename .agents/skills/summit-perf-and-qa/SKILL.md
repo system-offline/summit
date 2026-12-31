@@ -1,10 +1,10 @@
 ---
 name: summit-perf-and-qa
 description: >-
-  Use this skill when running targeted Rust or Swift tests, capturing and
-  inspecting headless UI screenshots with snap.sh, running UIQA / UILint /
-  UIFuzz / ZeroLagProofTests / launch-gate.sh, or measuring audio, UI, and
-  memory performance budgets on Summit.
+  Run cargo test, swift build, swift test, heavy queue serialization, SwiftPM
+  BypassSandbox, snap.sh screenshots, UIQA / UILint / UIFuzz / ZeroLagProofTests
+  / launch-gate.sh, or audio/UI/memory budget measurements on Summit. Use before
+  invoking any Rust or Swift build or test command.
 ---
 
 # Summit Testing, Visual QA & Performance Verification

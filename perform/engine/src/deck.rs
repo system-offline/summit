@@ -118,6 +118,57 @@ pub enum LoopAdjust {
 #[cfg(feature = "keylock")]
 type Stretcher = signalsmith_stretch::Stretch;
 
+/// Write-side motor state owned by [`Deck`]. Mode-local hot-cue gate metadata lives inside
+/// [`DeckMotor::HotcueGate`] so leaving the gate cannot leak its pad index or return position.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum DeckMotor {
+    #[default]
+    Stopped,
+    Playing,
+    CuePreview,
+    HotcueGate { index: usize, origin: f64 },
+}
+
+/// Write-side platter motion state owned by [`Deck`]. Mode-local timers (`time_s`, `ttl_frames`)
+/// live inside the variant that owns them so leaving a mode clears stale ramps and stutters by
+/// construction.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum PlatterMotion {
+    #[default]
+    Motor,
+    Ramp { time_s: f64 },
+    Scratch,
+    Backspin,
+    Stutter { ttl_frames: f64 },
+}
+
+impl PlatterMotion {
+    #[inline]
+    fn ramp_or_motor(time_s: f64) -> Self {
+        if time_s > 0.0 {
+            Self::Ramp { time_s }
+        } else {
+            Self::Motor
+        }
+    }
+
+    #[inline]
+    fn ramp_time(self) -> f64 {
+        match self {
+            Self::Ramp { time_s } => time_s,
+            _ => 0.0,
+        }
+    }
+
+    #[inline]
+    fn stutter_ttl(self) -> f64 {
+        match self {
+            Self::Stutter { ttl_frames } => ttl_frames,
+            _ => 0.0,
+        }
+    }
+}
+
 pub struct Deck {
     sr: f64,
     pub track: Option<Arc<Track>>,
@@ -137,8 +188,8 @@ pub struct Deck {
     pub pos: f64,
 
     // transport
-    pub playing: bool,
-    pub preview: bool,
+    motor: DeckMotor,
+    motion: PlatterMotion,
     running: bool,
     fade: f32,
     fade_target: f32,
@@ -178,7 +229,6 @@ pub struct Deck {
     /// A new track came in with SYNC on: its tempo isn't matched yet (`Core::follow_master`).
     pub resync: bool,
     bend: f64,
-    pub scratch: bool,
     scratch_target: f64,
     scratch_vel: f64,
     /// Burst-aware jog velocity observer (fixed-size ring buffer, zero heap allocation).
@@ -188,8 +238,6 @@ pub struct Deck {
     est_vel: f64,
     last_burst_frame: u64,
     has_burst: bool,
-    /// Free-spin backspin state (platter coasts backward smoothly after touch release).
-    backspin: bool,
     post_release_nudge_guard_s: f64,
     stretch_holdoff_s: f64,
     /// Platter speed actually played (× normal, signed): what the varispeed reads at.
@@ -219,15 +267,12 @@ pub struct Deck {
     pub hotcues: [f64; 8],
     /// Hot Cue Gate playback while paused (rekordbox Performance mode).
     pub hotcue_gate: bool,
-    hotcue_gate_idx: Option<usize>,
-    hotcue_gate_pos: f64,
     /// Quantized hot cue jump scheduled for the next grid boundary: `(fire_at_frame, target_frame)`.
     quant_hotcue: Option<(f64, f64)>,
     /// Auto-Cue mode on track load (FirstAudio / FirstBeat / Off).
     pub auto_cue: AutoCueMode,
     auto_cue_applied: bool,
     /// CDJ-mode paused jog frame-stutter audition (~13.3 ms = 1/75 s CD frame).
-    stutter_ttl: f64,
     stutter_anchor: f64,
     stutter_phase: f64,
     stutter_old_pos: f64,
@@ -294,9 +339,6 @@ pub struct Deck {
     djeq: DjEq,
     mode_mix: Smooth,
     dj: crate::djfilter::DjFilter,
-
-    /// Seconds per 1× of the ramp in progress (start, brake or release); 0 = instant.
-    ramp_t: f64,
 
     // keylock
     #[cfg(feature = "keylock")]
@@ -685,8 +727,8 @@ impl Deck {
             gain_s: Smooth::new(1.0, sr, 8.0),
             gen: 0,
             pos: 0.0,
-            playing: false,
-            preview: false,
+            motor: DeckMotor::Stopped,
+            motion: PlatterMotion::Motor,
             running: false,
             fade: 0.0,
             fade_target: 0.0,
@@ -712,7 +754,6 @@ impl Deck {
             synced: false,
             resync: false,
             bend: 0.0,
-            scratch: false,
             scratch_target: 0.0,
             scratch_vel: 0.0,
             jog_bursts: [(0, 0.0); 16],
@@ -721,7 +762,6 @@ impl Deck {
             est_vel: 0.0,
             last_burst_frame: 0,
             has_burst: false,
-            backspin: false,
             post_release_nudge_guard_s: 0.0,
             stretch_holdoff_s: 0.0,
             vel: 0.0,
@@ -730,14 +770,10 @@ impl Deck {
             vinyl: Vinyl::default(),
             reverse: false,
             legacy_interp: false,
-            ramp_t: 0.0,
             hotcue_gate: false,
-            hotcue_gate_idx: None,
-            hotcue_gate_pos: 0.0,
             quant_hotcue: None,
             auto_cue: AutoCueMode::Off,
             auto_cue_applied: false,
-            stutter_ttl: 0.0,
             stutter_anchor: 0.0,
             stutter_phase: 0.0,
             stutter_old_pos: 0.0,
@@ -904,7 +940,7 @@ impl Deck {
             let lanes = self.lanes_on() && stem_lanes.is_some();
             let cur_mask = if lanes { self.lane_mask } else { [0; crate::fx::LANES] };
             if self.running {
-                if self.stutter_active && !self.playing && !self.preview && !self.scratch && !self.backspin {
+                if self.stutter_active && !self.is_motor_active() && !self.is_scratching() && !self.in_backspin() {
                     self.render_stutter(chunk, m);
                     if lanes {
                         if let Some(sl) = stem_lanes.as_deref_mut() {
@@ -1142,7 +1178,7 @@ impl Deck {
     /// (~8 ms) included, so a master's tempo move reaches its followers in the same block.
     pub fn speed_ahead(&self, n: usize) -> f64 {
         let v = self.speed_now();
-        if !self.running || self.using_stretch || self.scratch || self.sync_drive || self.ramping() {
+        if !self.running || self.using_stretch || self.is_scratching() || self.sync_drive || self.ramping() {
             return v;
         }
         let g = self.goal();
@@ -1160,13 +1196,33 @@ impl Deck {
     pub fn bend(&self) -> f64 {
         self.bend
     }
+    /// Continuous playback is latched (excludes momentary CUE / Hot Cue Gate previews).
+    #[inline]
+    pub fn is_playing(&self) -> bool {
+        self.motor == DeckMotor::Playing
+    }
+    /// Momentary preview is active (CUE hold or paused Hot Cue Gate hold).
+    #[inline]
+    pub fn is_previewing(&self) -> bool {
+        matches!(self.motor, DeckMotor::CuePreview | DeckMotor::HotcueGate { .. })
+    }
+    /// Either continuous playback or momentary preview is driving the motor.
+    #[inline]
+    pub fn is_motor_active(&self) -> bool {
+        self.motor != DeckMotor::Stopped
+    }
+    /// Platter top plate is held (scratch mode).
+    #[inline]
+    pub fn is_scratching(&self) -> bool {
+        self.motion == PlatterMotion::Scratch
+    }
     /// A vinyl start/brake ramp is running (sync holds its correction).
     pub fn in_ramp(&self) -> bool {
         self.ramping()
     }
     /// Free-spin backspin is active (sync and keylock stay disengaged).
     pub fn in_backspin(&self) -> bool {
-        self.backspin
+        self.motion == PlatterMotion::Backspin
     }
     /// [sync] Switch grids. Loops already set keep their frames.
     pub fn set_grid_mode(&mut self, m: GridMode) {
@@ -1181,7 +1237,7 @@ impl Deck {
             self.push_grid_garbage(old);
         }
         // If FirstBeat Auto-Cue ran before the analyzed grid arrived, refine the cue point to beat 1.
-        if self.auto_cue == AutoCueMode::FirstBeat && self.auto_cue_applied && !self.playing && !self.running && self.loaded() {
+        if self.auto_cue == AutoCueMode::FirstBeat && self.auto_cue_applied && !self.is_playing() && !self.running && self.loaded() {
             let start = self.auto_cue_frame();
             self.pos = start;
             self.cue_point = start;
@@ -1231,9 +1287,10 @@ impl Deck {
         self.pending_unload = true;
         (self.leaving, self.unload_at_rest) = (false, false);
         self.forget_jump();
-        self.playing = false;
-        self.preview = false;
-        self.backspin = false;
+        self.motor = DeckMotor::Stopped;
+        if self.motion == PlatterMotion::Backspin || matches!(self.motion, PlatterMotion::Stutter { .. }) {
+            self.motion = PlatterMotion::Motor;
+        }
         self.clear_jog_observer();
         self.quant_hotcue = None;
     }
@@ -1247,15 +1304,16 @@ impl Deck {
         self.unload_at_rest = self.loaded() || self.pending_load.is_some();
     }
     fn may_start(&self) -> bool {
-        self.loaded() && (!self.leaving || self.playing || self.preview)
+        self.loaded() && (!self.leaving || self.is_motor_active())
     }
     /// Heard only under a hand (on the platter, on CUE) or while braking: let go, and be silent within a few ms.
     pub fn let_go(&mut self) {
-        self.preview = false;
+        if self.is_previewing() {
+            self.motor = DeckMotor::Stopped;
+        }
         self.jog_touch(false);
-        self.backspin = false;
+        self.motion = PlatterMotion::Motor;
         self.clear_jog_observer();
-        self.ramp_t = 0.0;
     }
     /// A track that turned out not to be needed, to be freed off the audio thread.
     pub fn discard(&mut self, t: Arc<Track>) {
@@ -1381,17 +1439,13 @@ impl Deck {
         self.pos = start;
         self.scratch_target = start;
         self.hold = 0.0;
-        self.playing = false;
-        self.preview = false;
-        self.hotcue_gate_idx = None;
+        self.motor = DeckMotor::Stopped;
+        self.motion = PlatterMotion::Motor;
         self.quant_hotcue = None;
         self.auto_cue_applied = self.auto_cue != AutoCueMode::Off;
-        self.stutter_ttl = 0.0;
         self.stutter_active = false;
         self.stutter_xf_left = 0;
-        self.scratch = false;
         self.scratch_vel = 0.0;
-        self.backspin = false;
         self.post_release_nudge_guard_s = 0.0;
         self.stretch_holdoff_s = 0.0;
         self.clear_jog_observer();
@@ -1432,8 +1486,8 @@ impl Deck {
         #[cfg(feature = "keylock")]
         {
             hyst_active
-                && !self.scratch
-                && !self.backspin
+                && !self.is_scratching()
+                && !self.in_backspin()
                 && self.stretch_holdoff_s <= 0.0
                 && !self.reverse
                 && !self.ramping()
@@ -1462,47 +1516,45 @@ impl Deck {
     // --------------------------------------------------------------- commands
 
     pub fn play(&mut self) {
-        self.hotcue_gate_idx = None;
         self.auto_cue_applied = false;
-        self.stutter_ttl = 0.0;
         self.stutter_active = false;
         if self.may_start() {
             if self.pos >= self.frames() - 1.0 && !self.reverse {
                 return;
             }
-            if !self.playing && !self.preview && !self.scratch {
-                self.ramp_t = self.vinyl.start;
+            if !self.is_motor_active() && !self.is_scratching() && !self.in_backspin() {
+                self.motion = PlatterMotion::ramp_or_motor(self.vinyl.start);
             }
-            self.playing = true;
+            self.motor = DeckMotor::Playing;
         }
     }
     pub fn pause(&mut self) {
         // Matching XDJ-AZ: PAUSE stops normally and settles slip (no shadow advancing while paused).
         self.settle_slip();
         self.slip_loop = false;
-        if (self.playing || self.preview) && !self.scratch {
-            self.ramp_t = self.vinyl.brake;
+        let was_active = self.is_motor_active();
+        self.motor = DeckMotor::Stopped;
+        if self.motion != PlatterMotion::Scratch {
+            if was_active {
+                self.motion = PlatterMotion::ramp_or_motor(self.vinyl.brake);
+            } else if !matches!(self.motion, PlatterMotion::Ramp { .. }) {
+                self.motion = PlatterMotion::Motor;
+            }
         }
-        self.playing = false;
-        self.preview = false;
-        self.backspin = false;
         self.loop_adjust = None;
         self.clear_jog_observer();
-        self.hotcue_gate_idx = None;
         self.quant_hotcue = None;
-        self.stutter_ttl = 0.0;
         self.stutter_active = false;
     }
     pub fn toggle_play(&mut self) {
-        if self.playing {
-            self.pause()
-        } else if self.preview {
-            // Play pressed while previewing from CUE or a held Hot Cue (gate mode): latch continuous playback.
-            self.hotcue_gate_idx = None;
-            self.auto_cue_applied = false;
-            self.playing = true;
-        } else {
-            self.play()
+        match self.motor {
+            DeckMotor::Playing => self.pause(),
+            DeckMotor::CuePreview | DeckMotor::HotcueGate { .. } => {
+                // Play pressed while previewing from CUE or a held Hot Cue (gate mode): latch continuous playback.
+                self.auto_cue_applied = false;
+                self.motor = DeckMotor::Playing;
+            }
+            DeckMotor::Stopped => self.play(),
         }
     }
 
@@ -1519,20 +1571,18 @@ impl Deck {
             return;
         }
         self.auto_cue_applied = false;
-        self.stutter_ttl = 0.0;
         self.stutter_active = false;
         if down {
-            self.ramp_t = 0.0;
-            self.backspin = false;
+            if !self.is_scratching() {
+                self.motion = PlatterMotion::Motor;
+            }
             self.loop_adjust = None;
             self.clear_jog_observer();
-            self.hotcue_gate_idx = None;
             self.quant_hotcue = None;
             // (A cue there could never be played from.)
             let last = self.frames() - 0.01 * self.sr;
-            if self.playing || self.target_pos() >= last {
-                self.playing = false;
-                self.preview = false;
+            if self.is_playing() || self.target_pos() >= last {
+                self.motor = DeckMotor::Stopped;
                 if self.cue_point >= last {
                     self.cue_point = 0.0;
                 }
@@ -1540,7 +1590,7 @@ impl Deck {
                 self.go_to(self.cue_point);
             } else if self.at_cue() {
                 self.go_to(self.cue_point);
-                self.preview = true;
+                self.motor = DeckMotor::CuePreview;
             } else {
                 let here = self.target_pos();
                 self.cue_point = Some(self.quantized(here)).filter(|&q| q < last).unwrap_or(here);
@@ -1549,13 +1599,13 @@ impl Deck {
                     self.go_to(self.cue_point);
                 }
             }
-        } else if self.preview && self.hotcue_gate_idx.is_none() {
-            self.ramp_t = 0.0;
-            self.preview = false;
-            if !self.playing {
-                self.leave_loop_for(self.cue_point); // (one set or moved elsewhere meanwhile)
-                self.jump(self.cue_point);
+        } else if self.motor == DeckMotor::CuePreview {
+            self.motor = DeckMotor::Stopped;
+            if !self.is_scratching() {
+                self.motion = PlatterMotion::Motor;
             }
+            self.leave_loop_for(self.cue_point); // (one set or moved elsewhere meanwhile)
+            self.jump(self.cue_point);
         }
     }
 
@@ -1565,7 +1615,7 @@ impl Deck {
         if self.loaded() && seconds.is_finite() {
             let at = (seconds * self.sr).max(0.0);
             self.cue_point = if at < self.frames() - 0.01 * self.sr { at } else { 0.0 };
-            if !self.playing && !self.preview {
+            if !self.is_motor_active() {
                 self.go_to(self.cue_point);
             }
         }
@@ -1576,7 +1626,9 @@ impl Deck {
             self.auto_cue_applied = false;
             self.loop_adjust = None;
             self.quant_hotcue = None;
-            self.stutter_ttl = 0.0;
+            if matches!(self.motion, PlatterMotion::Stutter { .. }) {
+                self.motion = PlatterMotion::Motor;
+            }
             self.stutter_active = false;
             self.go_to(seconds * self.sr);
         }
@@ -1589,7 +1641,7 @@ impl Deck {
         }
         self.leave_loop_for(to);
         self.settle_slip();
-        if self.slip && self.playing && self.slip_active() {
+        if self.slip && self.is_playing() && self.slip_active() {
             self.slip_pos = Some(to.clamp(0.0, self.frames()));
         }
         self.jump(to);
@@ -1717,43 +1769,42 @@ impl Deck {
                 this.stutter_xf_left = 0;
             }
             this.stutter_anchor = new_pos;
-            this.stutter_ttl = 0.08 * this.sr;
+            this.motion = PlatterMotion::Stutter { ttl_frames: 0.08 * this.sr };
             this.stutter_active = true;
             this.stutter_count = this.stutter_count.wrapping_add(1);
             this.vel = 0.0;
             this.vel_prev = 0.0;
-            this.ramp_t = 0.0;
         };
         match mode {
             JogMode::Scratch => {
-                if self.backspin {
+                if self.in_backspin() {
                     if delta > 0.0 {
                         self.exit_backspin(false);
                     } else if delta < 0.0 {
                         self.record_jog_burst(delta * per_tick);
                     }
-                } else if self.scratch {
+                } else if self.is_scratching() {
                     let dpos = delta * per_tick;
                     self.scratch_target += dpos;
                     self.record_jog_burst(dpos);
-                } else if self.playing || self.preview {
+                } else if self.is_motor_active() {
                     self.nudge(delta);
                 }
             }
             JogMode::SilentScrub => {
-                if self.backspin {
+                if self.in_backspin() {
                     if delta > 0.0 {
                         self.exit_backspin(false);
                     } else if delta < 0.0 {
                         self.record_jog_burst(delta * per_tick);
                     }
-                } else if self.scratch {
+                } else if self.is_scratching() {
                     let dpos = delta * per_tick;
                     self.scratch_target += dpos;
                     self.record_jog_burst(dpos);
-                } else if !self.scratch && self.post_release_nudge_guard_s > 0.0 {
+                } else if !self.is_scratching() && self.post_release_nudge_guard_s > 0.0 {
                     // Ignore stray residual ticks right after releasing a scratch.
-                } else if self.playing || self.preview {
+                } else if self.is_motor_active() {
                     self.nudge(delta);
                 } else {
                     let new_pos = self.turn_by_hand_target(delta * per_tick);
@@ -1763,38 +1814,37 @@ impl Deck {
                     self.pending_shift = 0.0;
                     self.stutter_phase = 0.0;
                     self.stutter_xf_left = 0;
-                    self.stutter_ttl = 0.0;
+                    self.motion = PlatterMotion::Motor;
                     self.stutter_active = false;
                     self.vel = 0.0;
                     self.vel_prev = 0.0;
-                    self.ramp_t = 0.0;
                 }
             }
             JogMode::Nudge => {
-                if self.backspin {
+                if self.in_backspin() {
                     if delta > 0.0 {
                         self.exit_backspin(false);
                     } else if delta < 0.0 {
                         self.record_jog_burst(delta * per_tick);
                     }
-                } else if !self.scratch && self.post_release_nudge_guard_s > 0.0 {
+                } else if !self.is_scratching() && self.post_release_nudge_guard_s > 0.0 {
                     // Ignore stray residual tick right after releasing a scratch.
-                } else if (self.playing || self.preview) && !self.scratch {
+                } else if self.is_motor_active() && !self.is_scratching() {
                     self.nudge(delta);
-                } else if !self.playing && !self.preview && !self.scratch {
+                } else if !self.is_motor_active() && !self.is_scratching() {
                     paused_audition(self, delta);
                 }
             }
             JogMode::PitchBend => {
-                if self.backspin {
+                if self.in_backspin() {
                     if delta > 0.0 {
                         self.exit_backspin(false);
                     } else if delta < 0.0 {
                         self.record_jog_burst(delta * per_tick);
                     }
-                } else if !self.scratch && self.post_release_nudge_guard_s > 0.0 {
+                } else if !self.is_scratching() && self.post_release_nudge_guard_s > 0.0 {
                     // Ignore stray residual tick right after releasing a scratch.
-                } else if (self.playing || self.preview) && !self.scratch {
+                } else if self.is_motor_active() && !self.is_scratching() {
                     self.nudge(delta);
                 }
             }
@@ -1831,7 +1881,7 @@ impl Deck {
     /// returning true so `Core` can phase-align sync on the exact same block (one jump, no flam).
     pub fn fire_due_quant_hotcue(&mut self, n: usize) -> bool {
         let Some((fire_at, target)) = self.quant_hotcue else { return false };
-        if !self.playing || self.scratch || self.reverse || !self.quantize || self.pending_load.is_some() || self.pending_unload {
+        if !self.is_playing() || self.is_scratching() || self.reverse || !self.quantize || self.pending_load.is_some() || self.pending_unload {
             self.quant_hotcue = None;
             return false;
         }
@@ -1974,53 +2024,51 @@ impl Deck {
     }
 
     fn exit_backspin(&mut self, at_start: bool) {
-        self.backspin = false;
         self.stretch_holdoff_s = STRETCH_HOLDOFF_S;
         self.clear_jog_observer();
-        if self.slip_pos.is_some() && (self.playing || self.preview) {
+        if self.slip_pos.is_some() && self.is_motor_active() {
             self.vel = self.goal();
             self.vel_prev = self.vel;
-            self.ramp_t = 0.0;
-        } else if self.playing || self.preview {
+            self.motion = PlatterMotion::Motor;
+        } else if self.is_motor_active() {
             if at_start {
                 self.vel = self.vel.max(0.0);
                 self.vel_prev = self.vel_prev.max(0.0);
             }
-            self.ramp_t = self.vinyl.release.max(0.08);
+            self.motion = PlatterMotion::ramp_or_motor(self.vinyl.release.max(0.08));
         } else if at_start {
-            self.ramp_t = 0.0;
+            self.motion = PlatterMotion::Motor;
             self.vel = 0.0;
             self.vel_prev = 0.0;
             self.running = false;
         } else {
-            self.ramp_t = self.vinyl.brake.max(0.04);
+            self.motion = PlatterMotion::ramp_or_motor(self.vinyl.brake.max(0.04));
         }
     }
 
     pub fn jog_touch(&mut self, down: bool) {
         if !self.loaded() {
-            self.scratch = false;
-            self.backspin = false;
+            if self.is_scratching() || self.in_backspin() {
+                self.motion = PlatterMotion::Motor;
+            }
             self.clear_jog_observer();
             return;
         }
         self.quant_hotcue = None;
-        if down && !self.scratch {
+        if down && !self.is_scratching() {
             if !self.may_start() {
                 return;
             }
-            self.stutter_ttl = 0.0;
             self.stutter_active = false;
             self.slip_begin();
-            if self.backspin {
+            if self.in_backspin() {
                 // Seamless hand catch: preserve vel, est_vel, and burst ring.
-                self.backspin = false;
-                self.scratch = true;
+                self.motion = PlatterMotion::Scratch;
                 self.scratch_target = self.pos;
                 self.touch_residual = 0.0;
                 self.scratch_vel = self.vel;
             } else {
-                self.scratch = true;
+                self.motion = PlatterMotion::Scratch;
                 self.scratch_target = self.pos; // (a jump still to land takes it along)
                 // The platter keeps turning under the hand for `vinyl.touch` (0 = stops dead).
                 self.touch_residual = if self.running && self.vinyl.touch > 0.0 { self.vel } else { 0.0 };
@@ -2028,24 +2076,22 @@ impl Deck {
                 self.clear_jog_observer();
                 self.est_vel = self.scratch_vel;
             }
-        } else if !down && self.scratch {
+        } else if !down && self.is_scratching() {
             let release_vel = self.vel.min(self.recent_backspin_vel());
             if release_vel < BACKSPIN_RELEASE_THRESH {
                 // Release during a fast backward spin: free-spin backspin preserving velocity & ring.
-                self.scratch = false;
-                self.backspin = true;
+                self.motion = PlatterMotion::Backspin;
                 self.running = true;
                 self.touch_residual = 0.0;
                 self.bend = 0.0;
                 self.scratch_vel = self.vel;
             } else {
-                self.scratch = false;
                 // Let go: the motor pulls the platter from wherever the hand left it.
                 self.vel = if self.running { self.scratch_vel } else { 0.0 };
                 self.vel_prev = self.vel;
                 self.scratch_vel = 0.0;
                 self.touch_residual = 0.0;
-                self.ramp_t = if self.playing || self.preview { self.vinyl.release } else { self.vinyl.brake };
+                self.motion = PlatterMotion::ramp_or_motor(if self.is_motor_active() { self.vinyl.release } else { self.vinyl.brake });
                 self.stretch_holdoff_s = STRETCH_HOLDOFF_S;
                 self.post_release_nudge_guard_s = POST_RELEASE_NUDGE_GUARD_S;
                 self.clear_jog_observer();
@@ -2084,8 +2130,8 @@ impl Deck {
         } else if self.slip_borrowed && self.slip_pos.is_none() {
             self.set_slip(false); // nothing to return to (another track was loaded meanwhile, or the deck stopped)
         }
-        if self.playing && !self.scratch {
-            self.ramp_t = self.vinyl.release.min(self.vinyl.start);
+        if self.is_playing() && !self.is_scratching() && !self.in_backspin() {
+            self.motion = PlatterMotion::ramp_or_motor(self.vinyl.release.min(self.vinyl.start));
         }
         if !self.running {
             self.apply_pending();
@@ -2314,7 +2360,7 @@ impl Deck {
     /// A slip action starts (scratch, loop, reverse, pause): remember where playback would be. (On a stopped deck
     /// nothing goes on underneath: what is done there stays.)
     fn slip_begin(&mut self) {
-        if self.slip && self.playing && self.slip_pos.is_none() && self.loaded() {
+        if self.slip && self.is_playing() && self.slip_pos.is_none() && self.loaded() {
             self.slip_pos = Some(self.target_pos());
         }
     }
@@ -2328,7 +2374,7 @@ impl Deck {
     }
 
     fn slip_active(&self) -> bool {
-        self.scratch || self.backspin || self.slip_loop || self.reverse || self.slip_hotcue.is_some()
+        self.is_scratching() || self.in_backspin() || self.slip_loop || self.reverse || self.slip_hotcue.is_some()
     }
 
     /// Per control block: advance the shadow; when no slip action is left, continue from it.
@@ -2382,7 +2428,7 @@ impl Deck {
         if !self.loaded() {
             return;
         }
-        let here = || if self.playing { self.quantized(self.target_pos()) } else { self.cue_point };
+        let here = || if self.is_playing() { self.quantized(self.target_pos()) } else { self.cue_point };
         match action {
             Set => {
                 let at = seconds.map(|s| s * self.sr).unwrap_or_else(here);
@@ -2408,7 +2454,7 @@ impl Deck {
         let tol = 0.01 * self.sr;
         // From the cue point when paused at it, else from the playhead.
         let here = self.target_pos();
-        let from = if !self.playing && (here - self.cue_point).abs() <= tol { self.cue_point } else { here };
+        let from = if !self.is_playing() && (here - self.cue_point).abs() <= tol { self.cue_point } else { here };
         let used = &self.memory[..self.memory_n];
         let pick = if direction > 0 {
             used.iter().copied().find(|&m| m > from + tol)
@@ -2416,8 +2462,7 @@ impl Deck {
             used.iter().rev().copied().find(|&m| m < from - tol)
         };
         let Some(at) = pick else { return };
-        self.playing = false;
-        self.preview = false;
+        self.motor = DeckMotor::Stopped;
         self.cue_point = at;
         self.loop_in_mark = None;
         self.go_to(at);
@@ -2453,10 +2498,10 @@ impl Deck {
         self.active_loop_armed = src.active_loop_armed;
         self.reverse = src.reverse;
         self.jump(src.target_pos());
-        if src.playing {
+        if src.is_playing() {
             // In step with the source: no start ramp.
-            self.playing = true;
-            self.ramp_t = 0.0;
+            self.motor = DeckMotor::Playing;
+            self.motion = PlatterMotion::Motor;
             self.vel = self.goal();
             self.vel_prev = self.vel;
         }
@@ -2473,7 +2518,7 @@ impl Deck {
         {
             let steady = src.running && src.using_stretch && src.stagger && self.stagger && src.st_next == src.clock_end;
             let calm = src.pending_jump.is_none() && src.pending_shift == 0.0 && !src.prime_wait && !src.tail_due && src.fade >= 1.0;
-            if !steady || !calm || self.running || !self.playing || !self.want_stretch() {
+            if !steady || !calm || self.running || !self.is_playing() || !self.want_stretch() {
                 return;
             }
             let (Some(st), Some(from)) = (self.stretch.as_mut(), src.stretch.as_ref()) else { return };
@@ -2556,18 +2601,18 @@ impl Deck {
                 let h = self.hotcues[index];
                 if h.is_nan() {
                     self.hotcues[index] = self.quantized(self.target_pos());
-                } else if !self.playing && self.hotcue_gate {
+                } else if !self.is_playing() && self.hotcue_gate {
                     // Hot Cue Gate while paused (rekordbox Performance mode): play only while held.
-                    self.ramp_t = 0.0;
-                    self.stutter_ttl = 0.0;
+                    if !self.is_scratching() {
+                        self.motion = PlatterMotion::Motor;
+                    }
+                    self.clear_jog_observer();
                     self.stutter_active = false;
                     self.quant_hotcue = None;
                     self.leave_loop_for(h);
-                    self.hotcue_gate_idx = Some(index);
-                    self.hotcue_gate_pos = h;
-                    self.preview = true;
+                    self.motor = DeckMotor::HotcueGate { index, origin: h };
                     self.jump(h);
-                } else if self.playing && self.quantize && !self.scratch && !self.reverse {
+                } else if self.is_playing() && self.quantize && !self.is_scratching() && !self.reverse {
                     // Quantized Hot Cue trigger while playing: snap to 1/4-beat grid cleanly.
                     // Slightly early (< 1/8 beat before next 1/4-beat grid tick): schedule jump at grid tick.
                     // Slightly late (< 1/8 beat after last 1/4-beat grid tick): jump immediately preserving beat phase.
@@ -2604,7 +2649,7 @@ impl Deck {
                     self.quant_hotcue = None;
                     let to = self.on_the_beat(h);
                     self.leave_loop_for(h);
-                    if self.slip && self.playing && !self.slip_borrowed {
+                    if self.slip && self.is_playing() && !self.slip_borrowed {
                         // Slip + Hot Cue: preserve shadow playhead while held, snap back on release.
                         self.slip_begin();
                         self.slip_hotcue = Some(index);
@@ -2619,12 +2664,13 @@ impl Deck {
                 if self.slip_hotcue == Some(index) {
                     self.slip_hotcue = None;
                 }
-                if self.hotcue_gate_idx == Some(index) {
-                    self.hotcue_gate_idx = None;
-                    if self.preview && !self.playing {
-                        self.ramp_t = 0.0;
-                        self.preview = false;
-                        self.jump(self.hotcue_gate_pos);
+                if let DeckMotor::HotcueGate { index: gate_idx, origin } = self.motor {
+                    if gate_idx == index {
+                        self.motor = DeckMotor::Stopped;
+                        if !self.is_scratching() {
+                            self.motion = PlatterMotion::Motor;
+                        }
+                        self.jump(origin);
                     }
                 }
             }
@@ -2633,11 +2679,10 @@ impl Deck {
                 if self.slip_hotcue == Some(index) {
                     self.slip_hotcue = None;
                 }
-                if self.hotcue_gate_idx == Some(index) {
-                    self.hotcue_gate_idx = None;
-                    if self.preview && !self.playing {
-                        self.ramp_t = 0.0;
-                        self.preview = false;
+                if matches!(self.motor, DeckMotor::HotcueGate { index: gate_idx, .. } if gate_idx == index) {
+                    self.motor = DeckMotor::Stopped;
+                    if !self.is_scratching() {
+                        self.motion = PlatterMotion::Motor;
                     }
                 }
             }
@@ -2647,7 +2692,7 @@ impl Deck {
     /// A jump to `h` in time: with quantize on a playing deck keeps its place in the beat (pressed a little early or
     /// late, it lands as much before or after the beat at `h`), so the beat goes on through the jump.
     fn on_the_beat(&self, h: f64) -> f64 {
-        let Some(g) = self.grid().filter(|_| self.quantize && self.playing && !self.scratch) else { return h };
+        let Some(g) = self.grid().filter(|_| self.quantize && self.is_playing() && !self.is_scratching()) else { return h };
         let p = self.target_pos();
         let off = g.beat_at(p) - g.beat_at(g.nearest_beat(p));
         let to = g.offset_by(g.nearest_beat(h), off);
@@ -2750,7 +2795,7 @@ impl Deck {
 
     /// Speed the motor is driving towards (× normal, signed).
     fn goal(&self) -> f64 {
-        if self.playing || self.preview {
+        if self.is_motor_active() {
             let t = self.tempo();
             if self.reverse {
                 -t
@@ -2764,15 +2809,15 @@ impl Deck {
 
     /// A vinyl start/brake/release ramp is still in its constant-acceleration part.
     fn ramping(&self) -> bool {
-        !self.scratch && self.ramp_t > 0.0 && (self.goal() - self.vel).abs() > RAMP_SNAP
+        self.motion.ramp_time() > 0.0 && (self.goal() - self.vel).abs() > RAMP_SNAP
     }
 
     /// Wants sound: playing, previewing, held/scratched, backspinning, coasting under the brake, or CDJ jog stutter.
     fn want_running(&self) -> bool {
-        let motor = (self.playing || self.preview) && self.tempo() > 1e-4;
-        let coasting = !motor && !self.scratch && !self.backspin && self.ramp_t > 0.0 && self.vel != 0.0;
-        let stuttering = !self.playing && !self.preview && !self.scratch && !self.backspin && self.stutter_ttl > 0.0;
-        self.loaded() && (motor || self.scratch || self.backspin || coasting || stuttering)
+        let motor = self.is_motor_active() && self.tempo() > 1e-4;
+        let coasting = !motor && self.motion.ramp_time() > 0.0 && self.vel != 0.0;
+        let stuttering = !self.is_motor_active() && self.motion.stutter_ttl() > 0.0;
+        self.loaded() && (motor || self.is_scratching() || self.in_backspin() || coasting || stuttering)
     }
 
     fn control(&mut self, m: usize) {
@@ -2795,7 +2840,7 @@ impl Deck {
             if self.loop_.is_none() {
                 if p < as_ || p >= ae {
                     self.active_loop_armed = true;
-                } else if self.playing && self.active_loop_armed {
+                } else if self.is_playing() && self.active_loop_armed {
                     self.active_loop_armed = false;
                     self.slip_begin();
                     self.loop_ = Some((as_, ae));
@@ -2807,7 +2852,7 @@ impl Deck {
         }
         // Scheduled quantized Hot Cue trigger: fire cleanly on the 1/4-beat grid tick.
         if let Some((fire_at, target)) = self.quant_hotcue {
-            if !self.playing || self.scratch || self.reverse || !self.quantize || self.pending_load.is_some() || self.pending_unload {
+            if !self.is_playing() || self.is_scratching() || self.reverse || !self.quantize || self.pending_load.is_some() || self.pending_unload {
                 self.quant_hotcue = None;
             } else if self.pos + 0.5 * m as f64 * self.tempo() >= fire_at {
                 self.quant_hotcue = None;
@@ -2816,14 +2861,17 @@ impl Deck {
             }
         }
         // CDJ paused jog frame-stutter timer.
-        if self.playing || self.preview || self.scratch || self.backspin || self.pending_load.is_some() || self.pending_unload {
-            self.stutter_ttl = 0.0;
+        if self.is_motor_active() || self.is_scratching() || self.in_backspin() || self.pending_load.is_some() || self.pending_unload {
+            if matches!(self.motion, PlatterMotion::Stutter { .. }) {
+                self.motion = PlatterMotion::Motor;
+            }
             self.stutter_active = false;
-        } else if self.stutter_ttl > 0.0 {
-            self.stutter_ttl = (self.stutter_ttl - m as f64).max(0.0);
+        } else if let PlatterMotion::Stutter { ttl_frames } = self.motion {
+            let next = (ttl_frames - m as f64).max(0.0);
+            self.motion = if next > 0.0 { PlatterMotion::Stutter { ttl_frames: next } } else { PlatterMotion::Motor };
         }
         if self.hold > 0.0 {
-            if self.hold >= 0.5 * m as f64 && self.want_running() && !self.scratch {
+            if self.hold >= 0.5 * m as f64 && self.want_running() && !self.is_scratching() {
                 self.hold -= m as f64;
                 self.fade_target = 0.0;
                 if self.fade <= 0.0 {
@@ -2946,7 +2994,7 @@ impl Deck {
             return false;
         }
         let ready = if to_stretch { self.may_prime(0) && self.xf_left == 0 && self.tail_left == 0 } else { self.primes_left > 0 };
-        if !ready && !self.scratch {
+        if !ready && !self.is_scratching() {
             self.bend_and_speed(m);
             return true;
         }
@@ -3008,7 +3056,7 @@ impl Deck {
     fn update_speed(&mut self, m: usize) {
         self.vel_prev = self.vel;
         let dt = m as f64 / self.sr;
-        if self.scratch {
+        if self.is_scratching() {
             if self.touch_residual != 0.0 {
                 let r0 = self.touch_residual;
                 let dec = dt / self.vinyl.touch.max(1e-6);
@@ -3040,7 +3088,7 @@ impl Deck {
             self.vel = if self.running { self.scratch_vel } else { 0.0 };
             return;
         }
-        if self.backspin {
+        if self.in_backspin() {
             if self.pos <= 0.0 {
                 self.pos = 0.0;
                 self.exit_backspin(true);
@@ -3082,20 +3130,21 @@ impl Deck {
             self.vel_prev = goal;
             return;
         }
-        if self.sync_drive && (self.playing || self.preview) && (goal - self.vel).abs() <= RAMP_SNAP {
+        let ramp_t = self.motion.ramp_time();
+        if self.sync_drive && self.is_motor_active() && (goal - self.vel).abs() <= RAMP_SNAP {
             // [sync] The sync loop sets a smooth rate every block: play it as commanded (the
             // varispeed interpolates across the control block), no extra glide lag.
-            self.ramp_t = 0.0;
+            self.motion = PlatterMotion::Motor;
             self.vel = goal;
             return;
         }
-        if !(self.playing || self.preview) && self.ramp_t <= 0.0 {
+        if !self.is_motor_active() && ramp_t <= 0.0 {
             // Instant stop (no brake): keep turning through the 4 ms fade-out, as before.
             return;
         }
         let d = goal - self.vel;
-        if d.abs() <= RAMP_SNAP || self.ramp_t <= 0.0 && d.abs() > RAMP_SNAP {
-            if self.ramp_t <= 0.0 && d.abs() > RAMP_SNAP {
+        if d.abs() <= RAMP_SNAP || ramp_t <= 0.0 && d.abs() > RAMP_SNAP {
+            if ramp_t <= 0.0 && d.abs() > RAMP_SNAP {
                 // Instant (no vinyl ramp): a step in speed, as before.
                 self.vel = goal;
                 self.vel_prev = goal;
@@ -3105,17 +3154,17 @@ impl Deck {
                 self.vel += d * k;
                 if (goal - self.vel).abs() < 1e-7 {
                     self.vel = goal;
-                    self.ramp_t = 0.0;
+                    self.motion = PlatterMotion::Motor;
                 }
             }
         } else {
             // Constant acceleration: 1× per `ramp_t` seconds.
-            let step = dt / self.ramp_t;
+            let step = dt / ramp_t;
             self.vel += d.signum() * step.min(d.abs());
         }
         if goal == 0.0 && (self.vel.abs() < 1e-4) {
             self.vel = 0.0;
-            self.ramp_t = 0.0;
+            self.motion = PlatterMotion::Motor;
         }
     }
 
@@ -3183,8 +3232,7 @@ impl Deck {
         if self.reverse && self.slip_pos.is_some() {
             return; // backwards into the start with slip on: the song goes on underneath, wait for it
         }
-        self.playing = false;
-        self.preview = false;
+        self.motor = DeckMotor::Stopped;
     }
 
     /// CDJ-mode paused jog audition: loops a ~13.3 ms (1/75 s) CD frame around `stutter_anchor`
@@ -3385,7 +3433,7 @@ impl Deck {
             } else if self.pos < 0.0 {
                 self.pos = 0.0;
                 self.scratch_target = 0.0;
-                if self.backspin {
+                if self.in_backspin() {
                     // Short cosine fade-out (up to 32 frames) across chunk and active stem lanes.
                     let ramp = (f + 1).min(32);
                     let start = (f + 1) - ramp;
@@ -3417,16 +3465,16 @@ impl Deck {
                     }
                     break;
                 }
-                if self.reverse && !self.scratch {
+                if self.reverse && !self.is_scratching() {
                     ended = true;
                 }
             }
         }
-        if ended && !self.scratch {
+        if ended && !self.is_scratching() {
             self.end_of_track();
-            if self.ramp_t > 0.0 {
+            if self.motion.ramp_time() > 0.0 {
                 // Hit the end while coasting: stop dead (with the usual fade).
-                self.ramp_t = 0.0;
+                self.motion = PlatterMotion::Motor;
             }
         }
         // Keep `track` alive only for this block: the deck still owns its own Arc.
@@ -4505,7 +4553,7 @@ impl Deck {
             loaded: t.is_some(),
             position: self.target_pos() / sr,
             duration: t.map(|t| t.duration()).unwrap_or(0.0),
-            playing: self.playing || self.preview,
+            playing: self.is_motor_active(),
             running: self.running,
             rate: self.rate,
             pitch: self.pitch(),
@@ -4529,7 +4577,7 @@ impl Deck {
                 Some(g) => (g.frame_at(0.0) / sr).rem_euclid(60.0 / g.bpm),
                 None => t.map(|t| t.beat_offset).unwrap_or(0.0),
             },
-            scratch: self.scratch,
+            scratch: self.is_scratching(),
             speed: if self.using_stretch { self.tempo() } else { self.vel },
             stretching: self.using_stretch, // [fidelity]
             tempo: self.tempo(),

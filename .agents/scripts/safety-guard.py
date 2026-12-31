@@ -91,6 +91,89 @@ def is_pure_code_search(cmd: str) -> bool:
     return bool(re.match(r"^(rg|grep|git\s+(grep|log|diff|show|status))\b", stripped))
 
 
+def split_shell_segments(cmd: str) -> list[list[str]]:
+    """Split a shell command into token lists per simple command, respecting quotes."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n")
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    segments: list[list[str]] = []
+    cur: list[str] = []
+    try:
+        for tok in lex:
+            if tok in ("&&", "||", ";", "|", "\n", "(", ")"):
+                if cur:
+                    segments.append(cur)
+                    cur = []
+            else:
+                cur.append(tok)
+    except ValueError:
+        return []
+    if cur:
+        segments.append(cur)
+    return segments
+
+
+def is_heavy_wrapped(tokens: list[str]) -> bool:
+    idx = 0
+    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx]):
+        idx += 1
+    while idx < len(tokens):
+        base = os.path.basename(tokens[idx])
+        if base in ("env", "time", "nohup"):
+            idx += 1
+            while idx < len(tokens) and (tokens[idx].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx])):
+                idx += 1
+            continue
+        if base == "taskpolicy":
+            idx += 1
+            while idx < len(tokens) and tokens[idx] in ("-c", "-b", "-B", "-t", "-l"):
+                idx += 2 if tokens[idx] in ("-c", "-t", "-l") else 1
+            continue
+        break
+    if idx >= len(tokens):
+        return True
+    cmd_tok = tokens[idx]
+    if cmd_tok.endswith((".bin/heavy", ".bin/live", ".bin/train")) or os.path.basename(cmd_tok) == "heavy":
+        return True
+    return False
+
+
+def is_unguarded_heavy_cmd(tokens: list[str]) -> bool:
+    if is_heavy_wrapped(tokens):
+        return False
+    idx = 0
+    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx]):
+        idx += 1
+    while idx < len(tokens):
+        base = os.path.basename(tokens[idx])
+        if base in ("env", "time", "nohup", "bash", "sh"):
+            idx += 1
+            while idx < len(tokens) and (tokens[idx].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", tokens[idx])):
+                idx += 1
+            continue
+        if base == "taskpolicy":
+            idx += 1
+            while idx < len(tokens) and tokens[idx] in ("-c", "-b", "-B", "-t", "-l"):
+                idx += 2 if tokens[idx] in ("-c", "-t", "-l") else 1
+            continue
+        break
+    if idx >= len(tokens):
+        return False
+    bin_path = tokens[idx]
+    bin_name = os.path.basename(bin_path)
+    rest = tokens[idx + 1 :]
+    if bin_name == "cargo":
+        while rest and rest[0].startswith("+"):
+            rest = rest[1:]
+        return bool(rest and rest[0] in ("test", "build", "check", "bench"))
+    if bin_name == "swift":
+        return bool(rest and rest[0] in ("test", "build"))
+    norm = bin_path.replace("\\", "/")
+    if re.search(r"(^|/)(?:mac/)?scripts/(?:build-engine|uiqa)\.sh$", norm):
+        return True
+    return False
+
+
 def check_command(raw_cmd: str) -> None:
     if not raw_cmd:
         return
@@ -185,6 +268,15 @@ def check_command(raw_cmd: str) -> None:
             emit(
                 "deny",
                 "Blocked by Summit safety guard: never write or point tests directly at ~/summit/data/summit-core.db or summit.db (copy to a scratch path first and pass SUMMIT_CORE_DB).",
+            )
+
+
+    # 5. Enforce workspace heavy build/test queue serialization (prevents timing flakes on 24 GB Mac).
+    for tokens in split_shell_segments(cmd):
+        if is_unguarded_heavy_cmd(tokens):
+            emit(
+                "deny",
+                "Blocked by Summit safety guard: wrap cargo/swift builds, tests, mac/scripts/build-engine.sh, and mac/scripts/uiqa.sh in ~/summit-wt/.bin/heavy <cmd> so real-time tests never race compilation (pass BypassSandbox: true for SwiftPM).",
             )
 
 

@@ -179,20 +179,40 @@ fi
 
 # Optional code-to-contract coupling check (--diff <ref> or --staged).
 if [ -n "$DIFF_REF" ] || [ "$CHECK_STAGED" -eq 1 ]; then
-  SKIP_CONTRACT=0
+  REQUIRE_CHECK=""
+  CHANGED=""
   if [ -n "$DIFF_REF" ]; then
     if ! CHANGED="$(git -C "$ROOT" diff --name-only "$DIFF_REF")"; then
       fail "invalid --diff ref: $DIFF_REF"
       CHANGED=""
-    fi
-    if git -C "$ROOT" log --format=%B "${DIFF_REF}..HEAD" 2>/dev/null | grep -Fq '[no-contract-change]'; then
-      SKIP_CONTRACT=1
+    else
+      # Evaluate [no-contract-change] per commit so an exempt repro commit never
+      # silently bypasses coupling verification for subsequent production commits.
+      while IFS= read -r sha; do
+        [ -z "$sha" ] && continue
+        if git -C "$ROOT" show -s --format=%B "$sha" 2>/dev/null | grep -Fq '[no-contract-change]'; then
+          continue
+        fi
+        cfiles="$(git -C "$ROOT" diff-tree -m --first-parent --no-commit-id --name-only -r "$sha" 2>/dev/null || true)"
+        if [ -n "$cfiles" ]; then
+          REQUIRE_CHECK="${REQUIRE_CHECK}"$'\n'"${cfiles}"
+        fi
+      done <<EOF
+$(git -C "$ROOT" rev-list --reverse "${DIFF_REF}..HEAD" 2>/dev/null || true)
+EOF
+      wt_files="$(git -C "$ROOT" diff --name-only HEAD 2>/dev/null || true)"
+      if [ -n "$wt_files" ]; then
+        REQUIRE_CHECK="${REQUIRE_CHECK}"$'\n'"${wt_files}"
+      fi
+      # Intersect with net CHANGED files so edits reverted in a later commit do not falsely fail.
+      REQUIRE_CHECK="$(printf '%s\n' "$REQUIRE_CHECK" | awk 'NF && !seen[$0]++' | grep -Fxf <(printf '%s\n' "$CHANGED") 2>/dev/null || true)"
     fi
   else
     CHANGED="$(git -C "$ROOT" diff --cached --name-only || true)"
+    REQUIRE_CHECK="$CHANGED"
   fi
 
-  if [ "$SKIP_CONTRACT" -eq 0 ] && [ -n "$CHANGED" ]; then
+  if [ -n "$REQUIRE_CHECK" ]; then
     for md in "$CONTRACTS_DIR"/*.md; do
       [ -e "$md" ] || continue
       base="$(basename "$md")"
@@ -215,8 +235,8 @@ if [ -n "$DIFF_REF" ] || [ "$CHECK_STAGED" -eq 1 ]; then
       ' "$md")"
       while IFS= read -r rel; do
         [ -z "$rel" ] && continue
-        if printf '%s\n' "$CHANGED" | grep -Fxq "$rel"; then
-          fail "scoped file $rel changed without updating $doc_rel (add [no-contract-change] to commit message to override)"
+        if printf '%s\n' "$REQUIRE_CHECK" | grep -Fxq "$rel"; then
+          fail "scoped file $rel changed without updating $doc_rel (add [no-contract-change] to that commit's message to override)"
         fi
       done <<< "$scope_files"
     done
