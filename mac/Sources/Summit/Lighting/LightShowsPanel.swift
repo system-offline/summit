@@ -110,7 +110,7 @@ struct LightShowsPanel: View {
     /// [aklight] What the visible rows show besides their track: selection, show states, jobs, decks, import errors.
     private var rowsVersion: Int {
         var h = Hasher()
-        h.combine(m.selectedID); h.combine(m.showsRevision); h.combine(m.shows.count); h.combine(m.ssAvailable.count)
+        h.combine(m.selectedID); h.combine(m.selectedIDs); h.combine(m.showsRevision); h.combine(m.shows.count); h.combine(m.ssAvailable.count)
         h.combine(m.importErrors.count); h.combine(PerformModel.shared.trackIDs)
         for (k, j) in m.jobs.sorted(by: { $0.key < $1.key }) { h.combine(k); h.combine(Int(j.progress * 1000)); h.combine(j.label) }
         return h.finalize()
@@ -171,7 +171,13 @@ struct LightShowsPanel: View {
         .frame(height: 38)
     }
 
-    private var selectionIDs: [String] { m.selectedID.map { [$0] } ?? [] }
+    private var selectionIDs: [String] {
+        guard !m.selectedIDs.isEmpty else { return [] }
+        if let rows {
+            return rows.map(\.id).filter { m.selectedIDs.contains($0) }
+        }
+        return Array(m.selectedIDs)
+    }
 
     /// [songform2] The shows of a batch are made; the section model now listens to each track once and remakes
     /// the shows whose sections it changes. Only there while it runs.

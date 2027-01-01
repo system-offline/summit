@@ -298,13 +298,34 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
     private func menuItems() -> [TrackMenuItem] {
         let i = table.menuRow
         table.menuRow = -1
-        guard i >= 0, i < rows.count, case let .playlist(id, _) = rows[i], let p = playlists?.playlist(id) else { return [] }
-        var items: [TrackMenuItem] = [.action(PerfS.open) { [weak self] in self?.state.source = .playlist(id) }]
-        if !p.isRekordboxMirror {
-            items.append(.action(PerfS.rename) { [weak self] in self?.state.renaming = id })
-            items.append(.action(PerfS.delete) { [weak self] in self?.delete(id) })
+        guard i >= 0, i < rows.count else { return [] }
+        switch rows[i] {
+        case let .playlist(id, _):
+            guard let p = playlists?.playlist(id) else { return [] }
+            var items: [TrackMenuItem] = [.action(PerfS.open) { [weak self] in self?.state.source = .playlist(id) }]
+            let light = LightModel.shared.quickGenerateMenuItems(p.ids)
+            if !light.isEmpty {
+                items.append(.divider)
+                items += light
+            }
+            if !p.isRekordboxMirror {
+                if !light.isEmpty { items.append(.divider) }
+                items.append(.action(PerfS.rename) { [weak self] in self?.state.renaming = id })
+                items.append(.action(PerfS.delete) { [weak self] in self?.delete(id) })
+            }
+            return items
+        case let .rb(key):
+            guard let p = playlists?.rbPlaylists.first(where: { $0.key == key }) else { return [] }
+            var items: [TrackMenuItem] = [.action(PerfS.open) { [weak self] in self?.state.source = .rekordbox(key) }]
+            let light = LightModel.shared.quickGenerateMenuItems(p.ids)
+            if !light.isEmpty {
+                items.append(.divider)
+                items += light
+            }
+            return items
+        default:
+            return []
         }
-        return items
     }
 
     private func selectionIDs() -> [String] {

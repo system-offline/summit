@@ -26,9 +26,14 @@ extension AppModel {
         TrackMenuProbe.builds += 1
         guard let first = ids.first, let t = library.track(id: first) else { return [] }
         let n = ids.count
+        let quickLight = LightModel.shared.quickGenerateMenuItems(ids)
         var items: [TrackMenuItem] = []
         if !leadingExtra.isEmpty {
             items += leadingExtra
+            items.append(.divider)
+        }
+        if router.route.screen == .lighting, !quickLight.isEmpty {
+            items += quickLight
             items.append(.divider)
         }
         items += [
@@ -72,7 +77,7 @@ extension AppModel {
             .action(L("tm.tree", en: "Explore in Tree"), symbol: "point.3.connected.trianglepath.dotted") { [router] in router.go(.tree, "track:\(t.index)") },
         ]
         var prep: [TrackMenuItem] = []
-        let lightItems = LightModel.shared.menuItems(ids)
+        let lightItems = LightModel.shared.menuItems(ids, includeQuickGenerate: false)
         if !lightItems.isEmpty { prep += lightItems }
         let videoItems = SVPQueue.shared.menuItems(ids)
         if !videoItems.isEmpty {
@@ -82,6 +87,9 @@ extension AppModel {
         if !prep.isEmpty { prep.append(.divider) }
         prep.append(StemsQueue.shared.menuItem(ids))
         items.append(.divider)
+        if router.route.screen != .lighting, !quickLight.isEmpty {
+            items += quickLight
+        }
         items.append(.submenu(L("tm.prepare", en: "Prepare"), symbol: "sparkles", prep))
         if !extra.isEmpty { items.append(.divider); items += extra }
         return items

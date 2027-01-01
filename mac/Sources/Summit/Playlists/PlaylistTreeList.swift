@@ -521,6 +521,13 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         var out: [TrackMenuItem] = [
             .action(PLS.play) { model.player.play(ids: pl.ids, startAt: 0, label: pl.name) },
             .action(PLS.shuffle) { model.player.play(ids: pl.ids.shuffled(), startAt: 0, label: PLS.shuffled(pl.name)) },
+        ]
+        let light = LightModel.shared.quickGenerateMenuItems(pl.ids)
+        if !light.isEmpty {
+            out.append(.divider)
+            out += light
+        }
+        out += [
             .divider,
             .action(PLS.rename) { PlaylistsUI.shared.renaming = .playlist(id) },
         ]

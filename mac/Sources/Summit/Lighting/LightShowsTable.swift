@@ -44,6 +44,7 @@ struct LightShowsTable: NSViewRepresentable {
         var ids: [String] = []
         var lastVersion = -1
         var centered = false
+        private var applyingSelection = false
         private var m: LightModel { LightModel.shared }
         private var hookRegistered = false
 
@@ -69,7 +70,12 @@ struct LightShowsTable: NSViewRepresentable {
                 select: { [weak self] tid in
                     guard let self else { return }
                     LightModel.shared.selectedID = tid
-                    if let r = self.ids.firstIndex(of: tid) { self.center(r) }
+                    if let r = self.ids.firstIndex(of: tid) {
+                        self.applyingSelection = true
+                        self.table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+                        self.applyingSelection = false
+                        self.center(r)
+                    }
                     self.refreshVisible()
                 },
                 row: { [weak self] in
@@ -79,6 +85,9 @@ struct LightShowsTable: NSViewRepresentable {
                 selectRow: { [weak self] r in
                     guard let self, self.ids.indices.contains(r) else { return }
                     LightModel.shared.selectedID = self.ids[r]
+                    self.applyingSelection = true
+                    self.table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+                    self.applyingSelection = false
                     self.center(r)
                     self.refreshVisible()
                 },
@@ -104,6 +113,7 @@ struct LightShowsTable: NSViewRepresentable {
             t.backgroundColor = .clear
             t.focusRingType = .none
             t.selectionHighlightStyle = .none
+            t.allowsMultipleSelection = true
             t.allowsEmptySelection = true
             t.appearance = NSAppearance(named: .darkAqua)
             let col = NSTableColumn(identifier: .init("s"))
@@ -113,7 +123,6 @@ struct LightShowsTable: NSViewRepresentable {
             t.dataSource = self
             t.delegate = self
             t.target = self
-            t.action = #selector(click)
             t.doubleAction = #selector(doubleClick)
             t.onSelectRow = { [weak self] r in self?.selectClickedRow(r) }
             t.setDraggingSourceOperationMask(.copy, forLocal: true)
@@ -136,9 +145,18 @@ struct LightShowsTable: NSViewRepresentable {
             let newIDs = newRows.map(\.id)
             if newIDs != ids {
                 rows = newRows; ids = newIDs
+                applyingSelection = true
                 table.reloadData()
+                restoreSelection()
+                applyingSelection = false
             } else if version != lastVersion {
                 rows = newRows
+                let want = wantedSelectionIndexes()
+                if want != table.selectedRowIndexes {
+                    applyingSelection = true
+                    table.selectRowIndexes(want, byExtendingSelection: false)
+                    applyingSelection = false
+                }
                 refreshVisible()
             }
             lastVersion = version
@@ -148,6 +166,19 @@ struct LightShowsTable: NSViewRepresentable {
             }
         }
 
+        private func wantedSelectionIndexes() -> IndexSet {
+            guard !m.selectedIDs.isEmpty else { return IndexSet() }
+            return IndexSet(rows.indices.filter { m.selectedIDs.contains(rows[$0].id) })
+        }
+
+        private func restoreSelection() {
+            table.selectRowIndexes(wantedSelectionIndexes(), byExtendingSelection: false)
+        }
+
+        private func isRowPicked(_ row: Int) -> Bool {
+            table.selectedRowIndexes.contains(row)
+        }
+
         /// Re-sets the visible rows' cells and backgrounds (a few dozen at most), no reload.
         func refreshVisible() {
             let t = table
@@ -155,8 +186,9 @@ struct LightShowsTable: NSViewRepresentable {
             guard vis.length > 0 else { return }
             for r in vis.location..<min(rows.count, vis.location + vis.length) {
                 if let rv = t.rowView(atRow: r, makeIfNecessary: false) as? LightShowRowView {
-                    rv.content.set(rows[r], selected: rows[r].id == m.selectedID)
-                    rv.isPicked = rows[r].id == m.selectedID
+                    let picked = isRowPicked(r)
+                    rv.content.set(rows[r], selected: picked)
+                    rv.isPicked = picked
                     rv.needsDisplay = true
                 }
             }
@@ -189,22 +221,40 @@ struct LightShowsTable: NSViewRepresentable {
             // [r38] A row scrolled away is used again: a new view and layer for every row was most of a fast scroll's work.
             let v = tableView.makeView(withIdentifier: Self.rowID, owner: nil) as? LightShowRowView ?? LightShowRowView()
             v.identifier = Self.rowID
-            v.isPicked = rows[row].id == m.selectedID
+            let picked = isRowPicked(row)
+            v.isPicked = picked
             v.hover = (tableView as? LightShowsTableView)?.hoverRow == row
-            v.content.set(rows[row], selected: rows[row].id == m.selectedID)
+            v.content.set(rows[row], selected: picked)
             return v
         }
 
         func selectClickedRow(_ r: Int) {
             guard rows.indices.contains(r) else { return }
-            m.selectedID = rows[r].id
+            applyingSelection = true
+            table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+            applyingSelection = false
+            m.setSelection(primary: rows[r].id, all: [rows[r].id])
             takeController(force: true)
             refreshVisible()
         }
 
-        @objc func click() {
-            guard !table.didSelectOnMouseDown else { return }
-            selectClickedRow(table.clickedRow)
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !applyingSelection, !table.didSelectOnMouseDown else { return }
+            let picked = table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
+            let set = Set(picked)
+            let primary: String?
+            if picked.isEmpty {
+                primary = nil
+            } else if picked.count == 1 {
+                primary = picked[0]
+            } else if let cur = m.selectedID, set.contains(cur) {
+                primary = cur
+            } else {
+                primary = picked[0]
+            }
+            m.setSelection(primary: primary, all: set)
+            takeController(force: true)
+            refreshVisible()
         }
 
         @objc func doubleClick() {
@@ -215,15 +265,30 @@ struct LightShowsTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
             guard rows.indices.contains(row) else { return nil }
-            let t = rows[row]
-            return TrackDrag.pasteboardItem(ids: [t.id], titles: "\(t.artist) – \(t.title)")
+            let sel = tableView.selectedRowIndexes.contains(row) ? tableView.selectedRowIndexes : IndexSet(integer: row)
+            guard row == sel.first else { return nil }
+            let ts = sel.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+            return TrackDrag.pasteboardItem(ids: ts.map(\.id), titles: ts.map { "\($0.artist) – \($0.title)" }.joined(separator: "\n"))
         }
 
         // right-click: built when it opens, never observed while open
         func menuItems() -> [TrackMenuItem] {
             let t = table
-            guard rows.indices.contains(t.clickedRow), let app else { return [] }
-            return app.trackMenu([rows[t.clickedRow].id])
+            let clicked = t.menuRow >= 0 ? t.menuRow : t.clickedRow
+            t.menuRow = -1
+            guard let app else { return [] }
+            let picked: [String]
+            if rows.indices.contains(clicked) {
+                if t.selectedRowIndexes.contains(clicked) {
+                    picked = t.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
+                } else {
+                    picked = [rows[clicked].id]
+                }
+            } else {
+                picked = t.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
+            }
+            guard !picked.isEmpty else { return [] }
+            return app.trackMenu(picked)
         }
 }
 
@@ -231,14 +296,20 @@ final class LightShowsTableView: NSTableView {
     private(set) var hoverRow = -1
     var hoverChanged: ((Int, Int) -> Void)?
     var onSelectRow: ((Int) -> Void)?
+    var menuRow = -1
     private(set) var didSelectOnMouseDown = false
     private var area: NSTrackingArea?
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func cancelOperation(_ sender: Any?) { deselectAll(nil) }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        return menu
+    }
     override func mouseDown(with e: NSEvent) {
         if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
         let r = row(at: convert(e.locationInWindow, from: nil))
-        if r >= 0, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty {
+        if r >= 0, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty, !selectedRowIndexes.contains(r) {
             didSelectOnMouseDown = true
             onSelectRow?(r)
         }

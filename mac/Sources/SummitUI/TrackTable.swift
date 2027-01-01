@@ -815,7 +815,7 @@ extension TrackMenuItem {
     /// [aklib] Every symbol the track menu uses, looked up (CoreUI asset catalog) and drawn once at idle: the first
     /// right-click spent ~22 ms in CUICatalog lookups. Call from the idle scheduler; true while more is to do.
     /// The app's track menu (Summit/Shell/TrackMenu.swift) symbols.
-    public static var names: [String] = ["play", "minus.circle", "tag", "tag.slash", "arrow.up.and.down.text.horizontal", "circle.hexagongrid", "clock.arrow.circlepath", "doc.on.doc", "ear", "folder", "heart.slash", "heart", "info.circle", "metronome", "play.fill", "plus", "point.3.connected.trianglepath.dotted", "text.append", "text.badge.plus", "text.line.first.and.arrowtriangle.forward", "waveform.path.ecg"]
+    public static var names: [String] = ["play", "minus.circle", "tag", "tag.slash", "arrow.up.and.down.text.horizontal", "circle.hexagongrid", "clock.arrow.circlepath", "doc.on.doc", "ear", "folder", "heart.slash", "heart", "info.circle", "light.beacon.max", "metronome", "play.fill", "plus", "point.3.connected.trianglepath.dotted", "text.append", "text.badge.plus", "text.line.first.and.arrowtriangle.forward", "waveform.path.ecg"]
     private static var warmed = 0
     public static func warmStep() -> Bool {
         let end = min(names.count, warmed + 6)

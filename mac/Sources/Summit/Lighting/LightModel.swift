@@ -383,7 +383,23 @@ final class LightModel {
     /// The Generate sheet: track ids it acts on (nil = closed). Any screen can open it via `askGenerate`.
     var sheetIDs: [String]?
     /// The Shows panel's selected track (the timeline shows its show).
-    var selectedID: String?
+    var selectedID: String? {
+        didSet {
+            if !syncingSelection {
+                selectedIDs = selectedID.map { [$0] } ?? []
+            }
+        }
+    }
+    /// Multi-selection in the Shows panel (kept aligned with `LightShowsTableView.selectedRowIndexes`).
+    var selectedIDs: Set<String> = []
+    @ObservationIgnored private var syncingSelection = false
+
+    func setSelection(primary: String?, all: Set<String>) {
+        syncingSelection = true
+        selectedID = primary
+        selectedIDs = all
+        syncingSelection = false
+    }
 
     // MARK: services
 
@@ -1294,11 +1310,53 @@ final class LightModel {
     /// waits while a deck plays. A track is listened to once: its frames are kept (data/cache/sections).
     static let sectionsSeparateMax = 3
 
+    nonisolated static func uniqueIDs(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
+    /// Pure parameter resolver for `generate(...)` so per-track locks/seed preservation is testable.
+    nonisolated static func resolveParams(
+        given: LightGenParams?,
+        defaults: LightGenParams,
+        stored st: LightStoredVariation?,
+        todoCount: Int,
+        newVariation: Bool,
+        preserveTrackVariation: Bool,
+        recent: [[String]],
+        recentSchemes: [[String]],
+        recentMotifs: [String]
+    ) -> LightGenParams {
+        var pj = given ?? st?.params ?? defaults
+        var keep = false
+        if let st {
+            let useTrackVariation = given == nil || todoCount > 1 || preserveTrackVariation
+            if useTrackVariation { pj.locks = st.params.locks }   // each track's own locks
+            keep = !newVariation || pj.locks.seed
+            if useTrackVariation { pj.seed = keep ? st.seed : LightStoredVariation.roll() }
+            else if !keep { pj.seed = LightStoredVariation.roll() }   // one track: the sheet's (typed) number
+        } else {
+            pj.locks.motif = nil; pj.locks.schemes = []   // a lock belongs to the show it came from
+            if newVariation { pj.seed = LightStoredVariation.roll() }
+        }
+        if keep, let st {
+            // the set memory it was made with: a locked / tweaked track isn't reshuffled by its neighbours
+            pj.ideas.recent = st.params.ideas.recent
+            pj.ideas.recent_schemes = st.params.ideas.recent_schemes
+            pj.ideas.recent_motifs = st.params.ideas.recent_motifs
+        } else {
+            if pj.ideas.isAuto { pj.ideas.recent = recent.suffix(3).flatMap { $0 } }
+            pj.ideas.recent_schemes = recentSchemes.suffix(3).flatMap { $0 }
+            pj.ideas.recent_motifs = Array(recentMotifs.suffix(3))
+        }
+        return pj
+    }
+
     /// Shows edited by hand: with several tracks they are left as they are, and the message says so. For one track the
     /// new show replaces it (it was asked for by name); the edited one is kept in its menu's Earlier Versions.
-    func generate(_ ids: [String], params given: LightGenParams? = nil, newVariation: Bool = false) {
+    func generate(_ ids: [String], params given: LightGenParams? = nil, newVariation: Bool = false, preserveTrackVariation: Bool = false) {
         guard let app else { return }
-        let idle = ids.filter { jobs[$0] == nil }
+        let idle = Self.uniqueIDs(ids).filter { jobs[$0] == nil }
         guard !idle.isEmpty else { return }
         var previous: [String: Data] = [:]
         for id in idle { previous[id] = LightShowFiles.data(id) }
@@ -1343,27 +1401,17 @@ final class LightModel {
                     let dur = app.library.track(id: id).map { Double($0.dur) }
                     // [seeds] tweak keeps the variation; New variation rolls it (locked tracks keep theirs)
                     let st = previous[id].flatMap(LightStoredVariation.read)
-                    var pj = given ?? st?.params ?? self.params
-                    var keep = false
-                    if let st {
-                        if given == nil || todo.count > 1 { pj.locks = st.params.locks }   // each track's own locks
-                        keep = !newVariation || pj.locks.seed
-                        if given == nil || todo.count > 1 { pj.seed = keep ? st.seed : LightStoredVariation.roll() }
-                        else if !keep { pj.seed = LightStoredVariation.roll() }   // one track: the sheet's (typed) number
-                    } else {
-                        pj.locks.motif = nil; pj.locks.schemes = []   // a lock belongs to the show it came from
-                        if newVariation { pj.seed = LightStoredVariation.roll() }
-                    }
-                    if keep, let st {
-                        // the set memory it was made with: a locked / tweaked track isn't reshuffled by its neighbours
-                        pj.ideas.recent = st.params.ideas.recent
-                        pj.ideas.recent_schemes = st.params.ideas.recent_schemes
-                        pj.ideas.recent_motifs = st.params.ideas.recent_motifs
-                    } else {
-                        if pj.ideas.isAuto { pj.ideas.recent = recent.suffix(3).flatMap { $0 } }
-                        pj.ideas.recent_schemes = recentSchemes.suffix(3).flatMap { $0 }
-                        pj.ideas.recent_motifs = Array(recentMotifs.suffix(3))
-                    }
+                    let pj = Self.resolveParams(
+                        given: given,
+                        defaults: self.params,
+                        stored: st,
+                        todoCount: todo.count,
+                        newVariation: newVariation,
+                        preserveTrackVariation: preserveTrackVariation,
+                        recent: recent,
+                        recentSchemes: recentSchemes,
+                        recentMotifs: recentMotifs
+                    )
                     // [accents] the track's accent markers, from the analysis layer to the generator
                     let core = app.core.core
                     let wl = worker.lighting
@@ -1752,37 +1800,84 @@ final class LightModel {
 
     // MARK: track menu
 
-    /// Items appended to the shared right-click track menu.
-    func menuItems(_ ids: [String]) -> [TrackMenuItem] {
-        guard !ids.isEmpty else { return [] }
-        let n = ids.count
-        let have = ids.filter { shows[$0] != nil }
-        let busy = ids.contains { jobs[$0] != nil }
-        var items: [TrackMenuItem] = []
-        if busy {
-            let pct = Int(((ids.compactMap { jobs[$0]?.progress }.first ?? 0) * 100).rounded())
-            items.append(.action(L("light.menu.busy", en: "Generating light show… {p}%", ["p": pct]),
-                                 symbol: "light.beacon.max", enabled: false) {})
-        } else if have.isEmpty {
-            items.append(.action(n == 1 ? L("light.menu.gen", en: "Generate Light Show")
-                                        : L("light.menu.genN", en: "Generate {n} Light Shows", ["n": n]),
-                                 symbol: "light.beacon.max") { [weak self] in self?.generate(ids) })
+    /// Pure builder for one-click auto-generate lighting menu items on single or batch selections.
+    static func quickGenerateMenuItems(
+        ids: [String],
+        shows: [String: LightShowState],
+        jobs: [String: LightJobUI],
+        generate: @escaping @MainActor ([String]) -> Void
+    ) -> [TrackMenuItem] {
+        let unique = uniqueIDs(ids)
+        guard !unique.isEmpty else { return [] }
+        if unique.contains(where: { jobs[$0] != nil }) {
+            let pct = Int(((unique.compactMap { jobs[$0]?.progress }.first ?? 0) * 100).rounded())
+            return [.action(L("light.menu.busy", en: "Generating light show… {p}%", ["p": pct]),
+                            symbol: "light.beacon.max", enabled: false) {}]
         }
-        if !busy, ids.contains(where: { ssAvailable.contains($0) && shows[$0] != .soundswitch }) {
+        if unique.count == 1 {
+            return [.action(L("light.menu.autoGen1", en: "Auto-Generate Light Show"),
+                            symbol: "light.beacon.max") { generate(unique) }]
+        }
+        let have = unique.filter { shows[$0] != nil }
+        let missing = unique.filter { shows[$0] == nil }
+        if have.isEmpty {
+            return [.action(L("light.menu.autoGenN", en: "Auto-Generate {n} Light Shows", ["n": unique.count]),
+                            symbol: "light.beacon.max") { generate(unique) }]
+        }
+        if missing.isEmpty {
+            return [.action(L("light.menu.autoGenAllN", en: "Auto-Generate All {n} Light Shows", ["n": unique.count]),
+                            symbol: "light.beacon.max") { generate(unique) }]
+        }
+        return [
+            .action(L("light.menu.autoGenAllN", en: "Auto-Generate All {n} Light Shows", ["n": unique.count]),
+                    symbol: "light.beacon.max") { generate(unique) },
+            .action(missing.count == 1
+                    ? L("light.menu.autoGenMissing1", en: "Auto-Generate 1 Missing Light Show")
+                    : L("light.menu.autoGenMissingN", en: "Auto-Generate {n} Missing Light Shows", ["n": missing.count]),
+                    symbol: "light.beacon.max") { generate(missing) },
+        ]
+    }
+
+    /// Top-level quick auto-generate items using current default lighting parameters while keeping per-track locks and seed.
+    func quickGenerateMenuItems(_ ids: [String]) -> [TrackMenuItem] {
+        Self.quickGenerateMenuItems(ids: ids, shows: shows, jobs: jobs) { [weak self] target in
+            guard let self else { return }
+            self.generate(target, params: self.params, preserveTrackVariation: true)
+        }
+    }
+
+    /// Items appended to the shared right-click track menu.
+    func menuItems(_ ids: [String], includeQuickGenerate: Bool = true) -> [TrackMenuItem] {
+        let unique = Self.uniqueIDs(ids)
+        guard !unique.isEmpty else { return [] }
+        let n = unique.count
+        let have = unique.filter { shows[$0] != nil }
+        let busy = unique.contains { jobs[$0] != nil }
+        var items: [TrackMenuItem] = []
+        if includeQuickGenerate {
+            items += quickGenerateMenuItems(unique)
+        }
+        if !busy, unique.contains(where: { ssAvailable.contains($0) && shows[$0] != .soundswitch }) {
             items.append(.action(L("light.menu.ss", en: "Use SoundSwitch Script"),
                                  symbol: "square.and.arrow.down") { [weak self] in
                 guard let self else { return }
-                self.importSoundSwitch(ids: ids.filter { self.ssAvailable.contains($0) }, replace: true)
+                self.importSoundSwitch(ids: unique.filter { self.ssAvailable.contains($0) }, replace: true)
             })
         }
-        items.append(.action(have.isEmpty ? L("light.menu.genOpts", en: "Generate Light Show with Options…")
-                                          : L("light.menu.regen", en: "Regenerate Light Show…"),
-                             symbol: "slider.horizontal.3", enabled: !busy) { [weak self] in self?.askGenerate(ids) })
+        let optsTitle: String
+        if have.isEmpty {
+            optsTitle = n == 1 ? L("light.menu.genOpts", en: "Generate Light Show with Options…")
+                               : L("light.menu.genOptsN", en: "Generate {n} Light Shows with Options…", ["n": n])
+        } else {
+            optsTitle = n == 1 ? L("light.menu.regen", en: "Regenerate Light Show…")
+                               : L("light.menu.regenN", en: "Regenerate {n} Light Shows with Options…", ["n": n])
+        }
+        items.append(.action(optsTitle, symbol: "slider.horizontal.3", enabled: !busy) { [weak self] in self?.askGenerate(unique) })
         if n == 1, !busy {
-            let versions = LightShowFiles.versions(ids[0])
+            let versions = LightShowFiles.versions(unique[0])
             if !versions.isEmpty {
                 items.append(.submenu(L("light.menu.versions", en: "Earlier Versions"), symbol: "clock.arrow.circlepath", versions.map { v in
-                    .action(v.title + " · " + v.what) { [weak self] in self?.restoreVersion(ids[0], v) }
+                    .action(v.title + " · " + v.what) { [weak self] in self?.restoreVersion(unique[0], v) }
                 }))
             }
         }
@@ -1791,7 +1886,7 @@ final class LightModel {
                                                  : L("light.menu.newVarN", en: "New Variations for {n}", ["n": have.count]),
                                  symbol: "dice", enabled: !busy) { [weak self] in self?.generate(have, newVariation: true) })
             items.append(.action(L("light.menu.show", en: "Show Light Show"), symbol: "eye", enabled: n == 1) { [weak self] in
-                self?.selectedID = ids[0]
+                self?.selectedID = unique[0]
                 self?.app?.router.go(.lighting)
             })
             items.append(.action(have.count == 1 ? L("light.menu.remove", en: "Remove Light Show")
