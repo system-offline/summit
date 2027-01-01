@@ -105,6 +105,7 @@ final class AppModel {
             _ = LiveActivityGate.shared.addObserver { active in
                 if !active { Prewarm.kick() }
             }
+            LightModel.shared.attach(self)
         }
         library.undoManager = undoManager
         playlists.undoManager = undoManager
@@ -119,8 +120,12 @@ final class AppModel {
         if snapshot { player.publishesNowPlaying = false }
         library.onPayload.append { [weak playlists] p in playlists?.apply(p) }
         // [aklists] Library / Liked lists of a big library computed in the background right after it loads.
+        let isSnap = snapshot
         library.onPayload.append { [weak library] _ in
-            DispatchQueue.main.async { if let library { BrowseModel.shared.prewarm(library) } }
+            DispatchQueue.main.async {
+                if let library { BrowseModel.shared.prewarm(library) }
+                if !isSnap { LightModel.shared.refreshShows() }
+            }
         }
         Prewarm.idle("track rows") { TrackCellPool.prewarmStep() }   // [aklib] track-list rows made at idle, not on a first visit's frame
         ShellPalette.shared.warm(self)   // [swshell] ⌘K opens within a frame

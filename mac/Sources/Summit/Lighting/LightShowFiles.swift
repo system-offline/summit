@@ -44,7 +44,7 @@ enum LightShowFiles {
         var state: LightShowState
         var title: String { date.formatted(date: .abbreviated, time: .shortened) }
         @MainActor var what: String {
-            let s = LightNames.state(state, available: false)
+            let s = LightNames.state(state)
             return edited ? L("light.ver.edited", en: "{s}, edited by hand", ["s": s]) : s
         }
     }
@@ -57,9 +57,10 @@ enum LightShowFiles {
             return (f, ms)
         }
         .sorted { $0.1 > $1.1 }
-        .map { f, ms in
-            Version(url: f, date: Date(timeIntervalSince1970: ms / 1000),
-                    edited: (try? Data(contentsOf: f, options: .mappedIfSafe)).map(isEdited) ?? false, state: LightModel.readState(f))
+        .compactMap { f, ms in
+            guard let state = LightModel.readState(f) else { return nil }
+            return Version(url: f, date: Date(timeIntervalSince1970: ms / 1000),
+                           edited: (try? Data(contentsOf: f, options: .mappedIfSafe)).map(isEdited) ?? false, state: state)
         }
     }
 }

@@ -526,6 +526,9 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
         if !light.isEmpty {
             out.append(.divider)
             out += light
+            out.append(.action(L("light.menu.openEdit", en: "Open in Lighting Edit"), symbol: "square.and.pencil") {
+                LightModel.shared.openEdit(trackID: pl.ids.first, tab: .patterns, playlistFilter: "pl:\(id)")
+            })
         }
         out += [
             .divider,
@@ -544,14 +547,35 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
     func folderMenu(_ id: Int) -> [TrackMenuItem] {
         guard let p = parent, let store, let f = store.folder(id) else { return [] }
         let model = p.model
+        let folderTrackIDs = Self.collectTrackIDs(inFolder: id, store: store)
         var out: [TrackMenuItem] = [
             .action(PLS.newPlaylistInside) { Task { await PlaylistActions.newPlaylist(model, folder: id) } },
             .action(PLS.newSubfolder) { Task { await PlaylistActions.newFolder(model, parent: id) } },
+        ]
+        let light = LightModel.shared.quickGenerateMenuItems(folderTrackIDs)
+        if !light.isEmpty {
+            out.append(.divider)
+            out += light
+        }
+        out += [
             .divider,
             .action(PLS.renameFolder) { PlaylistsUI.shared.renaming = .folder(id) },
         ]
         if f.parent != nil { out.append(.action(PLS.moveToTop) { store.moveFolder(id, to: nil) }) }
         out += [.divider, .action(PLS.deleteFolderTip) { store.deleteFolder(id) }]
+        return out
+    }
+
+    static func collectTrackIDs(inFolder folderID: Int, store: PlaylistStore) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        func visit(_ fid: Int) {
+            for pl in store.playlists where pl.folder == fid {
+                for tid in pl.ids where seen.insert(tid).inserted { out.append(tid) }
+            }
+            for sub in store.folders(in: fid) { visit(sub.id) }
+        }
+        visit(folderID)
         return out
     }
 

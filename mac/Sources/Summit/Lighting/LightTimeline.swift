@@ -206,20 +206,9 @@ struct LightTimeline: View {
         }
     }
 
-    /// Why the selected track has no show: its SoundSwitch import error, how its script was matched, or what to do.
+    /// Why the selected track has no Summit pattern yet.
     private func noShowWhy(_ id: String) -> String {
-        if let e = m.importErrors[id] {
-            return L("light.tl.ssFailed", en: "SoundSwitch import failed: {e}. Generate one instead, or try Use SoundSwitch Script again.", ["e": e])
-        }
-        if let how = m.ssMatch[id] {
-            let by: String = switch how {
-            case "path": L("light.match.path", en: "the same file path")
-            case "file": L("light.match.file", en: "the same file name")
-            default: L("light.match.title", en: "artist and title (no path match)")
-            }
-            return L("light.tl.ssWaiting", en: "SoundSwitch has a script for this track (matched by {by}), not imported yet. Import it from the Light shows tab.", ["by": by])
-        }
-        return L("light.tl.noshowMsg", en: "Generate one, or tracks without a show get an autoloop that follows the beat.")
+        L("light.tl.noshowMsg", en: "Generate one, or tracks without a pattern get an autoloop that follows the beat.")
     }
 
     /// [lightfit] UI QA: the section and moment a layout test "clicks" (a section's why line + the At line).
@@ -272,7 +261,7 @@ struct LightTimeline: View {
             Text(L("light.tl.title", en: "Show")).labelStyle(10.5, color: Tokens.text)
             if let id = m.selectedID, let t = library.track(id: id) {
                 Text(t.title).font(Typo.body(12, .medium)).foregroundStyle(Tokens.hi).lineLimit(1)
-                Text(LightNames.state(m.shows[id], available: m.ssAvailable.contains(id))).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
+                Text(LightNames.state(m.shows[id])).font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(1)
                 if let doc, let bpm = doc.meta.bpm, bpm > 0 {
                     Text(String(format: "%.1f BPM", bpm)).font(Typo.mono(10)).foregroundStyle(Tokens.faint)
                 }
@@ -848,9 +837,7 @@ struct LightTimeline: View {
                 let blocks = LightBlockLane.within(doc.blocks ?? [], sec.start, sec.end)
                 if !blocks.isEmpty { LBlockChips(blocks: blocks) }
             } else if doc.sections?.isEmpty ?? true {
-                Text(doc.meta.generator?.hasPrefix("soundswitch") == true
-                     ? L("light.tl.ssWhy", en: "Imported from your SoundSwitch script as it was; it has no section analysis.")
-                     : (doc.meta.notes?.first ?? "—"))
+                Text(doc.meta.notes?.first ?? "—")
                     .font(Typo.small).foregroundStyle(Tokens.muted).lineLimit(2)
             } else {
                 Text(L("light.tl.whyHint", en: "Click a section to see why it looks the way it does.")

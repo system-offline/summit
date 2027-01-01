@@ -127,8 +127,10 @@ extension Lighting {
         /// Build into a drop. bars 0 = to the next 8-bar phrase line; untilDrop = to the leading deck's
         /// next drop (show sections); manual = until released. Release (or the end) fires the drop hit.
         case build(bars: Int = 0, untilDrop: Bool = false, manual: Bool = false, params: BuildParams = .init())
+        /// Live color scheme override (`schemes::LIBRARY` id): preserves movement, intensity, and per-cell patterns.
+        case scheme(scheme: String, params: LightJSON? = nil)
 
-        enum K: String, CodingKey { case type, hz, every_beats, duty, color, level, decay_ms, factor, bars, until_drop, manual, params }
+        enum K: String, CodingKey { case type, hz, every_beats, duty, color, level, decay_ms, factor, bars, until_drop, manual, params, scheme }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: K.self)
@@ -149,6 +151,9 @@ extension Lighting {
                               untilDrop: try c.decodeIfPresent(Bool.self, forKey: .until_drop) ?? false,
                               manual: try c.decodeIfPresent(Bool.self, forKey: .manual) ?? false,
                               params: try c.decodeIfPresent(BuildParams.self, forKey: .params) ?? .init())
+            case "scheme":
+                self = .scheme(scheme: try c.decode(String.self, forKey: .scheme),
+                               params: try c.decodeIfPresent(LightJSON.self, forKey: .params))
             case let t: throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "unknown override \(t)")
             }
         }
@@ -170,6 +175,9 @@ extension Lighting {
             case let .build(bars, untilDrop, manual, params):
                 try c.encode("build", forKey: .type); try c.encode(bars, forKey: .bars); try c.encode(untilDrop, forKey: .until_drop)
                 try c.encode(manual, forKey: .manual); try c.encode(params, forKey: .params)
+            case let .scheme(scheme, params):
+                try c.encode("scheme", forKey: .type); try c.encode(scheme, forKey: .scheme)
+                try c.encodeIfPresent(params, forKey: .params)
             }
         }
     }
@@ -227,6 +235,13 @@ extension Lighting {
     public func press(_ o: Override) throws { try call("override.press", ["override": .from(o)]) }
     public func toggle(_ o: Override) throws { try call("override.toggle", ["override": .from(o)]) }
     public func release(override id: String) throws { try call("override.release", ["id": .string(id)]) }
+    public func setLiveScheme(_ schemeID: String?, fadeMs: Double = 400) throws {
+        if let schemeID {
+            try press(Override(id: "scheme", kind: .scheme(scheme: schemeID), priority: 12, fadeInMs: fadeMs, fadeOutMs: fadeMs, latched: true))
+        } else {
+            try release(override: "scheme")
+        }
+    }
     public func releaseAllOverrides(fadeMs: Double? = nil) throws {
         try call("override.release_all", fadeMs.map { ["fade_ms": .number($0)] } ?? [:])
     }

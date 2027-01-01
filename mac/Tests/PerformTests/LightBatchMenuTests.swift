@@ -77,7 +77,7 @@ struct LightBatchMenuTests {
 
         // Single missing
         let singleMissing = LightModel.quickGenerateMenuItems(ids: ["t0"], shows: [:], jobs: [:], generate: record)
-        #expect(Self.titles(singleMissing) == ["Auto-Generate Light Show"])
+        #expect(Self.titles(singleMissing) == ["Auto-Generate Lighting"])
         if case let .action(_, _, _, enabled, run) = singleMissing[0] {
             #expect(enabled)
             run()
@@ -91,7 +91,7 @@ struct LightBatchMenuTests {
             jobs: [:],
             generate: record
         )
-        #expect(Self.titles(singleExisting) == ["Auto-Generate Light Show"])
+        #expect(Self.titles(singleExisting) == ["Regenerate Lighting"])
 
         // Batch all missing with duplicates deduplicated in order
         called = []
@@ -101,18 +101,18 @@ struct LightBatchMenuTests {
             jobs: [:],
             generate: record
         )
-        #expect(Self.titles(batchMissing) == ["Auto-Generate 3 Light Shows"])
+        #expect(Self.titles(batchMissing) == ["Auto-Generate Lighting (3 Tracks)"])
         if case let .action(_, _, _, _, run) = batchMissing[0] { run() }
         #expect(called == [["t0", "t1", "t2"]])
 
         // Batch all existing
         let batchAll = LightModel.quickGenerateMenuItems(
             ids: ["t0", "t1"],
-            shows: ["t0": .generated("club"), "t1": .soundswitch],
+            shows: ["t0": .generated("club"), "t1": .other("manual")],
             jobs: [:],
             generate: record
         )
-        #expect(Self.titles(batchAll) == ["Auto-Generate All 2 Light Shows"])
+        #expect(Self.titles(batchAll) == ["Regenerate Lighting (2 Tracks)"])
 
         // Batch mixed with 1 missing
         called = []
@@ -122,10 +122,10 @@ struct LightBatchMenuTests {
             jobs: [:],
             generate: record
         )
-        #expect(Self.titles(mixed1) == ["Auto-Generate All 2 Light Shows", "Auto-Generate 1 Missing Light Show"])
+        #expect(Self.titles(mixed1) == ["Auto-Generate Missing Lighting (1 of 2)", "Regenerate All Lighting (2 Tracks)"])
         if case let .action(_, _, _, _, run) = mixed1[0] { run() }
         if case let .action(_, _, _, _, run) = mixed1[1] { run() }
-        #expect(called == [["t0", "t1"], ["t1"]])
+        #expect(called == [["t1"], ["t0", "t1"]])
 
         // Batch mixed with multiple missing
         called = []
@@ -135,8 +135,8 @@ struct LightBatchMenuTests {
             jobs: [:],
             generate: record
         )
-        #expect(Self.titles(mixedN) == ["Auto-Generate All 3 Light Shows", "Auto-Generate 2 Missing Light Shows"])
-        if case let .action(_, _, _, _, run) = mixedN[1] { run() }
+        #expect(Self.titles(mixedN) == ["Auto-Generate Missing Lighting (2 of 3)", "Regenerate All Lighting (3 Tracks)"])
+        if case let .action(_, _, _, _, run) = mixedN[0] { run() }
         #expect(called == [["t1", "t2"]])
 
         // Busy batch
@@ -146,36 +146,40 @@ struct LightBatchMenuTests {
             jobs: ["t1": LightJobUI(progress: 0.42, label: "Working")],
             generate: record
         )
-        #expect(Self.titles(busy) == ["Generating light show… 42%"])
+        #expect(Self.titles(busy) == ["Generating lighting… 42%"])
         if case let .action(_, _, _, enabled, _) = busy[0] { #expect(!enabled) }
     }
 
-    @Test func trackMenuPlacesQuickGenerateAtTopLevelWithoutDuplicatingInPrepare() throws {
+    @Test func trackMenuPlacesPlaylistAndLightingActionsNearTopEverywhere() throws {
         let lightItemsNoQuick = LightModel.shared.menuItems(["t0", "t1"], includeQuickGenerate: false)
         let noQuickTitles = Self.titles(lightItemsNoQuick)
         #expect(!noQuickTitles.contains { $0.hasPrefix("Auto-Generate") })
-        #expect(!noQuickTitles.contains { $0.hasPrefix("Generating light show") })
-        #expect(noQuickTitles.contains("Generate 2 Light Shows with Options…"))
+        #expect(!noQuickTitles.contains { $0.hasPrefix("Generating lighting") })
+        #expect(noQuickTitles.contains("Generate Lighting for 2 Tracks with Options…"))
+        #expect(noQuickTitles.contains("Open in Lighting Edit"))
 
-        // On Lighting: quick auto-generate sits at the very top (before Play), not inside Prepare ▸.
-        let lightingApp = try Self.makeApp(route: Route(.lighting))
-        let lightingMenu = lightingApp.trackMenu(["t0", "t1", "t2"])
-        let lightingTitles = Self.titles(lightingMenu)
-        let quickIdx = try #require(lightingTitles.firstIndex(of: "Auto-Generate 3 Light Shows"))
-        let playIdx = try #require(lightingTitles.firstIndex(of: "Play 3 Tracks"))
-        #expect(quickIdx < playIdx)
-        let lightingPrepare = try #require(Self.submenuItems(lightingMenu, named: "Prepare"))
-        #expect(!Self.titles(lightingPrepare).contains { $0.hasPrefix("Auto-Generate") })
+        for screen in [Screen.library, .playlists, .perform, .lighting] {
+            let app = try Self.makeApp(route: Route(screen))
+            let menu = app.trackMenu(["t0", "t1", "t2"])
+            let titles = Self.titles(menu)
+            let plIdx = try #require(titles.firstIndex(of: "Add 3 to Playlist"))
+            let quickIdx = try #require(titles.firstIndex(of: "Auto-Generate Lighting (3 Tracks)"))
+            let lightIdx = try #require(titles.firstIndex(of: "Lighting"))
+            let infoIdx = try #require(titles.firstIndex(of: "Track Info"))
+            #expect(quickIdx == plIdx + 1)
+            #expect(lightIdx == quickIdx + 1)
+            #expect(lightIdx < infoIdx)
+            let lightSub = try #require(Self.submenuItems(menu, named: "Lighting"))
+            #expect(Self.titles(lightSub).contains("Open in Lighting Edit"))
+            let prepare = try #require(Self.submenuItems(menu, named: "Prepare"))
+            #expect(!Self.titles(prepare).contains { $0.hasPrefix("Auto-Generate") })
+        }
 
-        // On Playlists: quick auto-generate sits at top level directly before Prepare ▸, not inside it.
-        let playlistsApp = try Self.makeApp(route: Route(.playlists))
-        let playlistsMenu = playlistsApp.trackMenu(["t0", "t1", "t2"])
-        let playlistsTitles = Self.titles(playlistsMenu)
-        let pQuickIdx = try #require(playlistsTitles.firstIndex(of: "Auto-Generate 3 Light Shows"))
-        let pPrepIdx = try #require(playlistsTitles.firstIndex(of: "Prepare"))
-        #expect(pQuickIdx == pPrepIdx - 1)
-        let playlistsPrepare = try #require(Self.submenuItems(playlistsMenu, named: "Prepare"))
-        #expect(!Self.titles(playlistsPrepare).contains { $0.hasPrefix("Auto-Generate") })
+        // Single track uses explicit "Add to Playlist" title.
+        let libApp = try Self.makeApp(route: Route(.library))
+        let singleTitles = Self.titles(libApp.trackMenu(["t0"]))
+        #expect(singleTitles.contains("Add to Playlist"))
+        #expect(singleTitles.contains("Auto-Generate Lighting"))
     }
 
     @Test func lightShowsTableSupportsSelectAllAndBatchRightClick() throws {
@@ -215,13 +219,13 @@ struct LightBatchMenuTests {
         // Right-clicking row 1 inside the multi-selection yields the batch menu for all 3 tracks.
         ctrl.table.menuRow = 1
         let batchMenu = ctrl.menuItems()
-        #expect(Self.titles(batchMenu).first == "Auto-Generate 3 Light Shows")
+        #expect(Self.titles(batchMenu).contains("Auto-Generate Lighting (3 Tracks)"))
 
         // Right-clicking an unselected row when only row 0 is selected yields a single-track menu.
         ctrl.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         ctrl.table.menuRow = 2
         let singleMenu = ctrl.menuItems()
-        #expect(Self.titles(singleMenu).first == "Auto-Generate Light Show")
+        #expect(Self.titles(singleMenu).contains("Auto-Generate Lighting"))
     }
 
     @Test func lightShowsTableHandlesShiftCmdEscAndExternalSelectedID() throws {
@@ -408,8 +412,29 @@ struct LightBatchMenuTests {
         table.menuRow = 1
         let menu = coord.menuItems()
         let titles = Self.titles(menu)
-        #expect(titles.contains("Auto-Generate 3 Light Shows"))
+        #expect(titles.contains("Auto-Generate Lighting (3 Tracks)"))
         let prepare = try #require(Self.submenuItems(menu, named: "Prepare"))
         #expect(!Self.titles(prepare).contains { $0.hasPrefix("Auto-Generate") })
+    }
+
+    @Test func readStateIgnoresLegacySoundSwitchFilesWithoutDeletingThem() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("summit-ss-ignore-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ssURL = dir.appendingPathComponent("legacy.json")
+        try Data(#"{"meta":{"generator":"soundswitch:1.0","style":"club"}}"#.utf8).write(to: ssURL)
+        let summitURL = dir.appendingPathComponent("summit.json")
+        try Data(#"{"meta":{"generator":"summit:2.0","style":"club"}}"#.utf8).write(to: summitURL)
+
+        #expect(LightModel.readState(ssURL) == nil)
+        #expect(FileManager.default.fileExists(atPath: ssURL.path))
+        #expect(LightModel.readState(summitURL) == .generated("club"))
+    }
+
+    @Test func shouldUseFastGenerationProtectsLiveSetsEvenForSingleTrack() {
+        #expect(LightModel.shouldUseFastGeneration(todoCount: 1, liveActive: false) == false)
+        #expect(LightModel.shouldUseFastGeneration(todoCount: 1, liveActive: true) == true)
+        #expect(LightModel.shouldUseFastGeneration(todoCount: LightModel.sectionsSeparateMax + 1, liveActive: false) == true)
     }
 }

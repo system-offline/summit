@@ -27,13 +27,10 @@ extension AppModel {
         guard let first = ids.first, let t = library.track(id: first) else { return [] }
         let n = ids.count
         let quickLight = LightModel.shared.quickGenerateMenuItems(ids)
+        let lightItems = LightModel.shared.menuItems(ids, includeQuickGenerate: false)
         var items: [TrackMenuItem] = []
         if !leadingExtra.isEmpty {
             items += leadingExtra
-            items.append(.divider)
-        }
-        if router.route.screen == .lighting, !quickLight.isEmpty {
-            items += quickLight
             items.append(.divider)
         }
         items += [
@@ -56,6 +53,13 @@ extension AppModel {
             .divider,
             addToPlaylistSubmenu(ids),
         ]
+        if !quickLight.isEmpty {
+            items += quickLight
+        }
+        if !lightItems.isEmpty {
+            items.append(.submenu(L("tm.lighting", en: "Lighting"), symbol: "light.beacon.max", lightItems))
+        }
+        items.append(.divider)
         items += TagsUI.shared.menuItems(ids)   // [tagui] Add Tag ▸ / Remove Tag ▸ / More Like This
         items += PairsUI.shared.menuItems(ids)   // [library] Mixes Well With… / Pairs
         items += [
@@ -77,19 +81,11 @@ extension AppModel {
             .action(L("tm.tree", en: "Explore in Tree"), symbol: "point.3.connected.trianglepath.dotted") { [router] in router.go(.tree, "track:\(t.index)") },
         ]
         var prep: [TrackMenuItem] = []
-        let lightItems = LightModel.shared.menuItems(ids, includeQuickGenerate: false)
-        if !lightItems.isEmpty { prep += lightItems }
         let videoItems = SVPQueue.shared.menuItems(ids)
-        if !videoItems.isEmpty {
-            if !prep.isEmpty { prep.append(.divider) }
-            prep += videoItems
-        }
+        if !videoItems.isEmpty { prep += videoItems }
         if !prep.isEmpty { prep.append(.divider) }
         prep.append(StemsQueue.shared.menuItem(ids))
         items.append(.divider)
-        if router.route.screen != .lighting, !quickLight.isEmpty {
-            items += quickLight
-        }
         items.append(.submenu(L("tm.prepare", en: "Prepare"), symbol: "sparkles", prep))
         if !extra.isEmpty { items.append(.divider); items += extra }
         return items
@@ -143,7 +139,10 @@ extension AppModel {
             else { all = set.isSubset(of: AddToPlaylistCache.ids(p)) }
             items.append(.action("\(label)  (\(p.ids.count))", symbol: all ? "checkmark" : nil) { [playlists] in playlists.add(ids, to: p.id) })
         }
-        return .submenu(L("addToN", ["n": ids.count]).replacingOccurrences(of: "＋ ", with: ""), symbol: "text.badge.plus", items)
+        let title = ids.count == 1
+            ? L("tm.addToPlaylist", en: "Add to Playlist")
+            : L("tm.addNToPlaylist", en: "Add {n} to Playlist", ["n": ids.count])
+        return .submenu(title, symbol: "text.badge.plus", items)
     }
 }
 

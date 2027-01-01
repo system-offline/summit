@@ -295,7 +295,15 @@ impl RenderPx {
     /// After live overrides and master: whole-bar changes onto the cells (intensity ratio, colour
     /// override), the live Build as a fill meter, live pixel triggers on top; fixture looks of
     /// pixel fixtures become their cells' summary (the dimmer).
-    pub fn finish(&mut self, looks: &mut [Look], clock: crate::live::Clock, now: f64, master: f32, build: Option<f32>) {
+    pub fn finish(
+        &mut self,
+        looks: &mut [Look],
+        clock: crate::live::Clock,
+        now: f64,
+        master: f32,
+        build: Option<f32>,
+        active_scheme: Option<(&crate::schemes::Scheme, &[crate::schemes::Realised], &[usize], f32)>,
+    ) {
         self.live.advance(now, clock.bpm);
         if self.uniform && self.live.is_empty() && build.is_none() {
             return;
@@ -315,6 +323,28 @@ impl RenderPx {
                 let pre = self.pre[fi];
                 if pre.intensity > 1e-4 {
                     let ratio = fin.intensity / pre.intensity;
+                    if let Some((s, realised, _, e)) = active_scheme.filter(|(_, _, fxs, _)| fxs.contains(&fi)) {
+                        if let Some(real) = realised.get(fi) {
+                            let expected = crate::live::blend(
+                                pre,
+                                Look { color: crate::schemes::remap(&pre, s, real), intensity: pre.intensity * crate::live::glow(&pre.color) },
+                                e,
+                            );
+                            let higher_recolour = (0..6).any(|k| (fin.color[k] - expected.color[k]).abs() > 2.0);
+                            for c in &mut self.cells[r] {
+                                c.intensity = (c.intensity * ratio).min(1.0);
+                                if higher_recolour {
+                                    c.color = fin.color;
+                                } else {
+                                    let mc = crate::schemes::remap(c, s, real);
+                                    for k in 0..6 {
+                                        c.color[k] += (mc[k] - c.color[k]) * e;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     let recolour = (0..6).any(|k| (fin.color[k] - pre.color[k]).abs() > 2.0);
                     for c in &mut self.cells[r] {
                         c.intensity = (c.intensity * ratio).min(1.0);
@@ -491,5 +521,102 @@ impl RenderPx {
                 c.intensity *= k;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::Motion;
+    use crate::live::{Clock, Live, Override, OverrideKind};
+    use crate::schemes::SchemeKind;
+    use crate::venue::{Channel, ChannelKind, Fixture, Venue};
+
+    fn bar_venue(cells: u16) -> Venue {
+        let mut channels = Vec::new();
+        for c in 0..cells {
+            channels.push(Channel { offset: c * 3, kind: ChannelKind::Red, name: String::new(), cell: c, default: 0 });
+            channels.push(Channel { offset: c * 3 + 1, kind: ChannelKind::Green, name: String::new(), cell: c, default: 0 });
+            channels.push(Channel { offset: c * 3 + 2, kind: ChannelKind::Blue, name: String::new(), cell: c, default: 0 });
+        }
+        Venue {
+            version: 1,
+            name: "test".into(),
+            source: String::new(),
+            fixtures: vec![Fixture {
+                id: 1,
+                name: "Bar 1".into(),
+                kind: "bar".into(),
+                profile: String::new(),
+                maker: String::new(),
+                mode: String::new(),
+                universe: 0,
+                address: 1,
+                channels,
+                cells,
+                position: None,
+                beam_angle: None,
+                aim: None,
+                mount: None,
+                profile_id: None,
+                flip: false,
+            }],
+            groups: vec![],
+            notes: vec![],
+        }
+    }
+
+    #[test]
+    fn scheme_override_preserves_distinct_pixel_bar_cells() {
+        let venue = bar_venue(4);
+        let mut px = RenderPx::new(&venue);
+        let mut live = Live::new(1, &venue);
+        let s = crate::schemes::LIBRARY.iter().find(|s| s.kind == SchemeKind::Complementary).unwrap();
+        live.press(
+            Override {
+                id: "scheme".into(),
+                kind: OverrideKind::Scheme { scheme: s.id.into(), params: None, realised: vec![] },
+                groups: vec![],
+                priority: Some(12),
+                fade_in_ms: 0.0,
+                fade_out_ms: 0.0,
+                latched: true,
+            },
+            &venue,
+            0.0,
+        );
+        let c_a = Look { color: [0.0, 255.0, 255.0, 0.0, 0.0, 0.0], intensity: 1.0 };
+        let c_b = Look { color: [255.0, 0.0, 200.0, 0.0, 0.0, 0.0], intensity: 1.0 };
+        px.cells = vec![c_a, c_a, c_b, c_b];
+        px.uniform = false;
+        let mut looks = vec![summarize(&px.cells)];
+        px.before_live(&looks);
+        let mut motion = vec![Motion::NONE];
+        live.apply(&mut looks, 0.0, Clock { beat: 0.0, bpm: 120.0, deck: 0 }, 0.0, None, &venue, &[false], &mut motion);
+        px.finish(&mut looks, Clock { beat: 0.0, bpm: 120.0, deck: 0 }, 0.0, 1.0, None, live.active_scheme());
+        let diff = (0..6).map(|k| (px.cells[0].color[k] - px.cells[2].color[k]).abs()).fold(0.0f32, f32::max);
+        assert!(diff > 5.0, "expected distinct per-cell colors under scheme {}, got {:?} vs {:?}", s.id, px.cells[0].color, px.cells[2].color);
+
+        live.press(
+            Override {
+                id: "flash_color".into(),
+                kind: OverrideKind::Color { color: crate::show::Color { r: 255, g: 255, b: 0, w: 0, a: 0, uv: 0 } },
+                groups: vec![],
+                priority: Some(60),
+                fade_in_ms: 0.0,
+                fade_out_ms: 0.0,
+                latched: true,
+            },
+            &venue,
+            0.01,
+        );
+        px.cells = vec![c_a, c_a, c_b, c_b];
+        px.uniform = false;
+        let mut looks2 = vec![summarize(&px.cells)];
+        px.before_live(&looks2);
+        live.apply(&mut looks2, 0.01, Clock { beat: 0.0, bpm: 120.0, deck: 0 }, 0.0, None, &venue, &[false], &mut motion);
+        px.finish(&mut looks2, Clock { beat: 0.0, bpm: 120.0, deck: 0 }, 0.01, 1.0, None, live.active_scheme());
+        let diff2 = (0..6).map(|k| (px.cells[0].color[k] - px.cells[2].color[k]).abs()).fold(0.0f32, f32::max);
+        assert!(diff2 < 1.0, "higher-priority override should flatten cells, got {:?} vs {:?}", px.cells[0].color, px.cells[2].color);
     }
 }

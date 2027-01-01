@@ -388,7 +388,7 @@ import SwiftUI
         tip = { [weak self] in
             guard let self, let id = self.id else { return "" }
             let m = LightModel.shared
-            let s = LightNames.state(m.shows[id], available: m.ssAvailable.contains(id))
+            let s = LightNames.state(m.shows[id])
             return L("light.deck.help", en: "Lights for this deck: {s}. Click to open its show.", ["s": s])
         }
         obs = PKObservation { [weak self] in self?.refresh() }
@@ -405,14 +405,12 @@ import SwiftUI
         if isOn, m.deckLight.indices.contains(d), m.deckLight[d] == .autoloop { t = L("light.deck.auto", en: "AUTOLOOP") }
         else {
             switch show {
-            case .soundswitch: t = L("light.deck.ss", en: "SCRIPT")
             case .generated, .other: t = L("light.deck.gen", en: "GENERATED")
             case nil: t = L("light.deck.auto", en: "AUTOLOOP")
             }
         }
         let c: NSColor
         switch show {
-        case .soundswitch: c = PKColor.cyan
         case .generated, .other: c = PKColor.violet
         case nil: c = PKColor.muted
         }

@@ -42,10 +42,13 @@ import SwiftUI
     private var m: LightModel { LightModel.shared }
     private var perf: PerformModel { PerformModel.shared }
 
-    /// [aklight2] AppKit: the control bar and the deck row (no SwiftUI).
+    /// [aklight2] AppKit: the control bar, the live show strip, and the deck row (no SwiftUI).
     private var bar: LightControlBarView?
     private lazy var ctx = LightRegionContext(app: model, router: router)
     private let barLine = ShellLine()
+    private var showStrip: LightShowStripView?
+    private let showStripLine = ShellLine()
+    private var editHost: KeptHostingView?
     private var videos: KeptHostingView?
     private var videosNext = false
     private let error = KeptHostingView(rootView: AnyView(EmptyView()))
@@ -103,6 +106,8 @@ import SwiftUI
     private struct Key: Equatable {
         var size: CGSize
         var videos: Bool
+        var mode: LightingMode
+        var editTab: LightingEditTab
         var decks: Int
         var error: String?
         var panel: Double
@@ -140,6 +145,7 @@ import SwiftUI
         layer?.backgroundColor = NSTokens.bg.cgColor
         for h in [error, logic, overlay] { prepare(h) }
         addSubview(barLine)
+        addSubview(showStripLine)
         addSubview(error); addSubview(errorLine)
         addSubview(deckLine)
         addSubview(column)
@@ -173,6 +179,8 @@ import SwiftUI
             guard let self else { return }
             _ = self.perf.deckCount
             _ = self.m.lastError
+            _ = self.m.mode
+            _ = self.m.editTab
             _ = SVPQueue.shared.snapshotView
             _ = LightScreenOverlays.shown
         }, apply: { [weak self] in self?.follow() })
@@ -217,6 +225,14 @@ import SwiftUI
         mark("link")
         bar?.setActive(on)   // [aklight2] polls and frame sinks
         mark("bar")
+        showStrip?.setActive(on)
+        let isVideos = (SVPQueue.shared.snapshotView ?? UserDefaults.standard.string(forKey: "light.view") ?? "stage") == "videos"
+        if !on {
+            editHost?.away(true)
+            editHost?.isHidden = true
+        } else if m.mode == .edit && !isVideos {
+            editHost?.away(false)
+        }
         status?.setActive(on)
         mark("status")
         decks?.setActive(on)
@@ -231,7 +247,7 @@ import SwiftUI
         guard !on else { return }
         let was = isHidden
         isHidden = false
-        for h in [stage, timeline, status, panel, logic, videos] as [NSView?] {
+        for h in [stage, timeline, status, panel, logic, videos, editHost] as [NSView?] {
             guard let h, !h.isHidden else { continue }
             h.layoutSubtreeIfNeeded()
         }
@@ -275,6 +291,13 @@ import SwiftUI
                 s.bar = b; s.barBuilt = true
                 if !s.screenActive { b.setActive(false) }
                 return (b.complete ? b : nil, !b.complete)
+            }),
+            ("showStrip", { s in
+                let st = LightShowStripView()
+                s.addSubview(st, positioned: .below, relativeTo: s.showStripLine)
+                s.showStrip = st
+                if !s.screenActive { st.setActive(false) }
+                return (st, false)
             }),
             ("decks", { s in
                 if let d = s.decks {
@@ -451,7 +474,8 @@ import SwiftUI
         let size = bounds.size
         guard size.width > 0, size.height > 0 else { return }
         let isVideos = (SVPQueue.shared.snapshotView ?? UserDefaults.standard.string(forKey: "light.view") ?? "stage") == "videos"
-        let k = Key(size: size, videos: isVideos, decks: perf.deckCount, error: m.lastError, panel: panelWidth)
+        let mode = m.mode
+        let k = Key(size: size, videos: isVideos, mode: mode, editTab: m.editTab, decks: perf.deckCount, error: m.lastError, panel: panelWidth)
         syncOverlay()
         guard k != key else { return }
         let old = key
@@ -482,13 +506,15 @@ import SwiftUI
         let W = size.width, H = size.height
         func set(_ v: NSView?, _ r: CGRect) { if let v, v.frame != r { v.frame = r } }
         var y: CGFloat = 0
-        let hb = LightScreenLayout.controlBarHeight(width: W, videos: isVideos)
+        let hb = LightScreenLayout.controlBarHeight(width: W, videos: isVideos, editing: mode == .edit)
         bar?.videos = isVideos
         set(bar, CGRect(x: 0, y: 0, width: W, height: hb)); y = hb
         set(barLine, CGRect(x: 0, y: y, width: W, height: 1)); y += 1
 
-        let rest: [NSView?] = [error, errorLine, decks, deckLine, column, divider, panel]
+        let rest: [NSView?] = [showStrip, showStripLine, error, errorLine, decks, deckLine, column, divider, panel]
         if isVideos {
+            editHost?.away(true)
+            editHost?.isHidden = true
             if videos == nil, RowStage.live, !videosNext {   // [r33] the stage goes in this frame, Videos comes in the next
                 videosNext = true
                 SummitVeilActing(0.3)
@@ -505,7 +531,38 @@ import SwiftUI
             return
         }
         videos?.away(true)
-        for v in [decks, deckLine, column, divider, panel] as [NSView?] { v?.isHidden = false }
+
+        if mode == .edit {
+            if editHost == nil {
+                let h = KeptHostingView(rootView: wrap(LightEditWorkspace()))
+                prepare(h)
+                addSubview(h, positioned: .below, relativeTo: logic)
+                editHost = h
+            }
+            set(editHost, CGRect(x: 0, y: y, width: W, height: max(0, H - y)))
+            if screenActive {
+                editHost?.away(false)
+            } else {
+                editHost?.away(true)
+                editHost?.isHidden = true
+            }
+            for v in rest { v?.isHidden = true }
+            return
+        }
+
+        editHost?.away(true)
+        editHost?.isHidden = true
+        showStrip?.isHidden = false; showStripLine.isHidden = false
+        set(showStrip, CGRect(x: 0, y: y, width: W, height: LightShowStripView.height)); y += LightShowStripView.height
+        set(showStripLine, CGRect(x: 0, y: y, width: W, height: 1)); y += 1
+
+        for v in [decks, deckLine, column] as [NSView?] { v?.isHidden = false }
+        // Perform mode is a calm full-width stage console: hide the single-track timeline editor and authoring sidebar.
+        stageLine.isHidden = true
+        timeline?.isHidden = true
+        timelineLine.isHidden = true
+        divider.isHidden = true
+        panel?.isHidden = true
 
         let hasError = k.error != nil
         error.isHidden = !hasError; errorLine.isHidden = !hasError
@@ -518,36 +575,16 @@ import SwiftUI
         set(decks, CGRect(x: 0, y: y, width: W, height: hd)); y += hd
         set(deckLine, CGRect(x: 0, y: y, width: W, height: 1)); y += 1
 
-        let pw = CGFloat(k.panel.rounded())
-        let colW = max(0, W - pw - 1), colH = max(0, H - y)
+        let colW = W, colH = max(0, H - y)
         set(column, CGRect(x: 0, y: y, width: colW, height: colH))
-        set(divider, CGRect(x: colW - 3, y: y, width: 7, height: colH))
-        set(panel, CGRect(x: colW + 1, y: y, width: pw, height: colH))
-        panel?.live = livePanel != nil
-
-        let ht = LightScreenLayout.timelineHeight(short: short), hs = LightScreenLayout.statusHeight
-        let hStage = max(0, colH - 1 - ht - 1 - hs)
+        let hs = LightScreenLayout.statusHeight
+        let hStage = max(0, colH - 1 - hs)
         set(stage, CGRect(x: 0, y: 0, width: colW, height: hStage))
-        set(stageLine, CGRect(x: 0, y: hStage, width: colW, height: 1))
-        // The timeline and the status line are SwiftUI sized by the column's width: while the divider is dragged they
-        // keep theirs (the column clips) and take the new one when the drag pauses (0.12 s) or ends.
-        if colApplied != colW {
-            if livePanel == nil || colApplied == nil { colApplied = colW } else {
-                colSettle += 1
-                let n = colSettle
-                ShellRunLoop.after(0.12) { [weak self] in // ADR-0010
-                    guard let self, self.colSettle == n else { return }
-                    self.colApplied = nil; self.key = nil; self.relayout()
-                }
-            }
-        }
-        let tw = colApplied ?? colW
-        set(timeline, CGRect(x: 0, y: hStage + 1, width: tw, height: ht))
-        placeTimelineEmpty()
-        set(timelineLine, CGRect(x: 0, y: hStage + 1 + ht, width: colW, height: 1))
-        set(status, CGRect(x: 0, y: hStage + 2 + ht, width: colW, height: hs))   // AppKit: live width
+        set(timelineLine, CGRect(x: 0, y: hStage, width: colW, height: 1))
+        timelineLine.isHidden = false
+        set(status, CGRect(x: 0, y: hStage + 1, width: colW, height: hs))
         if Self.trace {
-            for (n, v) in [("bar", bar), ("decks", decks), ("stage", stage), ("timeline", timeline), ("status", status), ("panel", panel)] as [(String, NSView?)] {
+            for (n, v) in [("bar", bar), ("showStrip", showStrip), ("decks", decks), ("stage", stage), ("status", status)] as [(String, NSView?)] {
                 guard let v else { continue }
                 let t0 = CACurrentMediaTime()
                 v.layoutSubtreeIfNeeded()

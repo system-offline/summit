@@ -431,9 +431,11 @@ final class LColorSets {
         }
     }
 
-    /// A color scheme picked live lies over everything: it gives way to the colors chosen after it.
+    /// Legacy color-set release hook; kept as a no-op when LightingShowStore owns the active live scheme.
     private func dropScheme(_ l: Lighting) {
-        if !activeSet.isEmpty { try? l.release(override: "scheme") }
+        if LightingShowStore.shared.activeSchemeID == nil, !activeSet.isEmpty {
+            try? l.release(override: "scheme")
+        }
     }
 
     /// Lighting was just enabled: play the remembered slot or live pair.

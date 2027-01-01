@@ -307,6 +307,9 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
             if !light.isEmpty {
                 items.append(.divider)
                 items += light
+                items.append(.action(L("light.menu.openEdit", en: "Open in Lighting Edit"), symbol: "square.and.pencil") {
+                    LightModel.shared.openEdit(trackID: p.ids.first, tab: .patterns, playlistFilter: "pl:\(id)")
+                })
             }
             if !p.isRekordboxMirror {
                 if !light.isEmpty { items.append(.divider) }
@@ -314,6 +317,10 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
                 items.append(.action(PerfS.delete) { [weak self] in self?.delete(id) })
             }
             return items
+        case let .folder(id, _, _):
+            guard let playlists else { return [] }
+            let ids = PLTreeCoordinator.collectTrackIDs(inFolder: id, store: playlists)
+            return LightModel.shared.quickGenerateMenuItems(ids)
         case let .rb(key):
             guard let p = playlists?.rbPlaylists.first(where: { $0.key == key }) else { return [] }
             var items: [TrackMenuItem] = [.action(PerfS.open) { [weak self] in self?.state.source = .rekordbox(key) }]
@@ -321,6 +328,9 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
             if !light.isEmpty {
                 items.append(.divider)
                 items += light
+                items.append(.action(L("light.menu.openEdit", en: "Open in Lighting Edit"), symbol: "square.and.pencil") {
+                    LightModel.shared.openEdit(trackID: p.ids.first, tab: .patterns, playlistFilter: "rb:\(key)")
+                })
             }
             return items
         default:

@@ -663,19 +663,17 @@ import SwiftUI
         let label: String = {
             if m.isOn, m.deckLight.indices.contains(deck), m.deckLight[deck] == .autoloop { return L("light.deck.auto", en: "AUTOLOOP") }
             switch m.shows[id] {
-            case .soundswitch: return L("light.deck.ss", en: "SCRIPT")
             case .generated, .other: return L("light.deck.gen", en: "GENERATED")
             case nil: return L("light.deck.auto", en: "AUTOLOOP")
             }
         }()
         let color: NSColor = {
             switch m.shows[id] {
-            case .soundswitch: return PKColor.cyan
             case .generated, .other: return PKColor.violet
             case nil: return PKColor.muted
             }
         }()
-        let s = LightNames.state(m.shows[id], available: m.ssAvailable.contains(id))
+        let s = LightNames.state(m.shows[id])
         button.face = LightStripButton.Face(text: label, color: color, rig: m.isOn, rigWidth: compact ? 44 : 60)
         button.toolTip = L("light.deck.help", en: "Lights for this deck: {s}. Click to open its show.", ["s": s])
         button.setAccessibilityLabel(label)

@@ -2,11 +2,16 @@
 
 ## Scope
 - `mac/Sources/Summit/Lighting/LightControlBarView.swift`
+- `mac/Sources/Summit/Lighting/LightShowStripView.swift`
+- `mac/Sources/Summit/Lighting/LightEditWorkspace.swift`
+- `mac/Sources/Summit/Lighting/LightingShowStore.swift`
 - `mac/Sources/Summit/Lighting/LightStageView.swift`
 - `mac/Sources/Summit/Lighting/LightScreenView.swift`
 - `mac/Sources/Summit/Lighting/LightPanelView.swift`
 - `mac/Sources/Summit/Lighting/LightTimelineLanes.swift`
 - `mac/Sources/Summit/Lighting/LightDeckRowView.swift`
+- `perform/lighting/src/live.rs`
+- `perform/lighting/src/pixels/render.rs`
 
 ## Inputs
 - Mouse/accessibility events on live pads (`LPadButton`: House, Freeze), `LBuildButton`, `LFlatButton` (Blackout), `LEnergyBox`, and Lighting mini-deck `PKKey` transport controls.
@@ -36,8 +41,15 @@
 - `ShellWindows` never parks a window's `contentView` to a blank placeholder on `NSWindow.didChangeOcclusionStateNotification` (parking happens only on miniaturize or main-window close; `didDeminiaturize`, `didBecomeMain`, `didExpose`, `didBecomeKey`, and visible occlusion notifications outside `testMode` always unpark). `VizStageView` updates running state whenever width or height crosses `1` pt and debounces GPU `releaseTargets()` by `1.5` s on pause so transient occlusion flips never flash black.
 - `LightDisplayLinkHost` gates on `PerformModel.isDrivingVisibly` (not just `isDriving`) and `window?.occlusionState.contains(.visible) == true || FrameDriver.useTimer` so a separated Lighting window keeps driving deck updates when the main Perform window is occluded, and `PerformDisplayLinkHost` re-claims on visible occlusion changes.
 - Note: `LFlatButton` (used by Blackout in `LPadsBox`) currently fires on `mouseUp` and is tracked separately from `LPadButton`.
+- Lighting separates domain data into three orthogonal layers: color-agnostic rig-independent Track Patterns (`shows/<trackId>.json`), curated Shows (`LightingShowStore`, `show-palettes.json` holding subsets of `LSchemeCatalog` color scheme IDs with an optional Auto-Cycle toggle defaulting to `false`), and multi-Rig venues (`venues/*.json`, switched live with zero DMX frame drop via `venue.use`).
+- Live color always flows from the active Show + selected Color Scheme via `OverrideKind::Scheme`. `RenderPx::finish` remaps multi-cell pixel bars per cell when `Scheme` is the active color override so distinct multi-hue chases stay multi-hue, while higher-priority overrides (`Color`, `House`, `Flash`, colored `Strobe`) still override every cell.
+- `LightScreenView` and `LightScreen` split into `LightingMode.perform` (full-width stage with pop-out Metal visualizer, live Show/Scheme/Rig strip, mini-decks, zero authoring sidebar) and `LightingMode.edit` (`Track Patterns | Shows | Rigs | Videos`).
+- `LightModel.generate` forces fast beat-grid/energy generation (`bulk: true` / `Stems::Cached`) whenever `todoCount > sectionsSeparateMax || LiveActivityGate.shared.isActive`, and `listenPass` defers heavy stem/ML refinement until `!LiveActivityGate.shared.isActive`.
+- SoundSwitch script imports (`.ssproj` / `LightSoundSwitch.swift`) are removed; legacy `generator: "soundswitch*"` files on disk are ignored in memory by `LightModel.readState` without deleting user files. SoundSwitch Control One USB DMX hardware output remains intact.
 - `LightShowsTableView` accepts first mouse (`acceptsFirstMouse(for:) == true`), focuses on `mouseDown`, supports multi-selection (`allowsMultipleSelection == true`, `Cmd+A` / `Shift+click` / `Cmd+click` / `Esc` synced through `LightModel.setSelection` with `selectedIDs` as the single source of truth; external writes to `LightModel.selectedID` reset `selectedIDs`), and selects plain unmodified clicks on unselected rows immediately via `onSelectRow` (`selectClickedRow`) so slight pointer movement during a click cannot be swallowed by drag initiation. There is no trailing single-click `action` (so `Shift`/`Cmd` multi-selection is never collapsed on `mouseUp`), `didSelectOnMouseDown` suppresses the redundant `tableViewSelectionDidChange` callback on plain clicks, and right-clicking inside a multi-selection preserves it so `menuItems()` passes all selected track IDs to `trackMenu`.
 
 ## Fitness Test
 - `mac/Tests/PerformTests/LightingFixTests.swift`
+- `mac/Tests/PerformTests/LightBatchMenuTests.swift`
+- `mac/Tests/PerformTests/LightingShowStoreTests.swift`
 - `scripts/contract-check.sh`

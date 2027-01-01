@@ -651,7 +651,7 @@ impl Renderer {
         }
         // [pixels] live / master changes onto the cells, live Build fill meter, live pixel triggers
         let build = self.live.build_level();
-        self.px.finish(&mut self.looks, self.clock, now, master, build);
+        self.px.finish(&mut self.looks, self.clock, now, master, build, self.live.active_scheme());
         // [flash] nothing after this changes a light
         let cut = master == 0.0 || self.live.blacked_out(self.looks.len());
         self.flash.apply(&mut self.looks, &mut self.px, self.clock.beat, self.clock.bpm, now, settings.flash_limit, cut);

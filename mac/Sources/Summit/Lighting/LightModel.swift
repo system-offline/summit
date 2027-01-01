@@ -2,22 +2,35 @@ import os
 import AppKit
 import Foundation
 import PerformEngine
+import SummitCoreKit
 import SummitKit
 import SummitUI
 
-// The Lighting screen's state: on/off (zero cost when off), output, controls, the per-track show index (generated /
-// SoundSwitch / script available), generation and import jobs. The engine lives in Perform's `Engine`
-// (`PerformModel.shared.engine`); lighting follows its decks. Generation and SoundSwitch import run on a private
-// null-output worker engine that only exists while a job runs, so they work with Perform's audio off.
+// The Lighting screen's state: on/off (zero cost when off), output, controls, the per-track show index (Summit track
+// patterns), and generation jobs. The engine lives in Perform's `Engine` (`PerformModel.shared.engine`); lighting
+// follows its decks. Generation runs on a private null-output worker engine that only exists while a job runs, so it
+// works with Perform's audio off.
 
 /// What a track has, lighting-wise.
 enum LightShowState: Equatable, Sendable {
-    /// A show file imported from the user's SoundSwitch script.
-    case soundswitch
     /// A show from Summit's auto-scripter (style name).
     case generated(String)
     /// Some other show file (manual, placeholder…).
     case other(String)
+}
+
+/// Top-level Lighting screen mode (rekordbox Perform vs Edit model).
+enum LightingMode: String, CaseIterable, Sendable {
+    case perform
+    case edit
+}
+
+/// Active tab inside Lighting Edit mode.
+enum LightingEditTab: String, CaseIterable, Sendable {
+    case patterns
+    case shows
+    case rigs
+    case videos
 }
 
 /// User-chosen output. Hardware (Enttec, Control One) is never restored at launch: it's picked by hand each session.
@@ -289,6 +302,30 @@ final class LightModel {
     var pickedBuild: Double?
     /// Snapshots only: show this right-panel tab without touching the saved choice.
     var snapshotSide: String?
+    /// Lighting Perform vs Edit mode (persisted in UserDefaults unless running snapshots).
+    var mode: LightingMode = LightingMode(rawValue: UserDefaults.standard.string(forKey: "light.mode") ?? "") ?? .perform {
+        didSet { if !Self.isSnapshot, mode != oldValue { UserDefaults.standard.set(mode.rawValue, forKey: "light.mode") } }
+    }
+    /// Selected tab inside Lighting Edit mode.
+    var editTab: LightingEditTab = LightingEditTab(rawValue: UserDefaults.standard.string(forKey: "light.editTab") ?? "") ?? .patterns {
+        didSet { if !Self.isSnapshot, editTab != oldValue { UserDefaults.standard.set(editTab.rawValue, forKey: "light.editTab") } }
+    }
+    /// Optional playlist filter key for Edit › Track Patterns (nil = All Tracks).
+    var editPlaylistFilter: String?
+
+    /// Opens Lighting in Edit mode on the requested tab (and optional track / playlist filter).
+    /// When `playlistFilter` is nil and `trackID` is provided, clears any stale playlist filter so the target track is visible.
+    func openEdit(trackID: String? = nil, tab: LightingEditTab = .patterns, playlistFilter: String? = nil) {
+        if let trackID { selectedID = trackID }
+        if let playlistFilter {
+            editPlaylistFilter = playlistFilter
+        } else if trackID != nil {
+            editPlaylistFilter = nil
+        }
+        editTab = tab
+        mode = .edit
+        app?.router.go(.lighting)
+    }
     /// The live 3D stage source (nil when off).
     private(set) var liveSource: LightingFrameSource?
 
@@ -298,21 +335,6 @@ final class LightModel {
 
     // Shows.
     private(set) var shows: [String: LightShowState] = [:]
-    /// Library track ids SoundSwitch has a script for.
-    private(set) var ssAvailable: Set<String> = []
-    /// How each available track was matched to its SoundSwitch script: "path", "file" (file name) or "title".
-    private(set) var ssMatch: [String: String] = [:]
-    /// The path check above has finished at least once.
-    private(set) var ssMatchDone = false
-    /// Why a track's SoundSwitch import failed (persisted; cleared on success).
-    private(set) var importErrors: [String: String] = UserDefaults.standard.dictionary(forKey: "light.importErrors") as? [String: String] ?? [:] {
-        didSet { UserDefaults.standard.set(importErrors, forKey: "light.importErrors") }
-    }
-    @ObservationIgnored private var trackPaths: [String: String] = [:]
-    /// SoundSwitch's own path for each matched track's script (the importer finds scripts by exact path bytes).
-    @ObservationIgnored private var ssEntryPath: [String: String] = [:]
-    @ObservationIgnored private var matchTask: Task<Void, Never>?
-    private(set) var ssProject: String?
     private(set) var showsLoaded = false
     /// Bumped when any show file changes (timeline reloads).
     private(set) var showsRevision = 0
@@ -320,8 +342,6 @@ final class LightModel {
     private var showRevisions: [String: Int] = [:]
     func showRevision(_ id: String?) -> Int { id.flatMap { showRevisions[$0] } ?? 0 }
     private(set) var jobs: [String: LightJobUI] = [:]
-    /// Bulk import progress (done, total), nil when not importing.
-    private(set) var importProgress: (done: Int, total: Int, failed: Int)?
     private(set) var generateProgress: (done: Int, total: Int)?
     private(set) var activeGenerateID: String?
     private(set) var lastGenerateDone: LightGenDone?
@@ -409,7 +429,6 @@ final class LightModel {
     @ObservationIgnored private var worker: Engine?
     @ObservationIgnored private var workerUsers = 0
     @ObservationIgnored private var workerIdle: Task<Void, Never>?
-    @ObservationIgnored private var importTask: Task<Void, Never>?
     /// The generations under way: each is stopped by itself, a new one never restarts a stopped one.
     @ObservationIgnored private var generateRuns: [LightGenRun] = []
     @ObservationIgnored var screenVisible = false
@@ -449,7 +468,7 @@ final class LightModel {
         refreshShows()
     }
 
-    /// Snapshot / test hooks (`--param` on the Lighting screen, `SUMMIT_LIGHT_SNAP` on any screen), comma-separated: `on`, `sel:<id>`, `gen:<id>`, `import`, `sheet:<id>`.
+    /// Snapshot / test hooks (`--param` on the Lighting screen, `SUMMIT_LIGHT_SNAP` on any screen), comma-separated: `on`, `sel:<id>`, `gen:<id>`, `sheet:<id>`.
     func runSnapshotScript(_ p: String) {
         guard let app else { return }
         for part in p.split(separator: ",").map(String.init) {
@@ -470,12 +489,6 @@ final class LightModel {
             else if part.hasPrefix("rigcheck:") {   // [rig] snapshot QA: the light check at light <n>
                 snapshotSide = "rig"
                 LightRigModel.shared.load(); LightRigModel.shared.startCheck(); LightRigModel.shared.goto(Int(part.dropFirst(9)) ?? 0)
-            }
-            else if part == "import" {
-                Task { @MainActor in
-                    while !LightModel.shared.ssMatchDone { try? await Task.sleep(for: .milliseconds(100)) }
-                    LightModel.shared.importSoundSwitch()
-                }
             }
             else if part.hasPrefix("listen:") {   // [songform2] snapshot QA: the listening pass at "<done>/<total>" ("held" = waiting for the decks)
                 let f = part.dropFirst(7).split(separator: "/").map(String.init)
@@ -639,6 +652,7 @@ final class LightModel {
         LightFlashLimit.shared.apply(to: l)   // [flash] the photosensitivity limit
         LightEnergy.shared.apply(to: l)   // [energy] the remembered level (Low / High)
         LColorSets.shared.apply(to: l)   // [colorsets] the remembered colour set and theme
+        LightingShowStore.shared.applyActiveScheme(to: l)
         applyOutput(output, announce: false)
         if source != .engine { try? l.setSource(source) }
         if let v = l.venue() { venue = v }
@@ -700,6 +714,7 @@ final class LightModel {
             do {
                 try l.useVenue(want)
                 venue = l.venue() ?? venue
+                LightingShowStore.shared.applyActiveScheme(to: l)
                 liveSource = VizEngineSource(engine: e)
                 return
             } catch { lastError = L("light.err.rig", en: "The rig didn't change: {e}", ["e": error.localizedDescription]) }
@@ -775,9 +790,10 @@ final class LightModel {
             let now = Date().timeIntervalSince1970
             if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
         }
-        let dark = holding ? L("light.hold.audio", en: "Perform's audio is stopped: the lights hold this look until music plays or you turn them off")
-            : darkReason()   // [perf] the stage's "why dark" line, updated here (4 Hz) only when it changes
-        if dark != darkText { darkText = dark }
+        if let dark = holding ? L("light.hold.audio", en: "Perform's audio is stopped: the lights hold this look until music plays or you turn them off")
+            : darkReason(), dark != darkText { darkText = dark }   // [perf] the stage's "why dark" line, updated here (4 Hz) only when it changes
+        let leadTrack = perf.reference.flatMap { r in r < perf.trackIDs.count ? perf.trackIDs[r] : nil }
+        LightingShowStore.shared.noteLeadTrackChange(leadTrack, applyTo: e.lighting)
         applyGridFollow()   // [dropsync]
         LightRigModel.shared.deckPlaying(musicPlaying)   // [rig]
         refreshLive(e.lighting)
@@ -1137,78 +1153,17 @@ final class LightModel {
 
     // MARK: show index
 
-    /// Scan the shows folder (meta only) and SoundSwitch's TrackMap, off the main thread.
-    /// (track id, SoundSwitch key) per library track, cached per library revision.
-    nonisolated private static let keyCache = OSAllocatedUnfairLock<(String, [(String, String)])>(initialState: ("", []))
-    nonisolated static func trackKeys(_ tracks: [Track], revision: Int) -> [(String, String)] {
-        // Keyed on the library load (revision) and the very array (count, buffer), not the revision alone.
-        let base = tracks.withUnsafeBufferPointer { UInt(bitPattern: $0.baseAddress) }
-        let key = "\(revision):\(tracks.count):\(base)"
-        if let hit = keyCache.withLock({ $0.0 == key ? $0.1 : nil }) { return hit }
-        let keys = tracks.map { ($0.id, LightSoundSwitch.key(artist: $0.artist, title: $0.title)) }
-        keyCache.withLock { $0 = (key, keys) }
-        return keys
-    }
-
+    /// Scan the shows folder (meta only) off the main thread. Legacy SoundSwitch script files are ignored in memory
+    /// without deleting user files on disk.
     func refreshShows() {
         guard let library = app?.library, library.state.isLoaded else { return }
-        // [perf100k] The artist + title keys of every track are built off the main thread, once per library load
-        // (100k tracks: ~1 s of string folding on main on every Lighting visit before).
-        let all = library.tracks, rev = library.revision
         Task.detached(priority: .utility) {
-            let tracks = LightModel.trackKeys(all, revision: rev)
             let shows = LightModel.scanShows()
-            // Publish the show index first: parsing SoundSwitch's files below can take seconds at launch.
             await MainActor.run {
                 let m = LightModel.shared
                 if m.shows != shows { m.shows = shows; m.badgesChanged() }
-            }
-            let ss = LightSoundSwitch.scripted()
-            let keys = Set(ss.map { LightSoundSwitch.key(artist: $0.artist, title: $0.title) })
-            let candidates = tracks.filter { keys.contains($0.1) }
-            let proj = LightSoundSwitch.projectPath()
-            await MainActor.run {
-                let m = LightModel.shared
-                if m.shows != shows { m.shows = shows; m.badgesChanged() }
-                m.ssProject = proj
                 m.showsLoaded = true
-                m.matchSoundSwitch(ss, candidates: candidates)
             }
-        }
-    }
-
-    /// Which library track each SoundSwitch script belongs to. Artist + title only nominates candidates; the file
-    /// path decides (exact path, then file name — the same rule the engine's importer uses). A title match with no
-    /// path match is kept only when it's the one library track with that artist + title.
-    private func matchSoundSwitch(_ ss: [LightSSEntry], candidates: [(String, String)]) {
-        guard let api = app?.api else { return }
-        // Swift compares strings canonically (NFC = NFD), the engine compares bytes: keep SoundSwitch's own spelling of
-        // the path and hand that to the importer (accented names like "Tiësto" otherwise fail as "no script").
-        var byPath: [String: String] = [:], byFile: [String: String] = [:]
-        for e in ss {
-            byPath[e.path.precomposedStringWithCanonicalMapping] = e.path
-            byFile[(e.path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()] = e.path
-        }
-        let keyCount = Dictionary(candidates.map { ($0.1, 1) }, uniquingKeysWith: +)
-        let ssPathByKey = Dictionary(ss.map { (LightSoundSwitch.key(artist: $0.artist, title: $0.title), $0.path) }, uniquingKeysWith: { a, _ in a })
-        matchTask?.cancel()
-        matchTask = Task { [weak self] in
-            guard let self else { return }
-            var match: [String: String] = [:]
-            for (id, key) in candidates {
-                if Task.isCancelled { return }
-                if self.trackPaths[id] == nil, let info = try? await api.performTrack(id) { self.trackPaths[id] = info.path }
-                let path = self.trackPaths[id]
-                if let path, let p = byPath[path.precomposedStringWithCanonicalMapping] { match[id] = "path"; self.ssEntryPath[id] = p }
-                else if let path, let p = byFile[(path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()] {
-                    match[id] = "file"; self.ssEntryPath[id] = p
-                }
-                else if keyCount[key] == 1 { match[id] = "title"; self.ssEntryPath[id] = ssPathByKey[key] }
-            }
-            if match != self.ssMatch { self.ssMatch = match }
-            let avail = Set(match.keys)
-            if avail != self.ssAvailable { self.ssAvailable = avail }
-            self.ssMatchDone = true
         }
     }
 
@@ -1223,12 +1178,16 @@ final class LightModel {
         var out: [String: LightShowState] = [:]
         for f in files where f.hasSuffix(".json") {
             let id = String(f.dropLast(5))
-            out[id] = readState(showsDir.appendingPathComponent(f))
+            if let state = readState(showsDir.appendingPathComponent(f)) {
+                out[id] = state
+            }
         }
         return out
     }
 
-    nonisolated static func readState(_ url: URL) -> LightShowState {
+    /// Reads show metadata from disk. Returns `nil` for legacy SoundSwitch script files so they appear as missing
+    /// Summit track patterns without deleting files from disk.
+    nonisolated static func readState(_ url: URL) -> LightShowState? {
         // Meta comes first in the file; read just the head when the file is big.
         guard let h = FileHandle(forReadingAtPath: url.path) else { return .other("?") }
         defer { try? h.close() }
@@ -1241,11 +1200,11 @@ final class LightModel {
             return String(rest.dropFirst().prefix { $0 != "\"" })
         }
         let gen = field("generator") ?? ""
-        if gen.hasPrefix("soundswitch") { return .soundswitch }
+        if gen.hasPrefix("soundswitch") { return nil }
         if gen.hasPrefix("summit") { return .generated(field("style") ?? "club") }
         if gen.isEmpty, let d = try? Data(contentsOf: url), let m = try? JSONDecoder().decode(MetaOnly.self, from: d) {
             let g = m.meta.generator ?? ""
-            if g.hasPrefix("soundswitch") { return .soundswitch }
+            if g.hasPrefix("soundswitch") { return nil }
             if g.hasPrefix("summit") { return .generated(m.meta.style ?? "club") }
             return .other(g)
         }
@@ -1352,6 +1311,11 @@ final class LightModel {
         return pj
     }
 
+    /// Force fast beat-grid/energy generation (`bulk: true` / `Stems::Cached`) for batches or any time a live set is active.
+    static func shouldUseFastGeneration(todoCount: Int, liveActive: Bool) -> Bool {
+        todoCount > sectionsSeparateMax || liveActive
+    }
+
     /// Shows edited by hand: with several tracks they are left as they are, and the message says so. For one track the
     /// new show replaces it (it was asked for by name); the edited one is kept in its menu's Earlier Versions.
     func generate(_ ids: [String], params given: LightGenParams? = nil, newVariation: Bool = false, preserveTrackVariation: Bool = false) {
@@ -1390,9 +1354,10 @@ final class LightModel {
             var recentSchemes: [[String]] = []   // [schemes] … and their schemes
             var recentMotifs: [String] = []   // [motif] … and their motifs
             var unheard: [String] = []   // [songform2] made without the section model, which would listen with stems
-            let batch = todo.count > Self.sectionsSeparateMax
             for (k, id) in todo.enumerated() {
                 if run.stopped { self.jobs[id] = nil; continue }
+                let liveNow = LiveActivityGate.shared.isActive
+                let fastOnly = Self.shouldUseFastGeneration(todoCount: todo.count, liveActive: liveNow)
                 self.activeGenerateID = id
                 self.jobs[id] = LightJobUI(progress: 0.02, label: L("light.job.analyse", en: "Analyzing…"))
                 do {
@@ -1415,14 +1380,15 @@ final class LightModel {
                     // [accents] the track's accent markers, from the analysis layer to the generator
                     let core = app.core.core
                     let wl = worker.lighting
-                    await Task.detached(priority: .userInitiated) { LightAccentBridge.sync(id: id, core: core, lighting: wl) }.value
+                    let syncPriority: TaskPriority = liveNow ? .utility : .userInitiated
+                    await Task.detached(priority: syncPriority) { LightAccentBridge.sync(id: id, core: core, lighting: wl) }.value
                     // [dropsync] the deck grid and the drops to anchor on (Realign, or the reference it was anchored on)
                     let anchors = LightSyncModel.shared.takeAnchors(id)
-                    await Task.detached(priority: .userInitiated) { LightSyncBridge.sync(id: id, core: core, lighting: wl, anchors: anchors) }.value
+                    await Task.detached(priority: syncPriority) { LightSyncBridge.sync(id: id, core: core, lighting: wl, anchors: anchors) }.value
                     let started = Date()
-                    // [fuse] a batch never separates stems for the section model (prepared stems only): `"bulk": true`
+                    // [fuse] a batch or live set never separates stems for the section model (prepared stems only): `"bulk": true`
                     let made = LightGenParams.limited(pj.json, perSecond: LightFlashLimit.shared.perSecond)
-                    let style = batch ? LightGenParams.bulk(made) : made
+                    let style = fastOnly ? LightGenParams.bulk(made) : made
                     let job = try await worker.lighting.generateJob(trackId: id, path: info.path, bpm: info.bpm, beatOffset: nil,
                                                                     duration: dur, style: style) { pr, stage in
                         Task { @MainActor in
@@ -1430,9 +1396,9 @@ final class LightModel {
                             if m.jobs[id] != nil { m.jobs[id] = LightJobUI(progress: Double(max(0.02, pr)), label: LightJobUI.label(stage: stage)) }
                         }
                     }
-                    if batch, job.model_pending == true { unheard.append(id) }
+                    if fastOnly, job.model_pending == true { unheard.append(id) }
                     try await Self.adoptGenerated(id, since: started, replacing: previous[id], with: worker.lighting)
-                    let now = await Task.detached(priority: .userInitiated) { LightShowFiles.digest(LightShowFiles.data(id)) }.value
+                    let now = await Task.detached(priority: syncPriority) { LightShowFiles.digest(LightShowFiles.data(id)) }.value
                     finished.updateValue(now, forKey: id)
                     if let r = LightIdeasReport.load(id) { recent.append(r.picked.filter(\.signature).map(\.id)) }
                     recentSchemes.append(LightIdeasReport.schemes(id))
@@ -1475,12 +1441,12 @@ final class LightModel {
             var running = 0
             while true {
                 while running < Self.listenWide, !run.stopped, !gaveUp {
-                    // never mid-mix: the separation is seconds of GPU a track
-                    if PerformBackgroundHold.shared.held {
+                    // never mid-set: LiveActivityGate covers Live Mode, playing decks, and cooldown
+                    if LiveActivityGate.shared.isActive {
                         if running > 0 { break }   // let the one in flight finish, then wait here
                         listenProgress?.spent += Date().timeIntervalSince(clock)
                         listenProgress?.held = true
-                        while PerformBackgroundHold.shared.held, !run.stopped { try? await Task.sleep(for: .seconds(1)) }
+                        while LiveActivityGate.shared.isActive, !run.stopped { try? await Task.sleep(for: .seconds(1)) }
                         listenProgress?.held = false
                         clock = Date()
                         continue
@@ -1721,83 +1687,6 @@ final class LightModel {
                         })
     }
 
-    // MARK: SoundSwitch import
-
-    /// Import every library track SoundSwitch has a script for (skips tracks that already have one imported unless
-    /// `replace`). Read-only on SoundSwitch's files. Progress in `importProgress`.
-    /// `replace`: one edited show is replaced too (archived first); among several, edited ones are left as they are.
-    func importSoundSwitch(ids: [String]? = nil, replace: Bool = false) {
-        guard importTask == nil, let app else { return }
-        let asked = (ids ?? Array(ssAvailable)).filter { replace || shows[$0] == nil }
-        let all = asked.count > 1 ? asked.filter { !LightShowFiles.isEdited(track: $0) } : asked
-        let kept = asked.count - all.count
-        let list = all.sorted { (app.library.track(id: $0)?.title ?? "") < (app.library.track(id: $1)?.title ?? "") }
-        guard !list.isEmpty else {
-            app.toasts.show(kept > 0 ? Self.leftAlone(kept) : L("light.ss.nothing", en: "Every SoundSwitch script is already imported."))
-            return
-        }
-        let worker: Engine
-        do {
-            worker = try acquireWorker()
-            if !worker.lighting.isEnabled { try worker.lighting.enable(venue: nil) }   // the venue maps fixture ids; output none
-        } catch {
-            releaseWorker()
-            app.toasts.error(L("light.err.import", en: "SoundSwitch import didn't start: {e}", ["e": error.localizedDescription]))
-            return
-        }
-        importProgress = (0, list.count, 0)
-        importTask = Task { [weak self] in
-            guard let self else { return }
-            var failed = 0, done = 0
-            var firstError: String?
-            var previous: [String: Data] = [:]
-            var imported: [String] = []
-            for id in list {
-                if Task.isCancelled { break }
-                do {
-                    let info = try await app.api.performTrack(id)
-                    let lighting = worker.lighting
-                    // Hand the importer SoundSwitch's own spelling of the path (Unicode form, title-only matches).
-                    let path = self.ssEntryPath[id] ?? info.path
-                    let before = LightShowFiles.data(id)
-                    previous[id] = before
-                    let started = Date()
-                    try await Task.detached(priority: .userInitiated) {
-                        try lighting.importSoundSwitchShow(trackId: id, path: path, bpm: info.bpm)
-                    }.value
-                    // An edited show keeps its place and the import waits beside it: this was asked for by name
-                    try await Self.adoptGenerated(id, since: started, replacing: before, with: lighting)
-                    imported.append(id)
-                    self.updateShow(id)
-                    self.importErrors[id] = nil
-                } catch {
-                    failed += 1
-                    let why = (error as? LightError)?.message ?? error.localizedDescription
-                    if firstError == nil { firstError = why }
-                    self.importErrors[id] = why
-                }
-                done += 1
-                self.importProgress = (done, list.count, failed)
-            }
-            worker.lighting.disable()
-            self.importProgress = nil
-            self.importTask = nil
-            self.releaseWorker()
-            let ok = done - failed
-            let undo: (@MainActor () -> Void)? = imported.isEmpty ? nil : self.showsChanged(imported, from: previous, name: L("light.ss.undo", en: "Import SoundSwitch Shows"))
-            var more = kept > 0 ? ". " + Self.leftAlone(kept) : ""
-            if imported.count == 1, let was = previous[imported[0]], LightShowFiles.isEdited(was) { more += ". " + Self.editedKeptText }
-            if failed > 0 {
-                app.toasts.show(L("light.ss.doneErr", en: "Imported {ok} SoundSwitch shows; {f} couldn't be read ({e})",
-                                  ["ok": ok, "f": failed, "e": firstError ?? ""]) + more, undo: undo)
-            } else {
-                app.toasts.show(L("light.ss.done", en: "Imported {ok} SoundSwitch shows", ["ok": ok]) + more, undo: undo)
-            }
-        }
-    }
-
-    func cancelImport() { importTask?.cancel() }
-
     // MARK: track menu
 
     /// Pure builder for one-click auto-generate lighting menu items on single or batch selections.
@@ -1811,30 +1700,32 @@ final class LightModel {
         guard !unique.isEmpty else { return [] }
         if unique.contains(where: { jobs[$0] != nil }) {
             let pct = Int(((unique.compactMap { jobs[$0]?.progress }.first ?? 0) * 100).rounded())
-            return [.action(L("light.menu.busy", en: "Generating light show… {p}%", ["p": pct]),
+            return [.action(L("light.menu.busy", en: "Generating lighting… {p}%", ["p": pct]),
                             symbol: "light.beacon.max", enabled: false) {}]
-        }
-        if unique.count == 1 {
-            return [.action(L("light.menu.autoGen1", en: "Auto-Generate Light Show"),
-                            symbol: "light.beacon.max") { generate(unique) }]
         }
         let have = unique.filter { shows[$0] != nil }
         let missing = unique.filter { shows[$0] == nil }
+        if unique.count == 1 {
+            return [.action(have.isEmpty
+                            ? L("light.menu.autoGen1", en: "Auto-Generate Lighting")
+                            : L("light.menu.regen1", en: "Regenerate Lighting"),
+                            symbol: "light.beacon.max") { generate(unique) }]
+        }
         if have.isEmpty {
-            return [.action(L("light.menu.autoGenN", en: "Auto-Generate {n} Light Shows", ["n": unique.count]),
+            return [.action(L("light.menu.autoGenN", en: "Auto-Generate Lighting ({n} Tracks)", ["n": unique.count]),
                             symbol: "light.beacon.max") { generate(unique) }]
         }
         if missing.isEmpty {
-            return [.action(L("light.menu.autoGenAllN", en: "Auto-Generate All {n} Light Shows", ["n": unique.count]),
+            return [.action(L("light.menu.regenNQuick", en: "Regenerate Lighting ({n} Tracks)", ["n": unique.count]),
                             symbol: "light.beacon.max") { generate(unique) }]
         }
         return [
-            .action(L("light.menu.autoGenAllN", en: "Auto-Generate All {n} Light Shows", ["n": unique.count]),
-                    symbol: "light.beacon.max") { generate(unique) },
             .action(missing.count == 1
-                    ? L("light.menu.autoGenMissing1", en: "Auto-Generate 1 Missing Light Show")
-                    : L("light.menu.autoGenMissingN", en: "Auto-Generate {n} Missing Light Shows", ["n": missing.count]),
+                    ? L("light.menu.autoGenMissing1", en: "Auto-Generate Missing Lighting (1 of {n})", ["n": unique.count])
+                    : L("light.menu.autoGenMissingN", en: "Auto-Generate Missing Lighting ({m} of {n})", ["m": missing.count, "n": unique.count]),
                     symbol: "light.beacon.max") { generate(missing) },
+            .action(L("light.menu.autoGenAllN", en: "Regenerate All Lighting ({n} Tracks)", ["n": unique.count]),
+                    symbol: "light.beacon.max") { generate(unique) },
         ]
     }
 
@@ -1846,7 +1737,7 @@ final class LightModel {
         }
     }
 
-    /// Items appended to the shared right-click track menu.
+    /// Items placed inside the `Lighting ▸` submenu of the shared right-click track menu.
     func menuItems(_ ids: [String], includeQuickGenerate: Bool = true) -> [TrackMenuItem] {
         let unique = Self.uniqueIDs(ids)
         guard !unique.isEmpty else { return [] }
@@ -1857,22 +1748,18 @@ final class LightModel {
         if includeQuickGenerate {
             items += quickGenerateMenuItems(unique)
         }
-        if !busy, unique.contains(where: { ssAvailable.contains($0) && shows[$0] != .soundswitch }) {
-            items.append(.action(L("light.menu.ss", en: "Use SoundSwitch Script"),
-                                 symbol: "square.and.arrow.down") { [weak self] in
-                guard let self else { return }
-                self.importSoundSwitch(ids: unique.filter { self.ssAvailable.contains($0) }, replace: true)
-            })
-        }
         let optsTitle: String
         if have.isEmpty {
-            optsTitle = n == 1 ? L("light.menu.genOpts", en: "Generate Light Show with Options…")
-                               : L("light.menu.genOptsN", en: "Generate {n} Light Shows with Options…", ["n": n])
+            optsTitle = n == 1 ? L("light.menu.genOpts", en: "Generate Lighting with Options…")
+                               : L("light.menu.genOptsN", en: "Generate Lighting for {n} Tracks with Options…", ["n": n])
         } else {
-            optsTitle = n == 1 ? L("light.menu.regen", en: "Regenerate Light Show…")
-                               : L("light.menu.regenN", en: "Regenerate {n} Light Shows with Options…", ["n": n])
+            optsTitle = n == 1 ? L("light.menu.regen", en: "Generate Lighting with Options…")
+                               : L("light.menu.regenN", en: "Regenerate Lighting for {n} Tracks with Options…", ["n": n])
         }
         items.append(.action(optsTitle, symbol: "slider.horizontal.3", enabled: !busy) { [weak self] in self?.askGenerate(unique) })
+        items.append(.action(L("light.menu.openEdit", en: "Open in Lighting Edit"), symbol: "square.and.pencil", enabled: n >= 1) { [weak self] in
+            self?.openEdit(trackID: unique[0], tab: .patterns)
+        })
         if n == 1, !busy {
             let versions = LightShowFiles.versions(unique[0])
             if !versions.isEmpty {
@@ -1885,12 +1772,8 @@ final class LightModel {
             items.append(.action(have.count == 1 ? L("light.menu.newVar", en: "New Variation")
                                                  : L("light.menu.newVarN", en: "New Variations for {n}", ["n": have.count]),
                                  symbol: "dice", enabled: !busy) { [weak self] in self?.generate(have, newVariation: true) })
-            items.append(.action(L("light.menu.show", en: "Show Light Show"), symbol: "eye", enabled: n == 1) { [weak self] in
-                self?.selectedID = unique[0]
-                self?.app?.router.go(.lighting)
-            })
-            items.append(.action(have.count == 1 ? L("light.menu.remove", en: "Remove Light Show")
-                                                 : L("light.menu.removeN", en: "Remove {n} Light Shows", ["n": have.count]),
+            items.append(.action(have.count == 1 ? L("light.menu.remove", en: "Remove Pattern")
+                                                 : L("light.menu.removeN", en: "Remove {n} Patterns", ["n": have.count]),
                                  symbol: "trash") { [weak self] in self?.remove(have) })
         }
         return items

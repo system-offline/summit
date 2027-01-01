@@ -424,7 +424,7 @@ pub fn blend(a: Look, b: Look, x: f32) -> Look {
 }
 
 /// How much of its level a light shows once it is recoloured: a colour near black is a dark light, not a level of 1.
-fn glow(c: &[f32; 6]) -> f32 {
+pub(crate) fn glow(c: &[f32; 6]) -> f32 {
     (c.iter().copied().fold(0.0, f32::max) / 51.0).min(1.0)
 }
 
@@ -699,6 +699,22 @@ impl Live {
         }
     }
 
+    /// Highest-priority active live scheme override after `apply`, for per-cell pixel-bar remapping.
+    pub fn active_scheme(&self) -> Option<(&'static crate::schemes::Scheme, &[crate::schemes::Realised], &[usize], f32)> {
+        self.overrides
+            .iter()
+            .filter(|a| a.level > 1e-4)
+            .filter_map(|a| match &a.ov.kind {
+                OverrideKind::Scheme { scheme, realised, .. } => {
+                    let s = crate::schemes::by_id(scheme)?;
+                    Some((a.prio, a.seq, s, realised.as_slice(), a.fixtures.as_slice(), a.level))
+                }
+                _ => None,
+            })
+            .max_by_key(|(p, seq, ..)| (*p, *seq))
+            .map(|(_, _, s, realised, fixtures, level)| (s, realised, fixtures, level))
+    }
+
     /// Re-resolve everything against a changed venue (venue editor applied live).
     pub fn rebind(&mut self, venue: &Venue) {
         let n = venue.fixtures.len();
@@ -845,7 +861,7 @@ impl Live {
         }
     }
 
-    fn press(&mut self, mut ov: Override, venue: &Venue, now: f64) {
+    pub(crate) fn press(&mut self, mut ov: Override, venue: &Venue, now: f64) {
         let fixtures = resolve(&ov.groups, venue);
         crate::schemes::realise_override(&mut ov.kind, venue); // [schemes]
         let n = venue.fixtures.len();

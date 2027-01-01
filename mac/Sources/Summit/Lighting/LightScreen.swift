@@ -24,36 +24,30 @@ struct LightScreen: View {
             VStack(spacing: 0) {
                 LightControlBar(narrow: narrow, width: geo.size.width)
                 Hairline()
-                if (SVPQueue.shared.snapshotView ?? lightView) == "videos" { SVPVideosView() } else {   // [video] Lighting › Videos
-                if m.lastError != nil {
-                    LightErrorLine()
+                if (SVPQueue.shared.snapshotView ?? lightView) == "videos" { SVPVideosView() }
+                else if m.mode == .edit { LightEditWorkspace() }
+                else {
+                    LightShowStripBar()
+                        .frame(height: LightShowStripView.height)
                     Hairline()
-                }
-                LightDeckRow(compact: short)
-                    .frame(height: LightScreenLayout.deckRowHeight(decks: perf.deckCount, short: short))
-                Hairline()
-                HStack(spacing: 0) {
+                    if m.lastError != nil {
+                        LightErrorLine()
+                        Hairline()
+                    }
+                    LightDeckRow(compact: short)
+                        .frame(height: LightScreenLayout.deckRowHeight(decks: perf.deckCount, short: short))
+                    Hairline()
                     VStack(spacing: 0) {
                         LightStageArea()
                             .frame(maxHeight: .infinity)
                         Hairline()
-                        LightTimeline(compact: short)
-                            .frame(height: LightScreenLayout.timelineHeight(short: short))
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)   // [lightfit] never centred over the sidebar (not clipped: snapshot inspectors draw above it)
-                            .uiAnchor("light.timeline")   // [lightfit] layout tests
-                        Hairline()
                         LightStatusLine(narrow: narrow)
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()   // [lightfit]
-                            .uiAnchor("light.status")   // [lightfit] layout tests
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
+                            .uiAnchor("light.status")
                     }
                     .frame(minWidth: 0, maxWidth: .infinity)
-                    .uiAnchor("light.stageColumn")   // [uifix] layout tests
-                    LightPanelDivider(width: $panelWidth, shown: Self.panelShown(panelWidth, geo.size.width), maxWidth: Self.panelMax(geo.size.width))
-                    LightSidePanel(narrow: narrow)
-                        .frame(width: Self.panelShown(panelWidth, geo.size.width))
-                        .uiAnchor("light.panel")   // [uifix] layout tests
+                    .uiAnchor("light.stageColumn")
                 }
-                }   // [video]
             }
         }
         // Perform's waveforms and times on this screen are drawn from the display link this view hosts.
@@ -84,9 +78,9 @@ enum LightScreenLayout {
     static func timelineHeight(short: Bool) -> CGFloat { short ? 118 : 176 }
     static let statusHeight: CGFloat = 28
     static let tabsHeight: CGFloat = 34
-    /// The control bar: a single 40 pt row (falling back to 40 + 1 + 36 only below the tight threshold).
-    static func controlBarHeight(width: CGFloat, videos: Bool) -> CGFloat {
-        if videos { return 40 }
+    /// The control bar: a single 40 pt row in Edit/Videos or wide Perform (falling back to 40 + 1 + 36 only below the tight threshold).
+    static func controlBarHeight(width: CGFloat, videos: Bool, editing: Bool = false) -> CGFloat {
+        if videos || editing { return 40 }
         return LightControlBar.fit(rowWidth: width - 2 * Tokens.s4) != nil ? 40 : 40 + 1 + 36
     }
 }
@@ -196,13 +190,25 @@ struct LightScreenLogic: ViewModifier {
             SVPQueue.shared.attach(app)   // [video]
             m.screenAppeared()
             LightShowsSort.shared.prepare(app.library.tracks)   // [aklight] the Light shows tab's order, off the main thread
+            if let p = app.router.route.param {
+                if p == "perform" { m.mode = .perform }
+                else if p == "edit" { m.mode = .edit }
+                else if p.hasPrefix("edit:") {
+                    let id = String(p.dropFirst(5))
+                    if !id.isEmpty { m.selectedID = id; m.editPlaylistFilter = nil }
+                    m.editTab = .patterns
+                    m.mode = .edit
+                }
+            }
             if LightModel.isSnapshot { snapshotSetup() }
         }
         .onScreenHidden { m.screenDisappeared() }
     }
 
     private func followDeck(_ r: Int?) {
-        if let r, r < perf.trackIDs.count, let id = perf.trackIDs[r] { m.selectedID = id }
+        let id = r.flatMap { $0 < perf.trackIDs.count ? perf.trackIDs[$0] : nil }
+        if let id { m.selectedID = id }
+        if m.isOn { LightingShowStore.shared.noteLeadTrackChange(id, applyTo: m.liveLighting) }
     }
 
     private func snapshotSetup() {
@@ -271,7 +277,7 @@ struct LightControlBar: NSViewRepresentable {
 
     /// [perf] Ideal width of each single-row variant (pt). Locked by `LightingBudgetTests.controlBarVariantWidths` (it
     /// measures the AppKit row and fails if one no longer fits here, or wastes room).
-    static let needs: [Fit: CGFloat] = [.full: 1360, .medium: 1220, .compact: 760, .tight: 710]   // [aklight2] single-row AppKit bar
+    static let needs: [Fit: CGFloat] = [.full: 1340, .medium: 1220, .compact: 820, .tight: 790]   // [aklight2] single-row AppKit bar with Perform|Edit switch
 
     /// [perf] The widest variant that fits a row `rowWidth` wide; nil = the two-row layout.
     static func fit(rowWidth: CGFloat) -> Fit? {
@@ -287,7 +293,7 @@ struct LightControlBar: NSViewRepresentable {
     }
     func sizeThatFits(_ p: ProposedViewSize, nsView v: LightControlBarView, context: Context) -> CGSize? {
         let w = p.width ?? (width > 0 ? width : 1512)
-        return CGSize(width: w, height: LightScreenLayout.controlBarHeight(width: w, videos: videos))
+        return CGSize(width: w, height: LightScreenLayout.controlBarHeight(width: w, videos: videos, editing: LightModel.shared.mode == .edit))
     }
 }
 
@@ -461,12 +467,11 @@ enum LightNames {
         }
     }
 
-    static func state(_ s: LightShowState?, available: Bool) -> String {
+    static func state(_ s: LightShowState?) -> String {
         switch s {
-        case .soundswitch: L("light.st.ss", en: "SoundSwitch script")
         case .generated(let st): L("light.st.gen", en: "Generated · {s}", ["s": style(st)])
-        case .other(let g): g.isEmpty ? L("light.st.other", en: "Show") : g
-        case nil: available ? L("light.st.avail", en: "Script in SoundSwitch") : L("light.st.none", en: "No show")
+        case .other(let g): g.isEmpty ? L("light.st.other", en: "Pattern") : g
+        case nil: L("light.st.none", en: "No pattern")
         }
     }
 

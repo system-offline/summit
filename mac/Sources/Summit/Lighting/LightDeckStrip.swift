@@ -53,7 +53,6 @@ struct LightDeckStrip: View {
             return L("light.deck.auto", en: "AUTOLOOP")
         }
         switch m.shows[id] {
-        case .soundswitch: return L("light.deck.ss", en: "SCRIPT")
         case .generated, .other: return L("light.deck.gen", en: "GENERATED")
         case nil: return L("light.deck.auto", en: "AUTOLOOP")
         }
@@ -61,14 +60,13 @@ struct LightDeckStrip: View {
 
     private func color(_ id: String) -> Color {
         switch m.shows[id] {
-        case .soundswitch: Tokens.cyan
         case .generated, .other: Tokens.violet
         case nil: Tokens.muted
         }
     }
 
     private func help(_ id: String) -> String {
-        let s = LightNames.state(m.shows[id], available: m.ssAvailable.contains(id))
+        let s = LightNames.state(m.shows[id])
         return L("light.deck.help", en: "Lights for this deck: {s}. Click to open its show.", ["s": s])
     }
 }

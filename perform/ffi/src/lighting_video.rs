@@ -95,7 +95,7 @@ impl ShowSampler {
         self.px.mix_one(&self.looks[0]);
         self.px.before_live(&self.looks[0]);
         let bpm = if self.show.compiled.show.meta.bpm > 0.0 { self.show.compiled.show.meta.bpm } else { 120.0 };
-        self.px.finish(&mut self.looks[0], Clock { beat, bpm, deck: 0 }, t_s, 1.0, None);
+        self.px.finish(&mut self.looks[0], Clock { beat, bpm, deck: 0 }, t_s, 1.0, None, None);
         self.px.cells_into(&self.venue, &self.looks[0], &mut self.cells);
         self.motion.fill(Motion::NONE);
         self.show.motion(t_ms, beat, &self.moves, &mut self.motion);

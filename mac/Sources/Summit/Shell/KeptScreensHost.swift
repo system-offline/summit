@@ -554,8 +554,9 @@ extension NSView {
     /// again in one frame). Not live: isHidden, as before.
     func away(_ on: Bool) {
         if RowStage.live {
+            if !on, NSView.isVeiled(self) { NSView.veiled(self, false) }
             if isHidden { isHidden = false }
-            if NSView.isVeiled(self) != on { NSView.veiled(self, on) }
+            if on, !NSView.isVeiled(self) { NSView.veiled(self, true) }
         } else {
             if NSView.isVeiled(self) { NSView.veiled(self, false) }
             if isHidden != on { isHidden = on }

@@ -370,6 +370,8 @@ extension PKLabel {
     }
     var videos = false { didSet { if videos != oldValue { needsLayout = true; syncVisibility() } } }
 
+    private var modeBox: LModeBox!
+    private let modeLine = PKHairline()
     private var energy: LEnergyBox!
     private let backToStage = LFlatButton()
     private let leftLine = PKHairline()
@@ -380,6 +382,7 @@ extension PKLabel {
     private var colours: LColourSetBox!
     private let rightLine = PKHairline()
     private var rigSetup: LRigSetupButton!
+    private var modeObs: PKObservation?
 
     private var stage = 0
     /// Every group made (layout and refresh wait for it).
@@ -396,9 +399,14 @@ extension PKLabel {
         backToStage.face = .init(title: SVPS.stage, icon: "chevron.left")
         backToStage.help = SVPS.tabHelp
         backToStage.action = { UserDefaults.standard.set("stage", forKey: "light.view") }
-        for v in [backToStage, leftLine, rowLine, midLine, rightLine] as [NSView] { addSubview(v) }
+        for v in [modeLine, backToStage, leftLine, rowLine, midLine, rightLine] as [NSView] { addSubview(v) }
         uiAnchor("light.toolbar")
         if !staged { while buildStep() {} }
+        modeObs = PKObservation { [weak self] in
+            _ = LightModel.shared.mode
+            self?.syncVisibility()
+            self?.needsLayout = true
+        }
     }
 
     private func adopt<G: LGroup>(_ g: G, _ anchor: String?) -> G {
@@ -412,11 +420,12 @@ extension PKLabel {
     @discardableResult func buildStep() -> Bool {
         guard !complete else { return false }
         switch stage {
-        case 0: energy = Self.timed("energy") { adopt(LEnergyBox(), "light.top.energy") }
-        case 1: pads = Self.timed("pads") { adopt(LPadsBox(), "light.tb.pads") }
-        case 2: mix = Self.timed("mix") { adopt(LMixBox(), nil) }
-        case 3: colours = Self.timed("colours") { adopt(LColourSetBox(), nil) }
-        case 4: rigSetup = Self.timed("setup") { adopt(LRigSetupButton(ctx: ctx), "light.top.setup") }
+        case 0: modeBox = Self.timed("mode") { adopt(LModeBox(), "light.top.mode") }
+        case 1: energy = Self.timed("energy") { adopt(LEnergyBox(), "light.top.energy") }
+        case 2: pads = Self.timed("pads") { adopt(LPadsBox(), "light.tb.pads") }
+        case 3: mix = Self.timed("mix") { adopt(LMixBox(), nil) }
+        case 4: colours = Self.timed("colours") { adopt(LColourSetBox(), nil) }
+        case 5: rigSetup = Self.timed("setup") { adopt(LRigSetupButton(ctx: ctx), "light.top.setup") }
         default:
             complete = true
             syncVisibility()
@@ -431,9 +440,15 @@ extension PKLabel {
 
     private func syncVisibility() {
         guard complete else { return }
+        let editing = LightModel.shared.mode == .edit
+        show(modeBox, !videos)
+        show(modeLine, !videos)
         show(backToStage, videos)
-        for v in [leftLine, pads, mix, midLine, colours, rightLine] as [NSView] { show(v, !videos) }
-        if videos { show(rowLine, false) }
+        let showLive = !videos && !editing
+        for v in [leftLine, pads, mix, rightLine] as [NSView] { show(v, showLive) }
+        show(midLine, false)
+        show(colours, false)
+        if videos || editing { show(rowLine, false) }
     }
 
     /// Shown / hidden with the screen: polls and frame sinks stop while hidden.
@@ -441,7 +456,7 @@ extension PKLabel {
         wantsActive = on
         guard complete else { return }
         pads.active = on
-        colours.active = on
+        colours.active = false
         LightSinks.suspend(self, !on)
     }
 
@@ -476,26 +491,34 @@ extension PKLabel {
             return
         }
 
+        if LightModel.shared.mode == .edit {
+            energy.showLabel = false
+            rigSetup.compact = false
+            var x = x0
+            place(modeBox, CGRect(x: x, y: cy(22, 0, 40), width: modeBox.idealWidth, height: 22)); x += modeBox.idealWidth + sep
+            place(modeLine, CGRect(x: x, y: cy(16, 0, 40), width: px, height: 16)); x += px + sep
+            place(energy, CGRect(x: x, y: cy(22, 0, 40), width: energy.idealWidth, height: 22))
+            let sw = rigSetup.idealWidth
+            place(rigSetup, CGRect(x: x1 - sw, y: cy(22, 0, 40), width: sw, height: 22))
+            return
+        }
+
         if let fit = LightControlBar.fit(rowWidth: x1 - x0) {
             show(rowLine, false)
             applyFit(fit)
-            // Left: Power · hairline · pads
+            // Left: Perform|Edit · Power · hairline · pads
             var x = x0
+            place(modeBox, CGRect(x: x, y: cy(22, 0, 40), width: modeBox.idealWidth, height: 22)); x += modeBox.idealWidth + sep
+            place(modeLine, CGRect(x: x, y: cy(16, 0, 40), width: px, height: 16)); x += px + sep
             place(energy, CGRect(x: x, y: cy(22, 0, 40), width: energy.idealWidth, height: 22)); x += energy.idealWidth + sep
             place(leftLine, CGRect(x: x, y: cy(16, 0, 40), width: px, height: 16)); x += px + sep
             let padsX = x
-            // Right: Rig & Setup · hairline · Colours · hairline · Mix
+            // Right: Rig & Setup · hairline · Mix (Show & Color Schemes live in LightShowStripView below)
             var r = x1
             let sw = rigSetup.idealWidth
             place(rigSetup, CGRect(x: r - sw, y: cy(22, 0, 40), width: sw, height: 22)); r -= sw + sep
             place(rightLine, CGRect(x: r - px, y: cy(16, 0, 40), width: px, height: 16)); r -= px + sep
             let mw = mix.idealWidth
-            let fixedLeft = padsX + pads.idleWidth + 12
-            let coloursRoom = max(colours.minWidth, r - fixedLeft - mw - sep - px - sep)
-            colours.room = coloursRoom
-            let cw = colours.idealWidth
-            place(colours, CGRect(x: r - cw, y: cy(22, 0, 40), width: cw, height: 22)); r -= cw + sep
-            place(midLine, CGRect(x: r - px, y: cy(16, 0, 40), width: px, height: 16)); r -= px + sep
             place(mix, CGRect(x: r - mw, y: cy(22, 0, 40), width: mw, height: 22))
             // Pads reach up to the mix half so live labels (e.g. "Drop in 4") can grow into the gap
             place(pads, CGRect(x: padsX, y: cy(36, 0, 40), width: max(pads.idleWidth, r - mw - padsX - Tokens.s2), height: 36))
@@ -504,6 +527,8 @@ extension PKLabel {
             show(rowLine, true)
             applyFit(.tight)
             var x = x0
+            place(modeBox, CGRect(x: x, y: cy(22, 0, 40), width: modeBox.idealWidth, height: 22)); x += modeBox.idealWidth + sep
+            place(modeLine, CGRect(x: x, y: cy(16, 0, 40), width: px, height: 16)); x += px + sep
             place(energy, CGRect(x: x, y: cy(22, 0, 40), width: energy.idealWidth, height: 22)); x += energy.idealWidth + sep
             place(leftLine, CGRect(x: x, y: cy(16, 0, 40), width: px, height: 16)); x += px + sep
             let sw = rigSetup.idealWidth
@@ -512,29 +537,53 @@ extension PKLabel {
             place(rowLine, CGRect(x: x0, y: 40, width: x1 - x0, height: px))
             let top: CGFloat = 40 + px
             show(rightLine, false)
-            var r = x1
-            colours.room = max(colours.minWidth, (x1 - x0) - mix.idealWidth - sep - px - sep)
-            let cw = colours.idealWidth
-            place(colours, CGRect(x: r - cw, y: cy(22, top, 36), width: cw, height: 22)); r -= cw + sep
-            place(midLine, CGRect(x: r - px, y: cy(16, top, 36), width: px, height: 16)); r -= px + sep
+            let r = x1
             let mw = mix.idealWidth
             place(mix, CGRect(x: r - mw, y: cy(22, top, 36), width: mw, height: 22))
         }
     }
 
-    /// UI QA: the single row's ideal width for a variant (Power + pads at idle + gap + mix + colours + Rig & Setup).
+    /// UI QA: the single row's ideal width for a variant (Mode + Power + pads at idle + gap + mix + Rig & Setup).
     func rowWidth(_ fit: LightControlBar.Fit) -> CGFloat {
         applyFit(fit)
         let px: CGFloat = 1
         let sep = Tokens.s2
-        let cw = fit == .full ? colours.idealWidth : colours.minWidth
-        return energy.idealWidth + sep + px + sep + pads.idleWidth + 12
-            + mix.idealWidth + sep + px + sep + cw + sep + px + sep + rigSetup.idealWidth
+        return modeBox.idealWidth + sep + px + sep + energy.idealWidth + sep + px + sep + pads.idleWidth + 12
+            + mix.idealWidth + sep + px + sep + rigSetup.idealWidth
     }
     func rowReport(_ fit: LightControlBar.Fit) -> String {
         applyFit(fit)
-        let cw = fit == .full ? colours.idealWidth : colours.minWidth
-        return "energy \(energy.idealWidth) pads \(pads.idleWidth) mix \(mix.widthReport) colours \(cw) setup \(rigSetup.idealWidth)"
+        return "mode \(modeBox.idealWidth) energy \(energy.idealWidth) pads \(pads.idleWidth) mix \(mix.widthReport) setup \(rigSetup.idealWidth)"
+    }
+}
+
+/// Top-level Lighting mode switch: `PERFORM | EDIT`.
+@MainActor final class LModeBox: LGroup {
+    private let seg = LSegmented([L("light.mode.perform", en: "Perform"), L("light.mode.edit", en: "Edit")])
+    private var obs: PKObservation?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(seg)
+        seg.toolTip = L("light.mode.help", en: "Switch between Perform (live DMX, Show color schemes, rig switcher, pop-out stage) and Edit (Track Patterns, Shows, Rigs, Videos).")
+        seg.setAccessibilityLabel(L("light.mode", en: "Lighting Mode"))
+        seg.onPick = { idx in
+            LightModel.shared.mode = idx == 0 ? .perform : .edit
+        }
+        refresh()
+        obs = PKObservation { [weak self] in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func refresh() {
+        seg.selected = LightModel.shared.mode == .perform ? 0 : 1
+        resized()
+    }
+
+    override var idealWidth: CGFloat { seg.idealWidth }
+    override func layout() {
+        super.layout()
+        place(seg, CGRect(x: 0, y: ((bounds.height - 22) / 2).rounded(.toNearestOrEven), width: seg.idealWidth, height: 22))
     }
 }
 
@@ -1557,7 +1606,6 @@ extension LPopUp {
     private var hover = false { didSet { if hover != oldValue { needsDisplay = true } } }
     private var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
     var compact = false { didSet { if compact != oldValue { needsDisplay = true; resized() } } }
-    private var activeScheme: String?
     static var font: NSFont { PKFont.label(10) }
 
     init(ctx: LightRegionContext) {
@@ -1718,30 +1766,24 @@ extension LPopUp {
     }
 
     private func schemeItems() -> [NSMenuItem] {
-        if let st = try? LightModel.shared.liveLighting?.liveStatus(),
-           !st.overrides.contains(where: { $0.id == "scheme" && !$0.releasing }) {
-            activeScheme = nil
-        }
+        let store = LightingShowStore.shared
+        let activeID = store.activeSchemeID
+        let showSchemes = store.activeShow?.schemeIDs ?? []
         var r: [NSMenuItem] = []
-        if activeScheme != nil {
-            r += [LMenu.item(L("ls.live.off", en: "Back to the show's colors")) { [weak self] in self?.setScheme(nil) }, LMenu.divider]
+        if let cat = LSchemeCatalog.shared {
+            for id in showSchemes {
+                if let s = cat.scheme(id) {
+                    r.append(LMenu.item(LSchemeCatalog.name(s), checked: activeID == s.id) {
+                        LightingShowStore.shared.selectScheme(s.id)
+                    })
+                }
+            }
+            if !r.isEmpty { r.append(LMenu.divider) }
         }
-        for s in LSchemeCatalog.shared?.schemes ?? [] {
-            r.append(LMenu.item(LSchemeCatalog.name(s), checked: activeScheme == s.id) { [weak self] in self?.setScheme(s.id) })
-        }
+        r.append(LMenu.item(L("light.strip.editShows", en: "Edit Shows…")) {
+            LightModel.shared.openEdit(tab: .shows)
+        })
         return r
-    }
-
-    private func setScheme(_ id: String?) {
-        guard let l = LightModel.shared.liveLighting else { return }
-        if let id, id != activeScheme {
-            _ = try? l.call("override.press", ["override": ["id": "scheme", "latched": true, "fade_in_ms": 400, "fade_out_ms": 400,
-                                                             "kind": ["type": "scheme", "scheme": .string(id)]]])
-            activeScheme = id
-        } else {
-            try? l.release(override: "scheme")
-            activeScheme = nil
-        }
     }
 }
 

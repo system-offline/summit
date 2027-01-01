@@ -76,12 +76,24 @@ import SwiftUI
         mark("appeared")
         LightShowsSort.shared.prepare(app.library.tracks)   // the Light shows tab's order, off the main thread
         mark("sort")
-        if LightModel.isSnapshot, let p = app.router.route.param { m.runSnapshotScript(p); SVPQueue.shared.snapshot(p) }
+        if let p = app.router.route.param {
+            if p == "perform" { m.mode = .perform }
+            else if p == "edit" { m.mode = .edit }
+            else if p.hasPrefix("edit:") {
+                let id = String(p.dropFirst(5))
+                if !id.isEmpty { m.selectedID = id; m.editPlaylistFilter = nil }
+                m.editTab = .patterns
+                m.mode = .edit
+            }
+            if LightModel.isSnapshot { m.runSnapshotScript(p); SVPQueue.shared.snapshot(p) }
+        }
         if LightScreenView.diag { FileHandle.standardError.write(Data(("[light] shown: " + parts.joined(separator: ", ") + "\n").utf8)) }
     }
 
     private func followDeck(_ r: Int?) {
-        if let r, r < perf.trackIDs.count, let id = perf.trackIDs[r] { m.selectedID = id }
+        let id = r.flatMap { $0 < perf.trackIDs.count ? perf.trackIDs[$0] : nil }
+        if let id { m.selectedID = id }
+        if m.isOn { LightingShowStore.shared.noteLeadTrackChange(id, applyTo: m.liveLighting) }
     }
 }
 
