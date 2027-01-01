@@ -203,8 +203,18 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
         st.queue.async {
             let started = stats == nil ? 0 : CACurrentMediaTime()
             let asked = CACurrentMediaTime()
-            guard let drawable = layer.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { st.inflight.signal(); return }
+            guard let drawable = layer.nextDrawable() else {
+                RuntimeWatchdog.shared.noteWaveDrawableNil(now: CACurrentMediaTime())
+                st.inflight.signal()
+                return
+            }
+            guard let cb = r.queue.makeCommandBuffer() else {
+                RuntimeWatchdog.shared.logEvent("wave makeCommandBuffer returned nil")
+                st.inflight.signal()
+                return
+            }
             let got = CACurrentMediaTime()
+            RuntimeWatchdog.shared.noteWaveDrawable(waitMs: (got - asked) * 1000, now: got)
             st.waited(got - asked, now: got)
             PerformWaveView.encode(r, lanes, st, cb: cb, target: drawable.texture, size: size)
             if let trace {

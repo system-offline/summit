@@ -691,6 +691,7 @@ final class PerformModel {
         displayView = nil
         driver?.stop()
         driver = nil
+        RuntimeWatchdog.shared.notePerformFrame(playing: false, visible: false)
     }
 
     @ObservationIgnored private weak var displayView: NSView?
@@ -703,6 +704,7 @@ final class PerformModel {
         guard let engine, let view = displayView, !Self.isSnapshot else { return }
         let d = FrameDriver(engine: engine, view: view) { [weak self] f, t in self?.onFrame(f, t) }
         d.onShown = { [weak self] in self?.wake() }
+        d.onHidden = { RuntimeWatchdog.shared.notePerformFrame(playing: false, visible: false) }
         driver = d
         resetStats()
         d.start()
@@ -734,6 +736,9 @@ final class PerformModel {
     }
 
     @inline(__always) private func renderAll() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         if suspendedSinks.isEmpty {
             for s in sinks { s.value?.render(self) }
         } else {
@@ -753,6 +758,9 @@ final class PerformModel {
         time = t
         for d in 0..<Self.maxDecks { playhead[d] = smoothers[d].position(f.deck(d), at: t) }
         sync(f)
+        var anyPlaying = false
+        for d in 0..<Self.maxDecks where f.deck(d).isPlaying { anyPlaying = true; break }
+        RuntimeWatchdog.shared.notePerformFrame(playing: anyPlaying, visible: isDrivingVisibly, now: t0)
         // [xdjaz] Controller requests (LOAD, TRACK SEARCH, instant double): every 3rd frame (~50 ms).
         eventPoll += 1
         if eventPoll % 3 == 0 { pollControllerEvents() }

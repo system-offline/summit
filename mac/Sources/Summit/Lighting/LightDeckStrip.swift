@@ -97,7 +97,11 @@ final class LightRigStripView: NSView, PerformFrameSink {
     private var cells: [CALayer] = []
     private var lastDraw = 0.0
     private var lastKey: [UInt32] = []
+    private var lastBoundsSize = CGSize.zero
+    private var lastCellCount = -1
     var deck = 0
+    /// Number of cell layer property mutations performed (tests: unchanged frames mutate zero layers).
+    private(set) var layerMutations = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -116,7 +120,7 @@ final class LightRigStripView: NSView, PerformFrameSink {
         if window != nil { PerformModel.shared.addSink(self); draw(force: true) } else { PerformModel.shared.removeSink(self) }
     }
 
-    override func layout() { super.layout(); draw(force: true) }
+    override func layout() { super.layout(); draw(force: false) }
 
     /// [perfwave] Frames this strip was handed (tests: a hidden Perform's strips get none).
     private(set) var frames = 0
@@ -129,35 +133,60 @@ final class LightRigStripView: NSView, PerformFrameSink {
         draw(force: false)
     }
 
-    private func draw(force: Bool) {
+    private func draw(force: Bool, count overrideCount: Int? = nil) {
         // Never called from SwiftUI's update (only the frame loop and AppKit layout), so this read isn't observed.
         let a = 0.45 + 0.55 * (LightModel.shared.deckWeight[safe: deck] ?? 0)
         if abs(alphaValue - a) > 0.005 { alphaValue = a }
-        let n = LightModel.shared.fixtures(into: &buf.fixtures)
-        var key: [UInt32] = []
+        let n = overrideCount ?? LightModel.shared.fixtures(into: &buf.fixtures)
+        let sizeChanged = bounds.size != lastBoundsSize
+        let countChanged = n != lastCellCount || cells.count < n
+        let updateGeometry = force || sizeChanged || countChanged
+        var key = [UInt32]()
         key.reserveCapacity(n)
-        var colors: [CGColor] = []
+        var anyColorChanged = false
+        let canCompare = !force && !countChanged && lastKey.count == n
         for i in 0..<n {
             let f = buf.fixtures[i]
             let k = Double(f.intensity)
             let r = min(1, (Double(f.r) + Double(f.w) * 0.8 + Double(f.a)) / 255 * k)
             let g = min(1, (Double(f.g) + Double(f.w) * 0.8 + Double(f.a) * 0.5) / 255 * k)
             let b = min(1, (Double(f.b) + Double(f.w) * 0.8 + Double(f.uv) * 0.6) / 255 * k)
-            key.append(UInt32(r * 255) << 16 | UInt32(g * 255) << 8 | UInt32(b * 255))
-            colors.append(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
+            let packed = UInt32(r * 255) << 16 | UInt32(g * 255) << 8 | UInt32(b * 255)
+            key.append(packed)
+            if !canCompare || lastKey[i] != packed { anyColorChanged = true }
         }
-        guard force || key != lastKey else { return }
-        lastKey = key
+        guard updateGeometry || anyColorChanged else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         while cells.count < n { let c = CALayer(); layer?.addSublayer(c); cells.append(c) }
         let w = n > 0 ? bounds.width / CGFloat(n) : 0
         for (i, c) in cells.enumerated() {
-            c.isHidden = i >= n
+            if updateGeometry {
+                let hide = i >= n
+                if c.isHidden != hide { c.isHidden = hide; layerMutations &+= 1 }
+            }
             guard i < n else { continue }
-            c.frame = CGRect(x: CGFloat(i) * w, y: 0, width: max(1, w - 1), height: bounds.height)
-            c.backgroundColor = colors[i]
+            if updateGeometry {
+                c.frame = CGRect(x: CGFloat(i) * w, y: 0, width: max(1, w - 1), height: bounds.height)
+                layerMutations &+= 1
+            }
+            if !canCompare || lastKey[i] != key[i] {
+                let packed = key[i]
+                let r = CGFloat((packed >> 16) & 0xFF) / 255
+                let g = CGFloat((packed >> 8) & 0xFF) / 255
+                let b = CGFloat(packed & 0xFF) / 255
+                c.backgroundColor = CGColor(srgbRed: r, green: g, blue: b, alpha: 1)
+                layerMutations &+= 1
+            }
         }
+        lastKey = key
+        lastBoundsSize = bounds.size
+        lastCellCount = n
         CATransaction.commit()
+    }
+
+    func drawFixturesForTests(_ fixtures: [LightFixture], force: Bool = false) {
+        buf.fixtures = fixtures
+        draw(force: force, count: fixtures.count)
     }
 }
 

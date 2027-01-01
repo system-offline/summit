@@ -95,6 +95,10 @@ final class AppModel {
         art = ArtCache(api: api)
         router = Router(initial: route, persist: !snapshot)
         core = CoreModel(paths: CorePaths.resolve(testMode: snapshot), testMode: snapshot)
+        if !snapshot {
+            core.shouldDeferBackup = { PerformBackgroundHold.shared.held || LiveMode.shared.isOn }
+            core.onBackupDeferred = { RuntimeWatchdog.shared.logEvent("backup deferred (live or deck playing)") }
+        }
         library.undoManager = undoManager
         playlists.undoManager = undoManager
         pairs.undoManager = undoManager   // [library]

@@ -62,6 +62,9 @@ final class PerformBackgroundHold {
         onSend?(on)
         // [perflib] Background stem separation (GPU + CPU) waits too; a deck's own Prepare stems still runs.
         Stems.setHeld(on)
+        if !on && !LiveMode.shared.isOn {
+            LiveMode.shared.core?.runDeferredBackupIfNeeded()
+        }
         guard let c = core else { return }
         let json = on ? #"{"on": true, "reason": "playing"}"# : #"{"on": false}"#
         Task.detached(priority: .userInitiated) { _ = try? c.callRaw("analysis.pause", json) }

@@ -419,9 +419,27 @@ public final class CoreModel {
     }()
 
     /// One copy per day in backups/core (summit-core-YYYY-MM-DD.db), the newest `keepBackups` kept. Checked at
-    /// launch and every few hours.
+    /// launch and every few hours. Deferred automatically while live playback or Live Mode is active (ADR-0013).
+    @ObservationIgnored public var shouldDeferBackup: (@MainActor () -> Bool)?
+    @ObservationIgnored public var backupDeferInterval: Duration = .seconds(300)
+    @ObservationIgnored public var onBackupDeferred: (@MainActor () -> Void)?
+    @ObservationIgnored public private(set) var backupDeferredPending = false
+
     public func backupIfDue(force: Bool = false) {
         guard let paths, let backend else { return }
+        if !force, shouldDeferBackup?() == true {
+            backupDeferredPending = true
+            onBackupDeferred?()
+            backupTimer?.cancel()
+            let wait = backupDeferInterval
+            backupTimer = Task { [weak self] in
+                try? await Task.sleep(for: wait)
+                guard !Task.isCancelled else { return }
+                self?.backupIfDue()
+            }
+            return
+        }
+        backupDeferredPending = false
         Task.detached(priority: .background) { [weak self] in
             let err = CoreModel.backup(paths: paths, backend: backend, force: force)
             await self?.backupDone(err)
@@ -433,6 +451,11 @@ public final class CoreModel {
             guard !Task.isCancelled else { return }
             self?.backupIfDue()
         }
+    }
+
+    public func runDeferredBackupIfNeeded() {
+        guard backupDeferredPending else { return }
+        backupIfDue(force: false)
     }
     @ObservationIgnored private(set) var backupTimer: Task<Void, Never>?   // (read by tests)
 
@@ -465,6 +488,7 @@ public final class CoreModel {
     /// Stop background work (tests).
     public func stop() {
         pollTask?.cancel()
+        backupTimer?.cancel()
         try? core?.stopAnalysis()
         try? core?.stopWatching()
     }

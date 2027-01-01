@@ -10,6 +10,9 @@ make_fixture() {
   rm -rf "$dir"
   mkdir -p "$dir/docs/contracts" "$dir/docs/adr" \
     "$dir/mac/Sources/Summit/Perform/AppKit" \
+    "$dir/mac/Sources/Summit/Lighting/Visualizer" \
+    "$dir/mac/Sources/Summit/Shell" \
+    "$dir/mac/Sources/SummitCoreKit" \
     "$dir/perform/engine/src" \
     "$dir/perform/xdjaz/src"
 
@@ -70,6 +73,41 @@ EOF
 
   cat > "$dir/perform/xdjaz/src/sim.rs" <<'EOF'
 pub fn ok() {}
+EOF
+
+  cat > "$dir/mac/Sources/Summit/Perform/PerformModel.swift" <<'EOF'
+final class PerformModel {
+    private func renderAll() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+    }
+}
+EOF
+
+  cat > "$dir/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift" <<'EOF'
+final class VizStageView {
+    private func updateSize() {
+        let px = Self.cappedDrawableSize(bounds: bounds, scale: 2)
+        _ = px
+    }
+}
+EOF
+
+  cat > "$dir/mac/Sources/SummitCoreKit/CoreModel.swift" <<'EOF'
+final class CoreModel {
+    public func backupIfDue(force: Bool = false) {
+        if !force, shouldDeferBackup?() == true { return }
+    }
+}
+EOF
+
+  cat > "$dir/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
+final class ShellWindows {
+    func open(_ kind: Int) {
+        enterBorderlessFullScreen(kind)
+    }
+}
 EOF
 }
 
@@ -165,4 +203,76 @@ git -C "$F6" add perform/engine/src/xdjaz_spec.rs
 git -C "$F6" commit -q -m "fix: prod change without contract doc"
 expect_fail "earlier [no-contract-change] does not skip later commit" "without updating docs/contracts/hardware-controllers.md" --root "$F6" --diff HEAD~2
 
-echo "contract-check-test: ok (6/6)"
+# Case 7: ADR-0013 renderAll CATransaction violation and missing function fail closed.
+F7="$TMP/f7"
+make_fixture "$F7"
+cat > "$F7/mac/Sources/Summit/Perform/PerformModel.swift" <<'EOF'
+final class PerformModel {
+    private func renderAll() { for s in sinks { s.render() } }
+}
+EOF
+expect_fail "renderAll without CATransaction fails" "PerformModel.renderAll() must wrap sink renders" --root "$F7"
+echo 'final class PerformModel {}' > "$F7/mac/Sources/Summit/Perform/PerformModel.swift"
+expect_fail "missing renderAll fails closed" "PerformModel.renderAll() must wrap sink renders" --root "$F7"
+
+# Case 8: ADR-0013 VizStageView cappedDrawableSize violation and missing function fail closed.
+F8="$TMP/f8"
+make_fixture "$F8"
+cat > "$F8/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift" <<'EOF'
+final class VizStageView {
+    private func updateSize() { l.drawableSize = bounds.size }
+}
+EOF
+expect_fail "updateSize without cappedDrawableSize fails" "VizStageView.updateSize() must cap live Metal drawable" --root "$F8"
+echo 'final class VizStageView {}' > "$F8/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift"
+expect_fail "missing updateSize fails closed" "VizStageView.updateSize() must cap live Metal drawable" --root "$F8"
+
+# Case 9: ADR-0013 CoreModel backupIfDue deferral violation and missing function fail closed.
+F9="$TMP/f9"
+make_fixture "$F9"
+cat > "$F9/mac/Sources/SummitCoreKit/CoreModel.swift" <<'EOF'
+final class CoreModel {
+    public func backupIfDue(force: Bool = false) { runBackup() }
+}
+EOF
+expect_fail "backupIfDue without shouldDeferBackup fails" "CoreModel.backupIfDue() must check shouldDeferBackup" --root "$F9"
+echo 'final class CoreModel {}' > "$F9/mac/Sources/SummitCoreKit/CoreModel.swift"
+expect_fail "missing backupIfDue fails closed" "CoreModel.backupIfDue() must check shouldDeferBackup" --root "$F9"
+
+# Case 10: ADR-0013 ShellWindows.open toggleFullScreen violation, missing enterBorderlessFullScreen, and missing/unclosed function fail closed.
+F10="$TMP/f10"
+make_fixture "$F10"
+cat > "$F10/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
+final class ShellWindows {
+    func open(_ kind: Int) { w.toggleFullScreen (nil) }
+}
+EOF
+expect_fail "ShellWindows.open calling toggleFullScreen fails" "ShellWindows.open() must not call toggleFullScreen()" --root "$F10"
+cat > "$F10/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
+final class ShellWindows {
+    func open(_ kind: Int) { w.setFrame(.zero, display: true) }
+}
+EOF
+expect_fail "ShellWindows.open without enterBorderlessFullScreen fails" "must restore detached visualizer full screen" --root "$F10"
+cat > "$F10/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
+final class ShellWindows {
+    func open(_ kind: Int) { enterBorderlessFullScreen(kind)
+EOF
+expect_fail "unclosed ShellWindows.open fails closed" "ShellWindows.open() missing" --root "$F10"
+echo 'final class ShellWindows {}' > "$F10/mac/Sources/Summit/Shell/ShellWindows.swift"
+expect_fail "missing ShellWindows.open fails closed" "ShellWindows.open() missing" --root "$F10"
+
+# Case 11: Block-commented CATransaction.begin() does not satisfy ADR-0013 renderAll check.
+F11="$TMP/f11"
+make_fixture "$F11"
+cat > "$F11/mac/Sources/Summit/Perform/PerformModel.swift" <<'EOF'
+final class PerformModel {
+    private func renderAll() {
+        /* CATransaction.begin() */
+        CATransaction.commit()
+    }
+}
+EOF
+expect_fail "block-commented CATransaction.begin fails" "PerformModel.renderAll() must wrap sink renders" --root "$F11"
+
+echo "contract-check-test: ok (11/11)"

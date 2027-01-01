@@ -66,11 +66,18 @@ public final class FrameDriver: NSObject {
         guard on != hidden else { return }
         hidden = on
         link?.isPaused = on
-        if on { timer?.invalidate(); timer = nil } else if Self.useTimer, started { restartTimer() }
+        if on {
+            timer?.invalidate(); timer = nil
+            onHidden?()
+        } else if Self.useTimer, started {
+            restartTimer()
+        }
         if !on { onShown?() }
     }
     /// Called when the window can be seen again.
     public var onShown: (@MainActor () -> Void)?
+    /// Called when the window becomes hidden/occluded.
+    public var onHidden: (@MainActor () -> Void)?
     private var occlusion: NSObjectProtocol?
     private var started = false
 

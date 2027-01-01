@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Self.enterFullScreenAtLaunch(window)   // [uifix] Summit is used full screen: every launch starts there
             windows.restore()   // detached screen windows open at the last quit, where they were
             NSApp.activate(ignoringOtherApps: true)
+            RuntimeWatchdog.shared.start()
             installKeyMonitor()
             SessionGuard.shared.launch(model) // [rec] crash recovery: restore decks/lights after an unexpected quit
             if !UITest.isRequested { SVPQueue.shared.attach(model) }   // [video] resume show-video jobs left by a quit or crash
@@ -93,13 +94,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// [uifix] Every normal launch opens the main window in macOS full screen (its own Space, content below the notch).
-    /// Leaving full screen is fine; the next launch goes back. Snapshots and UI tests stay windowed at their size;
-    /// `SUMMIT_WINDOWED=1` keeps a launch windowed (agents measuring on a shared desktop).
+    /// [uifix] Default launch maximizes to `screen.visibleFrame` on the normal Space so Cmd+Tab, Dock, Menu Bar,
+    /// and Force Quit remain reachable even if a display compositor stalls (ADR-0013). Native macOS Full Screen
+    /// Spaces remain available via View › Enter Full Screen (⌃⌘F) or `window.launchNativeFullScreen = true`.
+    static let launchNativeFullScreenKey = "window.launchNativeFullScreen"
     static func enterFullScreenAtLaunch(_ w: NSWindow) {
         w.collectionBehavior.insert(.fullScreenPrimary)
         guard ProcessInfo.processInfo.environment["SUMMIT_WINDOWED"] == nil, !w.styleMask.contains(.fullScreen) else { return }
-        w.toggleFullScreen(nil)
+        if UserDefaults.standard.bool(forKey: launchNativeFullScreenKey) {
+            w.toggleFullScreen(nil)
+            return
+        }
+        if let screen = w.screen ?? NSScreen.main {
+            w.setFrame(screen.visibleFrame, display: true)
+        }
     }
 
     func makeWindow() {
@@ -189,6 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // [swshell] Like Space below: on the mix screens (here, or in their own window) no key starts the player.
             let mixing = r.screen == .perform || r.screen == .lighting || windows?.entry(slot: .perform) != nil || windows?.entry(slot: .lighting) != nil
             switch (e.keyCode, mods) {
+            case (53, []) where windows?.entry(window: win)?.isBorderlessFullScreen == true:
+                if let entry = windows?.entry(window: win) { windows?.exitBorderlessFullScreen(entry) }
             case (53, []) where self.model.toasts.current != nil: self.model.toasts.dismiss()   // Esc: dismiss the toast
             case (53, []) where r.screen == .perform && PerformFocus.shared.browseOn: PerformFocus.shared.setBrowse(false)
             case (49, []) where r.screen == .lighting && SVPQueue.shared.handleSpace(): break   // [video] Space plays the selected show video
@@ -230,11 +240,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 /// keyboard and mouse never reach it.
 final class SummitWindow: NSWindow {
     var uitestKey = false
+    /// True while a detached `.visualizer` window occupies borderless full screen on the normal Space (ADR-0013).
+    var isBorderlessFullScreen = false
     override var isKeyWindow: Bool { uitestKey || super.isKeyWindow }
     override var isMainWindow: Bool { uitestKey || super.isMainWindow }
     override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
     /// [swshell] A snapshot keeps the size it was asked for: AppKit cut a 1512x982 window to the display's visible height
     /// (869 pt below the menu bar and above the Dock), so "full-screen" snapshots showed a layout nobody uses.
     var exactSize = false
-    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { exactSize ? r : super.constrainFrameRect(r, to: screen) }
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect {
+        (exactSize || isBorderlessFullScreen) ? r : super.constrainFrameRect(r, to: screen)
+    }
+    override func toggleFullScreen(_ sender: Any?) {
+        if let sw = ShellWindows.shared, let entry = sw.entry(window: self), entry.kind == .visualizer {
+            sw.toggleFullScreen(entry)
+            return
+        }
+        super.toggleFullScreen(sender)
+    }
 }

@@ -84,6 +84,7 @@ final class VizStageView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
+        RuntimeWatchdog.shared.noteVizActive(false, id: UInt(bitPattern: ObjectIdentifier(self)))
         link?.invalidate()
         releaseTimer?.invalidate()
         if let o = occlusionObserver { NotificationCenter.default.removeObserver(o) }
@@ -166,17 +167,35 @@ final class VizStageView: NSView {
     }
 
     /// Start or pause frames to match visibility; release GPU targets when paused.
+    /// Cap live Metal backing pixels (1920x1080 = 2,073,600 px) while preserving aspect ratio
+    /// so a 4K external TV does not multiply HDR/bloom GPU & WindowServer IOSurface bandwidth 4x.
+    nonisolated static let maxLivePixels = 2_073_600
+    nonisolated static func cappedDrawableSize(bounds: CGSize, scale: CGFloat, maxPixels: Int = maxLivePixels) -> CGSize {
+        let s = max(scale.isFinite ? scale : 1, 0.5)
+        let rawW = max(bounds.width.isFinite ? bounds.width * s : 1, 1)
+        let rawH = max(bounds.height.isFinite ? bounds.height * s : 1, 1)
+        guard maxPixels > 0, rawW * rawH > Double(maxPixels) else {
+            return CGSize(width: max(1, rawW.rounded(.down)), height: max(1, rawH.rounded(.down)))
+        }
+        let k = sqrt(Double(maxPixels) / (rawW * rawH))
+        return CGSize(width: max(1, (rawW * k).rounded(.down)), height: max(1, (rawH * k).rounded(.down)))
+    }
+
     private func updateRunning() {
         guard !offscreen else { return }
+        let viewID = UInt(bitPattern: ObjectIdentifier(self))
         let run = source != nil && isVisibleOnScreen
         if run {
             releaseTimer?.invalidate()
             releaseTimer = nil
-            guard let r = ensureRenderer(), let l = metalLayer else { return }
+            guard let r = ensureRenderer(), let l = metalLayer else {
+                RuntimeWatchdog.shared.noteVizActive(false, id: viewID)
+                return
+            }
             l.device = r.device
             if link == nil {
                 let dl = CAMetalDisplayLink(metalLayer: l)
-                let d = VizLinkDriver(renderer: r)
+                let d = VizLinkDriver(renderer: r, viewID: viewID)
                 driver = d
                 dl.delegate = d
                 dl.preferredFrameRateRange = Self.rate(cap: frameRateCap, cameraMoving: cameraMoving)
@@ -186,8 +205,10 @@ final class VizStageView: NSView {
                 applyFrameRate()
             }
             link?.isPaused = false
+            RuntimeWatchdog.shared.noteVizActive(true, id: viewID)
             startLabels()
         } else {
+            RuntimeWatchdog.shared.noteVizActive(false, id: viewID)
             link?.isPaused = true
             renderer?.stats.pause()
             stopLabels()
@@ -209,6 +230,7 @@ final class VizStageView: NSView {
 
     /// Everything off: display link gone, renderer (pipelines, scene, textures) released.
     private func teardown() {
+        RuntimeWatchdog.shared.noteVizActive(false, id: UInt(bitPattern: ObjectIdentifier(self)))
         releaseTimer?.invalidate()
         releaseTimer = nil
         link?.invalidate()
@@ -227,14 +249,17 @@ final class VizStageView: NSView {
         let t0 = CACurrentMediaTime()
         defer { Self.updateSizeMaxMs = max(Self.updateSizeMaxMs, (CACurrentMediaTime() - t0) * 1000) }
         let sc = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let px = offscreen
+            ? CGSize(width: max(bounds.width * sc, 1), height: max(bounds.height * sc, 1))
+            : Self.cappedDrawableSize(bounds: bounds.size, scale: sc)
         if let l = metalLayer {
             CATransaction.begin(); CATransaction.setDisableActions(true)
             l.contentsScale = sc
-            l.drawableSize = CGSize(width: max(bounds.width * sc, 1), height: max(bounds.height * sc, 1))
+            l.drawableSize = px
             labelLayer.frame = l.bounds
             CATransaction.commit()
         }
-        renderer?.resize(width: Int(bounds.width * sc), height: Int(bounds.height * sc))
+        renderer?.resize(width: Int(px.width), height: Int(px.height))
         lastLabelPose = nil
         if offscreen { refreshSnapshot() }
     }
@@ -454,10 +479,17 @@ final class VizStageView: NSView {
 /// Display-link delegate: runs on the render thread and touches only the (thread-safe) renderer.
 final class VizLinkDriver: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
     let renderer: VizRenderer
-    init(renderer: VizRenderer) { self.renderer = renderer }
+    let viewID: UInt
+    init(renderer: VizRenderer, viewID: UInt = 0) {
+        self.renderer = renderer
+        self.viewID = viewID
+    }
 
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-        renderer.encode(into: update.drawable.texture, drawable: update.drawable, now: CACurrentMediaTime())
+        let t0 = CACurrentMediaTime()
+        renderer.encode(into: update.drawable.texture, drawable: update.drawable, now: t0)
+        let t1 = CACurrentMediaTime()
+        RuntimeWatchdog.shared.noteVizFrame(encodeMs: (t1 - t0) * 1000, id: viewID, now: t1)
     }
 }
 

@@ -38,11 +38,34 @@ fail() {
 }
 
 strip_code_comments() {
-  # Strip full-line and trailing // comments (including /// and //!) while preserving line numbers.
-  awk '{
-    sub(/\/\/.*$/, "")
-    print
-  }' "$1"
+  # Strip // and /* ... */ comments while leaving string literals intact and preserving line numbers.
+  awk '
+    {
+      out=""
+      n=length($0)
+      i=1
+      while (i <= n) {
+        c=substr($0, i, 1)
+        nx=(i < n) ? substr($0, i + 1, 1) : ""
+        if (in_block) {
+          if (c == "*" && nx == "/") { in_block=0; i+=2; continue }
+          i++; continue
+        }
+        if (in_str) {
+          out=out c
+          if (c == "\\" && i < n) { out=out nx; i+=2; continue }
+          if (c == "\"") { in_str=0 }
+          i++; continue
+        }
+        if (c == "\"") { in_str=1; out=out c; i++; continue }
+        if (c == "/" && nx == "/") { break }
+        if (c == "/" && nx == "*") { in_block=1; i+=2; continue }
+        out=out c
+        i++
+      }
+      print out
+    }
+  ' "$1"
 }
 
 [ -d "$CONTRACTS_DIR" ] || { fail "missing $CONTRACTS_DIR"; exit 1; }
@@ -175,6 +198,81 @@ if [ -f "$WAVE_RENDERER" ] && [ -f "$XDJAZ_SPEC" ]; then
   fi
 else
   fail "missing $WAVE_RENDERER or $XDJAZ_SPEC for hot cue palette sync check"
+fi
+
+# Extract a Swift function body starting at a regex signature line (brace-balanced, comments stripped).
+extract_swift_func() {
+  local file="$1"
+  local sig="$2"
+  strip_code_comments "$file" | SIG="$sig" awk '
+    BEGIN { sig = ENVIRON["SIG"]; found=0; in_fn=0; started=0; depth=0; closed=0; in_str=0 }
+    !found && $0 ~ sig { found=1; in_fn=1 }
+    in_fn {
+      print
+      line=$0
+      n=length(line)
+      i=1
+      while (i <= n) {
+        c=substr(line, i, 1)
+        if (in_str) {
+          if (c == "\\" && i < n) { i+=2; continue }
+          if (c == "\"") { in_str=0 }
+          i++; continue
+        }
+        if (c == "\"") { in_str=1; i++; continue }
+        if (c == "{") { depth++; started=1 }
+        else if (c == "}") { depth-- }
+        i++
+      }
+      if (started && depth <= 0) { in_fn=0; closed=1 }
+    }
+    END { if (found && !closed) print "__UNCLOSED_FUNC__" }
+  '
+}
+
+# ADR-0013 structural checks (fail closed if file or function is missing, empty, or unclosed).
+PERFORM_MODEL="$ROOT/mac/Sources/Summit/Perform/PerformModel.swift"
+if [ -f "$PERFORM_MODEL" ]; then
+  RENDER_ALL="$(extract_swift_func "$PERFORM_MODEL" 'func[[:space:]]+renderAll\(')"
+  if [ -z "$RENDER_ALL" ] || grep -q '__UNCLOSED_FUNC__' <<< "$RENDER_ALL" || ! grep -q 'CATransaction\.begin()' <<< "$RENDER_ALL" || ! grep -q 'CATransaction\.commit()' <<< "$RENDER_ALL"; then
+    fail "PerformModel.renderAll() must wrap sink renders in CATransaction.begin()/commit() (ADR-0013)"
+  fi
+else
+  fail "missing $PERFORM_MODEL for ADR-0013 renderAll check"
+fi
+
+VIZ_STAGE="$ROOT/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift"
+if [ -f "$VIZ_STAGE" ]; then
+  UPDATE_SIZE="$(extract_swift_func "$VIZ_STAGE" 'func[[:space:]]+updateSize\(')"
+  if [ -z "$UPDATE_SIZE" ] || grep -q '__UNCLOSED_FUNC__' <<< "$UPDATE_SIZE" || ! grep -q 'cappedDrawableSize(' <<< "$UPDATE_SIZE"; then
+    fail "VizStageView.updateSize() must cap live Metal drawable pixels via cappedDrawableSize (ADR-0013)"
+  fi
+else
+  fail "missing $VIZ_STAGE for ADR-0013 cappedDrawableSize check"
+fi
+
+CORE_MODEL="$ROOT/mac/Sources/SummitCoreKit/CoreModel.swift"
+if [ -f "$CORE_MODEL" ]; then
+  BACKUP_FN="$(extract_swift_func "$CORE_MODEL" 'func[[:space:]]+backupIfDue\(')"
+  if [ -z "$BACKUP_FN" ] || grep -q '__UNCLOSED_FUNC__' <<< "$BACKUP_FN" || ! grep -q 'shouldDeferBackup' <<< "$BACKUP_FN"; then
+    fail "CoreModel.backupIfDue() must check shouldDeferBackup before running VACUUM backup (ADR-0013)"
+  fi
+else
+  fail "missing $CORE_MODEL for ADR-0013 backup deferral check"
+fi
+
+SHELL_WINDOWS="$ROOT/mac/Sources/Summit/Shell/ShellWindows.swift"
+if [ -f "$SHELL_WINDOWS" ]; then
+  SW_OPEN="$(extract_swift_func "$SHELL_WINDOWS" 'func[[:space:]]+open\(')"
+  if [ -z "$SW_OPEN" ] || grep -q '__UNCLOSED_FUNC__' <<< "$SW_OPEN"; then
+    fail "ShellWindows.open() missing for ADR-0013 full-screen check"
+  elif grep -qE 'toggleFullScreen[[:space:]]*\(' <<< "$SW_OPEN"; then
+    fail "ShellWindows.open() must not call toggleFullScreen() on restore; use enterBorderlessFullScreen (ADR-0013)"
+  elif ! grep -q 'enterBorderlessFullScreen(' <<< "$SW_OPEN"; then
+    fail "ShellWindows.open() must restore detached visualizer full screen via enterBorderlessFullScreen (ADR-0013)"
+  fi
+else
+  fail "missing $SHELL_WINDOWS for ADR-0013 full-screen check"
 fi
 
 # Optional code-to-contract coupling check (--diff <ref> or --staged).

@@ -17,7 +17,7 @@ struct ShellDetachedBar: View {
             Spacer(minLength: Tokens.s4)
             IconButton("arrow.up.left.and.arrow.down.right", size: 11,
                        help: L("shell.win.fullTip", en: "Full screen: drag the window to the display first (e.g. the projector)")) {
-                entry.window.toggleFullScreen(nil)
+                if let w = ShellWindows.shared { w.toggleFullScreen(entry) } else { entry.window.toggleFullScreen(nil) }
             }
             .tip(L("shell.win.full", en: "Full screen"), key: "⌃⌘F")
             FlatButton(L("shell.win.back", en: "Back to main window"), icon: "arrow.uturn.left", compact: true) {

@@ -52,6 +52,10 @@ final class ShellWindowEntry: Identifiable {
     let kind: ShellWindowKind
     let router: Router
     var isFullScreen = false
+    /// Detached `.visualizer` windows use borderless full screen in the normal Space (no native Space trap, ADR-0013).
+    var isBorderlessFullScreen = false
+    @ObservationIgnored fileprivate var borderlessSavedFrame: NSRect?
+    @ObservationIgnored fileprivate var borderlessSavedStyleMask: NSWindow.StyleMask?
     @ObservationIgnored var window: SummitWindow!
     @ObservationIgnored var host: NSView!
     /// It was full screen on a display that isn't connected now: saved as it was, so it goes back there next time.
@@ -192,11 +196,73 @@ final class ShellWindows {
         } else {
             w.makeKeyAndOrderFront(nil)
             // Only on the display it filled: without the projector it would cover the laptop's screen in the middle of a gig.
-            if let s = state, Self.fullScreenAgain(s, displays: Self.displays) { DispatchQueue.main.async { if !w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) } } }
+            if let s = state, Self.fullScreenAgain(s, displays: Self.displays) {
+                let targetScreen = s.display.flatMap { id in NSScreen.screens.first(where: { $0.displayID == id }) } ?? w.screen ?? NSScreen.main
+                DispatchQueue.main.async { [weak self, weak e] in
+                    guard let self, let e else { return }
+                    if e.kind == .visualizer, let targetScreen {
+                        self.enterBorderlessFullScreen(e, on: targetScreen)
+                    } else if let targetScreen {
+                        w.setFrame(targetScreen.visibleFrame, display: true)
+                    }
+                }
+            }
         }
+        RuntimeWatchdog.shared.logWindowEvent("open kind=\(kind.key) display=\(w.screen?.displayID ?? 0) fs=\(state?.fullScreen == true)")
         activeID = e.id
         save()
         return e
+    }
+
+    /// Enter borderless full screen on the normal desktop Space (no SkyLight full-screen Space transition, ADR-0013).
+    func enterBorderlessFullScreen(_ e: ShellWindowEntry, on screen: NSScreen? = nil) {
+        guard let w = e.window, !e.isBorderlessFullScreen, !w.styleMask.contains(.fullScreen) else { return }
+        let target = screen ?? w.screen ?? NSScreen.main
+        guard let target else { return }
+        let prevResponder = w.firstResponder
+        e.waiting = nil
+        e.borderlessSavedFrame = w.frame
+        e.borderlessSavedStyleMask = w.styleMask
+        e.delegate?.preFullScreenFrame = w.frameDescriptor
+        e.isBorderlessFullScreen = true
+        e.isFullScreen = true
+        w.isBorderlessFullScreen = true
+        w.styleMask = [.borderless]
+        w.level = .normal
+        w.setFrame(target.frame, display: true)
+        if let prevResponder, prevResponder !== w { w.makeFirstResponder(prevResponder) }
+        RuntimeWatchdog.shared.logWindowEvent("borderless-fs enter kind=\(e.kind.key) display=\(target.displayID ?? 0) \(Int(target.frame.width))x\(Int(target.frame.height))")
+        save()
+    }
+
+    func exitBorderlessFullScreen(_ e: ShellWindowEntry) {
+        guard let w = e.window, e.isBorderlessFullScreen else { return }
+        let prevResponder = w.firstResponder
+        let restoreStyle = e.borderlessSavedStyleMask ?? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        let restoreFrame = e.borderlessSavedFrame
+        e.isBorderlessFullScreen = false
+        e.isFullScreen = false
+        w.isBorderlessFullScreen = false
+        w.styleMask = restoreStyle
+        w.title = "Summit — " + e.kind.title
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.titlebarSeparatorStyle = .none
+        if let restoreFrame { w.setFrame(restoreFrame, display: true) }
+        if let prevResponder, prevResponder !== w { w.makeFirstResponder(prevResponder) }
+        e.borderlessSavedFrame = nil
+        e.borderlessSavedStyleMask = nil
+        e.delegate?.preFullScreenFrame = nil
+        RuntimeWatchdog.shared.logWindowEvent("borderless-fs exit kind=\(e.kind.key) display=\(w.screen?.displayID ?? 0)")
+        save()
+    }
+
+    func toggleFullScreen(_ e: ShellWindowEntry) {
+        if e.kind == .visualizer {
+            if e.isBorderlessFullScreen { exitBorderlessFullScreen(e) } else { enterBorderlessFullScreen(e) }
+        } else {
+            e.window.toggleFullScreen(nil)
+        }
     }
 
     private static var displays: [UInt32] { NSScreen.screens.compactMap(\.displayID) }
@@ -280,6 +346,7 @@ final class ShellWindows {
         // Quitting closes windows too: keep them for next launch.
         if !terminating { entries.remove(at: i) }
         let w = e.window!
+        RuntimeWatchdog.shared.logWindowEvent("close kind=\(e.kind.key) display=\(w.screen?.displayID ?? 0)")
         unwatch(w)
         // Tear the screen down now (Metal views, display links, timers stop): nothing of it lives on.
         w.contentView = nil
@@ -377,7 +444,8 @@ final class ShellWindows {
     /// their display links and Metal work). A sheet or a full-screen window stays as it is.
     func park(_ w: NSWindow) {
         let id = ObjectIdentifier(w)
-        guard parked[id] == nil, w.attachedSheet == nil, !w.styleMask.contains(.fullScreen) || w.isMiniaturized,
+        let isBorderlessFS = entry(window: w)?.isBorderlessFullScreen == true
+        guard parked[id] == nil, w.attachedSheet == nil, (!w.styleMask.contains(.fullScreen) && !isBorderlessFS) || w.isMiniaturized,
               let host = w.contentView else { return }
         let ph = NSView(frame: host.frame)
         ph.wantsLayer = true
