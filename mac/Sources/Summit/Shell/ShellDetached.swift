@@ -17,7 +17,7 @@ struct ShellDetachedBar: View {
             Spacer(minLength: Tokens.s4)
             IconButton("arrow.up.left.and.arrow.down.right", size: 11,
                        help: L("shell.win.fullTip", en: "Full screen: drag the window to the display first (e.g. the projector)")) {
-                if let w = ShellWindows.shared { w.toggleFullScreen(entry) } else { entry.window.toggleFullScreen(nil) }
+                ShellWindows.shared?.toggleFullScreen(entry)
             }
             .tip(L("shell.win.full", en: "Full screen"), key: "⌃⌘F")
             FlatButton(L("shell.win.back", en: "Back to main window"), icon: "arrow.uturn.left", compact: true) {
@@ -51,7 +51,6 @@ struct ShellVisualizer: View {
         let m = LightModel.shared
         ZStack(alignment: .topLeading) {
             VizStageScreen(source: m.liveSource ?? demo, showStats: m.isOn)
-                .id(m.isOn)
             if !m.isOn {
                 Text(L("light.preview", en: "Preview")).labelStyle(9.5, color: Tokens.ink, tracking: 1.5)
                     .padding(.horizontal, 6).padding(.vertical, 2)

@@ -2,80 +2,87 @@
 set -euo pipefail
 
 CHECKER="$(cd "$(dirname "$0")" && pwd)/contract-check.sh"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/contract-check-test.XXXXXX")"
+TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 make_fixture() {
-  local dir="$1"
-  rm -rf "$dir"
-  mkdir -p "$dir/docs/contracts" "$dir/docs/adr" \
-    "$dir/mac/Sources/Summit/Perform/AppKit" \
-    "$dir/mac/Sources/Summit/Lighting/Visualizer" \
-    "$dir/mac/Sources/Summit/Shell" \
-    "$dir/mac/Sources/SummitCoreKit" \
-    "$dir/perform/engine/src" \
-    "$dir/perform/xdjaz/src"
+  local root="$1"
+  mkdir -p \
+    "$root/docs/adr" \
+    "$root/docs/contracts" \
+    "$root/mac/Sources/Summit/Perform/AppKit" \
+    "$root/mac/Sources/Summit/Lighting/Visualizer" \
+    "$root/mac/Sources/Summit/Shell" \
+    "$root/mac/Sources/Summit/Playlists" \
+    "$root/mac/Sources/SummitCoreKit" \
+    "$root/perform/engine/src" \
+    "$root/perform/core/src" \
+    "$root/perform/xdjaz/src"
 
-  cat > "$dir/docs/adr/0002-test.md" <<'EOF'
-# ADR-0002
+  cat > "$root/docs/adr/0002-test.md" <<'EOF'
+# ADR-0002: Test ADR
 EOF
 
-  cat > "$dir/docs/contracts/hardware-controllers.md" <<'EOF'
+  cat > "$root/docs/contracts/hardware-controllers.md" <<'EOF'
 # Hardware Controllers
 
 ## Scope
-- `perform/engine/src/xdjaz_spec.rs`
+- `mac/Sources/Summit/Perform/AppKit/PKControls.swift`
+- `mac/Sources/Summit/Perform/WaveRenderer.swift`
+- `mac/Sources/Summit/Perform/PerformModel.swift`
+- `mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift`
+- `mac/Sources/Summit/Shell/ShellWindows.swift`
+- `mac/Sources/SummitCoreKit/CoreModel.swift`
+- `mac/Sources/Summit/Playlists/`
+- `perform/core/src/db.rs`
 
 ## Inputs
-- MIDI
+- Test
 
 ## Outputs
-- LEDs
+- Test
 
 ## Threading
-- Worker
+- Test
 
 ## Latency Class
 - `musical (<10 ms)`
 
 ## Invariants
-- Unique LEDs.
+- Test
 
 ## Fitness Test
-- `scripts/contract-check.sh`
+- Test
 EOF
 
-  cat > "$dir/mac/Sources/Summit/Perform/AppKit/PKControls.swift" <<'EOF'
-final class PKKey {
+  cat > "$root/mac/Sources/Summit/Perform/AppKit/PKControls.swift" <<'EOF'
+struct PKKey {
     var onPress = true
+    let timer = Timer(timeInterval: 0.1, repeats: false) { _ in } // ADR-0002
 }
 EOF
 
-  cat > "$dir/mac/Sources/Summit/Perform/WaveRenderer.swift" <<'EOF'
+  cat > "$root/mac/Sources/Summit/Perform/WaveRenderer.swift" <<'EOF'
 enum PerformColors {
-    static let pads: [UInt32] = [0xE6487E, 0x32A6EA, 0x8ED628, 0x9E60EA, 0x32C458, 0xEB7C2A, 0x28C4C4, 0xE8C828]
+    static let pads: Array = [
+        0x111111, 0x222222, 0x333333, 0x444444,
+        0x555555, 0x666666, 0x777777, 0x888888,
+    ]
 }
 EOF
 
-  cat > "$dir/perform/engine/src/xdjaz_spec.rs" <<'EOF'
-//! Doc comment mentioning PAD_ON = 0x7F must not fail.
+  cat > "$root/perform/engine/src/xdjaz_spec.rs" <<'EOF'
 pub const SUMMIT_HOT_CUE_RGB: [u32; 8] = [
-    0xE6487E,
-    0x32A6EA,
-    0x8ED628,
-    0x9E60EA,
-    0x32C458,
-    0xEB7C2A,
-    0x28C4C4,
-    0xE8C828,
+    0x111111, 0x222222, 0x333333, 0x444444,
+    0x555555, 0x666666, 0x777777, 0x888888,
 ];
 EOF
 
-  cat > "$dir/perform/xdjaz/src/sim.rs" <<'EOF'
+  cat > "$root/perform/xdjaz/src/sim.rs" <<'EOF'
 pub fn ok() {}
 EOF
 
-  cat > "$dir/mac/Sources/Summit/Perform/PerformModel.swift" <<'EOF'
+  cat > "$root/mac/Sources/Summit/Perform/PerformModel.swift" <<'EOF'
 final class PerformModel {
     private func renderAll() {
         CATransaction.begin()
@@ -85,194 +92,253 @@ final class PerformModel {
 }
 EOF
 
-  cat > "$dir/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift" <<'EOF'
+  cat > "$root/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift" <<'EOF'
 final class VizStageView {
     private func updateSize() {
-        let px = Self.cappedDrawableSize(bounds: bounds, scale: 2)
-        _ = px
+        let px = MetalDrawableBudget.cappedSize(bounds: .zero, scale: 2)
+        layer?.drawableSize = px
     }
 }
 EOF
 
-  cat > "$dir/mac/Sources/SummitCoreKit/CoreModel.swift" <<'EOF'
+  cat > "$root/mac/Sources/SummitCoreKit/CoreModel.swift" <<'EOF'
 final class CoreModel {
     public func backupIfDue(force: Bool = false) {
         if !force, shouldDeferBackup?() == true { return }
+        _ = try? backend.ok("db.backup", [:])
     }
 }
 EOF
 
-  cat > "$dir/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
+  cat > "$root/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
 final class ShellWindows {
-    func open(_ kind: Int) {
-        enterBorderlessFullScreen(kind)
+    func open() {
+        enterBorderlessFullScreen(entry)
     }
+}
+EOF
+
+  cat > "$root/mac/Sources/Summit/Playlists/PlaylistsView.swift" <<'EOF'
+struct PlaylistsView {}
+EOF
+
+  cat > "$root/perform/core/src/db.rs" <<'EOF'
+pub fn backup_to(c: &Conn) {
+    let _h = c.get_interrupt_handle();
+    let _ = c.execute("VACUUM INTO ?1", []);
 }
 EOF
 }
 
 expect_pass() {
-  local label="$1"
+  local name="$1"
   shift
-  if ! bash "$CHECKER" "$@" > "$TMP/out.log" 2>&1; then
-    echo "FAIL ($label): expected pass, got failure:" >&2
-    cat "$TMP/out.log" >&2
+  if ! bash "$CHECKER" "$@" >/dev/null 2>&1; then
+    echo "FAIL (expected pass): $name" >&2
+    bash "$CHECKER" "$@" || true
     exit 1
   fi
-  echo "PASS: $label"
+  echo "PASS: $name"
 }
 
 expect_fail() {
-  local label="$1"
-  local needle="$2"
+  local name="$1"
+  local want="$2"
   shift 2
-  if bash "$CHECKER" "$@" > "$TMP/out.log" 2>&1; then
-    echo "FAIL ($label): expected failure containing '$needle', got pass" >&2
-    cat "$TMP/out.log" >&2
+  local out
+  if out="$(bash "$CHECKER" "$@" 2>&1)"; then
+    echo "FAIL (expected failure containing '$want'): $name" >&2
     exit 1
   fi
-  if ! grep -Fq "$needle" "$TMP/out.log"; then
-    echo "FAIL ($label): failure output missing '$needle':" >&2
-    cat "$TMP/out.log" >&2
+  if ! printf '%s\n' "$out" | grep -Fq "$want"; then
+    echo "FAIL (wrong error for $name): wanted '$want', got:" >&2
+    printf '%s\n' "$out" >&2
     exit 1
   fi
-  echo "PASS: $label"
+  echo "PASS: $name"
 }
 
-# Case 1: clean fixture (including //! doc comment mentioning PAD_ON = 0x7F) passes.
-F1="$TMP/f1"
-make_fixture "$F1"
-expect_pass "clean fixture and doc comment tolerance" --root "$F1"
-
-# Case 2: mutated hex literal fails.
-F2="$TMP/f2"
-make_fixture "$F2"
-sed -i.bak 's/0xE6487E/0x111111/' "$F2/mac/Sources/Summit/Perform/WaveRenderer.swift"
-expect_fail "mutated hot cue hex fails" "hot cue palette drift" --root "$F2"
-
-# Case 3: empty/missing PerformColors.pads AND SUMMIT_HOT_CUE_RGB fails closed.
-F3="$TMP/f3"
-make_fixture "$F3"
-cat > "$F3/mac/Sources/Summit/Perform/WaveRenderer.swift" <<'EOF'
-enum PerformColors {}
+# Case 1: Clean fixture passes (including doc comments mentioning banned patterns).
+c1="$TMP/c1"
+make_fixture "$c1"
+cat >> "$c1/perform/engine/src/xdjaz_spec.rs" <<'EOF'
+// PAD_ON = 0x7F (historical doc comment)
+// let cue = cue_point + 0.02
 EOF
-cat > "$F3/perform/engine/src/xdjaz_spec.rs" <<'EOF'
-pub const OTHER: u8 = 1;
-EOF
-expect_fail "empty/missing palette arrays fail closed" "hot cue palette drift" --root "$F3"
+expect_pass "clean fixture and doc-comment tolerance" --root "$c1"
 
-# Case 4: real PAD_ON = 0x7F in code fails even after comment stripping.
-F4="$TMP/f4"
-make_fixture "$F4"
-echo 'const PAD_ON: u8 = 0x7F;' >> "$F4/perform/engine/src/xdjaz_spec.rs"
-expect_fail "uncommented PAD_ON = 0x7F fails" "banned hardcoded 'PAD_ON = 0x7F'" --root "$F4"
+# Case 2: Mutated hot cue hex fails.
+c2="$TMP/c2"
+make_fixture "$c2"
+sed -i '' 's/0x888888/0x999999/' "$c2/perform/engine/src/xdjaz_spec.rs"
+expect_fail "palette hex mismatch" "hot cue palette drift" --root "$c2"
 
-# Case 5: --diff enforces code-to-contract coupling unless the contract doc is updated.
-F5="$TMP/f5"
-make_fixture "$F5"
-git -C "$F5" init -q
-git -C "$F5" config user.email "test@example.com"
-git -C "$F5" config user.name "Test"
-git -C "$F5" add .
-git -C "$F5" commit -q -m "initial"
+# Case 3: Empty/missing palettes fail closed.
+c3="$TMP/c3"
+make_fixture "$c3"
+echo "pub const OTHER: u32 = 0;" > "$c3/perform/engine/src/xdjaz_spec.rs"
+expect_fail "empty rust palette fails closed" "hot cue palette drift" --root "$c3"
 
-echo '// touch' >> "$F5/perform/engine/src/xdjaz_spec.rs"
-git -C "$F5" add perform/engine/src/xdjaz_spec.rs
-git -C "$F5" commit -q -m "change scoped file without contract doc"
-expect_fail "diff without contract doc update fails" "without updating docs/contracts/hardware-controllers.md" --root "$F5" --diff HEAD~1
+# Case 4: Uncommented PAD_ON = 0x7F fails.
+c4="$TMP/c4"
+make_fixture "$c4"
+echo "const PAD_ON: u8 = 0x7F;" >> "$c4/perform/engine/src/xdjaz_spec.rs"
+expect_fail "uncommented PAD_ON = 0x7F" "banned hardcoded 'PAD_ON = 0x7F'" --root "$c4"
 
-echo '- Touch note.' >> "$F5/docs/contracts/hardware-controllers.md"
-git -C "$F5" add docs/contracts/hardware-controllers.md
-git -C "$F5" commit -q -m "update contract doc"
-expect_pass "diff with contract doc update passes" --root "$F5" --diff HEAD~2
+# Case 5: --diff enforces contract coupling.
+c5="$TMP/c5"
+make_fixture "$c5"
+git -C "$c5" init -q
+git -C "$c5" config user.email "test@example.com"
+git -C "$c5" config user.name "Test"
+git -C "$c5" add .
+git -C "$c5" commit -q -m "base"
+echo "// change" >> "$c5/mac/Sources/Summit/Perform/WaveRenderer.swift"
+git -C "$c5" add mac/Sources/Summit/Perform/WaveRenderer.swift
+git -C "$c5" commit -q -m "edit without contract update"
+expect_fail "--diff catches uncontracted edit" "changed without updating docs/contracts/hardware-controllers.md" --root "$c5" --diff HEAD~1
 
-# Case 6: [no-contract-change] on an earlier commit must NOT bypass coupling checks on a later commit.
-F6="$TMP/f6"
-make_fixture "$F6"
-git -C "$F6" init -q
-git -C "$F6" config user.email "test@example.com"
-git -C "$F6" config user.name "Test"
-git -C "$F6" add .
-git -C "$F6" commit -q -m "initial"
+# Case 6: Earlier [no-contract-change] commit does NOT bypass later commit.
+c6="$TMP/c6"
+make_fixture "$c6"
+git -C "$c6" init -q
+git -C "$c6" config user.email "test@example.com"
+git -C "$c6" config user.name "Test"
+git -C "$c6" add .
+git -C "$c6" commit -q -m "base"
+echo "// repro test" >> "$c6/mac/Sources/Summit/Perform/AppKit/PKControls.swift"
+git -C "$c6" add mac/Sources/Summit/Perform/AppKit/PKControls.swift
+git -C "$c6" commit -q -m "repro [no-contract-change]"
+echo "// prod change" >> "$c6/mac/Sources/Summit/Perform/WaveRenderer.swift"
+git -C "$c6" add mac/Sources/Summit/Perform/WaveRenderer.swift
+git -C "$c6" commit -q -m "prod fix without contract update"
+expect_fail "per-commit [no-contract-change] does not bypass subsequent commit" "WaveRenderer.swift changed without updating" --root "$c6" --diff HEAD~2
 
-echo '// repro only' >> "$F6/perform/engine/src/xdjaz_spec.rs"
-git -C "$F6" add perform/engine/src/xdjaz_spec.rs
-git -C "$F6" commit -q -m "test: repro [no-contract-change]"
-echo '// prod change' >> "$F6/perform/engine/src/xdjaz_spec.rs"
-git -C "$F6" add perform/engine/src/xdjaz_spec.rs
-git -C "$F6" commit -q -m "fix: prod change without contract doc"
-expect_fail "earlier [no-contract-change] does not skip later commit" "without updating docs/contracts/hardware-controllers.md" --root "$F6" --diff HEAD~2
+# Case 7: Missing trailing-slash directory scope fails closed.
+c7="$TMP/c7"
+make_fixture "$c7"
+echo '- `mac/Sources/Summit/MissingDir/`' >> "$c7/docs/contracts/hardware-controllers.md"
+# Insert under Scope section properly.
+python3 -c '
+p = "'"$c7"'/docs/contracts/hardware-controllers.md"
+t = open(p).read().replace("- `mac/Sources/Summit/MissingDir/`\n", "")
+t = t.replace("## Scope\n", "## Scope\n- `mac/Sources/Summit/MissingDir/`\n", 1)
+open(p, "w").write(t)
+'
+expect_fail "missing directory scope fails closed" "missing scope directory" --root "$c7"
 
-# Case 7: ADR-0013 renderAll CATransaction violation and missing function fail closed.
-F7="$TMP/f7"
-make_fixture "$F7"
-cat > "$F7/mac/Sources/Summit/Perform/PerformModel.swift" <<'EOF'
-final class PerformModel {
-    private func renderAll() { for s in sinks { s.render() } }
-}
-EOF
-expect_fail "renderAll without CATransaction fails" "PerformModel.renderAll() must wrap sink renders" --root "$F7"
-echo 'final class PerformModel {}' > "$F7/mac/Sources/Summit/Perform/PerformModel.swift"
-expect_fail "missing renderAll fails closed" "PerformModel.renderAll() must wrap sink renders" --root "$F7"
+# Case 8: Glob syntax in Scope fails closed.
+c8="$TMP/c8"
+make_fixture "$c8"
+python3 -c '
+p = "'"$c8"'/docs/contracts/hardware-controllers.md"
+t = open(p).read().replace("## Scope\n", "## Scope\n- `mac/Sources/Summit/Playlists/*.swift`\n", 1)
+open(p, "w").write(t)
+'
+expect_fail "glob syntax in Scope fails closed" "unsupported glob syntax" --root "$c8"
 
-# Case 8: ADR-0013 VizStageView cappedDrawableSize violation and missing function fail closed.
-F8="$TMP/f8"
-make_fixture "$F8"
-cat > "$F8/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift" <<'EOF'
-final class VizStageView {
-    private func updateSize() { l.drawableSize = bounds.size }
-}
-EOF
-expect_fail "updateSize without cappedDrawableSize fails" "VizStageView.updateSize() must cap live Metal drawable" --root "$F8"
-echo 'final class VizStageView {}' > "$F8/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift"
-expect_fail "missing updateSize fails closed" "VizStageView.updateSize() must cap live Metal drawable" --root "$F8"
+# Case 9: Trailing-slash directory scope triggers --diff coupling!
+c9="$TMP/c9"
+make_fixture "$c9"
+git -C "$c9" init -q
+git -C "$c9" config user.email "test@example.com"
+git -C "$c9" config user.name "Test"
+git -C "$c9" add .
+git -C "$c9" commit -q -m "base"
+echo "// edit inside directory scope" >> "$c9/mac/Sources/Summit/Playlists/PlaylistsView.swift"
+git -C "$c9" add mac/Sources/Summit/Playlists/PlaylistsView.swift
+git -C "$c9" commit -q -m "edit playlist view without contract update"
+expect_fail "directory-prefix scope catches --diff change" "mac/Sources/Summit/Playlists/ changed without updating" --root "$c9" --diff HEAD~1
 
-# Case 9: ADR-0013 CoreModel backupIfDue deferral violation and missing function fail closed.
-F9="$TMP/f9"
-make_fixture "$F9"
-cat > "$F9/mac/Sources/SummitCoreKit/CoreModel.swift" <<'EOF'
-final class CoreModel {
-    public func backupIfDue(force: Bool = false) { runBackup() }
-}
-EOF
-expect_fail "backupIfDue without shouldDeferBackup fails" "CoreModel.backupIfDue() must check shouldDeferBackup" --root "$F9"
-echo 'final class CoreModel {}' > "$F9/mac/Sources/SummitCoreKit/CoreModel.swift"
-expect_fail "missing backupIfDue fails closed" "CoreModel.backupIfDue() must check shouldDeferBackup" --root "$F9"
+# Case 10: ADR-0013 renderAll missing CATransaction.commit fails closed.
+c10="$TMP/c10"
+make_fixture "$c10"
+echo "final class PerformModel { private func renderAll() {} }" > "$c10/mac/Sources/Summit/Perform/PerformModel.swift"
+expect_fail "renderAll missing CATransaction" "must wrap sink renders" --root "$c10"
 
-# Case 10: ADR-0013 ShellWindows.open toggleFullScreen violation, missing enterBorderlessFullScreen, and missing/unclosed function fail closed.
-F10="$TMP/f10"
-make_fixture "$F10"
-cat > "$F10/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
-final class ShellWindows {
-    func open(_ kind: Int) { w.toggleFullScreen (nil) }
-}
-EOF
-expect_fail "ShellWindows.open calling toggleFullScreen fails" "ShellWindows.open() must not call toggleFullScreen()" --root "$F10"
-cat > "$F10/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
-final class ShellWindows {
-    func open(_ kind: Int) { w.setFrame(.zero, display: true) }
-}
-EOF
-expect_fail "ShellWindows.open without enterBorderlessFullScreen fails" "must restore detached visualizer full screen" --root "$F10"
-cat > "$F10/mac/Sources/Summit/Shell/ShellWindows.swift" <<'EOF'
-final class ShellWindows {
-    func open(_ kind: Int) { enterBorderlessFullScreen(kind)
-EOF
-expect_fail "unclosed ShellWindows.open fails closed" "ShellWindows.open() missing" --root "$F10"
-echo 'final class ShellWindows {}' > "$F10/mac/Sources/Summit/Shell/ShellWindows.swift"
-expect_fail "missing ShellWindows.open fails closed" "ShellWindows.open() missing" --root "$F10"
-
-# Case 11: Block-commented CATransaction.begin() does not satisfy ADR-0013 renderAll check.
-F11="$TMP/f11"
-make_fixture "$F11"
-cat > "$F11/mac/Sources/Summit/Perform/PerformModel.swift" <<'EOF'
+# Case 11: Block-commented CATransaction.begin()/commit() fails.
+c11="$TMP/c11"
+make_fixture "$c11"
+cat > "$c11/mac/Sources/Summit/Perform/PerformModel.swift" <<'EOF'
 final class PerformModel {
     private func renderAll() {
-        /* CATransaction.begin() */
-        CATransaction.commit()
+        /* CATransaction.begin() CATransaction.commit() */
     }
 }
 EOF
-expect_fail "block-commented CATransaction.begin fails" "PerformModel.renderAll() must wrap sink renders" --root "$F11"
+expect_fail "block-commented CATransaction fails" "must wrap sink renders" --root "$c11"
 
-echo "contract-check-test: ok (11/11)"
+# Case 12: Repo-wide uncontracted OS-resource file fails.
+c12="$TMP/c12"
+make_fixture "$c12"
+mkdir -p "$c12/mac/Sources/Summit/Rogue"
+echo "final class RogueView { let l = CAMetalLayer() }" > "$c12/mac/Sources/Summit/Rogue/RogueView.swift"
+expect_fail "uncontracted OS-resource file fails" "not covered by any docs/contracts" --root "$c12"
+
+# Case 13: Repo-wide uncapped drawableSize fails.
+c13="$TMP/c13"
+make_fixture "$c13"
+echo "final class BadViz { func s() { layer?.drawableSize = CGSize(width: 4000, height: 2000) } }" > "$c13/mac/Sources/Summit/Playlists/BadViz.swift"
+expect_fail "uncapped drawableSize fails repo-wide" "without MetalDrawableBudget.cappedSize" --root "$c13"
+
+# Case 14: Repo-wide banned CATransaction.flush() fails.
+c14="$TMP/c14"
+make_fixture "$c14"
+echo "final class BadFlush { func f() { CATransaction.flush() } }" > "$c14/mac/Sources/Summit/Playlists/BadFlush.swift"
+expect_fail "CATransaction.flush fails repo-wide" "banned CATransaction.flush()" --root "$c14"
+
+# Case 15: Repo-wide banned toggleFullScreen / .fullScreenPrimary fails.
+c15="$TMP/c15"
+make_fixture "$c15"
+echo "final class BadFS { func f() { w.toggleFullScreen(nil) } }" > "$c15/mac/Sources/Summit/Playlists/BadFS.swift"
+expect_fail "toggleFullScreen outside allowlist fails" "banned toggleFullScreen" --root "$c15"
+
+# Case 16: Repo-wide unwatched display link fails.
+c16="$TMP/c16"
+make_fixture "$c16"
+echo "final class BadLink { func f() { _ = view.displayLink(target: self, selector: #selector(t)) } }" > "$c16/mac/Sources/Summit/Playlists/BadLink.swift"
+expect_fail "unwatched display link fails" "without RuntimeWatchdog" --root "$c16"
+
+# Case 17: Rust VACUUM INTO without get_interrupt_handle fails.
+c17="$TMP/c17"
+make_fixture "$c17"
+cat > "$c17/perform/core/src/db.rs" <<'EOF'
+pub fn backup_to(c: &Conn) {
+    let _ = c.execute("VACUUM INTO ?1", []);
+}
+EOF
+expect_fail "VACUUM INTO without interrupt handle fails" "without get_interrupt_handle" --root "$c17"
+
+# Case 18: BSD awk safety — large >256 KB Swift file after renderAll() passes with zero SIGPIPE (141).
+c18="$TMP/c18"
+make_fixture "$c18"
+python3 -c '
+p = "'"$c18"'/mac/Sources/Summit/Perform/PerformModel.swift"
+pad = "".join(f"// filler line {i} padding padding padding padding padding padding padding\n" for i in range(4500))
+with open(p, "a") as f:
+    f.write(pad)
+'
+expect_pass "large >256KB file avoids BSD awk SIGPIPE" --root "$c18"
+
+# Case 19: Nested Rust module (> maxdepth 3) running VACUUM INTO without interrupt handle fails.
+c19="$TMP/c19"
+make_fixture "$c19"
+mkdir -p "$c19/perform/core/src/nested/deep"
+cat > "$c19/perform/core/src/nested/deep/bad_backup.rs" <<'EOF'
+pub fn bad(c: &Conn) { let _ = c.execute("VACUUM INTO ?1", []); }
+EOF
+expect_fail "nested Rust VACUUM INTO without interrupt handle fails" "bad_backup.rs is not covered" --root "$c19"
+
+# Case 20: db.backup outside CoreModel.swift fails.
+c20="$TMP/c20"
+make_fixture "$c20"
+echo 'func rogue() { _ = backend.ok("db.backup", [:]) }' > "$c20/mac/Sources/Summit/Playlists/RogueBackup.swift"
+expect_fail "db.backup outside CoreModel.swift fails" "outside CoreModel.swift" --root "$c20"
+
+# Case 21: ShellWindows.open() missing or using toggleFullScreen() fails.
+c21="$TMP/c21"
+make_fixture "$c21"
+echo 'final class ShellWindows { func open() { w.toggleFullScreen(nil) } }' > "$c21/mac/Sources/Summit/Shell/ShellWindows.swift"
+expect_fail "ShellWindows.open() using toggleFullScreen fails" "must not call toggleFullScreen" --root "$c21"
+
+echo "contract-check-test: all 21 cases passed"

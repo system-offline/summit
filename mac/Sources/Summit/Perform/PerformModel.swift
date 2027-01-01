@@ -410,6 +410,8 @@ final class PerformModel {
     @ObservationIgnored private var statMax = 0.0
     @ObservationIgnored private var statStart = 0.0
     @ObservationIgnored private var lastTarget = 0.0
+    @ObservationIgnored private var prevInterval = 0.0
+    @ObservationIgnored private var lastDriverRate: FrameDriver.Rate?
     @ObservationIgnored private var hitchCount = 0
     @ObservationIgnored private var totalFrames = 0
     @ObservationIgnored private var lastInterval = 1.0 / 60
@@ -703,8 +705,14 @@ final class PerformModel {
         driver = nil
         guard let engine, let view = displayView, !Self.isSnapshot else { return }
         let d = FrameDriver(engine: engine, view: view) { [weak self] f, t in self?.onFrame(f, t) }
-        d.onShown = { [weak self] in self?.wake() }
-        d.onHidden = { RuntimeWatchdog.shared.notePerformFrame(playing: false, visible: false) }
+        d.onShown = { [weak self] in
+            self?.resetFrameIntervalState()
+            self?.wake()
+        }
+        d.onHidden = { [weak self] in
+            self?.resetFrameIntervalState()
+            RuntimeWatchdog.shared.notePerformFrame(playing: false, visible: false)
+        }
         driver = d
         resetStats()
         d.start()
@@ -826,38 +834,77 @@ final class PerformModel {
         renderAll()
     }
 
+    private func resetFrameIntervalState(now: Double = CACurrentMediaTime()) {
+        statFrames = 0; statSum = 0; statMax = 0; statStart = now
+        lastTarget = 0; prevInterval = 0
+    }
+
     private func resetStats() {
-        statFrames = 0; statSum = 0; statMax = 0; statStart = CACurrentMediaTime(); lastTarget = 0
+        resetFrameIntervalState()
+        lastDriverRate = nil
         hitchCount = 0; totalFrames = 0
     }
 
     /// [uifix] The latest one-second frame statistics, whether or not the controller panel shows them (tests, logs).
     @ObservationIgnored private(set) var lastPerf = PerformPerfStats()
 
+    /// Update dropped-frame and FPS counters without counting occlusion pauses, sleep discontinuities,
+    /// or `FrameDriver.Rate` transitions (idle 8 Hz <-> full 120 Hz) as dropped frames.
+    @discardableResult
+    func recordFrameTiming(drawMs: Double, target: Double, interval: Double, rate: FrameDriver.Rate, now: Double) -> PerformPerfStats? {
+        if lastDriverRate != rate {
+            lastDriverRate = rate
+            lastTarget = target
+            prevInterval = interval
+            lastInterval = interval
+            statFrames = 0; statSum = 0; statMax = 0; statStart = now
+            return nil
+        }
+        statFrames += 1
+        statSum += drawMs; statMax = max(statMax, drawMs)
+        let expected = prevInterval > 0 ? prevInterval : interval
+        if lastTarget > 0 {
+            let gap = target - lastTarget
+            // Gaps above 5 s represent sleep/occlusion discontinuities, not dropped frames; real live stalls
+            // over 2 s are already recorded by RuntimeWatchdog.
+            if expected > 0, gap.isFinite, gap > 5.0 {
+                lastTarget = target
+                prevInterval = interval
+                lastInterval = interval
+                statFrames = 0; statSum = 0; statMax = 0; statStart = now
+                return nil
+            }
+            if expected > 0, gap.isFinite, gap > expected * 1.5, gap / expected < 1e6 {
+                hitchCount += Int((gap / expected).rounded()) - 1
+            }
+        }
+        totalFrames += 1
+        lastTarget = target
+        prevInterval = interval
+        lastInterval = interval
+        if now - statStart >= 1 {
+            let p = PerformPerfStats(fps: Double(statFrames) / (now - statStart), avgMs: statSum / Double(max(statFrames, 1)),
+                                     maxMs: statMax, hitches: hitchCount, frames: totalFrames, refreshHz: interval > 0 ? 1 / interval : 0)
+            lastPerf = p
+            statFrames = 0; statSum = 0; statMax = 0; statStart = now
+            return p
+        }
+        return nil
+    }
+
     private func record(t0: Double, target: Double) {
         let now = CACurrentMediaTime()
         let ms = (now - t0) * 1000
-        statFrames += 1; totalFrames += 1
-        statSum += ms; statMax = max(statMax, ms)
-        if let d = driver { lastInterval = d.frameInterval }
-        if lastTarget > 0 {
-            let gap = target - lastTarget
-            if lastInterval > 0, gap.isFinite, gap > lastInterval * 1.5, gap / lastInterval < 1e6 { hitchCount += Int((gap / lastInterval).rounded()) - 1 }
-        }
-        lastTarget = target
-        if now - statStart >= 1 {
-            let p = PerformPerfStats(fps: Double(statFrames) / (now - statStart), avgMs: statSum / Double(max(statFrames, 1)),
-                              maxMs: statMax, hitches: hitchCount, frames: totalFrames, refreshHz: lastInterval > 0 ? 1 / lastInterval : 0)
-            lastPerf = p
-            // [uifix] Only telemetry shows it (no 1 Hz re-render otherwise), and at the idle rate it is
-            // shown once ("idle") rather than every second: each update re-lays out the window.
-            let idleNow = driver?.idle == true
-            if telemetryVisible, !idleNow || abs(perf.refreshHz - p.refreshHz) > 0.5 { perf = p }
-            if perfLog {
-                FileHandle.standardError.write(String(format: "perf: %.1f fps (display %.0f Hz) frame cb avg %.3f ms max %.3f ms, hitches %d / %d frames, audio load %.1f%%\n",
-                                                      p.fps, p.refreshHz, p.avgMs, p.maxMs, p.hitches, p.frames, Double(output.load) * 100).data(using: .utf8)!)
-            }
-            statFrames = 0; statSum = 0; statMax = 0; statStart = now
+        let interval = driver?.frameInterval ?? lastInterval
+        let rate = driver?.rate ?? .full
+        guard let p = recordFrameTiming(drawMs: ms, target: target, interval: interval, rate: rate, now: now) else { return }
+        // [uifix] Only telemetry shows it (no 1 Hz re-render otherwise), and at the idle rate it is
+        // shown once ("idle") rather than every second: each update re-lays out the window.
+        let idleNow = driver?.idle == true
+        if telemetryVisible, !idleNow || abs(perf.refreshHz - p.refreshHz) > 0.5 { perf = p }
+        if perfLog {
+            FileHandle.standardError.write(String(format: "perf: %.1f fps (display %.0f Hz) frame cb avg %.3f ms max %.3f ms, hitches %d / %d frames, audio load %.1f%%\n",
+                                                  p.fps, p.refreshHz, p.avgMs, p.maxMs, p.hitches, p.frames, Double(output.load) * 100).data(using: .utf8)!)
         }
     }
 

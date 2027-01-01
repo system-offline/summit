@@ -420,10 +420,15 @@ public final class CoreModel {
 
     /// One copy per day in backups/core (summit-core-YYYY-MM-DD.db), the newest `keepBackups` kept. Checked at
     /// launch and every few hours. Deferred automatically while live playback or Live Mode is active (ADR-0013).
-    @ObservationIgnored public var shouldDeferBackup: (@MainActor () -> Bool)?
+    @ObservationIgnored public var shouldDeferBackup: (@MainActor () -> Bool)? = { LiveActivityGate.shared.isActive }
     @ObservationIgnored public var backupDeferInterval: Duration = .seconds(300)
     @ObservationIgnored public var onBackupDeferred: (@MainActor () -> Void)?
     @ObservationIgnored public private(set) var backupDeferredPending = false
+    @ObservationIgnored public private(set) var backupInFlight = false
+    @ObservationIgnored public private(set) var backupCancelCount = 0
+    @ObservationIgnored private var backupSeq: UInt64 = 0
+    @ObservationIgnored private var activeAutoBackupSeqs = Set<UInt64>()
+    @ObservationIgnored private var cancelledAutoBackupSeq: UInt64 = 0
 
     public func backupIfDue(force: Bool = false) {
         guard let paths, let backend else { return }
@@ -440,9 +445,18 @@ public final class CoreModel {
             return
         }
         backupDeferredPending = false
+        let seq: UInt64
+        if force {
+            seq = 0
+        } else {
+            backupSeq &+= 1
+            seq = backupSeq
+            activeAutoBackupSeqs.insert(seq)
+            backupInFlight = true
+        }
         Task.detached(priority: .background) { [weak self] in
-            let err = CoreModel.backup(paths: paths, backend: backend, force: force)
-            await self?.backupDone(err)
+            let err = CoreModel.backup(paths: paths, backend: backend, force: force, seq: seq)
+            await self?.backupDone(seq: seq, err: err)
         }
         // [swshell] One next check: every call (each "Back up now" too) used to start another endless 6-hour chain.
         backupTimer?.cancel()
@@ -453,16 +467,44 @@ public final class CoreModel {
         }
     }
 
+    /// Abort any in-flight automatic `VACUUM INTO` backup when live activity begins (ADR-0013).
+    /// Manual `force: true` backups (`seq == 0`) are never interrupted.
+    public func cancelInFlightBackupIfNeeded() {
+        guard let targetSeq = activeAutoBackupSeqs.max(), let backend else { return }
+        cancelledAutoBackupSeq = max(cancelledAutoBackupSeq, targetSeq)
+        backupDeferredPending = true
+        backupCancelCount += 1
+        onBackupDeferred?()
+        backupTimer?.cancel()
+        let wait = backupDeferInterval
+        backupTimer = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            self?.backupIfDue()
+        }
+        Task.detached(priority: .utility) {
+            _ = try? backend.ok("db.backup.cancel", ["seq": targetSeq])
+        }
+    }
+
     public func runDeferredBackupIfNeeded() {
         guard backupDeferredPending else { return }
         backupIfDue(force: false)
     }
     @ObservationIgnored private(set) var backupTimer: Task<Void, Never>?   // (read by tests)
 
-    private func backupDone(_ err: String?) { lastBackupError = err; backups = listBackups() }
+    private func backupDone(seq: UInt64, err: String?) {
+        let wasCancelled = seq > 0 && seq <= cancelledAutoBackupSeq
+        if seq > 0 {
+            activeAutoBackupSeqs.remove(seq)
+            backupInFlight = !activeAutoBackupSeqs.isEmpty
+        }
+        if !wasCancelled { lastBackupError = err }
+        backups = listBackups()
+    }
 
     private nonisolated static let backupLock = NSLock()
-    nonisolated static func backup(paths: CorePaths, backend: CoreBackend, force: Bool, now: Date = Date()) -> String? {
+    nonisolated static func backup(paths: CorePaths, backend: CoreBackend, force: Bool, seq: UInt64 = 0, now: Date = Date()) -> String? {
         backupLock.lock(); defer { backupLock.unlock() }   // ("Back up now" during the daily one: they share a file)
         let fm = FileManager.default
         do {
@@ -472,8 +514,13 @@ public final class CoreModel {
             if force || !fm.fileExists(atPath: dst.path) {   // (today's copy stays until the new one is complete)
                 let tmp = paths.backups.appendingPathComponent(name + ".part")
                 try? fm.removeItem(at: tmp)
-                _ = try backend.ok("db.backup", ["path": tmp.path])
+                var succeeded = false
+                defer { if !succeeded { try? fm.removeItem(at: tmp) } }
+                var params: [String: Any] = ["path": tmp.path]
+                if seq > 0 { params["seq"] = seq }
+                _ = try backend.ok("db.backup", params)
                 if rename(tmp.path, dst.path) != 0 { throw CocoaError(.fileWriteUnknown) }
+                succeeded = true
             }
             let all = ((try? fm.contentsOfDirectory(at: paths.backups, includingPropertiesForKeys: nil)) ?? [])
                 .filter { $0.lastPathComponent.hasPrefix("summit-core-") && $0.pathExtension == "db" }

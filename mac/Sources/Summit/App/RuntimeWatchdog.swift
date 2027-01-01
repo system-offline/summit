@@ -1,15 +1,17 @@
 import AppKit
+import CoreGraphics
 import Darwin
 import Foundation
 import QuartzCore
 
 /// Always-on lightweight diagnostic watchdog that writes main-thread stalls, display-link wedges,
-/// Metal drawable starvation, memory watermarks, and display/window topology events to
-/// `~/Library/Logs/Summit-diag.log` (sibling to `Summit.log`, same 4 MB rotation and timestamp format).
+/// Metal drawable starvation, GPU latency spikes, memory watermarks, and display/window topology
+/// events to a dedicated low-volume log (`~/Library/Logs/Summit-watchdog.log`, 4 MB rotation) so
+/// Rust XDJ-AZ MIDI bursts in `Summit-diag.log` cannot race rotation or evict watchdog entries.
 final class RuntimeWatchdog: @unchecked Sendable {
     static let shared = RuntimeWatchdog(logURL: RuntimeWatchdog.defaultLogURL)
     static let defaultLogURL: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/Summit-diag.log")
+        .appendingPathComponent("Library/Logs/Summit-watchdog.log")
     static let logMaxBytes: UInt64 = 4 << 20
     static let memoryBaselineMB: UInt64 = 1536
     static let memoryBucketMB: UInt64 = 512
@@ -20,9 +22,15 @@ final class RuntimeWatchdog: @unchecked Sendable {
         var lastLogAt: Double = 0
     }
 
+    private struct GenericLinkKey: Hashable {
+        let name: String
+        let id: UInt
+    }
+
     private struct State {
         var started = false
         var stopped = false
+        var generation: UInt64 = 0
 
         var pingSeq: UInt64 = 0
         var ackSeq: UInt64 = 0
@@ -37,11 +45,18 @@ final class RuntimeWatchdog: @unchecked Sendable {
         var lastPerformLinkLogAt: Double = 0
 
         var activeViz: [UInt: VizState] = [:]
+        var genericLinks: [GenericLinkKey: VizState] = [:]
 
         var waveNilStreak = 0
+        var waveInflightSkipStreak = 0
+        var waveDrawablePendingAt: Double = 0
+        var waveDrawableStuckReported = false
+        var lastWaveDrawableStuckLogAt: Double = 0
         var lastWaveWaitLogAt: Double = 0
         var lastWaveNilLogAt: Double = 0
+        var lastWaveSkipLogAt: Double = 0
         var lastVizEncodeLogAt: Double = 0
+        var lastVizGPULogAt: Double = 0
 
         var lastMemoryPollAt: Double = 0
         var lastMemoryBucket: Int = -1
@@ -80,12 +95,16 @@ final class RuntimeWatchdog: @unchecked Sendable {
     }
 
     func start() {
+        var gen: UInt64 = 0
         var shouldStart = false
         lock.lock()
         if !state.started {
             state.started = true
             state.stopped = false
-            state.lastMemoryPollAt = CACurrentMediaTime()
+            state.generation &+= 1
+            gen = state.generation
+            // Poll immediately on the first tick instead of waiting 30 s through startup spikes.
+            state.lastMemoryPollAt = 0
             shouldStart = true
         }
         lock.unlock()
@@ -97,20 +116,26 @@ final class RuntimeWatchdog: @unchecked Sendable {
         let obs = nc.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
             self?.logDisplayTopology(reason: "screen-params")
         }
-        lock.lock()
-        screenObserver = obs
-        lock.unlock()
-
-        let t = Thread { [weak self] in self?.loop() }
+        var aborted = false
+        let t = Thread { [weak self] in self?.loop(generation: gen) }
         t.name = "summit.watchdog"
         t.qualityOfService = .utility
         lock.lock()
-        thread = t
+        if state.stopped || state.generation != gen {
+            aborted = true
+        } else {
+            screenObserver = obs
+            thread = t
+        }
         lock.unlock()
+        if aborted {
+            nc.removeObserver(obs)
+            return
+        }
         t.start()
     }
 
@@ -119,6 +144,7 @@ final class RuntimeWatchdog: @unchecked Sendable {
         lock.lock()
         state.stopped = true
         state.started = false
+        state.generation &+= 1
         obs = screenObserver
         screenObserver = nil
         thread = nil
@@ -155,7 +181,10 @@ final class RuntimeWatchdog: @unchecked Sendable {
     func noteVizActive(_ active: Bool, id: UInt = 0, now: Double = CACurrentMediaTime()) {
         lock.lock()
         if active {
-            state.activeViz[id] = VizState(lastFrameAt: now)
+            // Idempotent: repeated occlusion callbacks must not reset lastFrameAt and hide a wedged link.
+            if state.activeViz[id] == nil {
+                state.activeViz[id] = VizState(lastFrameAt: now)
+            }
         } else {
             state.activeViz.removeValue(forKey: id)
         }
@@ -186,10 +215,68 @@ final class RuntimeWatchdog: @unchecked Sendable {
         if logEncode { writeLine("watchdog viz slow encode=\(Int(encodeMs.rounded()))ms") }
     }
 
+    func noteVizGPU(ms: Double, id: UInt = 0, now: Double = CACurrentMediaTime()) {
+        var logGPU = false
+        lock.lock()
+        if ms > 50, now - state.lastVizGPULogAt >= 2.0 {
+            state.lastVizGPULogAt = now
+            logGPU = true
+        }
+        lock.unlock()
+        if logGPU { writeLine("watchdog viz slow gpu=\(Int(ms.rounded()))ms id=\(id)") }
+    }
+
+    func noteDisplayLinkActive(_ name: String, active: Bool, id: UInt = 0, now: Double = CACurrentMediaTime()) {
+        let key = GenericLinkKey(name: name, id: id)
+        lock.lock()
+        if active {
+            if state.genericLinks[key] == nil {
+                state.genericLinks[key] = VizState(lastFrameAt: now)
+            }
+        } else {
+            state.genericLinks.removeValue(forKey: key)
+        }
+        lock.unlock()
+    }
+
+    func noteDisplayLinkFrame(_ name: String, id: UInt = 0, now: Double = CACurrentMediaTime()) {
+        let key = GenericLinkKey(name: name, id: id)
+        var recoveredAfterMs: Double?
+        lock.lock()
+        if var v = state.genericLinks[key] {
+            let prev = v.lastFrameAt
+            v.lastFrameAt = now
+            if v.stalled {
+                v.stalled = false
+                if prev > 0 { recoveredAfterMs = max(0, (now - prev) * 1000) }
+            }
+            state.genericLinks[key] = v
+        }
+        lock.unlock()
+        if let ms = recoveredAfterMs {
+            writeLine("watchdog link(\(name)) display-link recovered after \(Int(ms.rounded()))ms")
+        }
+    }
+
+    func noteWaveDrawablePending(startedAt: Double = CACurrentMediaTime()) {
+        lock.lock()
+        state.waveDrawablePendingAt = startedAt
+        state.waveDrawableStuckReported = false
+        lock.unlock()
+    }
+
+    func clearWaveDrawablePending() {
+        lock.lock()
+        state.waveDrawablePendingAt = 0
+        state.waveDrawableStuckReported = false
+        lock.unlock()
+    }
+
     func noteWaveDrawable(waitMs: Double, now: Double = CACurrentMediaTime()) {
         var logWait = false
         lock.lock()
         state.waveNilStreak = 0
+        state.waveInflightSkipStreak = 0
         if waitMs > 50, now - state.lastWaveWaitLogAt >= 2.0 {
             state.lastWaveWaitLogAt = now
             logWait = true
@@ -212,6 +299,20 @@ final class RuntimeWatchdog: @unchecked Sendable {
         if logNil { writeLine("watchdog wave drawable nil streak=\(streak)") }
     }
 
+    func noteWaveInflightSkip(now: Double = CACurrentMediaTime()) {
+        var streak = 0
+        var logSkip = false
+        lock.lock()
+        state.waveInflightSkipStreak += 1
+        streak = state.waveInflightSkipStreak
+        if streak >= 10, now - state.lastWaveSkipLogAt >= 2.0 {
+            state.lastWaveSkipLogAt = now
+            logSkip = true
+        }
+        lock.unlock()
+        if logSkip { writeLine("watchdog wave inflight skip streak=\(streak)") }
+    }
+
     func logEvent(_ message: String) {
         writeLine("watchdog \(message)")
     }
@@ -222,7 +323,7 @@ final class RuntimeWatchdog: @unchecked Sendable {
 
     // MARK: - Testable evaluation helpers
 
-    /// Check main-thread, display-link, and memory watermark conditions at `now`.
+    /// Check main-thread, display-link, drawable-stuck, and memory watermark conditions at `now`.
     /// Called from the watchdog thread in production and directly in unit tests.
     func pollOnce(now: Double = CACurrentMediaTime(), dispatchPing: Bool = true) {
         var sendSeq: UInt64?
@@ -276,7 +377,28 @@ final class RuntimeWatchdog: @unchecked Sendable {
             }
         }
 
-        if now - state.lastMemoryPollAt >= memoryPollIntervalSec {
+        for (key, var v) in state.genericLinks where v.lastFrameAt > 0 {
+            let elapsed = now - v.lastFrameAt
+            if elapsed > displayLinkStallSec,
+               !v.stalled || now - v.lastLogAt >= 5.0 {
+                v.stalled = true
+                v.lastLogAt = now
+                state.genericLinks[key] = v
+                messages.append("watchdog link(\(key.name)) display-link stalled elapsed=\(Int((elapsed * 1000).rounded()))ms while active")
+            }
+        }
+
+        if state.waveDrawablePendingAt > 0 {
+            let elapsed = now - state.waveDrawablePendingAt
+            if elapsed > displayLinkStallSec,
+               !state.waveDrawableStuckReported || now - state.lastWaveDrawableStuckLogAt >= 5.0 {
+                state.waveDrawableStuckReported = true
+                state.lastWaveDrawableStuckLogAt = now
+                messages.append("watchdog wave drawable stuck elapsed=\(Int((elapsed * 1000).rounded()))ms")
+            }
+        }
+
+        if state.lastMemoryPollAt == 0 || now - state.lastMemoryPollAt >= memoryPollIntervalSec {
             state.lastMemoryPollAt = now
             checkMemory = true
         }
@@ -292,9 +414,11 @@ final class RuntimeWatchdog: @unchecked Sendable {
         if checkMemory { recordMemorySample() }
     }
 
-    func recordMemorySample(physMB: UInt64? = nil, peakMB: UInt64? = nil) {
+    func recordMemorySample(physMB: UInt64? = nil, peakMB: UInt64? = nil, internalMB: UInt64? = nil, compressedMB: UInt64? = nil) {
         let phys: UInt64
         let peak: UInt64
+        var intMB: UInt64 = internalMB ?? 0
+        var compMB: UInt64 = compressedMB ?? 0
         if let physMB, let peakMB {
             phys = physMB
             peak = peakMB
@@ -308,6 +432,17 @@ final class RuntimeWatchdog: @unchecked Sendable {
             guard rc == 0 else { return }
             phys = info.ri_phys_footprint / (1024 * 1024)
             peak = info.ri_lifetime_max_phys_footprint / (1024 * 1024)
+            var vm = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+            let vmRc = withUnsafeMutablePointer(to: &vm) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            if vmRc == KERN_SUCCESS {
+                intMB = vm.internal / (1024 * 1024)
+                compMB = vm.compressed / (1024 * 1024)
+            }
         }
         let bucket = Self.memoryBucket(forMB: phys)
         var shouldLog = false
@@ -318,7 +453,7 @@ final class RuntimeWatchdog: @unchecked Sendable {
         }
         lock.unlock()
         if shouldLog {
-            writeLine("watchdog memory phys_mb=\(phys) peak_mb=\(peak)")
+            writeLine("watchdog memory phys_mb=\(phys) peak_mb=\(peak) internal_mb=\(intMB) compressed_mb=\(compMB)")
         }
     }
 
@@ -355,29 +490,41 @@ final class RuntimeWatchdog: @unchecked Sendable {
         return state.pingSeq
     }
 
-    private func logDisplayTopology(reason: String) {
-        let emit: @MainActor @Sendable () -> Void = { [weak self] in
-            let screens = NSScreen.screens
-            let parts = screens.map { s in
-                let f = s.frame
-                let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
-                return "id=\(id) name=\"\(s.localizedName)\" \(Int(f.width))x\(Int(f.height))@\(String(format: "%.1f", s.backingScaleFactor))x"
-            }
-            self?.logEvent("displays(\(reason)) count=\(screens.count) [\(parts.joined(separator: ", "))]")
-        }
-        if Thread.isMainThread {
-            MainActor.assumeIsolated { emit() }
-        } else {
-            DispatchQueue.main.async { MainActor.assumeIsolated { emit() } }
-        }
+    /// Active thread generation for lifecycle tests.
+    var activeGenerationForTests: UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return state.generation
     }
 
-    private func loop() {
+    /// Query active display topology off the main thread via CoreGraphics (safe even during a main-thread wedge).
+    func logDisplayTopology(reason: String) {
+        var displayCount: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &displayCount) == .success, displayCount > 0 else {
+            logEvent("displays(\(reason)) count=0 []")
+            return
+        }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
+        guard CGGetActiveDisplayList(displayCount, &ids, &displayCount) == .success else {
+            logEvent("displays(\(reason)) count=0 []")
+            return
+        }
+        let parts = ids.prefix(Int(displayCount)).map { id in
+            let b = CGDisplayBounds(id)
+            if let mode = CGDisplayCopyDisplayMode(id) {
+                let scale = b.width > 0 ? Double(mode.pixelWidth) / Double(b.width) : 1.0
+                return "id=\(id) \(Int(b.width))x\(Int(b.height))@\(String(format: "%.1f", scale))x px=\(mode.pixelWidth)x\(mode.pixelHeight)"
+            }
+            return "id=\(id) \(Int(b.width))x\(Int(b.height))"
+        }
+        logEvent("displays(\(reason)) count=\(displayCount) [\(parts.joined(separator: ", "))]")
+    }
+
+    private func loop(generation: UInt64) {
         while true {
             lock.lock()
-            let stop = state.stopped
+            let done = state.stopped || state.generation != generation
             lock.unlock()
-            if stop { return }
+            if done { return }
             autoreleasepool {
                 pollOnce()
             }

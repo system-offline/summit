@@ -80,15 +80,22 @@ import SwiftUI
             let l = clock.displayLink(target: self, selector: #selector(tick(_:)))
             l.add(to: .main, forMode: .common)
             link = l
+            RuntimeWatchdog.shared.noteDisplayLinkActive("playlists", active: true, id: UInt(bitPattern: ObjectIdentifier(self)))
         }
         let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.fallback() } }
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
-    func stop() { stopped = true; link?.invalidate(); link = nil; timer?.invalidate(); timer = nil }
+    func stop() {
+        stopped = true
+        link?.invalidate(); link = nil
+        timer?.invalidate(); timer = nil
+        RuntimeWatchdog.shared.noteDisplayLinkActive("playlists", active: false, id: UInt(bitPattern: ObjectIdentifier(self)))
+    }
 
     @objc private func tick(_ l: CADisplayLink) {
         lastLink = CACurrentMediaTime()
+        RuntimeWatchdog.shared.noteDisplayLinkFrame("playlists", id: UInt(bitPattern: ObjectIdentifier(self)), now: lastLink)
         guard l.targetTimestamp - lastLink > 0.004 else { return }   // a frame is nearly due: yield
         step()
     }

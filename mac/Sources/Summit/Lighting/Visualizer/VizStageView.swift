@@ -158,6 +158,8 @@ final class VizStageView: NSView {
             return nil
         }
         guard let r = VizRenderer() else { return nil }
+        let viewID = UInt(bitPattern: ObjectIdentifier(self))
+        r.onGPUComplete = { ms in RuntimeWatchdog.shared.noteVizGPU(ms: ms, id: viewID) }
         r.setSource(source)
         r.setCamera(preset, tau: 0)
         r.setHaze(hazeLevel)
@@ -169,16 +171,9 @@ final class VizStageView: NSView {
     /// Start or pause frames to match visibility; release GPU targets when paused.
     /// Cap live Metal backing pixels (1920x1080 = 2,073,600 px) while preserving aspect ratio
     /// so a 4K external TV does not multiply HDR/bloom GPU & WindowServer IOSurface bandwidth 4x.
-    nonisolated static let maxLivePixels = 2_073_600
+    nonisolated static let maxLivePixels = MetalDrawableBudget.maxLivePixels
     nonisolated static func cappedDrawableSize(bounds: CGSize, scale: CGFloat, maxPixels: Int = maxLivePixels) -> CGSize {
-        let s = max(scale.isFinite ? scale : 1, 0.5)
-        let rawW = max(bounds.width.isFinite ? bounds.width * s : 1, 1)
-        let rawH = max(bounds.height.isFinite ? bounds.height * s : 1, 1)
-        guard maxPixels > 0, rawW * rawH > Double(maxPixels) else {
-            return CGSize(width: max(1, rawW.rounded(.down)), height: max(1, rawH.rounded(.down)))
-        }
-        let k = sqrt(Double(maxPixels) / (rawW * rawH))
-        return CGSize(width: max(1, (rawW * k).rounded(.down)), height: max(1, (rawH * k).rounded(.down)))
+        MetalDrawableBudget.cappedSize(bounds: bounds, scale: scale, maxPixels: maxPixels)
     }
 
     private func updateRunning() {

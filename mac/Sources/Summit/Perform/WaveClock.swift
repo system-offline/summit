@@ -84,9 +84,11 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
             linkView = view
             nonisolated(unsafe) let (nl, ol) = (l, old)
             onClock { ol?.invalidate(); nl.add(to: .current, forMode: .default) }
+            RuntimeWatchdog.shared.noteDisplayLinkActive("waveclock", active: true)
         } else if wake, let l = link {
             nonisolated(unsafe) let l = l
             onClock { l.isPaused = false }
+            RuntimeWatchdog.shared.noteDisplayLinkActive("waveclock", active: true)
         }
     }
 
@@ -109,19 +111,25 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
         lock.lock()
         picture = nil
         lock.unlock()
+        RuntimeWatchdog.shared.noteDisplayLinkActive("waveclock", active: false)
     }
 
     @objc private func tick(_ l: CADisplayLink) {
         let t = l.targetTimestamp
         let now = CACurrentMediaTime()
+        RuntimeWatchdog.shared.noteDisplayLinkFrame("waveclock", now: now)
         lock.lock()
         let p = picture
         lock.unlock()
         guard let r = PerformWaveRenderer.shared, let p, now - p.fedAt < Self.staleAfter, let e = p.engine else {
             // Nothing to draw: no wake-ups until the main thread posts again (it unpauses on the clock thread).
+            var pausedNow = false
             lock.lock()
-            if picture.map({ now - $0.fedAt >= Self.staleAfter || $0.engine == nil }) ?? true { paused = true; l.isPaused = true }
+            if picture.map({ now - $0.fedAt >= Self.staleAfter || $0.engine == nil }) ?? true {
+                paused = true; l.isPaused = true; pausedNow = true
+            }
             lock.unlock()
+            if pausedNow { RuntimeWatchdog.shared.noteDisplayLinkActive("waveclock", active: false, now: now) }
             return
         }
         let f = e.snapshot()
@@ -142,6 +150,7 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
         }
         guard moving, !p.state.takeLeaveOut() else { return }
         if p.state.inflight.wait(timeout: .now()) == .timedOut {
+            RuntimeWatchdog.shared.noteWaveInflightSkip(now: now)
             stats?.skip()
             if let trace { for l in work where l.version == 0 { trace.skip(l.input.deck) } }
             return

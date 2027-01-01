@@ -253,8 +253,26 @@ final class SummitWindow: NSWindow {
         (exactSize || isBorderlessFullScreen) ? r : super.constrainFrameRect(r, to: screen)
     }
     override func toggleFullScreen(_ sender: Any?) {
-        if let sw = ShellWindows.shared, let entry = sw.entry(window: self), entry.kind == .visualizer {
-            sw.toggleFullScreen(entry)
+        // Always allow exiting native macOS full screen if a window entered it externally.
+        if styleMask.contains(.fullScreen) {
+            super.toggleFullScreen(sender)
+            return
+        }
+        if let sw = ShellWindows.shared, let entry = sw.entry(window: self) {
+            if entry.kind == .visualizer || entry.isBorderlessFullScreen {
+                sw.toggleFullScreen(entry)
+                return
+            }
+            if NSApp.windows.contains(where: { $0 !== self && $0.styleMask.contains(.fullScreen) }) {
+                RuntimeWatchdog.shared.logWindowEvent("blocked dual native full screen kind=\(entry.kind.key)")
+                sw.toggleFullScreen(entry)
+                return
+            }
+        } else if NSApp.windows.contains(where: { $0 !== self && $0.styleMask.contains(.fullScreen) }) {
+            RuntimeWatchdog.shared.logWindowEvent("blocked dual native full screen window=main")
+            if let screen = self.screen ?? NSScreen.main {
+                setFrame(screen.visibleFrame, display: true)
+            }
             return
         }
         super.toggleFullScreen(sender)

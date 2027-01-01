@@ -8,7 +8,7 @@ import Testing
 @testable import Summit
 
 @MainActor
-@Suite struct CompositorStabilityTests {
+@Suite(.serialized) struct CompositorStabilityTests {
     @Test func vizDrawableSizeCaps4KAndPreservesAspect() {
         let uhd = VizStageView.cappedDrawableSize(bounds: CGSize(width: 1920, height: 1080), scale: 2)
         #expect(uhd.width * uhd.height <= CGFloat(VizStageView.maxLivePixels))
@@ -218,6 +218,156 @@ import Testing
         #expect(text.contains("watchdog memory phys_mb=1024 peak_mb=2200"))
         #expect(!text.contains("phys_mb=1200"))
         #expect(!text.contains("phys_mb=1536"))
+    }
+
+    @Test func recordFrameTimingResetsAcrossRateTransitionsAndSleepGaps() {
+        let model = PerformModel.shared
+        // Start in idle at 8 Hz.
+        _ = model.recordFrameTiming(drawMs: 0.5, target: 10.0, interval: 1.0 / 8.0, rate: .idle, now: 10.0)
+        _ = model.recordFrameTiming(drawMs: 0.5, target: 10.125, interval: 1.0 / 8.0, rate: .idle, now: 10.125)
+        let beforeSwitch = model.lastPerf.hitches
+        // Transition idle (8 Hz) -> full (120 Hz): must NOT add ~14 fake dropped frames.
+        _ = model.recordFrameTiming(drawMs: 0.6, target: 10.25, interval: 1.0 / 120.0, rate: .full, now: 10.25)
+        // Simulate 1800 s hidden/sleep pause at 120 Hz: must NOT add ~215,999 fake dropped frames.
+        _ = model.recordFrameTiming(drawMs: 0.6, target: 1810.25, interval: 1.0 / 120.0, rate: .full, now: 1810.25)
+        // Real steady 120 Hz frame followed by a 3x frame gap (2 dropped frames).
+        let base = model.recordFrameTiming(drawMs: 0.5, target: 1810.25 + 1.0 / 120.0, interval: 1.0 / 120.0, rate: .full, now: 1810.25 + 1.0 / 120.0)
+        #expect(base == nil)
+        let afterGap = model.recordFrameTiming(drawMs: 0.7, target: 1810.25 + 4.0 / 120.0, interval: 1.0 / 120.0, rate: .full, now: 1811.30)
+        #expect(afterGap != nil)
+        #expect((afterGap?.hitches ?? -1) == beforeSwitch + 2)
+    }
+
+    @Test func metalDrawableBudgetCapsOversizedAndKeepsSmall() {
+        let sixK = MetalDrawableBudget.cappedSize(bounds: CGSize(width: 6016, height: 3384), scale: 1)
+        #expect(Int(sixK.width * sixK.height) <= MetalDrawableBudget.maxLivePixels)
+        #expect(abs((sixK.width / sixK.height) - (6016.0 / 3384.0)) < 0.01)
+
+        let ultra = MetalDrawableBudget.cappedSize(bounds: CGSize(width: 2560, height: 1080), scale: 2)
+        #expect(Int(ultra.width * ultra.height) <= MetalDrawableBudget.maxLivePixels)
+        #expect(abs((ultra.width / ultra.height) - (2560.0 / 1080.0)) < 0.01)
+
+        let small = MetalDrawableBudget.cappedSize(bounds: CGSize(width: 640, height: 480), scale: 2)
+        #expect(small == CGSize(width: 1280, height: 960))
+    }
+
+    @Test func watchdogDedicatedLogIdempotentVizStuckWaveGenericLinksAndGeneration() throws {
+        #expect(RuntimeWatchdog.defaultLogURL.lastPathComponent == "Summit-watchdog.log")
+
+        let fm = FileManager.default
+        let logURL = fm.temporaryDirectory
+            .appendingPathComponent("summit-wd-hardened-\(UUID().uuidString)")
+            .appendingPathComponent("Summit-watchdog.log")
+        defer { try? fm.removeItem(at: logURL.deletingLastPathComponent()) }
+
+        let wd = RuntimeWatchdog(logURL: logURL, stallThresholdMs: 500, pollIntervalMs: 50, displayLinkStallSec: 2.0, memoryPollIntervalSec: 30.0)
+
+        // Idempotent noteVizActive must not reset lastFrameAt when already active.
+        wd.noteVizActive(true, id: 42, now: 100.0)
+        wd.noteVizActive(true, id: 42, now: 102.0)
+        wd.pollOnce(now: 102.5, dispatchPing: false)
+
+        // GPU slow latency probe.
+        wd.noteVizGPU(ms: 88.0, id: 42, now: 103.0)
+
+        // Wave stuck-pending drawable and inflight skip streak.
+        wd.noteWaveDrawablePending(startedAt: 200.0)
+        wd.pollOnce(now: 202.5, dispatchPing: false)
+        wd.clearWaveDrawablePending()
+        for i in 0..<10 { wd.noteWaveInflightSkip(now: 210.0 + Double(i) * 0.01) }
+
+        // Generic sibling display-link stall & recovery.
+        wd.noteDisplayLinkActive("map", active: true, id: 7, now: 300.0)
+        wd.noteDisplayLinkActive("map", active: true, id: 7, now: 302.0)
+        wd.pollOnce(now: 302.5, dispatchPing: false)
+        wd.noteDisplayLinkFrame("map", id: 7, now: 303.0)
+
+        // Generation increments on start/stop to kill stale threads.
+        wd.start()
+        let g1 = wd.activeGenerationForTests
+        wd.stop()
+        let g2 = wd.activeGenerationForTests
+        wd.start()
+        let g3 = wd.activeGenerationForTests
+        wd.stop()
+        #expect(g1 > 0 && g2 > g1 && g3 > g2)
+
+        wd.flushForTests()
+        let text = try String(contentsOf: logURL, encoding: .utf8)
+        #expect(text.contains("watchdog viz display-link stalled elapsed=2500ms while active"))
+        #expect(text.contains("watchdog viz slow gpu=88ms id=42"))
+        #expect(text.contains("watchdog wave drawable stuck elapsed=2500ms"))
+        #expect(text.contains("watchdog wave inflight skip streak=10"))
+        #expect(text.contains("watchdog link(map) display-link stalled elapsed=2500ms while active"))
+        #expect(text.contains("watchdog link(map) display-link recovered after 3000ms"))
+    }
+
+    @Test func liveActivityGateUnifiesBackupSVPQueueAndPrewarm() {
+        let gate = LiveActivityGate.shared
+        let prevLive = gate.liveModeOn
+        let prevHeld = gate.playbackHeld
+        defer {
+            gate.setLiveMode(prevLive)
+            gate.setPlaybackHeld(prevHeld)
+        }
+        gate.setLiveMode(false)
+        gate.setPlaybackHeld(false)
+
+        var transitions: [Bool] = []
+        let obs = gate.addObserver { transitions.append($0) }
+        defer { gate.removeObserver(obs) }
+
+        #expect(!gate.isActive)
+        #expect(SVPQueue.shared.currentHold() == nil)
+
+        gate.setPlaybackHeld(true)
+        #expect(gate.isActive)
+        #expect(gate.activeReason == "playing")
+        #expect(SVPQueue.shared.currentHold() != nil)
+        #expect(transitions == [true])
+
+        // Second active source does not emit duplicate active transition.
+        gate.setLiveMode(true)
+        #expect(gate.activeReason == "live")
+        #expect(transitions == [true])
+
+        gate.setPlaybackHeld(false)
+        #expect(gate.isActive)
+        #expect(transitions == [true])
+
+        gate.setLiveMode(false)
+        #expect(!gate.isActive)
+        #expect(SVPQueue.shared.currentHold() == nil)
+        #expect(transitions == [true, false])
+    }
+
+    @Test func shellWindowsVisualizerOmitsFullScreenPrimaryAndReconcilesUnplug() {
+        let app = AppModel(snapshot: true)
+        let main = SummitWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                                styleMask: [.titled, .closable, .resizable],
+                                backing: .buffered, defer: false)
+        let prevShared = ShellWindows.shared
+        let sw = ShellWindows(model: app, main: main)
+        defer { ShellWindows.setSharedForTests(prevShared) }
+
+        let e = sw.open(.visualizer)
+        defer { sw.close(e) }
+        #expect(!e.window.collectionBehavior.contains(.fullScreenPrimary))
+
+        sw.enterBorderlessFullScreen(e)
+        #expect(e.isBorderlessFullScreen)
+        // Retained display with changed dimensions refits in place.
+        if let screen = NSScreen.main, let sid = screen.displayID {
+            let resized = NSRect(x: 0, y: 0, width: 1280, height: 720)
+            sw.reconcileDisplays([(id: sid, frame: resized)], fallbackVisibleFrame: resized)
+            #expect(e.isBorderlessFullScreen)
+            #expect(e.window.frame == resized)
+            // Disconnected display exits borderless full screen and clamps to fallback frame.
+            let fallback = NSRect(x: 0, y: 0, width: 1024, height: 768)
+            sw.reconcileDisplays([(id: sid &+ 9999, frame: fallback)], fallbackVisibleFrame: fallback)
+            #expect(!e.isBorderlessFullScreen)
+            #expect(e.window.frame.width <= fallback.width && e.window.frame.height <= fallback.height)
+        }
     }
 
     @Test func shellWindowsFullScreenAgainCompatibility() {

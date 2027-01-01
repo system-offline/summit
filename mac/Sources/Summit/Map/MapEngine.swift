@@ -430,7 +430,7 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
     func resize(sizePt s: CGSize, scale sc: CGFloat) {
         lock.lock()
         sizePt = SIMD2(Float(s.width), Float(s.height))
-        scale = Float(min(max(sc, 1), 3))
+        scale = Float(min(max(sc, 0.25), 3))
         let needFit = !fitted && count > 0
         lock.unlock()
         if needFit { fit(animate: false) }
@@ -567,7 +567,13 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
         kick()
     }
 
+    deinit {
+        RuntimeWatchdog.shared.noteDisplayLinkActive("map", active: false, id: UInt(bitPattern: ObjectIdentifier(self)))
+    }
+
     func detach() {
+        let id = UInt(bitPattern: ObjectIdentifier(self))
+        RuntimeWatchdog.shared.noteDisplayLinkActive("map", active: false, id: id)
         lock.lock()
         link?.isPaused = true; paused = true
         lock.unlock()
@@ -575,6 +581,8 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
 
     /// Something changed: make sure frames run.
     func kick() {
+        let id = UInt(bitPattern: ObjectIdentifier(self))
+        var woke = false
         lock.lock()
         if paused, !suspended, let link, layer != nil {
             paused = false
@@ -582,22 +590,27 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             link.isPaused = false
             stats.resume()
+            woke = true
         }
         lock.unlock()
+        if woke { RuntimeWatchdog.shared.noteDisplayLinkActive("map", active: true, id: id) }
     }
 
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+        let id = UInt(bitPattern: ObjectIdentifier(self))
         let t0 = CACurrentMediaTime()
+        RuntimeWatchdog.shared.noteDisplayLinkFrame("map", id: id, now: t0)
         let drawable = update.drawable
         let (moving, pulsing) = encodeFrame(into: drawable.texture, drawable: drawable, now: t0, target: update.targetPresentationTimestamp)
         stats.cpu(ms: (CACurrentMediaTime() - t0) * 1000)
+        var pausedNow = false
         lock.lock()
         if !moving && CACurrentMediaTime() > settleUntil {
             if pulsing {
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
                 stats.pause()
-            } else {
-                link.isPaused = true; paused = true
+            } else if !paused {
+                link.isPaused = true; paused = true; pausedNow = true
                 stats.pause()
             }
         } else if pulsing {
@@ -605,6 +618,7 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
             stats.resume()
         }
         lock.unlock()
+        if pausedNow { RuntimeWatchdog.shared.noteDisplayLinkActive("map", active: false, id: id) }
         if moving, let cb = onViewChange { DispatchQueue.main.async { MainActor.assumeIsolated { cb() } } }
     }
 

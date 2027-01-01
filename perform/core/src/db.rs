@@ -2,6 +2,7 @@
 //! writes in-process avoids SQLITE_BUSY), and a small pool of reader connections (WAL: readers never block the
 //! writer or each other).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,11 +31,18 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+struct BackupCancelState {
+    cancel_seq: u64,
+    next_id: u64,
+    handles: HashMap<u64, (u64, rusqlite::InterruptHandle)>,
+}
+
 pub struct Db {
     path: PathBuf,
     writer: Mutex<Connection>,
     readers: Mutex<Vec<Connection>>,
     readers_cv: Condvar,
+    backup_cancel: Mutex<BackupCancelState>,
 }
 
 const READERS: usize = 4;
@@ -78,6 +86,11 @@ impl Db {
             writer: Mutex::new(w),
             readers: Mutex::new(readers),
             readers_cv: Condvar::new(),
+            backup_cancel: Mutex::new(BackupCancelState {
+                cancel_seq: 0,
+                next_id: 1,
+                handles: HashMap::new(),
+            }),
         })
     }
 
@@ -121,11 +134,107 @@ impl Db {
     }
 
     /// A consistent copy of the database (backup before risky operations).
+    /// `seq == 0` is a manual backup that automatic live-set cancellation never interrupts.
+    /// `seq > 0` checks and registers a `rusqlite::InterruptHandle` atomically against
+    /// `cancel_backup_up_to(seq)` so cancellations that arrive before `VACUUM INTO` starts
+    /// are never lost (ADR-0013).
     pub fn backup_to(&self, dest: &Path) -> Result<()> {
-        self.read(|c| {
+        self.backup_to_seq(dest, 0)
+    }
+
+    pub fn backup_to_seq(&self, dest: &Path, seq: u64) -> Result<()> {
+        struct RemoveGuard<'a> {
+            state: &'a Mutex<BackupCancelState>,
+            id: u64,
+        }
+        impl Drop for RemoveGuard<'_> {
+            fn drop(&mut self) {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .handles
+                    .remove(&self.id);
+            }
+        }
+        let existed_before = dest.exists();
+        let res = self.read(|c| {
+            let _guard = if seq > 0 {
+                let mut st = self.backup_cancel.lock().unwrap_or_else(|e| e.into_inner());
+                if st.cancel_seq >= seq {
+                    return Err(crate::Error::Msg("backup cancelled".into()));
+                }
+                let id = st.next_id;
+                st.next_id = st.next_id.wrapping_add(1).max(1);
+                let handle = c.get_interrupt_handle();
+                st.handles.insert(id, (seq, handle));
+                Some(RemoveGuard {
+                    state: &self.backup_cancel,
+                    id,
+                })
+            } else {
+                None
+            };
             c.execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
             Ok(())
-        })
+        });
+        if res.is_err() && !existed_before {
+            let _ = std::fs::remove_file(dest);
+        }
+        res
+    }
+
+    /// Abort any active automatic backup whose sequence is `<= seq` (or all automatic backups if `seq == 0`),
+    /// and record `cancel_seq` so an in-flight start with `seq <= cancel_seq` exits before `VACUUM INTO`.
+    pub fn cancel_backup(&self) -> bool {
+        self.cancel_backup_up_to(0)
+    }
+
+    pub fn cancel_backup_up_to(&self, seq: u64) -> bool {
+        let mut st = self.backup_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        if seq > st.cancel_seq {
+            st.cancel_seq = seq;
+        }
+        let mut cancelled = false;
+        for (hseq, handle) in st.handles.values() {
+            if seq == 0 || *hseq <= seq {
+                handle.interrupt();
+                cancelled = true;
+            }
+        }
+        cancelled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_backup_pre_start_race_and_manual_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("core.db")).unwrap();
+        assert!(!db.cancel_backup());
+
+        // Pre-start cancel for seq=5 must prevent backup_to_seq(..., 5) from even creating dest.
+        assert!(!db.cancel_backup_up_to(5));
+        let skipped = dir.path().join("skipped.db");
+        let err = db.backup_to_seq(&skipped, 5).unwrap_err();
+        assert!(err.to_string().contains("cancelled"));
+        assert!(!skipped.exists());
+
+        // A newer automatic backup (seq=6) and manual backup (seq=0) still succeed.
+        let ok_auto = dir.path().join("auto6.db");
+        db.backup_to_seq(&ok_auto, 6).unwrap();
+        assert!(ok_auto.exists());
+
+        let ok_manual = dir.path().join("manual.db");
+        db.backup_to_seq(&ok_manual, 0).unwrap();
+        assert!(ok_manual.exists());
+
+        // Pre-existing dest must NOT be deleted when VACUUM INTO fails on existing path.
+        let err_existing = db.backup_to(&ok_manual);
+        assert!(err_existing.is_err());
+        assert!(ok_manual.exists());
     }
 }
 

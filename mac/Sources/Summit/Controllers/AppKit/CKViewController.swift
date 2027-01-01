@@ -157,12 +157,14 @@ extension ShellScreens {
         guard !shown, root.isHidden, let sup = root.superview, let top = sup.subviews.last, top !== root, !top.isHidden,
               top.frame.contains(root.frame), sup.subviews.firstIndex(of: root)! < sup.subviews.firstIndex(of: top)! else { return }
         let others = root.subviews.filter { v in !v.isHidden && !ps.contains { $0 === v } }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         others.forEach { $0.isHidden = true }
         root.isHidden = false
         root.displayIfNeeded()
-        CATransaction.flush()
         root.isHidden = true
         others.forEach { $0.isHidden = false }
+        CATransaction.commit()
     }
 
     /// `reveal` for the left column, only the rows that `pick` chooses (two passes of about half the column each).
@@ -232,7 +234,6 @@ extension ShellScreens {
             w.contentView?.layoutSubtreeIfNeeded(); lap("winLayout")
             w.displayIfNeeded(); lap("winDisplay")
             let n0 = PKKeptDraw.count
-            CATransaction.flush(); lap("flush")
             print("[ckshowdbg] \(Self.showMs.suffix(8)) kept \(PKKeptDraw.count - n0)")
         }
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in

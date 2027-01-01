@@ -56,6 +56,7 @@ final class ShellWindowEntry: Identifiable {
     var isBorderlessFullScreen = false
     @ObservationIgnored fileprivate var borderlessSavedFrame: NSRect?
     @ObservationIgnored fileprivate var borderlessSavedStyleMask: NSWindow.StyleMask?
+    @ObservationIgnored fileprivate var borderlessDisplayID: UInt32?
     @ObservationIgnored var window: SummitWindow!
     @ObservationIgnored var host: NSView!
     /// It was full screen on a display that isn't connected now: saved as it was, so it goes back there next time.
@@ -87,6 +88,7 @@ struct ShellWindowState: Codable, Equatable {
 final class ShellWindows {
     /// The app's window manager (set at launch; nil in tools that have no windows).
     static private(set) var shared: ShellWindows?
+    static func setSharedForTests(_ w: ShellWindows?) { shared = w }
 
     let model: AppModel
     @ObservationIgnored weak var main: NSWindow?
@@ -95,7 +97,7 @@ final class ShellWindows {
     private(set) var activeID: UUID?
     /// Content parked while its window is miniaturised (or the main window is closed): window -> host view.
     @ObservationIgnored private var parked: [ObjectIdentifier: (host: NSView, placeholder: NSView)] = [:]
-    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var watching: [ObjectIdentifier: [NSObjectProtocol]] = [:]
     @ObservationIgnored private var terminating = false
     @ObservationIgnored private var restoring = false
@@ -120,6 +122,14 @@ final class ShellWindows {
         observers.append(nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.terminating = true; self?.save() }
         })
+        observers.append(nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reconcileScreens() }
+        })
+    }
+
+    deinit {
+        let nc = NotificationCenter.default
+        for o in observers { nc.removeObserver(o) }
     }
 
     // MARK: queries
@@ -175,8 +185,8 @@ final class ShellWindows {
         w.minSize = NSSize(width: 480, height: 320)
         w.isReleasedWhenClosed = false
         w.tabbingMode = .disallowed
-        // Full screen on its own display (a projector / TV for the room), independently of the main window.
-        w.collectionBehavior = [.fullScreenPrimary, .managed]
+        // Detached visualizer stays on the normal desktop Space (no native Space trap, ADR-0013).
+        w.collectionBehavior = kind == .visualizer ? [.managed] : [.fullScreenPrimary, .managed]
         let d = ShellWindowDelegate(manager: self, entry: e)
         e.delegate = d
         w.delegate = d
@@ -223,6 +233,7 @@ final class ShellWindows {
         e.waiting = nil
         e.borderlessSavedFrame = w.frame
         e.borderlessSavedStyleMask = w.styleMask
+        e.borderlessDisplayID = target.displayID
         e.delegate?.preFullScreenFrame = w.frameDescriptor
         e.isBorderlessFullScreen = true
         e.isFullScreen = true
@@ -252,16 +263,63 @@ final class ShellWindows {
         if let prevResponder, prevResponder !== w { w.makeFirstResponder(prevResponder) }
         e.borderlessSavedFrame = nil
         e.borderlessSavedStyleMask = nil
+        e.borderlessDisplayID = nil
         e.delegate?.preFullScreenFrame = nil
         RuntimeWatchdog.shared.logWindowEvent("borderless-fs exit kind=\(e.kind.key) display=\(w.screen?.displayID ?? 0)")
         save()
     }
 
     func toggleFullScreen(_ e: ShellWindowEntry) {
-        if e.kind == .visualizer {
-            if e.isBorderlessFullScreen { exitBorderlessFullScreen(e) } else { enterBorderlessFullScreen(e) }
+        if e.window.styleMask.contains(.fullScreen) {
+            e.window.toggleFullScreen(nil)
+            return
+        }
+        if e.isBorderlessFullScreen {
+            exitBorderlessFullScreen(e)
+            return
+        }
+        if e.kind == .visualizer || NSApp.windows.contains(where: { $0 !== e.window && $0.styleMask.contains(.fullScreen) }) {
+            enterBorderlessFullScreen(e)
         } else {
             e.window.toggleFullScreen(nil)
+        }
+    }
+
+    /// Reconcile borderless full-screen windows when monitors are unplugged or resized (ADR-0013).
+    func reconcileScreens(_ screens: [NSScreen] = NSScreen.screens) {
+        let displays = screens.compactMap { s in s.displayID.map { (id: $0, frame: s.frame) } }
+        reconcileDisplays(displays, fallbackVisibleFrame: (NSScreen.main ?? screens.first)?.visibleFrame)
+    }
+
+    func reconcileDisplays(_ displays: [(id: UInt32, frame: NSRect)], fallbackVisibleFrame: NSRect?) {
+        guard !displays.isEmpty else { return }
+        for e in entries where e.isBorderlessFullScreen {
+            guard let w = e.window else { continue }
+            let matched = displays.first { d in
+                if let bid = e.borderlessDisplayID { return bid == d.id }
+                return d.frame.intersects(w.frame)
+            }
+            if let matched {
+                if w.frame != matched.frame {
+                    w.setFrame(matched.frame, display: true)
+                    RuntimeWatchdog.shared.logWindowEvent("borderless-fs-refit kind=\(e.kind.key) display=\(matched.id) \(Int(matched.frame.width))x\(Int(matched.frame.height))")
+                }
+            } else {
+                exitBorderlessFullScreen(e)
+                if let fallback = fallbackVisibleFrame {
+                    var r = w.frame
+                    r.size.width = min(r.width, fallback.width)
+                    r.size.height = min(r.height, fallback.height)
+                    r.origin.x = min(max(r.origin.x, fallback.minX), max(fallback.minX, fallback.maxX - r.width))
+                    r.origin.y = min(max(r.origin.y, fallback.minY), max(fallback.minY, fallback.maxY - r.height))
+                    w.setFrame(r, display: true)
+                }
+                if let main = NSApp.mainWindow, main !== w {
+                    w.order(.below, relativeTo: main.windowNumber)
+                }
+                save()
+                RuntimeWatchdog.shared.logWindowEvent("borderless-fs-reconciled display-removed kind=\(e.kind.key)")
+            }
         }
     }
 

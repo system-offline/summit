@@ -224,13 +224,16 @@ static void drain(void) {
     CFTimeInterval end = CACurrentMediaTime() + 0.0015;
     BOOL left = NO;
     drawingVeiled = YES;
-    for (CALayer *l in later.allObjects) {
-        if (CACurrentMediaTime() > end) { left = YES; break; }
-        [later removeObject:l];
-        [l setNeedsDisplay];
-        [l displayIfNeeded];
+    @try {
+        for (CALayer *l in later.allObjects) {
+            if (CACurrentMediaTime() > end) { left = YES; break; }
+            [later removeObject:l];
+            [l setNeedsDisplay];
+            [l displayIfNeeded];
+        }
+    } @finally {
+        drawingVeiled = NO;
     }
-    drawingVeiled = NO;
     if (left) drainAfter(0.01);
 }
 /// A screen was shown: what waited in it is drawn in this commit.
@@ -366,8 +369,11 @@ static void dismissOpenToolTips(void) {
 void SummitVeilDraw(NS_NOESCAPE void (^block)(void)) {
     BOOL was = drawingVeiled;
     drawingVeiled = YES;
-    block();
-    drawingVeiled = was;
+    @try {
+        block();
+    } @finally {
+        drawingVeiled = was;
+    }
 }
 NSDictionary<NSString *, NSNumber *> *SummitDrawnSinceLast(void) {
     if (!drawn) drawn = [NSMutableDictionary new];

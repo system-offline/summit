@@ -27,7 +27,7 @@
 - `PerformWaveGrab` guarantees `.jogTouch(down: false)` on mouse-up, `Esc`, window resign, or button-release watchdog so a deck never stays held.
 - No overview still renders occur during steady playback when cues, loops, and zoom do not change.
 - Practice Mode (`PracticeMode.shared.enabled`) hides `.zoom` scrolling lanes (waveform columns, beat grid, bar numbers, vocal bands, accent ticks, loop regions, track edges, dim overlay, cues, hot cues, slip shadow, and playhead) while keeping cached GPU mipmaps intact and keeping `.overview` full-track waveforms visible and working normally; toggling posts `PracticeMode.changedNotification` to redraw zoomed lanes immediately even when paused.
-- `PerformWaveLanesView.submit` reports slow drawable waits (`> 50 ms`) and consecutive nil drawables (`>= 5`) to `RuntimeWatchdog` (see `compositor-and-live-stability.md`, ADR-0013).
+- `PerformWaveLanesView.updateScale()` caps live Metal backing pixels via `MetalDrawableBudget.cappedSize`; `PerformWaveLanesView.submit` reports pending/stuck drawables, slow waits (`> 50 ms`), nil streaks (`>= 5`), and inflight skip streaks (`>= 10`) to `RuntimeWatchdog`; `PerformWaveClock` reports display-link lifecycle and frame probes (see `compositor-and-live-stability.md`, ADR-0013).
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ContractLatencyTests`

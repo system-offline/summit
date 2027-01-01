@@ -7,6 +7,9 @@ import SummitObjC
 @MainActor public final class RowStage: NSObject {
     /// On in the running app (`Prewarm.enabled`); off, rows draw at once, as snapshot tests expect.
     public static var live = false
+    /// Optional watchdog hooks wired by the app layer (`SummitUI` does not import `Summit`).
+    public static var onLinkState: (@MainActor (Bool, UInt) -> Void)?
+    public static var onLinkTick: (@MainActor (UInt) -> Void)?
     /// [r36] A control that changes a page: it answers in this frame, `work` runs in the next (at once when not live).
     /// Only the last of several quick picks runs.
     public final class Turn {
@@ -66,6 +69,7 @@ import SummitObjC
         let l = table.displayLink(target: self, selector: #selector(tick))
         l.add(to: .main, forMode: .common)
         link = l
+        Self.onLinkState?(true, UInt(bitPattern: ObjectIdentifier(self)))
     }
 
     /// True: the row waits for its turn. Never a row with nothing drawn yet.
@@ -86,12 +90,14 @@ import SummitObjC
         guard holding else { return }
         holding = false
         link?.invalidate(); link = nil
+        Self.onLinkState?(false, UInt(bitPattern: ObjectIdentifier(self)))
         let left = held.values
         held = [:]
         left.forEach { $0.displayNow() }
     }
 
     @objc private func tick() {
+        Self.onLinkTick?(UInt(bitPattern: ObjectIdentifier(self)))
         ticks += 1
         if let table, abs(table.visibleRect.minY - top) <= 0.5, table.window != nil { release() } else { finish(); return }
         if held.isEmpty, ticks >= 2 { finish() }

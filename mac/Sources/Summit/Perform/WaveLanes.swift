@@ -116,7 +116,7 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
     private func updateScale() {
         guard let l = metalLayer else { return }
         l.contentsScale = scale
-        let px = CGSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale))
+        let px = MetalDrawableBudget.cappedSize(bounds: bounds.size, scale: scale)
         if l.drawableSize != px { l.drawableSize = px }
     }
 
@@ -136,7 +136,12 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
         clock.release()
         guard changed || dirty else { return }
         let stats = PerformWaveStats.active, trace = PerformWaveTrace.active   // nil in the app
-        if state.inflight.wait(timeout: .now()) == .timedOut { stats?.skip(); dirty = true; return }
+        if state.inflight.wait(timeout: .now()) == .timedOut {
+            RuntimeWatchdog.shared.noteWaveInflightSkip()
+            stats?.skip()
+            dirty = true
+            return
+        }
         dirty = false
         nonisolated(unsafe) let layer = l
         let all = lanes()
@@ -185,9 +190,15 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
     }
 
     private func lanes() -> [WaveLane] {
-        let s = Float(scale)
+        // Match the capped Metal drawable backing scale so lanes never stretch or clip on 4K/5K/6K displays.
+        let effScale: Float
+        if let l = metalLayer, bounds.height > 0, l.drawableSize.height > 0 {
+            effScale = Float(l.drawableSize.height / bounds.height)
+        } else {
+            effScale = Float(scale)
+        }
         return slots.compactMap { x in
-            x.input.map { WaveLane(input: $0, y: Float(x.y) * s, height: Float(x.height) * s, version: x.version) }
+            x.input.map { WaveLane(input: $0, y: Float(x.y) * effScale, height: Float(x.height) * effScale, version: x.version) }
         }
     }
 
@@ -203,7 +214,10 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
         st.queue.async {
             let started = stats == nil ? 0 : CACurrentMediaTime()
             let asked = CACurrentMediaTime()
-            guard let drawable = layer.nextDrawable() else {
+            RuntimeWatchdog.shared.noteWaveDrawablePending(startedAt: asked)
+            let drawable = layer.nextDrawable()
+            RuntimeWatchdog.shared.clearWaveDrawablePending()
+            guard let drawable else {
                 RuntimeWatchdog.shared.noteWaveDrawableNil(now: CACurrentMediaTime())
                 st.inflight.signal()
                 return

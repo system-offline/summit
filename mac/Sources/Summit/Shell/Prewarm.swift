@@ -193,12 +193,16 @@ import QuartzCore
     }
     private static let target = Target()
 
-    private static func kick() {
-        guard enabled, !queue.isEmpty, let clock, clock.window != nil else { return }
+    /// Wired by AppModel to `LiveActivityGate.shared.isActive` so idle prewarm yields during live sets.
+    static var isLiveHeld: @MainActor () -> Bool = { false }
+
+    static func kick() {
+        guard enabled, !isLiveHeld(), !queue.isEmpty, let clock, clock.window != nil else { return }
         if link == nil {
             let l = clock.displayLink(target: target, selector: #selector(Target.tick(_:)))
             l.add(to: .main, forMode: .default)
             link = l
+            RuntimeWatchdog.shared.noteDisplayLinkActive("prewarm", active: true)
         }
         if timer == nil {
             let t = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in MainActor.assumeIsolated { Prewarm.timerTick() } }
@@ -209,10 +213,12 @@ import QuartzCore
     private static func stop() {
         link?.invalidate(); link = nil
         timer?.invalidate(); timer = nil
+        RuntimeWatchdog.shared.noteDisplayLinkActive("prewarm", active: false)
     }
 
     private static func linkTick(_ l: CADisplayLink) {
         lastTick = CACurrentMediaTime()
+        RuntimeWatchdog.shared.noteDisplayLinkFrame("prewarm", now: lastTick)
         deadline = l.targetTimestamp
         runOne()
     }
@@ -226,6 +232,7 @@ import QuartzCore
 
     private static func runOne() {
         guard enabled, let clock, clock.window != nil else { stop(); return }
+        guard !isLiveHeld() else { stop(); return }
         guard !queue.isEmpty else { stop(); return }
         let now = CACurrentMediaTime()
         guard let started, now - started >= startDelay else { return }

@@ -68,6 +68,30 @@ strip_code_comments() {
   ' "$1"
 }
 
+parse_scope_entries() {
+  awk '
+    /^## Scope$/ { in_sec=1; next }
+    /^## / { in_sec=0 }
+    in_sec && /^- `/ {
+      line=$0
+      sub(/^- `/, "", line)
+      sub(/`.*$/, "", line)
+      print line
+    }
+  ' "$1"
+}
+
+# BSD-safe prefix check (drains stdin without early exit to avoid SIGPIPE under pipefail).
+list_matches_scope() {
+  local rel="$1"
+  local list="$2"
+  if [[ "$rel" == */ ]]; then
+    PFX="$rel" awk 'BEGIN { pfx = ENVIRON["PFX"]; found = 0 } index($0, pfx) == 1 { found = 1 } END { exit !found }' <<< "$list"
+  else
+    NEEDLE="$rel" awk 'BEGIN { needle = ENVIRON["NEEDLE"]; found = 0 } $0 == needle { found = 1 } END { exit !found }' <<< "$list"
+  fi
+}
+
 [ -d "$CONTRACTS_DIR" ] || { fail "missing $CONTRACTS_DIR"; exit 1; }
 [ -d "$ADR_DIR" ] || { fail "missing $ADR_DIR"; exit 1; }
 
@@ -80,6 +104,9 @@ REQUIRED_HEADINGS=(
   "## Invariants"
   "## Fitness Test"
 )
+
+ALL_SCOPED_FILES=""
+ALL_SCOPED_DIRS=""
 
 for md in "$CONTRACTS_DIR"/*.md; do
   [ -e "$md" ] || continue
@@ -94,6 +121,30 @@ for md in "$CONTRACTS_DIR"/*.md; do
     fi
   done
 
+  scope_entries="$(parse_scope_entries "$md")"
+  while IFS= read -r rel; do
+    [ -z "$rel" ] && continue
+    case "$rel" in
+      *\**|*\?*|*\[*)
+        fail "$base contains unsupported glob syntax in Scope: $rel"
+        continue
+        ;;
+    esac
+    if [[ "$rel" == */ ]]; then
+      if [ ! -d "$ROOT/$rel" ]; then
+        fail "$base lists missing scope directory: $rel"
+      else
+        ALL_SCOPED_DIRS="${ALL_SCOPED_DIRS}${rel}"$'\n'
+      fi
+    else
+      if [ ! -f "$ROOT/$rel" ]; then
+        fail "$base lists missing scope file: $rel"
+      else
+        ALL_SCOPED_FILES="${ALL_SCOPED_FILES}${rel}"$'\n'
+      fi
+    fi
+  done <<< "$scope_entries"
+
   latency_block="$(awk '
     /^## Latency Class$/ { in_sec=1; next }
     /^## / { in_sec=0 }
@@ -101,24 +152,24 @@ for md in "$CONTRACTS_DIR"/*.md; do
   ' "$md")"
 
   if printf '%s\n' "$latency_block" | grep -qi "musical"; then
-    scope_files="$(awk '
-      /^## Scope$/ { in_sec=1; next }
-      /^## / { in_sec=0 }
-      in_sec && /^- `/ {
-        line=$0
-        sub(/^- `/, "", line)
-        sub(/`.*$/, "", line)
-        print line
-      }
-    ' "$md")"
+    expanded_files=""
+    while IFS= read -r rel; do
+      [ -z "$rel" ] && continue
+      if [[ "$rel" == */ ]]; then
+        [ -d "$ROOT/$rel" ] || continue
+        while IFS= read -r fpath; do
+          [ -z "$fpath" ] && continue
+          expanded_files="${expanded_files}${fpath#"$ROOT/"}"$'\n'
+        done < <(find "$ROOT/$rel" -type f \( -name '*.swift' -o -name '*.rs' -o -name '*.m' \) | sort)
+      else
+        [ -f "$ROOT/$rel" ] && expanded_files="${expanded_files}${rel}"$'\n'
+      fi
+    done <<< "$scope_entries"
 
     while IFS= read -r rel; do
       [ -z "$rel" ] && continue
       file="$ROOT/$rel"
-      if [ ! -f "$file" ]; then
-        fail "$base lists missing scope file: $rel"
-        continue
-      fi
+      [ -f "$file" ] || continue
 
       while IFS= read -r hit; do
         [ -z "$hit" ] && continue
@@ -138,9 +189,26 @@ for md in "$CONTRACTS_DIR"/*.md; do
           fi
         done
       done < <(grep -nE '\b(Timer\(|Timer\.scheduledTimer|Task\.sleep|asyncAfter|ShellRunLoop\.after)' "$file" || true)
-    done <<< "$scope_files"
+    done <<< "$expanded_files"
   fi
 done
+
+is_contracted() {
+  local rel="$1"
+  if [ -n "$ALL_SCOPED_FILES" ] && list_matches_scope "$rel" "$ALL_SCOPED_FILES"; then
+    return 0
+  fi
+  if [ -n "$ALL_SCOPED_DIRS" ]; then
+    local dir
+    while IFS= read -r dir; do
+      [ -z "$dir" ] && continue
+      case "$rel" in
+        "$dir"*) return 0 ;;
+      esac
+    done <<< "$ALL_SCOPED_DIRS"
+  fi
+  return 1
+}
 
 PK_CONTROLS="$ROOT/mac/Sources/Summit/Perform/AppKit/PKControls.swift"
 if [ -f "$PK_CONTROLS" ]; then
@@ -201,6 +269,7 @@ else
 fi
 
 # Extract a Swift function body starting at a regex signature line (brace-balanced, comments stripped).
+# Drains full stdin without early exit so large files never trigger SIGPIPE under set -euo pipefail.
 extract_swift_func() {
   local file="$1"
   local sig="$2"
@@ -241,16 +310,6 @@ else
   fail "missing $PERFORM_MODEL for ADR-0013 renderAll check"
 fi
 
-VIZ_STAGE="$ROOT/mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift"
-if [ -f "$VIZ_STAGE" ]; then
-  UPDATE_SIZE="$(extract_swift_func "$VIZ_STAGE" 'func[[:space:]]+updateSize\(')"
-  if [ -z "$UPDATE_SIZE" ] || grep -q '__UNCLOSED_FUNC__' <<< "$UPDATE_SIZE" || ! grep -q 'cappedDrawableSize(' <<< "$UPDATE_SIZE"; then
-    fail "VizStageView.updateSize() must cap live Metal drawable pixels via cappedDrawableSize (ADR-0013)"
-  fi
-else
-  fail "missing $VIZ_STAGE for ADR-0013 cappedDrawableSize check"
-fi
-
 CORE_MODEL="$ROOT/mac/Sources/SummitCoreKit/CoreModel.swift"
 if [ -f "$CORE_MODEL" ]; then
   BACKUP_FN="$(extract_swift_func "$CORE_MODEL" 'func[[:space:]]+backupIfDue\(')"
@@ -273,6 +332,92 @@ if [ -f "$SHELL_WINDOWS" ]; then
   fi
 else
   fail "missing $SHELL_WINDOWS for ADR-0013 full-screen check"
+fi
+
+# Repo-wide OS-resource ownership + allowlisted ADR-0013 hazard scans (comment-stripped).
+PROD_FILES=()
+if [ -d "$ROOT/mac/Sources" ]; then
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    PROD_FILES+=("$f")
+  done < <(find "$ROOT/mac/Sources" -type f \( -name '*.swift' -o -name '*.m' \) | sort)
+fi
+if [ -d "$ROOT/perform" ]; then
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    PROD_FILES+=("$f")
+  done < <(find "$ROOT/perform" -path '*/target/*' -prune -o -path '*/src/*.rs' -type f -print | sort)
+fi
+
+if [ "${#PROD_FILES[@]}" -gt 0 ]; then
+  HAZARD_RE='CAMetalLayer|CAMetalDisplayLink|CADisplayLink|CATransaction\.flush|toggleFullScreen|fullScreenPrimary|method_exchangeImplementations|method_setImplementation|VACUUM[[:space:]]+INTO|\.drawableSize[[:space:]]*=|displayLink\(target:|"db\.backup"'
+  for abs in "${PROD_FILES[@]}"; do
+    rel="${abs#"$ROOT/"}"
+    case "$rel" in
+      */Tests/*|*/UITest/*|mac/Sources/Summit/App/Snapshot.swift) continue ;;
+    esac
+    # Fast raw pre-filter avoids spawning awk on unrelated files.
+    if ! grep -qE "$HAZARD_RE" "$abs"; then
+      continue
+    fi
+    stripped="$(strip_code_comments "$abs")"
+
+    # Gap #2: any production file touching sensitive OS resources must belong to a contract scope.
+    if grep -qE 'CAMetalLayer|CAMetalDisplayLink|CADisplayLink|CATransaction\.flush|toggleFullScreen|fullScreenPrimary|method_exchangeImplementations|method_setImplementation|VACUUM[[:space:]]+INTO' <<< "$stripped"; then
+      if ! is_contracted "$rel"; then
+        fail "OS-resource file $rel is not covered by any docs/contracts/*.md Scope (ADR-0013)"
+      fi
+    fi
+
+    # Gap #3a: live Metal drawableSize assignments must route through a pixel-cap helper.
+    if grep -qE '\.drawableSize[[:space:]]*=' <<< "$stripped"; then
+      if ! grep -qE '(MetalDrawableBudget\.cappedSize|cappedDrawableSize)\(' <<< "$stripped"; then
+        fail "$rel assigns .drawableSize without MetalDrawableBudget.cappedSize / cappedDrawableSize (ADR-0013)"
+      fi
+    fi
+
+    # Gap #3b: ban toggleFullScreen( and .fullScreenPrimary outside explicit allowlist (delegating via ShellWindows.shared?.toggleFullScreen is allowed).
+    fs_hits="$(grep -E 'toggleFullScreen[[:space:]]*\(|\.fullScreenPrimary\b' <<< "$stripped" | grep -vF 'ShellWindows.shared?.toggleFullScreen(' || true)"
+    if [ -n "$fs_hits" ]; then
+      case "$rel" in
+        mac/Sources/Summit/App/AppDelegate.swift|\
+        mac/Sources/Summit/App/MainMenu.swift|\
+        mac/Sources/Summit/Shell/ShellWindows.swift) ;;
+        *) fail "$rel uses banned toggleFullScreen( or .fullScreenPrimary outside windowing allowlist (ADR-0013)" ;;
+      esac
+    fi
+
+    # Gap #3c: ban CATransaction.flush() in production UI outside Snapshot/UITest allowlist.
+    if grep -qE 'CATransaction\.flush[[:space:]]*\(' <<< "$stripped"; then
+      case "$rel" in
+        mac/Sources/Summit/App/Snapshot.swift|\
+        mac/Sources/Summit/UITest/UITestFlows.swift) ;;
+        *) fail "$rel calls banned CATransaction.flush() in production UI (ADR-0013)" ;;
+      esac
+    fi
+
+    # Gap #3d: every file creating a CAMetalDisplayLink or CADisplayLink must wire watchdog probes.
+    if grep -qE 'CAMetalDisplayLink\(|displayLink\(target:' <<< "$stripped"; then
+      if ! grep -qE 'RuntimeWatchdog|onLinkState|onHidden' <<< "$stripped"; then
+        fail "$rel creates a display link without RuntimeWatchdog / onLinkState / onHidden probe (ADR-0013)"
+      fi
+    fi
+
+    # Gap #3e: VACUUM INTO in Rust must wire get_interrupt_handle / cancel_backup.
+    if [[ "$rel" == perform/*.rs ]] && grep -qE 'VACUUM[[:space:]]+INTO' <<< "$stripped"; then
+      if ! grep -qE 'get_interrupt_handle|cancel_backup' <<< "$stripped"; then
+        fail "$rel runs VACUUM INTO without get_interrupt_handle / cancel_backup cancellation (ADR-0013)"
+      fi
+    fi
+
+    # Gap #3f: "db.backup" calls in Swift are allowed only in CoreModel.swift.
+    if [[ "$rel" == mac/Sources/*.swift ]] && grep -qE '"db\.backup"' <<< "$stripped"; then
+      case "$rel" in
+        mac/Sources/SummitCoreKit/CoreModel.swift) ;;
+        *) fail "$rel calls db.backup outside CoreModel.swift live-gated owner (ADR-0013)" ;;
+      esac
+    fi
+  done
 fi
 
 # Optional code-to-contract coupling check (--diff <ref> or --staged).
@@ -321,22 +466,13 @@ EOF
       if printf '%s\n' "$CHANGED" | grep -Fxq "$doc_rel"; then
         continue
       fi
-      scope_files="$(awk '
-        /^## Scope$/ { in_sec=1; next }
-        /^## / { in_sec=0 }
-        in_sec && /^- `/ {
-          line=$0
-          sub(/^- `/, "", line)
-          sub(/`.*$/, "", line)
-          print line
-        }
-      ' "$md")"
+      scope_entries="$(parse_scope_entries "$md")"
       while IFS= read -r rel; do
         [ -z "$rel" ] && continue
-        if printf '%s\n' "$REQUIRE_CHECK" | grep -Fxq "$rel"; then
+        if list_matches_scope "$rel" "$REQUIRE_CHECK"; then
           fail "scoped file $rel changed without updating $doc_rel (add [no-contract-change] to that commit's message to override)"
         fi
-      done <<< "$scope_files"
+      done <<< "$scope_entries"
     done
   fi
 fi

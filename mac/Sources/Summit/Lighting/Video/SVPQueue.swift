@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Observation
+import SummitCoreKit
 import SummitKit
 import SummitUI
 
@@ -182,10 +183,11 @@ final class SVPQueue {
 
     // MARK: gate
 
-    /// Live mode or a playing deck holds rendering back (the gig comes first).
+    /// Live mode or a playing deck (including its 20 s hold cooldown) holds rendering back via LiveActivityGate (ADR-0013).
     func currentHold() -> String? {
-        if LiveMode.shared.isOn { return SVPS.holdLive }
-        if PerformModel.shared.decks.contains(where: \.playing) { return SVPS.holdDecks }
+        let gate = LiveActivityGate.shared
+        if gate.liveModeOn { return SVPS.holdLive }
+        if gate.playbackHeld { return SVPS.holdDecks }
         return nil
     }
 

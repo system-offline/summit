@@ -99,6 +99,7 @@ pub const METHODS: &[&str] = &[
     "changes.since",
     "legacy.import",
     "db.backup",
+    "db.backup.cancel",
     "db.report",
     "settings.get",
     "settings.set",
@@ -519,10 +520,17 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
         }
         // ---------------------------------------------------------------- database upkeep
         "db.backup" => {
-            // {path}: a consistent copy (VACUUM INTO) at path, which must not exist yet.
+            // {path, seq?}: a consistent copy (VACUUM INTO) at path, which must not exist yet.
+            // seq > 0 tags an automatic backup so db.backup.cancel(seq) can abort it race-free.
             let path: String = arg(p, "path")?;
-            db.backup_to(std::path::Path::new(&path))?;
+            let seq: u64 = opt(p, "seq")?.unwrap_or(0);
+            db.backup_to_seq(std::path::Path::new(&path), seq)?;
             json!(true)
+        }
+        "db.backup.cancel" => {
+            // {seq?}: abort active automatic VACUUM INTO backup(s) with handle seq <= seq (ADR-0013).
+            let seq: u64 = opt(p, "seq")?.unwrap_or(0);
+            json!({ "cancelled": db.cancel_backup_up_to(seq) })
         }
         "db.report" => db.read(compat::report)?,
         "settings.get" => {

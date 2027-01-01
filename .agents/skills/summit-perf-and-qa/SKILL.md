@@ -65,7 +65,8 @@ UIFUZZ_SCREENS=perform,lighting ~/summit-wt/.bin/heavy scripts/uifuzz.sh --filte
 ~/summit-wt/.bin/heavy scripts/launch-gate.sh --scratch-path .build-<name>
 ```
 
-- **Visible-window proofs** (`SUMMIT_VISIBLE_UIQA=1` for `ZeroLagProofTests` or `WaveSmoothTests`) display a window over the user's screen — run deliberately and warn the user first, never silently inside a background worker.
+- **Headless single-display QA is not compositor proof:** Passing headless runs (`SUMMIT_WINDOWED=1`, `FrameDriver.useTimer = true`) never exercise multi-display `WindowServer` commit load, 4K Metal drawable bandwidth, or dual-Space transitions. Never cite headless QA passes as proof of multi-display compositor stability. Require live multi-window `WindowServer`/drawable/memory measurements (or the opt-in compositor soak harness with `SUMMIT_COMPOSITOR_SOAK=1`) or explicitly disclose that compositor soak is unverified.
+- **Visible-window proofs** (`SUMMIT_VISIBLE_UIQA=1` for `ZeroLagProofTests` or `WaveSmoothTests`, `SUMMIT_COMPOSITOR_SOAK=1` for `CompositorSoakTests`) display a window over the user's screen — run deliberately and warn the user first, never silently inside a background worker.
 - Check `uptime` (load < 8) before running any timing gate.
 - Every new UI QA test must wrap its body in `SharedStateGate.run { ... }`, close hosts (`defer { h.close() }`), live in `@Suite(.serialized)` under `extension UIQA`, and never touch real user data (see `mac/TESTING.md`).
 
@@ -84,10 +85,14 @@ Test at full-screen sizes: **1512×982 first**, then **1512×945** (plus help la
 
 ## 5. Memory Footprint Check
 
-On this 24 GB Mac, treat Summit's memory footprint after analysis/stems as a first-class metric:
+> **Safety rule:** Never run `sample`, `footprint`, or `vmmap` against any Summit PID while audio is playing or a gig set may be active. Those tools suspend the Mach task, stalling the real-time CoreAudio callback and causing audible dropouts. Run them only when audio is confirmed idle or against an isolated silent scratch process.
+
+On this 24 GB Mac, treat Summit's current and peak memory footprint after analysis/stems as a first-class metric:
 
 ```sh
-footprint <pid>
+footprint <idle-pid>
 ```
+
+Inspect **peak vs current `phys_footprint`** and the top dirty categories (`IOAccelerator`, `MALLOC_LARGE`, `IOSurface`). Whenever current or peak footprint exceeds budget (or `IOAccelerator` / `MALLOC_LARGE` spikes unexpectedly), run follow-up attribution while audio is idle (`vmmap --summary <idle-pid>` or Instruments Allocations / Metal System Trace) rather than recording an unattributed number.
 
 Also inspect local telemetry in `~/Library/Application Support/Summit/telemetry/` before performance rounds (read-only, never uploaded).

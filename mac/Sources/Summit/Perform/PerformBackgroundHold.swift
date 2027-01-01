@@ -43,6 +43,7 @@ final class PerformBackgroundHold {
         resumeTask?.cancel()
         resumeTask = nil
         held = false
+        LiveActivityGate.shared.setPlaybackHeld(false)
         if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
         Stems.setHeld(false)
     }
@@ -53,6 +54,7 @@ final class PerformBackgroundHold {
 
     private func send(_ on: Bool) {
         held = on
+        LiveActivityGate.shared.setPlaybackHeld(on)
         if on, awake == nil {
             awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Summit: a deck is playing")
         } else if !on, let a = awake {
@@ -62,9 +64,6 @@ final class PerformBackgroundHold {
         onSend?(on)
         // [perflib] Background stem separation (GPU + CPU) waits too; a deck's own Prepare stems still runs.
         Stems.setHeld(on)
-        if !on && !LiveMode.shared.isOn {
-            LiveMode.shared.core?.runDeferredBackupIfNeeded()
-        }
         guard let c = core else { return }
         let json = on ? #"{"on": true, "reason": "playing"}"# : #"{"on": false}"#
         Task.detached(priority: .userInitiated) { _ = try? c.callRaw("analysis.pause", json) }

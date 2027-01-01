@@ -31,7 +31,7 @@
 - `RowStage.Turn.next` paces page-changing control actions by `9` ms (`0.009` s) on `RunLoop.main` `.common` mode when `RowStage.live` is true, coalescing rapid picks so only the latest executes (`ADR-0011`).
 - `BrowseModel.startJob` enforces a `9` ms floor (`0.009 - elapsed`) via `ShellRunLoop.after` when `RowStage.live` is true so fast results (Liked) do not land in the same frame that echoes a typed keystroke (`ADR-0011`).
 - `LibSongsPane.swapRows` stages veiled spare-table row draws via `RowStage.drawVeiled` (`count = 8` rows per step) at `0.009` s intervals before swapping tables so Added-column transitions never stall one frame (`ADR-0011`).
-- `RowStage` holds at most `perFrame = 8` row redraws per display-link tick when `>= minRows` (`16`) visible rows change at once, flushing immediately on scroll.
+- `RowStage` holds at most `perFrame = 8` row redraws per display-link tick when `>= minRows` (`16`) visible rows change at once, flushing immediately on scroll, and exposes `onLinkState` / `onLinkTick` hooks wired to `RuntimeWatchdog` by `AppModel` (`ADR-0013`).
 - `RowTips` defers tracking-area updates until `0.3` s of quiet in `.default` run-loop mode.
 - `TagStore.filter(_:_:)` memoizes `TagGroup` evaluation per distinct tag `Set<Int>` when `group` is active and short-circuits immediately when `!f.isActive` (`ADR-0011`).
 - `PlayerStore.headroomDb` defaults to `-6.0` dB with `-11 LUFS` auto-gain, matching Perform output loudness (`ADR-0001`), and `heldBack` keeps Library silent whenever Perform decks own the speakers.

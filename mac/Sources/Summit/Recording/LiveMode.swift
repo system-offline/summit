@@ -20,12 +20,26 @@ final class LiveMode {
 
     @ObservationIgnored private var assertion: IOPMAssertionID = 0
     @ObservationIgnored private var activity: NSObjectProtocol?
+    @ObservationIgnored private var gateObserverID: UUID?
     @ObservationIgnored weak var core: CoreModel?
     @ObservationIgnored weak var toasts: ToastCenter?
 
     func attach(core: CoreModel?, toasts: ToastCenter?) {
+        if let id = gateObserverID {
+            LiveActivityGate.shared.removeObserver(id)
+            gateObserverID = nil
+        }
         self.core = core
         self.toasts = toasts
+        if let core {
+            gateObserverID = LiveActivityGate.shared.addObserver { [weak core] active in
+                if active {
+                    core?.cancelInFlightBackupIfNeeded()
+                } else {
+                    core?.runDeferredBackupIfNeeded()
+                }
+            }
+        }
     }
 
     func toggle() { set(!isOn) }
@@ -35,9 +49,7 @@ final class LiveMode {
         if on { enter() } else { exit() }
         isOn = on
         UserDefaults.standard.set(on, forKey: "live.on")
-        if !on && !PerformBackgroundHold.shared.held {
-            core?.runDeferredBackupIfNeeded()
-        }
+        LiveActivityGate.shared.setLiveMode(on)
         if announce { toasts?.show(on ? RecS.liveOn : RecS.liveOff) }
         GigWatch.shared.liveChanged(on)   // [swshell] the pre-gig check once, then power and controller while live
         SessionGuard.shared.saveSoon()

@@ -3,49 +3,75 @@
 ## Scope
 - `mac/Sources/Summit/App/AppDelegate.swift`
 - `mac/Sources/Summit/App/AppModel.swift`
+- `mac/Sources/Summit/App/MainMenu.swift`
+- `mac/Sources/Summit/App/MetalDrawableBudget.swift`
 - `mac/Sources/Summit/App/RuntimeWatchdog.swift`
+- `mac/Sources/Summit/Controllers/AppKit/CKViewController.swift`
 - `mac/Sources/Summit/Lighting/LightDeckStrip.swift`
+- `mac/Sources/Summit/Lighting/Video/SVPQueue.swift`
+- `mac/Sources/Summit/Lighting/Visualizer/VizRenderer.swift`
+- `mac/Sources/Summit/Lighting/Visualizer/VizStageScreen.swift`
 - `mac/Sources/Summit/Lighting/Visualizer/VizStageView.swift`
+- `mac/Sources/Summit/Perform/PerformBackgroundHold.swift`
+- `mac/Sources/Summit/Perform/PerformModel.swift`
+- `mac/Sources/Summit/Perform/AppKit/PKScreenView.swift`
+- `mac/Sources/Summit/Perform/WaveClock.swift`
+- `mac/Sources/Summit/Perform/WaveLanes.swift`
 - `mac/Sources/Summit/Recording/LiveMode.swift`
+- `mac/Sources/Summit/Shell/Prewarm.swift`
 - `mac/Sources/Summit/Shell/ShellDetached.swift`
 - `mac/Sources/Summit/Shell/ShellWindows.swift`
+- `mac/Sources/Summit/Shell/VeiledDrops.swift`
 - `mac/Sources/SummitCoreKit/CoreModel.swift`
+- `mac/Sources/SummitCoreKit/LiveActivityGate.swift`
+- `mac/Sources/SummitObjC/SummitObjC.m`
+- `mac/Sources/SummitUI/FlatSearchBox.swift`
+- `mac/Sources/SummitUI/RowStage.swift`
 - `mac/Sources/PerformEngine/FrameDriver.swift`
+- `perform/core/src/api.rs`
+- `perform/core/src/db.rs`
 
 ## Inputs
-- `PerformModel.renderAll()` frame-loop ticks calling `PerformFrameSink`s.
-- `VizStageView` bounds, backing scale factor, and `CAMetalDisplayLink` encode durations.
-- `PerformWaveLanesView` drawable wait times and nil-drawable outcomes.
-- Window launch, detached `.visualizer` restore, `Esc` / `⌃⌘F` shortcuts, and `NSApplication.didChangeScreenParametersNotification`.
-- `CoreModel.backupIfDue(force:)` schedule checks gated by `PerformBackgroundHold` and `LiveMode`.
+- `PerformModel.renderAll()` frame-loop ticks calling `PerformFrameSink`s and `FrameDriver` interval/rate transitions.
+- Live Metal drawable bounds and backing scale factors across `VizStageView`, `MapCanvasView`, and `PerformWaveLanesView`.
+- `VizRenderer` CPU encode and GPU `addCompletedHandler` durations; `PerformWaveLanesView` drawable pending/wait/nil/inflight-skip events.
+- Window launch, detached `.visualizer` restore, `Esc` / `⌃⌘F` / `View › Enter Full Screen`, and `NSApplication.didChangeScreenParametersNotification`.
+- `LiveActivityGate` transitions from `LiveMode` and `PerformBackgroundHold` gating `CoreModel.backupIfDue(force:)`, `SVPQueue`, and `Prewarm`.
 
 ## Outputs
-- One coalesced CoreAnimation commit per `PerformModel.renderAll()` frame tick.
+- One coalesced CoreAnimation commit per `PerformModel.renderAll()` frame tick and zero production `CATransaction.flush()` calls.
 - Per-cell diffed `LightRigStripView` layer updates with `layerMutations` counter.
-- Aspect-preserving capped `VizStageView` live Metal drawable size (`<= 2,073,600` px).
-- Maximized-on-desktop main launch window and borderless normal-Space full screen for detached `.visualizer` windows.
-- Deferred automatic SQLite backups while decks play or Live Mode is active.
-- Rotating `diag: watchdog ...` lines in `~/Library/Logs/Summit-diag.log` (4 MiB cap).
+- Aspect-preserving capped live Metal drawable size (`<= 2,073,600` px) via `MetalDrawableBudget.cappedSize` across `VizStageView`, `MapCanvasView`, and `PerformWaveLanesView`.
+- Normal-Space maximized launch window, borderless normal-Space detached `.visualizer` full screen (with no `.fullScreenPrimary` and no dual native Full Screen Spaces), and unplug reconciliation.
+- Deferred and interruptible automatic SQLite backups (`VACUUM INTO` via `rusqlite::InterruptHandle` + `"db.backup.cancel"`) while `LiveActivityGate.shared.isActive`.
+- Accurate `PerformModel.recordFrameTiming(...)` FPS and dropped-frame counters unaffected by occlusion pauses, sleep discontinuities, or `FrameDriver.Rate` transitions.
+- Dedicated rotating `diag: watchdog ...` lines in `~/Library/Logs/Summit-watchdog.log` (4 MiB cap).
 
 ## Threading
-- AppKit window, `CALayer`, and `CoreModel` orchestration run on `@MainActor`.
-- `RuntimeWatchdog` runs its poll loop on a dedicated `.utility`-QoS thread (`summit.watchdog`) using constant-time `NSLock` state updates and dispatches all file I/O and 4 MiB rotation asynchronously onto a serial `.utility`-QoS queue (`summit.watchdog.io`) so render and main threads never block on disk.
-- Automatic backups run on `Task.detached(priority: .background)` only when not deferred (or when `force == true`).
+- AppKit window, `CALayer`, `LiveActivityGate`, and `CoreModel` orchestration run on `@MainActor`.
+- `RuntimeWatchdog` runs its generation-guarded poll loop on a `.utility`-QoS thread (`summit.watchdog`) using constant-time `NSLock` state updates, queries CoreGraphics display topology off-main, and dispatches all file I/O and 4 MiB rotation asynchronously onto a serial `.utility`-QoS queue (`summit.watchdog.io`).
+- Automatic backups run on `Task.detached(priority: .background)` when `LiveActivityGate` is idle; `"db.backup.cancel"` interrupts an active reader handle lock-safely via `rusqlite::InterruptHandle`.
 
 ## Latency Class
-- `ui (<100 ms)` for window sizing, borderless full-screen toggles, and `LightRigStripView` updates.
-- `background` for `RuntimeWatchdog` polling and deferred database backups.
+- `ui (<100 ms)` for window sizing, borderless full-screen toggles, monitor-unplug reconciliation, and `LightRigStripView` updates.
+- `background` for `RuntimeWatchdog` polling, `Prewarm`, `SVPQueue`, and deferred/interruptible database backups.
 
 ## Invariants
 - `PerformModel.renderAll()` wraps all sink renders in a single outer `CATransaction.begin()` / `CATransaction.commit()` with `CATransaction.setDisableActions(true)` (ADR-0013).
-- `LightRigStripView.draw(force:)` on non-forced render ticks (and `layout()`) skips `CGColor` allocation and `backgroundColor` assignment for unchanged cells and skips `frame` / `isHidden` writes when bounds and cell count are unchanged (ADR-0013).
-- `VizStageView.updateSize()` routes live drawable and renderer sizing through `VizStageView.cappedDrawableSize`, capping pixels at `2,073,600` (`1920x1080`) while preserving aspect ratio; offscreen snapshots remain uncapped (ADR-0013).
-- `AppDelegate.enterFullScreenAtLaunch` maximizes to `screen.visibleFrame` by default and only calls `toggleFullScreen(nil)` when `window.launchNativeFullScreen` is `true` (ADR-0013).
-- `ShellWindows.open` restores detached `.visualizer` full screen using `enterBorderlessFullScreen` on the normal desktop Space (never `toggleFullScreen(nil)`), with `Esc`, `⌃⌘F`, and `View › Enter Full Screen` routed through `SummitWindow.toggleFullScreen(_:)` and guarded against native `.fullScreen`. Non-visualizer detached screens restoring `fullScreen: true` maximize to `targetScreen.visibleFrame` on the normal Space (ADR-0013).
-- `CoreModel.backupIfDue(force:)` checks `shouldDeferBackup` when `force == false`, marks `backupDeferredPending = true`, and retries after `backupDeferInterval` or immediately via `runDeferredBackupIfNeeded()` once hold/live mode clears (`LiveMode.isOn` flips to `false` before calling `runDeferredBackupIfNeeded()`) (ADR-0013).
-- `RuntimeWatchdog` uses injectable `logURL` in tests (never writing to `~/Library/Logs/Summit-diag.log`), clears active display-link state on `detachDisplay()`, `FrameDriver.onHidden`, `VizStageView` pause/teardown/deinit, tracks multiple `VizStageView` instances by view ID, and reports main-thread stalls (`>= 500 ms`), visible+playing Perform and active Viz display-link stalls (`> 2.0 s`), wave drawable waits (`> 50 ms`) and nil streaks (`>= 5`), slow Viz encodes (`> 50 ms`), `phys_footprint` watermarks (`512 MB` buckets above `1536 MB`), and display/window events (ADR-0013).
+- Production UI files never call `CATransaction.flush()` (ADR-0013).
+- Every live Metal view assigning `.drawableSize` routes through `MetalDrawableBudget.cappedSize` / `cappedDrawableSize` (`<= 2,073,600` px, aspect-preserving); offscreen snapshots remain uncapped (ADR-0013).
+- `ShellVisualizer` omits `.id(m.isOn)` so Lighting toggles update `VizStageView.source` in place without destroying GPU targets (ADR-0013).
+- Detached `.visualizer` windows omit `.fullScreenPrimary` and restore full screen via `enterBorderlessFullScreen` on the normal Space. `SummitWindow.toggleFullScreen(_:)` and `ShellWindows.toggleFullScreen(_:)` preserve exiting native `.fullScreen` if entered externally and block entering a second native Full Screen Space. `ShellWindows.reconcileScreens(_:)` exits and clamps borderless full-screen windows safely when their display vanishes (ADR-0013).
+- `LiveActivityGate` is the single source of truth for live-set background gating across `CoreModel` (deferral + `db.backup.cancel` interruption + `.part` cleanup), `SVPQueue` (inheriting the 20 s hold cooldown), and `Prewarm` (`isLiveHeld`) (ADR-0013).
+- `perform/core/src/db.rs` registers a `rusqlite::InterruptHandle` during `VACUUM INTO` and deletes partial destination files on error (ADR-0013).
+- `SummitObjC.m` guards `drawingVeiled` with `@try/@finally` in `drain()` and `SummitVeilDraw()` (ADR-0013).
+- `PerformModel.recordFrameTiming(...)` resets its interval window across occlusion hide/show, gaps `> 5.0 s`, and `FrameDriver.Rate` transitions (ADR-0013).
+- Every production file creating `CAMetalDisplayLink` or `CADisplayLink` reports lifecycle/frame probes to `RuntimeWatchdog` (directly or via `onLinkState` / `onHidden`). `RuntimeWatchdog` writes to its dedicated `~/Library/Logs/Summit-watchdog.log`, uses injectable `logURL` in tests, keeps `noteVizActive` / `noteDisplayLinkActive` idempotent, guards thread lifecycle by generation, polls memory immediately at startup with `internal_mb` / `compressed_mb`, and reports main-thread, display-link, GPU, wave drawable, and topology events (ADR-0013).
+- Headless single-display QA is never proof of multi-display compositor stability; use the opt-in `SUMMIT_COMPOSITOR_SOAK=1` harness (`CompositorSoakTests`) or live multi-window measurements.
 
 ## Fitness Test
 - `swift test --package-path mac --filter CompositorStabilityTests`
+- `SUMMIT_COMPOSITOR_SOAK=1 swift test --package-path mac --filter CompositorSoakTests` (opt-in visible-window soak)
+- `cargo test --manifest-path perform/Cargo.toml -p summit_core`
 - `scripts/contract-check.sh`
 - `scripts/contract-check-test.sh`

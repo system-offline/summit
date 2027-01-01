@@ -96,8 +96,15 @@ final class AppModel {
         router = Router(initial: route, persist: !snapshot)
         core = CoreModel(paths: CorePaths.resolve(testMode: snapshot), testMode: snapshot)
         if !snapshot {
-            core.shouldDeferBackup = { PerformBackgroundHold.shared.held || LiveMode.shared.isOn }
+            RowStage.onLinkState = { active, id in RuntimeWatchdog.shared.noteDisplayLinkActive("rowstage", active: active, id: id) }
+            RowStage.onLinkTick = { id in RuntimeWatchdog.shared.noteDisplayLinkFrame("rowstage", id: id) }
+            Prewarm.isLiveHeld = { LiveActivityGate.shared.isActive }
+            LiveMode.shared.attach(core: core, toasts: toasts)
+            core.shouldDeferBackup = { LiveActivityGate.shared.isActive }
             core.onBackupDeferred = { RuntimeWatchdog.shared.logEvent("backup deferred (live or deck playing)") }
+            _ = LiveActivityGate.shared.addObserver { active in
+                if !active { Prewarm.kick() }
+            }
         }
         library.undoManager = undoManager
         playlists.undoManager = undoManager

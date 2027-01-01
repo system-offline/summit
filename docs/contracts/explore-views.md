@@ -33,6 +33,7 @@
 - `MapCanvasView` uses `0.25` s snapshot refresh and `0.35` s hold timers; `MapModel` uses a `0.5` s perf timer, `200`/`300` ms debounces, and an `8` ms yield step.
 - `TreeScreen` debounces search at `220` ms; `TreeModel` debounces at `400` ms; `TreeStage` uses `180`/`200`/`260` ms animation/settle delays.
 - `SearchViewController` skips region-name resolution for empty result lists to avoid cold `4` ms stalls.
+- `MapCanvasView.updateSize()` caps live Metal backing pixels via `MetalDrawableBudget.cappedSize` (updating `drawableSize` only when changed), and `MapEngine` reports display-link lifecycle and frame probes to `RuntimeWatchdog` (`ADR-0013`).
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ResponsivenessTests`

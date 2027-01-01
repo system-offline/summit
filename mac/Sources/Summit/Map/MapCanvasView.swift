@@ -93,14 +93,16 @@ final class MapCanvasView: NSView, NSDraggingSource {
 
     private func updateSize() {
         let sc = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let px = MetalDrawableBudget.cappedSize(bounds: bounds.size, scale: sc)
         if let l = metalLayer {
             CATransaction.begin(); CATransaction.setDisableActions(true)
             l.contentsScale = sc
-            l.drawableSize = CGSize(width: max(bounds.width * sc, 1), height: max(bounds.height * sc, 1))
+            if l.drawableSize != px { l.drawableSize = px }
             lassoLayer.frame = l.bounds
             CATransaction.commit()
         }
-        engine.resize(sizePt: bounds.size, scale: snapshotMode ? snapshotScale : sc)
+        let effScale = bounds.width > 0 ? px.width / bounds.width : sc
+        engine.resize(sizePt: bounds.size, scale: snapshotMode ? snapshotScale : effScale)
         if snapshotMode { refreshSnapshot() }
     }
 

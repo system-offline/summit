@@ -31,7 +31,7 @@
 
 ## Invariants
 - Whenever any deck plays, `PerformBackgroundHold` immediately pauses background analysis (`analysis.pause` with `"reason": "playing"`) and background stems (`Stems.setHeld(true)`) (`ADR-0012`).
-- When the hold clears after `resumeAfter` (`20` s) of silence and `LiveMode.shared.isOn` is `false`, `PerformBackgroundHold` calls `LiveMode.shared.core?.runDeferredBackupIfNeeded()` so any SQLite backup deferred during live playback runs safely afterward (`ADR-0013`).
+- When the hold clears after `resumeAfter` (`20` s) of silence and `LiveMode.shared.isOn` is `false`, `PerformBackgroundHold` updates `LiveActivityGate.shared.setPlaybackHeld(false)`, which triggers deferred SQLite backups and prewarm safely (`ADR-0013`).
 - After the last deck stops, background work resumes only after `resumeAfter` (`20` s) of silence so cueing and track previews do not thrash workers (`ADR-0012`).
 - Cancelled analysis jobs return cleanly to the queue rather than marking tracks failed (`perform/core/src/jobs.rs`).
 - On macOS quit, `installQuitGuard()` registers `ProcessExit.wait = quitGuardWait` and `ProcessExit.leaveOnExit()` inside `willTerminateNotification` (after ONNX/MLX static destructors register) and waits at most `1.5` s before `_exit`, preventing `onnx::TypeProto` segfaults (`ADR-0012`).

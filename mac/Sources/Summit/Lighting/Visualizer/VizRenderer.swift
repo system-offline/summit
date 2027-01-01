@@ -73,6 +73,7 @@ final class VizRenderer: @unchecked Sendable {
     private var ringIndex = 0
 
     let stats = VizFrameStats()
+    var onGPUComplete: (@Sendable (Double) -> Void)?
 
     private struct FrameBuffers {
         let uniforms: MTLBuffer, objects: MTLBuffer, lights: MTLBuffer, emissive: MTLBuffer, sprites: MTLBuffer
@@ -510,9 +511,13 @@ final class VizRenderer: @unchecked Sendable {
         guard let cb = queue.makeCommandBuffer() else { inflight.signal(); return false }
         let sem = inflight
         let stats = self.stats
+        let onGPU = self.onGPUComplete
         cb.addCompletedHandler { b in
-            let g = (b.gpuEndTime - b.gpuStartTime) * 1000
-            if g > 0 { stats.gpu(ms: g) }
+            let gpuMs = (b.gpuEndTime - b.gpuStartTime) * 1000
+            if gpuMs > 0 {
+                stats.gpu(ms: gpuMs)
+                onGPU?(gpuMs)
+            }
             sem.signal()
         }
 
