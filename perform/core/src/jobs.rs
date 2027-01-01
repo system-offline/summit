@@ -342,9 +342,12 @@ impl Queue {
     }
 
     /// Run `kinds` for one track now, on the calling thread ("Regenerate" in the app): queued with `force` and
-    /// processed here, with the same storage rules as the workers. Returns false when a worker had already
-    /// picked the track up (it finishes there).
+    /// processed here, with the same storage rules as the workers. Returns false when paused (Live Mode or
+    /// playback hold, ADR-0014) or when a worker had already picked the track up.
     pub fn run_now(&self, track: i64, kinds: &[String]) -> Result<bool> {
+        if self.paused.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         self.enqueue(&[track], kinds, 1000, true)?;
         let analyzers: Vec<Arc<dyn Analyzer>> = self
             .analyzers
@@ -354,10 +357,18 @@ impl Queue {
             .filter(|a| kinds.is_empty() || kinds.iter().any(|k| k == a.kind()))
             .cloned()
             .collect();
-        let cancel = AtomicBool::new(false);
         match claim_where(&self.db, &analyzers, Some(track))? {
             Some((t, k)) => {
-                process(&self.db, &analyzers, &t, &k, &cancel).inspect_err(|e| drop(give_up(&self.db, t.id, &not_saved(e))))?;
+                let res = process(&self.db, &analyzers, &t, &k, &self.cancel_current);
+                if let Err(e) = &res {
+                    if !self.paused.load(Ordering::SeqCst) && !self.cancel_current.load(Ordering::Relaxed) {
+                        let _ = give_up(&self.db, t.id, &not_saved(e));
+                    }
+                }
+                res?;
+                if self.paused.load(Ordering::SeqCst) {
+                    return Ok(false);
+                }
                 Ok(true)
             }
             None => Ok(false),
@@ -709,6 +720,7 @@ pub fn store(c: &rusqlite::Connection, track: i64, version: u32, out: &Output) -
 /// Analysis runs in the background: on macOS the worker threads take the "background" scheduling band (lowest
 /// CPU priority, throttled disk reads), so playback, Perform and the UI always come first.
 fn background_priority() {
+    let _ = crate::db::set_thread_io_throttle();
     #[cfg(target_os = "macos")]
     {
         // [perfwave] The QoS class FIRST: once darwin-bg is set (setpriority) the thread is opted out of QoS and
@@ -743,5 +755,19 @@ pub(crate) fn utility_priority() {
         unsafe {
             pthread_set_qos_class_self_np(0x11, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod live_pause_tests {
+    use super::*;
+
+    #[test]
+    fn paused_queue_blocks_run_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open(dir.path().join("core.db")).unwrap());
+        let q = Queue::new(db);
+        q.set_paused(true, Some("live".into()));
+        assert!(!q.run_now(1, &["structure".into()]).unwrap());
     }
 }

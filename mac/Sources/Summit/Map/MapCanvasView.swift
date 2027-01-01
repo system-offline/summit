@@ -88,7 +88,14 @@ final class MapCanvasView: NSView, NSDraggingSource {
         }
     }
 
-    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); updateSize() }
+    private var lastBackingKey = ""
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let key = "\(window?.backingScaleFactor ?? 0)|\(window?.colorSpace?.localizedName ?? "")"
+        guard key != lastBackingKey else { return }
+        lastBackingKey = key
+        updateSize()
+    }
     override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); updateSize() }
 
     private func updateSize() {

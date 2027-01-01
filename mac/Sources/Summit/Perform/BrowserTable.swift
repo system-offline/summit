@@ -486,9 +486,17 @@ struct PerformBrowserTable: NSViewRepresentable {
             if new != p.sort { p.sort = new }
         }
 
+        func activateRow(_ r: Int) {
+            guard let table, r >= 0, r < rows.count else { return }
+            if !table.selectedRowIndexes.contains(r) {
+                table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+            }
+            p.onActivate(rows[r])
+        }
+
         @objc func doubleClicked(_ sender: Any?) {
-            guard let table, table.clickedRow >= 0, table.clickedRow < rows.count else { return }
-            p.onActivate(rows[table.clickedRow])
+            guard let table else { return }
+            activateRow(table.clickedRow)
         }
 
         func activateSelection() {
@@ -564,9 +572,15 @@ struct PerformBrowserTable: NSViewRepresentable {
 
         // MARK: menu
 
+        func canShowMenu(forRow r: Int) -> Bool {
+            guard let table else { return false }
+            if r >= 0 && r < rows.count { return true }
+            return !table.selectedRowIndexes.isEmpty || !p.selection.isEmpty
+        }
+
         /// The context menu's items for the clicked row (or the selection when it holds the clicked row / no row).
         func menuItems() -> [TrackMenuItem] {
-            guard let table else { return [] }
+            guard let table else { ContextRing.hide(); return [] }
             let clicked = (table as? PerformBrowserNSTable).map { t in defer { t.menuRow = -1 }; return t.menuRow } ?? table.clickedRow
             var ids: [String] = []
             if clicked >= 0 && clicked < rows.count {
@@ -581,8 +595,10 @@ struct PerformBrowserTable: NSViewRepresentable {
             // The table's selection can lag the state's for a moment (rows landing from the background job re-apply
             // it): the state's selection, in row order, is the same thing.
             if ids.isEmpty, clicked < 0, !p.selection.isEmpty { ids = rows.map(\.id).filter { p.selection.contains($0) } }
-            guard !ids.isEmpty else { return [] }
-            return p.menu(ids)
+            guard !ids.isEmpty else { ContextRing.hide(); return [] }
+            let built = p.menu(ids)
+            if built.isEmpty { ContextRing.hide() }
+            return built
         }
 
         static func nsItem(_ item: TrackMenuItem) -> NSMenuItem { TrackMenuItem.nsMenuItem(item) }   // [menus] lazy submenus, cached symbols
@@ -615,10 +631,16 @@ final class PerformBrowserNSTable: NSTableView {
     /// Screenshots only: AppKit's own right-click path (to compare the ring).
     nonisolated(unsafe) static var nativeRing = false
     override func menu(for event: NSEvent) -> NSMenu? {
-        menuRow = row(at: convert(event.locationInWindow, from: nil))
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        guard let m = menu, coordinator?.canShowMenu(forRow: r) == true else {
+            menuRow = -1
+            ContextRing.hide()
+            return nil
+        }
+        menuRow = r
         if Self.nativeRing { return super.menu(for: event) }
-        ContextRing.show(self, row: menuRow, menu: menu)
-        return menu
+        ContextRing.show(self, row: menuRow, menu: m) { [weak self] in self?.menuRow = -1 }
+        return m
     }
 
     /// The rows draw their own text, so a press lands on the row view, which takes no focus: after a search the keys stayed
@@ -626,10 +648,18 @@ final class PerformBrowserNSTable: NSTableView {
     var isTrackingMouse = false
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {
+        menuRow = -1
         if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
         let p = convert(e.locationInWindow, from: nil), r = row(at: p), c = column(at: p)
         if r >= 0, c >= 0, !e.modifierFlags.contains(.control),
            let v = view(atColumn: c, row: r, makeIfNecessary: false) as? PerformLoadButtonsCell, v.track(e) { return }
+        if r >= 0, e.clickCount == 2, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty {
+            if selectedRowIndexes != IndexSet(integer: r) {
+                selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+            }
+            coordinator?.activateRow(r)
+            return
+        }
         if r >= 0, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty, !selectedRowIndexes.contains(r) {
             selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
         }

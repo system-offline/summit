@@ -216,11 +216,24 @@ final class SessionGuard {
         }
     }
 
+    private let writeQueue = DispatchQueue(label: "summit.session-guard.io", qos: .utility)
+
     private func write(_ s: Session) {
         guard let d = try? JSONEncoder().encode(s) else { return }
         let url = Self.file
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? d.write(to: url, options: .atomic)
+        writeQueue.async {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? d.write(to: url, options: .atomic)
+        }
+    }
+
+    private func writeSync(_ s: Session) {
+        guard let d = try? JSONEncoder().encode(s) else { return }
+        let url = Self.file
+        writeQueue.sync {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? d.write(to: url, options: .atomic)
+        }
     }
 
     /// Quitting. A deck still playing (the question was answered with Quit, or the Mac is logging out) leaves the session
@@ -233,7 +246,7 @@ final class SessionGuard {
             ?? Session(running: false, savedAt: 0, decks: [], crossfader: 0.5, master: 0.8, phones: 0.8, cueMix: 0.5,
                        lightsOn: false, liveMode: false, recording: false)
         s.closeForQuit(playing: now?.playing ?? false, restoring: pending != nil, now: Date().timeIntervalSince1970)
-        write(s)
+        writeSync(s)
         RecModel.shared.finishForQuit()
         LightModel.shared.goDarkForQuit()
     }

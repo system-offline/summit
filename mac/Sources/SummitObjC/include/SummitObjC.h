@@ -38,8 +38,12 @@ void SummitVeilWalkInstall(void);
 /// A change on screen that no key or click of this app made (a controller, a deck switch): hidden screens wait.
 void SummitVeilActing(double seconds);
 void SummitVeilWalkSet(NSView * _Nonnull view, BOOL veiled);
+BOOL SummitVeilIsVeiled(NSView * _Nonnull view);
 /// Every veiled view in the next walks (launch warm-ups draw hidden screens).
 extern BOOL SummitVeilWalkAll;
+/// Pause background veiled-screen redraw drains during Live Mode / active playback (ADR-0014).
+extern BOOL SummitVeilDrainPaused;
+void SummitVeilSetDrainPaused(BOOL paused);
 /// Subtrees skipped / walked (tests).
 extern long SummitVeilSkipped, SummitVeilWalked, SummitVeilAreasSkipped, SummitVeilDrawsHeld, SummitVeilMovesSkipped, SummitVeilTipsSkipped;
 /// Drawing inside a veiled view, on purpose and now (rows made ready before they are shown).

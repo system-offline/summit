@@ -37,6 +37,23 @@ pub fn set(q: u32) {
     let _ = q;
 }
 
+/// Best-effort macOS disk I/O throttling for background worker threads (ADR-0014).
+pub fn set_thread_io_throttle() {
+    #[cfg(target_os = "macos")]
+    {
+        const IOPOL_TYPE_DISK: i32 = 0;
+        const IOPOL_SCOPE_THREAD: i32 = 1;
+        const IOPOL_THROTTLE: i32 = 3;
+        extern "C" {
+            fn setiopolicy_np(iotype: i32, scope: i32, policy: i32) -> i32;
+        }
+        // SAFETY: updates only the calling thread's disk I/O policy.
+        unsafe {
+            let _ = setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
+        }
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     #[test]

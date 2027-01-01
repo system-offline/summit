@@ -139,7 +139,7 @@ import Testing
         let want = PerformWaveRenderer.bandRGB
         #expect(want[0].z > 0.9 && want[0].x < 0.2)                       // bass: blue
         #expect(want[1].x > 0.9 && want[1].z < 0.2 && want[1].y > 0.4)    // mids: amber
-        #expect(want[2] == SIMD3(1, 1, 1))                                // highs: white
+        #expect(want[2] == SIMD3(0.96, 0.98, 1.0))                        // highs: crisp white-ice
         for band in 0..<3 {
             let px = try Self.lane(Self.deck(), band: band, gen: UInt64(band))
             let ahead = Self.rgb(px, 900, 40), behind = Self.rgb(px, 300, 40)
@@ -147,27 +147,27 @@ import Testing
             #expect(Self.near(behind, want[band] * (band == 2 ? 0.33 : 0.55)), "band \(band), played, is \(behind)")
         }
         let blue = try Self.lane(Self.deck(), band: 1, gen: 1) { $0.colours = .blue }
-        #expect(Self.near(Self.rgb(blue, 900, 40), SIMD3(0.486, 0.784, 1.0)))
+        #expect(Self.near(Self.rgb(blue, 900, 40), SIMD3(0.18, 0.56, 1.0)))
     }
 
     /// [waveblend] Blended: one shape, its colour mixed from the bands. Bass alone, mids alone and highs alone land on
-    /// their own hues (red-orange, green, blue); bass with mids is between the two; a saved choice loads; the default.
+    /// their own hues (crimson, green, royal blue); bass with mids is between the two; a saved choice loads; the default.
     @Test func blendedColoursFollowWhatSounds() throws {
         let hue = PerformWaveRenderer.blendRGB
-        #expect(hue[0].x == 1 && hue[0].y < 0.4 && hue[0].z < 0.4)   // bass: red-orange
-        #expect(hue[1].y > 0.8 && hue[1].x < 0.4 && hue[1].z < 0.4)  // mids: green
-        #expect(hue[2].z == 1 && hue[2].x < 0.3 && hue[2].y < 0.5)   // highs: blue
+        #expect(hue[0].x >= 0.9 && hue[0].y < 0.4 && hue[0].z < 0.4)  // bass: deep crimson
+        #expect(hue[1].y > 0.8 && hue[1].x < 0.4 && hue[1].z < 0.4)   // mids: green
+        #expect(hue[2].z == 1 && hue[2].x < 0.3 && hue[2].y < 0.5)    // highs: royal blue
         for band in 0..<3 {
             let px = try Self.lane(Self.deck(), band: band, gen: 10 + UInt64(band)) { $0.colours = .blended }
             let want = Self.hue(hue[band])
             for y in [50, 40, 30] {   // the centre too: no other band's layer lies on it
                 let c = Self.rgb(px, 900, y)
                 #expect(abs(Self.hue(c) - want) < 8, "band \(band) at y \(y) is \(c), hue \(Self.hue(c)), not \(want)")
-                #expect(c.max() > 0.88 && c.max() < 0.96 && c.min() < 0.12, "deep and bright, not pastel: \(c)")
+                #expect(c.max() >= 0.90 && c.min() < 0.16, "saturated, not pastel: \(c)")
             }
             #expect(Self.near(Self.rgb(px, 300, 40), Self.rgb(px, 900, 40) * 0.55), "played: dimmed")
         }
-        #expect(abs(Self.hue(hue[0]) - 5) < 6 && abs(Self.hue(hue[1]) - 139) < 6 && abs(Self.hue(hue[2]) - 213) < 6)
+        #expect(abs(Self.hue(hue[0]) - 3) < 6 && abs(Self.hue(hue[1]) - 132) < 6 && abs(Self.hue(hue[2]) - 216) < 6)
         // Bass and mids together: between red-orange and green, neither of them, and no blue.
         let r = try #require(PerformWaveRenderer.shared)
         var bytes = Data(count: 150 * 120 * 3)

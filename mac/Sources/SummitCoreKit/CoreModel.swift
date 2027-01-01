@@ -304,7 +304,13 @@ public final class CoreModel {
         }
         stagedBackup = CoreSetup.staged(paths)
         await refresh()
-        backupIfDue()
+        // Delay cold-launch automatic backup by 120 s so launch/first-load never triggers disk storms (ADR-0014).
+        backupTimer?.cancel()
+        backupTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(120))   // ADR-0014
+            guard !Task.isCancelled else { return }
+            self?.backupIfDue()
+        }
         startPolling()
     }
 
@@ -318,8 +324,9 @@ public final class CoreModel {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(3))   // ADR-0014
                 guard let self else { return }
+                if LiveActivityGate.shared.isActive { continue }
                 await self.refresh(light: true)
             }
         }
@@ -422,26 +429,29 @@ public final class CoreModel {
     /// launch and every few hours. Deferred automatically while live playback or Live Mode is active (ADR-0013).
     @ObservationIgnored public var shouldDeferBackup: (@MainActor () -> Bool)? = { LiveActivityGate.shared.isActive }
     @ObservationIgnored public var backupDeferInterval: Duration = .seconds(300)
+    @ObservationIgnored public var backupPostCancelCooldown: TimeInterval = 3600
     @ObservationIgnored public var onBackupDeferred: (@MainActor () -> Void)?
     @ObservationIgnored public private(set) var backupDeferredPending = false
     @ObservationIgnored public private(set) var backupInFlight = false
     @ObservationIgnored public private(set) var backupCancelCount = 0
+    @ObservationIgnored private var lastBackupCancelAt: Date?
     @ObservationIgnored private var backupSeq: UInt64 = 0
     @ObservationIgnored private var activeAutoBackupSeqs = Set<UInt64>()
     @ObservationIgnored private var cancelledAutoBackupSeq: UInt64 = 0
 
     public func backupIfDue(force: Bool = false) {
         guard let paths, let backend else { return }
+        if !force, backupInFlight { return }
+        if !force, let cancelledAt = lastBackupCancelAt,
+           Date().timeIntervalSince(cancelledAt) < backupPostCancelCooldown {
+            backupDeferredPending = true
+            scheduleBackupRetry(after: backupDeferInterval)
+            return
+        }
         if !force, shouldDeferBackup?() == true {
             backupDeferredPending = true
             onBackupDeferred?()
-            backupTimer?.cancel()
-            let wait = backupDeferInterval
-            backupTimer = Task { [weak self] in
-                try? await Task.sleep(for: wait)
-                guard !Task.isCancelled else { return }
-                self?.backupIfDue()
-            }
+            scheduleBackupRetry(after: backupDeferInterval)
             return
         }
         backupDeferredPending = false
@@ -459,29 +469,28 @@ public final class CoreModel {
             await self?.backupDone(seq: seq, err: err)
         }
         // [swshell] One next check: every call (each "Back up now" too) used to start another endless 6-hour chain.
+        scheduleBackupRetry(after: .seconds(6 * 3600))
+    }
+
+    private func scheduleBackupRetry(after wait: Duration) {
         backupTimer?.cancel()
         backupTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6 * 3600))
+            try? await Task.sleep(for: wait)   // ADR-0014
             guard !Task.isCancelled else { return }
             self?.backupIfDue()
         }
     }
 
-    /// Abort any in-flight automatic `VACUUM INTO` backup when live activity begins (ADR-0013).
+    /// Abort any in-flight automatic backup when live activity begins (ADR-0013/0014).
     /// Manual `force: true` backups (`seq == 0`) are never interrupted.
     public func cancelInFlightBackupIfNeeded() {
         guard let targetSeq = activeAutoBackupSeqs.max(), let backend else { return }
         cancelledAutoBackupSeq = max(cancelledAutoBackupSeq, targetSeq)
+        lastBackupCancelAt = Date()
         backupDeferredPending = true
         backupCancelCount += 1
         onBackupDeferred?()
-        backupTimer?.cancel()
-        let wait = backupDeferInterval
-        backupTimer = Task { [weak self] in
-            try? await Task.sleep(for: wait)
-            guard !Task.isCancelled else { return }
-            self?.backupIfDue()
-        }
+        scheduleBackupRetry(after: backupDeferInterval)
         Task.detached(priority: .utility) {
             _ = try? backend.ok("db.backup.cancel", ["seq": targetSeq])
         }
@@ -513,9 +522,17 @@ public final class CoreModel {
             let dst = paths.backups.appendingPathComponent(name)
             if force || !fm.fileExists(atPath: dst.path) {   // (today's copy stays until the new one is complete)
                 let tmp = paths.backups.appendingPathComponent(name + ".part")
-                try? fm.removeItem(at: tmp)
+                for suffix in ["", "-wal", "-shm"] {
+                    try? fm.removeItem(atPath: tmp.path + suffix)
+                }
                 var succeeded = false
-                defer { if !succeeded { try? fm.removeItem(at: tmp) } }
+                defer {
+                    if !succeeded {
+                        for suffix in ["", "-wal", "-shm"] {
+                            try? fm.removeItem(atPath: tmp.path + suffix)
+                        }
+                    }
+                }
                 var params: [String: Any] = ["path": tmp.path]
                 if seq > 0 { params["seq"] = seq }
                 _ = try backend.ok("db.backup", params)

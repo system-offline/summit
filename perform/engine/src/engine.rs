@@ -1191,8 +1191,8 @@ impl Drop for Engine {
 /// How long letting an engine go waits for its device to close.
 const CLOSE_PATIENCE: Duration = Duration::from_millis(1500);
 
-/// [memory] How long whole tracks stay wired after the last play or load.
-const RESIDENT_SESSION: Duration = Duration::from_secs(600);
+/// [memory] How long whole tracks stay wired after the last play or load (ADR-0014: 60 s).
+const RESIDENT_SESSION: Duration = Duration::from_secs(60);
 
 /// [memory] Keeps the decks' audio in RAM (crate::resident): 10 looks a second while something is loaded, asleep otherwise.
 fn keep_resident(inner: Arc<Inner>) {
@@ -1308,11 +1308,34 @@ fn housekeeping(inner: Arc<Inner>) {
 /// neither the other units' lights nor anything else waits for it.
 #[cfg(all(feature = "midi", not(target_os = "android")))]
 fn port_scan(inner: Arc<Inner>) {
+    crate::midi_io::ensure_coremidi_runloop();
     let mut last_ports: Vec<String> = Vec::new();
     let mut sources = crate::midi_io::sources();
     let mut went: Vec<String> = Vec::new();
+    let mut last_setup_gen: Option<u64> = None;
+    let mut last_dead_check = Instant::now();
+    let mut need_scan = true;
     while !inner.stop.load(Ordering::SeqCst) {
-        // [perf] One look at the ports per second for everything below (each one makes a CoreMIDI client).
+        let gen = crate::midi_io::setup_gen();
+        if !need_scan && last_setup_gen == Some(gen) {
+            if last_dead_check.elapsed() >= Duration::from_secs(2) {
+                last_dead_check = Instant::now();
+                let any_dead = inner.units().iter().any(|u| u.midi.try_lock().is_ok_and(|m| m.is_dead()));
+                if any_dead {
+                    need_scan = true;
+                    continue;
+                }
+            }
+            let woken = inner.scan_wake.wait(Duration::from_millis(250));
+            if woken || crate::midi_io::setup_gen() != gen {
+                need_scan = true;
+            }
+            continue;
+        }
+        last_setup_gen = Some(gen);
+        last_dead_check = Instant::now();
+        need_scan = false;
+        // Only recreate a CoreMIDI client when setup_gen advances or explicitly woken (ADR-0014).
         let ports = crate::midi_io::list_ports();
         let mut changed = ports != last_ports;
         for u in inner.units().iter().filter(|u| u.virt.is_none() && u.on.load(Ordering::SeqCst)) {
@@ -1363,16 +1386,31 @@ fn port_scan(inner: Arc<Inner>) {
             last_ports = ports;
             inner.ctl_changed();
         }
-        // Until the next look: a cable that comes out is seen within a tenth of a second, even if it is back at once.
+        // Wait for CoreMIDI setup_gen change or explicit wake; zero steady-state polling on macOS (ADR-0014).
         went.clear();
-        for _ in 0..10 {
-            let woken = inner.scan_wake.wait(Duration::from_millis(100));
-            let now = crate::midi_io::sources();
-            went.extend(crate::midi_io::went(&sources, &now));
-            sources = now;
-            if woken || !went.is_empty() {
-                break;
+        #[cfg(target_os = "macos")]
+        {
+            let woken = inner.scan_wake.wait(Duration::from_millis(250));
+            if woken || crate::midi_io::setup_gen() != last_setup_gen.unwrap_or(0) {
+                let now = crate::midi_io::sources();
+                went.extend(crate::midi_io::went(&sources, &now));
+                sources = now;
+                need_scan = true;
             }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            for _ in 0..10 {
+                let woken = inner.scan_wake.wait(Duration::from_millis(100));
+                let now = crate::midi_io::sources();
+                went.extend(crate::midi_io::went(&sources, &now));
+                sources = now;
+                if woken || !went.is_empty() {
+                    need_scan = true;
+                    break;
+                }
+            }
+            need_scan = true;
         }
     }
 }

@@ -66,6 +66,7 @@ fn health_tracks_max_gap_and_hal_queries() {
         rate: Some(44_100),
         engine_rate: 44_100,
         device: Some("XDJ-AZ AUDIO".into()),
+        decks: Default::default(),
     });
 
     assert_eq!(h.max_gap_us.load(Ordering::Relaxed), 0);

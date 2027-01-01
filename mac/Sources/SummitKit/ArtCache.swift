@@ -19,7 +19,7 @@ public final class ArtCache: @unchecked Sendable {
     private var inflight: [String: Task<CGImage?, Never>] = [:]
     private var missing = Set<String>()
 
-    public init(api: APIClient, directory: URL = ArtCache.defaultDirectory, memoryLimitMB: Int = 192) {
+    public init(api: APIClient, directory: URL = ArtCache.defaultDirectory, memoryLimitMB: Int = 64) {
         self.api = api
         self.directory = directory
         memory.totalCostLimit = memoryLimitMB * 1024 * 1024

@@ -116,6 +116,7 @@ final class LibArtistsPane: LKView {
             let label = open.name
             table.update { s in
                 s.tracks = tracks
+                s.selection = selection
                 s.playingID = app.player.currentID
                 s.onSelect = { [weak self] sel in self?.selectionFromTable(sel) }
                 s.onActivate = { [weak app] t, list in if let app { LibraryActions(model: app).play(t, in: list, label: label) } }

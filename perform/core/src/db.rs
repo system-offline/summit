@@ -46,13 +46,68 @@ pub struct Db {
 }
 
 const READERS: usize = 4;
+const BACKUP_PAGES_PER_STEP: std::ffi::c_int = 256;
+const BACKUP_STEP_YIELD: std::time::Duration = std::time::Duration::from_millis(15);
+
+/// Best-effort macOS disk I/O throttling for background worker threads (ADR-0014).
+#[cfg(target_os = "macos")]
+pub fn set_thread_io_throttle() -> Option<i32> {
+    const IOPOL_TYPE_DISK: i32 = 0;
+    const IOPOL_SCOPE_THREAD: i32 = 1;
+    const IOPOL_THROTTLE: i32 = 3;
+    extern "C" {
+        fn getiopolicy_np(iotype: i32, scope: i32) -> i32;
+        fn setiopolicy_np(iotype: i32, scope: i32, policy: i32) -> i32;
+    }
+    // SAFETY: queries and updates only the calling thread's disk I/O policy.
+    unsafe {
+        let prev = getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD);
+        if prev >= 0 {
+            let _ = setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
+            Some(prev)
+        } else {
+            let _ = setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_thread_io_throttle() -> Option<i32> {
+    None
+}
+
+struct IoThrottleGuard(Option<i32>);
+
+impl IoThrottleGuard {
+    fn enter() -> Self {
+        Self(set_thread_io_throttle())
+    }
+}
+
+impl Drop for IoThrottleGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(prev) = self.0 {
+            const IOPOL_TYPE_DISK: i32 = 0;
+            const IOPOL_SCOPE_THREAD: i32 = 1;
+            extern "C" {
+                fn setiopolicy_np(iotype: i32, scope: i32, policy: i32) -> i32;
+            }
+            // SAFETY: restores the calling thread's previous disk I/O policy.
+            unsafe {
+                let _ = setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, prev);
+            }
+        }
+    }
+}
 
 fn configure(c: &Connection) -> Result<()> {
     c.execute_batch(
         "PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -32000;
+         PRAGMA cache_size = -8000;
          PRAGMA mmap_size = 268435456;",
     )?;
     c.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -133,11 +188,12 @@ impl Db {
         f(&mut c)
     }
 
-    /// A consistent copy of the database (backup before risky operations).
+    /// A consistent incremental copy of the database (backup before risky operations).
+    /// Uses SQLite's online backup API in 256-page (~1 MB) steps with a 15 ms yield and
+    /// `IOPOL_THROTTLE` for 1.0x write amplification instead of unthrottled `VACUUM INTO` (ADR-0014).
     /// `seq == 0` is a manual backup that automatic live-set cancellation never interrupts.
     /// `seq > 0` checks and registers a `rusqlite::InterruptHandle` atomically against
-    /// `cancel_backup_up_to(seq)` so cancellations that arrive before `VACUUM INTO` starts
-    /// are never lost (ADR-0013).
+    /// `cancel_backup_up_to(seq)` so cancellations that arrive before or during backup are never lost.
     pub fn backup_to(&self, dest: &Path) -> Result<()> {
         self.backup_to_seq(dest, 0)
     }
@@ -156,7 +212,13 @@ impl Db {
                     .remove(&self.id);
             }
         }
-        let existed_before = dest.exists();
+        let _io_guard = IoThrottleGuard::enter();
+        if dest.exists() {
+            return Err(crate::Error::Msg(format!(
+                "backup destination already exists: {}",
+                dest.display()
+            )));
+        }
         let res = self.read(|c| {
             let _guard = if seq > 0 {
                 let mut st = self.backup_cancel.lock().unwrap_or_else(|e| e.into_inner());
@@ -174,13 +236,51 @@ impl Db {
             } else {
                 None
             };
-            c.execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
+            let mut dst_conn = Connection::open(dest)?;
+            {
+                let backup = rusqlite::backup::Backup::new(c, &mut dst_conn)?;
+                loop {
+                    if seq > 0 {
+                        let st = self.backup_cancel.lock().unwrap_or_else(|e| e.into_inner());
+                        if st.cancel_seq >= seq {
+                            return Err(crate::Error::Msg("backup cancelled".into()));
+                        }
+                    }
+                    match backup.step(BACKUP_PAGES_PER_STEP)? {
+                        rusqlite::backup::StepResult::Done => break,
+                        rusqlite::backup::StepResult::More
+                        | rusqlite::backup::StepResult::Busy
+                        | rusqlite::backup::StepResult::Locked => {
+                            std::thread::sleep(BACKUP_STEP_YIELD);
+                        }
+                        _ => std::thread::sleep(BACKUP_STEP_YIELD),
+                    }
+                }
+            }
+            dst_conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")?;
+            drop(dst_conn);
             Ok(())
         });
-        if res.is_err() && !existed_before {
-            let _ = std::fs::remove_file(dest);
+        if res.is_err() {
+            let p = dest.to_string_lossy();
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{p}{suffix}"));
+            }
         }
         res
+    }
+
+    /// Release idle SQLite page-cache memory on writer and reader connections (ADR-0014).
+    pub fn trim_memory(&self) -> Result<()> {
+        if let Ok(c) = self.writer.lock() {
+            let _ = c.execute_batch("PRAGMA shrink_memory;");
+        }
+        if let Ok(readers) = self.readers.lock() {
+            for r in readers.iter() {
+                let _ = r.execute_batch("PRAGMA shrink_memory;");
+            }
+        }
+        Ok(())
     }
 
     /// Abort any active automatic backup whose sequence is `<= seq` (or all automatic backups if `seq == 0`),
@@ -231,10 +331,16 @@ mod tests {
         db.backup_to_seq(&ok_manual, 0).unwrap();
         assert!(ok_manual.exists());
 
-        // Pre-existing dest must NOT be deleted when VACUUM INTO fails on existing path.
+        // Pre-existing dest must NOT be deleted when backup fails on existing path.
         let err_existing = db.backup_to(&ok_manual);
         assert!(err_existing.is_err());
         assert!(ok_manual.exists());
+
+        // Incremental backup produces a readable SQLite copy and trim_memory succeeds.
+        let copy = Connection::open(&ok_auto).unwrap();
+        let v: u32 = copy.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, schema_version());
+        db.trim_memory().unwrap();
     }
 }
 

@@ -179,7 +179,8 @@ enum SecfuseWhy {
 @MainActor
 enum SecfuseDeckLoad {
     static func loaded(_ id: String) {
-        guard let core = LiveMode.shared.core?.core else { return }
+        // Never run HTDemucs + section model inference while Live Mode or playback is active (ADR-0014).
+        guard !LiveActivityGate.shared.isActive, let core = LiveMode.shared.core?.core else { return }
         Task.detached(priority: .utility) { core.ensureSections(uid: id) }
     }
 }

@@ -3,6 +3,7 @@ import CoreAudio
 import Foundation
 import Observation
 import PerformEngine
+import SummitCoreKit
 import SummitKit
 import SummitUI
 
@@ -316,7 +317,8 @@ final class AudioOutputModel {
         guard list != old else { return }
         devices = list
         applyPlayer()   // [sw-bugs] its device may have gone (or come back)
-        guard autoSwitch, !initial, let target = AudioOutputLogic.autoSwitchTarget(old: old, new: list, choice: choice) else { return }
+        guard autoSwitch, !initial, !LiveActivityGate.shared.isActive,
+              let target = AudioOutputLogic.autoSwitchTarget(old: old, new: list, choice: choice) else { return }
         let before = choice
         choose(target)
         toasts?.show(AudioOutS.switched(target.name, AudioOutputLogic.status(device: target.name, masterPair: choice.pairs?.master,

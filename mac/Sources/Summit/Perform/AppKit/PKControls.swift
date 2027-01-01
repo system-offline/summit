@@ -981,8 +981,12 @@ final class PKMenuItem: NSMenuItem {
         }
     }
 
+    private var lastBackingKey = ""
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        let key = "\(window?.backingScaleFactor ?? 0)|\(window?.colorSpace?.localizedName ?? "")"
+        guard key != lastBackingKey else { return }
+        lastBackingKey = key
         updateScale()
     }
 

@@ -9,8 +9,8 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Once};
 
 use crate::dsp_safety::FiniteF32;
 use crate::health::{CallbackClock, Health};
@@ -413,6 +413,40 @@ pub fn output_channels(device_id: u32) -> Option<u16> {
 // ---------------------------------------------------------------------------
 // Public Enumeration & Geometry
 // ---------------------------------------------------------------------------
+
+static HAL_TOPOLOGY_GEN: AtomicU64 = AtomicU64::new(1);
+static HAL_LISTENERS_OK: AtomicBool = AtomicBool::new(false);
+static HAL_SYSTEM_INIT: Once = Once::new();
+
+extern "C" fn system_property_listener(
+    in_object_id: AudioObjectID,
+    _in_number_addresses: u32,
+    _in_addresses: *const AudioObjectPropertyAddress,
+    _in_client_data: *mut c_void,
+) -> OSStatus {
+    if in_object_id == K_AUDIO_OBJECT_SYSTEM_OBJECT {
+        HAL_TOPOLOGY_GEN.fetch_add(1, Ordering::Release);
+    }
+    0
+}
+
+/// Monotonic generation incremented by CoreAudio whenever output device topology or default changes (ADR-0014).
+pub fn hal_topology_gen() -> u64 {
+    HAL_SYSTEM_INIT.call_once(|| unsafe {
+        let dev_addr = addr(K_AUDIO_HARDWARE_PROPERTY_DEVICES, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL);
+        let def_addr = addr(K_AUDIO_HARDWARE_PROPERTY_DEFAULT_OUTPUT_DEVICE, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL);
+        let s1 = AudioObjectAddPropertyListener(K_AUDIO_OBJECT_SYSTEM_OBJECT, &dev_addr, system_property_listener, ptr::null_mut());
+        let s2 = AudioObjectAddPropertyListener(K_AUDIO_OBJECT_SYSTEM_OBJECT, &def_addr, system_property_listener, ptr::null_mut());
+        HAL_LISTENERS_OK.store(s1 == 0 && s2 == 0, Ordering::Release);
+    });
+    HAL_TOPOLOGY_GEN.load(Ordering::Acquire)
+}
+
+/// True when both CoreAudio system topology listeners registered successfully.
+pub fn hal_listeners_ok() -> bool {
+    let _ = hal_topology_gen();
+    HAL_LISTENERS_OK.load(Ordering::Acquire)
+}
 
 /// Lightweight macOS output device enumeration.
 /// Queries only `Devices`, `DefaultOutputDevice`, `DeviceUID`, `Name`, and output

@@ -103,7 +103,9 @@ EOF
 
   cat > "$root/mac/Sources/SummitCoreKit/CoreModel.swift" <<'EOF'
 final class CoreModel {
+    var backupInFlight = false
     public func backupIfDue(force: Bool = false) {
+        if !force, backupInFlight { return }
         if !force, shouldDeferBackup?() == true { return }
         _ = try? backend.ok("db.backup", [:])
     }
@@ -125,8 +127,9 @@ EOF
   cat > "$root/perform/core/src/db.rs" <<'EOF'
 pub fn backup_to(c: &Conn) {
     let _h = c.get_interrupt_handle();
-    let _ = c.execute("VACUUM INTO ?1", []);
+    let _ = rusqlite::backup::Backup::new(c, c);
 }
+pub fn cancel_backup() -> bool { false }
 EOF
 }
 
@@ -299,7 +302,7 @@ make_fixture "$c16"
 echo "final class BadLink { func f() { _ = view.displayLink(target: self, selector: #selector(t)) } }" > "$c16/mac/Sources/Summit/Playlists/BadLink.swift"
 expect_fail "unwatched display link fails" "without RuntimeWatchdog" --root "$c16"
 
-# Case 17: Rust VACUUM INTO without get_interrupt_handle fails.
+# Case 17: Rust VACUUM INTO in db.rs is banned (ADR-0014: must use incremental Backup).
 c17="$TMP/c17"
 make_fixture "$c17"
 cat > "$c17/perform/core/src/db.rs" <<'EOF'
@@ -307,7 +310,7 @@ pub fn backup_to(c: &Conn) {
     let _ = c.execute("VACUUM INTO ?1", []);
 }
 EOF
-expect_fail "VACUUM INTO without interrupt handle fails" "without get_interrupt_handle" --root "$c17"
+expect_fail "VACUUM INTO in db.rs fails" "instead of VACUUM INTO" --root "$c17"
 
 # Case 18: BSD awk safety — large >256 KB Swift file after renderAll() passes with zero SIGPIPE (141).
 c18="$TMP/c18"
@@ -341,4 +344,31 @@ make_fixture "$c21"
 echo 'final class ShellWindows { func open() { w.toggleFullScreen(nil) } }' > "$c21/mac/Sources/Summit/Shell/ShellWindows.swift"
 expect_fail "ShellWindows.open() using toggleFullScreen fails" "must not call toggleFullScreen" --root "$c21"
 
-echo "contract-check-test: all 21 cases passed"
+# Case 22: CoreModel.backupIfDue missing backupInFlight fails (ADR-0014).
+c22="$TMP/c22"
+make_fixture "$c22"
+cat > "$c22/mac/Sources/SummitCoreKit/CoreModel.swift" <<'EOF'
+final class CoreModel {
+    public func backupIfDue(force: Bool = false) {
+        if !force, shouldDeferBackup?() == true { return }
+        _ = try? backend.ok("db.backup", [:])
+    }
+}
+EOF
+expect_fail "backupIfDue missing backupInFlight fails" "must check backupInFlight" --root "$c22"
+
+# Case 23: RowStage missing isLiveHeld or maxHoldDuration fails (ADR-0014).
+c23="$TMP/c23"
+make_fixture "$c23"
+mkdir -p "$c23/mac/Sources/SummitUI"
+echo 'final class RowStage { func begin() {} }' > "$c23/mac/Sources/SummitUI/RowStage.swift"
+expect_fail "RowStage missing isLiveHeld/maxHoldDuration fails" "must enforce isLiveHeld" --root "$c23"
+
+# Case 24: MemoryPressureController missing makeMemoryPressureSource fails (ADR-0014).
+c24="$TMP/c24"
+make_fixture "$c24"
+mkdir -p "$c24/mac/Sources/Summit/App"
+echo 'final class MemoryPressureController { func attach() {} }' > "$c24/mac/Sources/Summit/App/MemoryPressureController.swift"
+expect_fail "MemoryPressureController missing pressure source fails" "must register makeMemoryPressureSource" --root "$c24"
+
+echo "contract-check-test: all 24 cases passed"

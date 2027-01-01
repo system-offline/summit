@@ -230,10 +230,10 @@ fn sigmoid(v: &[f32]) -> Vec<f32> {
 /// [memory] What one fold needs while it runs (measured: 0.80 GB for 36,000 frames, 6 minutes).
 const BYTES_PER_FRAME: usize = 23_000;
 
-/// Folds side by side for a song of `frames`: together they stay within a tenth of the Mac's memory (24 GB: 2 or 3
-/// at a time for a 6-minute song instead of 8, which took 6 GB).
+/// Folds side by side for a song of `frames`: together they stay within min(ram / 10, 1 GiB) and at most 2 folds (ADR-0014).
 pub fn parallel_for(frames: usize, ram: usize) -> usize {
-    (ram / 10 / (frames.max(1) * BYTES_PER_FRAME)).clamp(1, DEFAULT_PARALLEL)
+    let budget = (ram / 10).min(1 << 30);
+    (budget / (frames.max(1) * BYTES_PER_FRAME)).clamp(1, DEFAULT_PARALLEL.min(2))
 }
 
 fn ram() -> usize {
@@ -256,9 +256,9 @@ mod memory_tests {
     #[test]
     fn folds_side_by_side_fit_the_mac() {
         const GB: usize = 1 << 30;
-        assert_eq!(parallel_for(36_000, 24 * GB), 3);
+        assert_eq!(parallel_for(36_000, 24 * GB), 1);
         assert_eq!(parallel_for(360_000, 8 * GB), 1, "an hour-long mix");
-        assert_eq!(parallel_for(18_000, 128 * GB), 8);
+        assert_eq!(parallel_for(18_000, 128 * GB), 2);
         assert!((4 * GB..4096 * GB).contains(&ram()), "{}", ram());
     }
 }

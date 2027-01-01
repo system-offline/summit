@@ -27,35 +27,100 @@ use summit_ml::allin1;
 
 pub const SETTING: &str = "sections_algo";
 
-type Job = (Vec<f32>, mpsc::Sender<Result<Vec<f32>, String>>);
+enum SepCmd {
+    Separate(Vec<f32>, Arc<AtomicI32>, mpsc::Sender<Result<Vec<f32>, String>>),
+    Unload,
+}
+
+static SEP_TX: Mutex<Option<mpsc::Sender<SepCmd>>> = Mutex::new(None);
+static ACTIVE_CANCELS: OnceLock<Mutex<Vec<Arc<AtomicI32>>>> = OnceLock::new();
+
+fn active_cancels() -> &'static Mutex<Vec<Arc<AtomicI32>>> {
+    ACTIVE_CANCELS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+struct CancelGuard(Arc<AtomicI32>);
+impl CancelGuard {
+    fn register() -> Self {
+        let flag = Arc::new(AtomicI32::new(0));
+        active_cancels().lock().unwrap_or_else(|e| e.into_inner()).push(flag.clone());
+        Self(flag)
+    }
+}
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        active_cancels()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|f| !Arc::ptr_eq(f, &self.0));
+    }
+}
+
+/// Drop the cached HTDemucs model only when idle without cancelling an active separation (ADR-0014).
+pub fn unload_if_idle() {
+    if let Ok(g) = SEP_TX.lock() {
+        if let Some(tx) = g.as_ref() {
+            let _ = tx.send(SepCmd::Unload);
+        }
+    }
+    if let Ok(mut r) = recent().lock() {
+        r.clear();
+    }
+}
+
+/// Cancel any in-flight sections separation without dropping an idle model (ADR-0014).
+pub fn cancel_active() {
+    for f in active_cancels().lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        f.store(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Signal every active in-flight sections separation to cancel and release the idle HTDemucs model (ADR-0014).
+pub fn unload_model() {
+    cancel_active();
+    unload_if_idle();
+}
 
 /// The separation thread: it owns the htdemucs model (MLX streams belong to the thread that made them).
-fn separator() -> &'static Mutex<mpsc::Sender<Job>> {
-    static TX: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
-    TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Job>();
-        std::thread::Builder::new()
-            .name("summit-sections-stems".into())
-            .spawn(move || {
-                perform_stems::qos::set(perform_stems::qos::UTILITY); // [r35] below the UI, like batch stems
-                let mut model: Option<perform_stems::native::Model> = None;
-                for (pcm, reply) in rx {
-                    let r = (|| {
-                        if model.is_none() {
-                            let w = perform_stems::Config::default().models_dir.join("htdemucs.safetensors");
-                            if !w.is_file() {
-                                return Err(format!("the stems model is not downloaded yet ({}): prepare stems for one track in Perform first", w.display()));
+fn separator() -> mpsc::Sender<SepCmd> {
+    let mut g = SEP_TX.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tx) = g.as_ref() {
+        return tx.clone();
+    }
+    let (tx, rx) = mpsc::channel::<SepCmd>();
+    std::thread::Builder::new()
+        .name("summit-sections-stems".into())
+        .spawn(move || {
+            perform_stems::qos::set(perform_stems::qos::UTILITY); // [r35] below the UI, like batch stems
+            perform_stems::qos::set_thread_io_throttle();
+            let mut model: Option<perform_stems::native::Model> = None;
+            for cmd in rx {
+                match cmd {
+                    SepCmd::Unload => {
+                        model = None;
+                    }
+                    SepCmd::Separate(pcm, cancel, reply) => {
+                        let r = (|| {
+                            if cancel.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+                                return Err("cancelled".into());
                             }
-                            model = Some(perform_stems::native::Model::load(&w)?);
-                        }
-                        model.as_mut().unwrap().separate(&pcm, |_| {}, &AtomicI32::new(0))
-                    })();
-                    let _ = reply.send(r);
+                            if model.is_none() {
+                                let w = perform_stems::Config::default().models_dir.join("htdemucs.safetensors");
+                                if !w.is_file() {
+                                    return Err(format!("the stems model is not downloaded yet ({}): prepare stems for one track in Perform first", w.display()));
+                                }
+                                model = Some(perform_stems::native::Model::load(&w)?);
+                            }
+                            model.as_mut().unwrap().separate(&pcm, |_| {}, &cancel)
+                        })();
+                        let _ = reply.send(r);
+                    }
                 }
-            })
-            .expect("thread");
-        Mutex::new(tx)
-    })
+            }
+        })
+        .expect("thread");
+    *g = Some(tx.clone());
+    tx
 }
 
 /// Interleaved stereo at 44.1 kHz from the analysis' audio.
@@ -150,9 +215,13 @@ pub fn frames(path: &Path, pcm: PcmView<'_>, allow: Stems) -> Result<ModelFrames
                 *last_error().lock().unwrap_or_else(|x| x.into_inner()) = Some((Instant::now(), name.clone(), e.clone()));
                 fail(format!("stem separation failed ({e}); the analysis' sections are used"), true)
             };
-            separator().lock().unwrap_or_else(|e| e.into_inner()).send((mix, tx)).map_err(|_| gpu("the separation thread stopped".into()))?;
+            let cancel_guard = CancelGuard::register();
+            separator().send(SepCmd::Separate(mix, cancel_guard.0.clone(), tx)).map_err(|_| gpu("the separation thread stopped".into()))?;
             let out = match rx.recv_timeout(SEPARATE_TIMEOUT) {
                 Ok(Ok(o)) => o,
+                Ok(Err(e)) if e == "cancelled" => {
+                    return Err(fail("stem separation cancelled; the analysis' sections are used".into(), true));
+                }
                 Ok(Err(e)) => return Err(gpu(e)),
                 Err(mpsc::RecvTimeoutError::Timeout) => return Err(gpu(format!("no answer from the GPU in {} s", SEPARATE_TIMEOUT.as_secs()))),
                 Err(_) => return Err(gpu("the separation thread stopped".into())),
@@ -311,6 +380,9 @@ pub fn ensure(core: &summit_core::Core, params: &str) -> Result<serde_json::Valu
     let why = stored(core, id);
     if why.as_ref().is_some_and(|w| w["model_used"] == true) {
         return Ok(serde_json::json!({"state": "done"}));
+    }
+    if core.analysis.paused() {
+        return Ok(serde_json::json!({"state": "held"}));
     }
     let mut l = lazy().lock().unwrap_or_else(|e| e.into_inner());
     if l.running != Some(id) && !l.queue.contains(&id) {

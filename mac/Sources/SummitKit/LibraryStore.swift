@@ -372,8 +372,17 @@ public final class LibraryStore {
         }
         // One request at a time per song, in order: a quick unlike → undo must not reach the server reversed.
         let previous = likeRequests[id]
-        likeRequests[id] = Task {
+        let seq = (likeRequestSeq[id] ?? 0) + 1
+        likeRequestSeq[id] = seq
+        let task = Task { @MainActor [weak self] in
             await previous?.value
+            guard let self else { return }
+            defer {
+                if self.likeRequestSeq[id] == seq {
+                    self.likeRequests[id] = nil
+                    self.likeRequestSeq[id] = nil
+                }
+            }
             do {
                 // The core forgets when a song was liked as it is unliked: an undo sends that time back.
                 let r = try await api.setLiked(id, value, at: value && place != nil ? likedAt[id] : nil)
@@ -384,11 +393,13 @@ public final class LibraryStore {
                 toasts?.error(error, prefix: value ? T("lib.likeFailed", "Couldn't like") : T("lib.unlikeFailed", "Couldn't unlike"))
             }
         }
+        likeRequests[id] = task
     }
 
     /// When songs unliked in this session had been liked (core time).
     @ObservationIgnored private var likedAt: [String: Double] = [:]
     @ObservationIgnored private var likeRequests: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var likeRequestSeq: [String: Int] = [:]
 
     public func toggleLike(_ id: String) { setLiked(id, !isLiked(id)) }
 }

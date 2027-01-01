@@ -26,8 +26,15 @@ import Testing
         let l = e.lighting
         try? FileManager.default.removeItem(atPath: (ProcessInfo.processInfo.environment["SUMMIT_LIGHTING_DIR"] ?? "") + "/colorsets.json")
         let first = try #require(l.colorSets())
-        #expect(first.sets.map(\.id) == ["example"], "no file yet: the example set")
-        #expect(first.sets[0].themes.map(\.name) == ["Green", "Blue", "Red"])
+        #expect(first.sets.map(\.id) == ["club_palette"], "no file yet: the Club Palette set")
+        #expect(first.sets[0].themes.map(\.name) == [
+            "Crimson + White",
+            "Gold + Warm White",
+            "Acid Green + White",
+            "Electric Cobalt + Ice",
+            "Deep Red + Amber",
+            "UV Violet + Cyan",
+        ])
         var mine = first.sets
         mine.append(Lighting.ColorSet(name: "Saturday club", themes: [Lighting.ColorTheme(name: "Gold", colors: [[255, 190, 0], [255, 255, 255]])]))
         let saved = try l.saveColorSets(mine)

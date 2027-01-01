@@ -116,7 +116,7 @@ pub struct Keeper {
 
 impl Default for Keeper {
     fn default() -> Self {
-        Keeper::with_budget(ram() / 4)
+        Keeper::with_budget((ram() / 8).min(1024 << 20))
     }
 }
 
@@ -356,4 +356,16 @@ fn ram() -> usize {
         }
     }
     4 << 30
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn default_budget_capped_at_one_gib() {
+        let k = Keeper::default();
+        assert!(k.wired().budget <= (1024 << 20));
+        assert!(k.wired().budget > 0);
+    }
 }

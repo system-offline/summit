@@ -4,6 +4,7 @@ import Observation
 import PerformEngine
 import SummitCoreKit
 import SummitKit
+import SummitObjC
 
 /// Live mode: everything that could steal time from the decks and lights during a gig is paused, the Mac stays awake,
 /// and a clear LIVE indicator shows. Off restores exactly what was running before.
@@ -31,13 +32,10 @@ final class LiveMode {
         }
         self.core = core
         self.toasts = toasts
-        if let core {
-            gateObserverID = LiveActivityGate.shared.addObserver { [weak core] active in
-                if active {
-                    core?.cancelInFlightBackupIfNeeded()
-                } else {
-                    core?.runDeferredBackupIfNeeded()
-                }
+        gateObserverID = LiveActivityGate.shared.addObserver { [weak core] active in
+            SummitVeilSetDrainPaused(active)
+            if active {
+                core?.cancelInFlightBackupIfNeeded()
             }
         }
     }
@@ -73,10 +71,11 @@ final class LiveMode {
             p.append("analysis")
             p.append("watch")
         }
-        // Stems: batch separation waits (deck-requested jobs still run).
+        // Stems: batch separation waits and active batch jobs cancel immediately (ADR-0014).
         Stems.setPaused(true)
         p.append("stems")
         paused = p
+        MemoryPressureController.shared.trim(reason: "live-mode-enter")
     }
 
     private func exit() {

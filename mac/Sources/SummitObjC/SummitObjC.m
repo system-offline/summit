@@ -96,6 +96,7 @@ NSArray<NSString *> *SummitSilencedSoundSites(void) { return silencedSites.allVa
 // MARK: [r31] the display walk skips kept, hidden screens
 
 BOOL SummitVeilWalkAll = NO;
+BOOL SummitVeilDrainPaused = NO;
 long SummitVeilSkipped = 0, SummitVeilWalked = 0;
 #define VEIL_MAX 64
 static struct { __weak NSView *view; const void *ptr; double last; int areas; BOOL missed; } veil[VEIL_MAX];   // areas: 1 = tracking areas not kept up, 2 = cursor rects neither
@@ -206,7 +207,19 @@ static void drainAfter(double s) {
     if (drainTimer) return;
     drainTimer = [NSTimer scheduledTimerWithTimeInterval:s repeats:NO block:^(NSTimer *t) { drainTimer = nil; drain(); }];
 }
+void SummitVeilSetDrainPaused(BOOL paused) {
+    BOOL was = SummitVeilDrainPaused;
+    SummitVeilDrainPaused = paused;
+    if (was && !paused && NSThread.isMainThread) {
+        BOOL hasMissed = NO;
+        for (int i = 0; i < veilCount; i++) {
+            if (veil[i].missed && veil[i].view) { hasMissed = YES; break; }
+        }
+        if (hasMissed || later.count > 0) { drainAfter(0.05); }
+    }
+}
 static void drain(void) {
+    if (SummitVeilDrainPaused) { return; }
     // Slices of 1.5 ms: a short pause is enough (after `userActing`'s 0.35 s a set full of clicks never caught up).
     double now = NSProcessInfo.processInfo.systemUptime;
     NSEvent *e = NSApp.currentEvent;
@@ -394,11 +407,16 @@ void SummitVeilWalkInstall(void) {
     if (!getenv("SUMMIT_VEILTIPS_OFF")) tooltipInstall();
 }
 
+BOOL SummitVeilIsVeiled(NSView *view) {
+    return veilCount > 0 && NSThread.isMainThread && veiledAround(view) != nil;
+}
+
 void SummitVeilWalkSet(NSView *view, BOOL on) {
     const void *p = (__bridge const void *)view;
     int n = 0, missed = 0;
+    BOOL missedTickle = NO;
     for (int i = 0; i < veilCount; i++) {   // drops this view and the freed ones
-        if (veil[i].ptr == p && veil[i].view == view) missed = veil[i].areas;
+        if (veil[i].ptr == p && veil[i].view == view) { missed = veil[i].areas; missedTickle = veil[i].missed; }
         if (veil[i].ptr == p || veil[i].view == nil) continue;
         if (n != i) { veil[n].view = veil[i].view; veil[n].ptr = veil[i].ptr; veil[n].last = veil[i].last; veil[n].areas = veil[i].areas; veil[n].missed = veil[i].missed; }
         n++;
@@ -411,7 +429,15 @@ void SummitVeilWalkSet(NSView *view, BOOL on) {
         dismissOpenToolTips();
     } else {
         shownLast = view;
+        __weak NSView *weakView = view;
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+            if (shownLast == weakView) shownLast = nil;
+        });
+        CFRunLoopWakeUp(CFRunLoopGetMain());
         areasAgain(view, missed);
+        if (missedTickle && tickle && view.window) {
+            tickle(view, NSSelectorFromString(@"_recursiveTickleNeedsDisplay"));
+        }
         drawShown();
     }
 }

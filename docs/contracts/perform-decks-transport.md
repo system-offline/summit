@@ -30,6 +30,7 @@
 - `PKDeckView.refresh()` gates `needsLayout = true` behind `LayoutKey` so visual-only state flips (`playing`, `onAir`, `atCue`, `pfl`, `synced`, `slip`, `quantize`, `keylock`) trigger `0` whole-deck relayouts.
 - Deck lighting badge tooltips (`PKDeckParts.swift`) use `LightNames.state(_:)` without SoundSwitch script-import states (see `lighting-dmx.md`).
 - `PerformModel.load` passes `ready.loadGen` to `sendTrackInfo` so track metadata and incremental artwork updates match the newly loaded deck generation (see `hardware-controllers.md`), and `PerformModel.isDrivingVisibly` lets detached Lighting share the frame driver when Perform's window is occluded (see `lighting-dmx.md`). `PerformModel.browserHooks` keeps browser panes registered in MRU order for controller `LOAD` (see `perform-browser.md`). `PerformModel.renderAll()` wraps all sink renders in a single outer `CATransaction`, reports frame heartbeats to `RuntimeWatchdog`, and `PerformModel.recordFrameTiming(...)` resets its interval window across occlusion, sleep gaps (`> 5.0 s`), and `FrameDriver.Rate` transitions (see `compositor-and-live-stability.md`, ADR-0013).
+- `PKControls` and `PKDeckParts` guard `viewDidChangeBackingProperties()` on unchanged `(backingScaleFactor, colorSpace)` to avoid redundant scale/text redraws (`ADR-0014`).
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ContractLatencyTests`

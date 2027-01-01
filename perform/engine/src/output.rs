@@ -336,6 +336,11 @@ impl OutputShared {
     pub fn pick(&self) -> OutputPick {
         self.pick.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+    fn has_fake_hal(&self) -> bool {
+        self.test_devices.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            || self.test_default.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            || self.rig.get().is_some()
+    }
     fn devices(&self) -> Vec<DeviceEntry> {
         if let Some(d) = self.test_devices.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             return d;
@@ -345,6 +350,16 @@ impl OutputShared {
         }
         self.health.hal_queries.fetch_add(1, Ordering::Relaxed);
         list_devices()
+    }
+    fn devices_bounded(&self, timeout: Duration) -> Option<Vec<DeviceEntry>> {
+        if let Some(d) = self.test_devices.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Some(d);
+        }
+        if let Some(r) = self.rig.get() {
+            return Some(r.list());
+        }
+        self.health.hal_queries.fetch_add(1, Ordering::Relaxed);
+        within(timeout, list_devices)
     }
     fn route(&self) -> Route {
         self.route.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -696,11 +711,21 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     let (mut opening, mut late): (Option<Opening>, Option<Opening>) = (None, None);
     let mut last_poll = Instant::now();
     let mut last_pick_poll = Instant::now();
+    #[cfg(target_os = "macos")]
+    let mut last_hal_gen = crate::output_coreaudio::hal_topology_gen();
     let mut last_try = Instant::now() - Duration::from_secs(10);
     let mut trouble = Trouble::default();
     let mut step_up = crate::buffer::StepUp::default(); // [r35]
     while !shared.stop.load(Ordering::SeqCst) {
         let mut why: Option<String> = None;
+        #[cfg(target_os = "macos")]
+        let (hal_gen, hal_changed, hal_ok) = {
+            let g = crate::output_coreaudio::hal_topology_gen();
+            (g, g != last_hal_gen, crate::output_coreaudio::hal_listeners_ok())
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (hal_gen, hal_changed, hal_ok) = (0u64, false, false);
+        let fake_hal = shared.has_fake_hal();
         // [r35] Real dropouts + xruns keep coming: the next buffer size (crate::buffer).
         if let Some(live) = &current {
             let events = shared.health.dropouts.load(Ordering::Relaxed) + shared.health.xruns.load(Ordering::Relaxed);
@@ -743,7 +768,11 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             shared.buffer.forget_raise();
             if shared.route() == Route::Default && why.is_none() {
                 // (Nothing plays: no need to ask, and the device that doesn't answer could hold up the list.)
-                let to = if current.is_some() { find_device(&pick, &shared.devices()).cloned() } else { None };
+                let to = if current.is_some() {
+                    shared.devices_bounded(Duration::from_millis(500)).and_then(|list| find_device(&pick, &list).cloned())
+                } else {
+                    None
+                };
                 match (&current, to) {
                     (Some(live), Some(d)) if live.uid.as_deref() != Some(d.uid.as_str()) => trouble.moving_to = Some(d),
                     _ => why = Some("output device changed".into()),
@@ -775,57 +804,86 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
             trouble.failed = 0;
             trouble.wait = PROBE_FIRST;
         }
+        let mut hal_queried = false;
+        let mut hal_queries_ok = true;
+        let pick_due = if fake_hal || !hal_ok {
+            last_pick_poll.elapsed() >= Duration::from_millis(if current.as_ref().is_some_and(|l| l.fallback) { 1000 } else { 5000 })
+        } else if current.as_ref().is_some_and(|l| l.fallback) {
+            // Even in fallback on healthy macOS listeners, wake on topology edge with a gentle 5 s backstop.
+            hal_changed || last_pick_poll.elapsed() >= Duration::from_millis(5000)
+        } else {
+            // Real macOS CoreAudio: zero steady-state HAL polling; wake only on topology notification (ADR-0014).
+            hal_changed
+        };
         if current.is_some()
             && why.is_none()
             && shared.route() == Route::Default
             && pick.device.is_some()
             && trouble.moving_to.is_none()
-            // [perf] A vanished device reports itself (cpal's alive listener): polling is only the backstop
-            // there, and the way to notice that a missing one is back.
-            && last_pick_poll.elapsed() >= Duration::from_millis(if current.as_ref().is_some_and(|l| l.fallback) { 1000 } else { 5000 })
+            && pick_due
         {
             last_pick_poll = Instant::now();
+            hal_queried = true;
             if let Some(live) = &current {
-                let list = shared.devices();
-                match find_device(&pick, &list) {
-                    // [sw-bugs] It is there while another device plays: move once it has been seen to open.
-                    Some(d) if live.uid.as_deref() != Some(d.uid.as_str()) => {
-                        if !trouble.listed {
-                            trouble.wait = PROBE_FIRST; // plugged in again: check at once
-                            trouble.next = None;
-                        }
-                        trouble.listed = true;
-                        if trouble.check(&shared, d, sr, want) == Some(true) {
-                            why = Some(format!("{} is back", d.name));
+                match shared.devices_bounded(Duration::from_millis(500)) {
+                    Some(list) if !list.is_empty() || fake_hal => {
+                        match find_device(&pick, &list) {
+                            // [sw-bugs] It is there while another device plays: move once it has been seen to open.
+                            Some(d) if live.uid.as_deref() != Some(d.uid.as_str()) => {
+                                if !trouble.listed {
+                                    trouble.wait = PROBE_FIRST; // plugged in again: check at once
+                                    trouble.next = None;
+                                }
+                                trouble.listed = true;
+                                if trouble.check(&shared, d, sr, want) == Some(true) {
+                                    why = Some(format!("{} is back", d.name));
+                                }
+                            }
+                            Some(_) => trouble.listed = true,
+                            None => {
+                                why = pick_poll(&pick, &list, live.uid.as_deref(), live.fallback);
+                                if !list.is_empty() {
+                                    trouble.listed = false;
+                                    trouble.refused = false;
+                                }
+                            }
                         }
                     }
-                    Some(_) => trouble.listed = true,
-                    None => {
-                        why = pick_poll(&pick, &list, live.uid.as_deref(), live.fallback);
-                        if !list.is_empty() {
-                            trouble.listed = false;
-                            trouble.refused = false;
-                        }
+                    _ => {
+                        hal_queries_ok = false;
                     }
                 }
             }
         }
+        let default_due = if fake_hal || !hal_ok {
+            last_poll.elapsed() >= Duration::from_millis(500)
+        } else {
+            hal_changed
+        };
         if current.is_some()
             && why.is_none()
             && shared.route() == Route::Default
             && current.as_ref().is_some_and(|l| l.follows && (pick.device.is_none() || l.fallback))
-            && last_poll.elapsed() >= Duration::from_millis(500)
+            && default_due
         {
             last_poll = Instant::now();
+            hal_queried = true;
             if let Some(live) = &current {
-                let now = default_id(&shared);
-                if now != live.id {
-                    why = Some(match &now {
-                        Some(_) => "default output device changed".into(),
-                        None => "no default output device".into(),
-                    });
+                if let Some(now) = default_id_bounded(&shared, Duration::from_millis(500)) {
+                    if now != live.id {
+                        why = Some(match &now {
+                            Some(_) => "default output device changed".into(),
+                            None => "no default output device".into(),
+                        });
+                    }
+                } else {
+                    hal_queries_ok = false;
                 }
             }
+        }
+        #[cfg(target_os = "macos")]
+        if hal_changed && hal_queried && hal_queries_ok {
+            last_hal_gen = hal_gen;
         }
         if why.is_none() && pick.device.is_none() && shared.route() == Route::Default && opening.as_mut().is_some_and(|o| o.default_moved()) {
             why = Some("default output device changed".into());
@@ -840,7 +898,9 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                 // [sw-bugs] The picked device's stream died (or never played) right after it opened: that counts
                 // as a failed try, else a device that opens and stays silent was reopened for ever.
                 if !old.fallback && pick.device.is_some() && old.opened.elapsed() < SETTLED && old.uid.is_some() {
-                    let still = find_device(&pick, &shared.devices()).is_some_and(|d| Some(d.uid.as_str()) == old.uid.as_deref());
+                    let still = shared
+                        .devices_bounded(Duration::from_millis(500))
+                        .is_some_and(|list| find_device(&pick, &list).is_some_and(|d| Some(d.uid.as_str()) == old.uid.as_deref()));
                     if still && (w.starts_with("watchdog") || w.starts_with("stream error")) {
                         trouble.fail();
                     }
@@ -1301,6 +1361,29 @@ fn device_key(d: &cpal::Device) -> Option<String> {
     d.description().ok().map(|desc| desc.name().to_string())
 }
 
+fn default_id_bounded(shared: &OutputShared, timeout: Duration) -> Option<Option<String>> {
+    if shared.test_no_device.load(Ordering::SeqCst) {
+        return Some(None);
+    }
+    if let Some(fake) = *shared.test_default.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Some(Some(fake.to_string()));
+    }
+    if let Some(r) = shared.rig.get() {
+        r.hang();
+        return Some(r.default_device().map(|d| d.uid));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        shared.health.hal_queries.fetch_add(1, Ordering::Relaxed);
+        return within(timeout, crate::output_coreaudio::default_uid_macos);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = timeout;
+        Some(keyed(shared, &Dev::system_default(shared)?))
+    }
+}
+
 fn default_id(shared: &OutputShared) -> Option<String> {
     if shared.test_no_device.load(Ordering::SeqCst) {
         return None;
@@ -1348,7 +1431,10 @@ pub fn engine_rate(device: u32) -> u32 {
 fn probe_rate(shared: &OutputShared) -> Option<u32> {
     use cpal::traits::DeviceTrait;
     let pick = shared.pick();
-    let picked = pick.device.as_ref().and_then(|_| Dev::by_uid(shared, &find_device(&pick, &shared.devices())?.uid));
+    let picked = pick.device.as_ref().and_then(|_| {
+        let list = shared.devices_bounded(Duration::from_millis(500))?;
+        Dev::by_uid(shared, &find_device(&pick, &list)?.uid)
+    });
     // The picked device isn't there (yet): its rate as last seen, for when it is plugged in.
     let seen = shared.pick_rate.load(Ordering::SeqCst);
     if picked.is_none() && pick.device.is_some() && seen > 0 {
@@ -1504,7 +1590,11 @@ fn open(seat: &Seat, sr: u32, want_frames: Option<u32>, refused: bool) -> Result
     let mut picked = false;
     let device = match &route {
         Route::Default => {
-            let list = if pick.device.is_some() { shared.devices() } else { Vec::new() };
+            let list = if pick.device.is_some() {
+                shared.devices_bounded(Duration::from_millis(500)).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let entry = find_device(&pick, &list);
             match (entry.and_then(|e| Dev::by_uid(shared, &e.uid)), &pick.device) {
                 (Some(d), _) if !refused => {

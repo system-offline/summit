@@ -37,6 +37,7 @@
 - On macOS quit, `installQuitGuard()` registers `ProcessExit.wait = quitGuardWait` and `ProcessExit.leaveOnExit()` inside `willTerminateNotification` (after ONNX/MLX static destructors register) and waits at most `1.5` s before `_exit`, preventing `onnx::TypeProto` segfaults (`ADR-0012`).
 - Working memory stays bounded for 24 GB Mac headroom: `perform/ml/tests/memory.rs` asserts `ri_phys_footprint` growth stays `< +120 MB` for `allin1` and `< +400 MB` for `htdemucs` across repeated runs (`ADR-0012`).
 - Audio files in the user's library are opened strictly read-only.
+- Analysis workers apply macOS `IOPOL_THROTTLE` disk I/O policy, `Queue::run_now` returns `Ok(false)` while paused and honors `cancel_current`, `stems::Service::set_paused(true)`/`set_held(true)` cancel active batch (non-on-demand) jobs immediately, `unload_model()` releases idle HTDemucs weights, and `allin1::parallel_for` caps concurrency at `2` folds within `min(ram / 10, 1 GiB)` (`ADR-0014`).
 
 ## Fitness Test
 - `cargo test --profile fasttest -p perform_stems --test background_cadence -- --nocapture`

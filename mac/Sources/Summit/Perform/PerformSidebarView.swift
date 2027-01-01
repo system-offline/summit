@@ -295,6 +295,18 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
         state.renaming = id
     }
 
+    func canShowMenu(forRow i: Int) -> Bool {
+        guard i >= 0, i < rows.count else { return false }
+        switch rows[i] {
+        case .playlist, .rb: return true
+        case let .folder(id, _, _):
+            guard let playlists else { return false }
+            let ids = PLTreeCoordinator.collectTrackIDs(inFolder: id, store: playlists)
+            return !LightModel.shared.quickGenerateMenuItems(ids).isEmpty
+        default: return false
+        }
+    }
+
     private func menuItems() -> [TrackMenuItem] {
         let i = table.menuRow
         table.menuRow = -1
@@ -467,9 +479,15 @@ final class SidebarTable: NSTableView {
     /// [aklower] The right-clicked row; NSTableView's `menu(for:)` (its highlight ring re-displays the list) skipped.
     var menuRow = -1
     override func menu(for event: NSEvent) -> NSMenu? {
-        menuRow = row(at: convert(event.locationInWindow, from: nil))
-        ContextRing.show(self, row: menuRow, menu: menu)
-        return menu
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        guard let m = menu, owner?.canShowMenu(forRow: r) == true else {
+            menuRow = -1
+            ContextRing.hide()
+            return nil
+        }
+        menuRow = r
+        ContextRing.show(self, row: menuRow, menu: m) { [weak self] in self?.menuRow = -1 }
+        return m
     }
     private var area: NSTrackingArea?
     override func updateTrackingAreas() {

@@ -90,8 +90,12 @@ final class LightLanesView: NSView {
         l.frame = CGRect(x: r.minX, y: bounds.height - r.maxY, width: r.width, height: r.height)
     }
 
+    private var lastBackingKey = ""
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        let key = "\(window?.backingScaleFactor ?? 0)|\(window?.colorSpace?.localizedName ?? "")"
+        guard key != lastBackingKey else { return }
+        lastBackingKey = key
         needsImage = true; needsLayout = true
     }
 

@@ -33,6 +33,7 @@
 - On USB sticks, `perform/export/src/own.rs` (`Own`) replaces or deletes only files whose `mark` (size + SHA-1, full file up to 8 MB or 16×32 KB pieces above) matches the journal (`PIONEER/SUMMIT/journal.txt`) or manifest (`Disk::Mine`), or legacy v1 entries (`Disk::Likely`, replace-only, never delete). Any `Disk::Foreign` file (user music, rekordbox/player writes, symlinks) is left untouched (`ADR-0012`).
 - New files stage under `PIONEER/SUMMIT/tmp` and move into empty targets via `renamex_np(..., RENAME_EXCL)` with an `O_CREAT|O_EXCL` placeholder fallback (`over_a_placeholder`) for FAT/exFAT (`ADR-0012`).
 - `LiveMode.set(_:)` publishes transitions to `LiveActivityGate.shared` so deferred backups, video renders, and idle prewarm share one live-set gate (`ADR-0013`).
+- Entering Live Mode triggers `MemoryPressureController.shared.trim(reason: "live-mode-enter")`, pauses `SummitVeilDrainPaused`, and does not restart deferred backups on short `20 s` deck pauses. `SessionGuard.write(_:)` executes atomic session writes on a serial `.utility` queue off `@MainActor` (`ADR-0014`).
 
 ## Fitness Test
 - `cargo test --offline -p summit_core -p summit_server -p perform_export`

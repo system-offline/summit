@@ -34,6 +34,7 @@
 - `TreeScreen` debounces search at `220` ms; `TreeModel` debounces at `400` ms; `TreeStage` uses `180`/`200`/`260` ms animation/settle delays.
 - `SearchViewController` skips region-name resolution for empty result lists to avoid cold `4` ms stalls.
 - `MapCanvasView.updateSize()` caps live Metal backing pixels via `MetalDrawableBudget.cappedSize` (updating `drawableSize` only when changed), and `MapEngine` reports display-link lifecycle and frame probes to `RuntimeWatchdog` (`ADR-0013`).
+- `MapCanvasView` guards `viewDidChangeBackingProperties()` on unchanged `(backingScaleFactor, colorSpace)` (`ADR-0014`).
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ResponsivenessTests`

@@ -21,9 +21,9 @@ public enum Tokens {
     /// Body text: soft neutral off-white (eases contrast fatigue vs glaring pure white).
     public static let text = Color(hex: 0xD4D4D8)
     /// Secondary text, labels, inactive icons: neutral mid-grey.
-    public static let muted = Color(hex: 0x94949D)
-    /// Tertiary text, disabled, placeholders: neutral dark-grey (readable in dark rooms without glare).
-    public static let faint = Color(hex: 0x6E6E77)
+    public static let muted = Color(hex: 0xA5A5AD)
+    /// Tertiary text, disabled, placeholders: neutral dark-grey (WCAG AA readable in dark rooms without glare).
+    public static let faint = Color(hex: 0x7B7B83)
     /// Brightest text: titles, the playing track (soft off-white rather than blinding #FFFFFF).
     public static let hi = Color(hex: 0xECECEF)
 

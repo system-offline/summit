@@ -308,4 +308,223 @@ struct PlaylistRowSelectionTests {
         }
         #expect(m.selectedID == "t1")
     }
+
+    @Test func trackTableControllerPartialUpdatePreservesSelectionAndSort() {
+        let rows = Self.makeTracks()
+        let ctrl = TrackTableController(TrackTableSpec(
+            tracks: rows,
+            columns: [.index, .liked, .title, .artist, .bpm, .key, .time],
+            selection: ["t1"],
+            sort: TrackSort(.title, ascending: false)
+        ))
+        let w = Self.makeWindow(content: ctrl.view)
+        defer { w.close() }
+        let table = ctrl.tableView as! IceTableView
+        table.layoutSubtreeIfNeeded()
+        #expect(ctrl.selection == ["t1"])
+        #expect(ctrl.sort == TrackSort(.title, ascending: false))
+
+        // Simulate user changing selection and sort through the table bindings.
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let selectedID = ctrl.displayedTracks[0].id
+        #expect(ctrl.selection == [selectedID])
+        #expect(ctrl.spec.selection == [selectedID])
+
+        table.sortDescriptors = [NSSortDescriptor(key: TrackColumn.bpm.rawValue, ascending: true)]
+        #expect(ctrl.sort == TrackSort(.bpm, ascending: true))
+        #expect(ctrl.spec.sort == TrackSort(.bpm, ascending: true))
+
+        // Partial updates must preserve both selection and sort.
+        ctrl.update { $0.playingID = selectedID }
+        #expect(ctrl.selection == [selectedID])
+        #expect(ctrl.sort == TrackSort(.bpm, ascending: true))
+        #expect(table.selectedRowIndexes.count == 1)
+
+        ctrl.update { $0.tracks = rows }
+        #expect(ctrl.selection == [selectedID])
+        #expect(ctrl.sort == TrackSort(.bpm, ascending: true))
+        #expect(table.selectedRowIndexes.count == 1)
+    }
+
+    @Test func iceTableViewDoubleClickSelectsAndActivatesWithoutDragSwallow() {
+        let rows = Self.makeTracks()
+        var selection: Set<String> = ["t0"]
+        var activated: Track?
+        let ctrl = TrackTableController(TrackTableSpec(
+            tracks: rows,
+            columns: [.index, .liked, .title, .artist, .bpm, .key, .time],
+            selection: selection,
+            onSelect: { selection = $0 },
+            onActivate: { t, _ in activated = t }
+        ))
+        let w = Self.makeWindow(content: ctrl.view)
+        defer { w.close() }
+        let table = ctrl.tableView as! IceTableView
+        table.layoutSubtreeIfNeeded()
+
+        // Double-click row 2 while row 0 is selected; no mouseUp queued (proves direct activation).
+        let p2 = Self.pointInWindow(of: table, row: 2, x: 160)
+        table.mouseDown(with: Self.mouseEvent(.leftMouseDown, window: w, location: p2, clickCount: 2))
+        #expect(activated?.id == "t2")
+        #expect(table.selectedRowIndexes == IndexSet(integer: 2))
+        #expect(selection == ["t2"])
+
+        // Double-click unselected row 1 when selection is empty.
+        activated = nil
+        selection = []
+        ctrl.update(TrackTableSpec(
+            tracks: rows,
+            columns: [.index, .liked, .title, .artist, .bpm, .key, .time],
+            selection: selection,
+            onSelect: { selection = $0 },
+            onActivate: { t, _ in activated = t }
+        ))
+        let p1 = Self.pointInWindow(of: table, row: 1, x: 160)
+        table.mouseDown(with: Self.mouseEvent(.leftMouseDown, window: w, location: p1, clickCount: 2))
+        #expect(activated?.id == "t1")
+        #expect(table.selectedRowIndexes == IndexSet(integer: 1))
+        #expect(selection == ["t1"])
+    }
+
+    @Test func performBrowserDoubleClickSelectsAndActivates() {
+        let rows = Self.makeTracks()
+        var selection: Set<String> = ["t0"]
+        var sort = PerformBrowserSort(column: nil, ascending: true)
+        var activated: Track?
+        let p = PerformBrowserTable(
+            rows: rows,
+            showIndex: true,
+            reorderable: true,
+            acceptsDrops: true,
+            selection: Binding(get: { selection }, set: { selection = $0 }),
+            sort: Binding(get: { sort }, set: { sort = $0 }),
+            match: nil,
+            onDeck: [nil, nil],
+            genres: [:],
+            onActivate: { activated = $0 },
+            onLoad: { _, _ in },
+            onReorder: { _, _ in },
+            onDropIDs: { _, _ in },
+            onDelete: { _ in },
+            menu: { _ in [] }
+        )
+        let coord = PerformBrowserTable.Coordinator(p)
+        let scroll = PerformBrowserTable.makeScroll(coord, p)
+        let table = scroll.documentView as! PerformBrowserNSTable
+        let w = Self.makeWindow(content: scroll)
+        defer { w.close() }
+        table.layoutSubtreeIfNeeded()
+
+        let p2 = Self.pointInWindow(of: table, row: 2, x: 240)
+        table.mouseDown(with: Self.mouseEvent(.leftMouseDown, window: w, location: p2, clickCount: 2))
+        #expect(activated?.id == "t2")
+        #expect(table.selectedRowIndexes == IndexSet(integer: 2))
+        #expect(selection == ["t2"])
+    }
+
+    @Test func iceTableViewHeartClickFullCellTogglesImmediatelyWithoutModalLoop() throws {
+        let rows = Self.makeTracks()
+        var toggled: [String] = []
+        let ctrl = TrackTableController(TrackTableSpec(
+            tracks: rows,
+            columns: [.index, .liked, .title, .artist, .bpm, .key, .time],
+            onToggleLike: { toggled.append($0.id) }
+        ))
+        let w = Self.makeWindow(content: ctrl.view)
+        defer { w.close() }
+        let table = ctrl.tableView as! IceTableView
+        table.layoutSubtreeIfNeeded()
+
+        let hit = try #require(IceRowView.heartHitRect(table, row: 1))
+        let rv = try #require(table.rowView(atRow: 1, makeIfNecessary: false) as? IceRowView)
+        #expect(rv.heart == false)
+
+        // Click the outer edge of the Liked cell (outside the 20x20 center) with NO queued mouseUp.
+        let edgeInTable = NSPoint(x: hit.minX + 1, y: hit.minY + 1)
+        let edgeInWindow = table.convert(edgeInTable, to: nil)
+        table.mouseDown(with: Self.mouseEvent(.leftMouseDown, window: w, location: edgeInWindow, clickCount: 1))
+        #expect(toggled == ["t1"])
+        #expect(rv.heart == true)
+    }
+
+    @Test func emptyContextMenusReturnNilAndClearRingsAndAutoenablesFalse() {
+        let rows = Self.makeTracks()
+        let ctrl = TrackTableController(TrackTableSpec(
+            tracks: rows,
+            columns: [.index, .liked, .title, .artist, .bpm, .key, .time],
+            menu: { _ in [.action("Play") {}] }
+        ))
+        let w = Self.makeWindow(content: ctrl.view)
+        defer { w.close() }
+        let table = ctrl.tableView as! IceTableView
+        table.layoutSubtreeIfNeeded()
+        #expect(table.menu?.autoenablesItems == false)
+
+        // Right-click empty area below all rows.
+        let below = table.convert(NSPoint(x: 120, y: table.rect(ofRow: 2).maxY + 40), to: nil)
+        let ev = Self.mouseEvent(.rightMouseDown, window: w, location: below)
+        #expect(table.menu(for: ev) == nil)
+        #expect(table.menuRow == -1)
+
+        // PerformBrowserNSTable empty space returns nil and clears menuRow & ContextRing.
+        var selection: Set<String> = []
+        var sort = PerformBrowserSort(column: nil, ascending: true)
+        let p = Self.makePerformTable(
+            rows: rows,
+            selection: Binding(get: { selection }, set: { selection = $0 }),
+            sort: Binding(get: { sort }, set: { sort = $0 })
+        )
+        let pCoord = PerformBrowserTable.Coordinator(p)
+        let pScroll = PerformBrowserTable.makeScroll(pCoord, p)
+        let pTable = pScroll.documentView as! PerformBrowserNSTable
+        let pw = Self.makeWindow(content: pScroll)
+        defer { pw.close() }
+        pTable.layoutSubtreeIfNeeded()
+        let pBelow = pTable.convert(NSPoint(x: 120, y: pTable.rect(ofRow: 2).maxY + 40), to: nil)
+        #expect(pTable.menu(for: Self.mouseEvent(.rightMouseDown, window: pw, location: pBelow)) == nil)
+        #expect(pTable.menuRow == -1)
+        #expect(ContextRing.shownLayer == nil)
+
+        // PLTreeTable non-menu rows (.new / .hints) return nil and clear menuRow.
+        let app = AppModel(snapshot: true)
+        let tCoord = PLTreeCoordinator()
+        let tScroll = PlaylistTreeList.makeScroll(tCoord, PlaylistTreeList(
+            rows: [.playlist(id: 1, depth: 0)],
+            rbRows: [],
+            selected: nil,
+            select: { _ in },
+            model: app,
+            renaming: nil,
+            dragging: nil,
+            stamp: 0,
+            showFolderHint: false
+        ))
+        let tTable = tScroll.documentView as! PLTreeTable
+        let tw = Self.makeWindow(content: tScroll)
+        defer { tw.close() }
+        tTable.layoutSubtreeIfNeeded()
+        let newPoint = Self.pointInWindow(of: tTable, row: 0, x: 40)
+        #expect(tTable.menu(for: Self.mouseEvent(.rightMouseDown, window: tw, location: newPoint)) == nil)
+        #expect(tTable.menuRow == -1)
+        let lastRow = tTable.numberOfRows - 1
+        let hintsPoint = Self.pointInWindow(of: tTable, row: lastRow, x: 40)
+        #expect(tTable.menu(for: Self.mouseEvent(.rightMouseDown, window: tw, location: hintsPoint)) == nil)
+        #expect(tTable.menuRow == -1)
+    }
+
+    @Test func playlistDetailSingleSelectionHidesSelectionBarMultiShowsIt() {
+        let app = AppModel(snapshot: true)
+        let rows = Self.makeTracks()
+        let pl = Playlist(id: 1, name: "Test", ids: rows.map(\.id))
+        app.library.apply(LibraryPayload(tracks: rows, playlists: [pl]))
+        let detail = PLDetailView(app: app, router: app.router)
+        detail.show(ShownPlaylist(key: "1", name: pl.name, ids: pl.ids, summit: pl, rb: nil, mirror: nil), noPlaylists: false)
+        #expect(detail.selectionBar.isHidden)
+        detail.setSelection(["t0"])
+        #expect(detail.selectionBar.isHidden)
+        detail.setSelection(["t0", "t1"])
+        #expect(!detail.selectionBar.isHidden)
+        detail.setSelection([])
+        #expect(detail.selectionBar.isHidden)
+    }
 }

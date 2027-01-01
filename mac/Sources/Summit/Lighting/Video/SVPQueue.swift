@@ -50,7 +50,7 @@ final class SVPQueue {
 
     @ObservationIgnored weak var app: AppModel?
     @ObservationIgnored private var control: SVPControl?
-    @ObservationIgnored private var gateTimer: Timer?
+    @ObservationIgnored private var gateObserverID: UUID?
     @ObservationIgnored private var lastPost = 0.0
 
     private init() {}
@@ -191,16 +191,18 @@ final class SVPQueue {
         return nil
     }
 
-    /// Start the next job if nothing runs and nothing holds us back. Watches the gate once a second while there is
-    /// work; no timer otherwise.
+    /// Start the next job if nothing runs and nothing holds us back. Observes `LiveActivityGate` directly (ADR-0014).
     func schedule() {
         holdReason = currentHold()
         let waiting = jobs.contains { $0.state == .queued } || runningID != nil
-        if waiting && gateTimer == nil {
-            gateTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-                MainActor.assumeIsolated { SVPQueue.shared.schedule() }
+        if waiting && gateObserverID == nil {
+            gateObserverID = LiveActivityGate.shared.addObserver { _ in
+                SVPQueue.shared.schedule()
             }
-        } else if !waiting, let t = gateTimer { t.invalidate(); gateTimer = nil }
+        } else if !waiting, let id = gateObserverID {
+            LiveActivityGate.shared.removeObserver(id)
+            gateObserverID = nil
+        }
         if let _ = holdReason, runningID != nil, control?.stop == nil { control?.stop = .interrupt }
         guard runningID == nil, holdReason == nil, let i = jobs.firstIndex(where: { $0.state == .queued }) else { return }
         let hasEDL = jobs[i].totalFrames != nil

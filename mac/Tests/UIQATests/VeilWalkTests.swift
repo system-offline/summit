@@ -1,4 +1,5 @@
 import AppKit
+import SummitKit
 import SummitObjC
 import Testing
 @testable import Summit
@@ -275,6 +276,61 @@ extension UIQA {
                 NSView.veiled(shownScreen, true)
                 #expect(!isVisible(mgr, normalVisibleSel), "veiling a screen must dismiss any open tooltip immediately")
             }
+        }
+    }
+
+    @Test func missedTickleDuringUserActingDrawsOnUnveil() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200)); root.wantsLayer = true
+            w.contentView = root
+            let a = NSView(frame: root.bounds); a.wantsLayer = true
+            let inA = Drawn(frame: NSRect(x: 10, y: 10, width: 50, height: 50)); inA.wantsLayer = true
+            a.addSubview(inA); root.addSubview(a)
+            w.orderFront(nil)
+            func pass() { w.displayIfNeeded(); CATransaction.flush() }
+            pass()
+            defer { NSView.veiled(a, false) }
+            NSView.veiled(a, true)
+            pass()
+            let before = inA.draws
+            SummitVeilActing(0.5)
+            inA.needsDisplay = true
+            pass()
+            #expect(inA.draws == before, "skipped while userActing during veil")
+            NSView.veiled(a, false)
+            pass()
+            #expect(inA.draws > before, "missed tickle must draw immediately on unveil")
+        }
+    }
+
+    @Test func rowStageSkipsVeiledTable() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            let wasLive = RowStage.live
+            RowStage.live = true
+            defer { RowStage.live = wasLive }
+            let tracks = (0..<40).map { Track(id: "t\($0)", artist: "A", title: "T\($0)", dur: 180) }
+            let ctrl = TrackTableController(TrackTableSpec(tracks: tracks, columns: [.liked, .title, .artist, .bpm, .key, .time]))
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let host = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600)); host.wantsLayer = true
+            ctrl.view.frame = host.bounds
+            host.addSubview(ctrl.view)
+            w.contentView = host
+            w.orderFront(nil)
+            host.layoutSubtreeIfNeeded()
+            let table = ctrl.tableView as! IceTableView
+            defer { NSView.veiled(host, false) }
+            NSView.veiled(host, true)
+            table.reloadData()
+            #expect(!table.stage.holding, "RowStage must not start or hold on a veiled table")
         }
     }
 }

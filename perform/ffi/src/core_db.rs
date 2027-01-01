@@ -490,6 +490,22 @@ pub unsafe extern "C" fn sc_call(
             })
         });
     }
+    if method == "analysis.pause" {
+        let on = serde_json::from_str::<serde_json::Value>(params)
+            .ok()
+            .and_then(|v| v.get("on").and_then(serde_json::Value::as_bool))
+            .unwrap_or(true);
+        if on {
+            #[cfg(all(feature = "ml", feature = "stems"))]
+            crate::sections_model::cancel_active();
+        }
+    }
+    if method == "db.trim_memory" {
+        #[cfg(all(feature = "ml", feature = "stems"))]
+        crate::sections_model::unload_if_idle();
+        #[cfg(feature = "stems")]
+        perform_stems::Service::global().unload_if_idle();
+    }
     // --- end [secml]
     // --- [fidelity] fidelity.source (lazy source analysis, stored per track)
     if method == "fidelity.source" {

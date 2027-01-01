@@ -75,7 +75,14 @@ final class PerformLiveLabel: NSTextField, PerformFrameSink {
         super.setFrameSize(s)
         if s != old { restyle() }
     }
-    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); restyle() }
+    private var lastBackingKey = ""
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let key = "\(window?.backingScaleFactor ?? 0)|\(window?.colorSpace?.localizedName ?? "")"
+        guard key != lastBackingKey else { return }
+        lastBackingKey = key
+        restyle()
+    }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); restyle() }
 
     private func restyle() { cgColor = nil; draw() }

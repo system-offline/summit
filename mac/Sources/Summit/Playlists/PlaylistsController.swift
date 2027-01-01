@@ -1227,7 +1227,7 @@ import SwiftUI
     }
 
     private func configureSelectionBar() {
-        let on = mode == .playlist && !selection.isEmpty
+        let on = mode == .playlist && selection.count > 1
         selectionBar.isHidden = !on
         guard on else { return }
         selectionBar.configure(count: selection.count, editable: shown?.editable == true)

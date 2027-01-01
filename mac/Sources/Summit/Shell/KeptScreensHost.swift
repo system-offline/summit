@@ -553,7 +553,7 @@ extension NSView {
     /// [r36] A kept pane goes away or comes back with its picture (isHidden drops it, and coming back drew all its text
     /// again in one frame). Not live: isHidden, as before.
     func away(_ on: Bool) {
-        if RowStage.live {
+        if RowStage.live && KeptScreensHost.Container.softHide {
             if !on, NSView.isVeiled(self) { NSView.veiled(self, false) }
             if isHidden { isHidden = false }
             if on, !NSView.isVeiled(self) { NSView.veiled(self, true) }

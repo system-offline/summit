@@ -15,6 +15,9 @@ final class RuntimeWatchdog: @unchecked Sendable {
     static let logMaxBytes: UInt64 = 4 << 20
     static let memoryBaselineMB: UInt64 = 1536
     static let memoryBucketMB: UInt64 = 512
+    static let memoryHysteresisMB: UInt64 = 128
+    private static let runningInTests: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        || NSClassFromString("XCTestCase") != nil
 
     private struct VizState {
         var lastFrameAt: Double
@@ -60,6 +63,8 @@ final class RuntimeWatchdog: @unchecked Sendable {
 
         var lastMemoryPollAt: Double = 0
         var lastMemoryBucket: Int = -1
+        var lastMemoryLoggedMB: UInt64 = 0
+        var lastDisplaySignature: String?
     }
 
     private let logURL: URL
@@ -111,14 +116,19 @@ final class RuntimeWatchdog: @unchecked Sendable {
         guard shouldStart else { return }
 
         logEvent("watchdog started threshold=\(Int(stallThresholdMs))ms poll=\(pollIntervalMs)ms")
-        logDisplayTopology(reason: "start")
+        ioQueue.async { [weak self] in
+            self?.logDisplayTopology(reason: "start")
+        }
         let nc = NotificationCenter.default
         let obs = nc.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
-            self?.logDisplayTopology(reason: "screen-params")
+            guard let self else { return }
+            self.ioQueue.async { [weak self] in
+                self?.logDisplayTopology(reason: "screen-params")
+            }
         }
         var aborted = false
         let t = Thread { [weak self] in self?.loop(generation: gen) }
@@ -447,8 +457,11 @@ final class RuntimeWatchdog: @unchecked Sendable {
         let bucket = Self.memoryBucket(forMB: phys)
         var shouldLog = false
         lock.lock()
-        if bucket != state.lastMemoryBucket && (bucket > 0 || state.lastMemoryBucket > 0) {
+        let delta = phys > state.lastMemoryLoggedMB ? phys - state.lastMemoryLoggedMB : state.lastMemoryLoggedMB - phys
+        if bucket != state.lastMemoryBucket && (bucket > 0 || state.lastMemoryBucket > 0)
+            && (state.lastMemoryBucket == -1 || delta >= Self.memoryHysteresisMB) {
             state.lastMemoryBucket = bucket
+            state.lastMemoryLoggedMB = phys
             shouldLog = true
         }
         lock.unlock()
@@ -497,26 +510,39 @@ final class RuntimeWatchdog: @unchecked Sendable {
     }
 
     /// Query active display topology off the main thread via CoreGraphics (safe even during a main-thread wedge).
+    /// Deduplicates identical display signatures so spurious screen-params notifications never flood the log (ADR-0014).
     func logDisplayTopology(reason: String) {
         var displayCount: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &displayCount) == .success, displayCount > 0 else {
-            logEvent("displays(\(reason)) count=0 []")
-            return
-        }
-        var ids = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
-        guard CGGetActiveDisplayList(displayCount, &ids, &displayCount) == .success else {
-            logEvent("displays(\(reason)) count=0 []")
-            return
-        }
-        let parts = ids.prefix(Int(displayCount)).map { id in
-            let b = CGDisplayBounds(id)
-            if let mode = CGDisplayCopyDisplayMode(id) {
-                let scale = b.width > 0 ? Double(mode.pixelWidth) / Double(b.width) : 1.0
-                return "id=\(id) \(Int(b.width))x\(Int(b.height))@\(String(format: "%.1f", scale))x px=\(mode.pixelWidth)x\(mode.pixelHeight)"
+        let line: String
+        if CGGetActiveDisplayList(0, nil, &displayCount) != .success || displayCount == 0 {
+            line = "count=0 []"
+        } else {
+            var ids = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
+            if CGGetActiveDisplayList(displayCount, &ids, &displayCount) != .success {
+                line = "count=0 []"
+            } else {
+                let parts = ids.prefix(Int(displayCount)).map { id in
+                    let b = CGDisplayBounds(id)
+                    if let mode = CGDisplayCopyDisplayMode(id) {
+                        let scale = b.width > 0 ? Double(mode.pixelWidth) / Double(b.width) : 1.0
+                        return "id=\(id) \(Int(b.width))x\(Int(b.height))@\(String(format: "%.1f", scale))x px=\(mode.pixelWidth)x\(mode.pixelHeight)"
+                    }
+                    return "id=\(id) \(Int(b.width))x\(Int(b.height))"
+                }
+                line = "count=\(displayCount) [\(parts.joined(separator: ", "))]"
             }
-            return "id=\(id) \(Int(b.width))x\(Int(b.height))"
         }
-        logEvent("displays(\(reason)) count=\(displayCount) [\(parts.joined(separator: ", "))]")
+        var shouldLog = true
+        lock.lock()
+        if reason != "start", state.lastDisplaySignature == line {
+            shouldLog = false
+        } else {
+            state.lastDisplaySignature = line
+        }
+        lock.unlock()
+        if shouldLog {
+            logEvent("displays(\(reason)) \(line)")
+        }
     }
 
     private func loop(generation: UInt64) {
@@ -533,6 +559,7 @@ final class RuntimeWatchdog: @unchecked Sendable {
     }
 
     private func writeLine(_ message: String) {
+        if Self.runningInTests && logURL == Self.defaultLogURL { return }
         let ts: String = {
             Self.dateLock.lock()
             defer { Self.dateLock.unlock() }

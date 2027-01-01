@@ -555,7 +555,14 @@ import SwiftUI
     private let digits = LiveDigits()
     private var frameKey = ""
     override func setFrameSize(_ s: NSSize) { let old = frame.size; super.setFrameSize(s); if s != old { showText() } }
-    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); showText() }
+    private var lastBackingKey = ""
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let key = "\(window?.backingScaleFactor ?? 0)|\(window?.colorSpace?.localizedName ?? "")"
+        guard key != lastBackingKey else { return }
+        lastBackingKey = key
+        showText()
+    }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); frameKey = ""; showText() }
     private func showText() {
         guard window != nil, bounds.width > 0, bounds.height > 0 else { return }

@@ -429,10 +429,12 @@ func onMainLoop(_ file: StaticString = #fileID, _ line: UInt = #line, _ block: @
     /// Tests: the ring on screen.
     static var shownLayer: CALayer? { shown }
     private static var token: NSObjectProtocol?
+    private static var ended: (() -> Void)?
     /// Tests / screenshots: a view instead of a bare layer (`cacheDisplay` draws views, not added layers).
     nonisolated(unsafe) static var asView = false
-    static func show(_ table: NSTableView, row: Int, menu: NSMenu?) {
+    static func show(_ table: NSTableView, row: Int, menu: NSMenu?, ended e: (() -> Void)? = nil) {
         hide()
+        ended = e
         guard row >= 0, row < table.numberOfRows else { return }
         // AppKit's ring: 2 pt, 1 pt past the row's top and bottom, square, the selected-content blue (checked
         // pixel for pixel against AppKit's in PerformLowerTests.contextRingShots). A layer over the scroll view: no
@@ -464,5 +466,7 @@ func onMainLoop(_ file: StaticString = #fileID, _ line: UInt = #line, _ block: @
         if let l = shown {
             if let v = l.delegate as? NSView { v.removeFromSuperview() } else { l.removeFromSuperlayer() }
         }
+        shown = nil
+        let e = ended; ended = nil; e?()
     }
 }

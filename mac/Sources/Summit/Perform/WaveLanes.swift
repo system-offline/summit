@@ -103,7 +103,14 @@ final class PerformWaveLanesView: NSView, PerformFrameSink {
             PerformWaveClock.shared.release()   // [wavesmooth]
         }
     }
-    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); updateScale(); redraw() }
+    private var lastBackingKey = ""
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let key = "\(window?.backingScaleFactor ?? 0)|\(window?.colorSpace?.localizedName ?? "")"
+        guard key != lastBackingKey else { return }
+        lastBackingKey = key
+        updateScale(); redraw()
+    }
     override func setFrameSize(_ s: NSSize) {
         let old = frame.size
         super.setFrameSize(s)

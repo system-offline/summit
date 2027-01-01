@@ -314,10 +314,40 @@ CORE_MODEL="$ROOT/mac/Sources/SummitCoreKit/CoreModel.swift"
 if [ -f "$CORE_MODEL" ]; then
   BACKUP_FN="$(extract_swift_func "$CORE_MODEL" 'func[[:space:]]+backupIfDue\(')"
   if [ -z "$BACKUP_FN" ] || grep -q '__UNCLOSED_FUNC__' <<< "$BACKUP_FN" || ! grep -q 'shouldDeferBackup' <<< "$BACKUP_FN"; then
-    fail "CoreModel.backupIfDue() must check shouldDeferBackup before running VACUUM backup (ADR-0013)"
+    fail "CoreModel.backupIfDue() must check shouldDeferBackup before running backup (ADR-0013)"
+  fi
+  if [ -n "$BACKUP_FN" ] && ! grep -q 'backupInFlight' <<< "$BACKUP_FN"; then
+    fail "CoreModel.backupIfDue() must check backupInFlight re-entry guard (ADR-0014)"
   fi
 else
-  fail "missing $CORE_MODEL for ADR-0013 backup deferral check"
+  fail "missing $CORE_MODEL for ADR-0013/0014 backup deferral check"
+fi
+
+ROW_STAGE="$ROOT/mac/Sources/SummitUI/RowStage.swift"
+if [ -f "$ROW_STAGE" ]; then
+  RS_STRIPPED="$(strip_code_comments "$ROW_STAGE")"
+  if ! grep -q 'isLiveHeld' <<< "$RS_STRIPPED" || ! grep -q 'maxHoldDuration' <<< "$RS_STRIPPED"; then
+    fail "RowStage.swift must enforce isLiveHeld and maxHoldDuration deadline (ADR-0014)"
+  fi
+fi
+
+MEM_PRESSURE="$ROOT/mac/Sources/Summit/App/MemoryPressureController.swift"
+if [ -f "$MEM_PRESSURE" ]; then
+  MP_STRIPPED="$(strip_code_comments "$MEM_PRESSURE")"
+  if ! grep -q 'makeMemoryPressureSource' <<< "$MP_STRIPPED"; then
+    fail "MemoryPressureController.swift must register makeMemoryPressureSource (ADR-0014)"
+  fi
+fi
+
+CORE_DB_RS="$ROOT/perform/core/src/db.rs"
+if [ -f "$CORE_DB_RS" ]; then
+  DB_STRIPPED="$(strip_code_comments "$CORE_DB_RS")"
+  if grep -qE 'VACUUM[[:space:]]+INTO' <<< "$DB_STRIPPED"; then
+    fail "perform/core/src/db.rs must use incremental rusqlite::backup::Backup instead of VACUUM INTO (ADR-0014)"
+  fi
+  if ! grep -q 'rusqlite::backup::Backup' <<< "$DB_STRIPPED" || ! grep -q 'cancel_backup' <<< "$DB_STRIPPED"; then
+    fail "perform/core/src/db.rs must use rusqlite::backup::Backup with cancel_backup (ADR-0014)"
+  fi
 fi
 
 SHELL_WINDOWS="$ROOT/mac/Sources/Summit/Shell/ShellWindows.swift"

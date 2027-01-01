@@ -284,6 +284,10 @@ impl MidiIo {
         Ok(())
     }
 
+    pub fn is_dead(&self) -> bool {
+        self.input.is_some() && self.refused >= DEAD_AFTER
+    }
+
     /// Drop the connection if its port has gone, is among those that `went` since the last look, or takes nothing any
     /// more. Returns what to close (outside the lock).
     pub fn check_alive(&mut self, ports: &[String], went: &[String]) -> Closing {

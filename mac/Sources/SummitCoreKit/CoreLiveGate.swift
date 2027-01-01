@@ -23,6 +23,7 @@ public final class CoreLiveGate: @unchecked Sendable {
             analyse = st?.analysis.running ?? false
             try? core.stopAnalysis()
             try? core.stopWatching()
+            _ = try? core.callRaw("analysis.pause", #"{"on": true, "reason": "live"}"#)
         }
     }
 
@@ -31,6 +32,7 @@ public final class CoreLiveGate: @unchecked Sendable {
         queue.async { [self] in
             guard held else { return }
             held = false
+            _ = try? core.callRaw("analysis.pause", #"{"on": false}"#)
             if watch { try? core.startWatching() }
             if analyse { try? core.startAnalysis(workers: workers) }
         }

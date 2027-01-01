@@ -130,7 +130,14 @@ final class VizStageView: NSView {
 
     override func viewDidHide() { super.viewDidHide(); updateRunning() }
     override func viewDidUnhide() { super.viewDidUnhide(); updateRunning() }
-    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); updateSize() }
+    private var lastBackingKey = ""
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let key = "\(window?.backingScaleFactor ?? 0)|\(window?.colorSpace?.localizedName ?? "")"
+        guard key != lastBackingKey else { return }
+        lastBackingKey = key
+        updateSize()
+    }
     override func setFrameSize(_ s: NSSize) {
         let old = bounds.size
         super.setFrameSize(s)

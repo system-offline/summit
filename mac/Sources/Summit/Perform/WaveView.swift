@@ -93,8 +93,12 @@ final class PerformWaveView: NSView, PerformFrameSink {
         if window != nil { model?.addSink(self); refreshNow() } else { model?.removeSink(self) }
     }
 
+    private var lastBackingKey = ""
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        let key = "\(window?.backingScaleFactor ?? 0)|\(window?.colorSpace?.localizedName ?? "")"
+        guard key != lastBackingKey else { return }
+        lastBackingKey = key
         if kind == .overview { refreshNow() }
     }
 

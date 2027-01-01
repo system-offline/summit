@@ -94,9 +94,12 @@ import Testing
         model.backupIfDue(force: false)
         #expect(model.backupDeferredPending)
 
-        // Exiting Live Mode must clear isOn before runDeferredBackupIfNeeded runs.
+        // Exiting Live Mode does not immediately restart deferred backup (ADR-0014 anti-thrash);
+        // calling runDeferredBackupIfNeeded() explicitly when idle clears backupDeferredPending.
         live.set(false, announce: false)
         #expect(!live.isOn)
+        #expect(model.backupDeferredPending)
+        model.runDeferredBackupIfNeeded()
         #expect(!model.backupDeferredPending)
     }
 

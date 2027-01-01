@@ -53,7 +53,7 @@ public final class RowTextCache: @unchecked Sendable {
     }
 
     private let lock = OSAllocatedUnfairLock()
-    private var lines = TwoHalves<Key, CTLine>(half: 6_000)   // a full screen of rows is under 500
+    private var lines = TwoHalves<Key, CTLine>(half: 1_000)   // ADR-0014: 2,000 total (a full screen of rows is under 500)
 
     public init() {}
 
@@ -92,7 +92,7 @@ public final class RowTextCache: @unchecked Sendable {
     public func removeAll() { lock.withLock { lines.removeAll(); attributed.removeAll() } }
 
     struct AKey: Hashable { let text: NSAttributedString; let width: Int }
-    private var attributed = TwoHalves<AKey, CTLine>(half: 2_500)
+    private var attributed = TwoHalves<AKey, CTLine>(half: 400)   // ADR-0014: 800 total
     /// A line from an AppKit attributed string (font, foreground colour, baseline offset), cut with "…" (in the last
     /// run's font and colour) to fit `width`.
     public func line(_ a: NSAttributedString, width: CGFloat?) -> CTLine {

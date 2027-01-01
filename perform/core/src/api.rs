@@ -100,6 +100,7 @@ pub const METHODS: &[&str] = &[
     "legacy.import",
     "db.backup",
     "db.backup.cancel",
+    "db.trim_memory",
     "db.report",
     "settings.get",
     "settings.set",
@@ -528,9 +529,13 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
             json!(true)
         }
         "db.backup.cancel" => {
-            // {seq?}: abort active automatic VACUUM INTO backup(s) with handle seq <= seq (ADR-0013).
+            // {seq?}: abort active automatic backup(s) with handle seq <= seq (ADR-0013/0014).
             let seq: u64 = opt(p, "seq")?.unwrap_or(0);
             json!({ "cancelled": db.cancel_backup_up_to(seq) })
+        }
+        "db.trim_memory" => {
+            db.trim_memory()?;
+            json!(true)
         }
         "db.report" => db.read(compat::report)?,
         "settings.get" => {

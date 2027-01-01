@@ -7,6 +7,10 @@ import SummitObjC
 @MainActor public final class RowStage: NSObject {
     /// On in the running app (`Prewarm.enabled`); off, rows draw at once, as snapshot tests expect.
     public static var live = false
+    /// Wired by the app layer to `{ LiveActivityGate.shared.isActive }` so staging never starts mid-set (ADR-0014).
+    public static var isLiveHeld: @MainActor () -> Bool = { false }
+    /// Hard wall-clock deadline preventing WindowServer display-link pauses from pinning staged rows (ADR-0014).
+    public static var maxHoldDuration: TimeInterval = 0.25
     /// Optional watchdog hooks wired by the app layer (`SummitUI` does not import `Summit`).
     public static var onLinkState: (@MainActor (Bool, UInt) -> Void)?
     public static var onLinkTick: (@MainActor (UInt) -> Void)?
@@ -38,6 +42,8 @@ import SummitObjC
     private weak var table: NSTableView?
     private var held: [ObjectIdentifier: FastRowView] = [:]
     private var link: CADisplayLink?
+    private var deadlineTimer: Timer?
+    private var windowObservers: [NSObjectProtocol] = []
     private var top: CGFloat = 0
     private var ticks = 0
     private(set) var holding = false
@@ -60,7 +66,8 @@ import SummitObjC
     }
 
     func begin() {
-        guard Self.live, !holding, let table, let w = table.window, w.occlusionState.contains(.visible), !table.isHiddenOrHasHiddenAncestor,
+        guard Self.live, !Self.isLiveHeld(), !holding, let table, let w = table.window, w.occlusionState.contains(.visible),
+              !table.isHiddenOrHasHiddenAncestor, !SummitVeilIsVeiled(table),
               table.rows(in: table.visibleRect).length >= Self.minRows else { return }
         holding = true
         ticks = 0
@@ -69,6 +76,25 @@ import SummitObjC
         let l = table.displayLink(target: self, selector: #selector(tick))
         l.add(to: .main, forMode: .common)
         link = l
+        let dt = Timer(timeInterval: Self.maxHoldDuration, repeats: false) { [weak self] _ in   // ADR-0014
+            MainActor.assumeIsolated { self?.finish() }
+        }
+        RunLoop.main.add(dt, forMode: .common)
+        deadlineTimer = dt
+        let nc = NotificationCenter.default
+        let occ = nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let win = self.table?.window, win.occlusionState.contains(.visible) else {
+                    self.finish()
+                    return
+                }
+            }
+        }
+        let cls = nc.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.finish() }
+        }
+        windowObservers = [occ, cls]
         Self.onLinkState?(true, UInt(bitPattern: ObjectIdentifier(self)))
     }
 
@@ -89,6 +115,10 @@ import SummitObjC
     func finish() {
         guard holding else { return }
         holding = false
+        deadlineTimer?.invalidate(); deadlineTimer = nil
+        let nc = NotificationCenter.default
+        for o in windowObservers { nc.removeObserver(o) }
+        windowObservers = []
         link?.invalidate(); link = nil
         Self.onLinkState?(false, UInt(bitPattern: ObjectIdentifier(self)))
         let left = held.values
@@ -99,7 +129,13 @@ import SummitObjC
     @objc private func tick() {
         Self.onLinkTick?(UInt(bitPattern: ObjectIdentifier(self)))
         ticks += 1
-        if let table, abs(table.visibleRect.minY - top) <= 0.5, table.window != nil { release() } else { finish(); return }
+        guard let table, let w = table.window, w.occlusionState.contains(.visible),
+              !table.isHiddenOrHasHiddenAncestor, !SummitVeilIsVeiled(table), !Self.isLiveHeld(),
+              abs(table.visibleRect.minY - top) <= 0.5 else {
+            finish()
+            return
+        }
+        release()
         if held.isEmpty, ticks >= 2 { finish() }
     }
 }

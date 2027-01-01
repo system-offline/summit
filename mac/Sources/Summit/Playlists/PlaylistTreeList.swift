@@ -128,9 +128,15 @@ final class PLTreeTable: NSTableView {
     /// re-displaying the whole table (a 16 ms frame on right-click); the ring is a small overlay on that row instead.
     var menuRow = -1
     override func menu(for event: NSEvent) -> NSMenu? {
-        menuRow = row(at: convert(event.locationInWindow, from: nil))
-        TableMenuRing.show(self, row: menuRow, menu: menu) { [weak self] in self?.menuRow = -1 }
-        return menu
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        guard let m = menu, coordinator?.canShowMenu(forRow: r) == true else {
+            menuRow = -1
+            TableMenuRing.hide()
+            return nil
+        }
+        menuRow = r
+        TableMenuRing.show(self, row: menuRow, menu: m) { [weak self] in self?.menuRow = -1 }
+        return m
     }
     var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
     private var tiledWidth: CGFloat = -1
@@ -500,15 +506,27 @@ final class PLTreeCoordinator: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
     // MARK: context menus (built when they open)
 
+    func canShowMenu(forRow r: Int) -> Bool {
+        guard items.indices.contains(r), case .row(let row) = items[r] else { return false }
+        switch row {
+        case .playlist, .folder: return true
+        default: return false
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let table, items.indices.contains(table.menuOrClickedRow), case .row(let r) = items[table.menuOrClickedRow] else { return }
+        guard let table, items.indices.contains(table.menuOrClickedRow), case .row(let r) = items[table.menuOrClickedRow] else {
+            TableMenuRing.hide()
+            return
+        }
         let entries: [TrackMenuItem]
         switch r {
         case .playlist(let id, _): entries = playlistMenu(id)
         case .folder(let id, _, _, _): entries = folderMenu(id)
         default: entries = []
         }
+        guard !entries.isEmpty else { TableMenuRing.hide(); return }
         for e in entries { menu.addItem(TrackMenuItem.nsMenuItem(e)) }
     }
 
@@ -1288,7 +1306,7 @@ extension NSTokens {
     static func cell() -> PLTreeCell { if let c = cells.popLast() { return c }; missed += 1; return PLTreeCell() }
     static func row() -> PLTreeRowView { rows.popLast() ?? PLTreeRowView() }
     private static var warming = false
-    static func prewarm(_ n: Int = 48, after: TimeInterval = 2.0) {
+    static func prewarm(_ n: Int = 24, after: TimeInterval = 2.0) {
         guard !warming else { return }
         warming = true
         func step() -> Bool {
@@ -1315,6 +1333,7 @@ extension NSTokens {
         // [int] Two rows per idle step of the one scheduler (`Prewarm`).
         Prewarm.idle("playlists rows") { step() }
     }
+    static func drain() { cells = []; rows = []; warming = false }
 }
 
 

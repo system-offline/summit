@@ -96,6 +96,7 @@ final class AppModel {
         router = Router(initial: route, persist: !snapshot)
         core = CoreModel(paths: CorePaths.resolve(testMode: snapshot), testMode: snapshot)
         if !snapshot {
+            RowStage.isLiveHeld = { LiveActivityGate.shared.isActive }
             RowStage.onLinkState = { active, id in RuntimeWatchdog.shared.noteDisplayLinkActive("rowstage", active: active, id: id) }
             RowStage.onLinkTick = { id in RuntimeWatchdog.shared.noteDisplayLinkFrame("rowstage", id: id) }
             Prewarm.isLiveHeld = { LiveActivityGate.shared.isActive }
@@ -105,6 +106,7 @@ final class AppModel {
             _ = LiveActivityGate.shared.addObserver { active in
                 if !active { Prewarm.kick() }
             }
+            MemoryPressureController.shared.attach(app: self)
             LightModel.shared.attach(self)
         }
         library.undoManager = undoManager
@@ -221,20 +223,26 @@ final class AppModel {
         polling = true
         Task { [weak self] in
             while let self, !Task.isCancelled, self.syncAvailable {
-                await self.pollDevices()
-                try? await Task.sleep(for: .seconds(8))
+                if !LiveActivityGate.shared.isActive {
+                    await self.pollDevices()
+                }
+                try? await Task.sleep(for: .seconds(8))   // ADR-0014
             }
         }
         Task { [weak self] in
             while let self, !Task.isCancelled {
-                await self.pollPending()
-                try? await Task.sleep(for: .seconds(self.pending?.job.running == true ? 1.5 : 30))
+                if !LiveActivityGate.shared.isActive {
+                    await self.pollPending()
+                }
+                try? await Task.sleep(for: .seconds(self.pending?.job.running == true ? 1.5 : 30))   // ADR-0014
             }
         }
         Task { [weak self] in
             while let self, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                await self.pickUpPlaylistEdits()
+                try? await Task.sleep(for: .seconds(20))   // ADR-0014
+                if !LiveActivityGate.shared.isActive {
+                    await self.pickUpPlaylistEdits()
+                }
             }
         }
     }

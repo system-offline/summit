@@ -263,9 +263,12 @@ struct Slot {
     present: [bool; 2],
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 struct Shared {
     slot: Mutex<Slot>,
     status: Mutex<ControlOneStatus>,
+    connected: AtomicBool,
 }
 
 pub struct ControlOne {
@@ -284,6 +287,7 @@ impl ControlOne {
         let shared = Arc::new(Shared {
             slot: Mutex::new(Slot { universes: [[0; 512]; 2], present: [false; 2] }),
             status: Mutex::new(ControlOneStatus { message: "searching for the Control One…".into(), ..Default::default() }),
+            connected: AtomicBool::new(false),
         });
         let (tx, rx) = mpsc::channel::<()>();
         let sh = shared.clone();
@@ -333,9 +337,9 @@ impl DmxOutput for ControlOne {
     }
 
     /// Non-blocking: stores venue universes 0 and 1 (device DMX 1 and 2) for the sender thread.
+    /// Drops the frame rather than blocking the 44 Hz Mach RT lighting thread if contended (ADR-0014).
     fn send(&mut self, universes: &[(u16, [u8; 512])]) -> Result<(), String> {
-        {
-            let mut s = self.shared.slot.lock().unwrap();
+        if let Ok(mut s) = self.shared.slot.try_lock() {
             for (u, d) in universes {
                 if (*u as usize) < 2 {
                     s.universes[*u as usize] = *d;
@@ -343,17 +347,26 @@ impl DmxOutput for ControlOne {
                 }
             }
         }
-        let st = self.shared.status.lock().unwrap();
-        match st.state {
-            LinkState::Connected => Ok(()),
-            _ => Err(st.message.clone()),
+        match self.shared.status.try_lock() {
+            Ok(st) => match st.state {
+                LinkState::Connected => Ok(()),
+                _ => Err(st.message.clone()),
+            },
+            Err(_) => {
+                if self.shared.connected.load(Ordering::Acquire) {
+                    Ok(())
+                } else {
+                    Err("Control One disconnected".into())
+                }
+            }
         }
     }
 
     fn blackout(&mut self, _universes: &[u16]) {
-        let mut s = self.shared.slot.lock().unwrap();
-        s.universes = [[0; 512]; 2];
-        s.present = [true, true];
+        if let Ok(mut s) = self.shared.slot.try_lock() {
+            s.universes = [[0; 512]; 2];
+            s.present = [true, true];
+        }
     }
 }
 
@@ -362,7 +375,11 @@ fn sender(mut connector: Box<dyn UsbConnector>, shared: Arc<Shared>, stop: mpsc:
     let mut retry_at = Instant::now();
     let mut next = Instant::now();
     let mut buf = Vec::with_capacity(FRAME_LEN);
-    let set = |f: &dyn Fn(&mut ControlOneStatus)| f(&mut shared.status.lock().unwrap());
+    let set = |f: &dyn Fn(&mut ControlOneStatus)| {
+        let mut st = shared.status.lock().unwrap();
+        f(&mut st);
+        shared.connected.store(st.state == LinkState::Connected, Ordering::Release);
+    };
     let mut stopping = false;
     loop {
         if !stopping {
@@ -447,4 +464,27 @@ fn sender(mut connector: Box<dyn UsbConnector>, shared: Arc<Shared>, stop: mpsc:
         s.state = LinkState::Searching;
         s.message = "released".into();
     });
+}
+
+#[cfg(test)]
+mod nonblocking_tests {
+    use super::*;
+
+    #[test]
+    fn send_does_not_block_when_locks_are_held() {
+        let shared = Arc::new(Shared {
+            slot: Mutex::new(Slot { universes: [[0; 512]; 2], present: [false; 2] }),
+            status: Mutex::new(ControlOneStatus::default()),
+            connected: AtomicBool::new(false),
+        });
+        let (_tx, rx) = mpsc::channel();
+        let mut out = ControlOne { shared: shared.clone(), stop: Some(_tx), thread: None };
+        let _g1 = shared.slot.lock().unwrap();
+        let _g2 = shared.status.lock().unwrap();
+        let t0 = Instant::now();
+        let _ = out.send(&[(0, [42u8; 512])]);
+        out.blackout(&[0, 1]);
+        assert!(t0.elapsed() < Duration::from_millis(50), "ControlOne::send blocked on mutex");
+        drop(rx);
+    }
 }

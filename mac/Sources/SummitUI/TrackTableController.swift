@@ -54,6 +54,7 @@ public struct TrackTableSpec {
 
     /// What the bindings read and write: the controller's current selection and sort.
     private final class Box {
+        weak var owner: TrackTableController?
         var selection: Set<String> = []
         var sort: TrackSort?
         var onSelect: ((Set<String>) -> Void)?
@@ -66,6 +67,7 @@ public struct TrackTableSpec {
         coordinator = TrackTable.Coordinator(Self.table(spec, box))
         coordinator.appKitHosted = true
         view = TrackTable.makeScroll(coordinator, columns: spec.columns, autosaveName: spec.autosaveName)
+        box.owner = self
     }
 
     /// Show a new spec: changed rows / sort reload (diffed), a new playing id redraws two rows, selection and reveal
@@ -78,6 +80,8 @@ public struct TrackTableSpec {
     /// Change one thing without rebuilding the spec by hand.
     public func update(_ change: (inout TrackTableSpec) -> Void) {
         var s = spec
+        s.selection = box.selection
+        s.sort = box.sort
         change(&s)
         update(s)
     }
@@ -91,8 +95,14 @@ public struct TrackTableSpec {
         box.sort = spec.sort
         box.onSelect = spec.onSelect
         box.onSort = spec.onSort
-        let sel = Binding<Set<String>>(get: { box.selection }, set: { box.selection = $0; box.onSelect?($0) })
-        let sort = Binding<TrackSort?>(get: { box.sort }, set: { box.sort = $0; box.onSort?($0) })
+        let sel = Binding<Set<String>>(
+            get: { box.selection },
+            set: { box.selection = $0; box.owner?.spec.selection = $0; box.onSelect?($0) }
+        )
+        let sort = Binding<TrackSort?>(
+            get: { box.sort },
+            set: { box.sort = $0; box.owner?.spec.sort = $0; box.onSort?($0) }
+        )
         return TrackTable(tracks: spec.tracks, columns: spec.columns, selection: sel, sort: sort, playingID: spec.playingID,
                           revealID: spec.revealID, autosaveName: spec.autosaveName, onActivate: spec.onActivate,
                           onToggleLike: spec.onToggleLike, onDelete: spec.onDelete, menu: spec.menu,
@@ -120,10 +130,10 @@ public struct TrackTableSpec {
     }
 
     private static var warming = false
-    private static var wantRows = 128
+    private static var wantRows = 40
     /// Fill the pool for `tables` lists of `rows` visible rows each. The app runs `prewarmStep` from its idle scheduler
     /// ([int] Prewarm, Summit); this standalone form (a few rows per run-loop turn) is kept for hosts without it.
-    public static func prewarm(rows: Int = 64, tables: Int = 2, after: TimeInterval = 1.5) {
+    public static func prewarm(rows: Int = 20, tables: Int = 2, after: TimeInterval = 1.5) {
         guard !warming else { return }
         wantRows = rows * tables
         func step() { if prewarmStep() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { step() } } }

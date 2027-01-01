@@ -1,6 +1,7 @@
 import AppKit
 import SummitObjC
 import Observation
+import SummitCoreKit
 import SummitKit
 import SummitUI
 import SwiftUI
@@ -466,7 +467,7 @@ final class SidebarDividerView: NSView {
     /// `Prewarm` idle step each (AppKit screens in `ShellScreens.ahead` order, then the kept SwiftUI ones in sidebar
     /// order), plus the owners' `ShellScreens.prewarmers`.
     private func queueAhead() {
-        guard !prebuilt, !detached, Prewarm.enabled, let model, let router, window != nil else { return }
+        guard !prebuilt, !detached, Prewarm.enabled, !LiveActivityGate.shared.isActive, let model, let router, window != nil else { return }
         prebuilt = true
         WarmTypes.run()
         Prewarm.attach(self)

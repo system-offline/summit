@@ -1161,7 +1161,12 @@ final class LightModel {
             let shows = LightModel.scanShows()
             await MainActor.run {
                 let m = LightModel.shared
-                if m.shows != shows { m.shows = shows; m.badgesChanged() }
+                if m.shows != shows {
+                    m.shows = shows
+                    m.showsRevision += 1
+                    m.firstLitCache.removeAll(keepingCapacity: false)
+                    m.badgesChanged()
+                }
                 m.showsLoaded = true
             }
         }
@@ -1215,6 +1220,7 @@ final class LightModel {
         let url = Self.showsDir.appendingPathComponent("\(id).json")
         if FileManager.default.fileExists(atPath: url.path) { shows[id] = Self.readState(url) } else { shows[id] = nil }
         showsRevision += 1
+        firstLitCache.removeAll(keepingCapacity: false)
         showRevisions[id, default: 0] += 1
         badgesChanged()
         rebind(id)

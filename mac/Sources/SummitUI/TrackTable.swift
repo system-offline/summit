@@ -267,7 +267,7 @@ public struct TrackTable: NSViewRepresentable {
         table.registerForDraggedTypes([TrackDrag.pasteboardType])
         table.draggingDestinationFeedbackStyle = .gap
         table.appearance = NSAppearance(named: .darkAqua)
-        let m = NSMenu(); m.delegate = coordinator; table.menu = m
+        let m = NSMenu(); m.autoenablesItems = false; m.delegate = coordinator; table.menu = m
 
         for c in columns {
             let col = NSTableColumn(identifier: .init(c.rawValue))
@@ -680,9 +680,17 @@ public struct TrackTable: NSViewRepresentable {
             }
         }
 
+        func activateRow(_ r: Int) {
+            guard let table, rows.indices.contains(r) else { return }
+            if !table.selectedRowIndexes.contains(r) {
+                table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+            }
+            parent.onActivate?(rows[r], rows)
+        }
+
         @objc func doubleClicked(_ sender: Any?) {
-            guard let table, table.clickedRow >= 0, rows.indices.contains(table.clickedRow) else { return }
-            parent.onActivate?(rows[table.clickedRow], rows)
+            guard let table else { return }
+            activateRow(table.clickedRow)
         }
 
         func activateSelection() {
@@ -748,16 +756,24 @@ public struct TrackTable: NSViewRepresentable {
         }
 
         // context menu
+        func canShowMenu(forRow row: Int) -> Bool {
+            guard let table, parent.menu != nil else { return false }
+            if rows.indices.contains(row) { return true }
+            return !table.selectedRowIndexes.isEmpty
+        }
+
         public func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
-            guard let table, let build = parent.menu else { return }
+            guard let table, let build = parent.menu else { TableMenuRing.hide(); return }
             let clicked = (table as? IceTableView)?.menuOrClickedRow ?? table.clickedRow
-            if clicked >= 0, !table.selectedRowIndexes.contains(clicked) {
+            if clicked >= 0, rows.indices.contains(clicked), !table.selectedRowIndexes.contains(clicked) {
                 table.selectRowIndexes(IndexSet(integer: clicked), byExtendingSelection: false)
             }
             let ids = table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
-            guard !ids.isEmpty else { return }
-            for item in build(ids) { menu.addItem(Self.nsItem(item)) }
+            guard !ids.isEmpty else { TableMenuRing.hide(); return }
+            let built = build(ids)
+            guard !built.isEmpty else { TableMenuRing.hide(); return }
+            for item in built { menu.addItem(Self.nsItem(item)) }
         }
 
         public static func nsItem(_ item: TrackMenuItem) -> NSMenuItem { TrackMenuItem.nsMenuItem(item, plainKeys: true) }
@@ -966,9 +982,15 @@ final class IceTableView: NSTableView {
     /// highlight ring by re-displaying the whole table (a 20+ ms frame after a right-click); the ring is an overlay.
     var menuRow = -1
     override func menu(for event: NSEvent) -> NSMenu? {
-        menuRow = row(at: convert(event.locationInWindow, from: nil))
-        TableMenuRing.show(self, row: menuRow, menu: menu) { [weak self] in self?.menuRow = -1 }
-        return menu
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        guard let m = menu, coordinator?.canShowMenu(forRow: r) == true else {
+            menuRow = -1
+            TableMenuRing.hide()
+            return nil
+        }
+        menuRow = r
+        TableMenuRing.show(self, row: menuRow, menu: m) { [weak self] in self?.menuRow = -1 }
+        return m
     }
     var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
     /// [aklib] A click on a row's heart likes / unlikes it (the heart is drawn by the row; LikeCell's button took the
@@ -976,24 +998,27 @@ final class IceTableView: NSTableView {
     var isTrackingMouse = false
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {
+        stage.finish()
+        menuRow = -1
         let p = convert(e.locationInWindow, from: nil)
         let r = row(at: p)
-        if r >= 0, !e.modifierFlags.contains(.control), let v = rowView(atRow: r, makeIfNecessary: false) as? IceRowView,
-           v.heart != nil, let h = IceRowView.heartRect(self, row: v), h.contains(v.convert(p, from: self)) {
-            // Tracked like a button: darkened while the mouse is down inside, toggled on mouse-up inside.
-            v.heartPressed = true
-            var inside = true
-            while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
-                inside = h.contains(v.convert(ev.locationInWindow, from: nil))
-                v.heartPressed = inside
-                if ev.type == .leftMouseUp { break }
-            }
-            v.heartPressed = false
-            if inside { coordinator?.toggleLike(row: r) }
-            return
-        }
         // The rows draw their own text: the press lands on the row view, which takes no focus, and the keys stayed in a search field.
         if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
+        if r >= 0, !e.modifierFlags.contains(.control), let v = rowView(atRow: r, makeIfNecessary: false) as? IceRowView,
+           v.heart != nil, let hit = IceRowView.heartHitRect(self, row: r), hit.contains(p) {
+            if let c = coordinator, c.parent.onToggleLike != nil {
+                v.heart = !(v.heart ?? false)
+                c.toggleLike(row: r)
+            }
+            return
+        }
+        if r >= 0, e.clickCount == 2, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty {
+            if selectedRowIndexes != IndexSet(integer: r) {
+                selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+            }
+            coordinator?.activateRow(r)
+            return
+        }
         if r >= 0, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty, !selectedRowIndexes.contains(r) {
             selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
         }
@@ -1007,6 +1032,14 @@ final class IceTableView: NSTableView {
         super.layout()
         stage.release()
     }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        stage.finish()
+        super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidHide() {
+        stage.finish()
+        super.viewDidHide()
+    }
     /// [aklib] Reloaded rows: their drawn text (FastRowView cells) is made again.
     override func reloadData() {
         stage.begin()
@@ -1014,6 +1047,7 @@ final class IceTableView: NSTableView {
         super.reloadData()
     }
     override func reloadData(forRowIndexes rows: IndexSet, columnIndexes columns: IndexSet) {
+        stage.finish()
         coordinator?.cellsToken += 1
         super.reloadData(forRowIndexes: rows, columnIndexes: columns)
         if let c = coordinator {
@@ -1085,6 +1119,12 @@ final class IceRowView: FastRowView {
         let rowRect = table.rect(ofRow: r)
         let x = cell.minX + (cell.width - 20) / 2, y = cell.minY - rowRect.minY + (cell.height - 20) / 2
         return NSRect(x: x, y: y, width: 20, height: 20)
+    }
+    /// The full Liked column cell rect in table coordinates for reliable click targeting.
+    static func heartHitRect(_ table: NSTableView, row r: Int) -> NSRect? {
+        let col = table.column(withIdentifier: NSUserInterfaceItemIdentifier(TrackColumn.liked.rawValue))
+        guard col >= 0, !table.tableColumns[col].isHidden, r >= 0, r < table.numberOfRows else { return nil }
+        return table.frameOfCell(atColumn: col, row: r)
     }
     /// LikeCell's images in its tints (heart.fill in Seiko GMT crimson, heart in faint 60 %).
     static let heartOn: NSImage? = tinted(LikeCell.on, NSTokens.like)

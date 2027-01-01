@@ -226,6 +226,8 @@ struct Want {
 struct State {
     queue: VecDeque<PathBuf>,
     running: Option<(PathBuf, String, f64, Instant)>,
+    running_on_demand: bool,
+    unload_requested: bool,
     recent: VecDeque<Finished>,
     errors: std::collections::HashMap<PathBuf, String>,
     worker: WorkerInfo,
@@ -379,18 +381,42 @@ impl Service {
         self.cv.notify_all();
     }
 
-    /// Live mode: while paused, background (batch) jobs stay queued and don't start; jobs asked
-    /// for on demand (Prepare stems, auto-prepare on load) still run. A job already running
-    /// finishes. Resuming starts the queue again.
+    /// Live mode: while paused, background (batch) jobs stay queued and don't start; running batch jobs cancel
+    /// immediately (ADR-0014). On-demand jobs still wait/run only when explicitly requested.
     pub fn set_paused(&self, paused: bool) {
-        self.lock().paused = paused;
+        let mut st = self.lock();
+        st.paused = paused;
+        if paused && st.running.is_some() && !st.running_on_demand {
+            st.cancel_running = true;
+            self.cancel_flag.store(1, Ordering::SeqCst);
+        }
         self.cv.notify_all();
     }
 
-    /// [perflib] While any deck plays, background (batch) jobs wait, exactly like analysis: the track being separated
-    /// finishes (its work is kept), nothing new starts; on-demand jobs (a deck waiting for its stems) still run.
+    /// [perflib] While any deck plays, background (batch) jobs wait and any running batch job cancels immediately (ADR-0014).
     pub fn set_held(&self, held: bool) {
-        self.lock().held = held;
+        let mut st = self.lock();
+        st.held = held;
+        if held && st.running.is_some() && !st.running_on_demand {
+            st.cancel_running = true;
+            self.cancel_flag.store(1, Ordering::SeqCst);
+        }
+        self.cv.notify_all();
+    }
+
+    /// Request unloading the cached native HTDemucs model only when idle (never cancels an active job, ADR-0014).
+    pub fn unload_if_idle(&self) {
+        let mut st = self.lock();
+        if st.running.is_none() {
+            st.unload_requested = true;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Request unloading the cached native HTDemucs model once idle (ADR-0014).
+    pub fn unload_model(&self) {
+        let mut st = self.lock();
+        st.unload_requested = true;
         self.cv.notify_all();
     }
 
@@ -845,6 +871,7 @@ fn write_flac(dst: &Path, l: &[f32], r: &[f32], scale: f32) -> Result<(), String
 }
 
 fn runner(weak: Weak<Service>) {
+    qos::set_thread_io_throttle();
     let mut sep: Option<Box<dyn Separator>> = None;
     let mut id = 0u64;
     loop {
@@ -862,12 +889,27 @@ fn runner(weak: Weak<Service>) {
                 };
                 if let Some(i) = pick {
                     let p = st.queue.remove(i).unwrap();
+                    let on_demand = st.on_demand.remove(&p);
                     // [perflib] A job a deck waits for runs at user-initiated, batch work at utility (both below the UI).
-                    qos::set(if st.on_demand.remove(&p) { qos::USER_INITIATED } else { qos::UTILITY });
+                    qos::set(if on_demand { qos::USER_INITIATED } else { qos::UTILITY });
                     st.running = Some((p.clone(), "decode".into(), 0.0, Instant::now()));
+                    st.running_on_demand = on_demand;
                     st.cancel_running = false;
                     s.cancel_flag.store(0, Ordering::SeqCst);
                     break Some(p);
+                }
+                if st.unload_requested {
+                    st.unload_requested = false;
+                    if st.worker.state == "ready" {
+                        st.worker.state = "stopped".into();
+                        st.worker.pid = None;
+                    }
+                    drop(st);
+                    if let Some(mut sp) = sep.take() {
+                        sp.shutdown();
+                    }
+                    st = s.lock();
+                    continue;
                 }
                 let (g, _) = s.cv.wait_timeout(st, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner());
                 st = g;
@@ -891,7 +933,17 @@ fn runner(weak: Weak<Service>) {
         {
             let mut st = s.lock();
             st.running = None;
-            if !loaded && st.worker.state == "ready" {
+            st.running_on_demand = false;
+            if st.unload_requested {
+                st.unload_requested = false;
+                if let Some(mut sp) = sep.take() {
+                    drop(st);
+                    sp.shutdown();
+                    st = s.lock();
+                }
+                st.worker.state = "stopped".into();
+                st.worker.pid = None;
+            } else if !loaded && st.worker.state == "ready" {
                 st.worker.state = "stopped".into();
                 st.worker.pid = None;
             }
@@ -1115,5 +1167,16 @@ mod tests {
         let minutes = |gb: u64| longest_frames(gb << 30) / MODEL_RATE as u64 / 60;
         assert_eq!((minutes(8), minutes(16), minutes(64)), (20, 40, 162));
         assert!(ram_bytes() > 1 << 30);
+    }
+
+    #[test]
+    fn pause_and_hold_cancel_running_batch_job() {
+        let r = Rig::new("hold-cancel");
+        let batch = r.song("slow batch");
+        r.svc.prepare(&batch, false).unwrap();
+        r.until(&batch, "running");
+        r.svc.set_held(true);
+        assert_eq!(r.until(&batch, "error").error.as_deref(), Some("cancelled"));
+        r.svc.set_held(false);
     }
 }
