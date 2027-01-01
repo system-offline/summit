@@ -1,34 +1,79 @@
 <h1 align="center">Summit</h1>
 
 <p align="center">
-  <b>A map of your music library, arranged by how the tracks actually sound.</b><br>
-  Explore it, search it by vibe, and build playlists and DJ sets.
+  <b>Music library, DJ decks and stage lighting in one Mac app.</b><br>
+  Find tracks by how they sound, mix them, and run a light show generated from the music.
 </p>
 
 <p align="center">
-  <img src="docs/images/map-3d.gif" width="300" alt="The sound map in 3D, orbiting">
+  <img src="docs/images/stage.gif" width="720" alt="A generated light show: a build, the blackout and the drop, in Summit's stage view">
 </p>
 
 ---
 
-Summit listens to every track in your Music library with two audio models (CLAP and Discogs-EffNet) and lays the
-library out as a map: tracks that sound alike sit together, and dense regions become named genre families and
-sub-genres. Everything runs locally on your Mac, inside one native app (SwiftUI + Metal, with the Rust engine in
-`perform/`). Playlists export to CDJs and rekordbox.
+Summit has three parts that share one library:
 
-## Highlights
+- **Library.** Every track is analyzed for tempo, key, structure and sound, and placed on a map of the whole collection.
+- **Perform.** Two or four decks with stems, effects and a sampler, played by mouse or with a DJ controller.
+- **Lighting.** A scripted DMX show for any track, generated from its analysis and played in time with the decks.
 
-- **A map of your sound.** 2D or 3D, with families and sub-clusters named automatically from Discogs styles, and
-  three embedding spaces to switch between (CLAP, EffNet, combined).
-- **Search by vibe.** Type "dreamy late night synths" and get tracks that sound like that, alongside ordinary
-  title and artist matches.
-- **"Sounds like" everywhere.** From any track, jump to its nearest neighbours on the map, or grow a whole playlist
-  by following them (Tree mode).
-- **DJ tools.** Beat grids, BPM and key for every track, Perform (decks, stems, the XDJ-AZ), Lighting (DMX shows
-  generated from the music), and export to a CDJ USB stick or a rekordbox XML that keeps your original, lossless
-  files.
-- **To your watch and MP3 player.** Send playlists to a Garmin watch and mirror your library onto a FiiO MicroSD card
-  from the Mac app (MusicSync, built in), over a cable or, for the FiiO, over Wi-Fi.
+Everything runs locally, in one native app (AppKit, SwiftUI and Metal, with a Rust engine in `perform/`). Files
+already in the music library are never changed.
+
+## Library
+
+<p align="center"><img src="docs/images/map.png" width="820" alt="The sound map in 3D"></p>
+
+- **Sound map.** Tracks that sound alike sit together, in 2D or 3D. Dense regions are named as genres and sub-genres from
+  Discogs styles. Arrange it by sound (CLAP), style (EffNet) or both.
+- **Search by description.** "Warm filtered disco" finds tracks that sound like that, next to ordinary title and artist
+  matches.
+- **Similar tracks.** Every track lists its closest matches, with tempo and key. Mix Tree builds a playlist by following them.
+- **Organizing.** Tags you set yourself, smart playlists, and pairs of tracks that mix well.
+
+| Search by description | Similar tracks |
+|---|---|
+| ![Search results for "warm filtered disco"](docs/images/search.png) | ![Tracks similar to Crescendolls, on the map and as a list](docs/images/similar.png) |
+
+## Perform
+
+<p align="center"><img src="docs/images/perform.png" width="820" alt="Two decks, the mixer, stems and the effects strip"></p>
+
+- **Decks.** Beat grids, tempo sync, key lock, key shift, hot cues, loops, slip, and waveforms colored by frequency.
+- **Stems.** Vocals, drums, bass and instruments are separated on the Mac (HTDemucs on Metal) and can be muted, soloed or
+  sent to an effect on their own.
+- **Effects.** Two beat-effect units, a color effect and a build knob per channel, and a 16-pad sampler.
+- **Controllers.** The DDJ-FLX10, XDJ-AZ and DDJ-FLX4 connect by themselves. Controller view shows only what the connected
+  controller can reach; Full view shows everything. Other MIDI controllers can be mapped with MIDI learn.
+- **Recording.** Record the mix with a tracklist and cue sheet.
+
+## Lighting
+
+<p align="center"><img src="docs/images/lighting.png" width="820" alt="The Lighting screen with the stage view and a show's timeline"></p>
+
+Right-click a track and choose **Generate Light Show**. Summit analyzes the audio, writes a pattern for each section of
+the song, stacks the layers into one show, and sends it out as DMX.
+
+<p align="center"><img src="docs/images/lighting-pipeline.png" width="820" alt="From audio to DMX: analysis, layers, the combined show, and DMX channels"></p>
+
+1. **Analysis.** Beat grid, energy in the lows, mids and highs, drum hits, and sections (intro, build, drop, break…), each
+   with the reason it was chosen.
+2. **Layers.** Each group of fixtures gets a motion pattern per section. Drum fills, builds, blackouts and drop hits are
+   layers of their own.
+3. **Show.** Later layers sit on top of earlier ones. A limiter keeps whole-rig flashes to 3 a second by default.
+4. **DMX.** The renderer follows the decks (position, tempo, loops, faders, EQ and stems) and writes 44 frames a second.
+
+- **Output.** Art-Net, Enttec DMX USB Pro, or SoundSwitch Control One. The Control One driver is tested against a
+  simulated device only; its first run on real hardware is still open.
+- **No show yet?** Tracks without one get loops that follow the beat and the energy.
+- **Stage view.** A 3D preview of your rig, and show videos rendered to a file (Lighting › Videos).
+- **Editing.** Color sets, effect choices, and a timeline where every section says why it looks the way it does.
+- **Off means off.** With Lighting off it uses no thread, timer or device.
+
+## Export and sync
+
+- **CDJs and rekordbox.** Write a USB stick the players read directly, or a rekordbox XML.
+- **Garmin watch and FiiO player.** Send playlists to the watch and mirror the library to the player over cable or Wi-Fi.
 
 ## How it works
 
@@ -41,7 +86,9 @@ flowchart TB
         lib[("🎵 Music library<br/><i>read only</i>")]
         core["<b>perform/core</b><br/>summit-core.db · scan · watch<br/>analysis: grid · key · loudness · waveform"]
         ml["<b>perform/ml</b><br/>CLAP + EffNet (ONNX)<br/>vibe search · similar · map"]
-        ui["<b>SwiftUI + Metal</b><br/>Map · Library · Playlists · Perform · Lighting · Sync"]
+        perf["<b>perform/engine</b><br/>decks · mixer · stems · effects"]
+        light["<b>perform/lighting</b><br/>show generator · DMX renderer"]
+        ui["<b>AppKit + SwiftUI + Metal</b><br/>Map · Library · Playlists · Perform · Lighting · Sync"]
         server["<b>perform/server</b><br/>phone sync · Wi-Fi :8767 · Bonjour"]
         exp["<b>perform/export</b><br/>CDJ USB · rekordbox XML"]
         lib --> core
@@ -49,11 +96,18 @@ flowchart TB
         ui <--> core
         core <--> server
         core --> exp
+        core --> perf
+        ui <--> perf
+        perf -->|deck position, mix| light
+        core -->|analysis| light
     end
 
     cdj["🎛️ <b>CDJ / XDJ · rekordbox</b>"]
 
+    dmx["💡 <b>DMX fixtures</b><br/>Art-Net · USB"]
+
     exp --> cdj
+    light --> dmx
 ```
 
 1. **Scan** watches `~/Music/Music/Media.localized` (read only) and picks up new, changed and moved files by itself.
