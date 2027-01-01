@@ -115,6 +115,7 @@ struct LightShowsTable: NSViewRepresentable {
             t.target = self
             t.action = #selector(click)
             t.doubleAction = #selector(doubleClick)
+            t.onSelectRow = { [weak self] r in self?.selectClickedRow(r) }
             t.setDraggingSourceOperationMask(.copy, forLocal: true)
             t.setDraggingSourceOperationMask(.copy, forLocal: false)
             // [menus] the track menu, built when it opens (clickedRow is the row right-clicked)
@@ -194,11 +195,16 @@ struct LightShowsTable: NSViewRepresentable {
             return v
         }
 
-        @objc func click() {
-            let t = table
-            guard rows.indices.contains(t.clickedRow) else { return }
-            m.selectedID = rows[t.clickedRow].id
+        func selectClickedRow(_ r: Int) {
+            guard rows.indices.contains(r) else { return }
+            m.selectedID = rows[r].id
             takeController(force: true)
+            refreshVisible()
+        }
+
+        @objc func click() {
+            guard !table.didSelectOnMouseDown else { return }
+            selectClickedRow(table.clickedRow)
         }
 
         @objc func doubleClick() {
@@ -224,8 +230,21 @@ struct LightShowsTable: NSViewRepresentable {
 final class LightShowsTableView: NSTableView {
     private(set) var hoverRow = -1
     var hoverChanged: ((Int, Int) -> Void)?
+    var onSelectRow: ((Int) -> Void)?
+    private(set) var didSelectOnMouseDown = false
     private var area: NSTrackingArea?
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with e: NSEvent) {
+        if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
+        let r = row(at: convert(e.locationInWindow, from: nil))
+        if r >= 0, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty {
+            didSelectOnMouseDown = true
+            onSelectRow?(r)
+        }
+        defer { didSelectOnMouseDown = false }
+        super.mouseDown(with: e)
+    }
     // [aklight] No drawBackground override (it made AppKit CPU-paint every strip a scroll uncovers): backgroundColor
     // .clear draws the same nothing.
     override func updateTrackingAreas() {

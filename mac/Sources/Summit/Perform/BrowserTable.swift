@@ -180,6 +180,7 @@ struct PerformBrowserTable: NSViewRepresentable {
             guard rowOfCache == nil, rows.count > 2_000, ids.count <= 4 else { return ids.flatMap { rowsOf[$0] ?? [] } }
             return ids.flatMap { id in rows.indices.filter { rows[$0].id == id } }
         }
+        var onSelectionChanged: (() -> Void)?
         private var lastMatch: PerformMatchRef?
         private var lastDeck: [String?] = [nil, nil]
         private var loadDecks = 2
@@ -302,9 +303,15 @@ struct PerformBrowserTable: NSViewRepresentable {
             if table.sortDescriptors != want { applying = true; table.sortDescriptors = want; applying = false }
             // Selection.
             // [swlib] Where they are came with the rows (`selectionRows`): `rowsOf` walks every row, on the main thread.
-            let sel = np.selection.isEmpty ? IndexSet() : np.selectionRows.flatMap { $0.ids == np.selection ? IndexSet($0.rows) : nil }
-                ?? IndexSet(find(np.selection))
-            if sel != table.selectedRowIndexes { applying = true; table.selectRowIndexes(sel, byExtendingSelection: false); applying = false }
+            let isTracking = (table as? PerformBrowserNSTable)?.isTrackingMouse == true
+            if rowsChanged || !isTracking {
+                let currentIDs = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+                if rowsChanged || currentIDs != np.selection {
+                    let sel = np.selection.isEmpty ? IndexSet() : np.selectionRows.flatMap { $0.ids == np.selection ? IndexSet($0.rows) : nil }
+                        ?? IndexSet(find(np.selection))
+                    if sel != table.selectedRowIndexes { applying = true; table.selectRowIndexes(sel, byExtendingSelection: false); applying = false }
+                }
+            }
             ready = true
         }
 
@@ -466,6 +473,7 @@ struct PerformBrowserTable: NSViewRepresentable {
 
         func tableViewSelectionDidChange(_ n: Notification) {
             guard !applying, let table else { return }
+            onSelectionChanged?()
             let ids = Set(table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil })
             if ids != p.selection { p.selection = ids }
             TrackSelectionHub.note(table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0].id : nil })   // [tagui] ⌘T
@@ -615,11 +623,18 @@ final class PerformBrowserNSTable: NSTableView {
 
     /// The rows draw their own text, so a press lands on the row view, which takes no focus: after a search the keys stayed
     /// in the search field.
+    var isTrackingMouse = false
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {
         if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
         let p = convert(e.locationInWindow, from: nil), r = row(at: p), c = column(at: p)
         if r >= 0, c >= 0, !e.modifierFlags.contains(.control),
            let v = view(atColumn: c, row: r, makeIfNecessary: false) as? PerformLoadButtonsCell, v.track(e) { return }
+        if r >= 0, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty, !selectedRowIndexes.contains(r) {
+            selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+        }
+        isTrackingMouse = true
+        defer { isTrackingMouse = false }
         super.mouseDown(with: e)
     }
 

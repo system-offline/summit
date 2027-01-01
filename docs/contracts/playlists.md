@@ -29,6 +29,7 @@
 - Manual drag-reordering and drag-in drops are strictly disabled whenever a playlist is smart or `tagFilter.isActive` is true (`let canReorder = editable && !tagFilter.isActive`).
 - When `tagFilter.isActive` is true, `PlaylistsController` filters `rawTracks` through the shared `app.tags.filter(rawTracks, tagFilter)` contract, shows `TrackFilterChips`, plays only the filtered slice, and formats the footer count as `filtered / raw` (`ADR-0011`).
 - `PlaylistsController` limits its `1/120` s drag-scroll fallback `Timer` to active pointer drags.
+- `IceTableView` (`TrackTable`) and `PLTreeTable` (`PlaylistTreeList`) accept first mouse (`acceptsFirstMouse(for:) == true`). Plain unmodified `mouseDown` on an unselected row in `IceTableView` selects immediately before drag tracking can swallow the click, and `syncSelectionAndReveal` skips programmatic re-selection while `isTrackingMouse` is true or when `!rowsChanged` and the selected row ID set already matches `selection` (preserving clicked duplicate rows until the row array changes).
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter PlaylistRowsDrawnTests`

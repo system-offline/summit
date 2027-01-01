@@ -113,6 +113,7 @@ enum PLTreeItem: Hashable {
 
 final class PLTreeTable: NSTableView {
     weak var coordinator: PLTreeCoordinator?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
     override func keyDown(with e: NSEvent) {
         if e.keyCode == 36 || e.keyCode == 76, let c = coordinator, selectedRow >= 0 {   // Return: rename

@@ -36,6 +36,7 @@
 - `ShellWindows` never parks a window's `contentView` to a blank placeholder on `NSWindow.didChangeOcclusionStateNotification` (parking happens only on miniaturize or main-window close; `didDeminiaturize`, `didBecomeMain`, `didExpose`, `didBecomeKey`, and visible occlusion notifications outside `testMode` always unpark). `VizStageView` updates running state whenever width or height crosses `1` pt and debounces GPU `releaseTargets()` by `1.5` s on pause so transient occlusion flips never flash black.
 - `LightDisplayLinkHost` gates on `PerformModel.isDrivingVisibly` (not just `isDriving`) and `window?.occlusionState.contains(.visible) == true || FrameDriver.useTimer` so a separated Lighting window keeps driving deck updates when the main Perform window is occluded, and `PerformDisplayLinkHost` re-claims on visible occlusion changes.
 - Note: `LFlatButton` (used by Blackout in `LPadsBox`) currently fires on `mouseUp` and is tracked separately from `LPadButton`.
+- `LightShowsTableView` accepts first mouse (`acceptsFirstMouse(for:) == true`), focuses on `mouseDown`, and selects plain unmodified row clicks immediately via `onSelectRow` (`selectClickedRow`) so slight pointer movement during a click cannot be swallowed by drag initiation. `didSelectOnMouseDown` suppresses the trailing `mouseUp` `click()` action so selection runs once per click.
 
 ## Fitness Test
 - `mac/Tests/PerformTests/LightingFixTests.swift`

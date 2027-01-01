@@ -432,6 +432,7 @@ final class PerformSidebarView: RailBox, NSTableViewDataSource, NSTableViewDeleg
 @MainActor
 final class SidebarTable: NSTableView {
     weak var owner: PerformSidebarView?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     /// [aklower] The right-clicked row; NSTableView's `menu(for:)` (its highlight ring re-displays the list) skipped.
     var menuRow = -1
     override func menu(for event: NSEvent) -> NSMenu? {

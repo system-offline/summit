@@ -470,7 +470,7 @@ public struct TrackTable: NSViewRepresentable {
             } else {
                 refreshAvailableRows()
             }
-            syncSelectionAndReveal(parent)
+            syncSelectionAndReveal(parent, rowsChanged: true)
         }
 
         /// [aklists] Reload only what changed: same ids in the same order (a like, an edit, a tag) reloads the changed
@@ -505,13 +505,19 @@ public struct TrackTable: NSViewRepresentable {
             if vis.length > 0 { table.reloadData(forRowIndexes: IndexSet(integersIn: vis.location..<min(new.count, vis.location + vis.length)), columnIndexes: cols) }
         }
 
-        func syncSelectionAndReveal(_ p: TrackTable) {
+        func syncSelectionAndReveal(_ p: TrackTable, rowsChanged: Bool = false) {
             guard let table else { return }
-            let want = p.selection.isEmpty ? IndexSet() : IndexSet(places(p.selection).values)
-            if want != table.selectedRowIndexes {
-                applyingSelection = true
-                table.selectRowIndexes(want, byExtendingSelection: false)
-                applyingSelection = false
+            let isTracking = (table as? IceTableView)?.isTrackingMouse == true
+            if rowsChanged || !isTracking {
+                let currentIDs = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
+                if rowsChanged || currentIDs != p.selection {
+                    let want = p.selection.isEmpty ? IndexSet() : IndexSet(places(p.selection).values)
+                    if want != table.selectedRowIndexes {
+                        applyingSelection = true
+                        table.selectRowIndexes(want, byExtendingSelection: false)
+                        applyingSelection = false
+                    }
+                }
             }
             if let r = p.revealID, r != lastReveal, let row = places([r])[r] {
                 table.scrollRowToVisible(row)
@@ -967,6 +973,8 @@ final class IceTableView: NSTableView {
     var menuOrClickedRow: Int { menuRow >= 0 ? menuRow : clickedRow }
     /// [aklib] A click on a row's heart likes / unlikes it (the heart is drawn by the row; LikeCell's button took the
     /// click the same way: no selection change).
+    var isTrackingMouse = false
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let r = row(at: p)
@@ -986,6 +994,11 @@ final class IceTableView: NSTableView {
         }
         // The rows draw their own text: the press lands on the row view, which takes no focus, and the keys stayed in a search field.
         if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
+        if r >= 0, e.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty, !selectedRowIndexes.contains(r) {
+            selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+        }
+        isTrackingMouse = true
+        defer { isTrackingMouse = false }
         super.mouseDown(with: e)
     }
     /// [r32] Its rows' redraws, a few per frame when all of them change at once.

@@ -334,6 +334,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
     func prepareTable() {
         guard tableScroll == nil, pendingTable == nil else { return }
         let c = PerformBrowserTable.Coordinator(tableConfig(rows: [], match: nil, editable: nil, canReorder: false))
+        c.onSelectionChanged = { [weak self] in self?.controllerRow = nil }
         tableCoordinator = c
         let t = PerformBrowserTable.makeTable(c)
         t.rowHeight = 32   // roomier +4 pt rows for calm, arm's-length scanning
@@ -807,6 +808,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
             rows: rows, selectionRows: state.selectionRows, showIndex: state.isPlaylist || state.onlyShift || state.onlyNext, reorderable: canReorder, acceptsDrops: editable != nil,
             selection: Binding(get: { state.selection }, set: { [weak self] sel in
                 state.selection = sel
+                self?.controllerRow = nil
                 if !sel.isEmpty { self?.takeController(force: true) }
             }),
             sort: Binding(get: { state.sort }, set: { state.sort = $0 }),
