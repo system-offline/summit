@@ -100,8 +100,8 @@ pub fn decode(path: &Path, opts: &DecodeOptions, mp4: Option<&Mp4Audio>) -> Resu
     decode_source(path, Box::new(file), opts, mp4)
 }
 
-/// Hard ceiling on decoded track buffer (2 GiB of f32 = 512M samples, ~93 min @ 48 kHz stereo).
-const MAX_DECODE_SAMPLES: usize = 512 * 1024 * 1024;
+/// Hard ceiling on decoded track buffer (3 GiB of f32 = 768M samples, ~140 min @ 48 kHz stereo).
+const MAX_DECODE_SAMPLES: usize = 768 * 1024 * 1024;
 /// Initial pre-allocation ceiling (15 minutes at 48 kHz) so bogus headers never trigger huge reserves.
 const MAX_PREALLOC_FRAMES: usize = 48_000 * 60 * 15;
 

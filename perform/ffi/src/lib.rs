@@ -177,7 +177,8 @@ pub struct PEDeckFrame {
     pub rules_bits: u8,
     /// Leader deck index blocking MASTER eligibility, or -1 when none.
     pub master_blocker: i8,
-    pub _pad_xf: [u8; 4],
+    /// Seconds of audio replaced with silence due to decode damage (0 when clean).
+    pub damaged_s: f32,
 }
 
 /// Decks in `PEFrame.decks` (the engine has 4; Android shows 2).
@@ -464,6 +465,13 @@ pub unsafe extern "C" fn pe_load(h: *const PEEngine, deck: i32, path: *const c_c
 pub unsafe extern "C" fn pe_load_levelled(h: *const PEEngine, deck: i32, path: *const c_char, bpm: f64,
     lufs: f64,
     true_peak_db: f64, out_gen: *mut u64) -> i32 {
+    guard(|| pe_load_levelled_v2(h, deck, path, bpm, lufs, true_peak_db, false, out_gen))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pe_load_levelled_v2(h: *const PEEngine, deck: i32, path: *const c_char, bpm: f64,
+    lufs: f64,
+    true_peak_db: f64, has_grid: bool, out_gen: *mut u64) -> i32 {
     let Some(e) = engine(h) else { return PE_ERR_NULL };
     let path = match cstr(path, "path") {
         Ok(p) => p,
@@ -478,12 +486,13 @@ pub unsafe extern "C" fn pe_load_levelled(h: *const PEEngine, deck: i32, path: *
     }
     let known = |x: f64| x.is_finite().then_some(x);
     let bpm = if bpm.is_finite() && bpm > 0.0 { Some(bpm) } else { None };
-    guard(|| match e.load_levelled_over(
+    guard(|| match e.load_levelled_opts(
         deck as u8,
         path,
         bpm,
         perform_engine::limiter::auto_gain_db(known(lufs), known(true_peak_db)),
         perform_engine::limiter::auto_gain_over_db(known(lufs), known(true_peak_db)),
+        has_grid,
     ) {
         Ok(gen) => {
             if !out_gen.is_null() {
@@ -681,7 +690,7 @@ pub fn to_frame(f: &Frame) -> PEFrame {
             clip: s.channel_clip[i],
             rules_bits: d.rules_bits,
             master_blocker: d.master_blocker,
-            _pad_xf: [0; 4],
+            damaged_s: d.damaged_s,
         }
     };
     PEFrame {
@@ -1049,8 +1058,13 @@ pub unsafe extern "C" fn pe_surface_profile_json(name: *const c_char) -> *mut c_
 /// "pad_mode":[..],"recent":[{"bytes","command","note"}]}: the controller-check view's data.
 #[no_mangle]
 pub unsafe extern "C" fn pe_xdjaz_state_json(h: *const PEEngine) -> *mut c_char {
+    guard_ptr(|| pe_xdjaz_state_json_v2(h, true))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pe_xdjaz_state_json_v2(h: *const PEEngine, include_telemetry: bool) -> *mut c_char {
     let Some(e) = engine(h) else { return ptr::null_mut() };
-    guard_ptr(|| into_c_string(serde_json::to_string(&e.xdjaz_state()).unwrap_or_default()))
+    guard_ptr(|| into_c_string(serde_json::to_string(&e.xdjaz_state_filtered(include_telemetry)).unwrap_or_default()))
 }
 
 /// Push browser list, detail metadata, and optional thumbnail JPEG (`<= 65535` bytes) to the
@@ -1201,20 +1215,7 @@ pub unsafe extern "C" fn pe_instant_double(h: *const PEEngine, deck: i32, from: 
 #[no_mangle]
 pub unsafe extern "C" fn pe_status_json(h: *const PEEngine, recent: bool) -> *mut c_char {
     let Some(e) = engine(h) else { return ptr::null_mut() };
-    guard_ptr(|| {
-        let mut s = e.state();
-        s.output.load = 0.0;
-        s.output.load_max = 0.0;
-        if !recent {
-            s.midi.recent.clear();
-        }
-        let decks: Vec<_> = s
-            .decks
-            .iter()
-            .map(|d| serde_json::json!({"status": d.status, "error": d.error, "memory_cues": d.memory_cues, "crossfader_assign": d.crossfader_assign}))
-            .collect();
-        into_c_string(serde_json::json!({"sample_rate": s.sample_rate, "output": s.output, "midi": s.midi, "decks": decks}).to_string())
-    })
+    guard_ptr(|| into_c_string(e.slim_status_json(recent).to_string()))
 }
 
 /// [zerocopy] Whether `pe_controller_events_json` has anything to return (no allocation, no JSON): poll this at

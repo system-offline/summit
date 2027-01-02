@@ -151,9 +151,17 @@ impl Svf {
         let v3 = v0 - self.ic2[ch];
         let v1 = self.a1 * self.ic1[ch] + self.a2 * v3;
         let v2 = self.ic2[ch] + self.a2 * self.ic1[ch] + self.a3 * v3;
-        self.ic1[ch] = 2.0 * v1 - self.ic1[ch];
-        self.ic2[ch] = 2.0 * v2 - self.ic2[ch];
-        SvfOut { low: v2, band: v1, high: v0 - self.k * v1 - v2, k: self.k }
+        let next1 = 2.0 * v1 - self.ic1[ch];
+        let next2 = 2.0 * v2 - self.ic2[ch];
+        if next1.is_finite() && next2.is_finite() {
+            self.ic1[ch] = next1;
+            self.ic2[ch] = next2;
+            SvfOut { low: v2, band: v1, high: v0 - self.k * v1 - v2, k: self.k }
+        } else {
+            self.ic1[ch] = 0.0;
+            self.ic2[ch] = 0.0;
+            SvfOut { low: 0.0, band: 0.0, high: 0.0, k: self.k }
+        }
     }
 }
 
@@ -343,6 +351,12 @@ pub fn isolator_eq(iso: &mut Isolator, x: &mut [f32], eq: &[[f32; 4]; EQ_BLOCK])
     [(iso.x1_lo.ic1, iso.x1_lo.ic2), (iso.x1_hi.ic1, iso.x1_hi.ic2)] = s2.state();
     [(iso.ap2.ic1, iso.ap2.ic2), (iso.x2.ic1, iso.x2.ic2)] = s3.state();
     [(iso.x2_lo.ic1, iso.x2_lo.ic2), (iso.x2_hi.ic1, iso.x2_hi.ic2)] = s4.state();
+    let finite = [iso.x1, iso.x1_lo, iso.x1_hi, iso.x2, iso.x2_lo, iso.x2_hi, iso.ap2]
+        .iter()
+        .all(|s| s.ic1.iter().chain(&s.ic2).all(|v| v.is_finite()));
+    if !finite {
+        iso.reset();
+    }
 }
 
 /// [r41] The DJ channel EQ's corners, after the DJM club mixers' three-band EQ (their spec sheets quote the range,
@@ -456,6 +470,9 @@ pub fn dj_eq(q: &mut DjEq, x: &mut [f32], eq: &[[f32; 4]; EQ_BLOCK]) {
     }
     q.ic1 = ic1.map(|v| v.low2());
     q.ic2 = ic2.map(|v| v.low2());
+    if !q.ic1.iter().chain(&q.ic2).flatten().all(|v| v.is_finite()) {
+        q.reset();
+    }
 }
 
 /// EQ knob (0 kill, 0.5 flat, 1 = +6 dB) → linear gain.

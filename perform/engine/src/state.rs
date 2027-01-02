@@ -90,6 +90,8 @@ pub struct DeckSnap {
     pub has_last_loop: bool,
     /// Monotonic count of paused-jog CDJ stutter activations (diagnostics only, not in FFI).
     pub stutter_count: u64,
+    /// Seconds of audio replaced with silence due to decode damage (0 when clean).
+    pub damaged_s: f32,
 }
 
 impl DeckSnap {

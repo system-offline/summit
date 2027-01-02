@@ -269,59 +269,55 @@ fn pad_colors_mode_buttons_and_mode_switch_clearing() {
         assert!((0x01..=0x3B).contains(&color), "pad {pad} color {color:#x} out of RGB range");
     }
 
-    // All pad modes are populated simultaneously even while HotCue is active.
+    // Only the active pad mode's 8 pads are projected per deck (matches rekordbox 7 MidiMapXDJAZ:
+    // cuts full surface from 452 LEDs down to ~136 LEDs so mode switches and loads never stall).
     for pad in 0..8 {
         let (st_bl, n_bl) = pad_addr(0, pad, 0x02);
-        let (st_bl_sh, n_bl_sh) = pad_addr(0, pad, 0x03);
-        let want_bl = if pad == 4 { BEAT_LOOP_ON } else { BEAT_LOOP_DIM };
-        assert_eq!(led_val(&hc_leds, st_bl, n_bl), Some(want_bl));
-        assert_eq!(led_val(&hc_leds, st_bl_sh, n_bl_sh), Some(want_bl));
-
         let (st_bj, n_bj) = pad_addr(0, pad, 0x09);
-        assert_eq!(led_val(&hc_leds, st_bj, n_bj), Some(BEAT_JUMP_COLORS[pad]));
-        assert!((0x01..=0x3B).contains(&BEAT_JUMP_COLORS[pad]), "BeatJump uses bright PADCOLOR_FULL");
-
         let (st_sm, n_sm) = pad_addr(0, pad, 0x11);
-        assert_eq!(led_val(&hc_leds, st_sm, n_sm), Some(SAMPLER_EMPTY_DIM));
+        assert_eq!(led_val(&hc_leds, st_bl, n_bl), None);
+        assert_eq!(led_val(&hc_leds, st_bj, n_bj), None);
+        assert_eq!(led_val(&hc_leds, st_sm, n_sm), None);
     }
 
-    // Output order: Deck 1 & 2 buttons + active pads precede Deck 3 & 4 buttons,
-    // which precede remaining inactive pad registers.
+    // Output order: Deck 1 & 2 buttons + active pads precede Deck 3 & 4 buttons.
     let first_deck3_btn = hc_leds
         .iter()
         .position(|&(st, n, _)| st == 0x92 && n == 0x00)
         .expect("deck 3 PLAY present");
-    let first_deck1_inactive_pad = hc_leds
-        .iter()
-        .position(|&(st, n, _)| (st, n) == pad_addr(0, 0, 0x02))
-        .expect("deck 1 inactive BeatLoop pad present");
     let deck1_active_pad = hc_leds
         .iter()
         .position(|&(st, n, _)| (st, n) == pad_addr(0, 0, 0x00))
         .expect("deck 1 active HotCue pad present");
     assert!(deck1_active_pad < first_deck3_btn);
-    assert!(first_deck3_btn < first_deck1_inactive_pad);
 
-    // Loaded sampler slot lights bright SAMPLER_LOADED (0x38).
+    // Loaded sampler slot lights bright SAMPLER_LOADED (0x38) when Sampler mode is active.
     let mut s_samp = s;
     let slot0 = perform_engine::sampler::pad_slot(s_samp.sampler.bank, 0, 0);
     s_samp.sampler.loaded |= 1u64 << (slot0 as u32 % 64);
+    let _ = m.feed(&[0x90, 0x29, 0x7F], &s_samp);
     let samp_leds = m.leds(&s_samp, false);
     let (st_s0, n_s0) = pad_addr(0, 0, 0x11);
     let (st_s1, n_s1) = pad_addr(0, 1, 0x11);
     assert_eq!(led_val(&samp_leds, st_s0, n_s0), Some(SAMPLER_LOADED));
     assert_eq!(led_val(&samp_leds, st_s1, n_s1), Some(SAMPLER_EMPTY_DIM));
 
-    // Prime LED cache so switching mode updates mode buttons without wiping inactive pad tables.
+    // Switch back to HotCue (0x22) and prime cache.
+    let _ = m.feed(&[0x90, 0x22, 0x7F], &s);
     let _ = m.led_updates(&s, false, true);
 
-    // Switch to BeatLoop (0x23): HotCue pad tables remain populated (re-asserted at their color, never zeroed).
+    // Switch to BeatLoop (0x23): emits mode buttons + new active BeatLoop pads immediately without flooding inactive registers.
     let _ = m.feed(&[0x90, 0x23, 0x7F], &s);
     assert_eq!(m.pad_mode[0], PadMode::BeatLoop);
     let delta = parse_led_bytes(&m.led_updates(&s, false, false));
+    assert_eq!(led_val(&delta, 0x90, 0x22), Some(MODE_PRIMARY_DIM));
+    assert_eq!(led_val(&delta, 0x90, 0x23), Some(MODE_PRIMARY_ON));
     for pad in 0..8 {
-        let (st, n) = pad_addr(0, pad, 0x00);
-        assert_eq!(led_val(&delta, st, n), Some(HOT_CUE_COLORS[pad]), "HotCue pad {pad} stays populated across mode switch");
+        let (st_hc, n_hc) = pad_addr(0, pad, 0x00);
+        assert_eq!(led_val(&delta, st_hc, n_hc), None, "inactive HotCue pad {pad} not flooded");
+        let (st, n) = pad_addr(0, pad, 0x02);
+        let want = if pad == 4 { BEAT_LOOP_ON } else { BEAT_LOOP_DIM };
+        assert_eq!(led_val(&delta, st, n), Some(want));
     }
     let bl_leds = m.leds(&s, false);
     assert_eq!(led_val(&bl_leds, 0x90, 0x22), Some(MODE_PRIMARY_DIM));
@@ -576,7 +572,7 @@ fn cycle_auto_cue_updates_snapshot() {
 }
 
 #[test]
-fn deck_3_and_4_active_pads_precede_inactive_pad_registers() {
+fn deck_3_and_4_active_pads_follow_buttons_without_inactive_flood() {
     let mut s = loaded_snap();
     for d in 0..4 {
         s.decks[d].hotcues[0] = 1.0 + d as f64;
@@ -591,11 +587,11 @@ fn deck_3_and_4_active_pads_precede_inactive_pad_registers() {
     let d3_btn = pos_of(0x92, 0x00);
     let d3_pad = pos_of(0x97, 0x00);
     let d4_pad = pos_of(0x98, 0x00);
-    let inactive_beat_loop = pos_of(0x95, 0x02);
-    let inactive_beat_jump = pos_of(0x95, 0x09);
     assert!(d3_btn < d3_pad, "deck 3 buttons must precede deck 3 active pads");
     assert!(d3_btn < d4_pad, "deck 3 buttons must precede deck 4 active pads");
-    assert!(d3_pad < inactive_beat_loop, "deck 3 active pads must precede inactive BeatLoop register");
-    assert!(d4_pad < inactive_beat_loop, "deck 4 active pads must precede inactive BeatLoop register");
-    assert!(d4_pad < inactive_beat_jump, "deck 4 active pads must precede inactive BeatJump register");
+    assert!(
+        leds.iter().all(|&(st, n, _)| (st, n) != (0x95, 0x02) && (st, n) != (0x95, 0x09)),
+        "inactive pad registers must not flood full surface refresh"
+    );
+    assert!(leds.len() <= 160, "full surface refresh should stay compact, got {}", leds.len());
 }

@@ -18,10 +18,10 @@ use crate::grid::GridSet;
 pub const MAX_BLOCK: usize = 1024;
 
 /// [perf] Most sub-blocks one render is split into for timed controller events; events beyond
-/// that share the last split's offset (bounded cost: ≤ 8 block setups per callback).
-pub const MAX_SPLITS: usize = 8;
-/// [perf] Timed events held per render; a burst beyond this applies at the buffer start.
-const EV_CAP: usize = 64;
+/// that share the last split's offset (bounded cost: ≤ 16 block setups per callback).
+pub const MAX_SPLITS: usize = 16;
+/// [perf] Timed events held per render; coalesces adjacent jogs before flushing earlier events.
+const EV_CAP: usize = 256;
 
 pub enum Msg {
     Cmd(Command),
@@ -472,9 +472,14 @@ impl Core {
         self.tell_decks_limiter();
     }
     /// Tracks loaded from now on may lean on the limiter (`Track::gain_over_db`) or not.
+    /// Also recomputes `auto_db` / `lean_db` on already-loaded decks so switching to external
+    /// mixer mode never leaves an un-limited +4 dB boost active.
     fn tell_decks_limiter(&mut self) {
         let behind = self.limiting && self.lim[0].on && !self.decks[0].bypass_fx;
-        self.decks.iter_mut().for_each(|d| d.limiter_behind = behind);
+        for d in self.decks.iter_mut() {
+            d.limiter_behind = behind;
+            d.refresh_auto_gain();
+        }
     }
     /// Frames from a deck to the output.
     pub fn output_delay(&self) -> usize {
@@ -1351,7 +1356,33 @@ impl Core {
             return self.handle(c);
         }
         if self.n_ev == EV_CAP {
-            return self.handle(c); // a burst far beyond any controller's rate: apply now
+            // Coalesce only trailing matching same-deck/same-mode jog deltas so we never jump across
+            // intervening commands (e.g. JogTouch false, Seek, Hotcue, Pause).
+            let mut merged = false;
+            if let Command::Jog { deck, delta, mode } = c {
+                for slot in self.ev[..self.n_ev].iter_mut().rev() {
+                    match slot {
+                        Some((_, Command::Jog { deck: d2, delta: delta2, mode: m2 })) if *d2 == deck && *m2 == mode => {
+                            *delta2 += delta;
+                            merged = true;
+                            break;
+                        }
+                        Some(_) => break,
+                        None => continue,
+                    }
+                }
+            }
+            if merged {
+                return;
+            }
+            // Flush queued earlier events first so chronological ordering is strictly preserved.
+            for i in 0..self.n_ev {
+                if let Some((_, prev)) = self.ev[i].take() {
+                    self.handle(prev);
+                }
+            }
+            self.n_ev = 0;
+            return self.handle(c);
         }
         let mut distinct = 0;
         let mut prev = usize::MAX;
@@ -1437,7 +1468,7 @@ impl Core {
                 Err(_) => break,
                 Ok(Msg::Cmd(_) | Msg::At(..) | Msg::Sent(..) | Msg::Sample { .. }) => {}
                 Ok(_) => {
-                    if !self.take_garbage() || self.garbage.is_full() {
+                    if !self.take_garbage() || self.garbage.slots() < 6 {
                         break;
                     }
                 }
@@ -1767,9 +1798,9 @@ impl Core {
                 for (d, s) in st.iter_mut().enumerate().take(DECKS) {
                     let s = &mut s[2 * done..2 * (done + n)];
                     s.copy_from_slice(&self.buf[d][..2 * n]);
-                    // An external mixer has no limiter behind it: any signal exceeding full scale
-                    // is rounded off, not chopped (regardless of channel gain_db).
-                    if self.decks[d].bypass_fx && crate::simd::peak(s) > 1.0 {
+                    // An external mixer has no limiter behind it: start soft-clip at its 0.9 knee
+                    // (matching master path) to prevent step discontinuities across block boundaries.
+                    if self.decks[d].bypass_fx && crate::simd::peak(s) > 0.9 {
                         s.iter_mut().for_each(|x| *x = soft_clip(*x));
                     }
                 }
@@ -2185,7 +2216,7 @@ impl Core {
         }
         if smp_active {
             for d in 0..DECKS {
-                if self.sampler.on_channel[d] {
+                if self.sampler.on_channel[d] && crate::simd::peak(&self.buf[d][..2 * n]) > 0.9 {
                     self.buf[d][..2 * n].iter_mut().for_each(|x| *x = soft_clip(*x));
                 }
             }

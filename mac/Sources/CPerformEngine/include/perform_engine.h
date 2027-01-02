@@ -95,7 +95,7 @@ typedef struct PEDeckFrame {
     bool clip;               /* pre-fader channel clip (peak >= 1.0 or true-peak > 0 dBTP) */
     uint8_t rules_bits;      /* bits 0..=2 = TransportState, bits 3..=4 = MasterEligibility */
     int8_t master_blocker;   /* leader deck index blocking MASTER eligibility, or -1 */
-    uint8_t _pad_xf[4];
+    float damaged_s;         /* seconds replaced with silence due to decode damage (0 = clean) */
 } PEDeckFrame;
 
 /* Decks the engine has (the app shows 2 or 4; idle decks cost nothing). */
@@ -203,6 +203,7 @@ uint32_t pe_sample_rate(const PEEngine *h);
 int32_t pe_load(const PEEngine *h, int32_t deck, const char *path, double bpm, uint64_t *out_gen);
 /* pe_load with the track's measured loudness (LUFS) and true peak (dBTP), NaN = unknown: automatic gain. */
 int32_t pe_load_levelled(const PEEngine *h, int32_t deck, const char *path, double bpm, double lufs, double true_peak_db, uint64_t *out_gen);
+int32_t pe_load_levelled_v2(const PEEngine *h, int32_t deck, const char *path, double bpm, double lufs, double true_peak_db, bool has_grid, uint64_t *out_gen);
 /* One command as JSON (DESIGN.md table), e.g. {"type":"play","deck":0}. */
 int32_t pe_command_json(const PEEngine *h, const char *json);
 /* One typed command (no JSON parsing; use it for faders, pitch, jog). */
@@ -644,6 +645,7 @@ char *pe_surface_profile_json(const char *name);
 /* Controller-check data: {"enabled","connected","live","sessions","error","audio","shift",
  * "vinyl","pad_mode","recent":[{"bytes","command","note"}]}. Also in pe_state_json as "xdjaz". */
 char *pe_xdjaz_state_json(const PEEngine *h);
+char *pe_xdjaz_state_json_v2(const PEEngine *h, bool include_telemetry);
 /* Push browser list, detail metadata, and optional thumbnail JPEG (<= 65535 bytes) to the XDJ-AZ
  * 10.1" display. json: {"title","rows":[{"text","bpm","key","selected","folder"}],"detail":{...}}. */
 int32_t pe_xdjaz_set_browser(const PEEngine *h, const char *json, const uint8_t *art_jpeg, size_t art_len);

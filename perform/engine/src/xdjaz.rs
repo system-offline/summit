@@ -8,13 +8,13 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use perform_xdjaz::sim::SimHandle;
 use perform_xdjaz::{
-    protocol, BrowseDetail, BrowseIcon, BrowseLine, BrowserView, HotCue, Key, OverviewCol, PlayStatus, SyncMode,
-    TempoRange, Track as AzTrack, Transport, XdjAz,
+    protocol, BrowseDetail, BrowseIcon, BrowseLine, BrowserView, HotCue, Key, MemoryCue, OverviewCol, PlayStatus,
+    SyncMode, TempoRange, Track as AzTrack, Transport, XdjAz,
 };
 
 use crate::engine::Inner;
@@ -65,6 +65,111 @@ pub(crate) fn releases(snap: &crate::state::Snapshot) -> Vec<crate::command::Com
     v
 }
 
+/// True for high-rate continuous CCs that would flood `Summit-diag.log` and evict the 256-entry
+/// ring buffer (active jog ticks, 14-bit tempo CCs, channel/crossfader CCs, unmapped mixer CCs).
+pub(crate) fn is_diag_suppressed_cc(bytes: &[u8], cmds_empty: bool, events_empty: bool) -> bool {
+    if bytes.len() < 2 || (bytes[0] & 0xF0) != 0xB0 || !events_empty {
+        return false;
+    }
+    let ch = bytes[0] & 0x0F;
+    let cc = bytes[1];
+    if ch < 4 && matches!(cc, 0x00 | 0x20 | 0x21 | 0x22 | 0x26 | 0x29) {
+        return true;
+    }
+    if ch == 4 && (matches!(cc, 0x0B | 0x11..=0x14) || cmds_empty) {
+        return true;
+    }
+    false
+}
+
+/// Fixed-capacity hardware MIDI packet passed lock-free from CoreMIDI callback to `perform-xdjaz-in`.
+struct HwMidiMsg {
+    t: f64,
+    bytes: [u8; 64],
+    len: u8,
+}
+
+/// Start hardware CoreMIDI input with a wait-free SPSC `rtrb` queue and dedicated worker thread.
+/// Opens the CoreMIDI connection *before* spawning the worker so failed retries never leak threads.
+fn start_hw_midi_in(
+    inlet: &MidiInlet,
+) -> Result<(midir::MidiInputConnection<()>, Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<()>), String> {
+    crate::midi_io::ensure_coremidi_runloop();
+    let (mut tx, mut rx) = rtrb::RingBuffer::<HwMidiMsg>::new(1024);
+    let unparker: Arc<OnceLock<std::thread::Thread>> = Arc::new(OnceLock::new());
+    let unparker_cb = unparker.clone();
+    let mut mi = midir::MidiInput::new("Summit XDJ-AZ").map_err(|e| e.to_string())?;
+    mi.ignore(midir::Ignore::None);
+    let port = mi
+        .ports()
+        .into_iter()
+        .find(|p| mi.port_name(p).map(|n| n.contains(PORT_MATCH)).unwrap_or(false))
+        .ok_or("no XDJ-AZ MIDI port")?;
+    let conn = mi
+        .connect(
+            &port,
+            "summit-xdjaz-in",
+            move |ts_us, m, _| {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if m.len() <= 64 {
+                        let mut bytes = [0u8; 64];
+                        bytes[..m.len()].copy_from_slice(m);
+                        let _ = tx.push(HwMidiMsg {
+                            t: crate::state::host_seconds_from_midir(ts_us),
+                            bytes,
+                            len: m.len() as u8,
+                        });
+                        if let Some(th) = unparker_cb.get() {
+                            th.unpark();
+                        }
+                    }
+                }));
+            },
+            (),
+        )
+        .map_err(|e| e.to_string())?;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_w = stop.clone();
+    let inlet_w = inlet.clone();
+    let worker = std::thread::Builder::new()
+        .name("perform-xdjaz-in".into())
+        .spawn(move || {
+            crate::health::raise_thread_qos();
+            loop {
+                let mut drained = false;
+                while let Ok(msg) = rx.pop() {
+                    drained = true;
+                    inlet_w.send(msg.t, &msg.bytes[..msg.len as usize]);
+                }
+                if stop_w.load(Ordering::SeqCst) {
+                    // Drain any final messages pushed right before stop.
+                    while let Ok(msg) = rx.pop() {
+                        inlet_w.send(msg.t, &msg.bytes[..msg.len as usize]);
+                    }
+                    break;
+                }
+                if !drained {
+                    std::thread::park();
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let _ = unparker.set(worker.thread().clone());
+    worker.thread().unpark();
+    Ok((conn, stop, worker))
+}
+
+fn stop_hw_midi_in(s: &mut Session) {
+    if let Some(stop) = s.hw_in_stop.take() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    drop(s.midi_in.take());
+    if let Some(t) = s.hw_in_thread.take() {
+        t.thread().unpark();
+        let _ = t.join();
+    }
+}
+
 fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     let snap = inner.snapshot();
     let external_mixer = matches!(*inner.output.route.lock().unwrap_or_else(|e| e.into_inner()), Route::External { .. });
@@ -73,8 +178,7 @@ fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     let ev_before = m.events.len();
     let cmds = m.feed_at(bytes, &snap, t);
     let new_events: Vec<String> = m.events.get(ev_before..).unwrap_or(&[]).iter().map(|e| format!("{e:?}")).collect();
-    let is_jog_cc = bytes.len() >= 2 && matches!(bytes[0] & 0xF0, 0xB0) && (bytes[0] & 0x0F) < 4 && matches!(bytes[1], 0x21 | 0x22 | 0x26);
-    if !is_jog_cc || !cmds.is_empty() || !new_events.is_empty() {
+    if !is_diag_suppressed_cc(bytes, cmds.is_empty(), new_events.is_empty()) {
         let hex = bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
         let msg = if new_events.is_empty() {
             format!("{hex} -> {} cmd", cmds.len())
@@ -104,6 +208,17 @@ struct ShownDeck {
     grid_mode: u8,
     practice: bool,
     hot_cues: [HotCue; 8],
+    memory_cues: [MemoryCue; protocol::MAX_MEMORY_CUES],
+}
+
+fn deck_memory_cues(mem: &[f64], total_ms: u32) -> [MemoryCue; protocol::MAX_MEMORY_CUES] {
+    std::array::from_fn(|i| match mem.get(i).copied() {
+        Some(s) if s.is_finite() && s >= 0.0 => {
+            let ms = ((s * 1000.0).round() as u32).min(total_ms);
+            MemoryCue::point(ms, 0)
+        }
+        _ => MemoryCue::empty(),
+    })
 }
 
 fn deck_hot_cues(hotcues: &[f64; 8], total_ms: u32) -> [HotCue; 8] {
@@ -151,6 +266,8 @@ pub(crate) enum Source {
 struct Session {
     az: XdjAz,
     midi_in: Option<midir::MidiInputConnection<()>>,
+    hw_in_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    hw_in_thread: Option<std::thread::JoinHandle<()>>,
     /// When it was last opened (tried again while it doesn't open).
     midi_try: Instant,
     /// What each deck currently shows on the unit (supports incremental art/grid updates).
@@ -161,10 +278,20 @@ struct Session {
     relight_at: Option<Instant>,
     /// Bitmask of decks awaiting a debounced display resend after `Bn 64 != 0` attach.
     reinit_display_mask: u8,
-    /// Coalesced outbound MIDI jog-ring queue (highest priority, drained at `MIDI_OUT_INTERVAL`).
+    /// Priority-200 SysEx queue (`@Dump`, `0x31` PlayStatusNotify, `0x32` BeatNotifyDJM).
+    sysex_queue: VecDeque<Vec<u8>>,
+    /// Priority-100 LED queue (`9D 0n`, `9n 22..29` immediate re-emit, `9n 21`, `9n 00/01`).
+    hi_led_queue: VecDeque<[u8; 3]>,
+    /// Coalesced outbound MIDI jog-ring queue (fair 2:1 with `led_queue` so rings never starve pads).
     ring_queue: VecDeque<[u8; 3]>,
     /// Coalesced outbound MIDI LED queue drained at `MIDI_OUT_INTERVAL` so 125 Hz `0x21` never stalls.
     led_queue: VecDeque<[u8; 3]>,
+    /// Consecutive ring messages sent without yielding to a waiting `led_queue` message.
+    ring_streak: u8,
+    /// Last `0x31` status signature `(play_status, tempo_x100, orig_bpm_x100)` per deck.
+    last_djm_status: [Option<(u8, i32, u32)>; NDECK],
+    /// Last integer beat index notified via `0x32` per deck.
+    last_djm_beat: [Option<i64>; NDECK],
     /// Earliest host instant the next paced non-SysEx MIDI message may be sent.
     next_midi_tx: Instant,
     heads: [Head; NDECK],
@@ -186,29 +313,62 @@ fn enqueue_coalesced(queue: &mut VecDeque<[u8; 3]>, bytes: &[u8]) {
     }
 }
 
+fn is_hi_led(st: u8, note: u8) -> bool {
+    st == 0x9D || ((0x90..=0x93).contains(&st) && matches!(note, 0x00 | 0x01 | 0x21 | 0x22..=0x29))
+}
+
 fn is_button_led(st: u8) -> bool {
     (0x90..=0x93).contains(&st) || st == 0x9D
 }
 
-/// Coalesce LED updates while keeping deck button LEDs ahead of performance pad registers
-/// so refusal double-blinks and transport feedback never wait behind a full pad sweep.
-fn enqueue_leds(queue: &mut VecDeque<[u8; 3]>, bytes: &[u8]) {
+/// Coalesce LED updates into priority-100 (`hi_led_queue`) vs normal (`led_queue`), keeping deck
+/// buttons ahead of performance pads so refusal double-blinks and mode LEDs never wait.
+fn enqueue_leds_tiered(hi: &mut VecDeque<[u8; 3]>, normal: &mut VecDeque<[u8; 3]>, bytes: &[u8]) {
     for chunk in bytes.chunks_exact(3) {
         let msg = [chunk[0], chunk[1], chunk[2]];
-        if let Some(existing) = queue.iter_mut().find(|m| m[0] == msg[0] && m[1] == msg[1]) {
+        if is_hi_led(msg[0], msg[1]) {
+            if let Some(existing) = hi.iter_mut().find(|m| m[0] == msg[0] && m[1] == msg[1]) {
+                *existing = msg;
+            } else {
+                hi.push_back(msg);
+            }
+        } else if let Some(existing) = normal.iter_mut().find(|m| m[0] == msg[0] && m[1] == msg[1]) {
             *existing = msg;
         } else if is_button_led(msg[0]) {
-            let pos = queue.iter().position(|m| !is_button_led(m[0])).unwrap_or(queue.len());
-            queue.insert(pos, msg);
+            let pos = normal.iter().position(|m| !is_button_led(m[0])).unwrap_or(normal.len());
+            normal.insert(pos, msg);
         } else {
-            queue.push_back(msg);
+            normal.push_back(msg);
         }
     }
 }
 
+/// Select the next paced non-SysEx MIDI message: priority-100 LEDs (`hi`) always win, then
+/// fair 2:1 arbitration between jog rings (`ring`) and normal LEDs (`led`) prevents starvation.
+fn pop_paced_midi(
+    hi: &mut VecDeque<[u8; 3]>,
+    ring: &mut VecDeque<[u8; 3]>,
+    led: &mut VecDeque<[u8; 3]>,
+    ring_streak: &mut u8,
+) -> Option<[u8; 3]> {
+    if let Some(m) = hi.pop_front() {
+        *ring_streak = 0;
+        Some(m)
+    } else if !ring.is_empty() && (led.is_empty() || *ring_streak < 2) {
+        *ring_streak = ring_streak.saturating_add(1);
+        ring.pop_front()
+    } else {
+        *ring_streak = 0;
+        led.pop_front().or_else(|| ring.pop_front())
+    }
+}
+
 fn clear_midi_queues(s: &mut Session, inner: &Inner) {
+    s.sysex_queue.clear();
+    s.hi_led_queue.clear();
     s.ring_queue.clear();
     s.led_queue.clear();
+    s.ring_streak = 0;
     inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).clear_led_cache();
 }
 
@@ -232,13 +392,20 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
             Ok(Session {
                 az,
                 midi_in: None,
+                hw_in_stop: None,
+                hw_in_thread: None,
                 midi_try: Instant::now(),
                 shown: [None; NDECK],
                 shown_browser: 0,
                 relight_at: None,
                 reinit_display_mask: 0,
+                sysex_queue: VecDeque::new(),
+                hi_led_queue: VecDeque::new(),
                 ring_queue: VecDeque::new(),
                 led_queue: VecDeque::new(),
+                ring_streak: 0,
+                last_djm_status: [None; NDECK],
+                last_djm_beat: [None; NDECK],
                 next_midi_tx: Instant::now(),
                 heads: [Head::default(); NDECK],
                 was_live: false,
@@ -252,18 +419,27 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
 }
 
 fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
-    let conn = open_midi_in(inlet)?;
-    let az = XdjAz::open().map_err(|e| e.to_string())?;
+    crate::midi_io::ensure_coremidi_runloop();
+    let mut az = XdjAz::open().map_err(|e| e.to_string())?;
+    let (conn, stop, worker) = start_hw_midi_in(inlet)?;
+    az.set_nonblocking_hid(true);
     Ok(Session {
         az,
         midi_in: Some(conn),
+        hw_in_stop: Some(stop),
+        hw_in_thread: Some(worker),
         midi_try: Instant::now(),
         shown: [None; NDECK],
         shown_browser: 0,
         relight_at: None,
         reinit_display_mask: 0,
+        sysex_queue: VecDeque::new(),
+        hi_led_queue: VecDeque::new(),
         ring_queue: VecDeque::new(),
         led_queue: VecDeque::new(),
+        ring_streak: 0,
+        last_djm_status: [None; NDECK],
+        last_djm_beat: [None; NDECK],
         next_midi_tx: Instant::now(),
         heads: [Head::default(); NDECK],
         was_live: false,
@@ -272,23 +448,6 @@ fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
         load_failures: [0; NDECK],
         practice_mode: false,
     })
-}
-
-/// The unit's buttons and faders.
-fn open_midi_in(inlet: &MidiInlet) -> Result<midir::MidiInputConnection<()>, String> {
-    crate::midi_io::ensure_coremidi_runloop();
-    let inlet = inlet.clone();
-    let mut mi = midir::MidiInput::new("Summit XDJ-AZ").map_err(|e| e.to_string())?;
-    mi.ignore(midir::Ignore::None);
-    let port = mi
-        .ports()
-        .into_iter()
-        .find(|p| mi.port_name(p).map(|n| n.contains(PORT_MATCH)).unwrap_or(false))
-        .ok_or("no XDJ-AZ MIDI port")?;
-    mi.connect(&port, "summit-xdjaz-in", move |ts_us, m, _| {
-        inlet.send(crate::state::host_seconds_from_midir(ts_us), m);
-    }, ())
-    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn run(inner: Arc<Inner>, src: Source) {
@@ -372,15 +531,19 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         let s = sess.as_mut().unwrap();
 
         // Session: keep-alive, HID input (liveness + active deck layers), reconnect after a replug.
-        // Wait until the next deck-state send or paced MIDI message is due.
+        // Wait until the next deck-state send, pending HID fragment, or paced MIDI message is due.
         let now_wait = Instant::now();
         let mut wait = next_state.saturating_duration_since(now_wait).min(Duration::from_millis(8));
-        if hardware && (!s.ring_queue.is_empty() || !s.led_queue.is_empty()) {
+        if hardware && s.az.has_pending_hid() {
+            wait = wait.min(Duration::from_micros(500));
+        }
+        if hardware && (!s.sysex_queue.is_empty() || !s.hi_led_queue.is_empty() || !s.ring_queue.is_empty() || !s.led_queue.is_empty()) {
             wait = wait.min(s.next_midi_tx.saturating_duration_since(now_wait));
         }
         let reports = s.az.pump(wait.max(Duration::from_micros(200)));
         for r in reports {
             if let Some(inp) = protocol::parse_input(&r) {
+                s.az.set_deck_flags(inp.deck_flags);
                 let left = if inp.left_is_deck3 { 2 } else { 0 };
                 let right = if inp.right_is_deck4 { 3 } else { 1 };
                 let released = inner
@@ -401,6 +564,8 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             s.shown_browser = 0;
             s.load_retry_after = [None; NDECK];
             s.load_failures = [0; NDECK];
+            s.last_djm_status = [None; NDECK];
+            s.last_djm_beat = [None; NDECK];
             s.reinit_display_mask = 0;
             s.relight_at = Some(Instant::now() + Duration::from_secs(1));
             last_led = Instant::now() - LED_EVERY;
@@ -415,12 +580,11 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 m.reset_connection();
                 m.clear_led_cache();
             }
-            let _ = s.az.send_midi(&protocol::DUMP_SYSEX);
+            s.sysex_queue.push_back(protocol::DUMP_SYSEX.to_vec());
         }
         if !live && s.was_live {
             inner.output.health.record_diag("xdjaz", "session lost");
-            s.ring_queue.clear();
-            s.led_queue.clear();
+            clear_midi_queues(s, &inner);
             s.load_retry_after = [None; NDECK];
             s.load_failures = [0; NDECK];
             s.reinit_display_mask = 0;
@@ -433,9 +597,14 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         }
         if live && hardware && s.midi_in.is_none() && s.midi_try.elapsed() >= RETRY_EVERY {
             s.midi_try = Instant::now();
-            let r = open_midi_in(&inlet);
+            stop_hw_midi_in(s);
+            let r = start_hw_midi_in(&inlet);
             set_status(&inner, |st| st.error = r.as_ref().err().cloned());
-            s.midi_in = r.ok();
+            if let Ok((conn, stop, worker)) = r {
+                s.midi_in = Some(conn);
+                s.hw_in_stop = Some(stop);
+                s.hw_in_thread = Some(worker);
+            }
         }
 
         // Audio: external-mixer mode while the unit is live.
@@ -481,7 +650,12 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 } else {
                     [HotCue::empty(); 8]
                 };
-                let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode, practice, hot_cues });
+                let memory_cues = if grid_snap.decks[d].gen == gen {
+                    deck_memory_cues(&grid_snap.decks[d].memory, total_ms)
+                } else {
+                    [MemoryCue::empty(); protocol::MAX_MEMORY_CUES]
+                };
+                let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode, practice, hot_cues, memory_cues });
                 if s.shown[d] != want {
                     let retry_blocked = s.load_retry_after[d].is_some_and(|t| Instant::now() < t);
                     let gen_changed = s.shown[d].map(|p| p.gen) != want.map(|n| n.gen);
@@ -506,6 +680,9 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                             }
                             if prev.hot_cues != next.hot_cues {
                                 all_ok &= s.az.update_hot_cues(d as u8 + 1, &next.hot_cues).is_ok();
+                            }
+                            if prev.memory_cues != next.memory_cues {
+                                all_ok &= s.az.update_memory_cues(d as u8 + 1, &next.memory_cues).is_ok();
                             }
                             if prev.practice != next.practice {
                                 let ds = &grid_snap.decks[d];
@@ -544,6 +721,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                             let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
                             let mut az_t = az_track_grid(t, info.as_deref(), g);
                             az_t.hot_cues = next.hot_cues;
+                            az_t.memory_cues = next.memory_cues.to_vec();
                             if practice {
                                 az_t.bpm = 0.0;
                                 az_t.detail.clear();
@@ -594,6 +772,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                         .map(|r| BrowseLine {
                             icon: if r.folder { BrowseIcon::Folder } else { BrowseIcon::Track },
                             selected: r.selected,
+                            loaded: false,
                             bpm: if practice { None } else { r.bpm },
                             key: shifted_key(r.key, 0.0),
                             text: r.text,
@@ -638,7 +817,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     m.clear_led_cache();
                     (m.led_updates_at(&snap, blink, true, now_s), m.ring_updates(&snap, true))
                 };
-                enqueue_leds(&mut s.led_queue, &led_out);
+                enqueue_leds_tiered(&mut s.hi_led_queue, &mut s.led_queue, &led_out);
                 enqueue_coalesced(&mut s.ring_queue, &ring_out);
                 last_led = now;
                 last_ring = now;
@@ -695,27 +874,64 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                         st.key = shifted_key(ds.key, ds.key_shift);
                         st.key_shift = ds.key_shift.round().clamp(-12.0, 12.0) as i8;
                         st.cue_ms = ds.cue_point.is_finite().then(|| (ds.cue_point.max(0.0) * 1000.0).round() as u32);
+                        st.cue_kind = if st.cue_ms.is_some() { 1 } else { 0 };
+                        st.cue_color = 0;
+                        st.jog_touch = ds.scratch;
+                        st.auto_cue = !matches!(snap.auto_cue, crate::command::AutoCueMode::Off);
                         st.slip_active = ds.slip && ds.slip_position.is_finite();
                         st.slip_ms = ds.slip_position.is_finite().then(|| (ds.slip_position.max(0.0) * 1000.0).round() as u32);
                         st.loop_active = ds.loop_start.is_finite() && ds.loop_end.is_finite();
                         st.loop_in_ms = ds.loop_start.is_finite().then(|| (ds.loop_start.max(0.0) * 1000.0).round() as u32);
                         st.loop_out_ms = ds.loop_end.is_finite().then(|| (ds.loop_end.max(0.0) * 1000.0).round() as u32);
                         st.loop_beats = ds.loop_beats as f32;
+
+                        // Emit 0x31 PlayStatusNotify and 0x32 BeatNotifyDJM SysEx for hardware mixer Beat FX sync.
+                        let djm_status = st.play_status as u8;
+                        // Rekordbox 0x101b43a30 scales rate*10000 by 104.8576 (Q4.20 = 0x100000 at 1.0x).
+                        let tempo_raw = (ds.rate * 10_000.0).max(0.0);
+                        let orig_bpm_x100 = if practice { 0 } else { (st.original_bpm.max(0.0) * 100.0).round() as u32 };
+                        let sig = (djm_status, ((ds.rate - 1.0) * 10000.0).round() as i32, orig_bpm_x100);
+                        if s.last_djm_status[d] != Some(sig) {
+                            s.last_djm_status[d] = Some(sig);
+                            s.sysex_queue.push_back(protocol::play_status_sysex(d as u8, djm_status, tempo_raw, orig_bpm_x100).to_vec());
+                        }
+                        if ds.playing && ds.beat.is_finite() && !practice {
+                            let beat_idx = ds.beat.floor() as i64;
+                            if s.last_djm_beat[d] != Some(beat_idx) {
+                                s.last_djm_beat[d] = Some(beat_idx);
+                                s.sysex_queue.push_back(protocol::beat_notify_sysex(d as u8, ds.beat_in_bar as i32, -1, orig_bpm_x100, 0, 0).to_vec());
+                            }
+                        } else {
+                            s.last_djm_beat[d] = None;
+                        }
+                    } else {
+                        let unloaded_sig = (PlayStatus::Unloaded as u8, 0i32, 0u32);
+                        if s.last_djm_status[d].is_some_and(|prev| prev != unloaded_sig) {
+                            s.last_djm_status[d] = Some(unloaded_sig);
+                            s.sysex_queue.push_back(protocol::play_status_sysex(d as u8, PlayStatus::Unloaded as u8, 0.0, 0).to_vec());
+                        }
+                        s.last_djm_beat[d] = None;
                     }
                 }
                 let _ = s.az.send_state();
+            }
+            if hardware && s.az.has_pending_hid() {
+                let _ = s.az.flush_hid_budget(4);
             }
             if now - last_led >= LED_EVERY {
                 last_led = now;
                 let snap = inner.snapshot();
                 let now_s = crate::state::host_seconds(crate::state::host_ticks());
                 let blink = (t0.elapsed().as_millis() / 300) % 2 == 0;
-                let out = {
+                let (imm, out) = {
                     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
-                    m.led_updates_at(&snap, blink, false, now_s)
+                    (m.take_immediate_leds(), m.led_updates_at(&snap, blink, false, now_s))
                 };
+                for msg in imm {
+                    enqueue_coalesced(&mut s.hi_led_queue, &msg);
+                }
                 if !out.is_empty() {
-                    enqueue_leds(&mut s.led_queue, &out);
+                    enqueue_leds_tiered(&mut s.hi_led_queue, &mut s.led_queue, &out);
                 }
             }
             if now - last_ring >= RING_EVERY {
@@ -726,13 +942,19 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     enqueue_coalesced(&mut s.ring_queue, &out);
                 }
             }
-            // Non-blocking outbound MIDI pacing: send one single 3-byte message per `MIDI_OUT_INTERVAL`
-            // (2 ms) on hardware so neither `ring_out` nor `led_out` calls `thread::sleep` on the
-            // 125 Hz `0x21` thread. On `Source::Virtual`, drain both queues immediately.
-            if !s.ring_queue.is_empty() || !s.led_queue.is_empty() {
+            // Priority outbound MIDI pacing: SysEx (200) > hi_led (100) > fair 2:1 ring / normal led.
+            // On hardware, send one message per 2 ms so neither LEDs nor rings starve each other or
+            // stall 125 Hz `0x21`. On `Source::Virtual`, drain immediately.
+            let has_midi = !s.sysex_queue.is_empty() || !s.hi_led_queue.is_empty() || !s.ring_queue.is_empty() || !s.led_queue.is_empty();
+            if has_midi {
                 if hardware {
-                    if now >= s.next_midi_tx {
-                        if let Some(msg) = s.ring_queue.pop_front().or_else(|| s.led_queue.pop_front()) {
+                    if let Some(sysex) = s.sysex_queue.pop_front() {
+                        if s.az.send_midi(&sysex).is_err() {
+                            clear_midi_queues(s, &inner);
+                        }
+                    } else if now >= s.next_midi_tx {
+                        let msg = pop_paced_midi(&mut s.hi_led_queue, &mut s.ring_queue, &mut s.led_queue, &mut s.ring_streak);
+                        if let Some(msg) = msg {
                             s.next_midi_tx = now + MIDI_OUT_INTERVAL;
                             if s.az.send_midi(&msg).is_err() {
                                 clear_midi_queues(s, &inner);
@@ -740,7 +962,16 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                         }
                     }
                 } else {
-                    let mut batch = Vec::with_capacity((s.ring_queue.len() + s.led_queue.len()) * 3);
+                    while let Some(sysex) = s.sysex_queue.pop_front() {
+                        if s.az.send_midi(&sysex).is_err() {
+                            clear_midi_queues(s, &inner);
+                            break;
+                        }
+                    }
+                    let mut batch = Vec::with_capacity((s.hi_led_queue.len() + s.ring_queue.len() + s.led_queue.len()) * 3);
+                    while let Some(msg) = s.hi_led_queue.pop_front() {
+                        batch.extend_from_slice(&msg);
+                    }
                     while let Some(msg) = s.ring_queue.pop_front() {
                         batch.extend_from_slice(&msg);
                     }
@@ -841,9 +1072,11 @@ fn let_go(inner: &Inner) {
 }
 
 fn close(inner: &Inner, mut s: Session) {
+    stop_hw_midi_in(&mut s);
     let_go(inner);
     let off = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).all_off();
-    let _ = s.az.send_midi(&off);
+    let _ = s.az.send_midi_unpaced(&off);
+    s.az.finalize();
     for d in 1..=NDECK as u8 {
         if s.az.is_loaded(d) {
             let _ = s.az.unload(d);
@@ -959,6 +1192,7 @@ pub(crate) fn az_track_grid(t: &Track, info: Option<&TrackInfo>, g: Option<&crat
         detail,
         grid,
         hot_cues: [HotCue::empty(); 8],
+        memory_cues: Vec::new(),
     }
 }
 
@@ -1033,5 +1267,75 @@ mod tests {
         let s = az_track_grid(&t, None, set.get(GridMode::Static));
         let d: Vec<i64> = s.grid.windows(2).map(|w| w[1].1 as i64 - w[0].1 as i64).collect();
         assert!(d.iter().all(|x| (x - d[0]).abs() <= 1));
+    }
+
+    #[test]
+    fn midi_queue_tiering_and_fairness_prevent_led_starvation() {
+        let mut hi = VecDeque::new();
+        let mut normal = VecDeque::new();
+        let mut ring = VecDeque::new();
+        let mut streak = 0u8;
+
+        // Tiered LED enqueue routes pad mode / load / play / cue / slip reverse into hi queue.
+        let bytes = [
+            0x95, 0x00, 0x2E, // pad A (normal)
+            0x90, 0x10, 0x7F, // button (normal, ahead of pad)
+            0x9D, 0x00, 0x7F, // LoadedIndicator (hi)
+            0x90, 0x22, 0x3B, // HotCue mode LED (hi)
+            0x90, 0x21, 0x7F, // SlipReverse LED (hi)
+        ];
+        enqueue_leds_tiered(&mut hi, &mut normal, &bytes);
+        assert_eq!(hi.len(), 3);
+        assert_eq!(normal.len(), 2);
+        assert_eq!(normal[0], [0x90, 0x10, 0x7F], "button LED ordered ahead of pad LED");
+
+        // Continuous ring traffic: hi drains first, then 2:1 ring:led fairness guarantees LEDs ship.
+        for i in 0..6u8 {
+            ring.push_back([0xBD, 0x00, i]);
+        }
+        normal.push_back([0x95, 0x01, 0x07]);
+        let mut seq = Vec::new();
+        while let Some(m) = pop_paced_midi(&mut hi, &mut ring, &mut normal, &mut streak) {
+            seq.push(m);
+        }
+        assert_eq!(seq[0], [0x9D, 0x00, 0x7F]);
+        assert_eq!(seq[1], [0x90, 0x22, 0x3B]);
+        assert_eq!(seq[2], [0x90, 0x21, 0x7F]);
+        assert_eq!(seq[3], [0xBD, 0x00, 0]);
+        assert_eq!(seq[4], [0xBD, 0x00, 1]);
+        assert_eq!(seq[5], [0x90, 0x10, 0x7F], "normal LED must not be starved after 2 ring packets");
+        assert_eq!(seq[6], [0xBD, 0x00, 2]);
+        assert_eq!(seq[7], [0xBD, 0x00, 3]);
+        assert_eq!(seq[8], [0x95, 0x00, 0x2E]);
+        assert_eq!(seq[9], [0xBD, 0x00, 4]);
+        assert_eq!(seq[10], [0xBD, 0x00, 5]);
+        assert_eq!(seq[11], [0x95, 0x01, 0x07]);
+    }
+
+    #[test]
+    fn is_diag_suppressed_cc_retains_real_events_under_jog_flood() {
+        let health = crate::health::Health::default();
+        health.record_diag("xdjaz", "real load event");
+        for _ in 0..1000 {
+            let jog = [0xB0, 0x22, 0x41];
+            let tempo = [0xB1, 0x00, 0x40];
+            let unmapped_mixer = [0xB4, 0x05, 0x3F];
+            if !is_diag_suppressed_cc(&jog, false, true) {
+                health.record_diag("xdjaz", "jog");
+            }
+            if !is_diag_suppressed_cc(&tempo, false, true) {
+                health.record_diag("xdjaz", "tempo");
+            }
+            if !is_diag_suppressed_cc(&unmapped_mixer, true, true) {
+                health.record_diag("xdjaz", "mixer");
+            }
+        }
+        // Real button/event messages are never suppressed.
+        assert!(!is_diag_suppressed_cc(&[0x90, 0x51, 0x7F], true, true));
+        assert!(!is_diag_suppressed_cc(&[0x90, 0x00, 0x7F], false, true));
+        assert!(!is_diag_suppressed_cc(&[0xB0, 0x22, 0x41], false, false));
+        let lines = health.recent_diag();
+        assert_eq!(lines.len(), 1, "jog/tempo/mixer flood must not evict real diag entry: {lines:?}");
+        assert!(lines[0].contains("real load event"));
     }
 }

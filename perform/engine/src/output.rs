@@ -1562,17 +1562,20 @@ fn compute_hal_buffer(
     let mut note = None;
     let rate = geom.sample_rate.max(engine_sr);
     if forced.is_none() {
-        let is_usb_multich = geom.is_usb() && dev_ch >= 4;
-        if let Some(floor) = crate::buffer::usb_safe_floor(geom.safety_plus_latency(), is_usb_multich, is_external) {
-            let base = want.unwrap_or(crate::buffer::DEFAULT_FRAMES);
-            if base < floor {
-                let clamped = if geom.max_buffer_frames > 0 { floor.min(geom.max_buffer_frames) } else { floor };
-                if clamped > base {
-                    want = Some(clamped);
-                    note = Some(format!(
-                        "Audio buffer raised to {clamped} frames ({:.1} ms) for USB hardware safety margin",
-                        clamped as f64 * 1000.0 / rate.max(1) as f64
-                    ));
+        // Never silently override an explicit user buffer size choice with a safety floor.
+        if want.is_none() {
+            let is_usb_multich = geom.is_usb() && dev_ch >= 4;
+            if let Some(floor) = crate::buffer::usb_safe_floor(geom.safety_plus_latency(), is_usb_multich, is_external) {
+                let base = crate::buffer::DEFAULT_FRAMES;
+                if base < floor {
+                    let clamped = if geom.max_buffer_frames > 0 { floor.min(geom.max_buffer_frames) } else { floor };
+                    if clamped > base {
+                        want = Some(clamped);
+                        note = Some(format!(
+                            "Audio buffer raised to {clamped} frames ({:.1} ms) for high-latency audio device margin",
+                            clamped as f64 * 1000.0 / rate.max(1) as f64
+                        ));
+                    }
                 }
             }
         }
@@ -2332,6 +2335,7 @@ pub fn interleave_quad(q: &mut [f32], phones: &[f32], master: &[f32]) {
 /// when a device refuses the engine rate. Preallocated; real-time safe. Delays by ~20 engine frames.
 pub struct MultiResampler {
     ch: usize,
+    engine_sr: u32,
     step: f64,
     table: Arc<crate::interp::SincTable>,
     taps: Vec<f32>,
@@ -2351,6 +2355,7 @@ impl MultiResampler {
         let half = (ZEROS as f64 / CUTOFF * step.clamp(1.0, MAX_SPEED)).ceil() as usize + 1;
         MultiResampler {
             ch,
+            engine_sr: from,
             step,
             table: SincTable::get(),
             taps: vec![0.0; MAX_TAPS],
@@ -2360,6 +2365,11 @@ impl MultiResampler {
             len: half,
             pos: half as f64,
         }
+    }
+
+    /// Group delay of the resampling filter in seconds.
+    pub fn delay_seconds(&self) -> f64 {
+        self.half as f64 / self.engine_sr.max(1) as f64
     }
 
     /// Fill `out` (interleaved, `ch` channels, device rate), pulling engine-rate audio.
@@ -2404,6 +2414,11 @@ pub struct OutputResampler(MultiResampler);
 impl OutputResampler {
     pub fn new(from: u32, to: u32, block: usize) -> Self {
         OutputResampler(MultiResampler::new(from, to, block, 2))
+    }
+
+    /// Group delay of the resampling filter in seconds.
+    pub fn delay_seconds(&self) -> f64 {
+        self.0.delay_seconds()
     }
 
     /// Fill `out` (interleaved stereo at the device rate), pulling engine-rate audio from `source`.

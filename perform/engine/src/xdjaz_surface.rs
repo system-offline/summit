@@ -42,6 +42,7 @@ pub enum PhysicalLed {
     PadModeStems(u8),
     PadModeKeyShift(u8),
     PadModeSampler(u8),
+    SlipReverse(u8),
     Slip(u8),
     Load(u8),
     LoadedIndicator(u8),
@@ -88,6 +89,7 @@ impl PhysicalLed {
             PhysicalLed::PadModeStems(d) => (0x90 + d, 0x27),
             PhysicalLed::PadModeKeyShift(d) => (0x90 + d, 0x28),
             PhysicalLed::PadModeSampler(d) => (0x90 + d, 0x29),
+            PhysicalLed::SlipReverse(d) => (0x90 + d, 0x21),
             PhysicalLed::Slip(d) => (0x90 + d, 0x2C),
             PhysicalLed::Load(d) => (0x90 + d, 0x51),
             PhysicalLed::LoadedIndicator(d) => (0x9D, d),
@@ -149,6 +151,7 @@ impl PhysicalLed {
                 PhysicalLed::PadModeStems(d),
                 PhysicalLed::PadModeKeyShift(d),
                 PhysicalLed::PadModeSampler(d),
+                PhysicalLed::SlipReverse(d),
                 PhysicalLed::Slip(d),
                 PhysicalLed::Load(d),
                 PhysicalLed::LoadedIndicator(d),
@@ -247,6 +250,7 @@ pub struct SurfaceState<'a> {
     pub pad_fx_bank: &'a [u8; DECKS],
     pub pad_fx_page: &'a [u8; DECKS],
     pub stem_solo: &'a [bool; DECKS],
+    pub slip_reverse: &'a [bool; DECKS],
     pub refusal: &'a RefusalFlash,
 }
 
@@ -379,17 +383,13 @@ fn pad_mode_velocity(snap: &Snapshot, state: &SurfaceState<'_>, deck: u8, pad: u
 
 /// Pure projection from engine snapshot + controller surface state to `(status, data1, velocity)` MIDI LED messages.
 ///
-/// Output order prioritizes visible hardware feedback:
-/// 1. Deck 1 & 2 buttons and active mode pads
-/// 2. Deck 3 & 4 buttons
-/// 3. Deck 3 & 4 active mode pads
-/// 4. Remaining inactive pad mode registers (every pad mode populated simultaneously so hardware
-///    always shows the right colors across mode switches without stale clears).
+/// Matches rekordbox 7 `MidiMapXDJAZ`: emits deck buttons and ONLY the active pad mode's 8 pads
+/// per deck (prioritizing decks 1 & 2 ahead of decks 3 & 4), cutting full surface refreshes from
+/// 452 LEDs down to ~136 LEDs so mode switches and track loads illuminate immediately.
 pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f64) -> Vec<(u8, u8, u8)> {
-    let mut out = Vec::with_capacity(DECKS * 113);
-    let mut buttons_34 = Vec::with_capacity(50);
+    let mut out = Vec::with_capacity(DECKS * 36);
+    let mut buttons_34 = Vec::with_capacity(56);
     let mut active_pads_34 = Vec::with_capacity(32);
-    let mut remaining_pads = Vec::with_capacity(DECKS * 88);
     let push = |dst: &mut Vec<(u8, u8, u8)>, led: PhysicalLed, vel: u8| {
         let (st, n) = led.address();
         dst.push((st, n, vel));
@@ -436,6 +436,7 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
         push(btn, PhysicalLed::MasterTempo(d), on(s.keylock));
         push(btn, PhysicalLed::Vinyl(d), on(state.vinyl[i]));
         push(btn, PhysicalLed::Quantize(d), on(s.quantize));
+        push(btn, PhysicalLed::SlipReverse(d), on(state.slip_reverse[i]));
         push(btn, PhysicalLed::Slip(d), on(s.slip));
 
         // TEMPO RESET lights iff the toggle-to-0% lock is engaged.
@@ -499,18 +500,27 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
         );
 
         let active_off = pad_mode_offset(state.pad_mode[i], state.pad_fx_bank[i], state.pad_fx_page[i]);
-        let is_active_off = |off: u8| Some(off) == active_off || (state.pad_mode[i] == PadMode::BeatLoop && off == 0x03);
-        for pad in 0..8usize {
-            let p = pad as u8;
-            for &off in &ALL_PAD_OFFSETS {
+        if let Some(off) = active_off {
+            for pad in 0..8usize {
+                let p = pad as u8;
                 let vel = pad_mode_velocity(snap, state, d, pad, off);
                 let (pch, note) = pad_addr(d, p, off);
-                if d < 2 && is_active_off(off) {
+                if d < 2 {
                     out.push((pch, note, vel));
-                } else if is_active_off(off) {
-                    active_pads_34.push((pch, note, vel));
                 } else {
-                    remaining_pads.push((pch, note, vel));
+                    active_pads_34.push((pch, note, vel));
+                }
+            }
+            if state.pad_mode[i] == PadMode::BeatLoop {
+                for pad in 0..8usize {
+                    let p = pad as u8;
+                    let vel = pad_mode_velocity(snap, state, d, pad, 0x03);
+                    let (pch, note) = pad_addr(d, p, 0x03);
+                    if d < 2 {
+                        out.push((pch, note, vel));
+                    } else {
+                        active_pads_34.push((pch, note, vel));
+                    }
                 }
             }
         }
@@ -518,8 +528,8 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
 
     out.extend(buttons_34);
     out.extend(active_pads_34);
-    out.extend(remaining_pads);
 
+    let _ = ALL_PAD_OFFSETS;
     // Touch prev_pad_mode so callers can inspect mode transitions via SurfaceState.
     let _ = state.prev_pad_mode;
     out

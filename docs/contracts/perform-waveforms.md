@@ -29,6 +29,8 @@
 - Practice Mode (`PracticeMode.shared.enabled`) hides `.zoom` scrolling lanes (waveform columns, beat grid, bar numbers, vocal bands, accent ticks, loop regions, track edges, dim overlay, cues, hot cues, slip shadow, and playhead) while keeping cached GPU mipmaps intact and keeping `.overview` full-track waveforms visible and working normally; toggling posts `PracticeMode.changedNotification` to redraw zoomed lanes immediately even when paused.
 - `PerformWaveLanesView.updateScale()` caps live Metal backing pixels via `MetalDrawableBudget.cappedSize`; `PerformWaveLanesView.submit` reports pending/stuck drawables, slow waits (`> 50 ms`), nil streaks (`>= 5`), and inflight skip streaks (`>= 10`) to `RuntimeWatchdog`; `PerformWaveClock` reports display-link lifecycle and frame probes (see `compositor-and-live-stability.md`, ADR-0013).
 - `WaveView` and `WaveLanes` guard `viewDidChangeBackingProperties()` on unchanged `(backingScaleFactor, colorSpace)` to avoid redundant overview refreshes and redraws (`ADR-0014`).
+- `PerformWaveClock.release()` pauses the display link immediately (`paused = true`, `l.isPaused = true` on the clock thread) and notifies `RuntimeWatchdog` inactive; `post()` detects `wasInactive` or screen changes (`lastScreen`) and re-registers active.
+- `WaveRenderer` builds `maxTable` at `.userInitiated` priority, and `WaveView` skips `makeStills` while `binsBuffer` is nil to eliminate blank double-renders.
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ContractLatencyTests`

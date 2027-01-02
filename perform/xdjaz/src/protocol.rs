@@ -84,28 +84,32 @@ pub fn text(deck: u8, id: DataId, s: &str) -> [u8; REPORT_LEN] {
     fragments(deck, id, &bytes).remove(0)
 }
 
-/// Jog-screen artwork. rekordbox sends a 240x240 baseline JPEG (~19 KB).
+/// Jog-screen artwork. rekordbox sends a 240x240 baseline JPEG (~19 KB), max `0x4afde` bytes.
 pub fn large_art(deck: u8, jpeg: &[u8]) -> Vec<[u8; REPORT_LEN]> {
-    assert!(jpeg.len() <= 0x4afde, "JPEG too large");
+    if jpeg.is_empty() || jpeg.len() > 0x4afde {
+        return fragments(deck, DataId::LargeArt, &[0x00, 0x00, 0x00]);
+    }
     let n = jpeg.len();
     let mut p = vec![n as u8, (n >> 8) as u8, ((n >> 16) & 0x3f) as u8];
     p.extend_from_slice(jpeg);
     fragments(deck, DataId::LargeArt, &p)
 }
 
-/// Time as the unit encodes it: [minutes (bit 7 = negative), seconds, milliseconds u16 LE].
+/// Time as the unit encodes it (rekordbox `ControllerDisplay2Builder::setCurrentTime`):
+/// `[minutes (0..=255), seconds | (neg << 7), ms_lo, ms_hi]`, clamped to `255:59.999` (`0x00ea5fff`).
 pub fn time_bytes(ms: i64) -> [u8; 4] {
     let neg = ms < 0;
-    let ms = ms.unsigned_abs().min(5_999_999) as u32;
-    let min = (ms / 60_000) as u8 | if neg { 0x80 } else { 0 };
+    let ms = ms.unsigned_abs().min(15_359_999) as u32;
+    let min = (ms / 60_000) as u8;
+    let sec = ((ms / 1000) % 60) as u8 | if neg { 0x80 } else { 0 };
     let milli = (ms % 1000) as u16;
-    [min, ((ms / 1000) % 60) as u8, milli as u8, (milli >> 8) as u8]
+    [min, sec, milli as u8, (milli >> 8) as u8]
 }
 
 /// Decode a 4-byte `time_bytes` field back to signed milliseconds.
 pub fn decode_time_ms(b: [u8; 4]) -> i64 {
-    let ms = (b[0] & 0x7f) as i64 * 60_000 + b[1] as i64 * 1000 + u16::from_le_bytes([b[2], b[3]]) as i64;
-    if b[0] & 0x80 != 0 { -ms } else { ms }
+    let ms = b[0] as i64 * 60_000 + (b[1] & 0x7f) as i64 * 1000 + u16::from_le_bytes([b[2], b[3]]) as i64;
+    if b[1] & 0x80 != 0 { -ms } else { ms }
 }
 
 /// BPM as the 0x21 packet encodes it: ([int_lo, (tenths << 4) | int_hi], hundredths).
@@ -274,25 +278,26 @@ pub struct Key {
 }
 
 impl Key {
-    /// Key byte in the 0x21 packet. Observed: F minor (4A) = 0x12; hypothesis 1 + tonic + 12*minor.
-    pub fn code(self) -> u8 {
-        1 + self.tonic % 12 + if self.minor { 12 } else { 0 }
+    /// Pioneer key code (1..=24) used identically in both `0x21` byte 62 and `0x2a` byte 6.
+    /// Verified from rekordbox 7 arm64 tables `0x102f2191c` and `0x102ed33bc`.
+    pub const fn code(self) -> u8 {
+        let t = self.tonic % 12;
+        if self.minor { 2 * ((t + 3) % 12) + 2 } else { 2 * t + 1 }
     }
     /// Inverse of [`Key::code`].
-    pub fn from_code(code: u8) -> Option<Self> {
-        if !(1..=24).contains(&code) {
+    pub const fn from_code(code: u8) -> Option<Self> {
+        if code < 1 || code > 24 {
             return None;
         }
-        let idx = code - 1;
-        Some(Self { tonic: idx % 12, minor: idx >= 12 })
+        if code % 2 == 1 {
+            Some(Self { tonic: (code - 1) / 2, minor: false })
+        } else {
+            Some(Self { tonic: ((code / 2 - 1) + 9) % 12, minor: true })
+        }
     }
-    /// Key byte in the 0x2a browser list (`BrowsingInformation2WithBpmAndKeyBuilder`):
-    /// 1..=24 from Camelot wheel (`2 * num - minor`), verified against rekordbox's arm64 tables.
-    pub fn browse_code(self) -> u8 {
-        const MINOR: [u8; 12] = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
-        const MAJOR: [u8; 12] = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
-        let t = (self.tonic % 12) as usize;
-        if self.minor { 2 * MINOR[t] - 1 } else { 2 * MAJOR[t] }
+    /// Key byte in the 0x2a browser list (identical Pioneer 1..=24 table as [`Key::code`]).
+    pub const fn browse_code(self) -> u8 {
+        self.code()
     }
     /// Camelot notation ("4A"), what rekordbox sends as key text.
     pub fn camelot(self) -> String {
@@ -322,6 +327,7 @@ pub enum BrowseIcon {
 pub struct BrowseLine {
     pub icon: BrowseIcon,
     pub selected: bool,
+    pub loaded: bool,
     pub bpm: Option<f32>,
     pub key: Option<Key>,
     pub text: String,
@@ -363,7 +369,9 @@ pub fn browse(title: &str, lines: &[BrowseLine]) -> Vec<[u8; REPORT_LEN]> {
 
     for (i, line) in lines.iter().take(BROWSE_MAX_LINES).enumerate() {
         let line_idx = (i + 1) as u8;
-        let icon_byte = (if line.selected { 0x80 } else { 0x00 }) | (line.icon as u8 & 0x7f);
+        let icon = if line.loaded { 0x0f } else { line.icon as u8 & 0x7f };
+        let icon_byte = (if line.selected { 0x80 } else { 0x00 }) | icon;
+        let flags = if line.loaded { 0x02 } else { 0x00 };
         let bpm = match line.bpm.filter(|b| b.is_finite() && *b > 0.0) {
             Some(b) => {
                 let v = (b * 100.0).round() as u32 + 5;
@@ -373,7 +381,7 @@ pub fn browse(title: &str, lines: &[BrowseLine]) -> Vec<[u8; REPORT_LEN]> {
             None => [0, 0, 0],
         };
         let key_code = line.key.map(|k| k.browse_code()).unwrap_or(0);
-        payload.extend_from_slice(&[line_idx, icon_byte, 0x00, bpm[0], bpm[1], bpm[2], key_code, 0x00]);
+        payload.extend_from_slice(&[line_idx, icon_byte, flags, bpm[0], bpm[1], bpm[2], key_code, 0x00]);
         push_utf16le_nul(&mut payload, &line.text, 254);
     }
     fragments(0, DataId::Browse, &payload)
@@ -461,11 +469,15 @@ pub fn detail(deck: u8, entries: &[u16]) -> Vec<[u8; REPORT_LEN]> {
     fragments(deck, DataId::Detail, &p)
 }
 
+/// Maximum beats in a `0x2f` grid packet (`HidMapXDJAZSub` ctor `0x1014aecf8`).
+pub const MAX_GRID_BEATS: usize = 0x8c28; // 35,880
+
 /// Beat grid: (beat number in bar 1..4, time in ms).
 pub fn grid(deck: u8, beats: &[(u8, u32)]) -> Vec<[u8; REPORT_LEN]> {
-    let mut p = Vec::with_capacity(2 + beats.len() * 4);
-    p.extend_from_slice(&(beats.len() as u16).to_le_bytes());
-    for &(b, ms) in beats {
+    let n = beats.len().min(MAX_GRID_BEATS);
+    let mut p = Vec::with_capacity(2 + n * 4);
+    p.extend_from_slice(&(n as u16).to_le_bytes());
+    for &(b, ms) in &beats[..n] {
         p.extend_from_slice(&[b, ms as u8, (ms >> 8) as u8, (ms >> 16) as u8]);
     }
     fragments(deck, DataId::Grid, &p)
@@ -477,7 +489,7 @@ pub fn even_grid(bpm: f32, first_beat_ms: f32, total_ms: u32) -> Vec<(u8, u32)> 
     let mut out = Vec::new();
     let mut t = first_beat_ms;
     let mut i = 0u32;
-    while t < total_ms as f32 && out.len() < 0xffff {
+    while t < total_ms as f32 && out.len() < MAX_GRID_BEATS {
         out.push(((i % 4) as u8 + 1, t.max(0.0) as u32));
         t += step;
         i += 1;
@@ -485,17 +497,58 @@ pub fn even_grid(bpm: f32, first_beat_ms: f32, total_ms: u32) -> Vec<(u8, u32)> 
     out
 }
 
-/// Empty memory-cue slot as rekordbox sends it (10 slots).
-const EMPTY_CUE: [u8; 6] = [0x00, 0x9e, 0x2f, 0x27, 0x01, 0x00];
+/// Maximum memory-cue slots in a `0x2d` packet (`CuePoint2Builder`).
+pub const MAX_MEMORY_CUES: usize = 10;
 
-/// Memory cues (currently: none; the unit expects the track length and 10 empty slots).
-pub fn cues_empty(deck: u8, total_ms: u32) -> [u8; REPORT_LEN] {
-    let mut p = time_bytes(total_ms as i64).to_vec();
-    p.extend_from_slice(&10u16.to_le_bytes());
-    for _ in 0..10 {
-        p.extend_from_slice(&EMPTY_CUE);
+/// Empty memory-cue slot as rekordbox `CuePoint2Builder` encodes it:
+/// `[kind=0, color=0, min=0x9e, sec=0x2f, ms_lo=0x27, ms_hi=0x01]`.
+const EMPTY_CUE: [u8; 6] = [0x00, 0x00, 0x9e, 0x2f, 0x27, 0x01];
+
+/// One memory cue or memory loop slot in the `0x2d` (`DataId::Cues`) packet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryCue {
+    /// `0` empty, `1` cue point, `2` loop, `3` active loop.
+    pub kind: u8,
+    /// Pioneer memory cue color ID `0..=8`.
+    pub color: u8,
+    pub pos_ms: u32,
+}
+
+impl MemoryCue {
+    pub const fn empty() -> Self {
+        Self { kind: 0, color: 0, pos_ms: 0 }
+    }
+    pub const fn point(pos_ms: u32, color: u8) -> Self {
+        Self { kind: 1, color, pos_ms }
+    }
+    pub const fn loop_cue(pos_ms: u32, color: u8, active: bool) -> Self {
+        Self { kind: if active { 3 } else { 2 }, color, pos_ms }
+    }
+}
+
+/// Memory cues (`0x2d`): 4-byte total track time + single `u8` count (`10`) + 10 fixed 6-byte
+/// slots `[kind, color, min, sec, ms_lo, ms_hi]`. Empty slots use [`EMPTY_CUE`].
+pub fn memory_cues(deck: u8, total_ms: u32, cues: &[MemoryCue]) -> [u8; REPORT_LEN] {
+    let mut p = Vec::with_capacity(4 + 1 + MAX_MEMORY_CUES * 6);
+    p.extend_from_slice(&time_bytes(total_ms as i64));
+    p.push(MAX_MEMORY_CUES as u8);
+    for i in 0..MAX_MEMORY_CUES {
+        match cues.get(i).copied() {
+            Some(c) if c.kind != 0 => {
+                let kind = c.kind.min(3);
+                let color = c.color.min(8);
+                let t = time_bytes(c.pos_ms as i64);
+                p.extend_from_slice(&[kind, color, t[0], t[1], t[2], t[3]]);
+            }
+            _ => p.extend_from_slice(&EMPTY_CUE),
+        }
     }
     fragments(deck, DataId::Cues, &p).remove(0)
+}
+
+/// Memory cues (none; track length, count byte 10, and 10 empty slots).
+pub fn cues_empty(deck: u8, total_ms: u32) -> [u8; REPORT_LEN] {
+    memory_cues(deck, total_ms, &[])
 }
 
 /// One Hot Cue slot (A..H) in the `0x30` (`DataId::HotCues`) packet, derived from static
@@ -562,6 +615,10 @@ pub struct DeckState {
     pub slip_active: bool,
     pub slip_ms: Option<u32>,
     pub cue_ms: Option<u32>,
+    pub cue_kind: u8,
+    pub cue_color: u8,
+    pub jog_touch: bool,
+    pub auto_cue: bool,
     pub loop_active: bool,
     pub loop_in_ms: Option<u32>,
     pub loop_out_ms: Option<u32>,
@@ -595,10 +652,12 @@ pub const CONTROL_TEMPLATE: [u8; 324] = [
 
 pub use crate::control_codec::{decode_control_deck, decode_control_loop_code};
 
-/// Whole-unit 0x21 packet. Deck k's field "byte b" lives at packet offset 80*(k-1) + b.
-pub fn control(decks: &[DeckState; 4]) -> [u8; REPORT_LEN] {
+/// Whole-unit 0x21 packet with echoed `deck_flags` (input `0x20` byte `0x12`) in wire byte 2.
+/// Deck k's field "byte b" lives at packet offset 80*(k-1) + b.
+pub fn control_with_flags(decks: &[DeckState; 4], deck_flags: u8) -> [u8; REPORT_LEN] {
     let mut p = [0u8; REPORT_LEN];
     p[..CONTROL_TEMPLATE.len()].copy_from_slice(&CONTROL_TEMPLATE);
+    p[2] = deck_flags & 0x0f;
     for (k, d) in decks.iter().enumerate() {
         let o = 80 * k;
         let blk: &mut [u8; crate::control_codec::DECK_BLOCK_LEN] = (&mut p[o..o + 80]).try_into().unwrap();
@@ -607,29 +666,133 @@ pub fn control(decks: &[DeckState; 4]) -> [u8; REPORT_LEN] {
     p
 }
 
-/// HID input (256 bytes, type 0x20), as observed: byte 2 = 0xc0 idle, byte 16 toggles 0x80 per report.
-/// Jog/touch layout from rekordbox's input parser (not yet confirmed on hardware).
+/// Whole-unit 0x21 packet. Deck k's field "byte b" lives at packet offset 80*(k-1) + b.
+pub fn control(decks: &[DeckState; 4]) -> [u8; REPORT_LEN] {
+    control_with_flags(decks, 0)
+}
+
+/// Build rekordbox `@PlayStatusNotify` (`0x31`, 25 bytes) SysEx for XDJ-AZ mixer Beat FX sync.
+pub fn play_status_sysex(ch: u8, play_status_djm: u8, tempo_pct_raw: f64, orig_bpm_x100: u32) -> [u8; 25] {
+    let mut out = [0u8; 25];
+    out[..10].copy_from_slice(&[0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x04, 0x0B, 0x00, 0x31]);
+    out[10] = ch & 0x03;
+    out[11] = play_status_djm;
+    let tempo = (tempo_pct_raw * 104.8576).round().clamp(0.0, 0x00ff_ffff as f64) as u32;
+    for i in 0..6 {
+        out[12 + i] = ((tempo >> (20 - 4 * i)) & 0x0f) as u8;
+    }
+    if orig_bpm_x100 == 0 {
+        out[18..24].fill(0x0f);
+    } else {
+        let bpm = orig_bpm_x100.min(0x00ff_ffff);
+        for i in 0..6 {
+            out[18 + i] = ((bpm >> (20 - 4 * i)) & 0x0f) as u8;
+        }
+    }
+    out[24] = 0xF7;
+    out
+}
+
+/// Build rekordbox `@BeatNotifyDJM` (`0x32`, 36 bytes) SysEx for XDJ-AZ mixer beat/phase sync.
+pub fn beat_notify_sysex(ch: u8, beat_field0: i32, beat_field1: i32, orig_bpm_x100: u32, f2: u8, f3: u8) -> [u8; 36] {
+    let mut out = [0u8; 36];
+    out[..10].copy_from_slice(&[0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x04, 0x0B, 0x00, 0x32]);
+    out[10] = ch & 0x03;
+    if beat_field0 < 0 {
+        out[11..19].fill(0x0f);
+    } else {
+        let v = beat_field0 as u32;
+        for i in 0..8 {
+            out[11 + i] = ((v >> (28 - 4 * i)) & 0x0f) as u8;
+        }
+    }
+    if beat_field1 < 0 {
+        out[19..27].fill(0x0f);
+    } else {
+        let v = beat_field1 as u32;
+        for i in 0..8 {
+            out[19 + i] = ((v >> (28 - 4 * i)) & 0x0f) as u8;
+        }
+    }
+    if orig_bpm_x100 == 0 {
+        out[27..33].fill(0x0f);
+    } else {
+        let bpm = orig_bpm_x100.min(0x00ff_ffff);
+        for i in 0..6 {
+            out[27 + i] = ((bpm >> (20 - 4 * i)) & 0x0f) as u8;
+        }
+    }
+    out[33] = f2 & 0x7f;
+    out[34] = f3 & 0x7f;
+    out[35] = 0xF7;
+    out
+}
+
+/// Signed jog counter delta matching rekordbox `HidMapXDJAZSub::inputUnitForDeckSection`.
+pub const fn jog_delta_u16(prev: u16, cur: u16, cw: bool) -> i32 {
+    if cw {
+        cur.wrapping_sub(prev) as i32
+    } else {
+        -(prev.wrapping_sub(cur) as i32)
+    }
+}
+
+/// HID input (256 bytes, type 0x20), matching rekordbox 7 `HidMapXDJAZ::inputUnit`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Input {
+    pub deck_enabled: [bool; 4],
     pub left_is_deck3: bool,
     pub right_is_deck4: bool,
+    pub time_mode: [bool; 4],
+    pub auto_cue: [bool; 4],
+    pub screen_info: bool,
+    pub screen_filter: bool,
     pub deck_flags: u8,
+    pub deck_memory: [bool; 2],
+    pub deck_delete: [bool; 2],
     /// (touched, counter) for left and right jog.
     pub jog: [(bool, u16); 2],
+    pub jog_cw: [bool; 2],
+    pub jog_moving: [bool; 2],
 }
 
 pub fn parse_input(r: &[u8]) -> Option<Input> {
     if r.len() < 0x4a || r[1] != 0x20 {
         return None;
     }
+    let gate = r[0x10] & 0x80 != 0;
     let mut i = Input {
+        deck_enabled: [
+            r[2] & 0x80 != 0,
+            r[2] & 0x40 != 0,
+            r[2] & 0x20 != 0,
+            r[2] & 0x10 != 0,
+        ],
         left_is_deck3: r[2] & 0x08 != 0,
         right_is_deck4: r[2] & 0x04 != 0,
+        time_mode: [
+            r[4] & 0x80 != 0,
+            r[4] & 0x40 != 0,
+            r[4] & 0x20 != 0,
+            r[4] & 0x10 != 0,
+        ],
+        auto_cue: [
+            r[4] & 0x08 != 0,
+            r[4] & 0x04 != 0,
+            r[4] & 0x02 != 0,
+            r[4] & 0x01 != 0,
+        ],
+        screen_info: gate && r[0x11] & 0x10 != 0,
+        screen_filter: gate && r[0x11] & 0x08 != 0,
         deck_flags: r[0x12],
         ..Default::default()
     };
     for (j, base) in [0x16usize, 0x35].into_iter().enumerate() {
+        i.deck_memory[j] = r[base + 1] & 0x02 != 0;
+        i.deck_delete[j] = r[base + 1] & 0x01 != 0;
         i.jog[j] = (r[base + 2] & 0x10 != 0, u16::from_le_bytes([r[base + 0x13], r[base + 0x14]]));
+        i.jog_cw[j] = r[base + 2] & 0x20 != 0;
+        i.jog_moving[j] = r[base + 2] & 0x40 != 0;
     }
     Some(i)
 }
@@ -843,13 +1006,90 @@ mod tests {
 
     #[test]
     fn key_browse_code_matches_rekordbox_tables() {
-        // Minor: C(5A)=9, C#(12A)=23, D(7A)=13, D#(2A)=3, E(9A)=17, F(4A)=7, F#(11A)=21, G(6A)=11, G#(1A)=1, A(8A)=15, A#(3A)=5, B(10A)=19
-        let want_min = [9u8, 23, 13, 3, 17, 7, 21, 11, 1, 15, 5, 19];
-        let want_maj = [16u8, 6, 20, 10, 24, 14, 4, 18, 8, 22, 12, 2];
+        // Exact Pioneer 1..=24 table from rekordbox 7 arm64 0x102f2191c and 0x102ed33bc:
+        // Major C..B = 1,3,5,7,9,11,13,15,17,19,21,23
+        // Minor C..B = 8,10,12,14,16,18,20,22,24,2,4,6
+        let want_maj = [1u8, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23];
+        let want_min = [8u8, 10, 12, 14, 16, 18, 20, 22, 24, 2, 4, 6];
         for t in 0..12u8 {
-            assert_eq!(Key { tonic: t, minor: true }.browse_code(), want_min[t as usize]);
-            assert_eq!(Key { tonic: t, minor: false }.browse_code(), want_maj[t as usize]);
+            let maj = Key { tonic: t, minor: false };
+            let min = Key { tonic: t, minor: true };
+            assert_eq!(maj.code(), want_maj[t as usize]);
+            assert_eq!(maj.browse_code(), want_maj[t as usize]);
+            assert_eq!(Key::from_code(want_maj[t as usize]), Some(maj));
+            assert_eq!(min.code(), want_min[t as usize]);
+            assert_eq!(min.browse_code(), want_min[t as usize]);
+            assert_eq!(Key::from_code(want_min[t as usize]), Some(min));
         }
+        assert_eq!(Key::from_code(0), None);
+        assert_eq!(Key::from_code(25), None);
+    }
+
+    #[test]
+    fn time_bytes_negative_and_max_clamp() {
+        assert_eq!(time_bytes(0), [0, 0, 0, 0]);
+        assert_eq!(decode_time_ms([0, 0, 0, 0]), 0);
+        // Negative sign bit lives on byte 1 (seconds), not byte 0 (minutes).
+        let neg = time_bytes(-65_432);
+        assert_eq!(neg, [1, 0x80 | 5, 0xb0, 0x01]);
+        assert_eq!(decode_time_ms(neg), -65_432);
+        // Clamps to 255:59.999 (15,359,999 ms = 0x00ea5fff).
+        let max = time_bytes(20_000_000);
+        assert_eq!(max, [255, 59, 0xe7, 0x03]);
+        assert_eq!(decode_time_ms(max), 15_359_999);
+    }
+
+    #[test]
+    fn memory_cues_and_parse_input_and_sysex() {
+        let cues = [
+            MemoryCue::point(2_500, 3),
+            MemoryCue::loop_cue(10_000, 5, true),
+        ];
+        let mc = memory_cues(1, 236_400, &cues);
+        assert_eq!(&mc[6..11], &[0x03, 0x38, 0x90, 0x01, 10]);
+        assert_eq!(&mc[11..17], &[1, 3, 0, 2, 0xf4, 0x01]);
+        assert_eq!(&mc[17..23], &[3, 5, 0, 10, 0, 0]);
+        assert_eq!(&mc[23..29], &EMPTY_CUE);
+
+        let mut r = vec![0u8; 256];
+        r[1] = 0x20;
+        r[2] = 0b1100_1001; // d1/d2 enabled, left_is_deck3, right modifier
+        r[4] = 0b1010_0101;
+        r[0x10] = 0x80;
+        r[0x11] = 0x18; // info + filter
+        r[0x12] = 0x05;
+        r[0x17] = 0x03; // memory + delete
+        r[0x18] = 0x70; // moving + cw + touch
+        r[0x29..0x2b].copy_from_slice(&1000u16.to_le_bytes());
+        r[0x37] = 0x40; // moving, ccw, no touch
+        r[0x48..0x4a].copy_from_slice(&20u16.to_le_bytes());
+        let inp = parse_input(&r).unwrap();
+        assert_eq!(inp.deck_enabled, [true, true, false, false]);
+        assert!(inp.left_is_deck3 && !inp.right_is_deck4);
+        assert_eq!(inp.time_mode, [true, false, true, false]);
+        assert_eq!(inp.auto_cue, [false, true, false, true]);
+        assert!(inp.screen_info && inp.screen_filter);
+        assert_eq!(inp.deck_flags, 0x05);
+        assert_eq!(inp.deck_memory, [true, false]);
+        assert_eq!(inp.deck_delete, [true, false]);
+        assert_eq!(inp.jog, [(true, 1000), (false, 20)]);
+        assert_eq!(inp.jog_cw, [true, false]);
+        assert_eq!(inp.jog_moving, [true, true]);
+        assert_eq!(jog_delta_u16(65530, 5, true), 11);
+        assert_eq!(jog_delta_u16(5, 65530, false), -11);
+
+        let ps = play_status_sysex(1, 1, 10_000.0, 12800);
+        assert_eq!(&ps[..12], &[0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x04, 0x0B, 0x00, 0x31, 1, 1]);
+        assert_eq!(&ps[12..18], &[0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(ps[24], 0xF7);
+        let bn = beat_notify_sysex(0, 1, -1, 0, 0, 0);
+        assert_eq!(&bn[..11], &[0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x04, 0x0B, 0x00, 0x32, 0]);
+        assert_eq!(&bn[19..27], &[0x0f; 8]);
+        assert_eq!(&bn[27..33], &[0x0f; 6]);
+        assert_eq!(bn[35], 0xF7);
+
+        let p_flags = control_with_flags(&[DeckState::default(), DeckState::default(), DeckState::default(), DeckState::default()], 0x0A);
+        assert_eq!(p_flags[2], 0x0A);
     }
 
     #[test]
@@ -858,13 +1098,15 @@ mod tests {
             BrowseLine {
                 icon: BrowseIcon::Track,
                 selected: true,
+                loaded: false,
                 bpm: Some(128.4),
-                key: Some(Key { tonic: 9, minor: true }), // 8A -> 15
+                key: Some(Key { tonic: 9, minor: true }), // Am = 8A -> Pioneer code 2
                 text: "Hi".into(),
             },
             BrowseLine {
                 icon: BrowseIcon::Folder,
                 selected: false,
+                loaded: false,
                 bpm: None,
                 key: None,
                 text: "A".into(),
@@ -876,13 +1118,18 @@ mod tests {
         let p = &reps[0][6..];
         // Title "S": 8 header + "S" UTF-16LE + NUL
         assert_eq!(&p[..12], &[0, 0, 0, 0, 0, 0, 0, 0, b'S', 0, 0, 0]);
-        // Row 1: idx=1, selected|track=0x84, flags=0, bpm=128.4 -> [4, 128, 0], key=15, pad=0, "Hi"
+        // Row 1: idx=1, selected|track=0x84, flags=0, bpm=128.4 -> [4, 128, 0], key=2, pad=0, "Hi"
         assert_eq!(
             &p[12..26],
-            &[1, 0x84, 0, 4, 128, 0, 15, 0, b'H', 0, b'i', 0, 0, 0]
+            &[1, 0x84, 0, 4, 128, 0, 2, 0, b'H', 0, b'i', 0, 0, 0]
         );
         // Row 2: idx=2, folder=0x01, bpm=[0,0,0], key=0, "A"
         assert_eq!(&p[26..38], &[2, 0x01, 0, 0, 0, 0, 0, 0, b'A', 0, 0, 0]);
+
+        // Loaded track highlight sets icon=0x0f, flags=0x02.
+        let loaded_line = vec![BrowseLine { icon: BrowseIcon::Track, loaded: true, text: "L".into(), ..Default::default() }];
+        let lreps = browse("S", &loaded_line);
+        assert_eq!(&lreps[0][6 + 12..6 + 15], &[1, 0x0f, 0x02]);
 
         // Detailed browse: field IDs 0..=8
         let detail = BrowseDetail {

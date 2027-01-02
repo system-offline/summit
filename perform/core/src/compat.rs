@@ -643,6 +643,16 @@ pub fn put_perform_cues(c: &Connection, uid: &str, p: &Value) -> Result<Value> {
 
 /// What loading a track onto a deck needs: file, exists, BPM (the active value, unrounded), key, cues.
 pub fn perform_track(c: &Connection, uid: &str) -> Result<Value> {
+    let mut v = perform_track_db_only(c, uid)?;
+    let path = v["path"].as_str().unwrap_or_default();
+    let exists = !path.is_empty() && std::fs::metadata(path).map(|m| m.is_file()).unwrap_or(false);
+    v["exists"] = json!(exists);
+    Ok(v)
+}
+
+/// Same as [`perform_track`] without touching the filesystem (so callers can drop the SQLite
+/// reader connection before calling `std::fs::metadata`).
+pub fn perform_track_db_only(c: &Connection, uid: &str) -> Result<Value> {
     let id = tid(c, uid)?;
     let (path, bpm, key): (Option<String>, Option<f64>, Option<String>) = c.query_row(
         "SELECT f.path, t.bpm, t.key FROM tracks t LEFT JOIN files f ON f.id = t.file_id WHERE t.id = ?",
@@ -650,7 +660,6 @@ pub fn perform_track(c: &Connection, uid: &str) -> Result<Value> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let path = path.unwrap_or_default();
-    let exists = !path.is_empty() && std::fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false);
     let cues = perform_cues(c, uid)?;
     let (grids, mode, remembered) = perform_grids(c, id)?;
     // For the engine's automatic gain (null = not measured yet).
@@ -658,7 +667,7 @@ pub fn perform_track(c: &Connection, uid: &str) -> Result<Value> {
         .query_row("SELECT integrated_lufs, true_peak_db FROM loudness WHERE track_id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?
         .unwrap_or_default();
-    Ok(json!({"id": uid, "path": path, "exists": exists, "bpm": bpm.filter(|b| *b > 0.0), "key": key,
+    Ok(json!({"id": uid, "path": path, "exists": false, "bpm": bpm.filter(|b| *b > 0.0), "key": key,
               "cue_point": cues["cue_point"], "hotcues": cues["hotcues"], "memory": cues["memory"],
               "lufs": lufs, "true_peak_db": peak,
               "grids": grids, "sync_grid": mode, "sync_grid_remembered": remembered}))

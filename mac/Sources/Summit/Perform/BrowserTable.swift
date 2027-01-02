@@ -258,7 +258,8 @@ struct PerformBrowserTable: NSViewRepresentable {
                     }
                 }
             }
-            let rowsChanged = force || np.rows != rows
+            let samePtr = !force && np.rows.count == rows.count && (np.rows.isEmpty || np.rows.withUnsafeBufferPointer { a in rows.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress } })
+            let rowsChanged = force || (!samePtr && np.rows != rows)
             if rowsChanged {
                 rows = np.rows
                 table.reloadData()

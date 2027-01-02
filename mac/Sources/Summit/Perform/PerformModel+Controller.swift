@@ -45,7 +45,7 @@ extension PerformModel {
         if clearArtworkFirst {
             engine.setTrackInfo(deck: d, title: title, artist: artist, album: album, key: key, artwork: nil)
         }
-        Task { [weak self, api] in
+        Task.detached(priority: .userInitiated) { [weak self, api] in
             var art: Data?
             var notFound = false
             if let api {
@@ -53,12 +53,15 @@ extension PerformModel {
                 catch SummitError.http(404, _) { notFound = true }
                 catch { }
             }
-            guard let self, let engine = self.engine,
-                  self.loadToken(d) == token,
-                  self.trackIDs[d] == id,
-                  engine.snapshot().deck(d).loadGen == expectedGen else { return }
-            if art != nil || (!clearArtworkFirst && notFound) {
-                engine.setTrackInfo(deck: d, title: title, artist: artist, album: album, key: key, artwork: art)
+            let encoded = art.flatMap { Engine.jogArtwork($0, side: 240) }
+            await MainActor.run {
+                guard let self, let engine = self.engine,
+                      self.loadToken(d) == token,
+                      self.trackIDs[d] == id,
+                      engine.snapshot().deck(d).loadGen <= expectedGen else { return }
+                if encoded != nil || (!clearArtworkFirst && notFound) {
+                    engine.setTrackInfo(deck: d, title: title, artist: artist, album: album, key: key, artwork: encoded, preencoded: encoded != nil)
+                }
             }
         }
     }
@@ -110,6 +113,7 @@ extension PerformModel {
     func handle(_ e: ControllerEvent) {
         switch e {
         case .load(let d):
+            wake()
             guard PerformModel.isDeck(d) else { return }   // [crashproof] maps can name any deck number
             if d >= deckCount { deckCount = Self.countShowing(d) }
             guard let id = browserSelectionFirst() else {
@@ -118,18 +122,21 @@ extension PerformModel {
             }
             load(id, deck: d)
         case .nextTrack(let d):
+            wake()
             guard PerformModel.isDeck(d) else { return }   // [crashproof]
             guard let hook = browserHook else { return }
             let rows = hook.rows()
-            let picked = hook.row().flatMap { rows[$0] == trackIDs[d] ? $0 : nil }
+            let picked = hook.row().flatMap { rows.indices.contains($0) && rows[$0] == trackIDs[d] ? $0 : nil }
             let cur = picked ?? trackIDs[d].flatMap { rows.firstIndex(of: $0) }
             let next = cur.map { $0 + 1 } ?? 0
             guard next < rows.count else { refuse(d, PerfS.endOfList); return }
             hook.selectRow(next)
             load(rows[next], deck: d)
         case .instantDouble(let d, let from):
+            wake()
             adoptDouble(d, from: from)
         case .browse(let delta):
+            wake()
             guard let hook = activeBrowserHook() else { return }
             let rows = hook.rows()
             guard !rows.isEmpty else { return }
@@ -143,12 +150,15 @@ extension PerformModel {
         case .padMode(let d, let mode):
             if let m = PadMode(rawValue: mode) { CtlPads.shared.set(d, m); wake() }
         case .zoom(let n):
+            wake()
             PerformWaveZoom.zoom(by: pow(1.15, -Double(n)))   // clockwise: closer
         // Pressing the browse knob opens the track list to the full height and closes it again; BACK closes it, or clears
         // the search. Neither touches a deck.
         case .browsePress:
+            wake()
             if screenShown { PerformFocus.shared.toggleBrowse() }
         case .back:
+            wake()
             if screenShown, PerformFocus.shared.browseOn { PerformFocus.shared.setBrowse(false) } else { _ = browserHook?.back() }
         }
     }

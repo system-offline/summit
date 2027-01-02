@@ -115,8 +115,11 @@ pub struct AzMapper {
     pub shift: [bool; DECKS],
     /// Jog mode: VINYL on = top plate scratches; off = the top bends like the side.
     pub vinyl: [bool; DECKS],
-    touch: [bool; DECKS],
+    pub touch: [bool; DECKS],
     shift_touch: [bool; DECKS],
+    slip_reverse_held: [bool; DECKS],
+    reverse_held: [bool; DECKS],
+    beat_jump_size: [f64; DECKS],
     paused_jog_acc: [f64; DECKS],
     paused_jog_at: [f64; DECKS],
     pub pad_mode: [PadMode; DECKS],
@@ -159,6 +162,8 @@ pub struct AzMapper {
     refusal: RefusalFlash,
     /// Bitmask of decks (`1 << deck`) that sent `Bn 64 != 0` (Software Control attach/re-init).
     reinit_decks: u8,
+    /// Immediate high-priority LED messages (e.g. `9n 22..29` pad mode press re-emit per rekordbox `0x101b43b58`).
+    immediate_leds: Vec<[u8; 3]>,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -181,7 +186,12 @@ pub fn rel_twos(v: u8) -> i32 {
 
 impl AzMapper {
     pub fn new() -> AzMapper {
-        AzMapper { vinyl: [true; DECKS], active_layer: [0, 1], ..Default::default() }
+        AzMapper {
+            vinyl: [true; DECKS],
+            active_layer: [0, 1],
+            beat_jump_size: [BEAT_JUMP_BEATS; DECKS],
+            ..Default::default()
+        }
     }
 
     pub fn reset_connection(&mut self) {
@@ -207,11 +217,20 @@ impl AzMapper {
         self.shift = [false; DECKS];
         self.touch = [false; DECKS];
         self.shift_touch = [false; DECKS];
+        self.slip_reverse_held = [false; DECKS];
+        self.reverse_held = [false; DECKS];
+        self.beat_jump_size = [BEAT_JUMP_BEATS; DECKS];
         self.paused_jog_acc = [0.0; DECKS];
         self.paused_jog_at = [0.0; DECKS];
         self.tempo_msb = [None; DECKS];
         self.needle_msb = [None; DECKS];
         self.reinit_decks = 0;
+        self.immediate_leds.clear();
+    }
+
+    /// Take any immediate priority-100 LED messages emitted during input handling.
+    pub fn take_immediate_leds(&mut self) -> Vec<[u8; 3]> {
+        std::mem::take(&mut self.immediate_leds)
     }
 
     /// Take and clear the bitmask of decks (`1 << deck`) awaiting Software Control re-init.
@@ -331,6 +350,7 @@ impl AzMapper {
             pad_fx_bank: &self.pad_fx_bank,
             pad_fx_page: &self.pad_fx_page,
             stem_solo: &self.stem_solo,
+            slip_reverse: &self.slip_reverse_held,
             refusal: &self.refusal,
         }
     }
@@ -685,6 +705,30 @@ impl AzMapper {
                             (rel.into_iter().collect(), None)
                         }
                     }
+                    0x21 => {
+                        // Hardcoded in rekordbox 7 MidiMapXDJAZ::getMidiInputData (0x101b42968):
+                        // SLIP REVERSE (no shift) / REVERSE (with shift), latched per press so
+                        // releasing SHIFT first still clears the right mode.
+                        if !press {
+                            if self.slip_reverse_held[i] {
+                                self.slip_reverse_held[i] = false;
+                                self.immediate_leds.push([0x90 + deck, 0x21, 0x00]);
+                                return (vec![Command::SlipReverse { deck, on: false }], Some("slip reverse off".into()));
+                            }
+                            if self.reverse_held[i] {
+                                self.reverse_held[i] = false;
+                                return (vec![Command::Reverse { deck, on: false }], Some("reverse off".into()));
+                            }
+                            return (Vec::new(), None);
+                        }
+                        if self.shift[i] {
+                            self.reverse_held[i] = true;
+                            return (vec![Command::Reverse { deck, on: true }], Some("reverse on".into()));
+                        }
+                        self.slip_reverse_held[i] = true;
+                        self.immediate_leds.push([0x90 + deck, 0x21, 0x7F]);
+                        return (vec![Command::SlipReverse { deck, on: true }], Some("slip reverse on".into()));
+                    }
                     0x01 => {
                         self.paused_jog_acc[i] = 0.0;
                         self.paused_jog_at[i] = 0.0;
@@ -814,10 +858,16 @@ impl AzMapper {
                             one(Command::Loop { deck, beats: 8.0 })
                         }
                     }
-                    0x16 => one(Command::BeatJump { deck, beats: BEAT_JUMP_BEATS }),
-                    0x18 => one(Command::BeatJump { deck, beats: -BEAT_JUMP_BEATS }),
-                    0x17 => one(Command::BeatJump { deck, beats: 4.0 * BEAT_JUMP_BEATS }),
-                    0x19 => one(Command::BeatJump { deck, beats: -4.0 * BEAT_JUMP_BEATS }),
+                    0x16 => one(Command::BeatJump { deck, beats: self.beat_jump_size[i] }),
+                    0x18 => one(Command::BeatJump { deck, beats: -self.beat_jump_size[i] }),
+                    0x17 => {
+                        self.beat_jump_size[i] = (self.beat_jump_size[i] * 2.0).clamp(0.125, 64.0);
+                        none(&format!("beat jump size: {} beats", self.beat_jump_size[i]))
+                    }
+                    0x19 => {
+                        self.beat_jump_size[i] = (self.beat_jump_size[i] * 0.5).clamp(0.125, 64.0);
+                        none(&format!("beat jump size: {} beats", self.beat_jump_size[i]))
+                    }
                     0x02 => (vec![Command::BeatJump { deck, beats: 1.0 }], Some("search ►: one beat per press".into())),
                     0x03 => (vec![Command::BeatJump { deck, beats: -1.0 }], Some("search ◄: one beat per press".into())),
                     0x05 => (vec![Command::Seek { deck, seconds: 0.0 }], Some("track search ◄: back to the start".into())),
@@ -832,7 +882,7 @@ impl AzMapper {
                         } else {
                             self.epoch.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64()
                         };
-                        let twice = self.loaded_at.replace((deck, now)).is_some_and(|(p, t)| p == deck && (now - t) >= 0.0 && (now - t) < 0.5);
+                        let twice = self.loaded_at.replace((deck, now)).is_some_and(|(p, t)| p == deck && (now - t) >= 0.0 && (now - t) < 0.3);
                         if twice && !ds.playing {
                             let from = match snap.master {
                                 m if m >= 0 && m as u8 != deck && snap.decks[m as usize].loaded => m as u8,
@@ -859,6 +909,9 @@ impl AzMapper {
                         };
                         let released = self.emit_pad_mode(deck, mode);
                         self.invalidate_deck_pad_leds(deck);
+                        // Rekordbox 0x101b43b58: immediately re-emit mode button LED at priority 100.
+                        let vel = if d1 <= 0x25 { 0x3B } else { 0x1E };
+                        self.immediate_leds.push([0x90 + deck, d1, vel]);
                         (released, Some(format!("pad mode {:?}", self.pad_mode[i])))
                     }
                     0x33 | 0x61 if ch == 0 => {
@@ -1070,7 +1123,7 @@ impl AzMapper {
                             return one(Command::Jog { deck, delta: raw * scale, mode: JogMode::Scratch });
                         }
                         let step = if d1 == 0x22 { raw * scale } else { raw * scale * SIDE_BEND_SCALE };
-                        if !snap.decks[i].playing && !self.touch[i] {
+                        if !snap.decks[i].playing && (!self.touch[i] || !self.vinyl[i]) {
                             let now_s = self.host_now();
                             if now_s - self.paused_jog_at[i] > 0.12
                                 || (self.paused_jog_acc[i] != 0.0 && raw.signum() != self.paused_jog_acc[i].signum())
@@ -1223,14 +1276,24 @@ impl AzMapper {
         out
     }
 
-    /// Jog ring (`BD 0n v`, v = 1..72): the platter position of the playhead (1.8 s per turn),
-    /// and the cue marker (`BD 04+n`). Only changed values.
+    /// Jog ring (`BD 0n v`, v = 1..72): the platter position of the playhead (1.8 s per turn,
+    /// +48° phase offset per rekordbox `UiPlayer::jogPlayPauseIndicatorOnOff`), and the cue marker
+    /// (`BD 04+n`). Emits `0x56` (playhead off) and `0x00` (cue off) when a deck unloads.
     pub fn ring_updates(&mut self, snap: &Snapshot, force: bool) -> Vec<u8> {
-        let seg = |t: f64| (1.0 + ((t / RING_SECONDS_PER_REV).rem_euclid(1.0) * RING_SEGMENTS).floor()).clamp(1.0, 72.0) as u8;
+        let seg = |t: f64| {
+            let turns = t / RING_SECONDS_PER_REV + 48.0 / 360.0;
+            (1.0 + (turns.rem_euclid(1.0) * RING_SEGMENTS).floor()).clamp(1.0, 72.0) as u8
+        };
         let mut out = Vec::new();
         for d in 0..DECKS {
             let s = &snap.decks[d];
             if !s.loaded {
+                for (k, off_val, cc) in [(d, 0x56u8, d as u8), (d + DECKS, 0x00u8, 4 + d as u8)] {
+                    if force || (self.ring_sent[k].is_some() && self.ring_sent[k] != Some(off_val)) {
+                        self.ring_sent[k] = Some(off_val);
+                        out.extend_from_slice(&[0xBD, cc, off_val]);
+                    }
+                }
                 continue;
             }
             for (k, t) in [(d, s.position), (d + DECKS, s.cue_point)] {
@@ -1873,7 +1936,7 @@ mod tests {
         s.decks[0].synced = true;
         s.decks[0].master = false;
         s.decks[1].master = true;
-        s.decks[0].position = 0.9; // half a turn → segment 37
+        s.decks[0].position = 0.9; // half a turn + 48° offset → segment 46
         s.decks[0].hotcues[0] = 1.0;
         let mut m = AzMapper::new();
         let leds = m.leds(&s, false);
@@ -1888,7 +1951,7 @@ mod tests {
         assert!(!first.is_empty());
         assert!(m.led_updates(&s, false, false).is_empty());
         let r = m.ring_updates(&s, false);
-        assert_eq!(&r[..3], &[0xBD, 0x00, 37]);
+        assert_eq!(&r[..3], &[0xBD, 0x00, 46]);
         assert!(m.ring_updates(&s, false).is_empty());
     }
 
@@ -2020,5 +2083,89 @@ mod tests {
             assert!(cmds(&mut m, &s, &[0x90 + deck, 0x51, 0x7F]).is_empty());
             assert_eq!(m.events, vec![CtlEvent::Load { deck }], "deck {deck} LOAD");
         }
+    }
+
+    #[test]
+    fn slip_reverse_and_shift_reverse_and_led() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        // Plain 9n 21 toggles SlipReverse and emits immediate SlipReverse LED.
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x21, 0x7F]), vec![Command::SlipReverse { deck: 0, on: true }]);
+        assert!(m.take_immediate_leds().contains(&[0x90, 0x21, 0x7F]));
+        assert!(m.leds(&s, false).contains(&(0x90, 0x21, 0x7F)));
+        // Releasing SHIFT before releasing 9n 21 still clears SlipReverse cleanly.
+        assert!(cmds(&mut m, &s, &[0x90, 0x3F, 0x7F]).is_empty());
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x21, 0x00]), vec![Command::SlipReverse { deck: 0, on: false }]);
+        assert!(m.take_immediate_leds().contains(&[0x90, 0x21, 0x00]));
+        // SHIFT + 9n 21 activates Reverse and releasing 9n 21 after SHIFT release still clears Reverse.
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x21, 0x7F]), vec![Command::Reverse { deck: 0, on: true }]);
+        assert!(cmds(&mut m, &s, &[0x90, 0x3F, 0x00]).is_empty());
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x21, 0x00]), vec![Command::Reverse { deck: 0, on: false }]);
+    }
+
+    #[test]
+    fn beat_jump_double_and_half() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x16, 0x7F]), vec![Command::BeatJump { deck: 0, beats: 4.0 }]);
+        assert!(cmds(&mut m, &s, &[0x90, 0x17, 0x7F]).is_empty());
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x16, 0x7F]), vec![Command::BeatJump { deck: 0, beats: 8.0 }]);
+        assert!(cmds(&mut m, &s, &[0x90, 0x19, 0x7F]).is_empty());
+        assert!(cmds(&mut m, &s, &[0x90, 0x19, 0x7F]).is_empty());
+        assert_eq!(cmds(&mut m, &s, &[0x90, 0x18, 0x7F]), vec![Command::BeatJump { deck: 0, beats: -2.0 }]);
+    }
+
+    #[test]
+    fn load_300ms_double_click_instant_double() {
+        let mut s = snap();
+        s.decks[0].playing = true;
+        s.decks[1].playing = false;
+        s.master = 0;
+        let mut m = AzMapper::new();
+
+        // Clicks > 0.3 s apart emit two Load events, no instant double.
+        let _ = m.feed_at(&[0x91, 0x51, 0x7F], &s, 1.00);
+        let _ = m.feed_at(&[0x91, 0x51, 0x7F], &s, 1.35);
+        assert!(m.doubles.is_empty(), "clicks 350 ms apart must not instant-double");
+        assert_eq!(m.events.len(), 2);
+
+        // Clicks < 0.3 s apart on paused deck 2 instant-double from deck 1.
+        m.events.clear();
+        let _ = m.feed_at(&[0x91, 0x51, 0x7F], &s, 2.00);
+        let _ = m.feed_at(&[0x91, 0x51, 0x7F], &s, 2.20);
+        assert_eq!(m.doubles, vec![(1, 0)]);
+    }
+
+    #[test]
+    fn cdj_paused_top_jog_scrubs() {
+        let s = snap(); // paused deck 1
+        let mut m = AzMapper::new();
+        // Turn VINYL off (CDJ mode).
+        assert!(cmds(&mut m, &s, &[0x90, 0x12, 0x7F]).is_empty());
+        assert!(!m.vinyl[0]);
+        // Break deadband (4 ticks in 120 ms) without touch: CDJ mode emits Nudge (auditioning scrub).
+        let mut emitted = Vec::new();
+        for i in 0..6 {
+            emitted.extend(m.feed_at(&[0xB0, 0x22, 0x41], &s, 1.0 + i as f64 * 0.01));
+        }
+        assert!(
+            emitted.iter().any(|c| matches!(c, Command::Jog { deck: 0, mode: JogMode::Nudge, .. })),
+            "CDJ paused top-jog must emit Nudge, got {emitted:?}"
+        );
+    }
+
+    #[test]
+    fn unload_ring_clear_and_48deg_offset() {
+        let mut s = snap();
+        s.decks[0].position = 0.0; // +48° offset = 48/360 * 72 = 9.6 -> segment 10 (1-based)
+        s.decks[0].cue_point = 0.0;
+        let mut m = AzMapper::new();
+        let r = m.ring_updates(&s, false);
+        assert_eq!(&r[..3], &[0xBD, 0x00, 10], "expected +48 deg jog ring offset at pos=0: {r:?}");
+        // Unload deck 1: emits BD 00 56 (playhead off) and BD 04 00 (cue off).
+        s.decks[0].loaded = false;
+        let r2 = m.ring_updates(&s, false);
+        assert!(r2.chunks_exact(3).any(|c| c == [0xBD, 0x00, 0x56]), "expected playhead ring clear: {r2:?}");
+        assert!(r2.chunks_exact(3).any(|c| c == [0xBD, 0x04, 0x00]), "expected cue ring clear: {r2:?}");
     }
 }

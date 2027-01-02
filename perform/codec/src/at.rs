@@ -128,7 +128,7 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
         let mut total: i64 = 0;
         let mut size = 8u32;
         let _ = ExtAudioFileGetProperty(f.0, fourcc(b"#frm"), &mut size, &mut total as *mut _ as *mut c_void);
-        const MAX_DECODE_SAMPLES: usize = 512 * 1024 * 1024;
+        const MAX_DECODE_SAMPLES: usize = 768 * 1024 * 1024;
         const MAX_PREALLOC_FRAMES: usize = 48_000 * 60 * 15;
         let out_ch = if opts.stereo { 2 } else { ch as usize };
         let pre_frames = (total.max(0) as u64).saturating_add(8192).min(MAX_PREALLOC_FRAMES as u64) as usize;

@@ -372,10 +372,10 @@ final class PerformModel {
             }
         }
     }
-    @ObservationIgnored private var eventPoll = 0
     @ObservationIgnored private var sinks: [PerformWeakSink] = []
     @ObservationIgnored private var driver: FrameDriver?
     @ObservationIgnored private var slowTimer: Timer?
+    @ObservationIgnored private var controllerTimer: Timer?
     @ObservationIgnored private var slowBusy = false
     /// Automatic `.latencyCritical` playback activity held while any deck is playing.
     @ObservationIgnored private var playbackActivity: NSObjectProtocol?
@@ -635,6 +635,7 @@ final class PerformModel {
         frame = nil
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
+        controllerTimer?.invalidate(); controllerTimer = nil
         startAudio()
     }
 
@@ -712,6 +713,7 @@ final class PerformModel {
         for d in loadTokens.indices { loadTokens[d] += 1 }   // [sw-bugs] a load still under way must not fill a deck of the stopped audio
         az = nil
         slowTimer?.invalidate(); slowTimer = nil
+        controllerTimer?.invalidate(); controllerTimer = nil
         updatePlaybackActivity(anyPlaying: false)
         renderSinks()
         if !restore.isEmpty {
@@ -753,6 +755,7 @@ final class PerformModel {
         }
         d.onHidden = { [weak self] in
             self?.resetFrameIntervalState()
+            PerformWaveClock.shared.release()
             RuntimeWatchdog.shared.notePerformFrame(playing: false, visible: false)
         }
         driver = d
@@ -811,9 +814,8 @@ final class PerformModel {
         var anyPlaying = false
         for d in 0..<Self.maxDecks where f.deck(d).isPlaying { anyPlaying = true; break }
         RuntimeWatchdog.shared.notePerformFrame(playing: anyPlaying, visible: isDrivingVisibly, now: t0)
-        // [xdjaz] Controller requests (LOAD, TRACK SEARCH, instant double): every 3rd frame (~50 ms).
-        eventPoll += 1
-        if eventPoll % 3 == 0 { pollControllerEvents() }
+        // [xdjaz] Poll controller requests on every frame (pe_controller_events_pending is ~100 ns).
+        pollControllerEvents()
         renderAll()
         updateIdle(f)
         record(t0: t0, target: t)
@@ -1165,6 +1167,23 @@ final class PerformModel {
         t.tolerance = 0.05   // [swcpu] wake with the other pollers
         RunLoop.main.add(t, forMode: .common)
         slowTimer = t
+        controllerTimer?.invalidate()
+        let ct = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in // ADR-0009
+            MainActor.assumeIsolated { self?.pollControllerIfIdle() }
+        }
+        ct.tolerance = 0.004
+        RunLoop.main.add(ct, forMode: .common)
+        controllerTimer = ct
+    }
+
+    /// Lightweight 60 Hz poll active only while a controller is connected and the frame loop is idle/hidden.
+    private func pollControllerIfIdle() {
+        guard let engine, (az?.live == true || midi.connected) else { return }
+        if !isDrivingVisibly || driver?.rate != .full {
+            if engine.controllerEventsPending() {
+                pollControllerEvents()
+            }
+        }
     }
 
     @ObservationIgnored private var lastHeard = 0.0
@@ -1194,7 +1213,7 @@ final class PerformModel {
         let gens = (0..<Self.maxDecks).map { loadingIDs[$0] == nil && doubled[$0] == nil ? trackGen[$0] : nil }   // whose memory cues this read can hold
         Task.detached(priority: .utility) { [engine] in
             let st = engine.status(recent: recent)   // [zerocopy] slim status, decoded only on a change
-            let az = wantAz ? engine.xdjAzState() : nil
+            let az = wantAz ? engine.xdjAzState(includeTelemetry: recent) : nil
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 // [sw-bugs] Audio stopped (or restarted) while this was read: another engine's status, dropped.
@@ -1281,12 +1300,14 @@ final class PerformModel {
         }
         let previous: (String, Double)? = trackIDs[d].map { ($0, playhead[d]) }
         for o in 0..<Self.maxDecks where o == d || trackIDs[o] == id { saveCuesNow(o) }
+        let hadPendingLoad = decks[d].status == .loading
         loadTokens[d] += 1
         let token = loadTokens[d]
         loadingIDs[d] = id
         doubledFrom[d] = nil
         deckErrors[d] = nil
         clearPitchPickup(d)
+        wake()
         Task { [weak self] in
             guard let self else { return }
             guard let engine = await self.ensureEngine() else {
@@ -1295,21 +1316,27 @@ final class PerformModel {
                 self.deckErrors[d] = self.engineError ?? "no audio engine"
                 return
             }
+            var startedGen: UInt64?
             do {
                 let info = try await api.performTrack(id)
                 guard self.loadTokens[d] == token else { return }
                 guard info.exists else { throw LoadError.missing(info.path) }
                 self.trackIDs[d] = id
                 self.forgetCues(d)
-                let ready = try await engine.load(deck: d, path: info.path, bpm: info.bpm, lufs: info.lufs, truePeakDb: info.truePeakDb)
-                Self.sendGrids(engine, d, gen: ready.loadGen, info.grids)   // [sync] static + dynamic grids
+                // Start decode and immediately publish grids + track info so XDJ-AZ uploads once
+                // instead of uploading blank metadata and re-uploading 5–10 ms later.
+                let gen = try engine.startLoad(deck: d, path: info.path, bpm: info.bpm, lufs: info.lufs, truePeakDb: info.truePeakDb, hasGrid: info.grids != nil)
+                startedGen = gen
+                Self.sendGrids(engine, d, gen: gen, info.grids)   // [sync] static + dynamic grids
+                self.sendTrackInfo(d, id: id, key: info.key, gen: gen)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
+                RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
+                let ready = try await engine.waitForLoad(deck: d, gen: gen, path: info.path)
+                guard self.loadTokens[d] == token else { self.holdDouble(d); return }
                 self.poorStaticFit[d] = info.poorStaticGridFit   // [beatlab]
                 self.gridCheck[d] = info.gridCheck   // [onebar]
-                RecModel.shared.label(path: info.path, trackID: id) // [rec] names the file in the recording's tracklist
-                guard self.loadTokens[d] == token else { self.holdDouble(d); return }
-                self.sendTrackInfo(d, id: id, key: info.key, gen: ready.loadGen)   // [xdjaz] titles, artwork and key for the AZ screens / key sync
                 self.lastLoaded = d
                 self.loadingIDs[d] = nil
+                self.wake()
                 PerformStemsModel.shared.deckLoaded(d, path: info.path, gen: ready.loadGen)   // Stems: attach when ready
                 FidelityModel.shared.deckLoaded(d, id: id, gen: ready.loadGen)   // [fidelity] source analysis → the ledger
                 LightModel.shared.deckLoaded(d, trackID: id)   // Lighting: bind the track's show to the deck
@@ -1337,13 +1364,8 @@ final class PerformModel {
                 self.trackGen[d] = ready.loadGen
                 self.doubled[d] = nil
                 self.updateReference()
-                Task.detached(priority: .utility) { [weak self, engine] in
-                    let lost = (try? engine.state().decks).flatMap { $0.indices.contains(d) ? $0[d].damaged : nil }
-                    guard let lost else { return }
-                    await MainActor.run {
-                        guard let self, self.loadTokens[d] == token else { return }
-                        self.toasts?.error(PerfS.damaged(title, d, lost))
-                    }
+                if let lost = ready.damagedSeconds {
+                    self.toasts?.error(PerfS.damaged(title, d, lost))
                 }
                 if announce, let previous, previous.0 != id {
                     let prevTitle = self.library?.track(id: previous.0)?.title ?? previous.0
@@ -1361,6 +1383,10 @@ final class PerformModel {
             } catch {
                 guard self.loadTokens[d] == token else { return }
                 self.loadingIDs[d] = nil
+                if startedGen == nil, hadPendingLoad, !self.decks[d].playing {
+                    // Eject so a previously superseded in-flight decode cannot land a mismatched track in Rust.
+                    engine.trySend(.eject(deck: d))
+                }
                 if self.decks[d].status != .ready { self.trackIDs[d] = nil }
                 self.shake[d] += 1
                 self.toasts?.error(PerfS.loadFailed(title, d, self.plain(error)))   // (over the screen: nothing moves under the hand)

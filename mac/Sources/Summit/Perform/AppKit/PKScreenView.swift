@@ -198,6 +198,7 @@ import SwiftUI
         if displayHost.active != on { displayHost.active = on; displayHost.follow() }
         suspendSinks(self, !on)
         suspendLanes()   // [mixfocus] hidden lanes stay off
+        if !on { PerformWaveClock.shared.release() }
         // The islands' sinks: held suspended while hidden (their own `setSink(suspended: !screenActive)` can't lift it).
         // Collected at idle after a show (walking the islands' views on the switch cost a frame), held / released here.
         if islandSinks == nil { islandSinks = collectIslandSinks() }
@@ -262,9 +263,10 @@ import SwiftUI
     /// [mixfocus] The scrolling lanes show. Off: no lane views, no lane drawing (their frame sinks are suspended).
     private var lanesOn = true
     private func suspendLanes() {
-        let off = !lanesOn || !state.shown
+        let off = !lanesOn || !state.shown || browse
         model.setSink(waves, suspended: off)
         for l in lanes { model.setSink(l.wave, suspended: off) }
+        if off { PerformWaveClock.shared.release() }
     }
     /// [mixfocus] With the mixer folded away: the master level as one thin line at the right of the BEAT FX line, with
     /// the true peak / loudness reading (clipping stays in sight). Made when first needed.
@@ -443,6 +445,7 @@ import SwiftUI
         }
         if browse {   // Rekordbox Spacebar Browse Expand: full-height track list directly under header
             show(waves, false); show(zoomButtons, false)
+            suspendLanes()
             for l in lanes { show(l, false) }
             for r in rows { show(r, false) }
             for mx in mixers { show(mx, false) }
@@ -458,6 +461,7 @@ import SwiftUI
             return
         }
         show(fxSlot, true)
+        suspendLanes()
         // zoom strip
         var lh = Self.laneHeight(decks: n, height: H, compact: compact)
         let lanesOn = self.lanesOn

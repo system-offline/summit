@@ -118,9 +118,13 @@ final class PerformWaveView: NSView, PerformFrameSink {
         guard kind == .overview, let r = renderer, let still, bounds.width > 1, bounds.height > 1 else { return }
         let sig = stillSignature(m)
         if sig != stillSig {
-            stillSig = sig
-            stillGen += 1
-            makeStills(r, m, still, gen: stillGen)
+            if !offscreen, m.waveforms[deck] != nil, r.binsBuffer(deck: deck, gen: m.waveGen[deck], waveform: m.waveforms[deck]) == nil {
+                // Wait for maxTable build before rendering overview stills (avoids blank double-render).
+            } else {
+                stillSig = sig
+                stillGen += 1
+                makeStills(r, m, still, gen: stillGen)
+            }
         }
         let d = m.decks[deck]
         let px = Double(bounds.width * scale), per = px / max(d.duration, 0.001)

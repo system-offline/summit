@@ -86,19 +86,34 @@ impl Track {
 
     /// Like [`Track::from_decoded`], forwarding `cancel` into parallel resampling so superseded loads abort quickly.
     pub fn from_decoded_cancel(
-        mut d: Decoded,
+        d: Decoded,
         sample_rate: u32,
         bpm: Option<f64>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Track, String> {
+        Self::from_decoded_opts(d, sample_rate, bpm, false, cancel)
+    }
+
+    /// Like [`Track::from_decoded_cancel`], optionally skipping the beat-offset comb search when
+    /// an authoritative library grid is already known, and capping total worker threads to 4.
+    pub fn from_decoded_opts(
+        mut d: Decoded,
+        sample_rate: u32,
+        bpm: Option<f64>,
+        skip_beat_offset: bool,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Track, String> {
         let bpm = bpm.filter(|b| b.is_finite() && *b > 20.0 && *b < 400.0);
         let src = d.sample_rate;
+        let run_grid = bpm.filter(|_| !skip_beat_offset);
+        let src_samples: &[f32] = &d.samples;
         let (samples, waveform, beat_offset) = std::thread::scope(|sc| {
-            let grid = sc.spawn(|| bpm.map(|b| estimate_beat_offset_cancel(&d.samples, src, b, cancel)).unwrap_or(0.0));
-            let wave = sc.spawn(|| waveform_cancel(&d.samples, src, cancel));
+            let grid = run_grid.map(|b| sc.spawn(move || estimate_beat_offset_cancel(src_samples, src, b, cancel)));
+            let wave = sc.spawn(move || waveform_cancel(src_samples, src, cancel));
             // [perf] Already at the engine rate: keep the decoded buffer (no 100 MB copy per track).
-            let samples = (src != sample_rate).then(|| resample_stereo_parallel_cancel(&d.samples, src, sample_rate, cancel));
-            (samples, wave.join().unwrap_or_default(), grid.join().unwrap_or(0.0))
+            let samples = (src != sample_rate).then(|| resample_stereo_parallel_cancel(src_samples, src, sample_rate, cancel));
+            let offset = grid.and_then(|g| g.join().ok()).unwrap_or(0.0);
+            (samples, wave.join().unwrap_or_default(), offset)
         });
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
             return Err("cancelled".into());
@@ -222,8 +237,8 @@ pub fn resample_stereo_parallel_cancel(
     let to_r = (to as u64 / g) as usize;
     let total_groups = expected_out_frames / to_r;
     let workers = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 8))
-        .unwrap_or(4);
+        .map(|n| n.get().clamp(1, 2))
+        .unwrap_or(2);
 
     if workers == 1 || frames < 262_144 || from_r > 4096 || to_r > 4096 || total_groups < workers * 4 {
         resample_slice_into(samples, from, to, 0, expected_out_frames, &mut out, cancel)?;
@@ -442,7 +457,18 @@ pub fn load_track_cancel(
     bpm: Option<f64>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Track, String> {
-    Track::from_decoded_cancel(decode_file_cancel(path, cancel)?, sample_rate, bpm, cancel)
+    load_track_opts(path, sample_rate, bpm, false, cancel)
+}
+
+/// Like [`load_track_cancel`], optionally skipping `estimate_beat_offset` when a library grid exists.
+pub fn load_track_opts(
+    path: &Path,
+    sample_rate: u32,
+    bpm: Option<f64>,
+    skip_beat_offset: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Track, String> {
+    Track::from_decoded_opts(decode_file_cancel(path, cancel)?, sample_rate, bpm, skip_beat_offset, cancel)
 }
 
 /// Per-bin [low, mid, high] peak magnitudes, 150 bins per second, as u8.
@@ -472,8 +498,8 @@ pub fn waveform_cancel(
     out.resize(out_len, 0u8);
 
     let workers = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 8))
-        .unwrap_or(4);
+        .map(|n| n.get().clamp(1, 2))
+        .unwrap_or(2);
     if workers == 1 || frames < 262_144 || nbins < workers * 16 {
         waveform_slice_into(samples, frames, sr, bin, 0, nbins, &mut out, cancel);
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -578,8 +604,8 @@ pub fn estimate_beat_offset_cancel(
     let mut low_e = vec![0f32; nh];
     let mut all_e = vec![0f32; nh];
     let workers = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(1, 8))
-        .unwrap_or(4);
+        .map(|n| n.get().clamp(1, 2))
+        .unwrap_or(2);
 
     if workers == 1 || nh < 2048 {
         beat_energy_slice(samples, sr, hop, 0, &mut low_e, &mut all_e, cancel);

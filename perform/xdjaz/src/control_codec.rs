@@ -38,6 +38,9 @@ const SLIP: BitField = BitField::new(4, 0x01, 0);
 const PLAY_PAUSED: BitField = BitField::new(4, 0x02, 1);
 const PLAY_CUED: BitField = BitField::new(4, 0x04, 2);
 
+const AUTO_CUE: BitField = BitField::new(5, 0x04, 2);
+const JOG_TOUCH: BitField = BitField::new(5, 0x10, 4);
+
 const MASTER_TEMPO: BitField = BitField::new(6, 0x04, 2);
 const TEMPO_RANGE: BitField = BitField::new(6, 0x70, 4);
 
@@ -62,6 +65,7 @@ const EFF_HUNDREDTHS_HI: BitField = BitField::new(50, 0xF0, 4);
 const ORIG_HUNDREDTHS: BitField = BitField::new(51, 0xF0, 4);
 
 const DECK_FLAG_59: BitField = BitField::new(59, 0xFF, 0);
+const JOG_CUE_COLOR: BitField = BitField::new(60, 0xFF, 0);
 const KEY_CODE: BitField = BitField::new(62, 0xFF, 0);
 const KEY_SHIFT: BitField = BitField::new(63, 0xFF, 0);
 
@@ -76,6 +80,7 @@ const SLIP_MS_RANGE: core::ops::Range<usize> = 37..41;
 const EFF_BPM_B_RANGE: core::ops::Range<usize> = 42..44;
 const SENTINEL_44_RANGE: core::ops::Range<usize> = 44..48;
 const ORIG_BPM_RANGE: core::ops::Range<usize> = 48..50;
+const JOG_FL_CUE_MS_RANGE: core::ops::Range<usize> = 56..59;
 
 const LOADED_TAG_VALUE: u8 = 0xB2;
 const LOOP_LOADED_TAG_VALUE: u8 = 0xB4;
@@ -85,6 +90,9 @@ const KEY_SHIFT_BIAS: i16 = 13;
 pub(crate) fn encode_deck(blk: &mut [u8; DECK_BLOCK_LEN], d: &DeckState) {
     blk[4] = 0x00;
     SLIP.write(blk, d.slip as u8);
+    blk[5] = 0x00;
+    AUTO_CUE.write(blk, d.auto_cue as u8);
+    JOG_TOUCH.write(blk, d.jog_touch as u8);
     TEMPO_RANGE.write(blk, d.tempo_range as u8);
     MASTER_TEMPO.write(blk, d.master_tempo as u8);
     blk[7] = 0x00;
@@ -146,14 +154,22 @@ pub(crate) fn encode_deck(blk: &mut [u8; DECK_BLOCK_LEN], d: &DeckState) {
     }
 
     if let Some(ms) = d.cue_ms {
-        blk[CUE_MS_RANGE].copy_from_slice(&u24_le(ms));
+        let b = u24_le(ms);
+        blk[CUE_MS_RANGE].copy_from_slice(&b);
+        blk[JOG_FL_CUE_MS_RANGE].copy_from_slice(&b);
+        DECK_FLAG_59.write(blk, if d.cue_kind != 0 { d.cue_kind.min(3) } else { 1 });
+        JOG_CUE_COLOR.write(blk, d.cue_color.min(0x40));
+    } else {
+        blk[CUE_MS_RANGE].copy_from_slice(&[0; 3]);
+        blk[JOG_FL_CUE_MS_RANGE].copy_from_slice(&[0; 3]);
+        DECK_FLAG_59.write(blk, 0);
+        JOG_CUE_COLOR.write(blk, 0);
     }
     if let Some(ms) = d.slip_ms {
         blk[SLIP_MS_RANGE].copy_from_slice(&time_bytes(ms as i64));
     }
 
     blk[SENTINEL_44_RANGE].copy_from_slice(&[0xff; 4]);
-    DECK_FLAG_59.write(blk, 0x01);
     KEY_CODE.write(blk, d.key.map(|k| k.code()).unwrap_or(0));
     KEY_SHIFT.write(blk, (KEY_SHIFT_BIAS + d.key_shift.clamp(-12, 12) as i16) as u8);
 }
@@ -167,6 +183,8 @@ pub fn decode_control_deck(report: &[u8], deck_1_based: u8) -> Option<DeckState>
     let blk = report.get(o..o + DECK_BLOCK_LEN)?;
 
     let loaded = LOOP_LOADED_TAG.read(blk) != 0;
+    let auto_cue = AUTO_CUE.read(blk) != 0;
+    let jog_touch = JOG_TOUCH.read(blk) != 0;
     let tempo_range = TempoRange::from_code(TEMPO_RANGE.read(blk));
     let tempo_pct = i16::from_le_bytes([blk[TEMPO_PCT_RANGE.start], blk[TEMPO_PCT_RANGE.start + 1]]) as f32 / 100.0;
     let master_tempo = MASTER_TEMPO.read(blk) != 0;
@@ -188,6 +206,8 @@ pub fn decode_control_deck(report: &[u8], deck_1_based: u8) -> Option<DeckState>
             quantize,
             key_sync,
             slip,
+            auto_cue,
+            jog_touch,
             ..Default::default()
         });
     }
@@ -219,7 +239,9 @@ pub fn decode_control_deck(report: &[u8], deck_1_based: u8) -> Option<DeckState>
     };
 
     let cue_raw = decode_u24_le([blk[34], blk[35], blk[36]]);
-    let cue_ms = (cue_raw != 0).then_some(cue_raw);
+    let cue_kind = DECK_FLAG_59.read(blk);
+    let cue_color = JOG_CUE_COLOR.read(blk);
+    let cue_ms = (cue_kind != 0 || cue_raw != 0).then_some(cue_raw);
 
     let slip_bytes = [blk[37], blk[38], blk[39], blk[40]];
     let slip_ms = if slip_bytes != [0, 0, 0, 0] {
@@ -251,6 +273,10 @@ pub fn decode_control_deck(report: &[u8], deck_1_based: u8) -> Option<DeckState>
         slip_active,
         slip_ms,
         cue_ms,
+        cue_kind,
+        cue_color,
+        jog_touch,
+        auto_cue,
         loop_active,
         loop_in_ms,
         loop_out_ms,
@@ -294,7 +320,9 @@ mod tests {
             let loop_active = idx % 2 == 0;
             let loop_beats = if loop_active { 4.0 } else { 0.0 };
             let slip = idx % 3 != 0;
-            let cue_ms = Some(1250 + idx as u32 * 500);
+            let cue_ms = if idx == 0 { Some(0) } else if idx == 1 { None } else { Some(1250 + idx as u32 * 500) };
+            let cue_kind = if cue_ms.is_some() { if idx % 2 == 0 { 1 } else { 3 } } else { 0 };
+            let cue_color = if cue_kind == 3 { 0x2e } else { 0 };
             let slip_ms = slip.then_some(4000 + idx as u32 * 250);
 
             let input = DeckState {
@@ -317,6 +345,10 @@ mod tests {
                 slip_active: slip && (idx % 2 == 0),
                 slip_ms,
                 cue_ms,
+                cue_kind,
+                cue_color,
+                jog_touch: idx % 2 == 1,
+                auto_cue: idx % 3 == 1,
                 loop_active,
                 loop_in_ms: loop_active.then_some(8_000 + idx as u32 * 100),
                 loop_out_ms: loop_active.then_some(10_000 + idx as u32 * 100),
@@ -348,6 +380,10 @@ mod tests {
             assert_eq!(got.slip_active, input.slip_active);
             assert_eq!(got.slip_ms, input.slip_ms);
             assert_eq!(got.cue_ms, input.cue_ms);
+            assert_eq!(got.cue_kind, input.cue_kind);
+            assert_eq!(got.cue_color, input.cue_color);
+            assert_eq!(got.jog_touch, input.jog_touch);
+            assert_eq!(got.auto_cue, input.auto_cue);
             assert_eq!(got.loop_active, input.loop_active);
             assert_eq!(got.loop_in_ms, input.loop_in_ms);
             assert_eq!(got.loop_out_ms, input.loop_out_ms);

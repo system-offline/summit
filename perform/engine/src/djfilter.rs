@@ -531,6 +531,11 @@ impl DjFilter {
         (self.hp[0].ic1, self.hp[0].ic2) = a[1];
         (self.lp[1].ic1, self.lp[1].ic2) = b[0];
         (self.hp[1].ic1, self.hp[1].ic2) = b[1];
+        let poisoned = self.env.iter().any(|z| !z.is_finite())
+            || self.lp.iter().chain(&self.hp).any(|f| !f.ic1.iter().chain(&f.ic2).all(|z| z.is_finite()));
+        if poisoned {
+            self.settle();
+        }
         // Bite: what the resonance made is driven (the peak rounds off into harmonics and never gets past the drive).
         if !off && (voice.bite > 0.0 || was.bite > 0.0) {
             for (f, (fr, w)) in x.chunks_exact_mut(2).zip(&wet).enumerate() {

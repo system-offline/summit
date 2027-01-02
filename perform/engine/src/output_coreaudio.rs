@@ -916,17 +916,23 @@ fn io_proc_inner(
                     let n = (frames - done).min(MAXF);
                     let out = &mut tmp[..2 * n];
                     match guard.as_deref_mut() {
-                        Some(c) => match rs.as_mut() {
-                            Some(r) => r.fill(out, |b| c.render(b)),
-                            None => {
-                                if done == 0 {
-                                    if let Some(t) = host_s {
-                                        c.set_host_time(t);
-                                    }
+                        Some(c) => {
+                            if done == 0 {
+                                if let Some(t) = host_s {
+                                    c.set_host_time(t);
                                 }
-                                c.render(out);
                             }
-                        },
+                            match rs.as_mut() {
+                                Some(r) => {
+                                    let extra = r.delay_seconds();
+                                    if let Some(lat) = latency_s {
+                                        c.set_device_latency(Some(lat + extra));
+                                    }
+                                    r.fill(out, |b| c.render(b));
+                                }
+                                None => c.render(out),
+                            }
+                        }
                         None => out.fill(0.0),
                     }
                     let safe = &mut ctx.safe_buf[..2 * n];
@@ -947,16 +953,18 @@ fn io_proc_inner(
                 while done < frames {
                     let n = (frames - done).min(MAXF);
                     let q = &mut quad[..4 * n];
-                    let resampling = rs.is_some();
+                    if let (Some(r), Some(c), Some(lat)) = (rs.as_ref(), guard.as_deref_mut(), latency_s) {
+                        c.set_device_latency(Some(lat + r.delay_seconds()));
+                    }
+                    if done == 0 {
+                        if let (Some(t), Some(c)) = (host_s, guard.as_deref_mut()) {
+                            c.set_host_time(t);
+                        }
+                    }
                     let mut render = |b: &mut [f32]| {
                         let m = b.len() / 4;
                         match guard.as_deref_mut() {
                             Some(c) => {
-                                if !resampling && done == 0 {
-                                    if let Some(t) = host_s {
-                                        c.set_host_time(t);
-                                    }
-                                }
                                 c.render_split(&mut ph[..2 * m], &mut ms[..2 * m]);
                                 crate::output::interleave_quad(b, &ph[..2 * m], &ms[..2 * m]);
                             }
@@ -1005,12 +1013,15 @@ fn io_proc_inner(
                 while done < frames {
                     let n = (frames - done).min(MAXF);
                     let q = &mut quad[..w * n];
-                    if rs.is_none() && done == 0 {
+                    if done == 0 {
                         if let Some(c) = guard.as_deref_mut() {
                             if let Some(t) = host_s {
                                 c.set_host_time(t);
                             }
                         }
+                    }
+                    if let (Some(r), Some(c), Some(lat)) = (rs.as_ref(), guard.as_deref_mut(), latency_s) {
+                        c.set_device_latency(Some(lat + r.delay_seconds()));
                     }
                     let mut render_stems = |b: &mut [f32]| {
                         let m = b.len() / w;

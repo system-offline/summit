@@ -23,13 +23,15 @@ const MAX_TEMPO: f64 = 4.0;
 /// Fastest platter speed a scratch or backspin can reach (× normal).
 pub const MAX_SCRATCH: f64 = 16.0;
 /// Burst-aware jog velocity observer and free-spin backspin constants.
+/// Window stays ~3x the XDJ-AZ USB MIDI burst interval (~7.2–8.0 ms) to suppress 139 Hz FM ripple,
+/// while reversal tau stays snappy (4 ms) for scratching.
 const BURST_COALESCE_S: f64 = 0.0015;
 const BURST_WINDOW_S: f64 = 0.022;
 const BURST_GRACE_S: f64 = 0.012;
-const VEL_TAU_STEADY_S: f64 = 0.018;
-const VEL_TAU_REV_S: f64 = 0.007;
+const VEL_TAU_STEADY_S: f64 = 0.014;
+const VEL_TAU_REV_S: f64 = 0.004;
 const VEL_TAU_DECAY_S: f64 = 0.012;
-const SCRATCH_VEL_TAU_S: f64 = 0.006;
+const SCRATCH_VEL_TAU_S: f64 = 0.005;
 const POS_CORR_TAU_S: f64 = 0.050;
 const BACKSPIN_RELEASE_THRESH: f64 = -0.8;
 const BACKSPIN_TICK_GRACE_S: f64 = 0.025;
@@ -207,14 +209,14 @@ pub struct Deck {
     /// That track could not be decoded: this one goes as soon as it doesn't play.
     unload_at_rest: bool,
     /// Old tracks waiting to be handed back to a non-real-time thread for dropping.
-    pub garbage: [Option<Arc<Track>>; 2],
+    pub garbage: [Option<Arc<Track>>; 4],
     /// [sync] The track's static/dynamic grids (`Msg::Grids`), ones waiting for a pending load,
     /// and replaced sets waiting to be freed off the audio thread.
     pub grids: Option<Arc<GridSet>>,
     pub pending_grids: Option<(u64, Arc<GridSet>)>,
     /// Stems that came while their track still waits for the one before to fall silent (their keeper holds them too).
     pub pending_stems: Option<(u64, Arc<crate::stems::StemSet>)>,
-    pub grid_garbage: [Option<Arc<GridSet>>; 2],
+    pub grid_garbage: [Option<Arc<GridSet>>; 4],
     /// [sync] Which grid this deck plays, loops, jumps, quantizes and syncs to.
     pub grid_mode: GridMode,
     /// [sync] Driven by the sync loop: the varispeed follows `rate` without the pitch glide (the
@@ -258,6 +260,7 @@ pub struct Deck {
     /// Crossfade from an old read position after a seam (loop wrap / jump): frames left, length.
     xf_pos: f64,
     xf_left: usize,
+    xf_total: usize,
     xf_len: usize,
     /// A loop's end passed during a splice: how far past it the way back is still open (frames).
     wrap_late: f64,
@@ -741,11 +744,11 @@ impl Deck {
             pending_resync: false,
             leaving: false,
             unload_at_rest: false,
-            garbage: [None, None],
+            garbage: [None, None, None, None],
             grids: None,
             pending_grids: None,
             pending_stems: None,
-            grid_garbage: [None, None],
+            grid_garbage: [None, None, None, None],
             grid_mode: GridMode::Static,
             sync_drive: false,
             rate: 1.0,
@@ -798,6 +801,7 @@ impl Deck {
             key_rd: Phases::new(),
             xf_pos: 0.0,
             xf_left: 0,
+            xf_total: 0,
             wrap_late: 0.0,
             xf_len: ((SEAM_XFADE_MS * 0.001 * sample_rate as f64) as usize).max(1),
             cue_point: 0.0,
@@ -1340,6 +1344,14 @@ impl Deck {
         // Both slots full (should not happen: the core empties them every block). Leak rather
         // than free memory on the audio thread.
         std::mem::forget(t);
+    }
+
+    /// Recompute `lean_db` / `auto_db` when output limiter or external-mixer routing changes.
+    pub fn refresh_auto_gain(&mut self) {
+        let Some(t) = &self.track else { return };
+        self.lean_db = if self.auto_gain && self.limiter_behind { t.gain_over_db } else { 0.0 };
+        self.auto_db = if self.auto_gain { t.gain_db + self.lean_db } else { 0.0 };
+        self.gain_s.target = crate::dsp::trim_gain(self.auto_db, self.trim_db);
     }
 
     fn apply_pending(&mut self) {
@@ -2079,12 +2091,15 @@ impl Deck {
         } else if !down && self.is_scratching() {
             let release_vel = self.vel.min(self.recent_backspin_vel());
             if release_vel < BACKSPIN_RELEASE_THRESH {
-                // Release during a fast backward spin: free-spin backspin preserving velocity & ring.
+                // Seed velocity from the actual flick so block 1 never aborts a quick backspin.
                 self.motion = PlatterMotion::Backspin;
                 self.running = true;
                 self.touch_residual = 0.0;
                 self.bend = 0.0;
-                self.scratch_vel = self.vel;
+                self.vel = release_vel;
+                self.vel_prev = release_vel;
+                self.est_vel = release_vel;
+                self.scratch_vel = release_vel;
             } else {
                 // Let go: the motor pulls the platter from wherever the hand left it.
                 self.vel = if self.running { self.scratch_vel } else { 0.0 };
@@ -2614,9 +2629,9 @@ impl Deck {
                     self.jump(h);
                 } else if self.is_playing() && self.quantize && !self.is_scratching() && !self.reverse {
                     // Quantized Hot Cue trigger while playing: snap to 1/4-beat grid cleanly.
-                    // Slightly early (< 1/8 beat before next 1/4-beat grid tick): schedule jump at grid tick.
-                    // Slightly late (< 1/8 beat after last 1/4-beat grid tick): jump immediately preserving beat phase.
+                    // Preserve slip shadow when Slip mode is active so pad release returns to it.
                     self.quant_hotcue = None;
+                    let engage_slip = self.slip && !self.slip_borrowed;
                     if let Some(g) = self.grid() {
                         let cur_p = self.target_pos();
                         let cur_beat = g.beat_at(cur_p);
@@ -2626,20 +2641,40 @@ impl Deck {
                         if err_beats < -1e-4 {
                             let fire_at = g.frame_at(nearest_q).clamp(0.0, self.frames());
                             if fire_at > cur_p + 0.5 && self.loop_.is_none_or(|(_, le)| fire_at < le) {
+                                if engage_slip {
+                                    self.slip_begin();
+                                    self.slip_hotcue = Some(index);
+                                }
                                 self.quant_hotcue = Some((fire_at, h));
                                 return;
+                            }
+                            if engage_slip {
+                                self.slip_begin();
+                                self.slip_hotcue = Some(index);
                             }
                             self.leave_loop_for(h);
                             self.jump(h);
                         } else if err_beats > 1e-4 {
+                            if engage_slip {
+                                self.slip_begin();
+                                self.slip_hotcue = Some(index);
+                            }
                             let target = self.beats_from(h, err_beats).clamp(0.0, self.frames());
                             self.leave_loop_for(target);
                             self.jump(target);
                         } else {
+                            if engage_slip {
+                                self.slip_begin();
+                                self.slip_hotcue = Some(index);
+                            }
                             self.leave_loop_for(h);
                             self.jump(h);
                         }
                     } else {
+                        if engage_slip {
+                            self.slip_begin();
+                            self.slip_hotcue = Some(index);
+                        }
                         self.leave_loop_for(h);
                         self.jump(h);
                     }
@@ -3018,7 +3053,14 @@ impl Deck {
         let set = if self.stems.active() { self.stems.set.as_deref() } else { None };
         let co = self.stems.coefs();
         for f in 0..self.xf_len {
-            let p = self.pos + f as f64 * self.vel;
+            let mut p = self.pos + f as f64 * self.vel;
+            if let Some((ls, le)) = self.loop_ {
+                if self.vel > 0.0 && self.pos < le && p >= le {
+                    p = wrap_into(p, ls, le);
+                } else if self.vel < 0.0 && self.pos >= ls && p < ls {
+                    p = wrap_into(p, ls, le);
+                }
+            }
             let y = match set {
                 Some(st) => crate::stems::read(&self.sinc, &track.samples, st, &co, track.frames, p, self.vel, &mut self.taps),
                 None => interp::read(&self.sinc, &track.samples, track.frames, p, self.vel, &mut self.taps),
@@ -3081,10 +3123,21 @@ impl Deck {
                 self.scratch_target += -max_lag - err;
             }
             let pred = self.scratch_target + pred_off;
-            let pos_corr = (pred - self.pos) / (POS_CORR_TAU_S * self.sr);
-            let want_vel = (self.est_vel + pos_corr).clamp(-MAX_SCRATCH, MAX_SCRATCH);
-            let k = 1.0 - (-dt / SCRATCH_VEL_TAU_S).exp();
-            self.scratch_vel += (want_vel - self.scratch_vel) * k;
+            if !self.has_burst && self.touch_residual == 0.0 {
+                // Holding the platter still (instant vinyl.touch == 0): decay monotonically to 0
+                // without spring-back overshoot or reverse velocity.
+                let k = 1.0 - (-dt / SCRATCH_VEL_TAU_S).exp();
+                self.scratch_vel *= 1.0 - k;
+                if self.scratch_vel.abs() < 1e-4 {
+                    self.scratch_vel = 0.0;
+                    self.scratch_target = self.pos;
+                }
+            } else {
+                let pos_corr = (pred - self.pos) / (POS_CORR_TAU_S * self.sr);
+                let want_vel = (self.est_vel + pos_corr).clamp(-MAX_SCRATCH, MAX_SCRATCH);
+                let k = 1.0 - (-dt / SCRATCH_VEL_TAU_S).exp();
+                self.scratch_vel += (want_vel - self.scratch_vel) * k;
+            }
             self.vel = if self.running { self.scratch_vel } else { 0.0 };
             return;
         }
@@ -3174,7 +3227,12 @@ impl Deck {
         }
         self.wrap_late = 0.0;
         self.xf_pos = old_pos;
-        self.xf_left = self.xf_len;
+        let max_len = self
+            .loop_
+            .map(|(ls, le)| ((le - ls) * 0.5).floor().max(4.0) as usize)
+            .unwrap_or(self.xf_len);
+        self.xf_left = self.xf_len.min(max_len);
+        self.xf_total = self.xf_left;
     }
 
     fn tempo(&self) -> f64 {
@@ -3305,7 +3363,6 @@ impl Deck {
         let lset = if lanes { self.stems.set.clone() } else { None };
         let (v0, v1) = (self.vel_prev, self.vel);
         let mut ended = false;
-        let xl = self.xf_len as f32;
         for f in 0..m {
             // Speed changes smoothly inside the block (no per-block steps in pitch).
             let step = if self.legacy_interp { v1 } else { v0 + (v1 - v0) * (f + 1) as f64 / m as f64 };
@@ -3321,6 +3378,7 @@ impl Deck {
                 };
                 if self.xf_left > 0 {
                     let old = interp::read_stems_raw(&self.sinc, s, st, frames, self.xf_pos, step, &mut self.taps);
+                    let xl = self.xf_total.max(1) as f32;
                     let gx = 1.0 - self.xf_left as f32 / xl;
                     let gx = 0.5 - 0.5 * (std::f32::consts::PI * gx).cos();
                     for k in 0..4 {
@@ -3386,7 +3444,7 @@ impl Deck {
                     Some(st) => interp::read_stems(&self.sinc, s, st, &co, frames, self.xf_pos, step, &mut self.taps),
                     None => interp::read(&self.sinc, s, frames, self.xf_pos, step, &mut self.taps),
                 };
-                let g = 1.0 - self.xf_left as f32 / xl;
+                let g = 1.0 - self.xf_left as f32 / self.xf_total.max(1) as f32;
                 let g = 0.5 - 0.5 * (std::f32::consts::PI * g).cos();
                 y = [old[0] + (y[0] - old[0]) * g, old[1] + (y[1] - old[1]) * g];
                 self.xf_pos += step;
@@ -3424,6 +3482,24 @@ impl Deck {
                     self.pos += le - ls;
                     self.scratch_target += le - ls;
                     self.start_xfade(old);
+                }
+            }
+            if self.in_backspin() && step < 0.0 {
+                // Pre-ramp smoothly over the last 32 samples before pos == 0 so crossing at f == 0 never clicks.
+                let ramp_frames = 32.0 * (-step).max(1.0);
+                if self.pos < ramp_frames {
+                    let u = (self.pos / ramp_frames).clamp(0.0, 1.0) as f32;
+                    let g = 0.5 - 0.5 * (std::f32::consts::PI * u).cos();
+                    chunk[2 * f] *= g;
+                    chunk[2 * f + 1] *= g;
+                    if lanes {
+                        for k in 0..crate::fx::LANES {
+                            if self.lane_mask[k] != 0 {
+                                self.lane_buf[k][2 * f] *= g;
+                                self.lane_buf[k][2 * f + 1] *= g;
+                            }
+                        }
+                    }
                 }
             }
             if self.pos >= ff {
@@ -4619,6 +4695,7 @@ impl Deck {
             master_blocker: -1,
             has_last_loop: self.last_loop.is_some(),
             stutter_count: self.stutter_count,
+            damaged_s: t.map(|t| t.damaged as f32).unwrap_or(0.0),
         }
     }
 }

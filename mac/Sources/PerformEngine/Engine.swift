@@ -98,19 +98,16 @@ public final class Engine: @unchecked Sendable {
     /// `.loading` until `snapshot().deck(deck).loadGen == gen` with status `.ready` / `.error`.
     /// The file is opened read-only. `bpm` nil = unknown (loops assume 120, no sync phase).
     @discardableResult
-    public func startLoad(deck: Int, path: String, bpm: Double? = nil, lufs: Double? = nil, truePeakDb: Double? = nil) throws -> UInt64 {
+    public func startLoad(deck: Int, path: String, bpm: Double? = nil, lufs: Double? = nil, truePeakDb: Double? = nil, hasGrid: Bool = false) throws -> UInt64 {
         var gen: UInt64 = 0
-        let r = pe_load_levelled(h, Int32(deck), path, bpm ?? .nan, lufs ?? .nan, truePeakDb ?? .nan, &gen)
+        let r = pe_load_levelled_v2(h, Int32(deck), path, bpm ?? .nan, lufs ?? .nan, truePeakDb ?? .nan, hasGrid, &gen)
         if r != PE_OK { throw EngineError.last(r) }
         return gen
     }
 
-    /// Load and wait until the track is decoded and live on the deck (~0.3–0.5 s for a 6-minute
-    /// track). Throws `EngineError.loadFailed` with the decoder's message, or `.superseded` if
-    /// another load or an eject replaced this one first.
+    /// Wait for an already-started load `gen` on `deck` to reach `.ready` (returns its frame).
     @discardableResult
-    public func load(deck: Int, path: String, bpm: Double? = nil, lufs: Double? = nil, truePeakDb: Double? = nil, timeout: Duration = .seconds(60)) async throws -> DeckFrame {
-        let gen = try startLoad(deck: deck, path: path, bpm: bpm, lufs: lufs, truePeakDb: truePeakDb)
+    public func waitForLoad(deck: Int, gen: UInt64, path: String, timeout: Duration = .seconds(60)) async throws -> DeckFrame {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
         while true {
@@ -120,15 +117,22 @@ public final class Engine: @unchecked Sendable {
                 switch d.status {
                 case .ready: return d
                 case .error:
-                    let msg = (try? state().decks).flatMap { $0.indices.contains(deck) ? $0[deck].error : nil }   // [crashaudit] no trap on a short deck list
+                    let msg = (try? state().decks).flatMap { $0.indices.contains(deck) ? $0[deck].error : nil }
                     throw EngineError.loadFailed(msg ?? "could not load \(path)")
                 case .empty: throw EngineError.superseded
                 case .loading: break
                 }
             }
             if clock.now >= deadline { throw EngineError.loadFailed("timed out loading \(path)") }
-            try await Task.sleep(for: .milliseconds(4))
+            try await Task.sleep(for: .milliseconds(1))
         }
+    }
+
+    /// Load and wait until the track is decoded and live on the deck.
+    @discardableResult
+    public func load(deck: Int, path: String, bpm: Double? = nil, lufs: Double? = nil, truePeakDb: Double? = nil, hasGrid: Bool = false, timeout: Duration = .seconds(60)) async throws -> DeckFrame {
+        let gen = try startLoad(deck: deck, path: path, bpm: bpm, lufs: lufs, truePeakDb: truePeakDb, hasGrid: hasGrid)
+        return try await waitForLoad(deck: deck, gen: gen, path: path, timeout: timeout)
     }
 
     /// [sync] The track's static and dynamic grids for load `gen` (JSON from the library's

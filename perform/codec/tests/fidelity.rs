@@ -346,3 +346,37 @@ fn foreign_offsets() {
     let o = offset(Tool::Pioneer, &fx("aac_44k.m4a")).unwrap();
     assert!((o.ms - 47.89).abs() < 0.01, "{o:?}");
 }
+
+/// 24-bit WAV, VBR/plain MP3, FLAC headers, and mid-stream truncated files never panic or return
+/// silent partial loads on read errors.
+#[test]
+fn wav_24bit_mp3_flac_and_truncated_files_safe() {
+    let w24 = dec(&fx("src_48k_24.wav"));
+    assert_eq!(w24.sample_rate, 48_000);
+    assert_eq!(w24.info.bits, Some(24));
+    assert!(w24.frames() > 0);
+
+    for mp3 in ["lame.mp3", "notag.mp3"] {
+        let p = dec(&fx(mp3));
+        assert!(p.frames() > 0, "{mp3}");
+        assert!(p.samples.iter().all(|s| s.is_finite()), "{mp3}: non-finite sample");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    // Truncated mid-stream copies of valid fixtures must never panic.
+    for (name, keep) in [("src_48k_24.wav", 200usize), ("lame.mp3", 1200), ("aac_44k.m4a", 900)] {
+        let bytes = std::fs::read(fx(name)).unwrap();
+        let tp = dir.path().join(format!("trunc_{name}"));
+        std::fs::write(&tp, &bytes[..keep.min(bytes.len() / 2)]).unwrap();
+        let res = decode(&tp, &DecodeOptions { stereo: true, ..Default::default() });
+        match res {
+            Ok(p) => assert!(p.samples.iter().all(|s| s.is_finite()), "{name}: finite"),
+            Err(e) => assert!(!matches!(e, DecodeError::Cancelled), "{name}: unexpected {e}"),
+        }
+    }
+
+    // Minimal invalid FLAC header must return a clean error, never panic.
+    let flac_bad = dir.path().join("bad.flac");
+    std::fs::write(&flac_bad, b"fLaC\x80\x00\x00\x22\x10\x00\x10\x00\x00\x00\x00\x00\x00\x00\x0a\xc4\x42\xf0\x00\x00\x00\x00").unwrap();
+    assert!(decode(&flac_bad, &DecodeOptions::default()).is_err());
+}

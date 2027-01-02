@@ -112,39 +112,25 @@ impl MidiOut {
     }
 
     pub fn send(&self, bytes: &[u8]) -> Result<(), Error> {
+        self.send_inner(bytes, true)
+    }
+
+    /// Send all messages without the 2 ms inter-message sleep (used for clean shutdown clear).
+    pub fn send_now_unpaced(&self, bytes: &[u8]) -> Result<(), Error> {
+        self.send_inner(bytes, false)
+    }
+
+    fn send_inner(&self, bytes: &[u8], paced: bool) -> Result<(), Error> {
         if bytes.is_empty() {
             return Ok(());
-        }
-        // Keep SysEx intact in a single MIDIPacket (keep-alive, state dump).
-        if bytes[0] == 0xF0 {
-            return self.send_single(bytes);
         }
         let msgs = split_midi_messages(bytes);
         if msgs.is_empty() {
             return Ok(());
         }
-        // Pioneer USB-MIDI overflows its RX FIFO on multi-message LED bursts; send one message per
-        // MIDIPacket paced at XDJ-AZ.midi.csv's MidiOutInterval (2 ms).
-        const BATCH: usize = 1;
-        let chunks: Vec<&[&[u8]]> = msgs.chunks(BATCH).collect();
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let total_bytes: usize = chunk.iter().map(|m| m.len()).sum();
-            let mut buf = vec![0u8; total_bytes + chunk.len() * 16 + 64];
-            unsafe {
-                let pl = buf.as_mut_ptr() as *mut MIDIPacketList;
-                let mut cur = MIDIPacketListInit(pl);
-                for m in *chunk {
-                    cur = MIDIPacketListAdd(pl, buf.len(), cur, 0, m.len(), m.as_ptr());
-                    if cur.is_null() {
-                        return Err(Error::Io(-1));
-                    }
-                }
-                let r = MIDISend(self.port, self.dest, pl);
-                if r != 0 {
-                    return Err(Error::Io(r));
-                }
-            }
-            if idx + 1 < chunks.len() {
+        for (idx, m) in msgs.iter().enumerate() {
+            self.send_single(m)?;
+            if paced && idx + 1 < msgs.len() && m[0] != 0xF0 {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         }
@@ -152,7 +138,18 @@ impl MidiOut {
     }
 
     fn send_single(&self, bytes: &[u8]) -> Result<(), Error> {
-        let mut buf = vec![0u8; bytes.len() + 64];
+        #[repr(C, align(8))]
+        struct Aligned([u8; 128]);
+        let mut stack = Aligned([0u8; 128]);
+        let mut heap: Vec<u64> = Vec::new();
+        let need = bytes.len() + 64;
+        let buf: &mut [u8] = if need <= stack.0.len() {
+            &mut stack.0[..need]
+        } else {
+            let words = need.div_ceil(8);
+            heap.resize(words, 0);
+            unsafe { std::slice::from_raw_parts_mut(heap.as_mut_ptr() as *mut u8, words * 8) }
+        };
         unsafe {
             let pl = buf.as_mut_ptr() as *mut MIDIPacketList;
             let cur = MIDIPacketListInit(pl);

@@ -191,7 +191,7 @@ pub(crate) struct Inner {
     decode_slots: Arc<(Mutex<usize>, std::sync::Condvar)>,
 }
 
-const MAX_CONCURRENT_DECODES: usize = 2;
+const MAX_CONCURRENT_DECODES: usize = 4;
 
 struct DecodeSlotGuard {
     slots: Arc<(Mutex<usize>, std::sync::Condvar)>,
@@ -590,6 +590,11 @@ impl Engine {
     /// `load_levelled`, with the extra boost a dynamic track gets while the master limiter is on
     /// (`limiter::auto_gain_over_db`).
     pub fn load_levelled_over(&self, deck: u8, path: &str, bpm: Option<f64>, gain_db: f64, over_db: f64) -> Result<u64, String> {
+        self.load_levelled_opts(deck, path, bpm, gain_db, over_db, false)
+    }
+
+    /// `load_levelled_over`, optionally skipping `estimate_beat_offset` when an authoritative grid is ready.
+    pub fn load_levelled_opts(&self, deck: u8, path: &str, bpm: Option<f64>, gain_db: f64, over_db: f64, has_grid: bool) -> Result<u64, String> {
         if deck as usize >= crate::command::DECKS {
             return Err(format!("deck must be 0..3, got {deck}"));
         }
@@ -629,7 +634,7 @@ impl Engine {
                     return; // superseded before decode began
                 };
                 let t0 = Instant::now();
-                let res = crate::track::load_track_cancel(&path, inner.sr, bpm, Some(&cancel));
+                let res = crate::track::load_track_opts(&path, inner.sr, bpm, has_grid, Some(&cancel));
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 let mut meta = inner.meta.lock().unwrap_or_else(|e| e.into_inner());
                 let m = &mut meta[deck as usize];
@@ -911,7 +916,79 @@ impl Engine {
     }
 
     pub fn xdjaz_state(&self) -> crate::xdjaz_map::AzState {
-        self.inner.az.state()
+        self.xdjaz_state_filtered(true)
+    }
+
+    /// Return XDJ-AZ state, optionally zeroing fast-moving telemetry fields (`state_hz`,
+    /// `state_jitter_ms`, `recent`) so UI `JSONGate` hits 100% when the telemetry drawer is closed.
+    pub fn xdjaz_state_filtered(&self, include_telemetry: bool) -> crate::xdjaz_map::AzState {
+        let mut st = self.inner.az.state();
+        if !include_telemetry {
+            st.state_hz = 0.0;
+            st.state_jitter_ms = 0.0;
+            st.recent.clear();
+        }
+        st
+    }
+
+    /// Slim 4 Hz status payload without cloning FX state, XDJ-AZ state, or deck paths.
+    pub fn slim_status_json(&self, recent: bool) -> serde_json::Value {
+        let snap = self.inner.snapshot();
+        let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+        let decks: Vec<_> = (0..crate::command::DECKS)
+            .map(|i| {
+                let s = &snap.decks[i];
+                let m = &meta[i];
+                let mut status = m.status;
+                if status == "ready" && s.gen != m.gen {
+                    status = "loading";
+                }
+                let live = s.gen == m.gen && s.loaded;
+                let mem: Vec<f64> = if live { s.memory.iter().copied().filter(|x| !x.is_nan()).collect() } else { Vec::new() };
+                let xf = ["a", "thru", "b"][(s.xf_assign as usize).min(2)];
+                serde_json::json!({
+                    "status": status,
+                    "error": m.error,
+                    "memory_cues": mem,
+                    "crossfader_assign": xf,
+                })
+            })
+            .collect();
+        drop(meta);
+        let (connected, port) = self.midi_connection();
+        let mapper = self.inner.main.runner();
+        let midi = MidiState {
+            connected,
+            port,
+            shift: mapper.shift,
+            vinyl: mapper.vinyl,
+            recent: if recent { mapper.log.iter().cloned().collect() } else { Vec::new() },
+        };
+        drop(mapper);
+        let o = self.inner.output.info.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let output = OutputState {
+            device: o.device,
+            buffer_frames: o.buffer_frames,
+            device_sample_rate: o.device_sample_rate,
+            resampling: o.resampling,
+            switches: o.switches,
+            last_event: o.last_event,
+            error: o.error,
+            buffer_note: o.buffer_note,
+            uid: o.uid,
+            fallback: o.fallback,
+            master_pair: o.master_pair,
+            phones_pair: o.phones_pair,
+            channels: o.channels,
+            load: 0.0,
+            load_max: 0.0,
+        };
+        serde_json::json!({
+            "sample_rate": self.inner.sr,
+            "output": output,
+            "midi": midi,
+            "decks": decks,
+        })
     }
 
     /// Output route: the default device's headphone mix, or external-mixer mode.

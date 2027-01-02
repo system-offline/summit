@@ -33,7 +33,8 @@
 - Shift-match recomputation debounces for `60` ms (`Task.sleep(for: .milliseconds(60))`) in both `PerformBrowser.swift` and `PerformBrowserPaneView.swift` (`ADR-0011`).
 - `DecksFollow` lets the decks switch count immediately while deferring browser `LOAD` column updates by `0.05` s (`0.075` s for `>= 6` decks) so a 2 ⇄ 4 / 6 deck flip does not spike one frame (`ADR-0011`).
 - `searchToList(_:)` polls at `25` ms intervals (up to `40` tries) via `DispatchQueue.main.asyncAfter` while waiting for `appliedQuery == query` and `!state.isComputing` before focusing row 0.
-- `BrowserRowLegibilityDelegate.enhanceVisibleRows(in:)` runs only when `sameRows(rows, rowsShown)` is false, plus per-row inside `rowViewForRow`, avoiding full-table rescans on unrelated deck refreshes.
+- `BrowserRowLegibilityDelegate.enhanceVisibleRows(in:)` runs only when `sameRows(rows, rowsShown)` is false, plus per-row inside `rowViewForRow`, avoiding full-table rescans on unrelated deck refreshes. `BrowserTable` checks buffer pointer equality (`samePtr`) in O(1) before comparing `np.rows != rows`.
+- `PerformBrowserPaneView` uses cached-only `cueNoteSummaryCached` on `@MainActor` and fetches cue notes and `Engine.jogArtwork` off the main thread inside the debounced `60` ms `Task.detached(priority: .userInitiated)` task (`ADR-0011`).
 - `canReorder` is disabled while computing, sorted, filtered by query, or narrowed by `onlyMatches`, `onlyShift`, or `onlyNext`.
 - Filtering uses the shared `TrackFilter` + `TagStore.filter` contract (`ADR-0011`), and popovers obey `FramedPopover` latency rules (`ADR-0005`).
 - `BrowserTable` auto-scroll runs at `1/120` s only during active drag operations.

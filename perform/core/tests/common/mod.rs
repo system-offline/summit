@@ -1,9 +1,9 @@
 #![allow(dead_code)]
 use std::path::Path;
 
-/// A tiny mono 16-bit PCM WAV: `secs` of a sine at `freq` Hz, sample rate 4 kHz (≈ 8 KB per second).
+/// A tiny mono 16-bit PCM WAV: `secs` of a sine at `freq` Hz, sample rate 8 kHz (≈ 16 KB per second).
 pub fn write_wav(path: &Path, secs: f64, freq: f64) {
-    let sr = 4000u32;
+    let sr = 8000u32;
     let n = (secs * sr as f64) as u32;
     let mut b = Vec::with_capacity(44 + n as usize * 2);
     b.extend_from_slice(b"RIFF");

@@ -41,6 +41,7 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
     private var picture: Picture?
     private var link: CADisplayLink?          // main thread (created there, runs on the clock thread)
     @MainActor private weak var linkView: NSView?
+    @MainActor private weak var lastScreen: NSScreen?
     private var paused = false                // under `lock`
     private var runLoop: CFRunLoop?
     private let ready = DispatchSemaphore(value: 0)
@@ -49,6 +50,8 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
     private var work: [WaveLane] = []
     /// Frames drawn by the clock (tests).
     private(set) var frames = 0
+    /// Whether the clock currently holds an active picture (tests).
+    var isActiveForTesting: Bool { lock.lock(); defer { lock.unlock() }; return picture != nil && !paused }
 
     private override init() {
         super.init()
@@ -71,21 +74,23 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
         var p = p
         p.fedAt = CACurrentMediaTime()
         lock.lock()
+        let wasInactive = (picture == nil || paused)
         picture = p
-        let wake = paused
         paused = false
         lock.unlock()
-        if link == nil || linkView?.window == nil {
-            // The first link, or its view left the window (the link follows the view's display, and dies with it).
+        let screen = view.window?.screen
+        if link == nil || linkView !== view || linkView?.window == nil || lastScreen !== screen {
+            // The first link, or its view left/changed windows/displays.
             let old = link
             let l = view.displayLink(target: self, selector: #selector(tick(_:)))
             l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             link = l
             linkView = view
+            lastScreen = screen
             nonisolated(unsafe) let (nl, ol) = (l, old)
             onClock { ol?.invalidate(); nl.add(to: .current, forMode: .default) }
             RuntimeWatchdog.shared.noteDisplayLinkActive("waveclock", active: true)
-        } else if wake, let l = link {
+        } else if wasInactive, let l = link {
             nonisolated(unsafe) let l = l
             onClock { l.isPaused = false }
             RuntimeWatchdog.shared.noteDisplayLinkActive("waveclock", active: true)
@@ -105,12 +110,17 @@ final class PerformWaveClock: NSObject, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Main thread: the main thread draws again (nothing plays, a scratch) or the lanes left the window.
+    /// Main thread: pause immediately so occluded/hidden windows never wedge the watchdog.
     @MainActor
     func release() {
         lock.lock()
         picture = nil
+        paused = true
         lock.unlock()
+        if let l = link {
+            nonisolated(unsafe) let l = l
+            onClock { l.isPaused = true }
+        }
         RuntimeWatchdog.shared.noteDisplayLinkActive("waveclock", active: false)
     }
 

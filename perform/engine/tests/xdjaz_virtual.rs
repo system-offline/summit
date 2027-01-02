@@ -840,3 +840,124 @@ fn virtual_az_4_deck_load_buttons_and_rapid_reload_reemits_hotcue_pads() {
         std::thread::sleep(Duration::from_millis(15));
     }
 }
+
+#[test]
+fn virtual_az_practice_mode_across_reconnect_bn64_and_decks_3_4() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    e.set_xdjaz_practice_mode(true);
+    for d in 0u8..4 {
+        e.load_track(d, Track::from_samples(clicks(126.0 + d as f64, 10.0), SR, Some(126.0 + d as f64)), &format!("p{d}")).unwrap();
+        e.set_track_info(d, TrackInfo { title: format!("Prac {}", d + 1), ..Default::default() }).unwrap();
+    }
+    let mut az = VirtualAzPort::attach(&e).unwrap();
+    assert!(az.wait_live(&e, Duration::from_secs(2)), "virtual session");
+
+    let sim = az.sim.clone();
+    let wait_practice = |blank: bool, label: &str| {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            let l = sim.lock();
+            if let Ok(items) = l.items() {
+                let all_ok = (1u8..=4).all(|dk| {
+                    let bpm_ok = if blank {
+                        l.text(dk, DataId::BpmText).as_deref() == Some("") && l.deck_bpm(dk) == Some(0.0)
+                    } else {
+                        l.text(dk, DataId::BpmText).as_deref().is_some_and(|t| !t.is_empty())
+                            && l.deck_bpm(dk).is_some_and(|b| b > 100.0)
+                    };
+                    let dt_ok = items.get(&(dk, DataId::Detail as u8)).is_some_and(|it| {
+                        let cnt = u32::from_le_bytes(it.payload[..4].try_into().unwrap_or([0; 4]));
+                        if blank { cnt == 0 } else { cnt > 0 }
+                    });
+                    let gr_ok = items.get(&(dk, DataId::Grid as u8)).is_some_and(|it| {
+                        let cnt = u16::from_le_bytes(it.payload[..2].try_into().unwrap_or([0; 2]));
+                        if blank { cnt == 0 } else { cnt > 0 }
+                    });
+                    let ov_ok = items.get(&(dk, DataId::Overview as u8)).is_some_and(|it| it.payload.first() == Some(&0x80));
+                    bpm_ok && dt_ok && gr_ok && ov_ok
+                });
+                if all_ok {
+                    return;
+                }
+            }
+            drop(l);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {label}");
+    };
+
+    wait_practice(true, "initial practice mode on decks 1-4");
+
+    // Send Bn 64 attach on decks 3 and 4; practice mode must remain enforced.
+    Script::new().at(0.0, &[0xB2, 0x64, 0x7F]).at(0.01, &[0xB3, 0x64, 0x7F]).play(&mut az, true, |_| {});
+    std::thread::sleep(Duration::from_millis(1200));
+    wait_practice(true, "practice mode preserved after Bn 64 on decks 3-4");
+
+    // Simulate unplug + reconnect: practice mode must remain enforced across the new session.
+    az.sim.lock().unplugged = true;
+    std::thread::sleep(Duration::from_millis(250));
+    az.sim.lock().unplugged = false;
+    assert!(az.wait_live(&e, Duration::from_secs(3)), "reconnected virtual session");
+    std::thread::sleep(Duration::from_millis(400));
+    wait_practice(true, "practice mode preserved after unplug/reconnect");
+
+    // Disable practice mode: BPM, detail, and grid restore on all 4 decks.
+    e.set_xdjaz_practice_mode(false);
+    wait_practice(false, "practice mode disabled and decks 1-4 restored");
+}
+
+#[test]
+fn virtual_az_emits_play_status_and_beat_notify_sysex() {
+    use perform_engine::Command;
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    e.load_track(0, Track::from_samples(clicks(120.0, 10.0), SR, Some(120.0)), "sysex0").unwrap();
+    e.set_track_info(0, TrackInfo { title: "SysEx".into(), ..Default::default() }).unwrap();
+    let az = VirtualAzPort::attach(&e).unwrap();
+    assert!(az.wait_live(&e, Duration::from_secs(2)), "virtual session");
+    std::thread::sleep(Duration::from_millis(200));
+    let start_idx = az.sim.lock().midi_out.len();
+
+    e.command(Command::Play { deck: 0 }).unwrap();
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut saw_0x31 = false;
+    let mut saw_0x32 = false;
+    let hdr = [0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x04, 0x0B];
+    while Instant::now() < end && (!saw_0x31 || !saw_0x32) {
+        let l = az.sim.lock();
+        for (_, frame) in &l.midi_out[start_idx.min(l.midi_out.len())..] {
+            if frame.len() >= 10 && frame[..8] == hdr {
+                if frame[9] == 0x31 && frame.len() == 25 {
+                    // Verify Q4.20 tempo at 1.0x == 0x100000 (nibbles [1, 0, 0, 0, 0, 0]).
+                    if frame[12..18] == [1, 0, 0, 0, 0, 0] {
+                        saw_0x31 = true;
+                    }
+                } else if frame[9] == 0x32 && frame.len() == 36 {
+                    saw_0x32 = true;
+                }
+            }
+        }
+        drop(l);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(saw_0x31, "expected 25-byte 0x31 play-status SysEx with Q4.20 1.0x tempo during playback");
+    assert!(saw_0x32, "expected 36-byte 0x32 beat-notify SysEx during playback");
+
+    // Ejecting a playing deck must emit 0x31 PlayStatus::Unloaded (0).
+    let eject_idx = az.sim.lock().midi_out.len();
+    e.command(Command::Eject { deck: 0 }).unwrap();
+    let end2 = Instant::now() + Duration::from_secs(2);
+    let mut saw_unloaded = false;
+    while Instant::now() < end2 && !saw_unloaded {
+        let l = az.sim.lock();
+        for (_, frame) in &l.midi_out[eject_idx.min(l.midi_out.len())..] {
+            if frame.len() == 25 && frame[..8] == hdr && frame[9] == 0x31 && frame[10] == 0 && frame[11] == 0 {
+                saw_unloaded = true;
+            }
+        }
+        drop(l);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(saw_unloaded, "expected 0x31 Unloaded SysEx after ejecting deck 1");
+}

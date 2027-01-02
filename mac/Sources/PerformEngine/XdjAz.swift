@@ -98,8 +98,8 @@ extension Engine {
     /// screens and key sync. `artwork` is any image file's data; it's re-encoded as the 240×240
     /// baseline JPEG the jog screens show. Call after `load`/`startLoad`.
     public func setTrackInfo(deck: Int, title: String, artist: String, album: String = "",
-                             key: String?, artwork: Data?) {
-        let jpeg = artwork.flatMap { Engine.jogArtwork($0) } ?? Data()
+                             key: String?, artwork: Data?, preencoded: Bool = false) {
+        let jpeg = preencoded ? (artwork ?? Data()) : (artwork.flatMap { Engine.jogArtwork($0) } ?? Data())
         let code = Int32(Engine.keyCode(key))
         jpeg.withUnsafeBytes { b in
             _ = pe_set_track_info(h, Int32(deck), title, artist, album, code,
@@ -250,10 +250,14 @@ extension Engine {
         pe_xdjaz_set_practice_mode(h, on)
     }
 
-    public func xdjAzState() -> XdjAzState? {
-        guard let p = pe_xdjaz_state_json(h) else { return nil }
+    public func xdjAzState(includeTelemetry: Bool = true) -> XdjAzState? {
+        guard let p = pe_xdjaz_state_json_v2(h, includeTelemetry) else { return nil }
         defer { pe_string_free(p) }
         return JSONGate.decode("xdjaz", p, as: XdjAzState.self)   // [zerocopy] decode on change
+    }
+
+    public func controllerEventsPending() -> Bool {
+        pe_controller_events_pending(h)
     }
 
     /// Output route: nil = the system default (headphone mix); otherwise external-mixer mode on

@@ -180,6 +180,8 @@ public struct DeckFrame: Sendable {
     public var heardRate: Double { raw.heard_rate }
     /// Last decode + analysis time in ms.
     public var loadMs: Double? { raw.load_ms.isNaN ? nil : raw.load_ms }
+    /// Seconds of audio replaced with silence due to decode damage (0 when clean).
+    public var damagedSeconds: Double? { raw.damaged_s > 0 ? Double(raw.damaged_s) : nil }
 
     /// Hot cue `i` (0...7) in seconds, nil when empty. No allocation.
     public func hotcue(_ i: Int) -> Double? {

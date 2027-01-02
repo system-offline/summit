@@ -74,7 +74,7 @@ final class PerformWaveRenderer: @unchecked Sendable {
         if building[deck] == gen { return nil }
         building[deck] = gen
         let dev = self.device
-        DispatchQueue.global(qos: .utility).async { [self] in
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
             let buf = w.withUnsafeBins { Self.tableBuffer(dev, $0) }   // [zerocopy] built in place, bytesNoCopy
             binsLock.lock()
             if building[deck] == gen {

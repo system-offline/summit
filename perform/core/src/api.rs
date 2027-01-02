@@ -610,7 +610,11 @@ pub fn call(core: &Core, method: &str, p: &Value) -> Result<Value> {
         }
         "app.perform_track" => {
             let uid: String = arg(p, "id")?;
-            db.read(|c| compat::perform_track(c, &uid))?
+            let mut v = db.read(|c| compat::perform_track_db_only(c, &uid))?;
+            let path = v["path"].as_str().unwrap_or_default();
+            let exists = !path.is_empty() && std::fs::metadata(path).map(|m| m.is_file()).unwrap_or(false);
+            v["exists"] = json!(exists);
+            v
         }
         "app.perform_sync_grid" => {
             // [sync] {id, mode: "static"|"dynamic"|null}

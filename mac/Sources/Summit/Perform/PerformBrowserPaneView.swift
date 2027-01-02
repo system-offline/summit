@@ -1286,7 +1286,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
 
     /// Format cue labels/notes/count and track comment for the XDJ-AZ `0x3a` album slot;
     /// falls back to `fallbackAlbum` only when no cue notes or comment exist.
-    private static func formatCueNote(coreTrack: CoreTrack?, fallbackAlbum: String) -> String {
+    nonisolated private static func formatCueNote(coreTrack: CoreTrack?, fallbackAlbum: String) -> String {
         guard let ct = coreTrack else { return fallbackAlbum }
         var parts: [String] = []
         let hot = ct.cues.filter { $0.kind == "hot" }.sorted { ($0.slot ?? 99) < ($1.slot ?? 99) }
@@ -1316,14 +1316,11 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         return parts.isEmpty ? fallbackAlbum : parts.joined(separator: " · ")
     }
 
-    private func cueNoteSummary(for track: Track) -> String {
+    private func cueNoteSummaryCached(for track: Track) -> (summary: String, cached: Bool) {
         if let c = azCueNoteCache, c.id == track.id, c.album == track.album {
-            return c.summary
+            return (c.summary, true)
         }
-        let ct = try? app?.core.core?.track(uid: track.id)
-        let summary = Self.formatCueNote(coreTrack: ct, fallbackAlbum: track.album)
-        azCueNoteCache = (id: track.id, album: track.album, summary: summary)
-        return summary
+        return (track.album, false)
     }
 
     /// Push up to 11 rows centered around the selected track, plus detailed metadata and thumbnail
@@ -1359,7 +1356,7 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         let practiceMode = PracticeMode.shared.enabled
         let tagNames = TagsUI.shared.store?.display(selTrack.id).map(\.name) ?? []
         let genre = tagNames.isEmpty ? (model.genres[selTrack.id] ?? "") : tagNames.joined(separator: ", ")
-        let album = cueNoteSummary(for: selTrack)
+        let (album, cueCached) = cueNoteSummaryCached(for: selTrack)
         let bpmKey = practiceMode ? "" : (selTrack.bpm.map(String.init) ?? "")
         let keyText = selTrack.key ?? ""
         let windowKey = "\(title)|\(selIdx)|\(slice.map(\.id).joined(separator: ","))|\(genre)|\(album)|\(bpmKey)|\(keyText)|\(practiceMode ? 1 : 0)"
@@ -1389,23 +1386,50 @@ final class PerformBrowserPaneView: RailBox, ShellSlicedLayout {
         // Keep the prior thumbnail while fetching the new track's art (avoid blank flash).
         engine.setXdjAzBrowser(title: title, rows: azRows, detail: detail, artwork: azArtData, preencoded: true)
 
-        if azArtTrackID != selTrack.id {
+        if azArtTrackID != selTrack.id || !cueCached {
             azArtTask?.cancel()
             azArtTrackID = selTrack.id
             let wantID = selTrack.id
+            let fallbackAlbum = selTrack.album
             let api = app?.api
-            azArtTask = Task { [weak self, weak engine, api] in
+            let core = app?.core.core
+            azArtTask = Task.detached(priority: .userInitiated) { [weak self, weak engine, api, core] in
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled else { return }
+                let fetchedAlbum: String? = cueCached ? nil : {
+                    let ct = try? core?.track(uid: wantID)
+                    return Self.formatCueNote(coreTrack: ct, fallbackAlbum: fallbackAlbum)
+                }()
                 let raw = try? await api?.data("/art/\(wantID)", query: ["s": "160"], timeout: 2)
+                guard !Task.isCancelled else { return }
                 let jpeg: Data? = raw.flatMap { data in
                     if let j160 = Engine.jogArtwork(data, side: 160), j160.count <= Int(UInt16.max) { return j160 }
                     if let j120 = Engine.jogArtwork(data, side: 120), j120.count <= Int(UInt16.max) { return j120 }
                     return nil
                 }
-                guard !Task.isCancelled, let self, let engine, self.azArtTrackID == wantID, self.azBrowserKey == windowKey, self.model.az?.live == true else { return }
-                let hadArt = self.azArtData != nil
-                self.azArtData = jpeg
-                if jpeg != nil || hadArt {
-                    engine.setXdjAzBrowser(title: title, rows: azRows, detail: detail, artwork: jpeg, preencoded: true)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self, weak engine] in
+                    guard let self, let engine, self.azArtTrackID == wantID, self.azBrowserKey == windowKey, self.model.az?.live == true else { return }
+                    let finalAlbum = fetchedAlbum ?? album
+                    if let fetchedAlbum {
+                        self.azCueNoteCache = (id: wantID, album: fallbackAlbum, summary: fetchedAlbum)
+                    }
+                    let hadArt = self.azArtData != nil
+                    self.azArtData = jpeg
+                    if jpeg != nil || hadArt || finalAlbum != album {
+                        let updated = XdjAzBrowserDetail(
+                            title: detail.title,
+                            artist: detail.artist,
+                            album: finalAlbum,
+                            genre: detail.genre,
+                            durationS: detail.durationS,
+                            bpm: detail.bpm,
+                            keyText: detail.keyText,
+                            rating: detail.rating,
+                            colorId: detail.colorId
+                        )
+                        engine.setXdjAzBrowser(title: title, rows: azRows, detail: updated, artwork: jpeg, preencoded: true)
+                    }
                 }
             }
         }

@@ -241,12 +241,21 @@ logged bytes.
 | 0x25 | BPM×100 as text ("13200") |
 | 0x27 | Key as text, Camelot ("4A") |
 | 0x30 | Hot cues: total time (4 bytes) + 8 × 6-byte slots `[kind, color, min, sec, ms_lo, ms_hi]` (`kind`: 0 empty, 1 cue, 2 loop, 3 active loop; `color`: Pioneer pad color `0x00..=0x40`; static disassembly of rekordbox 7 `HotCuePointBuilder::setData`, pending live hardware confirmation) |
-| 0x2d | Memory cues: total time (4) + u16 count (10) + 10 × `00 9e 2f 27 01 00` (empty slot) |
-| 0x33 | Artwork: 3-byte LE length + 240×240 JPEG (19 fragments for 19 KB) |
+| 0x2d | Memory cues: total time (4) + `u8` count (`0..=10`, verified `CuePoint2Builder::getNextExtent` `0x10111fd60`) + 10 slots (empty slot `00 00 9e 2f 27 01`) |
+| 0x33 | Artwork: 3-byte LE length + 240×240 JPEG (19 fragments for 19 KB); falls back gracefully when `> 0x4afde` bytes |
 | 0x2c | Overview: `0x80` + 600 × [colour1 u16 LE RGB565, colour2 u16 LE, height1 (0–63), height2 (0–63), type (0–7)] (`Waveform2Builder::setData`) |
-| 0x2f | Grid: u16 LE count + [beat-in-bar u8, time ms u24 LE] per beat |
+| 0x2f | Grid: u16 LE count (capped at `MAX_GRID_BEATS = 35_880` / `0x8c28`) + [beat-in-bar u8, time ms u24 LE] per beat |
 | 0x2e | Detail: u32 LE count + u16 LE entries, 150/s, packed like PWV5 r(15–13) g(12–10) b(9–7) h(6–2); 35460 entries = 3:56.4 |
+| 0x31 / 0x32 (MIDI SysEx) | `play_status_sysex` (`0x31`, 25 B, Q4.20 `rate*10000*104.8576` verified at `0x101b43a30`) and `beat_notify_sysex` (`0x32`, 36 B) |
 | 0x41–0x48 | KUVO metadata (ISRC, genre, composer, lyricist, label, info, comment); not needed for the display |
+
+Verified `lldb` corrections against rekordbox 7 arm64:
+- **Time encoding** (`ControllerDisplay2Builder::setCurrentTime`, `0x10111d6b0`): negative sign bit `0x80` sits on byte 1 (seconds), clamped to `15_359_999` ms (`255:59.999`).
+- **Key table** (`0x102f2191c` == `0x102ed33bc`): `0x21` byte 62 and `0x2a` byte 6 share the exact same Pioneer `1..=24` key code table.
+- **`0x21` deck flags & jog cue**: `control_with_flags` echoes `0x20` byte `0x12` in wire byte 2; byte 5 carries `AUTO_CUE` (bit 2) and `JOG_TOUCH` (bit 4); bytes 56..59 carry jog cue ms; byte 60 carries jog cue color.
+- **`0x2a` loaded highlight**: `BrowseLine.loaded` sets `icon=0x0f, flags=0x02`.
+- **Non-blocking priority HID queue**: `XdjAz` supports `set_nonblocking_hid(true)` + `flush_hid_budget(max)` with per-`(deck, data_id)` priority ordering (`0x102ee3778`) so `0x21`/metadata/cues preempt bulk `0x2e`/`0x33` fragments.
+- **Additional MIDI parity**: `9n 21` (`SlipReverse`/`Reverse` + LED), `9n 17`/`9n 19` (`@JumpDouble`/`@JumpHalf`), `9n 51` 300 ms double-click instant double, `9n 22..29` immediate priority-100 re-emit (`0x3B`/`0x1E`), CDJ paused top-jog scrub (`!touch || !vinyl`), and `BD 0n 56` / `BD 04+n 00` unload ring clear with `+48°` jog ring offset.
 
 rekordbox resends 0x21 at about 5–50 Hz while a deck is loaded (4689 packets in about 90 s).
 
@@ -271,7 +280,7 @@ Each deck occupies an 80-byte block starting at packet offset `80 * (deck - 1)` 
 | 11 | u8 | `0x00` unloaded, `0xb4` loaded, bit 3 (`0x08`) set when loop is active |
 | 12 | bit 7 (`0x80`) | Inverted loop-active bit (`1` = inactive, `0` = active) |
 | 12 | bits 6..0 | `BeatLoopSetting` code (`0x00` inactive, `0x01` manual or unmatched active loop) |
-| 13..17 | 4 bytes | Current time (`[min \| neg<<7, sec, ms u16 LE]`) |
+| 13..17 | 4 bytes | Current time (`[min, sec \| neg<<7, ms u16 LE]`, clamped `15_359_999` ms) |
 | 17..21 | 4 bytes | Total time, same encoding |
 | 24..26 | 2 bytes | Effective BPM (`[int_lo, (tenths << 4) \| int_hi]`) |
 | 26..28 | i16 LE | Tempo offset in signed hundredths of a percent (`+320` = `+3.20%`) |

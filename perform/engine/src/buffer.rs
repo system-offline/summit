@@ -67,13 +67,14 @@ impl BufferChoice {
     }
 }
 
-/// Safe hardware buffer floor for USB multi-channel / external-mixer devices and high-latency drivers.
-pub fn usb_safe_floor(safety_plus_lat: u32, is_usb_multich: bool, is_external: bool) -> Option<u32> {
-    if !(is_external || is_usb_multich || safety_plus_lat >= 100) {
+/// Hardware buffer floor for high-latency virtual/Bluetooth audio bridges.
+/// USB multi-channel and external-mixer hardware (XDJ-AZ, DDJ-FLX10) default to 128 frames
+/// matching rekordbox 7; `StepUp` still auto-raises to 256/512 if real dropouts occur.
+pub fn usb_safe_floor(safety_plus_lat: u32, _is_usb_multich: bool, _is_external: bool) -> Option<u32> {
+    if safety_plus_lat < 256 {
         return None;
     }
-    let doubled = safety_plus_lat.saturating_mul(2).min(1 << 30);
-    Some(doubled.next_power_of_two().max(512))
+    Some(safety_plus_lat.next_power_of_two().min(512))
 }
 
 /// Watches the dropout + xrun counter (`Health::dropouts + Health::xruns`) of one stream.
@@ -163,10 +164,13 @@ mod tests {
 
     #[test]
     fn usb_safe_floor_cases() {
-        assert_eq!(usb_safe_floor(69 + 68, true, false), Some(512));
+        // USB multi-channel (XDJ-AZ / DDJ-FLX10) stays at low-latency default 128 frames.
+        assert_eq!(usb_safe_floor(69 + 68, true, false), None);
         assert_eq!(usb_safe_floor(14 + 12, false, false), None);
-        assert_eq!(usb_safe_floor(14 + 12, false, true), Some(512));
-        assert_eq!(usb_safe_floor(200, false, false), Some(512));
-        assert_eq!(usb_safe_floor(300, false, false), Some(1024));
+        assert_eq!(usb_safe_floor(14 + 12, false, true), None);
+        assert_eq!(usb_safe_floor(200, false, false), None);
+        // Only genuinely high-latency bridges (>= 256 frames safety+latency) raise the floor, capped at 512.
+        assert_eq!(usb_safe_floor(300, false, false), Some(512));
+        assert_eq!(usb_safe_floor(600, false, false), Some(512));
     }
 }
