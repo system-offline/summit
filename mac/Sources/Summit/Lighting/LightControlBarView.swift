@@ -43,6 +43,7 @@ extension PKLabel {
     init(_ options: [String]) {
         self.options = options
         super.init(frame: .zero)
+        keepsContents = true
         layer?.cornerRadius = Tokens.radius
         layer?.masksToBounds = true
         setAccessibilityElement(true)
@@ -128,6 +129,7 @@ extension PKLabel {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -203,6 +205,7 @@ extension PKLabel {
     init(_ f: Face) {
         face = f
         super.init(frame: .zero)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(f.text)
@@ -282,6 +285,7 @@ extension PKLabel {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.popUpButton)
     }
@@ -322,6 +326,11 @@ extension PKLabel {
 @MainActor final class LSwatchStrip: PKView {
     var colors: [NSColor] = [] { didSet { if colors != oldValue { needsDisplay = true } } }
     var size: CGFloat = 7
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        keepsContents = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
     var idealWidth: CGFloat { colors.isEmpty ? 0 : CGFloat(colors.count) * size + CGFloat(colors.count - 1) }
     override func draw(_ r: NSRect) {
         for (i, c) in colors.enumerated() {
@@ -915,6 +924,7 @@ extension LPopUp {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.popUpButton)
         setAccessibilityLabel(L("cs.pop.title", en: "Show Palette"))
@@ -1043,6 +1053,7 @@ extension LPopUp {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(L("cs.pop.newPair", en: "New Pair"))
@@ -1793,6 +1804,7 @@ extension LPopUp {
     static var size: CGSize { let s = PKFont.symbol("ellipsis.circle", 13, .regular)?.size ?? CGSize(width: 15, height: 15); return CGSize(width: ceil(s.width), height: ceil(s.height)) }
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.popUpButton)
     }

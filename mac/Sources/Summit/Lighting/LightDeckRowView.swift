@@ -712,6 +712,7 @@ import SwiftUI
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -760,6 +761,7 @@ import SwiftUI
     init(deck: Int) {
         self.deck = deck
         super.init(frame: .zero)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.popUpButton)
         read()

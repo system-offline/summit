@@ -20,6 +20,7 @@
 ## Invariants
 - Popovers must not hide main-thread layout work behind multi-step artificial timer chains that push open latency toward 50 ms (ADR-0002, ADR-0005).
 - `justClosed` lockout window must stay tight enough (`<= 0.12` s) to prevent click-through double-open without swallowing deliberate quick re-clicks.
+- `PKView` invalidates custom-drawn `.onSetNeedsDisplay` views on size change, unhide, window attach, and backing-property change, tracks `backingScaleFactor` in `keptKey`, and flushes dirty `keepsContents` views via `PKView.flushDirtyKept(in:)` on screen reveal without bumping `keptVersion` when `!keptDirty`.
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ContractLatencyTests`

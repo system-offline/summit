@@ -37,6 +37,7 @@
 - `TagStore.filter(_:_:)` memoizes `TagGroup` evaluation per distinct tag `Set<Int>` when `group` is active and short-circuits immediately when `!f.isActive` (`ADR-0011`).
 - `PlayerStore.headroomDb` defaults to `-6.0` dB with `-11 LUFS` auto-gain, matching Perform output loudness (`ADR-0001`), and `heldBack` keeps Library silent whenever Perform decks own the speakers.
 - `BrowseModel.trimMemory()` releases derived browse caches under memory pressure (`ADR-0015`).
+- `LKView` and `TagsSettingsSection`'s custom-drawn `.onSetNeedsDisplay` view invalidate display automatically on size change, unhide, window attach, and backing-property change so zero-initialized or hidden controls never remain blank.
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ResponsivenessTests`

@@ -247,8 +247,8 @@ static void areasAgain(NSView *v, int missed) {
 static NSHashTable<CALayer *> *later;
 static NSTimer *drainTimer;
 static NSHashTable<CALayer *> *partly;   // drawn while hidden and clipped by the window
+static NSHashTable<CALayer *> *drawnClean;   // layers that finished a non-hidden, unclipped display
 static void notePartly(CALayer *l, NSView *v);
-static __weak NSView *shownLast;   // the screen shown last: put in its place in the same pass
 static BOOL drawingVeiled = NO;
 long SummitVeilDrawsHeld = 0;
 static NSMutableDictionary<NSString *, NSNumber *> *drawn;   // diagnosis (SummitDrawnSinceLast)
@@ -299,6 +299,11 @@ static void drain(void) {
         for (CALayer *l in later.allObjects) {
             if (CACurrentMediaTime() > end) { left = YES; break; }
             [later removeObject:l];
+            id d = l.delegate;
+            if ([d isKindOfClass:NSView.class] && ((NSView *)d).isHiddenOrHasHiddenAncestor) {
+                ((NSView *)d).needsDisplay = YES;
+                continue;
+            }
             [l setNeedsDisplay];
             [l displayIfNeeded];
         }
@@ -311,16 +316,29 @@ static void drain(void) {
 static void drawShown(void) {
     for (CALayer *l in later.allObjects) {
         id d = l.delegate;
-        if ([d isKindOfClass:NSView.class] && veiledAround(d)) continue;
-        [later removeObject:l];
-        [l setNeedsDisplay];
+        if ([d isKindOfClass:NSView.class]) {
+            NSView *nv = (NSView *)d;
+            if (veiledAround(nv) != nil) continue;
+            [later removeObject:l];
+            if (nv.isHiddenOrHasHiddenAncestor) {
+                nv.needsDisplay = YES;
+            } else {
+                [l setNeedsDisplay];
+                nv.needsDisplay = YES;
+            }
+        } else {
+            [later removeObject:l];
+            [l setNeedsDisplay];
+        }
     }
 }
 static void veilDisplay(CALayer *self, SEL cmd) {
+    id d = self.delegate;
+    NSView *nv = [d isKindOfClass:NSView.class] ? (NSView *)d : nil;
     if (veilCount > 0 && NSThread.isMainThread) {
-        id d = self.delegate;
-        NSView *v = [d isKindOfClass:NSView.class] ? veiledAround(d) : nil;
+        NSView *v = nv ? veiledAround(nv) : nil;
         if (v && !drawingVeiled && (!SummitVeilWalkAll || userActing(NSProcessInfo.processInfo.systemUptime))) {
+            if (drawnClean) [drawnClean removeObject:self];
             [later addObject:self];
             SummitVeilDrawsHeld++;
             drainAfter(0.4);
@@ -331,24 +349,29 @@ static void veilDisplay(CALayer *self, SEL cmd) {
             drawn[k] = @(drawn[k].integerValue + 1);
         }
     }
-    if (partly) notePartly(self, self.delegate);
+    if (NSThread.isMainThread && partly && nv) notePartly(self, nv);
     layerDisplay(self, cmd);
+    if (NSThread.isMainThread && drawnClean) {
+        if (nv && nv.window && !nv.isHiddenOrHasHiddenAncestor && !NSIsEmptyRect(nv.bounds) && (!partly || ![partly containsObject:self])) {
+            [drawnClean addObject:self];
+        } else {
+            [drawnClean removeObject:self];
+        }
+    }
 }
 
 // [r33] Moving a parent (the sidebar closing) tells every view below it that its visible part changed, and AppKit then
 // draws each one again. A view that lies wholly inside its hidden screen was drawn whole and is shown whole again, so
-// there is nothing to draw. Left to AppKit: anything clipped, large (drawn in parts), or last drawn while clipped.
+// there is nothing to draw. Left to AppKit: anything clipped, large (drawn in parts), deferred, undrawn, or last drawn while clipped.
 static void (*layerVisibleRect)(CALayer *, SEL) = NULL;
 long SummitVeilMovesSkipped = 0;
 static BOOL wholeInVeiled(NSView *v) {
     NSRect r = v.bounds;
-    NSView *shown = shownLast;
     if (r.size.height > 200 || NSIsEmptyRect(r)) return NO;
     for (NSView *u = v; u; u = u.superview) {
         if (u != v && !NSContainsRect(NSInsetRect(u.bounds, -0.5, -0.5), r)) return NO;
         const void *p = (__bridge const void *)u;
         for (int i = 0; i < veilCount; i++) if (veil[i].ptr == p && veil[i].view == u) return YES;
-        if (u == shown) return YES;
         if (u.superview) r = [u convertRect:r toView:u.superview];
     }
     return NO;
@@ -356,13 +379,16 @@ static BOOL wholeInVeiled(NSView *v) {
 static void veilVisibleRect(CALayer *self, SEL cmd) {
     if (veilCount > 0 && NSThread.isMainThread) {
         id d = self.delegate;
-        if ([d isKindOfClass:NSView.class] && ![partly containsObject:self] && wholeInVeiled(d)) { SummitVeilMovesSkipped++; return; }
+        if ([d isKindOfClass:NSView.class] && ![partly containsObject:self] && ![later containsObject:self] && [drawnClean containsObject:self] && wholeInVeiled(d)) {
+            SummitVeilMovesSkipped++;
+            return;
+        }
     }
     layerVisibleRect(self, cmd);
 }
 static void notePartly(CALayer *l, NSView *v) {
     if (![v isKindOfClass:NSView.class]) return;
-    BOOL part = veilCount > 0 && NSThread.isMainThread && (veiledAround(v) || (shownLast && [v isDescendantOf:shownLast])) && !NSContainsRect(NSInsetRect(v.visibleRect, -0.5, -0.5), v.bounds);
+    BOOL part = veilCount > 0 && NSThread.isMainThread && veiledAround(v) != nil && !NSContainsRect(NSInsetRect(v.visibleRect, -0.5, -0.5), v.bounds);
     if (part) [partly addObject:l]; else if (partly.count) [partly removeObject:l];
 }
 static void movesInstall(void) {
@@ -371,6 +397,7 @@ static void movesInstall(void) {
     Method m = c ? class_getInstanceMethod(c, sel) : NULL;
     if (!m || strcmp(method_getTypeEncoding(m), "v16@0:8") != 0) return;
     partly = [NSHashTable weakObjectsHashTable];
+    drawnClean = [NSHashTable weakObjectsHashTable];
     layerVisibleRect = (void (*)(CALayer *, SEL))method_getImplementation(m);
     class_replaceMethod(c, sel, (IMP)veilVisibleRect, method_getTypeEncoding(m));
 }
@@ -481,17 +508,10 @@ void SummitVeilWalkSet(NSView *view, BOOL on) {
     }
     for (int i = n; i < veilCount; i++) { veil[i].view = nil; veil[i].ptr = NULL; }
     veilCount = n;
-    if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veil[n].areas = missed; veil[n].missed = NO; veilCount = n + 1; }
+    if (on && n < VEIL_MAX) { veil[n].view = view; veil[n].ptr = p; veil[n].last = 0; veil[n].areas = missed; veil[n].missed = missedTickle; veilCount = n + 1; }
     if (on) {
-        if (shownLast == view) shownLast = nil;
         dismissOpenToolTips();
     } else {
-        shownLast = view;
-        __weak NSView *weakView = view;
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
-            if (shownLast == weakView) shownLast = nil;
-        });
-        CFRunLoopWakeUp(CFRunLoopGetMain());
         areasAgain(view, missed);
         if (missedTickle && tickle && view.window) {
             tickle(view, NSSelectorFromString(@"_recursiveTickleNeedsDisplay"));

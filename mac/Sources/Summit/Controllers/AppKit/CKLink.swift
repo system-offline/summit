@@ -237,6 +237,11 @@ import SummitUI
 @MainActor final class CKBeatDots: PKView {
     static let width: CGFloat = 4 * 7 + 3 * 3
     private var beat = 0, playing = false
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        keepsContents = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
     func set(beat b: Int, playing p: Bool) { if b != beat || p != playing { beat = b; playing = p; needsDisplay = true } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ r: NSRect) {

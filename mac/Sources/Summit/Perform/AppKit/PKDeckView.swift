@@ -1483,6 +1483,7 @@ import SwiftUI
     var action: () -> Void = {}
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(PerfS.rangeTitle)
@@ -1512,6 +1513,7 @@ import SwiftUI
     init(_ name: String, size: CGFloat, color: NSColor) {
         self.name = name; self.size = size; self.color = color
         super.init(frame: .zero)
+        keepsContents = true
     }
     required init?(coder: NSCoder) { fatalError() }
     var ideal: CGSize { PKFont.symbol(name, size)?.size ?? CGSize(width: size, height: size) }

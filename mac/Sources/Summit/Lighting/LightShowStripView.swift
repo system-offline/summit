@@ -188,6 +188,7 @@ import SwiftUI
         self.swatches = swatches
         self.isActive = active
         super.init(frame: .zero)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)

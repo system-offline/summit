@@ -446,6 +446,7 @@ struct LStageDarkText: View {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.popUpButton)
     }

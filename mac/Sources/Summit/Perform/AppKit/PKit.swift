@@ -196,29 +196,98 @@ import SwiftUI
     /// [akdecks] Draw `draw(_:)` into the view's own `layer.contents` (`PKKeptDraw`) instead of AppKit's backing
     /// store, which AppKit throws away while the view is hidden: a screen drawn ahead at idle keeps its pixels, and
     /// showing it draws nothing.
-    var keepsContents = false { didSet { if keepsContents != oldValue { needsDisplay = true } } }
+    var keepsContents = false {
+        didSet {
+            if keepsContents != oldValue {
+                if keepsContents { Self.dirtyKept.add(self) } else { Self.dirtyKept.remove(self) }
+                needsDisplay = true
+            }
+        }
+    }
     override var wantsUpdateLayer: Bool { keepsContents }
+    private static let baseDrawIMP = NSView.instanceMethod(for: #selector(NSView.draw(_:)))
+    private static var drawsCache: [ObjectIdentifier: Bool] = [:]
+    private static let dirtyKept = NSHashTable<PKView>.weakObjects()
+    private var hasCustomDraw: Bool {
+        let k = ObjectIdentifier(type(of: self))
+        if let b = Self.drawsCache[k] { return b }
+        let b = type(of: self).instanceMethod(for: #selector(NSView.draw(_:))) != Self.baseDrawIMP
+        Self.drawsCache[k] = b
+        return b
+    }
+    static func flushDirtyKept(in root: NSView) {
+        guard dirtyKept.count > 0 else { return }
+        for v in dirtyKept.allObjects where v.keepsContents && v.isDescendant(of: root) && !v.isHiddenOrHasHiddenAncestor && !v.bounds.isEmpty {
+            if v.keptDirty {
+                v.superNeedsDisplayAndLayer()
+            } else {
+                dirtyKept.remove(v)
+            }
+        }
+    }
+    private func superNeedsDisplayAndLayer() {
+        super.needsDisplay = true
+        layer?.setNeedsDisplay()
+    }
     /// Bumped by every `needsDisplay = true` (which doesn't stick on a hidden view): drawn again only when it moved.
     private var keptVersion = 0
     private var keptDrawn = ""
-    private var keptKey: String { "\(bounds.size)|\(keptVersion)|\(effectiveAppearance.name.rawValue)" }
+    private var keptScale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
+    private var keptKey: String { "\(bounds.size)|\(keptVersion)|\(effectiveAppearance.name.rawValue)|\(keptScale)" }
     override var needsDisplay: Bool {
         get { super.needsDisplay }
-        set { if newValue, keepsContents { keptVersion += 1 }; super.needsDisplay = newValue }
+        set {
+            if newValue, keepsContents {
+                keptVersion += 1
+                Self.dirtyKept.add(self)
+            }
+            super.needsDisplay = newValue
+        }
     }
     override func setFrameSize(_ s: NSSize) {
         let changed = s != frame.size
         super.setFrameSize(s)
-        if changed, keepsContents { needsDisplay = true }
+        if changed, layerContentsRedrawPolicy != .never, keepsContents || hasCustomDraw { needsDisplay = true }
+    }
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        invalidateDisplayIfNeeded()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { invalidateDisplayIfNeeded() }
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        invalidateDisplayIfNeeded()
+    }
+    private func invalidateDisplayIfNeeded() {
+        guard layerContentsRedrawPolicy != .never, !bounds.isEmpty else { return }
+        if keepsContents {
+            if keptDirty {
+                Self.dirtyKept.add(self)
+                superNeedsDisplayAndLayer()
+            }
+        } else if hasCustomDraw {
+            needsDisplay = true
+        }
     }
     /// Its kept contents are out of date.
     var keptDirty: Bool { keepsContents && (keptKey != keptDrawn || layer?.contents == nil) }
     override func updateLayer() {
         guard keepsContents else { return }
         let k = keptKey
-        guard k != keptDrawn || layer?.contents == nil else { return }
+        guard k != keptDrawn || layer?.contents == nil else {
+            Self.dirtyKept.remove(self)
+            return
+        }
         PKKeptDraw.render(self)
-        keptDrawn = k
+        if bounds.width >= 1, bounds.height >= 1, layer?.contents != nil {
+            keptDrawn = k
+            Self.dirtyKept.remove(self)
+        } else {
+            keptDrawn = ""
+        }
     }
 }
 
@@ -375,6 +444,7 @@ import SwiftUI
     init(_ symbol: String, size: CGFloat, help: String?, action: @escaping () -> Void) {
         self.symbol = symbol; self.size = size; self.action = action
         super.init(frame: CGRect(x: 0, y: 0, width: size + 16, height: size + 14))
+        keepsContents = true
         self.help = help
         toolTip = help
         setAccessibilityElement(true)

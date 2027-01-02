@@ -15,6 +15,32 @@ class LKView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override func invalidateIntrinsicContentSize() {}
+    private static let baseDrawIMP = NSView.instanceMethod(for: #selector(NSView.draw(_:)))
+    private static var drawsCache: [ObjectIdentifier: Bool] = [:]
+    private var hasCustomDraw: Bool {
+        let k = ObjectIdentifier(type(of: self))
+        if let b = Self.drawsCache[k] { return b }
+        let b = type(of: self).instanceMethod(for: #selector(NSView.draw(_:))) != Self.baseDrawIMP
+        Self.drawsCache[k] = b
+        return b
+    }
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed, layerContentsRedrawPolicy == .onSetNeedsDisplay, hasCustomDraw { needsDisplay = true }
+    }
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if layerContentsRedrawPolicy == .onSetNeedsDisplay, hasCustomDraw, !bounds.isEmpty { needsDisplay = true }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, layerContentsRedrawPolicy == .onSetNeedsDisplay, hasCustomDraw, !bounds.isEmpty { needsDisplay = true }
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if layerContentsRedrawPolicy == .onSetNeedsDisplay, hasCustomDraw, !bounds.isEmpty { needsDisplay = true }
+    }
 }
 
 /// `Hairline()`: 1 px (one device pixel) line.

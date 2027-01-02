@@ -34,6 +34,7 @@
 - `PerformModel.startAudio()` bounds waiting for a background `Engine` init to `500 ms` so a stalled audio driver never wedges `@MainActor` (`ADR-0015`).
 - `PerformModel.load` calls `startLoad(..., hasGrid:)` (via `pe_load_levelled_v2`, skipping `estimate_beat_offset_cancel` when a library grid exists), immediately sends `sendGrids` and `sendTrackInfo` before `waitForLoad` (1 ms poll), reads `ready.damagedSeconds` from `PEDeckFrame.damaged_s` (replacing padding with zero ABI size change: 304 B / 2528 B), guards `poorStaticFit`/`gridCheck` behind `loadTokens[d] == token`, and ejects on pre-`startLoad` error when `!decks[d].playing`.
 - `PerformModel` passes `includeTelemetry: recent` to `engine.xdjAzState(includeTelemetry:)` (`pe_xdjaz_state_json_v2`) so closed telemetry panels keep `JSONGate` quiet.
+- Small static-drawn deck controls (`PKKey`, `PKIconButton`, `PKRangeButton`, `PKSymbolView`, `PKPadModeKey`, `PKModePad`, `PKArtView`, `PKFidelityDot`, `PKPairBadge`, `PKSamplerPad`, `PKRangePicker.Opts`) set `keepsContents = true` (`PKKeptDraw`) so veiled/occluded decks keep durable pixels. `PKArtView.set(id:)` retries when `cache` attaches after an earlier call with `id == self.id`.
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ContractLatencyTests`

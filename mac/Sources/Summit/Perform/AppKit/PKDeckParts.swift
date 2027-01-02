@@ -11,6 +11,7 @@ import SwiftUI
 /// Cover art (ArtView): a raised square with a music note until the art is decoded off main.
 @MainActor final class PKArtView: PKView {
     weak var cache: ArtCache?
+    private weak var loadedCache: ArtCache?
     private(set) var id: String?
     private var image: CGImage?
     private var task: Task<Void, Never>?
@@ -19,24 +20,33 @@ import SwiftUI
     init(size: CGFloat) {
         self.size = size
         super.init(frame: CGRect(x: 0, y: 0, width: size, height: size))
+        keepsContents = true
         layer?.masksToBounds = true
     }
     required init?(coder: NSCoder) { fatalError() }
 
     func set(id: String?) {
-        guard id != self.id else { return }
-        self.id = id
-        image = nil
-        task?.cancel()
-        needsDisplay = true
+        let sameID = id == self.id
+        if sameID {
+            guard id != nil, image == nil, task == nil, let cache, loadedCache !== cache else { return }
+        } else {
+            self.id = id
+            image = nil
+            loadedCache = nil
+            task?.cancel()
+            task = nil
+            needsDisplay = true
+        }
         guard let id, let cache else { return }
+        loadedCache = cache
         let px = Int(size * (window?.backingScaleFactor ?? 2))
-        if let hit = cache.cached(id, pixels: px) { image = hit; return }
+        if let hit = cache.cached(id, pixels: px) { image = hit; needsDisplay = true; return }
         task = Task { [weak self] in
             let img = await cache.image(id, pixels: px)
             guard !Task.isCancelled, let self, self.id == id else { return }
+            self.task = nil
             self.image = img
-            self.needsDisplay = true
+            if img != nil { self.needsDisplay = true }
         }
     }
 
@@ -71,6 +81,7 @@ import SwiftUI
     init(d: Int, state: PKScreenState) {
         self.d = d; self.state = state
         super.init(frame: CGRect(x: 0, y: 0, width: 16, height: 22))
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         uiAnchor("perf.fidelity.\(d)")
@@ -126,6 +137,7 @@ import SwiftUI
     init(d: Int, model: PerformModel) {
         self.d = d; self.model = model
         super.init(frame: .zero)
+        keepsContents = true
         addSubview(label)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)

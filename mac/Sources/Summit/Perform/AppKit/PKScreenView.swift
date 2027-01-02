@@ -740,7 +740,15 @@ import SwiftUI
         func step() -> Bool {
             let end = CACurrentMediaTime() + 0.0015
             while let v = left.popLast() {
-                if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep) }
+                if let pk = v as? PKView, pk.keepsContents {
+                    if pk.keptDirty {
+                        pk.updateLayer()
+                        pk.needsDisplay = false
+                    }
+                } else if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                    v.cacheDisplay(in: v.bounds, to: rep)
+                    if v.isHiddenOrHasHiddenAncestor { v.needsDisplay = true }
+                }
                 if CACurrentMediaTime() > end { break }
             }
             return !left.isEmpty

@@ -138,6 +138,7 @@ import UniformTypeIdentifiers
     init(_ i: Int) {
         index = i
         super.init(frame: .zero)
+        keepsContents = true
         layer?.cornerRadius = Tokens.radius
         layer?.masksToBounds = true
         run.backgroundColor = PKColor.green.cgColor

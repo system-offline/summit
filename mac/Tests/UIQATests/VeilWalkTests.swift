@@ -333,5 +333,289 @@ extension UIQA {
             #expect(!table.stage.holding, "RowStage must not start or hold on a veiled table")
         }
     }
+
+    private static func hasNonTransparentPixel(_ img: CGImage) -> Bool {
+        let w = img.width, h = img.height
+        guard w > 0, h > 0 else { return false }
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var i = 3
+        while i < buf.count {
+            if buf[i] > 0 { return true }
+            i += 4
+        }
+        return false
+    }
+
+    private static func cgImage(of layer: CALayer?) -> CGImage? {
+        guard let c = layer?.contents else { return nil }
+        return CFGetTypeID(c as CFTypeRef) == CGImage.typeID ? (c as! CGImage) : nil
+    }
+
+    @Test func unveilUnderLiveDrainPauseDrawsDeferredAndRestoresVisibleRect() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            SummitVeilWalkInstall()
+            SummitVeilSetDrainPaused(true)
+            defer { SummitVeilSetDrainPaused(false) }
+
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 220), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 220)); root.wantsLayer = true
+            w.contentView = root
+
+            let screenA = NSView(frame: root.bounds); screenA.wantsLayer = true
+            let screenB = NSView(frame: root.bounds); screenB.wantsLayer = true
+            let plain = Drawn(frame: NSRect(x: 10, y: 10, width: 50, height: 50)); plain.wantsLayer = true
+            let cue = PKKey(PKKey.Face(title: "CUE", color: PKColor.cue, width: 34, height: 34, heroKey: true, circular: true), help: "CUE")
+            cue.frame = NSRect(x: 80, y: 10, width: 34, height: 34)
+            screenA.addSubview(plain)
+            screenA.addSubview(cue)
+            root.addSubview(screenA)
+            root.addSubview(screenB)
+            w.orderFront(nil)
+            func pass() { w.displayIfNeeded(); CATransaction.flush() }
+            pass()
+
+            defer { NSView.veiled(screenA, false); NSView.veiled(screenB, false) }
+            // Keep screenB veiled so veilCount remains > 0 when screenA is unveiled.
+            NSView.veiled(screenB, true)
+            NSView.veiled(screenA, true)
+            pass()
+
+            let plainBefore = plain.draws
+            let cueBefore = Self.cgImage(of: cue.layer)
+            SummitVeilActing(0.5)
+            plain.needsDisplay = true
+            cue.face.lit = true
+            #expect(cue.keptDirty, "cue must be marked dirty after face change while veiled")
+            pass()
+            #expect(plain.draws == plainBefore, "plain view must be held while veiled")
+
+            // Unveil while drain is paused (Live Mode / deck playing).
+            NSView.veiled(screenA, false)
+            #expect(screenA.layer?.isHidden == false, "unveiled screen layer must be unhidden before SummitVeilWalkSet")
+            pass()
+
+            #expect(plain.draws > plainBefore, "deferred plain view must draw on unveil even with drain paused")
+            #expect(!cue.keptDirty, "CUE PKKey must finish redrawing on unveil")
+            let cueCG = try #require(Self.cgImage(of: cue.layer), "CUE PKKey must keep CGImage layer.contents")
+            #expect(cueCG !== cueBefore, "CUE PKKey must render a fresh CGImage for the updated lit state on unveil")
+            #expect(Self.hasNonTransparentPixel(cueCG), "CUE PKKey layer.contents must contain rendered pixels")
+
+            // NS_viewVisibleRectDidChange on unveiled screen must not be skipped (shownLast removed).
+            let movesBefore = SummitVeilMovesSkipped
+            let sel = NSSelectorFromString("NS_viewVisibleRectDidChange")
+            if let l = plain.layer, l.responds(to: sel) {
+                l.perform(sel)
+            }
+            #expect(SummitVeilMovesSkipped == movesBefore, "visibleRect must never be suppressed on an unveiled screen")
+        }
+    }
+
+    @Test func hiddenChildDeferredDuringVeilDrawsWhenUnhiddenLater() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            SummitVeilWalkInstall()
+            SummitVeilSetDrainPaused(true)
+            defer { SummitVeilSetDrainPaused(false) }
+
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 220), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 220)); root.wantsLayer = true
+            w.contentView = root
+
+            let screen = NSView(frame: root.bounds); screen.wantsLayer = true
+            let child = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100)); child.wantsLayer = true
+            let plain = Drawn(frame: NSRect(x: 10, y: 10, width: 50, height: 50)); plain.wantsLayer = true
+            let slip = PKKey(PKKey.Face(title: "SLIP", role: .toggle, color: PKColor.cyan, width: 44, height: 20, matte: true), help: "SLIP")
+            slip.frame = NSRect(x: 80, y: 10, width: 44, height: 20)
+            child.addSubview(plain)
+            child.addSubview(slip)
+            screen.addSubview(child)
+            root.addSubview(screen)
+            w.orderFront(nil)
+            func pass() { w.displayIfNeeded(); CATransaction.flush() }
+            pass()
+
+            defer { NSView.veiled(screen, false) }
+            NSView.veiled(screen, true)
+            pass()
+            let plainBefore = plain.draws
+            let slipBefore = Self.cgImage(of: slip.layer)
+            SummitVeilActing(0.5)
+            // Dirty and run a display pass while child is still unhidden so veilDisplay holds plain.layer in `later`.
+            plain.needsDisplay = true
+            slip.face.lit = true
+            pass()
+            #expect(plain.draws == plainBefore, "plain view must be deferred into later while veiled")
+            #expect(slip.keptDirty, "SLIP PKKey must remain dirty while veiled")
+
+            // Hide child before unveiling (so drawShown sees isHiddenOrHasHiddenAncestor == true), then unhide later.
+            child.isHidden = true
+            NSView.veiled(screen, false)
+            pass()
+            child.isHidden = false
+            pass()
+
+            #expect(plain.draws > plainBefore, "hidden child plain view deferred during veil must draw when unhidden")
+            #expect(!slip.keptDirty, "hidden child SLIP PKKey must finish redrawing when unhidden")
+            let slipCG = try #require(Self.cgImage(of: slip.layer), "hidden child SLIP PKKey must draw into layer.contents on unhide")
+            #expect(slipCG !== slipBefore, "hidden child SLIP PKKey must render updated CGImage when unhidden")
+            #expect(Self.hasNonTransparentPixel(slipCG), "hidden child SLIP PKKey must have non-transparent pixels")
+        }
+    }
+
+    @Test func zeroInitializedControlsDrawAfterResizeAndUnhide() async throws {
+        try await SharedStateGate.run {
+            UIQAEnv.setUp()
+            final class TrackedLKButton: LKView {
+                var draws = 0
+                override init(frame: NSRect) {
+                    super.init(frame: frame)
+                    layerContentsRedrawPolicy = .onSetNeedsDisplay
+                }
+                required init?(coder: NSCoder) { fatalError() }
+                override func draw(_ dirtyRect: NSRect) {
+                    draws += 1
+                    NSColor.white.setFill()
+                    bounds.fill()
+                }
+            }
+
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 260), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.alphaValue = 0
+            defer { w.close() }
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 260)); root.wantsLayer = true
+            w.contentView = root
+
+            let padMode = PKPadModeKey(d: 0)
+            padMode.mode = .beatJump
+            padMode.isHidden = true
+
+            let rangeBtn = PKRangeButton()
+            rangeBtn.text = "±6"
+            rangeBtn.isHidden = true
+
+            let sym = PKSymbolView("repeat", size: 10, color: PKColor.hi)
+            let icon = PKIconButton("eject", size: 11, help: "Eject") {}
+            let art = PKArtView(size: 38)
+            art.frame = .zero
+            art.set(id: "missing-test-id")
+            let key = PKKey(PKKey.Face(title: "CUE", color: PKColor.cue, width: 34, height: 34, heroKey: true, circular: true), help: "CUE")
+            let lkBtn = LKButton("TEST", kind: .outline, compact: true)
+            let lkSeg = LKSegmented<Int>()
+            lkSeg.options = [(0, "A"), (1, "B")]
+            lkSeg.selection = 0
+            let trackedLK = TrackedLKButton(frame: .zero)
+
+            let all: [NSView] = [padMode, rangeBtn, sym, icon, art, key, lkBtn, lkSeg, trackedLK]
+            for v in all { root.addSubview(v) }
+            w.orderFront(nil)
+            w.displayIfNeeded(); CATransaction.flush()
+
+            padMode.frame = NSRect(x: 10, y: 10, width: 70, height: 24); padMode.isHidden = false
+            rangeBtn.frame = NSRect(x: 90, y: 10, width: 32, height: 18); rangeBtn.isHidden = false
+            sym.frame = NSRect(x: 130, y: 10, width: 16, height: 16)
+            icon.frame = NSRect(x: 160, y: 10, width: 27, height: 25)
+            art.frame = NSRect(x: 200, y: 10, width: 38, height: 38)
+            key.frame = NSRect(x: 250, y: 10, width: 34, height: 34)
+            lkBtn.frame = NSRect(x: 10, y: 60, width: 80, height: 24)
+            lkSeg.frame = NSRect(x: 100, y: 60, width: 80, height: 22)
+            trackedLK.frame = NSRect(x: 190, y: 60, width: 60, height: 24)
+
+            w.displayIfNeeded(); CATransaction.flush()
+
+            let keptControls: [(String, PKView)] = [
+                ("PKPadModeKey", padMode), ("PKRangeButton", rangeBtn), ("PKSymbolView", sym),
+                ("PKIconButton", icon), ("PKArtView", art), ("PKKey", key)
+            ]
+            for (name, v) in keptControls {
+                #expect(!v.keptDirty, "\(name) must not remain dirty after resize/unhide")
+                let cg = try #require(Self.cgImage(of: v.layer), "\(name) must render non-nil CGImage after resize/unhide")
+                #expect(Self.hasNonTransparentPixel(cg), "\(name) rendered pixels must be non-empty")
+            }
+            #expect(trackedLK.draws > 0, "LKView subclass with .onSetNeedsDisplay must draw after resize from .zero")
+            #expect(lkBtn.frame.size == NSSize(width: 80, height: 24) && !lkBtn.needsDisplay)
+            #expect(lkSeg.frame.size == NSSize(width: 80, height: 22) && !lkSeg.needsDisplay)
+
+            // Verify PKArtView retries once cache attaches, and does not storm redraws on missing art.
+            let cache = ArtCache(api: APIClient())
+            art.cache = cache
+            let keptBeforeRetry = PKKeptDraw.count
+            art.set(id: "missing-test-id")
+            try await Task.sleep(for: .milliseconds(50))
+            w.displayIfNeeded(); CATransaction.flush()
+            let afterFirstMissing = PKKeptDraw.count
+            art.set(id: "missing-test-id")
+            try await Task.sleep(for: .milliseconds(50))
+            w.displayIfNeeded(); CATransaction.flush()
+            #expect(PKKeptDraw.count == afterFirstMissing, "PKArtView must not redraw-storm on repeated missing-art refreshes (before=\(keptBeforeRetry), after1=\(afterFirstMissing), after2=\(PKKeptDraw.count))")
+        }
+    }
+
+    @Test func performFourDeckAllButtonsRenderedAfterVeilAndSwitch() async throws {
+        try await SharedStateGate.run {
+            try await PerformLayoutTests.withDefaults {
+                UIQAEnv.setUp()
+                let m = PerformModel.shared
+                defer { m.deckCount = 2; SummitVeilSetDrainPaused(false) }
+                m.deckCount = 2
+                try await PerformLayoutTests.load(4)
+                let app = AppModel(route: Route(.perform), snapshot: true)
+                app.library.apply(try UIQALibrary.payload())
+                let h = UIHost(size: CGSize(width: 1512, height: 982)) { RootView().environment(app) }
+                defer { h.close() }
+                await Task.yield()
+                h.pump(0.8)
+
+                let screen = try #require(ControllersAppKitTests.find(h.host, PKScreenView.self))
+                SummitVeilSetDrainPaused(true)
+                NSView.veiled(screen, true)
+                m.setDeckCount(4)
+                h.pump(0.2)
+                NSView.veiled(screen, false)
+                h.pump(0.6)
+                h.host.layoutSubtreeIfNeeded()
+                h.window.displayIfNeeded()
+                CATransaction.flush()
+
+                var missing: [String] = []
+                var dirty: [String] = []
+                var blank: [String] = []
+                var checkedKeys = 0
+                @MainActor func walk(_ v: NSView) {
+                    if v.isHidden { return }
+                    if let pk = v as? PKView, pk.keepsContents, pk.bounds.width >= 1, pk.bounds.height >= 1 {
+                        if pk is PKKey { checkedKeys += 1 }
+                        if pk.keptDirty {
+                            dirty.append("\(type(of: pk))@\((pk as? PKKey)?.face.title ?? "?")(\(Int(pk.bounds.width))x\(Int(pk.bounds.height)))")
+                        }
+                        if let cg = Self.cgImage(of: pk.layer) {
+                            if !Self.hasNonTransparentPixel(cg) {
+                                blank.append("\(type(of: pk))@\((pk as? PKKey)?.face.title ?? "?")(\(Int(pk.bounds.width))x\(Int(pk.bounds.height)))")
+                            }
+                        } else {
+                            missing.append("\(type(of: pk))@\((pk as? PKKey)?.face.title ?? "?")(\(Int(pk.bounds.width))x\(Int(pk.bounds.height)))")
+                        }
+                    }
+                    for s in v.subviews { walk(s) }
+                }
+                walk(screen)
+                #expect(checkedKeys >= 30, "expected >= 30 visible PKKey controls across 4 decks, found \(checkedKeys)")
+                #expect(missing.isEmpty, "visible kept controls missing layer.contents: \(missing)")
+                #expect(dirty.isEmpty, "visible kept controls remained keptDirty: \(dirty)")
+                #expect(blank.isEmpty, "visible kept controls rendered blank pixels: \(blank)")
+            }
+        }
+    }
 }
 }

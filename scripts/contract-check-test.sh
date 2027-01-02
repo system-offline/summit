@@ -416,4 +416,56 @@ make_fixture "$c29"
 echo "pub fn poll() {}" > "$c29/perform/engine/src/xdjaz.rs"
 expect_fail "missing take_reinit_decks in xdjaz.rs fails closed" "must consume take_reinit_decks()" --root "$c29"
 
-echo "contract-check-test: all 29 cases passed"
+# Case 30: KeptScreensHost calling SummitVeilWalkSet(v, on) before unhide fails.
+c30="$TMP/c30"
+make_fixture "$c30"
+cat > "$c30/mac/Sources/Summit/Shell/KeptScreensHost.swift" <<'EOF'
+extension NSView {
+    static func veiled(_ v: NSView, _ on: Bool) {
+        SummitVeilWalkSet(v, on)
+        v.layer?.isHidden = on
+    }
+}
+EOF
+expect_fail "KeptScreensHost calling SummitVeilWalkSet(v, on) fails" "must split unveil/veil" --root "$c30"
+
+# Case 31: SummitObjC referencing shownLast fails.
+c31="$TMP/c31"
+make_fixture "$c31"
+mkdir -p "$c31/mac/Sources/SummitObjC"
+echo "static BOOL wholeInVeiled(NSView *v) { return v == shownLast; }" > "$c31/mac/Sources/SummitObjC/SummitObjC.m"
+expect_fail "SummitObjC referencing shownLast fails" "must not reference shownLast" --root "$c31"
+
+# Case 32: PKit.swift gating setFrameSize invalidation solely on keepsContents fails.
+c32="$TMP/c32"
+make_fixture "$c32"
+cat > "$c32/mac/Sources/Summit/Perform/AppKit/PKit.swift" <<'EOF'
+class PKView: NSView {
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed, keepsContents { needsDisplay = true }
+    }
+}
+EOF
+expect_fail "PKit setFrameSize gated solely on keepsContents fails" "must invalidate custom-drawn" --root "$c32"
+
+# Case 33: KeptScreensHost calling SummitVeilWalkSet(v, false) before v.layer?.isHidden = false fails.
+c33="$TMP/c33"
+make_fixture "$c33"
+cat > "$c33/mac/Sources/Summit/Shell/KeptScreensHost.swift" <<'EOF'
+extension NSView {
+    static func veiled(_ v: NSView, _ on: Bool) {
+        if on {
+            SummitVeilWalkSet(v, true)
+            v.layer?.isHidden = true
+        } else {
+            SummitVeilWalkSet(v, false)
+            v.layer?.isHidden = false
+        }
+    }
+}
+EOF
+expect_fail "KeptScreensHost calling SummitVeilWalkSet(v, false) before unhide fails" "must unhide v.layer?.isHidden = false before" --root "$c33"
+
+echo "contract-check-test: all 33 cases passed"

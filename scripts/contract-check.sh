@@ -507,6 +507,38 @@ if [ -f "$CODEC_AT" ]; then
   fi
 fi
 
+# Veil & AppKit display-invalidation invariants (prevent invisible/missing buttons on reveal & resize).
+KEPT_HOST="$ROOT/mac/Sources/Summit/Shell/KeptScreensHost.swift"
+if [ -f "$KEPT_HOST" ]; then
+  KH_STRIPPED="$(strip_code_comments "$KEPT_HOST")"
+  if grep -qE 'SummitVeilWalkSet\(v,[[:space:]]*on\)' <<< "$KH_STRIPPED"; then
+    fail "KeptScreensHost.swift must split unveil/veil in NSView.veiled so v.layer?.isHidden = false precedes SummitVeilWalkSet(v, false)"
+  fi
+  if grep -qE 'SummitVeilWalkSet\(v,[[:space:]]*false\)' <<< "$KH_STRIPPED"; then
+    unhide_line="$(grep -nE 'v\.layer\?\.isHidden[[:space:]]*=[[:space:]]*false' <<< "$KH_STRIPPED" | head -n1 | cut -d: -f1 || true)"
+    walk_false_line="$(grep -nE 'SummitVeilWalkSet\(v,[[:space:]]*false\)' <<< "$KH_STRIPPED" | head -n1 | cut -d: -f1 || true)"
+    if [ -z "$unhide_line" ] || [ "$unhide_line" -gt "$walk_false_line" ]; then
+      fail "KeptScreensHost.swift must unhide v.layer?.isHidden = false before calling SummitVeilWalkSet(v, false)"
+    fi
+  fi
+fi
+
+SUMMIT_OBJC="$ROOT/mac/Sources/SummitObjC/SummitObjC.m"
+if [ -f "$SUMMIT_OBJC" ]; then
+  SO_STRIPPED="$(strip_code_comments "$SUMMIT_OBJC")"
+  if grep -qE '\bshownLast\b' <<< "$SO_STRIPPED"; then
+    fail "SummitObjC.m must not reference shownLast in wholeInVeiled/veilVisibleRect (never suppress visibleRect changes on unveiled screens)"
+  fi
+fi
+
+PKIT_SWIFT="$ROOT/mac/Sources/Summit/Perform/AppKit/PKit.swift"
+if [ -f "$PKIT_SWIFT" ]; then
+  PK_STRIPPED="$(strip_code_comments "$PKIT_SWIFT")"
+  if grep -qE 'if[[:space:]]+changed,[[:space:]]*keepsContents[[:space:]]*\{[[:space:]]*needsDisplay[[:space:]]*=[[:space:]]*true' <<< "$PK_STRIPPED"; then
+    fail "PKit.swift PKView.setFrameSize must invalidate custom-drawn .onSetNeedsDisplay views, not only keepsContents"
+  fi
+fi
+
 # Optional code-to-contract coupling check (--diff <ref> or --staged).
 if [ -n "$DIFF_REF" ] || [ "$CHECK_STAGED" -eq 1 ]; then
   REQUIRE_CHECK=""

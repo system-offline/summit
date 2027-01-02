@@ -504,22 +504,38 @@ extension NSView {
     /// [aklight] A kept screen hidden by alpha (SUMMIT_SOFT_HIDE): not drawn by the render server (opacity 0), out of
     /// hit testing (the container), out of accessibility.
     static func veiled(_ v: NSView, _ on: Bool) {
-        if on { veils.add(v) } else { veils.remove(v) }
-        SummitVeilWalkInstall()
-        SummitVeilWalkSet(v, on)
-        if veilByAlpha { v.alphaValue = on ? 0 : 1 } else {
-            // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
-            // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).
-            v.wantsLayer = true
-            if !on { hold(v, false) }
-            CATransaction.begin(); CATransaction.setDisableActions(true)
-            v.layer?.isHidden = on
-            CATransaction.commit()
-            if on { hold(v, true) }
+        if on {
+            veils.add(v)
+            SummitVeilWalkInstall()
+            SummitVeilWalkSet(v, true)
+            if veilByAlpha { v.alphaValue = 0 } else {
+                // [aklight] By the CALayer: the NSView stays unhidden (its table rows and backing stores stay), and Core
+                // Animation leaves the subtree out of rendering (alpha 0 was still committed and composited each frame).
+                v.wantsLayer = true
+                CATransaction.begin(); CATransaction.setDisableActions(true)
+                v.layer?.isHidden = true
+                CATransaction.commit()
+                hold(v, true)
+            }
+            v.setAccessibilityElement(false)
+            v.setAccessibilityHidden(true)
+            if NSEvent.pressedMouseButtons & 1 != 0 { VeiledDrops.sweep() }   // a drag switched screens on its way: the one left takes no drop
+        } else {
+            veils.remove(v)
+            if veilByAlpha { v.alphaValue = 1 } else {
+                v.wantsLayer = true
+                hold(v, false)
+                CATransaction.begin(); CATransaction.setDisableActions(true)
+                v.layer?.isHidden = false
+                CATransaction.commit()
+            }
+            SummitVeilWalkInstall()
+            SummitVeilWalkSet(v, false)
+            PKView.flushDirtyKept(in: v)
+            v.setAccessibilityElement(false)
+            v.setAccessibilityHidden(false)
+            VeiledDrops.shown(v)
         }
-        v.setAccessibilityElement(false)
-        v.setAccessibilityHidden(on)
-        if !on { VeiledDrops.shown(v) } else if NSEvent.pressedMouseButtons & 1 != 0 { VeiledDrops.sweep() }   // a drag switched screens on its way: the one left takes no drop
     }
     nonisolated(unsafe) private static var holdKey = 0
     /// [sw-bugs] Keeps a veiled view's layer hidden. AppKit writes its own idea of isHidden into the layer whenever the

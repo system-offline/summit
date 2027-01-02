@@ -139,6 +139,23 @@ struct TagChipGrid: NSViewRepresentable {
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
     override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; layerContentsRedrawPolicy = .onSetNeedsDisplay }
     required init?(coder: NSCoder) { fatalError() }
+    override func setFrameSize(_ s: NSSize) {
+        let changed = s != frame.size
+        super.setFrameSize(s)
+        if changed { needsDisplay = true }
+    }
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if !bounds.isEmpty { needsDisplay = true }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, !bounds.isEmpty { needsDisplay = true }
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if !bounds.isEmpty { needsDisplay = true }
+    }
 
     func set(_ t: [TagInfo]) {
         guard let app else { return }

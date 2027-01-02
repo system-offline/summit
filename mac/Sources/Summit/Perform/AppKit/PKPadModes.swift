@@ -254,6 +254,7 @@ enum PadTable {
     init(d: Int, i: Int, owner: PKModePads) {
         self.i = i; self.owner = owner
         super.init(frame: .zero)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         uiAnchor("perf.mpad.\(d).\(i)")
@@ -310,6 +311,7 @@ enum PadTable {
     init(d: Int) {
         self.d = d
         super.init(frame: .zero)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.popUpButton)
         uiAnchor("perf.padmode.\(d)")

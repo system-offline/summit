@@ -92,6 +92,7 @@ import SwiftUI
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keepsContents = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -149,12 +150,6 @@ import SwiftUI
     // MARK: drawing
 
     private var live: Bool { face.enabled && hover }
-
-    override func setFrameSize(_ s: NSSize) {
-        let changed = s != frame.size
-        super.setFrameSize(s)
-        if changed { needsDisplay = true }
-    }
 
     override func draw(_ r: NSRect) { drawKey(blinkOn: false) }
 
@@ -514,12 +509,6 @@ import SwiftUI
         setAccessibilityHelp(t)
     }
 
-    override func setFrameSize(_ s: NSSize) {
-        let changed = s != frame.size
-        super.setFrameSize(s)
-        if changed { needsDisplay = true }
-    }
-
     private static func mmss(_ s: Double) -> String {
         guard s.isFinite else { return "00:00" }
         let t = Int(min(max(s, 0), 359_999))
@@ -737,15 +726,11 @@ final class PKMenuItem: NSMenuItem {
         weak var owner: PKRangePicker?
         override init(frame: NSRect) {
             super.init(frame: frame)
+            keepsContents = true
             layer?.cornerRadius = 0
             layer?.masksToBounds = true
         }
         required init?(coder: NSCoder) { fatalError() }
-        override func setFrameSize(_ s: NSSize) {
-        let changed = s != frame.size
-        super.setFrameSize(s)
-        if changed { needsDisplay = true }
-    }
 
     override func draw(_ r: NSRect) {
             guard let o = owner else { return }
@@ -815,12 +800,6 @@ final class PKMenuItem: NSMenuItem {
     var segmentCenters: [CGFloat] {
         var x: CGFloat = 0
         return options.indices.map { k in defer { x += w(k) }; return x + w(k) / 2 }
-    }
-
-    override func setFrameSize(_ s: NSSize) {
-        let changed = s != frame.size
-        super.setFrameSize(s)
-        if changed { needsDisplay = true }
     }
 
     override func draw(_ r: NSRect) {
