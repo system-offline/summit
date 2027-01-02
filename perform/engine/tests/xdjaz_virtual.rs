@@ -671,3 +671,172 @@ fn virtual_az_sends_and_updates_hot_cues_on_waveform_display() {
     e.set_track_info(0, TrackInfo { title: "Track 2".into(), artist: "Artist".into(), ..Default::default() }).unwrap();
     wait_hc(&|p| p[4..52].iter().all(|&b| b == 0), "all hot cues cleared on new track load");
 }
+
+#[test]
+fn virtual_az_post_attach_bn64_resyncs_all_4_decks_displays_and_hotcue_pads() {
+    use perform_engine::{Command, HotcueAction};
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    for d in 0u8..4 {
+        e.load_track(d, Track::from_samples(clicks(124.0 + d as f64, 15.0), SR, Some(124.0 + d as f64)), &format!("t{d}")).unwrap();
+        e.set_track_info(d, TrackInfo { title: format!("DeckTrack {}", d + 1), artist: "Artist".into(), ..Default::default() }).unwrap();
+        e.command(Command::Hotcue { deck: d, index: 0, action: HotcueAction::Set, seconds: Some(1.0 + d as f64) }).unwrap();
+    }
+    let mut az = VirtualAzPort::attach(&e).unwrap();
+    assert!(az.wait_live(&e, Duration::from_secs(2)), "virtual session");
+    // Wait past session-live's 1 s relight_at timer so no background relight can mask Bn 64 handling.
+    std::thread::sleep(Duration::from_millis(1300));
+    let _ = az.take_output();
+    std::thread::sleep(Duration::from_millis(60));
+    let mut idle_leds = LedState::default();
+    idle_leds.apply(&az.take_output());
+    assert!(
+        (0u8..4).all(|d| !idle_leds.0.contains_key(&(0x95 + d, 0x00)) && !idle_leds.0.contains_key(&(0x9D, d))),
+        "LEDs should be settled before Bn 64 test: {:?}",
+        idle_leds.0
+    );
+    let hid_before = az.sim.lock().hid_out.len();
+
+    // Start deck 4 playing so we also prove Bn 64 does not stall/reload an active playing deck.
+    e.command(Command::Play { deck: 3 }).unwrap();
+    wait(&e, "deck 4 playing", |s| s.decks[3].playing);
+
+    // Send Bn 64 7F for all 4 decks (what the XDJ-AZ sends when attaching in SOURCE > SOFTWARE CONTROL).
+    Script::new()
+        .at(0.0, &[0xB0, 0x64, 0x7F])
+        .at(0.02, &[0xB1, 0x64, 0x7F])
+        .at(0.04, &[0xB2, 0x64, 0x7F])
+        .at(0.06, &[0xB3, 0x64, 0x7F])
+        .play(&mut az, true, |_| {});
+
+    // Verify LEDs resync immediately (< 500 ms) well before the 1 s debounced display timer.
+    let hc_a = perform_engine::xdjaz_spec::HOT_CUE_COLORS[0];
+    let mode_on = perform_engine::xdjaz_spec::MODE_PRIMARY_ON;
+    let load_def = perform_engine::xdjaz_spec::LOAD_DEFAULT;
+    let mut leds = LedState::default();
+    let led_end = Instant::now() + Duration::from_millis(500);
+    loop {
+        leds.apply(&az.take_output());
+        let leds_ok = (0u8..4).all(|d| {
+            leds.0.get(&(0x95 + d, 0x00)) == Some(&hc_a)
+                && leds.0.get(&(0x9D, d)) == Some(&0x7F)
+                && leds.0.get(&(0x90 + d, 0x51)) == Some(&load_def)
+                && leds.0.get(&(0x90 + d, 0x22)) == Some(&mode_on)
+        });
+        if leds_ok {
+            break;
+        }
+        if Instant::now() >= led_end {
+            panic!("timed out waiting for immediate Bn 64 LED resync: {:?}", leds.0);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Wait for the 1 s debounced display timer: paused decks 1..3 resend Title + HotCues; playing deck 4 does not reload.
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let l = az.sim.lock();
+        let resent_title = (1u8..=3).all(|dk| {
+            l.hid_out[hid_before..].iter().any(|(_, r)| (r[0] >> 4) == dk && r[1] == DataId::Title as u8)
+        });
+        let resent_hc = (1u8..=3).all(|dk| {
+            l.hid_out[hid_before..].iter().any(|(_, r)| (r[0] >> 4) == dk && r[1] == DataId::HotCues as u8)
+        });
+        let deck4_reloaded = l.hid_out[hid_before..].iter().any(|(_, r)| (r[0] >> 4) == 4 && r[1] == DataId::Title as u8);
+        drop(l);
+        assert!(!deck4_reloaded, "Bn 64 must not re-upload HID track data onto playing deck 4");
+        if resent_title && resent_hc {
+            break;
+        }
+        if Instant::now() >= end {
+            panic!("timed out waiting for Bn 64 display resync: title={resent_title} hc={resent_hc}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn virtual_az_4_deck_load_buttons_and_rapid_reload_reemits_hotcue_pads() {
+    use perform_engine::{Command, CtlEvent, HotcueAction};
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let e = Engine::new(OutputConfig::null(SR)).unwrap();
+    for d in 0u8..4 {
+        e.load_track(d, Track::from_samples(clicks(125.0, 15.0), SR, Some(125.0)), &format!("a{d}")).unwrap();
+        e.set_track_info(d, TrackInfo { title: format!("First {}", d + 1), ..Default::default() }).unwrap();
+        e.command(Command::Hotcue { deck: d, index: 0, action: HotcueAction::Set, seconds: Some(2.0) }).unwrap();
+    }
+    let mut az = VirtualAzPort::attach(&e).unwrap();
+    assert!(az.wait_live(&e, Duration::from_secs(2)), "virtual session");
+    // Wait past session-live's 1 s relight_at timer so no background relight masks reload or mode-press LED refreshes.
+    std::thread::sleep(Duration::from_millis(1300));
+    let _ = az.take_output();
+    std::thread::sleep(Duration::from_millis(60));
+    let mut idle_leds = LedState::default();
+    idle_leds.apply(&az.take_output());
+    assert!(
+        (0u8..4).all(|d| !idle_leds.0.contains_key(&(0x95 + d, 0x00)) && !idle_leds.0.contains_key(&(0x9D, d))),
+        "LEDs should be settled before reload test: {:?}",
+        idle_leds.0
+    );
+
+    // 1. All 4 hardware LOAD buttons emit CtlEvent::Load { deck: 0..3 }.
+    Script::new()
+        .at(0.0, &[0x90, 0x51, 0x7F])
+        .at(0.01, &[0x91, 0x51, 0x7F])
+        .at(0.02, &[0x92, 0x51, 0x7F])
+        .at(0.03, &[0x93, 0x51, 0x7F])
+        .play(&mut az, true, |_| {});
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut got_loads = Vec::new();
+    while Instant::now() < end && got_loads.len() < 4 {
+        for ev in e.take_controller_events() {
+            if let CtlEvent::Load { deck } = ev {
+                got_loads.push(deck);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    got_loads.sort_unstable();
+    assert_eq!(got_loads, vec![0, 1, 2, 3], "expected LOAD events for all 4 decks");
+
+    // 2. Rapid track reload (< 20 ms) restoring identical Hot Cue slot A still re-emits pad + LoadedIndicator LEDs.
+    let hc_a = perform_engine::xdjaz_spec::HOT_CUE_COLORS[0];
+    let mode_on = perform_engine::xdjaz_spec::MODE_PRIMARY_ON;
+    for d in 0u8..4 {
+        e.load_track(d, Track::from_samples(clicks(128.0, 15.0), SR, Some(128.0)), &format!("b{d}")).unwrap();
+        e.command(Command::Hotcue { deck: d, index: 0, action: HotcueAction::Set, seconds: Some(2.0) }).unwrap();
+        e.set_track_info(d, TrackInfo { title: format!("Second {}", d + 1), ..Default::default() }).unwrap();
+    }
+    let end = Instant::now() + Duration::from_millis(600);
+    let mut leds = LedState::default();
+    loop {
+        leds.apply(&az.take_output());
+        let ok = (0u8..4).all(|d| {
+            leds.0.get(&(0x95 + d, 0x00)) == Some(&hc_a) && leds.0.get(&(0x9D, d)) == Some(&0x7F)
+        });
+        if ok {
+            break;
+        }
+        if Instant::now() >= end {
+            panic!("rapid reload did not re-emit hot cue pad / LoadedIndicator LEDs for all 4 decks");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    // 3. Re-pressing Hot Cue mode (91 22 7F) re-emits mode button + Deck 2 Hot Cue pad A LEDs.
+    std::thread::sleep(Duration::from_millis(60));
+    let _ = az.take_output();
+    Script::new().at(0.0, &[0x91, 0x22, 0x7F]).play(&mut az, true, |_| {});
+    let end = Instant::now() + Duration::from_millis(500);
+    let mut mode_leds = LedState::default();
+    loop {
+        mode_leds.apply(&az.take_output());
+        if mode_leds.0.get(&(0x91, 0x22)) == Some(&mode_on) && mode_leds.0.get(&(0x96, 0x00)) == Some(&hc_a) {
+            break;
+        }
+        if Instant::now() >= end {
+            panic!("re-pressing 91 22 did not re-emit Deck 2 Hot Cue mode / pad A LEDs");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}

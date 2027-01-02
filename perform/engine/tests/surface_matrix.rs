@@ -315,13 +315,13 @@ fn pad_colors_mode_buttons_and_mode_switch_clearing() {
     // Prime LED cache so switching mode updates mode buttons without wiping inactive pad tables.
     let _ = m.led_updates(&s, false, true);
 
-    // Switch to BeatLoop (0x23): HotCue pad tables remain populated in hardware registers.
+    // Switch to BeatLoop (0x23): HotCue pad tables remain populated (re-asserted at their color, never zeroed).
     let _ = m.feed(&[0x90, 0x23, 0x7F], &s);
     assert_eq!(m.pad_mode[0], PadMode::BeatLoop);
     let delta = parse_led_bytes(&m.led_updates(&s, false, false));
     for pad in 0..8 {
         let (st, n) = pad_addr(0, pad, 0x00);
-        assert_eq!(led_val(&delta, st, n), None, "HotCue pad {pad} stays populated across mode switch");
+        assert_eq!(led_val(&delta, st, n), Some(HOT_CUE_COLORS[pad]), "HotCue pad {pad} stays populated across mode switch");
     }
     let bl_leds = m.leds(&s, false);
     assert_eq!(led_val(&bl_leds, 0x90, 0x22), Some(MODE_PRIMARY_DIM));
@@ -573,4 +573,29 @@ fn cycle_auto_cue_updates_snapshot() {
     let next = h.snapshot().auto_cue;
     assert_ne!(next, start);
     assert!(matches!(next, AutoCueMode::Off | AutoCueMode::FirstAudio | AutoCueMode::FirstBeat));
+}
+
+#[test]
+fn deck_3_and_4_active_pads_precede_inactive_pad_registers() {
+    let mut s = loaded_snap();
+    for d in 0..4 {
+        s.decks[d].hotcues[0] = 1.0 + d as f64;
+    }
+    let m = AzMapper::new();
+    let leds = m.leds(&s, false);
+    let pos_of = |st: u8, note: u8| {
+        leds.iter().position(|&(s, n, _)| s == st && n == note).unwrap_or_else(|| {
+            panic!("missing LED ({st:#04x}, {note:#04x})");
+        })
+    };
+    let d3_btn = pos_of(0x92, 0x00);
+    let d3_pad = pos_of(0x97, 0x00);
+    let d4_pad = pos_of(0x98, 0x00);
+    let inactive_beat_loop = pos_of(0x95, 0x02);
+    let inactive_beat_jump = pos_of(0x95, 0x09);
+    assert!(d3_btn < d3_pad, "deck 3 buttons must precede deck 3 active pads");
+    assert!(d3_btn < d4_pad, "deck 3 buttons must precede deck 4 active pads");
+    assert!(d3_pad < inactive_beat_loop, "deck 3 active pads must precede inactive BeatLoop register");
+    assert!(d4_pad < inactive_beat_loop, "deck 4 active pads must precede inactive BeatLoop register");
+    assert!(d4_pad < inactive_beat_jump, "deck 4 active pads must precede inactive BeatJump register");
 }

@@ -135,4 +135,57 @@ struct MultiWindowControllerAndParkingTests {
         #expect(!windows.isParked(main))
         #expect(main.contentView === content)
     }
+
+    @Test func controllerLoadExpandsAndResolvesAllFourDecksIncludingVeiledLightingMode() {
+        let model = PerformModel()
+        model.deckCount = 2
+        let performToken = HookToken()
+        var performVisible = true
+        let performHook = PerformBrowserHook(
+            id: ObjectIdentifier(performToken),
+            isVisible: { performVisible },
+            rows: { ["track-1", "track-2"] },
+            selection: { ["track-1"] },
+            select: { _ in },
+            row: { 0 },
+            selectRow: { _ in },
+            back: { false }
+        )
+        model.registerBrowserHook(performHook, claim: true)
+
+        // While Perform browser is visible, LOAD on decks 0..3 resolves selection and expands deckCount to 4.
+        #expect(model.browserSelectionFirst() == "track-1")
+        for d in 0..<4 {
+            model.handle(.load(deck: d))
+        }
+        #expect(model.deckCount == 4)
+
+        // When all browser hooks are veiled (e.g. Lighting -> Perform), fallback still resolves track-1 and handles decks 0..3.
+        model.deckCount = 2
+        performVisible = false
+        #expect(model.browserSelectionFirst() == "track-1")
+        model.handle(.load(deck: 2))
+        #expect(model.deckCount == 4)
+
+        // PerformLoadButtonsCell configured for 4 decks exposes 4 distinct, non-overlapping buttons that fire onLoad(0..3).
+        var loadedDecks: [Int] = []
+        let cell = PerformLoadButtonsCell(frame: NSRect(x: 0, y: 0, width: PerformLoadButtonsCell.width(4), height: 28))
+        cell.configure(decks: 4) { loadedDecks.append($0) }
+        #expect(cell.bounds.width == PerformLoadButtonsCell.width(4))
+        #expect(cell.bounds.width == 110)
+
+        let rects = (0..<4).map { cell.buttonRect($0) }
+        for (i, r) in rects.enumerated() {
+            #expect(cell.bounds.contains(r), "button \(i) rect \(r) out of bounds \(cell.bounds)")
+            for j in (i + 1)..<4 {
+                #expect(!r.intersects(rects[j]), "button \(i) overlaps button \(j)")
+            }
+        }
+        let axChildren = (cell.accessibilityChildren() ?? []).compactMap { $0 as? PerformLoadButtonsCell.LoadAXButton }
+        #expect(axChildren.count == 4)
+        for btn in axChildren {
+            #expect(btn.accessibilityPerformPress())
+        }
+        #expect(loadedDecks == [0, 1, 2, 3])
+    }
 }

@@ -253,6 +253,22 @@ check_ban 'PAD_ON.*0x7F' \
   "banned hardcoded 'PAD_ON = 0x7F' in perform/engine/src/xdjaz*.rs (use xdjaz_spec RGB constants)" \
   "${XDJAZ_RS[@]}"
 
+# Ensure XDJ-AZ Bn 64 deck Software Control attach re-init stays wired across mapper and thread.
+XDJAZ_MAP="$ROOT/perform/engine/src/xdjaz_map.rs"
+XDJAZ_RS_MAIN="$ROOT/perform/engine/src/xdjaz.rs"
+if [ -f "$XDJAZ_MAP" ] && [ -f "$XDJAZ_RS_MAIN" ]; then
+  MAP_CLEAN="$(strip_code_comments "$XDJAZ_MAP")"
+  MAIN_CLEAN="$(strip_code_comments "$XDJAZ_RS_MAIN")"
+  if ! grep -q '0x64 =>' <<< "$MAP_CLEAN" || ! grep -q 'reinit_decks' <<< "$MAP_CLEAN"; then
+    fail "perform/engine/src/xdjaz_map.rs must handle CC 0x64 deck Software Control attach via reinit_decks"
+  fi
+  if ! grep -q 'take_reinit_decks' <<< "$MAIN_CLEAN"; then
+    fail "perform/engine/src/xdjaz.rs must consume take_reinit_decks() to resync deck displays and LEDs after Bn 64 attach"
+  fi
+else
+  fail "missing $XDJAZ_MAP or $XDJAZ_RS_MAIN for XDJ-AZ Bn 64 attach resync check"
+fi
+
 # Verify Swift PerformColors.pads and Rust xdjaz_spec::SUMMIT_HOT_CUE_RGB match.
 WAVE_RENDERER="$ROOT/mac/Sources/Summit/Perform/WaveRenderer.swift"
 XDJAZ_SPEC="$ROOT/perform/engine/src/xdjaz_spec.rs"

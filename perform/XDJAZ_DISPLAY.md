@@ -308,9 +308,17 @@ unconfirmed.
 - `pump()` keeps the session alive, collects input and reconnects after an unplug. On reconnect it resends the app
   name, the 10.1" browser view (`0x2a`/`0x3a`/`0x2b`), and all loaded decks.
 - `midi_macos::MidiOut::send` keeps SysEx intact and splits non-SysEx LED/jog-ring streams into individual
-  `MIDIPacket` entries sent in batches of up to 8 with a 2 ms inter-batch pause (matching `XDJ-AZ.midi.csv`
+  `MIDIPacket` entries sent one at a time (`BATCH = 1`) with a 2 ms inter-message pause (matching `XDJ-AZ.midi.csv`
   `MidiOutInterval = 2` ms). On live start, `xdjaz.rs` sends `DUMP_SYSEX`, pushes initial LEDs/rings, schedules
   a 1 s delayed relight, and clears the LED cache on `send_midi` failure so dropped updates retry.
+- **Per-deck Software Control attach (`Bn 64 != 0`).** Static arm64 disassembly of rekordbox 7
+  `djplay::MidiMapXDJAZ::getMidiInputData` (`0x101b42898`) shows that when a deck enters Software Control and sends
+  `B0 64 7F .. B3 64 7F` (each preceded by `9n 22 7F/00` and `Bn 1E 00`), rekordbox calls
+  `DeviceManager::initializeDevice("XDJ-AZ")`, which re-initializes MIDI LEDs and starts `HidMapXDJAZ` timer `0x10`
+  (`1000 ms`, `0x101435708`) to re-send `0x21`, `0x26`, browser data, and `HidMapXDJAZSub::resendAllData()` for all
+  4 decks. Summit flags `reinit_decks |= 1 << deck` in `xdjaz_map.rs`, clears that deck's LED/ring cache
+  (including `LoadedIndicator` `9D 0d`), resends app name, flushes LEDs and rings immediately, and schedules a
+  debounced 1 s relight that clears `s.shown[d]` / retry state only for non-playing decks and resets `s.shown_browser`.
 - `perform-coremidi` (`midi_io::ensure_coremidi_runloop`) pumps a `CFRunLoop` before any worker calls CoreMIDI so
   hot-plugged USB MIDI devices (such as XDJ-AZ) are detected without restarting Summit.
 - Measured: about 830–880 reports/s; 2 decks (about 160 reports) in 0.23 s.

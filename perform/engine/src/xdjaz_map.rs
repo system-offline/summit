@@ -157,6 +157,8 @@ pub struct AzMapper {
     holds: HoldLedger,
     /// Active 450 ms refusal double-blinks for LED projection.
     refusal: RefusalFlash,
+    /// Bitmask of decks (`1 << deck`) that sent `Bn 64 != 0` (Software Control attach/re-init).
+    reinit_decks: u8,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -209,6 +211,35 @@ impl AzMapper {
         self.paused_jog_at = [0.0; DECKS];
         self.tempo_msb = [None; DECKS];
         self.needle_msb = [None; DECKS];
+        self.reinit_decks = 0;
+    }
+
+    /// Take and clear the bitmask of decks (`1 << deck`) awaiting Software Control re-init.
+    pub fn take_reinit_decks(&mut self) -> u8 {
+        std::mem::replace(&mut self.reinit_decks, 0)
+    }
+
+    /// Forget cached LED and jog-ring state for a single deck (e.g. after `Bn 64 != 0` attach).
+    pub fn invalidate_deck_leds(&mut self, deck: u8) {
+        self.leds_sent.retain(|&(st, note), _| {
+            !(st == 0x90 + deck || st == 0x95 + deck || st == 0x99 + deck || (st == 0x9D && note == deck))
+        });
+        let i = deck as usize;
+        if i < DECKS {
+            self.ring_sent[i] = None;
+            self.ring_sent[i + DECKS] = None;
+        }
+    }
+
+    /// Forget cached pad, pad-mode button, and `LoadedIndicator` LED state for a single deck
+    /// (e.g. on track reload or pad mode button press).
+    pub fn invalidate_deck_pad_leds(&mut self, deck: u8) {
+        self.leds_sent.retain(|&(st, note), _| {
+            !(st == 0x95 + deck
+                || st == 0x99 + deck
+                || (st == 0x90 + deck && (0x22..=0x29).contains(&note))
+                || (st == 0x9D && note == deck))
+        });
     }
 
     /// Enable/disable external-mixer mode (bypasses soft takeover on mixer CCs `B4 0B` and `B4 11..=14`).
@@ -827,6 +858,7 @@ impl AzMapper {
                             _ => PadMode::Sampler,
                         };
                         let released = self.emit_pad_mode(deck, mode);
+                        self.invalidate_deck_pad_leds(deck);
                         (released, Some(format!("pad mode {:?}", self.pad_mode[i])))
                     }
                     0x33 | 0x61 if ch == 0 => {
@@ -1113,6 +1145,15 @@ impl AzMapper {
                         let delta = rel_twos(d2);
                         self.events.push(CtlEvent::Zoom { delta });
                         none(&format!("zoom {delta:+} (app)"))
+                    }
+                    0x64 => {
+                        if d2 > 0 {
+                            self.reinit_decks |= 1u8 << deck;
+                            self.invalidate_deck_leds(deck);
+                            none(&format!("deck {} software control attach (reinit)", deck + 1))
+                        } else {
+                            none(&format!("deck {} software control detach", deck + 1))
+                        }
                     }
                     _ => none("unmapped deck CC"),
                 }
@@ -1910,5 +1951,74 @@ mod tests {
         m.set_external_mixer(true);
         assert_eq!(cmds(&mut m, &s, &[0xB4, 0x11, 0x00]), vec![Command::Volume { deck: 0, value: 0.0 }]);
         assert_eq!(cmds(&mut m, &s, &[0xB4, 0x0B, 0x00]), vec![Command::Crossfader { value: 0.0 }]);
+    }
+
+    #[test]
+    fn bn64_attach_flags_reinit_and_invalidates_only_target_deck_leds() {
+        let mut s = snap();
+        for d in 0..DECKS {
+            s.decks[d].hotcues[0] = 1.0 + d as f64;
+            s.decks[d].position = 2.0;
+            s.decks[d].cue_point = 0.5;
+        }
+        let mut m = AzMapper::new();
+        let _ = m.led_updates_at(&s, false, true, 0.0);
+        let _ = m.ring_updates(&s, true);
+        assert!(m.led_updates_at(&s, false, false, 0.1).is_empty());
+        assert!(m.ring_updates(&s, false).is_empty());
+
+        for deck in 0..DECKS as u8 {
+            assert!(cmds(&mut m, &s, &[0xB0 + deck, 0x64, 0x7F]).is_empty());
+            assert_eq!(m.take_reinit_decks(), 1u8 << deck);
+            assert_eq!(m.take_reinit_decks(), 0);
+            let leds = m.led_updates_at(&s, false, false, 0.2 + deck as f64 * 0.1);
+            let pairs: Vec<(u8, u8, u8)> = leds.chunks_exact(3).map(|c| (c[0], c[1], c[2])).collect();
+            assert!(pairs.contains(&(0x95 + deck, 0x00, crate::xdjaz_spec::HOT_CUE_COLORS[0])), "deck {deck} hot cue A");
+            assert!(pairs.contains(&(0x9D, deck, 0x7F)), "deck {deck} LoadedIndicator");
+            assert!(pairs.contains(&(0x90 + deck, 0x51, crate::xdjaz_spec::LOAD_DEFAULT)), "deck {deck} LOAD");
+            for other in 0..DECKS as u8 {
+                if other != deck {
+                    assert!(!pairs.iter().any(|&(st, _, _)| st == 0x95 + other), "other deck {other} untouched");
+                    assert!(!pairs.iter().any(|&(st, n, _)| st == 0x9D && n == other), "other LoadedIndicator {other} untouched");
+                }
+            }
+            let rings = m.ring_updates(&s, false);
+            let ring_ccs: Vec<u8> = rings.chunks_exact(3).map(|c| c[1]).collect();
+            assert!(ring_ccs.contains(&deck) && ring_ccs.contains(&(4 + deck)), "deck {deck} rings re-emitted");
+            for other in 0..DECKS as u8 {
+                if other != deck {
+                    assert!(!ring_ccs.contains(&other) && !ring_ccs.contains(&(4 + other)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pad_mode_repress_reemits_active_pad_and_mode_leds() {
+        let mut s = snap();
+        s.decks[1].hotcues[0] = 3.0;
+        let mut m = AzMapper::new();
+        assert_eq!(m.pad_mode[1], PadMode::HotCue);
+        let _ = m.led_updates_at(&s, false, true, 0.0);
+        assert!(m.led_updates_at(&s, false, false, 0.1).is_empty());
+
+        // Re-press Hot Cue mode button (91 22 7F) while already in HotCue.
+        assert!(cmds(&mut m, &s, &[0x91, 0x22, 0x7F]).is_empty());
+        let leds = m.led_updates_at(&s, false, false, 0.2);
+        let pairs: Vec<(u8, u8, u8)> = leds.chunks_exact(3).map(|c| (c[0], c[1], c[2])).collect();
+        assert!(pairs.contains(&(0x91, 0x22, crate::xdjaz_spec::MODE_PRIMARY_ON)), "mode button re-emitted: {pairs:?}");
+        assert!(pairs.contains(&(0x96, 0x00, crate::xdjaz_spec::HOT_CUE_COLORS[0])), "hot cue pad A re-emitted: {pairs:?}");
+        assert!(!pairs.iter().any(|&(st, _, _)| st == 0x95), "deck 1 pads untouched");
+    }
+
+    #[test]
+    fn load_buttons_all_four_decks_emit_ctl_events() {
+        let s = snap();
+        let mut m = AzMapper::new();
+        for deck in 0..DECKS as u8 {
+            m.events.clear();
+            assert!(cmds(&mut m, &s, &[0x90 + deck, 0x51, 0x7F]).is_empty());
+            assert_eq!(m.events, vec![CtlEvent::Load { deck }], "deck {deck} LOAD");
+        }
     }
 }

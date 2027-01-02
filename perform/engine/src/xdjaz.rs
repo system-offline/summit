@@ -70,11 +70,18 @@ fn midi(inner: &Inner, t: f64, bytes: &[u8]) {
     let external_mixer = matches!(*inner.output.route.lock().unwrap_or_else(|e| e.into_inner()), Route::External { .. });
     let mut m = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner());
     m.set_external_mixer(external_mixer);
+    let ev_before = m.events.len();
     let cmds = m.feed_at(bytes, &snap, t);
+    let new_events: Vec<String> = m.events.get(ev_before..).unwrap_or(&[]).iter().map(|e| format!("{e:?}")).collect();
     let is_jog_cc = bytes.len() >= 2 && matches!(bytes[0] & 0xF0, 0xB0) && (bytes[0] & 0x0F) < 4 && matches!(bytes[1], 0x21 | 0x22 | 0x26);
-    if !is_jog_cc || !cmds.is_empty() {
+    if !is_jog_cc || !cmds.is_empty() || !new_events.is_empty() {
         let hex = bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
-        inner.output.health.record_diag("xdjaz-midi", format!("{hex} -> {} cmd", cmds.len()));
+        let msg = if new_events.is_empty() {
+            format!("{hex} -> {} cmd", cmds.len())
+        } else {
+            format!("{hex} -> {} cmd, events=[{}]", cmds.len(), new_events.join(", "))
+        };
+        inner.output.health.record_diag("xdjaz-midi", msg);
     }
     let doubles = std::mem::take(&mut m.doubles);
     // [units] Sent under the mapper's lock, like the other units': a press can't overtake `let_go`.
@@ -152,6 +159,8 @@ struct Session {
     shown_browser: u64,
     /// Delayed relight after session start (unit finishes booting controls shortly after live).
     relight_at: Option<Instant>,
+    /// Bitmask of decks awaiting a debounced display resend after `Bn 64 != 0` attach.
+    reinit_display_mask: u8,
     /// Coalesced outbound MIDI jog-ring queue (highest priority, drained at `MIDI_OUT_INTERVAL`).
     ring_queue: VecDeque<[u8; 3]>,
     /// Coalesced outbound MIDI LED queue drained at `MIDI_OUT_INTERVAL` so 125 Hz `0x21` never stalls.
@@ -227,6 +236,7 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
                 shown: [None; NDECK],
                 shown_browser: 0,
                 relight_at: None,
+                reinit_display_mask: 0,
                 ring_queue: VecDeque::new(),
                 led_queue: VecDeque::new(),
                 next_midi_tx: Instant::now(),
@@ -251,6 +261,7 @@ fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
         shown: [None; NDECK],
         shown_browser: 0,
         relight_at: None,
+        reinit_display_mask: 0,
         ring_queue: VecDeque::new(),
         led_queue: VecDeque::new(),
         next_midi_tx: Instant::now(),
@@ -390,6 +401,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             s.shown_browser = 0;
             s.load_retry_after = [None; NDECK];
             s.load_failures = [0; NDECK];
+            s.reinit_display_mask = 0;
             s.relight_at = Some(Instant::now() + Duration::from_secs(1));
             last_led = Instant::now() - LED_EVERY;
             last_ring = Instant::now() - RING_EVERY;
@@ -411,6 +423,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             s.led_queue.clear();
             s.load_retry_after = [None; NDECK];
             s.load_failures = [0; NDECK];
+            s.reinit_display_mask = 0;
             let_go(&inner);
             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
@@ -443,6 +456,15 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 s.practice_mode = practice;
                 s.shown_browser = 0;
             }
+            let reinit_mask = inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).take_reinit_decks();
+            if reinit_mask != 0 {
+                inner.output.health.record_diag("xdjaz", format!("deck attach reinit mask=0x{reinit_mask:02x}"));
+                let _ = s.az.set_app_name("SUMMIT");
+                last_led = Instant::now() - LED_EVERY;
+                last_ring = Instant::now() - RING_EVERY;
+                s.reinit_display_mask |= reinit_mask;
+                s.relight_at = Some(Instant::now() + Duration::from_secs(1));
+            }
             // Screens: (re)load decks whose track/metadata changed, or incrementally update only
             // artwork (`0x33`), beat grid (`0x2f`), and detail waveform (`0x2e`) without wiping
             // live `0x21` state or the full-track overview (`0x2c`).
@@ -462,13 +484,15 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode, practice, hot_cues });
                 if s.shown[d] != want {
                     let retry_blocked = s.load_retry_after[d].is_some_and(|t| Instant::now() < t);
-                    if retry_blocked && s.shown[d].map(|p| p.gen) == want.map(|n| n.gen) {
+                    let gen_changed = s.shown[d].map(|p| p.gen) != want.map(|n| n.gen);
+                    if retry_blocked && !gen_changed {
                         continue;
                     }
-                    if s.shown[d].map(|p| p.gen) != want.map(|n| n.gen) {
+                    if gen_changed {
                         s.load_retry_after[d] = None;
                         s.load_failures[d] = 0;
                     }
+                    let mut did_full_load = false;
                     let ok = match (&track, s.shown[d], want) {
                         (Some(t), Some(prev), Some(next)) if prev.gen == next.gen && prev.meta_hash == next.meta_hash => {
                             let mut all_ok = true;
@@ -515,6 +539,7 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                             all_ok
                         }
                         (Some(t), _, Some(next)) => {
+                            did_full_load = true;
                             let m = if mode == 1 { crate::grid::GridMode::Dynamic } else { crate::grid::GridMode::Static };
                             let g = grids.as_ref().and_then(|g| g.get(m)).or(t.grid.as_ref());
                             let mut az_t = az_track_grid(t, info.as_deref(), g);
@@ -532,11 +557,21 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                         s.shown[d] = want;
                         s.load_retry_after[d] = None;
                         s.load_failures[d] = 0;
+                        if gen_changed || did_full_load {
+                            if let Some(next) = want {
+                                inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).invalidate_deck_pad_leds(d as u8);
+                                last_led = Instant::now() - LED_EVERY;
+                                inner.output.health.record_diag("xdjaz", format!("deck {} display loaded gen={}", d + 1, next.gen));
+                            } else {
+                                inner.output.health.record_diag("xdjaz", format!("deck {} display unloaded", d + 1));
+                            }
+                        }
                     } else {
                         const BACKOFF_MS: [u64; 3] = [1000, 2000, 5000];
                         let idx = (s.load_failures[d] as usize).min(BACKOFF_MS.len() - 1);
                         s.load_failures[d] = s.load_failures[d].saturating_add(1);
                         s.load_retry_after[d] = Some(Instant::now() + Duration::from_millis(BACKOFF_MS[idx]));
+                        inner.output.health.record_diag("xdjaz", format!("deck {} display upload failed (attempt {})", d + 1, s.load_failures[d]));
                     }
                 }
             }
@@ -585,6 +620,17 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             if s.relight_at.is_some_and(|t| now >= t) {
                 s.relight_at = None;
                 let snap = inner.snapshot();
+                let reinit_disp = std::mem::replace(&mut s.reinit_display_mask, 0);
+                if reinit_disp != 0 {
+                    for d in 0..NDECK {
+                        if reinit_disp & (1 << d) != 0 && !snap.decks[d].playing {
+                            s.shown[d] = None;
+                            s.load_retry_after[d] = None;
+                            s.load_failures[d] = 0;
+                        }
+                    }
+                    s.shown_browser = 0;
+                }
                 let now_s = crate::state::host_seconds(crate::state::host_ticks());
                 let blink = (t0.elapsed().as_millis() / 300) % 2 == 0;
                 let (led_out, ring_out) = {

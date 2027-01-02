@@ -382,11 +382,13 @@ fn pad_mode_velocity(snap: &Snapshot, state: &SurfaceState<'_>, deck: u8, pad: u
 /// Output order prioritizes visible hardware feedback:
 /// 1. Deck 1 & 2 buttons and active mode pads
 /// 2. Deck 3 & 4 buttons
-/// 3. Remaining pad mode registers (every pad mode populated simultaneously so hardware always
-///    shows the right colors across mode switches without stale clears).
+/// 3. Deck 3 & 4 active mode pads
+/// 4. Remaining inactive pad mode registers (every pad mode populated simultaneously so hardware
+///    always shows the right colors across mode switches without stale clears).
 pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f64) -> Vec<(u8, u8, u8)> {
     let mut out = Vec::with_capacity(DECKS * 113);
     let mut buttons_34 = Vec::with_capacity(50);
+    let mut active_pads_34 = Vec::with_capacity(32);
     let mut remaining_pads = Vec::with_capacity(DECKS * 88);
     let push = |dst: &mut Vec<(u8, u8, u8)>, led: PhysicalLed, vel: u8| {
         let (st, n) = led.address();
@@ -505,6 +507,8 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
                 let (pch, note) = pad_addr(d, p, off);
                 if d < 2 && is_active_off(off) {
                     out.push((pch, note, vel));
+                } else if is_active_off(off) {
+                    active_pads_34.push((pch, note, vel));
                 } else {
                     remaining_pads.push((pch, note, vel));
                 }
@@ -513,6 +517,7 @@ pub fn project(snap: &Snapshot, state: &SurfaceState<'_>, blink: bool, now_s: f6
     }
 
     out.extend(buttons_34);
+    out.extend(active_pads_34);
     out.extend(remaining_pads);
 
     // Touch prev_pad_mode so callers can inspect mode transitions via SurfaceState.

@@ -78,6 +78,19 @@ pub const SUMMIT_HOT_CUE_RGB: [u32; 8] = [
 ];
 EOF
 
+  cat > "$root/perform/engine/src/xdjaz_map.rs" <<'EOF'
+pub fn handle_cc(d1: u8) -> u8 {
+    match d1 {
+        0x64 => { let reinit_decks = 1u8; reinit_decks }
+        _ => 0,
+    }
+}
+EOF
+
+  cat > "$root/perform/engine/src/xdjaz.rs" <<'EOF'
+pub fn poll() { let _ = take_reinit_decks(); }
+EOF
+
   cat > "$root/perform/xdjaz/src/sim.rs" <<'EOF'
 pub fn ok() {}
 EOF
@@ -391,4 +404,16 @@ mkdir -p "$c27/perform/codec/src"
 echo 'fn f(out: &mut Vec<f32>) { out.reserve(100); }' > "$c27/perform/codec/src/sym.rs"
 expect_fail "unbounded out.reserve() in sym.rs fails" "must use capped try_reserve()" --root "$c27"
 
-echo "contract-check-test: all 27 cases passed"
+# Case 28: Missing Bn 64 attach handling in xdjaz_map.rs fails closed.
+c28="$TMP/c28"
+make_fixture "$c28"
+echo "pub fn handle_cc(_d1: u8) -> u8 { 0 }" > "$c28/perform/engine/src/xdjaz_map.rs"
+expect_fail "missing Bn 64 in xdjaz_map.rs fails closed" "must handle CC 0x64" --root "$c28"
+
+# Case 29: Missing take_reinit_decks in xdjaz.rs fails closed.
+c29="$TMP/c29"
+make_fixture "$c29"
+echo "pub fn poll() {}" > "$c29/perform/engine/src/xdjaz.rs"
+expect_fail "missing take_reinit_decks in xdjaz.rs fails closed" "must consume take_reinit_decks()" --root "$c29"
+
+echo "contract-check-test: all 29 cases passed"
