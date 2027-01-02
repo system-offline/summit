@@ -171,6 +171,12 @@ pub fn plan_layout(layout: OutputLayout, ch: usize) -> (Option<usize>, Option<us
     }
 }
 
+/// Clamp to `[-1.0, 1.0]`, replacing `NaN` / `±inf` with `0.0` so fallback `cpal` callbacks never emit non-finite samples.
+#[inline]
+fn clamp_finite(x: f32) -> f32 {
+    if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 }
+}
+
 /// [audioout] One device frame from a frame of phones + master (both stereo): unused channels 0.
 /// A 1-channel device gets mono phones (or master when only master is routed).
 #[inline]
@@ -181,16 +187,16 @@ pub fn write_frame<T: cpal::SizedSample + cpal::FromSample<f32>>(o: &mut [T], pl
     }
     if ch == 1 {
         let src = if plan.1.is_some() { phones } else { master };
-        o[0] = T::from_sample((0.5 * (src[0] + src[1])).clamp(-1.0, 1.0));
+        o[0] = T::from_sample(clamp_finite(0.5 * (src[0] + src[1])));
         return;
     }
     if let Some(m) = plan.0 {
-        o[m] = T::from_sample(master[0].clamp(-1.0, 1.0));
-        o[m + 1] = T::from_sample(master[1].clamp(-1.0, 1.0));
+        o[m] = T::from_sample(clamp_finite(master[0]));
+        o[m + 1] = T::from_sample(clamp_finite(master[1]));
     }
     if let Some(p) = plan.1 {
-        o[p] = T::from_sample(phones[0].clamp(-1.0, 1.0));
-        o[p + 1] = T::from_sample(phones[1].clamp(-1.0, 1.0));
+        o[p] = T::from_sample(clamp_finite(phones[0]));
+        o[p + 1] = T::from_sample(clamp_finite(phones[1]));
     }
 }
 
@@ -291,6 +297,8 @@ pub struct OutputShared {
     repick: AtomicBool,
     /// [sw-bugs] Tests: fake devices instead of CoreAudio (`OutputDevice::Fake`).
     rig: std::sync::OnceLock<Arc<crate::output_fake::FakeRig>>,
+    /// Guard ensuring at most one detached `perform-output-ask` HAL query thread is in flight at a time.
+    hal_query_inflight: Arc<AtomicBool>,
 }
 
 /// Test hooks (no hardware needed to exercise the recovery paths).
@@ -359,7 +367,7 @@ impl OutputShared {
             return Some(r.list());
         }
         self.health.hal_queries.fetch_add(1, Ordering::Relaxed);
-        within(timeout, list_devices)
+        within_guarded(&self.hal_query_inflight, timeout, list_devices)
     }
     fn route(&self) -> Route {
         self.route.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -471,6 +479,38 @@ fn within<R: Send + 'static>(d: Duration, f: impl FnOnce() -> R + Send + 'static
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("perform-output-ask".into()).spawn(move || drop(tx.send(f()))).ok()?;
     rx.recv_timeout(d).ok()
+}
+
+struct InflightGuard(Arc<AtomicBool>);
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Runs `f` on a worker thread only if no previous HAL query thread is still in flight.
+/// Prevents unbounded detached thread storms when CoreAudio stops answering.
+fn within_guarded<R: Send + 'static>(inflight: &Arc<AtomicBool>, d: Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    if inflight.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return None;
+    }
+    let guard = InflightGuard(inflight.clone());
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("perform-output-ask".into())
+        .spawn(move || {
+            let _g = guard;
+            drop(tx.send(f()));
+        });
+    if spawned.is_err() {
+        return None;
+    }
+    rx.recv_timeout(d).ok()
+}
+
+fn hal_backoff_delay(failures: u32) -> Duration {
+    const STEPS_MS: [u64; 4] = [500, 1000, 2000, 5000];
+    Duration::from_millis(STEPS_MS[(failures as usize).min(STEPS_MS.len() - 1)])
 }
 
 /// How long the output thread waits for a device to open before the decks go on without sound (and the screen says so),
@@ -711,6 +751,9 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
     let (mut opening, mut late): (Option<Opening>, Option<Opening>) = (None, None);
     let mut last_poll = Instant::now();
     let mut last_pick_poll = Instant::now();
+    let mut hal_failures: u32 = 0;
+    let mut hal_retry_at: Option<Instant> = None;
+    let mut repick_retry_at: Option<Instant> = None;
     #[cfg(target_os = "macos")]
     let mut last_hal_gen = crate::output_coreaudio::hal_topology_gen();
     let mut last_try = Instant::now() - Duration::from_secs(10);
@@ -762,20 +805,38 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         let pick = shared.pick();
         // [sw-bugs] The pick changed. Another device: check that it opens first (the music plays on meanwhile).
         // The system default, another layout on the same device, or a device that isn't there: reopen now.
-        if shared.repick.swap(false, Ordering::SeqCst) {
+        let repick_due = shared.repick.swap(false, Ordering::SeqCst)
+            || repick_retry_at.is_some_and(|t| Instant::now() >= t);
+        if repick_due {
+            repick_retry_at = None;
             trouble = Trouble::default();
             step_up = crate::buffer::StepUp::default();
             shared.buffer.forget_raise();
             if shared.route() == Route::Default && why.is_none() {
                 // (Nothing plays: no need to ask, and the device that doesn't answer could hold up the list.)
-                let to = if current.is_some() {
-                    shared.devices_bounded(Duration::from_millis(500)).and_then(|list| find_device(&pick, &list).cloned())
+                if current.is_some() {
+                    match shared.devices_bounded(Duration::from_millis(500)) {
+                        Some(list) => {
+                            hal_failures = 0;
+                            hal_retry_at = None;
+                            let to = find_device(&pick, &list).cloned();
+                            match (&current, to) {
+                                (Some(live), Some(d)) if live.uid.as_deref() != Some(d.uid.as_str()) => trouble.moving_to = Some(d),
+                                _ => why = Some("output device changed".into()),
+                            }
+                        }
+                        None if pick.device.is_some() => {
+                            // Keep the live healthy stream running when CoreAudio timed out; retry with backoff.
+                            hal_failures = hal_failures.saturating_add(1);
+                            let wait = hal_backoff_delay(hal_failures.saturating_sub(1));
+                            repick_retry_at = Some(Instant::now() + wait);
+                            hal_retry_at = repick_retry_at;
+                            shared.health.record_diag("output", format!("repick HAL timeout; keeping live stream, retry in {}ms", wait.as_millis()));
+                        }
+                        None => why = Some("output device changed".into()),
+                    }
                 } else {
-                    None
-                };
-                match (&current, to) {
-                    (Some(live), Some(d)) if live.uid.as_deref() != Some(d.uid.as_str()) => trouble.moving_to = Some(d),
-                    _ => why = Some("output device changed".into()),
+                    why = Some("output device changed".into());
                 }
             }
         }
@@ -806,7 +867,8 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
         }
         let mut hal_queried = false;
         let mut hal_queries_ok = true;
-        let pick_due = if fake_hal || !hal_ok {
+        let backoff_ok = hal_retry_at.is_none_or(|t| Instant::now() >= t);
+        let pick_due = backoff_ok && if fake_hal || !hal_ok {
             last_pick_poll.elapsed() >= Duration::from_millis(if current.as_ref().is_some_and(|l| l.fallback) { 1000 } else { 5000 })
         } else if current.as_ref().is_some_and(|l| l.fallback) {
             // Even in fallback on healthy macOS listeners, wake on topology edge with a gentle 5 s backstop.
@@ -855,7 +917,7 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                 }
             }
         }
-        let default_due = if fake_hal || !hal_ok {
+        let default_due = backoff_ok && if fake_hal || !hal_ok {
             last_poll.elapsed() >= Duration::from_millis(500)
         } else {
             hal_changed
@@ -879,6 +941,15 @@ pub fn output_thread(cfg: OutputConfig, ready: Ready, shared: Arc<OutputShared>)
                 } else {
                     hal_queries_ok = false;
                 }
+            }
+        }
+        if hal_queried {
+            if hal_queries_ok {
+                hal_failures = 0;
+                hal_retry_at = None;
+            } else {
+                hal_failures = hal_failures.saturating_add(1);
+                hal_retry_at = Some(Instant::now() + hal_backoff_delay(hal_failures.saturating_sub(1)));
             }
         }
         #[cfg(target_os = "macos")]
@@ -1197,6 +1268,10 @@ impl Trouble {
 
 /// [sw-bugs] Does this device open and ask for audio? A stream of silence, closed again. Never touches the core.
 fn opens(shared: &OutputShared, uid: &str, sr: u32, want_frames: Option<u32>) -> bool {
+    #[cfg(target_os = "macos")]
+    if shared.rig.get().is_none() {
+        return crate::output_coreaudio::probe_device(uid, sr, want_frames);
+    }
     use cpal::traits::{DeviceTrait, StreamTrait};
     let Some(dev) = Dev::by_uid(shared, uid) else { return false };
     let d = match dev {
@@ -1375,7 +1450,7 @@ fn default_id_bounded(shared: &OutputShared, timeout: Duration) -> Option<Option
     #[cfg(target_os = "macos")]
     {
         shared.health.hal_queries.fetch_add(1, Ordering::Relaxed);
-        return within(timeout, crate::output_coreaudio::default_uid_macos);
+        return within_guarded(&shared.hal_query_inflight, timeout, crate::output_coreaudio::default_uid_macos);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1584,6 +1659,117 @@ fn open(seat: &Seat, sr: u32, want_frames: Option<u32>, refused: bool) -> Result
     // [audioout] The user's pick: that device (by UID or name) with its layout; when it is missing,
     // the system default with the plain headphone mix, and say so.
     let pick = shared.pick();
+    #[cfg(target_os = "macos")]
+    if matches!(&route, Route::Default) && shared.rig.get().is_none() {
+        let list = if pick.device.is_some() {
+            shared.devices_bounded(Duration::from_millis(500)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let entry = find_device(&pick, &list);
+        let mut hal_layout = pick.layout;
+        let mut hal_fallback: Option<String> = None;
+        let mut hal_follows = true;
+        let resolved: Option<(u32, Option<String>, Option<String>)> = match (entry, &pick.device) {
+            (Some(e), _) if !refused => {
+                hal_follows = false;
+                crate::output_coreaudio::find_device_id(Some(&e.uid))
+                    .map(|id| (id, Some(e.uid.clone()), Some(e.name.clone())))
+            }
+            (Some(e), _) => {
+                hal_layout = OutputLayout::Stereo;
+                let def_id = crate::output_coreaudio::find_device_id(None);
+                let def_uid = def_id.and_then(crate::output_coreaudio::device_uid);
+                let stand_in = if def_uid.as_deref() != Some(e.uid.as_str()) {
+                    def_id.map(|id| (id, def_uid, crate::output_coreaudio::device_name(id)))
+                } else {
+                    hal_follows = false;
+                    let rest = || list.iter().filter(|x| x.uid != e.uid);
+                    let alt = rest().find(|x| x.uid.contains("BuiltIn")).or_else(|| rest().next());
+                    alt.and_then(|a| {
+                        crate::output_coreaudio::find_device_id(Some(&a.uid))
+                            .map(|id| (id, Some(a.uid.clone()), Some(a.name.clone())))
+                    })
+                };
+                if let Some((_, _, ref sn)) = stand_in {
+                    hal_fallback = Some(wont_open(&e.name, sn.as_deref().unwrap_or("the system output")));
+                }
+                stand_in
+            }
+            (None, Some(want)) => {
+                hal_layout = OutputLayout::Stereo;
+                let def_id = crate::output_coreaudio::find_device_id(None);
+                def_id.map(|id| {
+                    let n = crate::output_coreaudio::device_name(id);
+                    hal_fallback = Some(format!(
+                        "{want} isn't connected: playing on {} until it's back",
+                        n.as_deref().unwrap_or("the system output")
+                    ));
+                    (id, crate::output_coreaudio::device_uid(id), n)
+                })
+            }
+            (None, None) => crate::output_coreaudio::find_device_id(None)
+                .map(|id| (id, crate::output_coreaudio::device_uid(id), crate::output_coreaudio::device_name(id))),
+        };
+        if let Some((dev_id, dev_uid, dev_name)) = resolved {
+            let geom = crate::output_coreaudio::device_geometry(dev_id);
+            let dev_ch = crate::output_coreaudio::output_channels(dev_id).unwrap_or(0);
+            if hal_follows && hal_layout == OutputLayout::Stereo {
+                hal_layout = default_layout(dev_name.as_deref().unwrap_or(""), dev_ch as usize);
+            }
+            let (hal_want, hal_note) = compute_hal_buffer(geom, dev_ch, sr, want_frames, false);
+            let id_key = (*shared.test_default.lock().unwrap_or_else(|e| e.into_inner()))
+                .map(str::to_string)
+                .or_else(|| dev_uid.clone());
+            *seat.st.device.lock().unwrap_or_else(|e| e.into_inner()) = (id_key.clone(), dev_name.clone());
+            if seat.gone() {
+                return Err(other("another output was chosen meanwhile".into()));
+            }
+            match crate::output_coreaudio::open_hal_stream(
+                dev_id,
+                seat.clone(),
+                sr,
+                hal_want,
+                hal_layout,
+                None,
+            ) {
+                Ok((hal_stream, hal_info)) => {
+                    let stream = Stream::Hal(hal_stream);
+                    if seat.gone() {
+                        return Err(other("another output was chosen meanwhile".into()));
+                    }
+                    stream.play().map_err(|why| OpenError { why, picked: !hal_follows })?;
+                    let plan = plan_layout(hal_layout, hal_info.channels as usize);
+                    let info = OutputInfo {
+                        device: dev_name.or(Some(hal_info.device_name)),
+                        buffer_frames: Some(hal_info.buffer_frames),
+                        device_sample_rate: Some(hal_info.device_sample_rate),
+                        resampling: hal_info.device_sample_rate != sr,
+                        buffer_note: hal_note,
+                        uid: dev_uid.clone().or(Some(hal_info.uid)),
+                        fallback: hal_fallback.clone(),
+                        master_pair: plan.0,
+                        phones_pair: plan.1,
+                        channels: Some(hal_info.channels),
+                        ..Default::default()
+                    };
+                    return Ok((
+                        Live {
+                            stream: Arc::new(stream),
+                            seat: seat.clone(),
+                            id: id_key,
+                            uid: dev_uid,
+                            fallback: hal_fallback.is_some(),
+                            follows: hal_follows,
+                            opened: Instant::now(),
+                        },
+                        info,
+                    ));
+                }
+                Err(e) => eprintln!("output: CoreAudio HAL default open failed ({e}), falling back to cpal"),
+            }
+        }
+    }
     let mut layout = pick.layout;
     let mut fallback = None;
     let mut follows = true;
@@ -1855,10 +2041,10 @@ where
                     }
                     dither.for_device::<T>(&mut tmp[..2 * n]);
                     for f in 0..n {
-                        let (l, r) = (tmp[2 * f].clamp(-1.0, 1.0), tmp[2 * f + 1].clamp(-1.0, 1.0));
+                        let (l, r) = (clamp_finite(tmp[2 * f]), clamp_finite(tmp[2 * f + 1]));
                         let o = &mut data[(done + f) * ch..(done + f + 1) * ch];
                         if ch == 1 {
-                            o[0] = T::from_sample((0.5 * (l + r)).clamp(-1.0, 1.0));
+                            o[0] = T::from_sample(clamp_finite(0.5 * (l + r)));
                         } else {
                             o[0] = T::from_sample(l);
                             o[1] = T::from_sample(r);
@@ -1993,8 +2179,8 @@ where
                             *s = T::from_sample(0.0);
                         }
                         for d in 0..nd {
-                            o[pairs[d]] = T::from_sample(q[w * f + 2 * d].clamp(-1.0, 1.0));
-                            o[pairs[d] + 1] = T::from_sample(q[w * f + 2 * d + 1].clamp(-1.0, 1.0));
+                            o[pairs[d]] = T::from_sample(clamp_finite(q[w * f + 2 * d]));
+                            o[pairs[d] + 1] = T::from_sample(clamp_finite(q[w * f + 2 * d + 1]));
                         }
                     }
                     done += n;
@@ -2270,5 +2456,70 @@ impl Dither {
                 *v = self.to_i16(*v) as f32 / 32_768.0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hal_guard_tests {
+    use super::*;
+
+    #[test]
+    fn within_guarded_deduplicates_inflight_queries() {
+        let inflight = Arc::new(AtomicBool::new(false));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started = Arc::new(AtomicBool::new(false));
+        let s1 = started.clone();
+        let inf1 = inflight.clone();
+        let handle = std::thread::spawn(move || {
+            within_guarded(&inf1, Duration::from_millis(40), move || {
+                s1.store(true, Ordering::Release);
+                let _ = release_rx.recv();
+                7usize
+            })
+        });
+        while !started.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Second call while first is still blocked must return None immediately without spawning.
+        let calls = Arc::new(AtomicU64::new(0));
+        let c2 = calls.clone();
+        let t0 = Instant::now();
+        let second = within_guarded(&inflight, Duration::from_millis(200), move || {
+            c2.fetch_add(1, Ordering::Relaxed);
+            99usize
+        });
+        assert!(second.is_none());
+        assert!(t0.elapsed() < Duration::from_millis(25), "guarded call waited instead of skipping");
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let _ = release_tx.send(());
+        let _ = handle.join();
+        // Once released, a fresh query runs normally.
+        for _ in 0..50 {
+            if !inflight.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(within_guarded(&inflight, Duration::from_millis(200), || 42usize), Some(42));
+    }
+
+    #[test]
+    fn hal_backoff_escalates_and_caps() {
+        assert_eq!(hal_backoff_delay(0), Duration::from_millis(500));
+        assert_eq!(hal_backoff_delay(1), Duration::from_millis(1000));
+        assert_eq!(hal_backoff_delay(2), Duration::from_millis(2000));
+        assert_eq!(hal_backoff_delay(3), Duration::from_millis(5000));
+        assert_eq!(hal_backoff_delay(9), Duration::from_millis(5000));
+    }
+
+    #[test]
+    fn clamp_finite_sanitizes_nan_and_inf() {
+        assert_eq!(clamp_finite(f32::NAN), 0.0);
+        assert_eq!(clamp_finite(f32::INFINITY), 0.0);
+        assert_eq!(clamp_finite(f32::NEG_INFINITY), 0.0);
+        assert_eq!(clamp_finite(1.5), 1.0);
+        assert_eq!(clamp_finite(-1.5), -1.0);
+        assert_eq!(clamp_finite(0.25), 0.25);
     }
 }

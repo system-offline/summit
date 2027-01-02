@@ -261,7 +261,14 @@ fn at_decode(_path: &Path, _opts: &DecodeOptions, _m: Option<&mp4::Mp4Audio>) ->
 }
 
 /// Shared by both backends: fold `ch`-channel interleaved `src` into `out` as 1 or 2 channels.
-pub(crate) fn push_frames(out: &mut Vec<f32>, src: &[f32], ch: usize, out_ch: usize) {
+/// Uses fallible `try_reserve` so corrupt/giant tracks return `DecodeError::Decode` instead of aborting.
+pub(crate) fn push_frames(out: &mut Vec<f32>, src: &[f32], ch: usize, out_ch: usize) -> Result<(), DecodeError> {
+    let frames = src.len() / ch.max(1);
+    let add = frames
+        .checked_mul(out_ch)
+        .ok_or_else(|| DecodeError::Decode("audio exceeds memory limit".into()))?;
+    out.try_reserve(add)
+        .map_err(|_| DecodeError::Decode("audio exceeds memory limit".into()))?;
     if ch == out_ch {
         out.extend_from_slice(src);
     } else if out_ch == 2 {
@@ -272,4 +279,5 @@ pub(crate) fn push_frames(out: &mut Vec<f32>, src: &[f32], ch: usize, out_ch: us
     } else {
         out.extend(src.chunks_exact(ch).map(|f| f[0]));
     }
+    Ok(())
 }

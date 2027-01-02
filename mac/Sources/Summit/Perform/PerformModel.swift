@@ -456,13 +456,35 @@ final class PerformModel {
     /// device: one that takes longer than a moment is opened while the decks run without sound, and `output.error` says so.
     func startAudio() {
         guard engine == nil else { return }
-        if let p = pendingEngine {   // [warmups] a background start is under way: take its engine (one device open)
-            pendingEngine = nil
-            p.done.wait()
-            adopt(p.result)
+        if let p = pendingEngine {   // [warmups] a background start is under way: wait briefly, never wedge @MainActor
+            if p.done.wait(timeout: .now() + .milliseconds(500)) == .success {
+                pendingEngine = nil
+                adopt(p.result)
+            } else {
+                RuntimeWatchdog.shared.logEvent("startAudio deferred: background Engine init still running")
+            }
             return
         }
-        adopt(Result { try Engine(engineConfig()) })
+        startAudioInBackground()
+    }
+
+    /// Asynchronously ensures the audio engine is created/adopted off `@MainActor` without aborting on slow USB drivers.
+    func ensureEngine() async -> Engine? {
+        if let engine { return engine }
+        if pendingEngine == nil { startAudioInBackground() }
+        guard let p = pendingEngine else { return engine }
+        let res = await withCheckedContinuation { (cont: CheckedContinuation<Result<Engine, Error>, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                p.waitForCompletion()
+                cont.resume(returning: p.result)
+            }
+        }
+        if let engine { return engine }
+        if pendingEngine === p {
+            pendingEngine = nil
+            adopt(res)
+        }
+        return engine
     }
 
     /// [warmups] Perform's first show: the engine is made off the main thread (`Engine` may be created on any thread;
@@ -475,9 +497,9 @@ final class PerformModel {
         pendingEngine = p
         DispatchQueue.global(qos: .userInitiated).async {
             p.result = Result { try Engine(cfg) }
-            p.done.signal()
+            p.markFinished()
             onMainLoop { [weak self] in
-                guard let self, self.pendingEngine === p else { return }   // startAudio() took it already
+                guard let self, self.pendingEngine === p else { return }   // ensureEngine()/startAudio() took it already
                 self.pendingEngine = nil
                 self.adopt(p.result)
             }
@@ -486,6 +508,26 @@ final class PerformModel {
     private final class PendingEngine: @unchecked Sendable {
         var result: Result<Engine, Error> = .failure(CancellationError())
         let done = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var finished = false
+        private var waiters: [DispatchSemaphore] = []
+        func markFinished() {
+            lock.lock()
+            finished = true
+            let list = waiters
+            waiters.removeAll()
+            lock.unlock()
+            done.signal()
+            for w in list { w.signal() }
+        }
+        func waitForCompletion() {
+            let sem = DispatchSemaphore(value: 0)
+            lock.lock()
+            if finished { lock.unlock(); return }
+            waiters.append(sem)
+            lock.unlock()
+            sem.wait()
+        }
     }
     @ObservationIgnored private var pendingEngine: PendingEngine?
 
@@ -1232,8 +1274,6 @@ final class PerformModel {
     func load(_ id: String, deck d: Int, force: Bool = false, seekTo: Double? = nil, play: Bool = false, announce: Bool = true) {
         guard Self.isDeck(d) else { return }   // [crashproof] deck index from UI, controller or engine
         guard let api else { return }
-        if engine == nil { startAudio() }
-        guard let engine else { return }
         let title = library?.track(id: id)?.title ?? id
         if decks[d].playing && !force {
             refuse(d, PerfS.deckPlaying(d, free: freeDeck(otherThan: d)))
@@ -1249,6 +1289,12 @@ final class PerformModel {
         clearPitchPickup(d)
         Task { [weak self] in
             guard let self else { return }
+            guard let engine = await self.ensureEngine() else {
+                guard self.loadTokens[d] == token else { return }
+                self.loadingIDs[d] = nil
+                self.deckErrors[d] = self.engineError ?? "no audio engine"
+                return
+            }
             do {
                 let info = try await api.performTrack(id)
                 guard self.loadTokens[d] == token else { return }
@@ -1291,8 +1337,13 @@ final class PerformModel {
                 self.trackGen[d] = ready.loadGen
                 self.doubled[d] = nil
                 self.updateReference()
-                if let lost = (try? engine.state().decks).flatMap({ $0.indices.contains(d) ? $0[d].damaged : nil }) {
-                    self.toasts?.error(PerfS.damaged(title, d, lost))
+                Task.detached(priority: .utility) { [weak self, engine] in
+                    let lost = (try? engine.state().decks).flatMap { $0.indices.contains(d) ? $0[d].damaged : nil }
+                    guard let lost else { return }
+                    await MainActor.run {
+                        guard let self, self.loadTokens[d] == token else { return }
+                        self.toasts?.error(PerfS.damaged(title, d, lost))
+                    }
                 }
                 if announce, let previous, previous.0 != id {
                     let prevTitle = self.library?.track(id: previous.0)?.title ?? previous.0
@@ -1322,8 +1373,7 @@ final class PerformModel {
     /// [uifix] UI tests: load an audio file straight onto a deck as track `id` (no library lookup, no cues).
     func loadFileForTesting(_ path: String, deck d: Int, id: String, bpm: Double = 120) async throws {
         guard Self.isDeck(d) else { return }
-        if engine == nil { startAudio() }
-        guard let engine else { return }
+        guard let engine = await ensureEngine() else { return }
         trackIDs[d] = id
         trackGen[d] = try await engine.load(deck: d, path: path, bpm: bpm).loadGen
         lastLoaded = d

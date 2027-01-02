@@ -79,7 +79,10 @@ pub fn ensure_coremidi_runloop() {
                 let cname = CString::new("Summit CoreMIDI Monitor").unwrap();
                 let cf_name = CFStringCreateWithCString(std::ptr::null(), cname.as_ptr(), UTF8);
                 let mut client: u32 = 0;
-                let _ = MIDIClientCreate(cf_name, notify_proc, std::ptr::null_mut(), &mut client);
+                let status = MIDIClientCreate(cf_name, notify_proc, std::ptr::null_mut(), &mut client);
+                if status == 0 {
+                    MIDI_LISTENERS_OK.store(true, Ordering::Release);
+                }
                 if !cf_name.is_null() {
                     CFRelease(cf_name);
                 }
@@ -98,6 +101,19 @@ pub fn ensure_coremidi_runloop() {}
 
 #[cfg(target_os = "macos")]
 static MIDI_SETUP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static MIDI_LISTENERS_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether CoreMIDI setup-change notifications were registered successfully.
+#[cfg(target_os = "macos")]
+pub fn midi_listeners_ok() -> bool {
+    MIDI_LISTENERS_OK.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn midi_listeners_ok() -> bool {
+    false
+}
 
 /// Monotonic generation incremented when CoreMIDI delivers a setup-change notification.
 #[cfg(target_os = "macos")]

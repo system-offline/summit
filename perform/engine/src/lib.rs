@@ -61,6 +61,6 @@ pub use xdjaz_map::{AzState, CtlEvent, TrackInfo};
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub use perform_xdjaz;
 #[cfg(all(feature = "midi", not(target_os = "android")))]
-pub use midi_io::{ensure_coremidi_runloop, setup_gen};
+pub use midi_io::{ensure_coremidi_runloop, midi_listeners_ok, setup_gen};
 #[cfg(all(feature = "xdjaz", not(target_os = "android")))]
 pub use xdjaz::MidiInlet;

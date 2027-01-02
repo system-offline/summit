@@ -34,6 +34,7 @@
 - New files stage under `PIONEER/SUMMIT/tmp` and move into empty targets via `renamex_np(..., RENAME_EXCL)` with an `O_CREAT|O_EXCL` placeholder fallback (`over_a_placeholder`) for FAT/exFAT (`ADR-0012`).
 - `LiveMode.set(_:)` publishes transitions to `LiveActivityGate.shared` so deferred backups, video renders, and idle prewarm share one live-set gate (`ADR-0013`).
 - Entering Live Mode triggers `MemoryPressureController.shared.trim(reason: "live-mode-enter")`, pauses `SummitVeilDrainPaused`, and does not restart deferred backups on short `20 s` deck pauses. `SessionGuard.write(_:)` executes atomic session writes on a serial `.utility` queue off `@MainActor` (`ADR-0014`).
+- `SessionGuard.hasPendingLiveModeRestore` prevents `SVPQueue` from starting video renders during crash-recovery Live Mode restoration (`ADR-0015`).
 
 ## Fitness Test
 - `cargo test --offline -p summit_core -p summit_server -p perform_export`

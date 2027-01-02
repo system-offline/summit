@@ -192,6 +192,7 @@ fn fidelity_source(core: &Core, params: &str) -> Result<serde_json::Value, Strin
     let id = p.get("id").and_then(serde_json::Value::as_i64);
     let uid = p.get("uid").and_then(serde_json::Value::as_str).map(String::from);
     let force = p.get("force").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let cached_only = p.get("cached_only").and_then(serde_json::Value::as_bool).unwrap_or(false);
     if id.is_none() && uid.is_none() {
         return Err("id or uid: missing".into());
     }
@@ -229,6 +230,9 @@ fn fidelity_source(core: &Core, params: &str) -> Result<serde_json::Value, Strin
         if let Some(s) = v.filter(|_| same).and_then(|v| serde_json::from_value::<SourceFidelity>(v).ok()) {
             return Ok(serde_json::json!({ "source": s, "cached": true, "ms": 0.0 }));
         }
+    }
+    if cached_only && !force {
+        return Ok(serde_json::json!({ "source": serde_json::Value::Null, "cached": false, "deferred": true, "ms": 0.0 }));
     }
     let t0 = std::time::Instant::now();
     let mut s = analyze_file(std::path::Path::new(&path))?;
@@ -407,24 +411,14 @@ pub unsafe extern "C" fn sc_call(
     } else {
         cstr(params_json, "params_json").unwrap_or("{}")
     };
-    let core = &(*h).core;
-    // --- [sources] "sources.*" goes to perform/sources (SoundCloud / Bandcamp / Beatport).
-    if summit_sources::api::handles(method) {
-        return guard_ptr(|| into_c_string(crate::sources::call(&core.data_dir, method, params)));
-    }
-    // --- end [sources]
-    // --- Export agent: "export.*" goes to perform/export (rekordbox XML, CDJ/XDJ USB).
-    if summit_export::api::handles(method) {
-        return guard_ptr(|| into_c_string(summit_export::api::call_json(&core.db, method, params)));
-    }
-    // --- end Export agent
-    // --- Native services agent: "phone.*" / "sync.*" go to perform/server (phone sync API, device sync).
-    if method.starts_with("phone.") || method.starts_with("sync.") {
-        let hh = &*h;
-        return guard_ptr(|| {
+    // Wrap the entire dispatch body in `catch_unwind` via `guard_ptr` so no panic can unwind across C ABI.
+    guard_ptr(|| {
+        let core = &(*h).core;
+        if method.starts_with("phone.") || method.starts_with("sync.") {
+            let hh = &*h;
             let s = hh.services.get_or_init(|| {
                 let s = summit_server::Server::new(hh.core.db.clone(), summit_server::Config::new(&hh.core.data_dir));
-                #[cfg(feature = "ml")] // Native ML agent: the phone's vibe search uses the in-process CLAP text tower
+                #[cfg(feature = "ml")]
                 s.set_text_encoder(Some(std::sync::Arc::new(MlText)));
                 s
             });
@@ -433,15 +427,33 @@ pub unsafe extern "C" fn sc_call(
                 Ok(v) => serde_json::json!({ "ok": v }),
                 Err(e) => serde_json::json!({ "error": format!("{}: {}", e.status, e.detail) }),
             };
-            into_c_string(r.to_string())
-        });
+            return into_c_string(r.to_string());
+        }
+        sc_call_inner(h, core, method, params)
+    })
+}
+
+unsafe fn sc_call_inner(
+    h: *const SCCore,
+    core: &summit_core::Core,
+    method: &str,
+    params: &str,
+) -> *mut c_char {
+    // --- [sources] "sources.*" goes to perform/sources (SoundCloud / Bandcamp / Beatport).
+    if summit_sources::api::handles(method) {
+        return into_c_string(crate::sources::call(&core.data_dir, method, params));
     }
-    // --- end Native services agent
+    // --- end [sources]
+    // --- Export agent: "export.*" goes to perform/export (rekordbox XML, CDJ/XDJ USB).
+    if summit_export::api::handles(method) {
+        return into_c_string(summit_export::api::call_json(&core.db, method, params));
+    }
+    // --- end Export agent
     // --- Native ML agent: "ml.*" goes to perform/ml; queueing missing analysis also queues missing embeddings.
     #[cfg(feature = "ml")]
     {
         if summit_ml::api::handles(method) {
-            return guard_ptr(|| into_c_string(summit_ml::api::call_json(&core.db, Some(&core.analysis), method, params)));
+            return into_c_string(summit_ml::api::call_json(&core.db, Some(&core.analysis), method, params));
         }
         if method == "analysis.queue_missing" {
             let _ = summit_ml::queue_missing(&core.db);
@@ -501,6 +513,8 @@ pub unsafe extern "C" fn sc_call(
         }
     }
     if method == "db.trim_memory" {
+        #[cfg(feature = "ml")]
+        summit_ml::models::unload_all();
         #[cfg(all(feature = "ml", feature = "stems"))]
         crate::sections_model::unload_if_idle();
         #[cfg(feature = "stems")]

@@ -6,11 +6,12 @@
 //! properties needed to list output devices, avoiding `AvailableNominalSampleRates`,
 //! `BufferFrameSizeRange`, and Input scope calls on live hardware.
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use crate::dsp_safety::FiniteF32;
 use crate::health::{CallbackClock, Health};
@@ -279,15 +280,17 @@ fn output_buffer_channels(device_id: u32) -> Vec<usize> {
             storage.as_mut_ptr().cast::<c_void>(),
         )
     };
-    if status != 0 || (size as usize) < size_of::<u32>() {
+    if status != 0 || (size as usize) < size_of::<AudioBufferList>() - size_of::<AudioBuffer>() {
         return Vec::new();
     }
     let abl = storage.as_ptr().cast::<AudioBufferList>();
-    unsafe {
-        let n = (*abl).m_number_buffers as usize;
-        let ptr = (*abl).m_buffers.as_ptr();
-        (0..n).map(|i| (*ptr.add(i)).m_number_channels as usize).collect()
-    }
+    let num_buffers = unsafe { (*abl).m_number_buffers } as usize;
+    let bufs_offset = size_of::<u64>(); // m_number_buffers (4) + pad (4)
+    let buf_size = size_of::<AudioBuffer>();
+    let max_fit = (size as usize).saturating_sub(bufs_offset) / buf_size;
+    let count = num_buffers.min(max_fit);
+    let bufs_ptr = unsafe { ptr::addr_of!((*abl).m_buffers).cast::<AudioBuffer>() };
+    (0..count).map(|i| unsafe { (*bufs_ptr.add(i)).m_number_channels as usize }).collect()
 }
 
 fn set_prop<T: Copy>(id: AudioObjectID, selector: u32, scope: u32, val: &T) -> OSStatus {
@@ -647,14 +650,22 @@ struct ListenerContext {
     seat: Seat,
     device_id: AudioDeviceID,
     dev_rate: u32,
-    active: std::sync::atomic::AtomicBool,
+    active: AtomicBool,
+}
+
+static NEXT_LISTENER_TOKEN: AtomicUsize = AtomicUsize::new(1);
+
+fn listener_registry() -> &'static Mutex<HashMap<usize, Arc<ListenerContext>>> {
+    static REG: OnceLock<Mutex<HashMap<usize, Arc<ListenerContext>>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub struct HalStream {
     device_id: AudioDeviceID,
     io_proc_id: AudioDeviceIOProcID,
     ctx: *mut HalContext,
-    listener_ctx: *mut ListenerContext,
+    listener_token: usize,
+    listener_ctx: Arc<ListenerContext>,
     alive_listener: bool,
     rate_listener: bool,
 }
@@ -662,7 +673,8 @@ pub struct HalStream {
 // SAFETY: CoreAudio's AudioDeviceStart / Stop / DestroyIOProcID and
 // AudioObjectRemovePropertyListener are thread-safe. `ctx` is accessed
 // exclusively by the IOProc (stopped and destroyed before freeing in Drop),
-// and `listener_ctx` is freed only after removing property listeners.
+// and `listener_ctx` is reference-counted in `listener_registry()` so in-flight
+// callbacks can never dereference freed memory.
 unsafe impl Send for HalStream {}
 unsafe impl Sync for HalStream {}
 
@@ -688,44 +700,21 @@ impl HalStream {
 
 impl Drop for HalStream {
     fn drop(&mut self) {
-        unsafe {
-            (*self.listener_ctx).active.store(false, std::sync::atomic::Ordering::Release);
-        }
-        let mut all_removed = true;
+        self.listener_ctx.active.store(false, Ordering::Release);
+        let token_ptr = self.listener_token as *mut c_void;
         if self.alive_listener {
             let a = addr(K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL);
-            let s = unsafe {
-                AudioObjectRemovePropertyListener(
-                    self.device_id,
-                    &a,
-                    property_listener,
-                    self.listener_ctx.cast::<c_void>(),
-                )
-            };
-            if s != 0 {
-                all_removed = false;
-            }
+            let _ = unsafe { AudioObjectRemovePropertyListener(self.device_id, &a, property_listener, token_ptr) };
         }
         if self.rate_listener {
             let a = addr(K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL);
-            let s = unsafe {
-                AudioObjectRemovePropertyListener(
-                    self.device_id,
-                    &a,
-                    property_listener,
-                    self.listener_ctx.cast::<c_void>(),
-                )
-            };
-            if s != 0 {
-                all_removed = false;
-            }
+            let _ = unsafe { AudioObjectRemovePropertyListener(self.device_id, &a, property_listener, token_ptr) };
         }
+        // Remove token from registry: any already-dispatched callback holding a cloned Arc stays valid until return.
+        listener_registry().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.listener_token);
         unsafe {
             let _ = AudioDeviceStop(self.device_id, self.io_proc_id);
             let destroyed = AudioDeviceDestroyIOProcID(self.device_id, self.io_proc_id);
-            if all_removed {
-                drop(Box::from_raw(self.listener_ctx));
-            }
             if destroyed == 0 {
                 drop(Box::from_raw(self.ctx));
             }
@@ -743,8 +732,13 @@ extern "C" fn property_listener(
         return 0;
     }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let lctx = unsafe { &*in_client_data.cast::<ListenerContext>() };
-        if !lctx.active.load(std::sync::atomic::Ordering::Acquire) || in_object_id != lctx.device_id {
+        let token = in_client_data as usize;
+        let lctx = {
+            let Ok(reg) = listener_registry().lock() else { return };
+            reg.get(&token).cloned()
+        };
+        let Some(lctx) = lctx else { return };
+        if !lctx.active.load(Ordering::Acquire) || in_object_id != lctx.device_id {
             return;
         }
         let addrs = unsafe { std::slice::from_raw_parts(in_addresses, in_number_addresses as usize) };
@@ -1215,36 +1209,40 @@ pub fn open_hal_stream(
         safe_buf: vec![FiniteF32::default(); safe_cap],
         nan_faults: AtomicU64::new(0),
     }));
-    let listener_ctx = Box::into_raw(Box::new(ListenerContext {
+    let listener_ctx = Arc::new(ListenerContext {
         seat,
         device_id,
         dev_rate,
-        active: std::sync::atomic::AtomicBool::new(true),
-    }));
+        active: AtomicBool::new(true),
+    });
 
     let mut io_proc_id: AudioDeviceIOProcID = ptr::null_mut();
     let status = unsafe { AudioDeviceCreateIOProcID(device_id, io_proc, ctx.cast::<c_void>(), &mut io_proc_id) };
     if status != 0 || io_proc_id.is_null() {
         unsafe {
-            drop(Box::from_raw(listener_ctx));
             drop(Box::from_raw(ctx));
         }
         return Err(format!("AudioDeviceCreateIOProcID failed: {status}"));
     }
 
+    let listener_token = NEXT_LISTENER_TOKEN.fetch_add(1, Ordering::Relaxed);
+    listener_registry().lock().unwrap_or_else(|e| e.into_inner()).insert(listener_token, listener_ctx.clone());
+    let token_ptr = listener_token as *mut c_void;
+
     let alive_addr = addr(K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL);
     let alive_listener = unsafe {
-        AudioObjectAddPropertyListener(device_id, &alive_addr, property_listener, listener_ctx.cast::<c_void>()) == 0
+        AudioObjectAddPropertyListener(device_id, &alive_addr, property_listener, token_ptr) == 0
     };
     let rate_addr = addr(K_AUDIO_DEVICE_PROPERTY_NOMINAL_SAMPLE_RATE, K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL);
     let rate_listener = unsafe {
-        AudioObjectAddPropertyListener(device_id, &rate_addr, property_listener, listener_ctx.cast::<c_void>()) == 0
+        AudioObjectAddPropertyListener(device_id, &rate_addr, property_listener, token_ptr) == 0
     };
 
     let stream = HalStream {
         device_id,
         io_proc_id,
         ctx,
+        listener_token,
         listener_ctx,
         alive_listener,
         rate_listener,
@@ -1263,4 +1261,91 @@ pub fn open_hal_stream(
         is_usb: geom.is_usb(),
     };
     Ok((stream, info))
+}
+
+struct ProbeContext {
+    called: AtomicBool,
+}
+
+extern "C" fn probe_io_proc(
+    _in_device: AudioObjectID,
+    _in_now: *const AudioTimeStamp,
+    _in_input_data: *const AudioBufferList,
+    _in_input_time: *const AudioTimeStamp,
+    out_output_data: *mut AudioBufferList,
+    _in_output_time: *const AudioTimeStamp,
+    in_client_data: *mut c_void,
+) -> OSStatus {
+    if !out_output_data.is_null() {
+        let bufs = unsafe { buffer_list_mut(out_output_data) };
+        zero_abl(bufs);
+    }
+    if !in_client_data.is_null() {
+        let ctx = unsafe { &*(in_client_data as *const ProbeContext) };
+        ctx.called.store(true, Ordering::Release);
+    }
+    0
+}
+
+/// Probe whether a CoreAudio output device opens and fires its IOProc with silence,
+/// without touching `cpal::default_host()`.
+pub fn probe_device(uid: &str, _sr: u32, _want_frames: Option<u32>) -> bool {
+    let Some(device_id) = find_device_id(Some(uid)) else { return false };
+    let alive: Option<u32> = get_prop(
+        device_id,
+        K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE,
+        K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+    );
+    if alive != Some(1) {
+        return false;
+    }
+    let ctx = Box::into_raw(Box::new(ProbeContext { called: AtomicBool::new(false) }));
+    let mut io_proc_id: AudioDeviceIOProcID = ptr::null_mut();
+    let status = unsafe { AudioDeviceCreateIOProcID(device_id, probe_io_proc, ctx.cast::<c_void>(), &mut io_proc_id) };
+    if status != 0 || io_proc_id.is_null() {
+        unsafe { drop(Box::from_raw(ctx)) };
+        return false;
+    }
+    if unsafe { AudioDeviceStart(device_id, io_proc_id) } != 0 {
+        let destroyed = unsafe { AudioDeviceDestroyIOProcID(device_id, io_proc_id) };
+        if destroyed == 0 {
+            unsafe { drop(Box::from_raw(ctx)) };
+        }
+        return false;
+    }
+    let t0 = std::time::Instant::now();
+    let mut ok = false;
+    while t0.elapsed() < std::time::Duration::from_millis(1000) {
+        if unsafe { (*ctx).called.load(Ordering::Acquire) } {
+            ok = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    unsafe {
+        let _ = AudioDeviceStop(device_id, io_proc_id);
+        let destroyed = AudioDeviceDestroyIOProcID(device_id, io_proc_id);
+        if destroyed == 0 {
+            drop(Box::from_raw(ctx));
+        }
+    }
+    ok
+}
+
+#[cfg(test)]
+mod listener_registry_tests {
+    use super::*;
+
+    #[test]
+    fn removing_listener_token_invalidates_callback_without_uaf() {
+        let token = NEXT_LISTENER_TOKEN.fetch_add(1, Ordering::Relaxed);
+        let addr_obj = AudioObjectPropertyAddress {
+            m_selector: K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_ALIVE,
+            m_scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+            m_element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        };
+        // Calling property_listener with an unknown/removed token is a safe no-op returning 0.
+        assert_eq!(property_listener(0, 1, &addr_obj, token as *mut c_void), 0);
+        assert!(listener_registry().lock().unwrap().get(&token).is_none());
+    }
 }

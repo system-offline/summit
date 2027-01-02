@@ -630,12 +630,24 @@ final class LightModel {
         starting = true
         lastError = nil
         let perf = PerformModel.shared
-        if perf.engine == nil { perf.startAudio() }
-        guard let e = perf.engine else {
-            starting = false
-            lastError = perf.engineError ?? L("light.err.noEngine", en: "The Perform engine couldn't start, so lighting can't follow the decks.")
+        if let e = perf.engine {
+            finishTurnOn(e)
             return
         }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let e = await perf.ensureEngine() else {
+                self.starting = false
+                self.lastError = perf.engineError ?? L("light.err.noEngine", en: "The Perform engine couldn't start, so lighting can't follow the decks.")
+                return
+            }
+            guard !self.isOn else { self.starting = false; return }
+            self.finishTurnOn(e)
+        }
+    }
+
+    private func finishTurnOn(_ e: Engine) {
+        let perf = PerformModel.shared
         do {
             try e.lighting.enable(venue: LightPixelPrefs.venueArg)   // [pixels] nil = MAIN
         } catch {
@@ -788,7 +800,11 @@ final class LightModel {
         for d in 0..<Lighting.decks where dl[d] == .autoloop || dl[d] == .none {
             guard d < perf.trackIDs.count, let id = perf.trackIDs[d], shows[id] != nil, perf.decks[d].loaded else { continue }
             let now = Date().timeIntervalSince1970
-            if now - (rebindAt[d] ?? 0) > 1 { rebindAt[d] = now; _ = try? e.lighting.loadSavedShow(deck: d, trackId: id) }
+            if now - (rebindAt[d] ?? 0) > 1 {
+                rebindAt[d] = now
+                let l = e.lighting
+                Task.detached(priority: .utility) { _ = try? l.loadSavedShow(deck: d, trackId: id) }
+            }
         }
         if let dark = holding ? L("light.hold.audio", en: "Perform's audio is stopped: the lights hold this look until music plays or you turn them off")
             : darkReason(), dark != darkText { darkText = dark }   // [perf] the stage's "why dark" line, updated here (4 Hz) only when it changes
@@ -812,7 +828,6 @@ final class LightModel {
             if s.autoloops != autoloops, !s.autoloops.isEmpty { autoloops = s.autoloops }
         }
         if Int(Date().timeIntervalSince1970 * 4) % 8 == 0 {
-            if screenVisible { refreshDevices() }
             checkControlSurface(e.lighting)
         }
     }
@@ -883,20 +898,16 @@ final class LightModel {
         guard let e = engine else { return }
         if Self.outputLockedForTests, o != .none, !Self.isSimulated(o) { return }
         openError = nil
-        if case .controlOne = o, applied.isElsewhere {   // it is tried first, while the running output goes on (up to 1.5 s)
-            let run = outputRun, l = e.lighting
-            Task.detached(priority: .userInitiated) {
-                let r = Result { try l.setOutput(o.engineOutput) }
-                await MainActor.run {
-                    let m = LightModel.shared
-                    guard m.engine === e else { return }
-                    if run == m.outputRun { m.outputSet(o, r, announce: announce) }
-                    else if case .success = r { m.applied = o; m.applyOutput(m.output, announce: false) }   // another one was chosen since
-                }
+        let run = outputRun, l = e.lighting
+        Task.detached(priority: .userInitiated) {
+            let r = Result { try l.setOutput(o.engineOutput) }
+            await MainActor.run {
+                let m = LightModel.shared
+                guard m.engine === e else { return }
+                if run == m.outputRun { m.outputSet(o, r, announce: announce) }
+                else if case .success = r { m.applied = o; m.applyOutput(m.output, announce: false) }   // another one was chosen since
             }
-            return
         }
-        outputSet(o, Result { try e.lighting.setOutput(o.engineOutput) }, announce: announce)
     }
 
     private func outputSet(_ o: LightOutputChoice, _ r: Result<Void, Error>, announce: Bool) {
@@ -1099,10 +1110,11 @@ final class LightModel {
 
     // MARK: Perform hooks
 
-    /// A track finished loading on a deck: bind its saved show (or the autoloop).
+    /// A track finished loading on a deck: bind its saved show (or the autoloop) off `@MainActor`.
     func deckLoaded(_ d: Int, trackID: String) {
         guard isOn, let e = engine else { return }
-        _ = try? e.lighting.loadSavedShow(deck: d, trackId: trackID)
+        let l = e.lighting
+        Task.detached(priority: .utility) { _ = try? l.loadSavedShow(deck: d, trackId: trackID) }
     }
 
     // [dropsync] The show follows the deck's grid in the engine (perform/DROPSYNC.md): section starts stay on

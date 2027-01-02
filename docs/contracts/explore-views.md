@@ -35,6 +35,7 @@
 - `SearchViewController` skips region-name resolution for empty result lists to avoid cold `4` ms stalls.
 - `MapCanvasView.updateSize()` caps live Metal backing pixels via `MetalDrawableBudget.cappedSize` (updating `drawableSize` only when changed), and `MapEngine` reports display-link lifecycle and frame probes to `RuntimeWatchdog` (`ADR-0013`).
 - `MapCanvasView` guards `viewDidChangeBackingProperties()` on unchanged `(backingScaleFactor, colorSpace)` (`ADR-0014`).
+- `MapEngine` bounds GPU work via non-blocking `inflight` semaphore, invalidates `link` in `deinit`, pauses on window occlusion, and trims cached GPU buffers via `MemoryPressureController` (`ADR-0015`).
 
 ## Fitness Test
 - `mac/scripts/uiqa.sh --optimized --filter ResponsivenessTests`

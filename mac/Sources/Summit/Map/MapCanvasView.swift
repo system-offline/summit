@@ -76,12 +76,35 @@ final class MapCanvasView: NSView, NSDraggingSource {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var wantsUpdateLayer: Bool { !snapshotMode }
 
+    nonisolated(unsafe) private var occlusionObserver: NSObjectProtocol?
+
+    deinit {
+        if let obs = occlusionObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let obs = occlusionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            occlusionObserver = nil
+        }
         if let w = window {
             MapFrameStats.maxFPSCache = w.screen?.maximumFramesPerSecond ?? NSScreen.main?.maximumFramesPerSecond ?? 60
             updateSize()
             if let l = metalLayer { engine.attach(layer: l) }
+            engine.setOccluded(!w.occlusionState.contains(.visible))
+            occlusionObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification,
+                object: w,
+                queue: .main
+            ) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self, let win = note.object as? NSWindow else { return }
+                    self.engine.setOccluded(!win.occlusionState.contains(.visible))
+                }
+            }
             installTracking()
         } else {
             engine.detach()

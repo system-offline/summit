@@ -103,8 +103,12 @@ final class AppModel {
             LiveMode.shared.attach(core: core, toasts: toasts)
             core.shouldDeferBackup = { LiveActivityGate.shared.isActive }
             core.onBackupDeferred = { RuntimeWatchdog.shared.logEvent("backup deferred (live or deck playing)") }
-            _ = LiveActivityGate.shared.addObserver { active in
-                if !active { Prewarm.kick() }
+            _ = LiveActivityGate.shared.addObserver { [weak library] active in
+                if !active {
+                    Prewarm.kick()
+                    PLTextWarm.start()
+                    if let library { BrowseModel.shared.prewarm(library) }
+                }
             }
             MemoryPressureController.shared.attach(app: self)
             LightModel.shared.attach(self)
@@ -118,14 +122,22 @@ final class AppModel {
             self?.toasts.show(PerfS.playerPaused)
             return true
         }
+        lightUndo.levelsOfUndo = 15
         for m in [undoManager, lightUndo] { attach(m) }
+        if !snapshot {
+            MemoryPressureController.shared.registerTrimHandler { [weak self] in
+                BrowseModel.shared.trimMemory()
+                self?.lightUndo.removeAllActions()
+                self?.undoManager.removeAllActions()
+            }
+        }
         if snapshot { player.publishesNowPlaying = false }
         library.onPayload.append { [weak playlists] p in playlists?.apply(p) }
         // [aklists] Library / Liked lists of a big library computed in the background right after it loads.
         let isSnap = snapshot
         library.onPayload.append { [weak library] _ in
             DispatchQueue.main.async {
-                if let library { BrowseModel.shared.prewarm(library) }
+                if let library, !LiveActivityGate.shared.isActive { BrowseModel.shared.prewarm(library) }
                 if !isSnap { LightModel.shared.refreshShows() }
             }
         }
@@ -134,7 +146,7 @@ final class AppModel {
         TagPalette.shared.warm(self)   // and ⌘T
         Prewarm.idle("menu symbols") { MenuSymbols.warmStep() }   // [aklib] the track menu's symbols looked up + drawn once
         PLTreeCellPool.prewarm()   // [akplaylists] the Playlists list's rows, likewise
-        PLTextWarm.start()   // [akplaylists] its CoreText shaping, off the main thread
+        if !LiveActivityGate.shared.isActive { PLTextWarm.start() }   // [akplaylists] its CoreText shaping, off the main thread
     }
 
     /// Open the library database, load the library, start the background polling.
@@ -153,7 +165,10 @@ final class AppModel {
 
     /// The database is open (at launch, or after a copy was put back): load the library.
     private func coreStarted() async {
-        if core.isOn { hookCore() }
+        if core.isOn {
+            hookCore()
+            LiveMode.shared.syncPausedForCoreIfLive()
+        }
         if core.isOn { await loadLibrary() }
         if core.isOn { TagsUI.shared.install(self) }   // [tagui] tags: load, chips, menus
         if core.isOn { PairsUI.shared.install(self) }   // [library] pairs: load, scan set history, badges, ⌥-drop

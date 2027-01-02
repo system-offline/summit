@@ -43,6 +43,9 @@ final class LightingShowStore {
     }
     @ObservationIgnored private var loading = false
     @ObservationIgnored private var lastLeadTrackID: String?
+    @ObservationIgnored private let saveQueue = DispatchQueue(label: "summit.lighting.showstore", qos: .utility)
+
+    func flushForTests() { saveQueue.sync {} }
 
     init(storeURL: URL? = nil, catalogIDs: [String]? = nil) {
         self.storeURL = storeURL ?? LightModel.dataDir.appendingPathComponent("show-palettes.json")
@@ -281,18 +284,21 @@ final class LightingShowStore {
 
     private func save() {
         guard !LightModel.isSnapshot || catalogOverride != nil else { return }
-        let dir = storeURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = storeURL
         let state = DiskState(
             shows: shows,
             activeShowID: activeShowID,
             activeSchemeID: activeSchemeID,
             autoCycleEnabled: autoCycleEnabled
         )
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(state) {
-            try? data.write(to: storeURL, options: .atomic)
+        saveQueue.async {
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? enc.encode(state) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 }

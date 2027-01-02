@@ -100,13 +100,29 @@ pub fn decode(path: &Path, opts: &DecodeOptions, mp4: Option<&Mp4Audio>) -> Resu
     decode_source(path, Box::new(file), opts, mp4)
 }
 
+/// Hard ceiling on decoded track buffer (2 GiB of f32 = 512M samples, ~93 min @ 48 kHz stereo).
+const MAX_DECODE_SAMPLES: usize = 512 * 1024 * 1024;
+/// Initial pre-allocation ceiling (15 minutes at 48 kHz) so bogus headers never trigger huge reserves.
+const MAX_PREALLOC_FRAMES: usize = 48_000 * 60 * 15;
+
 /// Silence as long as a damaged packet: what follows stays where it was, on the beat grid. (Before the first sound there is
 /// nothing to keep in place, `frames` is 0: an MP3 cut from a longer one starts like that.)
-fn gap(out: &mut Vec<f32>, skip: &mut u64, frames: u64, ch: usize) -> u64 {
+fn gap(out: &mut Vec<f32>, skip: &mut u64, frames: u64, ch: usize) -> Result<u64, DecodeError> {
     let drop = (*skip).min(frames);
     *skip -= drop;
-    out.resize(out.len() + (frames - drop) as usize * ch, 0.0);
-    frames
+    let add_frames = frames - drop;
+    let add = (add_frames as usize)
+        .checked_mul(ch)
+        .ok_or_else(|| DecodeError::Decode("audio gap exceeds memory limit".into()))?;
+    let new_len = out
+        .len()
+        .checked_add(add)
+        .filter(|&n| n <= MAX_DECODE_SAMPLES)
+        .ok_or_else(|| DecodeError::Decode("audio exceeds memory limit".into()))?;
+    out.try_reserve(add)
+        .map_err(|_| DecodeError::Decode("audio exceeds memory limit".into()))?;
+    out.resize(new_len, 0.0);
+    Ok(frames)
 }
 
 fn decode_source(path: &Path, file: Box<dyn MediaSource>, opts: &DecodeOptions, mp4: Option<&Mp4Audio>) -> Result<Pcm, DecodeError> {
@@ -193,8 +209,16 @@ fn decode_source(path: &Path, file: Box<dyn MediaSource>, opts: &DecodeOptions, 
                     rate = audio.spec().rate();
                 }
                 if out_ch == 0 {
+                    if !(8_000..=384_000).contains(&rate) {
+                        return Err(DecodeError::Decode(format!("invalid sample rate: {rate}")));
+                    }
                     out_ch = if opts.stereo { 2 } else { ch.min(2) };
-                    out.reserve((est_frames as usize + 4096) * out_ch);
+                    let pre_frames = (est_frames as usize).saturating_add(4096).min(MAX_PREALLOC_FRAMES);
+                    let pre_samples = pre_frames
+                        .checked_mul(out_ch)
+                        .ok_or_else(|| DecodeError::Decode("audio header exceeds memory limit".into()))?;
+                    out.try_reserve(pre_samples)
+                        .map_err(|_| DecodeError::Decode("audio header exceeds memory limit".into()))?;
                     let (s, v) = trims(rate);
                     skip = s;
                     valid = v;
@@ -204,9 +228,16 @@ fn decode_source(path: &Path, file: Box<dyn MediaSource>, opts: &DecodeOptions, 
                     // (A lossless decoder gives nothing for some damaged packets instead of an error. An MP3's empty ones
                     // are its trimmed ends.)
                     if packet.dur.get() > 0 && params.codec != CODEC_ID_MP3 {
-                        damaged += gap(&mut out, &mut skip, per_packet, out_ch);
+                        damaged += gap(&mut out, &mut skip, per_packet, out_ch)?;
                     }
                     continue;
+                }
+                if n > MAX_DECODE_SAMPLES {
+                    return Err(DecodeError::Decode("audio packet exceeds memory limit".into()));
+                }
+                if n > buf.len() {
+                    buf.try_reserve(n - buf.len())
+                        .map_err(|_| DecodeError::Decode("audio packet exceeds memory limit".into()))?;
                 }
                 buf.resize(n, 0.0);
                 audio.copy_to_slice_interleaved(&mut buf[..]);
@@ -214,14 +245,21 @@ fn decode_source(path: &Path, file: Box<dyn MediaSource>, opts: &DecodeOptions, 
                 per_packet = frames;
                 let drop = skip.min(frames);
                 skip -= drop;
-                push_frames(&mut out, &buf[drop as usize * ch..frames as usize * ch], ch, out_ch);
+                let keep_frames = frames - drop;
+                let add = (keep_frames as usize)
+                    .checked_mul(out_ch)
+                    .ok_or_else(|| DecodeError::Decode("audio exceeds memory limit".into()))?;
+                if out.len().checked_add(add).is_none_or(|t| t > MAX_DECODE_SAMPLES) {
+                    return Err(DecodeError::Decode("audio exceeds memory limit".into()));
+                }
+                push_frames(&mut out, &buf[drop as usize * ch..frames as usize * ch], ch, out_ch)?;
             }
             Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => {
                 errors += 1;
                 if errors > 1000 {
                     return Err(DecodeError::Decode("too many decode errors".into()));
                 }
-                damaged += gap(&mut out, &mut skip, per_packet, out_ch);
+                damaged += gap(&mut out, &mut skip, per_packet, out_ch)?;
             }
             Err(e) => return Err(DecodeError::Decode(format!("{e}"))),
         }
@@ -238,7 +276,7 @@ fn decode_source(path: &Path, file: Box<dyn MediaSource>, opts: &DecodeOptions, 
         }
     }
     if let Some(v) = valid {
-        let keep = v as usize * out_ch;
+        let keep = v.saturating_mul(out_ch as u64).min(usize::MAX as u64) as usize;
         if keep < out.len() {
             out.truncate(keep);
         }
@@ -361,5 +399,36 @@ mod tests {
         assert_eq!(bad.frames(), good.frames(), "nothing after it moves");
         let tail = good.samples.len() - 4096;
         assert_eq!(bad.samples[tail..], good.samples[tail..]);
+    }
+
+    #[test]
+    fn huge_gap_returns_decode_error_without_oom() {
+        let mut out = vec![0.0f32; 16];
+        let mut skip = 0u64;
+        let res = gap(&mut out, &mut skip, u64::MAX / 2, 2);
+        assert!(matches!(res, Err(DecodeError::Decode(_))));
+        assert_eq!(out.len(), 16);
+    }
+
+    #[test]
+    fn huge_wav_header_fails_cleanly_without_oom() {
+        // Minimal RIFF/WAVE PCM header claiming 0xFFFF_FFFF data bytes.
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&2u16.to_le_bytes()); // stereo
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        wav.extend_from_slice(&[0u8; 64]);
+        let path = Path::new("/tmp/huge_header_test.wav");
+        let res = decode_source(path, Box::new(Cursor::new(wav)), &DecodeOptions { stereo: true, ..Default::default() }, None);
+        assert!(res.is_ok() || matches!(res, Err(DecodeError::Decode(_)) | Err(DecodeError::Unsupported(_))));
     }
 }

@@ -82,8 +82,7 @@ final class LiveSafety {
     func runHang(seconds: Double = 5) async -> HangReport? {
         guard !running else { return nil }
         let perf = PerformModel.shared
-        if perf.engine == nil { perf.startAudio() }
-        guard let e = perf.engine else { return nil }
+        guard let e = await perf.ensureEngine() else { return nil }
         running = true
         defer { running = false }
         // Lights: measure the real renderer. If lighting is off, run it for the test on Art-Net to localhost only.
@@ -198,8 +197,7 @@ final class LiveSafety {
         guard env["SUMMIT_LIVE_TEST"] == "1" else { return }
         Task { @MainActor in
             let perf = PerformModel.shared
-            perf.startAudio()
-            guard let e = perf.engine else { FileHandle.standardError.write("live-safety: no engine\n".data(using: .utf8)!); ProcessExit.leave(2) }
+            guard let e = await perf.ensureEngine() else { FileHandle.standardError.write("live-safety: no engine\n".data(using: .utf8)!); ProcessExit.leave(2) }
             e.trySend(.masterVolume(0)); e.trySend(.headphoneVolume(0))
             if let path = env["SUMMIT_LIVE_TEST_FILE"] {
                 _ = try? await e.load(deck: 0, path: path, bpm: nil)

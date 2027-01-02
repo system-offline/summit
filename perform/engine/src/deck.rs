@@ -3782,7 +3782,7 @@ impl Deck {
             full_co
         };
         let use_stems = self.stems.active() || taken != 0;
-        let mut st = self.stretch.take().unwrap();
+        let Some(mut st) = self.stretch.take() else { return };
         let (rh, frac, used) = Self::prime_one(
             &mut st,
             &mut self.peak,

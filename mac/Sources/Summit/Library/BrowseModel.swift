@@ -140,6 +140,17 @@ final class BrowseModel {
     @ObservationIgnored private var listCache: [Tab: (ListKey, ListResult)] = [:]
     /// Another library altogether (tests: two apps in one process).
     func forgetLists() { listJobs = [:]; listCache = [:] }
+
+    /// Releases derived browse caches under memory pressure (rebuilt lazily on demand).
+    func trimMemory() {
+        artistsJob?.1.cancel(); artistsJob = nil
+        artistsCache = nil
+        listJobs = [:]; listCache = [:]
+        rowsCache = nil
+        groupsCache = nil
+        artistCache = nil
+        nameCache = nil
+    }
     /// [perf100k] Libraries with at least this many tracks compute their lists off the main thread: the last list
     /// stays up (and interactive) until the new one lands; a newer query cancels an older one (stale results are
     /// dropped). Smaller libraries compute in place (a few ms).

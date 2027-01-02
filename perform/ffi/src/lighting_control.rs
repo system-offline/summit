@@ -89,7 +89,14 @@ fn connect(l: &mut LightState, port: Option<&str>) -> Result<String, String> {
     };
     // input only: opening an input port sends nothing to the device
     let conn = mi
-        .connect(&p, "summit-lighting-in", move |_t, msg, _| inlet.send(msg), ())
+        .connect(
+            &p,
+            "summit-lighting-in",
+            move |_t, msg, _| {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inlet.send(msg)));
+            },
+            (),
+        )
         .map_err(|e| format!("MIDI connect {name}: {e}"))?;
     l.live.control.input = Some(conn);
     l.live.control.disabled = false;
@@ -167,9 +174,12 @@ pub fn on_disable(l: &mut LightState) {
 }
 
 fn save_learned(sh: &Arc<Mutex<Shared>>) -> Option<Binding> {
-    let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
-    let b = g.learned.take()?;
-    let _ = control::save_map(MAP_KEY, &g.map);
+    let (b, map_snapshot) = {
+        let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+        let b = g.learned.take()?;
+        (b, g.map.clone())
+    };
+    let _ = control::save_map(MAP_KEY, &map_snapshot);
     Some(b)
 }
 
@@ -264,10 +274,13 @@ pub fn call(l: &mut LightState, m: &str, p: &Value) -> Result<Value, String> {
         "control.binding.delete" => {
             let input = p.get("input").and_then(|v| v.as_str()).ok_or("missing \"input\"")?.to_string();
             let sh = shared(l);
-            let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
-            g.map.bindings.retain(|b| b.input != input);
-            g.map.source = "user".into();
-            control::save_map(MAP_KEY, &g.map)?;
+            let map_snapshot = {
+                let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+                g.map.bindings.retain(|b| b.input != input);
+                g.map.source = "user".into();
+                g.map.clone()
+            };
+            control::save_map(MAP_KEY, &map_snapshot)?;
             Ok(Value::Null)
         }
         "control.learn" => {

@@ -107,6 +107,8 @@ struct FidelityDeckPopover: View {
             Text(FidS.rankHelp).font(Typo.body(10)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
         .padding(Tokens.s3)
+        .onAppear { fid.popoverOpened() }
+        .onDisappear { fid.popoverClosed() }
         .onExitCommand { NSApp.keyWindow?.performClose(nil) }
     }
 
@@ -199,6 +201,8 @@ struct FidelityMasterPopover: View {
             Text(FidS.rankHelp).font(Typo.body(10)).foregroundStyle(Tokens.muted).fixedSize(horizontal: false, vertical: true)
         }
         .padding(Tokens.s3)
+        .onAppear { fid.popoverOpened() }
+        .onDisappear { fid.popoverClosed() }
     }
 }
 

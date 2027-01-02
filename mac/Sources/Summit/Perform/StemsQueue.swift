@@ -34,7 +34,9 @@ final class StemsQueue {
     @ObservationIgnored private var pathByID: [String: String] = [:]
     @ObservationIgnored private var idByPath: [String: String] = [:]
     @ObservationIgnored private var mapRevision: Int?
+    @ObservationIgnored private var mapLoadingRevision: Int?
     @ObservationIgnored private var scanned = false
+    @ObservationIgnored private var scanning = false
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var busy = false
@@ -84,7 +86,20 @@ final class StemsQueue {
                                    queued: ids.filter(demoWorking.contains).count, running: 0)
         }
         loadMap()
-        if !scanned { readyPaths.formUnion(Self.scanCache(Self.cacheDir)); scanned = true }
+        if !scanned && !scanning {
+            scanning = true
+            let dir = Self.cacheDir
+            Task.detached(priority: .utility) {
+                let ready = StemsQueue.scanCache(dir)
+                await MainActor.run {
+                    let q = StemsQueue.shared
+                    q.readyPaths.formUnion(ready)
+                    q.scanned = true
+                    q.scanning = false
+                    NotificationCenter.default.post(name: TrackBadges.changed, object: nil)
+                }
+            }
+        }
         var c = StemsMenuCounts(total: ids.count)
         let running = status?.running?.path
         for id in ids {
@@ -255,19 +270,33 @@ final class StemsQueue {
 
     // MARK: uid ↔ path
 
-    /// One `tracks.list` on the core (uid + file for every track), again after the library changes.
+    /// One `tracks.list` on the core (uid + file for every track), decoded off `@MainActor`, again after the library changes.
     private func loadMap() {
         guard let app, let core = app.core.core else { return }
         let rev = app.library.revision
-        guard mapRevision != rev else { return }
-        mapRevision = rev
-        struct Row: Decodable { var uid: String; var path: String? }
-        guard let d = try? core.callRaw("tracks.list", #"{"include_missing":true,"include_hidden":true}"#),
-              let rows = try? JSONDecoder().decode([Row].self, from: d) else { return }
-        var a: [String: String] = [:], b: [String: String] = [:]
-        a.reserveCapacity(rows.count); b.reserveCapacity(rows.count)
-        for r in rows { if let p = r.path, !p.isEmpty { a[r.uid] = p; b[p] = r.uid } }
-        pathByID = a; idByPath = b
+        guard mapRevision != rev, mapLoadingRevision != rev else { return }
+        mapLoadingRevision = rev
+        Task.detached(priority: .utility) {
+            struct Row: Decodable { var uid: String; var path: String? }
+            guard let d = try? core.callRaw("tracks.list", #"{"include_missing":true,"include_hidden":true}"#),
+                  let rows = try? JSONDecoder().decode([Row].self, from: d) else {
+                await MainActor.run {
+                    if StemsQueue.shared.mapLoadingRevision == rev { StemsQueue.shared.mapLoadingRevision = nil }
+                }
+                return
+            }
+            var a: [String: String] = [:], b: [String: String] = [:]
+            a.reserveCapacity(rows.count); b.reserveCapacity(rows.count)
+            for r in rows { if let p = r.path, !p.isEmpty { a[r.uid] = p; b[p] = r.uid } }
+            await MainActor.run { [a, b] in
+                let q = StemsQueue.shared
+                guard q.mapLoadingRevision == rev else { return }
+                q.mapLoadingRevision = nil
+                q.mapRevision = rev
+                q.pathByID = a
+                q.idByPath = b
+            }
+        }
     }
 
     /// Paths whose stems are complete in the cache and still match the file (same key as the service:

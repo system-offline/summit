@@ -450,6 +450,47 @@ if [ "${#PROD_FILES[@]}" -gt 0 ]; then
   done
 fi
 
+# Wave 3 structural guards (ADR-0015).
+VIZ_RENDERER="$ROOT/mac/Sources/Summit/Lighting/Visualizer/VizRenderer.swift"
+if [ -f "$VIZ_RENDERER" ]; then
+  VR_STRIPPED="$(strip_code_comments "$VIZ_RENDERER")"
+  if grep -qE 'inflight\.wait\([[:space:]]*\)' <<< "$VR_STRIPPED"; then
+    fail "VizRenderer.swift must use bounded inflight.wait(timeout:) instead of unbounded wait() (ADR-0015)"
+  fi
+fi
+
+MAP_ENGINE="$ROOT/mac/Sources/Summit/Map/MapEngine.swift"
+if [ -f "$MAP_ENGINE" ]; then
+  ME_STRIPPED="$(strip_code_comments "$MAP_ENGINE")"
+  if grep -qE 'inflight\.wait\([[:space:]]*\)' <<< "$ME_STRIPPED"; then
+    fail "MapEngine.swift must use bounded inflight.wait(timeout:) instead of unbounded wait() (ADR-0015)"
+  fi
+fi
+
+LIGHT_SYS="$ROOT/perform/lighting/src/system.rs"
+if [ -f "$LIGHT_SYS" ]; then
+  LS_STRIPPED="$(strip_code_comments "$LIGHT_SYS")"
+  if grep -qE 'old\.blackout\(' <<< "$LS_STRIPPED"; then
+    fail "perform/lighting/src/system.rs must offload old.blackout() to summit-dmx-reaper instead of calling it on RT thread (ADR-0015)"
+  fi
+fi
+
+CODEC_SYM="$ROOT/perform/codec/src/sym.rs"
+if [ -f "$CODEC_SYM" ]; then
+  CS_STRIPPED="$(strip_code_comments "$CODEC_SYM")"
+  if grep -qE 'out\.reserve\(' <<< "$CS_STRIPPED"; then
+    fail "perform/codec/src/sym.rs must use capped try_reserve() instead of unbounded out.reserve() (ADR-0015)"
+  fi
+fi
+
+CODEC_AT="$ROOT/perform/codec/src/at.rs"
+if [ -f "$CODEC_AT" ]; then
+  CA_STRIPPED="$(strip_code_comments "$CODEC_AT")"
+  if grep -qE 'Vec::with_capacity\(\(total' <<< "$CA_STRIPPED"; then
+    fail "perform/codec/src/at.rs must use capped try_reserve() instead of unbounded Vec::with_capacity(total) (ADR-0015)"
+  fi
+fi
+
 # Optional code-to-contract coupling check (--diff <ref> or --staged).
 if [ -n "$DIFF_REF" ] || [ "$CHECK_STAGED" -eq 1 ]; then
   REQUIRE_CHECK=""

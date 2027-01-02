@@ -78,6 +78,12 @@ final class LiveMode {
         MemoryPressureController.shared.trim(reason: "live-mode-enter")
     }
 
+    func syncPausedForCoreIfLive() {
+        guard isOn, core?.core != nil else { return }
+        if !paused.contains("analysis") { paused.append("analysis") }
+        if !paused.contains("watch") { paused.append("watch") }
+    }
+
     private func exit() {
         if assertion != 0 { IOPMAssertionRelease(assertion); assertion = 0 }
         if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }

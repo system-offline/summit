@@ -38,6 +38,7 @@
 - Working memory stays bounded for 24 GB Mac headroom: `perform/ml/tests/memory.rs` asserts `ri_phys_footprint` growth stays `< +120 MB` for `allin1` and `< +400 MB` for `htdemucs` across repeated runs (`ADR-0012`).
 - Audio files in the user's library are opened strictly read-only.
 - Analysis workers apply macOS `IOPOL_THROTTLE` disk I/O policy, `Queue::run_now` returns `Ok(false)` while paused and honors `cancel_current`, `stems::Service::set_paused(true)`/`set_held(true)` cancel active batch (non-on-demand) jobs immediately, `unload_model()` releases idle HTDemucs weights, and `allin1::parallel_for` caps concurrency at `2` folds within `min(ram / 10, 1 GiB)` (`ADR-0014`).
+- `analysis.pause` uses owner-keyed refcounting (`"live"` vs `"playing"`), `longest_frames(ram)` caps stems at `<= 4 GB` peak (`ram.min(24 << 30) / 6 / 80`), `PerformStems` skips `autoPrepare` during Live Mode, `StemsQueue.loadMap()` runs off `@MainActor`, and `summit_ml::models::unload_all()` runs on `db.trim_memory` (`ADR-0015`).
 
 ## Fitness Test
 - `cargo test --profile fasttest -p perform_stems --test background_cadence -- --nocapture`

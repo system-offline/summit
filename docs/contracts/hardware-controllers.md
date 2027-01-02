@@ -73,6 +73,7 @@
 - `PerformModel` routes controller `LOAD` across registered visible `PerformBrowserHook` panes (Perform, Lighting Tracks, and Lighting Shows) in MRU order, choosing the first visible pane whose selection exists in its visible rows when the frontmost pane is empty or filtered out. `BROWSE`, `NEXT`, and `BACK` operate strictly on the active hook's own rows/selection, and each hook owns its own `onAzLive` callback so only the active controller browser pushes updates to the XDJ-AZ 10.1" browse screen.
 - `scripts/contract-check.sh` strips `//` comments before scanning static bans (inline cue tolerances, raw `p[o +` byte indexing in `perform/xdjaz/src/sim.rs`, and hardcoded `PAD_ON.*0x7F` in `perform/engine/src/xdjaz*.rs`), checks `PerformColors.pads` vs `SUMMIT_HOT_CUE_RGB`, supports `--root` and `--diff`/`--staged` contract-doc coupling checks (override with `[no-contract-change]`), and is self-tested by `scripts/contract-check-test.sh`.
 - `perform-ports` skips CoreMIDI client recreation when `midi_io::setup_gen()` is unchanged and polls in-memory `MidiIo::is_dead()` every `2 s` to catch non-topology dead output disconnects (`ADR-0014`).
+- `midi_listeners_ok()` enables a 1 s scan fallback if CoreMIDI client creation fails; `xdjaz.rs` detects `sessions` deltas, backs off failed deck loads (`1 s / 2 s / 5 s`), and avoids `.unwrap()` in `Timing::stats`; `hid_macos.rs` unregisters/unschedules before freeing `_ctx` and prefers `PrimaryUsagePage == 0xFFA0` with fallback (`ADR-0015`).
 
 ## Fitness Test
 - `cargo test --offline -p perform_xdjaz`

@@ -23,6 +23,7 @@ final class FidelityModel {
     private(set) var measuredMs = [Double?](repeating: nil, count: PerformModel.maxDecks)
 
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var popoverCount = 0
     @ObservationIgnored private var busy = false
     @ObservationIgnored private var tokens = [Int](repeating: 0, count: PerformModel.maxDecks)
     @ObservationIgnored private var lastLoad: [(String, UInt64)?] = Array(repeating: nil, count: PerformModel.maxDecks)
@@ -30,7 +31,24 @@ final class FidelityModel {
     private var engine: Engine? { PerformModel.shared.engine }
     private var core: SummitCore? { LiveMode.shared.core?.core ?? SessionGuard.shared.coreModel?.core }
 
+    func popoverOpened() {
+        popoverCount += 1
+        start()
+    }
+
+    func popoverClosed() {
+        popoverCount = max(0, popoverCount - 1)
+        if popoverCount == 0 {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
     func start() {
+        if popoverCount == 0 && !PerformModel.isSnapshot {
+            snapshotDemo()
+            return
+        }
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
@@ -109,14 +127,22 @@ final class FidelityModel {
         let token = tokens[d]
         sourceError[d] = nil
         start()
+        let cachedOnly = !force && LiveActivityGate.shared.isActive
         guard let core else { sourceError[d] = FidS.noLibrary; return }
         // the measurement decodes the file (read-only): show progress only if it isn't stored yet
         let slow = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
-            if self?.tokens[d] == token { self?.analysing[d] = true }
+            if !cachedOnly, self?.tokens[d] == token { self?.analysing[d] = true }
         }
         Task.detached(priority: .utility) { [engine] in
-            let params = force ? #"{"uid":\#(Self.json(id)),"force":true}"# : #"{"uid":\#(Self.json(id))}"#
+            let params: String
+            if force {
+                params = #"{"uid":\#(Self.json(id)),"force":true}"#
+            } else if cachedOnly {
+                params = #"{"uid":\#(Self.json(id)),"cached_only":true}"#
+            } else {
+                params = #"{"uid":\#(Self.json(id))}"#
+            }
             var srcJSON: String?
             var ms: Double?
             var err: String?
@@ -124,7 +150,8 @@ final class FidelityModel {
                 let data = try core.callRaw("fidelity.source", params)
                 if let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     if let e = o["error"] as? String { err = e }
-                    if let ok = o["ok"] as? [String: Any], let s = ok["source"],
+                    if let ok = o["ok"] as? [String: Any],
+                       let s = ok["source"], !(s is NSNull),
                        let d = try? JSONSerialization.data(withJSONObject: s) {
                         srcJSON = String(data: d, encoding: .utf8)
                         if (ok["cached"] as? Bool) == false { ms = ok["ms"] as? Double }

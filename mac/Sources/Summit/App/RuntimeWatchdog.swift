@@ -16,8 +16,11 @@ final class RuntimeWatchdog: @unchecked Sendable {
     static let memoryBaselineMB: UInt64 = 1536
     static let memoryBucketMB: UInt64 = 512
     static let memoryHysteresisMB: UInt64 = 128
-    private static let runningInTests: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    static let runningInTests: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         || NSClassFromString("XCTestCase") != nil
+        || ProcessInfo.processInfo.environment["SUMMIT_TESTING"] != nil
+        || ProcessInfo.processInfo.processName.lowercased().contains("testing")
+        || ProcessInfo.processInfo.arguments.contains { $0.contains("SummitPackageTests") || $0.contains("swift-testing") }
 
     private struct VizState {
         var lastFrameAt: Double
@@ -74,6 +77,8 @@ final class RuntimeWatchdog: @unchecked Sendable {
     private let memoryPollIntervalSec: Double
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "summit.watchdog.io", qos: .utility)
+    /// Separate queue for CoreGraphics/WindowServer display queries so a WindowServer hang never stalls disk logging.
+    let cgQueue = DispatchQueue(label: "summit.watchdog.cg", qos: .utility)
     private var state = State()
     private var thread: Thread?
     private var screenObserver: NSObjectProtocol?
@@ -116,7 +121,7 @@ final class RuntimeWatchdog: @unchecked Sendable {
         guard shouldStart else { return }
 
         logEvent("watchdog started threshold=\(Int(stallThresholdMs))ms poll=\(pollIntervalMs)ms")
-        ioQueue.async { [weak self] in
+        cgQueue.async { [weak self] in
             self?.logDisplayTopology(reason: "start")
         }
         let nc = NotificationCenter.default
@@ -126,7 +131,7 @@ final class RuntimeWatchdog: @unchecked Sendable {
             queue: nil
         ) { [weak self] _ in
             guard let self else { return }
-            self.ioQueue.async { [weak self] in
+            self.cgQueue.async { [weak self] in
                 self?.logDisplayTopology(reason: "screen-params")
             }
         }

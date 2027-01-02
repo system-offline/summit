@@ -103,6 +103,9 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
         // read as the file's own channels (≤ 2: ExtAudioFile maps wider layouts down), f32 interleaved
         let ch = src_ch.min(2);
         let rate = ff.mSampleRate;
+        if !rate.is_finite() || !(8_000.0..=384_000.0).contains(&rate) {
+            return Err(DecodeError::Decode(format!("Core Audio: invalid sample rate ({rate})")));
+        }
         let client = ASBD {
             mSampleRate: rate,
             mFormatID: fourcc(b"lpcm"),
@@ -125,8 +128,16 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
         let mut total: i64 = 0;
         let mut size = 8u32;
         let _ = ExtAudioFileGetProperty(f.0, fourcc(b"#frm"), &mut size, &mut total as *mut _ as *mut c_void);
+        const MAX_DECODE_SAMPLES: usize = 512 * 1024 * 1024;
+        const MAX_PREALLOC_FRAMES: usize = 48_000 * 60 * 15;
         let out_ch = if opts.stereo { 2 } else { ch as usize };
-        let mut out: Vec<f32> = Vec::with_capacity((total.max(0) as usize + 8192) * out_ch);
+        let pre_frames = (total.max(0) as u64).saturating_add(8192).min(MAX_PREALLOC_FRAMES as u64) as usize;
+        let pre_samples = pre_frames
+            .checked_mul(out_ch)
+            .ok_or_else(|| DecodeError::Decode("audio header exceeds memory limit".into()))?;
+        let mut out: Vec<f32> = Vec::new();
+        out.try_reserve(pre_samples)
+            .map_err(|_| DecodeError::Decode("audio header exceeds memory limit".into()))?;
         const FRAMES: u32 = 16384;
         let mut buf = vec![0f32; (FRAMES * ch) as usize];
         let mut reads = 0usize;
@@ -158,7 +169,13 @@ pub fn decode(path: &Path, opts: &DecodeOptions) -> Result<Pcm, DecodeError> {
             if n == 0 {
                 break;
             }
-            push_frames(&mut out, &buf[..(n * ch) as usize], ch as usize, out_ch);
+            let add = (n as usize)
+                .checked_mul(out_ch)
+                .ok_or_else(|| DecodeError::Decode("audio exceeds memory limit".into()))?;
+            if out.len().checked_add(add).is_none_or(|t| t > MAX_DECODE_SAMPLES) {
+                return Err(DecodeError::Decode("audio exceeds memory limit".into()));
+            }
+            push_frames(&mut out, &buf[..(n * ch) as usize], ch as usize, out_ch)?;
         }
         if out.is_empty() {
             return Err(DecodeError::Decode("no audio decoded".into()));

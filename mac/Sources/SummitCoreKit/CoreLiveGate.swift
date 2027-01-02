@@ -13,14 +13,15 @@ public final class CoreLiveGate: @unchecked Sendable {
 
     public init() {}
 
-    /// Live mode on.
-    public func hold(_ core: SummitCore) {
+    /// Live mode on. Optional defaults supply the intended post-Live state when holding during cold-start recovery
+    /// before watching or analysis had a chance to start.
+    public func hold(_ core: SummitCore, defaultWatch: Bool? = nil, defaultAnalyse: Bool? = nil) {
         queue.async { [self] in
             guard !held else { return }
             held = true
             let st = try? core.status()
-            watch = st?.watching ?? true
-            analyse = st?.analysis.running ?? false
+            watch = defaultWatch ?? (st?.watching ?? true)
+            analyse = defaultAnalyse ?? (st?.analysis.running ?? false)
             try? core.stopAnalysis()
             try? core.stopWatching()
             _ = try? core.callRaw("analysis.pause", #"{"on": true, "reason": "live"}"#)
@@ -32,7 +33,7 @@ public final class CoreLiveGate: @unchecked Sendable {
         queue.async { [self] in
             guard held else { return }
             held = false
-            _ = try? core.callRaw("analysis.pause", #"{"on": false}"#)
+            _ = try? core.callRaw("analysis.pause", #"{"on": false, "reason": "live"}"#)
             if watch { try? core.startWatching() }
             if analyse { try? core.startAnalysis(workers: workers) }
         }

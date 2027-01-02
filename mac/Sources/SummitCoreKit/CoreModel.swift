@@ -89,9 +89,19 @@ public enum CoreSetup {
             throw CoreSetupError.copy(String(cString: sqlite3_errmsg(d)))
         }
         var rc: Int32
+        let deadline = Date().addingTimeInterval(15)
+        var busyCount = 0
+        let maxBusy = 100
         repeat {
-            rc = sqlite3_backup_step(b, -1)
-            if rc == SQLITE_BUSY || rc == SQLITE_LOCKED { usleep(100_000) }
+            rc = sqlite3_backup_step(b, 256)
+            if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
+                busyCount += 1
+                if busyCount >= maxBusy || Date() >= deadline {
+                    sqlite3_backup_finish(b)
+                    throw CoreSetupError.copy("database busy timeout")
+                }
+                usleep(50_000)
+            }
         } while rc == SQLITE_OK || rc == SQLITE_BUSY || rc == SQLITE_LOCKED
         sqlite3_backup_finish(b)
         guard rc == SQLITE_DONE else { throw CoreSetupError.copy(String(cString: sqlite3_errstr(rc))) }
@@ -277,7 +287,10 @@ public final class CoreModel {
             let services = NativeServices(core: core, next: backend, dataDir: paths.db.deletingLastPathComponent())
             self.services = services
             api.install(local: services.routes)
-            if !testMode { Task { await services.startIfOn() } }
+            if !testMode {
+                let liveNow = LiveActivityGate.shared.isActive
+                if !liveNow { Task { await services.startIfOn() } }
+            }
             // --- end Native services agent
             phase = .ready
         } catch {
@@ -289,6 +302,11 @@ public final class CoreModel {
         guard let core else { return }
         let workers = analysisWorkers, analyse = analysisEnabled, gate = liveGate
         Task.detached(priority: .utility) {
+            let liveAtStart = await MainActor.run { LiveActivityGate.shared.isActive }
+            if liveAtStart {
+                gate.hold(core, defaultWatch: true, defaultAnalyse: analyse)
+                return
+            }
             // A forced scan after the import re-reads every file's tags and art once (~3 s); later launches only
             // look for changes. Then watch, and queue what isn't analysed yet.
             let full = fresh || (try? core.callRaw("settings.get", #"{"key": "needs_full_scan"}"#)).map { String(decoding: $0, as: UTF8.self).contains("true") } == true
@@ -299,7 +317,10 @@ public final class CoreModel {
                 if let p = try? core.scanProgress(), !p.running { break }
                 try? await Task.sleep(for: .milliseconds(250))
             }
-            _ = try? core.callRaw("analysis.queue_missing")
+            let liveActive = await MainActor.run { LiveActivityGate.shared.isActive }
+            if !liveActive {
+                _ = try? core.callRaw("analysis.queue_missing")
+            }
             if analyse { gate.startAnalysis(core, workers: workers) }
         }
         stagedBackup = CoreSetup.staged(paths)

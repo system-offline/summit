@@ -50,3 +50,6 @@ extern long SummitVeilSkipped, SummitVeilWalked, SummitVeilAreasSkipped, SummitV
 void SummitVeilDraw(NS_NOESCAPE void (^ _Nonnull block)(void));
 /// Diagnosis: layers drawn since the last call, by view class ("HIDDEN in …": in a kept screen not shown).
 NSDictionary<NSString *, NSNumber *> * _Nonnull SummitDrawnSinceLast(void);
+/// Runtime weak-ivar inspection helpers (tests).
+BOOL SummitObjCDebugIsIvarWeak(Class _Nonnull cls, const char * _Nonnull ivarName);
+BOOL SummitVeilAreasUsesWeakIvar(void);

@@ -11,6 +11,7 @@ pub struct ArtNet {
     target: SocketAddr,
     seq: u8,
     buf: Vec<u8>,
+    last_err: Option<(std::io::ErrorKind, String)>,
 }
 
 /// Build an ArtDMX packet (18-byte header + 512 slots).
@@ -42,7 +43,7 @@ impl ArtNet {
             }
         }
         sock.set_nonblocking(true).map_err(|e| e.to_string())?;
-        Ok(ArtNet { sock, target: addr, seq: 0, buf: Vec::with_capacity(530) })
+        Ok(ArtNet { sock, target: addr, seq: 0, buf: Vec::with_capacity(530), last_err: None })
     }
 }
 
@@ -53,13 +54,20 @@ impl DmxOutput for ArtNet {
 
     fn send(&mut self, universes: &[(u16, [u8; 512])]) -> Result<(), String> {
         self.seq = if self.seq >= 255 { 1 } else { self.seq + 1 };
-        let mut err = None;
+        let mut first_kind: Option<(std::io::ErrorKind, std::io::Error)> = None;
         for (u, data) in universes {
             artdmx(&mut self.buf, self.seq, *u, data);
             if let Err(e) = self.sock.send_to(&self.buf, self.target) {
-                err = Some(format!("Art-Net send: {e}"));
+                first_kind = Some((e.kind(), e));
             }
         }
-        err.map_or(Ok(()), Err)
+        if let Some((kind, e)) = first_kind {
+            if self.last_err.as_ref().is_none_or(|(k, _)| *k != kind) {
+                self.last_err = Some((kind, format!("Art-Net send: {e}")));
+            }
+            return Err(self.last_err.as_ref().map(|(_, m)| m.clone()).unwrap_or_default());
+        }
+        self.last_err = None;
+        Ok(())
     }
 }

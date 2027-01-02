@@ -84,19 +84,20 @@ fn boxes(b: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
         let typ: [u8; 4] = b[off + 4..off + 8].try_into().unwrap();
         let mut hdr = 8;
         if size == 1 {
-            if off + 16 > b.len() {
+            if off.checked_add(16).is_none_or(|e| e > b.len()) {
                 return None;
             }
-            size = be64(&b[off + 8..]) as usize;
+            size = usize::try_from(be64(&b[off + 8..])).ok()?;
             hdr = 16;
         } else if size == 0 {
             size = b.len() - off;
         }
-        if size < hdr || off + size > b.len() {
+        let end = off.checked_add(size)?;
+        if size < hdr || end > b.len() {
             return None;
         }
-        let body = &b[off + hdr..off + size];
-        off += size;
+        let body = &b[off + hdr..end];
+        off = end;
         Some((typ, body))
     })
 }
@@ -120,7 +121,7 @@ pub fn parse(path: &Path) -> std::io::Result<Option<Mp4Audio>> {
         return Ok(None);
     }
     let mut off = 0u64;
-    while off + 8 <= len {
+    while off.checked_add(8).is_some_and(|e| e <= len) {
         f.seek(SeekFrom::Start(off))?;
         let mut h = [0u8; 16];
         f.read_exact(&mut h[..8])?;
@@ -138,14 +139,22 @@ pub fn parse(path: &Path) -> std::io::Result<Option<Mp4Audio>> {
         }
         if &h[4..8] == b"moov" {
             let body_len = (size - hdr).min(len - off - hdr);
-            if body_len > 512 << 20 {
+            if body_len > 32 << 20 {
                 return Ok(None);
             }
-            let mut moov = vec![0u8; body_len as usize];
+            let cap = body_len as usize;
+            let mut moov: Vec<u8> = Vec::new();
+            if moov.try_reserve_exact(cap).is_err() {
+                return Ok(None);
+            }
+            moov.resize(cap, 0);
             f.read_exact(&mut moov)?;
             return Ok(parse_moov(&moov));
         }
-        off += size;
+        match off.checked_add(size) {
+            Some(next) if next > off && next <= len => off = next,
+            _ => break,
+        }
     }
     Ok(None)
 }
@@ -181,7 +190,8 @@ pub fn parse_moov(moov: &[u8]) -> Option<Mp4Audio> {
         let n = be32(stts.get(4..8)?) as usize;
         for i in 0..n {
             let e = stts.get(8 + i * 8..16 + i * 8)?;
-            a.media_duration += be32(e) as u64 * be32(&e[4..]) as u64;
+            let delta = (be32(e) as u64).saturating_mul(be32(&e[4..]) as u64);
+            a.media_duration = a.media_duration.saturating_add(delta);
         }
     }
     let stsd = child(stbl, b"stsd")?;
@@ -376,5 +386,21 @@ mod tests {
         let hex = "0380808022000000048080801440140018000004d2000003e80005808080021210068080800102";
         let b: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
         assert_eq!(asc_from_esds(&b), Some(vec![0x12, 0x10]));
+    }
+
+    #[test]
+    fn extended_size_overflow_terminates_cleanly() {
+        // Extended box (size == 1) with 64-bit length u64::MAX must never wrap into an infinite loop or panic.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1u32.to_be_bytes());
+        raw.extend_from_slice(b"ftyp");
+        raw.extend_from_slice(&u64::MAX.to_be_bytes());
+        assert_eq!(boxes(&raw).count(), 0);
+
+        let dir = std::env::temp_dir().join(format!("summit-mp4-overflow-{}", std::process::id()));
+        std::fs::write(&dir, &raw).unwrap();
+        let res = parse(&dir);
+        let _ = std::fs::remove_file(&dir);
+        assert!(matches!(res, Ok(None)));
     }
 }

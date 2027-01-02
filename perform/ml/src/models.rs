@@ -145,31 +145,72 @@ impl Model {
     }
 }
 
-macro_rules! lazy_model {
-    ($name:ident, $path:expr, $ep:expr, $threads:expr) => {
-        pub fn $name() -> Result<&'static Model, String> {
-            static M: OnceLock<Model> = OnceLock::new();
-            static LOADING: Mutex<()> = Mutex::new(());
-            if let Some(m) = M.get() {
-                return Ok(m);
-            }
-            // One load at a time; a failed one is tried again by the next call.
-            let _one = LOADING.lock().unwrap_or_else(|e| e.into_inner());
-            if M.get().is_none() {
-                let _ = M.set(Model::load($path, ep_for($ep), $threads)?);
-            }
-            M.get().ok_or_else(|| "model not loaded".to_string())
-        }
-    };
+fn clap_audio_slot() -> &'static Mutex<Option<std::sync::Arc<Model>>> {
+    static M: OnceLock<Mutex<Option<std::sync::Arc<Model>>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(None))
+}
+
+fn clap_text_slot() -> &'static Mutex<Option<std::sync::Arc<Model>>> {
+    static M: OnceLock<Mutex<Option<std::sync::Arc<Model>>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(None))
+}
+
+fn effnet_slot() -> &'static Mutex<Option<std::sync::Arc<Model>>> {
+    static M: OnceLock<Mutex<Option<std::sync::Arc<Model>>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(None))
+}
+
+fn load_slot(
+    slot: &Mutex<Option<std::sync::Arc<Model>>>,
+    path: PathBuf,
+    ep: Ep,
+    threads: usize,
+) -> Result<std::sync::Arc<Model>, String> {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = guard.as_ref() {
+        return Ok(m.clone());
+    }
+    let m = std::sync::Arc::new(Model::load(path, ep_for(ep), threads)?);
+    *guard = Some(m.clone());
+    Ok(m)
+}
+
+pub fn clap_audio() -> Result<std::sync::Arc<Model>, String> {
+    load_slot(clap_audio_slot(), clap_audio_path(), Ep::Cpu, threads(4))
+}
+
+pub fn clap_text() -> Result<std::sync::Arc<Model>, String> {
+    load_slot(clap_text_slot(), clap_text_path(), Ep::Cpu, threads(4))
+}
+
+pub fn effnet() -> Result<std::sync::Arc<Model>, String> {
+    load_slot(effnet_slot(), effnet_path(), Ep::Cpu, threads(4))
 }
 
 fn threads(default: usize) -> usize {
     std::env::var("SUMMIT_ML_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(default)
 }
 
-lazy_model!(clap_audio, clap_audio_path(), Ep::Cpu, threads(4));
-lazy_model!(clap_text, clap_text_path(), Ep::Cpu, threads(4));
-lazy_model!(effnet, effnet_path(), Ep::Cpu, threads(4));
+/// Drops all cached ONNX model sessions so memory pressure trims can reclaim gigabytes of weights.
+/// Models reload lazily on next inference call.
+pub fn unload_all() {
+    *clap_audio_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *clap_text_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *effnet_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    beat_this_map().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    allin1_map().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+#[cfg(test)]
+pub fn loaded_counts() -> (usize, usize, usize, usize, usize) {
+    (
+        usize::from(clap_audio_slot().lock().unwrap_or_else(|e| e.into_inner()).is_some()),
+        usize::from(clap_text_slot().lock().unwrap_or_else(|e| e.into_inner()).is_some()),
+        usize::from(effnet_slot().lock().unwrap_or_else(|e| e.into_inner()).is_some()),
+        beat_this_map().lock().unwrap_or_else(|e| e.into_inner()).len(),
+        allin1_map().lock().unwrap_or_else(|e| e.into_inner()).len(),
+    )
+}
 
 /// Unnormalised CLAP audio embeddings (B × 512) for B log-mel windows (each 1001 × 64).
 pub fn run_clap_audio(mels: &[Vec<f32>]) -> Result<Vec<Vec<f32>>, String> {
@@ -225,14 +266,17 @@ pub fn beat_this_path() -> PathBuf {
 /// CoreML compute units for Beat This when nothing is said (cache code, units); see ML.md for the measurement.
 const BEAT_THIS_COREML_UNITS: (u8, ort::ep::coreml::ComputeUnits) = (4, ort::ep::coreml::ComputeUnits::CPUAndGPU);
 
+fn beat_this_map() -> &'static Mutex<std::collections::HashMap<(u8, usize), std::sync::Arc<Model>>> {
+    static M: OnceLock<Mutex<std::collections::HashMap<(u8, usize), std::sync::Arc<Model>>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
 /// The Beat This session for an execution provider and intra-op thread count (loaded once per combination;
 /// the app only ever asks for one). `SUMMIT_BT_COREML_UNITS=all|ane|gpu|cpu` picks CoreML's compute units
 /// (read at each call, so a measurement can compare them in one process).
 pub fn beat_this(ep: Ep, threads: usize) -> Result<std::sync::Arc<Model>, String> {
-    use std::collections::HashMap;
     use std::sync::Arc;
     use ort::ep::coreml::ComputeUnits;
-    static M: OnceLock<Mutex<HashMap<(u8, usize), Arc<Model>>>> = OnceLock::new();
     let (code, units) = match (ep, std::env::var("SUMMIT_BT_COREML_UNITS").as_deref()) {
         (Ep::Cpu, _) => (0, ComputeUnits::CPUOnly),
         (_, Ok("all")) => (1, ComputeUnits::All),
@@ -241,7 +285,7 @@ pub fn beat_this(ep: Ep, threads: usize) -> Result<std::sync::Arc<Model>, String
         (_, Ok("gpu")) => (4, ComputeUnits::CPUAndGPU),
         _ => BEAT_THIS_COREML_UNITS,
     };
-    load_once(M.get_or_init(Default::default), (code, threads), || {
+    load_once(beat_this_map(), (code, threads), || {
         let s = session_with(&beat_this_path(), ep, threads, units).map_err(|e| format!("{LOAD_FAILED}{e}"))?;
         Ok(Arc::new(Model { ep, session: Mutex::new(s) }))
     })
@@ -302,12 +346,15 @@ pub struct Allin1Logits {
     pub function: Vec<f32>,
 }
 
+fn allin1_map() -> &'static Mutex<std::collections::HashMap<(usize, usize), std::sync::Arc<Model>>> {
+    static M: OnceLock<Mutex<std::collections::HashMap<(usize, usize), std::sync::Arc<Model>>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
 /// One fold's session (loaded once per fold and thread count).
 fn allin1_fold(fold: usize, threads: usize) -> Result<std::sync::Arc<Model>, String> {
-    use std::collections::HashMap;
     use std::sync::Arc;
-    static M: OnceLock<Mutex<HashMap<(usize, usize), Arc<Model>>>> = OnceLock::new();
-    load_once(M.get_or_init(Default::default), (fold, threads), || {
+    load_once(allin1_map(), (fold, threads), || {
         let s = session(&allin1_fold_path(fold), Ep::Cpu, threads)?;
         Ok(Arc::new(Model { ep: Ep::Cpu, session: Mutex::new(s) }))
     })
@@ -399,5 +446,11 @@ mod qos_tests {
         }
         assert_eq!(super::qos_for(&super::clap_text_path()), crate::qos::USER_INITIATED);
         assert_eq!(super::qos_for(&super::effnet_path()), crate::qos::UTILITY);
+    }
+
+    #[test]
+    fn unload_all_clears_all_model_caches() {
+        super::unload_all();
+        assert_eq!(super::loaded_counts(), (0, 0, 0, 0, 0));
     }
 }

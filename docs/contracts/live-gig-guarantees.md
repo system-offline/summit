@@ -3,12 +3,19 @@
 Codifies the eight runtime guarantees (`G1`-`G8`) required to run a live 4-deck DJ and DMX lighting set without audio dropouts, lighting stalls, disk storms, memory exhaustion, or compositor freezes. See `docs/adr/0014-live-gig-guarantees.md` for timer, throttle, cache, and deadline rationales.
 
 ## Scope
+- `perform/codec/src/sym.rs`
+- `perform/codec/src/at.rs`
 - `perform/engine/src/output.rs`
 - `perform/engine/src/output_coreaudio.rs`
 - `perform/engine/src/midi_io.rs`
 - `perform/engine/src/engine.rs`
 - `perform/engine/src/resident.rs`
 - `perform/lighting/src/output/control_one.rs`
+- `perform/lighting/src/output/enttec.rs`
+- `perform/lighting/src/output/artnet.rs`
+- `perform/lighting/src/system.rs`
+- `perform/xdjaz/src/hid_macos.rs`
+- `perform/ml/src/models.rs`
 - `perform/core/src/db.rs`
 - `perform/core/src/jobs.rs`
 - `perform/core/src/api.rs`
@@ -72,6 +79,8 @@ ui (<100 ms) and background isolation protecting real-time audio (<10 ms) and 44
 - **G6 Bounded Main-Thread Compositor & DisplayLink Lifetime:** `RowStage` enforces a `250 ms` hard wall-clock deadline (ADR-0014), checks `isLiveHeld()`, occlusion, visibility, and veil in `begin()` and `tick()`, observes occlusion/close notifications, and stops on `viewWillMove(toWindow:)` / `viewDidHide()`. `SummitVeilSetDrainPaused` pauses veiled redraws in Live Mode and restarts draining pending layers/tickles on exit. `KeptScreensHost.away(_:)` checks `softHide`. `ShellView.queueAhead()` defers prebuilding while `LiveActivityGate.shared.isActive` without marking screens prebuilt.
 - **G7 Deterministic Input, Selection, Focus & Watchdog Hygiene:** `RuntimeWatchdog` deduplicates identical display topologies off-main, applies `±128 MB` memory hysteresis, and suppresses real log-file writes under XCTest. Custom views return early from `viewDidChangeBackingProperties()` when `(backingScaleFactor, colorSpace)` is unchanged.
 - **G8 Verifiable Contract & Green Baseline Suite:** `cargo test`, `swift test --skip UIQA`, targeted UIQA tests, `scripts/contract-check-test.sh`, and `scripts/contract-check.sh --diff 5e3f36ad` all pass with zero failures.
+
+- **G9 Wave 3 Hardening (ADR-0015):** Codec headers and gaps are capped (`15 min @ 48 kHz` pre-alloc, `4 h @ 96 kHz` stereo ceiling, `try_reserve`), `output_buffer_channels()` bounds-checks `m_number_buffers`, `within_guarded` limits `perform-output-ask` to 1 in-flight thread with `500 ms -> 5 s` backoff and preserves live streams on `repick` timeout, `IOHIDDevice::drop` unregisters and unschedules before freeing `_ctx`, `analysis.pause` is owner-refcounted (`"live"` vs `"playing"`), `summit-dmx-reaper` performs DMX teardown/blackout and retired `PreparedShow` drops off RT with wait-free `blackout_pending` flags and `poll(POLLOUT, 50 ms)` serial writes, `VizRenderer` and `MapEngine` use bounded non-blocking `inflight` waits, `summit_ml::models::unload_all()` runs on `db.trim_memory`, stems cap at `<= 4 GB` peak, `RuntimeWatchdog` isolates `cgQueue` from `ioQueue` and suppresses default log writes under Swift Testing, `SummitUndoManager` caps undo depth (`30`/`15`), `SVPQueue` honors pending crash-recovery Live Mode, and `SummitObjC` pauses `drainAfter` and safely reads `_view`.
 
 ## Fitness Test
 - `cargo test --manifest-path perform/Cargo.toml -p perform_engine -p summit_core -p perform_lighting -p perform_stems -p perform_ml`

@@ -465,11 +465,13 @@ impl Build {
 
     /// The slow controls.
     fn tick(&mut self, running: bool) {
-        if self.next.is_some() && self.k.v == 0.0 {
-            let (to, mix) = (self.next.take().unwrap(), self.mix.v);
-            self.rest();
-            (self.kind, self.mix.v) = (to, mix);
-            self.k.target = 1.0;
+        if self.k.v == 0.0 {
+            if let Some(to) = self.next.take() {
+                let mix = self.mix.v;
+                self.rest();
+                (self.kind, self.mix.v) = (to, mix);
+                self.k.target = 1.0;
+            }
         }
         if self.auto != 0.0 && running {
             self.knob = (self.knob + self.auto * (TICK as f64 * self.bpf) as f32).clamp(-1.0, 1.0);
@@ -741,5 +743,33 @@ impl Build {
             // Something not a number came in: don't keep it.
             self.rest();
         }
+    }
+}
+
+#[cfg(test)]
+mod kind_switch_tests {
+    use super::*;
+
+    #[test]
+    fn switching_build_fx_kind_while_active_completes_and_restores_gain() {
+        let mut fx = Build::new(48_000, 1);
+        fx.set_kind(BuildKind::Lift);
+        fx.set_value(0.9);
+        let clock = Clock { bpm: 120.0, beat: 0.0, bpf: 120.0 / 60.0 / 48_000.0, locked: true };
+        let mut buf = vec![0.1f32; 2 * 256];
+        // Pump until active and k.v == 1.0.
+        for _ in 0..40 {
+            fx.process(&mut buf, 256, clock, true, true);
+        }
+        assert!(fx.k.v > 0.5, "Build FX never ramped up");
+        // Switch flavor while active (k.v > 0). Regression guard: must not drop `self.next` early.
+        fx.set_kind(BuildKind::Echo);
+        assert_eq!(fx.next, Some(BuildKind::Echo));
+        for _ in 0..200 {
+            fx.process(&mut buf, 256, clock, true, true);
+        }
+        assert_eq!(fx.kind, BuildKind::Echo, "Build FX kind switch was dropped while k.v > 0");
+        assert!(fx.next.is_none());
+        assert!((fx.k.v - 1.0).abs() < 0.01, "Build FX gain k.v did not return to 1.0 (got {})", fx.k.v);
     }
 }

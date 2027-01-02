@@ -59,16 +59,33 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
     private let born = CACurrentMediaTime()
 
     // MARK: display link
+    private let inflight = DispatchSemaphore(value: 3)
     private var link: CAMetalDisplayLink?
     private weak var layer: CAMetalLayer?
     private var paused = true
     /// [aksearch] Map kept alive behind another screen: no frames until shown again (a playing track pulses at 30 Hz).
     private var suspended = false
+    /// Window occluded flag (stops GPU submissions while covered or on another Space).
+    private var occluded = false
     /// [aksearch] Tests: the Metal loop is paused (screen away).
     var isSuspended: Bool { lock.lock(); defer { lock.unlock() }; return suspended }
     func setSuspended(_ on: Bool) {
         lock.lock(); suspended = on; lock.unlock()
         if on { detach() } else { kick() }
+    }
+    func setOccluded(_ on: Bool) {
+        lock.lock()
+        guard occluded != on else { lock.unlock(); return }
+        occluded = on
+        lock.unlock()
+        if on { detach() } else { kick() }
+    }
+    /// Release optional label/ring GPU buffers under memory pressure or when hidden; rebuilt lazily on demand.
+    func trimMemory() {
+        lock.lock()
+        bufRings = nil; ringCount = 0; ringsDirty = true
+        labelInfo = nil; labelMembers = nil; labelState = nil; labelAtlas = nil; labelCount = 0
+        lock.unlock()
     }
     /// Called on the main thread after frames where the camera moved (overlays such as the lasso / tooltip follow).
     var onViewChange: (@MainActor () -> Void)?
@@ -189,16 +206,15 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
     /// (the first use otherwise costs ~30 ms: a dropped frame).
     private var warmed = false
     private func warmUp() {
-        guard !warmed else { return }
+        lock.lock()
+        guard !warmed else { lock.unlock(); return }
         warmed = true
+        lock.unlock()
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapEngine.pixelFormat, width: 64, height: 64, mipmapped: false)
         d.usage = [.renderTarget]; d.storageMode = .private
         guard let tex = device.makeTexture(descriptor: d) else { return }
-        // [swshell] No size yet: nothing to draw for. This used to set a stand-in size and put the old one back when done,
-        // over a real `resize` that came meanwhile (the map then opened at size 0, or fitted to 64×64).
-        lock.lock(); let saved = lastFrame; lock.unlock()
-        encodeFrame(into: tex, drawable: nil, now: CACurrentMediaTime(), target: 0, wait: true)
-        lock.lock(); lastFrame = saved; lock.unlock()
+        // [swshell] Warm-up never overwrites `lastFrame`, so a concurrent real frame keeps its exact timing.
+        encodeFrame(into: tex, drawable: nil, now: CACurrentMediaTime(), target: 0, wait: true, isWarmUp: true)
     }
 
     /// Colours (rgb) and alpha (focus dimming) per point; changes cross-fade on the GPU (280 ms).
@@ -543,31 +559,39 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
     /// A CAMetalLayer that already has a CAMetalDisplayLink throws (NSException) if its drawable
     /// settings change, so the layer is configured and linked once; re-attaching just resumes frames.
     func attach(layer l: CAMetalLayer) {
-        if layer === l, link != nil { kick(); return }
-        if let old = link {                         // a new layer: the old link drives the old one
-            lock.lock(); old.isPaused = true; paused = true; lock.unlock()
-            old.invalidate()
-            link = nil
-        }
+        lock.lock()
+        if layer === l, link != nil { lock.unlock(); kick(); return }
+        let old = link
+        if let old { old.isPaused = true; paused = true; link = nil }
         layer = l
+        lock.unlock()
+        if let old { old.invalidate() }
         l.device = device
         l.pixelFormat = MapEngine.pixelFormat
         l.framebufferOnly = true
         l.isOpaque = true
         l.maximumDrawableCount = 3
-        if link == nil {
-            let dl = CAMetalDisplayLink(metalLayer: l)
-            dl.delegate = self
-            dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-            dl.preferredFrameLatency = 2
-            dl.isPaused = true
-            dl.add(to: MapRenderThread.shared.runLoop, forMode: .default)
+        let dl = CAMetalDisplayLink(metalLayer: l)
+        dl.delegate = self
+        dl.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        dl.preferredFrameLatency = 2
+        dl.isPaused = true
+        dl.add(to: MapRenderThread.shared.runLoop, forMode: .default)
+        lock.lock()
+        if layer === l, link == nil {
             link = dl
+            lock.unlock()
+        } else {
+            lock.unlock()
+            dl.invalidate()
+            return
         }
         kick()
     }
 
     deinit {
+        link?.isPaused = true
+        link?.invalidate()
         RuntimeWatchdog.shared.noteDisplayLinkActive("map", active: false, id: UInt(bitPattern: ObjectIdentifier(self)))
     }
 
@@ -584,7 +608,7 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
         let id = UInt(bitPattern: ObjectIdentifier(self))
         var woke = false
         lock.lock()
-        if paused, !suspended, let link, layer != nil {
+        if paused, !suspended, !occluded, let link, layer != nil {
             paused = false
             lastFrame = 0
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -625,10 +649,10 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
     /// Advance animations and encode one frame. Returns (moving, pulsing).
     @discardableResult
     private func encodeFrame(into texture: MTLTexture, drawable: CAMetalDrawable?, now: CFTimeInterval, target: CFTimeInterval,
-                             finalState: Bool = false, wait: Bool = false) -> (Bool, Bool) {
+                             finalState: Bool = false, wait: Bool = false, isWarmUp: Bool = false) -> (Bool, Bool) {
         lock.lock()
         let dt = lastFrame == 0 ? 1.0 / 120 : min(now - lastFrame, 0.064)
-        lastFrame = now
+        if !isWarmUp { lastFrame = now }
         var moving = false
         if finalState {
             trans = 1; transStart = nil; morph = morphTo; morphStart = nil; styleT = 1; styleStart = nil; cur = goal; vel = nil
@@ -684,7 +708,8 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
         let labels = (labelInfo, labelMembers, labelState, labelAtlas, labelCount)
         lock.unlock()
 
-        guard let cb = queue.makeCommandBuffer() else { return (moving, pulsing) }
+        guard inflight.wait(timeout: .now()) == .success else { return (moving, pulsing) }
+        guard let cb = queue.makeCommandBuffer() else { inflight.signal(); return (moving, pulsing) }
         if labels.4 > 0, n > 0, let info = labels.0, let mem = labels.1, let st = labels.2, let ce = cb.makeComputeCommandEncoder() {
             ce.setComputePipelineState(labelKernel)
             ce.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -698,7 +723,7 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
         rp.colorAttachments[0].texture = texture
         rp.colorAttachments[0].loadAction = .dontCare
         rp.colorAttachments[0].storeAction = .store
-        guard let re = cb.makeRenderCommandEncoder(descriptor: rp) else { return (moving, pulsing) }
+        guard let re = cb.makeRenderCommandEncoder(descriptor: rp) else { inflight.signal(); return (moving, pulsing) }
         re.setRenderPipelineState(bgPipe)
         re.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         re.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -730,9 +755,11 @@ final class MapEngine: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable
         }
         re.endEncoding()
         let stats = self.stats
+        let sem = self.inflight
         cb.addCompletedHandler { b in
             let g = (b.gpuEndTime - b.gpuStartTime) * 1000
             if g > 0 { stats.gpu(ms: g) }
+            sem.signal()
         }
         if let drawable {
             drawable.addPresentedHandler { d in if d.presentedTime > 0 { stats.presented(d.presentedTime) } }

@@ -235,7 +235,7 @@ impl SurfaceHandler for Surface {
         let Some(m) = Midi::parse(msg) else { return };
         let key = m.key();
         let (pressed, value) = m.value();
-        let mut sh = self.shared.lock().unwrap();
+        let Ok(mut sh) = self.shared.try_lock() else { return };
         sh.input_log.push(format!("{key} {}", (value * 127.0).round()));
         if sh.input_log.len() > 32 {
             sh.input_log.remove(0);
@@ -401,7 +401,7 @@ impl SurfaceHandler for Surface {
     }
 
     fn feedback(&mut self, status: &Status) {
-        let mut sh = self.shared.lock().unwrap();
+        let Ok(mut sh) = self.shared.try_lock() else { return };
         let lv = &status.live;
         let mut out: Vec<(InputKey, Vec<u8>, u8)> = vec![];
         for b in &sh.map.bindings {

@@ -241,7 +241,7 @@ impl Limiter {
                 // [perf] Eight frames at a time, all taps in registers.
                 let mut i = 0;
                 while i + 8 <= n {
-                    let x: &[f32; TAPS + 7] = det[i..].first_chunk().unwrap();
+                    let Some(x): Option<&[f32; TAPS + 7]> = det[i..].first_chunk() else { break };
                     let mut y = [V4::splat(0.0); 2];
                     for (j, h) in row.iter().enumerate() {
                         let h = V4::splat(*h);

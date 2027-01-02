@@ -194,7 +194,7 @@ final class VizStageView: NSView {
                 RuntimeWatchdog.shared.noteVizActive(false, id: viewID)
                 return
             }
-            l.device = r.device
+            if l.device !== r.device { l.device = r.device }
             if link == nil {
                 let dl = CAMetalDisplayLink(metalLayer: l)
                 let d = VizLinkDriver(renderer: r, viewID: viewID)

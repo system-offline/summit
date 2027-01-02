@@ -655,6 +655,29 @@ pub unsafe extern "C" fn pe_light_set_output(h: *const PEEngine, kind: i32, targ
             s.with_status(|st| current.clone_from(&st.output));
             PE_OK
         });
+        // When reopening an Enttec serial device, stop and release the previous writer thread before opening the same path
+        // so two writers never overlap on one FTDI device.
+        if let OutputSpec::Enttec { port, .. } = &spec {
+            if current.contains(port.as_str()) {
+                with_system(p, |s| {
+                    s.set_output_boxed(None);
+                    PE_OK
+                });
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+                while std::time::Instant::now() < deadline {
+                    let mut still = false;
+                    with_system(p, |s| {
+                        s.with_status(|st| still = st.output.contains(port.as_str()));
+                        PE_OK
+                    });
+                    if !still {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+        }
         match spec.open_beside(&current) {
             Ok(out) => with_system(p, |s| {
                 s.set_output_boxed(out);

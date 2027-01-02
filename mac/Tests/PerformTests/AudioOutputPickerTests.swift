@@ -65,12 +65,11 @@ import Testing
     }
 
     /// [audit] A new engine in place of the running one when nothing is loaded: audio stays on, nothing is said.
-    @Test func anIdleEngineIsSwappedQuietly() {
+    @Test func anIdleEngineIsSwappedQuietly() async {
         guard PerformModel.nullOutput else { return }   // (never a real device)
         let m = PerformModel()
         defer { m.stopAudio(); AudioOutputModel.shared.engine = PerformModel.shared.engine }
-        m.startAudio()
-        guard let first = m.engine else { Issue.record("no engine"); return }
+        guard let first = await m.ensureEngine() else { Issue.record("no engine"); return }
         #expect(m.idleForNewEngine)
         // Same rate, a missing pick, a rate the engine can't run at: left alone.
         m.matchOutputRateIfIdle(PerformOutputInfo(sampleRate: 48000, deviceSampleRate: 48000, resampling: false))
@@ -80,17 +79,17 @@ import Testing
         _ = first.trySend(.volume(deck: 1, value: 0.25))
         _ = first.trySend(.eq(deck: 0, band: .low, value: 0.1))
         let t0 = Date()
-        while first.snapshot().deck(1).volume != 0.25, Date().timeIntervalSince(t0) < 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        while first.snapshot().deck(1).volume != 0.25, Date().timeIntervalSince(t0) < 2 { try? await Task.sleep(for: .milliseconds(10)) }
         let o = PerformOutputInfo(sampleRate: 48000, deviceSampleRate: 44100, resampling: true, uid: Self.flx.uid)
         m.matchOutputRateIfIdle(o)
-        #expect(m.engine != nil && m.engine !== first && m.audioOn)
-        if let e = m.engine {
+        let second = await m.ensureEngine()
+        #expect(second != nil && second !== first && m.audioOn)
+        if let e = second {
             let t1 = Date()
-            while e.snapshot().deck(1).volume != 0.25, Date().timeIntervalSince(t1) < 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+            while e.snapshot().deck(1).volume != 0.25, Date().timeIntervalSince(t1) < 2 { try? await Task.sleep(for: .milliseconds(10)) }
             #expect(e.snapshot().deck(1).volume == 0.25 && e.snapshot().deck(0).eqLow == 0.1)
         }
         // Once for each output and rate.
-        let second = m.engine
         m.matchOutputRateIfIdle(o)
         #expect(m.engine === second)
     }

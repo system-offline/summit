@@ -109,6 +109,26 @@ final class SessionGuard {
     private var timer: Timer?
     private var lastWritten: Data?
     private var pending: Session?
+    /// True while a crash-recovery launch still intends to restore Live Mode before playback finishes coming back.
+    var hasPendingLiveModeRestore: Bool { pending?.liveMode == true }
+    func setPendingLiveModeForTests(_ on: Bool) {
+        if on {
+            pending = Session(
+                running: true,
+                savedAt: Date().timeIntervalSince1970,
+                decks: [nil, nil, nil, nil],
+                crossfader: 0,
+                master: 1,
+                phones: 0,
+                cueMix: 0,
+                lightsOn: false,
+                liveMode: true,
+                recording: false
+            )
+        } else {
+            pending = nil
+        }
+    }
     private weak var app: AppModel?
     var coreModel: CoreModel? { app?.core }
     private var enabled = false
@@ -133,7 +153,15 @@ final class SessionGuard {
         let found = (try? Data(contentsOf: Self.file)).flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
         switch Self.launchPlan(found, now: Date().timeIntervalSince1970) {
         case .nothing: break
-        case .restore: begin(found!)
+        case .restore:
+            let s = found!
+            if s.liveMode {
+                // Engage Live Mode & gate synchronously BEFORE AppDelegate calls model.start()
+                // so cold-launch scan/watch/services/analysis never fire mid-recovery.
+                LiveActivityGate.shared.setLiveMode(true)
+                LiveMode.shared.set(true, announce: false)
+            }
+            begin(s)
         case .offer:
             let s = found!
             app.toasts.show(RecS.restoreCrashed, action: RecS.restoreAgain, seconds: 60) { [weak self] in self?.begin(s) }
@@ -201,19 +229,9 @@ final class SessionGuard {
         s.restores = restores
         for d in 0..<p.decks.count {
             let x = f.deck(d)
-            s.decks.append(p.trackIDs[d].flatMap { x.isLoaded ? Deck(trackID: $0, frame: x, side: sides[ifIn: d] ?? nil) : nil })
+            s.decks.append(p.trackIDs[d].flatMap { x.isLoaded ? Deck(trackID: $0, frame: x, side: x.xfAssign.jsonName) : nil })
         }
-        readSides(e)
         return s
-    }
-
-    /// Crossfader sides are only in the engine's full state: read off the main thread, for the next save.
-    private var sides: [String?] = []
-    private func readSides(_ e: Engine) {
-        Task.detached(priority: .utility) {
-            guard let s = try? e.state() else { return }
-            await MainActor.run { self.sides = s.decks.map(\.crossfaderAssign) }
-        }
     }
 
     private let writeQueue = DispatchQueue(label: "summit.session-guard.io", qos: .utility)
@@ -253,20 +271,39 @@ final class SessionGuard {
 
     // MARK: restore
 
+    /// Pure readiness check for crash-recovery: requires local routes installed and core open, aborts if core failed.
+    enum RestoreReadiness: Equatable { case waiting, ready, failed }
+    static func restoreReadiness(hasLocalRoutes: Bool, coreIsOn: Bool, coreFailed: Bool) -> RestoreReadiness {
+        if coreFailed { return .failed }
+        return (hasLocalRoutes && coreIsOn) ? .ready : .waiting
+    }
+
     private func restoreWhenReady() {
         guard let app, let s = pending else { return }
         if s.decks.contains(where: { $0 != nil }) || s.lightsOn { app.router.go(.perform) }
         Task { @MainActor in
-            // Perform attaches its services when its screen appears (a moment after launch).
-            for _ in 0..<600 where PerformModel.shared.api == nil { try? await Task.sleep(for: .milliseconds(50)) }
+            // Wait until both local routes and the database are open (not just `api != nil`, or `performTrack` throws notReady).
+            var ready = false
+            for _ in 0..<600 {
+                switch Self.restoreReadiness(
+                    hasLocalRoutes: PerformModel.shared.api?.local != nil,
+                    coreIsOn: app.core.isOn,
+                    coreFailed: app.coreFailed
+                ) {
+                case .ready: ready = true
+                case .failed: pending = nil; restores = nil; return
+                case .waiting: try? await Task.sleep(for: .milliseconds(50))
+                }
+                if ready { break }
+            }
+            guard ready else { pending = nil; restores = nil; return }
             await self.restore(s)
         }
     }
 
     private func restore(_ s: Session) async {
         let p = PerformModel.shared
-        p.startAudio()
-        guard let e = p.engine else { pending = nil; restores = nil; return }
+        guard let e = await p.ensureEngine() else { pending = nil; restores = nil; return }
         if s.liveMode { LiveMode.shared.set(true, announce: false) }
         if s.lightsOn { LightModel.shared.turnOn() }
         let elapsed = s.elapsed(now: Date().timeIntervalSince1970)
@@ -288,11 +325,15 @@ final class SessionGuard {
             e.trySend(.masterVolume(s.master))
             e.trySend(.headphoneVolume(s.phones))
         }
-        // Wait until every deck is live (decoded) to measure; the loads run in parallel.
+        // Wait until every deck finishes loading (loaded or failed), bounded at 30 s so slow decodes complete without hanging.
         let want = s.decks.enumerated().compactMap { $0.element == nil ? nil : $0.offset }
-        for _ in 0..<400 {
-            if want.allSatisfy({ p.decks[$0].loaded && p.loadingIDs[$0] == nil }) { break }
+        for _ in 0..<3000 {
+            if want.allSatisfy({ p.loadingIDs[$0] == nil }) { break }
             try? await Task.sleep(for: .milliseconds(10))
+        }
+        let unfinished = want.filter { !p.decks[$0].loaded }
+        if !unfinished.isEmpty {
+            RuntimeWatchdog.shared.logEvent("session restore incomplete decks: \(unfinished.map { $0 + 1 })")
         }
         Self.finish(s, elapsed: elapsed, on: e)
         lastRestoreMs = Date().timeIntervalSince(processStart()) * 1000

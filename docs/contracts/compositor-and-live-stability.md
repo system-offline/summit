@@ -69,6 +69,7 @@
 - `PerformModel.recordFrameTiming(...)` resets its interval window across occlusion hide/show, gaps `> 5.0 s`, and `FrameDriver.Rate` transitions (ADR-0013).
 - Every production file creating `CAMetalDisplayLink` or `CADisplayLink` reports lifecycle/frame probes to `RuntimeWatchdog` (directly or via `onLinkState` / `onHidden`). `RuntimeWatchdog` writes to its dedicated `~/Library/Logs/Summit-watchdog.log`, uses injectable `logURL` in tests, keeps `noteVizActive` / `noteDisplayLinkActive` idempotent, guards thread lifecycle by generation, polls memory immediately at startup with `internal_mb` / `compressed_mb`, and reports main-thread, display-link, GPU, wave drawable, and topology events (ADR-0013).
 - Headless single-display QA is never proof of multi-display compositor stability; use the opt-in `SUMMIT_COMPOSITOR_SOAK=1` harness (`CompositorSoakTests`) or live multi-window measurements.
+- `VizRenderer` uses non-blocking `inflight.wait(timeout: .now())` and bounded `releaseTargets()` permit tracking; `RuntimeWatchdog` isolates `cgQueue` from `ioQueue` and suppresses default log writes under Swift Testing; `SummitObjC` skips `drainAfter` while `SummitVeilDrainPaused == YES` and validates `_NSTrackingAreaAKViewHelper._view` access; `SVPQueue` honors pending crash-recovery Live Mode restores; `AppModel` caps undo stacks and wires `MemoryPressureController` trim handlers (`ADR-0015`).
 
 ## Fitness Test
 - `swift test --package-path mac --filter CompositorStabilityTests`

@@ -745,31 +745,32 @@ fn make_sampler(ctx: &WriterCtx, sr: u32) -> Sampler {
     let master = ctx.opts.source == Source::Master;
     Box::new(move |rec_t: f64| {
         let e = engine.upgrade()?;
-        let st = e.state();
+        let frame = e.frame();
+        let snap = &frame.snap;
+        let paths = e.deck_paths_and_ready();
         let external = !matches!(e.output_route(), crate::output::Route::Default);
         let start = tap.start_frame.load(Ordering::Acquire);
-        let t = if master && start != u64::MAX { (st.time - start as f64 / sr as f64).max(0.0) } else { rec_t };
-        let (xa, xb) = crate::dsp::crossfader_gains(st.crossfader);
-        let master_on = if st.master_volume > 0.0 { 1.0 } else { 0.0 };
-        let decks = st
+        let t = if master && start != u64::MAX { (snap.time - start as f64 / sr as f64).max(0.0) } else { rec_t };
+        let (xa, xb) = crate::dsp::crossfader_gains(snap.crossfader);
+        let master_on = if snap.master_volume > 0.0 { 1.0 } else { 0.0 };
+        let decks = snap
             .decks
             .iter()
             .enumerate()
             .map(|(i, d)| {
-                let ready = d.status == "ready";
+                let (ref path, ready) = paths[i];
                 // External mixer: the hardware's faders decide what is heard; we only know what plays.
                 let gain = if external {
                     1.0
                 } else {
-                    let _ = i;
-                    let xf = match d.crossfader_assign {
-                        "a" => xa,
-                        "b" => xb,
+                    let xf = match d.xf_assign {
+                        0 => xa,
+                        2 => xb,
                         _ => 1.0,
                     };
                     crate::dsp::fader_gain(d.volume) as f64 * xf as f64 * master_on
                 };
-                DeckSample { path: if ready { d.path.clone() } else { None }, playing: ready && d.playing, gain }
+                DeckSample { path: if ready { path.clone() } else { None }, playing: ready && d.playing, gain }
             })
             .collect();
         Some(MixSample { t, decks })

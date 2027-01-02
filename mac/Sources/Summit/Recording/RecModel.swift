@@ -188,8 +188,24 @@ final class RecModel {
     func start(announce: Bool = true) {
         guard !busy, !isRecording else { return }
         let perf = PerformModel.shared
-        if perf.engine == nil { perf.startAudio() }
-        guard let e = perf.engine else { toasts?.error(RecS.failed(perf.engineError ?? "no audio engine")); return }
+        if let e = perf.engine {
+            startWithEngine(e, announce: announce)
+            return
+        }
+        busy = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let e = await perf.ensureEngine() else {
+                self.busy = false
+                self.toasts?.error(RecS.failed(perf.engineError ?? "no audio engine"))
+                return
+            }
+            self.busy = false
+            self.startWithEngine(e, announce: announce)
+        }
+    }
+
+    private func startWithEngine(_ e: Engine, announce: Bool) {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd HH.mm"
         let name = "Summit set " + fmt.string(from: Date())

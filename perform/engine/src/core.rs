@@ -1534,7 +1534,7 @@ impl Core {
         if !same {
             return; // (the source got another track in those milliseconds: this one stands at its start)
         }
-        let [a, b] = self.decks.get_disjoint_mut([d, f]).unwrap();
+        let Ok([a, b]) = self.decks.get_disjoint_mut([d, f]) else { return };
         a.copy_from(b);
         a.stems.copy_from(&b.stems); // before its first block: the double starts as the source sounds
         a.copy_stretch(b);

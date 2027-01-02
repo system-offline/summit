@@ -43,6 +43,7 @@ struct LightingShowStoreTests {
         store.setAutoCycle(true)
 
         // Reload from disk and verify exact round-trip.
+        store.flushForTests()
         let reloaded = LightingShowStore(storeURL: url, catalogIDs: catalog)
         #expect(reloaded.activeShowID == created.id)
         #expect(reloaded.activeSchemeID == "festival")

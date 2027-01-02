@@ -5,7 +5,7 @@
 //! analyzer wants PCM), run every queued kind for it, and store the results with the lock rules of
 //! [`crate::library::put_grid`] / [`crate::library::put_key`] (a user's grid or key is never replaced).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -136,7 +136,7 @@ pub struct Queue {
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     current: Arc<Mutex<Vec<String>>>,
     paused: Arc<AtomicBool>,
-    paused_reason: Mutex<Option<String>>,
+    pause_owners: Mutex<HashSet<String>>,
 }
 
 impl Queue {
@@ -158,7 +158,7 @@ impl Queue {
             threads: Mutex::new(Vec::new()),
             current: Arc::new(Mutex::new(Vec::new())),
             paused: Arc::new(AtomicBool::new(false)),
-            paused_reason: Mutex::new(None),
+            pause_owners: Mutex::new(HashSet::new()),
         }
     }
 
@@ -269,19 +269,40 @@ impl Queue {
         self.cancel_current.store(self.paused.load(Ordering::SeqCst), Ordering::Relaxed);
     }
 
-    /// [crashproof] Hold the workers while a deck plays (the app calls this on every play / stop), so background
-    /// analysis (including the beat-grid re-analysis of the whole library) never competes with the audio thread.
-    /// The track being analysed is cancelled and put back in the queue (not marked failed); nothing new starts
-    /// until resumed. Independent of `start` / `stop`: whether analysis runs at all is still the user's setting.
+    /// [crashproof] Hold the workers while a deck plays or Live Mode is active.
+    /// Uses owner-keyed refcounting (`reason`, defaulting to `"default"`) so distinct callers
+    /// such as `"live"` and `"playing"` never clear each other's hold.
     pub fn set_paused(&self, on: bool, reason: Option<String>) {
-        let was = self.paused.swap(on, Ordering::SeqCst);
-        *self.paused_reason.lock().unwrap_or_else(|e| e.into_inner()) = if on { reason } else { None };
-        if on {
+        let owner = reason.unwrap_or_else(|| "default".to_string());
+        let now_paused = {
+            let mut owners = self.pause_owners.lock().unwrap_or_else(|e| e.into_inner());
+            if on {
+                owners.insert(owner);
+            } else {
+                owners.remove(&owner);
+            }
+            !owners.is_empty()
+        };
+        let was = self.paused.swap(now_paused, Ordering::SeqCst);
+        if now_paused {
             self.cancel_current.store(true, Ordering::SeqCst);
         } else if was {
             self.cancel_current.store(false, Ordering::SeqCst);
             self.notify();
         }
+    }
+
+    fn current_pause_reason(&self) -> Option<String> {
+        let owners = self.pause_owners.lock().unwrap_or_else(|e| e.into_inner());
+        if owners.is_empty() {
+            return None;
+        }
+        if owners.contains("live") {
+            return Some("live".to_string());
+        }
+        let mut sorted: Vec<&str> = owners.iter().map(String::as_str).collect();
+        sorted.sort_unstable();
+        Some(sorted.join(","))
     }
 
     pub fn paused(&self) -> bool {
@@ -337,7 +358,7 @@ impl Queue {
             counts,
             current: self.current.lock().unwrap().clone(),
             paused: self.paused.load(Ordering::SeqCst),
-            paused_reason: self.paused_reason.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            paused_reason: self.current_pause_reason(),
         })
     }
 
@@ -769,5 +790,30 @@ mod live_pause_tests {
         let q = Queue::new(db);
         q.set_paused(true, Some("live".into()));
         assert!(!q.run_now(1, &["structure".into()]).unwrap());
+    }
+
+    #[test]
+    fn live_and_playing_pause_owners_do_not_clobber_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open(dir.path().join("core.db")).unwrap());
+        let q = Queue::new(db);
+        assert!(!q.paused());
+        assert_eq!(q.current_pause_reason(), None);
+
+        q.set_paused(true, Some("live".into()));
+        assert!(q.paused());
+        assert_eq!(q.current_pause_reason().as_deref(), Some("live"));
+
+        q.set_paused(true, Some("playing".into()));
+        assert!(q.paused());
+        assert_eq!(q.current_pause_reason().as_deref(), Some("live"));
+
+        q.set_paused(false, Some("playing".into()));
+        assert!(q.paused(), "releasing playing must not clear live hold");
+        assert_eq!(q.current_pause_reason().as_deref(), Some("live"));
+
+        q.set_paused(false, Some("live".into()));
+        assert!(!q.paused());
+        assert_eq!(q.current_pause_reason(), None);
     }
 }

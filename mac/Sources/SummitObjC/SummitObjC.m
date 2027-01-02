@@ -143,12 +143,61 @@ static void veilTickle(NSView *self, SEL cmd) {
 // out, its views stay marked, and `SummitVeilWalkSet(view, NO)` asks for a new round.
 static void (*areas)(id, SEL, BOOL) = NULL;
 static void (*markAreas)(id, SEL, NSUInteger) = NULL;
-static ptrdiff_t areasView = 0;
+static Ivar areasViewIvar = NULL;
+static SEL areasViewSel = NULL;
+static BOOL areasUsesWeakIvar = NO;
+static ptrdiff_t areasViewOffset = 0;
 long SummitVeilAreasSkipped = 0;
+
+static BOOL ivarIsWeak(Class cls, Ivar iv) {
+    if (!cls || !iv) return NO;
+    ptrdiff_t target = ivar_getOffset(iv);
+    Class cur = cls;
+    while (cur && cur != Nil) {
+        const uint8_t *layout = class_getWeakIvarLayout(cur);
+        if (layout) {
+            Class sup = class_getSuperclass(cur);
+            size_t supSize = sup ? class_getInstanceSize(sup) : 0;
+            size_t ptrSize = sizeof(void *);
+            ptrdiff_t base = (ptrdiff_t)(((supSize + ptrSize - 1) / ptrSize) * ptrSize);
+            ptrdiff_t word = 0;
+            const uint8_t *p = layout;
+            while (*p) {
+                uint8_t skip = (*p >> 4) & 0x0F;
+                uint8_t scan = *p & 0x0F;
+                word += skip;
+                for (uint8_t k = 0; k < scan; k++, word++) {
+                    if (base + word * (ptrdiff_t)ptrSize == target) return YES;
+                }
+                p++;
+            }
+        }
+        cur = class_getSuperclass(cur);
+    }
+    return NO;
+}
+
+BOOL SummitObjCDebugIsIvarWeak(Class cls, const char *ivarName) {
+    Ivar iv = (cls && ivarName) ? class_getInstanceVariable(cls, ivarName) : NULL;
+    return ivarIsWeak(cls, iv);
+}
+
+BOOL SummitVeilAreasUsesWeakIvar(void) {
+    return areasUsesWeakIvar;
+}
+
 static void veilAreas(id self, SEL cmd, BOOL rects) {
     if (veilCount > 0 && NSThread.isMainThread) {
-        NSView * __weak *slot = (NSView * __weak *)(void *)((char *)(__bridge void *)self + areasView);
-        NSView *v = *slot;
+        id obj = nil;
+        if (areasViewSel) {
+            obj = ((id (*)(id, SEL))objc_msgSend)(self, areasViewSel);
+        } else if (areasUsesWeakIvar) {
+            NSView * __weak *slot = (NSView * __weak *)(void *)((char *)(__bridge void *)self + areasViewOffset);
+            obj = *slot;
+        } else if (areasViewIvar) {
+            obj = object_getIvar(self, areasViewIvar);
+        }
+        NSView *v = [obj isKindOfClass:NSView.class] ? (NSView *)obj : nil;
         const void *p = (__bridge const void *)v;
         for (int i = 0; p && i < veilCount; i++) {
             if (veil[i].ptr != p) continue;
@@ -166,8 +215,17 @@ static void areasInstall(void) {
     Ivar iv = c ? class_getInstanceVariable(c, "_view") : NULL;
     Method d = class_getInstanceMethod(NSView.class, NSSelectorFromString(@"_setTrackingAreasDirty:"));
     if (!d || strcmp(method_getTypeEncoding(d), "v24@0:8Q16") != 0) return;
-    if (!m || !iv || strcmp(method_getTypeEncoding(m), "v20@0:8B16") != 0 || strcmp(ivar_getTypeEncoding(iv), "@\"NSView\"") != 0) return;
-    areasView = ivar_getOffset(iv);
+    if (!m || strcmp(method_getTypeEncoding(m), "v20@0:8B16") != 0) return;
+    SEL vs = @selector(view);
+    if ([c instancesRespondToSelector:vs]) {
+        areasViewSel = vs;
+    } else if (iv && strcmp(ivar_getTypeEncoding(iv), "@\"NSView\"") == 0) {
+        areasViewIvar = iv;
+        areasViewOffset = ivar_getOffset(iv);
+        areasUsesWeakIvar = ivarIsWeak(c, iv);
+    } else {
+        return;
+    }
     markAreas = (void (*)(id, SEL, NSUInteger))method_getImplementation(d);
     areas = (void (*)(id, SEL, BOOL))method_getImplementation(m);
     method_setImplementation(m, (IMP)veilAreas);
@@ -204,7 +262,7 @@ static NSView *veiledAround(NSView *v) {
 }
 static void drain(void);
 static void drainAfter(double s) {
-    if (drainTimer) return;
+    if (SummitVeilDrainPaused || drainTimer) return;
     drainTimer = [NSTimer scheduledTimerWithTimeInterval:s repeats:NO block:^(NSTimer *t) { drainTimer = nil; drain(); }];
 }
 void SummitVeilSetDrainPaused(BOOL paused) {

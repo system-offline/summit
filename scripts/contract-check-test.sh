@@ -371,4 +371,24 @@ mkdir -p "$c24/mac/Sources/Summit/App"
 echo 'final class MemoryPressureController { func attach() {} }' > "$c24/mac/Sources/Summit/App/MemoryPressureController.swift"
 expect_fail "MemoryPressureController missing pressure source fails" "must register makeMemoryPressureSource" --root "$c24"
 
-echo "contract-check-test: all 24 cases passed"
+# Case 25: Unbounded inflight.wait() in VizRenderer.swift fails (ADR-0015).
+c25="$TMP/c25"
+make_fixture "$c25"
+echo 'final class VizRenderer { func f() { inflight.wait() } }' > "$c25/mac/Sources/Summit/Lighting/Visualizer/VizRenderer.swift"
+expect_fail "unbounded inflight.wait() in VizRenderer fails" "must use bounded inflight.wait(timeout:)" --root "$c25"
+
+# Case 26: Direct old.blackout() in lighting system.rs fails (ADR-0015).
+c26="$TMP/c26"
+make_fixture "$c26"
+mkdir -p "$c26/perform/lighting/src"
+echo 'fn run() { old.blackout(&[]); }' > "$c26/perform/lighting/src/system.rs"
+expect_fail "direct old.blackout() in lighting system.rs fails" "must offload old.blackout()" --root "$c26"
+
+# Case 27: Unbounded out.reserve() in codec sym.rs fails (ADR-0015).
+c27="$TMP/c27"
+make_fixture "$c27"
+mkdir -p "$c27/perform/codec/src"
+echo 'fn f(out: &mut Vec<f32>) { out.reserve(100); }' > "$c27/perform/codec/src/sym.rs"
+expect_fail "unbounded out.reserve() in sym.rs fails" "must use capped try_reserve()" --root "$c27"
+
+echo "contract-check-test: all 27 cases passed"

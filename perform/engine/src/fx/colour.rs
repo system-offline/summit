@@ -290,8 +290,7 @@ impl ColourFx {
     }
 
     pub fn process(&mut self, buf: &mut [f32], n: usize, clock: Clock) {
-        if self.next.is_some() && self.kfade.v == 0.0 {
-            let k = self.next.unwrap();
+        if let (true, Some(k)) = (self.kfade.v == 0.0, self.next) {
             self.switch(k);
         }
         if !self.active() {

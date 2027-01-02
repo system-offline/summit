@@ -100,7 +100,7 @@ fn packet_formats() {
 fn opens_inits_then_streams_both_universes_at_40hz() {
     let mock = Mock::default();
     mock.0.lock().unwrap().connects.push(Ok(Model::ControlOne));
-    let mut out = ControlOne::with_connector(Box::new(mock.clone()));
+    let mut out = ControlOne::with_connector(Box::new(mock.clone())).unwrap();
     assert!(wait_until(|| out.status().state == LinkState::Connected, 500));
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_millis(1000) {
@@ -132,7 +132,7 @@ fn busy_interface_says_quit_soundswitch_then_connects_when_free() {
         b.connects.push(Err(UsbError::Busy));
         b.connects.push(Ok(Model::ControlOne));
     }
-    let mut out = ControlOne::with_connector(Box::new(mock.clone()));
+    let mut out = ControlOne::with_connector(Box::new(mock.clone())).unwrap();
     assert!(wait_until(|| out.status().state == LinkState::Error, 300));
     let st = out.status();
     assert!(st.message.contains("quit SoundSwitch"), "{}", st.message);
@@ -148,7 +148,7 @@ fn busy_interface_says_quit_soundswitch_then_connects_when_free() {
 fn unplug_releases_and_hotplug_reconnects() {
     let mock = Mock::default();
     mock.0.lock().unwrap().connects.push(Ok(Model::ControlOne));
-    let mut out = ControlOne::with_connector(Box::new(mock.clone()));
+    let mut out = ControlOne::with_connector(Box::new(mock.clone())).unwrap();
     out.send(&universes(50, 60)).unwrap_or(());
     assert!(wait_until(|| out.status().frames_sent > 4, 500));
     // unplug
@@ -176,7 +176,7 @@ fn unplug_releases_and_hotplug_reconnects() {
 fn drop_sends_blackout_releases_and_joins() {
     let mock = Mock::default();
     mock.0.lock().unwrap().connects.push(Ok(Model::ControlOne));
-    let mut out = ControlOne::with_connector(Box::new(mock.clone()));
+    let mut out = ControlOne::with_connector(Box::new(mock.clone())).unwrap();
     assert!(wait_until(|| out.status().state == LinkState::Connected, 500));
     out.send(&universes(255, 255)).unwrap();
     std::thread::sleep(Duration::from_millis(60));
@@ -195,7 +195,7 @@ fn drop_sends_blackout_releases_and_joins() {
 fn micro_dmx_sends_one_universe() {
     let mock = Mock::default();
     mock.0.lock().unwrap().connects.push(Ok(Model::MicroDmx));
-    let mut out = ControlOne::with_connector(Box::new(mock.clone()));
+    let mut out = ControlOne::with_connector(Box::new(mock.clone())).unwrap();
     assert!(wait_until(|| out.status().state == LinkState::Connected, 500));
     out.send(&universes(9, 9)).unwrap();
     std::thread::sleep(Duration::from_millis(150));
@@ -222,7 +222,7 @@ fn in_a_lighting_system_errors_surface_in_status() {
     let mock = Mock::default();
     mock.0.lock().unwrap().connects.push(Err(UsbError::Busy));
     let sys = LightingSystem::start(v, Box::new(Idle), Settings::default()).unwrap();
-    sys.set_output_boxed(Some(Box::new(ControlOne::with_connector(Box::new(mock.clone())))));
+    sys.set_output_boxed(Some(Box::new(ControlOne::with_connector(Box::new(mock.clone())).unwrap())));
     assert!(wait_until(|| sys.status().output_error.as_deref().map(|e| e.contains("quit SoundSwitch")).unwrap_or(false), 1000));
     drop(sys);
     assert_eq!(mock.0.lock().unwrap().open_links, 0);
@@ -232,12 +232,12 @@ fn in_a_lighting_system_errors_surface_in_status() {
 #[test]
 fn the_first_try_is_answered() {
     let bus = Arc::new(Mutex::new(Bus::default()));
-    let c = ControlOne::with_connector(Box::new(Mock(bus.clone())));
+    let c = ControlOne::with_connector(Box::new(Mock(bus.clone()))).unwrap();
     let t0 = Instant::now();
     assert!(!c.first_try(Duration::from_secs(5)).unwrap_err().is_empty());
     assert!(t0.elapsed() < Duration::from_secs(2), "it doesn't wait for the time to run out");
     drop(c);
     bus.lock().unwrap().connects = vec![Ok(Model::ControlOne)];
-    let c = ControlOne::with_connector(Box::new(Mock(bus.clone())));
+    let c = ControlOne::with_connector(Box::new(Mock(bus.clone()))).unwrap();
     assert_eq!(c.first_try(Duration::from_secs(5)), Ok(()));
 }

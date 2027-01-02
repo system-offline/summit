@@ -22,6 +22,7 @@ public final class SummitUndoManager: UndoManager, @unchecked Sendable {
 
     public override init() {
         super.init()
+        levelsOfUndo = 30
         observer = NotificationCenter.default.addObserver(forName: .NSUndoManagerDidOpenUndoGroup, object: self, queue: nil) { [weak self] _ in
             guard let self, self.groupingLevel == 1, !self.isUndoing, !self.isRedoing else { return }
             self.redoMarks = []
@@ -34,6 +35,10 @@ public final class SummitUndoManager: UndoManager, @unchecked Sendable {
         Self.clock += 1
         let m = Mark(origin: m.origin, stamp: Self.clock)
         self[keyPath: stack].append(m)
+        if levelsOfUndo > 0, self[keyPath: stack].count > levelsOfUndo {
+            let overflow = self[keyPath: stack].count - levelsOfUndo
+            self[keyPath: stack].removeFirst(overflow)
+        }
         latest = m
     }
 

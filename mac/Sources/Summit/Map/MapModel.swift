@@ -115,6 +115,19 @@ final class MapModel {
         }
         let env = ProcessInfo.processInfo.environment
         if env["SUMMIT_MAP_PERF"] != nil { showPerf = true }
+        if !app.snapshot {
+            MemoryPressureController.shared.registerTrimHandler { [weak self] in
+                self?.trimMemory()
+            }
+        }
+    }
+
+    /// Release cached map neighbour lookups, history snapshots, and optional GPU buffers under memory pressure.
+    func trimMemory() {
+        neighbourCache = [:]
+        history = [:]
+        selectionClustersCache = nil
+        engine?.trimMemory()
     }
 
     private func save(_ key: String, _ v: Any) { if persist { UserDefaults.standard.set(v, forKey: key) } }

@@ -49,12 +49,15 @@ extern "C" {
     fn IOHIDManagerClose(m: IOHIDManagerRef, opts: u32) -> IOReturn;
     fn IOHIDManagerCopyDevices(m: IOHIDManagerRef) -> CFSetRef;
     fn IOHIDManagerScheduleWithRunLoop(m: IOHIDManagerRef, rl: CFRunLoopRef, mode: CFStringRef);
+    fn IOHIDManagerUnscheduleFromRunLoop(m: IOHIDManagerRef, rl: CFRunLoopRef, mode: CFStringRef);
+    fn IOHIDDeviceGetProperty(d: IOHIDDeviceRef, key: CFStringRef) -> CFTypeRef;
+    fn CFNumberGetValue(num: CFNumberRef, t: CFIndex, out: *mut c_void) -> u8;
     fn IOHIDDeviceSetReport(d: IOHIDDeviceRef, t: u32, id: CFIndex, buf: *const u8, len: CFIndex) -> IOReturn;
     fn IOHIDDeviceRegisterInputReportCallback(
         d: IOHIDDeviceRef,
         buf: *mut u8,
         len: CFIndex,
-        cb: extern "C" fn(*mut c_void, IOReturn, *mut c_void, u32, u32, *mut u8, CFIndex),
+        cb: Option<extern "C" fn(*mut c_void, IOReturn, *mut c_void, u32, u32, *mut u8, CFIndex)>,
         ctx: *mut c_void,
     );
 }
@@ -70,17 +73,19 @@ pub struct Device {
 }
 
 extern "C" fn on_input(ctx: *mut c_void, _r: IOReturn, _s: *mut c_void, _t: u32, _id: u32, rep: *mut u8, len: CFIndex) {
-    // [crashaudit] IOKit can report an empty / null report; from_raw_parts needs a valid pointer and length.
+    // [crashaudit] IOKit can report an empty / null report; never unwind across C ABI.
     if ctx.is_null() || rep.is_null() || len <= 0 {
         return;
     }
-    let inbox = unsafe { &*(ctx as *const Mutex<Vec<Vec<u8>>>) };
-    let data = unsafe { std::slice::from_raw_parts(rep, len as usize) }.to_vec();
-    if let Ok(mut q) = inbox.lock() {
-        if q.len() < 4096 {
-            q.push(data);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let inbox = unsafe { &*(ctx as *const Mutex<Vec<Vec<u8>>>) };
+        let data = unsafe { std::slice::from_raw_parts(rep, len as usize) }.to_vec();
+        if let Ok(mut q) = inbox.lock() {
+            if q.len() < 4096 {
+                q.push(data);
+            }
         }
-    }
+    }));
 }
 
 unsafe fn cfnum(v: i32) -> CFNumberRef {
@@ -112,6 +117,7 @@ impl Device {
             IOHIDManagerScheduleWithRunLoop(mgr, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
             let r = IOHIDManagerOpen(mgr, 0);
             if r != 0 {
+                IOHIDManagerUnscheduleFromRunLoop(mgr, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
                 CFRelease(mgr);
                 return Err(Error::Io(r));
             }
@@ -120,24 +126,38 @@ impl Device {
                 if !set.is_null() {
                     CFRelease(set);
                 }
+                IOHIDManagerUnscheduleFromRunLoop(mgr, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
                 IOHIDManagerClose(mgr, 0);
                 CFRelease(mgr);
                 return Err(Error::NotFound);
             }
-            let mut first: *const c_void = std::ptr::null();
             let n = CFSetGetCount(set) as usize;
             let mut all = vec![std::ptr::null(); n];
             CFSetGetValues(set, all.as_mut_ptr());
-            if let Some(d) = all.first() {
-                first = *d;
+            let usage_key = cfstr("PrimaryUsagePage");
+            let mut picked: *const c_void = std::ptr::null();
+            for &d in &all {
+                if d.is_null() {
+                    continue;
+                }
+                let val = IOHIDDeviceGetProperty(d as IOHIDDeviceRef, usage_key);
+                if !val.is_null() {
+                    let mut page: i32 = 0;
+                    if CFNumberGetValue(val as CFNumberRef, kCFNumberSInt32Type, &mut page as *mut i32 as *mut c_void) != 0 && page == 0xFFA0 {
+                        picked = d;
+                        break;
+                    }
+                }
             }
+            CFRelease(usage_key);
+            let first = if !picked.is_null() { picked } else { all[0] };
             CFRetain(first);
             CFRelease(set);
             let dev = first as IOHIDDeviceRef;
             let inbox: Inbox = Arc::new(Mutex::new(Vec::new()));
             let ctx = Arc::into_raw(inbox.clone());
             let mut inbuf = Box::new([0u8; 1024]);
-            IOHIDDeviceRegisterInputReportCallback(dev, inbuf.as_mut_ptr(), 1024, on_input, ctx as *mut c_void);
+            IOHIDDeviceRegisterInputReportCallback(dev, inbuf.as_mut_ptr(), 1024, Some(on_input), ctx as *mut c_void);
             Ok(Self { mgr, dev, inbox, _inbuf: inbuf, _ctx: ctx })
         }
     }
@@ -161,13 +181,16 @@ impl Device {
                 break;
             }
         }
-        std::mem::take(&mut *self.inbox.lock().unwrap())
+        std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
 impl Drop for Device {
     fn drop(&mut self) {
         unsafe {
+            // Unregister callback and detach from run loop before releasing device or context.
+            IOHIDDeviceRegisterInputReportCallback(self.dev, self._inbuf.as_mut_ptr(), 0, None, std::ptr::null_mut());
+            IOHIDManagerUnscheduleFromRunLoop(self.mgr, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
             IOHIDManagerClose(self.mgr, 0);
             CFRelease(self.dev as CFTypeRef);
             CFRelease(self.mgr as CFTypeRef);

@@ -269,6 +269,7 @@ struct Shared {
     slot: Mutex<Slot>,
     status: Mutex<ControlOneStatus>,
     connected: AtomicBool,
+    blackout_pending: AtomicBool,
 }
 
 pub struct ControlOne {
@@ -280,26 +281,27 @@ pub struct ControlOne {
 impl ControlOne {
     /// The real device (nusb). Opening happens on the sender thread, not here.
     pub fn open_usb(serial: Option<String>) -> Result<ControlOne, String> {
-        Ok(ControlOne::with_connector(Box::new(NusbConnector { serial })))
+        ControlOne::with_connector(Box::new(NusbConnector { serial }))
     }
 
-    pub fn with_connector(connector: Box<dyn UsbConnector>) -> ControlOne {
+    pub fn with_connector(connector: Box<dyn UsbConnector>) -> Result<ControlOne, String> {
         let shared = Arc::new(Shared {
             slot: Mutex::new(Slot { universes: [[0; 512]; 2], present: [false; 2] }),
             status: Mutex::new(ControlOneStatus { message: "searching for the Control One…".into(), ..Default::default() }),
             connected: AtomicBool::new(false),
+            blackout_pending: AtomicBool::new(false),
         });
         let (tx, rx) = mpsc::channel::<()>();
         let sh = shared.clone();
         let thread = std::thread::Builder::new()
             .name("summit-control-one".into())
             .spawn(move || sender(connector, sh, rx))
-            .expect("spawn control one sender");
-        ControlOne { shared, stop: Some(tx), thread: Some(thread) }
+            .map_err(|e| format!("spawn control one sender: {e}"))?;
+        Ok(ControlOne { shared, stop: Some(tx), thread: Some(thread) })
     }
 
     pub fn status(&self) -> ControlOneStatus {
-        self.shared.status.lock().unwrap().clone()
+        self.shared.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Wait for the first try to connect: its error, or none once the unit is ours. (It goes on trying either way.)
@@ -329,7 +331,9 @@ impl Drop for ControlOne {
 
 impl DmxOutput for ControlOne {
     fn name(&self) -> String {
-        let st = self.shared.status.lock().unwrap();
+        let Ok(st) = self.shared.status.try_lock() else {
+            return "SoundSwitch Control One".to_string();
+        };
         match st.state {
             LinkState::Connected => st.message.clone(),
             _ => st.model.map(|m| m.name()).unwrap_or("SoundSwitch Control One").to_string(),
@@ -347,22 +351,19 @@ impl DmxOutput for ControlOne {
                 }
             }
         }
+        if self.shared.connected.load(Ordering::Acquire) {
+            return Ok(());
+        }
         match self.shared.status.try_lock() {
-            Ok(st) => match st.state {
-                LinkState::Connected => Ok(()),
-                _ => Err(st.message.clone()),
-            },
-            Err(_) => {
-                if self.shared.connected.load(Ordering::Acquire) {
-                    Ok(())
-                } else {
-                    Err("Control One disconnected".into())
-                }
-            }
+            Ok(st) if st.state == LinkState::Connected => Ok(()),
+            Ok(st) => Err(if st.message.is_empty() { "Control One disconnected".to_string() } else { st.message.clone() }),
+            Err(_) => Err("Control One disconnected".to_string()),
         }
     }
 
     fn blackout(&mut self, _universes: &[u16]) {
+        // Wait-free flag guarantees the sender thread always transmits zeroed frames even if `slot` is contended.
+        self.shared.blackout_pending.store(true, Ordering::Release);
         if let Ok(mut s) = self.shared.slot.try_lock() {
             s.universes = [[0; 512]; 2];
             s.present = [true, true];
@@ -376,7 +377,7 @@ fn sender(mut connector: Box<dyn UsbConnector>, shared: Arc<Shared>, stop: mpsc:
     let mut next = Instant::now();
     let mut buf = Vec::with_capacity(FRAME_LEN);
     let set = |f: &dyn Fn(&mut ControlOneStatus)| {
-        let mut st = shared.status.lock().unwrap();
+        let mut st = shared.status.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut st);
         shared.connected.store(st.state == LinkState::Connected, Ordering::Release);
     };
@@ -426,8 +427,11 @@ fn sender(mut connector: Box<dyn UsbConnector>, shared: Arc<Shared>, stop: mpsc:
             }
         }
         if let Some((l, model)) = link.as_mut() {
-            let (frames, present) = {
-                let s = shared.slot.lock().unwrap();
+            let force_blackout = shared.blackout_pending.swap(false, Ordering::AcqRel);
+            let (frames, present) = if force_blackout {
+                ([[0u8; 512]; 2], [true, true])
+            } else {
+                let s = shared.slot.lock().unwrap_or_else(|e| e.into_inner());
                 (s.universes, s.present)
             };
             let mut failed = None;
@@ -456,6 +460,15 @@ fn sender(mut connector: Box<dyn UsbConnector>, shared: Arc<Shared>, stop: mpsc:
             }
         }
         if stopping {
+            if let Some((l, model)) = link.as_mut() {
+                if shared.blackout_pending.swap(false, Ordering::AcqRel) {
+                    let zero = [0u8; 512];
+                    for u in 0..model.universes() {
+                        dmx_frame(&mut buf, u as u8, &zero);
+                        let _ = l.bulk_out(&buf, WRITE_TIMEOUT);
+                    }
+                }
+            }
             break; // dropping `link` releases the interface
         }
     }
@@ -476,6 +489,7 @@ mod nonblocking_tests {
             slot: Mutex::new(Slot { universes: [[0; 512]; 2], present: [false; 2] }),
             status: Mutex::new(ControlOneStatus::default()),
             connected: AtomicBool::new(false),
+            blackout_pending: AtomicBool::new(false),
         });
         let (_tx, rx) = mpsc::channel();
         let mut out = ControlOne { shared: shared.clone(), stop: Some(_tx), thread: None };
@@ -485,6 +499,7 @@ mod nonblocking_tests {
         let _ = out.send(&[(0, [42u8; 512])]);
         out.blackout(&[0, 1]);
         assert!(t0.elapsed() < Duration::from_millis(50), "ControlOne::send blocked on mutex");
+        assert!(shared.blackout_pending.load(Ordering::Acquire), "blackout flag dropped under contention");
         drop(rx);
     }
 }

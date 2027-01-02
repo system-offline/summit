@@ -116,10 +116,12 @@ final class VizRenderer: @unchecked Sendable {
         downPipe = p.down; upPipe = p.up; compositePipe = p.composite
         let ds = MTLDepthStencilDescriptor()
         ds.depthCompareFunction = .less; ds.isDepthWriteEnabled = true
-        depthState = device.makeDepthStencilState(descriptor: ds)!
+        guard let depthState = device.makeDepthStencilState(descriptor: ds) else { return nil }
+        self.depthState = depthState
         let ss = MTLDepthStencilDescriptor()
         ss.depthCompareFunction = .less; ss.isDepthWriteEnabled = false
-        spriteDepthState = device.makeDepthStencilState(descriptor: ss)!
+        guard let spriteDepthState = device.makeDepthStencilState(descriptor: ss) else { return nil }
+        self.spriteDepthState = spriteDepthState
         compileMs = (CACurrentMediaTime() - t0) * 1000
     }
 
@@ -151,15 +153,22 @@ final class VizRenderer: @unchecked Sendable {
             lib = try device.makeLibrary(source: VizShaders.source, options: o)
             cachedLibrary = lib
         }
-        func fn(_ n: String) -> MTLFunction { lib.makeFunction(name: n)! }
+        func fn(_ n: String) throws -> MTLFunction {
+            guard let f = lib.makeFunction(name: n) else {
+                throw NSError(domain: "Summit.VizRenderer", code: 1, userInfo: [NSLocalizedDescriptionKey: "missing shader function \(n)"])
+            }
+            return f
+        }
         func pipe(_ v: String, _ f: String, format: MTLPixelFormat, samples: Int = 1, depth: Bool = false,
                   extra: MTLPixelFormat? = nil, additive: Bool = false) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
-            d.vertexFunction = fn(v); d.fragmentFunction = fn(f)
+            d.vertexFunction = try fn(v); d.fragmentFunction = try fn(f)
             d.rasterSampleCount = samples
-            d.colorAttachments[0].pixelFormat = format
+            guard let a = d.colorAttachments[0] else {
+                throw NSError(domain: "Summit.VizRenderer", code: 2, userInfo: [NSLocalizedDescriptionKey: "missing colorAttachment[0]"])
+            }
+            a.pixelFormat = format
             if additive {
-                let a = d.colorAttachments[0]!
                 a.isBlendingEnabled = true
                 a.rgbBlendOperation = .add; a.alphaBlendOperation = .add
                 a.sourceRGBBlendFactor = .one; a.destinationRGBBlendFactor = .one
@@ -223,12 +232,35 @@ final class VizRenderer: @unchecked Sendable {
         return t.reduce(0) { $0 + $1.allocatedSize } + ring.reduce(0) { $0 + $1.uniforms.length + $1.objects.length + $1.lights.length + $1.emissive.length + $1.sprites.length }
     }
 
+    /// Test helper: acquire all in-flight permits to simulate a stalled GPU.
+    func drainInflightForTests() -> Int {
+        var n = 0
+        for _ in 0..<Self.inFlight {
+            if inflight.wait(timeout: .now()) == .success { n += 1 }
+        }
+        return n
+    }
+
+    func restoreInflightForTests(_ count: Int) {
+        for _ in 0..<count { inflight.signal() }
+    }
+
     /// Drop size-dependent textures and per-frame buffers (view hidden / detached). The next frame rebuilds them.
+    /// Uses a bounded wait per slot so a hung GPU can never deadlock `VizRenderThread`, and only signals back
+    /// the permits actually acquired.
     func releaseTargets() {
-        for _ in 0..<Self.inFlight { inflight.wait() }
+        var acquired = 0
+        for _ in 0..<Self.inFlight {
+            if inflight.wait(timeout: .now() + .milliseconds(250)) == .success {
+                acquired += 1
+            } else {
+                RuntimeWatchdog.shared.logEvent("viz releaseTargets timed out acquired=\(acquired)/\(Self.inFlight)")
+                break
+            }
+        }
         msaaColor = nil; msaaDepth = nil; hdr = nil; depth = nil; vol = nil; bloom = []; ring = []
         targetSize = .zero
-        for _ in 0..<Self.inFlight { inflight.signal() }
+        for _ in 0..<acquired { inflight.signal() }
     }
 
     /// Drop everything including the scene (Lighting off).
@@ -278,15 +310,24 @@ final class VizRenderer: @unchecked Sendable {
         bloom = (0..<Self.bloomLevels).compactMap { k in tex(Self.hdrFormat, max(1, w >> (k + 1)), max(1, h >> (k + 1))) }
     }
 
-    private func ensureRing(lights: Int, objects: Int, emitters: Int) {
-        if ring.count == Self.inFlight { return }
-        ring = (0..<Self.inFlight).map { _ in
-            FrameBuffers(uniforms: device.makeBuffer(length: MemoryLayout<Uniforms>.stride, options: .storageModeShared)!,
-                         objects: device.makeBuffer(length: max(objects, 1) * 64, options: .storageModeShared)!,
-                         lights: device.makeBuffer(length: Self.maxLights * MemoryLayout<GPULight>.stride, options: .storageModeShared)!,
-                         emissive: device.makeBuffer(length: max(emitters, 1) * 16, options: .storageModeShared)!,
-                         sprites: device.makeBuffer(length: (Self.maxLights + 64) * MemoryLayout<GPUSprite>.stride, options: .storageModeShared)!)
+    private func ensureRing(lights: Int, objects: Int, emitters: Int) -> Bool {
+        if ring.count == Self.inFlight { return true }
+        var built: [FrameBuffers] = []
+        built.reserveCapacity(Self.inFlight)
+        for _ in 0..<Self.inFlight {
+            guard let uniforms = device.makeBuffer(length: MemoryLayout<Uniforms>.stride, options: .storageModeShared),
+                  let objectsBuf = device.makeBuffer(length: max(objects, 1) * 64, options: .storageModeShared),
+                  let lightsBuf = device.makeBuffer(length: Self.maxLights * MemoryLayout<GPULight>.stride, options: .storageModeShared),
+                  let emissive = device.makeBuffer(length: max(emitters, 1) * 16, options: .storageModeShared),
+                  let sprites = device.makeBuffer(length: (Self.maxLights + 64) * MemoryLayout<GPUSprite>.stride, options: .storageModeShared)
+            else {
+                ring.removeAll(keepingCapacity: false)
+                return false
+            }
+            built.append(FrameBuffers(uniforms: uniforms, objects: objectsBuf, lights: lightsBuf, emissive: emissive, sprites: sprites))
         }
+        ring = built
+        return true
     }
 
     /// Tileable 64³ fractal value noise for the haze (built once, ~15 ms).
@@ -419,10 +460,12 @@ final class VizRenderer: @unchecked Sendable {
         guard let sc = scene, let fr = frame, let vbuf, let ibuf else { return false }
         let size = SIMD2(target.width, target.height)
         ensureTargets(size)
-        ensureRing(lights: sc.lights.count, objects: sc.objects.count, emitters: sc.emitters.count)
+        guard ensureRing(lights: sc.lights.count, objects: sc.objects.count, emitters: sc.emitters.count) else { return false }
         guard let hdr, let depth, let vol, let msaaColor, let msaaDepth, bloom.count == Self.bloomLevels, let noise else { return false }
 
-        inflight.wait()
+        guard inflight.wait(timeout: .now()) == .success else {
+            return false
+        }
         let fb = ring[ringIndex]
         ringIndex = (ringIndex + 1) % ring.count
 

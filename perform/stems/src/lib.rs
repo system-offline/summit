@@ -256,10 +256,10 @@ pub struct Service {
 /// What a separation holds at its peak, per frame: the mix twice and the four stems twice, in 32-bit stereo.
 const JOB_BYTES_PER_FRAME: u64 = 80;
 
-/// The longest track separated on a computer with `ram` bytes: half of it may go to the job, so that a set playing
-/// beside it never starts to swap.
+/// The longest track separated on a computer with `ram` bytes: capped at 1/6 of up to 24 GB (≤ 4 GB peak)
+/// so a live set playing beside it never starts to swap.
 fn longest_frames(ram: u64) -> u64 {
-    ram / 2 / JOB_BYTES_PER_FRAME
+    ram.min(24 << 30) / 6 / JOB_BYTES_PER_FRAME
 }
 
 fn ram_bytes() -> u64 {
@@ -1165,7 +1165,7 @@ mod tests {
     #[test]
     fn the_longest_track_follows_the_memory() {
         let minutes = |gb: u64| longest_frames(gb << 30) / MODEL_RATE as u64 / 60;
-        assert_eq!((minutes(8), minutes(16), minutes(64)), (20, 40, 162));
+        assert_eq!((minutes(8), minutes(16), minutes(64)), (6, 13, 20));
         assert!(ram_bytes() > 1 << 30);
     }
 

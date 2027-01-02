@@ -160,6 +160,9 @@ struct Session {
     next_midi_tx: Instant,
     heads: [Head; NDECK],
     was_live: bool,
+    last_sessions: u32,
+    load_retry_after: [Option<Instant>; NDECK],
+    load_failures: [u32; NDECK],
     practice_mode: bool,
 }
 
@@ -229,6 +232,9 @@ fn open(src: &Source, inlet: &MidiInlet) -> Result<Session, String> {
                 next_midi_tx: Instant::now(),
                 heads: [Head::default(); NDECK],
                 was_live: false,
+                last_sessions: 0,
+                load_retry_after: [None; NDECK],
+                load_failures: [0; NDECK],
                 practice_mode: false,
             })
         }
@@ -250,6 +256,9 @@ fn open_hardware(inlet: &MidiInlet) -> Result<Session, String> {
         next_midi_tx: Instant::now(),
         heads: [Head::default(); NDECK],
         was_live: false,
+        last_sessions: 0,
+        load_retry_after: [None; NDECK],
+        load_failures: [0; NDECK],
         practice_mode: false,
     })
 }
@@ -277,6 +286,8 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
     let hardware = matches!(src, Source::Hardware);
     let mut sess: Option<Session> = None;
     let mut last_try = Instant::now() - RETRY_EVERY;
+    let mut last_midi_gen: Option<u64> = None;
+    let mut last_port_seen = false;
     let (mut last_led, mut last_ring) = (Instant::now(), Instant::now());
     let mut next_state = Instant::now();
     let mut timing = Timing::default();
@@ -303,7 +314,18 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
         if sess.is_none() {
             if last_try.elapsed() >= RETRY_EVERY {
                 last_try = Instant::now();
-                if port_present(&src) {
+                let midi_gen = crate::midi_io::setup_gen();
+                let listeners_ok = crate::midi_io::midi_listeners_ok();
+                let should_check = !hardware || !listeners_ok || last_midi_gen != Some(midi_gen);
+                let present = if should_check {
+                    let p = port_present(&src);
+                    last_midi_gen = Some(midi_gen);
+                    last_port_seen = p;
+                    p
+                } else {
+                    last_port_seen
+                };
+                if present {
                     match open(&src, &inlet) {
                         Ok(mut s) => {
                             s.practice_mode = inner.az.practice_mode.load(Ordering::SeqCst);
@@ -360,11 +382,14 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             }
         }
         let live = s.az.is_live();
-        if live && !s.was_live {
+        let session_changed = live && s.az.sessions != s.last_sessions;
+        if (live && !s.was_live) || session_changed {
             inner.output.health.record_diag("xdjaz", format!("session live (sessions={})", s.az.sessions));
             // (Re)started session: request control state dump, redraw screens and LEDs, and schedule a relight.
             s.shown = [None; NDECK];
             s.shown_browser = 0;
+            s.load_retry_after = [None; NDECK];
+            s.load_failures = [0; NDECK];
             s.relight_at = Some(Instant::now() + Duration::from_secs(1));
             last_led = Instant::now() - LED_EVERY;
             last_ring = Instant::now() - RING_EVERY;
@@ -384,10 +409,15 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
             inner.output.health.record_diag("xdjaz", "session lost");
             s.ring_queue.clear();
             s.led_queue.clear();
+            s.load_retry_after = [None; NDECK];
+            s.load_failures = [0; NDECK];
             let_go(&inner);
             inner.az.mapper.lock().unwrap_or_else(|e| e.into_inner()).reset_connection();
         }
         s.was_live = live;
+        if live {
+            s.last_sessions = s.az.sessions;
+        }
         if live && hardware && s.midi_in.is_none() && s.midi_try.elapsed() >= RETRY_EVERY {
             s.midi_try = Instant::now();
             let r = open_midi_in(&inlet);
@@ -431,6 +461,14 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                 };
                 let want = (status == "ready").then_some(ShownDeck { gen, meta_hash, art_hash, grids_ptr, grid_mode: mode, practice, hot_cues });
                 if s.shown[d] != want {
+                    let retry_blocked = s.load_retry_after[d].is_some_and(|t| Instant::now() < t);
+                    if retry_blocked && s.shown[d].map(|p| p.gen) == want.map(|n| n.gen) {
+                        continue;
+                    }
+                    if s.shown[d].map(|p| p.gen) != want.map(|n| n.gen) {
+                        s.load_retry_after[d] = None;
+                        s.load_failures[d] = 0;
+                    }
                     let ok = match (&track, s.shown[d], want) {
                         (Some(t), Some(prev), Some(next)) if prev.gen == next.gen && prev.meta_hash == next.meta_hash => {
                             let mut all_ok = true;
@@ -492,6 +530,13 @@ pub(crate) fn run(inner: Arc<Inner>, src: Source) {
                     };
                     if ok {
                         s.shown[d] = want;
+                        s.load_retry_after[d] = None;
+                        s.load_failures[d] = 0;
+                    } else {
+                        const BACKOFF_MS: [u64; 3] = [1000, 2000, 5000];
+                        let idx = (s.load_failures[d] as usize).min(BACKOFF_MS.len() - 1);
+                        s.load_failures[d] = s.load_failures[d].saturating_add(1);
+                        s.load_retry_after[d] = Some(Instant::now() + Duration::from_millis(BACKOFF_MS[idx]));
                     }
                 }
             }
@@ -737,7 +782,7 @@ impl Timing {
         let mean = self.dts.iter().sum::<f64>() / self.dts.len() as f64;
         let p = STATE_EVERY.as_secs_f64() * 1000.0;
         let mut dev: Vec<f64> = self.dts.iter().map(|d| (d - p).abs()).collect();
-        dev.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        dev.sort_by(|a, b| a.total_cmp(b));
         (1000.0 / mean, dev[(dev.len() * 99 / 100).min(dev.len() - 1)])
     }
 }

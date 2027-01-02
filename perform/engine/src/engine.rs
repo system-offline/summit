@@ -14,7 +14,7 @@ use crate::controller::units::Unit;
 use crate::controller::Runner as Mapper;
 use crate::output::{output_thread, OutputShared, OutputTestEvent};
 use crate::state::*;
-use crate::track::{load_track, Track, WAVEFORM_BINS_PER_SECOND};
+use crate::track::{Track, WAVEFORM_BINS_PER_SECOND};
 
 /// All lights are sent again this long after a controller is plugged in: some ignore what arrives
 /// while they start (an owner measured about a second on a DDJ-FLX10), and only changes follow.
@@ -89,6 +89,8 @@ struct DeckMeta {
     grids: Option<Arc<crate::grid::GridSet>>,
     /// [memory] The stems attached to this load (kept in RAM with the track).
     stems: Option<Arc<crate::stems::StemSet>>,
+    /// Cancel flag for an in-flight decode; flipped when superseded by a newer load.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 
@@ -185,6 +187,44 @@ pub(crate) struct Inner {
     fid_src: Mutex<[Option<(u64, crate::fidelity::SourceFacts)>; crate::command::DECKS]>,
     sampler: Mutex<Vec<SampleMeta>>, // [sampler] one per slot
     sampler_gen: AtomicU64,
+    /// Bound concurrent track decodes so rapid multi-deck loads cannot stack multi-GiB PCM buffers.
+    decode_slots: Arc<(Mutex<usize>, std::sync::Condvar)>,
+}
+
+const MAX_CONCURRENT_DECODES: usize = 2;
+
+struct DecodeSlotGuard {
+    slots: Arc<(Mutex<usize>, std::sync::Condvar)>,
+}
+
+impl Drop for DecodeSlotGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.slots;
+        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        cv.notify_all();
+    }
+}
+
+fn acquire_decode_slot(
+    slots: &Arc<(Mutex<usize>, std::sync::Condvar)>,
+    cancel: &AtomicBool,
+) -> Option<DecodeSlotGuard> {
+    let (lock, cv) = &**slots;
+    let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if *active < MAX_CONCURRENT_DECODES {
+            *active += 1;
+            return Some(DecodeSlotGuard { slots: slots.clone() });
+        }
+        let (guard, _) = cv
+            .wait_timeout(active, Duration::from_millis(25))
+            .unwrap_or_else(|e| e.into_inner());
+        active = guard;
+    }
 }
 
 /// [sampler] What is in a slot, for the app.
@@ -282,8 +322,12 @@ impl Inner {
                 info: src.info.clone(),
                 grids: src.grids.clone(),
                 stems: src.stems.clone(),
+                cancel: None,
             };
             let old = std::mem::replace(&mut meta[deck as usize], copy);
+            if let Some(prev_cancel) = old.cancel.as_ref() {
+                prev_cancel.store(true, Ordering::Relaxed);
+            }
             drop(meta);
             drop(old); // [perf] a replaced track is freed outside the lock (frame reads never wait on it)
             t
@@ -350,6 +394,9 @@ impl Inner {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
             let m = &mut meta[deck as usize];
             let old = std::mem::replace(m, DeckMeta { status: "empty", gen: self.gen.fetch_add(1, Ordering::SeqCst) + 1, ..Default::default() });
+            if let Some(prev_cancel) = old.cancel.as_ref() {
+                prev_cancel.store(true, Ordering::Relaxed);
+            }
             drop(meta);
             drop(old); // [perf] freed outside the lock
         }
@@ -480,6 +527,7 @@ impl Engine {
             fid_src: Mutex::new(Default::default()),
             sampler: Mutex::new((0..crate::sampler::SLOTS).map(|_| SampleMeta { status: "empty", ..Default::default() }).collect()),
             sampler_gen: AtomicU64::new(1),
+            decode_slots: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
         });
 
         let hk_inner = inner.clone();
@@ -546,6 +594,7 @@ impl Engine {
             return Err(format!("deck must be 0..3, got {deck}"));
         }
         let gen = self.inner.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
             let old = std::mem::replace(&mut meta[deck as usize], DeckMeta {
@@ -558,7 +607,12 @@ impl Engine {
                 info: None,
                 grids: None,
                 stems: None,
+                cancel: Some(cancel.clone()),
             });
+            if let Some(prev_cancel) = old.cancel.as_ref() {
+                prev_cancel.store(true, Ordering::Relaxed);
+                self.inner.decode_slots.1.notify_all();
+            }
             // From now on the deck's old track isn't there for anyone: PLAY on a controller started it, unseen, until
             // the new one landed. (Under `meta`, so it can't come after this load's own end.)
             let _ = self.inner.core.lock().unwrap_or_else(|e| e.into_inner()).send(Msg::Loading { deck });
@@ -571,8 +625,11 @@ impl Engine {
         std::thread::Builder::new()
             .name("perform-decode".into())
             .spawn(move || {
+                let Some(_slot) = acquire_decode_slot(&inner.decode_slots, &cancel) else {
+                    return; // superseded before decode began
+                };
                 let t0 = Instant::now();
-                let res = load_track(&path, inner.sr, bpm);
+                let res = crate::track::load_track_cancel(&path, inner.sr, bpm, Some(&cancel));
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 let mut meta = inner.meta.lock().unwrap_or_else(|e| e.into_inner());
                 let m = &mut meta[deck as usize];
@@ -633,7 +690,11 @@ impl Engine {
                 info: None,
                 grids: None,
                 stems: None,
+                cancel: None,
             });
+            if let Some(prev_cancel) = old.cancel.as_ref() {
+                prev_cancel.store(true, Ordering::Relaxed);
+            }
             drop(meta);
             drop(old); // [perf] freed outside the lock
         }
@@ -1015,6 +1076,18 @@ impl Engine {
         self.inner.snapshot().meters.level
     }
 
+    /// Lock-free-friendly deck path/ready snapshot for the recorder writer (never touches CoreMIDI locks).
+    pub fn deck_paths_and_ready(&self) -> [(Option<String>, bool); crate::command::DECKS] {
+        let snap = self.inner.snapshot();
+        let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
+        std::array::from_fn(|i| {
+            let s = &snap.decks[i];
+            let m = &meta[i];
+            let ready = m.status == "ready" && s.gen == m.gen && s.loaded;
+            (m.path.clone(), ready)
+        })
+    }
+
     pub fn state(&self) -> State {
         let snap = self.inner.snapshot();
         let meta = self.inner.meta.lock().unwrap_or_else(|e| e.into_inner());
@@ -1314,10 +1387,13 @@ fn port_scan(inner: Arc<Inner>) {
     let mut went: Vec<String> = Vec::new();
     let mut last_setup_gen: Option<u64> = None;
     let mut last_dead_check = Instant::now();
+    let mut last_fallback_scan = Instant::now();
     let mut need_scan = true;
     while !inner.stop.load(Ordering::SeqCst) {
         let gen = crate::midi_io::setup_gen();
-        if !need_scan && last_setup_gen == Some(gen) {
+        let listeners_ok = crate::midi_io::midi_listeners_ok();
+        let fallback_due = !listeners_ok && last_fallback_scan.elapsed() >= Duration::from_secs(1);
+        if !need_scan && last_setup_gen == Some(gen) && !fallback_due {
             if last_dead_check.elapsed() >= Duration::from_secs(2) {
                 last_dead_check = Instant::now();
                 let any_dead = inner.units().iter().any(|u| u.midi.try_lock().is_ok_and(|m| m.is_dead()));
@@ -1334,6 +1410,7 @@ fn port_scan(inner: Arc<Inner>) {
         }
         last_setup_gen = Some(gen);
         last_dead_check = Instant::now();
+        last_fallback_scan = Instant::now();
         need_scan = false;
         // Only recreate a CoreMIDI client when setup_gen advances or explicitly woken (ADR-0014).
         let ports = crate::midi_io::list_ports();

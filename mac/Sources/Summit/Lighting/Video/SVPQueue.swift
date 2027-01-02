@@ -186,7 +186,7 @@ final class SVPQueue {
     /// Live mode or a playing deck (including its 20 s hold cooldown) holds rendering back via LiveActivityGate (ADR-0013).
     func currentHold() -> String? {
         let gate = LiveActivityGate.shared
-        if gate.liveModeOn { return SVPS.holdLive }
+        if gate.liveModeOn || SessionGuard.shared.hasPendingLiveModeRestore { return SVPS.holdLive }
         if gate.playbackHeld { return SVPS.holdDecks }
         return nil
     }

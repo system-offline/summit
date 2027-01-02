@@ -1,5 +1,6 @@
 import AppKit
 import PerformEngine
+import SummitCoreKit
 import SummitKit
 import SummitUI
 import SwiftUI
@@ -29,12 +30,17 @@ final class PerformStemsModel {
 
     private var engine: Engine? { PerformModel.shared.engine }
 
+    static func shouldAutoPrepare(autoPrepare: Bool) -> Bool {
+        autoPrepare && !LiveActivityGate.shared.isActive
+    }
+
     /// Called by PerformModel after a track is live on a deck.
     func deckLoaded(_ d: Int, path: String, gen: UInt64) {
         guard paths.indices.contains(d) else { return }
         paths[d] = path
         gens[d] = gen
-        engine?.stemsDeckLoaded(deck: d, path: path, gen: gen, autoPrepare: autoPrepare)
+        let auto = Self.shouldAutoPrepare(autoPrepare: autoPrepare)
+        engine?.stemsDeckLoaded(deck: d, path: path, gen: gen, autoPrepare: auto)
         start()
         poll()
     }
@@ -44,7 +50,8 @@ final class PerformStemsModel {
         guard paths.indices.contains(d) else { return }
         paths[d] = path
         gens[d] = gen
-        if engine?.stemsState(deck: d).ready != true { engine?.stemsDeckLoaded(deck: d, path: path, gen: gen, autoPrepare: autoPrepare) }
+        let auto = Self.shouldAutoPrepare(autoPrepare: autoPrepare)
+        if engine?.stemsState(deck: d).ready != true { engine?.stemsDeckLoaded(deck: d, path: path, gen: gen, autoPrepare: auto) }
         start()
         poll()
     }

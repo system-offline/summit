@@ -170,6 +170,17 @@ fn dispatch(p: &PEEngine, m: &str, a: &Value) -> R {
             if lock(p).system.is_none() {
                 return Ok(json!(false));
             }
+            #[cfg(target_os = "macos")]
+            {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static LAST_GEN: AtomicU64 = AtomicU64::new(u64::MAX);
+                let gen = perform_engine::setup_gen();
+                let listeners_ok = perform_engine::midi_listeners_ok();
+                if should_skip_control_scan(listeners_ok, LAST_GEN.load(Ordering::Acquire), gen) {
+                    return Ok(json!(false));
+                }
+                LAST_GEN.store(gen, Ordering::Release);
+            }
             let Some(ports) = crate::lighting_control::input_ports() else { return Ok(json!(false)) };
             return Ok(json!(crate::lighting_control::check(&mut lock(p), &ports)));
         }
@@ -832,4 +843,22 @@ fn b64(b: &[u8]) -> String {
         o.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     o
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn should_skip_control_scan(listeners_ok: bool, last_gen: u64, gen: u64) -> bool {
+    listeners_ok && last_gen == gen
+}
+
+#[cfg(test)]
+mod control_scan_tests {
+    use super::should_skip_control_scan;
+
+    #[test]
+    fn control_check_skips_when_connected_and_setup_gen_unchanged() {
+        // CoreMIDI bumps setup_gen on unplug too, so connected state must not force polling.
+        assert!(should_skip_control_scan(true, 42, 42));
+        assert!(!should_skip_control_scan(true, 42, 43));
+        assert!(!should_skip_control_scan(false, 42, 42));
+    }
 }
