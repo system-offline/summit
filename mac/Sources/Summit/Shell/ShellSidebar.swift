@@ -47,14 +47,13 @@ import SummitUI
         wantsLayer = true
         layer?.backgroundColor = NSTokens.panel.cgColor
 
-        brandIcon.image = NSImage(systemSymbolName: "mountain.2.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
-        brandIcon.contentTintColor = NSTokens.sign
+        brandIcon.image = Self.brandMark
+        brandIcon.contentTintColor = nil
         brandIcon.imageScaling = .scaleNone
-        brandIcon.shadow = Self.glow(NSTokens.sign, 6)
+        brandIcon.shadow = nil
         brandText.attributedStringValue = NSAttributedString(string: "SUMMIT", attributes: [
             .font: NSFont(name: "Michroma", size: 13) ?? .systemFont(ofSize: 13), .kern: 2.4, .foregroundColor: NSTokens.hi])
-        brandText.shadow = Self.glow(NSTokens.sign.withAlphaComponent(0.9), 8)
+        brandText.shadow = nil
         hwLine.wantsLayer = true
         hwLine.layer?.backgroundColor = NSTokens.line.cgColor
         footLine.wantsLayer = true
@@ -118,9 +117,62 @@ import SummitUI
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    static func glow(_ c: NSColor, _ r: CGFloat) -> NSShadow {
-        let s = NSShadow(); s.shadowColor = c; s.shadowBlurRadius = r; s.shadowOffset = .zero; return s
-    }
+    /// Jog-Dial Summit vector mark: graphite platter track, Cobalt/Amethyst GMT bezel arcs, 12-o'clock cue tick,
+    /// and razor-sharp mitered twin-peak monogram matching `mac/Resources/icon.png`.
+    private static let brandMark: NSImage = {
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: false) { _ in
+            let c = NSPoint(x: 9, y: 9)
+            let rOuter: CGFloat = 7.65
+
+            let track = NSBezierPath()
+            track.appendArc(withCenter: c, radius: rOuter, startAngle: 0, endAngle: 360)
+            track.lineWidth = 1.35
+            NSColor(white: 1, alpha: 0.16).setStroke()
+            track.stroke()
+
+            let cobaltArc = NSBezierPath()
+            cobaltArc.appendArc(withCenter: c, radius: rOuter, startAngle: -52, endAngle: 78, clockwise: false)
+            cobaltArc.lineWidth = 1.45
+            cobaltArc.lineCapStyle = .butt
+            NSTokens.cobaltText.setStroke()
+            cobaltArc.stroke()
+
+            let amethystArc = NSBezierPath()
+            amethystArc.appendArc(withCenter: c, radius: rOuter, startAngle: 138, endAngle: 242, clockwise: false)
+            amethystArc.lineWidth = 1.45
+            amethystArc.lineCapStyle = .butt
+            NSTokens.amethystText.setStroke()
+            amethystArc.stroke()
+
+            NSTokens.hi.setFill()
+            NSRect(x: 8.4, y: 14.0, width: 1.2, height: 1.9).fill()
+
+            let slopeFill = NSBezierPath()
+            slopeFill.move(to: NSPoint(x: 10.55, y: 11.75))
+            slopeFill.line(to: NSPoint(x: 9.25, y: 7.05))
+            slopeFill.line(to: NSPoint(x: 13.0, y: 7.05))
+            slopeFill.close()
+            NSTokens.cobaltFill.withAlphaComponent(0.35).setFill()
+            slopeFill.fill()
+
+            let peaks = NSBezierPath()
+            peaks.move(to: NSPoint(x: 5.0, y: 7.05))
+            peaks.line(to: NSPoint(x: 7.45, y: 10.55))
+            peaks.line(to: NSPoint(x: 8.9, y: 8.85))
+            peaks.line(to: NSPoint(x: 10.55, y: 11.75))
+            peaks.line(to: NSPoint(x: 13.0, y: 7.05))
+            peaks.lineWidth = 1.35
+            peaks.lineJoinStyle = .miter
+            peaks.miterLimit = 6
+            peaks.lineCapStyle = .butt
+            NSTokens.hi.setStroke()
+            peaks.stroke()
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }()
 
     // MARK: model
 

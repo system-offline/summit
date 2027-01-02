@@ -1,126 +1,252 @@
-"""Render Summit's icon in the Ice Wire look: a neon-tube mountain peak (electric blue glow, ice-white core) under a
-four-point glint, inside a cut-corner frame like the app's buttons, with light rain over a near-black blue night.
+"""Render Summit's icon in the Jog-Dial Summit look (Carbon Graphite chassis + Seiko 5 GMT Cobalt/Amethyst bezel
+arcs + machined XDJ/CDJ platter ring + razor-sharp mitered twin-peak monogram).
 
 Writes the macOS icon (mac/Resources/icon.png, 1024 px, used by mac/scripts/bundle.sh; Big Sur proportions:
 an 824 px rounded square with room around it), and the Android launcher layers (android/app/src/main/res/
-mipmap-xxxhdpi): the adaptive foreground and a monochrome silhouette for themed icons. Drawn 4x large and scaled down,
-so the tubes stay smooth.
+mipmap-xxxhdpi): the adaptive foreground and a monochrome silhouette for themed icons. Drawn 4x large and scaled down
+so every arc and mitered corner stays razor sharp.
 
 Run with: uv run --with pillow scripts/make_icon.py
 """
 
+import math
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 SS = 4  # supersampling
-BG_TOP, BG_BOTTOM = (10, 22, 52), (3, 6, 15)
-SIGN, TUBE, WHITE, AQUA = (47, 123, 255), (216, 246, 255), (255, 255, 255), (111, 255, 224)
+
+# Carbon Graphite + Seiko 5 GMT tokens (mac/Sources/SummitUI/Tokens.swift)
+BG_TOP = (24, 24, 28)            # #18181C
+BG_BOTTOM = (10, 10, 12)         # #0A0A0C
+DISC_FILL = (16, 16, 20)
+INNER_FILL = (13, 13, 16)
+TRACK = (58, 58, 68)
+HI = (236, 236, 239)             # #ECECEF
+COBALT_FILL = (59, 95, 212)      # #3B5FD4
+COBALT_TEXT = (108, 143, 245)    # #6C8FF5
+AMETHYST_TEXT = (176, 124, 232)  # #B07CE8
+WHITE = (255, 255, 255)
 
 
-def gradient(size: int) -> Image.Image:
-    im = Image.new("RGB", (size, size))
+def lerp_rgb(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def _line_intersection(p1, d1, p2, d2):
+    """Intersect line (p1 + t*d1) with line (p2 + u*d2). Returns None if nearly parallel."""
+    denom = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(denom) < 1e-6:
+        return None
+    dx = p2[0] - p1[0]
+    dy = p2[1] - p1[1]
+    t = (dx * d2[1] - dy * d2[0]) / denom
+    return (p1[0] + t * d1[0], p1[1] + t * d1[1])
+
+
+def mitered_polyline_polygon(pts: list[tuple[float, float]], width: float, flat_base_y: float | None = None):
+    """Build a single closed polygon representing a sharp miter-joined stroke along `pts`."""
+    hw = width / 2.0
+    n = len(pts)
+    dirs = []
+    norms = []
+    for i in range(n - 1):
+        dx = pts[i + 1][0] - pts[i][0]
+        dy = pts[i + 1][1] - pts[i][1]
+        length = math.hypot(dx, dy)
+        ux, uy = dx / length, dy / length
+        dirs.append((ux, uy))
+        norms.append((-uy, ux))
+
+    def offset_chain(side: float):
+        out = []
+        # Start point
+        sp = (pts[0][0] + side * hw * norms[0][0], pts[0][1] + side * hw * norms[0][1])
+        if flat_base_y is not None and abs(dirs[0][1]) > 1e-4:
+            t = (flat_base_y - sp[1]) / dirs[0][1]
+            sp = (sp[0] + t * dirs[0][0], flat_base_y)
+        out.append(sp)
+        # Interior mitered vertices
+        for i in range(1, n - 1):
+            a = (pts[i][0] + side * hw * norms[i - 1][0], pts[i][1] + side * hw * norms[i - 1][1])
+            b = (pts[i][0] + side * hw * norms[i][0], pts[i][1] + side * hw * norms[i][1])
+            inter = _line_intersection(a, dirs[i - 1], b, dirs[i])
+            if inter is None:
+                out.append(a)
+            else:
+                out.append(inter)
+        # End point
+        ep = (pts[n - 1][0] + side * hw * norms[-1][0], pts[n - 1][1] + side * hw * norms[-1][1])
+        if flat_base_y is not None and abs(dirs[-1][1]) > 1e-4:
+            t = (flat_base_y - ep[1]) / dirs[-1][1]
+            ep = (ep[0] + t * dirs[-1][0], flat_base_y)
+        out.append(ep)
+        return out
+
+    left = offset_chain(1.0)
+    right = offset_chain(-1.0)
+    return left + list(reversed(right))
+
+
+def background(size: int) -> Image.Image:
+    im = Image.new("RGBA", (size, size), (0, 0, 0, 255))
     d = ImageDraw.Draw(im)
     for y in range(size):
-        t = y / (size - 1)
-        d.line([(0, y), (size, y)], fill=tuple(round(a + (b - a) * t) for a, b in zip(BG_TOP, BG_BOTTOM)))
-    # street-light haze rising from the bottom
-    haze = Image.new("RGB", (size, size))
-    ImageDraw.Draw(haze).ellipse([-size * .3, size * .62, size * 1.3, size * 1.6], fill=(18, 52, 130))
-    return ImageChops.add(im, haze.filter(ImageFilter.GaussianBlur(size * .12)))
+        t = y / max(1, size - 1)
+        d.line([(0, y), (size, y)], fill=lerp_rgb(BG_TOP, BG_BOTTOM, t) + (255,))
+    # Subtle top anodized sheen
+    sheen = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(sheen).ellipse([size * 0.05, -size * 0.45, size * 0.95, size * 0.45], fill=(255, 255, 255, 14))
+    im = Image.alpha_composite(im, sheen.filter(ImageFilter.GaussianBlur(size * 0.14)))
+    # Restrained center Cobalt undertone
+    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    cx, cy, r = size * 0.5, size * 0.5, size * 0.45
+    ImageDraw.Draw(glow).ellipse([cx - r, cy - r, cx + r, cy + r], fill=COBALT_FILL + (26,))
+    return Image.alpha_composite(im, glow.filter(ImageFilter.GaussianBlur(r * 0.55)))
 
 
-def octagon(box, cut):
-    x0, y0, x1, y1 = box
-    return [(x0 + cut, y0), (x1 - cut, y0), (x1, y0 + cut), (x1, y1 - cut), (x1 - cut, y1), (x0 + cut, y1), (x0, y1 - cut), (x0, y0 + cut)]
+def peak_points(s: float) -> list[tuple[float, float]]:
+    cx, cy = s * 0.5, s * 0.5
+    return [
+        (cx - s * 0.195, cy + s * 0.105),
+        (cx - s * 0.068, cy - s * 0.060),
+        (cx - s * 0.002, cy + s * 0.015),
+        (cx + s * 0.072, cy - s * 0.135),
+        (cx + s * 0.198, cy + s * 0.105),
+    ]
 
 
-def shapes(s: float):
-    """The drawing in a unit square scaled to s: peak polyline, inner ridge, frame octagon, glint centre and size."""
-    k = lambda pts: [(x * s, y * s) for x, y in pts]
-    peak = k([(.17, .74), (.40, .40), (.50, .50), (.60, .30), (.83, .74)])
-    ridge = k([(.53, .41), (.60, .30), (.67, .41), (.62, .38), (.60, .42), (.57, .38), (.53, .41)])
-    frame = octagon((.11 * s, .11 * s, .89 * s, .89 * s), .09 * s)
-    return peak, ridge, frame, (.60 * s, .17 * s), .07 * s
+def emblem(s: int) -> Image.Image:
+    """Full Jog-Dial Summit artwork on transparent RGBA."""
+    ov = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    cx, cy = s * 0.5, s * 0.5
+
+    # Outer dark machined platter disc
+    r_disc = s * 0.385
+    d.ellipse([cx - r_disc, cy - r_disc, cx + r_disc, cy + r_disc], fill=DISC_FILL + (255,))
+
+    # Subtle vinyl/platter concentric grooves
+    for frac in (0.355, 0.335, 0.315):
+        r = s * frac
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 255, 255, 11), width=max(1, round(s * 0.0025)))
+
+    # Seiko 5 GMT dual-tone bezel arc
+    r_arc = s * 0.385
+    w_arc = round(s * 0.020)
+    d.ellipse([cx - r_arc, cy - r_arc, cx + r_arc, cy + r_arc], outline=TRACK + (255,), width=w_arc)
+    d.arc([cx - r_arc, cy - r_arc, cx + r_arc, cy + r_arc], start=-78, end=52, fill=COBALT_TEXT + (255,), width=w_arc)
+    d.arc([cx - r_arc, cy - r_arc, cx + r_arc, cy + r_arc], start=118, end=222, fill=AMETHYST_TEXT + (235,), width=w_arc)
+
+    # Crisp inner machined ring (PKJogRingView DNA)
+    r_in = s * 0.285
+    d.ellipse([cx - r_in, cy - r_in, cx + r_in, cy + r_in], fill=INNER_FILL + (255,), outline=HI + (195,), width=max(1, round(s * 0.009)))
+
+    # 12 o'clock cue/playhead marker notch
+    tw, th = s * 0.026, s * 0.044
+    d.rectangle([cx - tw / 2, cy - r_arc + s * 0.028, cx + tw / 2, cy - r_arc + s * 0.028 + th], fill=HI + (255,))
+
+    # 11 radial index ticks (3 cardinal brighter, 8 minor subtler)
+    for deg in range(0, 360, 30):
+        if deg == 270:
+            continue
+        ang = math.radians(deg)
+        r0 = s * (0.320 if deg % 90 == 0 else 0.334)
+        r1 = s * 0.352
+        col = HI + (110 if deg % 90 == 0 else 55,)
+        d.line(
+            [(cx + math.cos(ang) * r0, cy + math.sin(ang) * r0), (cx + math.cos(ang) * r1, cy + math.sin(ang) * r1)],
+            fill=col,
+            width=max(1, round(s * (0.007 if deg % 90 == 0 else 0.0045))),
+        )
+
+    # Subtle Cobalt right-slope facet under main peak
+    pts = peak_points(s)
+    base_y = cy + s * 0.105
+    d.polygon([pts[3], (cx + s * 0.015, base_y), pts[4]], fill=COBALT_FILL + (95,))
+
+    # Razor-sharp mitered twin-peak monogram
+    poly = mitered_polyline_polygon(pts, width=s * 0.026, flat_base_y=base_y)
+    d.polygon(poly, fill=HI + (255,))
+
+    # Precision Cobalt baseline bar
+    bar_h = max(1, round(s * 0.011))
+    bar_y = cy + s * 0.152
+    d.rectangle([cx - s * 0.155, bar_y, cx + s * 0.155, bar_y + bar_h], fill=COBALT_TEXT + (225,))
+    return ov
 
 
-def tubes(size: int, rain: bool = True, frame_on: bool = True) -> Image.Image:
-    """The neon on transparent: a wide blue glow, a tighter glow, then the white-hot core."""
-    peak, ridge, frame, (gx, gy), gr = shapes(size)
-    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-
-    def layer(width, colour, blur, alpha=255):
-        im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        d = ImageDraw.Draw(im)
-        d.line(peak, fill=colour + (alpha,), width=round(width), joint="curve")
-        if frame_on:
-            d.line(frame + frame[:1], fill=colour + (round(alpha * .6),), width=round(width * .5), joint="curve")
-        d.polygon(ridge, fill=colour + (round(alpha * .8),))
-        # the glint: a four-point star
-        w = gr * .22
-        d.polygon([(gx, gy - gr), (gx + w, gy - w), (gx + gr, gy), (gx + w, gy + w), (gx, gy + gr), (gx - w, gy + w), (gx - gr, gy), (gx - w, gy - w)],
-                  fill=colour + (alpha,))
-        return im.filter(ImageFilter.GaussianBlur(blur)) if blur else im
-
-    for width, colour, blur, alpha in ((size * .09, SIGN, size * .06, 255), (size * .06, SIGN, size * .03, 255),
-                                       (size * .034, SIGN, size * .01, 255), (size * .016, TUBE, size * .003, 255),
-                                       (size * .007, WHITE, 0, 255)):
-        out = Image.alpha_composite(out, layer(width, colour, blur, alpha))
-    # chromatic split on the peak, as on the app's titles
-    split = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    ImageDraw.Draw(split).line([(x - size * .006, y) for x, y in peak], fill=AQUA + (70,), width=round(size * .006))
-    out = Image.alpha_composite(split, out)
-    if rain:
-        r = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        d = ImageDraw.Draw(r)
-        for i, (x, y, ln) in enumerate([(.20, .12, .10), (.33, .52, .08), (.72, .55, .09), (.86, .20, .07), (.45, .78, .06), (.27, .30, .05), (.78, .80, .07)]):
-            d.line([(x * size, y * size), ((x - ln * .18) * size, (y + ln) * size)], fill=(200, 215, 255, 60 if i % 2 else 90), width=max(1, round(size * .003)))
-        out = Image.alpha_composite(r, out)
-    return out
-
-
-def icon(size: int) -> Image.Image:
+def render_mac_icon(out_path: Path):
+    size = 824
     big = size * SS
-    im = gradient(big).convert("RGBA")
-    im = Image.alpha_composite(im, tubes(big))
-    return im.resize((size, size), Image.LANCZOS)
+    art = Image.alpha_composite(background(big), emblem(big))
+
+    # Crisp 1.5 px machined bezel rim inside squircle
+    rim = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    ImageDraw.Draw(rim).rounded_rectangle(
+        [2 * SS, 2 * SS, big - 2 * SS, big - 2 * SS],
+        radius=183 * SS,
+        outline=(255, 255, 255, 34),
+        width=round(1.6 * SS),
+    )
+    art = Image.alpha_composite(art, rim).resize((size, size), Image.LANCZOS)
+
+    mask = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, big - 1, big - 1], radius=185 * SS, fill=255)
+    art.putalpha(mask.resize((size, size), Image.LANCZOS))
+
+    mac = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle([100, 114, 924, 938], radius=185, fill=(0, 0, 0, 120))
+    mac = Image.alpha_composite(mac, shadow.filter(ImageFilter.GaussianBlur(16)))
+    mac.alpha_composite(art, (100, 100))
+    mac.save(out_path)
+    print(out_path)
 
 
-# macOS: an 824 px rounded square centred in 1024, with a soft shadow
-art = icon(824)
-mask = Image.new("L", (824 * SS, 824 * SS), 0)
-ImageDraw.Draw(mask).rounded_rectangle([0, 0, 824 * SS - 1, 824 * SS - 1], radius=185 * SS, fill=255)
-art.putalpha(mask.resize((824, 824), Image.LANCZOS))
-mac = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
-shadow = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
-ImageDraw.Draw(shadow).rounded_rectangle([100, 112, 924, 936], radius=185, fill=(0, 0, 0, 110))
-mac = Image.alpha_composite(mac, shadow.filter(ImageFilter.GaussianBlur(14)))
-mac.alpha_composite(art, (100, 100))
-out = ROOT / "mac/Resources/icon.png"
-mac.save(out)
-print(out)
+def render_android_icons(res_dir: Path):
+    res_dir.mkdir(parents=True, exist_ok=True)
+    big = 432 * SS
+    inner_s = 316 * SS
 
-# Android adaptive icon, 432 px (108 dp at xxxhdpi): launchers show the middle ~72 dp in their own shape, so the art
-# sits in the middle 300 px and the night carries on to the edges.
-res = ROOT / "android/app/src/main/res/mipmap-xxxhdpi"
-res.mkdir(parents=True, exist_ok=True)
-big = 432 * SS
-fg = gradient(big).convert("RGBA")
-inner = tubes(330 * SS, frame_on=False)
-fg.alpha_composite(inner, ((big - inner.width) // 2, (big - inner.height) // 2))
-fg.resize((432, 432), Image.LANCZOS).save(res / "ic_launcher_foreground.png")
-# Themed icons: Android tints this alpha. The peak, ridge and glint, no frame or rain.
-peak, ridge, _, (gx, gy), gr = shapes(330 * SS)
-m = Image.new("L", (330 * SS, 330 * SS), 0)
-d = ImageDraw.Draw(m)
-d.line(peak, fill=255, width=round(330 * SS * .05), joint="curve")
-d.polygon(ridge, fill=255)
-w = gr * .22
-d.polygon([(gx, gy - gr), (gx + w, gy - w), (gx + gr, gy), (gx + w, gy + w), (gx, gy + gr), (gx - w, gy + w), (gx - gr, gy), (gx - w, gy - w)], fill=255)
-mono = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
-white = Image.new("RGBA", (330, 330), (255, 255, 255, 255))
-white.putalpha(m.resize((330, 330), Image.LANCZOS))
-mono.alpha_composite(white, (51, 51))
-mono.save(res / "ic_launcher_monochrome.png")
-print(res)
+    # Adaptive foreground: Carbon Graphite field to edges + Jog-Dial Summit centered inside safe zone
+    fg = background(big)
+    mark = emblem(inner_s)
+    fg.alpha_composite(mark, ((big - inner_s) // 2, (big - inner_s) // 2))
+    fg.resize((432, 432), Image.LANCZOS).save(res_dir / "ic_launcher_foreground.png")
+
+    # Monochrome silhouette (outer ring, 12-o'clock marker, inner ring, mitered peak, baseline)
+    m = Image.new("L", (inner_s, inner_s), 0)
+    d = ImageDraw.Draw(m)
+    cx, cy = inner_s * 0.5, inner_s * 0.5
+
+    r_arc = inner_s * 0.385
+    w_arc = round(inner_s * 0.028)
+    d.ellipse([cx - r_arc, cy - r_arc, cx + r_arc, cy + r_arc], outline=255, width=w_arc)
+
+    tw, th = inner_s * 0.032, inner_s * 0.052
+    d.rectangle([cx - tw / 2, cy - r_arc + inner_s * 0.032, cx + tw / 2, cy - r_arc + inner_s * 0.032 + th], fill=255)
+
+    r_in = inner_s * 0.285
+    d.ellipse([cx - r_in, cy - r_in, cx + r_in, cy + r_in], outline=255, width=round(inner_s * 0.015))
+
+    pts = peak_points(inner_s)
+    base_y = cy + inner_s * 0.105
+    d.polygon(mitered_polyline_polygon(pts, width=inner_s * 0.034, flat_base_y=base_y), fill=255)
+
+    bar_h = round(inner_s * 0.018)
+    bar_y = cy + inner_s * 0.152
+    d.rectangle([cx - inner_s * 0.155, bar_y, cx + inner_s * 0.155, bar_y + bar_h], fill=255)
+
+    mono = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+    white = Image.new("RGBA", (316, 316), WHITE + (255,))
+    white.putalpha(m.resize((316, 316), Image.LANCZOS))
+    mono.alpha_composite(white, ((432 - 316) // 2, (432 - 316) // 2))
+    mono.save(res_dir / "ic_launcher_monochrome.png")
+    print(res_dir)
+
+
+if __name__ == "__main__":
+    render_mac_icon(ROOT / "mac/Resources/icon.png")
+    render_android_icons(ROOT / "android/app/src/main/res/mipmap-xxxhdpi")

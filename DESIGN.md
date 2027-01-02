@@ -1,14 +1,22 @@
-# Summit Design Language: Dark Booth (Ice Wire)
+# Summit Design Language: Carbon Graphite + Seiko 5 GMT
 
 Summit's macOS Perform and Studio design system is built for dimly lit DJ booths and long prep sessions. All shared tokens live in `mac/Sources/SummitUI/Tokens.swift` and `mac/Sources/SummitUI/Typography.swift`; Perform-specific deck, waveform, and cue colors live in `mac/Sources/Summit/Perform/WaveRenderer.swift` (`PerformColors`).
 
 ## Principles
 
-1. **Dark booth legibility.** Near-black navy surfaces keep glare off the booth while maintaining WCAG AA contrast on small print (`Tokens.faint` is 4.6:1 on `Tokens.bg`).
+1. **Dark booth legibility.** Neutral matte carbon blacks and dark greys (`#0E0E10`–`#27272C`) remove blue cast and glare while keeping small print legible (`Tokens.faint` `#7B7B83` on `Tokens.bg`).
 2. **Flat structure, zero card bloat.** Regions are separated by 1 px hairlines (`Tokens.line` / `Tokens.lineSoft`) or spacing—never nested cards, heavy bevels, or decorative glass.
-3. **Color carries meaning.** Neutral blues frame the workspace; saturated color is reserved for audio data (waveforms, `A–H` hot cues, deck identity `1–4`, harmonic/BPM match) and live status.
-4. **Still at rest, alive when playing.** No ambient animations or decorative glow. Motion only reflects playback, live metering, or direct user input.
+3. **Color carries meaning.** Neutral graphite frames the workspace; dual-hue Seiko 5 GMT accents distinguish primary control (**Cobalt**) from creative/discovery (**Amethyst**), while audio data carries waveforms, `A–H` hot cues, and live status.
+4. **Still at rest, alive when playing.** No ambient animations or decorative neon glow. Motion only reflects playback, live metering, or direct user input.
 5. **Hardware-first progressive disclosure.** `EXT MIXER` is the default performance view; software mixer and prep controls stay out of the way until switched to `INT MIXER`.
+
+## Brand & App Icon (Jog-Dial Summit)
+
+- **Emblem:** A machined XDJ/CDJ jog-wheel bezel with Seiko 5 GMT **Cobalt** (`#6C8FF5`, upper-right arc) and **Amethyst** (`#B07CE8`, lower-left arc) accents, a 12-o'clock cue tick, an inner platter ring, and a razor-sharp mitered twin-peak monogram on a matte Carbon Graphite chassis (`#18181C` → `#0A0A0C`).
+- **Source & outputs:** Generated at 4× supersampling by `scripts/make_icon.py` (`uv run --with pillow scripts/make_icon.py`), writing:
+  - macOS icon: `mac/Resources/icon.png` (bundled into `AppIcon.icns` by `mac/scripts/bundle.sh`).
+  - Android adaptive launcher layers: `android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png` and `ic_launcher_monochrome.png` over `ic_bg` (`#0E0E10` in `android/app/src/main/res/values/themes.xml`).
+- **In-app sidebar mark:** `ShellSidebar.swift` renders a matching 18×18 pt vector emblem paired with a flat `Michroma` `SUMMIT` wordmark (zero neon drop-shadow glow).
 
 ## Palette (`Tokens` / `NSTokens`)
 
@@ -16,35 +24,35 @@ Summit's macOS Perform and Studio design system is built for dimly lit DJ booths
 
 | Token | Value | Role |
 |---|---|---|
-| `Tokens.bg` | `#03060F` | Primary window background |
-| `Tokens.panel` | `#060C1C` | Sidebars, header strips, docked panels |
-| `Tokens.raised` | `#0C1A3A` | Popovers, menus, sheets |
-| `Tokens.raised2` | `#12244A` | Elevated popover/control states |
-| `Tokens.surface` | `rgba(10, 20, 44, 0.84)` | Translucent overlays |
-| `Tokens.menuBg` | `rgba(6, 12, 30, 0.97)` | Context menus |
-| `Tokens.mapBg` | `#02040A` | Map canvas background |
-| `PerformColors.lane` | `#050A18` | Scrolling waveform lane background |
-| `Tokens.line` | `rgba(47, 123, 255, 0.26)` | 1 px structural hairline dividers |
-| `Tokens.lineSoft` | `rgba(255, 255, 255, 0.07)` | 1 px row and inner separators |
+| `Tokens.bg` | `#0E0E10` | Primary window background (soft carbon black) |
+| `Tokens.panel` | `#151518` | Sidebars, header strips, docked panels |
+| `Tokens.raised` | `#1E1E22` | Popovers, menus, sheets |
+| `Tokens.raised2` | `#27272C` | Elevated popover/control states |
+| `Tokens.surface` | `rgba(24, 24, 28, 0.90)` | Translucent overlays |
+| `Tokens.menuBg` | `rgba(20, 20, 24, 0.97)` | Context menus |
+| `Tokens.mapBg` | `#0A0A0C` | Map canvas background |
+| `Tokens.labelBg` | `rgba(15, 15, 18, 0.88)` | Map / overlay labels |
+| `Tokens.line` | `rgba(255, 255, 255, 0.13)` | 1 px structural hairline dividers |
+| `Tokens.lineSoft` | `rgba(255, 255, 255, 0.06)` | 1 px row and inner separators |
 
 ### Text & Semantic Accents
 
 | Token | Value | Role |
 |---|---|---|
-| `Tokens.hi` | `#FFFFFF` | Screen titles, active/playing track, focused controls |
-| `Tokens.text` | `#E2EFFF` | Primary body copy and table rows |
-| `Tokens.muted` | `#8EA8D6` | Secondary labels, inactive icons, section captions |
-| `Tokens.faint` | `#6078AA` | Tertiary text, counts, placeholders (4.6:1 on `bg`) |
-| `Tokens.ink` | `#020814` | Dark foreground text on bright fills (`tube`, deck badges) |
-| `Tokens.sign` (`accent`, `like`) | `#2F7BFF` | Primary actions, active selections, focus underline, likes |
-| `Tokens.tube` | `#D8F6FF` | Outline button chrome, active readouts, MIDI monitor values |
-| `Tokens.cyan` | `#7CC8FF` | Secondary accent, headphone/cue controls, chips |
-| `Tokens.green` | `#6FFFE0` | Confirmed states, synced BPM, harmonic/BPM match |
-| `Tokens.violet` | `#6E8BFF` | Filter knobs, tertiary accents |
-| `Tokens.caution` | `#FFC46B` | Warnings needing attention (amber) |
-| `Tokens.danger` | `#FF5D7A` | Destructive actions, errors, last-30 s remaining time |
-| `Tokens.hover` | `rgba(226, 239, 255, 0.05)` | Row and button hover wash |
-| `Tokens.selection` | `rgba(47, 123, 255, 0.24)` | Selected rows and active segmented fills |
+| `Tokens.hi` | `#ECECEF` | Screen titles, active/playing track, focused controls |
+| `Tokens.text` | `#D4D4D8` | Primary body copy and table rows |
+| `Tokens.muted` | `#A5A5AD` | Secondary labels, inactive icons, section captions |
+| `Tokens.faint` | `#7B7B83` | Tertiary text, counts, placeholders |
+| `Tokens.ink` | `#0E0E10` | Dark foreground text on bright fills |
+| `Tokens.tube` | `#E2E2E6` | Outline button chrome, active readouts, focus |
+| `Tokens.cobaltWash` / `cobaltFill` / `cobaltText` | `#3D63D8` (16%) / `#3B5FD4` / `#6C8FF5` | Primary interactive role (`sign`, `accent`, active nav, focus, links) |
+| `Tokens.amethystWash` / `amethystFill` / `amethystText` | `#8F4EC6` (18%) / `#8B4EC7` / `#B07CE8` | Secondary/creative/discovery role (`violet`, smart tags, filters, harmonic highlights) |
+| `Tokens.cyan` | `#72B6CC` | Steel teal: tempo / BPM / quantize supporting accent |
+| `Tokens.green` | `#4CC38A` | Emerald: booth telemetry (PLAY, SYNC, DB Ready) |
+| `Tokens.danger` / `Tokens.like` | `#DC4C5E` | Crimson: REC, errors, destructive actions, liked heart |
+| `Tokens.caution` | `#E0A045` | Amber: CUE, warnings, needs attention |
+| `Tokens.hover` | `rgba(255, 255, 255, 0.05)` | Neutral hover wash |
+| `Tokens.selection` | `rgba(61, 99, 216, 0.18)` | Selected rows and active segmented fills |
 
 ## Typography (`SummitFonts` / `Typo`)
 
