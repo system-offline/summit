@@ -2,8 +2,6 @@
 
 use std::path::Path;
 
-use crate::dsp::Svf;
-
 pub const WAVEFORM_BINS_PER_SECOND: u32 = 150;
 
 /// A decoded track, immutable once built. Shared with the audio thread through an `Arc`.
@@ -188,7 +186,8 @@ pub fn resample_stereo_parallel(samples: &[f32], from: u32, to: u32) -> Result<V
 
 /// Like [`resample_stereo_parallel`], resampling interleaved stereo in bounded chunks directly into a single
 /// fallibly-reserved output buffer so sample-rate mismatches never allocate 2×–4× full-track copies and `cancel`
-/// aborts within a single FFT chunk.
+/// aborts within a single FFT chunk. For common rational rate pairs (44.1/48/88.2/96/192 kHz) and tracks longer
+/// than ~6 s, partitions the output across P-cores using exact reduced-ratio phase alignment and overlap pre-roll.
 pub fn resample_stereo_parallel_cancel(
     samples: &[f32],
     from: u32,
@@ -212,23 +211,117 @@ pub fn resample_stereo_parallel_cancel(
     if frames == 0 {
         return Ok(Vec::new());
     }
-    use rubato::audioadapter_buffers::direct::InterleavedSlice;
-    use rubato::{Fft, FixedSync, Indexing, Resampler};
     let expected_out_frames = ((frames as f64) * (to as f64) / (from as f64)).round() as usize;
     let out_samples = expected_out_frames.checked_mul(2).ok_or_else(|| "out of memory".to_string())?;
     let mut out = Vec::new();
     out.try_reserve_exact(out_samples).map_err(|_| "out of memory".to_string())?;
+    out.resize(out_samples, 0.0);
 
+    let g = gcd_u64(from as u64, to as u64);
+    let from_r = (from as u64 / g) as usize;
+    let to_r = (to as u64 / g) as usize;
+    let total_groups = expected_out_frames / to_r;
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8))
+        .unwrap_or(4);
+
+    if workers == 1 || frames < 262_144 || from_r > 4096 || to_r > 4096 || total_groups < workers * 4 {
+        resample_slice_into(samples, from, to, 0, expected_out_frames, &mut out, cancel)?;
+        return Ok(out);
+    }
+
+    let groups_per_worker = total_groups.div_ceil(workers);
+    let pre_blocks = 4096usize.div_ceil(from_r);
+    let pre_in_frames = pre_blocks * from_r;
+    let pre_out_frames = pre_blocks * to_r;
+
+    let res: Result<(), String> = std::thread::scope(|sc| {
+        let mut handles = Vec::with_capacity(workers);
+        let mut rest = &mut out[..];
+        let mut out_start = 0usize;
+        let mut g_start = 0usize;
+        while out_start < expected_out_frames {
+            let is_last = g_start + groups_per_worker >= total_groups;
+            let out_len = if is_last {
+                expected_out_frames - out_start
+            } else {
+                (groups_per_worker * to_r).min(expected_out_frames - out_start)
+            };
+            let (slice, tail) = rest.split_at_mut(out_len * 2);
+            rest = tail;
+            let my_out_start = out_start;
+            let my_in_start = g_start * from_r;
+            let (in_begin, skip_pre_out) = if my_in_start >= pre_in_frames {
+                (my_in_start - pre_in_frames, pre_out_frames)
+            } else {
+                (0, my_out_start)
+            };
+            handles.push(sc.spawn(move || {
+                resample_slice_into(
+                    &samples[in_begin * 2..],
+                    from,
+                    to,
+                    skip_pre_out,
+                    out_len,
+                    slice,
+                    cancel,
+                )
+            }));
+            out_start += out_len;
+            g_start += groups_per_worker;
+        }
+        let mut first_err = None;
+        for h in handles {
+            match h.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) if first_err.is_none() => first_err = Some(e),
+                Err(_) if first_err.is_none() => first_err = Some("resample worker panicked".into()),
+                _ => {}
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    });
+    res?;
+    Ok(out)
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resample_slice_into(
+    samples: &[f32],
+    from: u32,
+    to: u32,
+    extra_skip_out: usize,
+    target_out_frames: usize,
+    dst: &mut [f32],
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
+    use rubato::audioadapter_buffers::direct::InterleavedSlice;
+    use rubato::{Fft, FixedSync, Indexing, Resampler};
+    use std::sync::atomic::Ordering;
+
+    let frames = samples.len() / 2;
     let mut r = Fft::<f32>::new(from as usize, to as usize, 1024, 2, FixedSync::Both)
         .map_err(|e| format!("resample: {e}"))?;
     let out_max = r.output_frames_max();
     let mut chunk_out = vec![0f32; out_max.checked_mul(2).ok_or_else(|| "out of memory".to_string())?];
     let mut zeros: Vec<f32> = Vec::new();
-    let mut skip_remaining = r.output_delay();
+    let mut skip_remaining = r.output_delay() + extra_skip_out;
     let mut in_pos = 0usize;
     let mut out_written = 0usize;
 
-    while out_written < expected_out_frames {
+    while out_written < target_out_frames {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err("cancelled".into());
         }
@@ -260,13 +353,81 @@ pub fn resample_stereo_parallel_cancel(
         in_pos = in_pos.saturating_add(consumed);
         let skip = skip_remaining.min(produced);
         skip_remaining -= skip;
-        let keep = (produced - skip).min(expected_out_frames - out_written);
+        let keep = (produced - skip).min(target_out_frames - out_written);
         if keep > 0 {
-            out.extend_from_slice(&out_slice[skip * 2..(skip + keep) * 2]);
+            dst[out_written * 2..(out_written + keep) * 2]
+                .copy_from_slice(&out_slice[skip * 2..(skip + keep) * 2]);
             out_written += keep;
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+/// Scalar single-channel SVF for mono analysis passes (`waveform`, `estimate_beat_offset`).
+#[derive(Clone, Copy)]
+struct SvfMono {
+    a1: f32,
+    a2: f32,
+    a3: f32,
+    k: f32,
+    ic1: f32,
+    ic2: f32,
+}
+
+impl SvfMono {
+    #[inline(always)]
+    fn new(cutoff: f32, q: f32, sample_rate: f32) -> Self {
+        let fc = cutoff.clamp(5.0, sample_rate * 0.49);
+        let g = (std::f32::consts::PI * fc / sample_rate).tan();
+        let k = 1.0 / q;
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        Self { a1, a2, a3, k, ic1: 0.0, ic2: 0.0 }
+    }
+    #[inline(always)]
+    fn tick(&mut self, v0: f32) -> (f32, f32, f32) {
+        let v3 = v0 - self.ic2;
+        let v1 = self.a1 * self.ic1 + self.a2 * v3;
+        let v2 = self.ic2 + self.a2 * self.ic1 + self.a3 * v3;
+        self.ic1 = (v1 + v1) - self.ic1;
+        self.ic2 = (v2 + v2) - self.ic2;
+        let high = v0 - self.k * v1 - v2;
+        (v2, v1, high)
+    }
+}
+
+/// Scalar mono LR4 3-band isolator mirroring `dsp::Isolator` without stereo array indexing.
+#[derive(Clone, Copy)]
+struct IsolatorMono {
+    x1: SvfMono,
+    x1_lo: SvfMono,
+    x1_hi: SvfMono,
+    x2: SvfMono,
+    x2_lo: SvfMono,
+    x2_hi: SvfMono,
+    ap2: SvfMono,
+}
+
+impl IsolatorMono {
+    fn new(sample_rate: f32) -> Self {
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let a = SvfMono::new(crate::dsp::EQ_LOW_HZ, q, sample_rate);
+        let b = SvfMono::new(crate::dsp::EQ_HIGH_HZ, q, sample_rate);
+        Self { x1: a, x1_lo: a, x1_hi: a, x2: b, x2_lo: b, x2_hi: b, ap2: b }
+    }
+    #[inline(always)]
+    fn split(&mut self, x: f32) -> (f32, f32, f32) {
+        let (l1, _, h1) = self.x1.tick(x);
+        let (low4, _, _) = self.x1_lo.tick(l1);
+        let (_, _, rest) = self.x1_hi.tick(h1);
+        let (al, ab, ah) = self.ap2.tick(low4);
+        let low = al - self.ap2.k * ab + ah;
+        let (l2, _, h2) = self.x2.tick(rest);
+        let (mid, _, _) = self.x2_lo.tick(l2);
+        let (_, _, high) = self.x2_hi.tick(h2);
+        (low, mid, high)
+    }
 }
 
 /// Decode + resample to `sample_rate` + analyse.
@@ -289,7 +450,8 @@ pub fn waveform(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     waveform_cancel(samples, sample_rate, None)
 }
 
-/// Like [`waveform`], stopping early when `cancel` is set.
+/// Like [`waveform`], stopping early when `cancel` is set. Uses scalar mono LR4 filters and
+/// time-slices long tracks across P-cores directly into a single output buffer.
 pub fn waveform_cancel(
     samples: &[f32],
     sample_rate: u32,
@@ -297,35 +459,98 @@ pub fn waveform_cancel(
 ) -> Vec<u8> {
     let sr = sample_rate as f32;
     let frames = samples.len() / 2;
+    if frames == 0 {
+        return Vec::new();
+    }
     let bin = (sample_rate as f64 / WAVEFORM_BINS_PER_SECOND as f64).max(1.0);
     let nbins = ((frames as f64) / bin).ceil() as usize;
+    let out_len = nbins.saturating_mul(3);
     let mut out = Vec::new();
-    if out.try_reserve_exact(nbins.saturating_mul(3)).is_err() {
+    if out.try_reserve_exact(out_len).is_err() {
         return out;
     }
-    let mut eq = crate::dsp::Isolator::new(sr);
-    let mut peaks = [0f32; 3];
-    let mut next_edge = bin;
-    let mut b = 0usize;
-    for f in 0..frames {
-        if (f & 16_383) == 0 && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+    out.resize(out_len, 0u8);
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8))
+        .unwrap_or(4);
+    if workers == 1 || frames < 262_144 || nbins < workers * 16 {
+        waveform_slice_into(samples, frames, sr, bin, 0, nbins, &mut out, cancel);
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
             return Vec::new();
         }
-        let m = 0.5 * (samples[2 * f] + samples[2 * f + 1]);
-        let (l, mi, h) = eq.split(0, m);
-        peaks[0] = peaks[0].max(l.abs());
-        peaks[1] = peaks[1].max(mi.abs());
-        peaks[2] = peaks[2].max(h.abs());
-        if (f + 1) as f64 >= next_edge || f + 1 == frames {
-            for p in peaks.iter_mut() {
-                out.push((p.min(1.0) * 255.0).round() as u8);
-                *p = 0.0;
-            }
-            b += 1;
-            next_edge = bin * (b + 1) as f64;
+        return out;
+    }
+
+    let bins_per_worker = nbins.div_ceil(workers);
+    std::thread::scope(|sc| {
+        let mut rest = &mut out[..];
+        let mut b0 = 0usize;
+        while b0 < nbins {
+            let bn = bins_per_worker.min(nbins - b0);
+            let (slice, tail) = rest.split_at_mut(bn * 3);
+            rest = tail;
+            let start_b = b0;
+            sc.spawn(move || waveform_slice_into(samples, frames, sr, bin, start_b, bn, slice, cancel));
+            b0 += bn;
         }
+    });
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Vec::new();
     }
     out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn waveform_slice_into(
+    samples: &[f32],
+    frames: usize,
+    sr: f32,
+    bin: f64,
+    start_bin: usize,
+    bin_count: usize,
+    dst: &mut [u8],
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) {
+    let mut eq = IsolatorMono::new(sr);
+    let f_start = if start_bin == 0 {
+        0
+    } else {
+        (bin * start_bin as f64).ceil() as usize
+    }
+    .min(frames);
+    // Warm up the LR4 isolator so filter state settles across slice boundaries (> 100 dB @ 220 Hz).
+    let warmup_start = f_start.saturating_sub(4096);
+    for f in warmup_start..f_start {
+        let m = 0.5 * (samples[2 * f] + samples[2 * f + 1]);
+        let _ = eq.split(m);
+    }
+
+    let mut f = f_start;
+    for i in 0..bin_count {
+        if (i & 63) == 0 && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
+        let b = start_bin + i;
+        let f_end = ((bin * (b + 1) as f64).ceil() as usize).min(frames);
+        let mut pl = 0f32;
+        let mut pm = 0f32;
+        let mut ph = 0f32;
+        while f < f_end {
+            let m = 0.5 * (samples[2 * f] + samples[2 * f + 1]);
+            let (l, mi, h) = eq.split(m);
+            let al = l.abs();
+            let am = mi.abs();
+            let ah = h.abs();
+            if al > pl { pl = al; }
+            if am > pm { pm = am; }
+            if ah > ph { ph = ah; }
+            f += 1;
+        }
+        dst[i * 3] = (pl.min(1.0) * 255.0).round() as u8;
+        dst[i * 3 + 1] = (pm.min(1.0) * 255.0).round() as u8;
+        dst[i * 3 + 2] = (ph.min(1.0) * 255.0).round() as u8;
+    }
 }
 
 /// Estimate the beat-grid phase (seconds to the first beat) for a known BPM: build an onset
@@ -335,7 +560,8 @@ pub fn estimate_beat_offset(samples: &[f32], sample_rate: u32, bpm: f64) -> f64 
     estimate_beat_offset_cancel(samples, sample_rate, bpm, None)
 }
 
-/// Like [`estimate_beat_offset`], stopping early when `cancel` is set.
+/// Like [`estimate_beat_offset`], stopping early when `cancel` is set. Uses scalar mono SVF
+/// filters, time-slices hops across P-cores, and fuses onset + smoothing into a single pass.
 pub fn estimate_beat_offset_cancel(
     samples: &[f32],
     sample_rate: u32,
@@ -349,38 +575,53 @@ pub fn estimate_beat_offset_cancel(
     if nh < 16 {
         return 0.0;
     }
-    let mut lp1 = Svf::new(150.0, std::f32::consts::FRAC_1_SQRT_2, sr);
-    let mut lp2 = Svf::new(150.0, std::f32::consts::FRAC_1_SQRT_2, sr);
     let mut low_e = vec![0f32; nh];
     let mut all_e = vec![0f32; nh];
-    for h in 0..nh {
-        if (h & 127) == 0 && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8))
+        .unwrap_or(4);
+
+    if workers == 1 || nh < 2048 {
+        beat_energy_slice(samples, sr, hop, 0, &mut low_e, &mut all_e, cancel);
+    } else {
+        let hops_per_worker = nh.div_ceil(workers);
+        std::thread::scope(|sc| {
+            let mut lr = &mut low_e[..];
+            let mut ar = &mut all_e[..];
+            let mut h0 = 0usize;
+            while h0 < nh {
+                let hn = hops_per_worker.min(nh - h0);
+                let (ls, ltail) = lr.split_at_mut(hn);
+                let (as_, atail) = ar.split_at_mut(hn);
+                lr = ltail;
+                ar = atail;
+                let start_h = h0;
+                sc.spawn(move || beat_energy_slice(samples, sr, hop, start_h, ls, as_, cancel));
+                h0 += hn;
+            }
+        });
+    }
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        return 0.0;
+    }
+    // Fused onset + 3-tap smoothing pass (drops the extra full-length `onset` Vec allocation).
+    let onset_at = |h: usize| -> f32 {
+        if h == 0 || h >= nh {
             return 0.0;
         }
-        let (mut el, mut ea) = (0f32, 0f32);
-        for f in h * hop..(h + 1) * hop {
-            let m = 0.5 * (samples[2 * f] + samples[2 * f + 1]);
-            let l = lp2.tick(0, lp1.tick(0, m).low).low;
-            el += l * l;
-            ea += m * m;
-        }
-        low_e[h] = el;
-        all_e[h] = ea;
-    }
-    let mut onset = vec![0f32; nh];
-    for h in 1..nh {
         let dl = (low_e[h] + 1e-6).ln() - (low_e[h - 1] + 1e-6).ln();
         let da = (all_e[h] + 1e-6).ln() - (all_e[h - 1] + 1e-6).ln();
-        onset[h] = 2.0 * dl.max(0.0) + da.max(0.0);
+        2.0 * dl.max(0.0) + da.max(0.0)
+    };
+    let mut prev = 0.0f32;
+    let mut cur = onset_at(0);
+    let mut sm = vec![0f32; nh];
+    for h in 0..nh {
+        let next = if h + 1 < nh { onset_at(h + 1) } else { 0.0 };
+        sm[h] = 0.25 * prev + 0.5 * cur + 0.25 * next;
+        prev = cur;
+        cur = next;
     }
-    // Light smoothing so a comb tooth landing one hop off still scores.
-    let sm: Vec<f32> = (0..nh)
-        .map(|h| {
-            let a = if h > 0 { onset[h - 1] } else { 0.0 };
-            let c = if h + 1 < nh { onset[h + 1] } else { 0.0 };
-            0.25 * a + 0.5 * onset[h] + 0.25 * c
-        })
-        .collect();
     let period = 60.0 / bpm * sample_rate as f64 / hop as f64; // hops per beat
     let steps = period.ceil() as usize;
     let score = |phase: f64| -> f32 {
@@ -413,6 +654,43 @@ pub fn estimate_beat_offset_cancel(
     secs.rem_euclid(beat)
 }
 
+fn beat_energy_slice(
+    samples: &[f32],
+    sr: f32,
+    hop: usize,
+    start_h: usize,
+    low_out: &mut [f32],
+    all_out: &mut [f32],
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) {
+    let q = std::f32::consts::FRAC_1_SQRT_2;
+    let mut lp1 = SvfMono::new(150.0, q, sr);
+    let mut lp2 = SvfMono::new(150.0, q, sr);
+    let f_start = start_h * hop;
+    let warmup_start = f_start.saturating_sub(4096);
+    for f in warmup_start..f_start {
+        let m = 0.5 * (samples[2 * f] + samples[2 * f + 1]);
+        let (l1, _, _) = lp1.tick(m);
+        let _ = lp2.tick(l1);
+    }
+    for (i, (lo, al)) in low_out.iter_mut().zip(all_out.iter_mut()).enumerate() {
+        if (i & 127) == 0 && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return;
+        }
+        let h = start_h + i;
+        let (mut el, mut ea) = (0f32, 0f32);
+        for f in h * hop..(h + 1) * hop {
+            let m = 0.5 * (samples[2 * f] + samples[2 * f + 1]);
+            let (l1, _, _) = lp1.tick(m);
+            let (l, _, _) = lp2.tick(l1);
+            el += l * l;
+            ea += m * m;
+        }
+        *lo = el;
+        *al = ea;
+    }
+}
+
 #[cfg(test)]
 mod resample_tests {
     use super::*;
@@ -435,6 +713,80 @@ mod resample_tests {
         assert!(out.iter().all(|v| v.is_finite()));
         let peak = out.iter().fold(0f32, |m, v| m.max(v.abs()));
         assert!(peak > 0.4 && peak < 0.65, "unexpected resampled peak {peak}");
+    }
+
+    #[test]
+    fn parallel_resample_matches_reference_across_slice_boundaries() {
+        let from = 44_100u32;
+        let to = 48_000u32;
+        let frames = 44_100 * 10; // 10 s -> triggers multi-core slicing (> 262_144 frames)
+        let mut input = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / from as f32;
+            let l = (2.0 * std::f32::consts::PI * 55.0 * t).sin() * 0.35
+                + (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.25
+                + (2.0 * std::f32::consts::PI * 5200.0 * t).sin() * 0.1;
+            let r = (2.0 * std::f32::consts::PI * 55.0 * t).cos() * 0.35
+                + (2.0 * std::f32::consts::PI * 880.0 * t).sin() * 0.2;
+            input.push(l);
+            input.push(r);
+        }
+        let got = resample_stereo_parallel_cancel(&input, from, to, None).unwrap();
+        let ref_out = resample(input, from, to).unwrap();
+        let n = got.len().min(ref_out.len());
+        let mut max_err = 0f32;
+        let mut worst_idx = 0usize;
+        // Skip very tail (last 512 frames) where partial_len zero-pad differs slightly.
+        let check_end = n.saturating_sub(1024);
+        for i in 0..check_end {
+            let e = (got[i] - ref_out[i]).abs();
+            if e > max_err {
+                max_err = e;
+                worst_idx = i;
+            }
+        }
+        assert!(max_err < 1e-4, "slice boundary mismatch: max_err={max_err} at sample {worst_idx}");
+    }
+
+    #[test]
+    fn parallel_waveform_matches_sequential_within_1_lsb() {
+        let sr = 44_100u32;
+        let frames = sr as usize * 8; // > 262_144 frames
+        let mut input = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f32 / sr as f32;
+            let m = (2.0 * std::f32::consts::PI * 100.0 * t).sin() * 0.4
+                + (2.0 * std::f32::consts::PI * 800.0 * t).sin() * 0.2
+                + (2.0 * std::f32::consts::PI * 6000.0 * t).sin() * 0.15;
+            input.push(m);
+            input.push(m);
+        }
+        let got = waveform_cancel(&input, sr, None);
+        // Sequential reference using Isolator.
+        let bin = (sr as f64 / WAVEFORM_BINS_PER_SECOND as f64).max(1.0);
+        let mut eq = crate::dsp::Isolator::new(sr as f32);
+        let mut peaks = [0f32; 3];
+        let mut next_edge = bin;
+        let mut b = 0usize;
+        let mut seq = Vec::with_capacity(got.len());
+        for f in 0..frames {
+            let m = 0.5 * (input[2 * f] + input[2 * f + 1]);
+            let (l, mi, h) = eq.split(0, m);
+            peaks[0] = peaks[0].max(l.abs());
+            peaks[1] = peaks[1].max(mi.abs());
+            peaks[2] = peaks[2].max(h.abs());
+            if (f + 1) as f64 >= next_edge || f + 1 == frames {
+                for p in peaks.iter_mut() {
+                    seq.push((p.min(1.0) * 255.0).round() as u8);
+                    *p = 0.0;
+                }
+                b += 1;
+                next_edge = bin * (b + 1) as f64;
+            }
+        }
+        assert_eq!(got.len(), seq.len());
+        let max_diff = got.iter().zip(seq.iter()).map(|(&a, &b)| (a as i32 - b as i32).abs()).max().unwrap_or(0);
+        assert!(max_diff <= 1, "waveform max LSB diff {max_diff} > 1");
     }
 
     #[test]

@@ -685,17 +685,14 @@ final class VizRenderer: @unchecked Sendable {
         d.usage = [.renderTarget]; d.storageMode = .private
         guard let tex = device.makeTexture(descriptor: d) else { return ([], [], 0) }
         stats.reset()
-        var cpu: [Double] = []
         let t0 = CACurrentMediaTime()
         for k in 0..<frames {
             updateCamera { $0.yaw += 0.004 }
-            let c0 = CACurrentMediaTime()
-            encode(into: tex, drawable: nil, now: t0 + Double(k) / 120, wait: k == frames - 1)
-            cpu.append((CACurrentMediaTime() - c0) * 1000)
+            encode(into: tex, drawable: nil, now: t0 + Double(k) / 120, wait: true)
         }
         let wall = CACurrentMediaTime() - t0
         Thread.sleep(forTimeInterval: 0.05)
-        return (cpu, stats.gpuSamples(), wall)
+        return (stats.cpuSamples(), stats.gpuSamples(), wall)
     }
 }
 
@@ -721,6 +718,7 @@ final class VizFrameStats: @unchecked Sendable {
     func pause() { lock.lock(); lastPresented = 0; lock.unlock() }
     func reset() { lock.lock(); intervals = []; cpuMs = []; gpuMs = []; lastPresented = 0; lock.unlock() }
     func gpuSamples() -> [Double] { lock.lock(); defer { lock.unlock() }; return gpuMs }
+    func cpuSamples() -> [Double] { lock.lock(); defer { lock.unlock() }; return cpuMs }
 
     private func push(_ a: inout [Double], _ v: Double) { a.append(v); if a.count > 600 { a.removeFirst(a.count - 600) } }
 

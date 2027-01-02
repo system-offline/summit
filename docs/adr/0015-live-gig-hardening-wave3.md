@@ -26,5 +26,5 @@ Enforce explicit hard bounds, wait-free off-RT teardown, multi-owner pause refco
 
 ## Consequences
 - Slightly more conservative stems duration cap (`6 / 13 / 20` min on `8 / 16 / 24+ GB` Macs).
-- Pro DJ Link `FollowSource::take_show()` still builds `PreparedShow` on rare track-change frames because `FollowSource` does not hold `Venue`; tracked separately if needed.
+- Pro DJ Link `FollowSource::take_show()` compiles `PreparedShow` off the `44 Hz` RT thread on `summit-light-prep` (guarded by per-deck atomic `take_seq`).
 - Physical cable pulls, USB brownouts, and multi-hour hardware soaks remain operator-verified pre-gig drills.

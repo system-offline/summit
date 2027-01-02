@@ -52,32 +52,77 @@ public final class RowTextCache: @unchecked Sendable {
         let width: Int   // in 1/2 pt; 0 = not truncated
     }
 
+    struct TokenKey: Hashable {
+        let font: NSFont
+        let color: CGColor
+    }
+    struct Entry {
+        let line: CTLine
+        let width: CGFloat
+    }
+
     private let lock = OSAllocatedUnfairLock()
-    private var lines = TwoHalves<Key, CTLine>(half: 1_000)   // ADR-0014: 2,000 total (a full screen of rows is under 500)
+    private var lines = TwoHalves<Key, Entry>(half: 1_000)   // ADR-0014: 2,000 total (a full screen of rows is under 500)
+    private var truncTokens = TwoHalves<TokenKey, CTLine>(half: 64)
+    private var spaceWidths = TwoHalves<NSFont, CGFloat>(half: 64)
 
     public init() {}
 
-    /// The line for `text`, cut with "…" to fit `width` (nil: as wide as it is).
-    public func line(_ text: String, font: NSFont, color: CGColor, width: CGFloat?) -> CTLine {
+    /// Cached `(CTLine, typographicWidth)` so callers avoid repeating `CTLineGetTypographicBounds` on hits.
+    public func entry(_ text: String, font: NSFont, color: CGColor, width: CGFloat?) -> (line: CTLine, width: CGFloat) {
         let w = width.map { max(1, Int(($0 * 2).rounded(.down))) } ?? 0
         let key = Key(text: text, font: font, color: color, width: w)
-        if let l = lock.withLock({ lines.get(key) }) { return l }
-        let l: CTLine
+        if let e = lock.withLock({ lines.get(key) }) { return (e.line, e.width) }
+        let e: Entry
         if w == 0 {
-            l = Self.make(text, font, color)
+            let l = Self.make(text, font, color)
+            e = Entry(line: l, width: CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil)))
+            lock.withLock { lines.put(key, e) }
         } else {
-            let full = line(text, font: font, color: color, width: nil)
-            if CGFloat(CTLineGetTypographicBounds(full, nil, nil, nil)) <= CGFloat(w) / 2 + 0.01 {
-                l = full
+            let fullKey = Key(text: text, font: font, color: color, width: 0)
+            let full: Entry
+            if let cached = lock.withLock({ lines.get(fullKey) }) {
+                full = cached
             } else {
-                let token = Self.make("…", font, color)
-                l = CTLineCreateTruncatedLine(full, Double(w) / 2, .end, token) ?? token
+                let l = Self.make(text, font, color)
+                full = Entry(line: l, width: CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil)))
+            }
+            var newToken: CTLine?
+            if full.width <= CGFloat(w) / 2 + 0.01 {
+                e = full
+            } else {
+                let tk = TokenKey(font: font, color: color)
+                let token: CTLine
+                if let cachedTok = lock.withLock({ truncTokens.get(tk) }) {
+                    token = cachedTok
+                } else {
+                    token = Self.make("…", font, color)
+                    newToken = token
+                }
+                let tr = CTLineCreateTruncatedLine(full.line, Double(w) / 2, .end, token) ?? token
+                e = Entry(line: tr, width: CGFloat(CTLineGetTypographicBounds(tr, nil, nil, nil)))
+            }
+            lock.withLock {
+                if let nt = newToken { truncTokens.put(TokenKey(font: font, color: color), nt) }
+                lines.put(fullKey, full)
+                lines.put(key, e)
             }
         }
-        lock.withLock {
-            lines.put(key, l)
-        }
-        return l
+        return (e.line, e.width)
+    }
+
+    /// Cached width of `"  "` for trailing icon spacing.
+    public func doubleSpaceWidth(font: NSFont) -> CGFloat {
+        if let w = lock.withLock({ spaceWidths.get(font) }) { return w }
+        let l = Self.make("  ", font, CGColor(gray: 1, alpha: 1))
+        let w = CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil))
+        lock.withLock { spaceWidths.put(font, w) }
+        return w
+    }
+
+    /// The line for `text`, cut with "…" to fit `width` (nil: as wide as it is).
+    public func line(_ text: String, font: NSFont, color: CGColor, width: CGFloat?) -> CTLine {
+        entry(text, font: font, color: color, width: width).line
     }
 
     /// Typesets these texts on a utility queue (rows about to come on screen).
@@ -89,32 +134,52 @@ public final class RowTextCache: @unchecked Sendable {
         }
     }
 
-    public func removeAll() { lock.withLock { lines.removeAll(); attributed.removeAll() } }
+    public func removeAll() {
+        lock.withLock {
+            lines.removeAll()
+            attributed.removeAll()
+            truncTokens.removeAll()
+            spaceWidths.removeAll()
+        }
+    }
 
     struct AKey: Hashable { let text: NSAttributedString; let width: Int }
-    private var attributed = TwoHalves<AKey, CTLine>(half: 400)   // ADR-0014: 800 total
+    private var attributed = TwoHalves<AKey, Entry>(half: 400)   // ADR-0014: 800 total
+    /// Cached `(CTLine, width)` for an AppKit attributed string.
+    public func entry(_ a: NSAttributedString, width: CGFloat?) -> (line: CTLine, width: CGFloat) {
+        let w = width.map { max(1, Int(($0 * 2).rounded(.down))) } ?? 0
+        let key = AKey(text: a, width: w)
+        if let e = lock.withLock({ attributed.get(key) }) { return (e.line, e.width) }
+        let fullKey = AKey(text: a, width: 0)
+        let full: Entry
+        if w == 0 {
+            let l = CTLineCreateWithAttributedString(Self.coreText(a))
+            full = Entry(line: l, width: CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil)))
+        } else if let cached = lock.withLock({ attributed.get(fullKey) }) {
+            full = cached
+        } else {
+            let l = CTLineCreateWithAttributedString(Self.coreText(a))
+            full = Entry(line: l, width: CGFloat(CTLineGetTypographicBounds(l, nil, nil, nil)))
+        }
+        let e: Entry
+        if w > 0, full.width > CGFloat(w) / 2 + 0.01, a.length > 0 {
+            let last = a.attributes(at: a.length - 1, effectiveRange: nil)
+            let token = CTLineCreateWithAttributedString(Self.coreText(NSAttributedString(string: "…", attributes: last)))
+            let tr = CTLineCreateTruncatedLine(full.line, Double(w) / 2, .end, token) ?? token
+            e = Entry(line: tr, width: CGFloat(CTLineGetTypographicBounds(tr, nil, nil, nil)))
+        } else {
+            e = full
+        }
+        lock.withLock {
+            if w > 0 { attributed.put(fullKey, full) }
+            attributed.put(key, e)
+        }
+        return (e.line, e.width)
+    }
     /// A line from an AppKit attributed string (font, foreground colour, baseline offset), cut with "…" (in the last
     /// run's font and colour) to fit `width`.
     public func line(_ a: NSAttributedString, width: CGFloat?) -> CTLine {
-        let w = width.map { max(1, Int(($0 * 2).rounded(.down))) } ?? 0
-        let key = AKey(text: a, width: w)
-        if let l = lock.withLock({ attributed.get(key) }) { return l }
-        let full: CTLine
-        if w == 0 {
-            full = CTLineCreateWithAttributedString(Self.coreText(a))
-        } else {
-            full = line(a, width: nil)
-        }
-        var l = full
-        if w > 0, CGFloat(CTLineGetTypographicBounds(full, nil, nil, nil)) > CGFloat(w) / 2 + 0.01, a.length > 0 {
-            let last = a.attributes(at: a.length - 1, effectiveRange: nil)
-            let token = CTLineCreateWithAttributedString(Self.coreText(NSAttributedString(string: "…", attributes: last)))
-            l = CTLineCreateTruncatedLine(full, Double(w) / 2, .end, token) ?? token
-        }
-        lock.withLock {
-            attributed.put(key, l)
-        }
-        return l
+        entry(a, width: width).line
     }
     /// AppKit attributes → Core Text's (colours as CGColor, baseline offset).
     static func coreText(_ a: NSAttributedString) -> NSAttributedString {
@@ -211,8 +276,70 @@ open class FastRowView: NSTableRowView {
     }
     public required init?(coder: NSCoder) { fatalError() }
 
+    /// Cached column rects per table, validated once per row against `(id, width, isHidden)` + `intercellSpacing.width`.
+    @MainActor private final class ColumnCache {
+        struct Sig: Equatable {
+            let id: NSUserInterfaceItemIdentifier
+            let width: CGFloat
+            let hidden: Bool
+        }
+        var rects: [NSUserInterfaceItemIdentifier: NSRect] = [:]
+        var sigs: [Sig] = []
+        var spacing: CGFloat = -1
+        var valid = false
+        weak var table: NSTableView?
+        init(_ t: NSTableView) {
+            table = t
+            let nc = NoteObservers.of(t)
+            nc.on(NSTableView.columnDidResizeNotification, object: t) { [weak self] _ in
+                MainActor.assumeIsolated { self?.valid = false }
+            }
+            nc.on(NSTableView.columnDidMoveNotification, object: t) { [weak self] _ in
+                MainActor.assumeIsolated { self?.valid = false }
+            }
+        }
+        func sync(with table: NSTableView) {
+            let cols = table.tableColumns
+            let sp = table.intercellSpacing.width
+            var matches = valid && sp == spacing && sigs.count == cols.count
+            if matches {
+                for i in 0..<cols.count {
+                    let col = cols[i]
+                    let s = sigs[i]
+                    if s.id != col.identifier || s.width != col.width || s.hidden != col.isHidden {
+                        matches = false
+                        break
+                    }
+                }
+            }
+            guard !matches else { return }
+            rects.removeAll(keepingCapacity: true)
+            sigs.removeAll(keepingCapacity: true)
+            for (idx, col) in cols.enumerated() {
+                sigs.append(Sig(id: col.identifier, width: col.width, hidden: col.isHidden))
+                if !col.isHidden {
+                    rects[col.identifier] = table.rect(ofColumn: idx)
+                }
+            }
+            spacing = sp
+            valid = true
+        }
+        func rect(for id: NSUserInterfaceItemIdentifier) -> NSRect? {
+            rects[id]
+        }
+    }
+    nonisolated(unsafe) private static var colCacheKey = 0
+
+    private static func columnCache(for table: NSTableView) -> ColumnCache {
+        if let c = objc_getAssociatedObject(table, &colCacheKey) as? ColumnCache { return c }
+        let c = ColumnCache(table)
+        objc_setAssociatedObject(table, &colCacheKey, c, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return c
+    }
+
     /// Re-lays every row's text after columns resized / moved / hid (no reload).
     @MainActor public static func invalidate(_ table: NSTableView) {
+        if let c = objc_getAssociatedObject(table, &colCacheKey) as? ColumnCache { c.valid = false }
         table.enumerateAvailableRowViews { v, _ in if v is FastRowView { v.needsDisplay = true } }
     }
 
@@ -230,69 +357,62 @@ open class FastRowView: NSTableRowView {
     private func drawCells(_ table: NSTableView, _ ctx: CGContext, _ dirty: NSRect) {
         let h = bounds.height
         let flipped = isFlipped
+        let cache = Self.columnCache(for: table)
+        cache.sync(with: table)
+        let lineCache = RowTextCache.shared
+        // Save/restore graphics state and textMatrix once per row (CGContextSaveGState does not save textMatrix).
+        let savedTM = ctx.textMatrix
+        let rowTM = flipped ? CGAffineTransform(scaleX: 1, y: -1) : .identity
+        ctx.saveGState()
+        defer {
+            ctx.textMatrix = savedTM
+            ctx.restoreGState()
+        }
+        ctx.textMatrix = rowTM
         for (ci, c) in cells.enumerated() {
-            let col = table.column(withIdentifier: c.column)
-            guard col >= 0, !table.tableColumns[col].isHidden else { continue }
-            let cr = table.rect(ofColumn: col)
+            guard let cr = cache.rect(for: c.column) else { continue }
             let colRect = NSRect(x: cr.minX, y: 0, width: cr.width, height: h)
             guard colRect.intersects(dirty) else { continue }
             var x = colRect.minX + c.pad
             var right = colRect.maxX - c.pad
             if let b = c.badge {
                 let br = NSRect(x: x, y: ((h - 14) / 2).rounded(.down), width: 15, height: 14)
-                ctx.saveGState()
                 ctx.setFillColor(b.fill.cgColor)
                 ctx.addPath(CGPath(roundedRect: br, cornerWidth: 2, cornerHeight: 2, transform: nil))
                 ctx.fillPath()
-                ctx.restoreGState()
-                let bl = RowTextCache.shared.line(b.text, font: Self.badgeFont, color: b.ink.cgColor, width: nil)
-                let bw = CGFloat(CTLineGetTypographicBounds(bl, nil, nil, nil))
-                drawLine(bl, ctx, x: ((br.minX + (br.width - bw) / 2) * 2).rounded() / 2, top: br.minY, box: br.height, font: Self.badgeFont, flipped: flipped)
+                let be = lineCache.entry(b.text, font: Self.badgeFont, color: b.ink.cgColor, width: nil)
+                let base = br.minY + Self.badgeFont.ascender.rounded()
+                ctx.textPosition = CGPoint(x: ((br.minX + (br.width - be.width) / 2) * 2).rounded() / 2, y: flipped ? base : h - base)
+                CTLineDraw(be.line, ctx)
                 x += 20
             }
             x += c.textInset
             right -= c.textInset
             guard right > x else { continue }
             // Marks after the text: room kept for them (the text is cut first).
-            let gap: CTLine? = c.trailing.isEmpty ? nil : RowTextCache.shared.line("  ", font: c.font, color: c.color.cgColor, width: nil)
-            let gapW = gap.map { CGFloat(CTLineGetTypographicBounds($0, nil, nil, nil)) } ?? 0
+            let gapW: CGFloat = c.trailing.isEmpty ? 0 : lineCache.doubleSpaceWidth(font: c.font)
             let marksW = c.trailing.reduce(0) { $0 + gapW + $1.size.width }
             let avail = right - x - marksW
             guard avail > 4 else { continue }
-            let line = c.attributed.map { RowTextCache.shared.line($0, width: avail) }
-                ?? RowTextCache.shared.line(c.text, font: c.font, color: c.color.cgColor, width: avail)
-            let lw = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            let tx = c.right ? right - lw : x
+            let le = c.attributed.map { lineCache.entry($0, width: avail) }
+                ?? lineCache.entry(c.text, font: c.font, color: c.color.cgColor, width: avail)
+            let tx = c.right ? right - le.width : x
             let box = c.centredBox ?? lineBox
             let top = c.centredBox != nil ? (h - box) / 2 : ((h - lineBox) / 2).rounded(.down)
-            drawLine(line, ctx, x: tx, top: top, box: box, font: c.font, flipped: flipped)
+            let base = top + c.font.ascender.rounded()
+            ctx.textPosition = CGPoint(x: tx, y: flipped ? base : h - base)
+            CTLineDraw(le.line, ctx)
             drawn[ci] = NSRect(x: x, y: flipped ? top : h - top - box, width: right - x, height: box)   // the text field's frame, as before
-            var mx = tx + lw
+            var mx = tx + le.width
             for img in c.trailing {
                 mx += gapW
                 // As an NSTextAttachment with bounds.y -1.5: 1.5 pt below the baseline.
-                let base = top + c.font.ascender.rounded()
                 let r = NSRect(x: mx, y: flipped ? base + 1.5 - img.size.height : h - base - 1.5, width: img.size.width, height: img.size.height)
                 img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 mx += img.size.width
             }
+            if !c.trailing.isEmpty { ctx.textMatrix = rowTM }
         }
-    }
-
-    /// Draws `line` with its baseline where NSTextField puts it (top of the line box + ascender).
-    private func drawLine(_ line: CTLine, _ ctx: CGContext, x: CGFloat, top: CGFloat, box: CGFloat, font: NSFont, flipped: Bool) {
-        let base = top + font.ascender.rounded()
-        ctx.saveGState()
-        ctx.textMatrix = .identity
-        if flipped {
-            ctx.translateBy(x: x, y: base)
-            ctx.scaleBy(x: 1, y: -1)
-        } else {
-            ctx.translateBy(x: x, y: bounds.height - base)
-        }
-        ctx.textPosition = .zero
-        CTLineDraw(line, ctx)
-        ctx.restoreGState()
     }
 
     // Tooltips: the cell under the pointer, else the row's.
